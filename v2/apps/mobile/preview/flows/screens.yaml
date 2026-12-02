@@ -45,6 +45,11 @@ appId: dev.zli.remote
     visible: "Needs you"
     timeout: 30000
 - tapOn: "Fix the login form.*"
+# Changes and Terminal are in the chat's "..." menu.
+- extendedWaitUntil:
+    visible: "More for Fix the login form"
+    timeout: 15000
+- tapOn: "More for Fix the login form"
 - extendedWaitUntil:
     visible: "Changes.*"
     timeout: 15000
