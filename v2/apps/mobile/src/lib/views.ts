@@ -216,14 +216,21 @@ export function newWorktreePath(projectPath: string, branch: string): string {
   return `${worktreeRoot(projectPath)}/${safeBranchName(branch).replace(/[\\/]/gu, "-")}`;
 }
 
-export function newWorktreeCommand(project: ProjectProjection, branch: string, worktreeId: string) {
+export function newWorktreeCommand(
+  project: ProjectProjection,
+  branch: string,
+  worktreeId: string,
+  options: { checkoutExistingBranch?: boolean; baseRef?: string } = {},
+) {
   return {
     type: "worktree.create",
     worktreeId,
     projectId: project.projectId,
     path: newWorktreePath(project.path, branch),
     workspaceRoot: worktreeRoot(project.path),
-    branch: safeBranchName(branch),
+    branch: options.checkoutExistingBranch ? branch : safeBranchName(branch),
+    ...(options.checkoutExistingBranch ? { checkoutExistingBranch: true } : {}),
+    ...(options.baseRef ? { baseRef: options.baseRef } : {}),
   } as const;
 }
 

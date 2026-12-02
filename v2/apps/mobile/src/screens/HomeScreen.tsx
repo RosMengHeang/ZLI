@@ -1,25 +1,21 @@
-import type { RuntimeProjection, WorktreeProjection } from "@zli-v2/contracts";
-import { useMemo, useState } from "react";
+import type { RuntimeProjection, TerminalProjection, WorktreeProjection } from "@zli-v2/contracts";
+import { type ReactNode, useMemo, useState } from "react";
 import { ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { useConnectionLabel, useLink, useLinkSnapshot } from "../LinkContext.js";
+import { useLink, useLinkSnapshot } from "../LinkContext.js";
 import { describeRequest } from "../lib/alerts.js";
-import { sendCommand } from "../lib/launch.js";
-import type { LinkSnapshot } from "../lib/link.js";
+import { limitedAgents, usageLimitCopy } from "../lib/usageLimit.js";
 import {
   type AgentRow,
-  newShellCommand,
   type ProjectSection,
   pendingRequests,
   projectSections,
   providerName,
-  type Tone,
   terminalStatus,
-  type WorktreeSection,
 } from "../lib/views.js";
 import { useNavigation } from "../navigation.js";
-import { newId } from "../platform.js";
+import { usePrefs } from "../PrefsContext.js";
 import { mono, space, TAP, type, usePalette } from "../theme.js";
 import {
   EmptyState,
@@ -34,47 +30,34 @@ import {
 } from "../ui/components.js";
 import { Icon } from "../ui/Icon.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
+import { PullBadge, useWorktreePullRequest } from "../ui/PullBadge.js";
+import { useAgentTools } from "./agentTools.js";
 import { ConnectionBanner } from "./ConnectionBanner.js";
 import { useListActions } from "./ListActions.js";
-
-function connectionTone(state: LinkSnapshot["state"]): Tone {
-  switch (state.kind) {
-    case "online":
-      return "green";
-    case "offline":
-      return "amber";
-    case "blocked":
-      return "red";
-    default:
-      return "neutral";
-  }
-}
+import { useMinuteClock } from "./UsageLimitNotice.js";
 
 export function HomeScreen() {
   const navigation = useNavigation();
   const link = useLink();
   const snapshot = useLinkSnapshot();
-  const connection = useConnectionLabel();
   const palette = usePalette();
   const insets = useSafeAreaInsets();
   const { projection, state } = snapshot;
   const desktopName = snapshot.pairing.desktopName;
   const sections = useMemo(() => (projection ? projectSections(projection) : []), [projection]);
   const requests = useMemo(() => pendingRequests(projection), [projection]);
+  const limited = useMemo(
+    () =>
+      limitedAgents(projection).filter(
+        (agent) => !requests.some((pending) => pending.thread.threadId === agent.thread.threadId),
+      ),
+    [projection, requests],
+  );
+  const now = useMinuteClock(limited.length > 0);
+  const waiting = requests.length + limited.length;
   const online = state.kind === "online";
-  const [openingShell, setOpeningShell] = useState<string>();
   const [error, setError] = useState<string>();
   const actions = useListActions(setError);
-
-  const openShell = async (worktree: WorktreeProjection) => {
-    setOpeningShell(worktree.worktreeId);
-    setError(undefined);
-    const terminalId = newId();
-    const outcome = await sendCommand(link, newShellCommand(worktree, terminalId), "The shell could not start.");
-    setOpeningShell(undefined);
-    if (outcome.ok) navigation.push({ name: "terminal", terminalId });
-    else setError(outcome.error);
-  };
 
   const canStart = online && (projection?.projects.length ?? 0) > 0;
 
@@ -82,19 +65,15 @@ export function HomeScreen() {
     <View style={[local.screen, { backgroundColor: palette.canvas }]}>
       <Header
         large
-        title={desktopName}
-        subtitle={<StatusText label={connection} tone={connectionTone(state)} />}
+        title="ZLI"
         actions={
-          <>
-            <IconButton icon="settings" label="Settings" onPress={() => navigation.push({ name: "settings" })} />
-            <IconButton
-              icon="squarePen"
-              label="New agent"
-              variant="primary"
-              disabled={!canStart}
-              onPress={() => navigation.push({ name: "start" })}
-            />
-          </>
+          <IconButton
+            icon="squarePen"
+            label="New chat"
+            variant="primary"
+            disabled={!canStart}
+            onPress={() => navigation.push({ name: "start" })}
+          />
         }
       />
       <ConnectionBanner />
@@ -115,8 +94,8 @@ export function HomeScreen() {
             <Notice tone="error" message={error} action={{ label: "Dismiss", onPress: () => setError(undefined) }} />
           ) : null}
 
-          {requests.length > 0 ? (
-            <Section title={requests.length === 1 ? "Needs you" : `Needs you (${requests.length})`}>
+          {waiting > 0 ? (
+            <Section title={waiting === 1 ? "Needs you" : `Needs you (${waiting})`}>
               {requests.map(({ request, thread, name }) => (
                 <Row
                   key={request.requestId}
@@ -131,6 +110,23 @@ export function HomeScreen() {
                   onPress={() => navigation.push({ name: "agent", threadId: thread.threadId })}
                 />
               ))}
+              {limited.map(({ thread, limit, name }) => {
+                const copy = usageLimitCopy(limit, now);
+                return (
+                  <Row
+                    key={thread.threadId}
+                    leading={<ProviderMark provider={thread.provider} size={20} color={palette.text} />}
+                    title={name}
+                    subtitle={branchOf(projection, thread.worktreeId)}
+                    subtitleMono
+                    detail="Usage limit reached"
+                    trailing={<StatusText label={copy.short} tone="amber" />}
+                    chevron
+                    accessibilityHint="Opens the agent to resume it"
+                    onPress={() => navigation.push({ name: "agent", threadId: thread.threadId })}
+                  />
+                );
+              })}
             </Section>
           ) : null}
 
@@ -142,14 +138,7 @@ export function HomeScreen() {
             />
           ) : (
             sections.map((section) => (
-              <ProjectBlock
-                key={section.project.projectId}
-                section={section}
-                online={online}
-                openingShell={openingShell}
-                onOpenShell={(worktree) => void openShell(worktree)}
-                actions={actions}
-              />
+              <ProjectBlock key={section.project.projectId} section={section} online={online} actions={actions} />
             ))
           )}
         </ScrollView>
@@ -161,171 +150,237 @@ export function HomeScreen() {
 
 type ListActions = ReturnType<typeof useListActions>;
 
+/** Chats a project lists before the rest fold under "Show more". */
+const AGENTS_SHOWN = 5;
+
 function branchOf(projection: RuntimeProjection, worktreeId: string): string | undefined {
   return projection.worktrees.find((worktree) => worktree.worktreeId === worktreeId)?.branch;
 }
 
+/**
+ * A project as one island: a heading that folds it, then each chat and shell as a row that reads like the chat's
+ * own header, its name on top and its branch (and pull request) under it.
+ */
 function ProjectBlock({
   section,
   online,
-  openingShell,
-  onOpenShell,
   actions,
 }: {
   section: ProjectSection;
   online: boolean;
-  openingShell: string | undefined;
-  onOpenShell: (worktree: WorktreeProjection) => void;
   actions: ListActions;
 }) {
   const navigation = useNavigation();
   const palette = usePalette();
-  const active = section.worktrees.filter((entry) => entry.agents.length > 0 || entry.shells.length > 0);
-  const start = () => navigation.push({ name: "start", projectId: section.project.projectId });
-  const stopped =
-    section.stoppedAgents === 0
-      ? undefined
-      : section.stoppedAgents === 1
-        ? "1 stopped agent is not shown."
-        : `${section.stoppedAgents} stopped agents are not shown.`;
+  const snapshot = useLinkSnapshot();
+  const { prefs, setPref } = usePrefs();
+  const [all, setAll] = useState(false);
+  const projectId = section.project.projectId;
+  const collapsed = prefs.collapsedProjects.includes(projectId);
+  const toggle = () =>
+    setPref(
+      "collapsedProjects",
+      collapsed ? prefs.collapsedProjects.filter((id) => id !== projectId) : [...prefs.collapsedProjects, projectId],
+    );
+  const agents = section.worktrees.flatMap((entry) =>
+    entry.agents.map((agent) => ({ agent, worktree: entry.worktree })),
+  );
+  const shells = section.worktrees.flatMap((entry) =>
+    entry.shells.map((shell) => ({ shell, worktree: entry.worktree })),
+  );
+  const waiting = agents.filter(({ agent }) => agent.status.tone === "amber").length;
+  const shown = all ? agents : agents.slice(0, AGENTS_SHOWN);
+  const hidden = agents.length - shown.length;
+  const start = () => navigation.push({ name: "start", projectId });
   return (
     <View style={local.project}>
-      <View style={local.projectHead}>
+      <Tappable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: !collapsed }}
+        accessibilityLabel={`${section.project.name}${waiting > 0 ? `, ${waiting} waiting on you` : ""}`}
+        accessibilityHint={collapsed ? "Shows its chats" : "Hides its chats"}
+        onPress={toggle}
+        focusRadius={TAP / 2}
+        style={({ pressed }) => [local.projectHead, pressed ? { opacity: 0.6 } : null]}
+      >
+        <Icon name={collapsed ? "chevronRight" : "chevronDown"} size={16} color={palette.muted} />
         <Icon name="folder" size={16} color={palette.muted} />
         <Text accessibilityRole="header" style={[local.projectName, { color: palette.muted }]} numberOfLines={1}>
           {section.project.name}
         </Text>
-        <Tappable
-          accessibilityRole="button"
-          accessibilityLabel={`New agent in ${section.project.name}`}
-          accessibilityState={{ disabled: !online }}
-          disabled={!online}
-          onPress={start}
-          hitSlop={4}
-          focusRadius={TAP / 2}
-          style={({ pressed }) => [
-            local.projectAction,
-            { backgroundColor: pressed ? palette.raised : "transparent", opacity: online ? 1 : 0.45 },
-          ]}
-        >
-          <Icon name="plus" size={16} color={palette.text} />
-          <Text style={[local.projectActionLabel, { color: palette.text }]}>New agent</Text>
-        </Tappable>
-      </View>
-      {active.length === 0 ? (
-        <Section footer={stopped}>
+        {waiting > 0 ? <View style={[local.waitDot, { backgroundColor: palette.tones.amber.ink }]} /> : null}
+      </Tappable>
+      {collapsed ? null : agents.length === 0 && shells.length === 0 ? (
+        <Section>
           <Row
             leading={<Icon name="squarePen" size={20} color={palette.muted} />}
             title="Nothing running"
-            subtitle="Start an agent to work in this project"
+            subtitle="Start a chat to work in this project"
             chevron
             disabled={!online}
             onPress={start}
           />
         </Section>
       ) : (
-        <>
-          {active.map((entry) => (
-            <WorktreeIsland
-              key={entry.worktree.worktreeId}
-              entry={entry}
-              online={online}
-              opening={openingShell === entry.worktree.worktreeId}
-              onOpenShell={onOpenShell}
-              actions={actions}
+        <Section>
+          {shown.map(({ agent, worktree }) => {
+            const provider = providerName(agent.thread.provider, snapshot.projection?.providers);
+            return (
+              <SwipeRow
+                key={agent.thread.threadId}
+                actions={online ? actions.agentActions(agent.thread, agent.name, provider) : []}
+              >
+                <AgentItem agent={agent} worktree={worktree} online={online} provider={provider} actions={actions} />
+              </SwipeRow>
+            );
+          })}
+          {hidden > 0 || (all && agents.length > AGENTS_SHOWN) ? (
+            <Row
+              title={all ? "Show fewer" : `Show ${hidden} more ${hidden === 1 ? "chat" : "chats"}`}
+              tone="muted"
+              onPress={() => setAll((value) => !value)}
             />
+          ) : null}
+          {shells.map(({ shell, worktree }) => (
+            <SwipeRow key={shell.terminalId} actions={online ? actions.shellActions(shell) : []}>
+              <ShellItem shell={shell} worktree={worktree} online={online} actions={actions} />
+            </SwipeRow>
           ))}
-          {stopped ? <Text style={[local.note, { color: palette.muted }]}>{stopped}</Text> : null}
-        </>
+        </Section>
       )}
     </View>
   );
 }
 
-function WorktreeIsland({
-  entry,
-  online,
-  opening,
-  onOpenShell,
-  actions,
-}: {
-  entry: WorktreeSection;
-  online: boolean;
-  opening: boolean;
-  onOpenShell: (worktree: WorktreeProjection) => void;
-  actions: ListActions;
-}) {
-  const snapshot = useLinkSnapshot();
-  const navigation = useNavigation();
+/** The line under a row's name: the branch on the left, and on the right whatever the row carries there. */
+function BranchLine({ branch, trailing }: { branch: string; trailing?: ReactNode }) {
   const palette = usePalette();
-  const { worktree, agents, shells } = entry;
   return (
-    <Section>
-      <View style={local.branchRow}>
-        <Icon name="branch" size={16} color={palette.muted} />
-        <Text style={[local.branch, { color: palette.muted }]} numberOfLines={1}>
-          {worktree.branch}
-        </Text>
-        <IconButton
-          icon="terminal"
-          label={`New shell in ${worktree.branch}`}
-          variant="plain"
-          busy={opening}
-          disabled={!online || worktree.status !== "ready"}
-          accessibilityHint="Opens a shell on the desktop"
-          onPress={() => onOpenShell(worktree)}
-        />
-      </View>
-      {agents.map((agent) => {
-        const provider = providerName(agent.thread.provider, snapshot.projection?.providers);
-        return (
-          <SwipeRow
-            key={agent.thread.threadId}
-            actions={online ? actions.agentActions(agent.thread, agent.name, provider) : []}
-          >
-            <AgentItem
-              agent={agent}
-              {...(online ? { onLongPress: () => actions.openAgentMenu(agent.thread, agent.name, provider) } : {})}
-            />
-          </SwipeRow>
-        );
-      })}
-      {shells.map((shell) => {
-        const status = terminalStatus(shell);
-        return (
-          <SwipeRow key={shell.terminalId} actions={online ? actions.shellActions(shell) : []}>
-            <Row
-              leading={<Icon name="terminal" size={20} color={palette.text} />}
-              title={shell.title || "Shell"}
-              subtitle="Shell"
-              trailing={<StatusText label={status.label} tone={status.tone} />}
-              accessibilityLabel={`${shell.title || "Shell"}, shell, ${status.label}`}
-              accessibilityHint="Opens the terminal. Hold for more."
-              onPress={() => navigation.push({ name: "terminal", terminalId: shell.terminalId })}
-              {...(online ? { onLongPress: () => actions.openShellMenu(shell) } : {})}
-            />
-          </SwipeRow>
-        );
-      })}
-    </Section>
+    <View style={local.branchLine}>
+      <Icon name="branch" size={13} color={palette.dim} />
+      <Text style={[local.branch, { color: palette.muted }]} numberOfLines={1}>
+        {branch}
+      </Text>
+      {trailing}
+    </View>
   );
 }
 
-function AgentItem({ agent, onLongPress }: { agent: AgentRow; onLongPress?: () => void }) {
+/**
+ * A chat as its own header reads: the agent's mark and the chat's name, the status while it starts, works, waits or
+ * failed, and one "..." menu; under the name, the branch and its pull request.
+ */
+function AgentItem({
+  agent,
+  worktree,
+  online,
+  provider,
+  actions,
+}: {
+  agent: AgentRow;
+  worktree: WorktreeProjection;
+  online: boolean;
+  provider: string;
+  actions: ListActions;
+}) {
   const navigation = useNavigation();
   const palette = usePalette();
-  const detail = agent.thread.errorMessage ?? agent.preview ?? "No messages yet";
+  const [, setError] = useState<string>();
+  const tools = useAgentTools(agent.thread.threadId, setError);
+  const pullRequest = useWorktreePullRequest(worktree.worktreeId, online);
+  const compact = usePrefs().prefs.compactList;
+  const openMenu = () => actions.openAgentMenu(agent.thread, agent.name, provider, tools);
+  // As in the sidebar, a ready agent shows no status: only the states that ask for a look do.
+  const showStatus = agent.status.tone !== "green" && agent.status.tone !== "neutral";
   return (
-    <Row
-      leading={<ProviderMark provider={agent.thread.provider} size={20} color={palette.text} />}
-      title={agent.name}
-      detail={detail}
-      trailing={<StatusText label={agent.status.label} tone={agent.status.tone} />}
-      accessibilityLabel={`${agent.name}, ${agent.status.label}, ${detail}`}
-      accessibilityHint="Opens the conversation. Hold for more."
+    <Tappable
+      accessibilityRole="button"
+      accessibilityLabel={[
+        agent.name,
+        agent.status.label,
+        worktree.branch,
+        pullRequest ? `pull request ${pullRequest.number}` : undefined,
+      ]
+        .filter(Boolean)
+        .join(", ")}
+      accessibilityHint="Opens the chat. Hold for more."
       onPress={() => navigation.push({ name: "agent", threadId: agent.thread.threadId })}
-      onLongPress={onLongPress}
-    />
+      {...(online ? { onLongPress: openMenu, delayLongPress: 400 } : {})}
+      focusRadius={0}
+      style={({ pressed }) => [local.row, { backgroundColor: pressed ? palette.raised : "transparent" }]}
+    >
+      <View style={local.mark}>
+        <ProviderMark provider={agent.thread.provider} size={20} color={palette.text} />
+      </View>
+      <View style={local.text}>
+        <View style={local.titleLine}>
+          <Text style={[local.title, { color: palette.text }]} numberOfLines={1}>
+            {agent.name}
+          </Text>
+          {showStatus ? <StatusText label={agent.status.label} tone={agent.status.tone} /> : null}
+        </View>
+        {compact ? null : (
+          <BranchLine
+            branch={worktree.branch}
+            trailing={pullRequest ? <PullBadge pullRequest={pullRequest} /> : null}
+          />
+        )}
+      </View>
+      {online || tools.length > 0 ? (
+        <IconButton icon="more" label={`More for ${agent.name}`} variant="plain" onPress={openMenu} />
+      ) : null}
+    </Tappable>
+  );
+}
+
+/** A shell row: its name and state, the branch it runs in, and a "..." menu so Stop is in reach without a swipe. */
+function ShellItem({
+  shell,
+  worktree,
+  online,
+  actions,
+}: {
+  shell: TerminalProjection;
+  worktree: WorktreeProjection;
+  online: boolean;
+  actions: ListActions;
+}) {
+  const navigation = useNavigation();
+  const palette = usePalette();
+  const status = terminalStatus(shell);
+  const name = shell.title || "Shell";
+  return (
+    <Tappable
+      accessibilityRole="button"
+      accessibilityLabel={`${name}, shell, ${status.label}, ${worktree.branch}`}
+      accessibilityHint="Opens the terminal. Hold for more."
+      onPress={() => navigation.push({ name: "terminal", terminalId: shell.terminalId })}
+      {...(online ? { onLongPress: () => actions.openShellMenu(shell), delayLongPress: 400 } : {})}
+      focusRadius={0}
+      style={({ pressed }) => [local.row, { backgroundColor: pressed ? palette.raised : "transparent" }]}
+    >
+      <View style={local.mark}>
+        <Icon name="terminal" size={20} color={palette.text} />
+      </View>
+      <View style={local.text}>
+        <View style={local.titleLine}>
+          <Text style={[local.title, { color: palette.text }]} numberOfLines={1}>
+            {name}
+          </Text>
+          <StatusText label={status.label} tone={status.tone} />
+        </View>
+        <BranchLine branch={worktree.branch} />
+      </View>
+      {online ? (
+        <IconButton
+          icon="more"
+          label={`More for ${name}`}
+          variant="plain"
+          accessibilityHint="Stop or close the shell"
+          onPress={() => actions.openShellMenu(shell)}
+        />
+      ) : null}
+    </Tappable>
   );
 }
 
@@ -333,25 +388,28 @@ const local = StyleSheet.create({
   screen: { flex: 1 },
   content: { paddingHorizontal: space.lg, paddingTop: space.sm, gap: space.xl },
   project: { gap: space.sm },
-  projectHead: { flexDirection: "row", alignItems: "center", gap: space.sm, paddingLeft: space.xs },
-  projectName: { flex: 1, ...type.footnote, fontWeight: "600" },
-  projectAction: {
-    minHeight: TAP,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: space.xs,
-    paddingHorizontal: space.md,
-    borderRadius: TAP / 2,
-  },
-  projectActionLabel: { ...type.footnote, fontWeight: "600" },
-  branchRow: {
+  projectHead: {
     flexDirection: "row",
     alignItems: "center",
     gap: space.sm,
+    minHeight: TAP,
+    paddingHorizontal: space.xs,
+  },
+  projectName: { flex: 1, ...type.footnote, fontWeight: "600" },
+  waitDot: { width: 8, height: 8, borderRadius: 4 },
+  row: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.md,
+    minHeight: 64,
     paddingLeft: space.lg,
     paddingRight: space.xs,
-    minHeight: TAP + space.xs,
+    paddingVertical: space.sm,
   },
-  branch: { flex: 1, ...type.meta, fontFamily: mono },
-  note: { ...type.meta, paddingHorizontal: space.xs },
+  mark: { width: 24, alignItems: "center" },
+  text: { flex: 1, minWidth: 0, gap: 3 },
+  titleLine: { flexDirection: "row", alignItems: "center", gap: space.sm },
+  title: { ...type.body, fontWeight: "500", flexShrink: 1 },
+  branchLine: { flexDirection: "row", alignItems: "center", gap: 5, minHeight: 22 },
+  branch: { flex: 1, fontFamily: mono, ...type.caption },
 });

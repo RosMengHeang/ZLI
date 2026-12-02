@@ -66,9 +66,9 @@ appId: dev.zli.remote
 - extendedWaitUntil:
     visible: "Needs you"
     timeout: 30000
-- tapOn: "New agent"
+- tapOn: "New chat"
 - extendedWaitUntil:
-    visible: "Where it works"
+    visible: "What should we build in"
     timeout: 15000
 - waitForAnimationToEnd
 - takeScreenshot: start-${THEME}
@@ -91,14 +91,39 @@ appId: dev.zli.remote
 - extendedWaitUntil:
     visible: "Needs you"
     timeout: 30000
+- tapOn: "Buddies"
+- extendedWaitUntil:
+    visible: "Nova"
+    timeout: 15000
+- waitForAnimationToEnd
+- takeScreenshot: buddies-${THEME}
+
+- tapOn: "PRs"
+- extendedWaitUntil:
+    visible: "Stop the login form.*"
+    timeout: 15000
+- waitForAnimationToEnd
+- takeScreenshot: pulls-${THEME}
+- tapOn: "Stop the login form.*"
+- extendedWaitUntil:
+    visible: "Summary"
+    timeout: 15000
+- waitForAnimationToEnd
+- takeScreenshot: pull-${THEME}
+- tapOn: "Back"
+
 - tapOn: "Settings"
 - extendedWaitUntil:
-    visible: "Paired desktop"
+    visible: "Appearance"
     timeout: 15000
 - waitForAnimationToEnd
 - takeScreenshot: settings-${THEME}
 
 # Forgetting the demo desktop only lasts until the next launch.
+- tapOn: "Studio.*"
+- extendedWaitUntil:
+    visible: "Paired desktop"
+    timeout: 15000
 - tapOn: "Forget Studio"
 - tapOn: "Forget"
 - extendedWaitUntil:

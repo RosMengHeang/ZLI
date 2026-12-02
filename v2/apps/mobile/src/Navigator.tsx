@@ -2,20 +2,31 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { BackHandler, View } from "react-native";
 
 import { useLink, useLinkSnapshot } from "./LinkContext.js";
-import { type Navigation, NavigationContext, type Route } from "./navigation.js";
+import { isTab, type Navigation, NavigationContext, type Route, type TabName } from "./navigation.js";
 import { askForNotificationsOnce, useAgentAlerts, useNotificationTaps } from "./notifications.js";
 import { AgentScreen } from "./screens/AgentScreen.js";
+import { BuddiesScreen } from "./screens/BuddiesScreen.js";
+import { BuddyChatScreen } from "./screens/BuddyChatScreen.js";
+import { BuddyProfileScreen } from "./screens/BuddyProfileScreen.js";
+import { GroupChatScreen } from "./screens/GroupChatScreen.js";
+import { NewBuddyScreen } from "./screens/NewBuddyScreen.js";
+import { NewGroupScreen } from "./screens/NewGroupScreen.js";
 import { ChangesScreen } from "./screens/ChangesScreen.js";
 import { DiffScreen } from "./screens/DiffScreen.js";
 import { HomeScreen } from "./screens/HomeScreen.js";
+import { PullRequestsScreen } from "./screens/PullRequestsScreen.js";
+import { PullRequestScreen } from "./screens/PullRequestScreen.js";
+import { SettingsPageScreen } from "./screens/SettingsPages.js";
 import { SettingsScreen } from "./screens/SettingsScreen.js";
-import { StartAgentScreen } from "./screens/StartAgentScreen.js";
+import { NewChatScreen } from "./screens/NewChatScreen.js";
+import { TabLayout } from "./screens/TabBar.js";
 import { TerminalScreen } from "./screens/TerminalScreen.js";
+import { UsageScreen } from "./screens/UsageScreen.js";
 import { usePalette } from "./theme.js";
 import { EmptyState, Header } from "./ui/components.js";
 import { useLiveStatus } from "./useLiveStatus.js";
 
-/** A screen stack. The app has seven screens, which does not justify a navigation library. */
+/** A screen stack under a bottom bar of four tabs. A handful of screens does not justify a navigation library. */
 export function Navigator({ onForget }: { onForget: (notice?: string) => Promise<void> }) {
   const [stack, setStack] = useState<Route[]>([{ name: "home" }]);
   const link = useLink();
@@ -27,6 +38,7 @@ export function Navigator({ onForget }: { onForget: (notice?: string) => Promise
       push: (route) => setStack((current) => [...current, route]),
       replace: (route) => setStack((current) => [...current.slice(0, -1), route]),
       back: () => setStack((current) => (current.length > 1 ? current.slice(0, -1) : current)),
+      tab: (name) => setStack([{ name }]),
     }),
     [],
   );
@@ -76,9 +88,18 @@ export function Navigator({ onForget }: { onForget: (notice?: string) => Promise
   }
 
   const route = stack[stack.length - 1] ?? { name: "home" };
+  const atRoot = stack.length === 1 && isTab(route);
   return (
     <NavigationContext.Provider value={navigation}>
-      <Screen route={route} onForget={onForget} />
+      {atRoot ? (
+        <View style={{ flex: 1, backgroundColor: palette.canvas }}>
+          <TabLayout current={route.name as TabName}>
+            <Screen route={route} onForget={onForget} />
+          </TabLayout>
+        </View>
+      ) : (
+        <Screen route={route} onForget={onForget} />
+      )}
     </NavigationContext.Provider>
   );
 }
@@ -90,14 +111,46 @@ function Screen({ route, onForget }: { route: Route; onForget: () => Promise<voi
     case "agent":
       return <AgentScreen key={route.threadId} threadId={route.threadId} />;
     case "start":
-      return <StartAgentScreen {...(route.projectId ? { projectId: route.projectId } : {})} />;
+      return <NewChatScreen {...(route.projectId ? { projectId: route.projectId } : {})} />;
     case "terminal":
-      return <TerminalScreen key={route.terminalId} terminalId={route.terminalId} />;
+      return (
+        <TerminalScreen
+          key={route.terminalId}
+          terminalId={route.terminalId}
+          {...(route.threadId ? { threadId: route.threadId } : {})}
+        />
+      );
     case "changes":
-      return <ChangesScreen key={route.worktreeId} worktreeId={route.worktreeId} />;
+      return (
+        <ChangesScreen
+          key={route.worktreeId}
+          worktreeId={route.worktreeId}
+          {...(route.threadId ? { threadId: route.threadId } : {})}
+        />
+      );
     case "diff":
       return <DiffScreen key={`${route.worktreeId}:${route.path}`} worktreeId={route.worktreeId} path={route.path} />;
     case "settings":
-      return <SettingsScreen onForget={onForget} />;
+      return <SettingsScreen />;
+    case "settingsPage":
+      return <SettingsPageScreen page={route.page} onForget={onForget} />;
+    case "buddies":
+      return <BuddiesScreen />;
+    case "buddy":
+      return <BuddyChatScreen key={route.buddyId} buddyId={route.buddyId} />;
+    case "buddyProfile":
+      return <BuddyProfileScreen key={route.buddyId} buddyId={route.buddyId} />;
+    case "buddyNew":
+      return <NewBuddyScreen />;
+    case "group":
+      return <GroupChatScreen key={route.groupId} groupId={route.groupId} />;
+    case "groupNew":
+      return <NewGroupScreen />;
+    case "pulls":
+      return <PullRequestsScreen />;
+    case "pull":
+      return <PullRequestScreen key={route.worktreeId} worktreeId={route.worktreeId} />;
+    case "usage":
+      return <UsageScreen />;
   }
 }
