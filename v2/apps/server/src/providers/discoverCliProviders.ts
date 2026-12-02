@@ -27,6 +27,7 @@ const LISTED = [
   { provider: "qwen", displayName: "Qwen Code", binary: "qwen" },
   { provider: "goose", displayName: "Goose", binary: "goose" },
   { provider: "grok", displayName: "Grok", binary: "grok" },
+  { provider: "devin", displayName: "Devin", binary: "devin" },
 ] as const satisfies ReadonlyArray<{ provider: ListedProviderKind; displayName: string; binary: string }>;
 
 /** CLIs distributed through npm or bun, whose global shims land outside PATH on some machines. */

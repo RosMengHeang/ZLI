@@ -121,6 +121,7 @@ const FALLBACK_NAMES: Record<string, string> = {
   qwen: "Qwen Code",
   goose: "Goose",
   grok: "Grok",
+  devin: "Devin",
 };
 
 function agentName(provider: string, providers: AlertProjection["providers"]): string {

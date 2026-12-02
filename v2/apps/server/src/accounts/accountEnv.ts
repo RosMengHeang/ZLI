@@ -33,7 +33,8 @@ export const SIGN_IN_EXTRA_ENV: Partial<Record<ListedProviderKind, Readonly<Reco
 
 /**
  * The variable each CLI reads an API key from. Codex has none for its app server and TUI (CODEX_API_KEY
- * is for `codex exec` only), so a Codex key goes into auth.json in a private CODEX_HOME instead.
+ * is for `codex exec` only), so a Codex key goes into auth.json in a private CODEX_HOME instead. Devin
+ * WINDSURF_API_KEY: docs.devin.ai/cli/reference/commands (devin acp).
  */
 export const API_KEY_ENV: Partial<Record<ListedProviderKind, string>> = {
   "claude-code": "ANTHROPIC_API_KEY",
@@ -42,6 +43,7 @@ export const API_KEY_ENV: Partial<Record<ListedProviderKind, string>> = {
   gemini: "GEMINI_API_KEY",
   copilot: "COPILOT_GITHUB_TOKEN",
   grok: "XAI_API_KEY",
+  devin: "WINDSURF_API_KEY",
 };
 
 /**

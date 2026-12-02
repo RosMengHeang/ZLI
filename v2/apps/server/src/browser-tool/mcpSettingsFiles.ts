@@ -9,7 +9,7 @@ import { isHttpSpec, isPlainObject, type McpServerSpec, writeFileAtomic } from "
 export type SettingsFileProvider = Extract<ListedProviderKind, "cursor-agent" | "droid" | "kimi" | "gemini" | "qwen">;
 
 /** Agents that read MCP servers from a project file ZLI can write in the worktree. */
-export type ProjectFileProvider = SettingsFileProvider | "grok";
+export type ProjectFileProvider = SettingsFileProvider | "grok" | "devin";
 
 /**
  * The project-level MCP file each of these CLIs reads from the folder it starts in, relative to that folder:
@@ -20,6 +20,7 @@ export type ProjectFileProvider = SettingsFileProvider | "grok";
  * - Qwen Code: https://qwenlm.github.io/qwen-code-docs/en/users/features/mcp/
  * - Grok Build: user guide 07-mcp-servers.md, shipped in ~/.grok/docs. Grok starts the servers in this
  *   file only in a trusted folder; see agentFolderTrust.
+ * - Devin: `devin mcp add -s project` writes .devin/mcp_config.json (docs.devin.ai/cli/reference/commands).
  */
 export const PROJECT_MCP_FILES: Readonly<Record<ProjectFileProvider, string>> = {
   "cursor-agent": ".cursor/mcp.json",
@@ -28,6 +29,7 @@ export const PROJECT_MCP_FILES: Readonly<Record<ProjectFileProvider, string>> = 
   gemini: ".gemini/settings.json",
   qwen: ".qwen/settings.json",
   grok: ".grok/config.toml",
+  devin: ".devin/mcp_config.json",
 };
 
 export function projectMcpFile(provider: ListedProviderKind): string | undefined {
@@ -37,7 +39,8 @@ export function projectMcpFile(provider: ListedProviderKind): string | undefined
 /** A whole project MCP file holding `specs`, in the provider's format. */
 export function projectMcpFileContents(provider: ProjectFileProvider, specs: readonly McpServerSpec[]): string {
   if (provider === "grok") return grokConfigToml(specs);
-  const mcpServers = Object.fromEntries(specs.map((spec) => [spec.name, mcpSettingsEntry(provider, spec)]));
+  const entry = provider === "devin" ? devinMcpEntry : (spec: McpServerSpec) => mcpSettingsEntry(provider, spec);
+  const mcpServers = Object.fromEntries(specs.map((spec) => [spec.name, entry(spec)]));
   return `${JSON.stringify({ mcpServers }, null, 2)}\n`;
 }
 
@@ -117,6 +120,15 @@ export function mcpSettingsEntry(provider: SettingsFileProvider, spec: McpServer
   }
   const stdio = { command: spec.command, args: [...spec.args], env: { ...spec.env } };
   return provider === "droid" ? { type: "stdio", ...stdio } : stdio;
+}
+
+/** One server as `devin mcp add` writes it: the transport is always named. */
+function devinMcpEntry(spec: McpServerSpec): Record<string, unknown> {
+  if (isHttpSpec(spec)) {
+    const headers = Object.keys(spec.headers).length > 0 ? { headers: { ...spec.headers } } : {};
+    return { url: spec.url, transport: "http", ...headers };
+  }
+  return { command: spec.command, args: [...spec.args], env: { ...spec.env }, transport: "stdio" };
 }
 
 /**

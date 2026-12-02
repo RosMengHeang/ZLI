@@ -146,6 +146,16 @@ export const ACP_PROVIDERS: ReadonlyArray<Omit<AcpProviderConfig, "resolveComman
     authHint: "Sign in to Grok in a terminal first (run `grok login`).",
     compaction: { command: "/compact", instructions: false },
   },
+  {
+    provider: "devin",
+    displayName: "Devin",
+    acpArgs: ["acp"],
+    authHint: "Sign in to Devin in a terminal first (run `devin auth login`).",
+    compaction: { command: "/compact", instructions: false },
+    // devin acp starts in accept-edits, where edits never ask, and ignores DEVIN_PERMISSION_MODE. Plan mode
+    // makes no changes; full access stays in accept-edits so ZLI still answers commands rather than Devin's bypass.
+    sessionModes: { "read-only": "plan", supervised: "accept-edits", "full-access": "accept-edits" },
+  },
 ];
 
 export async function resolveAcpCommand(
