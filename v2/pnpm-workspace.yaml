@@ -5,3 +5,19 @@ packages:
 onlyBuiltDependencies:
   - electron
   - node-pty
+
+# node-tar advisories fixed only in tar 8, a rewrite that drops the stream API. Its only users here are
+# electron-builder (app-builder-lib) and node-gyp, build-time tools that still require tar ^7.5.7 to unpack
+# the Electron and Node header downloads while packaging; nothing ships with tar. Remove these once both
+# move to tar 8.
+auditConfig:
+  ignoreGhsas:
+    - GHSA-25mm-r35j-6hgm
+    - GHSA-mhqm-9wj8-w7r4
+    - GHSA-jmj2-9c5q-vw73
+    - GHSA-hqgx-p3r3-2cfg
+    - GHSA-gvrf-jx37-rjv5
+    - GHSA-6wwr-g865-f46r
+    - GHSA-4pf9-5fpx-xmr6
+    - GHSA-3wwj-8j6r-q339
+    - GHSA-98v3-7xjr-fg83
