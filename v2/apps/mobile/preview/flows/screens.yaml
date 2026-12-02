@@ -97,8 +97,9 @@ appId: dev.zli.remote
     visible: "Needs you"
     timeout: 30000
 - tapOn: "Buddies"
+# iOS reads a tappable row as one element named by its whole label, so these match its start.
 - extendedWaitUntil:
-    visible: "Nova"
+    visible: "Nova.*"
     timeout: 15000
 - waitForAnimationToEnd
 - takeScreenshot: buddies-${THEME}
@@ -119,7 +120,7 @@ appId: dev.zli.remote
 
 - tapOn: "Settings"
 - extendedWaitUntil:
-    visible: "Appearance"
+    visible: "Appearance.*"
     timeout: 15000
 - waitForAnimationToEnd
 - takeScreenshot: settings-${THEME}
