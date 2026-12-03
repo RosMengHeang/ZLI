@@ -15,6 +15,7 @@ export const ProviderKind = z.enum([
   "qwen",
   "goose",
   "grok",
+  "devin",
 ]);
 export type ProviderKind = z.infer<typeof ProviderKind>;
 

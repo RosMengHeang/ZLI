@@ -29,6 +29,7 @@ const DISPLAY_NAMES: Record<ListedProviderKind, string> = {
   qwen: "Qwen Code",
   goose: "Goose",
   grok: "Grok",
+  devin: "Devin",
 };
 
 /** Agent TUIs probe these to pick their color depth; ConPTY does not set them. */
@@ -120,6 +121,14 @@ export function buildAgentArgs(agent: TerminalAgentLaunch): string[] {
         ...(readOnly ? ["--permission-mode", "plan"] : []),
         ...(model ? ["--model", model] : []),
       ];
+    case "devin":
+      // Devin has no read-only permission mode (plan is a slash command), so read only keeps its normal mode,
+      // which asks before every write.
+      return [
+        ...(fullAccess ? ["--permission-mode", "dangerous"] : []),
+        ...(mode === "supervised" ? ["--permission-mode", "accept-edits"] : []),
+        ...(model ? ["--model", model] : []),
+      ];
   }
 }
 
@@ -171,6 +180,7 @@ export function mcpLaunchArgs(
     case "kimi":
     case "qwen":
     case "grok":
+    case "devin":
       return [];
   }
 }

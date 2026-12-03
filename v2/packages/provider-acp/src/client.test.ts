@@ -775,6 +775,71 @@ describe("AcpClient agent requests", () => {
     expect(agent.responseTo(202)?.result).toEqual({ outcome: { outcome: "cancelled" } });
   });
 
+  it("never offers or picks Devin's plan_bypass when a plan is accepted", async () => {
+    // Devin's plan exit, as recorded: bypass first, both allow_once.
+    const planExit = (id: number) => ({
+      jsonrpc: "2.0",
+      id,
+      method: "session/request_permission",
+      params: {
+        sessionId: "s1",
+        toolCall: { toolCallId: "plan-1", title: "Exit plan mode" },
+        options: [
+          { optionId: "plan_bypass", name: "Implement and bypass permissions", kind: "allow_once" },
+          { optionId: "plan_accept_edits", name: "Implement, accepting edits", kind: "allow_once" },
+          { optionId: "plan_reject", name: "Keep planning", kind: "reject_once" },
+        ],
+      },
+    });
+    const { client, agent, events } = await harness(new FakeAgent(), { permissionMode: "supervised" });
+    await client.sendTurn({ text: "go" });
+    agent.send(planExit(600));
+    const request = events.find((event) => event.type === "approval.requested");
+    expect(request?.type === "approval.requested" && JSON.stringify(request.payload)).not.toContain("plan_bypass");
+    await client.respondToPermission(request?.type === "approval.requested" ? request.requestId : "", { allow: true });
+    expect(agent.responseTo(600)?.result).toEqual({ outcome: { outcome: "selected", optionId: "plan_accept_edits" } });
+    agent.finishPrompt();
+    await tick();
+
+    await client.sendTurn({ text: "again", permissionMode: "full-access" });
+    agent.send(planExit(601));
+    expect(agent.responseTo(601)?.result).toEqual({ outcome: { outcome: "selected", optionId: "plan_accept_edits" } });
+  });
+
+  it("switches the agent's session mode to match each turn's permission mode", async () => {
+    const mode = (current: string) => ({
+      id: "mode",
+      category: "mode",
+      type: "select",
+      currentValue: current,
+      options: [{ value: "accept-edits" }, { value: "plan" }, { value: "bypass" }],
+    });
+    const agent = new FakeAgent({ protocolVersion: 1 }, { sessionId: "s1", configOptions: [mode("accept-edits")] });
+    agent.handlers.set("session/set_config_option", (params) => ({ configOptions: [mode(String(params.value))] }));
+    const { client } = await harness(agent, {
+      permissionMode: "supervised",
+      sessionModes: { "read-only": "plan", supervised: "accept-edits", "full-access": "accept-edits" },
+    });
+    await client.sendTurn({ text: "go" });
+    expect(agent.requests("session/set_config_option")).toHaveLength(0);
+    agent.finishPrompt();
+    await tick();
+
+    await client.sendTurn({ text: "look only", permissionMode: "read-only" });
+    expect(agent.requests("session/set_config_option").map((request) => request.params)).toEqual([
+      { sessionId: "s1", configId: "mode", value: "plan" },
+    ]);
+    agent.finishPrompt();
+    await tick();
+
+    await client.sendTurn({ text: "go ahead", permissionMode: "full-access" });
+    expect(agent.requests("session/set_config_option").at(-1)?.params).toEqual({
+      sessionId: "s1",
+      configId: "mode",
+      value: "accept-edits",
+    });
+  });
+
   it("takes a new permission mode with a turn and keeps it for the turns after", async () => {
     const { client, agent, events } = await harness();
     await client.sendTurn({ text: "go", permissionMode: "supervised" });

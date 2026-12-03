@@ -25,6 +25,7 @@ describe("buildAgentArgs", () => {
     expect(buildAgentArgs({ provider: "qwen" })).toEqual(["--approval-mode", "yolo"]);
     expect(buildAgentArgs({ provider: "goose" })).toEqual(["session"]);
     expect(buildAgentArgs({ provider: "grok" })).toEqual(["--always-approve"]);
+    expect(buildAgentArgs({ provider: "devin" })).toEqual(["--permission-mode", "dangerous"]);
   });
 
   it("drops permission bypass flags in supervised mode", () => {
@@ -40,6 +41,12 @@ describe("buildAgentArgs", () => {
     }
     expect(buildAgentArgs({ provider: "qwen", permissionMode: "supervised" })).toEqual(["--approval-mode", "default"]);
     expect(buildAgentArgs({ provider: "goose", permissionMode: "supervised" })).toEqual(["session"]);
+    expect(buildAgentArgs({ provider: "devin", permissionMode: "supervised", model: "swe-2-high" })).toEqual([
+      "--permission-mode",
+      "accept-edits",
+      "--model",
+      "swe-2-high",
+    ]);
   });
 
   it("uses each CLI's plan or read-only mode in read-only mode", () => {
@@ -56,6 +63,7 @@ describe("buildAgentArgs", () => {
     expect(readOnly("copilot")).toEqual([]);
     expect(readOnly("goose")).toEqual(["session"]);
     expect(readOnly("grok")).toEqual(["--permission-mode", "plan"]);
+    expect(readOnly("devin")).toEqual([]);
   });
 
   it("sets Goose's mode through GOOSE_MODE, since goose session has no flag for it", () => {
@@ -191,7 +199,7 @@ describe("mcpLaunchArgs", () => {
   });
 
   it("adds nothing for CLIs that read a project file or the environment, or when the config file is missing", () => {
-    for (const provider of ["droid", "opencode", "gemini", "kimi", "qwen", "grok"] as const) {
+    for (const provider of ["droid", "opencode", "gemini", "kimi", "qwen", "grok", "devin"] as const) {
       expect(mcpLaunchArgs(provider, { specs, worktreeFile: true })).toEqual([]);
     }
     expect(mcpLaunchArgs("claude-code", { specs })).toEqual([]);
@@ -200,7 +208,7 @@ describe("mcpLaunchArgs", () => {
     expect(mcpLaunchArgs("cursor-agent", { specs: [], worktreeFile: true })).toEqual([]);
   });
 
-  it.each(["cursor-agent", "droid", "kimi", "gemini", "qwen", "grok"] as const)(
+  it.each(["cursor-agent", "droid", "kimi", "gemini", "qwen", "grok", "devin"] as const)(
     "writes %s's servers into its project MCP file in the worktree",
     async (provider) => {
       const written: unknown[] = [];

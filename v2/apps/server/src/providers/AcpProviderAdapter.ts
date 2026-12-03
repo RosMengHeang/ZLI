@@ -5,7 +5,13 @@ import {
   ReasoningEffort,
   type ThreadId,
 } from "@zli-v2/contracts";
-import { AcpClient, AcpProviderError, type AcpProviderEvent, type AcpToolUpdate } from "@zli-v2/provider-acp";
+import {
+  AcpClient,
+  AcpProviderError,
+  type AcpProviderEvent,
+  type AcpSessionModes,
+  type AcpToolUpdate,
+} from "@zli-v2/provider-acp";
 
 import {
   acpMcpServer,
@@ -50,6 +56,8 @@ export type AcpProviderConfig = {
   metroEnv?: MetroEnvSource;
   /** The agent's own compact command, which ZLI sends as an ordinary prompt. Missing: no native compaction. */
   compaction?: AcpCompaction;
+  /** The agent's own session mode for each permission mode, for agents whose default mode edits without asking. */
+  sessionModes?: AcpSessionModes;
 };
 
 /**
@@ -122,11 +130,16 @@ export class AcpProviderAdapter implements ProviderAdapter {
         return AcpClient.start({
           ...input,
           command: await config.resolveCommand(),
-          args: [...config.acpArgs, ...(trust?.args ?? [])],
+          // Devin's trust flag is global and `devin acp` rejects it after the subcommand.
+          args:
+            config.provider === "devin"
+              ? [...(trust?.args ?? []), ...config.acpArgs]
+              : [...config.acpArgs, ...(trust?.args ?? [])],
           displayName: config.displayName,
           authHint: config.authHint,
           ...(config.approveTool ? { approveTool: config.approveTool } : {}),
           ...(config.privateDir ? { privateDir: config.privateDir } : {}),
+          ...(config.sessionModes ? { sessionModes: config.sessionModes } : {}),
           ...(Object.keys(env).length > 0 ? { env } : {}),
           ...(specs.length > 0 ? { mcpServers: specs.map(acpMcpServer) } : {}),
         });

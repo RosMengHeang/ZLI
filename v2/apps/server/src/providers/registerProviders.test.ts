@@ -36,6 +36,7 @@ describe("createProviderRegistry", () => {
       "qwen",
       "goose",
       "grok",
+      "devin",
     ]);
     const acp = {
       exactResume: false,
@@ -47,7 +48,7 @@ describe("createProviderRegistry", () => {
     };
     // Native compaction where Orca drives the agent's own command; Gemini keeps ZLI's summary way.
     expect(registry.get("gemini")?.capabilities).toEqual(acp);
-    for (const provider of ["opencode", "goose", "grok"] as const) {
+    for (const provider of ["opencode", "goose", "grok", "devin"] as const) {
       expect(registry.get(provider)?.capabilities).toEqual({ ...acp, compaction: "native" });
     }
     for (const provider of ["copilot", "kimi", "qwen"] as const) {

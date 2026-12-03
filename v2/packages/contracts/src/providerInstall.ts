@@ -25,6 +25,10 @@ const INSTALL_COMMANDS: Partial<Record<ListedProviderKind, Record<InstallPlatfor
   opencode: { windows: "npm install -g opencode-ai", posix: "npm install -g opencode-ai" },
   qwen: { windows: "npm install -g @qwen-code/qwen-code", posix: "npm install -g @qwen-code/qwen-code" },
   grok: { windows: "irm https://x.ai/cli/install.ps1 | iex", posix: "curl -fsSL https://x.ai/cli/install.sh | bash" },
+  devin: {
+    windows: "irm https://static.devin.ai/cli/setup.ps1 | iex",
+    posix: "curl -fsSL https://cli.devin.ai/install.sh | bash",
+  },
 };
 
 const INSTALL_PAGES: Partial<Record<ListedProviderKind, string>> = {

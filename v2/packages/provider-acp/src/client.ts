@@ -63,6 +63,8 @@ export type AcpProviderEvent =
 export type AcpTurnResult = { providerTurnId: string };
 export type AcpTranscriptTurn = { providerTurnId: string; text: string; status: string; sessionId: string };
 export type AcpImageAttachment = { mimeType: string; path: string };
+/** An agent's session mode id for each permission mode, set through its "mode" config option. */
+export type AcpSessionModes = Readonly<Record<AcpPermissionMode, string>>;
 export type AcpPermissionAnswer = { allow: boolean; optionId?: string };
 
 export type AcpChild = {
@@ -124,6 +126,8 @@ export type AcpClientOptions = {
   authHint?: string;
   env?: NodeJS.ProcessEnv;
   permissionMode?: AcpPermissionMode;
+  /** Agents whose default mode edits without asking are switched to the mode matching the permission mode. */
+  sessionModes?: AcpSessionModes;
   /** Model selected at session start and kept for turns that do not name one. */
   model?: string;
   /** MCP servers the agent connects to for this session only. */
@@ -197,6 +201,7 @@ export class AcpClient {
   /** True while session/load runs, when the agent replays the old conversation as session updates. */
   private loading = false;
   private closed = false;
+  private sessionModes: AcpSessionModes | undefined;
 
   private constructor(
     private readonly connection: AcpConnection,
@@ -246,6 +251,7 @@ export class AcpClient {
     );
     if (options.approveTool) client.approveTool = options.approveTool;
     if (options.privateDir) client.privateDir = options.privateDir;
+    if (options.sessionModes) client.sessionModes = options.sessionModes;
     try {
       await client.handshake(
         options.model?.trim() || undefined,
@@ -315,6 +321,7 @@ export class AcpClient {
       const model = input.model?.trim();
       if (model) await this.applyModel(model);
       await this.applyThoughtLevel(input.reasoningEffort?.trim() || this.defaultThoughtLevel);
+      await this.applySessionMode();
       prompt = [{ type: "text", text: input.text }, ...(await this.imageBlocks(input.attachments ?? []))];
       this.assertOpen();
     } catch (error) {
@@ -489,6 +496,31 @@ export class AcpClient {
     }
   }
 
+  /** Puts the agent in the mode for the permission mode, before the turn, so its own edits ask when they should. */
+  private async applySessionMode(): Promise<void> {
+    const mode = this.sessionModes?.[this.permissionMode];
+    const option = this.configOptions.find((entry) => entry.category === "mode");
+    if (!mode || !option || option.currentValue === mode || !selectOptionValues(option).includes(mode)) return;
+    try {
+      const result = await this.connection.request(
+        "session/set_config_option",
+        { sessionId: this.sessionId, configId: option.id, value: mode },
+        this.timeoutMs,
+      );
+      const updated = parseConfigOptions(asRecord(result)?.configOptions);
+      if (updated.length > 0) this.configOptions = updated;
+      else option.currentValue = mode;
+    } catch (error) {
+      throw new AcpProviderError(
+        "request_failed",
+        `${this.displayName} could not switch to ${mode} mode: ${errorDetail(error)}`,
+        {
+          cause: error,
+        },
+      );
+    }
+  }
+
   private thoughtLevelOption(): SessionConfigOption | undefined {
     return this.configOptions.find((option) => option.category === "thought_level");
   }
@@ -650,7 +682,9 @@ export class AcpClient {
       this.connection.respond(id, permissionOutcome(undefined));
       return;
     }
-    const { options } = parsed.data;
+    // Devin offers "implement plan and bypass permissions" as an allow_once option, listed first, on plan exit.
+    // Picking it would lift every later approval, so it is never offered or chosen.
+    const options = parsed.data.options.filter((option) => option.optionId !== "plan_bypass");
     // ZLI's own tools report back to ZLI and never ask; the title may only have come with the earlier tool call.
     const toolCallId = parsed.data.toolCall?.toolCallId;
     const toolTitle =

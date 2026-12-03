@@ -45,6 +45,7 @@ describe("skills contracts", () => {
       "opencode",
       "goose",
       "grok",
+      "devin",
     ]);
   });
 });

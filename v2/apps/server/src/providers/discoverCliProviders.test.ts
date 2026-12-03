@@ -31,6 +31,7 @@ const ACP_CLIS = [
   ["qwen", "Qwen Code"],
   ["goose", "Goose"],
   ["grok", "Grok"],
+  ["devin", "Devin"],
 ] as const;
 
 const acpMissing = ACP_CLIS.map(([provider, displayName]) => ({
@@ -124,7 +125,7 @@ describe("discoverCliProviders", () => {
       }),
     );
 
-    expect(discovery.map((entry) => entry.status)).toEqual(Array(11).fill("missing"));
+    expect(discovery.map((entry) => entry.status)).toEqual(Array(12).fill("missing"));
     expect(discovery.map((entry) => ("reason" in entry ? entry.reason : ""))).toEqual([
       expect.stringContaining("Codex CLI was not found on PATH or in known install locations."),
       expect.stringContaining("Claude Code CLI was not found on PATH or in known install locations."),
@@ -220,6 +221,7 @@ describe("discoverCliProviders", () => {
       "C:\\Users\\dev\\.bun\\bin\\qwen.exe",
       "C:\\Users\\dev\\.local\\bin\\goose.exe",
       "C:\\Users\\dev\\.local\\bin\\grok.exe",
+      "C:\\Users\\dev\\.local\\bin\\devin.exe",
     ]);
     const discovery = await discoverCliProviders(
       probe({
@@ -257,6 +259,7 @@ describe("discoverCliProviders", () => {
       { provider: "qwen", displayName: "Qwen Code", status: "found", path: "C:\\Users\\dev\\.bun\\bin\\qwen.exe" },
       { provider: "goose", displayName: "Goose", status: "found", path: "C:\\Users\\dev\\.local\\bin\\goose.exe" },
       { provider: "grok", displayName: "Grok", status: "found", path: "C:\\Users\\dev\\.local\\bin\\grok.exe" },
+      { provider: "devin", displayName: "Devin", status: "found", path: "C:\\Users\\dev\\.local\\bin\\devin.exe" },
     ]);
   });
 
@@ -335,7 +338,7 @@ describe("CLI probe helpers", () => {
       version: "codex mock",
     });
     expect(windows.filter((entry) => entry.provider !== "codex").map((entry) => entry.status)).toEqual(
-      Array(10).fill("missing"),
+      Array(11).fill("missing"),
     );
   });
 

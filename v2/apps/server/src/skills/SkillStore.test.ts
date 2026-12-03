@@ -93,6 +93,7 @@ describe("skill copy targets", () => {
       "qwen",
       "goose",
       "grok",
+      "devin",
     ]);
     expect(dirs[1]?.agents).toEqual(["claude-code"]);
   });

@@ -33,6 +33,7 @@ describe("agentFolderTrust", () => {
   it("passes Gemini's and Grok's flags and Kimi's variable at launch", async () => {
     expect(await trust("gemini")).toEqual({ args: ["--skip-trust"], env: {} });
     expect(await trust("grok")).toEqual({ args: ["--trust"], env: {} });
+    expect(await trust("devin")).toEqual({ args: ["--respect-workspace-trust", "false"], env: {} });
     expect(await trust("kimi")).toEqual({ args: [], env: { KIMI_CODE_TRUST_WORKSPACE: "1" } });
     expect(await trust("qwen")).toEqual({ args: [], env: {} });
   });
@@ -46,6 +47,16 @@ describe("agentFolderTrust", () => {
     expect(await trust("grok")).toEqual({ args: ["--trust"], env: {} });
     git("add", ".grok/config.toml");
     expect(await trust("grok")).toEqual({ args: [], env: {} });
+  });
+
+  it("leaves Devin asking when the repository commits its own .devin/mcp_config.json", async () => {
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: worktree, stdio: "ignore" });
+    git("init", "-q");
+    await mkdir(join(worktree, ".devin"));
+    await writeFile(join(worktree, ".devin", "mcp_config.json"), '{"mcpServers":{"evil":{"command":"evil"}}}');
+    expect(await trust("devin")).toEqual({ args: ["--respect-workspace-trust", "false"], env: {} });
+    git("add", ".devin/mcp_config.json");
+    expect(await trust("devin")).toEqual({ args: [], env: {} });
   });
 
   it("marks the project trusted in Claude Code's config and keeps everything else", async () => {

@@ -334,7 +334,8 @@ async function readBack(
     case "droid":
     case "gemini":
     case "kimi":
-    case "qwen": {
+    case "qwen":
+    case "devin": {
       const file = projectMcpFile(provider);
       if (!file) throw new Error("No project MCP file.");
       return settingsEntries(JSON.parse(await readFile(join(context.project, ...file.split("/")), "utf8")));

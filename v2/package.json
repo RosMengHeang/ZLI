@@ -35,13 +35,13 @@
     },
     "overrides": {
       "@expo/cli>zod": "4.6.7",
-      "cross-spawn@7": "7.1.2",
+      "cross-spawn@>=7.0.0 <7.1.0": "7.1.2",
+      "ws@>=7.0.0 <7.5.14": "7.5.14",
+      "tar": "8.0.5",
       "esbuild": "0.28.1",
       "http-cache-semantics": "4.3.0",
       "node-forge": "1.4.3",
-      "source-map-js": "1.2.2",
-      "tar": "8.0.5",
-      "ws@7": "7.5.14"
+      "source-map-js": "1.2.2"
     },
     "patchedDependencies": {
       "@xterm/addon-webgl@0.18.0": "patches/@xterm__addon-webgl@0.18.0.patch"
