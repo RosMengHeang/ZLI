@@ -1,4 +1,10 @@
-import { reasoningHint, reasoningLabel, reasoningLevels, reasoningNoun } from "@zli-v2/client-runtime";
+import {
+  reasoningHint,
+  reasoningLabel,
+  reasoningLevels,
+  reasoningNoun,
+  startingReasoningLevel,
+} from "@zli-v2/client-runtime";
 import type { PermissionMode, ProviderDiscovery, ThreadProjection } from "@zli-v2/contracts";
 import { useEffect, useState } from "react";
 import { Image, ScrollView, StyleSheet, TextInput, useWindowDimensions, View } from "react-native";
@@ -60,9 +66,9 @@ export function Composer({
   const models = provider?.status === "found" ? (provider.models ?? []) : [];
   const reasoning = reasoningLevels(models, model, thread.capabilities, provider);
   const noun = reasoningNoun(thread.provider);
-  // As on the desktop: a new chat starts on Low when the model has it, and a level the model does not
+  // As on the desktop: a new chat starts on Medium when the model has it, and a level the model does not
   // take falls back to the model's default instead of failing the turn. null is "Default", picked.
-  const startingReasoning = reasoning.levels.find((level) => level.toLowerCase() === "low");
+  const startingReasoning = startingReasoningLevel(reasoning.levels);
   const reasoningEffort =
     chosenReasoning === null
       ? undefined

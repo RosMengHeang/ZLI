@@ -1241,7 +1241,7 @@ describe("ChatView", () => {
     await act(async () => button(container, "Send")?.click());
     expect(dispatched.at(-1)?.command).toMatchObject({ type: "thread.queue", text: "hi", model: "gpt-5.1-codex" });
   });
-  it("keeps the effort the last message used when the chat opens again, instead of going back to Low", async () => {
+  it("keeps the effort the last message used when the chat opens again, instead of going back to the default", async () => {
     const idle = {
       ...thread,
       status: "idle",
@@ -1252,20 +1252,18 @@ describe("ChatView", () => {
       return container.querySelector('[aria-label^="Reasoning: "]')?.getAttribute("aria-label");
     };
     // Sent: the thread holds the level.
-    expect(await shown(projectionWith({ threads: [{ ...idle, reasoningEffort: "medium" }] }))).toBe(
-      "Reasoning: Medium",
-    );
+    expect(await shown(projectionWith({ threads: [{ ...idle, reasoningEffort: "high" }] }))).toBe("Reasoning: High");
     // Still waiting in the queue, before the thread records it.
     expect(
       await shown(
         projectionWith({
           threads: [idle],
-          queuedMessages: [{ queueId: "q1", threadId: idle.threadId, text: "first", reasoningEffort: "high" }],
+          queuedMessages: [{ queueId: "q1", threadId: idle.threadId, text: "first", reasoningEffort: "low" }],
         }),
       ),
-    ).toBe("Reasoning: High");
-    // Nothing sent yet: a new chat starts on Low.
-    expect(await shown(projectionWith({ threads: [idle] }))).toBe("Reasoning: Low");
+    ).toBe("Reasoning: Low");
+    // Nothing sent yet: a new chat starts on Medium.
+    expect(await shown(projectionWith({ threads: [idle] }))).toBe("Reasoning: Medium");
   });
 
   it("shows a Claude tool request in plain words and can allow the tool for the chat", async () => {

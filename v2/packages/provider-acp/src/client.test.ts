@@ -329,6 +329,43 @@ describe("AcpClient handshake", () => {
     });
   });
 
+  it("runs a turn without a level at Medium when the agent offers it", async () => {
+    const agent = new FakeAgent(
+      { protocolVersion: 1 },
+      {
+        sessionId: "s1",
+        configOptions: [
+          {
+            id: "effort",
+            category: "thought_level",
+            type: "select",
+            currentValue: "low",
+            options: [{ value: "low" }, { value: "Medium" }, { value: "high" }],
+          },
+        ],
+      },
+    );
+    agent.handlers.set("session/set_config_option", (params) => ({
+      configOptions: [
+        {
+          id: "effort",
+          category: "thought_level",
+          type: "select",
+          currentValue: params.value,
+          options: [{ value: "low" }, { value: "Medium" }, { value: "high" }],
+        },
+      ],
+    }));
+    const { client } = await harness(agent);
+    await client.sendTurn({ text: "hi" });
+    expect(agent.requests("session/set_config_option")[0]?.params).toEqual({
+      sessionId: "s1",
+      configId: "effort",
+      value: "Medium",
+    });
+    expect(client.reasoningEffort).toBe("Medium");
+  });
+
   it("follows the levels of the model a turn switches to, and leaves a level that model lacks alone", async () => {
     // As Grok does: grok-4.7 takes xhigh, grok-4.5 tops out at high.
     const effort = (values: string[], current: string) => ({
