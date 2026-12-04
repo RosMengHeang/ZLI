@@ -44,7 +44,7 @@ export function planLimitReader(options: {
           // Droid's own auth check renews an expired sign-in through Droid, which saves the new tokens.
           refreshLogin: async () => {
             const command = await options.resolveCli("droid");
-            if (command) await runCli(command, ["doctor", "--checks", "auth", "--json"]);
+            if (command) await runCli(command, ["doctor", "--auth", "--json"]);
           },
         });
       case "kimi":
