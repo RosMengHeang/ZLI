@@ -20,8 +20,8 @@ export const READ_TIMEOUT_MS = 15_000;
 const CLI_TIMEOUT_MS = 30_000;
 
 /**
- * A password keytar saved: from the Keychain on macOS, and from the Secret Service through
- * secret-tool on Linux. Windows keeps it in the Credential Manager, which ZLI cannot read.
+ * A password keytar saved: from the Keychain on macOS, from the Credential Manager on Windows,
+ * and from the Secret Service through secret-tool on Linux.
  */
 export async function keyringSecret(
   deps: Pick<LimitReaderDeps, "platform" | "keychain">,
@@ -29,6 +29,7 @@ export async function keyringSecret(
   account: string,
 ): Promise<string | undefined> {
   if (deps.platform === "darwin") return deps.keychain(service, account);
+  if (deps.platform === "win32") return windowsCredential(`${service}/${account}`);
   if (deps.platform !== "linux") return undefined;
   try {
     const { stdout } = await execFileAsync("secret-tool", ["lookup", "service", service, "account", account], {
@@ -36,6 +37,55 @@ export async function keyringSecret(
       windowsHide: true,
     });
     return stdout.trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Reads a generic credential through CredReadW. PowerShell prints the blob as base64 so no console
+ * code page can mangle it; keytar stores the password as UTF-8 bytes.
+ */
+const CRED_READ_SCRIPT = `
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class ZliCredRead {
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  struct CREDENTIAL {
+    public int Flags; public int Type; public string TargetName; public string Comment;
+    public long LastWritten; public int CredentialBlobSize; public IntPtr CredentialBlob; public int Persist;
+    public int AttributeCount; public IntPtr Attributes; public string TargetAlias; public string UserName;
+  }
+  [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  static extern bool CredReadW(string target, int type, int flags, out IntPtr credential);
+  [DllImport("advapi32.dll")]
+  static extern void CredFree(IntPtr credential);
+  public static string Read(string target) {
+    IntPtr pointer;
+    if (!CredReadW(target, 1, 0, out pointer)) return "";
+    try {
+      var credential = (CREDENTIAL)Marshal.PtrToStructure(pointer, typeof(CREDENTIAL));
+      var blob = new byte[credential.CredentialBlobSize];
+      Marshal.Copy(credential.CredentialBlob, blob, 0, blob.Length);
+      return Convert.ToBase64String(blob);
+    } finally { CredFree(pointer); }
+  }
+}
+'@
+[Console]::Out.Write([ZliCredRead]::Read($env:ZLI_CREDENTIAL_TARGET))
+`;
+
+async function windowsCredential(target: string): Promise<string | undefined> {
+  try {
+    const { stdout } = await execFileAsync(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", CRED_READ_SCRIPT],
+      { timeout: 10_000, windowsHide: true, env: { ...process.env, ZLI_CREDENTIAL_TARGET: target } },
+    );
+    const blob = stdout.trim();
+    return blob ? Buffer.from(blob, "base64").toString("utf8") || undefined : undefined;
   } catch {
     return undefined;
   }
