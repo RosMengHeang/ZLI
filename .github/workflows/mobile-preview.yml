@@ -37,8 +37,6 @@ jobs:
       publish: ${{ steps.plan.outputs.publish }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          fetch-depth: 0
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
@@ -64,7 +62,7 @@ jobs:
           # A before/after needs the base to have this preview too; until then only this side is shown.
           sides='["head"]'
           if [ -n "$base" ]; then
-            git fetch -q origin "$base" "$head" || true
+            git fetch -q --depth=1 origin "$base" || true
             if git cat-file -e "$base:v2/apps/mobile/preview/flows/screens.yaml" 2>/dev/null; then
               sides='["base","head"]'
             fi
@@ -210,8 +208,10 @@ jobs:
           retention-days: 14
           path: ${{ runner.temp }}/preview
 
-  # GitHub comments cannot carry image uploads, so the screenshots go to the pr-media branch and the
-  # comment links them from there. Pull requests from forks get the artifacts but no comment.
+  # GitHub comments cannot carry image uploads, so the screenshots are pushed to a hidden ref per pull
+  # request (refs/pr-media/pr-<number>, outside refs/heads/* so git clone never downloads them) as a
+  # single orphan commit that is replaced on re-runs and deleted when the pull request closes. Pull
+  # requests from forks get the artifacts but no comment.
   comment:
     needs: [plan, ios, android]
     if: ${{ always() && needs.plan.outputs.pr != '' && needs.plan.outputs.publish == 'true' }}
@@ -225,32 +225,64 @@ jobs:
         with:
           pattern: preview-*
           path: ${{ runner.temp }}/shots
-      - name: Publish the screenshots to pr-media
+      - name: Shrink screenshots for the comment
+        env:
+          SHOTS: ${{ runner.temp }}/shots
+        run: |
+          set -euo pipefail
+          # Full-resolution originals stay in the workflow artifacts above. The comment displays
+          # screenshots at width="220", so downscaling to 660px wide (3x) and quantizing keeps them
+          # sharp while cutting stored PNG size dramatically.
+          if find "$SHOTS" -path '*/maestro/*' -prune -o -name '*.png' -print -quit | grep -q .; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --no-install-recommends python3-pil pngquant
+            python3 - "$SHOTS" <<'PY'
+          import os
+          import subprocess
+          import sys
+          from PIL import Image
+
+          root = sys.argv[1]
+          max_width = 660
+          for dirpath, dirnames, filenames in os.walk(root):
+              dirnames[:] = [d for d in dirnames if d != "maestro"]
+              for name in filenames:
+                  if not name.endswith(".png"):
+                      continue
+                  path = os.path.join(dirpath, name)
+                  with Image.open(path) as img:
+                      if img.width > max_width:
+                          height = round(img.height * max_width / img.width)
+                          img = img.resize((max_width, height), Image.Resampling.LANCZOS)
+                          img.save(path, format="PNG", optimize=True)
+                  res = subprocess.run(
+                      ["pngquant", "--quality=75-95", "--skip-if-larger", "--strip", "--force", "--ext", ".png", path],
+                      check=False,
+                  )
+                  # pngquant exits 98/99 when it skips an image that would not meet quality or shrink.
+                  if res.returncode not in (0, 98, 99):
+                      res.check_returncode()
+          PY
+          fi
+      - name: Publish the screenshots to a hidden PR media ref
         id: media
         env:
           PR: ${{ needs.plan.outputs.pr }}
           SHOTS: ${{ runner.temp }}/shots
         run: |
           set -euo pipefail
-          dest="pr/$PR/$GITHUB_RUN_ID"
+          ref="refs/pr-media/pr-$PR"
           media="$RUNNER_TEMP/media"
-          if git ls-remote --exit-code --heads origin pr-media > /dev/null; then
-            git fetch -q --depth=1 origin pr-media:refs/remotes/origin/pr-media
-            git worktree add -q -B pr-media "$media" origin/pr-media
-          else
-            git worktree add -q --orphan -b pr-media "$media"
-          fi
+          git worktree add -q --orphan -b "pr-media-$PR" "$media"
           cd "$media"
-          # Only the newest run of each pull request is kept.
-          git rm -r -q --ignore-unmatch "pr/$PR"
-          mkdir -p "$dest"
           rsync -a --prune-empty-dirs --exclude 'maestro/' --include '*/' --include '*.png' --exclude '*' \
-            "$SHOTS/" "$dest/"
+            "$SHOTS/" .
           git add -A
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-            commit -q -m "Phone preview for #$PR, run $GITHUB_RUN_ID" || true
-          git push -q origin pr-media
-          echo "url=https://raw.githubusercontent.com/$GITHUB_REPOSITORY/pr-media/$dest" >> "$GITHUB_OUTPUT"
+            commit -q --allow-empty -m "Phone preview for #$PR, run $GITHUB_RUN_ID"
+          sha="$(git rev-parse HEAD)"
+          git push -q --force origin "${sha}:${ref}"
+          echo "url=https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$sha" >> "$GITHUB_OUTPUT"
       - name: Update the comment
         env:
           GH_TOKEN: ${{ github.token }}
