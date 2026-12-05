@@ -191,7 +191,7 @@ export class AcpClient {
   private legacyModelId: string | undefined;
   private legacyModels = false;
   private modelApi: ModelApi | undefined;
-  /** The reasoning level the session started with, which a turn without one goes back to. */
+  /** The reasoning level a turn without one runs at: Medium when the agent offers it, else the session's own. */
   private defaultThoughtLevel: string | undefined;
   private active: ActiveTurn | undefined;
   /** Usage arrives in pieces and can land just after the prompt settles, so it stays with its turn. */
@@ -418,8 +418,10 @@ export class AcpClient {
       throw new AcpProviderError("auth_required", `${this.displayName} has no model set up. ${this.authMessage()}`);
     }
     if (model) await this.applyModel(model);
-    const thought = this.thoughtLevelOption()?.currentValue;
-    if (typeof thought === "string" && thought.length > 0) this.defaultThoughtLevel = thought;
+    const option = this.thoughtLevelOption();
+    const medium = option ? selectOptionValues(option).find((value) => value.toLowerCase() === "medium") : undefined;
+    const thought = option?.currentValue;
+    this.defaultThoughtLevel = medium ?? (typeof thought === "string" && thought.length > 0 ? thought : undefined);
   }
 
   private async newSession(mcpServers: readonly AcpMcpServer[]): Promise<NewSessionResult> {

@@ -14,7 +14,7 @@ import { accountChoices, accountPlan, otherAgents, ownLogin } from "./agentModel
 import { chatBranch } from "./branches.js";
 import { ChatStart } from "./ChatView.js";
 import { Composer, type ComposerAttachment } from "./Composer.js";
-import { fastFor, reasoningLevels } from "./reasoning.js";
+import { fastFor, reasoningLevels, startingReasoningLevel } from "./reasoning.js";
 import { WorkspaceBar } from "./WorkspaceBar.js";
 
 /** What a draft chat's settings can change to before its first message. */
@@ -87,7 +87,7 @@ export function DraftChat({
   });
   const models = discovery?.status === "found" ? discovery.models : undefined;
   const reasoning = reasoningLevels(models, launch.model, NO_CAPABILITIES, discovery);
-  const startingEffort = reasoning.levels.find((level) => level.toLowerCase() === "low");
+  const startingEffort = startingReasoningLevel(reasoning.levels);
   const reasoningEffort =
     (chosenEffort && reasoning.levels.includes(chosenEffort) ? chosenEffort : undefined) ?? startingEffort;
   const [fastOn, setFastOn] = useState(false);

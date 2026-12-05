@@ -6,7 +6,13 @@ import type { PickerOption } from "../ui/Picker.js";
 /** Picker value for sending no level, so the agent uses its own default. */
 export const DEFAULT_REASONING = "";
 
-export { reasoningHint, reasoningLabel, reasoningLevels, reasoningNoun } from "@zli-v2/client-runtime";
+export {
+  reasoningHint,
+  reasoningLabel,
+  reasoningLevels,
+  reasoningNoun,
+  startingReasoningLevel,
+} from "@zli-v2/client-runtime";
 
 export function reasoningOptions(levels: readonly string[], defaultLevel?: string | undefined): PickerOption<string>[] {
   return [
