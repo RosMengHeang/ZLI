@@ -184,9 +184,11 @@
 .welcome-intro { display: flex; flex-direction: column; align-items: center; padding: 0 var(--zli-space-6) 8vh; text-align: center; }
 .intro-mark { margin-bottom: var(--zli-space-8); overflow: visible; }
 .intro-mark-tile { transform-box: fill-box; transform-origin: center; animation: intro-tile 520ms var(--zli-ease) both; }
-.intro-mark-z { stroke-dasharray: 1 2; stroke-dashoffset: 1; opacity: 0; animation: intro-draw 560ms var(--zli-ease) 280ms forwards; }
+.intro-mark-upper { animation: intro-interlock-upper 500ms var(--zli-ease) 240ms both; }
+.intro-mark-lower { animation: intro-interlock-lower 500ms var(--zli-ease) 240ms both; }
 @keyframes intro-tile { from { opacity: 0; transform: scale(.8); } }
-@keyframes intro-draw { 0% { opacity: 0; stroke-dashoffset: 1; } 8% { opacity: 1; } 100% { opacity: 1; stroke-dashoffset: 0; } }
+@keyframes intro-interlock-upper { from { opacity: 0; transform: translate(-5px, -5px); } }
+@keyframes intro-interlock-lower { from { opacity: 0; transform: translate(5px, 5px); } }
 
 /* Larger than the step titles: this is the single line the screen exists to say. */
 .intro-title { margin: 0; color: var(--zli-disabled); font-size: clamp(34px, 5.2vw, 52px); font-weight: 500; letter-spacing: -.035em; line-height: 1.1; }
@@ -290,8 +292,7 @@
 @media (prefers-reduced-motion: reduce) {
   .welcome-dots li, .welcome-choice, .welcome-radio, .welcome-tile, .welcome-tile-check, .intro-bar-fill, .intro-cta { transition: none; }
   .welcome-column, .welcome-tile, .welcome-tile-check, .welcome-forge, .welcome-feature,
-  .intro-mark-tile, .intro-word, .intro-sub, .intro-load { animation: none; }
-  .intro-mark-z { animation: none; opacity: 1; stroke-dashoffset: 0; }
+  .intro-mark-tile, .intro-mark-upper, .intro-mark-lower, .intro-word, .intro-sub, .intro-load { animation: none; }
 }
 
 /* Above the found projects: how many are ticked, and one switch between ticking all and none. */

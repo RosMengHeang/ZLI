@@ -68,27 +68,39 @@ export function WelcomeIntro({
   );
 }
 
-/** The app icon, built from its parts so the tile can land first and the Z can be drawn on it. */
+/** The app icon, built from its parts so the tile can land first and the interlocking frames glide together. */
 function IntroMark() {
   return (
     <svg className="intro-mark" viewBox="0 0 1024 1024" width={72} height={72} aria-hidden="true" focusable={false}>
       <defs>
-        <linearGradient id="intro-mark-fill" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stopColor="#4F7CFF" />
-          <stop offset="1" stopColor="#2D4CE0" />
+        <linearGradient id="intro-mark-fill" x1="0" y1="0" x2="0.8" y2="1">
+          <stop offset="0" stopColor="#27272A" />
+          <stop offset="0.55" stopColor="#141416" />
+          <stop offset="1" stopColor="#0B0B0D" />
+        </linearGradient>
+        <linearGradient id="intro-mark-rim" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stopColor="#FFFFFF" stopOpacity="0.16" />
+          <stop offset="0.4" stopColor="#FFFFFF" stopOpacity="0.03" />
+          <stop offset="1" stopColor="#FFFFFF" stopOpacity="0" />
         </linearGradient>
       </defs>
-      <rect className="intro-mark-tile" width="1024" height="1024" rx="230" fill="url(#intro-mark-fill)" />
-      <path
-        className="intro-mark-z"
-        d="M300 315 H724 L300 709 H724"
-        pathLength={1}
-        fill="none"
-        stroke="#FFFFFF"
-        strokeWidth={128}
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
+      <g className="intro-mark-tile">
+        <rect width="1024" height="1024" rx="230" fill="url(#intro-mark-fill)" />
+        <rect
+          x="6"
+          y="6"
+          width="1012"
+          height="1012"
+          rx="224"
+          fill="none"
+          stroke="url(#intro-mark-rim)"
+          strokeWidth={12}
+        />
+      </g>
+      <g transform="translate(153.6 153.6) scale(7.168)" fill="#FFFFFF">
+        <path className="intro-mark-upper" d="M 10 37 V 10 H 67 A 23 23 0 0 1 67 56 H 52.8 L 73.2 28 H 28 V 37 Z" />
+        <path className="intro-mark-lower" d="M 90 63 V 90 H 33 A 23 23 0 0 1 33 44 H 47.2 L 26.8 72 H 72 V 63 Z" />
+      </g>
     </svg>
   );
 }
