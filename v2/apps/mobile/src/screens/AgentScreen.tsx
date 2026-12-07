@@ -17,6 +17,7 @@ import { useNavigation } from "../navigation.js";
 import { mono, radius, space, type, usePalette } from "../theme.js";
 import { Button, EmptyState, Header, Notice, ShimmerText, StatusText } from "../ui/components.js";
 import { Icon } from "../ui/Icon.js";
+import { MarkdownText } from "../ui/MarkdownText.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
 import { ChangesEntry } from "./ChangesScreen.js";
 import { Composer } from "./Composer.js";
@@ -287,11 +288,7 @@ function Message({ message }: { message: ThreadMessageProjection }) {
       {message.role === "agent" ? (
         <Text style={[local.meta, local.from, { color: palette.muted }]}>From another agent</Text>
       ) : null}
-      {text ? (
-        <Text selectable style={[local.body, { color: palette.text }]}>
-          {text}
-        </Text>
-      ) : null}
+      {text ? <MarkdownText text={text} /> : null}
       {note}
     </View>
   );

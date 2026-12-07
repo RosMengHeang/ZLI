@@ -33,6 +33,8 @@ export class DevServerReactor {
   private readonly probe: DevServerProbe;
   private readonly maxMisses: number;
   private probing = false;
+  private mayHaveServers = true;
+  private pendingRecords = 0;
 
   constructor(
     private readonly engine: Engine,
@@ -43,11 +45,22 @@ export class DevServerReactor {
     this.maxMisses = options.maxMisses ?? 3;
     this.unsubscribe = [
       terminals.subscribeOutput((terminalId, data) => {
-        for (const url of this.scanner.push(terminalId, data)) this.track(this.record(terminalId, url));
+        for (const url of this.scanner.push(terminalId, data)) {
+          this.mayHaveServers = true;
+          this.pendingRecords += 1;
+          this.track(
+            this.record(terminalId, url).finally(() => {
+              this.pendingRecords -= 1;
+              this.mayHaveServers = true;
+            }),
+          );
+        }
       }),
       terminals.subscribeExit((terminalId) => this.scanner.forget(terminalId)),
     ];
-    this.timer = setInterval(() => this.track(this.checkAll()), options.probeIntervalMs ?? 3_000);
+    this.timer = setInterval(() => {
+      if (this.mayHaveServers) this.track(this.checkAll());
+    }, options.probeIntervalMs ?? 3_000);
     this.timer.unref?.();
   }
 
@@ -67,6 +80,7 @@ export class DevServerReactor {
     this.probing = true;
     try {
       const devServers = (await this.engine.projection()).devServers ?? [];
+      this.mayHaveServers = devServers.length > 0 || this.pendingRecords > 0;
       const known = new Set(devServers.map(missKey));
       for (const key of this.misses.keys()) if (!known.has(key)) this.misses.delete(key);
       await Promise.all(devServers.map((devServer) => this.check(devServer)));

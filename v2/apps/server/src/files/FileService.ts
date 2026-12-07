@@ -383,6 +383,9 @@ async function readCurrent(target: string, path: string): Promise<{ bytes: Buffe
   try {
     const info = await stat(target);
     if (info.isDirectory()) throw new FileServiceError(`That path is a folder: ${path}`);
+    if (info.size > MAX_EDITABLE_FILE_BYTES) {
+      throw new FileServiceError(`That file is too large to edit here (limit ${MAX_EDITABLE_FILE_BYTES} bytes).`);
+    }
     return { bytes: await readFile(target), mode: info.mode };
   } catch (error) {
     if (errorCode(error) === "ENOENT") return undefined;
@@ -426,6 +429,12 @@ function isInside(root: string, target: string): boolean {
   return inside === "" || !(inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside));
 }
 
+function isInsideGitDir(root: string, target: string): boolean {
+  const rel = relative(root, target);
+  if (!rel) return false;
+  return rel.split(/[\\/]/u).some((segment) => segment.toLowerCase() === ".git");
+}
+
 /** Returns the real path of an existing file, following symlinks only when they stay inside the worktree. */
 async function resolveExisting(root: string, path: string): Promise<string> {
   const parts = assertSafePath(path);
@@ -440,6 +449,7 @@ async function resolveExisting(root: string, path: string): Promise<string> {
     throw error;
   }
   if (!isInside(base, target)) throw new FileServiceError("That file is outside the worktree.");
+  if (isInsideGitDir(base, target)) throw new FileServiceError("Files inside .git cannot be opened here.");
   return target;
 }
 
@@ -465,6 +475,7 @@ async function resolveWritable(root: string, path: string): Promise<string> {
       throw error;
     }
     if (!isInside(base, real)) throw new FileServiceError("That file is outside the worktree.");
+    if (isInsideGitDir(base, real)) throw new FileServiceError("Files inside .git cannot be opened here.");
     if (!(await stat(real)).isDirectory()) throw new FileServiceError(`A parent of ${path} is a file, not a folder.`);
     return join(real, ...parts.slice(depth));
   }

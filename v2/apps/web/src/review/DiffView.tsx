@@ -12,6 +12,7 @@ import {
 
 import { Button, IconButton } from "../ui/Button.js";
 import { Icon } from "../ui/Icon.js";
+import { useVirtualWindow } from "../ui/useVirtualWindow.js";
 import {
   anchorCovers,
   anchorFor,
@@ -70,8 +71,10 @@ export function DiffView({
   const [anchorIndex, setAnchorIndex] = useState<number>();
   const [draft, setDraft] = useState<Draft>();
   const [text, setText] = useState("");
+  const scrollRef = useRef<HTMLDivElement>(null);
   const lineRefs = useRef(new Map<number, HTMLDivElement>());
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const virtual = useVirtualWindow(scrollRef, { count: lines.length, rowHeight: 20, overscan: 30, threshold: 250 });
   const composerId = useId();
   const [findOpen, setFindOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -91,8 +94,10 @@ export function DiffView({
   }, [diff.path]);
 
   useEffect(() => {
-    if (currentMatch !== undefined) lineRefs.current.get(currentMatch)?.scrollIntoView({ block: "nearest" });
-  }, [currentMatch]);
+    if (currentMatch === undefined) return;
+    if (virtual.virtualized) virtual.scrollToIndex(currentMatch);
+    lineRefs.current.get(currentMatch)?.scrollIntoView({ block: "nearest" });
+  }, [currentMatch, virtual.virtualized, virtual.scrollToIndex]);
 
   const openFind = () => {
     setFindOpen(true);
@@ -132,7 +137,10 @@ export function DiffView({
 
   const focusLine = (index: number) => {
     setFocusIndex(index);
-    lineRefs.current.get(index)?.focus();
+    if (virtual.virtualized) virtual.scrollToIndex(index);
+    const element = lineRefs.current.get(index);
+    if (element) element.focus();
+    else requestAnimationFrame(() => lineRefs.current.get(index)?.focus());
   };
 
   const openComposer = (from: number, to: number) => {
@@ -322,7 +330,7 @@ export function DiffView({
           <IconButton label="Close find" icon="x" size="xs" shortcut="Escape" onClick={closeFind} />
         </search>
       ) : null}
-      <div className="review-diff">
+      <div className="review-diff" ref={scrollRef}>
         {lines.length > 0 ? (
           <div
             className="diff-lines"
@@ -336,7 +344,8 @@ export function DiffView({
               if (event.shiftKey && lineFromEvent(event)) event.preventDefault();
             }}
           >
-            {lines.map((line) => {
+            {virtual.topPadding > 0 ? <div style={{ height: virtual.topPadding }} aria-hidden="true" /> : null}
+            {lines.slice(virtual.start, virtual.end).map((line) => {
               const commentable = isCommentable(line);
               const selected =
                 commentable &&
@@ -396,6 +405,7 @@ export function DiffView({
                 </div>
               );
             })}
+            {virtual.bottomPadding > 0 ? <div style={{ height: virtual.bottomPadding }} aria-hidden="true" /> : null}
           </div>
         ) : (
           <p className="diff-empty">{emptyText}</p>

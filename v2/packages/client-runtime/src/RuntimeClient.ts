@@ -26,17 +26,45 @@ export type TerminalClientMessage =
   | { kind: "snapshot"; snapshot: TerminalAttachSnapshotValue }
   | { kind: "stream"; message: TerminalStreamMessageValue };
 
+const DEFAULT_RECONNECT_DELAYS_MS = [100, 500, 1_000, 2_000] as const;
+const MAX_RECONNECT_DELAY_MS = 5_000;
+const DEFAULT_HANDSHAKE_TIMEOUT_MS = 10_000;
+const DEFAULT_COMMAND_TIMEOUT_MS = 120_000;
+const PROJECTION_FETCH_TIMEOUT_MS = 15_000;
+
+/** Commands whose server-side work legitimately runs for minutes (clones, pushes, worktree setup, CLI updates). */
+const LONG_RUNNING_COMMANDS = new Set([
+  "project.clone",
+  "project.publish",
+  "worktree.create",
+  "worktree.import",
+  "worktree.retry",
+  "worktree.setup",
+  "providers.update",
+  "plugins.install",
+  "skills.install",
+  "review.commit",
+  "review.merge",
+  "review.git.pull",
+  "review.pr.push",
+  "review.pr.merge",
+  "goal.merge",
+]);
+
 export interface RuntimeClientOptions {
   readonly token: string;
   readonly environmentId: string;
   readonly connectTransport: () => Promise<RuntimeTransport>;
   readonly sleep?: (milliseconds: number) => Promise<void>;
   readonly reconnectDelaysMs?: readonly number[];
+  readonly handshakeTimeoutMs?: number;
+  readonly commandTimeoutMs?: number;
 }
 
 interface PendingCommand {
   readonly resolve: (response: RpcResponse) => void;
   readonly reject: (error: Error) => void;
+  readonly timer: ReturnType<typeof setTimeout> | undefined;
 }
 
 interface Handshake {
@@ -65,6 +93,9 @@ export class RuntimeClient {
   readonly #connectTransport;
   readonly #sleep;
   readonly #reconnectDelaysMs;
+  readonly #keepReconnecting;
+  readonly #handshakeTimeoutMs;
+  readonly #commandTimeoutMs;
   readonly #store = new ProjectionStore();
   readonly #terminalListeners = new Set<(message: TerminalClientMessage) => void>();
   readonly #pending = new Map<string, PendingCommand>();
@@ -77,6 +108,8 @@ export class RuntimeClient {
   #handshake: Handshake | undefined;
   #closed = false;
   #reconnecting = false;
+  #projectionFetchInFlight = false;
+  #projectionFetchTimer: ReturnType<typeof setTimeout> | undefined;
   #descriptor: EnvironmentDescriptor | undefined;
 
   private constructor(options: RuntimeClientOptions) {
@@ -85,7 +118,10 @@ export class RuntimeClient {
     this.#token = options.token;
     this.#connectTransport = options.connectTransport;
     this.#sleep = options.sleep ?? ((milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)));
-    this.#reconnectDelaysMs = options.reconnectDelaysMs ?? [100, 500, 1_000, 2_000];
+    this.#reconnectDelaysMs = options.reconnectDelaysMs ?? DEFAULT_RECONNECT_DELAYS_MS;
+    this.#keepReconnecting = options.reconnectDelaysMs === undefined;
+    this.#handshakeTimeoutMs = options.handshakeTimeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT_MS;
+    this.#commandTimeoutMs = options.commandTimeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS;
   }
 
   static async connect(options: RuntimeClientOptions): Promise<RuntimeClient> {
@@ -131,7 +167,17 @@ export class RuntimeClient {
     }
 
     const pending = deferred<RpcResponse>();
-    this.#pending.set(request.commandId, pending);
+    const timeoutMs = LONG_RUNNING_COMMANDS.has(request.command.type) ? 0 : this.#commandTimeoutMs;
+    const timer =
+      timeoutMs > 0
+        ? setTimeout(() => {
+            const entry = this.#pending.get(request.commandId);
+            if (!entry) return;
+            this.#pending.delete(request.commandId);
+            entry.reject(new Error(`command ${request.commandId} timed out`));
+          }, timeoutMs)
+        : undefined;
+    this.#pending.set(request.commandId, { resolve: pending.resolve, reject: pending.reject, timer });
     transport.send(ClientWireMessage.parse({ type: "command", request }));
     return pending.promise;
   }
@@ -139,6 +185,7 @@ export class RuntimeClient {
   close(): void {
     if (this.#closed) return;
     this.#closed = true;
+    this.#clearProjectionFetch();
     this.#rejectPending(new Error("runtime client closed"));
     this.#detachListeners();
     this.#transport?.close();
@@ -168,7 +215,18 @@ export class RuntimeClient {
       }),
     );
 
-    const descriptor = await nextHandshake.promise;
+    const handshakeTimer = setTimeout(() => {
+      if (this.#handshake !== nextHandshake) return;
+      this.#handshake = undefined;
+      nextHandshake.reject(new Error("runtime handshake timed out"));
+      transport.close();
+    }, this.#handshakeTimeoutMs);
+    let descriptor: EnvironmentDescriptor;
+    try {
+      descriptor = await nextHandshake.promise;
+    } finally {
+      clearTimeout(handshakeTimer);
+    }
     if (this.#transport !== transport || this.#closed) return;
     this.#descriptor = descriptor;
     this.#handshake = undefined;
@@ -226,12 +284,14 @@ export class RuntimeClient {
       case "response": {
         const pending = this.#pending.get(message.response.commandId);
         if (pending === undefined) return;
+        clearTimeout(pending.timer);
         this.#pending.delete(message.response.commandId);
         pending.resolve(message.response);
         return;
       }
       case "projection":
-        this.#store.replace(message.projection);
+        this.#clearProjectionFetch();
+        this.#store.replaceValidated(message.projection);
         return;
       case "terminal.snapshot":
         this.#awaitingTerminalSnapshot.delete(message.snapshot.terminalId);
@@ -252,7 +312,12 @@ export class RuntimeClient {
         return;
       }
       case "event":
-        if (this.#store.apply(message.envelope) === "gap") {
+        if (this.#store.applyValidated(message.envelope) === "gap" && !this.#projectionFetchInFlight) {
+          this.#projectionFetchInFlight = true;
+          this.#projectionFetchTimer = setTimeout(() => {
+            this.#projectionFetchInFlight = false;
+            this.#projectionFetchTimer = undefined;
+          }, PROJECTION_FETCH_TIMEOUT_MS);
           transport.send(ClientWireMessage.parse({ type: "projection.get" }));
         }
         return;
@@ -268,6 +333,7 @@ export class RuntimeClient {
     const error = new Error("connection closed before command completed");
     this.#handshake?.reject(error);
     this.#handshake = undefined;
+    this.#clearProjectionFetch();
     this.#rejectPending(error);
     this.#detachListeners();
     this.#transport = undefined;
@@ -278,14 +344,22 @@ export class RuntimeClient {
     if (this.#reconnecting || this.#closed) return;
     this.#reconnecting = true;
     try {
-      for (const delay of this.#reconnectDelaysMs) {
+      for (let attempt = 0; ; attempt += 1) {
         if (this.#closed) return;
+        const delay =
+          attempt < this.#reconnectDelaysMs.length
+            ? this.#reconnectDelaysMs[attempt]
+            : this.#keepReconnecting
+              ? MAX_RECONNECT_DELAY_MS
+              : undefined;
+        if (delay === undefined) return;
         await this.#sleep(delay);
+        if (this.#closed) return;
         try {
           await this.#open();
           return;
         } catch {
-          // The next bounded delay is the retry policy. Commands are never replayed.
+          // Keep retrying with bounded backoff until closed. Commands are never replayed.
         }
       }
     } finally {
@@ -293,8 +367,19 @@ export class RuntimeClient {
     }
   }
 
+  #clearProjectionFetch(): void {
+    this.#projectionFetchInFlight = false;
+    if (this.#projectionFetchTimer !== undefined) {
+      clearTimeout(this.#projectionFetchTimer);
+      this.#projectionFetchTimer = undefined;
+    }
+  }
+
   #rejectPending(error: Error): void {
-    for (const pending of this.#pending.values()) pending.reject(error);
+    for (const pending of this.#pending.values()) {
+      clearTimeout(pending.timer);
+      pending.reject(error);
+    }
     this.#pending.clear();
   }
 

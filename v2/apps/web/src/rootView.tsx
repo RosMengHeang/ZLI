@@ -1,9 +1,13 @@
-import type { ReactElement } from "react";
+import { lazy, type ReactElement, Suspense } from "react";
 
-import { MobileDeviceWindow } from "./mobile/MobileDeviceWindow.js";
 import { getBridge, type ZliBridge } from "./runtime/bridge.js";
-import { AppShell } from "./shell/AppShell.js";
+import { ErrorBoundary } from "./ui/ErrorBoundary.js";
 import { TooltipLayer } from "./ui/Tooltip.js";
+
+const LazyAppShell = lazy(() => import("./shell/AppShell.js").then((module) => ({ default: module.AppShell })));
+const LazyMobileDeviceWindow = lazy(() =>
+  import("./mobile/MobileDeviceWindow.js").then((module) => ({ default: module.MobileDeviceWindow })),
+);
 
 /**
  * What the renderer shows. The desktop app loads the same page for a pop-out device window, with
@@ -14,10 +18,18 @@ export function rootView(search: string, bridge: ZliBridge | undefined = getBrid
   const deviceId = params.get("deviceId");
   if (params.get("view") === "mobile-device" && deviceId)
     return (
-      <>
-        <MobileDeviceWindow mobile={bridge?.mobile} deviceId={deviceId} />
-        <TooltipLayer />
-      </>
+      <ErrorBoundary label="Device window">
+        <Suspense fallback={null}>
+          <LazyMobileDeviceWindow mobile={bridge?.mobile} deviceId={deviceId} />
+          <TooltipLayer />
+        </Suspense>
+      </ErrorBoundary>
     );
-  return <AppShell />;
+  return (
+    <ErrorBoundary label="Workspace">
+      <Suspense fallback={null}>
+        <LazyAppShell />
+      </Suspense>
+    </ErrorBoundary>
+  );
 }

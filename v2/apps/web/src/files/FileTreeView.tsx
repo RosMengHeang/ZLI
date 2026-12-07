@@ -2,11 +2,9 @@ import type { FileListEntry } from "@zli-v2/contracts";
 import { type KeyboardEvent, type MouseEvent, useEffect, useMemo, useRef } from "react";
 
 import { Icon } from "../ui/Icon.js";
+import { useVirtualWindow } from "../ui/useVirtualWindow.js";
 import { FileStatusMark, LineCounts } from "./FileMarks.js";
 import { buildFileTree, visibleTreeRows } from "./fileTree.js";
-
-/** Rendering every row of a fully expanded monorepo would stall the panel. */
-const MAX_ROWS = 4_000;
 
 /** The tree row for `path`; rows in the Changed group are copies and are skipped. */
 function findRow(container: HTMLElement, path: string): HTMLElement | undefined {
@@ -42,9 +40,17 @@ export function FileTreeView({
   onRowMenu?(path: string, kind: "file" | "directory", at: { x: number; y: number }): void;
 }) {
   const listRef = useRef<HTMLDivElement>(null);
+  const rowsRef = useRef<HTMLDivElement>(null);
   const tree = useMemo(() => buildFileTree(entries), [entries]);
   const rows = useMemo(() => visibleTreeRows(tree, expanded), [tree, expanded]);
-  const shown = rows.length > MAX_ROWS ? rows.slice(0, MAX_ROWS) : rows;
+  const virtual = useVirtualWindow(listRef, {
+    count: rows.length,
+    rowHeight: 28,
+    overscan: 24,
+    threshold: 200,
+    offsetRef: rowsRef,
+  });
+  const shown = virtual.virtualized ? rows.slice(virtual.start, virtual.end) : rows;
   const changed = useMemo(
     () => (changedGroup ? entries.filter((entry) => entry.status).sort(compareChanged) : []),
     [changedGroup, entries],
@@ -54,6 +60,10 @@ export function FileTreeView({
   // biome-ignore lint/correctness/useExhaustiveDependencies: only a reveal request should scroll.
   useEffect(() => {
     if (!selectedPath) return;
+    if (virtual.virtualized) {
+      const index = rows.findIndex((row) => row.path === selectedPath);
+      if (index >= 0) virtual.scrollToIndex(index);
+    }
     const row = listRef.current ? findRow(listRef.current, selectedPath) : undefined;
     row?.scrollIntoView?.({ block: "nearest" });
   }, [revealKey]);
@@ -151,59 +161,58 @@ export function FileTreeView({
           <p className="file-tree-label">All files</p>
         </>
       ) : null}
-      {shown.map((row) =>
-        row.kind === "directory" ? (
-          <button
-            className="file-row is-directory"
-            type="button"
-            key={`d:${row.path}`}
-            data-tree-row=""
-            data-kind="directory"
-            data-path={row.path}
-            aria-expanded={row.expanded}
-            style={{ paddingLeft: 6 + row.depth * 12 }}
-            title={row.path}
-            onClick={() => onToggle(row.path)}
-            onContextMenu={rowMenu(row.path, "directory")}
-          >
-            <Icon name="chevronRight" size={12} className={`file-row-chevron${row.expanded ? " is-open" : ""}`} />
-            <Icon name={row.expanded ? "folderOpen" : "folder"} size={13} className="file-row-icon" />
-            <span className="file-row-name">{row.name}</span>
-            {row.changed > 0 ? (
-              <span
-                className="file-row-changed"
-                role="img"
-                title={`${row.changed} changed`}
-                aria-label={`${row.changed} changed`}
-              />
-            ) : null}
-          </button>
-        ) : (
-          <button
-            className={`file-row${row.path === selectedPath ? " is-selected" : ""}${row.status === "deleted" ? " is-deleted" : ""}`}
-            type="button"
-            key={`f:${row.path}`}
-            data-tree-row=""
-            data-kind="file"
-            data-path={row.path}
-            aria-current={row.path === selectedPath ? "true" : undefined}
-            style={{ paddingLeft: 6 + row.depth * 12 + 16 }}
-            title={row.path}
-            onClick={() => onOpen(row.path)}
-            onContextMenu={rowMenu(row.path, "file")}
-          >
-            <Icon name="file" size={13} className="file-row-icon" />
-            <span className="file-row-name">{row.name}</span>
-            <LineCounts additions={row.additions} deletions={row.deletions} />
-            <FileStatusMark status={row.status} />
-          </button>
-        ),
-      )}
-      {rows.length > MAX_ROWS ? (
-        <p className="files-hint">
-          Showing the first {MAX_ROWS.toLocaleString()} rows. Collapse folders or use Go to file (Ctrl P).
-        </p>
-      ) : null}
+      <div ref={rowsRef}>
+        {virtual.topPadding > 0 ? <div style={{ height: virtual.topPadding }} aria-hidden="true" /> : null}
+        {shown.map((row) =>
+          row.kind === "directory" ? (
+            <button
+              className="file-row is-directory"
+              type="button"
+              key={`d:${row.path}`}
+              data-tree-row=""
+              data-kind="directory"
+              data-path={row.path}
+              aria-expanded={row.expanded}
+              style={{ paddingLeft: 6 + row.depth * 12 }}
+              title={row.path}
+              onClick={() => onToggle(row.path)}
+              onContextMenu={rowMenu(row.path, "directory")}
+            >
+              <Icon name="chevronRight" size={12} className={`file-row-chevron${row.expanded ? " is-open" : ""}`} />
+              <Icon name={row.expanded ? "folderOpen" : "folder"} size={13} className="file-row-icon" />
+              <span className="file-row-name">{row.name}</span>
+              {row.changed > 0 ? (
+                <span
+                  className="file-row-changed"
+                  role="img"
+                  title={`${row.changed} changed`}
+                  aria-label={`${row.changed} changed`}
+                />
+              ) : null}
+            </button>
+          ) : (
+            <button
+              className={`file-row${row.path === selectedPath ? " is-selected" : ""}${row.status === "deleted" ? " is-deleted" : ""}`}
+              type="button"
+              key={`f:${row.path}`}
+              data-tree-row=""
+              data-kind="file"
+              data-path={row.path}
+              aria-current={row.path === selectedPath ? "true" : undefined}
+              style={{ paddingLeft: 6 + row.depth * 12 + 16 }}
+              title={row.path}
+              onClick={() => onOpen(row.path)}
+              onContextMenu={rowMenu(row.path, "file")}
+            >
+              <Icon name="file" size={13} className="file-row-icon" />
+              <span className="file-row-name">{row.name}</span>
+              <LineCounts additions={row.additions} deletions={row.deletions} />
+              <FileStatusMark status={row.status} />
+            </button>
+          ),
+        )}
+        {virtual.bottomPadding > 0 ? <div style={{ height: virtual.bottomPadding }} aria-hidden="true" /> : null}
+      </div>
     </div>
   );
 }

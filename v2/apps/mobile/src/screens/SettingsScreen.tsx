@@ -94,7 +94,7 @@ export function SettingsScreen({ onForget }: { onForget: () => Promise<void> }) 
 
         <Section
           title="Notifications"
-          footer={`Alerts come straight from ${pairing.desktopName} over your network, so they only arrive while ZLI Remote is connected.`}
+          footer={`Alerts arrive from ${pairing.desktopName} while connected, or by push on supported builds.`}
         >
           <Row
             leading={<Icon name="bell" size={20} color={palette.text} />}

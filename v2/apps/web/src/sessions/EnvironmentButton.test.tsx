@@ -362,6 +362,8 @@ describe("EnvironmentButton card", () => {
     );
     expect(card()?.textContent).toContain("#139");
     await act(async () => inCard("Merge")?.click());
-    expect(document.querySelector('[role="dialog"][aria-label="Merge pull request"]')).not.toBeNull();
+    await vi.waitFor(() =>
+      expect(document.querySelector('[role="dialog"][aria-label="Merge pull request"]')).not.toBeNull(),
+    );
   });
 });

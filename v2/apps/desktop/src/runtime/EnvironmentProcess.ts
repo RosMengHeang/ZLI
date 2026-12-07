@@ -72,11 +72,8 @@ export class EnvironmentProcess {
       }
       this.child = child;
       let buffer = "";
+      let stderrTail = "";
       let settled = false;
-      const timer = setTimeout(
-        () => finish(new Error("Timed out waiting for the ZLI environment server.")),
-        this.options.timeoutMs ?? 10_000,
-      );
       const finish = (error?: Error, descriptor?: EnvironmentDescriptorLine) => {
         if (settled) return;
         settled = true;
@@ -84,6 +81,29 @@ export class EnvironmentProcess {
         if (error) reject(error);
         else if (descriptor) resolve(descriptor);
       };
+      const timer = setTimeout(() => {
+        if (this.child === child) {
+          this.child = undefined;
+          this.startPromise = undefined;
+        }
+        try {
+          child.kill();
+        } catch {
+          // Process may have already exited.
+        }
+        const detail = stderrTail.trim();
+        finish(
+          new Error(
+            detail
+              ? `Timed out waiting for the ZLI environment server. ${detail.slice(-400)}`
+              : "Timed out waiting for the ZLI environment server.",
+          ),
+        );
+      }, this.options.timeoutMs ?? 10_000);
+      // Drain stderr continuously so the child never deadlocks on a full OS pipe buffer.
+      child.stderr.on("data", (chunk) => {
+        stderrTail = (stderrTail + Buffer.from(chunk).toString("utf8")).slice(-4_000);
+      });
       child.stdout.on("data", (chunk) => {
         buffer += Buffer.from(chunk).toString("utf8");
         let newline = buffer.indexOf("\n");

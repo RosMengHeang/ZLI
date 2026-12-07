@@ -1,5 +1,5 @@
 import type { PullRequestCheck, PullRequestInfo, WorktreeProjection } from "@zli-v2/contracts";
-import { type KeyboardEvent, useEffect, useState } from "react";
+import { type KeyboardEvent, lazy, Suspense, useEffect, useState } from "react";
 
 import { Markdown } from "../chat/Markdown.js";
 import { useRuntime } from "../runtime/RuntimeProvider.js";
@@ -8,7 +8,10 @@ import { checksView } from "../shell/overview.js";
 import { Button, IconButton } from "../ui/Button.js";
 import { Icon } from "../ui/Icon.js";
 import { openExternalLink } from "./links.js";
-import { MergePullRequestDialog } from "./MergePullRequestDialog.js";
+
+const MergePullRequestDialog = lazy(() =>
+  import("./MergePullRequestDialog.js").then((module) => ({ default: module.MergePullRequestDialog })),
+);
 import { PullRequestCode } from "./PullRequestCode.js";
 import { PullRequestComments } from "./PullRequestComments.js";
 import { checksSummary } from "./PullRequestSection.js";
@@ -256,21 +259,23 @@ export function PullRequestPane({
         </div>
       )}
       {merging ? (
-        <MergePullRequestDialog
-          worktree={worktree}
-          pullRequest={pullRequest}
-          onClose={() => setMerging(false)}
-          onMerged={(result) => {
-            setMerging(false);
-            recordPullRequest(worktree.worktreeId, result.pullRequest);
-            setNotice(`Merged #${result.pullRequest.number}.`);
-            setCheckKey((value) => value + 1);
-          }}
-          onAutoMerge={(result) => {
-            setMerging(false);
-            recordPullRequest(worktree.worktreeId, result.pullRequest);
-          }}
-        />
+        <Suspense fallback={null}>
+          <MergePullRequestDialog
+            worktree={worktree}
+            pullRequest={pullRequest}
+            onClose={() => setMerging(false)}
+            onMerged={(result) => {
+              setMerging(false);
+              recordPullRequest(worktree.worktreeId, result.pullRequest);
+              setNotice(`Merged #${result.pullRequest.number}.`);
+              setCheckKey((value) => value + 1);
+            }}
+            onAutoMerge={(result) => {
+              setMerging(false);
+              recordPullRequest(worktree.worktreeId, result.pullRequest);
+            }}
+          />
+        </Suspense>
       ) : null}
     </div>
   );

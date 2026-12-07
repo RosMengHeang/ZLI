@@ -205,7 +205,7 @@ function createProjectionMirror(ipc: PreloadIpc) {
         const current = store.current();
         const parsed = RuntimeProjection.safeParse(value);
         if (!parsed.success) return;
-        if (!current || parsed.data.lastSequence > current.lastSequence) store.replace(parsed.data);
+        if (!current || parsed.data.lastSequence > current.lastSequence) store.replaceValidated(parsed.data);
         if ((store.current()?.lastSequence ?? 0) >= newestSequence) return;
       }
     } catch {
@@ -216,23 +216,63 @@ function createProjectionMirror(ipc: PreloadIpc) {
   };
 
   const attach = () => {
-    const unsubscribeStore = store.subscribe((projection) => {
+    let pendingProjection: RuntimeProjection | undefined;
+    let frameHandle: number | undefined;
+    let immediate = false;
+    const emit = (projection: RuntimeProjection) => {
       for (const listener of listeners) listener(projection);
+    };
+    const cancelFrame = () => {
+      if (frameHandle !== undefined) {
+        cancelAnimationFrame(frameHandle);
+        frameHandle = undefined;
+      }
+      pendingProjection = undefined;
+    };
+    const scheduleFrame = () => {
+      frameHandle = requestAnimationFrame(() => {
+        frameHandle = undefined;
+        const next = pendingProjection;
+        pendingProjection = undefined;
+        if (next) {
+          emit(next);
+          scheduleFrame();
+        }
+      });
+    };
+    const unsubscribeStore = store.subscribe((projection) => {
+      if (immediate || typeof requestAnimationFrame !== "function") {
+        cancelFrame();
+        emit(projection);
+        return;
+      }
+      // Leading-edge + frame-coalesced delivery: single updates cross contextBridge immediately,
+      // while high-frequency streaming bursts fold in-place and cross at most once per frame.
+      if (frameHandle === undefined) {
+        emit(projection);
+        scheduleFrame();
+        return;
+      }
+      pendingProjection = projection;
     });
     const offProjection = ipc.on("zli:runtime:projection", (_event, value) => {
+      immediate = true;
       try {
         store.replace(value);
       } catch {
         // Invalid projections from main are ignored.
+      } finally {
+        immediate = false;
       }
     });
     const offEvent = ipc.on("zli:runtime:projection-event", (_event, value) => {
       const parsed = RuntimeEventEnvelope.safeParse(value);
       if (!parsed.success) return;
       newestSequence = Math.max(newestSequence, parsed.data.sequence);
-      if (store.apply(parsed.data) === "gap") void refresh();
+      if (store.applyValidated(parsed.data) === "gap") void refresh();
     });
     return () => {
+      cancelFrame();
       unsubscribeStore();
       offProjection();
       offEvent();

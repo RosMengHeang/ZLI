@@ -4,7 +4,7 @@ import {
   threadOccupiesWorktree,
   type WorktreeProjection,
 } from "@zli-v2/contracts";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 
 import { providerDisplayName } from "../agent/providers.js";
 import { ChatBackdrop } from "../chat/ChatBackdrop.js";
@@ -66,7 +66,7 @@ function chatDetail(chat: SessionChat): string {
   return [when, chatStatusLabel[chat.status]].filter(Boolean).join(" · ");
 }
 
-export function AgentTile({
+export const AgentTile = memo(function AgentTile({
   projection,
   session,
   worktree,
@@ -673,7 +673,7 @@ export function AgentTile({
       </div>
     </section>
   );
-}
+});
 
 /** The chat's title as a field, for renaming it in place. Enter keeps the name, Escape keeps the old one. */
 function ChatTitleEditor({ title, onDone }: { title: string; onDone(title: string | undefined): void }) {

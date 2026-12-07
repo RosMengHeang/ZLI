@@ -173,18 +173,26 @@ export class AccountSignIns {
     );
     // Codex and others can keep running once the credentials are written; ZLI ends them after a moment.
     if (before !== "signed-in") {
+      let polling = false;
       poll = setInterval(() => {
-        void signInStatus(account.provider, account.dir).then((now) => {
-          if (now !== "signed-in" || credentialsLanded || session.state.state !== "waiting") return;
-          credentialsLanded = true;
-          if (poll) clearInterval(poll);
-          timers.push(
-            setTimeout(() => {
-              finish({ state: "done" });
-              child.kill();
-            }, AFTER_CREDENTIALS_MS),
-          );
-        });
+        if (polling || credentialsLanded || session.state.state !== "waiting") return;
+        polling = true;
+        void signInStatus(account.provider, account.dir)
+          .then((now) => {
+            if (now !== "signed-in" || credentialsLanded || session.state.state !== "waiting") return;
+            credentialsLanded = true;
+            if (poll) clearInterval(poll);
+            timers.push(
+              setTimeout(() => {
+                finish({ state: "done" });
+                child.kill();
+              }, AFTER_CREDENTIALS_MS),
+            );
+          })
+          .catch(() => undefined)
+          .finally(() => {
+            polling = false;
+          });
       }, CREDENTIALS_POLL_MS);
     }
     this.sessions.set(accountId, session);
