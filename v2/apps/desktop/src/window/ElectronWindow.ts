@@ -131,7 +131,16 @@ export function applyNavigationPolicy(window: BrowserWindowLike, appOrigin: stri
   window.webContents.on("will-frame-navigate", (event) => {
     if (!event.isMainFrame && !isAllowedSubframeNavigation(event.url)) event.preventDefault();
   });
-  window.webContents.on("render-process-gone", () => window.webContents.reload());
+  let crashReloads = 0;
+  let lastCrashAt = 0;
+  window.webContents.on("render-process-gone", () => {
+    const now = Date.now();
+    if (now - lastCrashAt > 30_000) crashReloads = 0;
+    lastCrashAt = now;
+    if (crashReloads >= 2) return;
+    crashReloads += 1;
+    window.webContents.reload();
+  });
 }
 
 export type Zoom = "in" | "out" | "reset";

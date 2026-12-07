@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import { chmod, mkdir, writeFile } from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
 import { basename, delimiter, dirname, isAbsolute, resolve } from "node:path";
@@ -19,11 +20,22 @@ const endpointPath = process.env.ZLI_DAEMON_ENDPOINT_PATH;
 delete process.env.ZLI_DAEMON_TOKEN;
 delete process.env.ZLI_DAEMON_ENDPOINT_PATH;
 
+const HELLO_TIMEOUT_MS = 5_000;
+const MAX_UNAUTHENTICATED_BYTES = 64 * 1024;
+const MAX_LINE_BYTES = 16 * 1024 * 1024;
+
 type Client = {
   socket: Socket;
   authenticated: boolean;
-  subscriptions: Array<{ close(): void }>;
+  subscriptions: Map<string, { close(): void }>;
+  onAuthenticated?: () => void;
 };
+
+function secureEqual(left: string, right: string): boolean {
+  const leftBytes = Buffer.from(left);
+  const rightBytes = Buffer.from(right);
+  return leftBytes.length === rightBytes.length && timingSafeEqual(leftBytes, rightBytes);
+}
 
 async function main(): Promise<void> {
   if (!token || !endpointPath) throw new Error("Terminal daemon environment is incomplete.");
@@ -66,22 +78,47 @@ export async function writeDaemonEndpointFile(endpointPath: string, contents: st
 }
 
 export function accept(socket: Socket, terminals: TerminalService, lifecycle?: DaemonLifecycle): void {
-  const client: Client = { socket, authenticated: false, subscriptions: [] };
+  const helloTimer = setTimeout(() => {
+    if (!client.authenticated) {
+      send(socket, { type: "error", message: "unauthorized" });
+      socket.end();
+    }
+  }, HELLO_TIMEOUT_MS);
+  const client: Client = {
+    socket,
+    authenticated: false,
+    subscriptions: new Map(),
+    onAuthenticated: () => clearTimeout(helloTimer),
+  };
   socket.setEncoding("utf8");
   socket.on("error", () => socket.destroy());
   let buffer = "";
   socket.on("data", (chunk: string) => {
     buffer += chunk;
+    const limit = client.authenticated ? MAX_LINE_BYTES : MAX_UNAUTHENTICATED_BYTES;
+    if (Buffer.byteLength(buffer, "utf8") > limit && !buffer.includes("\n")) {
+      buffer = "";
+      send(socket, { type: "error", message: "frame-too-large" });
+      socket.end();
+      return;
+    }
     let newline = buffer.indexOf("\n");
     while (newline >= 0) {
       const line = buffer.slice(0, newline);
       buffer = buffer.slice(newline + 1);
+      if (Buffer.byteLength(line, "utf8") > limit) {
+        send(socket, { type: "error", message: "frame-too-large" });
+        socket.end();
+        return;
+      }
       void handle(client, terminals, line, lifecycle);
       newline = buffer.indexOf("\n");
     }
   });
   socket.on("close", () => {
-    for (const subscription of client.subscriptions) subscription.close();
+    clearTimeout(helloTimer);
+    for (const subscription of client.subscriptions.values()) subscription.close();
+    client.subscriptions.clear();
     if (client.authenticated) lifecycle?.clientDisconnected();
   });
 }
@@ -100,12 +137,19 @@ async function handle(
     return;
   }
   if (!client.authenticated) {
-    if (request.type !== "hello" || request.token !== token || request.protocolVersion !== protocolVersion) {
+    const providedToken = typeof request.token === "string" ? request.token : "";
+    if (
+      request.type !== "hello" ||
+      !token ||
+      !secureEqual(providedToken, token) ||
+      request.protocolVersion !== protocolVersion
+    ) {
       send(client.socket, { type: "error", message: "unauthorized" });
       client.socket.end();
       return;
     }
     client.authenticated = true;
+    client.onAuthenticated?.();
     lifecycle?.clientConnected();
     send(client.socket, { type: "hello", protocolVersion });
     return;
@@ -172,7 +216,8 @@ async function handle(
       case "terminal.attach": {
         const terminalId = TerminalId.parse(request.terminalId);
         const attachment = terminals.attach(terminalId, Number(request.afterSequence ?? 0));
-        client.subscriptions.push(attachment.subscription);
+        client.subscriptions.get(terminalId)?.close();
+        client.subscriptions.set(terminalId, attachment.subscription);
         send(client.socket, { type: "snapshot", snapshot: attachment.snapshot });
         // The app keeps its own copy of the output, so once it hears of the exit the daemon's copy can go.
         void streamSubscription(client.socket, attachment.subscription, () => terminals.release(terminalId));

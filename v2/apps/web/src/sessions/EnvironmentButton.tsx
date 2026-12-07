@@ -2,7 +2,9 @@ import type { GitBranchesResult, ProjectProjection, ReviewProjection, WorktreePr
 import {
   type FocusEvent,
   type KeyboardEvent,
+  lazy,
   type ReactNode,
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -16,7 +18,10 @@ import { BranchMenu } from "../review/BranchMenu.js";
 import { trackDescription, trackText, useBranches } from "../review/branches.js";
 import { changeTotals, stageStateOf } from "../review/changes.js";
 import { openExternalLink } from "../review/links.js";
-import { MergePullRequestDialog } from "../review/MergePullRequestDialog.js";
+
+const MergePullRequestDialog = lazy(() =>
+  import("../review/MergePullRequestDialog.js").then((module) => ({ default: module.MergePullRequestDialog })),
+);
 import { ChatPullRequestStack } from "../review/PullRequestStack.js";
 import { pushBranch, switchBranch } from "../review/pullRequestClient.js";
 import { recordPullRequest, refreshPullRequest, usePullRequestEntry } from "../review/pullRequestStore.js";
@@ -907,22 +912,24 @@ export function EnvironmentButton({
         />
       ) : null}
       {merging && pullRequest ? (
-        <MergePullRequestDialog
-          worktree={worktree}
-          pullRequest={pullRequest}
-          onClose={() => setMerging(false)}
-          onMerged={(result) => {
-            setMerging(false);
-            recordPullRequest(worktreeId, result.pullRequest);
-            setNotice(`Merged #${result.pullRequest.number}.`);
-            void refreshPullRequest(dispatch, worktreeId, true);
-            void branchState.reload();
-          }}
-          onAutoMerge={(result) => {
-            setMerging(false);
-            recordPullRequest(worktreeId, result.pullRequest);
-          }}
-        />
+        <Suspense fallback={null}>
+          <MergePullRequestDialog
+            worktree={worktree}
+            pullRequest={pullRequest}
+            onClose={() => setMerging(false)}
+            onMerged={(result) => {
+              setMerging(false);
+              recordPullRequest(worktreeId, result.pullRequest);
+              setNotice(`Merged #${result.pullRequest.number}.`);
+              void refreshPullRequest(dispatch, worktreeId, true);
+              void branchState.reload();
+            }}
+            onAutoMerge={(result) => {
+              setMerging(false);
+              recordPullRequest(worktreeId, result.pullRequest);
+            }}
+          />
+        </Suspense>
       ) : null}
       {branchMenuOpen ? (
         <BranchMenu

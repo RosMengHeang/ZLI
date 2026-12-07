@@ -12,7 +12,7 @@ const MAX_LIVE_NOTIFICATIONS = 20;
  */
 export async function registerAgentNotifications(options: {
   window: BrowserWindow;
-  runtime: RuntimeClient;
+  runtime: Pick<RuntimeClient, "projection" | "subscribe">;
   settingsPath: string;
 }): Promise<AgentNotifier> {
   const { window, runtime } = options;

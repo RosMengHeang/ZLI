@@ -6,15 +6,23 @@ const SOURCE_EXTENSIONS = new Set([".js", ".jsx", ".mjs", ".mts", ".ts", ".tsx"]
 const IMPORT_PATTERN =
   /(?:import|export)\s+(?:[^"']*?\s+from\s+)?["']([^"']+)["']|import\s*\(\s*["']([^"']+)["']\s*\)/g;
 
-async function walk(directory) {
+const SKIP_DIRS = new Set(["node_modules", "dist", "coverage", ".expo", "test-results"]);
+const SKIP_RELATIVE_DIRS = new Set(["apps/mobile/android", "apps/mobile/ios", "apps/desktop/release"]);
+
+async function walk(directory, root = directory) {
   const entries = await readdir(directory, { withFileTypes: true });
   const files = [];
 
   for (const entry of entries) {
-    if (entry.name === "node_modules" || entry.name === "dist" || entry.name === "coverage") continue;
+    if (SKIP_DIRS.has(entry.name)) continue;
     const absolutePath = path.join(directory, entry.name);
-    if (entry.isDirectory()) files.push(...(await walk(absolutePath)));
-    else if (SOURCE_EXTENSIONS.has(path.extname(entry.name))) files.push(absolutePath);
+    if (entry.isDirectory()) {
+      const rel = path.relative(root, absolutePath).replaceAll("\\", "/");
+      if (SKIP_RELATIVE_DIRS.has(rel)) continue;
+      files.push(...(await walk(absolutePath, root)));
+    } else if (SOURCE_EXTENSIONS.has(path.extname(entry.name))) {
+      files.push(absolutePath);
+    }
   }
 
   return files;
@@ -73,6 +81,8 @@ export async function findBoundaryViolations(v2Root) {
     const source = await readFile(file, "utf8");
     const owner = owningPackage(file, packages);
     const isWeb = file.startsWith(`${path.join(resolvedRoot, "apps", "web")}${path.sep}`);
+    const isMobileRuntime =
+      file.startsWith(`${path.join(resolvedRoot, "apps", "mobile", "src")}${path.sep}`) && !file.includes(".test.");
 
     for (const specifier of importedSpecifiers(source)) {
       if (specifier.startsWith(".")) {
@@ -91,15 +101,24 @@ export async function findBoundaryViolations(v2Root) {
 
       if (isWeb && specifier === "electron") violations.push(violation(file, specifier, "web-no-electron"));
       if (isWeb && specifier.startsWith("node:")) violations.push(violation(file, specifier, "web-no-node"));
+      if (isMobileRuntime && specifier === "electron") {
+        violations.push(violation(file, specifier, "mobile-no-electron"));
+      }
+      if (isMobileRuntime && specifier.startsWith("node:")) {
+        violations.push(violation(file, specifier, "mobile-no-node"));
+      }
 
-      if (specifier.startsWith("@zli-v2/") && packages.has(specifier) && owner) {
-        const declared = {
-          ...owner.manifest.dependencies,
-          ...owner.manifest.devDependencies,
-          ...owner.manifest.peerDependencies,
-        };
-        if (!(specifier in declared)) {
-          violations.push(violation(file, specifier, "declared-workspace-dependency"));
+      if (specifier.startsWith("@zli-v2/") && owner) {
+        const pkgName = specifier.split("/").slice(0, 2).join("/");
+        if (packages.has(pkgName)) {
+          const declared = {
+            ...owner.manifest.dependencies,
+            ...owner.manifest.devDependencies,
+            ...owner.manifest.peerDependencies,
+          };
+          if (!(pkgName in declared)) {
+            violations.push(violation(file, specifier, "declared-workspace-dependency"));
+          }
         }
       }
     }

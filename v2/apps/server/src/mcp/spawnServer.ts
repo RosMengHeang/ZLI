@@ -2,6 +2,7 @@ import type { ChildProcess, StdioOptions } from "node:child_process";
 import { existsSync } from "node:fs";
 import { win32 } from "node:path";
 
+import { withoutPrivateEnv } from "@zli-v2/contracts";
 import { killProcessTree, spawnCli } from "@zli-v2/shared";
 
 import { pathKey } from "../browser-tool/browserTool.js";
@@ -39,7 +40,7 @@ export function spawnMcpServer(
   spec: { command: string; args: readonly string[]; env: Readonly<Record<string, string>>; cwd?: string },
   stdio: StdioOptions,
 ): ChildProcess {
-  const env = { ...process.env, ...spec.env };
+  const env = { ...withoutPrivateEnv(process.env), ...spec.env };
   return spawnCli(resolveServerCommand(spec.command, env), spec.args, {
     env,
     stdio,

@@ -49,42 +49,56 @@ type Colored = { text: string; nodes: ReactNode[] };
  * The code in the editor's syntax colors, once the language's parser has loaded. While a reply
  * streams, the part colored so far stays colored and the new tail shows plain until it catches up.
  */
+const STREAM_HIGHLIGHT_DEBOUNCE_MS = 120;
+
 function useColored(lang: string, text: string): ReactNode {
   const [colored, setColored] = useState<Colored>();
+  const alreadyColored = colored !== undefined && colored.text === text;
+  const isStreamingGrowth = colored !== undefined && text.startsWith(colored.text) && text.length > colored.text.length;
   useEffect(() => {
-    if (!lang || !text || text.length > MAX_HIGHLIGHT_CHARS) return;
+    if (!lang || !text || text.length > MAX_HIGHLIGHT_CHARS || alreadyColored) return;
     let cancelled = false;
-    void import("../files/codeEditor.js")
-      .then(async ({ fenceHighlighter, loadFenceParser }) => {
-        const parser = await loadFenceParser(lang);
-        if (!parser || cancelled) return;
-        const nodes: ReactNode[] = [];
-        let key = 0;
-        highlightCode(
-          text,
-          parser.parse(text),
-          fenceHighlighter,
-          (chunk, classes) => {
-            key += 1;
-            nodes.push(
-              classes ? (
-                <span key={key} className={classes}>
-                  {chunk}
-                </span>
-              ) : (
-                chunk
-              ),
-            );
-          },
-          () => nodes.push("\n"),
-        );
-        setColored({ text, nodes });
-      })
-      .catch(() => undefined);
+    const run = () => {
+      void import("../files/languages.js")
+        .then(async ({ fenceHighlighter, loadFenceParser }) => {
+          const parser = await loadFenceParser(lang);
+          if (!parser || cancelled) return;
+          const nodes: ReactNode[] = [];
+          let key = 0;
+          highlightCode(
+            text,
+            parser.parse(text),
+            fenceHighlighter,
+            (chunk, classes) => {
+              key += 1;
+              nodes.push(
+                classes ? (
+                  <span key={key} className={classes}>
+                    {chunk}
+                  </span>
+                ) : (
+                  chunk
+                ),
+              );
+            },
+            () => nodes.push("\n"),
+          );
+          setColored({ text, nodes });
+        })
+        .catch(() => undefined);
+    };
+    if (!isStreamingGrowth) {
+      run();
+      return () => {
+        cancelled = true;
+      };
+    }
+    const timer = setTimeout(run, STREAM_HIGHLIGHT_DEBOUNCE_MS);
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
-  }, [lang, text]);
+  }, [lang, text, isStreamingGrowth, alreadyColored]);
   if (!colored || !text.startsWith(colored.text)) return text;
   return colored.text.length === text.length ? colored.nodes : [...colored.nodes, text.slice(colored.text.length)];
 }
