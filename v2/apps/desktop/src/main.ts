@@ -74,7 +74,7 @@ import { hostArch, hostOs, nodeMobileFileSystem } from "./mobile/host.js";
 import { createMobileControlActions, isMobileControlAction } from "./mobile/MobileControlActions.js";
 import { createMobileService, type MobileService, type MobileServiceOptions } from "./mobile/MobileService.js";
 import { MobileSettingsStore } from "./mobile/MobileSettingsStore.js";
-import { mobileIpcHandlers, streamViewer } from "./mobile/mobileIpc.js";
+import { mobileDevIpcHandlers, mobileIpcHandlers, streamViewer } from "./mobile/mobileIpc.js";
 import { type PopOutWindowLike, PopOutWindows } from "./mobile/PopOutWindows.js";
 import { createNodeProcessRunner, withDefaultEnv } from "./mobile/ProcessRunner.js";
 import { createFakeMobileService } from "./mobile/testing/fakeMobileService.js";
@@ -620,6 +620,7 @@ async function startBrowserControl(databasePath: string): Promise<BrowserToolPat
   };
   const dev = createMobileDev(devHost);
   mobileDev = dev;
+  registerMobileDevIpc(dev);
   mobileTestOps = fakeMobile ? { ...fakeMobile.testOps, ...dev.testOps } : {};
   const mobileActions = createMobileControlActions({
     manager: () => mobile?.manager,
@@ -1001,10 +1002,16 @@ function registerMobileIpc(): void {
     service: () => mobile,
     settings: () => mobileSettings,
     popOuts: () => popOuts,
-    dev: () => mobileDev,
   });
   for (const [channel, handle] of Object.entries(handlers))
     ipcMain.handle(channel, (event, input: unknown) => handle(input, { viewer: streamViewer(event.sender.id) }));
+}
+
+function registerMobileDevIpc(dev: MobileDev): void {
+  for (const [channel, handle] of Object.entries(mobileDevIpcHandlers(dev))) {
+    ipcMain.removeHandler(channel);
+    ipcMain.handle(channel, (event, input: unknown) => handle(input, { viewer: streamViewer(event.sender.id) }));
+  }
 }
 
 /**

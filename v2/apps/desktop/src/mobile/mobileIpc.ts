@@ -62,6 +62,7 @@ export function mobileIpcHandlers(deps: {
   };
   const manager = () => service().manager;
   const deviceId = (input: unknown) => MobileDeviceIdInput.parse(input).deviceId;
+  const dev = deps.dev?.();
   return {
     "zli:mobile:status": (input) =>
       service().status({
@@ -161,12 +162,13 @@ export function mobileIpcHandlers(deps: {
       return next;
     },
     "zli:mobile:ios-host-test": (input) => service().testIosHost(MobileIosHostTestInput.parse(input).host),
-    ...devIpcHandlers(deps.dev),
+    ...(dev ? mobileDevIpcHandlers(dev) : {}),
   };
 }
 
-function devIpcHandlers(dev: (() => Pick<MobileDev, "ipc"> | undefined) | undefined): Record<string, MobileIpcHandler> {
-  const handlers = dev?.()?.ipc ?? {};
+/** Validates and returns the mobile dev feature IPC handlers (named zli:mobile:<feature>:<verb>). */
+export function mobileDevIpcHandlers(dev: Pick<MobileDev, "ipc">): Record<string, MobileIpcHandler> {
+  const handlers = dev.ipc;
   for (const channel of Object.keys(handlers)) {
     // The feature segment keeps a feature's channel from replacing a core one such as zli:mobile:status.
     if (!/^zli:mobile:[a-z]+:[a-z-]+$/u.test(channel))
