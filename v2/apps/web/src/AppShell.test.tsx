@@ -943,7 +943,8 @@ describe("Add project", () => {
   });
 });
 
-describe("Settings", () => {
+// Each test renders the whole shell and lazy-loads the dialog, which can pass the default 5s on macOS CI.
+describe("Settings", { timeout: 20_000 }, () => {
   const setValue = async (element: HTMLInputElement, value: string) => {
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(element, value);
