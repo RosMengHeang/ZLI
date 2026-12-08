@@ -59,6 +59,7 @@ import { Engine } from "./orchestration/Engine.js";
 import { PluginStore } from "./plugins/PluginStore.js";
 import { AgentSettingsStore } from "./providers/AgentSettingsStore.js";
 import { ChatTitler, claudeTitleWriter } from "./providers/ChatTitler.js";
+import { createDefaultCliProbe, findAntigravityCli } from "./providers/discoverCliProviders.js";
 import { ProviderReactor } from "./providers/ProviderReactor.js";
 import { ProviderService } from "./providers/ProviderService.js";
 import { ReasoningMemory } from "./providers/ReasoningMemory.js";
@@ -375,9 +376,11 @@ export async function startRuntime(options: {
   const terminalActivityReactor = new TerminalActivityReactor(engine, terminalService);
   const linearIssues = new LinearIssues({ keyPath: join(dirname(databasePath), "linear-key.json") });
   const mockLimits = process.env.ZLI_TEST_PROVIDER === "mock";
+  const resolveAntigravity = async () => findAntigravityCli(createDefaultCliProbe());
   const readLimits = planLimitReader({
     home: userHome,
     resolveCli: resolveAgentCli,
+    resolveAntigravity,
     connectCodex: (command, codexHome) =>
       CodexAppServerClient.connect({ command, ...(codexHome ? { env: { CODEX_HOME: codexHome } } : {}) }),
   });
@@ -386,7 +389,9 @@ export async function startRuntime(options: {
     targets: async (): Promise<LimitTarget[]> => {
       const usual = await Promise.all(
         PLAN_LIMIT_PROVIDERS.map(async (provider) =>
-          mockLimits || (await resolveAgentCli(provider)) ? [{ provider, accountId: USUAL_LOGIN_ACCOUNT_ID }] : [],
+          mockLimits || (await resolveAgentCli(provider)) || (provider === "gemini" && (await resolveAntigravity()))
+            ? [{ provider, accountId: USUAL_LOGIN_ACCOUNT_ID }]
+            : [],
         ),
       );
       return [...usual.flat(), ...accounts.limitTargets()];

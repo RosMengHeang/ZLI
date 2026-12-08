@@ -9,6 +9,7 @@ import {
   createDefaultCliProbe,
   discoverCliProviders,
   fileLooksExecutable,
+  findAntigravityCli,
   missingReason,
   modelsForPlan,
   parseClaudeCodeModels,
@@ -684,5 +685,31 @@ describe("missingReason", () => {
     expect(droid?.status === "missing" ? droid.reason : undefined).toContain(
       "curl -fsSL https://app.factory.ai/cli | sh",
     );
+  });
+});
+
+describe("findAntigravityCli", () => {
+  it("prefers agy on PATH", () => {
+    const found = findAntigravityCli(
+      probe({
+        pathEntries: ["/usr/bin"],
+        homeDir: "/home/kim",
+        fileExists: (filePath) => filePath === "/usr/bin/agy" || filePath === "/home/kim/.gemini/bin/agy",
+      }),
+    );
+    expect(found).toBe("/usr/bin/agy");
+  });
+
+  it("finds agy.exe in ~/.gemini/bin on Windows when it is not on PATH", () => {
+    const home = "C:\\Users\\kim";
+    const expected = win32.join(home, ".gemini", "bin", "agy.exe");
+    const found = findAntigravityCli(
+      probe({ platform: "win32", homeDir: home, fileExists: (filePath) => filePath === expected }),
+    );
+    expect(found).toBe(expected);
+  });
+
+  it("is undefined when agy is not installed", () => {
+    expect(findAntigravityCli(probe({ homeDir: "/home/kim", fileExists: () => false }))).toBeUndefined();
   });
 });
