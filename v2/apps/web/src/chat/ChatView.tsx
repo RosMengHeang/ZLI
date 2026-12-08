@@ -683,8 +683,16 @@ export function ChatView({
 
   const run = async (command: Record<string, unknown>) => {
     setError(undefined);
-    const response = await dispatch({ protocolVersion: 1, commandId: makeCommandId(), command });
-    if (response?.accepted === false) setError(response.error.message);
+    try {
+      const response = await dispatch({ protocolVersion: 1, commandId: makeCommandId(), command });
+      if (!response) {
+        setError("ZLI's background service didn't answer. Restart ZLI, then try again.");
+        return;
+      }
+      if (response.accepted === false) setError(response.error.message);
+    } catch (thrown) {
+      setError(thrown instanceof Error ? thrown.message : "That didn't reach the agent. Try again.");
+    }
   };
 
   const stopTurn = () =>
@@ -1394,6 +1402,12 @@ export function ChatView({
     onAnswer: (answers: Record<string, string>) =>
       run({ type: "thread.user-input", threadId: entry.threadId, requestId: entry.requestId, answers }),
   }));
+  // An error shown under the request card belongs to the request it came from, so it goes when that one does.
+  const pendingRequestKey = pendingRequests.map(({ request }) => `${request.threadId}:${request.requestId}`).join("|");
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the key alone decides when the error is stale.
+  useEffect(() => {
+    setError(undefined);
+  }, [pendingRequestKey]);
   const busyPeople = people.filter(
     (person) =>
       person.role !== "host" &&
@@ -1935,7 +1949,17 @@ export function ChatView({
             item={firstDockItem([
               pendingRequests.length > 0 && {
                 key: "requests",
-                node: <RequestPager requests={pendingRequests} />,
+                node: (
+                  <>
+                    <RequestPager requests={pendingRequests} />
+                    {visibleError ? (
+                      <div className="chat-note is-error" role="alert">
+                        <span className="chat-note-dot" aria-hidden="true" />
+                        <span className="chat-note-text">{visibleError}</span>
+                      </div>
+                    ) : null}
+                  </>
+                ),
               },
               connectorActivity?.connector && {
                 key: `connector-${connectorActivity.activityId}`,

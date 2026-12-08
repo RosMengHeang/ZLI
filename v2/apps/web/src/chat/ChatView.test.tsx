@@ -562,6 +562,50 @@ describe("ChatView", () => {
     });
   });
 
+  it("shows the error when responding to an approval request is rejected", async () => {
+    const projection = projectionWith({
+      requests: [
+        { requestId: "r1", threadId, kind: "approval", payload: { command: "ls" } },
+      ] as unknown as RuntimeProjection["requests"],
+    });
+    const { container } = await render(projection, undefined, undefined, false, {
+      runtime: {
+        dispatch: async () => ({
+          commandId: CommandId.parse("00000000-0000-4000-8000-000000000099"),
+          accepted: false as const,
+          error: { code: "invalid_state", message: "Approval request expired." },
+        }),
+        getProjection: async () => projection,
+        onProjection: () => () => undefined,
+        attachTerminal: async () => ({ accepted: true }),
+        onTerminal: () => () => undefined,
+      },
+    } as unknown as Partial<ZliBridge>);
+    await act(async () => button(container, "Approve")?.click());
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("Approval request expired.");
+  });
+
+  it("shows the error when responding to an approval request throws", async () => {
+    const projection = projectionWith({
+      requests: [
+        { requestId: "r1", threadId, kind: "approval", payload: { command: "ls" } },
+      ] as unknown as RuntimeProjection["requests"],
+    });
+    const { container } = await render(projection, undefined, undefined, false, {
+      runtime: {
+        dispatch: async () => {
+          throw new Error("Runtime is not ready.");
+        },
+        getProjection: async () => projection,
+        onProjection: () => () => undefined,
+        attachTerminal: async () => ({ accepted: true }),
+        onTerminal: () => () => undefined,
+      },
+    } as unknown as Partial<ZliBridge>);
+    await act(async () => button(container, "Approve")?.click());
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("Runtime is not ready.");
+  });
+
   it("moves the unsent text to the chat's session id when it arrives, leaving nothing under the thread id", async () => {
     const idle = { ...thread, status: "idle" } as ThreadProjection;
     const projection = projectionWith({ threads: [idle] });
