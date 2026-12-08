@@ -1619,24 +1619,11 @@ export const Sidebar = memo(function Sidebar({
           <span className="wordmark">ZLI</span>
         </span>
       </div>
-      {/* The menu: New chat, with search and Add project beside it, then the places the app has. */}
+      {/* The menu: search wide when projects exist, with New chat and Add project as squares beside it. */}
       <nav className="sidebar-primary sidebar-nav" aria-label="Menu">
         <div className={`sidebar-actions${query ? " is-searching" : ""}`}>
-          <button
-            type="button"
-            className="sidebar-nav-item sidebar-new-agent"
-            aria-label="New chat"
-            aria-keyshortcuts={newAgentShortcut ? ariaShortcut(newAgentShortcut) : undefined}
-            data-tooltip={newAgentShortcut ? `New chat, ${shortcutText(newAgentShortcut)}` : undefined}
-            // Branches narrowed to one project starts the chat there.
-            onClick={() => onNewAgent(sidebarStyle === "branches" ? branchesProject : undefined)}
-          >
-            <Icon name="squarePen" size={15} />
-            <span className="sidebar-nav-label">New chat</span>
-          </button>
           {projects.length > 0 ? (
-            // A square until it is used: focus or a query opens it over the row.
-            <label className="sidebar-search" data-tooltip="Search chats">
+            <label className="sidebar-search">
               <Icon name="search" size={15} />
               <input
                 ref={searchRef}
@@ -1664,6 +1651,18 @@ export const Sidebar = memo(function Sidebar({
               />
             </label>
           ) : null}
+          <button
+            type="button"
+            className="sidebar-nav-item sidebar-new-agent"
+            aria-label="New chat"
+            aria-keyshortcuts={newAgentShortcut ? ariaShortcut(newAgentShortcut) : undefined}
+            data-tooltip={newAgentShortcut ? `New chat, ${shortcutText(newAgentShortcut)}` : "New chat"}
+            // Branches narrowed to one project starts the chat there.
+            onClick={() => onNewAgent(sidebarStyle === "branches" ? branchesProject : undefined)}
+          >
+            <Icon name="squarePen" size={15} />
+            {projects.length === 0 ? <span className="sidebar-nav-label">New chat</span> : null}
+          </button>
           <button
             type="button"
             className="sidebar-nav-item sidebar-add-project"

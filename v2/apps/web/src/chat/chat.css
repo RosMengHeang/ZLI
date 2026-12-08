@@ -27,7 +27,7 @@
 /* The dock fades the log out above the composer instead of cutting it at a hard edge. */
 .chat-dock { position: relative; flex: 0 0 auto; padding: 0 0 var(--zli-space-3); }
 .chat-dock::before { position: absolute; right: 0; bottom: 100%; left: 0; height: var(--zli-space-5); background: linear-gradient(to bottom, transparent, var(--zli-surface)); content: ""; pointer-events: none; }
-.chat-dock .chat-column { display: flex; flex-direction: column; gap: var(--zli-space-2); }
+.chat-dock .chat-column { position: relative; display: flex; flex-direction: column; gap: var(--zli-space-2); }
 .chat-queue { display: flex; flex-direction: column; gap: var(--zli-space-1); padding: var(--zli-space-2) var(--zli-space-2) var(--zli-space-1-5); border: 1px solid var(--zli-border); border-radius: var(--zli-radius-lg); background: var(--zli-surface); }
 .chat-queue-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--zli-space-2); margin: 0; color: var(--zli-text); font-size: var(--zli-text-xs); font-weight: 500; }
 .chat-queue-head span { overflow: hidden; color: var(--zli-muted); font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
@@ -381,10 +381,11 @@ svg.permission-icon.is-full-access, .composer-footer .picker-trigger > svg.permi
 .turn-fold-body { display: flex; flex-direction: column; gap: var(--zli-space-4); margin: var(--zli-space-2) 0 var(--zli-space-1) 5px; padding-left: var(--zli-space-4); border-left: 1px solid var(--zli-border); }
 
 /* The way back to the end of the chat, shown once the person scrolls up. */
-.chat-jump { position: absolute; bottom: var(--zli-space-3); left: 50%; z-index: 2; display: inline-flex; height: 28px; align-items: center; gap: 6px; padding: 0 var(--zli-space-3) 0 9px; transform: translateX(-50%); border: 1px solid var(--zli-border-strong); border-radius: var(--zli-radius-pill); background: var(--zli-raised); box-shadow: var(--zli-shadow-pop); color: var(--zli-muted); cursor: default; font: inherit; font-size: var(--zli-text-xs); font-weight: 500; transition: border-color var(--zli-duration-fast) var(--zli-ease), color var(--zli-duration-fast) var(--zli-ease); }
-.chat-jump:hover { border-color: var(--zli-border-hover); color: var(--zli-text); }
-.chat-jump.is-new { border-color: var(--zli-accent-line); color: var(--zli-text); }
-.chat-jump.is-new > svg { color: var(--zli-accent); }
+.chat-jump { position: absolute; bottom: calc(100% + var(--zli-space-3)); left: 50%; z-index: 2; display: grid; width: 32px; height: 32px; place-items: center; padding: 0; transform: translateX(-50%); border: 1px solid var(--zli-border-strong); border-radius: 50%; background: var(--zli-raised); box-shadow: var(--zli-shadow-pop); color: var(--zli-muted); cursor: default; transition: border-color var(--zli-duration-fast) var(--zli-ease), background-color var(--zli-duration-fast) var(--zli-ease), color var(--zli-duration-fast) var(--zli-ease); }
+.chat-jump:hover { border-color: var(--zli-border-hover); background: var(--zli-hover); color: var(--zli-text); }
+.chat-jump:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: 2px; }
+.chat-jump.is-new { color: var(--zli-text); }
+.chat-jump.is-new::after { position: absolute; top: 2px; right: 2px; width: 7px; height: 7px; border-radius: 50%; background: var(--zli-working); box-shadow: 0 0 0 2px var(--zli-raised); content: ""; }
 
 /* One mark for each message sent, down the edge of the log; pointing at them lists the messages. */
 /* The message rail, down the left edge of a long chat: one tick per message the person sent. Ticks grow
@@ -1023,7 +1024,6 @@ button.thought-row:hover .thought-label { color: var(--zli-muted); }
 .chat-dock::before { display: none; }
 .chat-dock .composer { background: color-mix(in srgb, color-mix(in srgb, var(--zli-raised) 45%, var(--zli-surface)) 72%, transparent); -webkit-backdrop-filter: blur(16px) saturate(1.2); backdrop-filter: blur(16px) saturate(1.2); }
 .chat-dock .chat-slot-item { border-radius: var(--zli-radius-lg); background: var(--zli-surface); }
-.chat-jump { bottom: calc(var(--dock-h, 0px) + var(--zli-space-3)); }
 .turn-rail { top: calc((100% - var(--dock-h, 0px)) / 2); }
 
 
@@ -1295,8 +1295,6 @@ button.chat-context-tag:hover, button.chat-context-tag[aria-expanded="true"] { b
   border: 0; border-radius: 12px; background: var(--zli-glass-strong); box-shadow: var(--zli-shadow-float), inset 0 1px 0 var(--zli-glass-edge);
   -webkit-backdrop-filter: blur(var(--zli-blur)) saturate(1.4); backdrop-filter: blur(var(--zli-blur)) saturate(1.4);
 }
-.chat-jump { border: 0; background: var(--zli-glass-strong); box-shadow: var(--zli-shadow-float), inset 0 1px 0 var(--zli-glass-edge); -webkit-backdrop-filter: blur(var(--zli-blur)); backdrop-filter: blur(var(--zli-blur)); }
-.chat-jump.is-new > svg { color: var(--zli-working); }
 /* The window picker sits in the box, not over it: a light well with white tiles. */
 .capture-picker { padding: 4px 6px 6px; border: 0; border-radius: 12px; background: var(--zli-raised); box-shadow: inset 0 0 0 1px var(--zli-border); }
 .capture-picker-header { margin-bottom: 4px; padding-left: 4px; }

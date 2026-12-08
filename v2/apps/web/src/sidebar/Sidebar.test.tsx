@@ -170,18 +170,18 @@ const addProjectButtons = (root: ParentNode) =>
     (entry) => entry.textContent?.trim() === "Add project" || entry.getAttribute("aria-label") === "Add project",
   );
 
-/** The top row, in order: New chat, the search square when there are projects, Add project. */
+/** The top row, in order: search when there are projects, New chat, Add project. */
 const primaryLabels = (root: ParentNode) =>
   [...root.querySelectorAll(".sidebar-actions > button, .sidebar-actions > label")].map((entry) =>
     entry.matches("label") ? "Search" : (entry.getAttribute("aria-label") ?? entry.textContent?.trim()),
   );
 
 describe("Sidebar primary actions", () => {
-  it("leads with one row: New chat, then search and Add project as squares beside it", async () => {
+  it("leads with one row: search wide, then New chat and Add project as squares beside it", async () => {
     const { container } = await mount(projection([]));
-    expect(primaryLabels(container)).toEqual(["New chat", "Search", "Add project"]);
+    expect(primaryLabels(container)).toEqual(["Search", "New chat", "Add project"]);
     // The shortcut lives in the tooltip and aria-keyshortcuts, not as words on the button.
-    expect(container.querySelector(".sidebar-new-agent")?.textContent?.trim()).toBe("New chat");
+    expect(container.querySelector(".sidebar-new-agent")?.getAttribute("aria-label")).toBe("New chat");
     expect(container.querySelector('input[aria-label="Find a chat"]')).not.toBeNull();
     expect(addProjectButtons(container)).toHaveLength(1);
     const newAgent = container.querySelector<HTMLButtonElement>(".sidebar-new-agent");

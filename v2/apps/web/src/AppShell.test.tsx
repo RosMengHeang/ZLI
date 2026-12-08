@@ -1419,13 +1419,22 @@ describe("Welcome setup", () => {
 
   it("opens on a fresh install, steps through the views, and stays away once skipped", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    const container = await render(makeBridge({ ...fresh, providers: discovered.providers }));
-    await vi.waitFor(() => expect(welcome()?.textContent).toContain("Welcome to ZLI"));
-    await act(async () => {
-      vi.advanceTimersByTime(6_000);
-    });
-    await act(async () => button(welcome() as HTMLElement, "Get started")?.click());
-    vi.useRealTimers();
+    let container: HTMLElement;
+    try {
+      container = await render(makeBridge({ ...fresh, providers: discovered.providers }));
+      await vi.waitFor(() => expect(welcome()?.textContent).toContain("Welcome to ZLI"));
+      await vi.waitFor(async () => {
+        await act(async () => {
+          vi.advanceTimersByTime(6_000);
+        });
+        expect((button(welcome() as HTMLElement, "Get started") as HTMLButtonElement | undefined)?.disabled).toBe(
+          false,
+        );
+      });
+      await act(async () => button(welcome() as HTMLElement, "Get started")?.click());
+    } finally {
+      vi.useRealTimers();
+    }
     expect(welcome()?.textContent).toContain("Choose your agent.");
     await act(async () => button(welcome() as HTMLElement, "Continue")?.click());
     expect(welcome()?.textContent).toContain("Meet your buddies.");

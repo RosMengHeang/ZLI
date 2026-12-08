@@ -280,8 +280,11 @@ export function SettingsDialog({
   onClose,
 }: Props) {
   const [page, setPage] = useState<SettingsPage>(() => settingsPageFor(initialSection));
+  const lastInitialSection = useRef(initialSection);
   // A link inside Settings, such as Issues pointing to Forges, asks for another section while the dialog is open.
   useEffect(() => {
+    if (lastInitialSection.current === initialSection) return;
+    lastInitialSection.current = initialSection;
     setPage(settingsPageFor(initialSection));
   }, [initialSection]);
   // The agent open on Providers, kept while the dialog is open so leaving the page and coming back keeps it.

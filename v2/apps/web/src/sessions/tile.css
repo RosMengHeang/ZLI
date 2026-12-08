@@ -28,8 +28,6 @@
 /* The branch and the run number are quiet text after the title: no chips, no icons, first to give way. */
 .tile-branch { min-width: 0; flex: 0 100 auto; overflow: hidden; color: var(--zli-muted); font-family: var(--zli-mono); font-size: var(--zli-text-2xs); text-overflow: ellipsis; white-space: nowrap; }
 .tile-run { flex: 0 0 auto; color: var(--zli-dim); font-family: var(--zli-mono); font-size: var(--zli-text-2xs); font-variant-numeric: tabular-nums; white-space: nowrap; }
-/* Working or waiting on the person: a dot pill after the title. */
-.tile-status { flex: 0 0 auto; }
 /* The one state the header shows: a failed agent, marked by a small red glyph beside its title. */
 .tile-failed { display: inline-grid; flex: 0 0 auto; place-items: center; color: var(--zli-red); }
 .tile-spacer { min-width: var(--zli-space-2); flex: 1; }
