@@ -5,7 +5,13 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { priceFor, requestCost } from "./pricing.js";
-import { initialCodexState, parseClaudeLine, parseCodexLine, type UsageEntry } from "./transcripts.js";
+import {
+  initialCodexState,
+  parseClaudeLine,
+  parseCodexLine,
+  parseDevinTranscript,
+  type UsageEntry,
+} from "./transcripts.js";
 import { aggregate, mergeCopies, UsageLog } from "./UsageLog.js";
 
 const NOW = Date.parse("2026-11-21T12:00:00.000Z");
@@ -114,6 +120,9 @@ describe("pricing", () => {
     expect(priceFor("claude-haiku-4-5-20251001")?.input).toBe(1);
     expect(priceFor("claude-opus-4-6[1m]")?.output).toBe(25);
     expect(priceFor("anthropic/claude-sonnet-5")?.cacheRead).toBe(0.2);
+    expect(priceFor("claude-fable-5-2-medium")?.input).toBe(8);
+    expect(priceFor("claude-opus-5-5-high-fast")?.fast).toBe(2);
+    expect(priceFor("gpt-5.1-codex-max")?.input).toBe(1.25);
     expect(priceFor("gpt-6-luna")?.input).toBe(0.1);
     expect(priceFor("gpt-9-mystery")).toBeUndefined();
     expect(priceFor("<synthetic>")).toBeUndefined();
@@ -230,6 +239,53 @@ describe("Codex rollouts", () => {
       codex.count(usage(20, 0, 2), usage(30, 0, 3), "2026-11-21T09:00:15.000Z"),
     ]);
     expect(forked.map((entry) => entry.input)).toEqual([20]);
+  });
+});
+
+describe("Devin transcripts", () => {
+  it("reads ATIF agent steps, subtracts cached input, and marks fast variants", () => {
+    const transcript = JSON.stringify({
+      schema_version: "ATIF-v1.7",
+      session_id: "imminent-lemon",
+      steps: [
+        { step_id: 1, timestamp: "2026-11-21T09:00:00Z", source: "user", message: "hi" },
+        {
+          step_id: 2,
+          timestamp: "2026-11-21T09:00:05Z",
+          source: "agent",
+          model_name: "claude-opus-5-5-high-fast",
+          metrics: {
+            prompt_tokens: 102_010,
+            completion_tokens: 1_000,
+            cached_tokens: 100_000,
+            extra: { cache_creation_input_tokens: 2_000 },
+          },
+        },
+        {
+          step_id: 3,
+          timestamp: "2026-11-21T09:00:10Z",
+          source: "agent",
+          model_name: "claude-fable-5-2-medium",
+          metrics: { prompt_tokens: 0, completion_tokens: 0 },
+        },
+      ],
+    });
+    expect(parseDevinTranscript(transcript)).toEqual([
+      {
+        provider: "devin",
+        at: Date.parse("2026-11-21T09:00:05Z"),
+        model: "claude-opus-5-5-high-fast",
+        input: 10,
+        output: 1_000,
+        cacheRead: 100_000,
+        cacheWrite: 2_000,
+        cacheWrite1h: 0,
+        reasoning: 0,
+        fast: true,
+        key: "devin:imminent-lemon:2",
+      },
+    ]);
+    expect(parseDevinTranscript("{not json")).toEqual([]);
   });
 });
 
@@ -359,6 +415,36 @@ describe("UsageLog", () => {
     expect((await log.read("all")).totals.requests).toBe(1);
     await appendFile(session, `\n${claudeLine({ id: "msg_2", request: "req_2" })}\n`);
     expect((await log.read("all")).totals.requests).toBe(2);
+  });
+
+  it("reads Devin JSON transcripts and re-reads them when new steps are written", async () => {
+    const root = await mkdtemp(join(tmpdir(), "zli-usage-devin-"));
+    dirs.push(root);
+    const file = join(root, "lemon.json");
+    const step = (id: number, output: number) => ({
+      step_id: id,
+      timestamp: "2026-11-21T10:00:00Z",
+      source: "agent",
+      model_name: "claude-opus-5-5-high",
+      metrics: { prompt_tokens: 1_000, completion_tokens: output, cached_tokens: 800 },
+    });
+    await writeFile(file, JSON.stringify({ schema_version: "ATIF-v1.7", session_id: "lemon", steps: [step(1, 100)] }));
+    const log = new UsageLog({ now: () => NOW, sources: () => [{ provider: "devin", dir: root }] });
+
+    const first = await log.read("7d", "UTC");
+    expect(first.files).toBe(1);
+    expect(first.providers.map((row) => row.provider)).toEqual(["devin"]);
+    expect(first.totals.requests).toBe(1);
+    expect(first.totals.tokens).toEqual({ input: 200, output: 100, cacheRead: 800, cacheWrite: 0, reasoning: 0 });
+    expect(first.totals.costUsd).toBeCloseTo(0.00296, 10);
+
+    await writeFile(
+      file,
+      JSON.stringify({ schema_version: "ATIF-v1.7", session_id: "lemon", steps: [step(1, 100), step(2, 250)] }),
+    );
+    const second = await log.read("7d", "UTC");
+    expect(second.totals.requests).toBe(2);
+    expect(second.totals.tokens.output).toBe(350);
   });
 
   it("reports nothing when there are no logs", async () => {

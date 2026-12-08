@@ -19,11 +19,12 @@ import {
   initialCodexState,
   parseClaudeLine,
   parseCodexLine,
+  parseDevinTranscript,
   type UsageEntry,
   type UsageProvider,
 } from "./transcripts.js";
 
-/** A folder of one agent's session logs: Claude Code's `projects`, Codex's `sessions`. */
+/** A folder of one agent's session logs: Claude Code's `projects`, Codex's `sessions`, Devin's `transcripts`. */
 export type UsageSource = { provider: UsageProvider; dir: string };
 
 type FileState = {
@@ -76,7 +77,8 @@ export class UsageLog {
     const sources = dedupeSources(await this.options.sources());
     const listed: Array<{ path: string; provider: UsageProvider }> = [];
     for (const source of sources) {
-      for (const path of await listLogs(source.dir)) listed.push({ path, provider: source.provider });
+      const ext = source.provider === "devin" ? ".json" : ".jsonl";
+      for (const path of await listLogs(source.dir, ext)) listed.push({ path, provider: source.provider });
     }
     const seen = new Set(listed.map((file) => file.path));
     for (const path of this.files.keys()) if (!seen.has(path)) this.files.delete(path);
@@ -106,6 +108,19 @@ export class UsageLog {
       const known = this.files.get(path);
       if (known && known.size === stat.size && known.mtimeMs === stat.mtimeMs)
         return withTail(known.entries, known.tail);
+      if (provider === "devin") {
+        const entries = parseDevinTranscript(await handle.readFile({ encoding: "utf8" }));
+        this.files.set(path, {
+          size: stat.size,
+          mtimeMs: stat.mtimeMs,
+          offset: stat.size,
+          guard: "",
+          entries,
+          tail: [],
+          codex: undefined,
+        });
+        return entries;
+      }
       const resume = known && stat.size >= known.offset && (await guardOf(handle, known.offset)) === known.guard;
       const start = resume ? known.offset : 0;
       const entries = resume ? [...known.entries] : [];
@@ -181,7 +196,7 @@ async function guardOf(handle: fs.FileHandle, offset: number): Promise<string> {
   return createHash("sha1").update(window.subarray(0, bytesRead)).digest("hex");
 }
 
-async function listLogs(root: string): Promise<string[]> {
+async function listLogs(root: string, extension: ".jsonl" | ".json"): Promise<string[]> {
   const found: string[] = [];
   const walk = async (dir: string, depth: number) => {
     if (depth > 8) return;
@@ -194,7 +209,7 @@ async function listLogs(root: string): Promise<string[]> {
     for (const entry of entries) {
       const path = join(dir, entry.name);
       if (entry.isDirectory()) await walk(path, depth + 1);
-      else if (entry.isFile() && entry.name.endsWith(".jsonl")) found.push(path);
+      else if (entry.isFile() && entry.name.endsWith(extension)) found.push(path);
     }
   };
   await walk(root, 0);

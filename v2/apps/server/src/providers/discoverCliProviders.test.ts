@@ -193,6 +193,7 @@ describe("discoverCliProviders", () => {
         fileExists: (filePath) =>
           filePath === claudeCmd ||
           filePath === "C:\\Users\\dev\\AppData\\Local\\cursor-agent\\agent.exe" ||
+          filePath === "C:\\Users\\dev\\AppData\\Local\\devin\\cli\\bin\\devin.exe" ||
           filePath === "C:\\Users\\dev\\bin\\droid.exe",
       }),
     );
@@ -206,6 +207,10 @@ describe("discoverCliProviders", () => {
     expect(discovery.find((entry) => entry.provider === "cursor-agent")).toMatchObject({
       status: "found",
       path: "C:\\Users\\dev\\AppData\\Local\\cursor-agent\\agent.exe",
+    });
+    expect(discovery.find((entry) => entry.provider === "devin")).toMatchObject({
+      status: "found",
+      path: "C:\\Users\\dev\\AppData\\Local\\devin\\cli\\bin\\devin.exe",
     });
     expect(discovery.find((entry) => entry.provider === "droid")).toMatchObject({
       status: "found",

@@ -115,12 +115,17 @@ async function geminiLogin(context: LoginContext): Promise<AgentLogin | undefine
 }
 
 /**
- * `devin auth login` writes credentials.toml to its data folder (XDG_DATA_HOME, else ~/.local/share) on Linux.
- * Elsewhere the folder is unconfirmed, so a missing file means "cannot tell", not signed out.
+ * `devin auth login` writes credentials.toml to its data folder (XDG_DATA_HOME, else ~/.local/share on
+ * Linux/macOS; APPDATA on Windows). A missing file still means "cannot tell", not signed out.
  */
 async function devinLogin(context: LoginContext): Promise<AgentLogin | undefined> {
   const dataHome = context.env.XDG_DATA_HOME?.trim() || join(context.home, ".local", "share");
-  if (await isFile(join(dataHome, "devin", "credentials.toml"))) return { status: "signed-in", method: "subscription" };
+  // LoginContext has no platform, so both folders are tried; the Windows one never exists elsewhere.
+  const appData = context.env.APPDATA?.trim() || join(context.home, "AppData", "Roaming");
+  const files = [join(dataHome, "devin", "credentials.toml"), join(appData, "devin", "credentials.toml")];
+  for (const file of files) {
+    if (await isFile(file)) return { status: "signed-in", method: "subscription" };
+  }
   if (context.env.WINDSURF_API_KEY?.trim()) return { status: "signed-in", method: "api-key" };
   return undefined;
 }

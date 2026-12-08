@@ -43,6 +43,7 @@ import { LegacyImportReactor } from "./import/LegacyImportReactor.js";
 import { GitHubIssues } from "./issues/GitHubIssues.js";
 import { GitLabIssues } from "./issues/GitLabIssues.js";
 import { LinearIssues } from "./issues/LinearIssues.js";
+import { devinDataDir } from "./limits/devinLimits.js";
 import { type LimitTarget, mockLimitRead, PlanLimits } from "./limits/PlanLimits.js";
 import { planLimitReader } from "./limits/readers.js";
 import { AppsProxy } from "./mcp/AppsProxy.js";
@@ -409,6 +410,7 @@ export async function startRuntime(options: {
         { provider: "claude-code", dir: join(claudeHome, "projects") },
         { provider: "codex", dir: join(codexHome, "sessions") },
         { provider: "codex", dir: join(codexHome, "archived_sessions") },
+        { provider: "devin", dir: join(devinDataDir(process.platform, process.env, userHome), "cli", "transcripts") },
         ...saved,
       ];
     },

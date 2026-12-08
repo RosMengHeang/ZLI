@@ -158,6 +158,15 @@ describe("readAgentLogin", () => {
       status: "signed-in",
       method: "api-key",
     });
+    const appData = join(home, "AppData", "Roaming");
+    await mkdir(join(appData, "devin"), { recursive: true });
+    await writeFile(join(appData, "devin", "credentials.toml"), "");
+    expect(await readAgentLogin("devin", { home, env: { APPDATA: appData } })).toEqual({
+      status: "signed-in",
+      method: "subscription",
+    });
+    // Without APPDATA set, the default Windows folder under home is still found.
+    expect(await readAgentLogin("devin", { home, env: {} })).toEqual({ status: "signed-in", method: "subscription" });
     await mkdir(join(home, ".local", "share", "devin"), { recursive: true });
     await writeFile(join(home, ".local", "share", "devin", "credentials.toml"), "");
     expect(await readAgentLogin("devin", { home, env: {} })).toEqual({ status: "signed-in", method: "subscription" });

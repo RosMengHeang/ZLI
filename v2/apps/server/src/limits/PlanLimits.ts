@@ -178,5 +178,7 @@ export function mockLimitRead(target: LimitTarget, now = Date.now()): LimitRead 
           window(MONTHLY_WINDOW, 51, 20 * 1_440),
         ],
       };
+    case "devin":
+      return { state: "ok", plan: "Max", windows: [window(WEEKLY_WINDOW, 19, 5 * 1_440)] };
   }
 }

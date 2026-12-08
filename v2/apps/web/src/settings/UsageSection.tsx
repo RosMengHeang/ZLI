@@ -38,8 +38,8 @@ export function UsageSection({ projection }: { projection: RuntimeProjection | u
   return (
     <>
       <SettingsPageHeader title="Usage">
-        Tokens and cost from Claude Code and Codex session logs on this computer. Cost uses each model's API price, so
-        on a subscription it shows what the same work would cost through the API.
+        Tokens and cost from Claude Code, Codex, and Devin session logs on this computer. Cost uses each model's API
+        price, so on a subscription it shows what the same work would cost through the API.
       </SettingsPageHeader>
       <div className="usage-report-controls">
         <Segmented<UsageRange> label="Range" value={range} options={USAGE_RANGE_OPTIONS} onChange={setRange} />

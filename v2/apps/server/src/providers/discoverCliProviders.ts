@@ -853,6 +853,9 @@ function installDirs(spec: ListedSpec, probe: CliProbe, api: typeof posix | type
   if (probe.platform === "win32" && probe.localAppData && spec.provider === "cursor-agent") {
     dirs.push(api.join(probe.localAppData, "cursor-agent"));
   }
+  if (probe.platform === "win32" && probe.localAppData && spec.provider === "devin") {
+    dirs.push(api.join(probe.localAppData, "devin", "cli", "bin"));
+  }
   if (probe.platform === "win32" && probe.appData && PACKAGE_MANAGER_CLIS.has(spec.provider)) {
     dirs.push(api.join(probe.appData, "npm"));
   }
