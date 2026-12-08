@@ -1,5 +1,6 @@
 import type { PlanLimitProvider } from "@zli-v2/contracts";
 
+import { readAntigravityLimits } from "./antigravityLimits.js";
 import { readClaudeLimits } from "./claudeLimits.js";
 import { type CodexLimitClient, readCodexLimits } from "./codexLimits.js";
 import { readCursorLimits } from "./cursorLimits.js";
@@ -9,7 +10,7 @@ import { findGeminiOAuthClient, readGeminiLimits } from "./geminiLimits.js";
 import { readKimiLimits } from "./kimiLimits.js";
 import { openCodeCredentials, readOpenCodeLimits } from "./openCodeLimits.js";
 import type { LimitRead, LimitReader, LimitTarget } from "./PlanLimits.js";
-import { defaultLimitReaderDeps, keyringSecret, runCli } from "./readerDeps.js";
+import { agyRunner, defaultLimitReaderDeps, keyringSecret, runCli } from "./readerDeps.js";
 
 /** Reads each provider's limits the way its own CLI stores the login. */
 export function planLimitReader(options: {
@@ -17,6 +18,8 @@ export function planLimitReader(options: {
   /** The installed CLI's path, or undefined when it is not installed. */
   resolveCli(provider: PlanLimitProvider): Promise<string | undefined>;
   connectCodex(command: string, codexHome: string | undefined): Promise<CodexLimitClient>;
+  /** Antigravity CLI's path, or undefined when it is not installed. */
+  resolveAntigravity(): Promise<string | undefined>;
 }): LimitReader {
   const deps = defaultLimitReaderDeps(options.home);
   return async (target: LimitTarget): Promise<LimitRead> => {
@@ -28,7 +31,11 @@ export function planLimitReader(options: {
         if (!command) return { state: "unavailable", message: "Codex is not installed.", windows: [] };
         return readCodexLimits(() => options.connectCodex(command, target.configDir));
       }
-      case "gemini":
+      case "gemini": {
+        // Google moved Gemini CLI's personal sign-ins to Antigravity CLI, which keeps the login in
+        // the OS keyring. A saved account's folder still holds a Gemini CLI login.
+        const agy = target.configDir ? undefined : await options.resolveAntigravity();
+        if (agy) return readAntigravityLimits(agyRunner(agy));
         return readGeminiLimits(target.configDir ?? process.env.GEMINI_CLI_HOME, {
           ...deps,
           oauthClient: async () => {
@@ -36,6 +43,7 @@ export function planLimitReader(options: {
             return command ? findGeminiOAuthClient(command) : undefined;
           },
         });
+      }
       case "cursor-agent":
         return readCursorLimits(target.configDir, deps);
       case "droid":
