@@ -19,7 +19,7 @@ export const ACCOUNT_SUPPORT: Readonly<Record<ListedProviderKind, { signIn: bool
   codex: { signIn: true, apiKey: true },
   "claude-code": { signIn: true, apiKey: true },
   "cursor-agent": { signIn: true, apiKey: true },
-  droid: { signIn: false, apiKey: true },
+  droid: { signIn: true, apiKey: true },
   opencode: { signIn: false, apiKey: false },
   gemini: { signIn: true, apiKey: true },
   copilot: { signIn: true, apiKey: true },

@@ -97,8 +97,10 @@ async function windowsCredential(target: string): Promise<string | undefined> {
 }
 
 /** Runs an agent CLI and waits for it, ignoring its output and exit code. */
-export async function runCli(command: string, args: string[]): Promise<void> {
-  await execFileAsync(command, args, { timeout: CLI_TIMEOUT_MS, windowsHide: true }).catch(() => undefined);
+export async function runCli(command: string, args: string[], env?: NodeJS.ProcessEnv): Promise<void> {
+  await execFileAsync(command, args, { timeout: CLI_TIMEOUT_MS, windowsHide: true, ...(env ? { env } : {}) }).catch(
+    () => undefined,
+  );
 }
 
 const AGY_TIMEOUT_MS = 45_000;
