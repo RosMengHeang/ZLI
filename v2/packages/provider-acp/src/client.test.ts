@@ -812,6 +812,47 @@ describe("AcpClient agent requests", () => {
     expect(agent.responseTo(202)?.result).toEqual({ outcome: { outcome: "cancelled" } });
   });
 
+  it("fills missing permission tool details from the earlier tool_call update", async () => {
+    const { client, agent, events } = await harness(new FakeAgent(), { permissionMode: "supervised" });
+    await client.sendTurn({ text: "list files" });
+    agent.send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "s1",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "call-ls",
+          title: "Run ls",
+          kind: "execute",
+          status: "pending",
+          rawInput: { command: "ls -la" },
+        },
+      },
+    });
+    agent.send({
+      jsonrpc: "2.0",
+      id: 210,
+      method: "session/request_permission",
+      params: {
+        sessionId: "s1",
+        toolCall: { toolCallId: "call-ls" },
+        options,
+      },
+    });
+    const request = events.find((event) => event.type === "approval.requested");
+    expect(request).toMatchObject({
+      type: "approval.requested",
+      payload: {
+        toolName: "Run ls",
+        input: { command: "ls -la" },
+        toolCallId: "call-ls",
+        kind: "execute",
+        options,
+      },
+    });
+  });
+
   it("never offers or picks Devin's plan_bypass when a plan is accepted", async () => {
     // Devin's plan exit, as recorded: bypass first, both allow_once.
     const planExit = (id: number) => ({
