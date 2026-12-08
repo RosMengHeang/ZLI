@@ -22,7 +22,8 @@ import type { ContextUsage } from "../usage/usage.js";
  *   codex                    /compact         no (thread/compact/start)
  *   copilot, kimi            /compact         yes
  *   qwen                     /compress        yes (the server sends /compress)
- *   grok, goose, opencode    /compact         no
+ *   grok, goose, opencode,   /compact         no
+ *   devin
  *   gemini, cursor-agent,    none             summary way; the focus goes into ZLI's summary request
  *   droid, anything else
  *

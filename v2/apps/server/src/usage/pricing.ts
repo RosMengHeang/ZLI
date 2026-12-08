@@ -102,17 +102,23 @@ export const MODEL_PRICES: Readonly<Record<string, ModelPrice>> = {
 /** Names an agent logs that never reached a billed model, such as Claude Code's local placeholders. */
 const UNBILLED = new Set(["<synthetic>", "synthetic"]);
 
+/** Effort and speed suffixes Devin CLI appends to model ids, e.g. "claude-opus-5-5-high-fast". */
+const VARIANT_SUFFIX = /(?:-(?:none|low|medium|high|xhigh|max))?(?:-fast)?$/u;
+
 /**
  * The price row for a logged model name. Claude Code logs dated ids ("claude-haiku-4-5-20251001") and
- * context variants ("claude-opus-4-6[1m]"); a provider prefix ("anthropic/", "openai/") may come first.
+ * context variants ("claude-opus-4-6[1m]"); Devin CLI appends effort and speed ("claude-opus-5-5-high-fast");
+ * a provider prefix ("anthropic/", "openai/") may come first.
  */
 export function priceFor(model: string): ModelPrice | undefined {
   const name = normalizeModel(model);
   if (!name || UNBILLED.has(name)) return undefined;
+  const base = name.replace(VARIANT_SUFFIX, "");
   return (
     MODEL_PRICES[name] ??
     MODEL_PRICES[name.replace(/-\d{8}$/u, "")] ??
-    MODEL_PRICES[name.replace(/-\d{4}-\d{2}-\d{2}$/u, "")]
+    MODEL_PRICES[name.replace(/-\d{4}-\d{2}-\d{2}$/u, "")] ??
+    (base !== name ? MODEL_PRICES[base] : undefined)
   );
 }
 

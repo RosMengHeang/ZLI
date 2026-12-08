@@ -90,7 +90,8 @@ export async function resolveDroidCommand(probe: CliProbe = createDefaultCliProb
  *   codex                    /compact    no           native, as thread/compact/start (its own adapter)
  *   copilot, kimi            /compact    yes          native
  *   qwen                     /compress   yes          native
- *   grok, goose, opencode    /compact    no           native
+ *   grok, goose, opencode,   /compact    no           native
+ *   devin
  *   gemini, cursor-agent,    none        yes (ZLI's)  summary: ZLI asks for a summary, then starts a
  *   droid                                             fresh session seeded with it
  *

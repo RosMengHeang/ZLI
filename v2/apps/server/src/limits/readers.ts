@@ -3,6 +3,7 @@ import type { PlanLimitProvider } from "@zli-v2/contracts";
 import { readClaudeLimits } from "./claudeLimits.js";
 import { type CodexLimitClient, readCodexLimits } from "./codexLimits.js";
 import { readCursorLimits } from "./cursorLimits.js";
+import { readDevinLimits } from "./devinLimits.js";
 import { readDroidLimits } from "./droidLimits.js";
 import { findGeminiOAuthClient, readGeminiLimits } from "./geminiLimits.js";
 import { readKimiLimits } from "./kimiLimits.js";
@@ -51,6 +52,8 @@ export function planLimitReader(options: {
         return readKimiLimits(target.configDir, deps);
       case "opencode":
         return readOpenCodeLimits({ ...deps, credentials: openCodeCredentials });
+      case "devin":
+        return readDevinLimits(deps);
     }
   };
 }

@@ -28,6 +28,7 @@ const SELF_UPDATE: Partial<Record<ListedProviderKind, readonly string[]>> = {
   "cursor-agent": ["update"],
   opencode: ["upgrade"],
   goose: ["update"],
+  devin: ["update"],
 };
 
 export type UpdatePlan = {

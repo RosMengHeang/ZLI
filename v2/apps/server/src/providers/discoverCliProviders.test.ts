@@ -15,6 +15,7 @@ import {
   parseCodexModels,
   parseCursorModels,
   parseDroidModels,
+  parseAcpModelOption,
   parseGrokModels,
   parseOpenCodeModels,
   parseOpenCodeVerboseModels,
@@ -192,6 +193,7 @@ describe("discoverCliProviders", () => {
         fileExists: (filePath) =>
           filePath === claudeCmd ||
           filePath === "C:\\Users\\dev\\AppData\\Local\\cursor-agent\\agent.exe" ||
+          filePath === "C:\\Users\\dev\\AppData\\Local\\devin\\cli\\bin\\devin.exe" ||
           filePath === "C:\\Users\\dev\\bin\\droid.exe",
       }),
     );
@@ -205,6 +207,10 @@ describe("discoverCliProviders", () => {
     expect(discovery.find((entry) => entry.provider === "cursor-agent")).toMatchObject({
       status: "found",
       path: "C:\\Users\\dev\\AppData\\Local\\cursor-agent\\agent.exe",
+    });
+    expect(discovery.find((entry) => entry.provider === "devin")).toMatchObject({
+      status: "found",
+      path: "C:\\Users\\dev\\AppData\\Local\\devin\\cli\\bin\\devin.exe",
     });
     expect(discovery.find((entry) => entry.provider === "droid")).toMatchObject({
       status: "found",
@@ -470,6 +476,31 @@ describe("model discovery", () => {
     ]);
     expect(parseOpenCodeVerboseModels("Error: no providers")).toBeUndefined();
     expect(parseOpenCodeVerboseModels(undefined)).toBeUndefined();
+  });
+
+  it("reads models from an ACP session's model option and marks the current one", () => {
+    const result = {
+      sessionId: "s1",
+      configOptions: [
+        { id: "mode", category: "mode", currentValue: "accept-edits", options: [{ value: "plan", name: "Plan" }] },
+        {
+          id: "model",
+          category: "model",
+          currentValue: "claude-opus-5-5-medium",
+          options: [
+            { value: "swe-2-1-medium", name: "SWE-2.1" },
+            { value: "claude-opus-5-5-medium", name: "Claude Opus 5.5" },
+            { value: "bad id", name: "Bad" },
+          ],
+        },
+      ],
+    };
+    expect(parseAcpModelOption(result)).toEqual([
+      { id: "swe-2-1-medium", label: "SWE-2.1" },
+      { id: "claude-opus-5-5-medium", label: "Claude Opus 5.5", isDefault: true },
+    ]);
+    expect(parseAcpModelOption({ configOptions: [] })).toBeUndefined();
+    expect(parseAcpModelOption(undefined)).toBeUndefined();
   });
 
   it("parses grok models output and marks the default", () => {

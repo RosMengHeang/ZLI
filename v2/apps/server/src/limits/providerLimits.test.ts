@@ -4,6 +4,7 @@ import { join, normalize } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { readCursorLimits } from "./cursorLimits.js";
+import { DEFAULT_DEVIN_API_SERVER, devinLimitRead, readDevinLimits } from "./devinLimits.js";
 import {
   findGeminiOAuthClient,
   forgetGeminiTokens,
@@ -373,5 +374,114 @@ describe("readOpenCodeLimits", () => {
     expect((await readOpenCodeLimits(shared.deps)).state).toBe("unavailable");
     const stored = openCodeDeps({ reply: rejected }, [["opencode-go", JSON.stringify({ type: "key", key: "go" })]]);
     expect((await readOpenCodeLimits(stored.deps)).state).toBe("expired");
+  });
+});
+
+describe("readDevinLimits", () => {
+  const credsPath = "/home/me/.local/share/devin/credentials.toml";
+  const credsFile = 'windsurf_api_key = "ws-key-1"\napi_server_url = "https://server.codeium.com"\n';
+
+  it("reads weekly quota from credentials.toml and hides daily quota when hideDailyQuota is true", async () => {
+    const { deps, calls } = fakeDeps({
+      files: { [credsPath]: credsFile },
+      reply: () => ({
+        body: {
+          userStatus: {
+            planStatus: {
+              planInfo: { planName: "Max", hideDailyQuota: true },
+              dailyQuotaRemainingPercent: 100,
+              weeklyQuotaRemainingPercent: 81,
+              dailyQuotaResetAtUnix: "1796716800",
+              weeklyQuotaResetAtUnix: "1797148800",
+            },
+          },
+        },
+      }),
+    });
+
+    expect(await readDevinLimits(deps)).toEqual({
+      state: "ok",
+      plan: "Max",
+      windows: [{ durationMinutes: 10_080, usedPercent: 19, resetsAt: new Date(1_797_148_800 * 1000).toISOString() }],
+    });
+    expect(calls[0]).toMatchObject({
+      url: `${DEFAULT_DEVIN_API_SERVER}/exa.seat_management_pb.SeatManagementService/GetUserStatus`,
+      method: "POST",
+      headers: expect.objectContaining({
+        Authorization: "Basic ws-key-1",
+        "connect-protocol-version": "1",
+      }),
+    });
+  });
+
+  it("includes both daily and weekly windows when hideDailyQuota is false", () => {
+    const read = devinLimitRead({
+      userStatus: {
+        planStatus: {
+          planInfo: { planName: "Pro", hideDailyQuota: false },
+          dailyQuotaRemainingPercent: 60,
+          weeklyQuotaRemainingPercent: 75,
+          dailyQuotaResetAtUnix: "1796716800",
+          weeklyQuotaResetAtUnix: "1797148800",
+        },
+      },
+    });
+    expect(read).toEqual({
+      state: "ok",
+      plan: "Pro",
+      windows: [
+        { durationMinutes: 1_440, usedPercent: 40, resetsAt: new Date(1_796_716_800 * 1000).toISOString() },
+        { durationMinutes: 10_080, usedPercent: 25, resetsAt: new Date(1_797_148_800 * 1000).toISOString() },
+      ],
+    });
+  });
+
+  it("falls back to WINDSURF_API_KEY, reads APPDATA on Windows, and ignores non-https server urls", async () => {
+    const { deps, calls } = fakeDeps({
+      platform: "win32",
+      env: { APPDATA: "/win/roaming" },
+      files: {
+        "/win/roaming/devin/credentials.toml": 'windsurf_api_key = "win-key"\napi_server_url = "http://evil.local"\n',
+      },
+      reply: () => ({ body: { userStatus: { planStatus: { weeklyQuotaRemainingPercent: 50 } } } }),
+    });
+    expect(await readDevinLimits(deps)).toEqual({
+      state: "ok",
+      windows: [{ durationMinutes: 10_080, usedPercent: 50 }],
+    });
+    expect(calls[0]?.url).toBe(
+      `${DEFAULT_DEVIN_API_SERVER}/exa.seat_management_pb.SeatManagementService/GetUserStatus`,
+    );
+
+    const envOnly = fakeDeps({
+      env: { WINDSURF_API_KEY: "env-key" },
+      reply: () => ({ status: 401 }),
+    });
+    expect((await readDevinLimits(envOnly.deps)).state).toBe("expired");
+    expect(envOnly.calls[0]?.headers.Authorization).toBe("Basic env-key");
+  });
+
+  it("sends only the server origin, reads top-level keys only, and reports an error on a 400", async () => {
+    const { deps, calls } = fakeDeps({
+      files: {
+        [credsPath]:
+          'windsurf_api_key = "top-key"\napi_server_url = "https://eu.codeium.example/some/path?x=1"\n[other]\nwindsurf_api_key = "nested"\n',
+      },
+      reply: () => ({ status: 400, body: { code: "invalid_argument" } }),
+    });
+    expect((await readDevinLimits(deps)).state).toBe("error");
+    expect(calls[0]?.url).toBe("https://eu.codeium.example/exa.seat_management_pb.SeatManagementService/GetUserStatus");
+    expect(calls[0]?.headers.Authorization).toBe("Basic top-key");
+  });
+
+  it("reports signed-out without credentials and unavailable when no quota windows exist", async () => {
+    const empty = fakeDeps({});
+    expect((await readDevinLimits(empty.deps)).state).toBe("signed-out");
+    expect(empty.calls).toHaveLength(0);
+    expect(devinLimitRead({ userStatus: { planStatus: { planInfo: { planName: "Enterprise" } } } })).toMatchObject({
+      state: "unavailable",
+      plan: "Enterprise",
+      windows: [],
+    });
   });
 });

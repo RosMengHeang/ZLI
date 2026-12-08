@@ -943,7 +943,8 @@ describe("Add project", () => {
   });
 });
 
-describe("Settings", () => {
+// Each test renders the whole shell and lazy-loads the dialog, which can pass the default 5s on macOS CI.
+describe("Settings", { timeout: 20_000 }, () => {
   const setValue = async (element: HTMLInputElement, value: string) => {
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(element, value);
@@ -991,13 +992,17 @@ describe("Settings", () => {
           .find((entry) => entry.textContent === tab)
           ?.click();
       });
-      await vi.waitFor(() =>
-        expect(
-          [...settings.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
-            .find((entry) => entry.textContent === tab)
-            ?.getAttribute("aria-selected"),
-        ).toBe("true"),
+      // The dialog is lazy-loaded, so slow runners (Windows CI) can take over a second to commit the tab change.
+      await vi.waitFor(
+        () =>
+          expect(
+            [...(dialog("Settings")?.querySelectorAll<HTMLButtonElement>('[role="tab"]') ?? [])]
+              .find((entry) => entry.textContent === tab)
+              ?.getAttribute("aria-selected"),
+          ).toBe("true"),
+        { timeout: 5000 },
       );
+      return dialog("Settings") ?? settings;
     }
     return settings;
   };

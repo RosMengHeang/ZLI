@@ -16,6 +16,7 @@ const MAKERS: readonly (readonly [RegExp, string])[] = [
   [/minimax/u, "minimax"],
   [/gpt|openai|codex|(^|[/\s-])o[1-4](-|\s|$)/u, "openai"],
   [/composer|cursor/u, "cursor-agent"],
+  [/\bswe-|\bdevin\b|cognition/u, "devin"],
 ];
 
 /** The mark key of the company that makes a model, or undefined when the id does not say. */

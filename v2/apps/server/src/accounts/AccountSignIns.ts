@@ -13,7 +13,6 @@ const LOGIN_ARGS: Partial<Record<ListedProviderKind, readonly string[]>> = {
   grok: ["login", "--oauth"],
   kimi: ["login"],
   copilot: ["login"],
-  devin: ["auth", "login"],
 };
 
 /** Long enough to sign in from a password manager or another browser. */
