@@ -499,6 +499,10 @@ async function spawnCodexPeer(options: CodexAppServerClientOptions): Promise<Spa
 }
 
 const STDERR_TAIL_CHARS = 4_000;
+const REQUEST_TIMEOUT_MS = 60_000;
+const SLOW_REQUEST_TIMEOUT_MS = 300_000;
+const SLOW_CODEX_METHODS = new Set(["thread/resume", "thread/compact/start"]);
+const MAX_JSONL_LINE_CHARS = 16 * 1024 * 1024;
 
 /** The last few non-empty lines of a process's stderr, on one line. */
 export function lastLines(text: string, count = 3): string {
@@ -512,7 +516,10 @@ export function lastLines(text: string, count = 3): string {
 }
 
 class JsonlCodexPeer implements SpawnedPeer {
-  private readonly pending = new Map<string, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
+  private readonly pending = new Map<
+    string,
+    { resolve: (value: unknown) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }
+  >();
   private readonly messageListeners = new Set<(message: unknown) => void>();
   private readonly closeListeners = new Set<(error?: Error) => void>();
   private nextId = 1;
@@ -522,6 +529,7 @@ class JsonlCodexPeer implements SpawnedPeer {
   private stderrTail = "";
 
   constructor(private readonly child: ChildProcessWithoutNullStreams) {
+    child.stdin.on("error", (error) => this.fail(error));
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => this.consume(chunk));
     child.stderr.setEncoding("utf8");
@@ -539,9 +547,24 @@ class JsonlCodexPeer implements SpawnedPeer {
 
   request(method: string, params?: unknown): Promise<unknown> {
     return new Promise((resolve, reject) => {
-      const id = this.nextId++;
-      this.pending.set(String(id), { resolve, reject });
-      this.write({ jsonrpc: "2.0", id, method, ...(params === undefined ? {} : { params }) });
+      const id = String(this.nextId++);
+      const timer = setTimeout(
+        () => {
+          const entry = this.pending.get(id);
+          if (!entry) return;
+          this.pending.delete(id);
+          entry.reject(new CodexProviderError("request_failed", `Codex request "${method}" timed out.`));
+        },
+        SLOW_CODEX_METHODS.has(method) ? SLOW_REQUEST_TIMEOUT_MS : REQUEST_TIMEOUT_MS,
+      );
+      this.pending.set(id, { resolve, reject, timer });
+      try {
+        this.write({ jsonrpc: "2.0", id: Number(id), method, ...(params === undefined ? {} : { params }) });
+      } catch (error) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
     });
   }
 
@@ -585,16 +608,29 @@ class JsonlCodexPeer implements SpawnedPeer {
 
   private consume(chunk: string): void {
     this.buffer += chunk;
+    if (this.buffer.length > MAX_JSONL_LINE_CHARS && !this.buffer.includes("\n")) {
+      this.buffer = "";
+      this.child.kill();
+      this.fail(new CodexProviderError("invalid_response", "Codex output line exceeded the maximum size."));
+      return;
+    }
     let newline = this.buffer.indexOf("\n");
     while (newline >= 0) {
       const line = this.buffer.slice(0, newline).replace(/\r$/u, "");
       this.buffer = this.buffer.slice(newline + 1);
+      if (line.length > MAX_JSONL_LINE_CHARS) {
+        this.buffer = "";
+        this.child.kill();
+        this.fail(new CodexProviderError("invalid_response", "Codex output line exceeded the maximum size."));
+        return;
+      }
       const message = decodeJsonRpc(line);
       if (!message) {
         for (const listener of this.messageListeners) listener(undefined);
       } else if ("id" in message && !("method" in message)) {
         const pending = this.pending.get(String(message.id));
         if (pending) {
+          clearTimeout(pending.timer);
           this.pending.delete(String(message.id));
           const response = JsonRpcResponse.parse(message);
           if (response.error) pending.reject(new Error(response.error.message));
@@ -610,7 +646,10 @@ class JsonlCodexPeer implements SpawnedPeer {
   private fail(error: Error): void {
     if (this.isClosed && this.pending.size === 0) return;
     this.isClosed = true;
-    for (const pending of this.pending.values()) pending.reject(error);
+    for (const pending of this.pending.values()) {
+      clearTimeout(pending.timer);
+      pending.reject(error);
+    }
     this.pending.clear();
     for (const listener of this.closeListeners) listener(error);
   }

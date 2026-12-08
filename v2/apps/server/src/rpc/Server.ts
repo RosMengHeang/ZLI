@@ -113,6 +113,7 @@ import { AttachmentError, readThreadAttachment, storeThreadAttachments } from ".
 const MAX_FRAME_BYTES = 128 * 1024 * 1024;
 /** Before hello only a small handshake is expected, so large frames are dropped without parsing them. */
 const MAX_UNAUTHENTICATED_FRAME_BYTES = 64 * 1024;
+const MAX_PENDING_CLIENTS = 32;
 const HELLO_TIMEOUT_MS = 5_000;
 /**
  * Provider discovery spawns each installed CLI and can take seconds (model listing has a 10 s budget).
@@ -211,6 +212,7 @@ export class RpcServer {
   /** Agents whose CLI is being updated now, so a second click does not start a second install. */
   private readonly updatingProviders = new Set<string>();
   private readonly clients = new Set<WebSocket>();
+  private readonly pendingClients = new Set<WebSocket>();
   private readonly clientCleanup = new Map<WebSocket, () => void>();
 
   constructor(options: RpcServerOptions) {
@@ -257,7 +259,12 @@ export class RpcServer {
       maxPayload: MAX_FRAME_BYTES,
     });
     httpServer.on("upgrade", (request, socket, head) => {
-      if (!isLoopback(request) || request.url !== "/rpc") {
+      if (
+        !isLoopback(request) ||
+        request.url !== "/rpc" ||
+        !isAllowedUpgradeHeaders(request, this.boundPort) ||
+        this.pendingClients.size >= MAX_PENDING_CLIENTS
+      ) {
         socket.destroy();
         return;
       }
@@ -358,6 +365,10 @@ export class RpcServer {
       client.close(1001, "server stopping");
     }
     this.clients.clear();
+    for (const client of this.pendingClients) {
+      client.close(1001, "server stopping");
+    }
+    this.pendingClients.clear();
     for (const cleanup of this.clientCleanup.values()) cleanup();
     this.clientCleanup.clear();
     const webSocketServer = this.webSocketServer;
@@ -374,7 +385,7 @@ export class RpcServer {
   }
 
   private accept(client: WebSocket): void {
-    this.clients.add(client);
+    this.pendingClients.add(client);
     const terminalSubscriptions = new Map<string, TerminalSubscription>();
     let authenticated = false;
     let unsubscribe: (() => void) | undefined;
@@ -389,6 +400,7 @@ export class RpcServer {
       unsubscribe?.();
       for (const subscription of terminalSubscriptions.values()) subscription.close();
       terminalSubscriptions.clear();
+      this.pendingClients.delete(client);
       this.clients.delete(client);
       this.clientCleanup.delete(client);
     };
@@ -402,6 +414,11 @@ export class RpcServer {
         () => authenticated,
         (value) => {
           authenticated = value;
+          if (value) {
+            clearTimeout(helloTimer);
+            this.pendingClients.delete(client);
+            this.clients.add(client);
+          }
         },
         (nextUnsubscribe) => {
           unsubscribe?.();
@@ -1510,6 +1527,18 @@ function fileErrorMessage(command: FileCommand, error: unknown): string {
 function isLoopback(request: IncomingMessage): boolean {
   const address = request.socket.remoteAddress?.replace(/^::ffff:/u, "");
   return address === "127.0.0.1" || address === "::1";
+}
+
+function isAllowedUpgradeHeaders(request: IncomingMessage, boundPort: number | undefined): boolean {
+  // Browsers always attach Origin on WebSocket upgrades; native RPC clients do not.
+  if (request.headers.origin !== undefined) return false;
+  const host = request.headers.host;
+  if (host === undefined) return true;
+  const normalized = host.toLowerCase();
+  const allowedHosts = boundPort
+    ? [`127.0.0.1:${boundPort}`, `localhost:${boundPort}`, `[::1]:${boundPort}`]
+    : ["127.0.0.1", "localhost", "[::1]"];
+  return allowedHosts.includes(normalized);
 }
 
 function secureEqual(left: string, right: string): boolean {

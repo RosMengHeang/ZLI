@@ -43,14 +43,47 @@ export class ProjectionStore {
   }
 
   replace(input: unknown): RuntimeProjectionValue {
-    const parsed = RuntimeProjection.parse(input);
+    return this.replaceValidated(RuntimeProjection.parse(input));
+  }
+
+  /** Replaces the projection when the caller has already validated it with RuntimeProjection. */
+  replaceValidated(parsed: RuntimeProjectionValue): RuntimeProjectionValue {
     this.#projection = { ...parsed, projectContexts: deriveSharedProjectContexts(parsed) };
     this.#publish({ kind: "replace" });
     return this.#projection;
   }
 
   apply(input: unknown): EventApplication {
-    const envelope: RuntimeEventEnvelopeValue = RuntimeEventEnvelope.parse(input);
+    return this.applyValidated(RuntimeEventEnvelope.parse(input));
+  }
+
+  /** Applies a pre-validated event envelope, avoiding redundant Zod parsing on hot paths. */
+  applyValidated(envelope: RuntimeEventEnvelopeValue): EventApplication {
+    const status = this.#fold(envelope);
+    if (status !== "applied") return status;
+    this.#publish({ kind: "event", envelope });
+    return "applied";
+  }
+
+  /** Applies a batch of pre-validated envelopes and publishes once for the final applied event. */
+  applyBatch(envelopes: readonly RuntimeEventEnvelopeValue[]): EventApplication {
+    let lastApplied: RuntimeEventEnvelopeValue | undefined;
+    for (const envelope of envelopes) {
+      const status = this.#fold(envelope);
+      if (status === "gap") {
+        if (lastApplied) this.#publish({ kind: "event", envelope: lastApplied });
+        return "gap";
+      }
+      if (status === "applied") lastApplied = envelope;
+    }
+    if (lastApplied) {
+      this.#publish({ kind: "event", envelope: lastApplied });
+      return "applied";
+    }
+    return "duplicate";
+  }
+
+  #fold(envelope: RuntimeEventEnvelopeValue): EventApplication {
     const current = this.#projection;
     if (current === undefined) return "gap";
     if (envelope.sequence <= current.lastSequence) return "duplicate";
@@ -63,7 +96,6 @@ export class ProjectionStore {
         ...applyBuddyEvent(current, event, envelope.occurredAt),
         lastSequence: envelope.sequence,
       };
-      this.#publish({ kind: "event", envelope });
       return "applied";
     }
     if (isHuddleEvent(event)) {
@@ -72,7 +104,6 @@ export class ProjectionStore {
         ...applyHuddleEvent(current, event, envelope.occurredAt),
         lastSequence: envelope.sequence,
       };
-      this.#publish({ kind: "event", envelope });
       return "applied";
     }
     switch (event.type) {
@@ -493,14 +524,28 @@ export class ProjectionStore {
     }
 
     if (this.#projection && this.#projection !== current) {
-      this.#projection = {
-        ...this.#projection,
-        projectContexts: deriveSharedProjectContexts(this.#projection),
-        ...(this.#projection.devServers ? { devServers: pruneDevServers(this.#projection) } : {}),
-      };
+      const next = this.#projection;
+      const needsContexts =
+        next.projects !== current.projects ||
+        next.worktrees !== current.worktrees ||
+        next.terminals !== current.terminals ||
+        (next.threads !== current.threads &&
+          event.type !== "thread.message.appended" &&
+          event.type !== "thread.activity.updated");
+      const needsPruneDevServers =
+        next.devServers !== undefined &&
+        (next.devServers !== current.devServers ||
+          next.terminals !== current.terminals ||
+          next.worktrees !== current.worktrees);
+      if (needsContexts || needsPruneDevServers) {
+        this.#projection = {
+          ...next,
+          ...(needsContexts ? { projectContexts: deriveSharedProjectContexts(next) } : {}),
+          ...(needsPruneDevServers ? { devServers: pruneDevServers(next) } : {}),
+        };
+      }
     }
 
-    this.#publish({ kind: "event", envelope });
     return "applied";
   }
 

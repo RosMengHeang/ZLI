@@ -9,6 +9,7 @@ import { threadOccupiesWorktree } from "@zli-v2/contracts";
 import {
   type CSSProperties,
   type KeyboardEvent,
+  memo,
   type MouseEvent,
   type ReactNode,
   useEffect,
@@ -246,7 +247,7 @@ const FOLD_QUIET_PROJECTS = 3;
 const RECENT_CHATS = 5;
 const noOlder: ReadonlySet<string> = new Set();
 
-export function Sidebar({
+export const Sidebar = memo(function Sidebar({
   projection,
   sessions: allSessions,
   activeSessionId,
@@ -2025,7 +2026,7 @@ export function Sidebar({
       {overlays}
     </aside>
   );
-}
+});
 
 /**
  * A project's lantern: a small ring in the project's own colour that says how the project is doing. Hollow

@@ -123,10 +123,65 @@ export function TerminalView({
     // attach, so output is only drawn when it continues exactly from the last drawn sequence.
     let synced = false;
     let lastSequence = 0;
+    // Leading-edge + frame-batched writes: interactive keystrokes paint with zero delay, while
+    // bursty PTY output arriving within the same frame coalesces into a single xterm write.
+    // While hidden (e.g. minimized to tray) or past 256 KB, flush immediately so memory stays bounded.
+    const MAX_PENDING_WRITE_BYTES = 256 * 1024;
+    let pendingWrites: Uint8Array[] = [];
+    let pendingWriteBytes = 0;
+    let writeFrame: number | undefined;
+    const clearPendingWrites = () => {
+      pendingWrites = [];
+      pendingWriteBytes = 0;
+    };
+    const flushWrites = () => {
+      if (writeFrame !== undefined) {
+        cancelAnimationFrame(writeFrame);
+        writeFrame = undefined;
+      }
+      if (pendingWrites.length === 0) return;
+      const merged = pendingWrites.length === 1 ? pendingWrites[0] : concatBytes(pendingWrites);
+      clearPendingWrites();
+      if (merged) terminal.write(merged);
+    };
+    const scheduleWriteFrame = () => {
+      writeFrame = requestAnimationFrame(() => {
+        writeFrame = undefined;
+        if (!active) {
+          clearPendingWrites();
+          return;
+        }
+        if (pendingWrites.length > 0) {
+          const merged = pendingWrites.length === 1 ? pendingWrites[0] : concatBytes(pendingWrites);
+          clearPendingWrites();
+          if (merged) terminal.write(merged);
+          scheduleWriteFrame();
+        }
+      });
+    };
+    const queueWrite = (bytes: Uint8Array) => {
+      if (bytes.length === 0) return;
+      if (typeof requestAnimationFrame !== "function" || (typeof document !== "undefined" && document.hidden)) {
+        flushWrites();
+        terminal.write(bytes);
+        return;
+      }
+      if (writeFrame === undefined) {
+        terminal.write(bytes);
+        scheduleWriteFrame();
+        return;
+      }
+      pendingWrites.push(bytes);
+      pendingWriteBytes += bytes.length;
+      if (pendingWriteBytes >= MAX_PENDING_WRITE_BYTES) flushWrites();
+    };
     const unregisterModes = registerTerminalModes(terminalId, {
       synced: () => synced,
       bracketedPaste: () => terminal.modes.bracketedPasteMode,
-      flush: () => new Promise<void>((resolve) => terminal.write("", resolve)),
+      flush: () => {
+        flushWrites();
+        return new Promise<void>((resolve) => terminal.write("", resolve));
+      },
     });
 
     let replaying = false;
@@ -154,6 +209,11 @@ export function TerminalView({
         if (snapshot.terminalId !== terminalId) return;
         if (snapshot.nextSequence < lastSequence) {
           // A restarted runtime numbers its replayed history from scratch, so draw it again in full.
+          clearPendingWrites();
+          if (writeFrame !== undefined) {
+            cancelAnimationFrame(writeFrame);
+            writeFrame = undefined;
+          }
           terminal.reset();
           lastSequence = 0;
           attach();
@@ -165,7 +225,10 @@ export function TerminalView({
           attach();
           return;
         }
-        for (const chunk of fresh) terminal.write(decodeBase64(chunk.bytesBase64));
+        if (fresh.length > 0) {
+          flushWrites();
+          terminal.write(concatBytes(fresh.map((chunk) => decodeBase64(chunk.bytesBase64))));
+        }
         lastSequence = Math.max(lastSequence, snapshot.nextSequence);
         synced = true;
         return;
@@ -179,11 +242,12 @@ export function TerminalView({
           attach();
           return;
         }
-        terminal.write(decodeBase64(stream.chunk.bytesBase64));
+        queueWrite(decodeBase64(stream.chunk.bytesBase64));
         lastSequence = stream.chunk.sequence;
       } else if (stream.kind === "snapshot_required") {
         attach();
       } else {
+        flushWrites();
         terminal.write(`\r\n\x1b[90m[process exited with code ${stream.code}]\x1b[0m\r\n`);
       }
     });
@@ -233,6 +297,11 @@ export function TerminalView({
 
     return () => {
       active = false;
+      clearPendingWrites();
+      if (writeFrame !== undefined) {
+        cancelAnimationFrame(writeFrame);
+        writeFrame = undefined;
+      }
       if (resizeTimer !== undefined) clearTimeout(resizeTimer);
       observer?.disconnect();
       dataSubscription.dispose();
@@ -355,4 +424,16 @@ function decodeBase64(value: string): Uint8Array {
   const bytes = new Uint8Array(binary.length);
   for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
   return bytes;
+}
+
+function concatBytes(chunks: readonly Uint8Array[]): Uint8Array {
+  let total = 0;
+  for (const chunk of chunks) total += chunk.length;
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return merged;
 }

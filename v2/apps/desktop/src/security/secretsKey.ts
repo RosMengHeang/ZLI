@@ -144,8 +144,10 @@ async function replaceFile(path: string, contents: Buffer): Promise<void> {
 const UNSEALABLE = Symbol("unsealable");
 
 async function keyFrom(path: string, codec: KeychainCodec): Promise<string | typeof UNSEALABLE | undefined> {
-  if (!(await codec.available().catch(() => false))) return undefined;
+  // Check weak storage synchronously before probing the OS keychain so Linux desktops without
+  // a real secret service skip async D-Bus/libsecret activation entirely.
   if (codec.weak?.()) return undefined;
+  if (!(await codec.available().catch(() => false))) return undefined;
   try {
     const key = await codec.decrypt(await readFile(path));
     if (Buffer.from(key, "base64").length === 32) return key;

@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { join } from "node:path";
 
 import type { UserPresence } from "./userPresence.js";
 
@@ -12,7 +13,7 @@ import type { UserPresence } from "./userPresence.js";
  * The credential is a TPM-backed RSA key made once by Hello. Hello signs with RSA PKCS#1 v1.5, which gives the same
  * signature for the same input, so signing the file's challenge gives the same wrapping secret on every launch.
  */
-const SCRIPT = String.raw`
+const SCRIPT = `
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $null = [Windows.Security.Credentials.KeyCredentialManager, Windows.Security.Credentials, ContentType = WindowsRuntime]
@@ -45,18 +46,46 @@ $bytes = [System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExte
 /** Runs the script with `mode` and `input` on stdin; resolves to its stdout. */
 export type ScriptRunner = (mode: "check" | "sign", input: string) => Promise<string>;
 
+const CHECK_TIMEOUT_MS = 10_000;
+const SIGN_TIMEOUT_MS = 60_000;
+
+function systemPowerShell(): string {
+  const root = process.env.SystemRoot ?? "C:\\Windows";
+  return join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+}
+
 const powershell: ScriptRunner = (mode, input) =>
   new Promise((resolve, reject) => {
     const encoded = Buffer.from(`& {${SCRIPT}} ${mode}`, "utf16le").toString("base64");
     const child = spawn(
-      "powershell.exe",
+      systemPowerShell(),
       ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded],
       { windowsHide: true, stdio: ["pipe", "pipe", "ignore"] },
     );
     let out = "";
+    let settled = false;
+    const finish = (error?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (error) reject(error);
+      else resolve(out.trim());
+    };
+    const timer = setTimeout(
+      () => {
+        try {
+          child.kill();
+        } catch {
+          // Process may have already exited.
+        }
+        finish(new Error("Windows Hello timed out."));
+      },
+      mode === "check" ? CHECK_TIMEOUT_MS : SIGN_TIMEOUT_MS,
+    );
+    child.stdin.on("error", () => undefined);
     child.stdout.setEncoding("utf8").on("data", (chunk: string) => (out += chunk));
-    child.on("error", reject);
-    child.on("close", () => resolve(out.trim()));
+    child.on("error", (error) => finish(error));
+    child.on("close", () => finish());
     child.stdin.end(input);
   });
 

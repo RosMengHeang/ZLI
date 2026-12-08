@@ -19,7 +19,6 @@ import {
 } from "@zli-v2/contracts";
 import {
   type CSSProperties,
-  lazy,
   type SetStateAction,
   Suspense,
   useCallback,
@@ -28,13 +27,12 @@ import {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
 } from "react";
 import { accountLabel, launchAccountId, sessionAccountId, useAccounts } from "../accounts/accounts.js";
 import { offListOf, pickableDiscoveries } from "../agent/agentsOff.js";
 import { AgentInstallContext, installTerminalCommand, type RunInstall } from "../agent/InstallAgent.js";
 import { isSelectableProvider, listedDiscoveries, preferredProvider, providerDisplayName } from "../agent/providers.js";
-import { type BrowserOpenRequest, BrowserPane, type BrowserReveal } from "../browser/BrowserPane.js";
+import type { BrowserOpenRequest, BrowserReveal } from "../browser/BrowserPane.js";
 import { BuddiesPane, useStarterTeam, useTeammatesToBuddies } from "../buddies/BuddiesPane.js";
 import { type ChatBranch, saveChatBranch, takeChatBranch } from "../chat/branches.js";
 import type { GuestRequest, StartRunsRequest } from "../chat/ChatView.js";
@@ -51,11 +49,12 @@ import { FileIndexProvider, type OpenFileRequest } from "../files/FileIndex.js";
 import type { AskAgentTarget, FilesFocus } from "../files/FilesPane.js";
 import { filesWorktreeFor } from "../files/filesWorktree.js";
 import { QuickOpen } from "../files/QuickOpen.js";
-import { CloneDialog } from "../forges/CloneDialog.js";
+
 import { type IssueRequest, onIssueRequest } from "../issues/issueRequest.js";
 import { type IssueLink, issuePrompt, rememberIssueLink } from "../issues/issueStart.js";
-import { MobilePane, type MobileReveal } from "../mobile/MobilePane.js";
+import type { MobileReveal } from "../mobile/MobilePane.js";
 import { useAgentNotifications } from "../notifications/useAgentNotifications.js";
+
 import { PluginActionDialog } from "../plugins/PluginActionDialog.js";
 import {
   actionApprovalKey,
@@ -65,22 +64,21 @@ import {
   rememberActionApproval,
   usePluginContributions,
 } from "../plugins/plugins.js";
-import { PromptsDialog } from "../prompts/PromptsDialog.js";
+
 import { type ManagerRequest, onPromptManagerRequest } from "../prompts/prompts.js";
-import { PullRequestPane } from "../review/PullRequestPane.js";
-import { PullRequestsPage } from "../review/PullRequestsPage.js";
+
 import { copyFilesFrom } from "../review/pullRequestClient.js";
 import { usePullRequestEntries, usePullRequestPolling, usePullRequestTriggers } from "../review/pullRequestStore.js";
 import { ReviewNotesPill } from "../review/ReviewNotesPill.js";
 import type { ReviewFocus } from "../review/ReviewPane.js";
 import type { SentNotice } from "../review/SendToAgentButton.js";
-import { getBridge, type NotificationSettings, type ZliBridge } from "../runtime/bridge.js";
+import { getBridge, type ZliBridge } from "../runtime/bridge.js";
 import { makeCommandId } from "../runtime/commandId.js";
 import { RuntimeProvider, useRuntime, useShellProjection } from "../runtime/RuntimeProvider.js";
 import { AgentTile } from "../sessions/AgentTile.js";
 import { keepRunCleanup, planRuns, type RunGroup, runPosition, withoutRun } from "../sessions/bestOf.js";
 import { branchTarget, chatBranchName, folderBusy } from "../sessions/branchMove.js";
-import { CompareRunsDialog, type KeepParts } from "../sessions/CompareRunsDialog.js";
+import type { KeepParts } from "../sessions/CompareRunsDialog.js";
 import { archiveChatOnce, useArchivedChats } from "../sessions/chatArchive.js";
 import { firstMessageStep, TERMINAL_FIRST_MESSAGE_DELAY_MS, terminalFirstMessage } from "../sessions/firstMessage.js";
 import type { HandoffRequest } from "../sessions/HandoffDialog.js";
@@ -134,14 +132,13 @@ import {
 } from "../settings/appSettings.js";
 import { ExpiredSignInNotice } from "../settings/ExpiredSignInNotice.js";
 import type { IntegrationsView } from "../settings/IntegrationsSection.js";
-import { LegacyImportDialog } from "../settings/LegacyImportDialog.js";
+
 import { onSettingsRequest } from "../settings/openSettings.js";
-import { SettingsDialog, type SettingsSection } from "../settings/SettingsDialog.js";
-import { AgentReachDialog } from "../setup/AgentReachDialog.js";
-import { AgentTrustDialog } from "../setup/AgentTrustDialog.js";
+import type { SettingsSection } from "../settings/SettingsDialog.js";
+
 import { useAgentReach } from "../setup/agentReach.js";
 import { AGENTS_NOT_TRUSTED, useAgentTrust } from "../setup/agentTrust.js";
-import { SetupApprovalDialog } from "../setup/SetupApprovalDialog.js";
+
 import { nextSetupApproval, setupDeferKey } from "../setup/setup.js";
 import { chatAfterDelete } from "../sidebar/nextChat.js";
 import { isBuddySession, type ProjectAgentActions, Sidebar, type WorktreeAction } from "../sidebar/Sidebar.js";
@@ -149,70 +146,73 @@ import { SidebarResizer, useSidebarWidth } from "../sidebar/SidebarResizer.js";
 import { usePanelTerminals } from "../terminal/panelTerminals.js";
 import { TerminalDrawer } from "../terminal/TerminalDrawer.js";
 import { SYSTEM_THEME, themeChoices } from "../theme/customThemes.js";
-import { ThemeEditor } from "../theme/ThemeEditor.js";
+
 import { useThemeEditor } from "../theme/themeEditorStore.js";
 import { Button, IconButton } from "../ui/Button.js";
+import { ErrorBoundary } from "../ui/ErrorBoundary.js";
 import { Icon } from "../ui/Icon.js";
 import { LoadingState } from "../ui/Pane.js";
-import { shortcutText } from "../ui/shortcuts.js";
 import { TooltipLayer } from "../ui/Tooltip.js";
+
 import { RestartToUpdateDialog } from "../updates/RestartToUpdateDialog.js";
 import { SidebarUpdateCard } from "../updates/SidebarUpdateCard.js";
 import { UpdatePill } from "../updates/UpdatePill.js";
 import { busyAgentCount } from "../updates/updateCopy.js";
 import { useUpdates } from "../updates/useUpdates.js";
-import { WelcomeDialog } from "../welcome/WelcomeDialog.js";
+
 import { defaultAgent, shouldWelcome } from "../welcome/welcome.js";
 import { discoverProviders } from "../welcome/welcomeClient.js";
-import { MIN_PANEL_WIDTH, PanelResizer, usePanelWidth } from "../workspace/PanelResizer.js";
-import {
-  CloseAgentDialog,
-  DeleteAgentDialog,
-  deletableWorktree,
-  KeepRunDialog,
-  RenameAgentDialog,
-} from "./AgentDialogs.js";
+import { MIN_PANEL_WIDTH, usePanelWidth } from "../workspace/PanelResizer.js";
+import { deletableWorktree } from "./AgentDialogs.js";
 import { stepAfterAddingProject } from "./addedProject.js";
 import { CommandPalette, type PaletteCommand } from "./CommandPalette.js";
 import { HelpDialog } from "./HelpDialog.js";
 import { useShortcuts } from "./keybindings.js";
 import { launcherItems as buildLauncherItems } from "./launcherItems.js";
 import { type ChatFolder, NoProjectChat } from "./NoProjectChat.js";
-import { PanelStart, PanelTabs } from "./PanelTabs.js";
+import {
+  AgentReachDialog,
+  AgentTrustDialog,
+  CloneDialog,
+  CloseAgentDialog,
+  CompareRunsDialog,
+  DeleteAgentDialog,
+  HandoffDialog,
+  IssuesDialog,
+  KeepRunDialog,
+  LegacyImportDialog,
+  PromptsDialog,
+  PullRequestsPage,
+  RenameAgentDialog,
+  SettingsDialog,
+  SetupApprovalDialog,
+  ThemeEditor,
+  WelcomeDialog,
+  WhatsNewDialog,
+  WorktreeDialog,
+} from "./lazyPanes.js";
 import {
   DisconnectedState,
   GridEmptyState,
-  LoadingFilesPane,
   ProjectEmptyNotice,
   RuntimeLoadingState,
   type StartChoice,
 } from "./ShellStates.js";
-import { type SidePane, sidePaneIcon, sidePaneLabel, sidePaneShortcut, Topbar } from "./Topbar.js";
-
-/** The icon on a panel's tab. */
-const panelIcon = (pane: SidePane) =>
-  pane === "pullRequest" ? "pullRequest" : pane === "start" ? "plus" : sidePaneIcon[pane];
-
+import {
+  notificationCommands,
+  renameSubtitle,
+  sessionHasMessages,
+  useElementWidth,
+  useNarrowWindow,
+  useWorkspaceSpace,
+} from "./shellLayout.js";
+import { type SidePane, Topbar } from "./Topbar.js";
 import { useGlobalShortcuts } from "./useGlobalShortcuts.js";
-import { WorktreeDialog } from "./WorktreeDialog.js";
+import { WorkspaceSidePane } from "./WorkspaceSidePane.js";
+
 import "./AppShell.css";
 import "./shell.css";
 import "../files/files.css";
-
-// The editor is large, so it loads the first time the Files panel opens instead of at startup.
-const FilesPane = lazy(() => import("../files/FilesPane.js").then((module) => ({ default: module.FilesPane })));
-const HandoffDialog = lazy(() =>
-  import("../sessions/HandoffDialog.js").then((module) => ({ default: module.HandoffDialog })),
-);
-const IssuesDialog = lazy(() =>
-  import("../issues/IssuesDialog.js").then((module) => ({ default: module.IssuesDialog })),
-);
-// The diff viewer and pull request tools load the first time the Changes panel opens.
-const ReviewPane = lazy(() => import("../review/ReviewPane.js").then((module) => ({ default: module.ReviewPane })));
-// Release notes render through the Markdown parser, which stays out of the startup bundle.
-const WhatsNewDialog = lazy(() =>
-  import("../updates/WhatsNewDialog.js").then((module) => ({ default: module.WhatsNewDialog })),
-);
 
 export function AppShell({ bridge = getBridge() }: { bridge?: ZliBridge } = {}) {
   return (
@@ -3321,17 +3321,21 @@ function WorkspaceApp() {
                 <div className="workbench-column">
                   <section className="agent-grid-region" aria-label="Agents" ref={gridRegionRef}>
                     {pullView ? (
-                      <PullRequestsPage
-                        projection={projection}
-                        selectedId={pullView === "all" ? undefined : pullView}
-                        onSelect={setPullView}
-                        onShowAgent={showAgent}
-                        onOpenChanges={(worktreeId) => {
-                          const session = sessions.find((entry) => entry.worktreeId === worktreeId);
-                          if (session) showAgent(session.sessionId);
-                          setSidePane("review");
-                        }}
-                      />
+                      <ErrorBoundary label="Pull requests">
+                        <Suspense fallback={<LoadingState label="Loading pull requests" />}>
+                          <PullRequestsPage
+                            projection={projection}
+                            selectedId={pullView === "all" ? undefined : pullView}
+                            onSelect={setPullView}
+                            onShowAgent={showAgent}
+                            onOpenChanges={(worktreeId) => {
+                              const session = sessions.find((entry) => entry.worktreeId === worktreeId);
+                              if (session) showAgent(session.sessionId);
+                              setSidePane("review");
+                            }}
+                          />
+                        </Suspense>
+                      </ErrorBoundary>
                     ) : buddyView ? (
                       <BuddiesPane
                         projection={projection}
@@ -3493,119 +3497,46 @@ function WorkspaceApp() {
                   ) : null}
                 </div>
                 {sidePane ? (
-                  <>
-                    <PanelResizer width={shownPanelWidth} max={panelMax} onChange={setPanelWidth} />
-                    <aside
-                      className="tool-panel"
-                      // The drawer at the bottom is the "Terminal panel"; this one is the right panel's own.
-                      aria-label={sidePane === "terminal" ? "Terminal side panel" : `${sidePaneLabel[sidePane]} panel`}
-                      style={{ width: shownPanelWidth }}
-                    >
-                      <div className="panel-tabs">
-                        <PanelTabs
-                          tabs={panelTabs.map((pane) => ({
-                            id: pane,
-                            label: sidePaneLabel[pane],
-                            icon: panelIcon(pane),
-                          }))}
-                          active={sidePane}
-                          items={launcherItems}
-                          shortcutFor={(id) =>
-                            id in sidePaneShortcut
-                              ? shortcutText(shortcuts[sidePaneShortcut[id as keyof typeof sidePaneShortcut]])
-                              : undefined
-                          }
-                          slots={{ files: setFilesTabsHost, terminal: setTerminalTabsHost }}
-                          onSelect={(pane) => setSidePane(pane as SidePane)}
-                          onClose={(pane) => closePanelTab(pane as SidePane)}
-                          onMenuChange={setPanelMenuOpen}
-                        />
-                      </div>
-                      <div className="panel-body">
-                        <div className="panel-main">
-                          {sidePane === "start" ? <PanelStart items={launcherItems} /> : null}
-                          {/* Files and the terminal stay put while another tab shows, so their own tabs stay in the
-                            strip and a shell keeps running where it was. */}
-                          {sidePane === "terminal" || panelTabs.includes("terminal") ? (
-                            <div className="panel-keep" hidden={sidePane !== "terminal"}>
-                              <TerminalDrawer
-                                place="side"
-                                projection={projection}
-                                worktree={contextWorktree}
-                                sessionId={activeSession?.sessionId}
-                                tabsHost={terminalTabsHost}
-                                newRequest={terminalRequest}
-                                // Kept mounted behind other panels: only the shown terminal starts a shell for a chat.
-                                autoStart={sidePane === "terminal"}
-                                onClose={() => closePanelTab("terminal")}
-                              />
-                            </div>
-                          ) : null}
-                          {sidePane === "files" || panelTabs.includes("files") ? (
-                            <div className="panel-keep" hidden={sidePane !== "files"}>
-                              <Suspense fallback={<LoadingFilesPane />}>
-                                <FilesPane
-                                  worktree={files.worktree}
-                                  tabsHost={filesTabsHost}
-                                  onLastClosed={() => closePanelTab("files")}
-                                  focus={filesFocus}
-                                  askAgent={askAgent}
-                                  projects={projection?.projects}
-                                  onOpenProject={openFilesInProject}
-                                  onQuickOpen={openQuickOpen}
-                                  onOpenDiff={(path) => {
-                                    setSidePane("review");
-                                    setReviewFocus({ path, nonce: Date.now() });
-                                  }}
-                                />
-                              </Suspense>
-                            </div>
-                          ) : null}
-                          {sidePane === "start" || sidePane === "terminal" || sidePane === "files" ? null : sidePane ===
-                            "browser" ? (
-                            <BrowserPane
-                              worktree={contextWorktree}
-                              obscured={overlayOpen || panelMenuOpen}
-                              reveal={browserReveal}
-                              openRequest={browserOpen}
-                              onShowAgent={showAgent}
-                              onNotice={showSent}
-                              projects={projection?.projects}
-                              onOpenProject={openBrowserInProject}
-                              showBranch={
-                                !!activeSession && runPosition(workbench.groups, activeSession.sessionId) !== undefined
-                              }
-                            />
-                          ) : sidePane === "pullRequest" ? (
-                            <PullRequestPane
-                              worktree={contextWorktree}
-                              onOpenChanges={() => setSidePane("review")}
-                              onShowAgent={showAgent}
-                            />
-                          ) : sidePane === "mobile" ? (
-                            <MobilePane
-                              reveal={mobileReveal}
-                              devServers={mobileDevServers}
-                              worktreeId={contextWorktree?.worktreeId}
-                              worktreeName={contextWorktree?.branch}
-                              popOutRequest={mobilePopOutRequest}
-                              onPopOutRequestDone={() => setMobilePopOutRequest(undefined)}
-                              onOpenTerminal={openTerminalDrawer}
-                            />
-                          ) : (
-                            <Suspense fallback={<LoadingState label="Loading the changes" />}>
-                              <ReviewPane
-                                worktree={contextWorktree}
-                                focus={reviewFocus}
-                                onShowAgent={showAgent}
-                                onNotice={showSent}
-                              />
-                            </Suspense>
-                          )}
-                        </div>
-                      </div>
-                    </aside>
-                  </>
+                  <WorkspaceSidePane
+                    sidePane={sidePane}
+                    panelTabs={panelTabs}
+                    shownPanelWidth={shownPanelWidth}
+                    panelMax={panelMax}
+                    setPanelWidth={setPanelWidth}
+                    launcherItems={launcherItems}
+                    shortcuts={shortcuts}
+                    filesTabsHost={filesTabsHost}
+                    setFilesTabsHost={setFilesTabsHost}
+                    terminalTabsHost={terminalTabsHost}
+                    setTerminalTabsHost={setTerminalTabsHost}
+                    terminalRequest={terminalRequest}
+                    setSidePane={setSidePane}
+                    closePanelTab={closePanelTab}
+                    setPanelMenuOpen={setPanelMenuOpen}
+                    projection={projection}
+                    contextWorktree={contextWorktree}
+                    activeSession={activeSession}
+                    filesWorktree={files.worktree}
+                    filesFocus={filesFocus}
+                    askAgent={askAgent}
+                    openFilesInProject={openFilesInProject}
+                    openQuickOpen={openQuickOpen}
+                    setReviewFocus={setReviewFocus}
+                    overlayOpen={overlayOpen}
+                    panelMenuOpen={panelMenuOpen}
+                    browserReveal={browserReveal}
+                    browserOpen={browserOpen}
+                    showAgent={showAgent}
+                    showSent={showSent}
+                    openBrowserInProject={openBrowserInProject}
+                    groups={workbench.groups}
+                    mobileReveal={mobileReveal}
+                    mobileDevServers={mobileDevServers}
+                    mobilePopOutRequest={mobilePopOutRequest}
+                    onPopOutRequestDone={() => setMobilePopOutRequest(undefined)}
+                    openTerminalDrawer={openTerminalDrawer}
+                    reviewFocus={reviewFocus}
+                  />
                 ) : null}
               </div>
             )}
@@ -3629,452 +3560,371 @@ function WorkspaceApp() {
               ) : null}
             </div>
           </main>
-          {paletteOpen ? <CommandPalette commands={commands} onClose={() => setPaletteOpen(false)} /> : null}
-          {quickOpen && contextWorktree ? (
-            <QuickOpen
-              worktreeId={contextWorktree.worktreeId}
-              branch={contextWorktree.branch}
-              onOpen={(location) => openFile({ worktreeId: contextWorktree.worktreeId, ...location })}
-              onClose={() => setQuickOpen(false)}
-            />
-          ) : null}
-          {legacyImportBatchId && projection && (
-            <LegacyImportDialog
-              projection={projection}
-              batchId={legacyImportBatchId}
-              onImport={(selected) => void importLegacyRecords(selected)}
-              onRollback={() => void rollbackLegacyImport()}
-              onClose={() => setLegacyImportBatchId(undefined)}
-            />
-          )}
-          {helpOpen && (
-            <HelpDialog
-              version={version}
-              onSupportBundle={() => {
-                setHelpOpen(false);
-                void exportSupportBundle();
-              }}
-              onImportLegacy={() => {
-                setHelpOpen(false);
-                void startLegacyImport();
-              }}
-              onOpenUpdates={
-                updates.available
-                  ? () => {
-                      setHelpOpen(false);
-                      openSettings("updates");
-                    }
-                  : undefined
-              }
-              onClose={() => setHelpOpen(false)}
-            />
-          )}
-          {settingsSection ? (
-            <SettingsDialog
-              key={settingsKey}
-              projection={projection}
-              initialProjectId={contextProject?.projectId}
-              initialSection={settingsSection}
-              integrationsView={integrationsView}
-              focusConnector={focusConnector}
-              notifications={{
-                settings: notifications.settings,
-                update: (patch) => void notifications.update(patch),
-              }}
-              updates={updates}
-              onRestartToUpdate={restartToUpdate}
-              onSignIn={signInAccount}
-              onAddProject={() => void openProject({ startAgent: false })}
-              onRemoveProject={removeProject}
-              onRunSetup={() => {
-                setSettingsSection(undefined);
-                setWelcomeOpen(true);
-              }}
-              onClose={() => setSettingsSection(undefined)}
-            />
-          ) : null}
-          {closeRequest && projection && (
-            <CloseAgentDialog
-              title={sessionTitle(closeRequest, projection.messages, projection.providers)}
-              provider={
-                sessionAgentName(closeRequest) ?? providerDisplayName(closeRequest.provider, projection.providers)
-              }
-              onStopAndClose={() => {
-                const session = closeRequest;
-                setCloseRequest(undefined);
-                void stopSession(session);
-                closeTileNow(session);
-              }}
-              onKeepRunning={() => {
-                const session = closeRequest;
-                setCloseRequest(undefined);
-                closeTileNow(session);
-              }}
-              onCancel={() => setCloseRequest(undefined)}
-            />
-          )}
-          {deleteRequest && projection && (
-            <DeleteAgentDialog
-              title={sessionTitle(deleteRequest, projection.messages, projection.providers)}
-              provider={
-                sessionAgentName(deleteRequest) ?? providerDisplayName(deleteRequest.provider, projection.providers)
-              }
-              running={sessionStopCommands(deleteRequest).length > 0}
-              worktree={deletableWorktree(projection, sessions, deleteRequest)}
-              onDelete={(removeWorktree) => {
-                const session = deleteRequest;
-                setDeleteRequest(undefined);
-                void deleteSession(session, removeWorktree);
-              }}
-              onCancel={() => setDeleteRequest(undefined)}
-            />
-          )}
-          {renaming && projection ? (
-            <RenameAgentDialog
-              current={sessionAgentName(renaming)}
-              agent={renameSubtitle(renaming, projection)}
-              problem={(name) =>
-                agentNameProblem(projection, findWorktree(renaming.worktreeId)?.projectId, name, renaming)
-              }
-              onRename={(name) => renameSession(renaming, name)}
-              onCancel={() => setRenameRequestId(undefined)}
-            />
-          ) : null}
-          {actionRequest ? (
-            <PluginActionDialog
-              action={actionRequest.action}
-              pluginName={actionRequest.pluginName}
-              origin={actionRequest.origin}
-              canRemember={actionRequest.key !== undefined}
-              onRun={(remember) => {
-                const { action, key } = actionRequest;
-                setActionRequest(undefined);
-                if (remember && key) rememberActionApproval(key);
-                void startPluginAction(action);
-              }}
-              onCancel={() => setActionRequest(undefined)}
-            />
-          ) : null}
-          {handoffSession && handoffWorktree && projection ? (
+          <ErrorBoundary label="Dialog">
             <Suspense fallback={null}>
-              <HandoffDialog
-                projection={projection}
-                session={handoffSession}
-                worktree={handoffWorktree}
-                onClose={() => setHandoffRequest(undefined)}
-                onSubmit={(request) => submitHandoff(handoffSession, request)}
-              />
-            </Suspense>
-          ) : null}
-
-          {compareGroup ? (
-            <CompareRunsDialog
-              group={compareGroup}
-              sessions={sessions}
-              onViewDiff={(session) => {
-                setCompareGroupId(undefined);
-                focusSession(session);
-                setSidePane("review");
-                setReviewFocus(undefined);
-              }}
-              onKeep={(session) => setKeepRequest({ group: compareGroup, session })}
-              onKeepParts={(session, parts) => setKeepRequest({ group: compareGroup, session, parts })}
-              onOpenPreview={(session, url) => {
-                // The browser page is drawn over the window, so Compare closes to show it.
-                setCompareGroupId(undefined);
-                focusSession(session);
-                setBrowserOpen({ url, worktreeId: session.worktreeId, key: Date.now() });
-                setSidePane("browser");
-              }}
-              onClose={() => setCompareGroupId(undefined)}
-            />
-          ) : null}
-          {keepRequest && projection ? (
-            <KeepRunDialog
-              index={keepRequest.group.sessionIds.indexOf(keepRequest.session.sessionId) + 1}
-              count={keepRequest.group.sessionIds.length}
-              branch={findWorktree(keepRequest.session.worktreeId)?.branch ?? "its worktree"}
-              discarded={keepRunCleanup(projection, sessions, keepRequest.group, keepRequest.session.sessionId).map(
-                ({ session, worktree }) => ({
-                  title: `Run ${keepRequest.group.sessionIds.indexOf(session.sessionId) + 1}, ${providerDisplayName(session.provider, projection.providers)}`,
-                  branch: worktree?.branch,
-                }),
+              {paletteOpen ? <CommandPalette commands={commands} onClose={() => setPaletteOpen(false)} /> : null}
+              {quickOpen && contextWorktree ? (
+                <QuickOpen
+                  worktreeId={contextWorktree.worktreeId}
+                  branch={contextWorktree.branch}
+                  onOpen={(location) => openFile({ worktreeId: contextWorktree.worktreeId, ...location })}
+                  onClose={() => setQuickOpen(false)}
+                />
+              ) : null}
+              {legacyImportBatchId && projection && (
+                <LegacyImportDialog
+                  projection={projection}
+                  batchId={legacyImportBatchId}
+                  onImport={(selected) => void importLegacyRecords(selected)}
+                  onRollback={() => void rollbackLegacyImport()}
+                  onClose={() => setLegacyImportBatchId(undefined)}
+                />
               )}
-              brought={(keepRequest.parts ?? []).flatMap(({ from, paths }) =>
-                paths.map((path) => ({
-                  path,
-                  from: `run ${keepRequest.group.sessionIds.indexOf(from.sessionId) + 1}`,
-                })),
-              )}
-              stacked={compareGroup !== undefined}
-              onKeep={() => void keepRun(keepRequest.group, keepRequest.session, keepRequest.parts)}
-              onCancel={() => setKeepRequest(undefined)}
-            />
-          ) : null}
-          {cloneOpen ? (
-            <CloneDialog
-              nearProject={(contextProject ?? projection?.projects[0])?.path}
-              onClose={() => setCloneOpen(false)}
-              onCloned={async (path) => {
-                setCloneOpen(false);
-                const added = await registerProjectPath(path);
-                if ("error" in added) {
-                  if (!added.late) showError(added.error);
-                } else showAddedProject(added.project, { startAgent: true, existing: added.existing });
-              }}
-            />
-          ) : null}
-          {worktreeDialogProject && (
-            <WorktreeDialog
-              onClose={() => setWorktreeDialogProject(undefined)}
-              onSubmit={(branch, baseRef) => void submitWorktree(worktreeDialogProject, branch, baseRef)}
-            />
-          )}
-          {welcomeOpen && projection && (
-            <WelcomeDialog
-              projection={projection}
-              dispatch={dispatch}
-              pickFolder={bridge?.dialog?.openProject}
-              registerProjectPath={registerProjectPath}
-              onStart={async (request) => {
-                const current = projectionRef.current;
-                if (!current) return "The runtime is not connected.";
-                // The checkout may have been added a moment ago, after this render's projection.
-                const checkout = await ensureCheckout(dispatch, current, request.project);
-                if ("error" in checkout) return checkout.error;
-                const accountId = launchAccountId(accounts, request.provider, undefined, readAppSettings().accountsOff);
-                const failure = await submitNewAgent({
-                  ...request,
-                  placement: { kind: "existing", worktreeId: checkout.worktreeId },
-                  ...(accountId ? { accountId } : {}),
-                });
-                if (!failure) setSelectedProjectId(request.project.projectId);
-                return failure;
-              }}
-              onDone={() => setWelcomeOpen(false)}
-            />
-          )}
-          {newAgentProject && projection && (
-            <NewAgentDialog
-              projection={projection}
-              initialProject={
-                newAgentProject === "default"
-                  ? (selectedProject ?? contextProject ?? projection.projects[0])
-                  : newAgentProject
-              }
-              initialWorktreeId={selectedWorktreeId ?? contextWorktree?.worktreeId}
-              prefill={issueStart?.prefill}
-              onClose={() => {
-                setNewAgentProject(undefined);
-                setIssueStart(undefined);
-              }}
-              accounts={accounts}
-              dispatch={dispatch}
-              onSubmit={submitNewAgent}
-            />
-          )}
-          {issuesProject && projection ? (
-            <Suspense fallback={null}>
-              <IssuesDialog
-                projection={projection}
-                initialProject={
-                  issuesProject === "default" ? (contextProject ?? projection.projects[0]) : issuesProject
-                }
-                attach={issueAttach !== undefined}
-                onClose={() => {
-                  setIssuesProject(undefined);
-                  setIssueAttach(undefined);
-                }}
-                onConnectLinear={() => {
-                  setIssuesProject(undefined);
-                  setIssueAttach(undefined);
-                  openSettings("issues");
-                }}
-                onStart={(project, issue) => {
-                  const { source, key, reference, title, url } = issue;
-                  setIssuesProject(undefined);
-                  if (issueAttach) {
-                    issueAttach.onPick(issue);
-                    setIssueAttach(undefined);
-                    return;
+              {helpOpen && (
+                <HelpDialog
+                  version={version}
+                  onSupportBundle={() => {
+                    setHelpOpen(false);
+                    void exportSupportBundle();
+                  }}
+                  onImportLegacy={() => {
+                    setHelpOpen(false);
+                    void startLegacyImport();
+                  }}
+                  onOpenUpdates={
+                    updates.available
+                      ? () => {
+                          setHelpOpen(false);
+                          openSettings("updates");
+                        }
+                      : undefined
                   }
-                  setIssueStart({
-                    link: { source, key, reference, title, url },
-                    prefill: { issue: { source, key, reference, title }, prompt: issuePrompt(issue) },
-                  });
-                  setNewAgentProject(project);
-                }}
-                onStartWithoutIssue={(project) => {
-                  setIssuesProject(undefined);
-                  setNewAgentProject(project);
-                }}
-              />
+                  onClose={() => setHelpOpen(false)}
+                />
+              )}
+              {settingsSection ? (
+                <ErrorBoundary label="Settings">
+                  <Suspense fallback={null}>
+                    <SettingsDialog
+                      key={settingsKey}
+                      projection={projection}
+                      initialProjectId={contextProject?.projectId}
+                      initialSection={settingsSection}
+                      integrationsView={integrationsView}
+                      focusConnector={focusConnector}
+                      notifications={{
+                        settings: notifications.settings,
+                        update: (patch) => void notifications.update(patch),
+                      }}
+                      updates={updates}
+                      onRestartToUpdate={restartToUpdate}
+                      onSignIn={signInAccount}
+                      onAddProject={() => void openProject({ startAgent: false })}
+                      onRemoveProject={removeProject}
+                      onRunSetup={() => {
+                        setSettingsSection(undefined);
+                        setWelcomeOpen(true);
+                      }}
+                      onClose={() => setSettingsSection(undefined)}
+                    />
+                  </Suspense>
+                </ErrorBoundary>
+              ) : null}
+              {closeRequest && projection && (
+                <CloseAgentDialog
+                  title={sessionTitle(closeRequest, projection.messages, projection.providers)}
+                  provider={
+                    sessionAgentName(closeRequest) ?? providerDisplayName(closeRequest.provider, projection.providers)
+                  }
+                  onStopAndClose={() => {
+                    const session = closeRequest;
+                    setCloseRequest(undefined);
+                    void stopSession(session);
+                    closeTileNow(session);
+                  }}
+                  onKeepRunning={() => {
+                    const session = closeRequest;
+                    setCloseRequest(undefined);
+                    closeTileNow(session);
+                  }}
+                  onCancel={() => setCloseRequest(undefined)}
+                />
+              )}
+              {deleteRequest && projection && (
+                <DeleteAgentDialog
+                  title={sessionTitle(deleteRequest, projection.messages, projection.providers)}
+                  provider={
+                    sessionAgentName(deleteRequest) ?? providerDisplayName(deleteRequest.provider, projection.providers)
+                  }
+                  running={sessionStopCommands(deleteRequest).length > 0}
+                  worktree={deletableWorktree(projection, sessions, deleteRequest)}
+                  onDelete={(removeWorktree) => {
+                    const session = deleteRequest;
+                    setDeleteRequest(undefined);
+                    void deleteSession(session, removeWorktree);
+                  }}
+                  onCancel={() => setDeleteRequest(undefined)}
+                />
+              )}
+              {renaming && projection ? (
+                <RenameAgentDialog
+                  current={sessionAgentName(renaming)}
+                  agent={renameSubtitle(renaming, projection)}
+                  problem={(name) =>
+                    agentNameProblem(projection, findWorktree(renaming.worktreeId)?.projectId, name, renaming)
+                  }
+                  onRename={(name) => renameSession(renaming, name)}
+                  onCancel={() => setRenameRequestId(undefined)}
+                />
+              ) : null}
+              {actionRequest ? (
+                <PluginActionDialog
+                  action={actionRequest.action}
+                  pluginName={actionRequest.pluginName}
+                  origin={actionRequest.origin}
+                  canRemember={actionRequest.key !== undefined}
+                  onRun={(remember) => {
+                    const { action, key } = actionRequest;
+                    setActionRequest(undefined);
+                    if (remember && key) rememberActionApproval(key);
+                    void startPluginAction(action);
+                  }}
+                  onCancel={() => setActionRequest(undefined)}
+                />
+              ) : null}
+              {handoffSession && handoffWorktree && projection ? (
+                <Suspense fallback={null}>
+                  <HandoffDialog
+                    projection={projection}
+                    session={handoffSession}
+                    worktree={handoffWorktree}
+                    onClose={() => setHandoffRequest(undefined)}
+                    onSubmit={(request) => submitHandoff(handoffSession, request)}
+                  />
+                </Suspense>
+              ) : null}
+
+              {compareGroup ? (
+                <ErrorBoundary label="Compare runs">
+                  <Suspense fallback={null}>
+                    <CompareRunsDialog
+                      group={compareGroup}
+                      sessions={sessions}
+                      onViewDiff={(session) => {
+                        setCompareGroupId(undefined);
+                        focusSession(session);
+                        setSidePane("review");
+                        setReviewFocus(undefined);
+                      }}
+                      onKeep={(session) => setKeepRequest({ group: compareGroup, session })}
+                      onKeepParts={(session, parts) => setKeepRequest({ group: compareGroup, session, parts })}
+                      onOpenPreview={(session, url) => {
+                        // The browser page is drawn over the window, so Compare closes to show it.
+                        setCompareGroupId(undefined);
+                        focusSession(session);
+                        setBrowserOpen({ url, worktreeId: session.worktreeId, key: Date.now() });
+                        setSidePane("browser");
+                      }}
+                      onClose={() => setCompareGroupId(undefined)}
+                    />
+                  </Suspense>
+                </ErrorBoundary>
+              ) : null}
+              {keepRequest && projection ? (
+                <KeepRunDialog
+                  index={keepRequest.group.sessionIds.indexOf(keepRequest.session.sessionId) + 1}
+                  count={keepRequest.group.sessionIds.length}
+                  branch={findWorktree(keepRequest.session.worktreeId)?.branch ?? "its worktree"}
+                  discarded={keepRunCleanup(projection, sessions, keepRequest.group, keepRequest.session.sessionId).map(
+                    ({ session, worktree }) => ({
+                      title: `Run ${keepRequest.group.sessionIds.indexOf(session.sessionId) + 1}, ${providerDisplayName(session.provider, projection.providers)}`,
+                      branch: worktree?.branch,
+                    }),
+                  )}
+                  brought={(keepRequest.parts ?? []).flatMap(({ from, paths }) =>
+                    paths.map((path) => ({
+                      path,
+                      from: `run ${keepRequest.group.sessionIds.indexOf(from.sessionId) + 1}`,
+                    })),
+                  )}
+                  stacked={compareGroup !== undefined}
+                  onKeep={() => void keepRun(keepRequest.group, keepRequest.session, keepRequest.parts)}
+                  onCancel={() => setKeepRequest(undefined)}
+                />
+              ) : null}
+              {cloneOpen ? (
+                <CloneDialog
+                  nearProject={(contextProject ?? projection?.projects[0])?.path}
+                  onClose={() => setCloneOpen(false)}
+                  onCloned={async (path) => {
+                    setCloneOpen(false);
+                    const added = await registerProjectPath(path);
+                    if ("error" in added) {
+                      if (!added.late) showError(added.error);
+                    } else showAddedProject(added.project, { startAgent: true, existing: added.existing });
+                  }}
+                />
+              ) : null}
+              {worktreeDialogProject && (
+                <WorktreeDialog
+                  onClose={() => setWorktreeDialogProject(undefined)}
+                  onSubmit={(branch, baseRef) => void submitWorktree(worktreeDialogProject, branch, baseRef)}
+                />
+              )}
+              {welcomeOpen && projection && (
+                <ErrorBoundary label="Welcome">
+                  <Suspense fallback={null}>
+                    <WelcomeDialog
+                      projection={projection}
+                      dispatch={dispatch}
+                      pickFolder={bridge?.dialog?.openProject}
+                      registerProjectPath={registerProjectPath}
+                      onStart={async (request) => {
+                        const current = projectionRef.current;
+                        if (!current) return "The runtime is not connected.";
+                        // The checkout may have been added a moment ago, after this render's projection.
+                        const checkout = await ensureCheckout(dispatch, current, request.project);
+                        if ("error" in checkout) return checkout.error;
+                        const accountId = launchAccountId(
+                          accounts,
+                          request.provider,
+                          undefined,
+                          readAppSettings().accountsOff,
+                        );
+                        const failure = await submitNewAgent({
+                          ...request,
+                          placement: { kind: "existing", worktreeId: checkout.worktreeId },
+                          ...(accountId ? { accountId } : {}),
+                        });
+                        if (!failure) setSelectedProjectId(request.project.projectId);
+                        return failure;
+                      }}
+                      onDone={() => setWelcomeOpen(false)}
+                    />
+                  </Suspense>
+                </ErrorBoundary>
+              )}
+              {newAgentProject && projection && (
+                <NewAgentDialog
+                  projection={projection}
+                  initialProject={
+                    newAgentProject === "default"
+                      ? (selectedProject ?? contextProject ?? projection.projects[0])
+                      : newAgentProject
+                  }
+                  initialWorktreeId={selectedWorktreeId ?? contextWorktree?.worktreeId}
+                  prefill={issueStart?.prefill}
+                  onClose={() => {
+                    setNewAgentProject(undefined);
+                    setIssueStart(undefined);
+                  }}
+                  accounts={accounts}
+                  dispatch={dispatch}
+                  onSubmit={submitNewAgent}
+                />
+              )}
+              {issuesProject && projection ? (
+                <Suspense fallback={null}>
+                  <IssuesDialog
+                    projection={projection}
+                    initialProject={
+                      issuesProject === "default" ? (contextProject ?? projection.projects[0]) : issuesProject
+                    }
+                    attach={issueAttach !== undefined}
+                    onClose={() => {
+                      setIssuesProject(undefined);
+                      setIssueAttach(undefined);
+                    }}
+                    onConnectLinear={() => {
+                      setIssuesProject(undefined);
+                      setIssueAttach(undefined);
+                      openSettings("issues");
+                    }}
+                    onStart={(project, issue) => {
+                      const { source, key, reference, title, url } = issue;
+                      setIssuesProject(undefined);
+                      if (issueAttach) {
+                        issueAttach.onPick(issue);
+                        setIssueAttach(undefined);
+                        return;
+                      }
+                      setIssueStart({
+                        link: { source, key, reference, title, url },
+                        prefill: { issue: { source, key, reference, title }, prompt: issuePrompt(issue) },
+                      });
+                      setNewAgentProject(project);
+                    }}
+                    onStartWithoutIssue={(project) => {
+                      setIssuesProject(undefined);
+                      setNewAgentProject(project);
+                    }}
+                  />
+                </Suspense>
+              ) : null}
+              {promptManager && projection ? (
+                <PromptsDialog
+                  project={
+                    projection.projects.find((project) => project.projectId === promptManager.projectId) ??
+                    contextProject
+                  }
+                  initialDraft={promptManager.draft}
+                  onClose={() => setPromptManager(undefined)}
+                />
+              ) : null}
+              {setupApproval && projection ? (
+                <SetupApprovalDialog
+                  key={setupDeferKey(setupApproval)}
+                  setup={setupApproval}
+                  project={projection.projects.find((project) => project.projectId === setupApproval.projectId)}
+                  worktree={findWorktree(setupApproval.worktreeId)}
+                  onRespond={(decision) => respondToSetup(setupApproval, decision)}
+                  onDefer={() => deferSetup(setupApproval)}
+                />
+              ) : null}
+              {agentTrustProjectId && projection ? (
+                <AgentTrustDialog
+                  key={agentTrustProjectId}
+                  project={projection.projects.find((project) => project.projectId === agentTrustProjectId)}
+                  onTrust={() => trustAgents(agentTrustProjectId)}
+                  onDecline={() => answerTrust(agentTrustProjectId, false)}
+                />
+              ) : null}
+              {reachRequest ? (
+                <AgentReachDialog key={reachRequest.requestId} request={reachRequest} onAnswer={answerReach} />
+              ) : null}
+              {restartConfirm && readyUpdate ? (
+                <RestartToUpdateDialog
+                  version={readyUpdate.version}
+                  busyCount={busyAgents}
+                  onRestart={() => {
+                    setRestartConfirm(false);
+                    void updates.install();
+                  }}
+                  onCancel={() => setRestartConfirm(false)}
+                />
+              ) : null}
+              {whatsNew ? (
+                <Suspense fallback={null}>
+                  <WhatsNewDialog
+                    whatsNew={whatsNew}
+                    bridge={bridge}
+                    onOpenRelease={() => void updates.openReleasePage()}
+                    onClose={updates.dismissWhatsNew}
+                  />
+                </Suspense>
+              ) : null}
+              {themeEditorOpen ? (
+                <ErrorBoundary label="Theme editor">
+                  <Suspense fallback={null}>
+                    <ThemeEditor />
+                  </Suspense>
+                </ErrorBoundary>
+              ) : null}
             </Suspense>
-          ) : null}
-          {promptManager && projection ? (
-            <PromptsDialog
-              project={
-                projection.projects.find((project) => project.projectId === promptManager.projectId) ?? contextProject
-              }
-              initialDraft={promptManager.draft}
-              onClose={() => setPromptManager(undefined)}
-            />
-          ) : null}
-          {setupApproval && projection ? (
-            <SetupApprovalDialog
-              key={setupDeferKey(setupApproval)}
-              setup={setupApproval}
-              project={projection.projects.find((project) => project.projectId === setupApproval.projectId)}
-              worktree={findWorktree(setupApproval.worktreeId)}
-              onRespond={(decision) => respondToSetup(setupApproval, decision)}
-              onDefer={() => deferSetup(setupApproval)}
-            />
-          ) : null}
-          {agentTrustProjectId && projection ? (
-            <AgentTrustDialog
-              key={agentTrustProjectId}
-              project={projection.projects.find((project) => project.projectId === agentTrustProjectId)}
-              onTrust={() => trustAgents(agentTrustProjectId)}
-              onDecline={() => answerTrust(agentTrustProjectId, false)}
-            />
-          ) : null}
-          {reachRequest ? (
-            <AgentReachDialog key={reachRequest.requestId} request={reachRequest} onAnswer={answerReach} />
-          ) : null}
-          {restartConfirm && readyUpdate ? (
-            <RestartToUpdateDialog
-              version={readyUpdate.version}
-              busyCount={busyAgents}
-              onRestart={() => {
-                setRestartConfirm(false);
-                void updates.install();
-              }}
-              onCancel={() => setRestartConfirm(false)}
-            />
-          ) : null}
-          {whatsNew ? (
-            <Suspense fallback={null}>
-              <WhatsNewDialog
-                whatsNew={whatsNew}
-                bridge={bridge}
-                onOpenRelease={() => void updates.openReleasePage()}
-                onClose={updates.dismissWhatsNew}
-              />
-            </Suspense>
-          ) : null}
-          <ThemeEditor />
+          </ErrorBoundary>
           <TooltipLayer />
         </div>
       </FileIndexProvider>
     </AgentInstallContext.Provider>
   );
-}
-
-function notificationCommands(
-  settings: NotificationSettings | undefined,
-  update: (patch: Partial<NotificationSettings>) => void,
-): PaletteCommand[] {
-  if (!settings) return [];
-  return [
-    {
-      label: settings.enabled ? "Turn off agent notifications" : "Turn on agent notifications",
-      icon: "bell",
-      group: "App",
-      action: () => update({ enabled: !settings.enabled }),
-    },
-    ...(settings.enabled
-      ? [
-          {
-            label: settings.sound ? "Mute notification sound" : "Play a sound with notifications",
-            icon: "bell" as const,
-            group: "App" as const,
-            action: () => update({ sound: !settings.sound }),
-          },
-        ]
-      : []),
-  ];
-}
-
-/** The agent's task and provider. A chat with no messages yet is titled by its provider, so that shows once. */
-function renameSubtitle(session: AgentSession, projection: RuntimeProjection): string {
-  const provider = providerDisplayName(session.provider, projection.providers);
-  const title = sessionTitle(session, projection.messages, projection.providers);
-  return title === provider ? provider : `${title} · ${provider}`;
-}
-
-/** The content width of an element, kept current as it resizes. */
-function useElementWidth<T extends HTMLElement>(): [(element: T | null) => void, number | undefined] {
-  const [width, setWidth] = useState<number>();
-  const ref = useCallback((element: T | null) => {
-    if (!element || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(([entry]) => {
-      if (entry) setWidth(Math.round(entry.contentRect.width));
-    });
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
-  return [ref, width];
-}
-
-type WorkspaceSpace = { width: number; height: number; gutter: number };
-
-/** The content box the agent grid shares with the terminal drawer and the side panel, and the gutter between them. */
-function useWorkspaceSpace(): [(element: HTMLElement | null) => void, WorkspaceSpace | undefined] {
-  const [space, setSpace] = useState<WorkspaceSpace>();
-  const ref = useCallback((element: HTMLElement | null) => {
-    if (!element) return;
-    const measure = () => {
-      // An element that is not laid out (as in jsdom) has no size to fit panels into.
-      if (element.clientWidth === 0 && element.clientHeight === 0) return;
-      const style = getComputedStyle(element);
-      const next = {
-        width: Math.floor(
-          element.clientWidth - Number.parseFloat(style.paddingLeft) - Number.parseFloat(style.paddingRight),
-        ),
-        height: Math.floor(
-          element.clientHeight - Number.parseFloat(style.paddingTop) - Number.parseFloat(style.paddingBottom),
-        ),
-        gutter: Number.parseFloat(style.getPropertyValue("--zli-gutter")) || 0,
-      };
-      setSpace((current) =>
-        current?.width === next.width && current.height === next.height && current.gutter === next.gutter
-          ? current
-          : next,
-      );
-    };
-    // Measuring on attach, during the commit, means a remembered size that no longer fits is never painted.
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
-  return [ref, space];
-}
-
-const NARROW_WINDOW = "(max-width: 720px)";
-
-/** Whether the window is too narrow for the sidebar and the work side by side, which zooming in can cause. */
-function useNarrowWindow(): boolean {
-  return useSyncExternalStore(
-    (onChange) => {
-      if (typeof window.matchMedia !== "function") return () => undefined;
-      const query = window.matchMedia(NARROW_WINDOW);
-      query.addEventListener("change", onChange);
-      return () => query.removeEventListener("change", onChange);
-    },
-    () => typeof window.matchMedia === "function" && window.matchMedia(NARROW_WINDOW).matches,
-  );
-}
-
-/**
- * Whether anything was said in any of the session's chats. A session whose chats are all empty, as after
- * moving a new chat to another agent, can still move to another folder, since nothing would be lost.
- */
-function sessionHasMessages(
-  session: AgentSession,
-  messages: readonly { threadId: string; role: string }[] | undefined,
-): boolean {
-  const threads = new Set<string>((session.threads ?? []).map((thread) => thread.threadId));
-  return (messages ?? []).some((message) => message.role === "user" && threads.has(message.threadId));
 }

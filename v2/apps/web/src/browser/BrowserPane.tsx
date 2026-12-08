@@ -231,8 +231,7 @@ export function BrowserPane({
       return;
     }
     let lastKey: string | undefined;
-    // Layout shifts (notice bar, attention panel, sidebar collapse) move the surface without
-    // resizing it, so ResizeObserver alone misses them; a per-frame check catches every move.
+    let frame: number | undefined;
     const sync = () => {
       const bounds = measureBounds(surface);
       const key = `${bounds.x},${bounds.y},${bounds.width},${bounds.height}`;
@@ -240,21 +239,43 @@ export function BrowserPane({
       lastKey = key;
       void bridge.browser.setBounds(visibleTabId, bounds).catch(() => undefined);
     };
+    // Coalesce layout shifts (notice bar, attention panel, sidebar collapse, resize, scroll) into one frame
+    // without keeping an idle 60-120fps requestAnimationFrame loop running.
+    const scheduleSync = () => {
+      if (frame !== undefined) return;
+      if (typeof window.requestAnimationFrame === "function") {
+        frame = window.requestAnimationFrame(() => {
+          frame = undefined;
+          sync();
+        });
+      } else {
+        sync();
+      }
+    };
     sync();
     void bridge.browser.activate(visibleTabId).catch(() => undefined);
-    let frame: number | undefined;
-    const tick = () => {
-      sync();
-      frame = window.requestAnimationFrame(tick);
-    };
-    if (typeof window.requestAnimationFrame === "function") frame = window.requestAnimationFrame(tick);
-    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(sync) : undefined;
-    observer?.observe(surface);
-    window.addEventListener("resize", sync);
+    const resizeObserver = typeof ResizeObserver === "function" ? new ResizeObserver(scheduleSync) : undefined;
+    resizeObserver?.observe(surface);
+    if (surface.parentElement) resizeObserver?.observe(surface.parentElement);
+    resizeObserver?.observe(document.documentElement);
+    const mutationObserver = typeof MutationObserver === "function" ? new MutationObserver(scheduleSync) : undefined;
+    mutationObserver?.observe(document.body, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ["class", "style", "hidden"],
+    });
+    window.addEventListener("resize", scheduleSync);
+    window.addEventListener("scroll", scheduleSync, true);
+    window.addEventListener("transitionend", scheduleSync, true);
     return () => {
       if (frame !== undefined) window.cancelAnimationFrame(frame);
-      observer?.disconnect();
-      window.removeEventListener("resize", sync);
+      resizeObserver?.disconnect();
+      mutationObserver?.disconnect();
+      window.removeEventListener("resize", scheduleSync);
+      window.removeEventListener("scroll", scheduleSync, true);
+      window.removeEventListener("transitionend", scheduleSync, true);
       hide();
     };
   }, [bridge, visibleTabId]);

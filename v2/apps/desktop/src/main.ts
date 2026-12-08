@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { RuntimeClient, type RuntimeTransport } from "@zli-v2/client-runtime";
+import { type ProjectionChange, RuntimeClient, type RuntimeTransport } from "@zli-v2/client-runtime";
 import {
   AgentReachAnswer,
   BrowserDesignCaptureInput,
@@ -23,6 +23,7 @@ import {
   type OpenInApp,
   OpenInRequest,
   RpcRequest,
+  type RuntimeProjection,
   TerminalId,
   withoutPrivateEnv,
 } from "@zli-v2/contracts";
@@ -73,7 +74,7 @@ import { hostArch, hostOs, nodeMobileFileSystem } from "./mobile/host.js";
 import { createMobileControlActions, isMobileControlAction } from "./mobile/MobileControlActions.js";
 import { createMobileService, type MobileService, type MobileServiceOptions } from "./mobile/MobileService.js";
 import { MobileSettingsStore } from "./mobile/MobileSettingsStore.js";
-import { mobileIpcHandlers, streamViewer } from "./mobile/mobileIpc.js";
+import { mobileDevIpcHandlers, mobileIpcHandlers, streamViewer } from "./mobile/mobileIpc.js";
 import { type PopOutWindowLike, PopOutWindows } from "./mobile/PopOutWindows.js";
 import { createNodeProcessRunner, withDefaultEnv } from "./mobile/ProcessRunner.js";
 import { createFakeMobileService } from "./mobile/testing/fakeMobileService.js";
@@ -84,11 +85,17 @@ import { registerMobileAccess } from "./remote/electronMobileAccess.js";
 import { ensureDesktopDaemon, shutdownDesktopDaemon } from "./runtime/DesktopDaemon.js";
 import { EnvironmentProcess } from "./runtime/EnvironmentProcess.js";
 import { ensureScratchFolder } from "./scratch/ScratchFolder.js";
-import { shouldOpenExternal, visualFrameResponse, withRendererPolicy } from "./security/NavigationPolicy.js";
+import {
+  isPermissionAllowed,
+  shouldOpenExternal,
+  visualFrameResponse,
+  withRendererPolicy,
+} from "./security/NavigationPolicy.js";
 import { presenceSettings, registerPresenceIpc } from "./security/presenceSettings.js";
 import {
   handOffKey,
   removeHandoffs,
+  type SealingResult,
   SECRETS_KEY_FILE_ENV,
   SECRETS_KEYCHAIN_SLOW_ENV,
   SECRETS_NO_KEYCHAIN_ENV,
@@ -118,6 +125,13 @@ import { windowsAppDetails, windowsAppId } from "./window/windowsTaskbar.js";
 const DEFAULT_ENVIRONMENT_ID = "00000000-0000-4000-8000-000000000001";
 const APP_ORIGIN = "zli-v2://app";
 const DESKTOP_DIST = dirname(fileURLToPath(import.meta.url));
+const STARTUP_EPOCH_MS = Date.now();
+const STARTUP_TIMING_ENABLED = process.env.ZLI_STARTUP_TIMING === "1";
+
+function markStartup(stage: string): void {
+  if (!STARTUP_TIMING_ENABLED) return;
+  console.info(`[zli:startup] +${Date.now() - STARTUP_EPOCH_MS}ms ${stage}`);
+}
 
 /** Changes with every build, so code compiled for an older one is cleared. */
 function appBuildId(): string {
@@ -159,6 +173,19 @@ trimCodeCaches(app.getPath("sessionData"), appBuildId());
 
 let environment: EnvironmentProcess | undefined;
 let runtime: RuntimeClient | undefined;
+let runtimeReady: Promise<RuntimeClient> | undefined;
+let daemonReady: Promise<unknown> | undefined;
+let sealingState: SealingResult = {};
+const runtimeListeners = new Set<(projection: RuntimeProjection, change: ProjectionChange) => void>();
+const runtimeFeed: Pick<RuntimeClient, "projection" | "subscribe"> = {
+  projection: () => runtime?.projection(),
+  subscribe: (listener) => {
+    runtimeListeners.add(listener);
+    return () => {
+      runtimeListeners.delete(listener);
+    };
+  },
+};
 let browserManager: BrowserManager | undefined;
 let browserControl: BrowserControlServer | undefined;
 let mobile: MobileService | undefined;
@@ -196,11 +223,16 @@ function appIcon(name: string): string | undefined {
 
 async function main(): Promise<void> {
   await app.whenReady();
+  markStartup("app-ready");
   // Packaged macOS builds take the dock icon from the bundle. A development launch shows Electron's until
   // this runs, so it goes before the daemon and server start rather than after the window opens.
   const dockIcon = process.platform === "darwin" && !app.isPackaged ? appIcon("icon.png") : undefined;
   if (dockIcon) app.dock?.setIcon(dockIcon);
   const rendererRoot = process.env.ZLI_RENDERER_ROOT ?? defaultRendererRoot();
+  session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
+    callback(isPermissionAllowed(permission));
+  });
+  session.defaultSession.setPermissionCheckHandler((_webContents, permission) => isPermissionAllowed(permission));
   protocol.handle("zli-v2", async (request) => {
     const frame = visualFrameResponse(request.url);
     if (frame) return frame;
@@ -212,14 +244,7 @@ async function main(): Promise<void> {
   // Test launches keep scratch chats next to their throwaway database.
   scratchFolderPath = join(process.env.ZLI_DATABASE_PATH ? dirname(databasePath) : app.getPath("userData"), "Scratch");
   daemonEndpointPath = `${databasePath}.daemon.json`;
-  await ensureDesktopDaemon({
-    entryPath: join(DESKTOP_DIST, "daemon-entry.js"),
-    endpointPath: daemonEndpointPath,
-  });
-  const browserToolPaths = await startBrowserControl(databasePath);
-  // The runtime seals secrets on disk (the Composio key) with a key the OS keychain keeps.
-  // Asked without blocking, and only for a few seconds: a keychain stuck on a prompt never keeps the window shut.
-  // When the user has turned on Windows Hello for connected apps, this is where Hello asks, once per launch.
+  const environmentId = process.env.ZLI_ENVIRONMENT_ID ?? DEFAULT_ENVIRONMENT_ID;
   const keyPath = join(dirname(databasePath), "secrets-key.bin");
   const keychain = {
     available: () => safeStorage.isAsyncEncryptionAvailable(),
@@ -228,38 +253,6 @@ async function main(): Promise<void> {
     weak: () => process.platform === "linux" && safeStorage.getSelectedStorageBackend() === "basic_text",
   };
   const presence = process.platform === "win32" ? windowsHello() : undefined;
-  const sealing = await secretsKey(keyPath, keychain, undefined, presence);
-  registerPresenceIpc(ipcMain, presenceSettings({ presence, codec: keychain, path: keyPath, key: () => sealing.key }));
-  // The server deletes the handoff file once it reads it, so every server start (a restart too) gets a new one.
-  // Files no server read, from a failed start or an earlier launch that was killed, are deleted.
-  const handoffDir = dirname(databasePath);
-  removeHandoffs(handoffDir);
-  environment = new EnvironmentProcess({
-    serverEntryPath: process.env.ZLI_SERVER_ENTRY ?? join(DESKTOP_DIST, "server-entry.js"),
-    databasePath,
-    onExit: () => removeHandoffs(handoffDir),
-    extraEnv: () => {
-      const keyFile = sealing.key ? handOffKeyOrNothing(handoffDir, sealing.key) : undefined;
-      return {
-        ...browserToolEnvironment(browserToolPaths),
-        ...(keyFile ? { [SECRETS_KEY_FILE_ENV]: keyFile } : {}),
-        // A cancelled Hello prompt is handled like a slow keychain: the runtime refuses to save secrets unsealed.
-        // So is a handoff file that could not be written (a full disk): the server still starts.
-        ...(sealing.slow || sealing.locked || (sealing.key && !keyFile) ? { [SECRETS_KEYCHAIN_SLOW_ENV]: "1" } : {}),
-        ...(sealing.noKeychain ? { [SECRETS_NO_KEYCHAIN_ENV]: "1" } : {}),
-        // Test and development launches must leave the user's real agent settings alone.
-        ...(process.env.ZLI_DATABASE_PATH ? { ZLI_BROWSER_USER_SETTINGS: "0" } : {}),
-      };
-    },
-  });
-  const descriptor = await environment.start();
-  const environmentId = process.env.ZLI_ENVIRONMENT_ID ?? DEFAULT_ENVIRONMENT_ID;
-  runtime = await RuntimeClient.connect({
-    token: descriptor.token,
-    environmentId,
-    connectTransport: async () => connectWebSocket(((await environment?.start()) ?? descriptor).url),
-  });
-  await registerTestProject(runtime);
   const desktopDiagnostics = new DesktopDiagnostics({
     app: {
       version: app.getVersion(),
@@ -273,6 +266,10 @@ async function main(): Promise<void> {
     ? `${databasePath}.window-chrome.json`
     : join(app.getPath("userData"), "window-chrome.json");
   registerIpc(desktopDiagnostics);
+  registerPresenceIpc(
+    ipcMain,
+    presenceSettings({ presence, codec: keychain, path: keyPath, key: () => sealingState.key }),
+  );
   const window = createMainWindow(
     BrowserWindow as unknown as BrowserWindowConstructor,
     join(DESKTOP_DIST, "preload.js"),
@@ -283,6 +280,7 @@ async function main(): Promise<void> {
   );
   const electronWindow = window as unknown as BrowserWindow;
   mainWindow = electronWindow;
+  markStartup("window-created");
   applyZoomKeys(window, zoomApp);
   const rendererUrl = process.env.ZLI_RENDERER_URL ?? `${APP_ORIGIN}/index.html`;
   popOuts = new PopOutWindows({
@@ -325,44 +323,7 @@ async function main(): Promise<void> {
         ? runtime.command({ protocolVersion: 1, commandId: randomUUID(), command })
         : Promise.reject(new Error("ZLI's runtime is still starting.")),
   });
-  tray.update(runtime?.projection());
-  runtime?.subscribe((projection) => tray?.update(projection));
-  notifier = await registerAgentNotifications({
-    window: electronWindow,
-    runtime,
-    settingsPath: process.env.ZLI_DATABASE_PATH
-      ? `${databasePath}.notifications.json`
-      : join(app.getPath("userData"), "notification-settings.json"),
-  }).catch((error: unknown) => {
-    console.error("Agent notifications could not start", error);
-    return undefined;
-  });
-  await registerUpdates({
-    window: electronWindow,
-    settingsPath: process.env.ZLI_DATABASE_PATH
-      ? `${databasePath}.updates.json`
-      : join(app.getPath("userData"), "update-settings.json"),
-    openExternal: openExternalUrl,
-    prepareToInstall: () => quitController.stop(),
-    log: (level, message) => desktopDiagnostics.record(level, message, { component: "updates" }),
-  }).catch((error: unknown) => console.error("Update checks could not start", error));
-  mobileAccess = await registerMobileAccess({
-    window: electronWindow,
-    settingsPath: process.env.ZLI_DATABASE_PATH
-      ? `${databasePath}.mobile-access.json`
-      : join(app.getPath("userData"), "mobile-access.json"),
-    upstream: async () => {
-      const current = (await environment?.start()) ?? descriptor;
-      return { url: current.url, token: current.token, environmentId };
-    },
-    projection: () => runtime?.projection(),
-    subscribe: (listener) => runtime?.subscribe((projection) => listener(projection)) ?? (() => undefined),
-    fetch: (url, init) => net.fetch(url, init),
-    log: (level, message, detail) => desktopDiagnostics.record(level, message, { component: "mobile", ...detail }),
-  }).catch((error: unknown) => {
-    console.error("Phone access could not start", error);
-    return undefined;
-  });
+  runtimeFeed.subscribe((projection) => tray?.update(projection));
   browserManager = new BrowserManager(
     {
       create: ({ session: browserSession }) =>
@@ -414,23 +375,162 @@ async function main(): Promise<void> {
       },
     },
   );
-  runtime.subscribe((projection, change) => {
-    if (window.webContents.isDestroyed?.() || !window.webContents.send) return;
-    // The preload folds events into its own copy; whole projections cross only when main's was replaced.
-    if (change.kind === "event") window.webContents.send("zli:runtime:projection-event", change.envelope);
-    else window.webContents.send("zli:runtime:projection", projection);
-  });
-  runtime.subscribeTerminal((message) => {
-    if (!window.webContents.isDestroyed?.() && window.webContents.send) {
-      window.webContents.send("zli:runtime:terminal", message);
+
+  // Boot the daemon, keychain, and runtime server in parallel with window creation so the shell
+  // paints immediately on Windows, macOS, and Linux instead of waiting on child processes or D-Bus.
+  let latestDescriptor: { url: string; token: string } | undefined;
+  const bootBackend = (async (): Promise<RuntimeClient> => {
+    const daemonPromise = ensureDesktopDaemon({
+      entryPath: join(DESKTOP_DIST, "daemon-entry.js"),
+      endpointPath: daemonEndpointPath,
+    }).then((result) => {
+      markStartup("daemon-ready");
+      return result;
+    });
+    daemonReady = daemonPromise;
+    const [, browserToolPaths, sealing] = await Promise.all([
+      daemonPromise,
+      startBrowserControl(databasePath).then((result) => {
+        markStartup("browser-control-ready");
+        return result;
+      }),
+      secretsKey(keyPath, keychain, undefined, presence).then((result) => {
+        markStartup("keychain-ready");
+        return result;
+      }),
+    ]);
+    sealingState = sealing;
+    if (quitController.exiting) throw new Error("ZLI is shutting down.");
+    // The server deletes the handoff file once it reads it, so every server start (a restart too) gets a new one.
+    // Files no server read, from a failed start or an earlier launch that was killed, are deleted.
+    const handoffDir = dirname(databasePath);
+    removeHandoffs(handoffDir);
+    environment = new EnvironmentProcess({
+      serverEntryPath: process.env.ZLI_SERVER_ENTRY ?? join(DESKTOP_DIST, "server-entry.js"),
+      databasePath,
+      onExit: () => removeHandoffs(handoffDir),
+      extraEnv: () => {
+        const keyFile = sealing.key ? handOffKeyOrNothing(handoffDir, sealing.key) : undefined;
+        return {
+          ...browserToolEnvironment(browserToolPaths),
+          ...(keyFile ? { [SECRETS_KEY_FILE_ENV]: keyFile } : {}),
+          // A cancelled Hello prompt is handled like a slow keychain: the runtime refuses to save secrets unsealed.
+          // So is a handoff file that could not be written (a full disk): the server still starts.
+          ...(sealing.slow || sealing.locked || (sealing.key && !keyFile) ? { [SECRETS_KEYCHAIN_SLOW_ENV]: "1" } : {}),
+          ...(sealing.noKeychain ? { [SECRETS_NO_KEYCHAIN_ENV]: "1" } : {}),
+          // Test and development launches must leave the user's real agent settings alone.
+          ...(process.env.ZLI_DATABASE_PATH ? { ZLI_BROWSER_USER_SETTINGS: "0" } : {}),
+        };
+      },
+    });
+    const descriptor = await environment.start();
+    markStartup("server-ready");
+    latestDescriptor = descriptor;
+    if (quitController.exiting) {
+      await environment.shutdown();
+      throw new Error("ZLI is shutting down.");
     }
+    const client = await RuntimeClient.connect({
+      token: descriptor.token,
+      environmentId,
+      connectTransport: async () => {
+        if (quitController.exiting) throw new Error("ZLI is shutting down.");
+        return connectWebSocket(((await environment?.start()) ?? descriptor).url);
+      },
+    });
+    if (quitController.exiting) {
+      client.close();
+      await environment.shutdown();
+      throw new Error("ZLI is shutting down.");
+    }
+    await registerTestProject(client);
+    runtime = client;
+    client.subscribe((projection, change) => {
+      for (const listener of runtimeListeners) listener(projection, change);
+      if (window.webContents.isDestroyed?.() || !window.webContents.send) return;
+      // The preload folds events into its own copy; whole projections cross only when main's was replaced.
+      if (change.kind === "event") window.webContents.send("zli:runtime:projection-event", change.envelope);
+      else window.webContents.send("zli:runtime:projection", projection);
+    });
+    client.subscribeTerminal((message) => {
+      if (!window.webContents.isDestroyed?.() && window.webContents.send) {
+        window.webContents.send("zli:runtime:terminal", message);
+      }
+    });
+    const initial = client.projection();
+    if (initial) {
+      markStartup("first-projection");
+      for (const listener of runtimeListeners) listener(initial, { kind: "replace" });
+      if (!window.webContents.isDestroyed?.() && window.webContents.send) {
+        window.webContents.send("zli:runtime:projection", initial);
+      }
+    }
+    return client;
+  })();
+  runtimeReady = bootBackend;
+  void bootBackend.catch((error: unknown) => {
+    if (quitController.exiting) return;
+    console.error("ZLI runtime failed to start", error);
+    const detail = error instanceof Error ? error.message : String(error);
+    if (process.env.ZLI_TEST_PROVIDER !== "mock") {
+      dialog.showErrorBox("ZLI could not start", detail);
+    }
+    app.quit();
   });
+
+  // Register lightweight window-bound IPC services in parallel before loading the renderer so every
+  // channel exists on first render without waiting for the backend server.
+  const [registeredNotifier, , registeredMobileAccess] = await Promise.all([
+    registerAgentNotifications({
+      window: electronWindow,
+      runtime: runtimeFeed,
+      settingsPath: process.env.ZLI_DATABASE_PATH
+        ? `${databasePath}.notifications.json`
+        : join(app.getPath("userData"), "notification-settings.json"),
+    }).catch((error: unknown) => {
+      console.error("Agent notifications could not start", error);
+      return undefined;
+    }),
+    registerUpdates({
+      window: electronWindow,
+      settingsPath: process.env.ZLI_DATABASE_PATH
+        ? `${databasePath}.updates.json`
+        : join(app.getPath("userData"), "update-settings.json"),
+      openExternal: openExternalUrl,
+      prepareToInstall: () => quitController.stop(),
+      log: (level, message) => desktopDiagnostics.record(level, message, { component: "updates" }),
+    }).catch((error: unknown) => console.error("Update checks could not start", error)),
+    registerMobileAccess({
+      window: electronWindow,
+      settingsPath: process.env.ZLI_DATABASE_PATH
+        ? `${databasePath}.mobile-access.json`
+        : join(app.getPath("userData"), "mobile-access.json"),
+      upstream: async () => {
+        await bootBackend;
+        const current = (await environment?.start()) ?? latestDescriptor;
+        if (!current) throw new Error("ZLI runtime is not running.");
+        return { url: current.url, token: current.token, environmentId };
+      },
+      projection: () => runtime?.projection(),
+      subscribe: (listener) => runtimeFeed.subscribe((projection) => listener(projection)),
+      fetch: (url, init) => net.fetch(url, init),
+      log: (level, message, detail) => desktopDiagnostics.record(level, message, { component: "mobile", ...detail }),
+    }).catch((error: unknown) => {
+      console.error("Phone access could not start", error);
+      return undefined;
+    }),
+  ]);
+  notifier = registeredNotifier;
+  mobileAccess = registeredMobileAccess;
+  markStartup("ipc-ready");
+
   // ready-to-show can fire before loadURL resolves, so the listener goes first. A window that misses it
   // stays hidden and Chromium stops drawing frames for it.
   window.once?.("ready-to-show", () => {
     // Chromium restores the last zoom for the app's origin, so the native controls are fitted to it first.
     fitTitleBar(window, process.platform, window.webContents.getZoomFactor?.() ?? 1);
     window.show?.();
+    markStartup("window-shown");
   });
   if (window.loadURL) await window.loadURL(rendererUrl);
   if (window.isVisible?.() === false) window.show?.();
@@ -520,6 +620,7 @@ async function startBrowserControl(databasePath: string): Promise<BrowserToolPat
   };
   const dev = createMobileDev(devHost);
   mobileDev = dev;
+  registerMobileDevIpc(dev);
   mobileTestOps = fakeMobile ? { ...fakeMobile.testOps, ...dev.testOps } : {};
   const mobileActions = createMobileControlActions({
     manager: () => mobile?.manager,
@@ -606,9 +707,20 @@ function readWindowChrome(path: string): WindowChrome {
 
 function registerIpc(desktopDiagnostics: DesktopDiagnostics): void {
   ipcMain.handle("zli:runtime:dispatch", async (_event, request: unknown) => {
-    if (!runtime) throw new Error("Runtime is not ready.");
+    const client = runtime ?? (runtimeReady ? await runtimeReady : undefined);
+    if (!client) throw new Error("Runtime is not ready.");
     const parsed = RpcRequest.safeParse(request);
-    if (!parsed.success) return runtime.command(request);
+    if (!parsed.success) {
+      const commandId =
+        request && typeof request === "object" && "commandId" in request && typeof request.commandId === "string"
+          ? request.commandId
+          : randomUUID();
+      return {
+        commandId,
+        accepted: false,
+        error: { code: "invalid_request", message: "RPC request failed validation.", retryable: false },
+      };
+    }
     desktopDiagnostics.record("info", "renderer command received", {
       commandId: parsed.data.commandId,
     });
@@ -618,7 +730,7 @@ function registerIpc(desktopDiagnostics: DesktopDiagnostics): void {
       if (!allowedRoot) {
         throw new Error("Support bundle destination must stay inside the export directory.");
       }
-      return runtime.command({
+      return client.command({
         ...parsed.data,
         command: {
           type: "diagnostics.createSupportBundle",
@@ -629,18 +741,19 @@ function registerIpc(desktopDiagnostics: DesktopDiagnostics): void {
         },
       });
     }
-    return runtime.command(parsed.data);
+    return client.command(parsed.data);
   });
   ipcMain.handle("zli:runtime:projection", () => runtime?.projection() ?? null);
-  ipcMain.handle("zli:runtime:terminal:attach", (_event, input: unknown) => {
-    if (!runtime) throw new Error("Runtime is not ready.");
+  ipcMain.handle("zli:runtime:terminal:attach", async (_event, input: unknown) => {
+    const client = runtime ?? (runtimeReady ? await runtimeReady : undefined);
+    if (!client) throw new Error("Runtime is not ready.");
     if (!input || typeof input !== "object" || !("terminalId" in input)) throw new Error("Terminal id is required.");
     const terminalId = TerminalId.parse((input as { terminalId: unknown }).terminalId);
     const afterSequence =
       "afterSequence" in input && typeof (input as { afterSequence?: unknown }).afterSequence === "number"
         ? (input as { afterSequence: number }).afterSequence
         : 0;
-    runtime.attachTerminal(terminalId, afterSequence);
+    client.attachTerminal(terminalId, afterSequence);
     return { accepted: true };
   });
   ipcMain.handle("zli:agents:reach-current", () => reachRequests?.current() ?? null);
@@ -889,10 +1002,16 @@ function registerMobileIpc(): void {
     service: () => mobile,
     settings: () => mobileSettings,
     popOuts: () => popOuts,
-    dev: () => mobileDev,
   });
   for (const [channel, handle] of Object.entries(handlers))
     ipcMain.handle(channel, (event, input: unknown) => handle(input, { viewer: streamViewer(event.sender.id) }));
+}
+
+function registerMobileDevIpc(dev: MobileDev): void {
+  for (const [channel, handle] of Object.entries(mobileDevIpcHandlers(dev))) {
+    ipcMain.removeHandler(channel);
+    ipcMain.handle(channel, (event, input: unknown) => handle(input, { viewer: streamViewer(event.sender.id) }));
+  }
 }
 
 /**
@@ -1034,6 +1153,8 @@ async function shutdownRuntime(): Promise<void> {
   runtime?.close();
   runtime = undefined;
   await environment?.shutdown();
+  // Wait for any in-flight daemon spawn so quitting during startup never leaves an orphan daemon.
+  await daemonReady?.catch(() => undefined);
   // After the server, which would otherwise start a new daemon when this one goes away.
   if (daemonEndpointPath) await shutdownDesktopDaemon({ endpointPath: daemonEndpointPath });
 }
