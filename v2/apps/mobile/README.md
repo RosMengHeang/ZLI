@@ -28,6 +28,22 @@ Set `EXPO_PUBLIC_ZLI_DEMO=1` to run the app against a demo desktop inside it
 (`src/lib/demoDesktop.ts`) instead of a paired one. It shows the sample agents and accepts every
 command. The flag is read at build time, so never set it for a build people install.
 
+## Builds and updates
+
+Expo's cloud builds the app installs from the `zli-remote` project on Expo (`eas.json`). From this
+folder, signed in with `eas login` or an `EXPO_TOKEN`:
+
+```sh
+npx eas-cli build --platform android --profile preview    # an APK to install from a link
+npx eas-cli update --channel preview --message "What changed"
+```
+
+`eas update` sends new JavaScript and images to installed builds on that channel. The app looks for an
+update each time it comes to the screen and switches to it the next time it leaves the screen
+(`src/useAppUpdates.ts`). An update only reaches builds with the same native code: a new native module,
+a changed plugin or permission in `app.json`, or a new app icon needs a new build, which people
+install over the old one.
+
 ## Phone preview on pull requests
 
 The Mobile preview workflow (`.github/workflows/mobile-preview.yml`) runs on pull requests that

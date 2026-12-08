@@ -93,6 +93,14 @@
         "projectId": "292d0ddf-5427-4c1d-a649-375100c5980e"
       }
     },
-    "owner": "taxzygg"
+    "owner": "taxzygg",
+    "runtimeVersion": {
+      "policy": "fingerprint"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/292d0ddf-5427-4c1d-a649-375100c5980e",
+      "checkAutomatically": "ON_LOAD",
+      "fallbackToCacheTimeout": 0
+    }
   }
 }
