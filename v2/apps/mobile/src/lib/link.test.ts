@@ -1,4 +1,4 @@
-import { EnvironmentId } from "@zli-v2/contracts";
+import { EnvironmentId, type RpcResponse } from "@zli-v2/contracts";
 import {
   failureMessage,
   type RemoteCloseInfo,
@@ -9,7 +9,7 @@ import {
 } from "@zli-v2/remote-protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { type LinkOptions, RemoteLink } from "./link.js";
+import { explainRefusal, type LinkOptions, RemoteLink } from "./link.js";
 import type { StoredPairing } from "./pairingRecord.js";
 import type { PushRegistration } from "./push.js";
 
@@ -248,5 +248,26 @@ describe("RemoteLink", () => {
     link.pause();
     await link.settled();
     expect(link.getSnapshot().state.kind).toBe("paused");
+  });
+});
+
+describe("explainRefusal", () => {
+  const refused = (message: string, code: "unauthorized" | "invalid_request" = "unauthorized") =>
+    ({ commandId: "c1", accepted: false, error: { code, message, retryable: false } }) as RpcResponse;
+
+  it("asks for a desktop update when an older desktop does not let phones send a command", () => {
+    const response = explainRefusal(refused("Phones cannot send review.pr.status."));
+    expect(response.accepted ? undefined : response.error.message).toBe(
+      "The desktop's ZLI is too old for this. Update ZLI on the desktop, then try again.",
+    );
+  });
+
+  it("passes other refusals and accepted answers through", () => {
+    const other = refused("That worktree does not exist.");
+    expect(explainRefusal(other)).toBe(other);
+    const invalid = refused("Phones cannot send review.pr.status.", "invalid_request");
+    expect(explainRefusal(invalid)).toBe(invalid);
+    const accepted = { commandId: "c1", accepted: true, result: 1 } as RpcResponse;
+    expect(explainRefusal(accepted)).toBe(accepted);
   });
 });
