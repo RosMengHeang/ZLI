@@ -350,28 +350,78 @@ describe("AccountsSection", () => {
     expect(agentTabs(container).find((tab) => tab.name === "Codex")?.status).toBe("Signed in · Plus");
   });
 
-  it("starts the sign-in as soon as a new Droid sign-in account is added", async () => {
+  it("starts the browser sign-in as soon as a new Droid sign-in account is added", async () => {
     const added: Account = { id: "second", provider: "droid", label: "Second", kind: "sign-in", status: "not-checked" };
     const onSignIn = vi.fn(async () => undefined);
     const { container, commands } = await render(
-      (command) =>
-        command.type === "accounts.save" ? { accounts: [added] } : { providers: PROVIDERS, accounts: [added] },
+      (command) => {
+        if (command.type === "accounts.save") return { accounts: [added] };
+        if (command.type === "accounts.signIn") {
+          return { signIn: { accountId: "second", state: "waiting", opensBrowser: true } };
+        }
+        return { providers: PROVIDERS, accounts: [added] };
+      },
       { onSignIn },
     );
     const region = await detailOf(container, "Droid");
     await act(async () => region?.querySelector<HTMLButtonElement>('[aria-label="Add Droid account"]')?.click());
     const form = region?.querySelector<HTMLFormElement>('form[aria-label="New Droid account"]');
-    expect(form?.textContent).toContain("Adding it opens a terminal where the agent asks you to sign in.");
+    expect(form?.textContent).toContain("Adding it opens the agent's sign-in page in your browser.");
     const label = form?.querySelector<HTMLInputElement>("input");
     if (!label) throw new Error("no name field");
     await act(async () => typeInto(label, "Second"));
     const submit = form?.querySelector<HTMLButtonElement>('button[type="submit"]');
     expect(submit?.textContent).toBe("Add and sign in");
     await act(async () => submit?.click());
+    await act(async () => undefined);
     expect(commands.find((command) => command.type === "accounts.save")).toMatchObject({
-      account: { provider: "droid", label: "Second", kind: "sign-in" },
+      account: { provider: "droid", label: "Second", kind: "sign-in", shareSetup: true },
     });
-    expect(onSignIn).toHaveBeenCalledWith(added);
+    // Droid signs in in the background, so no terminal opens.
+    expect(commands.find((command) => command.type === "accounts.signIn")).toMatchObject({ accountId: "second" });
+    expect(onSignIn).not.toHaveBeenCalled();
+  });
+
+  it("watches for the login a terminal sign-in writes, then refreshes", async () => {
+    try {
+      const account: Account = {
+        id: "g",
+        provider: "gemini",
+        label: "Gem",
+        kind: "sign-in",
+        status: "not-checked",
+      };
+      const listed = [account];
+      const onSignIn = vi.fn(async () => undefined);
+      const { container, commands } = await render(
+        () => ({ providers: PROVIDERS, accounts: listed }),
+        { onSignIn },
+        listed,
+      );
+      const region = await detailOf(container, "Gemini");
+      const row = [...(region?.querySelectorAll<HTMLElement>(".account-row") ?? [])].find(
+        (entry) => entry.querySelector(".account-row-name")?.textContent === "Gem",
+      );
+      const menu = row?.querySelector<HTMLButtonElement>('button[aria-label="More for Gem"]');
+      await act(async () => menu?.click());
+      const item = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((entry) =>
+        entry.textContent?.includes("Sign in"),
+      );
+      // Fake timers start before the click, so the watcher's own interval is the one advanced below.
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      await act(async () => item?.click());
+      expect(onSignIn).toHaveBeenCalledWith(account);
+      const listsBefore = commands.filter((command) => command.type === "accounts.list").length;
+      listed.splice(0, 1, { ...account, status: "signed-in" });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_500);
+      });
+      expect(commands.filter((command) => command.type === "accounts.list").length).toBeGreaterThan(listsBefore);
+      // The login showing in the folder refreshes the plan readings too.
+      expect(commands.some((command) => command.type === "limits.read")).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

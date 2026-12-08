@@ -18,6 +18,7 @@ import {
 
 import { isPlainObject } from "../browser-tool/browserTool.js";
 import { API_KEY_ENV, CONFIG_DIR_ENV, SIGN_IN_EXTRA_ENV, signInStatus } from "./accountEnv.js";
+import { shareUsualSetup } from "./accountSetup.js";
 
 type StoredAccount = {
   id: string;
@@ -27,6 +28,8 @@ type StoredAccount = {
   apiKey?: string;
   /** MCP server names ZLI wrote into this account's own settings file. */
   mcpOwned?: string[];
+  /** Sign-in accounts only: share the person's usual setup. Undefined counts as on. */
+  shareSetup?: boolean;
 };
 
 type StoredFile = { version: 1; accounts: StoredAccount[]; defaults: Partial<Record<ListedProviderKind, string>> };
@@ -65,6 +68,8 @@ export class AccountStore {
       path: string;
       /** Parent of each sign-in account's private config directory. */
       dir: string;
+      /** The person's home, where the usual setup a sign-in account shares lives. */
+      home?: string;
       syncMcp?: AccountMcpSync;
     },
   ) {}
@@ -133,6 +138,7 @@ export class AccountStore {
         kind: draft.kind,
         ...(apiKey ? { apiKey } : {}),
         ...(existing?.mcpOwned ? { mcpOwned: existing.mcpOwned } : {}),
+        ...(draft.kind === "sign-in" ? { shareSetup: draft.shareSetup ?? existing?.shareSetup ?? true } : {}),
       };
       const accounts = existing
         ? this.accounts.map((account) => (account.id === existing.id ? next : account))
@@ -251,6 +257,10 @@ export class AccountStore {
     const name = CONFIG_DIR_ENV[account.provider];
     if (!name) throw new AccountError("This agent does not support sign-in accounts.");
     const dir = await this.ensureDir(account.id);
+    // Sharing never blocks a start; the account simply keeps what it already has.
+    if (account.shareSetup !== false && this.options.home) {
+      await shareUsualSetup(account.provider, dir, this.options.home).catch(() => undefined);
+    }
     await this.syncMcp(account, dir);
     return { [name]: dir, ...SIGN_IN_EXTRA_ENV[account.provider] };
   }
@@ -290,7 +300,10 @@ export class AccountStore {
       ...(this.defaults[account.provider] === account.id ? { default: true } : {}),
       ...(account.apiKey ? { keyHint: keyHint(account.apiKey) } : {}),
       ...(account.kind === "sign-in"
-        ? { status: await signInStatus(account.provider, this.accountDir(account.id)) }
+        ? {
+            status: await signInStatus(account.provider, this.accountDir(account.id)),
+            shareSetup: account.shareSetup ?? true,
+          }
         : {}),
     };
   }
@@ -346,6 +359,7 @@ function storedAccount(value: unknown): StoredAccount | undefined {
     kind: value.kind,
     ...(value.kind === "api-key" && apiKey ? { apiKey } : {}),
     ...(mcpOwned.length > 0 ? { mcpOwned } : {}),
+    ...(value.kind === "sign-in" && typeof value.shareSetup === "boolean" ? { shareSetup: value.shareSetup } : {}),
   };
 }
 

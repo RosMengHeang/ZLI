@@ -118,10 +118,37 @@ export async function grokAuthEntries(dir: string): Promise<Array<Record<string,
   );
 }
 
-/** Droid's encrypted login (auth.v2.keyring and its siblings) in the .factory folder under `home`. */
+/**
+ * Droid's encrypted login (auth.v2.keyring and its siblings) in the .factory folder under `home`. While it
+ * writes one, Droid leaves auth.v2.write.*.pending folders behind, which are not a login.
+ */
 export async function hasDroidLogin(home: string): Promise<boolean> {
-  const names = await readdir(join(home, ".factory")).catch(() => [] as string[]);
-  return names.some((name) => /^auth(\.|$)/u.test(name));
+  return (await droidLoginFiles(home)).length > 0;
+}
+
+async function droidLoginFiles(home: string): Promise<string[]> {
+  const dir = join(home, ".factory");
+  const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+  return entries
+    .filter((entry) => entry.isFile() && /^auth(\.|$)/u.test(entry.name) && !/\.(pending|tmp|lock)$/u.test(entry.name))
+    .map((entry) => join(dir, entry.name));
+}
+
+/**
+ * When the login on disk last changed, for agents whose sign-in rewrites a file that is already there, so
+ * signing in again shows as a change. Undefined for agents ZLI does not track this way.
+ */
+export async function loginStamp(provider: ListedProviderKind, dir: string): Promise<number | undefined> {
+  if (provider !== "droid") return undefined;
+  const times = await Promise.all(
+    (await droidLoginFiles(dir)).map((file) =>
+      stat(file).then(
+        (info) => info.mtimeMs,
+        () => 0,
+      ),
+    ),
+  );
+  return times.length > 0 ? Math.max(...times) : 0;
 }
 
 async function isFile(path: string): Promise<boolean> {

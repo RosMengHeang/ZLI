@@ -31,6 +31,7 @@ import { listedDiscoveries, planLabel, providerDisplayName, signInCommand } from
 import { accountTag, OWN_LOGIN_LABEL } from "../chat/agentModels.js";
 import {
   formatPercent,
+  reloadPlanLimits,
   resetText,
   useKnownPlanLimits,
   visibleWindows,
@@ -51,6 +52,7 @@ import { discoverProviders } from "../welcome/welcomeClient.js";
 import { updateAppSettings } from "./appSettings.js";
 import { SettingsGroup, SettingsPageHeader } from "./SettingsLayout.js";
 import { ClaudeContextGroup, CompactingGroup, SidebarUsageGroup } from "./SidebarUsageSettings.js";
+import { watchTerminalSignIn } from "./terminalSignIns.js";
 import { useBackgroundSignIns } from "./useBackgroundSignIns.js";
 import "./providers.css";
 
@@ -91,7 +93,14 @@ function useAgentCheck() {
   return { check, fresh, run };
 }
 
-type Editing = { provider: ListedProviderKind; id?: string; label: string; kind: AccountKind; apiKey: string };
+type Editing = {
+  provider: ListedProviderKind;
+  id?: string;
+  label: string;
+  kind: AccountKind;
+  apiKey: string;
+  shareSetup: boolean;
+};
 
 /**
  * The agents that get a group of their own: installed ones, and any with saved accounts, in the order the
@@ -305,6 +314,7 @@ export function AccountsSection({
   const idPrefix = useId();
   const panelId = `${idPrefix}-detail`;
   const detailRef = useRef<HTMLDivElement>(null);
+  const { dispatch } = useRuntime();
   const { state, accounts, reload, refresh, save, remove, setDefault } = useAccounts();
   const { check, fresh, run: recheck } = useAgentCheck();
   const background = useBackgroundSignIns(() => {
@@ -321,6 +331,14 @@ export function AccountsSection({
   const [saving, setSaving] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<string>();
   const labelRef = useRef<HTMLInputElement>(null);
+  const terminalWatchers = useRef(new Set<() => void>());
+  useEffect(() => {
+    const watchers = terminalWatchers.current;
+    return () => {
+      for (const stop of watchers) stop();
+      watchers.clear();
+    };
+  }, []);
   const rows = useMemo(() => providerRows(discovered, accounts), [discovered, accounts]);
   const installedCount = rows.filter((row) => row.full).length;
   const unsupported = ListedProviderKind.options
@@ -414,8 +432,15 @@ export function AccountsSection({
     flushSync(() =>
       setEditing(
         account
-          ? { provider, id: account.id, label: account.label, kind: account.kind, apiKey: "" }
-          : { provider, label: "", kind: kinds[0] ?? "api-key", apiKey: "" },
+          ? {
+              provider,
+              id: account.id,
+              label: account.label,
+              kind: account.kind,
+              apiKey: "",
+              shareSetup: account.shareSetup ?? true,
+            }
+          : { provider, label: "", kind: kinds[0] ?? "api-key", apiKey: "", shareSetup: true },
       ),
     );
     labelRef.current?.focus();
@@ -439,6 +464,7 @@ export function AccountsSection({
         kind: editing.kind,
         ...(editing.id ? { id: editing.id } : {}),
         ...(apiKey ? { apiKey } : {}),
+        ...(editing.kind === "sign-in" ? { shareSetup: editing.shareSetup } : {}),
       });
       added = result.accounts.find((account) => !before.has(account.id));
     });
@@ -462,8 +488,18 @@ export function AccountsSection({
     }
     if (!onSignIn) return;
     const failure = await onSignIn(account);
-    if (failure) setError(failure);
-    else void recheck();
+    if (failure) {
+      setError(failure);
+      return;
+    }
+    void recheck();
+    // A terminal sign-in ends inside the agent, which tells ZLI nothing, so watch for the login it writes.
+    const stop = watchTerminalSignIn(dispatch, account.id, () => {
+      refresh();
+      void reloadPlanLimits(dispatch);
+      void recheck();
+    });
+    terminalWatchers.current.add(stop);
   };
 
   // Switching off only changes what new chats are offered; nothing running stops.
@@ -542,6 +578,14 @@ export function AccountsSection({
           </Field>
         ) : signInNote ? (
           <p className="settings-footnote">{signInNote}</p>
+        ) : null}
+        {editing.kind === "sign-in" ? (
+          <Switch
+            label="Use my usual setup"
+            hint="Links your skills and agents and copies your settings. The login is never shared."
+            checked={editing.shareSetup}
+            onChange={(shareSetup) => setDraft({ shareSetup })}
+          />
         ) : null}
         {problem || error ? (
           <p className="inline-error" role="alert">

@@ -163,16 +163,21 @@ export function sessionAccountId(session: {
 }
 
 /** What a person should know about how an account changes the agent's setup. */
-export function accountNote(account: Pick<Account, "provider" | "kind">): string | undefined {
+export function accountNote(account: Pick<Account, "provider" | "kind" | "shareSetup">): string | undefined {
   if (account.kind === "api-key") {
     return account.provider === "codex"
       ? "Uses its own Codex settings and history, not your usual ones."
       : "Uses your usual settings with this key.";
   }
+  const shared = account.shareSetup !== false;
   if (SETTINGS_MCP_PROVIDERS.includes(account.provider)) {
-    return "Uses its own settings. ZLI copies its MCP servers into them when an agent starts.";
+    return shared
+      ? "Shares your usual setup. ZLI copies its MCP servers into it when an agent starts."
+      : "Uses its own settings. ZLI copies its MCP servers into them when an agent starts.";
   }
-  return "Uses its own settings and history, not your usual ones.";
+  return shared
+    ? "Shares your usual setup; the login and history stay its own."
+    : "Uses its own settings and history, not your usual ones.";
 }
 
 export function validateDraft(draft: { label: string; kind: AccountKind; apiKey: string }, isNew: boolean) {
