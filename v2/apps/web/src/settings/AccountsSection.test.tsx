@@ -48,7 +48,11 @@ type Command = { type: string; clearProblem?: string };
 
 async function render(
   answer: (command: Command) => unknown,
-  props: { selected?: ListedProviderKind; onSelect?(provider: ListedProviderKind): void } = {},
+  props: {
+    selected?: ListedProviderKind;
+    onSelect?(provider: ListedProviderKind): void;
+    onSignIn?(account: Account): Promise<string | undefined>;
+  } = {},
   accounts: Account[] = [],
 ) {
   const commands: Command[] = [];
@@ -345,4 +349,33 @@ describe("AccountsSection", () => {
     expect(readAppSettings().accountsOff).toEqual(["codex:usual"]);
     expect(agentTabs(container).find((tab) => tab.name === "Codex")?.status).toBe("Signed in · Plus");
   });
+
+  it("starts the sign-in as soon as a new Droid sign-in account is added", async () => {
+    const added: Account = { id: "second", provider: "droid", label: "Second", kind: "sign-in", status: "not-checked" };
+    const onSignIn = vi.fn(async () => undefined);
+    const { container, commands } = await render(
+      (command) =>
+        command.type === "accounts.save" ? { accounts: [added] } : { providers: PROVIDERS, accounts: [added] },
+      { onSignIn },
+    );
+    const region = await detailOf(container, "Droid");
+    await act(async () => region?.querySelector<HTMLButtonElement>('[aria-label="Add Droid account"]')?.click());
+    const form = region?.querySelector<HTMLFormElement>('form[aria-label="New Droid account"]');
+    expect(form?.textContent).toContain("Adding it opens a terminal where the agent asks you to sign in.");
+    const label = form?.querySelector<HTMLInputElement>("input");
+    if (!label) throw new Error("no name field");
+    await act(async () => typeInto(label, "Second"));
+    const submit = form?.querySelector<HTMLButtonElement>('button[type="submit"]');
+    expect(submit?.textContent).toBe("Add and sign in");
+    await act(async () => submit?.click());
+    expect(commands.find((command) => command.type === "accounts.save")).toMatchObject({
+      account: { provider: "droid", label: "Second", kind: "sign-in" },
+    });
+    expect(onSignIn).toHaveBeenCalledWith(added);
+  });
 });
+
+function typeInto(input: HTMLInputElement, value: string) {
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+}
