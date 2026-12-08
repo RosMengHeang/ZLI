@@ -1,6 +1,11 @@
-import { execFile } from "node:child_process";
+import { type ChildProcess, execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { promisify } from "node:util";
+
+import { killProcessTree, spawnCli } from "@zli-v2/shared";
+
+import type { AgyRun, AgyRunner } from "./antigravityLimits.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -94,6 +99,54 @@ async function windowsCredential(target: string): Promise<string | undefined> {
 /** Runs an agent CLI and waits for it, ignoring its output and exit code. */
 export async function runCli(command: string, args: string[]): Promise<void> {
   await execFileAsync(command, args, { timeout: CLI_TIMEOUT_MS, windowsHide: true }).catch(() => undefined);
+}
+
+/** `agy usage` answers in 5 to 15 s; print mode gives up on its own after 30 s. */
+const AGY_TIMEOUT_MS = 35_000;
+const AGY_MAX_OUTPUT = 1024 * 1024;
+
+/**
+ * Runs Antigravity CLI and keeps stdout apart from stderr, so its JSON stays readable. It runs in the
+ * temp folder so no project's agy settings apply, and without its updater, which would print first.
+ */
+export function agyRunner(command: string): AgyRunner {
+  return (args) =>
+    new Promise<AgyRun | undefined>((resolve) => {
+      let child: ChildProcess;
+      try {
+        child = spawnCli(command, args, {
+          cwd: tmpdir(),
+          env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "true" },
+          windowsHide: true,
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+      } catch {
+        resolve(undefined);
+        return;
+      }
+      let stdout = "";
+      let stderr = "";
+      let settled = false;
+      const finish = (value: AgyRun | undefined) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(value);
+      };
+      const timer = setTimeout(() => {
+        // agy.exe can start helper processes of its own, so the whole tree goes, not just agy.
+        killProcessTree(child);
+        finish({ code: null, stdout, stderr, timedOut: true });
+      }, AGY_TIMEOUT_MS);
+      child.stdout?.on("data", (chunk: Buffer) => {
+        if (stdout.length < AGY_MAX_OUTPUT) stdout += chunk.toString();
+      });
+      child.stderr?.on("data", (chunk: Buffer) => {
+        if (stderr.length < AGY_MAX_OUTPUT) stderr += chunk.toString();
+      });
+      child.once("error", () => finish(undefined));
+      child.once("close", (code) => finish({ code, stdout, stderr }));
+    });
 }
 
 export const defaultLimitReaderDeps = (home: string): LimitReaderDeps => ({

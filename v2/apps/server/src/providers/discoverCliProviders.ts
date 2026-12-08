@@ -799,6 +799,27 @@ async function readFoundModels(
   }
 }
 
+/**
+ * Antigravity CLI, which replaced Gemini CLI for Google sign-ins. Its installer puts agy in
+ * ~/.gemini/bin, often without adding it to PATH.
+ */
+export function findAntigravityCli(probe: CliProbe): string | undefined {
+  const api = probe.platform === "win32" ? win32 : posix;
+  const names = commandFileNames("agy", probe.platform);
+  const dirs = [
+    ...probe.pathEntries,
+    ...(probe.homeDir ? [api.join(probe.homeDir, ".gemini", "bin"), api.join(probe.homeDir, ".local", "bin")] : []),
+    ...(probe.platform === "win32" ? [] : ["/usr/local/bin", "/opt/homebrew/bin"]),
+  ];
+  for (const dir of dirs) {
+    for (const name of names) {
+      const candidate = api.join(dir, name);
+      if (exists(probe, candidate)) return candidate;
+    }
+  }
+  return undefined;
+}
+
 function firstExisting(spec: ListedSpec, probe: CliProbe): string | undefined {
   for (const candidate of candidatePaths(spec, probe)) {
     if (isStandIn(spec, candidate)) continue;
