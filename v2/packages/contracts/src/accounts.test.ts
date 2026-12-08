@@ -57,7 +57,8 @@ describe("account contracts", () => {
 
   it("offers only the kinds each agent supports", () => {
     expect(accountKinds("codex")).toEqual(["sign-in", "api-key"]);
-    expect(accountKinds("droid")).toEqual(["api-key"]);
+    expect(accountKinds("droid")).toEqual(["sign-in", "api-key"]);
+    expect(accountKinds("devin")).toEqual(["api-key"]);
     expect(accountKinds("kimi")).toEqual(["sign-in"]);
     expect(accountKinds("goose")).toEqual([]);
     expect(accountKinds("grok")).toEqual(["sign-in", "api-key"]);
