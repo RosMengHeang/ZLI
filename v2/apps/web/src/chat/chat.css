@@ -750,7 +750,8 @@ span.room-person-chip { color: var(--zli-muted); }
 /* The agents are a row of marks along the top that the wheel scrolls through; the one under the pointer or
    the keys shows its models below. Its name and plan are in the mark's tooltip. One line per model. */
 /* The picker: agents in a rail on the left, the browsed agent's models in the middle, thinking on the right. */
-.agent-model-menu { flex-direction: row; gap: 4px; width: auto; max-width: calc(100vw - 16px); overflow: hidden; }
+/* Two classes, so the base .picker-menu column layout and 340px cap lose whichever stylesheet loads last. */
+.picker-menu.agent-model-menu { flex-direction: row; gap: 4px; width: auto; max-width: calc(100vw - 16px); overflow: hidden; }
 .agent-model-agents { display: flex; flex: 0 0 auto; flex-direction: column; gap: 1px; min-height: 0; padding-right: 4px; overflow-y: auto; overscroll-behavior-y: contain; scrollbar-width: none; border-right: 1px solid var(--zli-border); }
 .agent-model-agent { position: relative; display: grid; flex: 0 0 auto; width: 30px; height: 30px; place-items: center; padding: 0; border: 0; border-radius: var(--zli-radius-md); background: transparent; color: var(--zli-muted); cursor: default; opacity: .55; transition: opacity var(--zli-duration-fast) var(--zli-ease), background-color var(--zli-duration-fast) var(--zli-ease); }
 .agent-model-agent:hover, .agent-model-agent:focus-visible { opacity: 1; }
