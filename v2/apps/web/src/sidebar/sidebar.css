@@ -670,6 +670,7 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .session-row:hover .session-state, .session-row.is-active .session-state { color: var(--zli-muted); }
 .session-state.is-waiting, .session-row .session-state.is-waiting { color: var(--zli-amber); }
 .session-state.is-failed, .session-row .session-state.is-failed { color: var(--zli-red); }
+.session-found mark { border-radius: 2px; background: var(--zli-working-soft); color: var(--zli-text); }
 .session-branch { display: flex; min-width: 0; align-items: center; gap: 5px; margin-top: 1px; color: var(--zli-dim); line-height: 16px; }
 .session-branch > svg { flex: 0 0 auto; opacity: .8; }
 .session-branch .worktree-name { flex: 0 1 auto; color: var(--zli-dim); font-family: var(--zli-mono); font-size: 11px; }

@@ -9,8 +9,8 @@ import { threadOccupiesWorktree } from "@zli-v2/contracts";
 import {
   type CSSProperties,
   type KeyboardEvent,
-  memo,
   type MouseEvent,
+  memo,
   type ReactNode,
   useEffect,
   useMemo,
@@ -59,6 +59,7 @@ import { ZliLogo } from "../ui/ZliLogo.js";
 import { AgentStack, chatAgents } from "./AgentStack.js";
 import { type ActivityChat, activityGroups } from "./activity.js";
 import { BranchesView } from "./BranchesView.js";
+import { type MessageMatch, newestMatches } from "./chatSearch.js";
 import { ProjectMark } from "./ProjectMark.js";
 import { ProjectRail } from "./ProjectRail.js";
 import { PixelGrid, SessionDot } from "./SessionDot.js";
@@ -933,13 +934,15 @@ export const Sidebar = memo(function Sidebar({
     // the last thing it said.
     const lastWord =
       !live && !failure && runIndex === undefined && isUnread && session.thread ? session.thread : undefined;
+    // In search results, a chat found by what was said in it shows those words.
+    const found = withProject && runIndex === undefined ? messageMatchOf(session) : undefined;
     // One line, title and time, unless the chat has something to say now; Appearance can show every second line.
     // A chat in a worktree of its own keeps its branch line: where it works is part of what it is.
     // In the project view a chat is one line, title and time, and its mark on the left says what it is doing.
     const twoLine =
       runIndex === undefined &&
       !(sidebarView === "projects" && !withProject) &&
-      (!compactChats || !!live || !!failure || !!lastWord || !!note || !!branchLine);
+      (!compactChats || !!found || !!live || !!failure || !!lastWord || !!note || !!branchLine);
     return (
       <li className={`session-entry${runIndex === undefined ? "" : " is-run"}`} key={session.sessionId}>
         <button
@@ -1012,7 +1015,13 @@ export const Sidebar = memo(function Sidebar({
               // said, or else where it works.
               <span className="session-sub">
                 {agentName ? <span className="session-name">{agentName}</span> : null}
-                {live ? (
+                {found ? (
+                  <span className="session-state is-said session-found">
+                    {found.snippet.slice(0, found.start)}
+                    <mark>{found.snippet.slice(found.start, found.start + found.length)}</mark>
+                    {found.snippet.slice(found.start + found.length)}
+                  </span>
+                ) : live ? (
                   <span className={`session-state is-${session.status}`}>
                     {session.status === "waiting" ? (
                       <AskLine threadId={live.threadId} provider={session.provider} />
@@ -1201,19 +1210,30 @@ export const Sidebar = memo(function Sidebar({
   // Typing in the search box lists every chat it matches, from all projects, newest first.
   const needle = query.trim().toLowerCase();
   const searching = needle.length > 0;
+  const messageMatches = searching ? newestMatches(projection?.messages, needle) : undefined;
+  function messageMatchOf(session: AgentSession): MessageMatch | undefined {
+    if (!messageMatches || messageMatches.size === 0) return undefined;
+    for (const thread of session.threads ?? (session.thread ? [session.thread] : [])) {
+      const match = messageMatches.get(thread.threadId);
+      if (match) return match;
+    }
+    return undefined;
+  }
   // Archived chats are searched too, so a chat moved out of the way can still be found.
   const matches = searching
     ? [...sessions, ...archivedChats.filter((session) => !isBuddySession(session, buddyChatNames))]
         .filter((session) => !runIds.has(session.sessionId))
         .filter((session) => {
           const worktree = worktreeById.get(session.worktreeId);
-          return [
-            sessionTitle(session, projection?.messages, projection?.providers),
-            sessionAgentName(session),
-            providerDisplayName(session.provider, projection?.providers),
-            projectOf(session)?.name,
-            worktree?.branch,
-          ].some((field) => field?.toLowerCase().includes(needle));
+          return (
+            [
+              sessionTitle(session, projection?.messages, projection?.providers),
+              sessionAgentName(session),
+              providerDisplayName(session.provider, projection?.providers),
+              projectOf(session)?.name,
+              worktree?.branch,
+            ].some((field) => field?.toLowerCase().includes(needle)) || messageMatchOf(session) !== undefined
+          );
         })
         .sort((left, right) => (right.updatedAt ?? "").localeCompare(left.updatedAt ?? ""))
     : [];
@@ -1224,7 +1244,7 @@ export const Sidebar = memo(function Sidebar({
       </h2>
       {matches.length === 0 ? (
         <p className="sidebar-results-empty">
-          Nothing matches “{query.trim()}” in a chat title, agent, project, or branch.
+          Nothing matches “{query.trim()}” in what was said, or in a chat title, agent, project, or branch.
         </p>
       ) : (
         <ul className="session-list">

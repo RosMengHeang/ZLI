@@ -629,6 +629,7 @@ export function ChatView({
             branch: worktree?.branch ?? "the current branch",
             movedFrom,
             messages: earlierMessages,
+            activities: earlierActivities,
             nameOf: (message) => {
               const writer = chain.find((entry) => entry.threadId === message.threadId);
               return writer ? (writer.name ?? providerDisplayName(writer.provider, projection.providers)) : "Agent";

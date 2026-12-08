@@ -1,4 +1,4 @@
-import type { ThreadMessageProjection } from "@zli-v2/contracts";
+import type { ThreadActivityProjection, ThreadMessageProjection } from "@zli-v2/contracts";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -10,6 +10,8 @@ import {
   RECENT_CONTEXT_CHAR_BUDGET,
   RECENT_CONTEXT_FILE_NAME,
   recentContextMessage,
+  takeoverContext,
+  workRecord,
 } from "./handoff.js";
 import { parseWorkbenchState } from "./workbench.js";
 
@@ -123,5 +125,49 @@ describe("handoff", () => {
       a: { text: "hello" },
       b: { text: "Continue", file: { name: "h.md", text: "body" } },
     });
+  });
+});
+
+describe("workRecord", () => {
+  let next = 0;
+  function step(fields: Partial<ThreadActivityProjection>): ThreadActivityProjection {
+    next += 1;
+    return {
+      activityId: `a${next}`,
+      threadId: "t",
+      kind: "command",
+      title: "step",
+      status: "completed",
+      ...fields,
+    } as ThreadActivityProjection;
+  }
+
+  it("lists changed files newest first and commands that still fail with their last output line", () => {
+    const record = workRecord([
+      step({ kind: "file-edit", files: ["src/a.ts"] }),
+      step({ command: "npm test", status: "failed", detail: "running\n\nError: expected 2 to be 3\n" }),
+      step({ command: "npm run lint", status: "failed", detail: "lint error" }),
+      step({ command: "npm run lint", status: "completed" }),
+      step({ kind: "file-edit", files: ["src/b.ts", "src/a.ts"] }),
+      step({ kind: "file-edit", files: ["src/never.ts"], status: "failed" }),
+    ]);
+    expect(record).toBe(
+      "## What the earlier work did\n\nFiles it changed (2), newest first: src/b.ts, src/a.ts.\n\nCommands that failed and were not run again with success:\n- `npm test`: Error: expected 2 to be 3",
+    );
+  });
+
+  it("says nothing when the steps changed no files and nothing failed", () => {
+    expect(workRecord([step({ kind: "file-read", title: "Read a.ts" }), step({ command: "ls" })])).toBeUndefined();
+  });
+
+  it("goes into the takeover context after the conversation", () => {
+    const context = takeoverContext({
+      branch: "main",
+      messages: [{ messageId: "m", threadId: "t", role: "user", text: "Fix it" } as ThreadMessageProjection],
+      nameOf: () => "Codex",
+      activities: [step({ kind: "file-edit", files: ["src/a.ts"] })],
+    });
+    expect(context).toMatch(/<\/earlier-conversation>\n\n## What the earlier work did\n\nFiles it changed \(1\)/u);
+    expect(context?.endsWith("The person's new message:")).toBe(true);
   });
 });

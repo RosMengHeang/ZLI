@@ -33,6 +33,7 @@ import { TeamGit } from "./buddies/teamGit.js";
 import { TurnCheckpoints } from "./checkpoints/TurnCheckpoints.js";
 import { DaemonSupervisor } from "./daemon/DaemonSupervisor.js";
 import { Database } from "./db/Database.js";
+import { EventCompaction } from "./db/EventCompaction.js";
 import { HistoryRetention } from "./db/HistoryRetention.js";
 import { DevServerReactor } from "./devservers/DevServerReactor.js";
 import { DiagnosticsReactor } from "./diagnostics/DiagnosticsReactor.js";
@@ -330,6 +331,8 @@ export async function startRuntime(options: {
     (message, detail) => logger.record("info", message, {}, detail),
   );
   historyRetention.start();
+  const eventCompaction = new EventCompaction(engine, (message, detail) => logger.record("info", message, {}, detail));
+  eventCompaction.start();
   const providerService = new ProviderService(
     createProviderRegistry(process.env, {
       ...(browserTool ? { browserTool } : {}),
@@ -550,6 +553,7 @@ export async function startRuntime(options: {
     token,
     close: async () => {
       historyRetention.stop();
+      eventCompaction.stop();
       toolHost?.stop();
       signIns.close();
       accountSignIns.dispose();
