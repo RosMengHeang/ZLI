@@ -1,10 +1,10 @@
 import { FIVE_HOUR_WINDOW, type PlanLimitWindow, WEEKLY_WINDOW } from "@zli-v2/contracts";
 
-import { clamp, number, parseJson, record, text } from "./answerFields.js";
+import { clamp, number, parseJson, RATE_LIMIT_BACKOFF_MS, record, text } from "./answerFields.js";
 import type { LimitRead } from "./PlanLimits.js";
 
-/** What one run of agy printed, or undefined when it could not start or timed out. */
-export type AgyRun = { code: number | null; stdout: string; stderr: string };
+/** What one run of agy printed, or undefined when it could not start. */
+export type AgyRun = { code: number | null; stdout: string; stderr: string; timedOut?: boolean };
 export type AgyRunner = (args: readonly string[]) => Promise<AgyRun | undefined>;
 
 /** `agy usage` arrived in Antigravity CLI 1.5.22. */
@@ -17,6 +17,8 @@ const UNREACHABLE: LimitRead = {
   message: "Antigravity did not report the quota. ZLI will try again.",
   windows: [],
 };
+/** A hung agy holds a process until it is killed, so ZLI waits longer before starting another. */
+const HUNG: LimitRead = { ...UNREACHABLE, retryAfterMs: RATE_LIMIT_BACKOFF_MS };
 const SIGNED_OUT: LimitRead = { state: "signed-out", message: "Not signed in to Antigravity CLI.", windows: [] };
 const API_KEY: LimitRead = {
   state: "unavailable",
@@ -30,9 +32,11 @@ const API_KEY: LimitRead = {
  */
 export async function readAntigravityLimits(run: AgyRunner): Promise<LimitRead> {
   const first = await run(AGY_USAGE_ARGS);
+  if (first?.timedOut) return HUNG;
   // An agy older than 1.5.22 has no `usage` command, but print mode has reported quota since 1.1.
   const fallback =
     first && first.code !== 0 && jsonAnswer(first.stdout) === undefined ? await run(AGY_PRINT_USAGE_ARGS) : undefined;
+  if (fallback?.timedOut) return HUNG;
   const result = fallback ?? first;
   if (!result) return UNREACHABLE;
   const answer = jsonAnswer(result.stdout);
@@ -44,6 +48,20 @@ export async function readAntigravityLimits(run: AgyRunner): Promise<LimitRead> 
     return SIGNED_OUT;
   }
   return read ?? UNREACHABLE;
+}
+
+/**
+ * agy's reading, unless agy cannot report one and Gemini CLI still holds a working login: someone
+ * may have installed agy without signing in to it yet.
+ */
+export async function readGoogleLogin(
+  fromAgy: () => Promise<LimitRead>,
+  fromGeminiCli: () => Promise<LimitRead>,
+): Promise<LimitRead> {
+  const agy = await fromAgy();
+  if (agy.state === "ok") return agy;
+  const geminiCli = await fromGeminiCli();
+  return geminiCli.state === "ok" ? geminiCli : agy;
 }
 
 /**

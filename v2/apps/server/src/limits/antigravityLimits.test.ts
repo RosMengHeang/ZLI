@@ -7,7 +7,9 @@ import {
   type AgyRun,
   antigravityLimitRead,
   readAntigravityLimits,
+  readGoogleLogin,
 } from "./antigravityLimits.js";
+import type { LimitRead } from "./PlanLimits.js";
 
 /** The shape `agy usage --json` prints: one group per model family, one bucket per limit. */
 const usage = {
@@ -118,8 +120,55 @@ describe("readAntigravityLimits", () => {
     expect(await readAntigravityLimits(run)).toMatchObject({ state: "signed-out" });
   });
 
-  it("reports an error when agy times out", async () => {
+  it("reports an error when agy cannot start", async () => {
     const { run } = runner({});
     expect(await readAntigravityLimits(run)).toMatchObject({ state: "error" });
+  });
+
+  it("backs off after a hung agy without starting print mode too", async () => {
+    const { run, calls } = runner({
+      [AGY_USAGE_ARGS.join(" ")]: { code: null, stdout: "", stderr: "", timedOut: true },
+    });
+    const read = await readAntigravityLimits(run);
+    expect(read).toMatchObject({ state: "error" });
+    expect(read.retryAfterMs).toBeGreaterThan(0);
+    expect(calls).toEqual(["usage --json"]);
+  });
+});
+
+describe("readGoogleLogin", () => {
+  const ok: LimitRead = { state: "ok", windows: [{ scope: "Gemini", usedPercent: 10 }] };
+  const signedOut: LimitRead = { state: "signed-out", message: "Not signed in to Antigravity CLI.", windows: [] };
+
+  it("uses agy when it reports quota, without asking Gemini CLI", async () => {
+    let askedGeminiCli = false;
+    const read = await readGoogleLogin(
+      async () => ok,
+      async () => {
+        askedGeminiCli = true;
+        return ok;
+      },
+    );
+    expect(read).toBe(ok);
+    expect(askedGeminiCli).toBe(false);
+  });
+
+  it("falls back to a working Gemini CLI login when agy is signed out", async () => {
+    expect(
+      await readGoogleLogin(
+        async () => signedOut,
+        async () => ok,
+      ),
+    ).toBe(ok);
+  });
+
+  it("keeps agy's answer when Gemini CLI has no login either", async () => {
+    const geminiSignedOut: LimitRead = { state: "signed-out", windows: [] };
+    expect(
+      await readGoogleLogin(
+        async () => signedOut,
+        async () => geminiSignedOut,
+      ),
+    ).toBe(signedOut);
   });
 });

@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { promisify } from "node:util";
 
-import { spawnCli } from "@zli-v2/shared";
+import { killProcessTree, spawnCli } from "@zli-v2/shared";
 
 import type { AgyRun, AgyRunner } from "./antigravityLimits.js";
 
@@ -101,7 +101,8 @@ export async function runCli(command: string, args: string[]): Promise<void> {
   await execFileAsync(command, args, { timeout: CLI_TIMEOUT_MS, windowsHide: true }).catch(() => undefined);
 }
 
-const AGY_TIMEOUT_MS = 45_000;
+/** `agy usage` answers in 5 to 15 s; print mode gives up on its own after 30 s. */
+const AGY_TIMEOUT_MS = 35_000;
 const AGY_MAX_OUTPUT = 1024 * 1024;
 
 /**
@@ -133,8 +134,9 @@ export function agyRunner(command: string): AgyRunner {
         resolve(value);
       };
       const timer = setTimeout(() => {
-        child.kill();
-        finish(undefined);
+        // agy.exe can start helper processes of its own, so the whole tree goes, not just agy.
+        killProcessTree(child);
+        finish({ code: null, stdout, stderr, timedOut: true });
       }, AGY_TIMEOUT_MS);
       child.stdout?.on("data", (chunk: Buffer) => {
         if (stdout.length < AGY_MAX_OUTPUT) stdout += chunk.toString();

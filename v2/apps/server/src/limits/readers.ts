@@ -1,6 +1,6 @@
 import type { PlanLimitProvider } from "@zli-v2/contracts";
 
-import { readAntigravityLimits } from "./antigravityLimits.js";
+import { readAntigravityLimits, readGoogleLogin } from "./antigravityLimits.js";
 import { readClaudeLimits } from "./claudeLimits.js";
 import { type CodexLimitClient, readCodexLimits } from "./codexLimits.js";
 import { readCursorLimits } from "./cursorLimits.js";
@@ -34,15 +34,17 @@ export function planLimitReader(options: {
       case "gemini": {
         // Google moved Gemini CLI's personal sign-ins to Antigravity CLI, which keeps the login in
         // the OS keyring. A saved account's folder still holds a Gemini CLI login.
+        const readGeminiCli = () =>
+          readGeminiLimits(target.configDir ?? process.env.GEMINI_CLI_HOME, {
+            ...deps,
+            oauthClient: async () => {
+              const command = await options.resolveCli("gemini");
+              return command ? findGeminiOAuthClient(command) : undefined;
+            },
+          });
         const agy = target.configDir ? undefined : await options.resolveAntigravity();
-        if (agy) return readAntigravityLimits(agyRunner(agy));
-        return readGeminiLimits(target.configDir ?? process.env.GEMINI_CLI_HOME, {
-          ...deps,
-          oauthClient: async () => {
-            const command = await options.resolveCli("gemini");
-            return command ? findGeminiOAuthClient(command) : undefined;
-          },
-        });
+        if (!agy) return readGeminiCli();
+        return readGoogleLogin(() => readAntigravityLimits(agyRunner(agy)), readGeminiCli);
       }
       case "cursor-agent":
         return readCursorLimits(target.configDir, deps);
