@@ -12,6 +12,8 @@ import {
 import * as Effect from "effect/Effect";
 
 import type { Database } from "../db/Database.js";
+import { ProjectionEntries } from "../db/ProjectionEntries.js";
+import { packJson, type StoredJson, unpackJson } from "../db/storedJson.js";
 import { type LogCorrelation, StructuredLogger } from "../diagnostics/StructuredLogger.js";
 import { DomainError, decide } from "./decider.js";
 import { createEmptyProjection, projectEvent } from "./projector.js";
@@ -30,11 +32,20 @@ export type CommandReceipt = {
 export type ProjectEvent = (projection: RuntimeProjection, event: RuntimeEventEnvelope) => RuntimeProjection;
 
 /**
- * The stored projection can be megabytes of JSON, so it is rewritten after this many events or this
- * much time rather than on every commit. Events committed since then are replayed when it is loaded.
+ * The stored projection is written after this many events or this much time rather than on every commit.
+ * Events committed since then are replayed when it is loaded. Per-thread entries are written only when
+ * they changed, see ProjectionEntries.
  */
 const SNAPSHOT_EVERY_EVENTS = 100;
 const SNAPSHOT_EVERY_MS = 2_000;
+/**
+ * How often the whole projection is also written in the format earlier versions read (`projection_state`, every
+ * list inline). An earlier version opened on this database loads that snapshot and replays the plain-text
+ * events after it, so it shows every chat. It is also written when the runtime stops.
+ */
+const FULL_SNAPSHOT_EVERY_MS = 5 * 60_000;
+/** The newest events stay plain text: support bundles and reconnecting clients of any version read them. */
+const RECENT_PLAIN_EVENTS = 1_000;
 
 export type EngineOptions = {
   database: Database;
@@ -42,6 +53,8 @@ export type EngineOptions = {
   logger?: StructuredLogger;
   projectEvent?: ProjectEvent;
   reactors?: readonly (NamedReactor | Reactor)[];
+  /** How many of the newest events compression leaves as plain text. Tests set it lower. */
+  recentPlainEvents?: number;
 };
 
 export class StoredEventCompatibilityError extends Error {
@@ -91,9 +104,16 @@ export class Engine {
   private current: RuntimeProjection | undefined;
   private snapshotSequence = 0;
   private snapshotAt = 0;
+  /** The last sequence written to `projection_state`, the snapshot earlier versions read. */
+  private fullSnapshotSequence = 0;
+  private fullSnapshotAt = 0;
+  private readonly entries: ProjectionEntries;
+  private readonly recentPlainEvents: number;
 
   constructor(options: EngineOptions) {
     this.database = options.database;
+    this.entries = new ProjectionEntries(options.database);
+    this.recentPlainEvents = options.recentPlainEvents ?? RECENT_PLAIN_EVENTS;
     this.environment = options.environment;
     this.logger = options.logger ?? new StructuredLogger();
     this.applyEvent = options.projectEvent ?? projectEvent;
@@ -142,19 +162,20 @@ export class Engine {
   trimHistory(before: Date, keep: readonly string[]): Promise<{ events: number; receipts: number }> {
     const operation = this.commandQueue.then(() => {
       const projection = this.current;
-      // Events after the stored snapshot are still needed to rebuild it on the next start.
-      if (projection && projection.lastSequence !== this.snapshotSequence) {
-        this.database.transaction(() => this.saveProjection(projection));
+      // Events after the stored snapshot are still needed to rebuild it on the next start, by this version
+      // or an earlier one, so the snapshot both read is written first.
+      if (projection && projection.lastSequence !== this.fullSnapshotSequence) {
+        this.transact(() => this.saveProjection(projection, true));
       }
       const cutoff = before.toISOString();
       const keepList = keep.length > 0 ? `AND event_type NOT IN (${keep.map(() => "?").join(", ")})` : "";
-      const removed = this.database.transaction(() => {
+      const removed = this.transact(() => {
         // The newest event always stays: the next sequence number is counted from it.
         const events = this.database.raw
           .prepare(
             `DELETE FROM events WHERE occurred_at < ? AND sequence <= ? AND sequence < (SELECT MAX(sequence) FROM events) ${keepList}`,
           )
-          .run(cutoff, this.snapshotSequence, ...keep).changes;
+          .run(cutoff, this.fullSnapshotSequence, ...keep).changes;
         const receipts = this.database.raw
           .prepare(
             "DELETE FROM commands WHERE created_at < ? AND command_id NOT IN (SELECT command_id FROM events WHERE command_id IS NOT NULL)",
@@ -166,6 +187,56 @@ export class Engine {
       if (removed.events + removed.receipts > 0) this.database.raw.exec("VACUUM");
       return removed;
     });
+    this.commandQueue = operation.then(
+      () => undefined,
+      () => undefined,
+    );
+    return operation;
+  }
+
+  /**
+   * Deflates up to `limit` long log entries. Returns how many it rewrote and the bytes it saved; zero once
+   * none is left. Events are written as plain text, and only those an earlier version never reads are
+   * compressed: the ones the full snapshot already includes, except the newest ones and the types in `keep`,
+   * which reactors of every version read back after a restart.
+   */
+  compressStoredEvents(
+    limit: number,
+    keep: readonly string[] = [],
+  ): Promise<{ rewritten: number; savedBytes: number }> {
+    const operation = this.commandQueue.then(() =>
+      this.transact(() => {
+        const keepList = keep.length > 0 ? `AND event_type NOT IN (${keep.map(() => "?").join(", ")})` : "";
+        const rows = this.database.raw
+          .prepare(
+            `SELECT sequence, event_json FROM events WHERE typeof(event_json) = 'text' AND length(event_json) >= 512 AND sequence <= ? ${keepList} LIMIT ?`,
+          )
+          .all(
+            Math.min(this.fullSnapshotSequence, this.latestSequence() - this.recentPlainEvents),
+            ...keep,
+            limit,
+          ) as Array<{ sequence: number; event_json: string }>;
+        const update = this.database.raw.prepare("UPDATE events SET event_json = ? WHERE sequence = ?");
+        let savedBytes = 0;
+        for (const row of rows) {
+          const packed = packJson(row.event_json);
+          savedBytes +=
+            Buffer.byteLength(row.event_json) - (typeof packed === "string" ? packed.length : packed.byteLength);
+          update.run(packed, row.sequence);
+        }
+        return { rewritten: rows.length, savedBytes };
+      }),
+    );
+    this.commandQueue = operation.then(
+      () => undefined,
+      () => undefined,
+    );
+    return operation;
+  }
+
+  /** Gives the space freed inside the database file back to the disk. */
+  vacuum(): Promise<void> {
+    const operation = this.commandQueue.then(() => this.database.raw.exec("VACUUM"));
     this.commandQueue = operation.then(
       () => undefined,
       () => undefined,
@@ -193,8 +264,8 @@ export class Engine {
       for (const event of events) {
         projection = this.applyEvent(projection, event);
       }
-      this.database.transaction(() => {
-        this.saveProjection(projection);
+      this.transact(() => {
+        this.saveProjection(projection, true);
       });
       this.current = projection;
       return undefined;
@@ -206,13 +277,16 @@ export class Engine {
     await operation;
   }
 
-  /** Writes the in-memory projection if events were committed since it was last stored. */
+  /**
+   * Writes the in-memory projection, in both stored formats, if events were committed since it was last
+   * stored. Called when the runtime stops, so an earlier version opened next needs no replay.
+   */
   async flushProjection(): Promise<void> {
     const operation = this.commandQueue.then(() => {
       const projection = this.current;
-      if (!projection || projection.lastSequence === this.snapshotSequence) return;
-      this.database.transaction(() => {
-        this.saveProjection(projection);
+      if (!projection || projection.lastSequence === this.fullSnapshotSequence) return;
+      this.transact(() => {
+        this.saveProjection(projection, true);
       });
     });
     this.commandQueue = operation.then(
@@ -277,7 +351,7 @@ export class Engine {
         eventTypes: [],
         error: { code: error.code, message: error.message },
       };
-      this.database.transaction(() => {
+      this.transact(() => {
         this.insertReceipt(receipt, intentHash);
       });
       this.logger.record(
@@ -330,7 +404,7 @@ export class Engine {
       ...(result ? { result } : {}),
     };
 
-    this.database.transaction(() => {
+    this.transact(() => {
       this.insertReceipt(receipt, intentHash);
       for (const event of events) {
         this.database.execute(
@@ -381,7 +455,7 @@ export class Engine {
         event: { type: "runtime.reactor.failed", reactor, message },
       };
       const nextProjection = this.applyEvent(projection, event);
-      this.database.transaction(() => {
+      this.transact(() => {
         this.database.execute(
           "INSERT INTO events (sequence, event_id, command_id, event_type, event_version, event_json, occurred_at) VALUES (?, ?, NULL, ?, ?, ?, ?)",
           [sequence, event.eventId, event.event.type, 1, JSON.stringify(event), event.occurredAt],
@@ -405,17 +479,25 @@ export class Engine {
       this.current = rebuilt;
       return rebuilt;
     }
-    const row = this.database.raw
-      .prepare("SELECT projection_json FROM projection_state WHERE projection_id = 1")
-      .get() as { projection_json?: string } | undefined;
-    const stored = row?.projection_json
-      ? (JSON.parse(row.projection_json) as RuntimeProjection)
+    const full = this.database.raw
+      .prepare("SELECT revision, projection_json FROM projection_state WHERE projection_id = 1")
+      .get() as { revision: number; projection_json: string } | undefined;
+    const lean = this.database.raw
+      .prepare("SELECT revision, snapshot_json FROM projection_snapshot WHERE snapshot_id = 1")
+      .get() as { revision: number; snapshot_json: string } | undefined;
+    // The newer of the two. After an earlier version ran on this database, its full snapshot is the newer one;
+    // its lists are inline, and the entry rows are written again from it on the next save.
+    const json = lean && (!full || lean.revision >= full.revision) ? lean.snapshot_json : full?.projection_json;
+    const stored = json
+      ? this.entries.load(JSON.parse(json) as RuntimeProjection)
       : createEmptyProjection(this.environment);
     let projection = stored;
     for (const event of this.readEventsAfter(stored.lastSequence)) projection = this.applyEvent(projection, event);
     this.current = projection;
     this.snapshotSequence = stored.lastSequence;
     this.snapshotAt = Date.now();
+    this.fullSnapshotSequence = full?.revision ?? 0;
+    this.fullSnapshotAt = Date.now();
     return projection;
   }
 
@@ -447,11 +529,23 @@ export class Engine {
         },
       );
     }
-    this.database.transaction(() => {
-      if (projection) this.saveProjection(projection);
+    this.transact(() => {
+      if (projection) this.saveProjection(projection, true);
       this.database.execute("DELETE FROM projection_rebuilds");
     });
     return projection;
+  }
+
+  /** A transaction that keeps the saved-entry state in step with whether it committed. */
+  private transact<T>(callback: () => T): T {
+    try {
+      const result = this.database.transaction(callback);
+      this.entries.commit();
+      return result;
+    } catch (error) {
+      this.entries.discard();
+      throw error;
+    }
   }
 
   private snapshotDue(projection: RuntimeProjection): boolean {
@@ -461,20 +555,31 @@ export class Engine {
     );
   }
 
-  /** Callers run this inside a transaction and keep `current` in step once it commits. */
-  private saveProjection(projection: RuntimeProjection): void {
+  /**
+   * Writes the entries that changed and the rest of the projection. Every few minutes, or when `full` is set,
+   * the whole projection also goes to `projection_state` in the format earlier versions read. Callers run
+   * this inside a transaction and keep `current` in step once it commits.
+   */
+  private saveProjection(projection: RuntimeProjection, full = false): void {
+    this.database.execute(
+      "INSERT INTO projection_snapshot (snapshot_id, revision, snapshot_json) VALUES (1, ?, ?) ON CONFLICT(snapshot_id) DO UPDATE SET revision = excluded.revision, snapshot_json = excluded.snapshot_json",
+      [projection.lastSequence, JSON.stringify(this.entries.save(projection))],
+    );
+    this.snapshotSequence = projection.lastSequence;
+    this.snapshotAt = Date.now();
+    if (!full && Date.now() - this.fullSnapshotAt < FULL_SNAPSHOT_EVERY_MS) return;
     this.database.execute(
       "INSERT INTO projection_state (projection_id, revision, projection_json) VALUES (1, ?, ?) ON CONFLICT(projection_id) DO UPDATE SET revision = excluded.revision, projection_json = excluded.projection_json",
       [projection.lastSequence, JSON.stringify(projection)],
     );
-    this.snapshotSequence = projection.lastSequence;
-    this.snapshotAt = Date.now();
+    this.fullSnapshotSequence = projection.lastSequence;
+    this.fullSnapshotAt = Date.now();
   }
 
   private readEventsAfter(sequence: number): RuntimeEventEnvelope[] {
     const rows = this.database.raw
       .prepare("SELECT sequence, event_json FROM events WHERE sequence > ? ORDER BY sequence ASC")
-      .all(sequence) as Array<{ sequence: number; event_json: string }>;
+      .all(sequence) as Array<{ sequence: number; event_json: StoredJson }>;
     return this.parseEventRows(rows);
   }
 
@@ -484,17 +589,18 @@ export class Engine {
       .prepare(
         `SELECT sequence, event_json FROM events WHERE event_type IN (${types.map(() => "?").join(", ")}) ORDER BY sequence ASC`,
       )
-      .all(...types) as Array<{ sequence: number; event_json: string }>;
+      .all(...types) as Array<{ sequence: number; event_json: StoredJson }>;
     return this.parseEventRows(rows);
   }
 
-  private parseEventRows(rows: ReadonlyArray<{ sequence: number; event_json: string }>): RuntimeEventEnvelope[] {
+  private parseEventRows(rows: ReadonlyArray<{ sequence: number; event_json: StoredJson }>): RuntimeEventEnvelope[] {
     const events: RuntimeEventEnvelope[] = [];
     for (const row of rows) {
+      const json = unpackJson(row.event_json);
       try {
-        events.push(RuntimeEventEnvelope.parse(JSON.parse(row.event_json)));
+        events.push(RuntimeEventEnvelope.parse(JSON.parse(json)));
       } catch (error) {
-        const placeholder = unknownEventPlaceholder(row.event_json);
+        const placeholder = unknownEventPlaceholder(json);
         if (placeholder?.event.type !== "runtime.event.unknown" || placeholder.sequence !== row.sequence)
           throw new StoredEventCompatibilityError(row.sequence, error);
         this.noteUnknownEvent(row.sequence, placeholder.event.originalType);
