@@ -1919,16 +1919,21 @@ export function ChatView({
             </div>
           </div>
           <TurnRail prompts={turns.prompts} logRef={logRef} />
-          {away ? (
-            <button type="button" className={`chat-jump${unseen ? " is-new" : ""}`} onClick={jumpToLatest}>
-              <Icon name="chevronDown" size={13} />
-              {unseen ? "New messages" : "Latest"}
-            </button>
-          ) : null}
         </div>
       </ChatImageScope>
       <div className="chat-dock" ref={dockRef}>
         <div className="chat-column">
+          {away ? (
+            <button
+              type="button"
+              className={`chat-jump${unseen ? " is-new" : ""}`}
+              aria-label={unseen ? "New messages" : "Jump to latest"}
+              data-tooltip={unseen ? "New messages" : "Jump to latest"}
+              onClick={jumpToLatest}
+            >
+              <Icon name="chevronDown" size={15} />
+            </button>
+          ) : null}
           {/* One thing above the message box at a time, the most pressing first: what holds the agent up, then
               the messages waiting their turn, then one quiet line about the chat. The next shows as each clears. */}
           <DockSlot

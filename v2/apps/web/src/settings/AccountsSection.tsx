@@ -664,12 +664,12 @@ export function AccountsSection({
           }
         />
         <SettingsGroup title="Accounts" label={`${name} accounts`} bare>
-          <ul className={`account-list zli-well${agentSwitchedOff ? " is-agent-off" : ""}`}>
+          <ul className={`account-list${agentSwitchedOff ? " is-agent-off" : ""}`}>
             <AccountRow
               className={`accounts-usual is-${status.kind}`}
               avatar={<ProviderMark provider={provider} size={16} />}
               name={OWN_LOGIN_LABEL}
-              kind={status.kind === "api-key" ? "API key" : "Sign-in"}
+              kind={status.kind === "api-key" ? "API key" : undefined}
               state={usualLoginState(status, usualReading)}
               isDefault={own.length > 0 && startsWith === USUAL_LOGIN_ACCOUNT_ID}
               on={!loginOff(off, provider, USUAL_LOGIN_ACCOUNT_ID)}
@@ -952,7 +952,7 @@ function AccountRow({
   /** Initials, or the agent's mark for the usual login. */
   avatar: ReactNode;
   name: string;
-  kind: string;
+  kind?: string | undefined;
   state: LoginState;
   isDefault: boolean;
   on: boolean;
@@ -977,7 +977,7 @@ function AccountRow({
         </span>
         <span className="account-row-title">
           <strong className="account-row-name">{name}</strong>
-          <span className="account-row-kind">{kind}</span>
+          {kind ? <span className="account-row-kind">{kind}</span> : null}
           <span className={`zli-pill account-row-status${pillTone[on ? state.tone : "off"]}`}>
             {on ? state.text : "Off"}
           </span>

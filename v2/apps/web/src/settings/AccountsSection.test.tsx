@@ -138,7 +138,7 @@ describe("AccountsSection", () => {
         detail: row?.querySelector(".account-row-detail")?.textContent,
       };
     };
-    const signIn = { name: "Your sign-in", kind: "Sign-in" };
+    const signIn = { name: "Your sign-in", kind: undefined };
     expect(await usual("Codex")).toEqual({ ...signIn, status: "Signed in", detail: "kim@example.com · Plus" });
     expect(await usual("Claude Code")).toEqual({ ...signIn, status: "Not signed in", detail: undefined });
     expect(await usual("Cursor")).toEqual({ ...signIn, status: "No active plan", detail: "kim@example.com" });

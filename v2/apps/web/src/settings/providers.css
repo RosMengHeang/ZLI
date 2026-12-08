@@ -64,7 +64,7 @@
  * who it is and its state, with the switch and the "…" menu at the end; the email or key and plan sit under it in
  * mono, then the login's plan limits as tick bars. Adding an account is a slim dashed row at the bottom.
  */
-.account-list { display: flex; flex-direction: column; gap: 4px; margin: 0; list-style: none; }
+.account-list { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; list-style: none; }
 .account-list > .zli-block + .zli-block { margin-top: 0; }
 .account-list.is-agent-off > .account-row { opacity: .6; }
 .account-row {
