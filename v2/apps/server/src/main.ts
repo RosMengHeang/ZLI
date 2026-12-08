@@ -71,6 +71,7 @@ import { RpcServer } from "./rpc/Server.js";
 import { SecretBox } from "./secrets/SecretBox.js";
 import { SkillStore } from "./skills/SkillStore.js";
 import { type SkillCopyTarget, syncSkillCopies, worktreeRootOf, worktreeSkillDirs } from "./skills/skillCopies.js";
+import { NodePtyFactory } from "./terminal/NodePtyFactory.js";
 import { RemotePtyFactory } from "./terminal/RemotePtyFactory.js";
 import { TerminalActivityReactor } from "./terminal/TerminalActivityReactor.js";
 import { TerminalReactor } from "./terminal/TerminalReactor.js";
@@ -283,6 +284,7 @@ export async function startRuntime(options: {
   const accounts = new AccountStore({
     path: join(dirname(databasePath), "accounts.json"),
     dir: join(dirname(databasePath), "accounts"),
+    home: userHome,
     // A private config dir hides the user's own MCP settings, so agents that read servers only from there get ZLI's.
     syncMcp: (provider, configDir, owned) =>
       syncAccountMcpServers(
@@ -350,6 +352,7 @@ export async function startRuntime(options: {
   const accountSignIns = new AccountSignIns({
     resolveCli: resolveAgentCli,
     resolveAccount: (accountId) => accounts.signInTarget(accountId),
+    pty: new NodePtyFactory(),
   });
   const terminalReactor = new TerminalReactor(engine, terminalService, {
     resolveAgentCli,

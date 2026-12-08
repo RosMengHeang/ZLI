@@ -1,9 +1,8 @@
-import type { ChildProcess } from "node:child_process";
-
 import { type AccountSignIn, BACKGROUND_SIGN_IN, type ListedProviderKind } from "@zli-v2/contracts";
 import { spawnCli } from "@zli-v2/shared";
 
-import { signInStatus } from "./accountEnv.js";
+import type { PtyFactory } from "../terminal/TerminalService.js";
+import { loginStamp, signInStatus } from "./accountEnv.js";
 
 /** How each agent starts its browser sign-in. Grok asks for its browser login over its device code. */
 const LOGIN_ARGS: Partial<Record<ListedProviderKind, readonly string[]>> = {
@@ -13,7 +12,22 @@ const LOGIN_ARGS: Partial<Record<ListedProviderKind, readonly string[]>> = {
   grok: ["login", "--oauth"],
   kimi: ["login"],
   copilot: ["login"],
+  droid: [],
 };
+
+/**
+ * Agents whose login lives only in their own full-screen app, so ZLI runs it in a hidden terminal and picks
+ * the menu entry for it. Droid 1.29 shows "> Login" first and then prints its device page and code.
+ */
+const SCREEN_LOGINS: Partial<Record<ListedProviderKind, { prompt: RegExp; answer: string }>> = {
+  droid: { prompt: /> Login\b/u, answer: "\r" },
+};
+/** Droid also prints the code beside the page it opens itself. */
+const SHOWS_CODE: ReadonlySet<ListedProviderKind> = new Set(["droid"]);
+/** An app that is already signed in never shows its login menu; this long after starting, ZLI calls it done. */
+const SIGNED_IN_SCREEN_MS = 45_000;
+const SCREEN_COLS = 200;
+const SCREEN_ROWS = 50;
 
 /** Long enough to sign in from a password manager or another browser. */
 const SIGN_IN_TIMEOUT_MS = 600_000;
@@ -49,8 +63,16 @@ export function signInCode(output: string): string | undefined {
 
 type Session = {
   state: AccountSignIn;
-  child: ChildProcess | undefined;
   stop(): void;
+};
+
+/** A running login, whether it runs with pipes or in a hidden terminal. */
+type LoginProcess = {
+  onOutput(listener: (text: string) => void): void;
+  onClose(listener: (code: number | null) => void): void;
+  onError(listener: (error: Error) => void): void;
+  write(text: string): void;
+  kill(): void;
 };
 
 export type AccountSignInsOptions = {
@@ -64,6 +86,8 @@ export type AccountSignInsOptions = {
   onDone?(accountId: string): void;
   env?: NodeJS.ProcessEnv;
   spawn?: typeof spawnCli;
+  /** Runs the agents that sign in only on their own screen. Without it they sign in in a terminal. */
+  pty?: PtyFactory;
   timeoutMs?: number;
 };
 
@@ -98,10 +122,12 @@ export class AccountSignIns {
     const account = await this.options.resolveAccount(accountId);
     const kind = BACKGROUND_SIGN_IN[account.provider];
     const args = LOGIN_ARGS[account.provider];
-    if (!kind || !args) return undefined;
+    const screen = SCREEN_LOGINS[account.provider];
+    if (!kind || !args || (screen && !this.options.pty)) return undefined;
     this.sessions.get(accountId)?.stop();
     const file = await this.options.resolveCli(account.provider);
     const opensBrowser = kind === "browser";
+    const showsCode = kind === "code" || SHOWS_CODE.has(account.provider);
     const state: AccountSignIn = { accountId, state: "waiting", opensBrowser };
     if (!file) {
       return this.remember(accountId, {
@@ -110,16 +136,25 @@ export class AccountSignIns {
         message: "This agent is not installed. Install it, then sign in again.",
       });
     }
-    const before = await signInStatus(account.provider, account.dir);
+    const [before, stampBefore] = await Promise.all([
+      signInStatus(account.provider, account.dir),
+      loginStamp(account.provider, account.dir),
+    ]);
+    const env = { ...(this.options.env ?? process.env), ...account.env };
     let output = "";
-    let child: ChildProcess;
+    let child: LoginProcess;
     try {
-      child = (this.options.spawn ?? spawnCli)(file, args, {
-        env: { ...(this.options.env ?? process.env), ...account.env },
-        cwd: account.dir,
-        stdio: ["pipe", "pipe", "pipe"],
-        windowsHide: true,
-      });
+      child =
+        screen && this.options.pty
+          ? await screenLogin(this.options.pty, file, args, env, account.dir)
+          : pipedLogin(
+              (this.options.spawn ?? spawnCli)(file, args, {
+                env,
+                cwd: account.dir,
+                stdio: ["pipe", "pipe", "pipe"],
+                windowsHide: true,
+              }),
+            );
     } catch (error) {
       return this.remember(accountId, {
         ...state,
@@ -130,9 +165,9 @@ export class AccountSignIns {
     const timers: Array<ReturnType<typeof setTimeout>> = [];
     let poll: ReturnType<typeof setInterval> | undefined;
     let credentialsLanded = false;
+    let answered = false;
     const session: Session = {
       state,
-      child,
       stop: () => {
         if (session.state.state !== "waiting") return;
         finish({ state: "cancelled" });
@@ -146,17 +181,19 @@ export class AccountSignIns {
       if (poll) clearInterval(poll);
       if (session.state.state === "done") this.options.onDone?.(accountId);
     };
-    const read = (chunk: Buffer) => {
-      output = `${output}${chunk.toString()}`.slice(-MAX_OUTPUT);
+    child.onOutput((text) => {
+      output = `${output}${text}`.slice(-MAX_OUTPUT);
       if (session.state.state !== "waiting") return;
+      if (screen && !answered && screen.prompt.test(output.replace(ANSI, ""))) {
+        answered = true;
+        child.write(screen.answer);
+      }
       const url = session.state.url ?? signInUrl(output);
-      const code = session.state.code ?? (kind === "code" ? signInCode(output) : undefined);
+      const code = session.state.code ?? (showsCode ? signInCode(output) : undefined);
       session.state = { ...session.state, ...(url ? { url } : {}), ...(code ? { code } : {}) };
-    };
-    child.stdout?.on("data", read);
-    child.stderr?.on("data", read);
-    child.on("error", (error) => finish({ state: "failed", message: error.message }));
-    child.on("close", (code) => {
+    });
+    child.onError((error) => finish({ state: "failed", message: error.message }));
+    child.onClose((code) => {
       if (code === 0 || credentialsLanded) {
         finish({ state: "done" });
         return;
@@ -170,15 +207,26 @@ export class AccountSignIns {
         child.kill();
       }, this.options.timeoutMs ?? SIGN_IN_TIMEOUT_MS),
     );
+    if (screen && before === "signed-in") {
+      timers.push(
+        setTimeout(() => {
+          if (answered) return;
+          finish({ state: "done" });
+          child.kill();
+        }, SIGNED_IN_SCREEN_MS),
+      );
+    }
     // Codex and others can keep running once the credentials are written; ZLI ends them after a moment.
-    if (before !== "signed-in") {
+    // An agent with a login stamp is also watched when it was signed in already, so signing in again lands too.
+    if (before !== "signed-in" || stampBefore !== undefined) {
       let polling = false;
       poll = setInterval(() => {
         if (polling || credentialsLanded || session.state.state !== "waiting") return;
         polling = true;
-        void signInStatus(account.provider, account.dir)
-          .then((now) => {
+        void Promise.all([signInStatus(account.provider, account.dir), loginStamp(account.provider, account.dir)])
+          .then(([now, stamp]) => {
             if (now !== "signed-in" || credentialsLanded || session.state.state !== "waiting") return;
+            if (before === "signed-in" && stamp === stampBefore) return;
             credentialsLanded = true;
             if (poll) clearInterval(poll);
             timers.push(
@@ -199,7 +247,6 @@ export class AccountSignIns {
     if (this.disposed || this.generations.get(accountId) !== generation) session.stop();
     return session.state;
   }
-
   private bump(accountId: string): number {
     const generation = (this.generations.get(accountId) ?? 0) + 1;
     this.generations.set(accountId, generation);
@@ -223,7 +270,45 @@ export class AccountSignIns {
   }
 
   private remember(accountId: string, state: AccountSignIn): AccountSignIn {
-    this.sessions.set(accountId, { state, child: undefined, stop: () => undefined });
+    this.sessions.set(accountId, { state, stop: () => undefined });
     return state;
   }
+}
+
+function pipedLogin(child: ReturnType<typeof spawnCli>): LoginProcess {
+  return {
+    onOutput: (listener) => {
+      child.stdout?.on("data", (chunk: Buffer) => listener(chunk.toString()));
+      child.stderr?.on("data", (chunk: Buffer) => listener(chunk.toString()));
+    },
+    onClose: (listener) => child.on("close", (code: number | null) => listener(code)),
+    onError: (listener) => child.on("error", listener),
+    write: (text) => child.stdin?.write(text),
+    kill: () => child.kill(),
+  };
+}
+
+/** The login in a hidden terminal, wide enough that the page's link is never wrapped. */
+async function screenLogin(
+  pty: PtyFactory,
+  file: string,
+  args: readonly string[],
+  env: NodeJS.ProcessEnv,
+  cwd: string,
+): Promise<LoginProcess> {
+  const terminal = await pty.spawn({ shell: file, args: [...args], env, cwd, cols: SCREEN_COLS, rows: SCREEN_ROWS });
+  let exited = false;
+  return {
+    onOutput: (listener) => void terminal.onData(listener),
+    onClose: (listener) =>
+      void terminal.onExit(({ code }) => {
+        exited = true;
+        listener(code);
+      }),
+    onError: () => undefined,
+    write: (text) => terminal.write(text),
+    kill: () => {
+      if (!exited) terminal.kill(true);
+    },
+  };
 }
