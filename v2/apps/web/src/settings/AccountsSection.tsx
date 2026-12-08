@@ -430,17 +430,26 @@ export function AccountsSection({
     }
     setProblem(undefined);
     const apiKey = editing.kind === "api-key" ? editing.apiKey.trim() : "";
-    const saved = await run(() =>
-      save({
+    const before = new Set(accounts.map((account) => account.id));
+    let added: Account | undefined;
+    const saved = await run(async () => {
+      const result = await save({
         provider: editing.provider,
         label: editing.label.trim(),
         kind: editing.kind,
         ...(editing.id ? { id: editing.id } : {}),
         ...(apiKey ? { apiKey } : {}),
-      }),
-    );
-    if (saved) setEditing(undefined);
+      });
+      added = result.accounts.find((account) => !before.has(account.id));
+    });
+    if (!saved) return;
+    setEditing(undefined);
+    // A new sign-in account has no login yet, so its sign-in starts right away.
+    if (added?.kind === "sign-in" && canSignIn(added)) void signIn(added);
   };
+
+  const canSignIn = (account: Account) =>
+    account.kind === "sign-in" && Boolean(onSignIn || BACKGROUND_SIGN_IN[account.provider]);
 
   // Agents with a login command sign in in the background and go straight to the browser; the rest
   // sign in in a terminal, as before.
@@ -482,6 +491,7 @@ export function AccountsSection({
     if (editing?.provider !== provider) return null;
     const kinds = accountKinds(provider);
     const name = providerDisplayName(provider, projection?.providers);
+    const signInNote = editing.id ? undefined : signInFootnote(provider, Boolean(onSignIn));
     return (
       <form
         className="account-editor zli-block"
@@ -530,9 +540,9 @@ export function AccountsSection({
               onChange={(event) => setDraft({ apiKey: event.target.value })}
             />
           </Field>
-        ) : (
-          <p className="settings-footnote">After you save, choose Sign in to log in with this account.</p>
-        )}
+        ) : signInNote ? (
+          <p className="settings-footnote">{signInNote}</p>
+        ) : null}
         {problem || error ? (
           <p className="inline-error" role="alert">
             <Icon name="alert" size={13} />
@@ -551,7 +561,7 @@ export function AccountsSection({
             Cancel
           </Button>
           <Button size="sm" variant="primary" type="submit" loading={saving}>
-            {editing.id ? "Save changes" : "Add account"}
+            {editing.id ? "Save changes" : editing.kind === "sign-in" && signInNote ? "Add and sign in" : "Add account"}
           </Button>
         </div>
       </form>
@@ -681,7 +691,6 @@ export function AccountsSection({
             {own.map((account) => {
               const reading = readingOf(account.id);
               const progress = background.signIns[account.id];
-              const canSignIn = account.kind === "sign-in" && (onSignIn || BACKGROUND_SIGN_IN[account.provider]);
               const menu: MenuItem[] = [
                 {
                   label: "Edit",
@@ -690,7 +699,7 @@ export function AccountsSection({
                   disabled: saving,
                   run: () => startEdit(provider, account),
                 },
-                ...(canSignIn && progress?.state !== "waiting"
+                ...(canSignIn(account) && progress?.state !== "waiting"
                   ? [
                       {
                         label: account.status === "signed-in" ? "Sign in again" : "Sign in",
@@ -875,6 +884,12 @@ export function AccountsSection({
 }
 
 const accountKindHint: Record<AccountKind, string> = { "sign-in": "Sign in", "api-key": "paste an API key" };
+
+/** What happens after a sign-in account is saved: its sign-in page opens, or a terminal for agents that sign in there. */
+function signInFootnote(provider: ListedProviderKind, hasTerminal: boolean): string | undefined {
+  if (BACKGROUND_SIGN_IN[provider]) return "Adding it opens the agent's sign-in page in your browser.";
+  return hasTerminal ? "Adding it opens a terminal where the agent asks you to sign in." : undefined;
+}
 
 function planOf(reading: PlanLimitReading | undefined): string | undefined {
   return reading?.plan ? planLabel(reading.plan) : undefined;
