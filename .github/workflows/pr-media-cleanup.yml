@@ -1,0 +1,78 @@
+name: PR media cleanup
+
+# Deletes the hidden refs/pr-media/pr-<number> ref when a pull request closes, and provides a manual
+# sweep to prune stale refs and remove the legacy pr-media branch that bloated git clone.
+on:
+  pull_request:
+    types: [closed]
+  workflow_dispatch:
+    inputs:
+      delete_legacy_branch:
+        description: Delete the legacy pr-media branch if it still exists
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  delete-pr-ref:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Delete hidden preview media ref
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          ref="refs/pr-media/pr-$PR"
+          found="$(REF="$ref" gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/pr-media/pr-$PR" \
+            --jq 'map(select(.ref == env.REF)) | length')"
+          if [ "$found" -gt 0 ]; then
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/pr-media/pr-$PR"
+            echo "Deleted $ref"
+          else
+            echo "No preview media ref for #$PR"
+          fi
+
+  sweep:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - name: Delete legacy pr-media branch
+        if: inputs.delete_legacy_branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          found="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/heads/pr-media" \
+            --jq 'map(select(.ref == "refs/heads/pr-media")) | length')"
+          if [ "$found" -gt 0 ]; then
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/pr-media"
+            echo "Deleted refs/heads/pr-media"
+          else
+            echo "refs/heads/pr-media is already gone"
+          fi
+      - name: Prune hidden media refs for closed pull requests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          refs="$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/pr-media" --jq '.[].ref')"
+          for ref in $refs; do
+            pr="${ref#refs/pr-media/pr-}"
+            case "$pr" in
+              ''|*[!0-9]*) continue ;;
+            esac
+            state="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr" --jq '.state')"
+            if [ "$state" != "open" ]; then
+              gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/pr-media/pr-$pr"
+              echo "Deleted $ref (PR #$pr is $state)"
+            fi
+          done

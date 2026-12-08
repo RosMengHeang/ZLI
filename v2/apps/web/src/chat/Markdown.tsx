@@ -1,4 +1,4 @@
-import { Fragment, type ReactNode, useContext } from "react";
+import { Fragment, memo, type ReactNode, useContext, useMemo } from "react";
 
 import type { FileLinks } from "../files/FileIndex.js";
 import { Icon } from "../ui/Icon.js";
@@ -437,7 +437,7 @@ function mentionedImages(blocks: readonly Block[], links: FileLinks | undefined)
  * SVG blocks preview inside a sandboxed frame with scripts and network requests off. With
  * `showImages`, image files the reply names show below it.
  */
-export function Markdown({
+export const Markdown = memo(function Markdown({
   text,
   links,
   showImages = false,
@@ -446,8 +446,8 @@ export function Markdown({
   links?: FileLinks | undefined;
   showImages?: boolean;
 }) {
-  const blocks = parseMarkdown(text);
-  const images = showImages ? mentionedImages(blocks, links) : [];
+  const blocks = useMemo(() => parseMarkdown(text), [text]);
+  const images = useMemo(() => (showImages ? mentionedImages(blocks, links) : []), [showImages, blocks, links]);
   return (
     <div className="markdown">
       {blocks.map((block, index) => {
@@ -510,4 +510,4 @@ export function Markdown({
       ) : null}
     </div>
   );
-}
+});

@@ -1,5 +1,10 @@
 import { spawn } from "node:child_process";
 
+import { withoutPrivateEnv } from "@zli-v2/contracts";
+
+const DEFAULT_GIT_TIMEOUT_MS = 60_000;
+const DEFAULT_MAX_OUTPUT_BYTES = 256 * 1024;
+
 export type GitResult = {
   code: number;
   stdout: string;
@@ -10,6 +15,7 @@ export type GitRunOptions = {
   cwd: string;
   signal?: AbortSignal;
   timeoutMs?: number;
+  maxOutputBytes?: number;
   /** Added to the inherited environment, for example GIT_INDEX_FILE. */
   env?: Readonly<Record<string, string>>;
 };
@@ -35,7 +41,7 @@ export class GitProcess {
 
   constructor(options: { execute?: GitExecutor; maxOutputBytes?: number } = {}) {
     this.execute = options.execute ?? executeGit;
-    this.maxOutputBytes = options.maxOutputBytes ?? 256 * 1024;
+    this.maxOutputBytes = options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
   }
 
   async run(args: readonly string[], options: GitRunOptions): Promise<GitResult> {
@@ -45,7 +51,10 @@ export class GitProcess {
     if (options.signal?.aborted) {
       throw abortError();
     }
-    const result = await this.execute(args, options);
+    const result = await this.execute(args, {
+      ...options,
+      maxOutputBytes: options.maxOutputBytes ?? this.maxOutputBytes,
+    });
     const bounded = {
       ...result,
       stdout: limitOutput(result.stdout, this.maxOutputBytes),
@@ -65,18 +74,61 @@ export class GitProcess {
   }
 }
 
+/** Git subcommands that run user hooks, network transfers, or large checkouts and must not be killed at 60s. */
+const UNBOUNDED_GIT_SUBCOMMANDS = new Set([
+  "commit",
+  "worktree",
+  "clone",
+  "push",
+  "pull",
+  "fetch",
+  "rebase",
+  "merge",
+  "cherry-pick",
+  "checkout",
+  "switch",
+  "submodule",
+]);
+
+function gitSubcommand(args: readonly string[]): string | undefined {
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (!arg) continue;
+    if (arg === "-C" || arg === "-c" || arg === "--git-dir" || arg === "--work-tree") {
+      index += 1;
+      continue;
+    }
+    if (arg.startsWith("-")) continue;
+    return arg;
+  }
+  return undefined;
+}
+
 async function executeGit(args: readonly string[], options: GitRunOptions): Promise<GitResult> {
+  const maxBytes = options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
+  const subcommand = gitSubcommand(args);
+  const defaultTimeout = subcommand && UNBOUNDED_GIT_SUBCOMMANDS.has(subcommand) ? 0 : DEFAULT_GIT_TIMEOUT_MS;
+  const timeoutMs = options.timeoutMs ?? defaultTimeout;
   return new Promise<GitResult>((resolve, reject) => {
     const child = spawn("git", [...args], {
       cwd: options.cwd,
       windowsHide: true,
       shell: false,
-      ...(options.env ? { env: { ...process.env, ...options.env } } : {}),
+      env: {
+        ...withoutPrivateEnv(process.env),
+        GIT_TERMINAL_PROMPT: "0",
+        GIT_SSH_COMMAND: process.env.GIT_SSH_COMMAND || "ssh -o BatchMode=yes",
+        ...(options.env ?? {}),
+      },
     });
-    let stdout = "";
-    let stderr = "";
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
     let settled = false;
     let timeout: NodeJS.Timeout | undefined;
+    const readStdout = () => Buffer.concat(stdoutChunks, stdoutBytes).toString("utf8");
+    const readStderr = () => Buffer.concat(stderrChunks, stderrBytes).toString("utf8");
     const finish = (callback: () => void) => {
       if (settled) return;
       settled = true;
@@ -89,20 +141,30 @@ async function executeGit(args: readonly string[], options: GitRunOptions): Prom
       finish(() => reject(abortError()));
     };
     options.signal?.addEventListener("abort", onAbort, { once: true });
-    if (options.timeoutMs) {
+    if (timeoutMs > 0) {
       timeout = setTimeout(() => {
         child.kill();
-        finish(() => reject(new GitProcessError("git command timed out.", -1, args, stdout, stderr)));
-      }, options.timeoutMs);
+        finish(() => reject(new GitProcessError("git command timed out.", -1, args, readStdout(), readStderr())));
+      }, timeoutMs);
     }
     child.stdout.on("data", (chunk: Buffer) => {
-      stdout += chunk.toString();
+      if (stdoutBytes >= maxBytes) return;
+      const remaining = maxBytes - stdoutBytes;
+      const slice = chunk.length <= remaining ? chunk : chunk.subarray(0, remaining);
+      stdoutChunks.push(slice);
+      stdoutBytes += slice.length;
     });
     child.stderr.on("data", (chunk: Buffer) => {
-      stderr += chunk.toString();
+      if (stderrBytes >= maxBytes) return;
+      const remaining = maxBytes - stderrBytes;
+      const slice = chunk.length <= remaining ? chunk : chunk.subarray(0, remaining);
+      stderrChunks.push(slice);
+      stderrBytes += slice.length;
     });
     child.once("error", (error) => finish(() => reject(error)));
-    child.once("close", (code) => finish(() => resolve({ code: code ?? -1, stdout, stderr })));
+    child.once("close", (code) =>
+      finish(() => resolve({ code: code ?? -1, stdout: readStdout(), stderr: readStderr() })),
+    );
   });
 }
 

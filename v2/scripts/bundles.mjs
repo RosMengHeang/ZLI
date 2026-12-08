@@ -55,6 +55,14 @@ export const bundles = [
     format: "esm",
   },
 
+  // One process serving ZLI's MCP servers to every agent over HTTP; also run under ELECTRON_RUN_AS_NODE.
+  {
+    ...shared,
+    entryPoints: [resolve(root, "apps/desktop/src/tool-host/zli-tool-host.ts")],
+    outfile: resolve(desktopDist, "zli-tool-host.js"),
+    format: "esm",
+  },
+
   // The MCP sign-in bridge agents launch; also run under ELECTRON_RUN_AS_NODE.
   {
     ...shared,

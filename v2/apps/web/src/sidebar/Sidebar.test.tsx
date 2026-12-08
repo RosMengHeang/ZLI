@@ -2,7 +2,7 @@
 
 import { EnvironmentId, ProjectId, type RuntimeProjection, WorktreeId } from "@zli-v2/contracts";
 import { act } from "react";
-import { createRoot } from "react-dom/client";
+import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ZliBridge } from "../runtime/bridge.js";
 import { RuntimeProvider } from "../runtime/RuntimeProvider.js";
@@ -22,12 +22,20 @@ const bridge = {
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
+const mountedRoots = new Set<Root>();
+
 // Most of these read the second line under each chat; one test below covers the one-line rows.
 beforeEach(() => {
   updateAppSettings((current) => ({ ...current, compactChats: false, sidebarView: "projects" }));
 });
 
-afterEach(() => {
+afterEach(async () => {
+  for (const root of [...mountedRoots]) {
+    mountedRoots.delete(root);
+    await act(async () => {
+      root.unmount();
+    });
+  }
   document.body.replaceChildren();
   window.localStorage.clear();
 });
@@ -84,6 +92,7 @@ async function mount(current: RuntimeProjection | undefined, options: MountOptio
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
+  mountedRoots.add(root);
   await act(async () => {
     root.render(
       <RuntimeProvider bridge={bridge}>
@@ -114,7 +123,13 @@ async function mount(current: RuntimeProjection | undefined, options: MountOptio
       </RuntimeProvider>,
     );
   });
-  return { container, unmount: () => act(async () => root.unmount()) };
+  return {
+    container,
+    unmount: () => {
+      mountedRoots.delete(root);
+      return act(async () => root.unmount());
+    },
+  };
 }
 
 function button(root: ParentNode, label: string): HTMLButtonElement {

@@ -42,6 +42,7 @@ const SIGN_IN: Partial<Record<ListedProviderKind, string>> = {
   codex: "codex login",
   gemini: "gemini",
   grok: "grok login",
+  devin: "devin auth login",
 };
 
 export function signInCommand(provider: ListedProviderKind): string | undefined {

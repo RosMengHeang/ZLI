@@ -20,6 +20,9 @@ describe("modelMaker", () => {
     expect(modelMaker("llama-4-maverick")).toBe("meta");
     expect(modelMaker("MiniMax-M2")).toBe("minimax");
     expect(modelMaker("composer-1")).toBe("cursor-agent");
+    expect(modelMaker("swe-1-6-fast")).toBe("devin");
+    expect(modelMaker("swe-2-high")).toBe("devin");
+    expect(modelMaker("cognition/swe-1.5")).toBe("devin");
     expect(modelMaker("custom-1", "Sonnet 4.5 via proxy")).toBe("claude-code");
   });
 

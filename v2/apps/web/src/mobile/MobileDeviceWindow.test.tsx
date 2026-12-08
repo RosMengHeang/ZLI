@@ -7,7 +7,6 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { rootView } from "../rootView.js";
 import type { MobileBridge, ZliBridge } from "../runtime/bridge.js";
-import { AppShell } from "../shell/AppShell.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -68,8 +67,9 @@ function createMobile(devices: MobileDevice[]) {
 
 let root: Root | undefined;
 
-beforeAll(() => {
+beforeAll(async () => {
   HTMLElement.prototype.setPointerCapture ??= () => undefined;
+  await import("./MobileDeviceWindow.js");
 });
 
 afterEach(() => {
@@ -86,7 +86,9 @@ async function render(bridge: ZliBridge, query = search) {
   root = createRoot(container);
   await act(async () => {
     root?.render(rootView(query, bridge));
+    await Promise.resolve();
   });
+  await vi.waitFor(() => expect(container.textContent?.trim().length).toBeGreaterThan(0), { timeout: 5000 });
   return container;
 }
 
@@ -100,8 +102,8 @@ function button(container: HTMLElement, name: string): HTMLButtonElement {
 
 describe("MobileDeviceWindow", () => {
   it("renders the standalone device view for the pop-out route, and the app otherwise", async () => {
-    expect(rootView("", undefined).type).toBe(AppShell);
-    expect(rootView("?view=mobile-device", undefined).type).toBe(AppShell);
+    expect((rootView("", undefined).props as { label?: string }).label).toBe("Workspace");
+    expect((rootView("?view=mobile-device", undefined).props as { label?: string }).label).toBe("Workspace");
     const fake = createMobile([emulator]);
     const container = await render(fake.bridge);
     expect(container.querySelector(".mobile-window-bar")?.textContent).toContain("Pixel_8");

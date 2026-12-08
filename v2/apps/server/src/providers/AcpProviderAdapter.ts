@@ -166,6 +166,11 @@ export class AcpProviderAdapter implements ProviderAdapter {
       ...(reasoningEfforts.length > 0 ? { reasoningEfforts } : {}),
       ...(providerSessionId ? { providerSessionId } : {}),
     };
+    const previous = this.sessions.get(input.threadId);
+    if (previous) {
+      previous.unsubscribe();
+      void previous.client.close().catch(() => undefined);
+    }
     const unsubscribe = client.subscribe((event) => this.onAcpEvent(input.threadId, input.cwd, event));
     this.sessions.set(input.threadId, { session, client, unsubscribe });
     return session;
@@ -321,7 +326,7 @@ export class AcpProviderAdapter implements ProviderAdapter {
     if (!context) return;
     this.sessions.delete(threadId);
     context.unsubscribe();
-    void context.client.close();
+    void context.client.close().catch(() => undefined);
   }
 
   private emit(event: ProviderEvent): void {

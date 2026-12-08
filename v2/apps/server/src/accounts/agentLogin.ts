@@ -37,6 +37,8 @@ export async function readAgentLogin(
         return await gooseLogin(context);
       case "copilot":
         return await copilotLogin(context);
+      case "devin":
+        return await devinLogin(context);
       default:
         return undefined;
     }
@@ -109,6 +111,22 @@ async function geminiLogin(context: LoginContext): Promise<AgentLogin | undefine
   // With encrypted storage on, the token lives in the system keychain and only the chosen sign-in is left here.
   const settings = await readJson(join(dir, "settings.json"));
   if (text(record(record(settings?.security)?.auth)?.selectedType)) return { status: "signed-in" };
+  return undefined;
+}
+
+/**
+ * `devin auth login` writes credentials.toml to its data folder (XDG_DATA_HOME, else ~/.local/share on
+ * Linux/macOS; APPDATA on Windows). A missing file still means "cannot tell", not signed out.
+ */
+async function devinLogin(context: LoginContext): Promise<AgentLogin | undefined> {
+  const dataHome = context.env.XDG_DATA_HOME?.trim() || join(context.home, ".local", "share");
+  // LoginContext has no platform, so both folders are tried; the Windows one never exists elsewhere.
+  const appData = context.env.APPDATA?.trim() || join(context.home, "AppData", "Roaming");
+  const files = [join(dataHome, "devin", "credentials.toml"), join(appData, "devin", "credentials.toml")];
+  for (const file of files) {
+    if (await isFile(file)) return { status: "signed-in", method: "subscription" };
+  }
+  if (context.env.WINDSURF_API_KEY?.trim()) return { status: "signed-in", method: "api-key" };
   return undefined;
 }
 

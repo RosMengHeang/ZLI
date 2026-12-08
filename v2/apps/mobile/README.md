@@ -37,9 +37,11 @@ screenshot of every screen in light and dark, captures the live status (Dynamic 
 Android notification and status bar chip), and keeps one comment on the pull request up to date.
 When the base branch has this preview too, the comment shows before and after.
 
-The screenshots are pushed to the `pr-media` branch so the comment can show them; each pull request
-keeps only its newest run there. Pull requests from forks get the screenshots as workflow artifacts
-but no comment. A run takes about an hour, most of it the two native builds.
+The screenshots are downscaled and pushed to a hidden per-PR ref (`refs/pr-media/pr-<number>`, outside
+`refs/heads/*` so `git clone` does not download them) as a single orphan commit that is replaced on
+re-runs and deleted when the pull request closes. Pull requests from forks get the full-resolution
+screenshots as workflow artifacts but no comment. A run takes about an hour, most of it the two native
+builds.
 
 To run it on a Mac, from `v2/` after `pnpm install`, with Maestro installed and an iPhone 17
 simulator available:

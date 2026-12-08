@@ -1,6 +1,11 @@
-import { execFile } from "node:child_process";
+import { type ChildProcess, execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { promisify } from "node:util";
+
+import { killProcessTree, spawnCli } from "@zli-v2/shared";
+
+import type { AgyRun, AgyRunner } from "./antigravityLimits.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -20,8 +25,8 @@ export const READ_TIMEOUT_MS = 15_000;
 const CLI_TIMEOUT_MS = 30_000;
 
 /**
- * A password keytar saved: from the Keychain on macOS, and from the Secret Service through
- * secret-tool on Linux. Windows keeps it in the Credential Manager, which ZLI cannot read.
+ * A password keytar saved: from the Keychain on macOS, from the Credential Manager on Windows,
+ * and from the Secret Service through secret-tool on Linux.
  */
 export async function keyringSecret(
   deps: Pick<LimitReaderDeps, "platform" | "keychain">,
@@ -29,6 +34,7 @@ export async function keyringSecret(
   account: string,
 ): Promise<string | undefined> {
   if (deps.platform === "darwin") return deps.keychain(service, account);
+  if (deps.platform === "win32") return windowsCredential(`${service}/${account}`);
   if (deps.platform !== "linux") return undefined;
   try {
     const { stdout } = await execFileAsync("secret-tool", ["lookup", "service", service, "account", account], {
@@ -41,9 +47,106 @@ export async function keyringSecret(
   }
 }
 
+/**
+ * Reads a generic credential through CredReadW. PowerShell prints the blob as base64 so no console
+ * code page can mangle it; keytar stores the password as UTF-8 bytes.
+ */
+const CRED_READ_SCRIPT = `
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class ZliCredRead {
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  struct CREDENTIAL {
+    public int Flags; public int Type; public string TargetName; public string Comment;
+    public long LastWritten; public int CredentialBlobSize; public IntPtr CredentialBlob; public int Persist;
+    public int AttributeCount; public IntPtr Attributes; public string TargetAlias; public string UserName;
+  }
+  [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  static extern bool CredReadW(string target, int type, int flags, out IntPtr credential);
+  [DllImport("advapi32.dll")]
+  static extern void CredFree(IntPtr credential);
+  public static string Read(string target) {
+    IntPtr pointer;
+    if (!CredReadW(target, 1, 0, out pointer)) return "";
+    try {
+      var credential = (CREDENTIAL)Marshal.PtrToStructure(pointer, typeof(CREDENTIAL));
+      var blob = new byte[credential.CredentialBlobSize];
+      Marshal.Copy(credential.CredentialBlob, blob, 0, blob.Length);
+      return Convert.ToBase64String(blob);
+    } finally { CredFree(pointer); }
+  }
+}
+'@
+[Console]::Out.Write([ZliCredRead]::Read($env:ZLI_CREDENTIAL_TARGET))
+`;
+
+async function windowsCredential(target: string): Promise<string | undefined> {
+  try {
+    const { stdout } = await execFileAsync(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", CRED_READ_SCRIPT],
+      { timeout: 10_000, windowsHide: true, env: { ...process.env, ZLI_CREDENTIAL_TARGET: target } },
+    );
+    const blob = stdout.trim();
+    return blob ? Buffer.from(blob, "base64").toString("utf8") || undefined : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Runs an agent CLI and waits for it, ignoring its output and exit code. */
 export async function runCli(command: string, args: string[]): Promise<void> {
   await execFileAsync(command, args, { timeout: CLI_TIMEOUT_MS, windowsHide: true }).catch(() => undefined);
+}
+
+/** `agy usage` answers in 5 to 15 s; print mode gives up on its own after 30 s. */
+const AGY_TIMEOUT_MS = 35_000;
+const AGY_MAX_OUTPUT = 1024 * 1024;
+
+/**
+ * Runs Antigravity CLI and keeps stdout apart from stderr, so its JSON stays readable. It runs in the
+ * temp folder so no project's agy settings apply, and without its updater, which would print first.
+ */
+export function agyRunner(command: string): AgyRunner {
+  return (args) =>
+    new Promise<AgyRun | undefined>((resolve) => {
+      let child: ChildProcess;
+      try {
+        child = spawnCli(command, args, {
+          cwd: tmpdir(),
+          env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "true" },
+          windowsHide: true,
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+      } catch {
+        resolve(undefined);
+        return;
+      }
+      let stdout = "";
+      let stderr = "";
+      let settled = false;
+      const finish = (value: AgyRun | undefined) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(value);
+      };
+      const timer = setTimeout(() => {
+        // agy.exe can start helper processes of its own, so the whole tree goes, not just agy.
+        killProcessTree(child);
+        finish({ code: null, stdout, stderr, timedOut: true });
+      }, AGY_TIMEOUT_MS);
+      child.stdout?.on("data", (chunk: Buffer) => {
+        if (stdout.length < AGY_MAX_OUTPUT) stdout += chunk.toString();
+      });
+      child.stderr?.on("data", (chunk: Buffer) => {
+        if (stderr.length < AGY_MAX_OUTPUT) stderr += chunk.toString();
+      });
+      child.once("error", () => finish(undefined));
+      child.once("close", (code) => finish({ code, stdout, stderr }));
+    });
 }
 
 export const defaultLimitReaderDeps = (home: string): LimitReaderDeps => ({

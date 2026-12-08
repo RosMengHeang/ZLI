@@ -15,6 +15,7 @@ import { clearPairing, loadPairing, savePairing } from "./platform.js";
 import { PairScreen } from "./screens/PairScreen.js";
 import { usePalette } from "./theme.js";
 import { EmptyState } from "./ui/components.js";
+import { ErrorBoundary } from "./ui/ErrorBoundary.js";
 
 type Boot =
   | { kind: "loading" }
@@ -26,7 +27,9 @@ export function App() {
   return (
     <SafeAreaProvider>
       <PrefsProvider>
-        <Root />
+        <ErrorBoundary>
+          <Root />
+        </ErrorBoundary>
       </PrefsProvider>
     </SafeAreaProvider>
   );

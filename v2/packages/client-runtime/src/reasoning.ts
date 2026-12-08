@@ -33,6 +33,14 @@ export function reasoningLevels(
 }
 
 /**
+ * The level a chat starts on: Medium for every agent whose model offers it. Without Medium the agent runs at its
+ * own default.
+ */
+export function startingReasoningLevel(levels: readonly string[]): string | undefined {
+  return levels.find((level) => level.toLowerCase() === "medium");
+}
+
+/**
  * What each agent calls it: Claude Code sets an effort level, Codex a reasoning level. Other agents read
  * as reasoning.
  */

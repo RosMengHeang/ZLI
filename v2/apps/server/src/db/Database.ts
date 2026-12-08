@@ -64,8 +64,9 @@ export class Database {
     this.raw = new DatabaseSync(options.path);
     try {
       // journal_size_limit shrinks the WAL file back after each checkpoint instead of keeping its largest size.
+      // synchronous = NORMAL is crash-safe in WAL mode and avoids an fsync per event; busy_timeout prevents transient lock errors.
       this.raw.exec(
-        `PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA journal_size_limit = ${WAL_SIZE_LIMIT_BYTES};`,
+        `PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16000; PRAGMA foreign_keys = ON; PRAGMA journal_size_limit = ${WAL_SIZE_LIMIT_BYTES};`,
       );
       this.raw.exec("CREATE TABLE IF NOT EXISTS schema_migrations (id TEXT PRIMARY KEY, applied_at TEXT NOT NULL)");
       this.applyMigrations();

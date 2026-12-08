@@ -108,7 +108,7 @@ import { type GuestMode, guestBranchName, guestModeHint, guestModeOf } from "./g
 import { liveStepLabel } from "./liveStatus.js";
 import { type PendingRequest, RequestPager } from "./RequestCard.js";
 import { RoomBar, RoomLive, type RoomPerson, RoomSpeaker } from "./RoomParts.js";
-import { fastFor, reasoningLevels } from "./reasoning.js";
+import { fastFor, reasoningLevels, startingReasoningLevel } from "./reasoning.js";
 import { loadReplaced, type ReplacedRange, replacedIndexes, replaceNote, saveReplaced } from "./replaced.js";
 import { mergeRoomTimeline, missedBy, roomBrief, roomGuests, roomHelpers, runningStep } from "./room.js";
 import { ShownVisual } from "./ShownVisual.js";
@@ -214,8 +214,8 @@ export function ChatView({
   const [chosenReasoning, setChosenReasoning] = useState<string>();
   const reasoning = reasoningLevels(models, model, thread.capabilities, discovery);
   // A level the new model does not take falls back to the default instead of failing the turn.
-  // A new chat starts on Low, the quickest level, when the model offers it; picking another level holds for the chat.
-  const startingReasoning = reasoning.levels.find((level) => level.toLowerCase() === "low");
+  // A new chat starts on Medium when the model offers it; picking another level holds for the chat.
+  const startingReasoning = startingReasoningLevel(reasoning.levels);
   // Fast holds for the chat while the picked model offers it; a model without it simply runs at standard speed.
   const [fastOn, setFastOn] = useState(false);
   const fastValue = fastFor(models, model);

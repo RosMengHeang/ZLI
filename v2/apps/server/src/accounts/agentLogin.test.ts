@@ -153,6 +153,24 @@ describe("readAgentLogin", () => {
     await writeFile(join(home, ".copilot", "config.json"), JSON.stringify({ logged_in_users: [{ login: "kim" }] }));
     expect(await readAgentLogin("copilot", { home, env: {} })).toEqual({ status: "signed-in", method: "subscription" });
 
+    expect(await readAgentLogin("devin", { home, env: {} })).toBeUndefined();
+    expect(await readAgentLogin("devin", { home, env: { WINDSURF_API_KEY: "k" } })).toEqual({
+      status: "signed-in",
+      method: "api-key",
+    });
+    const appData = join(home, "AppData", "Roaming");
+    await mkdir(join(appData, "devin"), { recursive: true });
+    await writeFile(join(appData, "devin", "credentials.toml"), "");
+    expect(await readAgentLogin("devin", { home, env: { APPDATA: appData } })).toEqual({
+      status: "signed-in",
+      method: "subscription",
+    });
+    // Without APPDATA set, the default Windows folder under home is still found.
+    expect(await readAgentLogin("devin", { home, env: {} })).toEqual({ status: "signed-in", method: "subscription" });
+    await mkdir(join(home, ".local", "share", "devin"), { recursive: true });
+    await writeFile(join(home, ".local", "share", "devin", "credentials.toml"), "");
+    expect(await readAgentLogin("devin", { home, env: {} })).toEqual({ status: "signed-in", method: "subscription" });
+
     // Encrypted storage moves Gemini's token to the keychain; the chosen sign-in stays in settings.json.
     await mkdir(join(home, ".gemini"), { recursive: true });
     expect(await readAgentLogin("gemini", { home, env: {} })).toBeUndefined();

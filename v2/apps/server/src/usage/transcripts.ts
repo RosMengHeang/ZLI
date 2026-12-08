@@ -1,6 +1,6 @@
 import { isBilledModel } from "./pricing.js";
 
-export type UsageProvider = "claude-code" | "codex";
+export type UsageProvider = "claude-code" | "codex" | "devin";
 
 /** One billed model request read from an agent's session log. */
 export type UsageEntry = {
@@ -274,4 +274,46 @@ export function parseCodexLine(line: string, state: CodexState): UsageEntry[] {
   if (!total && signature === state.lastSignature) return [];
   state.lastSignature = signature;
   return [codexEntry(state, last, at)];
+}
+
+/**
+ * A Devin CLI session transcript (ATIF JSON). Each agent step holds the model and token metrics for that
+ * request; `prompt_tokens` includes `cached_tokens` and `extra.cache_creation_input_tokens`.
+ */
+export function parseDevinTranscript(contents: string): UsageEntry[] {
+  const doc = parse(contents);
+  if (!doc || !Array.isArray(doc.steps)) return [];
+  const sessionId = text(doc.session_id);
+  const entries: UsageEntry[] = [];
+  for (const raw of doc.steps) {
+    const step = record(raw);
+    if (step?.source !== "agent") continue;
+    const at = timestamp(step.timestamp);
+    const model = text(step.model_name) ?? text(record(step.extra)?.generation_model);
+    const metrics = record(step.metrics);
+    if (at === undefined || !model || !isBilledModel(model) || !metrics) continue;
+    const promptTokens = count(metrics.prompt_tokens);
+    const output = count(metrics.completion_tokens);
+    if (promptTokens + output === 0) continue;
+    const cacheRead = count(metrics.cached_tokens);
+    const extra = record(metrics.extra);
+    const cacheWrite = count(extra?.cache_creation_input_tokens);
+    const cacheWrite1h = count(extra?.ephemeral_1h_input_tokens);
+    const stepId = typeof step.step_id === "number" ? String(step.step_id) : text(step.step_id);
+    const key = sessionId && stepId ? `devin:${sessionId}:${stepId}` : undefined;
+    entries.push({
+      provider: "devin",
+      at,
+      model,
+      input: Math.max(0, promptTokens - cacheRead - cacheWrite),
+      output,
+      cacheRead,
+      cacheWrite,
+      cacheWrite1h,
+      reasoning: 0,
+      fast: /-fast$/iu.test(model),
+      ...(key ? { key } : {}),
+    });
+  }
+  return entries;
 }

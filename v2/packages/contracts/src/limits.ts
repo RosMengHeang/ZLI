@@ -14,6 +14,7 @@ export const PLAN_LIMIT_PROVIDERS = [
   "droid",
   "kimi",
   "opencode",
+  "devin",
 ] as const;
 export type PlanLimitProvider = (typeof PLAN_LIMIT_PROVIDERS)[number];
 

@@ -43,6 +43,7 @@ import { LegacyImportReactor } from "./import/LegacyImportReactor.js";
 import { GitHubIssues } from "./issues/GitHubIssues.js";
 import { GitLabIssues } from "./issues/GitLabIssues.js";
 import { LinearIssues } from "./issues/LinearIssues.js";
+import { devinDataDir } from "./limits/devinLimits.js";
 import { type LimitTarget, mockLimitRead, PlanLimits } from "./limits/PlanLimits.js";
 import { planLimitReader } from "./limits/readers.js";
 import { AppsProxy } from "./mcp/AppsProxy.js";
@@ -58,6 +59,7 @@ import { Engine } from "./orchestration/Engine.js";
 import { PluginStore } from "./plugins/PluginStore.js";
 import { AgentSettingsStore } from "./providers/AgentSettingsStore.js";
 import { ChatTitler, claudeTitleWriter } from "./providers/ChatTitler.js";
+import { createDefaultCliProbe, findAntigravityCli } from "./providers/discoverCliProviders.js";
 import { ProviderReactor } from "./providers/ProviderReactor.js";
 import { ProviderService } from "./providers/ProviderService.js";
 import { ReasoningMemory } from "./providers/ReasoningMemory.js";
@@ -176,12 +178,9 @@ export async function startRuntime(options: {
   const log = (level: "info" | "warn", message: string, context: Record<string, unknown>) =>
     logger.record(level, message, {}, context);
   const agentFiles = new WorktreeAgentFiles({ statePath: join(dirname(databasePath), "worktree-files.json"), log });
-  await agentFiles.load();
-  // Leftovers from a run that did not shut down cleanly. Done before any agent starts or is restored.
-  await agentFiles.removeAll().catch(() => undefined);
   const mcpConfigDir = browserTool?.mcpConfigDir ?? join(dirname(databasePath), "mcp");
   const githubToken = process.env.GH_TOKEN?.trim() || process.env.GITHUB_TOKEN?.trim() || undefined;
-  // Loaded first: the MCP and skill stores read plugin parts as they load. The callbacks below run later.
+  // Loaded in wave 1: the MCP and skill stores read plugin parts in wave 2. The callbacks below run later.
   const plugins: PluginStore = new PluginStore({
     pluginsDir: join(dirname(databasePath), "plugins"),
     dataDir: join(dirname(databasePath), "plugin-data"),
@@ -200,23 +199,19 @@ export async function startRuntime(options: {
       servers: (): McpServerConfig[] => mcpServers.list().servers,
     },
   });
-  await plugins.load();
   // Logins to MCP servers are sealed with the keychain key. Bridges get an access token from the broker instead.
   sealSignIns(secrets);
   const signInBroker = new SignInBroker();
-  await signInBroker.start().catch(() => undefined);
   const signIns = new McpSignIns({
     dir: join(dirname(databasePath), "mcp-sign-in"),
     githubClientId: process.env.ZLI_GITHUB_CLIENT_ID?.trim() || GITHUB_OAUTH_CLIENT_ID,
   });
-  await signIns.load();
   // Agents reach Composio through a local stand-in that adds the key, so no agent ever holds the key.
   const appsProxy: AppsProxy = new AppsProxy({
     upstream: () => connectedApps.upstream(),
     // Anything that changes something in the person's apps waits for their answer on a card in the calling chat.
     decide: (call) => providerReactor.askAppAction(call),
   });
-  await appsProxy.start().catch(() => undefined);
   const connectedApps: ConnectedApps = new ConnectedApps({
     path: join(dirname(databasePath), "connected-apps.json"),
     proxy: appsProxy,
@@ -224,7 +219,20 @@ export async function startRuntime(options: {
     ...(keychainSlow ? { keychainSlow: true } : {}),
     ...(noKeychain ? { noKeychain: true } : {}),
   });
-  await connectedApps.load();
+  const agentSettings = new AgentSettingsStore(join(dirname(databasePath), "agent-settings.json"));
+  // The reasoning levels agents reported in earlier sessions, so a new chat offers them before its first message.
+  const reasoningMemory = new ReasoningMemory(join(dirname(databasePath), "reasoning-levels.json"));
+  // Wave 1: independent store loads, leftover file cleanup, and local HTTP brokers run concurrently.
+  await Promise.all([
+    agentFiles.load().then(() => agentFiles.removeAll().catch(() => undefined)),
+    plugins.load(),
+    signInBroker.start().catch(() => undefined),
+    signIns.load(),
+    appsProxy.start().catch(() => undefined),
+    connectedApps.load(),
+    agentSettings.load(),
+    reasoningMemory.load(),
+  ]);
   const mcpServers: McpServerStore = new McpServerStore({
     path: join(dirname(databasePath), "mcp-servers.json"),
     ...(secrets ? { box: secrets } : {}),
@@ -238,7 +246,6 @@ export async function startRuntime(options: {
       ? { connectTool: { command: browserTool.command, script: browserTool.connectScript } }
       : {}),
   });
-  await mcpServers.load();
   // Every ready worktree gets the skills, so agents in chat and in terminals both find them.
   const skillTargets = async (): Promise<SkillCopyTarget[]> => {
     const projection = await engine.projection();
@@ -271,7 +278,8 @@ export async function startRuntime(options: {
     extraSkills: () => plugins.skills(),
     sync: async (list, owned) => syncSkillCopies(list, owned, await skillTargets(), { log, rootOf: worktreeRootOf }),
   });
-  await skills.load();
+  // Wave 2: MCP servers and skills depend on wave 1 (plugins, sign-ins, connected apps, agentFiles).
+  await Promise.all([mcpServers.load(), skills.load()]);
   const accounts = new AccountStore({
     path: join(dirname(databasePath), "accounts.json"),
     dir: join(dirname(databasePath), "accounts"),
@@ -284,6 +292,7 @@ export async function startRuntime(options: {
         owned,
       ),
   });
+  // Wave 3: accounts sync MCP configs from the loaded MCP server store.
   await accounts.load();
   const resolveAccount = (provider: Parameters<AccountStore["resolve"]>[0], accountId?: string) =>
     accounts.resolve(provider, accountId);
@@ -312,11 +321,6 @@ export async function startRuntime(options: {
   };
   const writeWorktreeFile = (worktreePath: string, relPath: string, contents: string | undefined) =>
     agentFiles.writeFile(worktreePath, relPath, contents);
-  const agentSettings = new AgentSettingsStore(join(dirname(databasePath), "agent-settings.json"));
-  await agentSettings.load();
-  // The reasoning levels agents reported in earlier sessions, so a new chat offers them before its first message.
-  const reasoningMemory = new ReasoningMemory(join(dirname(databasePath), "reasoning-levels.json"));
-  await reasoningMemory.load();
   // Off unless the person picked a shorter history in Settings; then old log entries go once a day.
   const historyRetention = new HistoryRetention(
     engine,
@@ -372,9 +376,11 @@ export async function startRuntime(options: {
   const terminalActivityReactor = new TerminalActivityReactor(engine, terminalService);
   const linearIssues = new LinearIssues({ keyPath: join(dirname(databasePath), "linear-key.json") });
   const mockLimits = process.env.ZLI_TEST_PROVIDER === "mock";
+  const resolveAntigravity = async () => findAntigravityCli(createDefaultCliProbe());
   const readLimits = planLimitReader({
     home: userHome,
     resolveCli: resolveAgentCli,
+    resolveAntigravity,
     connectCodex: (command, codexHome) =>
       CodexAppServerClient.connect({ command, ...(codexHome ? { env: { CODEX_HOME: codexHome } } : {}) }),
   });
@@ -383,7 +389,9 @@ export async function startRuntime(options: {
     targets: async (): Promise<LimitTarget[]> => {
       const usual = await Promise.all(
         PLAN_LIMIT_PROVIDERS.map(async (provider) =>
-          mockLimits || (await resolveAgentCli(provider)) ? [{ provider, accountId: USUAL_LOGIN_ACCOUNT_ID }] : [],
+          mockLimits || (await resolveAgentCli(provider)) || (provider === "gemini" && (await resolveAntigravity()))
+            ? [{ provider, accountId: USUAL_LOGIN_ACCOUNT_ID }]
+            : [],
         ),
       );
       return [...usual.flat(), ...accounts.limitTargets()];
@@ -409,6 +417,7 @@ export async function startRuntime(options: {
         { provider: "claude-code", dir: join(claudeHome, "projects") },
         { provider: "codex", dir: join(codexHome, "sessions") },
         { provider: "codex", dir: join(codexHome, "archived_sessions") },
+        { provider: "devin", dir: join(devinDataDir(process.platform, process.env, userHome), "cli", "transcripts") },
         ...saved,
       ];
     },

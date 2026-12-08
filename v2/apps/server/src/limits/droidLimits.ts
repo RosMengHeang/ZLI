@@ -26,7 +26,7 @@ export type DroidLimitDeps = LimitReaderDeps & {
 };
 
 type Login = { token: string; fromLogin: boolean };
-/** `locked` when Droid saved a login whose key ZLI cannot reach, such as one in the Windows Credential Manager. */
+/** `locked` when Droid saved a login whose key ZLI cannot reach, such as a keyring that is not running. */
 type Saved = { token: string } | { locked: true } | undefined;
 
 /**

@@ -47,7 +47,6 @@ import {
   withPersonChips,
 } from "./composerTriggers.js";
 import { moveDraft, readDraft, writeDraft } from "./drafts.js";
-import { EffortSlider } from "./EffortSlider.js";
 import { FileBadge } from "./FileBadge.js";
 import "./composerChips.css";
 import {
@@ -59,7 +58,7 @@ import {
   textByteLength,
 } from "./pastedText.js";
 import { PermissionIcon, permissionOptionsFor, permissionText } from "./permissions.js";
-import { reasoningLabel, reasoningNoun } from "./reasoning.js";
+import { reasoningNoun } from "./reasoning.js";
 
 const NO_LEVELS: readonly string[] = [];
 const NO_AGENTS: readonly AgentChoice[] = [];
@@ -1101,20 +1100,20 @@ export function Composer({
               }
               onModelChange={onModelChange}
               onAgentChange={(next, nextModel, accountId) => onAgentChange?.(next, nextModel, accountId)}
+              thinking={
+                effortShown
+                  ? {
+                      noun,
+                      levels: reasoningLevels,
+                      defaultLevel: defaultReasoning,
+                      value: reasoningEffort,
+                      onChange: onReasoningEffortChange,
+                      fast,
+                      onFastChange,
+                    }
+                  : undefined
+              }
             />
-            {effortShown ? (
-              <EffortSlider
-                noun={noun}
-                levels={reasoningLevels}
-                defaultLevel={defaultReasoning}
-                value={reasoningEffort}
-                modelLabel={model ? (modelLabel ?? model) : (agentName ?? displayName)}
-                tooltip={`${noun}: ${reasoningEffort ? reasoningLabel(reasoningEffort) : "the model's own level"}. ${provider === "claude-code" ? "How hard Claude works on each answer." : "How long the model thinks before it answers."} Applies from your next message.`}
-                onChange={onReasoningEffortChange}
-                fast={fast}
-                onFastChange={onFastChange}
-              />
-            ) : null}
             {/* While a turn runs, Stop takes Send's place; Send comes back beside it once there is something to queue. */}
             {onStop ? (
               <StopButton

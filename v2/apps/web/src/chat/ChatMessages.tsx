@@ -1,5 +1,5 @@
 import type { ThreadMessageProjection } from "@zli-v2/contracts";
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { memo, type ReactNode, useEffect, useMemo, useState } from "react";
 
 import type { FileLinks } from "../files/FileIndex.js";
 import { useCopyFeedback } from "../review/links.js";
@@ -43,7 +43,7 @@ export function WorkingStatus({ label, live, since }: { label: string; live: boo
 const LONG_MESSAGE_LINES = 14;
 const LONG_MESSAGE_CHARS = 1_400;
 
-export function UserMessage({
+export const UserMessage = memo(function UserMessage({
   message,
   links,
   onEdit,
@@ -163,9 +163,9 @@ export function UserMessage({
       <AttachedContextTags attachments={attached.attachments} skills={attached.skills} />
     </article>
   );
-}
+});
 
-export function AssistantMessage({
+export const AssistantMessage = memo(function AssistantMessage({
   message,
   links,
   reply,
@@ -229,4 +229,4 @@ export function AssistantMessage({
       ) : null}
     </article>
   );
-}
+});

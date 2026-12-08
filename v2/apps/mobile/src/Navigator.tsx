@@ -49,9 +49,10 @@ export function Navigator({ onForget }: { onForget: (notice?: string) => Promise
     (threadId: string) =>
       setStack((current) => {
         const shown = current[current.length - 1];
-        return shown?.name === "agent" && shown.threadId === threadId
-          ? current
-          : [...current, { name: "agent", threadId }];
+        if (shown?.name === "agent" && shown.threadId === threadId) return current;
+        const existingIndex = current.findIndex((entry) => entry.name === "agent" && entry.threadId === threadId);
+        if (existingIndex >= 0) return current.slice(0, existingIndex + 1);
+        return [...current, { name: "agent", threadId }];
       }),
     [],
   );

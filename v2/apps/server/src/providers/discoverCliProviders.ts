@@ -289,6 +289,8 @@ export async function readCliModels(
       return parseGrokModels(
         await readCliOutput(command, ["models"], { timeoutMs: MODEL_TIMEOUT_MS, maxChars: MAX_MODEL_OUTPUT_CHARS }),
       );
+    case "devin":
+      return readDevinModels(command);
     default:
       return undefined;
   }
@@ -302,7 +304,7 @@ export function askCliJson<T>(
   command: string,
   args: readonly string[],
   input: readonly unknown[],
-  pick: (message: unknown) => T | undefined,
+  pick: (message: unknown, write: (message: unknown) => void) => T | undefined,
   options: { timeoutMs: number; cwd?: string },
 ): Promise<T | undefined> {
   return new Promise((resolve) => {
@@ -342,7 +344,7 @@ export function askCliJson<T>(
         newline = buffer.indexOf("\n");
         if (!line.startsWith("{")) continue;
         try {
-          const found = pick(JSON.parse(line));
+          const found = pick(JSON.parse(line), write);
           if (found !== undefined) {
             finish(found);
             return;
@@ -355,7 +357,8 @@ export function askCliJson<T>(
     child.once("error", () => finish(undefined));
     child.once("close", () => finish(undefined));
     child.stdin?.on("error", () => undefined);
-    for (const message of input) child.stdin?.write(`${JSON.stringify(message)}\n`);
+    const write = (message: unknown) => child.stdin?.write(`${JSON.stringify(message)}\n`);
+    for (const message of input) write(message);
   });
 }
 
@@ -432,6 +435,50 @@ async function readCodexModels(command: string): Promise<ProviderModelOption[] |
     },
     { timeoutMs: SESSION_MODEL_TIMEOUT_MS, cwd: homedir() },
   ).then((models) => models ?? undefined);
+}
+
+/**
+ * `devin models` lists every effort and speed variant (over a thousand rows, too many for the menu), while a
+ * chat sets its model through the ACP session's model option. So ask a session for that option: its values
+ * are the ids a chat can set. No turn runs.
+ */
+async function readDevinModels(command: string): Promise<ProviderModelOption[] | undefined> {
+  return askCliJson(
+    command,
+    ["acp"],
+    [{ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: 1, clientCapabilities: {} } }],
+    (message, write) => {
+      const reply = message as { id?: unknown; result?: unknown };
+      // Devin refuses session/new until initialize has answered.
+      if (reply.id === 1) {
+        if (!reply.result) return null;
+        write({ jsonrpc: "2.0", id: 2, method: "session/new", params: { cwd: homedir(), mcpServers: [] } });
+        return undefined;
+      }
+      if (reply.id !== 2) return undefined;
+      return parseAcpModelOption(reply.result) ?? null;
+    },
+    { timeoutMs: SESSION_MODEL_TIMEOUT_MS, cwd: homedir() },
+  ).then((models) => models ?? undefined);
+}
+
+/** The values of a session/new reply's "model" config option, with its current value as the default. */
+export function parseAcpModelOption(result: unknown): ProviderModelOption[] | undefined {
+  const options = (result as { configOptions?: unknown } | undefined)?.configOptions;
+  if (!Array.isArray(options)) return undefined;
+  const option = options.find(
+    (entry) => (entry as { category?: unknown })?.category === "model" || (entry as { id?: unknown })?.id === "model",
+  ) as { currentValue?: unknown; options?: unknown } | undefined;
+  if (!Array.isArray(option?.options)) return undefined;
+  const models: ProviderModelOption[] = [];
+  for (const entry of option.options as { value?: unknown; name?: unknown }[]) {
+    if (typeof entry?.value !== "string" || !LAUNCHABLE_MODEL_ID.test(entry.value)) continue;
+    const before = models.length;
+    pushModel(models, entry.value, typeof entry.name === "string" ? entry.name : entry.value);
+    const added = models.length > before ? models[before] : undefined;
+    if (added && entry.value === option.currentValue) added.isDefault = true;
+  }
+  return models.length > 0 ? models : undefined;
 }
 
 type CodexModelInfo = {
@@ -752,6 +799,27 @@ async function readFoundModels(
   }
 }
 
+/**
+ * Antigravity CLI, which replaced Gemini CLI for Google sign-ins. Its installer puts agy in
+ * ~/.gemini/bin, often without adding it to PATH.
+ */
+export function findAntigravityCli(probe: CliProbe): string | undefined {
+  const api = probe.platform === "win32" ? win32 : posix;
+  const names = commandFileNames("agy", probe.platform);
+  const dirs = [
+    ...probe.pathEntries,
+    ...(probe.homeDir ? [api.join(probe.homeDir, ".gemini", "bin"), api.join(probe.homeDir, ".local", "bin")] : []),
+    ...(probe.platform === "win32" ? [] : ["/usr/local/bin", "/opt/homebrew/bin"]),
+  ];
+  for (const dir of dirs) {
+    for (const name of names) {
+      const candidate = api.join(dir, name);
+      if (exists(probe, candidate)) return candidate;
+    }
+  }
+  return undefined;
+}
+
 function firstExisting(spec: ListedSpec, probe: CliProbe): string | undefined {
   for (const candidate of candidatePaths(spec, probe)) {
     if (isStandIn(spec, candidate)) continue;
@@ -805,6 +873,9 @@ function installDirs(spec: ListedSpec, probe: CliProbe, api: typeof posix | type
   }
   if (probe.platform === "win32" && probe.localAppData && spec.provider === "cursor-agent") {
     dirs.push(api.join(probe.localAppData, "cursor-agent"));
+  }
+  if (probe.platform === "win32" && probe.localAppData && spec.provider === "devin") {
+    dirs.push(api.join(probe.localAppData, "devin", "cli", "bin"));
   }
   if (probe.platform === "win32" && probe.appData && PACKAGE_MANAGER_CLIS.has(spec.provider)) {
     dirs.push(api.join(probe.appData, "npm"));

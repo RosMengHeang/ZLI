@@ -378,7 +378,7 @@ describe("AppShell", () => {
     });
     await vi.waitFor(() => expect(popOut).toHaveBeenCalledWith(device.deviceId));
     expect(popOut).toHaveBeenCalledTimes(1);
-    expect(container.textContent).toContain("Pixel_8 is open in its own window.");
+    await vi.waitFor(() => expect(container.textContent).toContain("Pixel_8 is open in its own window."));
   });
 
   it("starts a new agent CLI in a terminal tile in the chosen worktree", async () => {
@@ -943,7 +943,8 @@ describe("Add project", () => {
   });
 });
 
-describe("Settings", () => {
+// Each test renders the whole shell and lazy-loads the dialog, which can pass the default 5s on macOS CI.
+describe("Settings", { timeout: 20_000 }, () => {
   const setValue = async (element: HTMLInputElement, value: string) => {
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(element, value);
@@ -975,14 +976,33 @@ describe("Settings", () => {
     await act(async () => {
       button(container, "Settings")?.click();
     });
-    const settings = dialog("Settings");
-    if (!settings) throw new Error("Settings did not open.");
+    const settings = await vi.waitFor(
+      () => {
+        const found = dialog("Settings");
+        if (!found || found.querySelectorAll('[role="tab"]').length === 0) {
+          throw new Error("Settings did not open.");
+        }
+        return found;
+      },
+      { timeout: 5000 },
+    );
     if (tab) {
       await act(async () => {
         [...settings.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
           .find((entry) => entry.textContent === tab)
           ?.click();
       });
+      // The dialog is lazy-loaded, so slow runners (Windows CI) can take over a second to commit the tab change.
+      await vi.waitFor(
+        () =>
+          expect(
+            [...(dialog("Settings")?.querySelectorAll<HTMLButtonElement>('[role="tab"]') ?? [])]
+              .find((entry) => entry.textContent === tab)
+              ?.getAttribute("aria-selected"),
+          ).toBe("true"),
+        { timeout: 5000 },
+      );
+      return dialog("Settings") ?? settings;
     }
     return settings;
   };
@@ -1334,7 +1354,11 @@ describe("Updates", () => {
     await act(async () => {
       button(container, "Settings")?.click();
     });
-    const settings = dialog("Settings");
+    const settings = await vi.waitFor(() => {
+      const found = dialog("Settings");
+      if (!found) throw new Error("Settings did not open.");
+      return found;
+    });
     await act(async () => {
       [...(settings?.querySelectorAll<HTMLButtonElement>('[role="tab"]') ?? [])]
         .find((entry) => entry.textContent === "Updates")
@@ -1396,7 +1420,7 @@ describe("Welcome setup", () => {
   it("opens on a fresh install, steps through the views, and stays away once skipped", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const container = await render(makeBridge({ ...fresh, providers: discovered.providers }));
-    expect(welcome()?.textContent).toContain("Welcome to ZLI");
+    await vi.waitFor(() => expect(welcome()?.textContent).toContain("Welcome to ZLI"));
     await act(async () => {
       vi.advanceTimersByTime(6_000);
     });

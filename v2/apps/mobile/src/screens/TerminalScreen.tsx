@@ -42,6 +42,7 @@ export function TerminalScreen({ terminalId, threadId }: { terminalId: string; t
   const [error, setError] = useState<string>();
   const [focused, setFocused] = useState(false);
   const scroll = useRef<ScrollViewInstance>(null);
+  const stickToBottom = useRef(true);
   const { stopShell } = useListActions(setError);
 
   useEffect(() => {
@@ -121,7 +122,14 @@ export function TerminalScreen({ terminalId, threadId }: { terminalId: string; t
         ref={scroll}
         style={[local.output, { backgroundColor: palette.surface }]}
         contentContainerStyle={local.outputContent}
-        onContentSizeChange={() => scroll.current?.scrollToEnd({ animated: false })}
+        scrollEventThrottle={100}
+        onScroll={(event) => {
+          const { contentOffset, layoutMeasurement, contentSize } = event.nativeEvent;
+          stickToBottom.current = contentOffset.y + layoutMeasurement.height >= contentSize.height - 24;
+        }}
+        onContentSizeChange={() => {
+          if (stickToBottom.current) scroll.current?.scrollToEnd({ animated: false });
+        }}
       >
         {!output.loaded ? (
           <Text style={[local.meta, { color: palette.muted }]}>Loading output…</Text>
