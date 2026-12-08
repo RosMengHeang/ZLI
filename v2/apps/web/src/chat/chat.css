@@ -248,16 +248,10 @@ button.step-row:hover .step-file { background: var(--zli-active); }
 .composer-footer .picker-trigger[aria-expanded="true"] .picker-chevron { transform: rotate(180deg); }
 .composer-footer .composer-model { flex: 0 1 auto; }
 .composer-model .picker-trigger-label { max-width: 180px; }
-.composer-reasoning .picker-trigger-label { max-width: 90px; }
 /* An unset model or level reads as secondary, so a choice the person made stands out from the agent's own. */
 .composer-footer .picker-trigger.is-default:not(:hover, [aria-expanded="true"]) .picker-trigger-label { color: var(--zli-dim); }
 .composer-footer .picker-trigger.is-default :is(.model-mark-generic, .provider-mark) { color: var(--zli-dim); }
-/* The meter's unlit bars stay visible, so the level reads against the whole scale. */
-.reasoning-meter-off { fill: var(--zli-disabled); }
 .composer-permission { margin-left: var(--zli-space-1); }
-/* Model and effort read as one setting on the right: the model in full, its effort quieter beside it. */
-.composer-footer .composer-reasoning { margin-left: -4px; }
-.composer-footer .composer-reasoning:not(:hover, [aria-expanded="true"]) .picker-trigger-label { color: var(--zli-dim); }
 .composer-footer .send-split { margin-left: var(--zli-space-1); }
 .composer-badge { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 5px; height: var(--zli-control-md); margin-left: var(--zli-space-1); padding: 0 var(--zli-space-2) 0 7px; color: var(--zli-muted); cursor: default; font-size: var(--zli-text-sm); white-space: nowrap; }
 .composer-badge > svg { color: var(--zli-muted); }
@@ -309,7 +303,7 @@ svg.permission-icon.is-full-access, .composer-footer .picker-trigger > svg.permi
 }
 /* A narrow tile keeps every control and drops words instead: the level names first, then the model name. */
 @container tile (max-width: 560px) {
-  .composer-reasoning .picker-trigger-label { display: none; }
+  .composer-model-level { display: none; }
   .composer-model .picker-trigger-label { max-width: 140px; }
 }
 @container tile (max-width: 460px) {
@@ -353,20 +347,6 @@ svg.permission-icon.is-full-access, .composer-footer .picker-trigger > svg.permi
 /* Full access lets the agent act without asking, so its whole chip, not just the lock, reads amber. */
 .composer-footer .composer-permission.is-full-access .picker-trigger-label, .composer-badge.is-full-access .composer-badge-label { color: var(--zli-amber); }
 
-/* ---------- Effort slider ---------- */
-/* The level is the headline and the model it applies to sits under it. One thick pill runs from least to most
-   thinking; the blue fill ends under the knob, and the knob carries the same rising bars as the chip in the
-   message box, so the two read as one control. Each level's name sits under its stop and can be clicked. */
-/* Effort: a popup with the reasoning knob (ReasoningKnob) under a one-line header. */
-.effort-popup { position: fixed; z-index: calc(var(--zli-z-dialog) + 1); width: 280px; padding: 12px 12px 14px; border: 1px solid color-mix(in srgb, var(--zli-border-strong) 70%, transparent); border-radius: var(--zli-radius-xl); background: var(--zli-overlay); box-shadow: var(--zli-highlight), var(--zli-shadow-pop); color: var(--zli-text); transform-origin: bottom right; animation: picker-in var(--zli-duration-base) var(--zli-ease) both; user-select: none; }
-.effort-popup[data-side="bottom"] { transform-origin: top right; }
-.effort-head { display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 2px; }
-.effort-noun { color: var(--zli-text); font-size: var(--zli-text-sm); font-weight: 500; }
-.effort-reset { display: grid; width: 22px; height: 22px; flex: 0 0 auto; place-items: center; padding: 0; border: 0; border-radius: var(--zli-radius-pill); background: transparent; color: var(--zli-muted); cursor: default; animation: zli-fade-in var(--zli-duration-fast) var(--zli-ease) both; }
-.effort-reset:hover { background: var(--zli-hover); color: var(--zli-text); }
-.effort-reset:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: 1px; }
-.effort-hint { margin: 10px 2px 0; color: var(--zli-dim); font-size: var(--zli-text-xs); line-height: 1.45; }
-@media (prefers-reduced-motion: reduce) { .effort-popup, .effort-reset { animation: none; transition: none; } }
 
 /* ---------- Conversation ---------- */
 .chat-stage { position: relative; display: flex; min-height: 0; flex: 1; flex-direction: column; }
@@ -769,12 +749,10 @@ span.room-person-chip { color: var(--zli-muted); }
 /* ---------- Model menu ---------- */
 /* The agents are a row of marks along the top that the wheel scrolls through; the one under the pointer or
    the keys shows its models below. Its name and plan are in the mark's tooltip. One line per model. */
-.agent-model-menu { width: 260px; padding: 4px; }
-.agent-model-menu.is-split { overflow: hidden; }
-.agent-model-top { display: flex; flex: 0 0 44px; align-items: center; gap: 6px; margin: -4px -4px 4px; padding: 0 2px; border-bottom: 1px solid var(--zli-border); }
-/* The marks scroll sideways under the wheel when there are many; no scrollbar, a soft fade at the edges. */
-.agent-model-agents { display: flex; min-width: 0; flex: 1 1 auto; gap: 2px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; -webkit-mask-image: linear-gradient(90deg, transparent, #000 8px, #000 calc(100% - 8px), transparent); mask-image: linear-gradient(90deg, transparent, #000 8px, #000 calc(100% - 8px), transparent); padding: 0 6px; }
-.agent-model-agents::-webkit-scrollbar { display: none; }
+/* The picker: agents in a rail on the left, the browsed agent's models in the middle, thinking on the right. */
+/* Two classes, so the base .picker-menu column layout and 340px cap lose whichever stylesheet loads last. */
+.picker-menu.agent-model-menu { flex-direction: row; gap: 4px; width: auto; max-width: calc(100vw - 16px); overflow: hidden; }
+.agent-model-agents { display: flex; flex: 0 0 auto; flex-direction: column; gap: 1px; min-height: 0; padding-right: 4px; overflow-y: auto; overscroll-behavior-y: contain; scrollbar-width: none; border-right: 1px solid var(--zli-border); }
 .agent-model-agent { position: relative; display: grid; flex: 0 0 auto; width: 30px; height: 30px; place-items: center; padding: 0; border: 0; border-radius: var(--zli-radius-md); background: transparent; color: var(--zli-muted); cursor: default; opacity: .55; transition: opacity var(--zli-duration-fast) var(--zli-ease), background-color var(--zli-duration-fast) var(--zli-ease); }
 .agent-model-agent:hover, .agent-model-agent:focus-visible { opacity: 1; }
 .agent-model-agent:focus { outline: none; }
@@ -784,10 +762,6 @@ span.room-person-chip { color: var(--zli-muted); }
   background: var(--zli-surface); box-shadow: 0 0 0 1.5px var(--zli-surface), inset 0 0 0 1px var(--zli-border-strong);
   color: var(--zli-text); font-size: 8px; font-weight: 600; line-height: 12px; text-align: center;
 }
-/* Arrows at the ends of the row when there are more marks than fit; the wheel scrolls it too. */
-.agent-model-scroll { display: grid; flex: 0 0 auto; width: 18px; height: 30px; place-items: center; padding: 0; border: 0; border-radius: var(--zli-radius-sm); background: transparent; color: var(--zli-dim); cursor: default; }
-.agent-model-scroll:hover { background: var(--zli-hover); color: var(--zli-text); }
-.agent-model-scroll.is-left svg { transform: rotate(180deg); }
 /* A pinned agent wears a small pin at the top left of its mark. */
 .agent-model-pinned {
   position: absolute; left: 1px; top: 1px; display: grid; width: 11px; height: 11px; place-items: center; border-radius: 50%;
@@ -813,24 +787,6 @@ span.room-person-chip { color: var(--zli-muted); }
 .agent-model-models .picker-option-label { overflow: hidden; min-width: 0; flex: 1; text-overflow: ellipsis; white-space: nowrap; }
 .agent-model-check { display: inline-grid; flex: 0 0 auto; place-items: center; color: var(--zli-muted); }
 
-/* The effort chip's dial: a grey arc, filled in the text colour up to the level, with a needle on it. */
-.effort-dial { overflow: visible; }
-.effort-dial :is(path, line) { fill: none; stroke-linecap: round; }
-.effort-dial-track { stroke: var(--zli-border-strong); stroke-width: 1.6; }
-.effort-dial-value { stroke: currentColor; stroke-width: 1.6; transition: stroke-dasharray var(--zli-duration-base) var(--zli-ease); }
-.effort-dial-needle { stroke: currentColor; stroke-width: 1.3; transform: rotate(calc(var(--dial) * 240deg)); transform-origin: 7px 8px; transition: transform var(--zli-duration-base) var(--zli-ease-spring); }
-/* The chip's level name and the hint under the track change with a short blur-in, like the track's label. */
-.effort-chip-label, .effort-hint { animation: effort-swap var(--zli-duration-base) var(--zli-ease); }
-@keyframes effort-swap { from { filter: blur(2px); opacity: .3; transform: translateY(2px); } }
-.effort-chip-fast { color: var(--zli-amber); }
-.effort-chip-fast path { fill: currentColor; }
-.effort-spacer { flex: 1; }
-/* Fast, as a small pill in the effort header: grey when off, amber with a filled bolt when on (it costs more). */
-.effort-fast { display: inline-flex; height: 24px; align-items: center; gap: 5px; padding: 0 9px; border: 0; border-radius: var(--zli-radius-pill); background: transparent; color: var(--zli-muted); cursor: default; font: inherit; font-size: var(--zli-text-xs); transition: color var(--zli-duration-fast) var(--zli-ease), background-color var(--zli-duration-fast) var(--zli-ease); }
-.effort-fast:hover { background: var(--zli-hover); color: var(--zli-text); }
-.effort-fast:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: 1px; }
-.effort-fast.is-on { background: color-mix(in srgb, var(--zli-amber) 14%, transparent); color: var(--zli-amber); }
-.effort-fast.is-on > svg path { fill: currentColor; }
 
 /* Fast: a small switch beside effort, shown only for a model that has a faster mode. */
 .composer-fast { display: inline-flex; height: 28px; align-items: center; gap: 4px; padding: 0 8px; border: 0; border-radius: var(--zli-radius-pill); background: transparent; color: var(--zli-dim); cursor: default; font: inherit; font-size: var(--zli-text-xs); transition: background-color var(--zli-duration-fast) var(--zli-ease), color var(--zli-duration-fast) var(--zli-ease); }
@@ -838,7 +794,6 @@ span.room-person-chip { color: var(--zli-muted); }
 .composer-fast:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: 1px; }
 .composer-fast.is-on { background: color-mix(in srgb, var(--zli-amber) 14%, transparent); color: var(--zli-amber); }
 .composer-fast.is-on svg path { fill: currentColor; }
-@media (prefers-reduced-motion: reduce) { .effort-dial-value, .effort-dial-needle { transition: none; } .effort-chip-label, .effort-hint { animation: none; } }
 
 
 /* Long step output folds to its ends; the copy button shows on hover. */
@@ -1071,11 +1026,6 @@ button.thought-row:hover .thought-label { color: var(--zli-muted); }
 .chat-jump { bottom: calc(var(--dock-h, 0px) + var(--zli-space-3)); }
 .turn-rail { top: calc((100% - var(--dock-h, 0px)) / 2); }
 
-/* The effort chip: the level's name, then four signal bars lit up to it. */
-.effort-bars { flex: 0 0 auto; }
-.effort-bar { fill: var(--zli-disabled); transition: fill var(--zli-duration-fast) var(--zli-ease); }
-.effort-bar.is-lit { fill: currentColor; }
-.composer-reasoning { gap: 6px; }
 
 /* ---------- Calm chat ---------- */
 /*
@@ -1111,9 +1061,6 @@ button.thought-row:hover .thought-label { color: var(--zli-muted); }
 .composer-model-dot { flex: 0 0 auto; color: var(--zli-dim); }
 .composer-model-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer-model:not(.is-default) .composer-model-agent { color: var(--zli-text); }
-/* Effort reads as a value, not a menu: its name and dial, no chevron. */
-.composer-footer .composer-reasoning { margin-left: 0; }
-.composer-footer .composer-reasoning .picker-chevron { display: none; }
 
 /* Send: a small rounded square in the text color. Grey until there is something to send. */
 .send-button { width: 30px; height: 30px; margin-left: 4px; border-radius: 10px; background: var(--zli-text); box-shadow: none; color: var(--zli-surface); }
@@ -1344,7 +1291,7 @@ button.chat-context-tag:hover, button.chat-context-tag[aria-expanded="true"] { b
 .best-of-counts { border-radius: 8px; background: var(--zli-hover); }
 .best-of-count[aria-pressed="true"] { background: var(--zli-card); box-shadow: var(--zli-shadow-block); }
 .best-of-run-label { font-family: var(--zli-mono); font-size: 11px; }
-.effort-popup, .context-popup, .cite-card, .turn-rail-card {
+.context-popup, .cite-card, .turn-rail-card {
   border: 0; border-radius: 12px; background: var(--zli-glass-strong); box-shadow: var(--zli-shadow-float), inset 0 1px 0 var(--zli-glass-edge);
   -webkit-backdrop-filter: blur(var(--zli-blur)) saturate(1.4); backdrop-filter: blur(var(--zli-blur)) saturate(1.4);
 }
@@ -1374,10 +1321,7 @@ button.chat-context-tag:hover, button.chat-context-tag[aria-expanded="true"] { b
 .composer-model .picker-chevron { margin-left: -2px; }
 .composer-model:not(:has(.picker-trigger-label)) { padding-right: 6px; }
 
-.agent-model-menu { width: 272px; padding: 4px; border-radius: 14px; }
-/* The agents: a pill track, the one being browsed a white chip. */
-.agent-model-top { flex-basis: 46px; margin: 0 0 4px; padding: 4px; border-bottom: 0; border-radius: 11px; background: var(--zli-raised); box-shadow: inset 0 0 0 1px var(--zli-border); }
-.agent-model-agents { padding: 0 2px; -webkit-mask-image: none; mask-image: none; }
+.agent-model-menu { padding: 4px; border-radius: 14px; }
 .agent-model-agent { width: 32px; height: 32px; border-radius: 9px; opacity: .6; }
 .agent-model-agent[aria-selected="true"] { background: var(--zli-card); box-shadow: var(--zli-shadow-block); opacity: 1; }
 .agent-model-head { min-height: 28px; padding: 2px 6px 2px 10px; font-size: 11px; font-weight: 500; }
@@ -1389,6 +1333,31 @@ button.chat-context-tag:hover, button.chat-context-tag[aria-expanded="true"] { b
 .agent-model-models .picker-option-icon { display: inline-grid; width: 20px; height: 20px; place-items: center; border-radius: 50%; background: var(--zli-hover); }
 .agent-model-check { color: var(--zli-working); }
 .agent-model-models .picker-option.is-last-pinned { box-shadow: 0 5px 0 -4px var(--zli-border); }
+
+/* The middle column: search, the agent's name, its models. Sized so the menu keeps its width across agents. */
+.agent-model-column { width: 248px; flex: 1 1 248px; }
+.agent-model-search { margin-bottom: 4px; }
+.agent-model-empty { margin: 0; padding: 8px 10px; color: var(--zli-dim); font-size: var(--zli-text-xs); }
+/* Thinking: the chat's own model's levels, set apart from the models by a rule, Fast under them. */
+.agent-model-thinking { display: flex; width: 156px; flex: 0 0 auto; flex-direction: column; min-height: 0; padding-left: 4px; border-left: 1px solid var(--zli-border); }
+.agent-model-thinking:first-child { padding-left: 0; border-left: 0; }
+.agent-model-thinking-model { min-width: 0; max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
+.agent-model-levels { display: flex; min-height: 0; flex: 1 1 auto; flex-direction: column; gap: 1px; overflow: auto; }
+.agent-model-levels .picker-option { height: 32px; flex: 0 0 auto; align-items: center; gap: 8px; padding: 0 10px; border-radius: 9px; color: var(--zli-muted); }
+.agent-model-levels .picker-option:hover, .agent-model-levels .picker-option:focus { background: var(--zli-hover); color: var(--zli-text); }
+.agent-model-levels .picker-option[aria-selected="true"] { background: var(--zli-card); box-shadow: var(--zli-shadow-block); color: var(--zli-text); font-weight: 500; }
+.agent-model-levels .picker-option[aria-selected="true"]::before { display: none; }
+.agent-model-levels .picker-option-label { min-width: 0; flex: 1; }
+.agent-model-level-default { color: var(--zli-dim); font-size: 11px; font-weight: 400; }
+/* Fast costs more, so it shows amber with a filled bolt while on. */
+.agent-model-fast { display: flex; height: 32px; flex: 0 0 auto; align-items: center; gap: 6px; margin-top: 5px; padding: 0 10px; border: 0; border-radius: 9px; background: transparent; color: var(--zli-muted); cursor: default; font: inherit; font-size: var(--zli-text-sm); }
+.agent-model-fast:hover { background: var(--zli-hover); color: var(--zli-text); }
+.agent-model-fast:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: 1px; }
+.agent-model-fast.is-on { background: color-mix(in srgb, var(--zli-amber) 14%, transparent); color: var(--zli-amber); }
+.agent-model-fast.is-on svg path, .composer-model-fast path { fill: currentColor; }
+/* The trigger names the level after the model, quieter, so model and thinking read as one setting. */
+.composer-model-level { color: var(--zli-dim); white-space: nowrap; }
+.composer-model-fast { flex: 0 0 auto; color: var(--zli-amber); }
 
 /* A message sent while the agent worked: tagged above, tinted with the accent. */
 .chat-message-user.is-steered { margin-top: 22px; background: var(--zli-accent-soft); box-shadow: inset 0 0 0 1px var(--zli-accent-line); }

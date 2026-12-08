@@ -1249,7 +1249,8 @@ describe("ChatView", () => {
     } as ThreadProjection;
     const shown = async (projection: RuntimeProjection) => {
       const { container } = await render(projection);
-      return container.querySelector('[aria-label^="Reasoning: "]')?.getAttribute("aria-label");
+      const label = container.querySelector(".composer-model")?.getAttribute("aria-label");
+      return label?.slice(label.indexOf("Reasoning: "));
     };
     // Sent: the thread holds the level.
     expect(await shown(projectionWith({ threads: [{ ...idle, reasoningEffort: "high" }] }))).toBe("Reasoning: High");

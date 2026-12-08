@@ -152,4 +152,141 @@ describe("AgentModelPicker", () => {
     expect(models().slice(0, 2)).toEqual(["Heavy", expect.any(String)]);
     expect(DEFAULT_SETTINGS.pinnedModels).toEqual([]);
   });
+
+  it("filters the browsed agent's models by the search box", () => {
+    open();
+    act(() => agentRow("Claude Code")?.focus());
+    const search = document.querySelector<HTMLInputElement>('input[aria-label="Search models"]');
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    act(() => {
+      setter?.call(search, "zzz");
+      search?.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(document.querySelectorAll('.agent-model-models [role="option"]')).toHaveLength(0);
+    expect(document.querySelector(".agent-model-empty")?.textContent).toContain("zzz");
+    act(() => {
+      setter?.call(search, "op");
+      search?.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const rows = [...document.querySelectorAll<HTMLElement>('.agent-model-models [role="option"]')];
+    expect(rows.map((row) => row.dataset.label)).toEqual(["Opus"]);
+  });
+
+  it("picks the thinking level beside the models, sending the default as no level", () => {
+    const onChange = vi.fn();
+    const host = document.createElement("div");
+    document.body.append(host);
+    act(() =>
+      createRoot(host).render(
+        <AgentModelPicker
+          provider="codex"
+          agentName="Codex"
+          models={[{ id: "gpt-5", label: "GPT-5" }]}
+          model="gpt-5"
+          others={[]}
+          locked={false}
+          tooltip="Pick"
+          onModelChange={() => undefined}
+          onAgentChange={() => undefined}
+          thinking={{
+            noun: "Reasoning",
+            levels: ["low", "medium", "high"],
+            defaultLevel: "medium",
+            value: "high",
+            onChange,
+          }}
+        />,
+      ),
+    );
+    const trigger = host.querySelector<HTMLButtonElement>(".composer-model");
+    expect(trigger?.getAttribute("aria-label")).toBe("Model: GPT-5, Reasoning: High");
+    act(() => trigger?.click());
+    const level = (name: string) =>
+      [...document.querySelectorAll<HTMLButtonElement>('.agent-model-levels [role="option"]')].find(
+        (row) => row.dataset.label === name,
+      );
+    expect(level("High")?.getAttribute("aria-selected")).toBe("true");
+    act(() => level("Low")?.click());
+    expect(onChange).toHaveBeenLastCalledWith("low");
+    act(() => level("Medium")?.click());
+    expect(onChange).toHaveBeenLastCalledWith(undefined);
+    // Picking a level leaves the menu open, so a model can be picked next.
+    expect(document.querySelector(".agent-model-menu")).not.toBeNull();
+  });
+
+  it("keeps the chosen model when Enter is pressed with nothing typed, and sends typed letters to the search", () => {
+    const onModelChange = vi.fn();
+    const host = document.createElement("div");
+    document.body.append(host);
+    act(() =>
+      createRoot(host).render(
+        <AgentModelPicker
+          provider="codex"
+          agentName="Codex"
+          models={[
+            { id: "gpt-5", label: "GPT-5" },
+            { id: "gpt-5-mini", label: "GPT-5 mini" },
+          ]}
+          model="gpt-5-mini"
+          others={OTHERS}
+          locked={false}
+          tooltip="Pick"
+          onModelChange={onModelChange}
+          onAgentChange={() => undefined}
+        />,
+      ),
+    );
+    act(() => host.querySelector<HTMLButtonElement>(".composer-model")?.click());
+    const search = document.querySelector<HTMLInputElement>('input[aria-label="Search models"]');
+    const row = document.querySelector<HTMLElement>('.agent-model-models [role="option"]');
+    act(() => row?.focus());
+    act(() => {
+      row?.dispatchEvent(new KeyboardEvent("keydown", { key: "m", bubbles: true }));
+    });
+    expect(search?.value).toBe("m");
+    expect(document.activeElement).toBe(search);
+    act(() => {
+      search?.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", bubbles: true }));
+    });
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    act(() => {
+      setter?.call(search, "");
+      search?.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    act(() => {
+      search?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(onModelChange).not.toHaveBeenCalled();
+    expect(document.querySelector(".agent-model-menu")).toBeNull();
+  });
+
+  it("still opens to the thinking levels when the session keeps its model", () => {
+    const onChange = vi.fn();
+    const host = document.createElement("div");
+    document.body.append(host);
+    act(() =>
+      createRoot(host).render(
+        <AgentModelPicker
+          provider="droid"
+          agentName="Droid"
+          models={[{ id: "m", label: "M" }]}
+          model="m"
+          others={OTHERS}
+          locked
+          tooltip="Pick"
+          onModelChange={() => undefined}
+          onAgentChange={() => undefined}
+          thinking={{ noun: "Reasoning", levels: ["low", "high"], defaultLevel: "low", value: undefined, onChange }}
+        />,
+      ),
+    );
+    act(() => host.querySelector<HTMLButtonElement>(".composer-model")?.click());
+    expect(document.querySelector(".agent-model-models")).toBeNull();
+    expect(document.querySelector(".agent-model-agents")).toBeNull();
+    const high = [...document.querySelectorAll<HTMLButtonElement>('.agent-model-levels [role="option"]')].find(
+      (row) => row.dataset.label === "High",
+    );
+    act(() => high?.click());
+    expect(onChange).toHaveBeenCalledWith("high");
+  });
 });
