@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 import type { AgentLogin, ListedProviderKind } from "@zli-v2/contracts";
 
-import { CONFIG_DIR_ENV, grokAuthEntries } from "./accountEnv.js";
+import { CONFIG_DIR_ENV, grokAuthEntries, hasDroidLogin } from "./accountEnv.js";
 
 export type LoginContext = { home: string; env: NodeJS.ProcessEnv };
 
@@ -130,11 +130,14 @@ async function devinLogin(context: LoginContext): Promise<AgentLogin | undefined
   return undefined;
 }
 
-/** Droid keeps its login in an encrypted keyring file in ~/.factory, or takes a key from FACTORY_API_KEY. */
+/**
+ * Droid keeps its login in an encrypted keyring file in ~/.factory (under FACTORY_HOME_OVERRIDE when set), or
+ * takes a key from FACTORY_API_KEY.
+ */
 async function droidLogin(context: LoginContext): Promise<AgentLogin> {
-  const dir = join(context.home, ".factory");
-  const names = await readdir(dir).catch(() => [] as string[]);
-  if (names.some((name) => /^auth(\.|$)/u.test(name))) return { status: "signed-in", method: "subscription" };
+  if (await hasDroidLogin(configDir("droid", context, context.home))) {
+    return { status: "signed-in", method: "subscription" };
+  }
   if (context.env.FACTORY_API_KEY?.trim()) return { status: "signed-in", method: "api-key" };
   return { status: "signed-out" };
 }

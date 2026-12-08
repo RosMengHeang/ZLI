@@ -38,16 +38,21 @@ export function planLimitReader(options: {
         });
       case "cursor-agent":
         return readCursorLimits(target.configDir, deps);
-      case "droid":
+      case "droid": {
+        // A saved account's folder stands in for the home folder Droid keeps .factory in.
+        const home = target.configDir ?? deps.home;
+        const env = target.configDir ? { ...process.env, FACTORY_HOME_OVERRIDE: target.configDir } : undefined;
         return readDroidLimits({
           ...deps,
+          home,
           secretStore: (service, account) => keyringSecret(deps, service, account),
           // Droid's own auth check renews an expired sign-in through Droid, which saves the new tokens.
           refreshLogin: async () => {
             const command = await options.resolveCli("droid");
-            if (command) await runCli(command, ["doctor", "--auth", "--json"]);
+            if (command) await runCli(command, ["doctor", "--auth", "--json"], env);
           },
         });
+      }
       case "kimi":
         return readKimiLimits(target.configDir, deps);
       case "opencode":
