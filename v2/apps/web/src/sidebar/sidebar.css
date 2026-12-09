@@ -141,6 +141,20 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .worktree-status.is-attention { color: var(--zli-amber); }
 .worktree-status.is-danger { color: var(--zli-red); }
 
+/* Settled: finished chats, one row pinned above the foot. Open, its list sits under the row, five rows tall, then scrolls. */
+.sidebar-settled { display: flex; flex: 0 0 auto; flex-direction: column; padding: var(--zli-space-1) var(--zli-space-2); }
+.sidebar-settled-list { max-height: calc(32px * 5); margin: 2px 0 0; overflow-y: auto; overscroll-behavior: contain; }
+.session-row.is-settled { padding-left: var(--zli-space-2-5); }
+.settled-project { max-width: 45%; overflow: hidden; color: var(--zli-dim); font-size: var(--zli-text-xs); text-overflow: ellipsis; white-space: nowrap; }
+.session-row.is-settled ~ .row-more { top: 16px; }
+.sidebar-settled-toggle { display: flex; width: 100%; align-items: center; gap: var(--zli-space-1-5); height: 28px; padding: 0 var(--zli-space-2-5); border: 0; border-radius: var(--zli-radius-md); background: transparent; color: var(--zli-muted); cursor: default; font: inherit; font-size: var(--zli-text-xs); text-align: left; transition: color var(--zli-duration-fast) var(--zli-ease), background-color var(--zli-duration-fast) var(--zli-ease); }
+.sidebar-settled-toggle:hover { background: var(--zli-hover); color: var(--zli-text); }
+.sidebar-settled-toggle:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: -2px; }
+.sidebar-settled-count { margin-left: auto; color: var(--zli-dim); font-variant-numeric: tabular-nums; }
+.sidebar-settled-chevron { flex: 0 0 auto; color: var(--zli-dim); transition: transform var(--zli-duration-fast) var(--zli-ease); }
+.sidebar-settled-toggle[aria-expanded="true"] .sidebar-settled-chevron { transform: rotate(90deg); }
+@media (prefers-reduced-motion: reduce) { .sidebar-settled-toggle, .sidebar-settled-chevron { transition: none; } }
+
 /* The foot: the plan limits line across the width when it is on, then the runtime's state and Settings. */
 .sidebar-footer { display: flex; flex: 0 0 auto; flex-direction: column; gap: 2px; padding: 0 var(--zli-space-2) var(--zli-space-2-5); color: var(--zli-muted); font-size: 11.5px; }
 .sidebar-foot-row { display: flex; min-width: 0; align-items: center; gap: 2px; padding: 0 2px 0 4px; }
