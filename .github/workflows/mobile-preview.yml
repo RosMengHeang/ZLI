@@ -467,7 +467,7 @@ jobs:
               if res.returncode not in (0, 98, 99):
                   res.check_returncode()
 
-          with concurrent.futures.ProcessPoolExecutor() as pool:
+          with concurrent.futures.ThreadPoolExecutor() as pool:
               list(pool.map(shrink, paths))
           PY
           fi
