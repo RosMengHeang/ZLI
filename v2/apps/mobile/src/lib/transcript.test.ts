@@ -1,0 +1,100 @@
+import type { ThreadActivityProjection, ThreadMessageProjection } from "@zli-v2/contracts";
+import { describe, expect, it } from "vitest";
+
+import { lastTurns, pullRequestLinks, transcript, turnEnds, turnStarts, workLabel } from "./transcript.js";
+
+const threadId = "60000000-0000-4000-8000-000000000001" as ThreadMessageProjection["threadId"];
+
+function message(messageId: string, role: ThreadMessageProjection["role"], turnId?: string): ThreadMessageProjection {
+  return { messageId, threadId, role, text: messageId, ...(turnId ? { turnId } : {}) } as ThreadMessageProjection;
+}
+
+function step(activityId: string, turnId: string, extra: Partial<ThreadActivityProjection> = {}) {
+  return {
+    activityId,
+    threadId,
+    turnId,
+    kind: "tool",
+    title: activityId,
+    status: "completed",
+    ...extra,
+  } as ThreadActivityProjection;
+}
+
+describe("transcript", () => {
+  it("puts each turn's work before its first reply, once", () => {
+    const items = transcript(
+      [message("ask", "user"), message("r1", "assistant", "t1"), message("r2", "assistant", "t1")],
+      [step("read", "t1"), step("edit", "t1")],
+    );
+    expect(items.map((item) => item.key)).toEqual(["ask", "work:t1", "r1", "r2"]);
+  });
+
+  it("keeps the work of a turn with no reply yet at the end", () => {
+    const items = transcript([message("ask", "user")], [step("test", "t2", { status: "running" })]);
+    expect(items.map((item) => item.key)).toEqual(["ask", "work:t2"]);
+    const work = items[1];
+    expect(work?.kind === "work" && work.work.running).toBe(true);
+  });
+
+  it("counts steps, failures, and edited lines", () => {
+    const items = transcript(
+      [message("r", "assistant", "t")],
+      [
+        step("a", "t", { files: ["src/a.ts"], lines: { added: 10, removed: 2 } }),
+        step("b", "t", { files: ["src/a.ts"], lines: { added: 2, removed: 1 } }),
+        step("c", "t", { status: "failed" }),
+      ],
+    );
+    const work = items[0];
+    if (work?.kind !== "work") throw new Error("expected work");
+    expect(workLabel(work.work)).toBe("3 steps · 1 failed · 1 file +12 −3");
+  });
+});
+
+describe("chat helpers", () => {
+  const items = transcript(
+    [
+      message("u1", "user"),
+      message("a1", "assistant", "t1"),
+      message("u2", "user"),
+      message("a2", "assistant", "t2"),
+      message("a3", "assistant", "t2"),
+      message("u3", "user"),
+      message("a4", "assistant", "t3"),
+    ],
+    [
+      step("s1", "t1", { startedAt: "2026-12-02T09:00:05Z" }),
+      step("s2", "t2", { startedAt: "2026-12-02T10:30:00Z" }),
+      step("s3", "t2", { startedAt: "2026-12-02T10:29:00Z" }),
+    ],
+  );
+
+  it("keeps the newest turns whole and counts what it folds", () => {
+    const { shown, hidden } = lastTurns(items, 2);
+    expect(shown[0]).toMatchObject({ kind: "message", key: "u2" });
+    expect(hidden).toBe(items.length - shown.length);
+    expect(lastTurns(items, 5).hidden).toBe(0);
+  });
+
+  it("marks the reply that ends each turn", () => {
+    expect([...turnEnds(items)]).toEqual(["a1", "a3", "a4"]);
+  });
+
+  it("times each question by the first step taken for it", () => {
+    const starts = turnStarts(items);
+    expect(starts.get("u1")).toBe("2026-12-02T09:00:05Z");
+    expect(starts.get("u2")).toBe("2026-12-02T10:29:00Z");
+    expect(starts.has("u3")).toBe(false);
+  });
+
+  it("finds each pull request link once", () => {
+    expect(
+      pullRequestLinks([
+        { role: "assistant", text: "Opened https://github.com/a/b/pull/4 and https://github.com/a/b/pull/5." },
+        { role: "user", text: "https://github.com/a/b/pull/9" },
+        { role: "assistant", text: "See https://github.com/a/b/pull/4 again" },
+      ]),
+    ).toEqual(["https://github.com/a/b/pull/4", "https://github.com/a/b/pull/5"]);
+  });
+});

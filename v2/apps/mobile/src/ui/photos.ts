@@ -1,3 +1,4 @@
+import * as Clipboard from "expo-clipboard";
 import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
 import * as ImagePicker from "expo-image-picker";
 
@@ -56,5 +57,27 @@ export async function takePhoto(startIndex: number): Promise<PhotoOutcome> {
     return { photos: await prepare(result.assets.slice(0, 1), startIndex) };
   } catch (cause) {
     return failure(cause, "The photo could not be taken.");
+  }
+}
+
+/** The image on the clipboard, made ready to send like a picked photo; none when the clipboard holds no image. */
+export async function pastePhoto(startIndex: number): Promise<PhotoOutcome> {
+  try {
+    if (!(await Clipboard.hasImageAsync())) {
+      return { error: "There is no image on the clipboard. Copy one, then paste it here." };
+    }
+    const clip = await Clipboard.getImageAsync({ format: "jpeg", jpegQuality: 1 });
+    if (!clip) return { error: "The copied image could not be read." };
+    const context = ImageManipulator.manipulate(clip.data);
+    const resize = fitWithin(clip.size.width, clip.size.height);
+    if (resize) context.resize(resize);
+    const image = await context.renderAsync();
+    const saved = await image.saveAsync({ format: SaveFormat.JPEG, compress: PHOTO_QUALITY, base64: true });
+    if (!saved.base64) return { error: "The copied image could not be read." };
+    return {
+      photos: [{ id: newId(), uri: saved.uri, name: photoName(undefined, startIndex), dataBase64: saved.base64 }],
+    };
+  } catch (cause) {
+    return failure(cause, "The copied image could not be pasted.");
   }
 }

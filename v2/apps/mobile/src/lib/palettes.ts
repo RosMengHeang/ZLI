@@ -1,0 +1,153 @@
+import type { ThemeName } from "./prefs.js";
+import type { Tone } from "./views.js";
+
+export type Palette = {
+  readonly scheme: "light" | "dark";
+  /** The window: screens and the space between islands. */
+  readonly canvas: string;
+  /** Islands: grouped lists, the terminal, request cards. */
+  readonly surface: string;
+  /** Controls, the composer, and the user's own messages. */
+  readonly raised: string;
+  /** Pressed controls. */
+  readonly overlay: string;
+  /** Sunken fields, code, and segmented tracks. */
+  readonly well: string;
+  readonly separator: string;
+  readonly border: string;
+  readonly borderStrong: string;
+  readonly text: string;
+  readonly muted: string;
+  readonly dim: string;
+  /** The one accent: work in progress, keyboard focus, the cursor, and a picked option. */
+  readonly accent: string;
+  readonly accentPressed: string;
+  readonly accentInk: string;
+  /** Primary buttons are ink pills, as on the desktop, so the accent keeps meaning "working". */
+  readonly primary: string;
+  readonly primaryPressed: string;
+  readonly primaryInk: string;
+  readonly link: string;
+  readonly danger: string;
+  readonly dangerPressed: string;
+  readonly dangerInk: string;
+  readonly tones: Record<Tone, { readonly ink: string; readonly soft: string }>;
+};
+
+/** The desktop's Dark (onyx) theme, with islands lifted one step off the black canvas. */
+export const dark: Palette = {
+  scheme: "dark",
+  canvas: "#000000",
+  surface: "#111113",
+  raised: "#18181b",
+  overlay: "#26262b",
+  well: "#0a0a0b",
+  separator: "rgba(255, 255, 255, 0.07)",
+  border: "rgba(255, 255, 255, 0.09)",
+  borderStrong: "rgba(255, 255, 255, 0.18)",
+  text: "#ededed",
+  muted: "#a3a3a3",
+  dim: "#949494",
+  accent: "#4a6fdc",
+  accentPressed: "#3f60c4",
+  accentInk: "#ffffff",
+  primary: "#ededed",
+  primaryPressed: "#cfcfcf",
+  primaryInk: "#0a0a0b",
+  link: "#a3b8f0",
+  danger: "#c2413f",
+  dangerPressed: "#a83634",
+  dangerInk: "#ffffff",
+  tones: {
+    neutral: { ink: "#a3a3a3", soft: "rgba(255, 255, 255, 0.07)" },
+    blue: { ink: "#a3b8f0", soft: "rgba(163, 184, 240, 0.13)" },
+    green: { ink: "#57c487", soft: "rgba(87, 196, 135, 0.13)" },
+    amber: { ink: "#e3b45f", soft: "rgba(227, 180, 95, 0.13)" },
+    red: { ink: "#ef7b7b", soft: "rgba(239, 123, 123, 0.13)" },
+  },
+};
+
+/** The desktop's Light (daylight) theme: white islands on a soft gray ground. */
+export const light: Palette = {
+  scheme: "light",
+  canvas: "#ececeb",
+  surface: "#ffffff",
+  raised: "#f5f5f4",
+  overlay: "#e4e4e1",
+  well: "#f3f3f1",
+  separator: "rgba(0, 0, 0, 0.07)",
+  border: "rgba(0, 0, 0, 0.08)",
+  borderStrong: "rgba(0, 0, 0, 0.16)",
+  text: "#161616",
+  muted: "#55554f",
+  dim: "#62625d",
+  accent: "#2f5fe0",
+  accentPressed: "#1f45ad",
+  accentInk: "#ffffff",
+  primary: "#161616",
+  primaryPressed: "#2e2e2e",
+  primaryInk: "#fafaf9",
+  link: "#2551c8",
+  danger: "#c62828",
+  dangerPressed: "#b01f1f",
+  dangerInk: "#ffffff",
+  tones: {
+    neutral: { ink: "#55554f", soft: "rgba(0, 0, 0, 0.05)" },
+    blue: { ink: "#2551c8", soft: "rgba(47, 95, 224, 0.1)" },
+    green: { ink: "#1a7444", soft: "rgba(26, 116, 68, 0.1)" },
+    amber: { ink: "#875500", soft: "rgba(135, 85, 0, 0.1)" },
+    red: { ink: "#b3261e", soft: "rgba(179, 38, 30, 0.1)" },
+  },
+};
+
+/** The desktop's Midnight theme: near black with soft charcoal islands and a calm blue accent. */
+export const midnight: Palette = {
+  ...dark,
+  canvas: "#0f0f0f",
+  surface: "#1a1a1a",
+  raised: "#212121",
+  overlay: "#2c2c2c",
+  well: "#121212",
+  muted: "#b0b0b0",
+  dim: "#9a9a9a",
+  link: "#9fbaf5",
+  tones: {
+    ...dark.tones,
+    blue: { ink: "#9fbaf5", soft: "rgba(122, 162, 247, 0.14)" },
+  },
+};
+
+/** The desktop's Tide theme: deep ocean blues, a bright blue accent, and cool white text. */
+export const tide: Palette = {
+  scheme: "dark",
+  canvas: "#070b16",
+  surface: "#0d1324",
+  raised: "#131b31",
+  overlay: "#1c2643",
+  well: "#0a0f1d",
+  separator: "rgba(167, 179, 214, 0.1)",
+  border: "rgba(167, 179, 214, 0.13)",
+  borderStrong: "rgba(167, 179, 214, 0.26)",
+  text: "#e8eeff",
+  muted: "#a7b3d6",
+  dim: "#8e9bc2",
+  accent: "#5b8cff",
+  accentPressed: "#4a78e8",
+  accentInk: "#06102a",
+  primary: "#e8eeff",
+  primaryPressed: "#c9d3f0",
+  primaryInk: "#070b16",
+  link: "#8fb0ff",
+  danger: "#c2413f",
+  dangerPressed: "#a83634",
+  dangerInk: "#ffffff",
+  tones: {
+    neutral: { ink: "#a7b3d6", soft: "rgba(167, 179, 214, 0.1)" },
+    blue: { ink: "#8fb0ff", soft: "rgba(143, 176, 255, 0.14)" },
+    green: { ink: "#4fd1a1", soft: "rgba(79, 209, 161, 0.13)" },
+    amber: { ink: "#f2c46b", soft: "rgba(242, 196, 107, 0.13)" },
+    red: { ink: "#ff7d8f", soft: "rgba(255, 125, 143, 0.13)" },
+  },
+};
+
+export const PALETTES: Record<ThemeName, Palette> = { light, dark, midnight, tide };

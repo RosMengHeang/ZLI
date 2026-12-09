@@ -399,3 +399,176 @@ not rock, sway or spin. The whole buddy appears from 40px up (empty chat at
 buddy breathes and glances around; in lists it holds still and blinks once on
 hover. The Animate teammates setting and reduced
 motion stop all of it, and the eyes and mouth still show the mood.
+
+## Mobile app
+
+The phone app (`v2/apps/mobile`) is the same room seen from a pocket. It talks
+to the desktop over Wi-Fi and follows everything above, scaled for a thumb.
+
+- Colors come from `src/lib/palettes.ts`: the desktop's four themes (Light,
+  Dark, Midnight, Tide), with Dark's islands lifted one step off the black
+  canvas. A test holds every text step and state color to 4.5:1 on every
+  ground of every theme. Settings > Appearance shows them as small pictures
+  of each theme; System follows the phone and uses the chosen dark theme at
+  night. All of it is kept on the phone.
+- Icons are the desktop's Hugeicons, copied into `src/ui/hugeicons.ts` by
+  `scripts/icons.mjs` so the app does not ship the whole set. A glyph means
+  the same thing on both: the "..." menu, the stop ring, the steer arrow.
+- Primary buttons are ink pills; blue only marks work in progress, focus,
+  and a picked option. Status is a dot pill. Lists are white islands with a
+  hairline edge on the gray canvas, and rows meet at hairlines.
+- A bottom bar holds Chats, Buddies, PRs, and Settings. Buddies wears the
+  small buddy face (a rounded tile with two bar eyes), filled when picked. A tab carries a
+  number only for things waiting on the person. Opening an agent, a buddy,
+  or a diff hides the bar; Back returns to the tab.
+- Chats is titled ZLI, with New chat as its one header button; the paired
+  desktop and connection live in Settings, and a banner speaks up only when
+  the link drops. A project heading folds its chats away (chevron, name,
+  and an amber dot when one waits on the person; no counts) and the phone
+  remembers which are folded. Each project is one island with no branch
+  headings: every chat reads like its own header, the agent's mark and the
+  chat's name (with its status while it works, waits or failed), and under
+  it the branch in mono with the branch's pull request chip on the right.
+  Shells read the same way. Both have a "..." button, so Stop and Remove
+  are in reach without knowing to swipe. A project lists five chats, then
+  "Show N more chats". Stopped chats are left out without a note.
+- Chats lists what needs the person first (requests, questions, agents at a
+  usage limit), then each project's worktrees with their agents and shells.
+  An agent row shows its mark, title and last line, its status only while it
+  starts, works, waits, or failed, and one "..." button. The same menu opens
+  from the chat header and a long press: Changes with its line totals,
+  Terminal (the running shell or a new one), then Rename, Stop agent, and
+  Remove agent. Nothing else floats on a row or a header.
+- A chat's header is its name, then one line: the status dot and branch on
+  the left, and on the right the branch's pull request as a small chip in
+  its state's color ("#42"), with "+2" stacked on it when the chat's
+  replies link other pull requests. One opens its page; several open a
+  sheet listing them. The "..." menu says Rename chat.
+- A chat shows its last three turns, with "Show earlier messages" above
+  them. Each of the person's messages carries the time its turn started.
+  A turn's steps are one quiet line (no card); while the turn runs that
+  line says what the agent is doing and for how long, so status lives in
+  one place. The reply that ends a turn has a small Copy under it, and
+  code blocks have Copy in their header. Text stays selectable.
+- A copied image comes in through "Paste image": in the + sheet, and as a
+  button above the message box while one is on the clipboard, because a
+  phone's text box cannot take a pasted image.
+- A chat reads like the desktop's: the person's messages are right-aligned
+  bubbles, replies are Markdown (headings, lists, tables, quotes, links, and
+  code in sunken wells that scroll sideways), and each turn's tool steps fold
+  into one mono line before the reply ("5 steps · 2 files +26 −9") that opens
+  to the list and a link to that worktree's Changes. Requests, usage limits,
+  and errors sit at the end as cards. Scrolled up, a round button jumps back
+  to the newest message. Settings > Chat sets the text size (Small to
+  Larger, previewed live), what Send does while an agent works, and whether
+  tool steps start folded or listed.
+- The composer is one tall box: the text across the full width, then a row
+  with + for photos, a rule, one Model chip, and Send at the end. While the
+  agent works and nothing is typed, Send's place holds one red Stop; once
+  the person types, it is Send again (queue or steer, as Settings says)
+  with the other choice beside it. The Model chip
+  carries all three choices at a glance: the maker's mark and the model,
+  the three-bar reasoning meter, and the permission's icon (lock, shield,
+  open lock in muted amber). Settings decides whether Send queues or
+  steers.
+- The model picker (`src/ui/ModelPicker.tsx`) is the one place those
+  three are set: agent tabs when more than one is installed, that agent's
+  models as a plain list with a check and a Default tag, Reasoning as a
+  row of pills with the picked level's hint, and Permissions as a
+  three-way switch with one line on what it allows. Picks apply at once;
+  Done closes it. What cannot change mid-chat stays visible, dimmed, with
+  the reason under it.
+- New chat has the project in the middle: "What should we build in" in
+  large type, then a pill with
+  the folder and project name (tap to switch), and its path in mono. The
+  header's two buttons on the right pick the project (folder) and the
+  branch. Just above the box, one quiet line shows where it will work (the
+  branch in mono and "In the project folder" or "New branch from main")
+  and opens the same branch list. The box is the same tall one as a chat:
+  +, the Model chip, and Send. Branch opens the
+  project's real branches, read from the desktop and searchable: the
+  checkout's branch works in the project folder, a branch with a worktree
+  reuses it, any other branch (local or on origin) gets a new worktree
+  that checks it out, and New branch makes one from the default branch
+  with an editable name. Send starts the agent there and hands it the
+  message and photos.
+- The Buddies tab's header holds New group (people icon) and New buddy (the
+  ink + button). A Buddies / Groups switch sits above the list; Groups
+  lists each group like a chat, with its members' faces stacked.
+  New buddy asks what the desktop's dialog asks: name, body, color, how
+  Auto picks its model, and the most it may do, over a live preview of
+  the body. New group asks a name, members (one marked Lead), and an
+  optional project.
+- A buddy chat opens under a name tag, as on the desktop: the buddy's body
+  large in the middle with a name chip under it. Tapping it opens the
+  details the desktop shows beside the chat: the body (tap it to change
+  its body and color, as the desktop's look editor), the name (tap to
+  rename), its focus, pills for its model and access (status only when it
+  works, waits or failed), Message, then Activity (track record
+  tiles with tick bars, by model, Upcoming routines), Library (new
+  lessons to keep or skip, what it knows with Forget and Add, playbooks),
+  and Settings (model, Auto level, most it may do, personality, weekly
+  budget, Make Primary, Remove).
+- A group chat opens like a buddy's: the members' bodies side by side in
+  the middle of the top, each with its name, and the group's name in a
+  chip under them that lists the members. Faces in groups are always the
+  buddies' own pixel bodies, even small. It has the same paperclip as a
+  buddy chat; the desktop saves the photos and lists their paths after
+  the words. A group chat shows the person's message once with "To ..." under it,
+  each answer under its buddy's face and name, and who is still on it.
+  A message reaches the lead, or whoever it @mentions.
+- Buddies wear their pixel bodies from 40pt up and the face tile below,
+  exactly as on the desktop, with the eyes showing the mood and an amber
+  dot when one needs the person. The Buddies tab reads like a messaging
+  app: the Primary large in the middle with a star badge, then one flat
+  line per teammate (face, name, time, the last thing said with its
+  Markdown stripped). A blue dot marks a reply the person has not opened,
+  amber one that waits on them; the phone remembers when each chat was
+  last open. A buddy chat reads like the desktop's: your messages as soft
+  pills on the right with their files under them, the buddy's replies as
+  plain Markdown, a time between gaps of 15 minutes, and a round message
+  box with a paperclip. Photos go as bytes; the desktop saves them and
+  lists their paths after the words, as its own buddy chat attaches files.
+- PRs follows the desktop's list: a filter (All, Open, Merged, Closed),
+  then Open and Merged and closed with counts. A row is a tile tinted by
+  where the pull request stands, the title and age, and a line with the
+  word when it matters (Checks failed, Draft, Approved), the number, the
+  project, and a small tick bar with passed/total. Branches with commits
+  and no pull request come last under Ready to open. Tapping one
+  opens the desktop's pull request panel on a phone: the title, a byline
+  (square state chip, number, author, head → base, age), then Summary and
+  Code tabs with +/− beside them. Summary has the description, the checks
+  box (head line and passed count, rows with the desktop's check icons; a
+  failed one opens the end of its log) and the comments. Code lists the
+  worktree's changed files, each opening its diff. Merging and replying
+  stay on the desktop.
+- Settings starts with the paired desktop (its page holds the address,
+  this phone's name, Reconnect now while the link is down, and Forget),
+  then This phone (Appearance, Chat, Notifications), Agents (Usage,
+  Providers), Buddies (Team), and About, each a page of its own as the
+  desktop's sections are. Chat also sets what new chats start with (the
+  last model picked, which can be reset, and their permissions).
+  Notifications has a switch for each kind of alert: it needs me, it
+  finishes, it fails or stops. Team is the desktop's team settings: pause
+  all buddies, how Auto picks models, team work (new plans checked first
+  or started at once, jobs at once and review rounds as - / + steppers),
+  and notes about you. Each note shows who wrote it (you, or the buddy's
+  face); a new one is typed on the island's last row, with sentence
+  starts ("Call me...", "I work in...") as chips under it.
+- Appearance > Bottom bar picks the standard solid strip or a glass bar that
+  floats over the screen as a capsule. On iOS 26 and later the glass is
+  Apple's own Liquid Glass (expo-glass-effect); elsewhere it is a blur
+  (expo-blur) with a thin wash and a bright rim along the top edge. Glass
+  is the default on iOS, standard on Android. Tabs are capsules on both,
+  so the picked tab, a press and the focus ring are rounded, never square.
+  Switching keeps the screen where it is (the same views stay mounted;
+  only its bottom inset changes), eases the layout, and fades the new bar
+  up into place.
+  Changing tab slides one capsule along the bar to the new tab (a light
+  spring) and fades the new screen up; with Reduce motion both are instant. Switches are
+  the app's own: a rounded track that fills with the accent and a white
+  knob, the whole row tappable. Status pills center their dot and word
+  in the row.
+- Touch targets are at least 44pt. Type runs a step larger than the
+  desktop's so it reads at arm's length; paths, branches, diffs, and counts
+  stay mono.
