@@ -258,7 +258,7 @@ describe("explainRefusal", () => {
   it("asks for a desktop update when an older desktop does not let phones send a command", () => {
     const response = explainRefusal(refused("Phones cannot send review.pr.status."));
     expect(response.accepted ? undefined : response.error.message).toBe(
-      "The desktop's ZLI is too old for this. Update ZLI on the desktop, then try again.",
+      "Your desktop's ZLI does not support this yet. Update ZLI on the desktop when a new version is out.",
     );
   });
 

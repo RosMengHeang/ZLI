@@ -350,8 +350,8 @@ export class RemoteLink {
 }
 
 /**
- * A desktop older than this app refuses commands it does not know phones may send, with "Phones cannot
- * send review.pr.status." That reads as a bug, so the phone says what fixes it.
+ * A desktop without this app's newer features refuses the commands it does not let phones send, with
+ * "Phones cannot send review.pr.status." That reads as a bug, so the phone says what fixes it.
  */
 export function explainRefusal(response: RpcResponse): RpcResponse {
   if (response.accepted || response.error.code !== "unauthorized") return response;
@@ -360,7 +360,7 @@ export function explainRefusal(response: RpcResponse): RpcResponse {
     ...response,
     error: {
       ...response.error,
-      message: "The desktop's ZLI is too old for this. Update ZLI on the desktop, then try again.",
+      message: "Your desktop's ZLI does not support this yet. Update ZLI on the desktop when a new version is out.",
     },
   };
 }
