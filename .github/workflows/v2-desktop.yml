@@ -3,6 +3,8 @@ name: ZLI V2 desktop
 # Pushes to main run these checks through the Release workflow's gate, so they are not triggered here too.
 on:
   pull_request:
+    # labeled: adding the ci:mac label runs the macOS jobs on the pull request.
+    types: [opened, synchronize, reopened, labeled]
     paths:
       - "v2/**"
       - "package.json"
@@ -19,15 +21,81 @@ on:
 permissions:
   contents: read
 
-# A new push to a pull request replaces its running checks. Other runs get a group of their own.
+# A new push to a pull request replaces its running checks. Other runs get a group of their own, and so does
+# a run for any label but ci:mac, which does nothing and must not cancel the checks already running.
 concurrency:
-  group: v2-desktop-${{ github.event.pull_request.number || github.run_id }}
+  group: v2-desktop-${{ github.event.pull_request.number || github.run_id }}${{ github.event.action == 'labeled' && github.event.label.name != 'ci:mac' && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 jobs:
+  # Decides what a pull request needs, from its changed files. Pushes to main come through the release gate
+  # (workflow_call) and always run everything, macOS included, so nothing skipped here can ship untested.
+  #   run:   false when only Markdown or the phone app changed, or for a label other than ci:mac
+  #   build: false when only unit test files changed, so packaging and the Electron journey are skipped
+  #   mac:   macOS jobs run with the ci:mac label or when files that change the macOS build change
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.detect.outputs.run }}
+      build: ${{ steps.detect.outputs.build }}
+      mac: ${{ steps.detect.outputs.mac }}
+      unit_matrix: ${{ steps.detect.outputs.unit_matrix }}
+    steps:
+      # A pull request checks out its merge commit, whose first parent is the base branch, so depth 2 is
+      # enough to list exactly the files the pull request changes. Only .github is written to disk.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 2
+          sparse-checkout: .github
+      - id: detect
+        env:
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          LABEL: ${{ github.event.label.name }}
+          HAS_MAC_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:mac') }}
+        run: |
+          set -euo pipefail
+          run=true build=true mac=true
+          if [ "$EVENT" = pull_request ]; then
+            files="$(git diff --name-only HEAD^1 HEAD)"
+            printf 'Changed files:\n%s\n' "$files"
+            # Files this workflow is triggered by, minus Markdown and the phone app, which nothing here builds.
+            relevant="$(printf '%s\n' "$files" \
+              | grep -E '^(v2/|package\.json$|\.github/workflows/v2-desktop\.yml$)' \
+              | grep -vE '\.md$|^v2/apps/mobile/' || true)"
+            if [ -z "$relevant" ]; then run=false; fi
+            if [ "$ACTION" = labeled ] && [ "$LABEL" != ci:mac ]; then run=false; fi
+            # Unit test files outside the Electron journey need only the checks and unit tests.
+            # (Each match goes into a variable: `grep -q` at the end of a pipe can fail it with SIGPIPE.)
+            not_tests="$(printf '%s\n' "$relevant" | grep -vE '\.test\.(ts|tsx|mts)$' || true)"
+            journey="$(printf '%s\n' "$relevant" | grep '^v2/tests/e2e/' || true)"
+            if [ -z "$not_tests" ] && [ -z "$journey" ]; then build=false; fi
+            mac=false
+            if [ "$HAS_MAC_LABEL" = true ]; then mac=true; fi
+            # Dependencies, patches, packaging config, and this workflow change what the macOS app is made of.
+            mac_inputs="$(printf '%s\n' "$relevant" \
+              | grep -E '^(v2/pnpm-lock\.yaml|v2/package\.json|package\.json|v2/patches/|v2/apps/desktop/(package\.json|electron-builder|build/|scripts/)|\.github/workflows/v2-desktop\.yml)' \
+              || true)"
+            if [ -n "$mac_inputs" ]; then mac=true; fi
+          fi
+          unit='[{"os":"ubuntu-24.04","shard":1,"total":1},{"os":"windows-latest","shard":1,"total":2},{"os":"windows-latest","shard":2,"total":2}'
+          if [ "$mac" = true ]; then unit="$unit"',{"os":"macos-latest","shard":1,"total":1}'; fi
+          unit="$unit]"
+          {
+            echo "run=$run"
+            echo "build=$build"
+            echo "mac=$mac"
+            echo "unit_matrix=$unit"
+          } >> "$GITHUB_OUTPUT"
+          echo "run=$run build=$build mac=$mac"
+
   # Boundaries, formatting, lint, types, and the audit give the same answer on every OS, so they run once here
   # beside the matrix instead of in each of its jobs.
   checks:
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -72,23 +140,13 @@ jobs:
   # Windows is sharded 2x because its git-heavy tests are slowest.
   unit-test:
     name: unit-test (${{ matrix.os }}${{ matrix.total > 1 && format(', {0}/{1}', matrix.shard, matrix.total) || '' }})
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-24.04
-            shard: 1
-            total: 1
-          - os: macos-latest
-            shard: 1
-            total: 1
-          - os: windows-latest
-            shard: 1
-            total: 2
-          - os: windows-latest
-            shard: 2
-            total: 2
+        include: ${{ fromJSON(needs.changes.outputs.unit_matrix) }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -119,6 +177,8 @@ jobs:
   # instead of waiting on slower OS builds.
   build-linux:
     name: build (ubuntu-24.04)
+    needs: changes
+    if: needs.changes.outputs.run == 'true' && needs.changes.outputs.build == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -254,6 +314,8 @@ jobs:
 
   build-windows:
     name: build (windows-latest)
+    needs: changes
+    if: needs.changes.outputs.run == 'true' && needs.changes.outputs.build == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
     permissions:
@@ -383,8 +445,12 @@ jobs:
           path: |
             v2/test-results/**
 
+  # macOS runners are the scarcest (5 at a time) and slowest to get, so pull requests build here only with the
+  # ci:mac label or when the macOS build inputs change. The release gate always does.
   build-macos:
     name: build (macos-latest)
+    needs: changes
+    if: needs.changes.outputs.run == 'true' && needs.changes.outputs.build == 'true' && needs.changes.outputs.mac == 'true'
     runs-on: macos-latest
     timeout-minutes: 30
     permissions:
