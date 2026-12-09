@@ -30,7 +30,8 @@ build() {
 
   log "Building the release APK (log: $OUT/gradle.log)"
   # The template signs release builds with the debug key, which is all an emulator needs.
-  if ! (cd android && ./gradlew :app:assembleRelease -PreactNativeArchitectures=x86_64 --no-daemon --console=plain) \
+  # --build-cache lets Gradle reuse cached task outputs restored by setup-gradle.
+  if ! (cd android && ./gradlew :app:assembleRelease -PreactNativeArchitectures=x86_64 --no-daemon --build-cache --console=plain) \
     > "$OUT/gradle.log" 2>&1; then
     grep -E "^e: |error:|FAILURE|What went wrong" -A 4 "$OUT/gradle.log" | head -n 60 || true
     tail -n 60 "$OUT/gradle.log"
@@ -63,7 +64,7 @@ settle() {
 unlock() {
   adb shell input keyevent KEYCODE_WAKEUP
   adb shell wm dismiss-keyguard
-  sleep 2
+  sleep 1
 }
 
 # Maestro keeps screenshots inside its own output folder, so they are copied out once the flow ends.
@@ -99,17 +100,17 @@ live_status() {
     adb shell dumpsys notification --noredact | grep -A 30 "pkg=$PACKAGE"
   } > "$OUT/maestro/live-$theme.txt" 2>&1 || true
   adb shell input keyevent KEYCODE_HOME
-  sleep 3
+  sleep 2
   shot "chip-$theme"
   adb shell cmd statusbar expand-notifications
-  sleep 3
+  sleep 2
   shot "shade-$theme"
   adb shell cmd statusbar collapse
   sleep 1
   adb shell input keyevent KEYCODE_SLEEP
-  sleep 2
+  sleep 1
   adb shell input keyevent KEYCODE_WAKEUP
-  sleep 3
+  sleep 2
   shot "lock-$theme"
   unlock
   return "$status"
@@ -134,7 +135,7 @@ capture() {
   for theme in light dark; do
     log "Screens, $theme"
     if [ "$theme" = dark ]; then adb shell cmd uimode night yes; else adb shell cmd uimode night no; fi
-    sleep 2
+    sleep 1
     unlock
     flow screens "$theme" || failed=1
     log "Live status, $theme"

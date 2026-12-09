@@ -29,6 +29,7 @@ jobs:
   # beside the matrix instead of in each of its jobs.
   checks:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: v2
@@ -46,39 +47,87 @@ jobs:
           node-version-file: v2/.nvmrc
           cache: pnpm
           cache-dependency-path: v2/pnpm-lock.yaml
+      - name: Restore TypeScript incremental build info
+        id: tsc-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: v2/**/*.tsbuildinfo
+          key: tsc-${{ hashFiles('v2/pnpm-lock.yaml') }}-${{ github.sha }}
+          restore-keys: tsc-${{ hashFiles('v2/pnpm-lock.yaml') }}-
       - run: pnpm install --frozen-lockfile
       - run: pnpm audit --audit-level high
       - run: pnpm run boundaries
       - run: pnpm run format:check
       - run: pnpm run lint
       - run: pnpm run typecheck
+      # Seed incremental build info only from main so PR pushes do not churn the 10 GB repo cache quota.
+      - name: Save TypeScript incremental build info (main only)
+        if: github.ref == 'refs/heads/main' && steps.tsc-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: v2/**/*.tsbuildinfo
+          key: tsc-${{ hashFiles('v2/pnpm-lock.yaml') }}-${{ github.sha }}
 
-  verify:
-    permissions:
-      contents: read
-      actions: write
+  # Unit tests do not start Electron, so they run in parallel with packaging and E2E instead of delaying them.
+  # Windows is sharded 2x because its git-heavy tests are slowest.
+  unit-test:
+    name: unit-test (${{ matrix.os }}${{ matrix.total > 1 && format(', {0}/{1}', matrix.shard, matrix.total) || '' }})
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-24.04]
+        include:
+          - os: ubuntu-24.04
+            shard: 1
+            total: 1
+          - os: macos-latest
+            shard: 1
+            total: 1
+          - os: windows-latest
+            shard: 1
+            total: 2
+          - os: windows-latest
+            shard: 2
+            total: 2
     runs-on: ${{ matrix.os }}
     defaults:
       run:
         working-directory: v2
     env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+    steps:
+      - name: Disable Windows Defender real-time scanning
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Set-MpPreference -DisableRealtimeMonitoring $true
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 10.34.9
+          run_install: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: v2/.nvmrc
+          cache: pnpm
+          cache-dependency-path: v2/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile --config.side-effects-cache=false
+      - name: Run unit tests
+        run: ${{ matrix.total > 1 && format('pnpm run test -- --shard={0}/{1}', matrix.shard, matrix.total) || 'pnpm run test' }}
+
+  # Each OS has its own build -> e2e chain so macOS and Linux E2E shards start as soon as their own build finishes
+  # instead of waiting on slower OS builds.
+  build-linux:
+    name: build (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: write
+    defaults:
+      run:
+        working-directory: v2
+    env:
       RELEASE_VERSION: ${{ inputs.release_version }}
-      # Unsigned macOS builds replace ZLI.app from the downloaded zip. Squirrel.Mac only installs into a
-      # Developer ID signed app. To notarize and switch macOS updates to Squirrel, add the repository secrets
-      # CSC_LINK (base64 Developer ID Application .p12), CSC_KEY_PASSWORD, APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD,
-      # and APPLE_TEAM_ID, pass them to the gate in release.yml with `secrets: inherit`, uncomment the lines
-      # below, and turn on notarize in apps/desktop/electron-builder.yml.
-      # ZLI_MAC_SIGNED=1 tells the app to install through Squirrel; the build step reads it.
-      # CSC_LINK: ${{ inputs.release_version != '' && runner.os == 'macOS' && secrets.CSC_LINK || '' }}
-      # CSC_KEY_PASSWORD: ${{ inputs.release_version != '' && runner.os == 'macOS' && secrets.CSC_KEY_PASSWORD || '' }}
-      # APPLE_ID: ${{ secrets.APPLE_ID }}
-      # APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-      # APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-      # ZLI_MAC_SIGNED: ${{ inputs.release_version != '' && runner.os == 'macOS' && '1' || '0' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
@@ -96,37 +145,26 @@ jobs:
           path: |
             ~/.cache/electron
             ~/.cache/electron-builder
-            ~/Library/Caches/electron
-            ~/Library/Caches/electron-builder
-            ~/AppData/Local/electron/Cache
-            ~/AppData/Local/electron-builder/Cache
-          key: electron-${{ runner.os }}-${{ hashFiles('v2/pnpm-lock.yaml') }}
-          restore-keys: electron-${{ runner.os }}-
+          key: electron-Linux-${{ hashFiles('v2/pnpm-lock.yaml') }}
+          restore-keys: electron-Linux-
       - run: pnpm install --frozen-lockfile --config.side-effects-cache=false
-      - run: pnpm run test
-      # Windows runs this job in PowerShell, which expands "$RELEASE_VERSION" as an empty shell variable.
       - name: Set the release version for this build
         if: env.RELEASE_VERSION != ''
-        shell: bash
         run: node scripts/release-version.mjs apply "$RELEASE_VERSION"
       - run: pnpm run build
-      # The journey below only needs the unpacked app (linux-unpacked, mac-<arch>/ZLI.app, win-unpacked). The
-      # release gate builds the installers too, and that build leaves the same unpacked app next to them.
       - name: Build the unpacked app from the build above
         if: env.RELEASE_VERSION == ''
         run: pnpm run desktop:dir:prebuilt
-      # electron-builder calls rpmbuild for the .rpm. Ubuntu runners do not ship it.
+      # electron-builder calls rpmbuild for the .rpm package. Ubuntu runners do not ship it.
       - name: Install rpmbuild for the .rpm package
-        if: env.RELEASE_VERSION != '' && runner.os == 'Linux'
+        if: env.RELEASE_VERSION != ''
         run: sudo apt-get update && sudo apt-get install -y rpm
       - name: Build the installers from the build above
         if: env.RELEASE_VERSION != ''
         run: pnpm run desktop:pack:prebuilt
       - name: Inspect unpacked Linux application files
-        if: runner.os == 'Linux'
         run: find apps/desktop/release/linux-unpacked -maxdepth 2 -type f -printf '%P (%m)\n' | sort
       - name: Inspect packaged Linux PTY module
-        if: runner.os == 'Linux'
         run: |
           pty="apps/desktop/release/linux-unpacked/resources/app.asar.unpacked/node_modules/node-pty/build/Release/pty.node"
           test -f "$pty"
@@ -137,8 +175,266 @@ jobs:
             echo "::error::pty.node requires GLIBC_${max_glibc} (> 2.39); Linux release will not run on Ubuntu 24.04."
             exit 1
           fi
+      - name: Archive unpacked app and CLI bundle for E2E shards
+        run: |
+          mkdir -p "$RUNNER_TEMP/unpacked-artifact"
+          tar -cf "$RUNNER_TEMP/unpacked-artifact/unpacked.tar" -C apps/desktop release/linux-unpacked dist
+      - name: Upload unpacked app for E2E shards
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: unpacked-ubuntu-24.04
+          path: ${{ runner.temp }}/unpacked-artifact/unpacked.tar
+          retention-days: 1
+          compression-level: 1
+          if-no-files-found: error
+      - name: Upload the installers for the release
+        if: env.RELEASE_VERSION != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: installers-ubuntu-24.04
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            v2/apps/desktop/release/*.AppImage
+            v2/apps/desktop/release/*.deb
+            v2/apps/desktop/release/*.rpm
+            v2/apps/desktop/release/*.blockmap
+            v2/apps/desktop/release/latest*.yml
+
+  e2e-linux:
+    name: e2e (ubuntu-24.04, ${{ matrix.shard }}/2)
+    needs: build-linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    defaults:
+      run:
+        working-directory: v2
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 10.34.9
+          run_install: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: v2/.nvmrc
+          cache: pnpm
+          cache-dependency-path: v2/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile --config.side-effects-cache=false
+      - name: Download unpacked app
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: unpacked-ubuntu-24.04
+          path: ${{ runner.temp }}/unpacked-artifact
+      - name: Extract unpacked app and CLI bundle
+        run: tar -xf "$RUNNER_TEMP/unpacked-artifact/unpacked.tar" -C apps/desktop
+      - name: Electron integration journey (shard ${{ matrix.shard }}/2)
+        env:
+          ZLI_RUN_E2E: "1"
+          ZLI_E2E_PACKAGED: "1"
+        run: xvfb-run -a pnpm run e2e -- --shard=${{ matrix.shard }}/2
+      - name: Inspect remaining Linux runtime processes
+        if: always()
+        run: ps -eo pid,ppid,stat,args | grep -Ei '[e]lectron|[c]hromium|dev-server\.mjs|[z]li|[d]aemon-entry|[s]erver-entry' || true
+      - name: Upload Electron diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: zli-v2-ubuntu-24.04-shard-${{ matrix.shard }}-diagnostics
+          if-no-files-found: ignore
+          path: |
+            v2/test-results/**
+
+  build-windows:
+    name: build (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: write
+    defaults:
+      run:
+        working-directory: v2
+    env:
+      RELEASE_VERSION: ${{ inputs.release_version }}
+    steps:
+      - name: Disable Windows Defender real-time scanning
+        shell: pwsh
+        run: Set-MpPreference -DisableRealtimeMonitoring $true
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 10.34.9
+          run_install: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: v2/.nvmrc
+          cache: pnpm
+          cache-dependency-path: v2/pnpm-lock.yaml
+      - name: Cache Electron and electron-builder downloads
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/AppData/Local/electron/Cache
+            ~/AppData/Local/electron-builder/Cache
+          key: electron-Windows-${{ hashFiles('v2/pnpm-lock.yaml') }}
+          restore-keys: electron-Windows-
+      - run: pnpm install --frozen-lockfile --config.side-effects-cache=false
+      - name: Set the release version for this build
+        if: env.RELEASE_VERSION != ''
+        shell: bash
+        run: node scripts/release-version.mjs apply "$RELEASE_VERSION"
+      - run: pnpm run build
+      - name: Build the unpacked app from the build above
+        if: env.RELEASE_VERSION == ''
+        run: pnpm run desktop:dir:prebuilt
+      - name: Build the installers from the build above
+        if: env.RELEASE_VERSION != ''
+        run: pnpm run desktop:pack:prebuilt
+      - name: Archive unpacked app and CLI bundle for E2E shards
+        shell: bash
+        run: |
+          set -euo pipefail
+          # GNU tar on Git Bash treats Windows drive prefixes (D:\...) as remote hosts unless converted.
+          tmp="$(cygpath -u "$RUNNER_TEMP")"
+          mkdir -p "$tmp/unpacked-artifact"
+          tar -cf "$tmp/unpacked-artifact/unpacked.tar" -C apps/desktop release/win-unpacked dist
+      - name: Upload unpacked app for E2E shards
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: unpacked-windows-latest
+          path: ${{ runner.temp }}/unpacked-artifact/unpacked.tar
+          retention-days: 1
+          compression-level: 1
+          if-no-files-found: error
+      - name: Upload the installers for the release
+        if: env.RELEASE_VERSION != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: installers-windows-latest
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            v2/apps/desktop/release/*.exe
+            v2/apps/desktop/release/*.blockmap
+            v2/apps/desktop/release/latest*.yml
+
+  e2e-windows:
+    name: e2e (windows-latest, ${{ matrix.shard }}/2)
+    needs: build-windows
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    defaults:
+      run:
+        working-directory: v2
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+    steps:
+      - name: Disable Windows Defender real-time scanning
+        shell: pwsh
+        run: Set-MpPreference -DisableRealtimeMonitoring $true
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 10.34.9
+          run_install: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: v2/.nvmrc
+          cache: pnpm
+          cache-dependency-path: v2/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile --config.side-effects-cache=false
+      - name: Download unpacked app
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: unpacked-windows-latest
+          path: ${{ runner.temp }}/unpacked-artifact
+      - name: Extract unpacked app and CLI bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp="$(cygpath -u "$RUNNER_TEMP")"
+          tar -xf "$tmp/unpacked-artifact/unpacked.tar" -C apps/desktop
+      - name: Electron integration journey (shard ${{ matrix.shard }}/2)
+        shell: bash
+        env:
+          ZLI_RUN_E2E: "1"
+          ZLI_E2E_PACKAGED: "1"
+        run: pnpm run e2e -- --shard=${{ matrix.shard }}/2
+      - name: Upload Electron diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: zli-v2-windows-latest-shard-${{ matrix.shard }}-diagnostics
+          if-no-files-found: ignore
+          path: |
+            v2/test-results/**
+
+  build-macos:
+    name: build (macos-latest)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: write
+    defaults:
+      run:
+        working-directory: v2
+    env:
+      RELEASE_VERSION: ${{ inputs.release_version }}
+      # Unsigned macOS builds replace ZLI.app from the downloaded zip. Squirrel.Mac only installs into a
+      # Developer ID signed app. To notarize and switch macOS updates to Squirrel, add the repository secrets
+      # CSC_LINK (base64 Developer ID Application .p12), CSC_KEY_PASSWORD, APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD,
+      # and APPLE_TEAM_ID, pass them to the gate in release.yml with `secrets: inherit`, uncomment the lines
+      # below, and turn on notarize in apps/desktop/electron-builder.yml.
+      # ZLI_MAC_SIGNED=1 tells the app to install through Squirrel; the build step reads it.
+      # CSC_LINK: ${{ inputs.release_version != '' && secrets.CSC_LINK || '' }}
+      # CSC_KEY_PASSWORD: ${{ inputs.release_version != '' && secrets.CSC_KEY_PASSWORD || '' }}
+      # APPLE_ID: ${{ secrets.APPLE_ID }}
+      # APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+      # APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      # ZLI_MAC_SIGNED: ${{ inputs.release_version != '' && '1' || '0' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 10.34.9
+          run_install: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: v2/.nvmrc
+          cache: pnpm
+          cache-dependency-path: v2/pnpm-lock.yaml
+      - name: Cache Electron and electron-builder downloads
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/Library/Caches/electron
+            ~/Library/Caches/electron-builder
+          key: electron-macOS-${{ hashFiles('v2/pnpm-lock.yaml') }}
+          restore-keys: electron-macOS-
+      - run: pnpm install --frozen-lockfile --config.side-effects-cache=false
+      - name: Set the release version for this build
+        if: env.RELEASE_VERSION != ''
+        run: node scripts/release-version.mjs apply "$RELEASE_VERSION"
+      - run: pnpm run build
+      - name: Build the unpacked app from the build above
+        if: env.RELEASE_VERSION == ''
+        run: pnpm run desktop:dir:prebuilt
+      - name: Build the installers from the build above
+        if: env.RELEASE_VERSION != ''
+        run: pnpm run desktop:pack:prebuilt
       - name: Inspect packaged macOS PTY helper
-        if: runner.os == 'macOS'
         run: |
           case "$(uname -m)" in
             arm64) arch=arm64 ;;
@@ -149,43 +445,81 @@ jobs:
           ls -l "$helper"
           file "$helper"
           test -x "$helper"
-      - name: Electron integration journey
-        shell: bash
-        env:
-          ZLI_RUN_E2E: "1"
-          ZLI_E2E_PACKAGED: "1"
+      - name: Archive unpacked app and CLI bundle for E2E shards
         run: |
-          if [ "$RUNNER_OS" = "Linux" ]; then
-            xvfb-run -a pnpm run e2e
-          else
-            pnpm run e2e
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/unpacked-artifact"
+          apps=(apps/desktop/release/mac*/ZLI.app)
+          if [ "${#apps[@]}" -ne 1 ] || [ ! -d "${apps[0]}" ]; then
+            echo "::error::Expected exactly one mac*/ZLI.app bundle, found: ${apps[*]}"
+            exit 1
           fi
-      - name: Inspect remaining Linux runtime processes
-        if: always() && runner.os == 'Linux'
-        run: ps -eo pid,ppid,stat,args | grep -Ei '[e]lectron|[c]hromium|dev-server\.mjs|[z]li|[d]aemon-entry|[s]erver-entry' || true
-      # The release job attaches these to the GitHub release. This job never gets a token that can write to
-      # the repository, so the build and the journey run without one.
+          rel_dir="release/$(basename "$(dirname "${apps[0]}")")"
+          tar -cf "$RUNNER_TEMP/unpacked-artifact/unpacked.tar" -C apps/desktop "$rel_dir" dist
+      - name: Upload unpacked app for E2E shards
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: unpacked-macos-latest
+          path: ${{ runner.temp }}/unpacked-artifact/unpacked.tar
+          retention-days: 1
+          compression-level: 1
+          if-no-files-found: error
       - name: Upload the installers for the release
         if: env.RELEASE_VERSION != ''
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: installers-${{ matrix.os }}
+          name: installers-macos-latest
           if-no-files-found: error
           retention-days: 7
           path: |
-            v2/apps/desktop/release/*.exe
             v2/apps/desktop/release/*.dmg
             v2/apps/desktop/release/*.zip
-            v2/apps/desktop/release/*.AppImage
-            v2/apps/desktop/release/*.deb
-            v2/apps/desktop/release/*.rpm
             v2/apps/desktop/release/*.blockmap
             v2/apps/desktop/release/latest*.yml
+
+  e2e-macos:
+    name: e2e (macos-latest, ${{ matrix.shard }}/3)
+    needs: build-macos
+    runs-on: macos-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    defaults:
+      run:
+        working-directory: v2
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 10.34.9
+          run_install: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: v2/.nvmrc
+          cache: pnpm
+          cache-dependency-path: v2/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile --config.side-effects-cache=false
+      - name: Download unpacked app
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: unpacked-macos-latest
+          path: ${{ runner.temp }}/unpacked-artifact
+      - name: Extract unpacked app and CLI bundle
+        run: tar -xf "$RUNNER_TEMP/unpacked-artifact/unpacked.tar" -C apps/desktop
+      - name: Electron integration journey (shard ${{ matrix.shard }}/3)
+        env:
+          ZLI_RUN_E2E: "1"
+          ZLI_E2E_PACKAGED: "1"
+        run: pnpm run e2e -- --shard=${{ matrix.shard }}/3
       - name: Upload Electron diagnostics on failure
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: zli-v2-${{ matrix.os }}-diagnostics
+          name: zli-v2-macos-latest-shard-${{ matrix.shard }}-diagnostics
           if-no-files-found: ignore
           path: |
             v2/test-results/**
