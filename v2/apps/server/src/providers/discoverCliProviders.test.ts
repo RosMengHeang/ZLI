@@ -24,6 +24,7 @@ import {
   readCachedCliModels,
   readCliModels,
   readCliVersion,
+  vibeAcpCommand,
 } from "./discoverCliProviders.js";
 
 const ACP_CLIS = [
@@ -36,6 +37,7 @@ const ACP_CLIS = [
   ["grok", "Grok"],
   ["devin", "Devin"],
   ["antigravity", "Antigravity"],
+  ["vibe", "Mistral Vibe"],
 ] as const;
 
 const acpMissing = ACP_CLIS.map(([provider, displayName]) => ({
@@ -129,7 +131,7 @@ describe("discoverCliProviders", () => {
       }),
     );
 
-    expect(discovery.map((entry) => entry.status)).toEqual(Array(13).fill("missing"));
+    expect(discovery.map((entry) => entry.status)).toEqual(Array(14).fill("missing"));
     expect(discovery.map((entry) => ("reason" in entry ? entry.reason : ""))).toEqual([
       expect.stringContaining("Codex CLI was not found on PATH or in known install locations."),
       expect.stringContaining("Claude Code CLI was not found on PATH or in known install locations."),
@@ -237,6 +239,7 @@ describe("discoverCliProviders", () => {
       "C:\\Users\\dev\\.local\\bin\\grok.exe",
       "C:\\Users\\dev\\.local\\bin\\devin.exe",
       "C:\\Users\\dev\\.local\\bin\\agy.exe",
+      "C:\\Users\\dev\\.local\\bin\\vibe.exe",
     ]);
     const discovery = await discoverCliProviders(
       probe({
@@ -280,6 +283,12 @@ describe("discoverCliProviders", () => {
         displayName: "Antigravity",
         status: "found",
         path: "C:\\Users\\dev\\.local\\bin\\agy.exe",
+      },
+      {
+        provider: "vibe",
+        displayName: "Mistral Vibe",
+        status: "found",
+        path: "C:\\Users\\dev\\.local\\bin\\vibe.exe",
       },
     ]);
   });
@@ -359,7 +368,7 @@ describe("CLI probe helpers", () => {
       version: "codex mock",
     });
     expect(windows.filter((entry) => entry.provider !== "codex").map((entry) => entry.status)).toEqual(
-      Array(12).fill("missing"),
+      Array(13).fill("missing"),
     );
   });
 
@@ -846,5 +855,17 @@ describe("findAntigravityCli", () => {
 
   it("is undefined when agy is not installed", () => {
     expect(findAntigravityCli(probe({ homeDir: "/home/kim", fileExists: () => false }))).toBeUndefined();
+  });
+});
+
+describe("vibeAcpCommand", () => {
+  it("starts vibe-acp from beside the vibe that was found, keeping its extension", () => {
+    expect(vibeAcpCommand("/home/dev/.local/bin/vibe")).toBe("/home/dev/.local/bin/vibe-acp");
+    expect(vibeAcpCommand(win32.join("C:", "Users", "dev", ".local", "bin", "vibe.exe"))).toBe(
+      win32.join("C:", "Users", "dev", ".local", "bin", "vibe-acp.exe"),
+    );
+    expect(vibeAcpCommand("vibe")).toBe("vibe-acp");
+    // Only the file name changes, never a folder that happens to be called vibe.
+    expect(vibeAcpCommand("/opt/vibe/bin/vibe")).toBe("/opt/vibe/bin/vibe-acp");
   });
 });

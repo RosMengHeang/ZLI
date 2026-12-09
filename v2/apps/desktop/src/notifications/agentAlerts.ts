@@ -123,6 +123,7 @@ const FALLBACK_NAMES: Record<string, string> = {
   grok: "Grok",
   devin: "Devin",
   antigravity: "Antigravity",
+  vibe: "Mistral Vibe",
 };
 
 function agentName(provider: string, providers: AlertProjection["providers"]): string {

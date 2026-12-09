@@ -21,7 +21,7 @@ import type { ContextUsage } from "../usage/usage.js";
  *   claude-code              /compact         yes
  *   codex                    /compact         no (thread/compact/start)
  *   copilot, kimi,           /compact         yes
- *   antigravity
+ *   antigravity, vibe
  *   qwen                     /compress        yes (the server sends /compress)
  *   grok, goose, opencode,   /compact         no
  *   devin

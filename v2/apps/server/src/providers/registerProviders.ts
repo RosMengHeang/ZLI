@@ -30,7 +30,13 @@ import { ClaudeCodeProviderAdapter } from "./ClaudeCodeProviderAdapter.js";
 import { CodexProviderAdapter } from "./CodexProviderAdapter.js";
 import { CursorAgentProviderAdapter } from "./CursorAgentProviderAdapter.js";
 import { DroidProviderAdapter } from "./DroidProviderAdapter.js";
-import { type CliProbe, createDefaultCliProbe, discoverCliProviders, missingReason } from "./discoverCliProviders.js";
+import {
+  type CliProbe,
+  createDefaultCliProbe,
+  discoverCliProviders,
+  missingReason,
+  vibeAcpCommand,
+} from "./discoverCliProviders.js";
 import { MockProviderAdapter } from "./MockProviderAdapter.js";
 import { type ProviderAccount, ProviderRegistry } from "./ProviderService.js";
 import { writeZliInstructions } from "./zliInstructions.js";
@@ -88,7 +94,7 @@ export async function resolveDroidCommand(probe: CliProbe = createDefaultCliProb
  *   agent                    command     focus text   way
  *   claude-code              /compact    yes          native (its own adapter)
  *   codex                    /compact    no           native, as thread/compact/start (its own adapter)
- *   copilot, kimi            /compact    yes          native
+ *   copilot, kimi, vibe      /compact    yes          native
  *   qwen                     /compress   yes          native
  *   grok, goose, opencode,   /compact    no           native
  *   devin
@@ -167,6 +173,17 @@ export const ACP_PROVIDERS: ReadonlyArray<Omit<AcpProviderConfig, "resolveComman
     // agy acp starts in default mode, which asks before edits. Plan mode makes no changes; full access stays in
     // accept-edits so ZLI still answers commands rather than Antigravity's own auto mode.
     sessionModes: { "read-only": "plan", supervised: "accept-edits", "full-access": "accept-edits" },
+  },
+  {
+    provider: "vibe",
+    displayName: "Mistral Vibe",
+    acpArgs: [],
+    acpCommand: vibeAcpCommand,
+    authHint: "Sign in to Mistral Vibe in a terminal first (run `vibe --setup`).",
+    compaction: { command: "/compact", instructions: true },
+    // Vibe's modes are its approval policies, and its config can make auto-approve the default. Ask sends every
+    // tool call to ZLI, which answers it for the permission mode.
+    sessionModes: { "read-only": "ask", supervised: "ask", "full-access": "ask" },
   },
 ];
 

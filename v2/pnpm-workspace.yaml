@@ -6,6 +6,17 @@ onlyBuiltDependencies:
   - electron
   - node-pty
 
+# expo-blur's types use React's types without depending on them, so they took whichever @types/react pnpm
+# hoisted: the web app's 19.1 on some installs, which breaks the phone app's blur refs. As a peer, it gets
+# the phone app's own copy.
+packageExtensions:
+  expo-blur:
+    peerDependencies:
+      "@types/react": "*"
+    peerDependenciesMeta:
+      "@types/react":
+        optional: true
+
 # node-tar advisories fixed only in tar 8, a rewrite that drops the stream API. Its only users here are
 # electron-builder (app-builder-lib) and node-gyp, build-time tools that still require tar ^7.5.7 to unpack
 # the Electron and Node header downloads while packaging; nothing ships with tar. Remove these once both
