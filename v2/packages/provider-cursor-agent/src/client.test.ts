@@ -287,8 +287,8 @@ describe("CursorAgentClient", () => {
     children[0]?.exit(1);
     expect(events).toEqual([
       { type: "turn.started", providerTurnId: turn.providerTurnId },
-      { type: "turn.failed", providerTurnId: turn.providerTurnId, message: "Cursor CLI exited (1): boom" },
-      { type: "session.closed", reason: "Cursor CLI exited (1): boom" },
+      { type: "turn.failed", providerTurnId: turn.providerTurnId, message: "Grok Build CLI exited (1): boom" },
+      { type: "session.closed", reason: "Grok Build CLI exited (1): boom" },
     ]);
     await expect(client.sendTurn({ text: "next" })).rejects.toMatchObject({ code: "closed" });
   });
@@ -326,7 +326,7 @@ describe("CursorAgentClient", () => {
     expect(calls[0]?.args).toEqual([...printArgs, "--model", "gpt-5"]);
     await expect(client.sendTurn({ text: "Again" })).rejects.toMatchObject({
       code: "request_failed",
-      message: "Cursor CLI already has a turn in progress.",
+      message: "Grok Build CLI already has a turn in progress.",
     });
     expect(calls).toHaveLength(1);
   });
@@ -346,10 +346,10 @@ describe("CursorAgentClient", () => {
       "assistant.delta",
       "turn.completed",
     ]);
-    expect(events[1]).toEqual({ type: "protocol.error", message: "Malformed Cursor CLI message." });
+    expect(events[1]).toEqual({ type: "protocol.error", message: "Malformed Grok Build CLI message." });
     expect(events[2]).toEqual({
       type: "protocol.error",
-      message: "Cursor CLI session init did not include a session id.",
+      message: "Grok Build CLI session init did not include a session id.",
     });
   });
 
@@ -411,8 +411,12 @@ describe("CursorAgentClient", () => {
     children[0]?.exit(1);
     expect(events).toEqual([
       { type: "turn.started", providerTurnId: turn.providerTurnId },
-      { type: "turn.failed", providerTurnId: turn.providerTurnId, message: "Cursor CLI exited (1): chat not found" },
-      { type: "session.closed", reason: "Cursor CLI exited (1): chat not found" },
+      {
+        type: "turn.failed",
+        providerTurnId: turn.providerTurnId,
+        message: "Grok Build CLI exited (1): chat not found",
+      },
+      { type: "session.closed", reason: "Grok Build CLI exited (1): chat not found" },
     ]);
     await expect(client.sendTurn({ text: "next" })).rejects.toMatchObject({ code: "closed" });
   });
@@ -425,12 +429,12 @@ describe("CursorAgentClient", () => {
     await expect(client.sendTurn({ text: "next" })).rejects.toMatchObject({ code: "closed" });
   });
 
-  it("fails fast with a typed error when the Cursor CLI path does not exist", async () => {
+  it("fails fast with a typed error when the Grok Build CLI path does not exist", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "zli-cursor-"));
     const started = Date.now();
     await expect(CursorAgentClient.start({ command: join(cwd, "missing-cursor"), cwd })).rejects.toMatchObject({
       code: "cli_missing",
-      message: `Cursor CLI was not found at ${join(cwd, "missing-cursor")}.`,
+      message: `Grok Build CLI was not found at ${join(cwd, "missing-cursor")}.`,
     });
     expect(Date.now() - started).toBeLessThan(1_000);
   });
@@ -440,7 +444,7 @@ describe("CursorAgentClient", () => {
     const started = Date.now();
     await expect(CursorAgentClient.start({ command: "cursor-zli-not-installed-4409", cwd })).rejects.toMatchObject({
       code: "cli_missing",
-      message: "Cursor CLI was not found at cursor-zli-not-installed-4409.",
+      message: "Grok Build CLI was not found at cursor-zli-not-installed-4409.",
     });
     expect(Date.now() - started).toBeLessThan(1_000);
   });
@@ -449,7 +453,7 @@ describe("CursorAgentClient", () => {
     const cwd = join(mkdtempSync(join(tmpdir(), "zli-cursor-")), "missing-tree");
     await expect(CursorAgentClient.start({ command: join(cwd, "cursor-agent"), cwd })).rejects.toMatchObject({
       code: "request_failed",
-      message: `Cursor CLI working directory does not exist: ${cwd}.`,
+      message: `Grok Build CLI working directory does not exist: ${cwd}.`,
     });
   });
 });

@@ -52,7 +52,7 @@ export function classifyRunError(message: string | undefined): Kind | undefined 
 const SIGN_IN_HINTS: Partial<Record<ListedProviderKind, string>> = {
   "claude-code": "Sign in to Claude Code in a terminal (run `claude`, then `/login`), then try again.",
   codex: "Sign in to Codex in a terminal (run `codex login`), then try again.",
-  "cursor-agent": "Sign in to Cursor in a terminal (run `cursor-agent login`), then try again.",
+  "cursor-agent": "Sign in to Grok Build in a terminal (run `cursor-agent login`), then try again.",
   droid:
     "Sign in to Droid in a terminal (run `droid` and sign in through your browser), or set FACTORY_API_KEY, then try again.",
 };

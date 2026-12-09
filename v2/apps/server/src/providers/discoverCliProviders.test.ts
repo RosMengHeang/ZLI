@@ -102,9 +102,9 @@ describe("discoverCliProviders", () => {
       },
       {
         provider: "cursor-agent",
-        displayName: "Cursor",
+        displayName: "Grok Build",
         status: "missing",
-        reason: expect.stringContaining("Cursor CLI was not found on PATH or in known install locations."),
+        reason: expect.stringContaining("Grok Build CLI was not found on PATH or in known install locations."),
       },
       {
         provider: "droid",
@@ -135,7 +135,7 @@ describe("discoverCliProviders", () => {
     expect(discovery.map((entry) => ("reason" in entry ? entry.reason : ""))).toEqual([
       expect.stringContaining("Codex CLI was not found on PATH or in known install locations."),
       expect.stringContaining("Claude Code CLI was not found on PATH or in known install locations."),
-      expect.stringContaining("Cursor CLI was not found on PATH or in known install locations."),
+      expect.stringContaining("Grok Build CLI was not found on PATH or in known install locations."),
       expect.stringContaining("Droid CLI was not found on PATH or in known install locations."),
       ...acpMissing.map((entry) => entry.reason),
     ]);
@@ -159,7 +159,7 @@ describe("discoverCliProviders", () => {
     expect(discovery.slice(0, 4)).toEqual([
       { provider: "codex", displayName: "Codex", status: "found", path: "/usr/bin/codex" },
       { provider: "claude-code", displayName: "Claude Code", status: "found", path: "/home/dev/.claude/local/claude" },
-      { provider: "cursor-agent", displayName: "Cursor", status: "found", path: "/opt/homebrew/bin/cursor-agent" },
+      { provider: "cursor-agent", displayName: "Grok Build", status: "found", path: "/opt/homebrew/bin/cursor-agent" },
       { provider: "droid", displayName: "Droid", status: "found", path: "/home/dev/bin/droid" },
     ]);
   });
@@ -181,7 +181,7 @@ describe("discoverCliProviders", () => {
     );
     expect(installed.find((entry) => entry.provider === "cursor-agent")).toEqual({
       provider: "cursor-agent",
-      displayName: "Cursor",
+      displayName: "Grok Build",
       status: "found",
       path: "/home/dev/.cursor/bin/agent",
     });
@@ -347,9 +347,9 @@ describe("CLI probe helpers", () => {
       },
       {
         provider: "cursor-agent",
-        displayName: "Cursor",
+        displayName: "Grok Build",
         status: "missing",
-        reason: expect.stringContaining("Cursor CLI was not found on PATH or in known install locations."),
+        reason: expect.stringContaining("Grok Build CLI was not found on PATH or in known install locations."),
       },
       {
         provider: "droid",
@@ -693,7 +693,7 @@ describe("model discovery", () => {
     const discovery = await discoverCliProviders(cli);
     expect(discovery.find((entry) => entry.provider === "cursor-agent")).toEqual({
       provider: "cursor-agent",
-      displayName: "Cursor",
+      displayName: "Grok Build",
       status: "found",
       path: "/tools/cursor-agent",
       models: [{ id: "auto", label: "Auto" }],
@@ -805,8 +805,8 @@ describe("modelsForPlan", () => {
 
 describe("missingReason", () => {
   it("ends with the install command for the platform", () => {
-    expect(missingReason("cursor-agent", "Cursor", "linux")).toBe(
-      "Cursor CLI was not found on PATH or in known install locations. Install it with `curl https://cursor.com/install -fsS | bash`, then try again.",
+    expect(missingReason("cursor-agent", "Grok Build", "linux")).toBe(
+      "Grok Build CLI was not found on PATH or in known install locations. Install it with `curl https://cursor.com/install -fsS | bash`, then try again.",
     );
     expect(missingReason("droid", "Droid", "win32")).toContain("irm https://app.factory.ai/cli/windows | iex");
     expect(missingReason("claude-code", "Claude Code", "win32")).toContain("irm https://claude.ai/install.ps1 | iex");

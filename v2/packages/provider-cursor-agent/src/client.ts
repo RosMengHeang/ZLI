@@ -117,7 +117,7 @@ export class CursorAgentClient {
 
   static async start(options: CursorAgentClientOptions): Promise<CursorAgentClient> {
     const command = options.command ?? "cursor-agent";
-    if (!command.trim()) throw new CursorProviderError("cli_missing", "Cursor CLI was not found.");
+    if (!command.trim()) throw new CursorProviderError("cli_missing", "Grok Build CLI was not found.");
     if (!options.spawnProcess) {
       assertWorktree(options.cwd);
       await assertCommand(command);
@@ -154,7 +154,7 @@ export class CursorAgentClient {
     permissionMode?: CursorPermissionMode;
   }): Promise<CursorTurnResult> {
     this.assertOpen();
-    if (this.active) throw new CursorProviderError("request_failed", "Cursor CLI already has a turn in progress.");
+    if (this.active) throw new CursorProviderError("request_failed", "Grok Build CLI already has a turn in progress.");
     if (input.permissionMode) this.permissionMode = input.permissionMode;
     const providerTurnId = randomUUID();
     const peer = this.spawnTurn(input.model?.trim() || this.model);
@@ -177,7 +177,7 @@ export class CursorAgentClient {
     this.assertOpen();
     if (!this.active) return;
     if (providerTurnId && providerTurnId !== this.active.id) {
-      throw new CursorProviderError("request_failed", "Cursor CLI turn does not match the active turn.");
+      throw new CursorProviderError("request_failed", "Grok Build CLI turn does not match the active turn.");
     }
     this.finishTurn("interrupted");
     await this.stopPeer();
@@ -213,7 +213,7 @@ export class CursorAgentClient {
       if (errnoOf(error) === "ENOENT") {
         throw new CursorProviderError(
           "cli_missing",
-          `Cursor CLI was not found at ${this.command}.`,
+          `Grok Build CLI was not found at ${this.command}.`,
           error instanceof Error ? { cause: error } : undefined,
         );
       }
@@ -246,7 +246,7 @@ export class CursorAgentClient {
   private handleMessage(raw: unknown): void {
     if (this.closed) return;
     if (!raw || typeof raw !== "object") {
-      this.emit({ type: "protocol.error", message: "Malformed Cursor CLI message." });
+      this.emit({ type: "protocol.error", message: "Malformed Grok Build CLI message." });
       return;
     }
     const message = classifyCursorMessage(raw);
@@ -260,8 +260,8 @@ export class CursorAgentClient {
           type: "protocol.error",
           message:
             message.reason === "init"
-              ? "Cursor CLI session init did not include a session id."
-              : "Malformed Cursor CLI message.",
+              ? "Grok Build CLI session init did not include a session id."
+              : "Malformed Grok Build CLI message.",
         });
         return;
       case "text":
@@ -296,7 +296,7 @@ export class CursorAgentClient {
     if (message.isError) {
       const detail =
         message.text?.trim() ||
-        (message.subtype ? `Cursor CLI turn failed (${message.subtype}).` : "Cursor CLI turn failed.");
+        (message.subtype ? `Grok Build CLI turn failed (${message.subtype}).` : "Grok Build CLI turn failed.");
       this.finishTurn(message.subtype ?? "error", detail);
       void this.stopPeer();
       return;
@@ -350,7 +350,7 @@ export class CursorAgentClient {
       this.finishTurn("denied");
       return;
     }
-    const reason = error?.message ?? "Cursor CLI process closed.";
+    const reason = error?.message ?? "Grok Build CLI process closed.";
     const resumable = this.sessionConfirmed;
     this.finishTurn("error", reason);
     if (!resumable) {
@@ -373,7 +373,7 @@ export class CursorAgentClient {
   }
 
   private assertOpen(): void {
-    if (this.closed) throw new CursorProviderError("closed", "Cursor CLI session is closed.");
+    if (this.closed) throw new CursorProviderError("closed", "Grok Build CLI session is closed.");
   }
 
   private emit(event: CursorProviderEvent): void {
@@ -401,7 +401,7 @@ function defaultSpawn(command: string, args: readonly string[], options: CursorS
   });
   if (!child.stdin || !child.stdout || !child.stderr) {
     child.kill();
-    throw new CursorProviderError("request_failed", "Cursor CLI did not provide stdio pipes.");
+    throw new CursorProviderError("request_failed", "Grok Build CLI did not provide stdio pipes.");
   }
   return child as CursorChild;
 }
@@ -417,13 +417,13 @@ function assertWorktree(cwd: string): void {
   } catch (error) {
     const message =
       errnoOf(error) === "ENOENT"
-        ? `Cursor CLI working directory does not exist: ${cwd}.`
-        : `Cursor CLI working directory is not available: ${cwd}.`;
+        ? `Grok Build CLI working directory does not exist: ${cwd}.`
+        : `Grok Build CLI working directory is not available: ${cwd}.`;
     if (error instanceof Error) throw new CursorProviderError("request_failed", message, { cause: error });
     throw new CursorProviderError("request_failed", message);
   }
   if (!stat.isDirectory()) {
-    throw new CursorProviderError("request_failed", `Cursor CLI working directory is not a directory: ${cwd}.`);
+    throw new CursorProviderError("request_failed", `Grok Build CLI working directory is not a directory: ${cwd}.`);
   }
 }
 
@@ -440,9 +440,9 @@ function assertBinary(command: string): void {
     accessSync(command, constants.X_OK);
   } catch (error) {
     if (errnoOf(error) === "ENOENT") {
-      throw new CursorProviderError("cli_missing", `Cursor CLI was not found at ${command}.`);
+      throw new CursorProviderError("cli_missing", `Grok Build CLI was not found at ${command}.`);
     }
-    const message = `Cursor CLI is not executable at ${command}.`;
+    const message = `Grok Build CLI is not executable at ${command}.`;
     if (error instanceof Error) throw new CursorProviderError("request_failed", message, { cause: error });
     throw new CursorProviderError("request_failed", message);
   }
@@ -458,7 +458,7 @@ function assertBareCommand(command: string): Promise<void> {
         reject(
           new CursorProviderError(
             "cli_missing",
-            `Cursor CLI was not found at ${command}.`,
+            `Grok Build CLI was not found at ${command}.`,
             error instanceof Error ? { cause: error } : undefined,
           ),
         );
@@ -467,7 +467,7 @@ function assertBareCommand(command: string): Promise<void> {
       reject(
         error instanceof Error
           ? error
-          : new CursorProviderError("request_failed", `Cursor CLI could not be started at ${command}.`),
+          : new CursorProviderError("request_failed", `Grok Build CLI could not be started at ${command}.`),
       );
       return;
     }
@@ -490,11 +490,13 @@ function assertBareCommand(command: string): Promise<void> {
     }, VERSION_PROBE_MS);
     child.once("error", (error) => {
       if (errnoOf(error) === "ENOENT") {
-        finish(new CursorProviderError("cli_missing", `Cursor CLI was not found at ${command}.`, { cause: error }));
+        finish(new CursorProviderError("cli_missing", `Grok Build CLI was not found at ${command}.`, { cause: error }));
         return;
       }
       finish(
-        new CursorProviderError("request_failed", `Cursor CLI could not be started at ${command}.`, { cause: error }),
+        new CursorProviderError("request_failed", `Grok Build CLI could not be started at ${command}.`, {
+          cause: error,
+        }),
       );
     });
     child.once("close", () => finish());
@@ -557,7 +559,7 @@ function errnoOf(error: unknown): string | undefined {
 }
 
 export const BROKEN_INSTALL_MESSAGE =
-  "Cursor CLI stopped because some of its files are missing. This happens when Cursor updates itself during a turn. Run agent update in a terminal, then start a new chat.";
+  "Grok Build CLI stopped because some of its files are missing. This happens when it updates itself during a turn. Run cursor-agent update in a terminal, then start a new chat.";
 
 function sanitizeDetail(value: string): string {
   return value.replace(/\s+/gu, " ").trim().slice(0, 180);
@@ -586,7 +588,7 @@ class JsonlCursorPeer implements CursorPeer {
 
   write(line: string): void {
     if (this.isClosed || this.child.stdin.destroyed) {
-      throw new CursorProviderError("closed", "Cursor CLI session is closed.");
+      throw new CursorProviderError("closed", "Grok Build CLI session is closed.");
     }
     this.child.stdin.write(line);
   }
@@ -617,7 +619,7 @@ class JsonlCursorPeer implements CursorPeer {
     } catch (error) {
       if (errnoOf(error) !== "ESRCH") throw error;
     }
-    this.fail(new Error("Cursor CLI session closed."));
+    this.fail(new Error("Grok Build CLI session closed."));
   }
 
   private consume(chunk: string | Buffer): void {
@@ -658,5 +660,5 @@ function processExitError(code: number | null, signal: NodeJS.Signals | null, st
   const status = `${code ?? "unknown"}${signal ? `/${signal}` : ""}`;
   if (/Cannot find module/u.test(stderr) && /cursor-agent/iu.test(stderr)) return new Error(BROKEN_INSTALL_MESSAGE);
   const detail = sanitizeDetail(stderr);
-  return new Error(detail ? `Cursor CLI exited (${status}): ${detail}` : `Cursor CLI exited (${status}).`);
+  return new Error(detail ? `Grok Build CLI exited (${status}): ${detail}` : `Grok Build CLI exited (${status}).`);
 }

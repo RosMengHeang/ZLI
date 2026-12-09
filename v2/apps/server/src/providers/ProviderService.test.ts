@@ -167,9 +167,9 @@ describe("ProviderService", () => {
       { provider: "claude-code", displayName: "Claude Code", status: "found", path: "/tools/claude" },
       {
         provider: "cursor-agent",
-        displayName: "Cursor",
+        displayName: "Grok Build",
         status: "missing",
-        reason: expect.stringContaining("Cursor CLI was not found on PATH or in known install locations."),
+        reason: expect.stringContaining("Grok Build CLI was not found on PATH or in known install locations."),
       },
       {
         provider: "droid",

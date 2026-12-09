@@ -298,7 +298,7 @@ describe("TerminalReactor", () => {
 
     expect(spawned).toEqual([]);
     expect((await engine.projection()).terminals).toMatchObject([
-      { terminalId: id, status: "failed", errorMessage: "Cursor CLI was not found. Install it or check PATH." },
+      { terminalId: id, status: "failed", errorMessage: "Grok Build CLI was not found. Install it or check PATH." },
     ]);
   });
 

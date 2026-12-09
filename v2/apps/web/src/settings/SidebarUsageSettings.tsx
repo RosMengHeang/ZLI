@@ -16,7 +16,7 @@ import { SettingsGroup, SettingsRow } from "./SettingsLayout.js";
 const AUTOMATIC = "automatic";
 
 const NONE_FOUND =
-  "None of your agents report plan limits yet. Sign in to Claude Code, Codex, Gemini CLI, Cursor Agent, Droid, Kimi Code, OpenCode Go, or Devin with a subscription, and it shows up here.";
+  "None of your agents report plan limits yet. Sign in to Claude Code, Codex, Gemini CLI, Grok Build, Droid, Kimi Code, OpenCode Go, or Devin with a subscription, and it shows up here.";
 
 /**
  * The plan limits card in the sidebar: whether it shows, which agent the folded line follows, and which
@@ -224,7 +224,7 @@ export function CompactingGroup() {
     <SettingsGroup title="Compacting">
       <Switch
         label="Compact chats automatically"
-        hint="After a turn ends, ZLI compacts a chat whose context is nearly full. Most agents compact with their own command. Gemini, Cursor and Droid write a summary and carry on in a fresh session."
+        hint="After a turn ends, ZLI compacts a chat whose context is nearly full. Most agents compact with their own command. Gemini, Grok Build and Droid write a summary and carry on in a fresh session."
         checked={autoCompact.enabled}
         onChange={(enabled) => change({ enabled })}
       />
