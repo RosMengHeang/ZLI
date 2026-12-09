@@ -92,6 +92,7 @@ export async function resolveDroidCommand(probe: CliProbe = createDefaultCliProb
  *   qwen                     /compress   yes          native
  *   grok, goose, opencode,   /compact    no           native
  *   devin
+ *   antigravity              /compact    yes          native
  *   gemini, cursor-agent,    none        yes (ZLI's)  summary: ZLI asks for a summary, then starts a
  *   droid                                             fresh session seeded with it
  *
@@ -155,6 +156,16 @@ export const ACP_PROVIDERS: ReadonlyArray<Omit<AcpProviderConfig, "resolveComman
     compaction: { command: "/compact", instructions: false },
     // devin acp starts in accept-edits, where edits never ask, and ignores DEVIN_PERMISSION_MODE. Plan mode
     // makes no changes; full access stays in accept-edits so ZLI still answers commands rather than Devin's bypass.
+    sessionModes: { "read-only": "plan", supervised: "accept-edits", "full-access": "accept-edits" },
+  },
+  {
+    provider: "antigravity",
+    displayName: "Antigravity",
+    acpArgs: ["acp"],
+    authHint: "Sign in to Antigravity in a terminal first (run `agy` and choose a login method).",
+    compaction: { command: "/compact", instructions: true },
+    // agy acp starts in default mode, which asks before edits. Plan mode makes no changes; full access stays in
+    // accept-edits so ZLI still answers commands rather than Antigravity's own auto mode.
     sessionModes: { "read-only": "plan", supervised: "accept-edits", "full-access": "accept-edits" },
   },
 ];

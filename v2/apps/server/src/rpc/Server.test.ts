@@ -541,6 +541,7 @@ describe("authenticated local RPC server", () => {
       "goose",
       "grok",
       "devin",
+      "antigravity",
     ]);
     expect(
       providers.every((provider) => provider.status === "missing" && provider.reason === "Provider discovery failed."),

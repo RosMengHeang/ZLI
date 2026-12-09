@@ -122,6 +122,7 @@ const FALLBACK_NAMES: Record<string, string> = {
   goose: "Goose",
   grok: "Grok",
   devin: "Devin",
+  antigravity: "Antigravity",
 };
 
 function agentName(provider: string, providers: AlertProjection["providers"]): string {

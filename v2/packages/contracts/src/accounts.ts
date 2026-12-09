@@ -28,6 +28,7 @@ export const ACCOUNT_SUPPORT: Readonly<Record<ListedProviderKind, { signIn: bool
   goose: { signIn: false, apiKey: false },
   grok: { signIn: true, apiKey: true },
   devin: { signIn: false, apiKey: true },
+  antigravity: { signIn: false, apiKey: false },
 };
 
 export function accountKinds(provider: ListedProviderKind): AccountKind[] {
