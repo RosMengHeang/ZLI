@@ -311,7 +311,7 @@ describe("ChatView and SideChat citations", () => {
 
     // Side chat opens with the quote chip ready, without auto-sending.
     expect(onAskAside).not.toHaveBeenCalled();
-    expect(host.querySelector(".side-chat-quotes .composer-chip.is-quote")).toBeTruthy();
+    expect(host.querySelector(".side-chat-composer .composer-chip.is-quote")).toBeTruthy();
 
     const sideInput = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Side question"]');
     await act(async () => {

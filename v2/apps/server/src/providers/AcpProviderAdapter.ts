@@ -75,7 +75,14 @@ type AcpSessionClient = Pick<
   Partial<Pick<AcpClient, "reasoningEfforts" | "reasoningEffort" | "modelId" | "agentSessionId">>;
 type ClientStart = Pick<
   ProviderSessionStart,
-  "cwd" | "permissionMode" | "model" | "worktreeId" | "account" | "resumeSessionId" | "trustedProjectPath"
+  | "cwd"
+  | "permissionMode"
+  | "model"
+  | "worktreeId"
+  | "account"
+  | "resumeSessionId"
+  | "forkSessionId"
+  | "trustedProjectPath"
 >;
 
 const MAX_TITLE = 500;
@@ -161,7 +168,11 @@ export class AcpProviderAdapter implements ProviderAdapter {
       ...(input.model ? { model: input.model } : {}),
       ...(input.worktreeId ? { worktreeId: input.worktreeId } : {}),
       ...(input.account ? { account: input.account } : {}),
-      ...(input.resumeSessionId ? { resumeSessionId: input.resumeSessionId } : {}),
+      ...(input.forkSessionId
+        ? { forkSessionId: input.forkSessionId }
+        : input.resumeSessionId
+          ? { resumeSessionId: input.resumeSessionId }
+          : {}),
       ...(input.trustedProjectPath ? { trustedProjectPath: input.trustedProjectPath } : {}),
     });
     const reasoningEfforts = offeredLevels(client);
@@ -173,6 +184,7 @@ export class AcpProviderAdapter implements ProviderAdapter {
       status: "idle",
       ...(reasoningEfforts.length > 0 ? { reasoningEfforts } : {}),
       ...(providerSessionId ? { providerSessionId } : {}),
+      ...(input.forkSessionId ? { forked: true as const } : {}),
     };
     const previous = this.sessions.get(input.threadId);
     if (previous) {

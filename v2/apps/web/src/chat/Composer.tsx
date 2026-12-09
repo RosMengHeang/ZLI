@@ -36,8 +36,8 @@ import { type BestOfAgentOption, BestOfPopover } from "./BestOfPopover.js";
 import { ImageViewer } from "./ChatImage.js";
 import { CONTEXT_ICONS, useComposerMenu } from "./ComposerMenu.js";
 import { CHAT_DRAG_TYPE, readDraggedChat } from "./chatDrag.js";
-import { type CodeReference, referenceLabel, withReferences } from "./codeReferences.js";
 import { type ChatQuote, quoteBlock } from "./citations.js";
+import { type CodeReference, referenceLabel, withReferences } from "./codeReferences.js";
 import {
   addChip,
   type ComposerChip,
@@ -117,15 +117,15 @@ type Upload = Exclude<Draft, { kind: "file" }>;
 const isUpload = (entry: Draft): entry is Upload => entry.kind !== "file";
 
 const IMAGE_TYPES: readonly ImageMimeType[] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
-const MAX_ATTACHMENTS = 8;
+export const MAX_ATTACHMENTS = 8;
 /** Files from disk go out as paths, so they do not count toward the upload limit. */
-const MAX_FILES = 20;
-const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
-function isImageType(value: string): value is ImageMimeType {
+export const MAX_FILES = 20;
+export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+export function isImageType(value: string): value is ImageMimeType {
   return (IMAGE_TYPES as readonly string[]).includes(value);
 }
 
-function readBase64(file: Blob): Promise<string> {
+export function readBase64(file: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -1291,7 +1291,7 @@ function ChipMark({ chip }: { chip: ComposerChip }) {
 }
 
 /** Sits on the attachment's top-right corner, and shows while the attachment is hovered or focused. */
-function RemoveAttachment({ name, onRemove }: { name: string; onRemove(): void }) {
+export function RemoveAttachment({ name, onRemove }: { name: string; onRemove(): void }) {
   return (
     <IconButton
       className="composer-attachment-remove"

@@ -8,8 +8,9 @@ import { memo, useCallback, useEffect, useRef, useState } from "react";
 
 import { providerDisplayName } from "../agent/providers.js";
 import { ChatBackdrop } from "../chat/ChatBackdrop.js";
-import { ChatStart, ChatView, type GuestRequest, type StartRunsRequest } from "../chat/ChatView.js";
+import { ChatStart, ChatView, type GuestRequest, type SideStart, type StartRunsRequest } from "../chat/ChatView.js";
 import { type DraftChange, DraftChat, type DraftMessage } from "../chat/DraftChat.js";
+import type { SideChatPanel } from "../chat/SideChat.js";
 import { useFileLinks } from "../files/FileIndex.js";
 import { makeCommandId } from "../runtime/commandId.js";
 import { useRuntime } from "../runtime/RuntimeProvider.js";
@@ -103,6 +104,7 @@ export const AgentTile = memo(function AgentTile({
   onNewChatWithPrompt,
   onAskAside,
   onCloseAside,
+  sideChatPanel,
   accountLabel,
   onNewChat,
   canCarryContext = false,
@@ -162,10 +164,10 @@ export const AgentTile = memo(function AgentTile({
   onOpenAgent?: ((agentId: string) => void) | undefined;
   onBranch?: ((branch: { from: string; context: string }) => void) | undefined;
   onNewChatWithPrompt?: ((text: string) => void) | undefined;
-  onAskAside?:
-    | ((question: string, context: string | undefined) => Promise<{ threadId: string } | { error: string }>)
-    | undefined;
+  onAskAside?: ((question: string, start: SideStart) => Promise<{ threadId: string } | { error: string }>) | undefined;
   onCloseAside?: ((threadId: string) => void) | undefined;
+  /** The right panel's Side question tab, where this chat's side question shows. */
+  sideChatPanel?: SideChatPanel | undefined;
   /** Shown only when the agent runs under a saved account rather than the usual login. */
   accountLabel?: string | undefined;
   /**
@@ -640,6 +642,7 @@ export const AgentTile = memo(function AgentTile({
                 onNewChatWithPrompt={onNewChatWithPrompt}
                 onAskAside={onAskAside}
                 onCloseAside={onCloseAside}
+                sideChatPanel={sideChatPanel}
                 active={active}
               />
             </>

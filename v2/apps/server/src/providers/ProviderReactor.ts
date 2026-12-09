@@ -345,16 +345,50 @@ export class ProviderReactor {
 
   private async start(intent: StartIntent): Promise<void> {
     try {
-      const session = await this.service.startSession(await this.sessionInput(intent.thread, intent.cwd));
+      const input = await this.sessionInput(intent.thread, intent.cwd);
+      const session = intent.thread.forkOf
+        ? await this.startFork(input, intent.thread.forkOf)
+        : await this.service.startSession(input);
       if (this.deleted.has(intent.thread.threadId)) {
         await this.forget(intent.thread.threadId);
         return;
       }
       await this.recordProviderSession(intent.thread.threadId, session.providerSessionId);
+      // Settled before the agent goes idle, which sends its first message: that message reads the conversation
+      // as text only when the agent could not copy its own session.
+      if (intent.thread.forkOf) await this.resolveFork(intent.thread.threadId, session.forked ? "native" : "copy");
       await this.status(intent.thread.threadId, "idle", { capabilities: this.sessionCapabilities(session) });
     } catch (error) {
       await this.fail(intent.thread.threadId, error, "Provider session failed to start.");
     }
+  }
+
+  /**
+   * Starts a fork on a copy of the source chat's own session when both run the same agent and that agent can
+   * fork one. Any other case, or a fork the agent refuses, starts an empty session that reads the text instead.
+   */
+  private async startFork(input: SessionInput, sourceId: string): Promise<ProviderSession> {
+    const source = (await this.engine.projection()).threads.find((thread) => thread.threadId === sourceId);
+    const sourceSession = source?.provider === input.provider ? source.providerSessionId : undefined;
+    if (sourceSession) {
+      try {
+        return await this.service.startSession({ ...input, forkSessionId: sourceSession });
+      } catch {
+        // Too old to fork, or the session is gone: the conversation goes over as text below.
+      }
+    }
+    return this.service.startSession(input);
+  }
+
+  private resolveFork(threadId: string, forked: "native" | "copy"): Promise<void> {
+    if (this.deleted.has(threadId)) return Promise.resolve();
+    return this.engine
+      .dispatchPromise({
+        protocolVersion: 1,
+        commandId: CommandId.parse(randomUUID()),
+        command: { type: "thread.fork.resolved", threadId: ThreadId.parse(threadId), forked },
+      })
+      .then(() => undefined);
   }
 
   /** Starts an ended chat's agent on its earlier conversation, or on a new one when that is gone. */

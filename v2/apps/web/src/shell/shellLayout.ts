@@ -13,7 +13,13 @@ const NARROW_WINDOW = "(max-width: 720px)";
 
 /** The icon on a panel's tab. */
 export const panelIcon = (pane: SidePane) =>
-  pane === "pullRequest" ? "pullRequest" : pane === "start" ? "plus" : sidePaneIcon[pane];
+  pane === "pullRequest"
+    ? "pullRequest"
+    : pane === "sideChat"
+      ? "message"
+      : pane === "start"
+        ? "plus"
+        : sidePaneIcon[pane];
 
 export function notificationCommands(
   settings: NotificationSettings | undefined,
