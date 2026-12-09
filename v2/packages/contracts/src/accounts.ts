@@ -19,7 +19,7 @@ export const ACCOUNT_SUPPORT: Readonly<Record<ListedProviderKind, { signIn: bool
   codex: { signIn: true, apiKey: true },
   "claude-code": { signIn: true, apiKey: true },
   "cursor-agent": { signIn: true, apiKey: true },
-  droid: { signIn: false, apiKey: true },
+  droid: { signIn: true, apiKey: true },
   opencode: { signIn: false, apiKey: false },
   gemini: { signIn: true, apiKey: true },
   copilot: { signIn: true, apiKey: true },
@@ -47,6 +47,8 @@ export const Account = z.object({
   keyHint: z.string().max(12).optional(),
   /** Sign-in accounts only. "not-checked" means ZLI cannot tell from the files on disk. */
   status: z.enum(["signed-in", "not-checked"]).optional(),
+  /** Sign-in accounts only: the account links and copies the person's usual setup. On unless set off. */
+  shareSetup: z.boolean().optional(),
 });
 export type Account = z.infer<typeof Account>;
 
@@ -57,6 +59,8 @@ export const AccountDraft = z.object({
   label: z.string().trim().min(1, "Add a name for this account.").max(MAX_ACCOUNT_LABEL),
   kind: AccountKind,
   apiKey: z.string().trim().min(1).max(4_000).optional(),
+  /** Sign-in accounts only; leaving it out keeps the account's current choice. */
+  shareSetup: z.boolean().optional(),
 });
 export type AccountDraft = z.infer<typeof AccountDraft>;
 
@@ -85,13 +89,15 @@ export const ACCOUNT_COMMAND_TYPES = [
 
 /**
  * Agents whose login ZLI can run in the background, with how each one hands over its page: "browser" agents
- * open it themselves, "code" agents print a page and a code that ZLI opens and shows. Gemini and Qwen Code
- * sign in only from their own screen, so they still sign in in a terminal.
+ * open it themselves, "code" agents print a page and a code that ZLI opens and shows. Droid runs its own
+ * screen in a hidden terminal; it opens its page itself and also prints the code beside it. Gemini and
+ * Qwen Code sign in only from their own screen, so they still sign in in a terminal.
  */
 export const BACKGROUND_SIGN_IN: Partial<Record<ListedProviderKind, "browser" | "code">> = {
   codex: "browser",
   "claude-code": "browser",
   "cursor-agent": "browser",
+  droid: "browser",
   grok: "browser",
   kimi: "code",
   copilot: "code",

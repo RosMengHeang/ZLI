@@ -8,6 +8,35 @@ import { describe, expect, it, vi } from "vitest";
 
 import { AccountSignIns, signInCode, signInUrl } from "./AccountSignIns.js";
 
+class FakePty {
+  readonly pid = 1;
+  private readonly dataListeners: Array<(data: string) => void> = [];
+  private readonly exitListeners: Array<(event: { code: number | null; signal: number | null }) => void> = [];
+  readonly written: string[] = [];
+  killed = false;
+  write(data: string) {
+    this.written.push(data);
+  }
+  resize() {}
+  kill() {
+    this.killed = true;
+  }
+  onData(listener: (data: string) => void) {
+    this.dataListeners.push(listener);
+    return () => undefined;
+  }
+  onExit(listener: (event: { code: number | null; signal: number | null }) => void) {
+    this.exitListeners.push(listener);
+    return () => undefined;
+  }
+  emit(data: string) {
+    for (const listener of this.dataListeners) listener(data);
+  }
+  close(code: number | null) {
+    for (const listener of this.exitListeners) listener({ code, signal: null });
+  }
+}
+
 class FakeChild extends EventEmitter {
   stdout = new PassThrough();
   stderr = new PassThrough();
@@ -115,6 +144,48 @@ describe("AccountSignIns", () => {
     });
 
     expect(await setup("gemini").signIns.start("g")).toBeUndefined();
+  });
+
+  it("runs Droid's screen login in a hidden terminal and reports its page and code", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "zli-signin-"));
+    const pty = new FakePty();
+    const spawn = vi.fn(async () => pty as never);
+    const signIns = new AccountSignIns({
+      resolveCli: async () => "/bin/droid",
+      resolveAccount: async () => ({ provider: "droid", env: { FACTORY_HOME_OVERRIDE: dir }, dir }),
+      pty: { spawn },
+      env: {},
+    });
+    const started = await signIns.start("d");
+    expect(started).toMatchObject({ state: "waiting", opensBrowser: true });
+    expect(spawn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        shell: "/bin/droid",
+        args: [],
+        cwd: dir,
+        env: expect.objectContaining({ FACTORY_HOME_OVERRIDE: dir }),
+      }),
+    );
+    // Droid's menu is answered for the person, then its page and code are read from the screen.
+    pty.emit("\u001b[2JWelcome to Factory CLI\r\n> Login\r\n");
+    expect(pty.written).toEqual(["\r"]);
+    pty.emit("please visit https://auth.factory.ai/device?user_code=AB12-CD34 and enter code AB12-CD34 \r\n");
+    expect(signIns.status("d")).toMatchObject({
+      url: "https://auth.factory.ai/device?user_code=AB12-CD34",
+      code: "AB12-CD34",
+    });
+    pty.close(0);
+    expect(signIns.status("d")?.state).toBe("done");
+  });
+
+  it("leaves Droid to a terminal when no hidden terminal is available", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "zli-signin-"));
+    const signIns = new AccountSignIns({
+      resolveCli: async () => "/bin/droid",
+      resolveAccount: async () => ({ provider: "droid", env: {}, dir }),
+      env: {},
+    });
+    expect(await signIns.start("d")).toBeUndefined();
   });
 
   it("finishes once the credentials land, even when the login keeps running", async () => {

@@ -141,6 +141,20 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .worktree-status.is-attention { color: var(--zli-amber); }
 .worktree-status.is-danger { color: var(--zli-red); }
 
+/* Settled: finished chats, one row pinned above the foot. Open, its list sits under the row, five rows tall, then scrolls. */
+.sidebar-settled { display: flex; flex: 0 0 auto; flex-direction: column; padding: var(--zli-space-1) var(--zli-space-2); }
+.sidebar-settled-list { max-height: calc(32px * 5); margin: 2px 0 0; overflow-y: auto; overscroll-behavior: contain; }
+.session-row.is-settled { padding-left: var(--zli-space-2-5); }
+.settled-project { max-width: 45%; overflow: hidden; color: var(--zli-dim); font-size: var(--zli-text-xs); text-overflow: ellipsis; white-space: nowrap; }
+.session-row.is-settled ~ .row-more { top: 16px; }
+.sidebar-settled-toggle { display: flex; width: 100%; align-items: center; gap: var(--zli-space-1-5); height: 28px; padding: 0 var(--zli-space-2-5); border: 0; border-radius: var(--zli-radius-md); background: transparent; color: var(--zli-muted); cursor: default; font: inherit; font-size: var(--zli-text-xs); text-align: left; transition: color var(--zli-duration-fast) var(--zli-ease), background-color var(--zli-duration-fast) var(--zli-ease); }
+.sidebar-settled-toggle:hover { background: var(--zli-hover); color: var(--zli-text); }
+.sidebar-settled-toggle:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: -2px; }
+.sidebar-settled-count { margin-left: auto; color: var(--zli-dim); font-variant-numeric: tabular-nums; }
+.sidebar-settled-chevron { flex: 0 0 auto; color: var(--zli-dim); transition: transform var(--zli-duration-fast) var(--zli-ease); }
+.sidebar-settled-toggle[aria-expanded="true"] .sidebar-settled-chevron { transform: rotate(90deg); }
+@media (prefers-reduced-motion: reduce) { .sidebar-settled-toggle, .sidebar-settled-chevron { transition: none; } }
+
 /* The foot: the plan limits line across the width when it is on, then the runtime's state and Settings. */
 .sidebar-footer { display: flex; flex: 0 0 auto; flex-direction: column; gap: 2px; padding: 0 var(--zli-space-2) var(--zli-space-2-5); color: var(--zli-muted); font-size: 11.5px; }
 .sidebar-foot-row { display: flex; min-width: 0; align-items: center; gap: 2px; padding: 0 2px 0 4px; }
@@ -670,6 +684,7 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .session-row:hover .session-state, .session-row.is-active .session-state { color: var(--zli-muted); }
 .session-state.is-waiting, .session-row .session-state.is-waiting { color: var(--zli-amber); }
 .session-state.is-failed, .session-row .session-state.is-failed { color: var(--zli-red); }
+.session-found mark { border-radius: 2px; background: var(--zli-working-soft); color: var(--zli-text); }
 .session-branch { display: flex; min-width: 0; align-items: center; gap: 5px; margin-top: 1px; color: var(--zli-dim); line-height: 16px; }
 .session-branch > svg { flex: 0 0 auto; opacity: .8; }
 .session-branch .worktree-name { flex: 0 1 auto; color: var(--zli-dim); font-family: var(--zli-mono); font-size: 11px; }
@@ -984,35 +999,27 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .sidebar.is-dense .session-row.is-activity { min-height: 46px; padding-top: 6px; padding-bottom: 6px; }
 .sidebar.is-dense .session-row.is-activity ~ .row-more { top: 15px; }
 
-/* ---------- Top actions: New chat wide, search and Add project as squares ---------- */
+/* ---------- Top actions: Search wide, New chat and Add project as squares ---------- */
 .sidebar-nav .sidebar-actions { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 34px 34px; gap: 6px; margin: 10px 0 8px; }
-.sidebar-nav .sidebar-actions .sidebar-new-agent {
-  height: 34px; gap: 8px; padding: 0 10px; border-radius: 10px;
-  background: var(--zli-primary); color: var(--zli-primary-ink); font-weight: 500;
-  transition: background-color var(--zli-duration-fast) var(--zli-ease), transform var(--zli-duration-fast) var(--zli-ease);
-}
-.sidebar-nav .sidebar-actions .sidebar-new-agent:hover, .sidebar-nav .sidebar-actions .sidebar-new-agent:focus-visible { background: var(--zli-primary-hover); }
-.sidebar-nav .sidebar-actions .sidebar-new-agent:active { transform: scale(.98); }
-.sidebar-nav .sidebar-actions .sidebar-new-agent > svg { color: inherit; }
-.sidebar-nav .sidebar-actions .sidebar-add-project,
+.sidebar-nav .sidebar-actions:not(:has(.sidebar-search)) { grid-template-columns: minmax(0, 1fr) 34px; }
 .sidebar-nav .sidebar-actions .sidebar-search {
-  display: grid; width: 34px; height: 34px; padding: 0; place-items: center; border: 0; border-radius: 10px;
-  background: var(--zli-card); box-shadow: var(--zli-shadow-block); color: var(--zli-text);
+  display: flex; width: auto; min-width: 0; height: 34px; align-items: center; gap: 8px; padding: 0 10px;
+  border: 0; border-radius: 10px; cursor: text;
   transition: background-color var(--zli-duration-fast) var(--zli-ease), box-shadow var(--zli-duration-fast) var(--zli-ease);
 }
-.sidebar-nav .sidebar-actions .sidebar-add-project:hover,
-.sidebar-nav .sidebar-actions .sidebar-search:hover { background: var(--zli-card); box-shadow: 0 0 0 1px var(--zli-border-strong); }
-.sidebar-nav .sidebar-actions .sidebar-add-project > svg,
-.sidebar-nav .sidebar-actions .sidebar-search > svg { color: var(--zli-text); }
-/* The search square holds its field, folded away until the square is used. */
-.sidebar-nav .sidebar-actions .sidebar-search input { position: absolute; width: 1px; opacity: 0; pointer-events: none; }
-.sidebar-nav .sidebar-actions .sidebar-search:focus-within,
-.sidebar-nav .sidebar-actions.is-searching .sidebar-search {
-  position: absolute; inset: 0; z-index: 1; display: flex; width: auto; gap: 8px; padding: 0 10px; justify-content: flex-start;
-  box-shadow: 0 0 0 1px var(--zli-text);
+.sidebar-nav .sidebar-actions .sidebar-search > svg { color: var(--zli-dim); }
+.sidebar-nav .sidebar-actions .sidebar-search input { min-width: 0; flex: 1; height: 100%; padding: 0; border: 0; outline: none; background: transparent; color: var(--zli-text); font: inherit; font-size: var(--zli-text-sm); }
+.sidebar-nav .sidebar-actions .sidebar-search input::placeholder { color: var(--zli-dim); }
+.sidebar-nav .sidebar-actions .sidebar-new-agent,
+.sidebar-nav .sidebar-actions .sidebar-add-project {
+  display: grid; width: 34px; height: 34px; padding: 0; place-items: center; border: 0; border-radius: 10px;
+  transition: background-color var(--zli-duration-fast) var(--zli-ease), box-shadow var(--zli-duration-fast) var(--zli-ease), transform var(--zli-duration-fast) var(--zli-ease);
 }
-.sidebar-nav .sidebar-actions .sidebar-search:focus-within input,
-.sidebar-nav .sidebar-actions.is-searching .sidebar-search input { position: static; width: auto; opacity: 1; pointer-events: auto; }
+.sidebar-nav .sidebar-actions:not(:has(.sidebar-search)) .sidebar-new-agent {
+  display: flex; width: auto; justify-content: flex-start; gap: 8px; padding: 0 10px; font-weight: 500;
+}
+.sidebar-nav .sidebar-actions .sidebar-new-agent:active,
+.sidebar-nav .sidebar-actions .sidebar-add-project:active { transform: scale(.98); }
 
 /* ---------- Foot: usage rings and Settings ---------- */
 .sidebar-bottom { position: relative; }
@@ -1104,13 +1111,14 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
   background: transparent; color: var(--zli-text); box-shadow: inset 0 0 0 1px var(--zli-border-strong);
 }
 .sidebar-nav .sidebar-actions .sidebar-new-agent > svg,
-.sidebar-nav .sidebar-actions .sidebar-add-project > svg,
-.sidebar-nav .sidebar-actions .sidebar-search > svg { color: var(--zli-text); }
+.sidebar-nav .sidebar-actions .sidebar-add-project > svg { color: var(--zli-text); }
+.sidebar-nav .sidebar-actions .sidebar-search > svg { color: var(--zli-dim); }
 .sidebar-nav .sidebar-actions .sidebar-new-agent:hover, .sidebar-nav .sidebar-actions .sidebar-new-agent:focus-visible,
-.sidebar-nav .sidebar-actions .sidebar-add-project:hover,
+.sidebar-nav .sidebar-actions .sidebar-add-project:hover, .sidebar-nav .sidebar-actions .sidebar-add-project:focus-visible,
 .sidebar-nav .sidebar-actions .sidebar-search:hover {
   background: var(--zli-hover); box-shadow: inset 0 0 0 1px var(--zli-border-hover);
 }
-/* Open, the search field is a white field ringed in the text color, over the row. */
 .sidebar-nav .sidebar-actions .sidebar-search:focus-within,
-.sidebar-nav .sidebar-actions.is-searching .sidebar-search { background: var(--zli-card); box-shadow: 0 0 0 1px var(--zli-text); }
+.sidebar-nav .sidebar-actions.is-searching .sidebar-search { background: var(--zli-hover); box-shadow: inset 0 0 0 1px var(--zli-border-hover); }
+.sidebar-nav .sidebar-actions .sidebar-search:focus-within > svg,
+.sidebar-nav .sidebar-actions.is-searching .sidebar-search > svg { color: var(--zli-text); }

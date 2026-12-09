@@ -44,6 +44,53 @@ function write(next: SidebarCollapsed): void {
   }
 }
 
+const SETTLED_KEY = "zli.sidebar.settled";
+
+/** Chats the person settled or unsettled by hand, which win over the automatic rule. */
+export type SettledChoices = { settled: string[]; unsettled: string[] };
+
+export function parseSettledChoices(raw: string | null): SettledChoices {
+  try {
+    const value: unknown = JSON.parse(raw ?? "{}");
+    if (typeof value !== "object" || value === null) return { settled: [], unsettled: [] };
+    const record = value as Record<string, unknown>;
+    return { settled: ids(record.settled), unsettled: ids(record.unsettled) };
+  } catch {
+    return { settled: [], unsettled: [] };
+  }
+}
+
+/** The settle choices, remembered across restarts. */
+export function useSettledChoices() {
+  const [choices, setChoices] = useState<SettledChoices>(() => {
+    try {
+      return parseSettledChoices(window.localStorage.getItem(SETTLED_KEY));
+    } catch {
+      return { settled: [], unsettled: [] };
+    }
+  });
+  const choose = useCallback((sessionId: string, settled: boolean) => {
+    setChoices((current) => {
+      const without = (list: string[]) => list.filter((entry) => entry !== sessionId);
+      const next = settled
+        ? { settled: [...without(current.settled), sessionId], unsettled: without(current.unsettled) }
+        : { settled: without(current.settled), unsettled: [...without(current.unsettled), sessionId] };
+      try {
+        window.localStorage.setItem(SETTLED_KEY, JSON.stringify(next));
+      } catch {
+        // Storage can be full or blocked; the choice still holds for this window.
+      }
+      return next;
+    });
+  }, []);
+  const choice = useCallback(
+    (sessionId: string): boolean | undefined =>
+      choices.settled.includes(sessionId) ? true : choices.unsettled.includes(sessionId) ? false : undefined,
+    [choices],
+  );
+  return { choice, choose };
+}
+
 const BRANCHES_PROJECT_KEY = "zli.sidebar.branchesProject";
 
 /**

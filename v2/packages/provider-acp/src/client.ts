@@ -687,14 +687,13 @@ export class AcpClient {
     // Devin offers "implement plan and bypass permissions" as an allow_once option, listed first, on plan exit.
     // Picking it would lift every later approval, so it is never offered or chosen.
     const options = parsed.data.options.filter((option) => option.optionId !== "plan_bypass");
-    // ZLI's own tools report back to ZLI and never ask; the title may only have come with the earlier tool call.
+    // ZLI's own tools report back to ZLI and never ask; the title and input may only have come with the earlier tool call.
     const toolCallId = parsed.data.toolCall?.toolCallId;
-    const toolTitle =
-      parsed.data.toolCall?.title ?? (typeof toolCallId === "string" ? active.tools.get(toolCallId)?.title : undefined);
+    const earlier = typeof toolCallId === "string" ? active.tools.get(toolCallId) : undefined;
+    const toolTitle = parsed.data.toolCall?.title ?? earlier?.title;
     // ZLI's own files are refused before anything else, at every permission. Only calls the agent asks about
     // pass through here: a read the agent makes without asking, or from a script, is not stopped.
     if (this.privateDir) {
-      const earlier = typeof toolCallId === "string" ? active.tools.get(toolCallId) : undefined;
       const touched = [parsed.data.toolCall, earlier?.rawInput, earlier?.paths];
       if (touchesPrivateFile(this.privateDir, touched, this.cwd)) {
         this.connection.respond(id, permissionOutcome(pickOption(options, ["reject_once", "reject_always"], "reject")));
@@ -710,7 +709,7 @@ export class AcpClient {
       return;
     }
     if (this.permissionMode === "read-only") {
-      const kind = parsed.data.toolCall?.kind;
+      const kind = parsed.data.toolCall?.kind ?? earlier?.kind;
       const reads = typeof kind === "string" && READ_ONLY_TOOL_KINDS.has(kind);
       this.connection.respond(
         id,
@@ -728,7 +727,7 @@ export class AcpClient {
       type: "approval.requested",
       providerTurnId: active.id,
       requestId,
-      payload: permissionPayload(parsed.data.toolCall ?? {}, options),
+      payload: permissionPayload(parsed.data.toolCall ?? {}, options, earlier),
     });
   }
 
@@ -835,14 +834,18 @@ function permissionOutcome(option: PermissionOption | undefined): Record<string,
 function permissionPayload(
   toolCall: Record<string, unknown>,
   options: readonly PermissionOption[],
+  earlier?: AcpToolFields,
 ): Record<string, unknown> {
-  const title = typeof toolCall.title === "string" && toolCall.title.trim() ? toolCall.title.trim() : undefined;
-  const input = asRecord(toolCall.rawInput);
+  const title =
+    (typeof toolCall.title === "string" && toolCall.title.trim() ? toolCall.title.trim() : undefined) ??
+    (earlier?.title?.trim() ? earlier.title.trim() : undefined);
+  const input = asRecord(toolCall.rawInput) ?? asRecord(earlier?.rawInput);
+  const kind = typeof toolCall.kind === "string" ? toolCall.kind : earlier?.kind;
   return {
     toolName: title ?? "Tool",
     input: input ?? {},
     ...(typeof toolCall.toolCallId === "string" ? { toolCallId: toolCall.toolCallId } : {}),
-    ...(typeof toolCall.kind === "string" ? { kind: toolCall.kind } : {}),
+    ...(typeof kind === "string" ? { kind } : {}),
     options: options.map((option) => ({
       optionId: option.optionId,
       ...(option.name ? { name: option.name } : {}),

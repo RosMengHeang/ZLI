@@ -31,6 +31,7 @@ import { listedDiscoveries, planLabel, providerDisplayName, signInCommand } from
 import { accountTag, OWN_LOGIN_LABEL } from "../chat/agentModels.js";
 import {
   formatPercent,
+  reloadPlanLimits,
   resetText,
   useKnownPlanLimits,
   visibleWindows,
@@ -51,6 +52,7 @@ import { discoverProviders } from "../welcome/welcomeClient.js";
 import { updateAppSettings } from "./appSettings.js";
 import { SettingsGroup, SettingsPageHeader } from "./SettingsLayout.js";
 import { ClaudeContextGroup, CompactingGroup, SidebarUsageGroup } from "./SidebarUsageSettings.js";
+import { watchTerminalSignIn } from "./terminalSignIns.js";
 import { useBackgroundSignIns } from "./useBackgroundSignIns.js";
 import "./providers.css";
 
@@ -91,7 +93,14 @@ function useAgentCheck() {
   return { check, fresh, run };
 }
 
-type Editing = { provider: ListedProviderKind; id?: string; label: string; kind: AccountKind; apiKey: string };
+type Editing = {
+  provider: ListedProviderKind;
+  id?: string;
+  label: string;
+  kind: AccountKind;
+  apiKey: string;
+  shareSetup: boolean;
+};
 
 /**
  * The agents that get a group of their own: installed ones, and any with saved accounts, in the order the
@@ -305,6 +314,7 @@ export function AccountsSection({
   const idPrefix = useId();
   const panelId = `${idPrefix}-detail`;
   const detailRef = useRef<HTMLDivElement>(null);
+  const { dispatch } = useRuntime();
   const { state, accounts, reload, refresh, save, remove, setDefault } = useAccounts();
   const { check, fresh, run: recheck } = useAgentCheck();
   const background = useBackgroundSignIns(() => {
@@ -321,6 +331,14 @@ export function AccountsSection({
   const [saving, setSaving] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<string>();
   const labelRef = useRef<HTMLInputElement>(null);
+  const terminalWatchers = useRef(new Set<() => void>());
+  useEffect(() => {
+    const watchers = terminalWatchers.current;
+    return () => {
+      for (const stop of watchers) stop();
+      watchers.clear();
+    };
+  }, []);
   const rows = useMemo(() => providerRows(discovered, accounts), [discovered, accounts]);
   const installedCount = rows.filter((row) => row.full).length;
   const unsupported = ListedProviderKind.options
@@ -414,8 +432,15 @@ export function AccountsSection({
     flushSync(() =>
       setEditing(
         account
-          ? { provider, id: account.id, label: account.label, kind: account.kind, apiKey: "" }
-          : { provider, label: "", kind: kinds[0] ?? "api-key", apiKey: "" },
+          ? {
+              provider,
+              id: account.id,
+              label: account.label,
+              kind: account.kind,
+              apiKey: "",
+              shareSetup: account.shareSetup ?? true,
+            }
+          : { provider, label: "", kind: kinds[0] ?? "api-key", apiKey: "", shareSetup: true },
       ),
     );
     labelRef.current?.focus();
@@ -430,17 +455,27 @@ export function AccountsSection({
     }
     setProblem(undefined);
     const apiKey = editing.kind === "api-key" ? editing.apiKey.trim() : "";
-    const saved = await run(() =>
-      save({
+    const before = new Set(accounts.map((account) => account.id));
+    let added: Account | undefined;
+    const saved = await run(async () => {
+      const result = await save({
         provider: editing.provider,
         label: editing.label.trim(),
         kind: editing.kind,
         ...(editing.id ? { id: editing.id } : {}),
         ...(apiKey ? { apiKey } : {}),
-      }),
-    );
-    if (saved) setEditing(undefined);
+        ...(editing.kind === "sign-in" ? { shareSetup: editing.shareSetup } : {}),
+      });
+      added = result.accounts.find((account) => !before.has(account.id));
+    });
+    if (!saved) return;
+    setEditing(undefined);
+    // A new sign-in account has no login yet, so its sign-in starts right away.
+    if (added?.kind === "sign-in" && canSignIn(added)) void signIn(added);
   };
+
+  const canSignIn = (account: Account) =>
+    account.kind === "sign-in" && Boolean(onSignIn || BACKGROUND_SIGN_IN[account.provider]);
 
   // Agents with a login command sign in in the background and go straight to the browser; the rest
   // sign in in a terminal, as before.
@@ -453,8 +488,18 @@ export function AccountsSection({
     }
     if (!onSignIn) return;
     const failure = await onSignIn(account);
-    if (failure) setError(failure);
-    else void recheck();
+    if (failure) {
+      setError(failure);
+      return;
+    }
+    void recheck();
+    // A terminal sign-in ends inside the agent, which tells ZLI nothing, so watch for the login it writes.
+    const stop = watchTerminalSignIn(dispatch, account.id, () => {
+      refresh();
+      void reloadPlanLimits(dispatch);
+      void recheck();
+    });
+    terminalWatchers.current.add(stop);
   };
 
   // Switching off only changes what new chats are offered; nothing running stops.
@@ -482,6 +527,7 @@ export function AccountsSection({
     if (editing?.provider !== provider) return null;
     const kinds = accountKinds(provider);
     const name = providerDisplayName(provider, projection?.providers);
+    const signInNote = editing.id ? undefined : signInFootnote(provider, Boolean(onSignIn));
     return (
       <form
         className="account-editor zli-block"
@@ -530,9 +576,17 @@ export function AccountsSection({
               onChange={(event) => setDraft({ apiKey: event.target.value })}
             />
           </Field>
-        ) : (
-          <p className="settings-footnote">After you save, choose Sign in to log in with this account.</p>
-        )}
+        ) : signInNote ? (
+          <p className="settings-footnote">{signInNote}</p>
+        ) : null}
+        {editing.kind === "sign-in" ? (
+          <Switch
+            label="Use my usual setup"
+            hint="Links your skills and agents and copies your settings. The login is never shared."
+            checked={editing.shareSetup}
+            onChange={(shareSetup) => setDraft({ shareSetup })}
+          />
+        ) : null}
         {problem || error ? (
           <p className="inline-error" role="alert">
             <Icon name="alert" size={13} />
@@ -551,7 +605,7 @@ export function AccountsSection({
             Cancel
           </Button>
           <Button size="sm" variant="primary" type="submit" loading={saving}>
-            {editing.id ? "Save changes" : "Add account"}
+            {editing.id ? "Save changes" : editing.kind === "sign-in" && signInNote ? "Add and sign in" : "Add account"}
           </Button>
         </div>
       </form>
@@ -654,12 +708,12 @@ export function AccountsSection({
           }
         />
         <SettingsGroup title="Accounts" label={`${name} accounts`} bare>
-          <ul className={`account-list zli-well${agentSwitchedOff ? " is-agent-off" : ""}`}>
+          <ul className={`account-list${agentSwitchedOff ? " is-agent-off" : ""}`}>
             <AccountRow
               className={`accounts-usual is-${status.kind}`}
               avatar={<ProviderMark provider={provider} size={16} />}
               name={OWN_LOGIN_LABEL}
-              kind={status.kind === "api-key" ? "API key" : "Sign-in"}
+              kind={status.kind === "api-key" ? "API key" : undefined}
               state={usualLoginState(status, usualReading)}
               isDefault={own.length > 0 && startsWith === USUAL_LOGIN_ACCOUNT_ID}
               on={!loginOff(off, provider, USUAL_LOGIN_ACCOUNT_ID)}
@@ -681,7 +735,6 @@ export function AccountsSection({
             {own.map((account) => {
               const reading = readingOf(account.id);
               const progress = background.signIns[account.id];
-              const canSignIn = account.kind === "sign-in" && (onSignIn || BACKGROUND_SIGN_IN[account.provider]);
               const menu: MenuItem[] = [
                 {
                   label: "Edit",
@@ -690,7 +743,7 @@ export function AccountsSection({
                   disabled: saving,
                   run: () => startEdit(provider, account),
                 },
-                ...(canSignIn && progress?.state !== "waiting"
+                ...(canSignIn(account) && progress?.state !== "waiting"
                   ? [
                       {
                         label: account.status === "signed-in" ? "Sign in again" : "Sign in",
@@ -876,6 +929,12 @@ export function AccountsSection({
 
 const accountKindHint: Record<AccountKind, string> = { "sign-in": "Sign in", "api-key": "paste an API key" };
 
+/** What happens after a sign-in account is saved: its sign-in page opens, or a terminal for agents that sign in there. */
+function signInFootnote(provider: ListedProviderKind, hasTerminal: boolean): string | undefined {
+  if (BACKGROUND_SIGN_IN[provider]) return "Adding it opens the agent's sign-in page in your browser.";
+  return hasTerminal ? "Adding it opens a terminal where the agent asks you to sign in." : undefined;
+}
+
 function planOf(reading: PlanLimitReading | undefined): string | undefined {
   return reading?.plan ? planLabel(reading.plan) : undefined;
 }
@@ -937,7 +996,7 @@ function AccountRow({
   /** Initials, or the agent's mark for the usual login. */
   avatar: ReactNode;
   name: string;
-  kind: string;
+  kind?: string | undefined;
   state: LoginState;
   isDefault: boolean;
   on: boolean;
@@ -962,7 +1021,7 @@ function AccountRow({
         </span>
         <span className="account-row-title">
           <strong className="account-row-name">{name}</strong>
-          <span className="account-row-kind">{kind}</span>
+          {kind ? <span className="account-row-kind">{kind}</span> : null}
           <span className={`zli-pill account-row-status${pillTone[on ? state.tone : "off"]}`}>
             {on ? state.text : "Off"}
           </span>

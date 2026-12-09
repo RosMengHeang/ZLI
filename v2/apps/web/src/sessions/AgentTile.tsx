@@ -445,12 +445,6 @@ export const AgentTile = memo(function AgentTile({
             Run {run.index}
           </span>
         ) : null}
-        {/* While the agent works or waits on the person, a dot pill after the title says so. */}
-        {statusBusy || status === "waiting" ? (
-          <span className={`zli-pill tile-status ${status === "waiting" ? "is-warn" : "is-working"}`}>
-            {sessionStatusLabel[status]}
-          </span>
-        ) : null}
         <span className="tile-spacer" />
         <span className="tile-actions">
           {worktree?.status === "ready" ? (

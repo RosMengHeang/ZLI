@@ -84,6 +84,11 @@ describe("readAgentLogin", () => {
     await mkdir(join(home, ".factory"));
     await writeFile(join(home, ".factory", "auth.v2.keyring"), "x");
     expect(await readAgentLogin("droid", { home, env: {} })).toEqual({ status: "signed-in", method: "subscription" });
+    // FACTORY_HOME_OVERRIDE moves the folder Droid keeps .factory in.
+    const moved = join(home, "moved");
+    expect(await readAgentLogin("droid", { home, env: { FACTORY_HOME_OVERRIDE: moved } })).toEqual({
+      status: "signed-out",
+    });
 
     expect(await readAgentLogin("opencode", { home, env: {} })).toBeUndefined();
     const data = join(home, ".local", "share", "opencode");

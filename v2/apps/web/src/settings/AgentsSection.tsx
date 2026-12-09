@@ -48,20 +48,27 @@ export function AgentsSection({ projection }: { projection: RuntimeProjection | 
       <SettingsPageHeader title="Agents">
         Your buddies, which agents can reach each other, and how teams run.
       </SettingsPageHeader>
-      <SettingsGroup title="Your buddies" description="Change a buddy on its page in Buddies.">
+      <SettingsGroup title="Your buddies" description="Change a buddy on its page in Buddies." bare>
         {buddies.length === 0 ? (
           <p className="settings-empty">No buddies yet. Open Buddies to start a team.</p>
         ) : (
           <ul className="settings-buddies">
-            {buddies.map((buddy) => (
-              <li key={buddy.buddyId} className="settings-buddy">
-                <BuddyAvatar buddy={buddy.color} look={lookOf(buddy)} image={buddy.image} size={22} />
-                <span className="settings-buddy-name">{buddy.name}</span>
-                <span className="settings-buddy-meta">
-                  {buddy.role === "primary" ? "Primary, leads teams" : (buddy.title ?? "Buddy")}
-                </span>
-              </li>
-            ))}
+            {buddies.map((buddy) => {
+              const title = buddy.title?.trim();
+              const meta =
+                buddy.role === "primary"
+                  ? "Leads teams"
+                  : title && title.toLowerCase() !== buddy.name.trim().toLowerCase()
+                    ? title
+                    : undefined;
+              return (
+                <li key={buddy.buddyId} className="settings-buddy">
+                  <BuddyAvatar buddy={buddy.color} look={lookOf(buddy)} image={buddy.image} size={22} />
+                  <span className="settings-buddy-name">{buddy.name}</span>
+                  {meta ? <span className="settings-buddy-meta">{meta}</span> : null}
+                </li>
+              );
+            })}
           </ul>
         )}
       </SettingsGroup>

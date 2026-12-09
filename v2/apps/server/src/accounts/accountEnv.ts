@@ -1,4 +1,4 @@
-import { readFile, stat } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 
 import type { ListedProviderKind } from "@zli-v2/contracts";
@@ -10,12 +10,15 @@ import type { ListedProviderKind } from "@zli-v2/contracts";
  * Gemini GEMINI_CLI_HOME (geminicli.com/docs/reference/configuration), Copilot COPILOT_HOME
  * (docs.github.com copilot-cli config dir reference), Kimi KIMI_CODE_HOME (kimi.com/code/docs env-vars),
  * Qwen QWEN_HOME (packages/core/src/config/storage.ts in QwenLM/qwen-code), Grok GROK_HOME (user guide
- * 05-configuration.md, shipped in ~/.grok/docs).
+ * 05-configuration.md, shipped in ~/.grok/docs). Droid has no documented one: FACTORY_HOME_OVERRIDE is
+ * read by Droid 1.27 in place of the home folder, so its login lands in FACTORY_HOME_OVERRIDE/.factory
+ * while git and ssh keep the real home.
  */
 export const CONFIG_DIR_ENV: Partial<Record<ListedProviderKind, string>> = {
   codex: "CODEX_HOME",
   "claude-code": "CLAUDE_CONFIG_DIR",
   "cursor-agent": "CURSOR_CONFIG_DIR",
+  droid: "FACTORY_HOME_OVERRIDE",
   gemini: "GEMINI_CLI_HOME",
   copilot: "COPILOT_HOME",
   kimi: "KIMI_CODE_HOME",
@@ -47,13 +50,14 @@ export const API_KEY_ENV: Partial<Record<ListedProviderKind, string>> = {
 };
 
 /**
- * Arguments that start each CLI's own sign-in. Claude Code, Gemini, and Qwen Code have no separate login
- * command; started with an empty config directory, they ask the person to sign in first.
+ * Arguments that start each CLI's own sign-in. Claude Code, Droid, Gemini, and Qwen Code have no separate
+ * login command; started with an empty config directory, they ask the person to sign in first.
  */
 const LOGIN_ARGS: Partial<Record<ListedProviderKind, readonly string[]>> = {
   codex: ["login"],
   "claude-code": [],
   "cursor-agent": ["login"],
+  droid: [],
   gemini: [],
   copilot: ["login"],
   kimi: ["login"],
@@ -78,6 +82,8 @@ export async function signInStatus(provider: ListedProviderKind, dir: string): P
         const config = await readFile(join(dir, ".claude.json"), "utf8").catch(() => "");
         return config.includes('"oauthAccount"') ? "signed-in" : "not-checked";
       }
+      case "droid":
+        return (await hasDroidLogin(dir)) ? "signed-in" : "not-checked";
       case "gemini":
         return (await isFile(join(dir, ".gemini", "oauth_creds.json"))) ? "signed-in" : "not-checked";
       case "grok":
@@ -110,6 +116,39 @@ export async function grokAuthEntries(dir: string): Promise<Array<Record<string,
       ((typeof entry.refresh_token === "string" && entry.refresh_token.length > 0) ||
         (typeof entry.key === "string" && entry.key.length > 0)),
   );
+}
+
+/**
+ * Droid's encrypted login (auth.v2.keyring and its siblings) in the .factory folder under `home`. While it
+ * writes one, Droid leaves auth.v2.write.*.pending folders behind, which are not a login.
+ */
+export async function hasDroidLogin(home: string): Promise<boolean> {
+  return (await droidLoginFiles(home)).length > 0;
+}
+
+async function droidLoginFiles(home: string): Promise<string[]> {
+  const dir = join(home, ".factory");
+  const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+  return entries
+    .filter((entry) => entry.isFile() && /^auth(\.|$)/u.test(entry.name) && !/\.(pending|tmp|lock)$/u.test(entry.name))
+    .map((entry) => join(dir, entry.name));
+}
+
+/**
+ * When the login on disk last changed, for agents whose sign-in rewrites a file that is already there, so
+ * signing in again shows as a change. Undefined for agents ZLI does not track this way.
+ */
+export async function loginStamp(provider: ListedProviderKind, dir: string): Promise<number | undefined> {
+  if (provider !== "droid") return undefined;
+  const times = await Promise.all(
+    (await droidLoginFiles(dir)).map((file) =>
+      stat(file).then(
+        (info) => info.mtimeMs,
+        () => 0,
+      ),
+    ),
+  );
+  return times.length > 0 ? Math.max(...times) : 0;
 }
 
 async function isFile(path: string): Promise<boolean> {

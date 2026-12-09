@@ -273,7 +273,8 @@ export async function readCliModels(
         }),
       );
     case "opencode":
-      // The verbose list names each model's reasoning variants; the plain one stands in when it cannot be read.
+      // The verbose list names each model's reasoning variants; newer OpenCode builds removed --verbose and expose
+      // models and thought levels through `opencode acp`, with plain `opencode models` as a last fallback.
       return (
         parseOpenCodeVerboseModels(
           await readCliOutput(command, ["models", "--verbose"], {
@@ -281,6 +282,7 @@ export async function readCliModels(
             maxChars: MAX_VERBOSE_MODEL_OUTPUT_CHARS,
           }).catch(() => undefined),
         ) ??
+        (await readAcpSessionModels(command)) ??
         parseOpenCodeModels(
           await readCliOutput(command, ["models"], { timeoutMs: MODEL_TIMEOUT_MS, maxChars: MAX_MODEL_OUTPUT_CHARS }),
         )
@@ -443,13 +445,18 @@ async function readCodexModels(command: string): Promise<ProviderModelOption[] |
  * are the ids a chat can set. No turn runs.
  */
 async function readDevinModels(command: string): Promise<ProviderModelOption[] | undefined> {
+  return readAcpSessionModels(command);
+}
+
+/** Opens an ACP session just long enough to read its model and thought_level config options. No turn runs. */
+async function readAcpSessionModels(command: string): Promise<ProviderModelOption[] | undefined> {
   return askCliJson(
     command,
     ["acp"],
     [{ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: 1, clientCapabilities: {} } }],
     (message, write) => {
       const reply = message as { id?: unknown; result?: unknown };
-      // Devin refuses session/new until initialize has answered.
+      // ACP agents refuse session/new until initialize has answered.
       if (reply.id === 1) {
         if (!reply.result) return null;
         write({ jsonrpc: "2.0", id: 2, method: "session/new", params: { cwd: homedir(), mcpServers: [] } });
@@ -462,7 +469,23 @@ async function readDevinModels(command: string): Promise<ProviderModelOption[] |
   ).then((models) => models ?? undefined);
 }
 
-/** The values of a session/new reply's "model" config option, with its current value as the default. */
+/** Collects select option values from either flat `{ value }` entries or `{ options: [...] }` groups. */
+function acpOptionValues(entries: readonly unknown[]): string[] {
+  const values: string[] = [];
+  for (const entry of entries) {
+    if (!entry || typeof entry !== "object") continue;
+    const value = (entry as { value?: unknown }).value;
+    if (typeof value === "string") values.push(value);
+    const nested = (entry as { options?: unknown }).options;
+    if (Array.isArray(nested)) values.push(...acpOptionValues(nested));
+  }
+  return values;
+}
+
+/**
+ * The values of a session/new reply's "model" config option, with its current value as the default
+ * and any advertised "thought_level" reasoning efforts attached.
+ */
 export function parseAcpModelOption(result: unknown): ProviderModelOption[] | undefined {
   const options = (result as { configOptions?: unknown } | undefined)?.configOptions;
   if (!Array.isArray(options)) return undefined;
@@ -470,6 +493,22 @@ export function parseAcpModelOption(result: unknown): ProviderModelOption[] | un
     (entry) => (entry as { category?: unknown })?.category === "model" || (entry as { id?: unknown })?.id === "model",
   ) as { currentValue?: unknown; options?: unknown } | undefined;
   if (!Array.isArray(option?.options)) return undefined;
+
+  // Matched by category alone, as the running session matches it, so a listed level can always be applied.
+  const thought = options.find((entry) => (entry as { category?: unknown })?.category === "thought_level") as
+    | { currentValue?: unknown; options?: unknown }
+    | undefined;
+  const rawLevels = Array.isArray(thought?.options) ? acpOptionValues(thought.options) : [];
+  const filteredLevels = [
+    ...new Set(
+      rawLevels.filter((level) => level.toLowerCase() !== "default" && ReasoningEffort.safeParse(level).success),
+    ),
+  ].slice(0, 20);
+  const reasoningEfforts = filteredLevels.every((level) => level === "off" || level === "none") ? [] : filteredLevels;
+  const currentThought = typeof thought?.currentValue === "string" ? thought.currentValue : undefined;
+  const defaultReasoningEffort =
+    currentThought && reasoningEfforts.includes(currentThought) ? currentThought : undefined;
+
   const models: ProviderModelOption[] = [];
   for (const entry of option.options as { value?: unknown; name?: unknown }[]) {
     if (typeof entry?.value !== "string" || !LAUNCHABLE_MODEL_ID.test(entry.value)) continue;
@@ -477,6 +516,15 @@ export function parseAcpModelOption(result: unknown): ProviderModelOption[] | un
     pushModel(models, entry.value, typeof entry.name === "string" ? entry.name : entry.value);
     const added = models.length > before ? models[before] : undefined;
     if (added && entry.value === option.currentValue) added.isDefault = true;
+  }
+  // The levels describe the session's current model only. Other models take the agent-wide list, so a live
+  // session's own levels still win for them. Without a current model there is nothing better to go on.
+  if (reasoningEfforts.length > 0) {
+    const current = models.find((model) => model.isDefault);
+    for (const model of current ? [current] : models) {
+      model.reasoningEfforts = reasoningEfforts;
+      if (defaultReasoningEffort) model.defaultReasoningEffort = defaultReasoningEffort;
+    }
   }
   return models.length > 0 ? models : undefined;
 }
@@ -611,6 +659,12 @@ function providerReasoningEfforts(
       return CODEX_REASONING;
     case "droid":
       return models?.find((model) => DROID_DEFAULT_LABEL.test(model.label))?.reasoningEfforts;
+    case "devin":
+    case "opencode":
+      return (
+        models?.find((model) => model.isDefault)?.reasoningEfforts ??
+        models?.find((model) => model.reasoningEfforts && model.reasoningEfforts.length > 0)?.reasoningEfforts
+      );
     default:
       return undefined;
   }

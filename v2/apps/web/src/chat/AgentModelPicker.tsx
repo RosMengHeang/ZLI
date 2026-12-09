@@ -3,7 +3,7 @@ import { type KeyboardEvent, useEffect, useId, useLayoutEffect, useRef, useState
 import { createPortal } from "react-dom";
 import { togglePin, updateAppSettings, useAppSettings } from "../settings/appSettings.js";
 import { scrollMovesAnchor, useAnchoredPlacement } from "../ui/anchoredPopup.js";
-import { Icon } from "../ui/Icon.js";
+import { Icon, type IconName } from "../ui/Icon.js";
 import { Menu, type MenuRequest } from "../ui/Menu.js";
 import { DEFAULT_MODEL, modelOptions } from "../ui/ModelMark.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
@@ -31,7 +31,7 @@ const AUTO = "auto";
 
 /** Auto as the first choice in the picker: ZLI picks the agent and model, at one of these levels. */
 export type AutoChoice = {
-  levels: readonly { value: string; label: string; description: string }[];
+  levels: readonly { value: string; label: string; description: string; icon?: IconName | undefined }[];
   /** The level picked; undefined while a set agent and model are picked instead. */
   value: string | undefined;
   onPick(level: string): void;
@@ -139,7 +139,7 @@ export function AgentModelPicker({
       ? (auto?.levels ?? []).map((level) => ({
           value: level.value,
           label: level.label,
-          icon: null,
+          icon: level.icon ? <Icon name={level.icon} size={13} /> : null,
           description: level.description,
         }))
       : modelOptions(agent.models, current, agent.provider || undefined);
@@ -566,9 +566,11 @@ export function AgentModelPicker({
                           onPointerMove={hoverFocus}
                           onClick={() => pick(active, option.value)}
                         >
-                          <span className="picker-option-icon" aria-hidden="true">
-                            {option.icon}
-                          </span>
+                          {option.icon ? (
+                            <span className="picker-option-icon" aria-hidden="true">
+                              {option.icon}
+                            </span>
+                          ) : null}
                           <span className="picker-option-label">{option.label}</span>
                           {/* Not a button inside a button: a span that takes the click before the row does. */}
                           {isAuto(active) ? null : (

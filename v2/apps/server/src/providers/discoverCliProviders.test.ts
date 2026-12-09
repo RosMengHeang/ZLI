@@ -12,11 +12,11 @@ import {
   findAntigravityCli,
   missingReason,
   modelsForPlan,
+  parseAcpModelOption,
   parseClaudeCodeModels,
   parseCodexModels,
   parseCursorModels,
   parseDroidModels,
-  parseAcpModelOption,
   parseGrokModels,
   parseOpenCodeModels,
   parseOpenCodeVerboseModels,
@@ -502,6 +502,112 @@ describe("model discovery", () => {
     ]);
     expect(parseAcpModelOption({ configOptions: [] })).toBeUndefined();
     expect(parseAcpModelOption(undefined)).toBeUndefined();
+  });
+
+  it("attaches thought_level reasoning efforts from an ACP session and skips default", async () => {
+    const result = {
+      sessionId: "s1",
+      configOptions: [
+        {
+          id: "model",
+          category: "model",
+          currentValue: "claude-opus-5-5",
+          options: [
+            { value: "swe-2-1", name: "SWE-2.1" },
+            { value: "claude-opus-5-5", name: "Claude Opus 5.5" },
+          ],
+        },
+        {
+          id: "effort",
+          category: "thought_level",
+          currentValue: "default",
+          options: [
+            { value: "low", name: "Low" },
+            { value: "high", name: "High" },
+            { value: "max", name: "Max" },
+            { value: "default", name: "Default" },
+          ],
+        },
+      ],
+    };
+    const parsed = parseAcpModelOption(result);
+    expect(parsed).toEqual([
+      { id: "swe-2-1", label: "SWE-2.1" },
+      { id: "claude-opus-5-5", label: "Claude Opus 5.5", isDefault: true, reasoningEfforts: ["low", "high", "max"] },
+    ]);
+
+    const withDefaultLevel = {
+      ...result,
+      configOptions: [
+        result.configOptions[0],
+        {
+          id: "thought_level",
+          category: "thought_level",
+          currentValue: "high",
+          options: [
+            { value: "low", name: "Low" },
+            { value: "medium", name: "Medium" },
+            { value: "high", name: "High" },
+          ],
+        },
+      ],
+    };
+    expect(parseAcpModelOption(withDefaultLevel)).toEqual([
+      { id: "swe-2-1", label: "SWE-2.1" },
+      {
+        id: "claude-opus-5-5",
+        label: "Claude Opus 5.5",
+        isDefault: true,
+        reasoningEfforts: ["low", "medium", "high"],
+        defaultReasoningEffort: "high",
+      },
+    ]);
+
+    const offOnly = {
+      ...result,
+      configOptions: [
+        result.configOptions[0],
+        {
+          id: "thought_level",
+          category: "thought_level",
+          currentValue: "off",
+          options: [{ value: "off", name: "Off" }],
+        },
+      ],
+    };
+    expect(parseAcpModelOption(offOnly)).toEqual([
+      { id: "swe-2-1", label: "SWE-2.1" },
+      { id: "claude-opus-5-5", label: "Claude Opus 5.5", isDefault: true },
+    ]);
+
+    const idOnly = {
+      ...result,
+      configOptions: [
+        result.configOptions[0],
+        { id: "thought_level", currentValue: "low", options: [{ value: "low", name: "Low" }] },
+      ],
+    };
+    expect(parseAcpModelOption(idOnly)).toEqual([
+      { id: "swe-2-1", label: "SWE-2.1" },
+      { id: "claude-opus-5-5", label: "Claude Opus 5.5", isDefault: true },
+    ]);
+
+    const discovery = await discoverCliProviders(
+      probe({
+        pathEntries: ["/tools"],
+        fileExists: (filePath) => filePath === "/tools/devin" || filePath === "/tools/opencode",
+        readModels: async () => parsed,
+      }),
+      { models: true },
+    );
+    expect(discovery.find((entry) => entry.provider === "devin")).toMatchObject({
+      status: "found",
+      reasoningEfforts: ["low", "high", "max"],
+    });
+    expect(discovery.find((entry) => entry.provider === "opencode")).toMatchObject({
+      status: "found",
+      reasoningEfforts: ["low", "high", "max"],
+    });
   });
 
   it("parses grok models output and marks the default", () => {

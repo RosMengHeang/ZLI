@@ -629,6 +629,7 @@ export function ChatView({
             branch: worktree?.branch ?? "the current branch",
             movedFrom,
             messages: earlierMessages,
+            activities: earlierActivities,
             nameOf: (message) => {
               const writer = chain.find((entry) => entry.threadId === message.threadId);
               return writer ? (writer.name ?? providerDisplayName(writer.provider, projection.providers)) : "Agent";
@@ -683,8 +684,16 @@ export function ChatView({
 
   const run = async (command: Record<string, unknown>) => {
     setError(undefined);
-    const response = await dispatch({ protocolVersion: 1, commandId: makeCommandId(), command });
-    if (response?.accepted === false) setError(response.error.message);
+    try {
+      const response = await dispatch({ protocolVersion: 1, commandId: makeCommandId(), command });
+      if (!response) {
+        setError("ZLI's background service didn't answer. Restart ZLI, then try again.");
+        return;
+      }
+      if (response.accepted === false) setError(response.error.message);
+    } catch (thrown) {
+      setError(thrown instanceof Error ? thrown.message : "That didn't reach the agent. Try again.");
+    }
   };
 
   const stopTurn = () =>
@@ -1394,6 +1403,12 @@ export function ChatView({
     onAnswer: (answers: Record<string, string>) =>
       run({ type: "thread.user-input", threadId: entry.threadId, requestId: entry.requestId, answers }),
   }));
+  // An error shown under the request card belongs to the request it came from, so it goes when that one does.
+  const pendingRequestKey = pendingRequests.map(({ request }) => `${request.threadId}:${request.requestId}`).join("|");
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the key alone decides when the error is stale.
+  useEffect(() => {
+    setError(undefined);
+  }, [pendingRequestKey]);
   const busyPeople = people.filter(
     (person) =>
       person.role !== "host" &&
@@ -1919,23 +1934,38 @@ export function ChatView({
             </div>
           </div>
           <TurnRail prompts={turns.prompts} logRef={logRef} />
-          {away ? (
-            <button type="button" className={`chat-jump${unseen ? " is-new" : ""}`} onClick={jumpToLatest}>
-              <Icon name="chevronDown" size={13} />
-              {unseen ? "New messages" : "Latest"}
-            </button>
-          ) : null}
         </div>
       </ChatImageScope>
       <div className="chat-dock" ref={dockRef}>
         <div className="chat-column">
+          {away ? (
+            <button
+              type="button"
+              className={`chat-jump${unseen ? " is-new" : ""}`}
+              aria-label={unseen ? "New messages" : "Jump to latest"}
+              data-tooltip={unseen ? "New messages" : "Jump to latest"}
+              onClick={jumpToLatest}
+            >
+              <Icon name="chevronDown" size={15} />
+            </button>
+          ) : null}
           {/* One thing above the message box at a time, the most pressing first: what holds the agent up, then
               the messages waiting their turn, then one quiet line about the chat. The next shows as each clears. */}
           <DockSlot
             item={firstDockItem([
               pendingRequests.length > 0 && {
                 key: "requests",
-                node: <RequestPager requests={pendingRequests} />,
+                node: (
+                  <>
+                    <RequestPager requests={pendingRequests} />
+                    {visibleError ? (
+                      <div className="chat-note is-error" role="alert">
+                        <span className="chat-note-dot" aria-hidden="true" />
+                        <span className="chat-note-text">{visibleError}</span>
+                      </div>
+                    ) : null}
+                  </>
+                ),
               },
               connectorActivity?.connector && {
                 key: `connector-${connectorActivity.activityId}`,

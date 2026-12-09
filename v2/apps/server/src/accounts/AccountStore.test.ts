@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -67,7 +67,7 @@ describe("AccountStore", () => {
 
   it("rejects kinds an agent does not support", async () => {
     const { store } = await makeStore();
-    await expect(store.save({ provider: "droid", label: "Login", kind: "sign-in" })).rejects.toThrow(
+    await expect(store.save({ provider: "opencode", label: "Login", kind: "sign-in" })).rejects.toThrow(
       "does not support sign-in",
     );
     await expect(store.save({ provider: "kimi", label: "Key", kind: "api-key", apiKey: KEY })).rejects.toThrow(
@@ -82,6 +82,7 @@ describe("AccountStore", () => {
       codex: "CODEX_HOME",
       "claude-code": "CLAUDE_CONFIG_DIR",
       "cursor-agent": "CURSOR_CONFIG_DIR",
+      droid: "FACTORY_HOME_OVERRIDE",
       gemini: "GEMINI_CLI_HOME",
       copilot: "COPILOT_HOME",
       kimi: "KIMI_CODE_HOME",
@@ -244,7 +245,7 @@ describe("account sign-in", () => {
     expect(accountLoginArgs("kimi")).toEqual(["login"]);
     expect(accountLoginArgs("grok")).toEqual(["login"]);
     expect(accountLoginArgs("claude-code")).toEqual([]);
-    expect(accountLoginArgs("droid")).toBeUndefined();
+    expect(accountLoginArgs("droid")).toEqual([]);
     expect(accountLoginArgs("opencode")).toBeUndefined();
   });
 
@@ -266,5 +267,50 @@ describe("account sign-in", () => {
     await expect(signInStatus("claude-code", dir)).resolves.toBe("signed-in");
 
     await expect(signInStatus("copilot", dir)).resolves.toBe("not-checked");
+
+    // Droid keeps its login in .factory under the folder FACTORY_HOME_OVERRIDE names. A folder Droid
+    // leaves while it writes the login is not one.
+    await expect(signInStatus("droid", dir)).resolves.toBe("not-checked");
+    await mkdir(join(dir, ".factory", "auth.v2.write.abcdef0123456789.pending"), { recursive: true });
+    await expect(signInStatus("droid", dir)).resolves.toBe("not-checked");
+    await writeFile(join(dir, ".factory", "settings.json"), "{}");
+    await expect(signInStatus("droid", dir)).resolves.toBe("not-checked");
+    await writeFile(join(dir, ".factory", "auth.v2.keyring"), "x");
+    await expect(signInStatus("droid", dir)).resolves.toBe("signed-in");
+  });
+
+  it("shares the usual setup unless turned off, and keeps the choice on later edits", async () => {
+    const { store } = await makeStore();
+    const saved = await store.save({ provider: "droid", label: "Work", kind: "sign-in" });
+    const account = saved.accounts[0];
+    expect(account?.shareSetup).toBe(true);
+    const off = await store.save({
+      id: account?.id,
+      provider: "droid",
+      label: "Work",
+      kind: "sign-in",
+      shareSetup: false,
+    });
+    expect(off.accounts[0]?.shareSetup).toBe(false);
+    const kept = await store.save({ id: account?.id, provider: "droid", label: "Work two", kind: "sign-in" });
+    expect(kept.accounts[0]?.shareSetup).toBe(false);
+  });
+
+  it("brings the usual setup into a sign-in account's folder when its agent starts", async () => {
+    const home = await tempDir();
+    await mkdir(join(home, ".factory", "droids"), { recursive: true });
+    await writeFile(join(home, ".factory", "settings.json"), '{"theme":1}');
+    await writeFile(join(home, ".factory", "auth.v2.keyring"), "secret");
+    const { store } = await makeStore({ home });
+    const saved = await store.save({ provider: "droid", label: "Work", kind: "sign-in" });
+    const launch = await store.resolve("droid", saved.accounts[0]?.id);
+    const dir = launch?.env.FACTORY_HOME_OVERRIDE;
+    if (!dir) throw new Error("no FACTORY_HOME_OVERRIDE");
+    expect((await readdir(join(dir, ".factory"))).sort()).toEqual(["droids", "settings.json"]);
+    expect(await readFile(join(dir, ".factory", "settings.json"), "utf8")).toBe('{"theme":1}');
+    // Sharing runs again on the next start without overwriting the account's own copy.
+    await writeFile(join(home, ".factory", "settings.json"), '{"theme":2}');
+    await store.resolve("droid", saved.accounts[0]?.id);
+    expect(await readFile(join(dir, ".factory", "settings.json"), "utf8")).toBe('{"theme":1}');
   });
 });

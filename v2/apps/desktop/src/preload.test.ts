@@ -31,6 +31,7 @@ describe("preload API", () => {
       "dispatch",
       "getProjection",
       "onProjection",
+      "onProjectionChange",
       "attachTerminal",
       "onTerminal",
       "onEvent",

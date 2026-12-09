@@ -29,6 +29,7 @@ import type {
   MobileWifiResult,
   OpenInApp,
   RpcResponse,
+  RuntimeEventEnvelope,
   RuntimeProjection,
   TerminalAttachSnapshot,
   TerminalStreamMessage,
@@ -43,6 +44,16 @@ export type ZliBridge = {
     dispatch(request: unknown): Promise<RpcResponse>;
     getProjection(): Promise<RuntimeProjection | undefined>;
     onProjection(listener: (projection: RuntimeProjection) => void): () => void;
+    /**
+     * Each projection change as it happens: the whole projection when it was replaced, otherwise the one event
+     * to fold. Lets the page keep its own copy instead of receiving a copy of the whole projection per update.
+     * Missing on older shells.
+     */
+    onProjectionChange?(
+      listener: (
+        change: { kind: "replace"; projection: RuntimeProjection } | { kind: "event"; envelope: RuntimeEventEnvelope },
+      ) => void,
+    ): () => void;
     attachTerminal(terminalId: string, afterSequence?: number): Promise<unknown>;
     onTerminal(
       listener: (

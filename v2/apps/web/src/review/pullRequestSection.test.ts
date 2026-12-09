@@ -1,7 +1,7 @@
 import type { PullRequestInfo } from "@zli-v2/contracts";
 import { describe, expect, it } from "vitest";
 
-import { checksSummary, formatCheckMessage } from "./PullRequestSection.js";
+import { checksSummary, formatCheckMessage, formatChecksMessage } from "./PullRequestSection.js";
 
 const PR: PullRequestInfo = {
   number: 7,
@@ -51,5 +51,29 @@ describe("formatCheckMessage", () => {
     const message = formatCheckMessage(check, PR, "feature", { excerpt: "", truncated: false });
     expect(message).toContain("no readable output");
     expect(message).not.toContain("```");
+  });
+});
+
+describe("formatChecksMessage", () => {
+  const checks = [
+    { name: "test", workflow: "CI", state: "failed" as const, url: "https://github.com/o/r/actions/runs/1/job/2" },
+    { name: "lint", state: "failed" as const, url: "https://github.com/o/r/actions/runs/1/job/3" },
+  ];
+  const pullRequest = { number: 7 } as never;
+
+  it("names every failed check with its link and the end of its log", () => {
+    const long = Array.from({ length: 100 }, (_, index) => `line ${index}`).join("\n");
+    const message = formatChecksMessage(checks, pullRequest, "feature", [
+      { excerpt: long, truncated: false },
+      { excerpt: "", truncated: false },
+    ]);
+    expect(message).toContain("2 CI checks failed on pull request #7 for the branch feature.");
+    expect(message).toContain('## test (workflow "CI")\nhttps://github.com/o/r/actions/runs/1/job/2');
+    expect(message).toContain("line 99");
+    expect(message).not.toContain("line 39\n");
+    expect(message).toContain("(earlier lines left out)");
+    expect(message).toContain(
+      "## lint\nhttps://github.com/o/r/actions/runs/1/job/3\n\nThe job log had no readable output.",
+    );
   });
 });
