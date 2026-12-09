@@ -1,6 +1,7 @@
 # Walks every screen of the demo build (EXPO_PUBLIC_ZLI_DEMO=1) on iOS and Android and saves
 # <screen>-${THEME}.png in Maestro's output folder. Each screen starts from a fresh launch, so one bad step does not
-# leave the next screen somewhere unexpected.
+# leave the next screen somewhere unexpected. A slow CI simulator can drop a tap, so each tap that opens a screen
+# is retried until that screen shows up; the tap is optional so a retry passes when the first tap landed late.
 appId: dev.zli.remote
 ---
 - launchApp:
@@ -20,10 +21,15 @@ appId: dev.zli.remote
 - waitForAnimationToEnd
 - takeScreenshot: home-${THEME}
 
-- tapOn: "Clean the build output.*rm -rf build.*"
-- extendedWaitUntil:
-    visible: "Approve"
-    timeout: 15000
+- retry:
+    maxRetries: 2
+    commands:
+      - tapOn:
+          text: "Clean the build output.*rm -rf build.*"
+          optional: true
+      - extendedWaitUntil:
+          visible: "Approve"
+          timeout: 15000
 - waitForAnimationToEnd
 - takeScreenshot: approval-${THEME}
 
@@ -32,10 +38,15 @@ appId: dev.zli.remote
 - extendedWaitUntil:
     visible: "Needs you"
     timeout: 30000
-- tapOn: "Fix the login form.*"
-- extendedWaitUntil:
-    visible: ".*Running the tests now.*"
-    timeout: 15000
+- retry:
+    maxRetries: 2
+    commands:
+      - tapOn:
+          text: "Fix the login form.*"
+          optional: true
+      - extendedWaitUntil:
+          visible: ".*Running the tests now.*"
+          timeout: 15000
 - waitForAnimationToEnd
 - takeScreenshot: agent-${THEME}
 
@@ -44,26 +55,46 @@ appId: dev.zli.remote
 - extendedWaitUntil:
     visible: "Needs you"
     timeout: 30000
-- tapOn: "Fix the login form.*"
 # Changes and Terminal are in the chat's "..." menu.
-- extendedWaitUntil:
-    visible: "More for Fix the login form"
-    timeout: 15000
-- tapOn: "More for Fix the login form"
-- extendedWaitUntil:
-    visible: "Changes.*"
-    timeout: 15000
-- tapOn: "Changes.*"
-- extendedWaitUntil:
-    visible: "Uncommitted changes"
-    timeout: 15000
+- retry:
+    maxRetries: 2
+    commands:
+      - tapOn:
+          text: "Fix the login form.*"
+          optional: true
+      - extendedWaitUntil:
+          visible: "More for Fix the login form"
+          timeout: 15000
+- retry:
+    maxRetries: 2
+    commands:
+      - tapOn:
+          text: "More for Fix the login form"
+          optional: true
+      - extendedWaitUntil:
+          visible: "Changes.*"
+          timeout: 15000
+- retry:
+    maxRetries: 2
+    commands:
+      - tapOn:
+          text: "Changes.*"
+          optional: true
+      - extendedWaitUntil:
+          visible: "Uncommitted changes"
+          timeout: 15000
 - waitForAnimationToEnd
 - takeScreenshot: changes-${THEME}
 
-- tapOn: "LoginForm.tsx.*"
-- extendedWaitUntil:
-    visible: ".*handleKeyDown.*"
-    timeout: 15000
+- retry:
+    maxRetries: 2
+    commands:
+      - tapOn:
+          text: "LoginForm.tsx.*"
+          optional: true
+      - extendedWaitUntil:
+          visible: ".*handleKeyDown.*"
+          timeout: 15000
 - waitForAnimationToEnd
 - takeScreenshot: diff-${THEME}
 - launchApp:
@@ -71,10 +102,15 @@ appId: dev.zli.remote
 - extendedWaitUntil:
     visible: "Needs you"
     timeout: 30000
-- tapOn: "New chat"
-- extendedWaitUntil:
-    visible: "What should we build in"
-    timeout: 15000
+- retry:
+    maxRetries: 2
+    commands:
+      - tapOn:
+          text: "New chat"
+          optional: true
+      - extendedWaitUntil:
+          visible: "What should we build in"
+          timeout: 15000
 - waitForAnimationToEnd
 - takeScreenshot: start-${THEME}
 
@@ -83,11 +119,16 @@ appId: dev.zli.remote
 - extendedWaitUntil:
     visible: "Needs you"
     timeout: 30000
-- tapOn: "Shell, shell.*"
 # iOS reads the output as one element by its label, so its text is not visible to Maestro there.
-- extendedWaitUntil:
-    visible: "Terminal output|.*19 passed.*"
-    timeout: 15000
+- retry:
+    maxRetries: 2
+    commands:
+      - tapOn:
+          text: "Shell, shell.*"
+          optional: true
+      - extendedWaitUntil:
+          visible: "Terminal output|.*19 passed.*"
+          timeout: 15000
 - waitForAnimationToEnd
 - takeScreenshot: terminal-${THEME}
 
@@ -96,44 +137,82 @@ appId: dev.zli.remote
 - extendedWaitUntil:
     visible: "Needs you"
     timeout: 30000
-- tapOn: "Buddies"
 # iOS reads a tappable row as one element named by its whole label, so these match its start.
-- extendedWaitUntil:
-    visible: "Nova.*"
-    timeout: 15000
+- retry:
+    maxRetries: 2
+    commands:
+      - tapOn:
+          text: "Buddies"
+          optional: true
+      - extendedWaitUntil:
+          visible: "Nova.*"
+          timeout: 15000
 - waitForAnimationToEnd
 - takeScreenshot: buddies-${THEME}
 
-- tapOn: "PRs"
-- extendedWaitUntil:
-    visible: "Stop the login form.*"
-    timeout: 15000
+- retry:
+    maxRetries: 2
+    commands:
+      - tapOn:
+          text: "PRs"
+          optional: true
+      - extendedWaitUntil:
+          visible: "Stop the login form.*"
+          timeout: 15000
 - waitForAnimationToEnd
 - takeScreenshot: pulls-${THEME}
-- tapOn: "Stop the login form.*"
-- extendedWaitUntil:
-    visible: "Summary"
-    timeout: 15000
+- retry:
+    maxRetries: 2
+    commands:
+      - tapOn:
+          text: "Stop the login form.*"
+          optional: true
+      - extendedWaitUntil:
+          visible: "Summary"
+          timeout: 15000
 - waitForAnimationToEnd
 - takeScreenshot: pull-${THEME}
 - tapOn: "Back"
 
-- tapOn: "Settings"
-- extendedWaitUntil:
-    visible: "Appearance.*"
-    timeout: 15000
+- retry:
+    maxRetries: 2
+    commands:
+      - tapOn:
+          text: "Settings"
+          optional: true
+      - extendedWaitUntil:
+          visible: "Appearance.*"
+          timeout: 15000
 - waitForAnimationToEnd
 - takeScreenshot: settings-${THEME}
 
 # Forgetting the demo desktop only lasts until the next launch.
-- tapOn: "Studio.*"
-- extendedWaitUntil:
-    visible: "Paired desktop"
-    timeout: 15000
-- tapOn: "Forget Studio"
-- tapOn: "Forget"
-- extendedWaitUntil:
-    visible: "Scan pairing code"
-    timeout: 15000
+- retry:
+    maxRetries: 2
+    commands:
+      - tapOn:
+          text: "Studio.*"
+          optional: true
+      - extendedWaitUntil:
+          visible: "Paired desktop"
+          timeout: 15000
+- retry:
+    maxRetries: 2
+    commands:
+      - tapOn:
+          text: "Forget Studio"
+          optional: true
+      - extendedWaitUntil:
+          visible: "Forget"
+          timeout: 15000
+- retry:
+    maxRetries: 2
+    commands:
+      - tapOn:
+          text: "Forget"
+          optional: true
+      - extendedWaitUntil:
+          visible: "Scan pairing code"
+          timeout: 15000
 - waitForAnimationToEnd
 - takeScreenshot: pair-${THEME}

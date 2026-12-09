@@ -26,6 +26,7 @@ describe("buildAgentArgs", () => {
     expect(buildAgentArgs({ provider: "goose" })).toEqual(["session"]);
     expect(buildAgentArgs({ provider: "grok" })).toEqual(["--always-approve"]);
     expect(buildAgentArgs({ provider: "devin" })).toEqual(["--permission-mode", "dangerous"]);
+    expect(buildAgentArgs({ provider: "antigravity" })).toEqual(["--dangerously-skip-permissions"]);
   });
 
   it("drops permission bypass flags in supervised mode", () => {
@@ -47,6 +48,10 @@ describe("buildAgentArgs", () => {
       "--model",
       "swe-2-high",
     ]);
+    expect(
+      buildAgentArgs({ provider: "antigravity", permissionMode: "supervised", model: "gemini-4-hydrogen-high" }),
+    ).toEqual(["--mode", "accept-edits", "--model", "gemini-4-hydrogen-high"]);
+    expect(buildAgentArgs({ provider: "antigravity", permissionMode: "read-only" })).toEqual(["--mode", "plan"]);
   });
 
   it("uses each CLI's plan or read-only mode in read-only mode", () => {

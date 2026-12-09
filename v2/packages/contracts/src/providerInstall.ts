@@ -29,6 +29,10 @@ const INSTALL_COMMANDS: Partial<Record<ListedProviderKind, Record<InstallPlatfor
     windows: "irm https://static.devin.ai/cli/setup.ps1 | iex",
     posix: "curl -fsSL https://cli.devin.ai/install.sh | bash",
   },
+  antigravity: {
+    windows: "irm https://antigravity.google/cli/install.ps1 | iex",
+    posix: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+  },
 };
 
 const INSTALL_PAGES: Partial<Record<ListedProviderKind, string>> = {

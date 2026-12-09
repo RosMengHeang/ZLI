@@ -13,6 +13,7 @@ import {
   missingReason,
   modelsForPlan,
   parseAcpModelOption,
+  parseAntigravityModels,
   parseClaudeCodeModels,
   parseCodexModels,
   parseCursorModels,
@@ -34,6 +35,7 @@ const ACP_CLIS = [
   ["goose", "Goose"],
   ["grok", "Grok"],
   ["devin", "Devin"],
+  ["antigravity", "Antigravity"],
 ] as const;
 
 const acpMissing = ACP_CLIS.map(([provider, displayName]) => ({
@@ -127,7 +129,7 @@ describe("discoverCliProviders", () => {
       }),
     );
 
-    expect(discovery.map((entry) => entry.status)).toEqual(Array(12).fill("missing"));
+    expect(discovery.map((entry) => entry.status)).toEqual(Array(13).fill("missing"));
     expect(discovery.map((entry) => ("reason" in entry ? entry.reason : ""))).toEqual([
       expect.stringContaining("Codex CLI was not found on PATH or in known install locations."),
       expect.stringContaining("Claude Code CLI was not found on PATH or in known install locations."),
@@ -195,6 +197,7 @@ describe("discoverCliProviders", () => {
           filePath === claudeCmd ||
           filePath === "C:\\Users\\dev\\AppData\\Local\\cursor-agent\\agent.exe" ||
           filePath === "C:\\Users\\dev\\AppData\\Local\\devin\\cli\\bin\\devin.exe" ||
+          filePath === "C:\\Users\\dev\\AppData\\Local\\agy\\bin\\agy.exe" ||
           filePath === "C:\\Users\\dev\\bin\\droid.exe",
       }),
     );
@@ -213,6 +216,10 @@ describe("discoverCliProviders", () => {
       status: "found",
       path: "C:\\Users\\dev\\AppData\\Local\\devin\\cli\\bin\\devin.exe",
     });
+    expect(discovery.find((entry) => entry.provider === "antigravity")).toMatchObject({
+      status: "found",
+      path: "C:\\Users\\dev\\AppData\\Local\\agy\\bin\\agy.exe",
+    });
     expect(discovery.find((entry) => entry.provider === "droid")).toMatchObject({
       status: "found",
       path: "C:\\Users\\dev\\bin\\droid.exe",
@@ -229,6 +236,7 @@ describe("discoverCliProviders", () => {
       "C:\\Users\\dev\\.local\\bin\\goose.exe",
       "C:\\Users\\dev\\.local\\bin\\grok.exe",
       "C:\\Users\\dev\\.local\\bin\\devin.exe",
+      "C:\\Users\\dev\\.local\\bin\\agy.exe",
     ]);
     const discovery = await discoverCliProviders(
       probe({
@@ -267,6 +275,12 @@ describe("discoverCliProviders", () => {
       { provider: "goose", displayName: "Goose", status: "found", path: "C:\\Users\\dev\\.local\\bin\\goose.exe" },
       { provider: "grok", displayName: "Grok", status: "found", path: "C:\\Users\\dev\\.local\\bin\\grok.exe" },
       { provider: "devin", displayName: "Devin", status: "found", path: "C:\\Users\\dev\\.local\\bin\\devin.exe" },
+      {
+        provider: "antigravity",
+        displayName: "Antigravity",
+        status: "found",
+        path: "C:\\Users\\dev\\.local\\bin\\agy.exe",
+      },
     ]);
   });
 
@@ -345,7 +359,7 @@ describe("CLI probe helpers", () => {
       version: "codex mock",
     });
     expect(windows.filter((entry) => entry.provider !== "codex").map((entry) => entry.status)).toEqual(
-      Array(11).fill("missing"),
+      Array(12).fill("missing"),
     );
   });
 
@@ -633,6 +647,21 @@ describe("model discovery", () => {
       parseGrokModels("You are not authenticated.\n\nAvailable models:\n  * grok-4.6 (default)\n  - grok-4.5\n"),
     ).toBeUndefined();
     expect(parseGrokModels(undefined)).toBeUndefined();
+  });
+
+  it("reads Antigravity's tab-separated model list", () => {
+    const output = [
+      "Fetching available models...",
+      "gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)",
+      "gemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)",
+      "",
+    ].join("\n");
+    expect(parseAntigravityModels(output)).toEqual([
+      { id: "gemini-4-hydrogen-high", label: "Gemini 4 Hydrogen (High)" },
+      { id: "gemini-4-hydrogen-low", label: "Gemini 4 Hydrogen (Low)" },
+    ]);
+    expect(parseAntigravityModels("Fetching available models...\n")).toBeUndefined();
+    expect(parseAntigravityModels(undefined)).toBeUndefined();
   });
 
   it("returns the static Claude Code aliases and nothing for Codex", async () => {

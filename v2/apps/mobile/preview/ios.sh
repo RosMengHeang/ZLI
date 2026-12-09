@@ -48,9 +48,15 @@ build() {
 }
 
 # Maestro keeps screenshots inside its own output folder, so they are copied out once the flow ends.
+# A CI simulator sometimes starts Maestro's driver too slowly or drops input, so a failed flow runs once more.
 flow() {
-  local dir="$OUT/maestro/$1-$2" status=0
-  maestro test -e THEME="$2" --test-output-dir "$dir" "$HERE/flows/$1.yaml" || status=$?
+  local dir="$OUT/maestro/$1-$2" status=0 attempt
+  for attempt in 1 2; do
+    status=0
+    maestro test -e THEME="$2" --test-output-dir "$dir" "$HERE/flows/$1.yaml" || status=$?
+    [ "$status" -eq 0 ] && break
+    echo "Flow $1 ($2) failed on attempt $attempt"
+  done
   if [ "$status" -ne 0 ]; then xcrun simctl io booted screenshot "$dir/failed.png" > /dev/null 2>&1 || true; fi
   find "$dir" -name "*-$2.png" -exec cp {} "$OUT/" \;
   return "$status"

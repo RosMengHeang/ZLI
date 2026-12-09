@@ -53,6 +53,7 @@ describe("project MCP files", () => {
       qwen: ".qwen/settings.json",
       grok: ".grok/config.toml",
       devin: ".devin/mcp_config.json",
+      antigravity: ".agents/mcp_config.json",
     });
     expect(projectMcpFile("droid")).toBe(".factory/mcp.json");
     expect(projectMcpFile("claude-code")).toBeUndefined();
@@ -80,6 +81,9 @@ describe("project MCP files", () => {
         zli: { ...local, transport: "stdio" },
         linear: { url: remote.url, transport: "http", headers },
       },
+    });
+    expect(JSON.parse(projectMcpFileContents("antigravity", [stdio, remote]))).toEqual({
+      mcpServers: { zli: local, linear: { serverUrl: remote.url, headers } },
     });
     expect(projectMcpFileContents("droid", [])).toBe('{\n  "mcpServers": {}\n}\n');
   });
