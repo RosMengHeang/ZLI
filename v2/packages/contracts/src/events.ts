@@ -156,6 +156,11 @@ export const RuntimeEvent = z.discriminatedUnion("type", [
   z.object({ type: z.literal("thread.message.appended"), message: ThreadMessageProjection }),
   z.object({ type: z.literal("thread.limit.resume.changed"), threadId: ThreadId, autoResume: z.boolean() }),
   z.object({
+    type: z.literal("thread.fork.resolved"),
+    threadId: ThreadId,
+    forked: ThreadProjection.shape.forked.unwrap(),
+  }),
+  z.object({
     type: z.literal("thread.provider-session.recorded"),
     threadId: ThreadId,
     providerSessionId: ThreadProjection.shape.providerSessionId.unwrap(),

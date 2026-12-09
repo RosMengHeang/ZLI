@@ -491,6 +491,17 @@ describe("queued messages", () => {
     steer: true,
   });
 
+  it("refuses a fork's chat and rules that together would not fit in one send", () => {
+    const state = withThread("working");
+    const command = {
+      ...queue("q1", "hi"),
+      context: "r".repeat(60_000),
+      forkContext: "c".repeat(150_000),
+    } as RuntimeCommand;
+    expect(() => decide(state, command)).toThrow("too long");
+    expect(() => decide(state, { ...command, context: "r".repeat(40_000) } as RuntimeCommand)).not.toThrow();
+  });
+
   it("sends at once to an idle agent and marks it working so the next message waits", () => {
     const state = withThread("idle");
     expect(decide(state, queue("q1", "first"))).toEqual([{ type: "thread.send.requested", threadId, text: "first" }]);

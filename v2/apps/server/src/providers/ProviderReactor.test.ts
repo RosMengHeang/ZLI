@@ -1105,6 +1105,71 @@ describe("ProviderReactor resume", () => {
     }
   }
 
+  class ForkingAdapter extends IdentifiedAdapter {
+    canFork = true;
+    override async startSession(input: ProviderSessionStart): Promise<ProviderSession> {
+      if (!input.forkSessionId) return super.startSession(input);
+      this.startInputs.push(input);
+      if (!this.canFork) throw new Error("cannot fork");
+      return {
+        threadId: input.threadId,
+        provider: this.provider,
+        cwd: input.cwd,
+        status: "idle",
+        providerSessionId: `fork-of-${input.forkSessionId}`,
+        forked: true,
+      };
+    }
+  }
+
+  const sideId = ThreadId.parse("00000000-0000-4000-8000-000000000905");
+  async function askSide(adapter: ForkingAdapter) {
+    const { reactor, dispatch, engine, cleanup } = await setup(adapter);
+    await dispatch({
+      type: "thread.start",
+      threadId: sideId,
+      worktreeId,
+      provider: "codex",
+      cwd: "C:\\workspace\\resume-tree",
+      shareWorktree: true,
+      forkOf: threadId,
+    });
+    await dispatch({
+      type: "thread.queue",
+      queueId: "side-1",
+      threadId: sideId,
+      text: "Which file?",
+      context: "SIDE RULES",
+      forkContext: "MAIN CHAT AS TEXT",
+    });
+    await reactor.waitForIdle();
+    const side = (await engine.projection()).threads.find((entry) => entry.threadId === sideId);
+    return { side, sent: adapter.turnInputs.at(-1)?.text ?? "", cleanup };
+  }
+
+  it("forks the main chat's own session for a side chat, and skips the conversation text it already has", async () => {
+    const adapter = new ForkingAdapter();
+    const { side, sent, cleanup } = await askSide(adapter);
+    expect(adapter.startInputs.at(-1)).toMatchObject({ threadId: sideId, forkSessionId: "conv-1" });
+    expect(side).toMatchObject({ forkOf: threadId, forked: "native", providerSessionId: "fork-of-conv-1" });
+    expect(sent).toContain("SIDE RULES");
+    expect(sent).toContain("Which file?");
+    expect(sent).not.toContain("MAIN CHAT AS TEXT");
+    await cleanup();
+  });
+
+  it("starts an empty side chat that reads the conversation as text when the agent cannot fork", async () => {
+    const adapter = new ForkingAdapter();
+    adapter.canFork = false;
+    const { side, sent, cleanup } = await askSide(adapter);
+    expect(adapter.startInputs.at(-1)).not.toHaveProperty("forkSessionId");
+    expect(side).toMatchObject({ forkOf: threadId, forked: "copy", status: "working" });
+    expect(sent).toContain("MAIN CHAT AS TEXT");
+    expect(sent).toContain("SIDE RULES");
+    expect(sent.indexOf("MAIN CHAT AS TEXT")).toBeLessThan(sent.indexOf("Which file?"));
+    await cleanup();
+  });
+
   it("records the agent's conversation id and resumes it when an ended chat gets a message", async () => {
     const adapter = new IdentifiedAdapter();
     const { reactor, dispatch, thread, messages, cleanup } = await setup(adapter);

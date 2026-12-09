@@ -179,6 +179,8 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
     continues: ThreadId.optional(),
     /** The chat this agent joins at the person's request. It must be a chat in the same project. */
     joins: ThreadId.optional(),
+    /** Starts from a copy of this chat's conversation. It must be a chat on the same worktree. */
+    forkOf: ThreadId.optional(),
   }),
   z.object({
     type: z.literal("thread.send"),
@@ -209,6 +211,11 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
      * before the message; the chat shows only the message.
      */
     context: z.string().min(1).max(200_000).optional(),
+    /**
+     * For a fork: the conversation it came from as text. Read before the message only when the agent could not
+     * fork its own session, so a native fork does not read the conversation twice.
+     */
+    forkContext: z.string().min(1).max(200_000).optional(),
     /** While the agent works, stop its turn so this message goes next, as thread.steer does. */
     steer: z.boolean().optional(),
   }),
@@ -261,6 +268,12 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
     messageId: z.string().min(1).max(200),
     visual: ThreadVisual,
     image: ThreadAttachmentUpload.optional(),
+  }),
+  /** Reported by the runtime once a fork's agent started: with its own copy of the session, or empty. */
+  z.object({
+    type: z.literal("thread.fork.resolved"),
+    threadId: ThreadId,
+    forked: ThreadProjection.shape.forked.unwrap(),
   }),
   /** Reported by the runtime once the agent CLI names its own session, so a later process can resume it. */
   z.object({

@@ -276,6 +276,14 @@ function applyProjectionEvent(projection: RuntimeProjection, envelope: RuntimeEv
         }),
         lastSequence: envelope.sequence,
       };
+    case "thread.fork.resolved":
+      return {
+        ...projection,
+        threads: projection.threads.map((thread) =>
+          thread.threadId === event.threadId ? { ...thread, forked: event.forked } : thread,
+        ),
+        lastSequence: envelope.sequence,
+      };
     case "thread.provider-session.recorded":
       return {
         ...projection,

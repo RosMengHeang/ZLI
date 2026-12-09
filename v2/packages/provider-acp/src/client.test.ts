@@ -435,6 +435,23 @@ describe("AcpClient handshake", () => {
   });
 });
 
+describe("AcpClient fork", () => {
+  it("forks an earlier session through session/fork when the agent offers it", async () => {
+    const agent = new FakeAgent({ protocolVersion: 1, agentCapabilities: { sessionCapabilities: { fork: {} } } });
+    agent.handlers.set("session/fork", () => ({ sessionId: "forked-1" }));
+    const { client, events } = await harness(agent, { forkSessionId: "main-1" });
+    expect(agent.received.map((message) => message.method)).toEqual(["initialize", "session/fork"]);
+    expect(agent.received[1]?.params).toEqual({ sessionId: "main-1", cwd: "/work/tree", mcpServers: [] });
+    expect(client.agentSessionId).toBe("forked-1");
+    expect(events).toEqual([]);
+  });
+
+  it("refuses to start when the agent cannot fork, so the caller can hand the conversation over as text", async () => {
+    const agent = new FakeAgent({ protocolVersion: 1, agentCapabilities: { loadSession: true } });
+    await expect(harness(agent, { forkSessionId: "main-1" })).rejects.toMatchObject({ code: "unsupported" });
+  });
+});
+
 describe("AcpClient resume", () => {
   const resumable = () => new FakeAgent({ protocolVersion: 1, agentCapabilities: { loadSession: true } });
 

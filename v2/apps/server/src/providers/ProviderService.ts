@@ -27,6 +27,8 @@ export type ProviderSession = {
   reasoningEfforts?: readonly string[];
   /** The agent CLI's own id for the conversation, when it is known as the session starts. */
   providerSessionId?: string;
+  /** The session started from a copy of `forkSessionId`'s conversation. Absent: it started empty. */
+  forked?: true;
 };
 
 export type ProviderEvent =
@@ -71,6 +73,11 @@ export type ProviderSessionStart = {
   account?: ProviderAccount;
   /** The agent CLI's id from an earlier process. Adapters that can resume continue that conversation. */
   resumeSessionId?: string;
+  /**
+   * Another conversation's CLI id. Adapters that can fork start from a copy of it and report `forked`; the rest
+   * start empty, and the caller hands the conversation over as text instead.
+   */
+  forkSessionId?: string;
   /** Set when the person let agents work in this project, so the CLI's own folder trust question is answered. */
   trustedProjectPath?: string;
   /** The name the person gave the agent. Claude uses it as the session name instead of asking the model for one. */

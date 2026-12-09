@@ -149,6 +149,7 @@ export type DomainDecision = Extract<
       | "thread.status.changed"
       | "thread.message.appended"
       | "thread.provider-session.recorded"
+      | "thread.fork.resolved"
       | "thread.limit.resume.changed"
       | "thread.request.requested"
       | "thread.activity.updated"
@@ -429,6 +430,7 @@ export function decide(projection: RuntimeProjection, command: RuntimeCommand): 
       if (command.startedBy !== undefined) assertStartedBy(projection, worktree.projectId, command.startedBy);
       if (command.continues !== undefined) assertContinues(projection, command.continues, command.worktreeId);
       if (command.joins !== undefined) assertJoins(projection, worktree.projectId, command.joins);
+      if (command.forkOf !== undefined) assertForkOf(projection, command.forkOf, command.worktreeId);
       return [
         {
           type: "thread.start.requested",
@@ -450,6 +452,7 @@ export function decide(projection: RuntimeProjection, command: RuntimeCommand): 
             ...(command.accountId ? { accountId: command.accountId } : {}),
             ...(command.continues !== undefined ? { continues: command.continues } : {}),
             ...(command.joins !== undefined ? { joins: command.joins } : {}),
+            ...(command.forkOf !== undefined ? { forkOf: command.forkOf } : {}),
           },
         },
       ];
@@ -472,6 +475,9 @@ export function decide(projection: RuntimeProjection, command: RuntimeCommand): 
         );
       // Rejected now so a queued change does not fail later, when nobody is watching.
       assertPermissionChange(thread, command.permissionMode);
+      // A copied fork sends both together, and the send holds no more than one of them can.
+      if ((command.forkContext?.length ?? 0) + (command.context?.length ?? 0) + 2 > 200_000)
+        throw new DomainError("unsupported_command", "This chat is too long to pass along. Ask in a new chat.");
       const attachments = storedAttachments(command.attachments);
       const message = {
         queueId: command.queueId,
@@ -483,6 +489,7 @@ export function decide(projection: RuntimeProjection, command: RuntimeCommand): 
         ...(command.permissionMode ? { permissionMode: command.permissionMode } : {}),
         ...(attachments.length > 0 ? { attachments } : {}),
         ...(command.context ? { context: command.context } : {}),
+        ...(command.forkContext ? { forkContext: command.forkContext } : {}),
       };
       if (ended) {
         const worktree = projection.worktrees.find((candidate) => candidate.worktreeId === thread.worktreeId);
@@ -636,6 +643,11 @@ export function decide(projection: RuntimeProjection, command: RuntimeCommand): 
           ...(command.usageLimit ? { usageLimit: command.usageLimit } : {}),
         },
       ];
+    case "thread.fork.resolved": {
+      const thread = requireThread(projection, command.threadId);
+      if (!thread.forkOf || thread.forked === command.forked) return [];
+      return [{ type: "thread.fork.resolved", threadId: command.threadId, forked: command.forked }];
+    }
     case "thread.provider-session": {
       const thread = requireThread(projection, command.threadId);
       if (thread.providerSessionId === command.providerSessionId) return [];
@@ -1082,10 +1094,14 @@ function sendRequested(
     permissionMode?: PermissionMode | undefined;
     attachments?: readonly ThreadAttachment[] | undefined;
     context?: string | undefined;
+    forkContext?: string | undefined;
     steered?: true | undefined;
   },
 ): Extract<DomainDecision, { type: "thread.send.requested" }> {
   const thread = projection.threads.find((entry) => entry.threadId === input.threadId);
+  // A fork whose agent copied its own session already holds the conversation; the text is for the rest.
+  const forkText = thread?.forked === "native" ? undefined : input.forkContext;
+  const context = [forkText, input.context].filter(Boolean).join("\n\n") || undefined;
   assertPermissionChange(thread, input.permissionMode);
   const attachments = input.attachments ?? [];
   return {
@@ -1099,7 +1115,7 @@ function sendRequested(
       ? { permissionMode: input.permissionMode }
       : {}),
     ...(attachments.length > 0 ? { attachments: [...attachments] } : {}),
-    ...(input.context ? { context: input.context } : {}),
+    ...(context ? { context } : {}),
     ...(input.steered ? { steered: true as const } : {}),
   };
 }
@@ -1115,6 +1131,14 @@ function assertContinues(projection: RuntimeProjection, threadId: string, worktr
   const from = projectOf(earlier.worktreeId);
   if (from !== undefined && from !== projectOf(worktreeId))
     throw new DomainError("unsupported_command", "A chat can only carry on a conversation from the same project.");
+}
+
+/** A fork copies a chat on the same worktree, so it reads the same files the conversation is about. */
+function assertForkOf(projection: RuntimeProjection, threadId: string, worktreeId: string): void {
+  const source = projection.threads.find((thread) => thread.threadId === threadId);
+  if (!source) throw new DomainError("thread_missing", `The chat to fork does not exist: ${threadId}`);
+  if (source.worktreeId !== worktreeId)
+    throw new DomainError("unsupported_command", "A fork starts on the same worktree as the chat it copies.");
 }
 
 function assertJoins(projection: RuntimeProjection, projectId: string, threadId: string): void {
