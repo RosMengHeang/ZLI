@@ -102,6 +102,23 @@ function firstTextNode(element: Element): Text {
   return node as Text;
 }
 
+const nextFrame = () => new Promise((resolve) => window.requestAnimationFrame(resolve));
+
+/**
+ * Selects text and releases the mouse until the selection toolbar shows. An active composer takes focus a few
+ * frames after mount, and in jsdom that focus clears the selection, so one attempt can lose the race.
+ */
+async function selectUntilToolbar(host: HTMLElement, node: Text, start: number, end: number, target: HTMLElement) {
+  await vi.waitFor(async () => {
+    await act(async () => {
+      selectTextNode(node, start, end);
+      target.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      await nextFrame();
+    });
+    expect(host.querySelector(".selection-toolbar")).toBeTruthy();
+  });
+}
+
 const findButton = (root: ParentNode, label: string) =>
   [...root.querySelectorAll("button")].find(
     (candidate) => candidate.textContent?.trim() === label || candidate.getAttribute("aria-label") === label,
@@ -207,11 +224,7 @@ describe("ChatView and SideChat citations", () => {
     expect(assistantEl).toBeTruthy();
     const log = host.querySelector(".chat-log") as HTMLElement;
 
-    await act(async () => {
-      selectTextNode(firstTextNode(assistantEl), 4, 24);
-      log.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
-      await new Promise((resolve) => window.requestAnimationFrame(resolve));
-    });
+    await selectUntilToolbar(host, firstTextNode(assistantEl), 4, 24, log);
 
     const citeBtn = findButton(host, "Cite");
     expect(citeBtn).toBeTruthy();
@@ -288,14 +301,12 @@ describe("ChatView and SideChat citations", () => {
     const assistantEl = host.querySelector('[data-citation-message="m2"]') as HTMLElement;
     const log = host.querySelector(".chat-log") as HTMLElement;
 
-    await act(async () => {
-      selectTextNode(firstTextNode(assistantEl), 0, 32);
-      log.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
-      await new Promise((resolve) => window.requestAnimationFrame(resolve));
-    });
+    await selectUntilToolbar(host, firstTextNode(assistantEl), 0, 32, log);
 
     await act(async () => {
-      findButton(host, "Side chat")?.click();
+      const sideChatBtn = findButton(host, "Side chat");
+      expect(sideChatBtn).toBeTruthy();
+      sideChatBtn?.click();
     });
 
     // Side chat opens with the quote chip ready, without auto-sending.
@@ -377,11 +388,7 @@ describe("ChatView and SideChat citations", () => {
     // Select text inside the side chat assistant reply -> offers Cite and To chat.
     const sideReply = host.querySelector('[data-citation-message="s2"]') as HTMLElement;
     const sideLog = host.querySelector(".side-chat-log") as HTMLElement;
-    await act(async () => {
-      selectTextNode(firstTextNode(sideReply), 18, 34);
-      sideLog.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
-      await new Promise((resolve) => window.requestAnimationFrame(resolve));
-    });
+    await selectUntilToolbar(host, firstTextNode(sideReply), 18, 34, sideLog);
 
     const toChatBtn = findButton(host, "To chat");
     expect(findButton(host, "Cite")).toBeTruthy();
