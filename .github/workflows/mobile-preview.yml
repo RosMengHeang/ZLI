@@ -431,9 +431,13 @@ jobs:
             ~/.android/avd
             /usr/local/lib/android/sdk/system-images/android-36.1
           key: android-avd-36.1-pixel7-6000M-a421e438-v1
+      # The emulator sometimes hangs while it shuts down after the script ends, which kept a finished capture
+      # running until the job timed out. The step has its own limit, and the next step takes the result
+      # from the file android.sh writes, so a hang after good screenshots does not fail the job.
       - name: Capture the screens
         id: capture
-        continue-on-error: ${{ steps.build.outputs.mode == 'fast' }}
+        continue-on-error: true
+        timeout-minutes: 20
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
         with:
           api-level: 36
@@ -449,16 +453,29 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot-save
           pre-emulator-launch-script: grep -E "^(target|image.sysdir)" "$ANDROID_AVD_HOME/test.avd/config.ini"
           script: bash v2/apps/mobile/preview/android.sh capture "$RUNNER_TEMP/preview"
+      - name: Read the capture result
+        id: result
+        env:
+          STEP_OK: ${{ steps.capture.outcome == 'success' }}
+        run: |
+          # An older base commit writes no status file; its step result is all there is.
+          status_file="$RUNNER_TEMP/preview/capture-status"
+          if [ -f "$status_file" ]; then ok=$([ "$(cat "$status_file")" = 0 ] && echo true || echo false); else ok="$STEP_OK"; fi
+          echo "ok=$ok" >> "$GITHUB_OUTPUT"
+          echo "Capture passed: $ok"
       - name: Build everything after a failed capture from the cached build
-        if: steps.capture.outcome == 'failure' && steps.build.outputs.mode == 'fast'
+        if: steps.result.outputs.ok != 'true' && steps.build.outputs.mode == 'fast'
         env:
           PREVIEW_FORCE_FULL: "1"
           PREVIEW_NATIVE_CACHE: ""
         run: |
-          rm -f "$RUNNER_TEMP/preview"/*.png
+          rm -f "$RUNNER_TEMP/preview"/*.png "$RUNNER_TEMP/preview/capture-status"
           bash v2/apps/mobile/preview/android.sh build "$RUNNER_TEMP/preview"
       - name: Capture the screens from the full build
-        if: steps.capture.outcome == 'failure' && steps.build.outputs.mode == 'fast'
+        id: capture-full
+        if: steps.result.outputs.ok != 'true' && steps.build.outputs.mode == 'fast'
+        continue-on-error: true
+        timeout-minutes: 20
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
         with:
           api-level: 36
@@ -471,6 +488,19 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot-save
           script: bash v2/apps/mobile/preview/android.sh capture "$RUNNER_TEMP/preview"
+      - name: Fail when the screens were not captured
+        env:
+          FIRST_OK: ${{ steps.result.outputs.ok }}
+          RETRIED: ${{ steps.capture-full.outcome != 'skipped' }}
+          RETRY_STEP_OK: ${{ steps.capture-full.outcome == 'success' }}
+        run: |
+          ok="$FIRST_OK"
+          if [ "$RETRIED" = true ]; then
+            status_file="$RUNNER_TEMP/preview/capture-status"
+            if [ -f "$status_file" ]; then ok=$([ "$(cat "$status_file")" = 0 ] && echo true || echo false); else ok="$RETRY_STEP_OK"; fi
+          fi
+          echo "Capture passed: $ok"
+          [ "$ok" = true ]
       - name: Stage captured PNGs
         if: always()
         run: |

@@ -258,6 +258,9 @@ capture() {
   adb logcat -d > "$OUT/logcat.txt" 2>&1 || true
   adb shell dumpsys notification --noredact > "$OUT/notifications.txt" 2>&1 || true
   ls -1 "$OUT"/*.png 2>/dev/null || true
+  # The emulator can hang while it shuts down after this script ends, which keeps the workflow step
+  # running. The workflow reads the result from this file instead of from the step.
+  echo "$failed" > "$OUT/capture-status"
   return "$failed"
 }
 
