@@ -22,6 +22,7 @@ import {
   BrowserTabProjection,
   type BrowserViewport,
   BrowserWaitForNetworkIdleInput,
+  type MachineIdentity,
   MobileAccessStatus,
   MobileAvdCreateInput,
   MobileAvdDeleteInput,
@@ -68,6 +69,7 @@ import {
   WhatsNew,
 } from "@zli-v2/contracts";
 
+import { createMachineApi, remoteBridge } from "./machineBridge.js";
 import { listenParsed, type PreloadIpc } from "./mobile/dev/preloadIpc.js";
 import { createMobileDevApi } from "./mobileDevApi.js";
 import {
@@ -340,7 +342,10 @@ function parseCapture(value: unknown): { name: string; dataBase64: string } {
   return { name, dataBase64 };
 }
 
-export function createPreloadApi(ipc: PreloadIpc, options: { testMode?: boolean } = {}) {
+export function createPreloadApi(
+  ipc: PreloadIpc,
+  options: { testMode?: boolean; machine?: MachineIdentity | undefined } = {},
+) {
   const projections = createProjectionMirror(ipc);
   const bridge = {
     runtime: {
@@ -607,9 +612,17 @@ export function createPreloadApi(ipc: PreloadIpc, options: { testMode?: boolean 
       },
     },
   };
+  const machine = options.machine;
+  // A remote page lacks the members that act on this computer; the page already treats them as optional.
+  const shown: typeof bridge & { machine?: ReturnType<typeof createMachineApi> } = machine
+    ? {
+        ...(machine.kind === "ssh" ? (remoteBridge(bridge) as unknown as typeof bridge) : bridge),
+        machine: createMachineApi(ipc, machine),
+      }
+    : bridge;
   return options.testMode
     ? {
-        ...bridge,
+        ...shown,
         test: {
           restartRuntime: () => ipc.invoke("zli:test:restart-runtime"),
           crashMain: () => ipc.invoke("zli:test:crash-main"),
@@ -619,5 +632,5 @@ export function createPreloadApi(ipc: PreloadIpc, options: { testMode?: boolean 
           mobile: (op: string, input?: unknown) => ipc.invoke("zli:test:mobile", { op, input }),
         },
       }
-    : bridge;
+    : shown;
 }

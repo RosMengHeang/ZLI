@@ -54,6 +54,46 @@ The Mobile panel (Mod+Shift+M) shows Android emulators, Android phones over USB,
 The toolbar's **Project check** reads the current agent's worktree and reports its dev server, toolchain, packages, and what a failed build log means. When an agent wants to run a command there or change AGENTS.md or CLAUDE.md, a card appears above the device, and nothing runs until you click **Run in terminal** or **Write**.
 
 Unit tests use fake drivers. The checks that need real hardware are in [apps/web/src/mobile/MANUAL_TEST.md](apps/web/src/mobile/MANUAL_TEST.md).
+## Remote machine over SSH
+
+The machine pill in the top bar shows which machine the window shows: **This computer**, or one Linux host you already reach with OpenSSH. Only one machine is shown at a time. Switching reloads the window; the other machine keeps running.
+
+**Add a machine** in one of two ways:
+
+- **By address**, such as `dev@203.0.113.5` or `dev@box.example.com:2222`. ZLI makes its own key (`ssh/id_ed25519` in the app data folder) and writes its own `ssh/config` for these machines; your `~/.ssh/config` is not touched. After you check the host key (see below), ZLI asks for the account's password once, sends it only to a host whose key matches, and uses it to add ZLI's public key to `~/.ssh/authorized_keys` on the host. The password is not saved anywhere. From then on ZLI signs in with its key. To revoke access, delete the line that ends in `zli@<your computer name>` from that file.
+- **By Host name** from `~/.ssh/config` (such as `devbox`). ZLI uses your own keys and settings through OpenSSH, so load your key into ssh-agent first.
+
+ZLI stores the machine name, address, and launcher command in `machines.json` and nothing else. Every connection after setup runs with `BatchMode=yes`, so ssh never prompts.
+
+**What ZLI runs.** Every SSH call is `ssh <host> <launcher> <verb>`, where verb is `status`, `start`, `stop`, or `connect`, or, on a host ZLI installs itself on, `ssh <host> sh -s` with one of two fixed scripts on stdin (see below). Each call turns off agent forwarding, X11, port forwarding, tunnels, GSSAPI delegation, local commands, and connection sharing, and runs ssh with only the environment variables it needs, so API keys in ZLI's environment cannot reach the host. The runtime on the host listens on 127.0.0.1 only; ZLI reaches it through `connect`, which relays over the SSH session's stdin and stdout. No port is opened or forwarded. The runtime's token never leaves the host: `connect` adds it on the host side.
+
+**Host keys.** ZLI checks host keys strictly. An unknown host does not connect until you open **Check host key**, compare the fingerprint with one you read on the host itself (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`), and paste it. ZLI then adds that key to its own `ssh/known_hosts` file in the app data folder; your `~/.ssh/known_hosts` is read but never edited. A changed key always fails, and ZLI never replaces a key that is already known.
+
+**Approval.** ZLI asks in a system dialog before the first connection in each run of the app, before installing itself on a host for the first time, and before every start or stop on the host, and shows the exact command or the files it writes.
+
+**Disconnected or stopped.** *Disconnected* means the SSH link dropped; the runtime and its agents keep running on the host, and **Reconnect** shows the same chats, history, and files. *Stopped* means the host says no runtime is running; **Start on host** starts one. Closing ZLI or disconnecting never stops the host's runtime; only **Stop ZLI on host** does.
+
+**Kept apart.** Requests carry the epoch of the page that made them, and the main process drops requests from a page loaded for another machine. Each machine's page keeps its own saved state (drafts, branches, unread marks), because a folder path gives the same project id on both machines. Theme, layout, and saved prompts are shared.
+
+**Not available on a remote machine** (turned off, never run on this computer instead): the Browser panel, Mobile, Open in, screen captures, attachments from this computer, accounts and sign-in, connected apps and MCP servers, plugins, skills, cloning, buddies, goals and huddles, support bundles, and notifications for the host's chats. The desktop app and the launcher both refuse any command outside an allowlist, so commands added later stay local until reviewed.
+
+### Prepare the host
+
+The host needs Linux (x64 or arm64, glibc 2.28 or newer), Node.js 24, and git. ZLI installs the rest itself.
+
+**Automatic install (the default).** On connect, ZLI runs a read-only check over SSH: the host's OS and processor, every Node.js it finds (including nvm, Volta, fnm, asdf, and mise folders, which non-interactive SSH shells often leave off PATH), and the version of ZLI installed there. The first time, ZLI asks, then sends two files over the same SSH session: `zli-host.js` and the terminal add-on for that processor. The host checks each file's SHA-256 against the copy on this computer, runs `zli-host.js` once, and only then moves it into `~/.zli/host/<version>/` and writes `~/.zli/bin/zli-remote`, which runs it with the Node.js the check found. Everything is owned by your user at mode 700/600; nothing runs as root and nothing is downloaded on the host. A failed check removes the new files and leaves the installed version as it was. When ZLI updates, the next connect updates the files without asking; the runtime already running keeps its version until it is stopped and started. The last three versions stay on the host.
+
+**Agents on the host.** Settings → Machines lists each agent on the host you are viewing, with **Install** and **Sign in**. Both open a terminal on the host and run the agent's own command, so sign-ins are saved on the host. Nothing from this computer is copied there.
+
+**Setting it up yourself.** Turn on **I set up ZLI on the host myself** when adding the machine, and ZLI never installs or updates files there. You need ZLI's host file. A build (`pnpm run build`) writes it to `apps/desktop/dist/host/`: `zli-host.js` holds the launcher, runtime, and terminal daemon, and `linux-<arch>/pty.node` is the terminal add-on for each kind of host. CI compiles the add-ons with `scripts/host/build-pty.sh`; to build one locally, run that script in Docker as `.github/workflows/v2-desktop.yml` does. Copy both to one folder on the host, with the add-on at `build/Release/pty.node` beside `zli-host.js`. Then put a launcher on the PATH of non-interactive SSH shells, for example `~/bin/zli-remote`:
+
+```sh
+#!/bin/sh
+exec node /opt/zli/zli-host.js "$@"
+```
+
+Or give its full path in **Launcher on the host**. Data lives in `$ZLI_REMOTE_HOME`, else `$XDG_DATA_HOME/zli-remote`, else `~/.local/share/zli-remote`, with the folder at mode 700 and its files at 600.
+
 ## Verify locally
 
 From this directory:

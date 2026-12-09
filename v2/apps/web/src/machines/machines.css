@@ -1,0 +1,87 @@
+/* The machine row in a project card sits under the folder row and shares its shape. */
+.machine-row {
+  min-height: 40px;
+}
+
+.machine-row-name {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  color: var(--zli-text);
+  font-size: var(--zli-text-xs);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A remote host is always named in mono, so it reads as a machine and not a project. */
+.machine-row.is-remote .machine-row-name {
+  font-family: var(--zli-mono);
+}
+
+.machine-row > .btn,
+.machine-row > .badge {
+  flex: 0 0 auto;
+}
+
+.machine-row-menu {
+  color: var(--zli-muted);
+}
+
+/* As wide as the machine list above it; Settings indents other group content by default. */
+.settings-group-body > .account-add.machine-add {
+  margin: 0;
+}
+
+/* As tall as a machine row, with its icon in the same column as the row icons. */
+.account-add.machine-add > button {
+  min-height: 60px;
+  padding: 12px 14px;
+  gap: var(--zli-space-3);
+}
+
+.machine-settings-icon {
+  flex: 0 0 auto;
+  color: var(--zli-muted);
+}
+
+.machine-note {
+  margin: 0;
+  color: var(--zli-dim);
+  font-size: var(--zli-text-xs);
+  line-height: 1.5;
+}
+
+.machine-note code,
+.machine-key code {
+  font-family: var(--zli-mono);
+  font-size: var(--zli-text-xs);
+  overflow-wrap: anywhere;
+}
+
+.machine-keys {
+  display: flex;
+  flex-direction: column;
+  gap: var(--zli-space-1);
+  padding: var(--zli-space-2) var(--zli-space-3);
+  border-radius: var(--zli-radius-xs);
+  background: var(--zli-well);
+}
+
+.machine-keys-title {
+  color: var(--zli-muted);
+  font-family: var(--zli-mono);
+  font-size: var(--zli-text-2xs);
+}
+
+.machine-key {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: var(--zli-space-2);
+}
+
+.machine-key-type {
+  color: var(--zli-dim);
+  font-size: var(--zli-text-2xs);
+}
