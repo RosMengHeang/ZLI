@@ -407,6 +407,8 @@ export async function startRuntime(options: {
     sources: () => {
       const claudeHome = process.env.CLAUDE_CONFIG_DIR?.trim() || join(userHome, ".claude");
       const codexHome = process.env.CODEX_HOME?.trim() || join(userHome, ".codex");
+      const vibeHome = process.env.VIBE_HOME?.trim() || join(userHome, ".vibe");
+      const vibeSessions = (home: string) => join(home, "logs", "session", "unified");
       const saved = accounts.usageHomes().flatMap((target): UsageSource[] =>
         target.provider === "claude-code"
           ? [{ provider: "claude-code", dir: join(target.configDir, "projects") }]
@@ -415,13 +417,16 @@ export async function startRuntime(options: {
                 { provider: "codex", dir: join(target.configDir, "sessions") },
                 { provider: "codex", dir: join(target.configDir, "archived_sessions") },
               ]
-            : [],
+            : target.provider === "vibe"
+              ? [{ provider: "vibe", dir: vibeSessions(target.configDir) }]
+              : [],
       );
       return [
         { provider: "claude-code", dir: join(claudeHome, "projects") },
         { provider: "codex", dir: join(codexHome, "sessions") },
         { provider: "codex", dir: join(codexHome, "archived_sessions") },
         { provider: "devin", dir: join(devinDataDir(process.platform, process.env, userHome), "cli", "transcripts") },
+        { provider: "vibe", dir: vibeSessions(vibeHome) },
         ...saved,
       ];
     },

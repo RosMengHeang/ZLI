@@ -349,6 +349,8 @@ async function readBack(
       });
       return grokEntries(JSON.parse(stdout) as unknown[]);
     }
+    case "vibe":
+      throw new Error("Mistral Vibe gets MCP servers only in chats, not in terminals.");
   }
 }
 

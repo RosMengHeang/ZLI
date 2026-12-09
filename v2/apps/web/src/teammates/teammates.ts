@@ -86,6 +86,7 @@ const providerBuddy: Partial<Record<string, Buddy>> = {
   grok: "butter",
   devin: "lime",
   antigravity: "jade",
+  vibe: "tomato",
 };
 
 export function defaultBuddy(provider: string): Buddy {

@@ -1071,11 +1071,17 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 /* Past five agents the rings overlap like a stack of avatars, so Settings always keeps its place. */
 .usage-rings { overflow: hidden; }
 .sidebar-foot-row > .sidebar-settings { flex: 0 0 auto; }
-.usage-rings:has(> .usage-ring:nth-of-type(6)) { gap: 0; }
-.usage-rings:has(> .usage-ring:nth-of-type(6)) > .usage-ring { width: 30px; height: 30px; border-radius: 50%; background: var(--zli-canvas); }
-.usage-rings:has(> .usage-ring:nth-of-type(6)) > .usage-ring + .usage-ring { margin-left: -5px; }
-.usage-rings:has(> .usage-ring:nth-of-type(6)) > .usage-ring:hover,
-.usage-rings:has(> .usage-ring:nth-of-type(6)) > .usage-ring:focus-visible { z-index: 1; }
+/* The footer counts how many fit (ringsThatFit in SidebarUsageStrip.tsx), so keep these sizes in step with it. */
+.usage-rings:has(> button:nth-of-type(6)) { gap: 0; }
+.usage-rings:has(> button:nth-of-type(6)) > button { width: 30px; height: 30px; border-radius: 50%; background: var(--zli-canvas); }
+.usage-rings:has(> button:nth-of-type(6)) > button + button { margin-left: -5px; }
+.usage-rings:has(> button:nth-of-type(6)) > button:hover,
+.usage-rings:has(> button:nth-of-type(6)) > button:focus-visible { z-index: 1; }
+/* The logins that did not fit, counted in the last place. */
+.usage-ring-more { position: relative; display: grid; width: 32px; height: 32px; flex: 0 0 auto; place-items: center; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--zli-muted); cursor: default; }
+.usage-ring-more-count { display: grid; min-width: 24px; height: 24px; place-items: center; border-radius: 50%; background: var(--zli-card); box-shadow: var(--zli-shadow-block); font-size: 10.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.usage-ring-more:hover, .usage-ring-more[aria-expanded="true"] { color: var(--zli-text); }
+.usage-ring-more[aria-expanded="true"] .usage-ring-more-count { box-shadow: 0 0 0 1.5px var(--zli-text); }
 
 /* Two rings: the weekly limit outside, the 5-hour one inside, a little thinner, around a smaller mark. */
 .usage-ring.is-double .usage-ring-off, .usage-ring.is-double .usage-ring-fill { stroke-width: 2.1; }

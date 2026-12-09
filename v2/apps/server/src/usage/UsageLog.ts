@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { type Dirent, promises as fs } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 
 import type {
   UsageDay,
@@ -20,11 +20,15 @@ import {
   parseClaudeLine,
   parseCodexLine,
   parseDevinTranscript,
+  parseVibeSession,
   type UsageEntry,
   type UsageProvider,
 } from "./transcripts.js";
 
-/** A folder of one agent's session logs: Claude Code's `projects`, Codex's `sessions`, Devin's `transcripts`. */
+/**
+ * A folder of one agent's session logs: Claude Code's `projects`, Codex's `sessions`, Devin's `transcripts`,
+ * Mistral Vibe's `logs/session/unified`.
+ */
 export type UsageSource = { provider: UsageProvider; dir: string };
 
 type FileState = {
@@ -77,6 +81,10 @@ export class UsageLog {
     const sources = dedupeSources(await this.options.sources());
     const listed: Array<{ path: string; provider: UsageProvider }> = [];
     for (const source of sources) {
+      if (source.provider === "vibe") {
+        for (const path of await listVibeSessions(source.dir)) listed.push({ path, provider: "vibe" });
+        continue;
+      }
       const ext = source.provider === "devin" ? ".json" : ".jsonl";
       for (const path of await listLogs(source.dir, ext)) listed.push({ path, provider: source.provider });
     }
@@ -96,7 +104,50 @@ export class UsageLog {
     return { entries: results.flat(), files: listed.length };
   }
 
+  /** A Vibe session is a folder whose files Vibe rewrites, so it is read whole whenever any of them changed. */
+  private async readVibeSession(dir: string): Promise<UsageEntry[]> {
+    try {
+      const pointer = JSON.parse(await fs.readFile(join(dir, "CURRENT"), "utf8")) as { generation?: unknown };
+      const generation =
+        typeof pointer.generation === "string" && /^\d+$/u.test(pointer.generation) ? pointer.generation : undefined;
+      const journalDir = join(dir, "journal");
+      const journalNames = (await fs.readdir(journalDir).catch(() => [] as string[]))
+        .filter((name) => name.endsWith(".jsonl"))
+        .sort();
+      const watched = [
+        join(dir, "CURRENT"),
+        join(dir, "meta.json"),
+        ...journalNames.map((name) => join(journalDir, name)),
+      ];
+      const stats = await Promise.all(watched.map((path) => fs.stat(path).catch(() => undefined)));
+      const signature = stats.map((stat, index) => `${watched[index]}:${stat?.size ?? -1}:${stat?.mtimeMs ?? -1}`);
+      const guard = createHash("sha1").update(signature.join("\n")).digest("hex");
+      const known = this.files.get(dir);
+      if (known && known.guard === guard) return known.entries;
+      const read = (path: string) => fs.readFile(path, "utf8").catch(() => undefined);
+      const generationDir = generation ? join(dir, "generations", generation) : undefined;
+      const [meta, checkpoint, projection, journals] = await Promise.all([
+        read(join(dir, "meta.json")),
+        generationDir ? read(join(generationDir, "checkpoint.json")) : undefined,
+        generationDir ? read(join(generationDir, "projection-state.json")) : undefined,
+        Promise.all(journalNames.map((name) => read(join(journalDir, name)))),
+      ]);
+      const entries = parseVibeSession({
+        sessionId: basename(dir),
+        ...(meta ? { meta } : {}),
+        ...(checkpoint ? { checkpoint } : {}),
+        ...(projection ? { projection } : {}),
+        journals: journals.filter((journal): journal is string => journal !== undefined),
+      });
+      this.files.set(dir, { size: 0, mtimeMs: 0, offset: 0, guard, entries, tail: [], codex: undefined });
+      return entries;
+    } catch {
+      return this.files.get(dir)?.entries ?? [];
+    }
+  }
+
   private async readFile(path: string, provider: UsageProvider): Promise<UsageEntry[]> {
+    if (provider === "vibe") return this.readVibeSession(path);
     let handle: fs.FileHandle;
     try {
       handle = await fs.open(path, "r");
@@ -214,6 +265,21 @@ async function listLogs(root: string, extension: ".jsonl" | ".json"): Promise<st
   };
   await walk(root, 0);
   return found;
+}
+
+/** Mistral Vibe's session folders: each one directly under `root` that has a CURRENT pointer. */
+async function listVibeSessions(root: string): Promise<string[]> {
+  const entries = await fs.readdir(root, { withFileTypes: true }).catch(() => [] as Dirent[]);
+  const dirs = entries.filter((entry) => entry.isDirectory()).map((entry) => join(root, entry.name));
+  const marked = await Promise.all(
+    dirs.map((dir) =>
+      fs.stat(join(dir, "CURRENT")).then(
+        (stat) => stat.isFile(),
+        () => false,
+      ),
+    ),
+  );
+  return dirs.filter((_, index) => marked[index]);
 }
 
 function dedupeSources(sources: readonly UsageSource[]): UsageSource[] {

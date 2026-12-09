@@ -10,7 +10,7 @@ import type { ListedProviderKind } from "@zli-v2/contracts";
  * Gemini GEMINI_CLI_HOME (geminicli.com/docs/reference/configuration), Copilot COPILOT_HOME
  * (docs.github.com copilot-cli config dir reference), Kimi KIMI_CODE_HOME (kimi.com/code/docs env-vars),
  * Qwen QWEN_HOME (packages/core/src/config/storage.ts in QwenLM/qwen-code), Grok GROK_HOME (user guide
- * 05-configuration.md, shipped in ~/.grok/docs). Droid has no documented one: FACTORY_HOME_OVERRIDE is
+ * 05-configuration.md, shipped in ~/.grok/docs), Mistral Vibe VIBE_HOME (vibe/utils/vibe_home.py in mistral-vibe). Droid has no documented one: FACTORY_HOME_OVERRIDE is
  * read by Droid 1.27 in place of the home folder, so its login lands in FACTORY_HOME_OVERRIDE/.factory
  * while git and ssh keep the real home.
  */
@@ -24,6 +24,7 @@ export const CONFIG_DIR_ENV: Partial<Record<ListedProviderKind, string>> = {
   kimi: "KIMI_CODE_HOME",
   qwen: "QWEN_HOME",
   grok: "GROK_HOME",
+  vibe: "VIBE_HOME",
 };
 
 /**
@@ -37,7 +38,8 @@ export const SIGN_IN_EXTRA_ENV: Partial<Record<ListedProviderKind, Readonly<Reco
 /**
  * The variable each CLI reads an API key from. Codex has none for its app server and TUI (CODEX_API_KEY
  * is for `codex exec` only), so a Codex key goes into auth.json in a private CODEX_HOME instead. Devin
- * WINDSURF_API_KEY: docs.devin.ai/cli/reference/commands (devin acp).
+ * WINDSURF_API_KEY: docs.devin.ai/cli/reference/commands (devin acp). Mistral Vibe reads MISTRAL_API_KEY from the
+ * environment before its own .env file.
  */
 export const API_KEY_ENV: Partial<Record<ListedProviderKind, string>> = {
   "claude-code": "ANTHROPIC_API_KEY",
@@ -47,6 +49,7 @@ export const API_KEY_ENV: Partial<Record<ListedProviderKind, string>> = {
   copilot: "COPILOT_GITHUB_TOKEN",
   grok: "XAI_API_KEY",
   devin: "WINDSURF_API_KEY",
+  vibe: "MISTRAL_API_KEY",
 };
 
 /**
@@ -63,6 +66,7 @@ const LOGIN_ARGS: Partial<Record<ListedProviderKind, readonly string[]>> = {
   kimi: ["login"],
   qwen: [],
   grok: ["login"],
+  vibe: ["--setup"],
 };
 
 export function accountLoginArgs(provider: ListedProviderKind): string[] | undefined {
@@ -88,6 +92,8 @@ export async function signInStatus(provider: ListedProviderKind, dir: string): P
         return (await isFile(join(dir, ".gemini", "oauth_creds.json"))) ? "signed-in" : "not-checked";
       case "grok":
         return (await grokAuthEntries(dir)).length > 0 ? "signed-in" : "not-checked";
+      case "vibe":
+        return (await hasVibeLogin(dir)) ? "signed-in" : "not-checked";
       default:
         return "not-checked";
     }
@@ -116,6 +122,23 @@ export async function grokAuthEntries(dir: string): Promise<Array<Record<string,
       ((typeof entry.refresh_token === "string" && entry.refresh_token.length > 0) ||
         (typeof entry.key === "string" && entry.key.length > 0)),
   );
+}
+
+/**
+ * How Mistral Vibe in `dir` signs in. `vibe --setup` records "oidc" or "api_key" in auth_mechanism.json and keeps
+ * the key itself in the system keyring; older setups left oidc_tokens.json or MISTRAL_API_KEY in the .env file.
+ */
+export async function vibeLoginMethod(dir: string): Promise<"oidc" | "api_key" | undefined> {
+  const saved = await readFile(join(dir, "auth_mechanism.json"), "utf8").catch(() => "");
+  const mechanism = /"mechanism"\s*:\s*"(oidc|api_key)"/u.exec(saved)?.[1];
+  if (mechanism === "oidc" || mechanism === "api_key") return mechanism;
+  if (await isFile(join(dir, "oidc_tokens.json"))) return "oidc";
+  const env = await readFile(join(dir, ".env"), "utf8").catch(() => "");
+  return /^\s*(?:export\s+)?MISTRAL_API_KEY\s*=\s*["']?[^\s"'#]/mu.test(env) ? "api_key" : undefined;
+}
+
+export async function hasVibeLogin(dir: string): Promise<boolean> {
+  return (await vibeLoginMethod(dir)) !== undefined;
 }
 
 /**

@@ -31,6 +31,7 @@ const DISPLAY_NAMES: Record<ListedProviderKind, string> = {
   grok: "Grok",
   devin: "Devin",
   antigravity: "Antigravity",
+  vibe: "Mistral Vibe",
 };
 
 /** Agent TUIs probe these to pick their color depth; ConPTY does not set them. */
@@ -137,6 +138,16 @@ export function buildAgentArgs(agent: TerminalAgentLaunch): string[] {
         ...(mode === "supervised" ? ["--mode", "accept-edits"] : []),
         ...(model ? ["--model", model] : []),
       ];
+    case "vibe":
+      // Vibe has no plan mode, so read only uses its ask policy, which asks before every tool call.
+      return [
+        ...(fullAccess
+          ? ["--auto-approve"]
+          : readOnly
+            ? ["--approval-policy", "ask"]
+            : ["--approval-policy", "accept-edits"]),
+        ...(model ? ["--model", model] : []),
+      ];
   }
 }
 
@@ -160,7 +171,8 @@ export function mcpConfigFileKind(provider: ListedProviderKind): McpConfigFileKi
 /**
  * Per-launch flags that add MCP servers without editing the CLI's own config.
  * Cursor, Droid, Gemini, Kimi, Qwen, Grok, Devin, and Antigravity have no such flag and read them from a project MCP file that
- * ZLI writes in the worktree (`worktreeFile`); OpenCode reads them from OPENCODE_CONFIG_CONTENT.
+ * ZLI writes in the worktree (`worktreeFile`); OpenCode reads them from OPENCODE_CONFIG_CONTENT. Mistral Vibe
+ * keeps its servers in config.toml, which ZLI does not edit, so its terminal starts without ZLI's servers.
  */
 export function mcpLaunchArgs(
   provider: ListedProviderKind,
@@ -190,6 +202,7 @@ export function mcpLaunchArgs(
     case "grok":
     case "devin":
     case "antigravity":
+    case "vibe":
       return [];
   }
 }

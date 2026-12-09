@@ -29,6 +29,7 @@ const LISTED = [
   { provider: "grok", displayName: "Grok", binary: "grok" },
   { provider: "devin", displayName: "Devin", binary: "devin" },
   { provider: "antigravity", displayName: "Antigravity", binary: "agy" },
+  { provider: "vibe", displayName: "Mistral Vibe", binary: "vibe" },
 ] as const satisfies ReadonlyArray<{ provider: ListedProviderKind; displayName: string; binary: string }>;
 
 /** CLIs distributed through npm or bun, whose global shims land outside PATH on some machines. */
@@ -298,6 +299,8 @@ export async function readCliModels(
       return parseAntigravityModels(
         await readCliOutput(command, ["models"], { timeoutMs: MODEL_TIMEOUT_MS, maxChars: MAX_MODEL_OUTPUT_CHARS }),
       );
+    case "vibe":
+      return readAcpSessionModels(vibeAcpCommand(command), []);
     default:
       return undefined;
   }
@@ -453,11 +456,24 @@ async function readDevinModels(command: string): Promise<ProviderModelOption[] |
   return readAcpSessionModels(command);
 }
 
+/**
+ * Mistral Vibe serves ACP from its own `vibe-acp` executable, which every install method puts beside `vibe`.
+ * The extension is kept, so `vibe.exe` gives `vibe-acp.exe`.
+ */
+export function vibeAcpCommand(vibePath: string): string {
+  const cut = Math.max(vibePath.lastIndexOf("/"), vibePath.lastIndexOf("\\")) + 1;
+  const name = vibePath.slice(cut).replace(/^vibe(?=\.[A-Za-z0-9]+$|$)/iu, "vibe-acp");
+  return `${vibePath.slice(0, cut)}${name}`;
+}
+
 /** Opens an ACP session just long enough to read its model and thought_level config options. No turn runs. */
-async function readAcpSessionModels(command: string): Promise<ProviderModelOption[] | undefined> {
+async function readAcpSessionModels(
+  command: string,
+  args: readonly string[] = ["acp"],
+): Promise<ProviderModelOption[] | undefined> {
   return askCliJson(
     command,
-    ["acp"],
+    args,
     [{ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: 1, clientCapabilities: {} } }],
     (message, write) => {
       const reply = message as { id?: unknown; result?: unknown };
@@ -666,6 +682,7 @@ function providerReasoningEfforts(
       return models?.find((model) => DROID_DEFAULT_LABEL.test(model.label))?.reasoningEfforts;
     case "devin":
     case "opencode":
+    case "vibe":
       return (
         models?.find((model) => model.isDefault)?.reasoningEfforts ??
         models?.find((model) => model.reasoningEfforts && model.reasoningEfforts.length > 0)?.reasoningEfforts

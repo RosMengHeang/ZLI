@@ -38,6 +38,7 @@ describe("createProviderRegistry", () => {
       "grok",
       "devin",
       "antigravity",
+      "vibe",
     ]);
     const acp = {
       exactResume: false,
@@ -52,7 +53,7 @@ describe("createProviderRegistry", () => {
     for (const provider of ["opencode", "goose", "grok", "devin"] as const) {
       expect(registry.get(provider)?.capabilities).toEqual({ ...acp, compaction: "native" });
     }
-    for (const provider of ["copilot", "kimi", "qwen", "antigravity"] as const) {
+    for (const provider of ["copilot", "kimi", "qwen", "antigravity", "vibe"] as const) {
       expect(registry.get(provider)?.capabilities).toEqual({
         ...acp,
         compaction: "native",
