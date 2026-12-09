@@ -38,8 +38,9 @@ export function UsageSection({ projection }: { projection: RuntimeProjection | u
   return (
     <>
       <SettingsPageHeader title="Usage">
-        Tokens and cost from Claude Code, Codex, and Devin session logs on this computer. Cost uses each model's API
-        price, so on a subscription it shows what the same work would cost through the API.
+        Tokens and cost from Claude Code, Codex, Devin, and Mistral Vibe session logs on this computer. Cost uses each
+        model's API price, so on a subscription it shows what the same work would cost through the API. Mistral Vibe
+        keeps only a running total for each session, so each session counts as one request, on the day it was last used.
       </SettingsPageHeader>
       <div className="usage-report-controls">
         <Segmented<UsageRange> label="Range" value={range} options={USAGE_RANGE_OPTIONS} onChange={setRange} />

@@ -155,6 +155,7 @@ describe("ProviderService", () => {
       ["grok", "missing"],
       ["devin", "missing"],
       ["antigravity", "missing"],
+      ["vibe", "missing"],
     ]);
     expect(discovery.slice(0, 4)).toEqual([
       {

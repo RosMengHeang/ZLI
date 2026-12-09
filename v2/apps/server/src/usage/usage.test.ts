@@ -447,6 +447,76 @@ describe("UsageLog", () => {
     expect(second.totals.tokens.output).toBe(350);
   });
 
+  it("reads Mistral Vibe session folders and picks up a turn finished after the checkpoint", async () => {
+    const root = await mkdtemp(join(tmpdir(), "zli-usage-vibe-"));
+    dirs.push(root);
+    const session = join(root, "ec3fd669-1797-88af-316b-4b93e1b75041");
+    const generation = join(session, "generations", "0000000000000042");
+    await mkdir(generation, { recursive: true });
+    await mkdir(join(session, "journal"));
+    // A folder without CURRENT is not a session, such as Vibe's lock files' folder.
+    await mkdir(join(root, "plugins"));
+    const at = Date.parse("2026-11-21T10:00:00.000Z");
+    await writeFile(join(session, "CURRENT"), JSON.stringify({ generation: "0000000000000042" }));
+    await writeFile(join(session, "meta.json"), JSON.stringify({ config: { active_model: "mistral-large-4-0" } }));
+    await writeFile(
+      join(generation, "checkpoint.json"),
+      JSON.stringify({
+        committed_token_usage: { input_tokens: 48_871, cached_input_tokens: 38_400, output_tokens: 106 },
+      }),
+    );
+    await writeFile(
+      join(generation, "projection-state.json"),
+      JSON.stringify({
+        session_api: { agent_config: { completion: { model: "mistral-large-4-0" } } },
+        snapshot: {
+          session: {
+            updatedAt: at,
+            tokenUsage: { inputTokens: 48_871, cachedInputTokens: 38_400, outputTokens: 106 },
+          },
+        },
+      }),
+    );
+    const journal = join(session, "journal", "0000000000000043.jsonl");
+    await writeFile(journal, `${JSON.stringify({ type: "action_result", payload: {} })}\n`);
+    const log = new UsageLog({ now: () => NOW, sources: () => [{ provider: "vibe", dir: root }] });
+
+    const first = await log.read("7d", "UTC");
+    expect(first.files).toBe(1);
+    expect(first.models.map((row) => [row.provider, row.model, row.priced])).toEqual([
+      ["vibe", "mistral-large-4-0", false],
+    ]);
+    expect(first.totals.tokens).toEqual({ input: 10_471, output: 106, cacheRead: 38_400, cacheWrite: 0, reasoning: 0 });
+    expect(first.totals.requests).toBe(1);
+
+    // The next turn lands in the journal as a larger running total before Vibe writes a new checkpoint.
+    const delta = {
+      type: "projection_delta",
+      payload: {
+        delta: [
+          {
+            state: {
+              session: {
+                updatedAt: at + 60_000,
+                tokenUsage: { inputTokens: 61_000, cachedInputTokens: 50_000, outputTokens: 200 },
+              },
+            },
+          },
+        ],
+      },
+    };
+    await appendFile(journal, `${JSON.stringify(delta)}\n`);
+    const second = await log.read("7d", "UTC");
+    expect(second.totals.tokens).toEqual({
+      input: 11_000,
+      output: 200,
+      cacheRead: 50_000,
+      cacheWrite: 0,
+      reasoning: 0,
+    });
+    expect(second.totals.requests).toBe(1);
+  });
+
   it("reports nothing when there are no logs", async () => {
     const log = new UsageLog({
       now: () => NOW,

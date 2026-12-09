@@ -20,6 +20,7 @@ export const SELECTABLE_PROVIDERS = [
   "grok",
   "devin",
   "antigravity",
+  "vibe",
 ] as const satisfies readonly ListedProviderKind[];
 
 const FALLBACK_NAMES: Record<(typeof SELECTABLE_PROVIDERS)[number], string> = {
@@ -36,6 +37,7 @@ const FALLBACK_NAMES: Record<(typeof SELECTABLE_PROVIDERS)[number], string> = {
   grok: "Grok",
   devin: "Devin",
   antigravity: "Antigravity",
+  vibe: "Mistral Vibe",
 };
 
 /** What to run to sign in, for the agents whose login ZLI can read. Claude Code and Gemini ask on first start. */
@@ -45,6 +47,7 @@ const SIGN_IN: Partial<Record<ListedProviderKind, string>> = {
   gemini: "gemini",
   grok: "grok login",
   devin: "devin auth login",
+  vibe: "vibe --setup",
 };
 
 export function signInCommand(provider: ListedProviderKind): string | undefined {
