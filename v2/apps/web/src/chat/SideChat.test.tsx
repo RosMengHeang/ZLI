@@ -14,12 +14,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ZliBridge } from "../runtime/bridge.js";
 import { RuntimeProvider } from "../runtime/RuntimeProvider.js";
-import { ChatView } from "./ChatView.js";
+import { ChatView, type SideStart } from "./ChatView.js";
 import {
   onSideQuestionRequest,
   requestSideQuestion,
   SideChat,
-  sideQuestionContext,
+  sideQuestionRules,
+  sideQuestionTranscript,
   sideQuestionUpdate,
 } from "./SideChat.js";
 
@@ -94,18 +95,36 @@ async function typeAndSubmit(root: ParentNode, text: string) {
   });
 }
 
-describe("sideQuestionContext", () => {
-  it("carries the rules and the main chat, and says when the chat is empty", () => {
-    const text = sideQuestionContext(
+describe("sideQuestionRules", () => {
+  it("says what a side chat is, and keeps a read-only one's hands off", () => {
+    const rules = sideQuestionRules();
+    expect(rules).toContain("nothing you say here is added to it");
+    expect(rules).toContain("Do not edit files");
+    const acting = sideQuestionRules({ permissionMode: "full-access" });
+    expect(acting).not.toContain("Do not edit files");
+    expect(acting).toContain("only when the person asks for it here");
+  });
+
+  it("tells the side agent how to pass a message on to the main chat, signed with its own id", () => {
+    const rules = sideQuestionRules({ main: { id: "main-1", name: "Codex" }, self: "side-1" });
+    expect(rules).toContain("main chat (Codex)");
+    expect(rules).toContain('message_agent tool (agent "main-1", as "side-1")');
+    expect(rules).toContain("zli send main-1 --as side-1");
+    expect(rules).toContain("Send nothing unless the person asks.");
+    expect(sideQuestionRules()).not.toContain("message_agent");
+  });
+});
+
+describe("sideQuestionTranscript", () => {
+  it("carries the main chat as text, and says when it is empty", () => {
+    const text = sideQuestionTranscript(
       [message("m1", "user", "Rename the helper"), message("m2", "assistant", "Renamed it.")],
       () => "Droid",
     );
-    expect(text).toContain("nothing you say is added to it");
     expect(text).toContain("<main-chat>");
     expect(text).toContain("Rename the helper");
     expect(text).toContain("## Droid");
-    expect(text.endsWith("The side question:")).toBe(true);
-    expect(sideQuestionContext([], () => "Droid")).toContain("The main chat has no messages yet.");
+    expect(sideQuestionTranscript([], () => "Droid")).toBe("The main chat has no messages yet.");
   });
 });
 
@@ -163,7 +182,7 @@ describe("SideChat", () => {
               threadId={sideThreadId}
               starting={false}
               error={undefined}
-              onAsk={() => undefined}
+              onAsk={async () => true}
               onClose={() => undefined}
               onSendToChat={onSendToChat}
             />
@@ -181,7 +200,7 @@ describe("SideChat", () => {
     expect(busy.querySelector(".chat-message-user")?.textContent).toContain("What does the helper do?");
     expect(busy.querySelector(".chat-message-assistant .markdown")?.textContent).toContain("It formats");
     expect(busy.querySelector('.chat-working [role="status"]')?.textContent).toBe("Thinking");
-    expect(busy.querySelector(".side-chat-note")?.textContent).toBe("Reads this chat. Answers stay out of it.");
+    expect(busy.textContent).not.toContain("Reads this chat");
     expect(busy.querySelector("textarea")?.getAttribute("placeholder")).toBe("Ask a side question");
 
     const done = await render(side("idle", "It formats dates."));
@@ -190,6 +209,73 @@ describe("SideChat", () => {
     await act(async () => button(done, "Send to chat")?.click());
     expect(onSendToChat).toHaveBeenCalledWith("It formats dates.");
     expect(button(done, "In the message box")).toBeDefined();
+  });
+
+  it("says why it cannot ask yet, and keeps asking off", async () => {
+    const onAsk = vi.fn();
+    const container = document.createElement("div");
+    document.body.append(container);
+    await act(async () => {
+      createRoot(container).render(
+        <RuntimeProvider bridge={bridgeFor(projectionWith())}>
+          <SideChat
+            threadId={undefined}
+            starting={false}
+            error={undefined}
+            blocked="Side questions start after the first message."
+            onAsk={onAsk}
+            onClose={() => undefined}
+            controls={<span className="test-controls" />}
+            below={<span className="test-below" />}
+          />
+        </RuntimeProvider>,
+      );
+    });
+    expect(container.querySelector(".side-chat-blocked")?.textContent).toBe(
+      "Side questions start after the first message.",
+    );
+    expect(container.querySelector<HTMLButtonElement>('button[aria-label="Ask"]')?.disabled).toBe(true);
+    // The pickers sit where the main message box keeps them: the model by send, permissions under the box.
+    expect(container.querySelector(".composer-footer .test-controls")).toBeTruthy();
+    expect(container.querySelector(".composer-below .test-below")).toBeTruthy();
+    const box = container.querySelector("textarea");
+    await act(async () => {
+      box?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(onAsk).not.toHaveBeenCalled();
+  });
+
+  it("keeps the question and its image when sending fails, and sends them on the next try", async () => {
+    const onAsk = vi.fn(async () => false);
+    const container = document.createElement("div");
+    document.body.append(container);
+    await act(async () => {
+      createRoot(container).render(
+        <RuntimeProvider bridge={bridgeFor(projectionWith())}>
+          <SideChat threadId={undefined} starting={false} error={undefined} onAsk={onAsk} onClose={() => undefined} />
+        </RuntimeProvider>,
+      );
+    });
+    const picker = container.querySelector<HTMLInputElement>('input[type="file"]');
+    if (!picker) throw new Error("no file picker");
+    const image = new File(["png"], "shot.png", { type: "image/png" });
+    Object.defineProperty(picker, "files", { value: [image], configurable: true });
+    await act(async () => {
+      picker.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(container.querySelector('[aria-label="Attachments"]')?.textContent).toContain("shot.png");
+    await typeAndSubmit(container, "What is wrong here?");
+    await vi.waitFor(() => expect(onAsk).toHaveBeenCalledTimes(1));
+    expect(container.querySelector("textarea")?.value).toBe("What is wrong here?");
+    expect(container.querySelector('[aria-label="Attachments"]')?.textContent).toContain("shot.png");
+    onAsk.mockImplementation(async () => true);
+    await typeAndSubmit(container, "What is wrong here?");
+    await vi.waitFor(() => expect(onAsk).toHaveBeenCalledTimes(2));
+    expect(container.querySelector("textarea")?.value).toBe("");
+    const [question, uploads] = onAsk.mock.calls[1] as unknown as [string, Array<{ name: string; mimeType: string }>];
+    expect(question).toContain("What is wrong here?");
+    expect(uploads).toEqual([expect.objectContaining({ name: "shot.png", mimeType: "image/png" })]);
+    expect(container.querySelector('[aria-label="Attachments"]')).toBeNull();
   });
 });
 
@@ -229,16 +315,22 @@ describe("ChatView side question", () => {
     };
     expect(await sideItem()).toBeDefined();
     await act(async () => requestSideQuestion());
-    const panel = container.querySelector('section[aria-label="Side question"]');
+    const panel = container.querySelector('aside[aria-label="Side question"]');
     expect(panel).not.toBeNull();
     expect(await sideItem()).toBeUndefined();
 
     await typeAndSubmit(container, "Which file has the helper?");
     expect(onAskAside).toHaveBeenCalledTimes(1);
-    const [question, context] = onAskAside.mock.calls[0] as unknown as [string, string];
+    const [question, start] = onAskAside.mock.calls[0] as unknown as [string, SideStart];
     expect(question).toBe("Which file has the helper?");
-    expect(context).toContain("Rename the helper");
-    expect(context).toContain("<main-chat>");
+    // A fork: its rules name the main chat to pass messages to, and the conversation goes as text for an agent
+    // that cannot fork the main chat's own session.
+    expect(start.threadId).toBeTruthy();
+    expect(start.context).toContain(`agent "${threadId}"`);
+    expect(start.context).toContain(`as "${start.threadId}"`);
+    expect(start.forkContext).toContain("Rename the helper");
+    expect(start.forkContext).toContain("<main-chat>");
+    expect(start.permissionMode).toBe("read-only");
 
     // Nothing new in the main chat, so the follow-up goes to the side chat on its own.
     await typeAndSubmit(container, "And its test?");

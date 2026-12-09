@@ -23,6 +23,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 
 import { useAccounts } from "../accounts/accounts.js";
 import { agentUsable, chatAgentStatus } from "../agent/agentStatus.js";
@@ -56,9 +57,11 @@ import { Button, IconButton } from "../ui/Button.js";
 import { Collapse } from "../ui/Collapse.js";
 import { Icon } from "../ui/Icon.js";
 import { Menu, type MenuItem, type MenuRequest } from "../ui/Menu.js";
+import { Picker } from "../ui/Picker.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
 import { latestContext } from "../usage/usage.js";
 import { discoverProviders } from "../welcome/welcomeClient.js";
+import { AgentModelPicker } from "./AgentModelPicker.js";
 import { AgentUnavailableNotice } from "./AgentUnavailableNotice.js";
 import { accountChoices, accountPlan, otherAgents } from "./agentModels.js";
 import { splitAttachedContext } from "./attachedContext.js";
@@ -80,6 +83,7 @@ import { CompactionDivider, type CompactionState } from "./CompactionDivider.js"
 import { Composer, type ComposerAttachment, type ComposerBestOf } from "./Composer.js";
 import { ConnectorCard } from "./ConnectorCard.js";
 import { ContextMeter } from "./ContextMeter.js";
+import { type ChatQuote, flashCitedMessage } from "./citations.js";
 import { clearCodeReferences, removeCodeReference, useCodeReferences } from "./codeReferences.js";
 import { type CompactAction, CompactActionContext } from "./compactAction.js";
 import {
@@ -106,15 +110,22 @@ import { DockSlot, firstDockItem } from "./DockSlot.js";
 import { type GuestCardAction, GuestWorkCard } from "./GuestWorkCard.js";
 import { type GuestMode, guestBranchName, guestModeHint, guestModeOf } from "./guestWork.js";
 import { liveStepLabel } from "./liveStatus.js";
+import { PermissionIcon, permissionOptionsFor, permissionText } from "./permissions.js";
 import { type PendingRequest, RequestPager } from "./RequestCard.js";
 import { RoomBar, RoomLive, type RoomPerson, RoomSpeaker } from "./RoomParts.js";
-import { fastFor, reasoningLevels, startingReasoningLevel } from "./reasoning.js";
+import { fastFor, reasoningLevels, reasoningNoun, startingReasoningLevel } from "./reasoning.js";
 import { loadReplaced, type ReplacedRange, replacedIndexes, replaceNote, saveReplaced } from "./replaced.js";
 import { mergeRoomTimeline, missedBy, roomBrief, roomGuests, roomHelpers, runningStep } from "./room.js";
-import { ShownVisual } from "./ShownVisual.js";
-import { type ChatQuote, flashCitedMessage } from "./citations.js";
 import { SelectionToolbar } from "./SelectionToolbar.js";
-import { onSideQuestionRequest, SideChat, sideQuestionContext, sideQuestionUpdate } from "./SideChat.js";
+import { ShownVisual } from "./ShownVisual.js";
+import {
+  onSideQuestionRequest,
+  SideChat,
+  type SideChatPanel,
+  sideQuestionRules,
+  sideQuestionTranscript,
+  sideQuestionUpdate,
+} from "./SideChat.js";
 import { type Source, turnSources } from "./Sources.js";
 import { ErrorText } from "./StackTrace.js";
 import { isSideChat } from "./sideChats.js";
@@ -148,6 +159,7 @@ export function ChatView({
   onNewChatWithPrompt,
   onAskAside,
   onCloseAside,
+  sideChatPanel,
   active,
 }: {
   projection: RuntimeProjection;
@@ -185,12 +197,12 @@ export function ChatView({
   onBranch?: ((branch: { from: string; context: string }) => void) | undefined;
   /** Opens a new chat in this project with the task already typed. */
   onNewChatWithPrompt?: ((text: string) => void) | undefined;
-  /** Starts a side question: a short read-only chat that reads this conversation and never writes to it. */
-  onAskAside?:
-    | ((question: string, context: string | undefined) => Promise<{ threadId: string } | { error: string }>)
-    | undefined;
+  /** Starts a side chat: a fork of this chat that knows its conversation and never writes to it. */
+  onAskAside?: ((question: string, start: SideStart) => Promise<{ threadId: string } | { error: string }>) | undefined;
   /** Ends a side question and removes its chat. */
   onCloseAside?: ((threadId: string) => void) | undefined;
+  /** The right panel's Side question tab. Without one, the side question opens in a pane inside the chat. */
+  sideChatPanel?: SideChatPanel | undefined;
   active?: boolean;
 }) {
   const { bridge, dispatch } = useRuntime();
@@ -1213,6 +1225,7 @@ export function ChatView({
     text: string,
     attachments: ComposerAttachment[],
     context: string | undefined,
+    settings: SideSettings = {},
   ): Promise<boolean> => {
     try {
       const response = await dispatch({
@@ -1223,6 +1236,7 @@ export function ChatView({
           queueId: makeCommandId(),
           threadId: targetId,
           text,
+          ...settings,
           ...(attachments.length > 0 ? { attachments } : {}),
           ...(context ? { context } : {}),
         },
@@ -1253,10 +1267,7 @@ export function ChatView({
     const steer = steering !== undefined && steering.byDefault !== (options.flip === true);
     // "/btw question" asks beside the chat instead of in it.
     const aside = /^\/btw\b\s*/iu.exec(text.trim());
-    if (aside) {
-      openAside(text.trim().slice(aside[0].length));
-      return true;
-    }
+    if (aside) return openAside(text.trim().slice(aside[0].length), attachments);
     // "/compact" compacts the way this agent can. Focus text after it goes along where the agent takes it.
     if (isCompactCommand(text) && attachments.length === 0) {
       const refused = compactUnavailable ?? (compacting ? undefined : compactBlocked);
@@ -1560,18 +1571,53 @@ export function ChatView({
     [onBranch, timeline, worktree?.branch, messages],
   );
 
-  // A side question: asked beside the chat, answered by a short read-only chat that never writes back.
-  const [aside, setAside] = useState<{ threadId?: string; starting: boolean; error?: string | undefined }>();
+  // A side question: a fork of this chat, asked beside it. It only reads unless the person lets it do more, and
+  // reaches the main chat only through a message it is asked to pass on.
+  // Kept by the main chat's id, so leaving this chat and coming back finds its side chat still there.
+  const [aside, setAside] = useState<{ threadId?: string; starting: boolean; error?: string | undefined } | undefined>(
+    () => {
+      const kept = keptAsides.get(thread.threadId);
+      const live = kept ? projection.threads.find((candidate) => candidate.threadId === kept.threadId) : undefined;
+      if (kept && live && live.status !== "stopped" && live.status !== "failed")
+        return { starting: false, threadId: kept.threadId };
+      keptAsides.delete(thread.threadId);
+      return undefined;
+    },
+  );
   const [sideQuote, setSideQuote] = useState<{ quote: ChatQuote; nonce: number }>();
   const asideRef = useRef(aside);
   asideRef.current = aside;
+  const asideGenRef = useRef(0);
+  // Set while the first question starts the side agent, so a second press does not start another.
+  const asideStartingRef = useRef(false);
   const closeAside = useCallback(() => {
+    asideGenRef.current += 1;
     const threadIdOfAside = asideRef.current?.threadId;
     if (threadIdOfAside) onCloseAside?.(threadIdOfAside);
+    keptAsides.delete(thread.threadId);
     asideSeenRef.current = undefined;
     setSideQuote(undefined);
     setAside(undefined);
-  }, [onCloseAside]);
+    sideChatPanelRef.current?.onHide();
+  }, [onCloseAside, thread.threadId]);
+  // The Side question tab and the side question open and close together. The tab only counts while this chat
+  // is in focus and owns the panel, so moving between chats opens or closes nothing.
+  const sideChatPanelRef = useRef(sideChatPanel);
+  sideChatPanelRef.current = sideChatPanel;
+  const asideOpen = Boolean(aside);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only the side question opening shows its tab.
+  useEffect(() => {
+    if (asideOpen && active) sideChatPanelRef.current?.onShow();
+  }, [asideOpen]);
+  const sideTabOpen = sideChatPanel && active ? sideChatPanel.tabOpen : undefined;
+  const sideTabWas = useRef(sideTabOpen);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only the tab opening or closing is news.
+  useEffect(() => {
+    const was = sideTabWas.current;
+    sideTabWas.current = sideTabOpen;
+    if (sideTabOpen === true && !asideRef.current && onAskAside) setAside({ starting: false });
+    else if (was === true && sideTabOpen === false && asideRef.current) closeAside();
+  }, [sideTabOpen]);
   const citeToMain = useCallback((quote: ChatQuote) => {
     setInsertRequest({ text: "", nonce: Date.now(), quote });
   }, []);
@@ -1579,6 +1625,7 @@ export function ChatView({
     (quote: ChatQuote) => {
       if (!onAskAside) return;
       if (!asideRef.current) setAside({ starting: false });
+      else sideChatPanelRef.current?.onShow();
       setSideQuote({ quote, nonce: Date.now() });
     },
     [onAskAside],
@@ -1587,30 +1634,126 @@ export function ChatView({
     flashCitedMessage(logRef.current, messageId);
   }, []);
   // The last main chat message the side agent has read, so a follow-up carries only what was said since.
-  const asideSeenRef = useRef<string | undefined>(undefined);
-  const askAside = async (question: string) => {
+  const asideSeenRef = useRef<string | undefined>(keptAsides.get(thread.threadId)?.seen);
+  /** Notes what the side agent has read, here and for when this view comes back. */
+  const markAsideSeen = (sideId: string, seen: string | undefined) => {
+    asideSeenRef.current = seen;
+    keptAsides.set(thread.threadId, { threadId: sideId, seen });
+  };
+  // What the side agent waits on the person for, answered in the side chat as on the main one.
+  const sideThreadId = aside?.threadId;
+  const sideHostRequests = useRuntimeSelector(
+    useCallback(
+      (value: RuntimeProjection | undefined) =>
+        sideThreadId ? (value?.requests ?? []).filter((candidate) => candidate.threadId === sideThreadId) : [],
+      [sideThreadId],
+    ),
+    shallowArrayEqual,
+  );
+  const sideRequests: PendingRequest[] = sideHostRequests.map((entry) => ({
+    request: entry,
+    provider: thread.provider,
+    displayName: "Side chat",
+    onRespond: (decision: unknown) =>
+      run({ type: "thread.respond", threadId: entry.threadId, requestId: entry.requestId, decision }),
+    onAnswer: (answers: Record<string, string>) =>
+      run({ type: "thread.user-input", threadId: entry.threadId, requestId: entry.requestId, answers }),
+  }));
+  const sideThread = aside?.threadId
+    ? projection.threads.find((candidate) => candidate.threadId === aside.threadId)
+    : undefined;
+  // The side question's own agent settings, as on the main message box. It starts on the chat's model and only
+  // reads, since the main chat owns the work.
+  const [sideModelPicked, setSideModel] = useState<string>();
+  const sideModel = sideModelPicked ?? model;
+  const sideReasoning = reasoningLevels(models, sideModel, sideThread?.capabilities ?? thread.capabilities, discovery);
+  const [sideReasoningPicked, setSideReasoning] = useState<string>();
+  const sideEffort =
+    sideReasoningPicked !== undefined && sideReasoning.levels.includes(sideReasoningPicked)
+      ? sideReasoningPicked
+      : startingReasoningLevel(sideReasoning.levels);
+  const [sidePermission, setSidePermission] = useState<PermissionMode>("read-only");
+  const sideModelLocked = sideThread?.capabilities.modelSwitch === "unsupported";
+  const sidePermissionLocked = sideThread !== undefined && sideThread.capabilities.permissionSwitch !== "in-session";
+  const sideSettings: SideSettings = {
+    ...(sideModel ? { model: sideModel } : {}),
+    ...(sideEffort ? { reasoningEffort: sideEffort } : {}),
+    ...(sidePermissionLocked ? {} : { permissionMode: sidePermission }),
+  };
+  // Why this chat cannot take a side question yet: it reads the conversation, so there has to be one, and it
+  // runs this chat's agent in this chat's folder.
+  const sideBlocked = !roomMessages.some((message) => message.role === "user" || message.role === "assistant")
+    ? "Side questions start after the first message."
+    : worktree && worktree.status !== "ready"
+      ? "The folder for this chat is not ready."
+      : unavailable
+        ? `${agentName} cannot run right now.`
+        : undefined;
+  /** Resolves true once the question is on its way, so the side chat only clears its box then. */
+  const askAside = async (question: string, attachments: ComposerAttachment[] = []): Promise<boolean> => {
+    if (sideBlocked && !asideRef.current?.threadId) return false;
+    if (asideStartingRef.current) return false;
     const current = asideRef.current;
     const said = roomMessages.filter((message) => message.role === "user" || message.role === "assistant");
     const seen = asideSeenRef.current;
-    asideSeenRef.current = said.at(-1)?.messageId ?? seen;
+    const latest = said.at(-1)?.messageId ?? seen;
     if (current?.threadId) {
       setAside({ ...current, error: undefined });
       const update = sideQuestionUpdate(said, seen, speakerName);
-      const ok = await queueTo(current.threadId, question, [], update);
-      if (!ok) setAside((value) => (value ? { ...value, error: "The question could not be sent." } : value));
-      return;
+      const ok = await queueTo(current.threadId, question, attachments, update, sideSettings);
+      if (ok) markAsideSeen(current.threadId, latest);
+      else setAside((value) => (value ? { ...value, error: "The question could not be sent." } : value));
+      return ok;
     }
-    if (!onAskAside) return;
-    setAside({ starting: true });
-    const started = await onAskAside(question, sideQuestionContext(said, speakerName));
-    setAside(
-      "error" in started ? { starting: false, error: started.error } : { starting: false, threadId: started.threadId },
-    );
+    if (!onAskAside) return false;
+    asideStartingRef.current = true;
+    try {
+      return await startAside(question, attachments, said, latest);
+    } finally {
+      asideStartingRef.current = false;
+    }
   };
-  const openAside = (question: string) => {
-    if (!onAskAside) return;
+  const startAside = async (
+    question: string,
+    attachments: ComposerAttachment[],
+    said: readonly ThreadMessageProjection[],
+    latest: string | undefined,
+  ): Promise<boolean> => {
+    if (!onAskAside) return false;
+    const gen = asideGenRef.current;
+    setAside({ starting: true });
+    // Its id is picked here so its rules can name it: it signs what it passes on to the main chat with it.
+    const sideId = makeCommandId();
+    const started = await onAskAside(question, {
+      ...sideSettings,
+      threadId: sideId,
+      attachments,
+      context: sideQuestionRules({
+        permissionMode: sidePermission,
+        main: { id: thread.threadId, name: displayName },
+        self: sideId,
+      }),
+      forkContext: sideQuestionTranscript(said, speakerName),
+    });
+    if (asideGenRef.current !== gen) {
+      if ("threadId" in started) onCloseAside?.(started.threadId);
+      return false;
+    }
+    if ("error" in started) {
+      setAside({ starting: false, error: started.error });
+      return false;
+    }
+    markAsideSeen(started.threadId, latest);
+    setAside({ starting: false, threadId: started.threadId });
+    return true;
+  };
+  /** Opens the side question; with a question, true only once it is sent, so the main box keeps it otherwise. */
+  const openAside = async (question: string, attachments: ComposerAttachment[] = []): Promise<boolean> => {
+    if (!onAskAside) return false;
     if (!asideRef.current) setAside({ starting: false });
-    if (question.trim()) void askAside(question.trim());
+    else sideChatPanelRef.current?.onShow();
+    if (!question.trim() && attachments.length === 0) return true;
+    return askAside(question.trim(), attachments);
   };
   // Compacting: the agent's own /compact where its CLI has one, else a summary and a fresh session of the
   // same agent. It always goes through the queue, so it runs between turns and never cuts one short.
@@ -1714,7 +1857,10 @@ export function ChatView({
   const sideQuestionShortcut = useShortcut("sideQuestion");
   useEffect(() => {
     if (!active || !onAskAside) return;
-    return onSideQuestionRequest(() => setAside((current) => current ?? { starting: false }));
+    return onSideQuestionRequest(() => {
+      if (!asideRef.current) setAside({ starting: false });
+      else sideChatPanelRef.current?.onShow();
+    });
   }, [active, onAskAside]);
 
   const renderItem = (index: number, withChanges: boolean) => {
@@ -1798,14 +1944,15 @@ export function ChatView({
     );
   };
 
-  // What waits on the person sits on the message box, above the workspace tab: the plan, with its go-ahead
-  // when the agent only planned, and a side question.
+  // A side question opens in the right panel's Side question tab, or in a pane on the right of the chat where
+  // there is no panel.
   const sideChat = aside ? (
     <SideChat
+      inPanel={Boolean(sideChatPanel)}
       threadId={aside?.threadId}
       starting={aside?.starting ?? false}
       error={aside?.error}
-      onAsk={(question) => void askAside(question)}
+      onAsk={askAside}
       onClose={closeAside}
       // The answer goes to the top of the message box, to read over and send from there.
       onSendToChat={
@@ -1814,9 +1961,47 @@ export function ChatView({
       seedQuote={sideQuote}
       onCiteToMain={ended && !resumable ? undefined : citeToMain}
       onJumpToMainMessage={jumpToMessage}
+      blocked={aside.threadId ? undefined : sideBlocked}
+      requests={sideRequests.length > 0 ? <RequestPager requests={sideRequests} /> : undefined}
+      controls={
+        <AgentModelPicker
+          provider={thread.provider}
+          agentName={agentName}
+          models={models}
+          model={sideModel}
+          others={NO_AGENTS}
+          locked={sideModelLocked}
+          tooltip={
+            sideModelLocked
+              ? `${agentName} keeps its model for the whole side question.`
+              : "The model for the side question. Applies from your next question."
+          }
+          onModelChange={setSideModel}
+          onAgentChange={() => undefined}
+          onOpen={refreshAgents}
+          thinking={
+            sideReasoning.levels.length > 0
+              ? {
+                  noun: reasoningNoun(thread.provider),
+                  levels: sideReasoning.levels,
+                  defaultLevel: startingReasoningLevel(sideReasoning.levels),
+                  value: sideEffort,
+                  onChange: setSideReasoning,
+                }
+              : undefined
+          }
+        />
+      }
+      below={
+        <SidePermission
+          provider={thread.provider}
+          mode={sidePermission}
+          locked={sidePermissionLocked}
+          onChange={setSidePermission}
+        />
+      }
     />
   ) : null;
-  const trayAside = sideChat;
   const planTodos = showPlan ? plan?.todos : undefined;
   const planApproval: PlanApprovalAction | undefined =
     planToApprove && !request
@@ -1834,22 +2019,19 @@ export function ChatView({
         }
       : undefined;
   const traySections =
-    planTodos || trayAside || planApproval ? (
-      <>
-        {planTodos || planApproval ? (
-          <PlanCard
-            todos={planTodos ?? []}
-            working={working}
-            approval={planApproval}
-            onDismiss={() => setHiddenPlan(planKey)}
-          />
-        ) : null}
-        {trayAside}
-      </>
+    // What waits on the person sits on the message box, above the workspace tab: the plan, with its go-ahead
+    // when the agent only planned.
+    planTodos || planApproval ? (
+      <PlanCard
+        todos={planTodos ?? []}
+        working={working}
+        approval={planApproval}
+        onDismiss={() => setHiddenPlan(planKey)}
+      />
     ) : null;
 
   return (
-    <div className="chat-view" ref={viewRef}>
+    <div className={`chat-view${sideChat && !sideChatPanel ? " has-side-chat" : ""}`} ref={viewRef}>
       <ChatImageScope value={worktree?.worktreeId}>
         <div className="chat-stage">
           <SelectionToolbar
@@ -2172,8 +2354,8 @@ export function ChatView({
                 displayName={displayName}
                 provider={thread.provider}
                 branch={worktree?.branch ?? "this worktree"}
-                // While a card above the box holds the agent up, the plan waits in its place; a side question stays.
-                tray={pendingRequests.length > 0 || connectorActivity?.connector ? trayAside : traySections}
+                // While a card above the box holds the agent up, the plan waits in its place.
+                tray={pendingRequests.length > 0 || connectorActivity?.connector ? undefined : traySections}
                 meter={context ? <ContextMeter context={context} session={sessionUsage} /> : undefined}
                 chips={
                   <>
@@ -2244,7 +2426,73 @@ export function ChatView({
           )}
         </div>
       </div>
+      {sideChatPanel
+        ? active && sideChatPanel.host && sideChat
+          ? createPortal(sideChat, sideChatPanel.host)
+          : null
+        : sideChat}
     </div>
+  );
+}
+
+/** What a side question runs with: its own model, thinking level, and permissions. */
+export type SideSettings = { model?: string; reasoningEffort?: string; permissionMode?: PermissionMode };
+
+/**
+ * How a side chat starts: its id, its settings, its rules, and the main chat as text for an agent that cannot
+ * fork the main chat's own session.
+ */
+export type SideStart = SideSettings & {
+  threadId: string;
+  context: string;
+  forkContext: string;
+  /** Images sent with the first question. */
+  attachments?: ComposerAttachment[];
+};
+
+const NO_AGENTS: readonly never[] = [];
+/** Each main chat's open side chat and the last message it read, for when its view unmounts and comes back. */
+const keptAsides = new Map<string, { threadId: string; seen: string | undefined }>();
+
+/** The side question's permissions, picked as on the main message box. Read only to start with. */
+function SidePermission({
+  provider,
+  mode,
+  locked,
+  onChange,
+}: {
+  provider: string;
+  mode: PermissionMode;
+  locked: boolean;
+  onChange(mode: PermissionMode): void;
+}) {
+  const text = permissionText(provider, mode);
+  const options = useMemo(
+    () => permissionOptionsFor(provider).map(({ description: _, ...option }) => option),
+    [provider],
+  );
+  if (locked)
+    return (
+      <span
+        className={`composer-badge is-${mode}`}
+        data-tooltip={`${text.label}: ${text.hint} The side question keeps this until it closes.`}
+      >
+        <PermissionIcon mode={mode} />
+        <span className="composer-badge-label">{text.label}</span>
+      </span>
+    );
+  return (
+    <Picker
+      label="Side question permissions"
+      className={`composer-permission is-${mode}`}
+      value={mode}
+      options={options}
+      onChange={onChange}
+      tooltip={`${text.label}: ${text.hint} Applies from your next question.`}
+    >
+      <PermissionIcon mode={mode} />
+      <span className="picker-trigger-label">{text.label}</span>
+    </Picker>
   );
 }
 
