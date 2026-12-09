@@ -18,7 +18,8 @@ appId: dev.zli.remote
 - extendedWaitUntil:
     visible: "Needs you"
     timeout: 30000
-- waitForAnimationToEnd
+- waitForAnimationToEnd:
+    timeout: 3000
 - takeScreenshot: home-${THEME}
 
 - retry:
@@ -30,7 +31,8 @@ appId: dev.zli.remote
       - extendedWaitUntil:
           visible: "Approve"
           timeout: 15000
-- waitForAnimationToEnd
+- waitForAnimationToEnd:
+    timeout: 3000
 - takeScreenshot: approval-${THEME}
 
 - launchApp:
@@ -47,7 +49,8 @@ appId: dev.zli.remote
       - extendedWaitUntil:
           visible: ".*Running the tests now.*"
           timeout: 15000
-- waitForAnimationToEnd
+- waitForAnimationToEnd:
+    timeout: 3000
 - takeScreenshot: agent-${THEME}
 
 - launchApp:
@@ -83,7 +86,8 @@ appId: dev.zli.remote
       - extendedWaitUntil:
           visible: "Uncommitted changes"
           timeout: 15000
-- waitForAnimationToEnd
+- waitForAnimationToEnd:
+    timeout: 3000
 - takeScreenshot: changes-${THEME}
 
 - retry:
@@ -95,7 +99,8 @@ appId: dev.zli.remote
       - extendedWaitUntil:
           visible: ".*handleKeyDown.*"
           timeout: 15000
-- waitForAnimationToEnd
+- waitForAnimationToEnd:
+    timeout: 3000
 - takeScreenshot: diff-${THEME}
 - launchApp:
     stopApp: true
@@ -111,7 +116,8 @@ appId: dev.zli.remote
       - extendedWaitUntil:
           visible: "What should we build in"
           timeout: 15000
-- waitForAnimationToEnd
+- waitForAnimationToEnd:
+    timeout: 3000
 - takeScreenshot: start-${THEME}
 
 - launchApp:
@@ -129,7 +135,8 @@ appId: dev.zli.remote
       - extendedWaitUntil:
           visible: "Terminal output|.*19 passed.*"
           timeout: 15000
-- waitForAnimationToEnd
+- waitForAnimationToEnd:
+    timeout: 3000
 - takeScreenshot: terminal-${THEME}
 
 - launchApp:
@@ -147,7 +154,8 @@ appId: dev.zli.remote
       - extendedWaitUntil:
           visible: "Nova.*"
           timeout: 15000
-- waitForAnimationToEnd
+- waitForAnimationToEnd:
+    timeout: 3000
 - takeScreenshot: buddies-${THEME}
 
 - retry:
@@ -159,7 +167,8 @@ appId: dev.zli.remote
       - extendedWaitUntil:
           visible: "Stop the login form.*"
           timeout: 15000
-- waitForAnimationToEnd
+- waitForAnimationToEnd:
+    timeout: 3000
 - takeScreenshot: pulls-${THEME}
 - retry:
     maxRetries: 2
@@ -170,7 +179,8 @@ appId: dev.zli.remote
       - extendedWaitUntil:
           visible: "Summary"
           timeout: 15000
-- waitForAnimationToEnd
+- waitForAnimationToEnd:
+    timeout: 3000
 - takeScreenshot: pull-${THEME}
 - tapOn: "Back"
 
@@ -183,7 +193,8 @@ appId: dev.zli.remote
       - extendedWaitUntil:
           visible: "Appearance.*"
           timeout: 15000
-- waitForAnimationToEnd
+- waitForAnimationToEnd:
+    timeout: 3000
 - takeScreenshot: settings-${THEME}
 
 # Forgetting the demo desktop only lasts until the next launch.
@@ -214,5 +225,6 @@ appId: dev.zli.remote
       - extendedWaitUntil:
           visible: "Scan pairing code"
           timeout: 15000
-- waitForAnimationToEnd
+- waitForAnimationToEnd:
+    timeout: 3000
 - takeScreenshot: pair-${THEME}
