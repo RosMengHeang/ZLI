@@ -44,6 +44,35 @@ update each time it comes to the screen and switches to it the next time it leav
 a changed plugin or permission in `app.json`, or a new app icon needs a new build, which people
 install over the old one.
 
+## iPhone testers: Expo Go
+
+An iPhone build needs a paid Apple Developer account. Until there is one, invited testers can run ZLI
+Remote inside Expo Go. Expo Go only opens the project for people signed in to an Expo account that is a
+member of the account owning it (`taxzygg`); anyone else gets "not viewable in Expo Go". So this is for
+testers, not for handing out to the public.
+
+1. An admin of the `taxzygg` Expo account invites the tester's Expo account as a member.
+2. The tester installs [Expo Go](https://apps.apple.com/app/expo-go/id982107779) from the App Store
+   and signs in to it with that account.
+3. Scan this QR code with the Camera app, or open the link on the phone:
+   [exp://u.expo.dev/292d0ddf-5427-4c1d-a649-375100c5980e?runtime-version=exposdk%3A58.0.0&channel-name=expo-go](exp://u.expo.dev/292d0ddf-5427-4c1d-a649-375100c5980e?runtime-version=exposdk%3A58.0.0&channel-name=expo-go)
+
+   ![QR code that opens ZLI Remote in Expo Go](https://qr.expo.dev/eas-update?slug=exp&projectId=292d0ddf-5427-4c1d-a649-375100c5980e&channel=expo-go&runtimeVersion=exposdk:58.0.0)
+
+4. Pair with the desktop as usual.
+
+Inside Expo Go there is no Dynamic Island live status or widget, alerts arrive only while the app is
+open, and the ZLI icon shows only inside Expo Go. Expo Go runs one SDK at a time: when it moves to a
+newer SDK than the app's (`expo` in `package.json`), the link stops opening until the app upgrades and
+a new update is published.
+
+Publish to Expo Go from this folder. `ZLI_EXPO_GO=1` makes `app.config.ts` give the update the SDK
+runtime version Expo Go asks for, while builds and their updates keep the fingerprint one:
+
+```sh
+ZLI_EXPO_GO=1 npx eas-cli update --channel expo-go --environment preview --message "What changed"
+```
+
 ## Phone preview on pull requests
 
 The Mobile preview workflow (`.github/workflows/mobile-preview.yml`) runs on pull requests that
