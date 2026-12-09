@@ -12,6 +12,7 @@
 .chat-reply-foot .side-chat-send { margin-left: 2px; color: var(--zli-muted); }
 .chat-reply-foot .side-chat-send:hover { color: var(--zli-text); }
 /* The main message box, smaller: one round surface, the same placeholder, and the same send button. */
+.side-chat-quotes { margin: 0 var(--zli-space-2) var(--zli-space-1-5); }
 .side-chat-form { display: flex; align-items: flex-end; gap: var(--zli-space-1-5); margin: 0 var(--zli-space-2) var(--zli-space-2); padding: 6px 6px 6px var(--zli-space-3); border-radius: 16px; background: var(--zli-raised); box-shadow: var(--zli-highlight), 0 0 0 1px var(--zli-border-strong); transition: box-shadow var(--zli-duration-fast) var(--zli-ease); }
 .side-chat-form:hover, .side-chat-form:focus-within { box-shadow: var(--zli-highlight), 0 0 0 1px var(--zli-border-hover); }
 .side-chat-form > textarea { min-height: 26px; max-height: 120px; flex: 1; resize: none; padding: 3px 0; border: 0; outline: none; background: transparent; color: var(--zli-text); font: inherit; font-size: var(--zli-text-sm); line-height: 20px; field-sizing: content; }

@@ -7,6 +7,9 @@ import { handoffTranscript } from "../sessions/handoff.js";
 import { Button, IconButton } from "../ui/Button.js";
 import { Icon } from "../ui/Icon.js";
 import { AssistantMessage, UserMessage, WorkingStatus } from "./ChatMessages.js";
+import { type ChatQuote, flashCitedMessage, quoteBlock, quoteLabel } from "./citations.js";
+import { withContextBlocks } from "./contextSources.js";
+import { SelectionToolbar } from "./SelectionToolbar.js";
 import "./sideChat.css";
 
 /* ---------- What the side agent reads ---------- */
@@ -81,6 +84,9 @@ export function SideChat({
   onAsk,
   onClose,
   onSendToChat,
+  seedQuote,
+  onCiteToMain,
+  onJumpToMainMessage,
 }: {
   /** The side chat's thread, once the first question started it. */
   threadId: string | undefined;
@@ -90,11 +96,35 @@ export function SideChat({
   onClose(): void;
   /** Puts an answer in the main chat's message box, to edit and send there. */
   onSendToChat?: ((text: string) => void) | undefined;
+  /** A quote sent here from the main chat; a new nonce adds it as a removable chip and focuses the box. */
+  seedQuote?: { quote: ChatQuote; nonce: number } | undefined;
+  /** Sends a quote selected inside the side chat to the main chat's composer. */
+  onCiteToMain?: ((quote: ChatQuote) => void) | undefined;
+  /** Falls back to scrolling the main chat when a quote's source is not in the side chat log. */
+  onJumpToMainMessage?: ((messageId: string) => void) | undefined;
 }) {
   const [draft, setDraft] = useState("");
+  const [quotes, setQuotes] = useState<ChatQuote[]>([]);
   const [sentId, setSentId] = useState<string>();
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const logRef = useRef<HTMLDivElement>(null);
+  const addQuote = useCallback((quote: ChatQuote) => {
+    setQuotes((current) => (current.some((item) => item.id === quote.id) ? current : [...current, quote]));
+    window.requestAnimationFrame(() => inputRef.current?.focus());
+  }, []);
+  const seedNonce = seedQuote?.nonce;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only a new seed nonce adds the quote.
+  useEffect(() => {
+    if (!seedQuote) return;
+    addQuote(seedQuote.quote);
+  }, [seedNonce]);
+  const jumpToMessage = useCallback(
+    (messageId: string) => {
+      if (flashCitedMessage(logRef.current, messageId)) return;
+      onJumpToMainMessage?.(messageId);
+    },
+    [onJumpToMainMessage],
+  );
   const said = useRuntimeSelector(
     useCallback(
       (value: RuntimeProjection | undefined) => (threadId ? entriesForThread(value?.messages, threadId) : NO_MESSAGES),
@@ -120,9 +150,14 @@ export function SideChat({
   const submit = (event?: FormEvent) => {
     event?.preventDefault();
     const question = draft.trim();
-    if (!question || thinking) return;
+    if ((!question && quotes.length === 0) || thinking) return;
+    const outgoing = withContextBlocks(
+      question,
+      quotes.map((quote) => quoteBlock(quote)),
+    );
     setDraft("");
-    onAsk(question);
+    setQuotes([]);
+    onAsk(outgoing);
   };
   return (
     <section className="side-chat" aria-label="Side question">
@@ -137,7 +172,14 @@ export function SideChat({
         <div className="side-chat-log" ref={logRef}>
           {shown.map((message) => {
             if (message.role === "user")
-              return <UserMessage key={message.messageId} message={message} links={undefined} />;
+              return (
+                <UserMessage
+                  key={message.messageId}
+                  message={message}
+                  links={undefined}
+                  onJumpToMessage={jumpToMessage}
+                />
+              );
             // Half an answer is not worth copying or sending, so the one still being written waits.
             const answer = message.text.trim();
             const finished = Boolean(answer) && !(thinking && message.messageId === lastAnswerId);
@@ -173,6 +215,31 @@ export function SideChat({
           ) : null}
         </div>
       ) : null}
+      <SelectionToolbar containerRef={logRef} onCite={addQuote} onSideChat={onCiteToMain} sideChatLabel="To chat" />
+      {quotes.length > 0 ? (
+        <ul className="composer-chips side-chat-quotes" aria-label="Cited for this side question">
+          {quotes.map((quote) => {
+            const label = quoteLabel(quote.text);
+            return (
+              <li className="composer-chip is-quote" key={quote.id} title={quote.text}>
+                <Icon className="composer-chip-icon" name="annotate" size={12} aria-hidden="true" />
+                <span className="composer-chip-label">{label}</span>
+                <IconButton
+                  className="composer-chip-remove"
+                  label={`Remove ${label}`}
+                  icon="x"
+                  size="xs"
+                  iconSize={10}
+                  onClick={() => {
+                    setQuotes((current) => current.filter((item) => item.id !== quote.id));
+                    inputRef.current?.focus();
+                  }}
+                />
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
       <form className="side-chat-form" onSubmit={submit}>
         <textarea
           ref={inputRef}
@@ -182,6 +249,17 @@ export function SideChat({
           placeholder="Ask a side question"
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => {
+            if (
+              event.key === "Backspace" &&
+              quotes.length > 0 &&
+              event.currentTarget.selectionStart === 0 &&
+              event.currentTarget.selectionEnd === 0 &&
+              !event.nativeEvent.isComposing
+            ) {
+              event.preventDefault();
+              setQuotes((current) => current.slice(0, -1));
+              return;
+            }
             if (event.key === "Escape") {
               event.preventDefault();
               event.stopPropagation();
@@ -199,7 +277,7 @@ export function SideChat({
           data-tooltip="Ask"
           data-shortcut="Enter"
           aria-keyshortcuts="Enter"
-          disabled={!draft.trim() || thinking}
+          disabled={(!draft.trim() && quotes.length === 0) || thinking}
         >
           <Icon name="arrowUp" size={14} />
         </button>

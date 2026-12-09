@@ -1104,7 +1104,21 @@ button.chat-context-tag { cursor: default; transition: border-color var(--zli-du
 button.chat-context-tag:hover, button.chat-context-tag[aria-expanded="true"] { border-color: var(--zli-border-hover); background: var(--zli-hover); }
 .chat-context-tag-icon { flex: 0 0 auto; color: var(--zli-muted); }
 .chat-context-tag-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.chat-context-text { max-width: 100%; max-height: 18rem; margin: var(--zli-space-1-5) 0 0; padding: var(--zli-space-2) var(--zli-space-2-5); overflow: auto; border: 1px solid var(--zli-border); border-radius: var(--zli-radius-md); background: var(--zli-surface); color: var(--zli-text); font-family: var(--zli-mono); font-size: var(--zli-text-xs); line-height: 1.5; white-space: pre; tab-size: 2; }
+.chat-context-panel { margin-top: var(--zli-space-1-5); }
+.chat-context-panel-bar { display: flex; justify-content: flex-end; margin-bottom: var(--zli-space-1); }
+.chat-context-jump { display: inline-flex; height: 22px; align-items: center; gap: 4px; padding: 0 7px; border: 1px solid var(--zli-border); border-radius: var(--zli-radius-pill); background: var(--zli-overlay); color: var(--zli-muted); font: inherit; font-size: var(--zli-text-xs); cursor: pointer; transition: border-color var(--zli-duration-fast) var(--zli-ease), color var(--zli-duration-fast) var(--zli-ease); }
+.chat-context-jump:hover { border-color: var(--zli-border-hover); color: var(--zli-text); }
+.chat-context-text { max-width: 100%; max-height: 18rem; margin: 0; padding: var(--zli-space-2) var(--zli-space-2-5); overflow: auto; border: 1px solid var(--zli-border); border-radius: var(--zli-radius-md); background: var(--zli-surface); color: var(--zli-text); font-family: var(--zli-mono); font-size: var(--zli-text-xs); line-height: 1.5; white-space: pre-wrap; tab-size: 2; }
+
+/* Floating selection toolbar for citing text into the main chat or a side question. */
+.selection-toolbar { position: fixed; z-index: var(--zli-z-popover, 40); display: inline-flex; align-items: center; gap: 2px; padding: 3px; border: 1px solid var(--zli-border-strong); border-radius: var(--zli-radius-pill); transform: translate(-50%, -100%); animation: zli-fade-in var(--zli-duration-fast) var(--zli-ease) both; }
+.selection-toolbar.is-below { transform: translate(-50%, 0); }
+.selection-toolbar-btn { display: inline-flex; height: 24px; align-items: center; gap: 5px; padding: 0 9px; border: 0; border-radius: var(--zli-radius-pill); background: transparent; color: var(--zli-text); font: inherit; font-size: var(--zli-text-xs); font-weight: 500; cursor: pointer; white-space: nowrap; transition: background-color var(--zli-duration-fast) var(--zli-ease); }
+.selection-toolbar-btn:hover { background: var(--zli-hover); }
+.selection-toolbar-sep { width: 1px; height: 14px; background: var(--zli-border); }
+
+/* Brief highlight when jumping to a cited source message. */
+.chat-message.is-citation-flash { outline: 1.5px solid var(--zli-working); outline-offset: 4px; border-radius: var(--zli-radius-md); transition: outline-color var(--zli-duration-base) var(--zli-ease); }
 
 /* ---------- Minimal redesign ----------
    After the approved prototype (docs/superpowers/specs/2026-11-28-minimal-redesign.html): one 680px reading

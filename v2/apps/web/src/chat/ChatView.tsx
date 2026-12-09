@@ -112,6 +112,8 @@ import { fastFor, reasoningLevels, startingReasoningLevel } from "./reasoning.js
 import { loadReplaced, type ReplacedRange, replacedIndexes, replaceNote, saveReplaced } from "./replaced.js";
 import { mergeRoomTimeline, missedBy, roomBrief, roomGuests, roomHelpers, runningStep } from "./room.js";
 import { ShownVisual } from "./ShownVisual.js";
+import { type ChatQuote, flashCitedMessage } from "./citations.js";
+import { SelectionToolbar } from "./SelectionToolbar.js";
 import { onSideQuestionRequest, SideChat, sideQuestionContext, sideQuestionUpdate } from "./SideChat.js";
 import { type Source, turnSources } from "./Sources.js";
 import { ErrorText } from "./StackTrace.js";
@@ -939,6 +941,7 @@ export function ChatView({
     nonce: number;
     replace?: boolean;
     mention?: MentionOption;
+    quote?: ChatQuote;
   }>();
   // Calling someone puts a removable chip for them at the start of the message box.
   const callOut = (person: { name: string; buddy: Buddy; provider: string; detail?: string }) =>
@@ -1559,14 +1562,30 @@ export function ChatView({
 
   // A side question: asked beside the chat, answered by a short read-only chat that never writes back.
   const [aside, setAside] = useState<{ threadId?: string; starting: boolean; error?: string | undefined }>();
+  const [sideQuote, setSideQuote] = useState<{ quote: ChatQuote; nonce: number }>();
   const asideRef = useRef(aside);
   asideRef.current = aside;
   const closeAside = useCallback(() => {
     const threadIdOfAside = asideRef.current?.threadId;
     if (threadIdOfAside) onCloseAside?.(threadIdOfAside);
     asideSeenRef.current = undefined;
+    setSideQuote(undefined);
     setAside(undefined);
   }, [onCloseAside]);
+  const citeToMain = useCallback((quote: ChatQuote) => {
+    setInsertRequest({ text: "", nonce: Date.now(), quote });
+  }, []);
+  const citeToSide = useCallback(
+    (quote: ChatQuote) => {
+      if (!onAskAside) return;
+      if (!asideRef.current) setAside({ starting: false });
+      setSideQuote({ quote, nonce: Date.now() });
+    },
+    [onAskAside],
+  );
+  const jumpToMessage = useCallback((messageId: string) => {
+    flashCitedMessage(logRef.current, messageId);
+  }, []);
   // The last main chat message the side agent has read, so a follow-up carries only what was said since.
   const asideSeenRef = useRef<string | undefined>(undefined);
   const askAside = async (question: string) => {
@@ -1767,6 +1786,7 @@ export function ChatView({
                   ? regenerate
                   : undefined
               }
+              onJumpToMessage={jumpToMessage}
             />
             {/* The next steps a reply suggests sit right under it, where they were read. */}
             {index === lastReplyIndex && followUps.length > 0 && findings.length === 0 ? (
@@ -1791,6 +1811,9 @@ export function ChatView({
       onSendToChat={
         ended && !resumable ? undefined : (text) => setInsertRequest({ text: `${text}\n\n`, nonce: Date.now() })
       }
+      seedQuote={sideQuote}
+      onCiteToMain={ended && !resumable ? undefined : citeToMain}
+      onJumpToMainMessage={jumpToMessage}
     />
   ) : null;
   const trayAside = sideChat;
@@ -1829,6 +1852,11 @@ export function ChatView({
     <div className="chat-view" ref={viewRef}>
       <ChatImageScope value={worktree?.worktreeId}>
         <div className="chat-stage">
+          <SelectionToolbar
+            containerRef={logRef}
+            onCite={citeToMain}
+            onSideChat={onAskAside ? citeToSide : undefined}
+          />
           <div
             className="chat-log"
             role="log"
@@ -2474,6 +2502,7 @@ const ChatMessage = memo(function ChatMessage({
   onEdit,
   onBranch,
   onRegenerate,
+  onJumpToMessage,
 }: {
   message: ThreadMessageProjection;
   /** Position in the timeline, which places the message among the saved turns. */
@@ -2492,9 +2521,11 @@ const ChatMessage = memo(function ChatMessage({
   onBranch?: ((index: number) => void) | undefined;
   /** Sends the person's last message again, on the last reply. */
   onRegenerate?: (() => void) | undefined;
+  /** Scrolls to a cited message when clicking Go to source on a quote tag. */
+  onJumpToMessage?: ((messageId: string) => void) | undefined;
 }) {
   if (message.role === "user") {
-    return <UserMessage message={message} links={links} onEdit={onEdit} />;
+    return <UserMessage message={message} links={links} onEdit={onEdit} onJumpToMessage={onJumpToMessage} />;
   }
   if (message.role === "agent") {
     return (
