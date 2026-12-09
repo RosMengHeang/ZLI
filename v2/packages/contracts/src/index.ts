@@ -18,6 +18,7 @@ export * from "./ids.js";
 export * from "./import.js";
 export * from "./issues.js";
 export * from "./limits.js";
+export * from "./machines.js";
 export * from "./mcp.js";
 export * from "./mcpCatalog.js";
 export * from "./memoryGuard.js";
