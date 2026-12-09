@@ -251,7 +251,7 @@ describe("resolveCursorCommand", () => {
     await expect(resolveCursorCommand(found)).resolves.toBe("/tools/cursor-agent");
     await expect(resolveCursorCommand(missing)).rejects.toMatchObject({
       code: "cli_missing",
-      message: expect.stringContaining("Cursor CLI was not found on PATH or in known install locations."),
+      message: expect.stringContaining("Grok Build CLI was not found on PATH or in known install locations."),
     });
   });
 });

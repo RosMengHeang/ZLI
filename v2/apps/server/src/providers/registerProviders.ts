@@ -70,7 +70,7 @@ export async function resolveCursorCommand(probe: CliProbe = createDefaultCliPro
   if (cursor?.status === "found") return cursor.path;
   throw new CursorProviderError(
     "cli_missing",
-    cursor?.status === "missing" ? cursor.reason : missingReason("cursor-agent", "Cursor", probe.platform),
+    cursor?.status === "missing" ? cursor.reason : missingReason("cursor-agent", "Grok Build", probe.platform),
   );
 }
 

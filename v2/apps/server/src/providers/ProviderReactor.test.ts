@@ -701,7 +701,7 @@ describe("ProviderReactor", () => {
     expect((await engine.projection()).threads[0]).toMatchObject({ status: "working" });
     adapter.emit({
       type: "provider.error",
-      message: "Cursor CLI denied a tool call, which this adapter does not approve.",
+      message: "Grok Build CLI denied a tool call, which this adapter does not approve.",
     });
     await reactor.waitForIdle();
     expect((await engine.projection()).threads[0]).toMatchObject({ status: "working" });
@@ -765,12 +765,12 @@ describe("ProviderReactor", () => {
       ["assistant", "PONG!"],
     ]);
 
-    adapter.emit({ type: "provider.error", threadId, message: "Cursor CLI exited (1): not logged in" });
+    adapter.emit({ type: "provider.error", threadId, message: "Grok Build CLI exited (1): not logged in" });
     await reactor.waitForIdle();
     expect((await engine.projection()).threads[0]).toMatchObject({
       status: "failed",
       errorMessage:
-        "Cursor CLI exited (1): not logged in Sign in to Codex in a terminal (run `codex login`), then try again.",
+        "Grok Build CLI exited (1): not logged in Sign in to Codex in a terminal (run `codex login`), then try again.",
     });
 
     await engine.dispatchPromise({

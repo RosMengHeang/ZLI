@@ -152,7 +152,7 @@ describe("buildAgentArgs", () => {
   });
 
   it("names the missing CLI", () => {
-    expect(agentCliMissingMessage("cursor-agent")).toBe("Cursor CLI was not found. Install it or check PATH.");
+    expect(agentCliMissingMessage("cursor-agent")).toBe("Grok Build CLI was not found. Install it or check PATH.");
     expect(agentCliMissingMessage("claude-code")).toBe("Claude Code CLI was not found. Install it or check PATH.");
     expect(agentCliMissingMessage("copilot")).toBe("GitHub Copilot CLI was not found. Install it or check PATH.");
     expect(agentCliMissingMessage("kimi")).toBe("Kimi Code CLI was not found. Install it or check PATH.");

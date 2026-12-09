@@ -601,7 +601,7 @@ describe("McpServersSection tests, tools, projects, and import", () => {
     );
     await act(async () => button(container, "Edit github").click());
     const form = container.querySelector("form") as HTMLFormElement;
-    expect(form.textContent).toContain("Cursor and Droid, and Gemini, Kimi Code, and Qwen Code in terminals");
+    expect(form.textContent).toContain("Grok Build and Droid, and Gemini, Kimi Code, and Qwen Code in terminals");
     const [all, some] = [...form.querySelectorAll<HTMLInputElement>('input[type="radio"]')];
     expect(all?.checked).toBe(true);
     await act(async () => some?.click());

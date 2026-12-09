@@ -1,4 +1,4 @@
-export const CURSOR_TOOL_DENY_MESSAGE = "Cursor CLI denied a tool call, which this adapter does not approve.";
+export const CURSOR_TOOL_DENY_MESSAGE = "Grok Build CLI denied a tool call, which this adapter does not approve.";
 
 export type CursorToolUpdate = {
   callId: string;

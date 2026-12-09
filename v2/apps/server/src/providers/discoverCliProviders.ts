@@ -18,7 +18,7 @@ import { parseCursorStatus, readAgentLogin } from "../accounts/agentLogin.js";
 const LISTED = [
   { provider: "codex", displayName: "Codex", binary: "codex" },
   { provider: "claude-code", displayName: "Claude Code", binary: "claude" },
-  { provider: "cursor-agent", displayName: "Cursor", binary: "cursor-agent" },
+  { provider: "cursor-agent", displayName: "Grok Build", binary: "cursor-agent" },
   { provider: "droid", displayName: "Droid", binary: "droid" },
   { provider: "opencode", displayName: "OpenCode", binary: "opencode" },
   { provider: "gemini", displayName: "Gemini", binary: "gemini" },

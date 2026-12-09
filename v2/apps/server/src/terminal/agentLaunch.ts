@@ -20,7 +20,7 @@ const MODEL_ID = /^[A-Za-z0-9._:/[\]=,-]+$/u;
 const DISPLAY_NAMES: Record<ListedProviderKind, string> = {
   codex: "Codex",
   "claude-code": "Claude Code",
-  "cursor-agent": "Cursor",
+  "cursor-agent": "Grok Build",
   droid: "Droid",
   opencode: "OpenCode",
   gemini: "Gemini",
