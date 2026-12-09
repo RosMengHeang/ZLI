@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -21,4 +22,21 @@ export function entryCommand(role: HostRole, standaloneFile: string): EntryComma
   return IN_HOST_BUNDLE
     ? { path: self, args: [HOST_ROLE_ARG[role]] }
     : { path: resolve(dirname(self), standaloneFile), args: [] };
+}
+
+/**
+ * Whether the module at metaUrl is the script Node was started with. Node gives a module its real path but keeps
+ * argv[1] as typed, so both are resolved through symlinks: a home folder or macOS's /var behind a link still counts.
+ */
+export function isMainModule(metaUrl: string, argv1: string | undefined = process.argv[1]): boolean {
+  if (!argv1) return false;
+  return realPath(resolve(argv1)) === realPath(fileURLToPath(metaUrl));
+}
+
+function realPath(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
 }

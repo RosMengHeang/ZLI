@@ -56,7 +56,7 @@ The toolbar's **Project check** reads the current agent's worktree and reports i
 Unit tests use fake drivers. The checks that need real hardware are in [apps/web/src/mobile/MANUAL_TEST.md](apps/web/src/mobile/MANUAL_TEST.md).
 ## Remote machine over SSH
 
-The machine pill in the top bar shows which machine the window shows: **This computer**, or one Linux host you already reach with OpenSSH. Only one machine is shown at a time. Switching reloads the window; the other machine keeps running.
+Settings → Machines lists **This computer** and one Linux server you reach with SSH. The project card's machine row shows which one the window shows and switches between them. Only one machine is shown at a time. Switching reloads the window; the other machine keeps running.
 
 **Add a machine** in one of two ways:
 
