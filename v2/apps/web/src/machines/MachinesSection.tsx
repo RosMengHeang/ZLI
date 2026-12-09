@@ -66,7 +66,8 @@ export function MachinesSection() {
         ) : null}
       </SettingsGroup>
       <p className="forge-footnote">
-        ZLI supports one remote machine for now, added by address or by a Host name from your SSH config. It asks before it connects or installs anything.
+        ZLI supports one remote machine for now, added by address or by a Host name from your SSH config. It asks before
+        it connects or installs anything.
       </p>
       {identity?.kind === "ssh" &&
       view?.machines.some((entry) => entry.machineId === identity.machineId && entry.link === "connected") ? (
