@@ -19,6 +19,7 @@ export const SELECTABLE_PROVIDERS = [
   "goose",
   "grok",
   "devin",
+  "antigravity",
 ] as const satisfies readonly ListedProviderKind[];
 
 const FALLBACK_NAMES: Record<(typeof SELECTABLE_PROVIDERS)[number], string> = {
@@ -34,6 +35,7 @@ const FALLBACK_NAMES: Record<(typeof SELECTABLE_PROVIDERS)[number], string> = {
   goose: "Goose",
   grok: "Grok",
   devin: "Devin",
+  antigravity: "Antigravity",
 };
 
 /** What to run to sign in, for the agents whose login ZLI can read. Claude Code and Gemini ask on first start. */

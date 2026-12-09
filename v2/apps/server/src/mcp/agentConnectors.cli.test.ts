@@ -335,7 +335,8 @@ async function readBack(
     case "gemini":
     case "kimi":
     case "qwen":
-    case "devin": {
+    case "devin":
+    case "antigravity": {
       const file = projectMcpFile(provider);
       if (!file) throw new Error("No project MCP file.");
       return settingsEntries(JSON.parse(await readFile(join(context.project, ...file.split("/")), "utf8")));
@@ -376,7 +377,7 @@ function settingsEntries(parsed: unknown): Map<string, Entry> {
   const entries = new Map<string, Entry>();
   for (const [name, raw] of Object.entries(servers)) {
     const server = record(raw);
-    const url = server.url ?? server.httpUrl;
+    const url = server.url ?? server.httpUrl ?? server.serverUrl;
     entries.set(
       name,
       typeof url === "string"

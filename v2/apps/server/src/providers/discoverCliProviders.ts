@@ -28,6 +28,7 @@ const LISTED = [
   { provider: "goose", displayName: "Goose", binary: "goose" },
   { provider: "grok", displayName: "Grok", binary: "grok" },
   { provider: "devin", displayName: "Devin", binary: "devin" },
+  { provider: "antigravity", displayName: "Antigravity", binary: "agy" },
 ] as const satisfies ReadonlyArray<{ provider: ListedProviderKind; displayName: string; binary: string }>;
 
 /** CLIs distributed through npm or bun, whose global shims land outside PATH on some machines. */
@@ -293,6 +294,10 @@ export async function readCliModels(
       );
     case "devin":
       return readDevinModels(command);
+    case "antigravity":
+      return parseAntigravityModels(
+        await readCliOutput(command, ["models"], { timeoutMs: MODEL_TIMEOUT_MS, maxChars: MAX_MODEL_OUTPUT_CHARS }),
+      );
     default:
       return undefined;
   }
@@ -750,6 +755,21 @@ export function parseGrokModels(output: string | undefined): ProviderModelOption
   return models.length > 0 ? models : undefined;
 }
 
+/**
+ * `agy models` prints "Fetching available models...", then one "id<TAB>label" row per model, such as
+ * "gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)". Each effort level is its own model id.
+ */
+export function parseAntigravityModels(output: string | undefined): ProviderModelOption[] | undefined {
+  if (!output) return undefined;
+  const models: ProviderModelOption[] = [];
+  for (const line of cleanLines(output)) {
+    const [id, label] = line.split("\t");
+    if (!id || label === undefined || !LAUNCHABLE_MODEL_ID.test(id)) continue;
+    pushModel(models, id, label || id);
+  }
+  return models.length > 0 ? models : undefined;
+}
+
 function pushModel(models: ProviderModelOption[], id: string, label: string): void {
   const cleanLabel = label.replace(/\s+/gu, " ").trim();
   if (models.length >= MAX_MODELS || id.length > 200 || !cleanLabel) return;
@@ -923,6 +943,7 @@ function installDirs(spec: ListedSpec, probe: CliProbe, api: typeof posix | type
     if (spec.provider === "opencode") dirs.push(api.join(probe.homeDir, ".opencode", "bin"));
     if (spec.provider === "kimi") dirs.push(api.join(probe.homeDir, ".kimi-code", "bin"));
     if (spec.provider === "grok") dirs.push(api.join(probe.homeDir, ".grok", "bin"));
+    if (spec.provider === "antigravity") dirs.push(api.join(probe.homeDir, ".gemini", "bin"));
     if (PACKAGE_MANAGER_CLIS.has(spec.provider)) dirs.push(api.join(probe.homeDir, ".bun", "bin"));
   }
   if (probe.platform === "win32" && probe.localAppData && spec.provider === "cursor-agent") {
@@ -930,6 +951,9 @@ function installDirs(spec: ListedSpec, probe: CliProbe, api: typeof posix | type
   }
   if (probe.platform === "win32" && probe.localAppData && spec.provider === "devin") {
     dirs.push(api.join(probe.localAppData, "devin", "cli", "bin"));
+  }
+  if (probe.platform === "win32" && probe.localAppData && spec.provider === "antigravity") {
+    dirs.push(api.join(probe.localAppData, "agy", "bin"));
   }
   if (probe.platform === "win32" && probe.appData && PACKAGE_MANAGER_CLIS.has(spec.provider)) {
     dirs.push(api.join(probe.appData, "npm"));

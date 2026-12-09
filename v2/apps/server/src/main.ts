@@ -395,9 +395,7 @@ export async function startRuntime(options: {
     targets: async (): Promise<LimitTarget[]> => {
       const usual = await Promise.all(
         PLAN_LIMIT_PROVIDERS.map(async (provider) =>
-          mockLimits || (await resolveAgentCli(provider)) || (provider === "gemini" && (await resolveAntigravity()))
-            ? [{ provider, accountId: USUAL_LOGIN_ACCOUNT_ID }]
-            : [],
+          mockLimits || (await resolveAgentCli(provider)) ? [{ provider, accountId: USUAL_LOGIN_ACCOUNT_ID }] : [],
         ),
       );
       return [...usual.flat(), ...accounts.limitTargets()];
