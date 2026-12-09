@@ -1,6 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
-type Tip = { text: string; shortcut?: string | undefined; anchor: DOMRect; side: "top" | "bottom" };
+type Tip = {
+  text: string;
+  shortcut?: string | undefined;
+  anchor: DOMRect;
+  side: "top" | "bottom";
+  align: "center" | "end";
+};
 
 const HOVER_DELAY_MS = 450;
 const GAP = 6;
@@ -30,8 +36,16 @@ export function TooltipLayer() {
       if (!text || !element.isConnected) return;
       const anchor = element.getBoundingClientRect();
       const preferred = element.dataset.tooltipSide === "top" ? "top" : "bottom";
-      const side = preferred === "bottom" && anchor.bottom + 40 > window.innerHeight ? "top" : preferred;
-      setTip({ text, shortcut: element.dataset.shortcut, anchor, side });
+      const side =
+        preferred === "bottom"
+          ? anchor.bottom + 40 > window.innerHeight
+            ? "top"
+            : "bottom"
+          : anchor.top - 40 < 0
+            ? "bottom"
+            : "top";
+      const align = element.dataset.tooltipAlign === "end" ? "end" : "center";
+      setTip({ text, shortcut: element.dataset.shortcut, anchor, side, align });
     };
     const onOver = (event: PointerEvent) => {
       const element = target(event.target);
@@ -89,8 +103,10 @@ export function TooltipLayer() {
     const element = ref.current;
     if (!element || !tip) return;
     const { width, height } = element.getBoundingClientRect();
-    const center = tip.anchor.left + tip.anchor.width / 2;
-    const left = Math.min(Math.max(EDGE, center - width / 2), window.innerWidth - width - EDGE);
+    // End-aligned tips line up with the anchor's right edge, so a button at a pane's edge keeps its tip in that pane.
+    const preferred =
+      tip.align === "end" ? tip.anchor.right - width : tip.anchor.left + tip.anchor.width / 2 - width / 2;
+    const left = Math.min(Math.max(EDGE, preferred), window.innerWidth - width - EDGE);
     const top = tip.side === "bottom" ? tip.anchor.bottom + GAP : tip.anchor.top - height - GAP;
     element.style.left = `${Math.round(left)}px`;
     element.style.top = `${Math.round(Math.max(EDGE, top))}px`;
