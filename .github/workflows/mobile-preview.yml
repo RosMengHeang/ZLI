@@ -491,7 +491,8 @@ jobs:
       - name: Fail when the screens were not captured
         env:
           FIRST_OK: ${{ steps.result.outputs.ok }}
-          RETRIED: ${{ steps.capture-full.outcome != 'skipped' }}
+          # The retry steps' own condition; a skipped step has no outcome to test.
+          RETRIED: ${{ steps.result.outputs.ok != 'true' && steps.build.outputs.mode == 'fast' }}
           RETRY_STEP_OK: ${{ steps.capture-full.outcome == 'success' }}
         run: |
           ok="$FIRST_OK"
