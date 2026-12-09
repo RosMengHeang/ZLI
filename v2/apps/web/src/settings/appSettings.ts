@@ -79,7 +79,13 @@ export type FileTreePosition = "right" | "left";
  * switched off. `pinned` is the agent the folded line always shows; without it, the line follows the
  * selected agent.
  */
-export type SidebarLimits = { enabled: boolean; hidden: PlanLimitProvider[]; pinned?: PlanLimitProvider };
+export type SidebarLimits = {
+  enabled: boolean;
+  hidden: PlanLimitProvider[];
+  pinned?: PlanLimitProvider;
+  /** Agents whose logins share one ring. Unlisted agents get a ring per login. */
+  combined?: PlanLimitProvider[];
+};
 
 export type AppSettings = {
   defaults: LaunchDefaults;
@@ -283,7 +289,15 @@ function parseSidebarLimits(value: unknown): SidebarLimits {
     ? PLAN_LIMIT_PROVIDERS.filter((provider) => (value.hidden as unknown[]).includes(provider))
     : [];
   const pinned = PLAN_LIMIT_PROVIDERS.find((provider) => provider === value.pinned);
-  return { enabled: value.enabled !== false, hidden, ...(pinned ? { pinned } : {}) };
+  const combined = Array.isArray(value.combined)
+    ? PLAN_LIMIT_PROVIDERS.filter((provider) => (value.combined as unknown[]).includes(provider))
+    : [];
+  return {
+    enabled: value.enabled !== false,
+    hidden,
+    ...(pinned ? { pinned } : {}),
+    ...(combined.length > 0 ? { combined } : {}),
+  };
 }
 
 function parseChatBackdrop(value: unknown): ChatBackdrop {

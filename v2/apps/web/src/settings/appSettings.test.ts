@@ -104,6 +104,10 @@ describe("app settings", () => {
     expect(
       parseAppSettings(JSON.stringify({ sidebarLimits: { enabled: true, pinned: "cursor-agent" } })).sidebarLimits,
     ).toEqual({ enabled: true, hidden: [], pinned: "cursor-agent" });
+    expect(
+      parseAppSettings(JSON.stringify({ sidebarLimits: { enabled: true, combined: ["droid", "goose", 4] } }))
+        .sidebarLimits,
+    ).toEqual({ enabled: true, hidden: [], combined: ["droid"] });
   });
 
   it("compacts chats by itself at 85% unless the person changed it", () => {
