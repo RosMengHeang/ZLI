@@ -10,24 +10,48 @@ export type ActivityGroup<T> = { key: string; label: string; chats: T[] };
 
 /** What a chat is doing now puts it in Recent, whenever it last changed. */
 const BUSY = new Set(["working", "starting", "waiting", "preparing"]);
+
+export type SettledInput = {
+  status: string;
+  /** The state of the pull request for the chat's own branch, when it has one. */
+  pullRequestState?: "OPEN" | "CLOSED" | "MERGED" | undefined;
+  /** What the person chose from the chat's menu, which wins over the automatic rule. */
+  choice?: boolean | undefined;
+  /** A finished chat the person has not opened yet stays in view until they do. */
+  unread: boolean;
+};
+
+/**
+ * A chat whose work is over: its pull request merged or closed. "ended" is not enough, since every chat ends when the
+ * app closes. The person can settle or unsettle any chat by hand. A chat that is running again, or waits on the
+ * person, is never settled, whatever was chosen.
+ */
+export function chatSettled({ status, pullRequestState, choice, unread }: SettledInput): boolean {
+  if (BUSY.has(status)) return false;
+  if (choice !== undefined) return choice;
+  if (unread) return false;
+  return pullRequestState === "MERGED" || pullRequestState === "CLOSED";
+}
 /** A chat that moved in the last hour is Recent too. */
 const RECENT_MS = 60 * 60_000;
 
 /**
- * Every chat from newest to oldest: pinned ones first, then the rest in one list. Busy chats and ones that moved
- * in the last hour lead it; each row shows its own time, so the list needs no day headings. Empty groups are
- * left out. `held` is the open chat as it was when the person opened it: it keeps that place while they read it,
- * and takes its real place once they leave.
+ * Every chat from newest to oldest: pinned ones first, then the rest in one list, then the settled ones at the
+ * bottom. Busy chats and ones that moved in the last hour lead the list; each row shows its own time, so the list
+ * needs no day headings. Empty groups are left out. `held` is the open chat as it was when the person opened it:
+ * it keeps that place while they read it, and takes its real place once they leave.
  */
 export function activityGroups<T extends ActivityChat>(
   chats: readonly T[],
   now: Date,
   pinned: (sessionId: string) => boolean,
   held?: ActivityChat,
+  settled: (chat: T) => boolean = () => false,
 ): ActivityGroup<T>[] {
   const groups: ActivityGroup<T>[] = [
     { key: "pinned", label: "Pinned", chats: [] },
     { key: "chats", label: "Chats", chats: [] },
+    { key: "settled", label: "Settled", chats: [] },
   ];
   const asSorted = (chat: T): ActivityChat => (held && chat.sessionId === held.sessionId ? held : chat);
   const at = (chat: T) => {
@@ -36,6 +60,6 @@ export function activityGroups<T extends ActivityChat>(
   };
   const recent = (chat: T) => BUSY.has(asSorted(chat).status) || now.getTime() - at(chat) < RECENT_MS;
   const sorted = [...chats].sort((left, right) => Number(recent(right)) - Number(recent(left)) || at(right) - at(left));
-  for (const chat of sorted) groups[pinned(chat.sessionId) ? 0 : 1]?.chats.push(chat);
+  for (const chat of sorted) groups[pinned(chat.sessionId) ? 0 : settled(chat) ? 2 : 1]?.chats.push(chat);
   return groups.filter((group) => group.chats.length > 0);
 }

@@ -55,11 +55,21 @@ appId: dev.zli.remote
 - extendedWaitUntil:
     visible: "Needs you"
     timeout: 30000
+# Changes and Terminal are in the chat's "..." menu.
 - retry:
     maxRetries: 2
     commands:
       - tapOn:
           text: "Fix the login form.*"
+          optional: true
+      - extendedWaitUntil:
+          visible: "More for Fix the login form"
+          timeout: 15000
+- retry:
+    maxRetries: 2
+    commands:
+      - tapOn:
+          text: "More for Fix the login form"
           optional: true
       - extendedWaitUntil:
           visible: "Changes.*"
@@ -96,10 +106,10 @@ appId: dev.zli.remote
     maxRetries: 2
     commands:
       - tapOn:
-          text: "New agent"
+          text: "New chat"
           optional: true
       - extendedWaitUntil:
-          visible: "Where it works"
+          visible: "What should we build in"
           timeout: 15000
 - waitForAnimationToEnd
 - takeScreenshot: start-${THEME}
@@ -127,6 +137,43 @@ appId: dev.zli.remote
 - extendedWaitUntil:
     visible: "Needs you"
     timeout: 30000
+# iOS reads a tappable row as one element named by its whole label, so these match its start.
+- retry:
+    maxRetries: 2
+    commands:
+      - tapOn:
+          text: "Buddies"
+          optional: true
+      - extendedWaitUntil:
+          visible: "Nova.*"
+          timeout: 15000
+- waitForAnimationToEnd
+- takeScreenshot: buddies-${THEME}
+
+- retry:
+    maxRetries: 2
+    commands:
+      - tapOn:
+          text: "PRs"
+          optional: true
+      - extendedWaitUntil:
+          visible: "Stop the login form.*"
+          timeout: 15000
+- waitForAnimationToEnd
+- takeScreenshot: pulls-${THEME}
+- retry:
+    maxRetries: 2
+    commands:
+      - tapOn:
+          text: "Stop the login form.*"
+          optional: true
+      - extendedWaitUntil:
+          visible: "Summary"
+          timeout: 15000
+- waitForAnimationToEnd
+- takeScreenshot: pull-${THEME}
+- tapOn: "Back"
+
 - retry:
     maxRetries: 2
     commands:
@@ -134,12 +181,21 @@ appId: dev.zli.remote
           text: "Settings"
           optional: true
       - extendedWaitUntil:
-          visible: "Paired desktop"
+          visible: "Appearance.*"
           timeout: 15000
 - waitForAnimationToEnd
 - takeScreenshot: settings-${THEME}
 
 # Forgetting the demo desktop only lasts until the next launch.
+- retry:
+    maxRetries: 2
+    commands:
+      - tapOn:
+          text: "Studio.*"
+          optional: true
+      - extendedWaitUntil:
+          visible: "Paired desktop"
+          timeout: 15000
 - retry:
     maxRetries: 2
     commands:

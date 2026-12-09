@@ -72,6 +72,35 @@
           "groupIdentifier": "group.dev.zli.remote"
         }
       ]
-    ]
+    ],
+    "extra": {
+      "eas": {
+        "build": {
+          "experimental": {
+            "ios": {
+              "appExtensions": [
+                {
+                  "targetName": "ExpoWidgetsTarget",
+                  "bundleIdentifier": "dev.zli.remote.ExpoWidgetsTarget",
+                  "entitlements": {
+                    "com.apple.security.application-groups": ["group.dev.zli.remote"]
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "projectId": "292d0ddf-5427-4c1d-a649-375100c5980e"
+      }
+    },
+    "owner": "taxzygg",
+    "runtimeVersion": {
+      "policy": "fingerprint"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/292d0ddf-5427-4c1d-a649-375100c5980e",
+      "checkAutomatically": "ON_LOAD",
+      "fallbackToCacheTimeout": 0
+    }
   }
 }

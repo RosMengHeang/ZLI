@@ -1,6 +1,27 @@
 import { describe, expect, it } from "vitest";
 
-import { activityGroups } from "./activity.js";
+import { activityGroups, chatSettled } from "./activity.js";
+
+describe("chatSettled", () => {
+  it("settles a chat whose pull request merged or closed, but not one that only ended", () => {
+    expect(chatSettled({ status: "ready", pullRequestState: "MERGED", unread: false })).toBe(true);
+    expect(chatSettled({ status: "ended", pullRequestState: "CLOSED", unread: false })).toBe(true);
+    expect(chatSettled({ status: "ended", unread: false })).toBe(false);
+    expect(chatSettled({ status: "ready", pullRequestState: "OPEN", unread: false })).toBe(false);
+    expect(chatSettled({ status: "ready", unread: false })).toBe(false);
+  });
+
+  it("keeps a finished chat the person has not read in view", () => {
+    expect(chatSettled({ status: "ready", pullRequestState: "MERGED", unread: true })).toBe(false);
+  });
+
+  it("follows the person's choice, except while the chat is busy", () => {
+    expect(chatSettled({ status: "ready", choice: true, unread: false })).toBe(true);
+    expect(chatSettled({ status: "ready", pullRequestState: "MERGED", choice: false, unread: false })).toBe(false);
+    expect(chatSettled({ status: "working", choice: true, unread: false })).toBe(false);
+    expect(chatSettled({ status: "waiting", pullRequestState: "MERGED", unread: false })).toBe(false);
+  });
+});
 
 describe("activityGroups", () => {
   it("lists chats newest first in one group, with pinned ones apart and busy or recent ones on top", () => {
@@ -21,6 +42,24 @@ describe("activityGroups", () => {
       ["Chats", ["just", "busy", "today", "yesterday", "week", "old"]],
     ]);
     expect(activityGroups([], now, () => false)).toEqual([]);
+  });
+
+  it("moves settled chats to a group at the bottom, newest first, and keeps pinned ones pinned", () => {
+    const now = new Date(2026, 10, 17, 15, 0);
+    const at = (days: number) => new Date(2026, 10, 17 - days, 15, 0).toISOString();
+    const chats = [
+      { sessionId: "merged-old", status: "ready", updatedAt: at(5) },
+      { sessionId: "open", status: "ready", updatedAt: at(3) },
+      { sessionId: "merged-new", status: "ready", updatedAt: at(1) },
+      { sessionId: "merged-pinned", status: "ready", updatedAt: at(2) },
+    ];
+    const settled = (chat: (typeof chats)[number]) => chat.sessionId.startsWith("merged");
+    const groups = activityGroups(chats, now, (id) => id === "merged-pinned", undefined, settled);
+    expect(groups.map((group) => [group.key, group.chats.map((chat) => chat.sessionId)])).toEqual([
+      ["pinned", ["merged-pinned"]],
+      ["chats", ["open"]],
+      ["settled", ["merged-new", "merged-old"]],
+    ]);
   });
 
   it("keeps the open chat where it was opened while it updates, and moves it once the person leaves", () => {

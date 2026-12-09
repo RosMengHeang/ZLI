@@ -182,3 +182,13 @@ function padding(value: string): number {
 function isErrorCode(error: unknown, code: string): boolean {
   return typeof error === "object" && error !== null && "code" in error && error.code === code;
 }
+
+/**
+ * Lists stored files at the end of a buddy message the way the desktop's buddy chat does ("Attached files:" and
+ * one backticked path per line), so the buddy reads them and both apps show them as files.
+ */
+export function withAttachedPaths(paths: readonly string[], message: string): string {
+  if (paths.length === 0) return message;
+  const list = paths.map((path) => (path.includes("`") ? `- ${path}` : `- \`${path}\``)).join("\n");
+  return `${message}\n\nAttached files:\n${list}`;
+}
