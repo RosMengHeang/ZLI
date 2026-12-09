@@ -11,6 +11,7 @@ import { useSavedAccounts } from "../accounts/accounts.js";
 import { agentOff, useOffList } from "../agent/agentsOff.js";
 import { listedDiscoveries, preferredProvider } from "../agent/providers.js";
 import { permissionHint, permissionOptions } from "../chat/permissions.js";
+import { MachinesSection } from "../machines/MachinesSection.js";
 import {
   clearCustomSound,
   DEFAULT_NOTIFICATION_TONE,
@@ -85,6 +86,7 @@ export type SettingsPage =
   | "worktrees"
   | "forges"
   | "integrations"
+  | "machines"
   | "mobile"
   | "phoneAccess";
 
@@ -187,6 +189,13 @@ const pages: readonly PageEntry[] = [
     icon: "puzzle",
     group: "Tools",
     keywords: "mcp servers connectors plugins",
+  },
+  {
+    id: "machines",
+    label: "Machines",
+    icon: "monitor",
+    group: "Tools",
+    keywords: "remote ssh host computer machine server linux connect devbox",
   },
   {
     id: "mobile",
@@ -438,6 +447,7 @@ export function SettingsDialog({
                 onAgentMessages={() => select("agentMessages")}
               />
             ) : null}
+            {page === "machines" ? <MachinesSection /> : null}
             {page === "mobile" ? <MobileSection /> : null}
             {page === "phoneAccess" ? <MobileAccessSection /> : null}
           </section>

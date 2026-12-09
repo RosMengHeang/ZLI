@@ -1,4 +1,4 @@
-import type { RuntimeProjection, WorktreeProjection } from "@zli-v2/contracts";
+import { REMOTE_UNSUPPORTED, type RuntimeProjection, type WorktreeProjection } from "@zli-v2/contracts";
 import { Suspense } from "react";
 
 import type { BrowserOpenRequest, BrowserReveal } from "../browser/BrowserPane.js";
@@ -6,11 +6,12 @@ import type { AskAgentTarget, FilesFocus } from "../files/FilesPane.js";
 import type { MobileReveal } from "../mobile/MobilePane.js";
 import type { ReviewFocus } from "../review/ReviewPane.js";
 import type { SentNotice } from "../review/SendToAgentButton.js";
+import { isRemoteMachine } from "../runtime/machine.js";
 import { type RunGroup, runPosition } from "../sessions/bestOf.js";
 import type { AgentSession } from "../sessions/sessions.js";
 import { TerminalDrawer } from "../terminal/TerminalDrawer.js";
-import { LoadingState } from "../ui/Pane.js";
 import { ErrorBoundary } from "../ui/ErrorBoundary.js";
+import { EmptyState, LoadingState } from "../ui/Pane.js";
 import { shortcutText } from "../ui/shortcuts.js";
 import { PanelResizer } from "../workspace/PanelResizer.js";
 import type { useShortcuts } from "./keybindings.js";
@@ -171,7 +172,10 @@ export function WorkspaceSidePane({
                 </Suspense>
               </div>
             ) : null}
-            {sidePane === "start" || sidePane === "terminal" || sidePane === "files" ? null : sidePane === "browser" ? (
+            {sidePane === "start" || sidePane === "terminal" || sidePane === "files" ? null : sidePane === "browser" &&
+              isRemoteMachine() ? (
+              <EmptyState icon="globe" title="Browser is off for remote machines" detail={REMOTE_UNSUPPORTED.browser} />
+            ) : sidePane === "browser" ? (
               <ErrorBoundary key="browser" label="Browser">
                 <Suspense fallback={<LoadingState label="Loading browser" />}>
                   <BrowserPane

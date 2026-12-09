@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { type ProjectionChange, RuntimeClient, type RuntimeTransport } from "@zli-v2/client-runtime";
@@ -19,6 +20,7 @@ import {
   BrowserSetViewportInput,
   BrowserTabIdInput,
   BrowserWaitForNetworkIdleInput,
+  LOCAL_MACHINE_ID,
   MobileTestInput,
   type OpenInApp,
   OpenInRequest,
@@ -66,6 +68,14 @@ import {
 import { createProjectCheckout } from "./browser/projectCheckout.js";
 import { type CaptureDependencies, captureSource, listCaptureSources, parseSourceId } from "./capture/WindowCapture.js";
 import { DesktopDiagnostics } from "./diagnostics/DesktopDiagnostics.js";
+import { HostKeyTrust } from "./machines/hostKeys.js";
+import { MachineStore } from "./machines/MachineStore.js";
+import { MachineSwitcher } from "./machines/MachineSwitcher.js";
+import { installMachineIpcGuard, registerMachineIpc } from "./machines/machineIpc.js";
+import { RemoteMachine } from "./machines/RemoteMachine.js";
+import { authorizeWithPassword, ZliSsh } from "./machines/zliSsh.js";
+import { knownHostsOption } from "./machines/sshCommand.js";
+import { spawnSystemSsh } from "./machines/sshProcess.js";
 import type { MobileDevHost, MobileDevTestOp } from "./mobile/dev/host.js";
 import { createMobileDev, type MobileDev } from "./mobile/dev/index.js";
 import { ProposalStore } from "./mobile/dev/ProposalStore.js";
@@ -95,10 +105,10 @@ import { presenceSettings, registerPresenceIpc } from "./security/presenceSettin
 import {
   handOffKey,
   removeHandoffs,
-  type SealingResult,
   SECRETS_KEY_FILE_ENV,
   SECRETS_KEYCHAIN_SLOW_ENV,
   SECRETS_NO_KEYCHAIN_ENV,
+  type SealingResult,
   secretsKey,
 } from "./security/secretsKey.js";
 import { windowsHello } from "./security/windowsHello.js";
@@ -198,6 +208,15 @@ let mainWindow: BrowserWindow | undefined;
 let tray: TrayController | undefined;
 let notifier: AgentNotifier | undefined;
 let mobileAccess: { stop(): Promise<void> } | undefined;
+/** Which machine the main window shows: this computer, or the one remote host. */
+let machines: MachineSwitcher | undefined;
+// Installed before any handler is registered, so every channel that acts on this computer is refused while the
+// window shows a remote machine, and runtime requests from a page loaded for another machine are dropped.
+installMachineIpcGuard(ipcMain as unknown as Parameters<typeof installMachineIpcGuard>[0], {
+  isMainWindow: (sender) => sender !== undefined && sender === mainWindow?.webContents,
+  remoteActive: () => machines?.isRemoteActive() ?? false,
+  epochIsCurrent: (epoch) => (machines ? machines.epochIsCurrent(epoch) : epoch === 0),
+});
 let reachRequests: ReachRequests | undefined;
 let approvedSupportBundleRoot: string | undefined;
 let scratchFolderPath: string | undefined;
@@ -266,6 +285,8 @@ async function main(): Promise<void> {
     ? `${databasePath}.window-chrome.json`
     : join(app.getPath("userData"), "window-chrome.json");
   registerIpc(desktopDiagnostics);
+  // Before the window loads: its preload reads which machine it shows as the page starts.
+  registerMachines(process.env.ZLI_DATABASE_PATH ? dirname(databasePath) : app.getPath("userData"));
   registerPresenceIpc(
     ipcMain,
     presenceSettings({ presence, codec: keychain, path: keyPath, key: () => sealingState.key }),
@@ -447,13 +468,15 @@ async function main(): Promise<void> {
     runtime = client;
     client.subscribe((projection, change) => {
       for (const listener of runtimeListeners) listener(projection, change);
+      // While a remote machine is shown, this computer's runtime keeps working but stays out of the window.
+      if (!localForwards()) return;
       if (window.webContents.isDestroyed?.() || !window.webContents.send) return;
       // The preload folds events into its own copy; whole projections cross only when main's was replaced.
       if (change.kind === "event") window.webContents.send("zli:runtime:projection-event", change.envelope);
       else window.webContents.send("zli:runtime:projection", projection);
     });
     client.subscribeTerminal((message) => {
-      if (!window.webContents.isDestroyed?.() && window.webContents.send) {
+      if (localForwards() && !window.webContents.isDestroyed?.() && window.webContents.send) {
         window.webContents.send("zli:runtime:terminal", message);
       }
     });
@@ -461,7 +484,7 @@ async function main(): Promise<void> {
     if (initial) {
       markStartup("first-projection");
       for (const listener of runtimeListeners) listener(initial, { kind: "replace" });
-      if (!window.webContents.isDestroyed?.() && window.webContents.send) {
+      if (localForwards() && !window.webContents.isDestroyed?.() && window.webContents.send) {
         window.webContents.send("zli:runtime:projection", initial);
       }
     }
@@ -705,8 +728,94 @@ function readWindowChrome(path: string): WindowChrome {
   }
 }
 
+/** Whether this computer's runtime messages may reach the main window. */
+function localForwards(): boolean {
+  return machines ? machines.forwards(LOCAL_MACHINE_ID) : true;
+}
+
+/**
+ * Remote machines over the person's own OpenSSH. Saved names live in machines.json; hosts trusted from ZLI go
+ * to a known_hosts file of ZLI's own, beside the person's files, which ZLI never edits.
+ */
+function registerMachines(dataDir: string): void {
+  const sshDir = join(homedir(), ".ssh");
+  const userKnownHosts = [join(sshDir, "known_hosts"), join(sshDir, "known_hosts2")];
+  const zliKnownHosts = join(dataDir, "ssh", "known_hosts");
+  const knownHosts = knownHostsOption(userKnownHosts, zliKnownHosts);
+  const send = (channel: string, payload: unknown) => {
+    if (mainWindow && !mainWindow.webContents.isDestroyed()) mainWindow.webContents.send(channel, payload);
+  };
+  // Machines added by address use an SSH config and key of ZLI's own, never the person's ~/.ssh files.
+  const zliSsh = new ZliSsh(dataDir, { spawner: spawnSystemSsh, env: process.env });
+  const store = new MachineStore(join(dataDir, "machines.json"));
+  void zliSsh.writeConfig(store.list()).catch(() => undefined);
+  machines = new MachineSwitcher({
+    store,
+    makeRemote: (config) =>
+      new RemoteMachine(config, {
+        spawner: spawnSystemSsh,
+        env: process.env,
+        knownHosts,
+        connectClient: (options) => RuntimeClient.connect(options),
+        hostDir: join(DESKTOP_DIST, "host"),
+        sshConfigFile: zliSsh.configFor(config),
+      }),
+    machinesChanged: (list) => zliSsh.writeConfig(list),
+    authorizeKey: async (config, password) => {
+      if (!config.direct) throw new Error("This machine was not added by address.");
+      await authorizeWithPassword({
+        target: config.direct,
+        password,
+        publicKey: await zliSsh.publicKey(),
+        trusted: await zliSsh.trustedKeys(config.direct, [...userKnownHosts, zliKnownHosts]),
+      });
+    },
+    confirm: async (request) => {
+      const options = {
+        type: "question" as const,
+        buttons: [request.confirmLabel, "Cancel"],
+        defaultId: 1,
+        cancelId: 1,
+        noLink: true,
+        title: request.title,
+        message: request.title,
+        detail: `${request.message}\n\nRuns on the host:\n${request.detail}`,
+      };
+      const result = mainWindow
+        ? await dialog.showMessageBox(mainWindow, options)
+        : await dialog.showMessageBox(options);
+      return result.response === 0;
+    },
+    reloadWindow: () => {
+      if (mainWindow && !mainWindow.webContents.isDestroyed()) mainWindow.webContents.reload();
+    },
+    hideLocalViews: () => {
+      void Promise.resolve(browserManager?.hide()).catch(() => undefined);
+    },
+    send,
+    localPlatform: process.platform === "win32" ? "windows" : "posix",
+  });
+  machines.onView((view) => send("zli:machine:view", view));
+  registerMachineIpc(
+    ipcMain as unknown as Parameters<typeof registerMachineIpc>[0],
+    machines,
+    new HostKeyTrust({
+      spawner: spawnSystemSsh,
+      env: process.env,
+      userKnownHosts,
+      zliKnownHosts,
+      configFor: (host) => zliSsh.configFor(store.list().find((machine) => machine.host === host) ?? {}),
+    }),
+    (sender) => sender !== undefined && sender === mainWindow?.webContents,
+  );
+  // Closing ZLI ends the SSH links only; runtimes on hosts keep running.
+  app.once("will-quit", () => machines?.dispose());
+}
+
 function registerIpc(desktopDiagnostics: DesktopDiagnostics): void {
   ipcMain.handle("zli:runtime:dispatch", async (_event, request: unknown) => {
+    // The guard already checked the page's epoch, so this request was made for the machine shown now.
+    if (machines?.isRemoteActive()) return machines.dispatchRemote(request);
     const client = runtime ?? (runtimeReady ? await runtimeReady : undefined);
     if (!client) throw new Error("Runtime is not ready.");
     const parsed = RpcRequest.safeParse(request);
@@ -743,16 +852,22 @@ function registerIpc(desktopDiagnostics: DesktopDiagnostics): void {
     }
     return client.command(parsed.data);
   });
-  ipcMain.handle("zli:runtime:projection", () => runtime?.projection() ?? null);
+  ipcMain.handle("zli:runtime:projection", () =>
+    machines?.isRemoteActive() ? (machines.remoteProjection() ?? null) : (runtime?.projection() ?? null),
+  );
   ipcMain.handle("zli:runtime:terminal:attach", async (_event, input: unknown) => {
-    const client = runtime ?? (runtimeReady ? await runtimeReady : undefined);
-    if (!client) throw new Error("Runtime is not ready.");
     if (!input || typeof input !== "object" || !("terminalId" in input)) throw new Error("Terminal id is required.");
     const terminalId = TerminalId.parse((input as { terminalId: unknown }).terminalId);
     const afterSequence =
       "afterSequence" in input && typeof (input as { afterSequence?: unknown }).afterSequence === "number"
         ? (input as { afterSequence: number }).afterSequence
         : 0;
+    if (machines?.isRemoteActive()) {
+      machines.attachRemoteTerminal(terminalId, afterSequence);
+      return { accepted: true };
+    }
+    const client = runtime ?? (runtimeReady ? await runtimeReady : undefined);
+    if (!client) throw new Error("Runtime is not ready.");
     client.attachTerminal(terminalId, afterSequence);
     return { accepted: true };
   });

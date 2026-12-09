@@ -10,6 +10,7 @@ import {
 
 import { providerDisplayName } from "../agent/providers.js";
 import { makeCommandId } from "../runtime/commandId.js";
+import { isRemoteMachine, runtimeOnWindows } from "../runtime/machine.js";
 import { readAppSettings, type WorktreePrefs } from "../settings/appSettings.js";
 import type { SessionMode } from "./sessions.js";
 
@@ -49,7 +50,8 @@ export type LaunchOptions = {
 };
 
 export function shellForPlatform(): string {
-  return typeof navigator !== "undefined" && navigator.userAgent.includes("Windows") ? "powershell.exe" : "/bin/bash";
+  // The shell of the machine the runtime runs on: a remote host is Linux even from a Windows desktop.
+  return runtimeOnWindows() ? "powershell.exe" : "/bin/bash";
 }
 
 export function safeBranchName(branch: string): string {
@@ -104,7 +106,8 @@ export async function createWorktree(
   if (!safeBranch) return { error: "Choose a branch name before creating a worktree." };
   const worktreeId = makeCommandId();
   const prefs = readAppSettings().worktrees;
-  const workspaceRoot = worktreeFolder(project, prefs);
+  // The worktree folder setting is a path on this computer; on a host, worktrees sit next to the project.
+  const workspaceRoot = worktreeFolder(project, isRemoteMachine() ? {} : prefs);
   const response = await dispatch({
     protocolVersion: 1,
     commandId: makeCommandId(),

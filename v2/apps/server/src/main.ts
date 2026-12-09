@@ -1,8 +1,7 @@
 import { randomBytes } from "node:crypto";
-import { mkdir, stat } from "node:fs/promises";
+import { mkdir, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 
 import {
   BUDDY_HOMES_FOLDER,
@@ -66,6 +65,7 @@ import { ProviderService } from "./providers/ProviderService.js";
 import { ReasoningMemory } from "./providers/ReasoningMemory.js";
 import { createProviderRegistry } from "./providers/registerProviders.js";
 import { UsageLimitResumer } from "./providers/UsageLimitResumer.js";
+import { isMainModule } from "./remote/hostBundle.js";
 import { ReviewReactor } from "./review/ReviewReactor.js";
 import { ReviewService } from "./review/ReviewService.js";
 import { RpcServer } from "./rpc/Server.js";
@@ -622,9 +622,15 @@ export function takeLaunchOptions(env: NodeJS.ProcessEnv): Parameters<typeof sta
   const keychainSlow = SecretBox.keychainSlow(env);
   const noKeychain = SecretBox.noKeychain(env);
   const browserTool = browserToolConfigFromEnv(env);
+  // A remote host's launcher keeps one environment id per host, so the desktop app tells that runtime apart
+  // from this computer's and notices when the host's runtime was replaced.
+  const environmentId = env.ZLI_ENVIRONMENT_ID?.trim();
+  const label = env.ZLI_ENVIRONMENT_LABEL?.trim();
   return {
     databasePath: env.ZLI_DATABASE_PATH ?? "./.zli/runtime.sqlite",
     ...(token ? { token } : {}),
+    ...(environmentId ? { environmentId } : {}),
+    ...(label ? { label } : {}),
     ...(secrets ? { secrets } : {}),
     ...(keychainSlow ? { keychainSlow } : {}),
     ...(noKeychain ? { noKeychain } : {}),
@@ -634,8 +640,13 @@ export function takeLaunchOptions(env: NodeJS.ProcessEnv): Parameters<typeof sta
 }
 
 async function main(): Promise<void> {
+  const descriptorPath = process.env.ZLI_RUNTIME_DESCRIPTOR_PATH;
+  delete process.env.ZLI_RUNTIME_DESCRIPTOR_PATH;
   const runtime = await startRuntime(takeLaunchOptions(process.env));
-  process.stdout.write(`${JSON.stringify({ url: runtime.server.url(), token: runtime.token })}\n`);
+  const descriptor = JSON.stringify({ url: runtime.server.url(), token: runtime.token });
+  // A runtime started detached on a remote host has nobody reading its stdout, so its launcher reads this file.
+  if (descriptorPath) await writeFile(descriptorPath, `${descriptor}\n`, { encoding: "utf8", mode: 0o600 });
+  else process.stdout.write(`${descriptor}\n`);
   let closing = false;
   const shutdown = () => {
     if (closing) return;
@@ -660,7 +671,7 @@ async function isDirectory(path: string): Promise<boolean> {
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
+if (isMainModule(import.meta.url)) {
   void main();
 }
 

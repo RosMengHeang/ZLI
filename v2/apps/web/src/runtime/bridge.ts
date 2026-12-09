@@ -3,6 +3,9 @@ import type {
   AgentReachRequest,
   BrowserTabProjection,
   BrowserViewport,
+  HostKeyScan,
+  MachineIdentity,
+  MachineView,
   MobileAccessStatus,
   MobileAvdCreateInput,
   MobileAvdList,
@@ -28,6 +31,7 @@ import type {
   MobileWifiQrPairInput,
   MobileWifiResult,
   OpenInApp,
+  RemoteFeature,
   RpcResponse,
   RuntimeEventEnvelope,
   RuntimeProjection,
@@ -162,6 +166,8 @@ export type ZliBridge = {
     revoke(deviceId: string): Promise<MobileAccessStatus>;
     onStatus(listener: (status: MobileAccessStatus) => void): () => void;
   };
+  /** Present in the desktop app: which machine the window shows, and the remote host beside this computer. */
+  machine?: MachineBridge;
   /** Present in the desktop app. Questions from agents that want to reach other projects. */
   agentReach?: {
     current(): Promise<AgentReachRequest | undefined>;
@@ -180,6 +186,27 @@ export type ZliBridge = {
     whatsNew(): Promise<WhatsNew | undefined>;
     dismissWhatsNew(): Promise<void>;
   };
+};
+
+export type MachineBridge = {
+  /** The machine this page was loaded for. Switching machines reloads the page. */
+  current(): MachineIdentity;
+  view(): Promise<MachineView>;
+  onView(listener: (view: MachineView) => void): () => void;
+  add(input: { host: string; label?: string; launcher?: string }): Promise<MachineView>;
+  remove(machineId: string): Promise<MachineView>;
+  /** Asks the person in a system dialog before it runs anything on the host. */
+  connect(machineId: string): Promise<MachineView>;
+  /** Closes the SSH link; the runtime and its agents keep running on the host. */
+  disconnect(machineId: string): Promise<MachineView>;
+  start(machineId: string): Promise<MachineView>;
+  stop(machineId: string): Promise<MachineView>;
+  switchTo(machineId: string): Promise<MachineView>;
+  scanHostKey(host: string): Promise<HostKeyScan>;
+  trustHostKey(host: string, fingerprint: string): Promise<void>;
+  /** For a host added by address: signs in with its password once to add ZLI's key, then connects. */
+  signIn(machineId: string, password: string): Promise<MachineView>;
+  unsupported: Readonly<Record<RemoteFeature, string>>;
 };
 
 export type MobileBridge = {

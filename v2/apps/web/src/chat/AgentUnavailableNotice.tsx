@@ -2,7 +2,7 @@ import type { ListedProviderKind } from "@zli-v2/contracts";
 import { useState } from "react";
 
 import { type AgentStatus, agentStatus, agentUsable } from "../agent/agentStatus.js";
-import { InstallAgentButton } from "../agent/InstallAgent.js";
+import { InstallAgentButton, SignInAgentButton } from "../agent/InstallAgent.js";
 import { isSelectableProvider, signInCommand } from "../agent/providers.js";
 import { useRuntime } from "../runtime/RuntimeProvider.js";
 import { requestSettings } from "../settings/openSettings.js";
@@ -97,6 +97,7 @@ export function AgentUnavailableNotice({
         />
       ) : null}
       {status.kind === "missing" && listed ? <InstallAgentButton provider={listed} name={name} /> : null}
+      {command && listed ? <SignInAgentButton provider={listed} /> : null}
       <Button size="sm" variant="ghost" onClick={() => requestSettings("accounts")}>
         Providers
       </Button>
