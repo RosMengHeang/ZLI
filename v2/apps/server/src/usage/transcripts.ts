@@ -18,6 +18,8 @@ export type UsageEntry = {
   /** Already inside `output`. */
   reasoning: number;
   fast: boolean;
+  /** The cost the agent wrote in its log, in dollars, when it wrote one. */
+  reportedUsd?: number;
   /** Copies of one request share this key across files; requests without one are counted as they come. */
   key?: string;
 };
@@ -70,7 +72,11 @@ export function parseClaudeLine(line: string): UsageEntry[] {
   const requestId = text(row.requestId);
   const key = messageId || requestId ? `claude:${messageId ?? ""}:${requestId ?? ""}` : undefined;
   const fast = usage.speed === "fast";
-  const entries = [claudeEntry(model, at, usage, fast, key)];
+  const executor = claudeEntry(model, at, usage, fast, key);
+  // Older Claude Code wrote each reply's cost beside it; it covers the executor's own usage only.
+  const reported = row.costUSD;
+  if (typeof reported === "number" && Number.isFinite(reported) && reported >= 0) executor.reportedUsd = reported;
+  const entries = [executor];
   // Advisor calls run on another model and are reported only here, each billed at its own model's price.
   const iterations = Array.isArray(usage.iterations) ? usage.iterations : [];
   iterations.forEach((value, index) => {

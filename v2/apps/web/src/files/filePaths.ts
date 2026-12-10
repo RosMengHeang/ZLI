@@ -4,19 +4,39 @@ export type FileReference = { start: number; end: number; location: FileLocation
 const TRAILING_PUNCTUATION = /[.,;:!?'")\]}>]+$/u;
 const LEADING_PUNCTUATION = /^['"(<[{]+/u;
 // A range such as :20-40 opens at its first line.
-const LOCATION_SUFFIX = /(?::(\d+)(?::(\d+)|[-–]\d+)?|\((\d+)(?:,\s?(\d+))?\)|#L(\d+)(?:C(\d+))?(?:-L?\d+)?)$/u;
+const LOCATION_SUFFIX =
+  /(?::(\d+)(?::(\d+)|[-–]\d+)?|\((\d+)(?:,\s?(\d+))?\)|#L(\d+)(?:C(\d+))?(?:[-–]L?\d+(?:C\d+)?)?)$/u;
 /** Path-like tokens: optional drive letter, segments, and a file name with an extension or a known bare name. */
 const CANDIDATE =
-  /(?:[A-Za-z]:[\\/]|[\\/])?(?:[\w@.~+-]+[\\/])*[\w@.+-]+(?:\.[A-Za-z0-9]{1,10}|(?<=Dockerfile|Makefile|LICENSE))(?::\d+(?::\d+|[-–]\d+)?|\(\d+(?:,\s?\d+)?\)|#L\d+(?:C\d+)?(?:-L?\d+)?)?/gu;
+  /(?:file:\/\/(?:localhost)?\/?)?(?:[A-Za-z]:[\\/]|[\\/])?(?:[\w@.~+-]+[\\/])*[\w@.+-]+(?:\.[A-Za-z0-9]{1,10}|(?<=Dockerfile|Makefile|LICENSE))(?::\d+(?::\d+|[-–]\d+)?|\(\d+(?:,\s?\d+)?\)|#L\d+(?:C\d+)?(?:[-–]L?\d+(?:C\d+)?)?)?/gu;
 
 function normalizeSlashes(value: string): string {
   return value.replaceAll("\\", "/");
 }
 
+function decodePathname(pathname: string): string {
+  try {
+    return decodeURIComponent(pathname);
+  } catch {
+    return pathname;
+  }
+}
+
+function fileUrlPath(raw: string): string {
+  if (!/^file:\//iu.test(raw)) return raw;
+  try {
+    const url = new URL(raw);
+    const pathname = normalizeSlashes(decodePathname(url.pathname));
+    return url.host ? `//${url.host}${pathname}` : pathname.replace(/^\/(?=[A-Za-z]:\/)/u, "");
+  } catch {
+    return raw;
+  }
+}
+
 /** Maps a path an agent printed (absolute, ./-prefixed, or with backslashes) to a worktree-relative one. */
 export function toWorktreePath(raw: string, root: string): string {
   const base = normalizeSlashes(root).replace(/\/+$/u, "");
-  let target = normalizeSlashes(raw).replace(/^\.\//u, "");
+  let target = normalizeSlashes(fileUrlPath(raw)).replace(/^\.\//u, "");
   if (base && target.toLowerCase().startsWith(`${base.toLowerCase()}/`)) target = target.slice(base.length + 1);
   return target.replace(/^\/+/u, "");
 }

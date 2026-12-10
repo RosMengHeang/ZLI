@@ -67,6 +67,7 @@ import {
   type UsageCommand,
   type UsageRange,
   type UsageReport,
+  type UsageSettings,
 } from "@zli-v2/contracts";
 import { type RawData, WebSocket, WebSocketServer } from "ws";
 
@@ -85,7 +86,7 @@ import { SignInError } from "../mcp/signIn/oauth.js";
 import type { Engine } from "../orchestration/Engine.js";
 import { isPluginError, type PluginStore } from "../plugins/PluginStore.js";
 import { runPluginCommand } from "../plugins/runPluginCommand.js";
-import { unavailableProviderDiscovery } from "../providers/discoverCliProviders.js";
+import { forgetCachedCliModels, unavailableProviderDiscovery } from "../providers/discoverCliProviders.js";
 import {
   checkProviderUpdates,
   forgetLatestVersions,
@@ -162,7 +163,11 @@ type RpcServerOptions = {
   /** Plan limits per login. Without it, limits commands are answered as unavailable. */
   limits?: { read(refresh?: boolean): Promise<PlanLimitsResult> };
   /** Tokens and cost from the agents' session logs. Without it, usage commands are answered as unavailable. */
-  usage?: { read(range: UsageRange, timeZone?: string): Promise<UsageReport> };
+  usage?: {
+    read(range: UsageRange, timeZone?: string): Promise<UsageReport>;
+    readSettings?(): Promise<UsageSettings>;
+    saveSettings?(settings: UsageSettings): Promise<UsageSettings>;
+  };
   /** Settings applied when chat agents start. Without it, agent settings commands are answered as unavailable. */
   agentSettings?: { read(): AgentSettings; save(settings: AgentSettings): Promise<AgentSettings> };
   /** Folders found in past Claude Code and Codex sessions. Without it, the scan is answered as unavailable. */
@@ -751,6 +756,7 @@ export class RpcServer {
         }
         const run = await runUpdateCommand(plan.command, plan.args);
         forgetLatestVersions();
+        forgetCachedCliModels(provider);
         const providers = [...(await discover())];
         this.lastProviders = providers;
         for (const other of this.clients) void this.sendWithProviders(other, providers);
@@ -819,11 +825,26 @@ export class RpcServer {
       reject({ code: "unavailable", message: "Usage is not available here.", retryable: false });
       return true;
     }
-    try {
-      const result = await this.usage.read(command.range, command.timeZone);
-      send(client, { type: "response", response: { commandId: request.commandId, accepted: true, result } });
-    } catch {
-      reject({ code: "internal", message: "Usage could not be read.", retryable: true });
+    const usage = this.usage;
+    const answer = async (work: () => Promise<unknown> | undefined, failure: string) => {
+      const pending = work();
+      if (!pending) {
+        reject({ code: "unavailable", message: "Usage settings are not available here.", retryable: false });
+        return;
+      }
+      try {
+        const result = await pending;
+        send(client, { type: "response", response: { commandId: request.commandId, accepted: true, result } });
+      } catch {
+        reject({ code: "internal", message: failure, retryable: true });
+      }
+    };
+    if (command.type === "usage.settings.read") {
+      await answer(() => usage.readSettings?.(), "Usage settings could not be read.");
+    } else if (command.type === "usage.settings.save") {
+      await answer(() => usage.saveSettings?.(command.settings), "Usage settings could not be saved.");
+    } else {
+      await answer(() => usage.read(command.range, command.timeZone), "Usage could not be read.");
     }
     return true;
   }

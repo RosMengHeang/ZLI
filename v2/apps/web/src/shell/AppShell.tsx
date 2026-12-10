@@ -87,6 +87,7 @@ import {
   type ChatPlace,
   createWorktree,
   ensureCheckout,
+  isCheckoutWorktree,
   samePath,
   startAccountSignIn,
   startSessionAgent,
@@ -419,16 +420,33 @@ function WorkspaceApp() {
   usePullRequestPolling(dispatch, readyWorktreeIds);
   // An agent that opens a pull request or pushes shows it at once, not on the next poll.
   usePullRequestTriggers(dispatch);
-  // A chat whose pull request merged or closed is done; it moves to Archived, once, unless that is turned off.
+  // A chat on a branch of its own whose pull request merged or closed is done; it moves to Archived, once,
+  // unless that is turned off. The project's shared checkout stays untouched, since its branch moves on.
   const pullRequests = usePullRequestEntries();
   useEffect(() => {
-    if (!settings.archiveMergedChats) return;
+    if (!settings.archiveMergedChats || !projection) return;
+    const worktrees = new Map<string, WorktreeProjection>(
+      projection.worktrees.map((worktree) => [worktree.worktreeId, worktree]),
+    );
+    const projects = new Map<string, ProjectProjection>(
+      projection.projects.map((project) => [project.projectId, project]),
+    );
     for (const session of sessions) {
-      if (session.mode !== "chat" || session.status === "working" || session.status === "waiting") continue;
+      if (
+        session.mode !== "chat" ||
+        session.status === "working" ||
+        session.status === "waiting" ||
+        session.status === "starting" ||
+        session.status === "preparing"
+      )
+        continue;
+      const worktree = worktrees.get(session.worktreeId);
+      const project = worktree ? projects.get(worktree.projectId) : undefined;
+      if (!worktree || isCheckoutWorktree(worktree, project)) continue;
       const state = pullRequests.get(session.worktreeId)?.status?.pullRequest?.state;
       if (state === "MERGED" || state === "CLOSED") archiveChatOnce(session.sessionId);
     }
-  }, [settings.archiveMergedChats, sessions, pullRequests]);
+  }, [settings.archiveMergedChats, projection, sessions, pullRequests]);
   const archivedIds = useArchivedChats();
   const buddyChatNames = useMemo(
     () => new Set((projection?.buddies ?? []).map((buddy) => `${buddy.name} chat`)),

@@ -106,9 +106,11 @@ export function UsageScreen() {
           value={range}
           onChange={setRange}
           options={[
-            { value: "7d", label: "7 days" },
-            { value: "30d", label: "30 days" },
-            { value: "all", label: "All time" },
+            { value: "24h", label: "24h" },
+            { value: "7d", label: "7d" },
+            { value: "30d", label: "30d" },
+            { value: "90d", label: "90d" },
+            { value: "all", label: "All" },
           ]}
         />
         {!usage ? (
@@ -246,7 +248,7 @@ function UsageReportView({
         <View
           style={local.chart}
           accessible
-          accessibilityLabel={`${days.length} days, highest ${format(peak)}, total ${format(total)}`}
+          accessibilityLabel={`${days.length} ${report.resolution === "hour" ? "hours" : "days"}, highest ${format(peak)}, total ${format(total)}`}
         >
           {days.map((day) => {
             const amount = value(day);
@@ -275,6 +277,8 @@ function UsageReportView({
 
 function shortDate(date: string | undefined): string {
   if (!date) return "";
+  // An hour of the 24-hour range, "YYYY-MM-DDTHH".
+  if (date.length > 10) return new Date(`${date}:00:00`).toLocaleTimeString(undefined, { hour: "numeric" });
   return new Date(`${date}T12:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 

@@ -461,6 +461,100 @@ describe("Sidebar projects", () => {
     expect(container.querySelector(".project-label")).not.toBeNull();
   });
 
+  it("shows archived chats in a folded Archived section in activity view, filters by project scope, and unarchives them", async () => {
+    updateAppSettings((current) => ({ ...current, sidebarView: "activity" }));
+    const project2Id = ProjectId.parse("00000000-0000-4000-8000-000000000020");
+    const checkout2Id = WorktreeId.parse("00000000-0000-4000-8000-000000000021");
+    const activeId = "activity-active-chat";
+    const archivedRepoId = "activity-archived-repo";
+    const archivedApiId = "activity-archived-api";
+    const current = projection([
+      { worktreeId: checkoutId, projectId, path: "/work/repo", branch: "main", status: "ready", kind: "checkout" },
+      {
+        worktreeId: checkout2Id,
+        projectId: project2Id,
+        path: "/work/api",
+        branch: "main",
+        status: "ready",
+        kind: "checkout",
+      },
+    ]);
+    current.projects = [...current.projects, { projectId: project2Id, path: "/work/api", name: "api" }];
+    current.messages = [
+      { messageId: "m-active", threadId: `t-${activeId}`, role: "user", text: "Active chat" },
+      { messageId: "m-repo", threadId: `t-${archivedRepoId}`, role: "user", text: "Repo archived" },
+      { messageId: "m-api", threadId: `t-${archivedApiId}`, role: "user", text: "Api archived" },
+    ] as RuntimeProjection["messages"];
+    const chat = (sessionId: string, worktreeId: string, updatedAt: string): AgentSession => ({
+      ...agent(worktreeId),
+      sessionId,
+      mode: "chat",
+      status: "ready",
+      createdAt: updatedAt,
+      updatedAt,
+      thread: {
+        threadId: `t-${sessionId}`,
+        worktreeId,
+        provider: "claude",
+        status: "idle",
+        capabilities: {},
+        sessionId,
+        createdAt: updatedAt,
+        updatedAt,
+      } as unknown as NonNullable<AgentSession["thread"]>,
+    });
+    setChatArchived(archivedRepoId, true);
+    setChatArchived(archivedApiId, true);
+    try {
+      const { container } = await mount(current, {
+        sessions: [
+          chat(activeId, checkoutId, "2026-01-01T10:00:00.000Z"),
+          chat(archivedRepoId, checkoutId, "2026-01-01T09:00:00.000Z"),
+          chat(archivedApiId, checkout2Id, "2026-01-01T09:30:00.000Z"),
+        ],
+      });
+      expect(
+        [...container.querySelectorAll(".session-row.is-activity .session-title")].map((n) => n.textContent),
+      ).toEqual(["Active chat"]);
+      const toggle = container.querySelector<HTMLButtonElement>(".sidebar-archive .sidebar-more-toggle");
+      expect(toggle?.textContent).toBe("Archived · 2");
+      expect(toggle?.getAttribute("aria-expanded")).toBe("false");
+      expect(container.querySelectorAll(".sidebar-archive .session-row")).toHaveLength(0);
+
+      await act(async () => toggle?.click());
+      expect(toggle?.getAttribute("aria-expanded")).toBe("true");
+      expect([...container.querySelectorAll(".sidebar-archive .session-title")].map((n) => n.textContent)).toEqual([
+        "Api archived",
+        "Repo archived",
+      ]);
+
+      // Narrowing activity scope to "api" hides repo's archived chat and omits the false "No chats yet" copy.
+      await act(async () => container.querySelector<HTMLButtonElement>(".sidebar-scope")?.click());
+      await act(async () => button(document.body, "api").click());
+      expect(container.querySelector(".sidebar-results-empty")).toBeNull();
+      expect(container.querySelector(".sidebar-archive .sidebar-more-toggle")?.textContent).toBe("Archived · 1");
+      expect([...container.querySelectorAll(".sidebar-archive .session-title")].map((n) => n.textContent)).toEqual([
+        "Api archived",
+      ]);
+
+      // Unarchiving brings the chat back into the activity list.
+      const more = container.querySelector<HTMLButtonElement>(
+        '.sidebar-archive .row-more button[aria-label="Agent actions"]',
+      );
+      await act(async () => more?.click());
+      await act(async () => button(document.body, "Unarchive chat").click());
+      expect(container.querySelector(".sidebar-archive")).toBeNull();
+      expect(
+        [...container.querySelectorAll(".session-row.is-activity .session-title")].map((n) => n.textContent),
+      ).toEqual(["Api archived"]);
+    } finally {
+      await act(async () => {
+        setChatArchived(archivedRepoId, false);
+        setChatArchived(archivedApiId, false);
+      });
+    }
+  });
+
   it("folds quiet chats past the newest five into one row that opens", async () => {
     const sessions = Array.from(
       { length: 8 },

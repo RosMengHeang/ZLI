@@ -56,3 +56,22 @@
 .usage-report-name { display: inline-flex; max-width: 28ch; align-items: center; gap: var(--zli-space-2); }
 .usage-report-name > svg { flex: 0 0 auto; }
 .usage-report-model { overflow: hidden; text-overflow: ellipsis; }
+
+/* A model counted under another name lists those names under its own, small and quiet. */
+.usage-report-mapped { display: block; max-width: 36ch; overflow: hidden; padding-left: 22px; color: var(--zli-dim); font-size: 11px; font-weight: 400; text-overflow: ellipsis; }
+.usage-report-table td.usage-report-action { width: 1%; padding-block: 4px; padding-left: 4px; }
+
+/* The price dialog: two price fields per row, one under narrow widths. */
+.usage-price-body { display: flex; flex-direction: column; gap: var(--zli-space-3); }
+.usage-price-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--zli-space-3); }
+.usage-price-error { margin: 0; }
+.usage-price-spacer { flex: 1 1 auto; }
+@media (max-width: 520px) { .usage-price-grid { grid-template-columns: minmax(0, 1fr); } }
+
+/* Folders read: each path in mono with its file count, wrapping instead of pushing the row wide. */
+.usage-source-list { display: flex; flex-direction: column; gap: 4px; margin-top: 2px; }
+.usage-source { display: flex; min-width: 0; flex-wrap: wrap; gap: 2px var(--zli-space-2); }
+.usage-source-dir { min-width: 0; color: var(--zli-muted); font-family: var(--zli-mono); font-size: 11.5px; overflow-wrap: anywhere; }
+.usage-source-meta { color: var(--zli-dim); font-size: 11.5px; }
+.usage-source-add { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--zli-space-2); }
+.usage-source-add .input { width: 220px; max-width: 100%; }

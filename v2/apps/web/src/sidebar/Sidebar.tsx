@@ -33,6 +33,7 @@ import type { RunGroup, RunState } from "../sessions/bestOf.js";
 import { runStateLabel } from "../sessions/bestOf.js";
 import { setChatArchived, useArchivedChats } from "../sessions/chatArchive.js";
 import { useChatTitlesVersion } from "../sessions/chatTitles.js";
+import { isCheckoutWorktree } from "../sessions/launch.js";
 import {
   type AgentSession,
   conversationThreads,
@@ -322,8 +323,13 @@ export const Sidebar = memo(function Sidebar({
     [allSessions, archivedIds, buddyChatNames],
   );
   const archivedChats = useMemo(
-    () => allSessions.filter((session) => archivedIds.has(session.sessionId)),
-    [allSessions, archivedIds],
+    () =>
+      allSessions
+        .filter((session) => archivedIds.has(session.sessionId) && !isBuddySession(session, buddyChatNames))
+        .sort((left, right) =>
+          (right.updatedAt ?? right.createdAt ?? "").localeCompare(left.updatedAt ?? left.createdAt ?? ""),
+        ),
+    [allSessions, archivedIds, buddyChatNames],
   );
   // An agent brought into a chat answers inside that chat, so its replies are read there, not flagged here.
   const ownChats = useMemo(() => sessions.filter((session) => !session.thread?.joins), [sessions]);
@@ -347,18 +353,6 @@ export const Sidebar = memo(function Sidebar({
     (left, right) => Number(layout.pinned(right.projectId)) - Number(layout.pinned(left.projectId)),
   );
   const worktrees = projection?.worktrees ?? [];
-  /** Whether a chat belongs in Settled. Only a branch of its own speaks for it: the project's checkout is shared. */
-  const isSettled = (session: AgentSession) => {
-    const worktree = worktrees.find((entry) => entry.worktreeId === session.worktreeId);
-    const pullRequest =
-      worktree && worktree.kind !== "checkout" ? prEntries.get(worktree.worktreeId)?.status?.pullRequest : undefined;
-    return chatSettled({
-      status: session.status,
-      pullRequestState: pullRequest?.state,
-      choice: settledChoices.choice(session.sessionId),
-      unread: unread.has(session.sessionId),
-    });
-  };
   // Built once per projection, so search and the rows look a chat's worktree and project up without a scan each.
   const worktreeById = useMemo(
     () =>
@@ -377,6 +371,21 @@ export const Sidebar = memo(function Sidebar({
     () => new Map((projection?.projects ?? []).map((project) => [project.projectId, project])),
     [projection?.projects],
   );
+  /** Whether a chat belongs in Settled. Only a branch of its own speaks for it: the project's checkout is shared. */
+  const isSettled = (session: AgentSession) => {
+    const worktree = worktreeById.get(session.worktreeId);
+    const project = worktree ? projectById.get(worktree.projectId) : undefined;
+    const pullRequest =
+      worktree && !isCheckoutWorktree(worktree, project)
+        ? prEntries.get(worktree.worktreeId)?.status?.pullRequest
+        : undefined;
+    return chatSettled({
+      status: session.status,
+      pullRequestState: pullRequest?.state,
+      choice: settledChoices.choice(session.sessionId),
+      unread: unread.has(session.sessionId),
+    });
+  };
   const threads = projection?.threads ?? [];
   const activeSession = sessions.find((session) => session.sessionId === activeSessionId);
   // The open chat as it was when opened. The activity list keeps it there, so it does not move while being read.
@@ -1249,7 +1258,7 @@ export const Sidebar = memo(function Sidebar({
   }
   // Archived chats are searched too, so a chat moved out of the way can still be found.
   const matches = searching
-    ? [...sessions, ...archivedChats.filter((session) => !isBuddySession(session, buddyChatNames))]
+    ? [...sessions, ...archivedChats]
         .filter((session) => !runIds.has(session.sessionId))
         .filter((session) => {
           const worktree = worktreeById.get(session.worktreeId);
@@ -1296,6 +1305,9 @@ export const Sidebar = memo(function Sidebar({
 
   // The activity list: every chat by when it last moved, each naming its project, pull request and branch.
   const scopeProject = projects.find((project) => project.projectId === scope);
+  const archivedInScope = scopeProject
+    ? archivedChats.filter((session) => projectOf(session)?.projectId === scopeProject.projectId)
+    : archivedChats;
   const hasOpenPullRequest = (session: AgentSession) => {
     const worktreeId = session.worktreeId;
     return worktreeId ? prEntries.get(worktreeId)?.status?.pullRequest?.state === "OPEN" : false;
@@ -1458,7 +1470,7 @@ export const Sidebar = memo(function Sidebar({
   const renderActivity = () => {
     const groups = activityChatGroups();
     if (groups.length === 0)
-      return (
+      return archivedInScope.length > 0 ? null : (
         <p className="sidebar-results-empty">
           {scopeProject ? `No chats in ${scopeProject.name} yet.` : "No chats yet. Start one from New chat."}
         </p>
@@ -1474,6 +1486,39 @@ export const Sidebar = memo(function Sidebar({
         </section>
       ));
   };
+
+  const renderArchived = (chats: readonly AgentSession[]) =>
+    chats.length > 0 ? (
+      <section className="sidebar-more sidebar-archive" aria-label="Archived chats">
+        <button
+          className="sidebar-more-toggle"
+          type="button"
+          aria-expanded={archiveOpen}
+          aria-controls="sidebar-archive-list"
+          onClick={() => setArchiveOpen((value) => !value)}
+        >
+          <Icon name="chevronRight" size={11} className="sidebar-more-chevron" />
+          Archived · {chats.length}
+        </button>
+        {archiveOpen ? (
+          <ul id="sidebar-archive-list" className="session-list">
+            {chats.map((session) => {
+              const projectId = projectOf(session)?.projectId;
+              return renderSession(
+                session,
+                (projectId && worktreesByProject.get(projectId)) || noWorktrees,
+                undefined,
+                undefined,
+                false,
+                noAncestors,
+                false,
+                true,
+              );
+            })}
+          </ul>
+        ) : null}
+      </section>
+    ) : null;
 
   /** A settled chat in one line: its name, and its project on the right. The work is over, so nothing else. */
   const renderSettledRow = (session: AgentSession) => {
@@ -1867,6 +1912,7 @@ export const Sidebar = memo(function Sidebar({
             <>
               {listHead}
               {renderActivity()}
+              {renderArchived(archivedInScope)}
             </>
           ) : (
             <>
@@ -2064,40 +2110,7 @@ export const Sidebar = memo(function Sidebar({
                   ) : null}
                 </section>
               ) : null}
-              {archivedChats.length > 0 ? (
-                <section className="sidebar-more sidebar-archive" aria-label="Archived chats">
-                  <button
-                    className="sidebar-more-toggle"
-                    type="button"
-                    aria-expanded={archiveOpen}
-                    onClick={() => setArchiveOpen((value) => !value)}
-                  >
-                    <Icon name="chevronRight" size={11} className="sidebar-more-chevron" />
-                    Archived · {archivedChats.length}
-                  </button>
-                  {archiveOpen ? (
-                    <ul className="session-list">
-                      {archivedChats.map((session) =>
-                        renderSession(
-                          session,
-                          worktrees.filter((worktree) =>
-                            worktrees.some(
-                              (entry) =>
-                                entry.worktreeId === session.worktreeId && entry.projectId === worktree.projectId,
-                            ),
-                          ),
-                          undefined,
-                          undefined,
-                          false,
-                          noAncestors,
-                          false,
-                          true,
-                        ),
-                      )}
-                    </ul>
-                  ) : null}
-                </section>
-              ) : null}
+              {renderArchived(archivedChats)}
             </>
           )}
         </div>

@@ -77,7 +77,9 @@ import { RemotePtyFactory } from "./terminal/RemotePtyFactory.js";
 import { TerminalActivityReactor } from "./terminal/TerminalActivityReactor.js";
 import { TerminalReactor } from "./terminal/TerminalReactor.js";
 import { TerminalService } from "./terminal/TerminalService.js";
+import { LivePrices } from "./usage/LivePrices.js";
 import { UsageLog, type UsageSource } from "./usage/UsageLog.js";
+import { UsageSettingsStore } from "./usage/UsageSettingsStore.js";
 import { WorktreeAgentFiles } from "./worktrees/WorktreeAgentFiles.js";
 import { WorktreeReactor } from "./worktrees/WorktreeReactor.js";
 import { WorktreeService } from "./worktrees/WorktreeService.js";
@@ -403,7 +405,16 @@ export async function startRuntime(options: {
     read: (target) => (mockLimits ? Promise.resolve(mockLimitRead(target)) : readLimits(target)),
   });
   // Token use comes from each agent's session logs: the person's own homes and every saved account's.
+  const usageSettings = new UsageSettingsStore(join(dirname(databasePath), "usage-settings.json"));
+  const livePrices = new LivePrices({
+    path: join(dirname(databasePath), "usage-prices.json"),
+    enabled: process.env.ZLI_USAGE_LIVE_PRICES !== "0",
+  });
   const usageLog = new UsageLog({
+    historyPath: join(dirname(databasePath), "usage-history.json"),
+    settings: () => usageSettings.read(),
+    prices: () => livePrices.read(),
+    home: userHome,
     sources: () => {
       const claudeHome = process.env.CLAUDE_CONFIG_DIR?.trim() || join(userHome, ".claude");
       const codexHome = process.env.CODEX_HOME?.trim() || join(userHome, ".codex");
@@ -413,16 +424,16 @@ export async function startRuntime(options: {
       const vibeSessions = (home: string) => join(home, "logs", "session", "unified");
       const saved = accounts.usageHomes().flatMap((target): UsageSource[] =>
         target.provider === "claude-code"
-          ? [{ provider: "claude-code", dir: join(target.configDir, "projects") }]
+          ? [{ provider: "claude-code", dir: join(target.configDir, "projects"), origin: "account" }]
           : target.provider === "codex"
             ? [
-                { provider: "codex", dir: join(target.configDir, "sessions") },
-                { provider: "codex", dir: join(target.configDir, "archived_sessions") },
+                { provider: "codex", dir: join(target.configDir, "sessions"), origin: "account" },
+                { provider: "codex", dir: join(target.configDir, "archived_sessions"), origin: "account" },
               ]
             : target.provider === "vibe"
-              ? [{ provider: "vibe", dir: vibeSessions(target.configDir) }]
+              ? [{ provider: "vibe", dir: vibeSessions(target.configDir), origin: "account" }]
               : target.provider === "droid"
-                ? [{ provider: "droid", dir: droidSessions(target.configDir) }]
+                ? [{ provider: "droid", dir: droidSessions(target.configDir), origin: "account" }]
                 : [],
       );
       return [
@@ -495,7 +506,11 @@ export async function startRuntime(options: {
     accounts,
     accountSignIns,
     limits: planLimits,
-    usage: usageLog,
+    usage: {
+      read: (range, timeZone) => usageLog.read(range, timeZone),
+      readSettings: () => usageSettings.read(),
+      saveSettings: (settings) => usageSettings.save(settings),
+    },
     agentSettings,
     history: new AgentHistoryScanner({ home: userHome, env: process.env }),
     refreshProviders: () => providerService.discoverProviders(true),
@@ -567,6 +582,7 @@ export async function startRuntime(options: {
       accountSignIns.dispose();
       unsubscribeWorktrees();
       await server.stop();
+      await usageLog.flush();
       await userSettingsCleanup;
       await mcpServers.waitForIdle();
       await mcpServers.closeGateway();

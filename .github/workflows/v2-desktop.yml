@@ -514,6 +514,17 @@ jobs:
           ls -l "$helper"
           file "$helper"
           test -x "$helper"
+      - name: Verify macOS app-update.yml is bundled for releases
+        if: env.RELEASE_VERSION != ''
+        run: |
+          case "$(uname -m)" in
+            arm64) arch=arm64 ;;
+            x86_64) arch=x64 ;;
+            *) echo "Unsupported macOS runner architecture: $(uname -m)"; exit 1 ;;
+          esac
+          config="apps/desktop/release/mac-${arch}/ZLI.app/Contents/Resources/app-update.yml"
+          test -s "$config"
+          cat "$config"
       - name: Archive unpacked app and CLI bundle for E2E shards
         run: |
           set -euo pipefail
