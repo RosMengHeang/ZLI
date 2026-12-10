@@ -92,10 +92,10 @@ export function UsageSection({ projection }: { projection: RuntimeProjection | u
   return (
     <>
       <SettingsPageHeader title="Usage">
-        Tokens and cost from Claude Code, Codex, Devin, and Mistral Vibe session logs on this computer. Cost is an
-        estimate at each model's API price, not a subscription bill. ZLI keeps what it has read, so use still counts
-        after an agent deletes its old logs. Mistral Vibe keeps only a running total for each session, so each session
-        counts as one request, on the day it was last used.
+        Tokens and cost from Claude Code, Codex, Devin, Droid, and Mistral Vibe session logs on this computer. Cost is
+        an estimate at each model's API price, not a subscription bill. ZLI keeps what it has read, so use still counts
+        after an agent deletes its old logs. Droid and Mistral Vibe keep only a running total for each session, so each
+        of their sessions counts as one request, on the day it was last used.
       </SettingsPageHeader>
       <div className="usage-report-controls">
         <Segmented<UsageRange> label="Range" value={range} options={USAGE_RANGE_OPTIONS} onChange={setRange} />

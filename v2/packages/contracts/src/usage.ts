@@ -11,7 +11,7 @@ export const UsageRange = z.enum(USAGE_RANGES);
 export type UsageRange = z.infer<typeof UsageRange>;
 
 /** The agents whose session logs ZLI reads for usage. */
-export const USAGE_LOG_PROVIDERS = ["claude-code", "codex", "devin", "vibe"] as const;
+export const USAGE_LOG_PROVIDERS = ["claude-code", "codex", "devin", "droid", "vibe"] as const;
 export const UsageLogProvider = z.enum(USAGE_LOG_PROVIDERS);
 export type UsageLogProvider = z.infer<typeof UsageLogProvider>;
 

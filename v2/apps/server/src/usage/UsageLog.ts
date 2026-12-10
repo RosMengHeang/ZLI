@@ -26,6 +26,7 @@ import {
   parseClaudeLine,
   parseCodexLine,
   parseDevinTranscript,
+  parseDroidSettings,
   parseVibeSession,
   type UsageEntry,
   type UsageProvider,
@@ -33,8 +34,8 @@ import {
 
 /**
  * A folder of one agent's session logs: Claude Code's `projects`, Codex's `sessions`, Devin's `transcripts`,
- * Mistral Vibe's `logs/session/unified`. `origin` says why it is read: the agent's usual home, a saved account,
- * or a folder the person added.
+ * Droid's `sessions`, Mistral Vibe's `logs/session/unified`. `origin` says why it is read: the agent's usual home,
+ * a saved account, or a folder the person added.
  */
 export type UsageSource = { provider: UsageProvider; dir: string; origin?: UsageSourceRow["origin"] };
 
@@ -210,7 +211,7 @@ export class UsageLog {
       if (source.provider === "vibe") {
         for (const path of await listVibeSessions(source.dir)) listed.push({ path, provider: "vibe" });
       } else {
-        const ext = source.provider === "devin" ? ".json" : ".jsonl";
+        const ext = source.provider === "devin" ? ".json" : source.provider === "droid" ? ".settings.json" : ".jsonl";
         for (const path of await listLogs(source.dir, ext)) listed.push({ path, provider: source.provider });
       }
       sourceRows.push({
@@ -402,8 +403,12 @@ export class UsageLog {
       const known = this.files.get(path);
       if (known && known.size === stat.size && known.mtimeMs === stat.mtimeMs)
         return withTail(known.entries, known.tail);
-      if (provider === "devin") {
-        const entries = parseDevinTranscript(await handle.readFile({ encoding: "utf8" }));
+      if (provider === "devin" || provider === "droid") {
+        const contents = await handle.readFile({ encoding: "utf8" });
+        const entries =
+          provider === "devin"
+            ? parseDevinTranscript(contents)
+            : parseDroidSettings(contents, basename(path, ".settings.json"), stat.mtimeMs);
         this.dirty = true;
         this.files.set(path, {
           provider,
@@ -494,7 +499,7 @@ async function guardOf(handle: fs.FileHandle, offset: number): Promise<string> {
   return createHash("sha1").update(window.subarray(0, bytesRead)).digest("hex");
 }
 
-async function listLogs(root: string, extension: ".jsonl" | ".json"): Promise<string[]> {
+async function listLogs(root: string, extension: string): Promise<string[]> {
   const found: string[] = [];
   const walk = async (dir: string, depth: number) => {
     if (depth > 8) return;

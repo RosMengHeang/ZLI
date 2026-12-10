@@ -1,6 +1,6 @@
 import { isBilledModel } from "./pricing.js";
 
-export type UsageProvider = "claude-code" | "codex" | "devin" | "vibe";
+export type UsageProvider = "claude-code" | "codex" | "devin" | "droid" | "vibe";
 
 /** One billed model request read from an agent's session log. */
 export type UsageEntry = {
@@ -409,6 +409,40 @@ export function parseVibeSession(files: VibeSessionFiles): UsageEntry[] {
       reasoning: 0,
       fast: false,
       key: `vibe:${files.sessionId}`,
+    },
+  ];
+}
+
+/**
+ * A Droid session's `<id>.settings.json`, beside its `<id>.jsonl` in `sessions/<project>/` of Droid's home.
+ * Droid logs no per-request counts, only the session's running total in `tokenUsage`, so the whole session
+ * counts as one request on the day the file last changed (`at`), under the model it last used.
+ * `tokenUsage` leaves out sub-agents, which keep their own session files; `inclusiveTokenUsage` would count
+ * them twice. `inputTokens` is uncached input, and `thinkingTokens` is already inside `outputTokens`.
+ */
+export function parseDroidSettings(contents: string, sessionId: string, at: number): UsageEntry[] {
+  const settings = parse(contents);
+  const usage = record(settings?.tokenUsage);
+  const model = text(settings?.model);
+  if (!usage || !model || !isBilledModel(model) || !Number.isFinite(at)) return [];
+  const input = count(usage.inputTokens);
+  const output = count(usage.outputTokens);
+  const cacheRead = count(usage.cacheReadTokens);
+  const cacheWrite = count(usage.cacheCreationTokens);
+  if (input + output + cacheRead + cacheWrite === 0) return [];
+  return [
+    {
+      provider: "droid",
+      at,
+      model,
+      input,
+      output,
+      cacheRead,
+      cacheWrite,
+      cacheWrite1h: 0,
+      reasoning: Math.min(count(usage.thinkingTokens), output),
+      fast: /-fast$/iu.test(model),
+      key: `droid:${sessionId}`,
     },
   ];
 }
