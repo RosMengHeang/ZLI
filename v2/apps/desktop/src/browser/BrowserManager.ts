@@ -26,7 +26,7 @@ import type {
   BrowserSnapshot,
   CdpClientLike,
 } from "./BrowserAutomation.js";
-import { BrowserSessionManager, type BrowserSessionModule } from "./BrowserSession.js";
+import { type BrowserSessionLike, BrowserSessionManager, type BrowserSessionModule } from "./BrowserSession.js";
 import type { DesignInspection, DesignMode } from "./DesignMode.js";
 import type { DesignMark, DesignPickResult, DesignRect, DesignStroke } from "./DesignPicker.js";
 
@@ -41,6 +41,7 @@ export type BrowserWebContentsLike = {
   reload(): void;
   reloadIgnoringCache(): void;
   stop(): void;
+  isLoading?(): boolean;
   setWindowOpenHandler?(handler: (details: { url: string }) => { action: "deny" }): void;
   on(event: string, listener: (...args: unknown[]) => void): void;
   isDestroyed(): boolean;
@@ -97,6 +98,8 @@ type ManagedTab = {
   recoveryAttempted?: boolean;
   /** The site the tab's icon came from, so a page on another site never shows it. */
   faviconOrigin?: string | undefined;
+  /** Set by Stop, so a load the person cancelled is not started again. */
+  stopped?: boolean;
 };
 
 const DEFAULT_BOUNDS: BrowserBoundsValue = { x: 0, y: 0, width: 1024, height: 720 };
@@ -112,6 +115,9 @@ export class BrowserManager {
   readonly #onProjection: BrowserManagerOptions["onProjection"];
   readonly #onClose: BrowserManagerOptions["onClose"];
   readonly #zoomFactor: () => number;
+  /** Pages that started a download. A download ends its navigation as aborted, and must not be fetched twice. */
+  readonly #downloading = new WeakSet<object>();
+  readonly #watchedSessions = new WeakSet<object>();
   #hidden = false;
   #lastSurface: BrowserBoundsValue | undefined;
 
@@ -142,6 +148,7 @@ export class BrowserManager {
     const browserSession = this.#sessionModule
       ? this.#sessionManager.getSession(this.#sessionModule, parsed.worktreeId, parsed.profileId)
       : undefined;
+    if (browserSession) this.#watchDownloads(browserSession);
     const view = this.factory.create({ partition, ...(browserSession ? { session: browserSession } : {}) });
     const bounds = parsed.bounds ?? this.#lastSurface ?? this.#defaultBounds;
     let attached = false;
@@ -257,6 +264,7 @@ export class BrowserManager {
     const parsed = BrowserNavigateInput.parse(input);
     assertBrowserUrl(parsed.url);
     const tab = this.#require(parsed.browserTabId);
+    tab.stopped = false;
     this.#replace(parsed.browserTabId, { url: parsed.url, status: "loading", loadError: undefined });
     await this.#load(parsed.browserTabId, tab, parsed.url);
     return tab.projection;
@@ -281,7 +289,9 @@ export class BrowserManager {
     else contents.reload();
   }
   stop(browserTabId: string): void {
-    this.#require(browserTabId).view.webContents.stop();
+    const tab = this.#require(browserTabId);
+    tab.stopped = true;
+    tab.view.webContents.stop();
   }
   /** The sites that keep sign-ins in a worktree's browser profile. */
   async sites(worktreeId: string, profileId: string): Promise<{ site: string; cookies: number }[]> {
@@ -466,6 +476,7 @@ export class BrowserManager {
       const browserSession = this.#sessionModule
         ? this.#sessionManager.getSession(this.#sessionModule, worktreeId, profileId)
         : undefined;
+      if (browserSession) this.#watchDownloads(browserSession);
       const replacement = this.factory.create({ partition, ...(browserSession ? { session: browserSession } : {}) });
       this.#place(
         replacement,
@@ -480,6 +491,7 @@ export class BrowserManager {
       tab.automation = automation?.automation;
       tab.designMode = automation?.designMode;
       tab.emulatedScale = undefined;
+      tab.stopped = false;
       previousView.webContents.destroy?.();
       this.#installObservers(browserTabId, tab);
       this.#replace(browserTabId, { status: "loading", loadError: undefined });
@@ -504,16 +516,43 @@ export class BrowserManager {
     clearTimeout(timer);
   }
 
-  async #load(browserTabId: string, tab: ManagedTab, url: string): Promise<void> {
+  async #load(browserTabId: string, tab: ManagedTab, url: string, retried = false): Promise<void> {
+    const contents = tab.view.webContents;
     try {
-      await tab.view.webContents.loadURL(url);
+      await contents.loadURL(url);
     } catch (cause) {
-      if (this.#tabs.get(browserTabId) !== tab || isAbortedLoad(cause)) return;
+      if (this.#tabs.get(browserTabId) !== tab || tab.view.webContents !== contents) return;
+      if (isAbortedLoad(cause)) {
+        // Usually a newer navigation took over. When nothing did and the tab is still blank, it would
+        // otherwise sit on "loading" with no page and no error, so it gets one more try.
+        if (!this.#abortLeftTabBlank(tab, contents)) return;
+        if (!retried) return this.#load(browserTabId, tab, url, true);
+        this.#replace(browserTabId, {
+          status: "crashed",
+          loadError: describeLoadFailure("the page stopped loading before it opened", url),
+        });
+        return;
+      }
       this.#replace(browserTabId, {
         status: "crashed",
         loadError: describeLoadFailure(cause instanceof Error ? cause.message : undefined, url),
       });
     }
+  }
+
+  #abortLeftTabBlank(tab: ManagedTab, contents: BrowserWebContentsLike): boolean {
+    if (tab.stopped || contents.isDestroyed() || this.#downloading.has(contents) || contents.isLoading?.())
+      return false;
+    const current = contents.getURL();
+    return current === "" || current === "about:blank";
+  }
+
+  #watchDownloads(browserSession: BrowserSessionLike): void {
+    if (!browserSession.on || this.#watchedSessions.has(browserSession)) return;
+    this.#watchedSessions.add(browserSession);
+    browserSession.on("will-download", (_event, _item, contents) => {
+      if (typeof contents === "object" && contents !== null) this.#downloading.add(contents);
+    });
   }
 
   async #layout(tab: ManagedTab): Promise<void> {

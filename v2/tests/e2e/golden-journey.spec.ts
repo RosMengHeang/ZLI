@@ -9,6 +9,7 @@ import {
   closeDesktop,
   createGitFixture,
   type DesktopFixture,
+  expectBrowserPage,
   freePort,
   git,
   launchDesktop,
@@ -100,7 +101,7 @@ test("completes the workspace, provider, browser, review, and restoration journe
     await togglePanel(page, "Browser");
     await page.getByRole("textbox", { name: "Browser URL" }).fill(`http://127.0.0.1:${browserPort}`);
     await page.getByRole("button", { name: "Open", exact: true }).click();
-    await expect(page.getByRole("heading", { name: "ZLI fixture" })).toBeVisible({ timeout: 20_000 });
+    await expectBrowserPage(fixture.app, page, "ZLI fixture");
 
     const browserTabId = await page.evaluate(async () => {
       const projection = await window.zli?.runtime.getProjection();

@@ -497,6 +497,35 @@ export async function togglePanel(page: Page, name: string): Promise<void> {
 }
 
 /**
+ * Waits for the Browser panel's page to load, which the pane's heading shows as the page title. The page is a native
+ * view outside the renderer's DOM, so when it does not load the failure says what the main process knows about it.
+ */
+export async function expectBrowserPage(app: ElectronApplication, page: Page, title: string): Promise<void> {
+  try {
+    await expect(page.getByRole("heading", { name: title })).toBeVisible({ timeout: 20_000 });
+  } catch (error) {
+    const pages = await app
+      .evaluate(({ webContents }) =>
+        webContents.getAllWebContents().map((contents) => ({
+          type: contents.getType(),
+          url: contents.getURL(),
+          title: contents.getTitle(),
+          loading: contents.isLoading(),
+          waitingForResponse: contents.isWaitingForResponse(),
+          crashed: contents.isCrashed(),
+        })),
+      )
+      .catch((cause: unknown) => String(cause));
+    const tabs = await page
+      .evaluate(async () => (await window.zli?.runtime.getProjection())?.browserTabs)
+      .catch((cause: unknown) => String(cause));
+    const state = JSON.stringify({ pages, tabs }, null, 2);
+    await writeFile(test.info().outputPath("browser-state.json"), state).catch(() => undefined);
+    throw new Error(`${error instanceof Error ? error.message : String(error)}\n\nBrowser state:\n${state}`);
+  }
+}
+
+/**
  * Makes sure the terminal drawer has a running shell. Opening the drawer starts one by itself; Start terminal
  * shows only when it did not.
  */
