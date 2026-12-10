@@ -99,10 +99,10 @@ export function Topbar({
     const element = bar.current;
     const shell = element?.closest<HTMLElement>(".app-shell");
     if (!element || !shell || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() =>
-      shell.style.setProperty("--zli-topbar-width", `${element.offsetWidth}px`),
-    );
-    observer.observe(element);
+    const sync = () => shell.style.setProperty("--zli-topbar-width", `${element.offsetWidth}px`);
+    sync();
+    const observer = new ResizeObserver(sync);
+    observer.observe(element, { box: "border-box" });
     return () => observer.disconnect();
   }, []);
 
