@@ -15,6 +15,7 @@ export type Route =
   | { name: "buddyProfile"; buddyId: string }
   | { name: "buddyNew" }
   | { name: "group"; groupId: string }
+  | { name: "groupSettings"; groupId: string }
   | { name: "groupNew" }
   | { name: "pulls" }
   | { name: "pull"; worktreeId: string }

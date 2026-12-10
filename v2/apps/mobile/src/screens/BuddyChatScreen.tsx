@@ -14,7 +14,7 @@ import { newId } from "../platform.js";
 import { radius, space, TAP, type, useChatText, usePalette } from "../theme.js";
 import { PasteImageButton, PhotoStrip, useClipboardImage, usePhotoDrafts } from "../ui/AttachPhotos.js";
 import { BuddyFace, moodFor } from "../ui/BuddyFace.js";
-import { EmptyState, Header, IconButton, Notice, ShimmerText, Tappable } from "../ui/components.js";
+import { Button, EmptyState, Header, IconButton, Notice, ShimmerText, Tappable } from "../ui/components.js";
 import { Icon } from "../ui/Icon.js";
 import { Markdown } from "../ui/Markdown.js";
 import { ConnectionBanner } from "./ConnectionBanner.js";
@@ -151,6 +151,75 @@ export function BuddyChatScreen({ buddyId }: { buddyId: string }) {
           }
         />
       )}
+      {(() => {
+        const waitingTasks = (snapshot.projection?.tasks ?? []).filter(
+          (task) => task.buddyId === buddy.buddyId && task.status === "needs_you",
+        );
+        const task = waitingTasks[0];
+        if (!task) return null;
+        const question = task.questions.find((entry) => !entry.answer);
+        const answerQuestion = async (answer: string) => {
+          if (!question) return;
+          const outcome = await sendCommand(
+            link,
+            { type: "task.question.answer", taskId: task.taskId, questionId: question.questionId, answer },
+            "The answer did not reach the desktop.",
+          );
+          if (!outcome.ok) setError(outcome.error);
+        };
+        return (
+          <View style={[local.dock, { paddingBottom: 0 }]}>
+            <View
+              style={[
+                local.composer,
+                {
+                  backgroundColor: palette.tones.amber.soft,
+                  borderColor: palette.border,
+                  padding: space.md,
+                  gap: space.sm,
+                },
+              ]}
+            >
+              <Text style={[type.meta, { color: palette.tones.amber.ink, fontWeight: "600" }]}>
+                Needs you · {task.goal.slice(0, 60)}
+              </Text>
+              <Text style={[type.body, { color: palette.text }]}>
+                {question ? question.text : (task.needs?.text ?? "Waiting for your input.")}
+              </Text>
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>
+                {question?.options?.map((option) => (
+                  <Button
+                    key={option}
+                    label={option}
+                    variant="secondary"
+                    disabled={!online}
+                    onPress={() => void answerQuestion(option)}
+                  />
+                ))}
+                {question && draft.trim() ? (
+                  <Button
+                    label="Send typed reply as answer"
+                    variant="primary"
+                    disabled={!online}
+                    onPress={() => {
+                      const reply = draft.trim();
+                      setDraft("");
+                      void answerQuestion(reply);
+                    }}
+                  />
+                ) : null}
+                {task.threadId ? (
+                  <Button
+                    label="Open job chat"
+                    variant="secondary"
+                    onPress={() => navigation.push({ name: "agent", threadId: task.threadId as string })}
+                  />
+                ) : null}
+              </View>
+            </View>
+          </View>
+        );
+      })()}
       <View style={[local.dock, { paddingBottom: insets.bottom + space.sm }]}>
         {error ? <Notice tone="error" message={error} /> : null}
         {clipboardImage && drafts.room > 0 ? (
@@ -183,6 +252,7 @@ export function BuddyChatScreen({ buddyId }: { buddyId: string }) {
               selectionColor={palette.accent}
               cursorColor={palette.accent}
               multiline
+              maxLength={4_000}
               style={[local.input, chatText, { color: palette.text }]}
             />
             <IconButton

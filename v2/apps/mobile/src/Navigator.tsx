@@ -8,17 +8,18 @@ import { AgentScreen } from "./screens/AgentScreen.js";
 import { BuddiesScreen } from "./screens/BuddiesScreen.js";
 import { BuddyChatScreen } from "./screens/BuddyChatScreen.js";
 import { BuddyProfileScreen } from "./screens/BuddyProfileScreen.js";
-import { GroupChatScreen } from "./screens/GroupChatScreen.js";
-import { NewBuddyScreen } from "./screens/NewBuddyScreen.js";
-import { NewGroupScreen } from "./screens/NewGroupScreen.js";
 import { ChangesScreen } from "./screens/ChangesScreen.js";
 import { DiffScreen } from "./screens/DiffScreen.js";
+import { GroupChatScreen } from "./screens/GroupChatScreen.js";
+import { GroupSettingsScreen } from "./screens/GroupSettingsScreen.js";
 import { HomeScreen } from "./screens/HomeScreen.js";
-import { PullRequestsScreen } from "./screens/PullRequestsScreen.js";
+import { NewBuddyScreen } from "./screens/NewBuddyScreen.js";
+import { NewChatScreen } from "./screens/NewChatScreen.js";
+import { NewGroupScreen } from "./screens/NewGroupScreen.js";
 import { PullRequestScreen } from "./screens/PullRequestScreen.js";
+import { PullRequestsScreen } from "./screens/PullRequestsScreen.js";
 import { SettingsPageScreen } from "./screens/SettingsPages.js";
 import { SettingsScreen } from "./screens/SettingsScreen.js";
-import { NewChatScreen } from "./screens/NewChatScreen.js";
 import { TabLayout } from "./screens/TabBar.js";
 import { TerminalScreen } from "./screens/TerminalScreen.js";
 import { UsageScreen } from "./screens/UsageScreen.js";
@@ -145,6 +146,8 @@ function Screen({ route, onForget }: { route: Route; onForget: () => Promise<voi
       return <NewBuddyScreen />;
     case "group":
       return <GroupChatScreen key={route.groupId} groupId={route.groupId} />;
+    case "groupSettings":
+      return <GroupSettingsScreen key={route.groupId} groupId={route.groupId} />;
     case "groupNew":
       return <NewGroupScreen />;
     case "pulls":

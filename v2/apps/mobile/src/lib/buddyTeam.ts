@@ -7,10 +7,15 @@ import {
   type BuddyLook,
   type BuddyProjection,
   type BuddyQuality,
+  type GoalProjection,
+  isOpenTask,
   type PermissionMode,
   type RuntimeProjection,
   type TaskProjection,
+  taskGroup,
 } from "@zli-v2/contracts";
+
+import type { Tone } from "./views.js";
 
 /** How much a buddy may do on its own, in the desktop's words. */
 export const BUDDY_ACCESS: readonly { value: PermissionMode; label: string; description: string }[] = [
@@ -190,9 +195,74 @@ export function groupWaiting(
   members: readonly BuddyProjection[],
 ): BuddyProjection[] {
   const messages = projection.buddyMessages ?? [];
+  const groupTeams = new Set(
+    messages
+      .filter((message) => message.role === "you" && message.group === group.groupId && message.team)
+      .map((message) => message.team as string),
+  );
   return members.filter((buddy) => {
-    const own = messages.filter((message) => message.buddyId === buddy.buddyId);
-    const lastAnswer = own.findLastIndex((message) => message.role === "buddy" && !message.progress);
-    return own.slice(lastAnswer + 1).some((message) => message.role === "you" && message.group === group.groupId);
+    const own = messages.filter(
+      (message) =>
+        message.buddyId === buddy.buddyId &&
+        ((message.role === "you" && message.group === group.groupId) ||
+          (message.role === "buddy" &&
+            !message.progress &&
+            message.team !== undefined &&
+            groupTeams.has(message.team))),
+    );
+    const lastAnswer = own.findLastIndex((message) => message.role === "buddy");
+    return own.slice(lastAnswer + 1).some((message) => message.role === "you");
   });
 }
+
+/** What one group member is on right now, for the row of members over the group chat. */
+export function memberNow(projection: RuntimeProjection, buddy: BuddyProjection): { line: string; tone: Tone } {
+  const own = (projection.tasks ?? []).filter((task) => task.buddyId === buddy.buddyId);
+  const latest = (...states: TaskProjection["status"][]) => own.filter((task) => states.includes(task.status)).at(-1);
+  const goal = (task: TaskProjection) => task.goal.split("\n")[0] ?? "";
+  const waiting = latest("needs_you");
+  if (waiting) return { line: goal(waiting), tone: "amber" };
+  const busy = latest("working", "preparing");
+  if (busy) return { line: goal(busy), tone: "blue" };
+  const chatting = projection.threads.some(
+    (thread) => thread.threadId === buddy.chatThreadId && (thread.status === "working" || thread.status === "starting"),
+  );
+  if (chatting) return { line: "Answering in chat", tone: "blue" };
+  const next = latest("queued");
+  if (next) return { line: `Next: ${goal(next)}`, tone: "neutral" };
+  return { line: "Free", tone: "green" };
+}
+
+/** The group's work still running: its live goals, and its open jobs that no goal owns. Stop all stops these. */
+export function groupWork(
+  projection: RuntimeProjection,
+  groupId: string,
+): { goals: GoalProjection[]; tasks: TaskProjection[] } {
+  return {
+    goals: (projection.goals ?? []).filter(
+      (goal) => goal.groupId === groupId && (goal.status === "working" || goal.status === "needs_you"),
+    ),
+    tasks: (projection.tasks ?? []).filter(
+      (task) => isOpenTask(task) && !task.origin.goalId && taskGroup(projection, task)?.groupId === groupId,
+    ),
+  };
+}
+
+/** Standup times offered, as cron lines in the desktop's local time. */
+export const GROUP_STANDUPS: readonly { value: string; label: string }[] = [
+  { value: "0 9 * * 1-5", label: "Weekdays at 9:00" },
+  { value: "0 10 * * 1-5", label: "Weekdays at 10:00" },
+  { value: "0 17 * * 1-5", label: "Weekdays at 17:00" },
+  { value: "0 9 * * *", label: "Every day at 9:00" },
+];
+
+/** How many times another member checks a job before it reaches the person. */
+export const GROUP_REVIEWS: readonly { value: number; label: string; description?: string }[] = [
+  { value: 0, label: "Off", description: "Work comes straight to you" },
+  { value: 1, label: "1 round", description: "Another member checks it once" },
+  { value: 2, label: "2 rounds" },
+  { value: 3, label: "3 rounds" },
+];
+
+/** Weekly limits offered, in US dollars. 0 is no limit. */
+export const GROUP_BUDGETS: readonly number[] = [0, 5, 10, 25, 50, 100];

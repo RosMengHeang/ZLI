@@ -1,4 +1,4 @@
-import type { BuddyProjection } from "@zli-v2/contracts";
+import type { BuddyProjection, RuntimeProjection } from "@zli-v2/contracts";
 import { useMemo, useState } from "react";
 import { Alert, FlatList, KeyboardAvoidingView, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -7,16 +7,17 @@ import { useLink, useLinkSnapshot } from "../LinkContext.js";
 import { fileName, splitAttachedFiles } from "../lib/attachedFiles.js";
 import { attachmentUploads } from "../lib/attachments.js";
 import { listTime } from "../lib/buddies.js";
-import { type GroupChatLine, groupChatLines, groupRows, groupWaiting } from "../lib/buddyTeam.js";
+import { type GroupChatLine, groupChatLines, groupRows, groupWaiting, memberNow } from "../lib/buddyTeam.js";
 import { sendCommand } from "../lib/launch.js";
 import { useNavigation } from "../navigation.js";
 import { newId } from "../platform.js";
 import { radius, space, TAP, type, useChatText, usePalette } from "../theme.js";
 import { PasteImageButton, PhotoStrip, useClipboardImage, usePhotoDrafts } from "../ui/AttachPhotos.js";
-import { BuddyFace } from "../ui/BuddyFace.js";
+import { BuddyFace, moodFor } from "../ui/BuddyFace.js";
 import { EmptyState, Header, IconButton, Notice, Sheet, SheetOption, ShimmerText, Tappable } from "../ui/components.js";
 import { Icon } from "../ui/Icon.js";
 import { Markdown } from "../ui/Markdown.js";
+import { ConnectionBanner } from "./ConnectionBanner.js";
 
 /** What a message with only photos says, as a buddy chat words it. */
 const PHOTOS_ONLY = "Look at these photos.";
@@ -63,7 +64,8 @@ export function GroupChatScreen({ groupId }: { groupId: string }) {
   const lead = members.find((buddy) => buddy.buddyId === group.leadId) ?? members[0];
   const waiting = groupWaiting(projection, group, members);
   const hasPhotos = drafts.photos.length > 0;
-  const canSend = online && (draft.trim().length > 0 || hasPhotos) && !sending && !drafts.attaching;
+  const paused = group.paused === true;
+  const canSend = online && !paused && (draft.trim().length > 0 || hasPhotos) && !sending && !drafts.attaching;
 
   const send = async () => {
     const text = draft.trim() || (hasPhotos ? PHOTOS_ONLY : "");
@@ -120,7 +122,7 @@ export function GroupChatScreen({ groupId }: { groupId: string }) {
           focusRadius={radius.md}
           style={({ pressed }) => [local.tag, pressed ? { opacity: 0.7 } : null]}
         >
-          <FaceRow members={members.slice(0, 4)} />
+          <FaceRow members={members.slice(0, 3)} />
           <View style={[local.chip, { backgroundColor: palette.surface, borderColor: palette.border }]}>
             <Text style={[local.tagName, { color: palette.text }]} numberOfLines={1}>
               {group.name}
@@ -131,11 +133,17 @@ export function GroupChatScreen({ groupId }: { groupId: string }) {
         </Tappable>
         <IconButton icon="more" label={`More for ${group.name}`} variant="plain" onPress={() => setMenu(true)} />
       </View>
+      <ConnectionBanner />
+      <Pulse
+        projection={projection}
+        members={members}
+        onOpen={(buddyId) => navigation.push({ name: "buddy", buddyId })}
+      />
       {lines.length === 0 ? (
         <ScrollView contentContainerStyle={local.empty} keyboardShouldPersistTaps="handled">
           <Text style={[local.emptyText, { color: palette.muted }]}>
             {lead
-              ? `Write to the group. ${lead.name} leads and answers when you name nobody; @Name reaches one buddy.`
+              ? `Write to the group. ${lead.name} leads and answers when you name nobody; @Name reaches one buddy, @all reaches everyone.`
               : "Write to the group."}
           </Text>
         </ScrollView>
@@ -164,6 +172,12 @@ export function GroupChatScreen({ groupId }: { groupId: string }) {
       )}
       <View style={[local.dock, { paddingBottom: insets.bottom + space.sm }]}>
         {error ? <Notice tone="error" message={error} /> : null}
+        {paused ? (
+          <Notice
+            tone="warning"
+            message="The group is paused. Resume it in its settings to send messages and start work."
+          />
+        ) : null}
         {clipboardImage && drafts.room > 0 ? (
           <PasteImageButton onPress={drafts.paste} disabled={!online || drafts.attaching} />
         ) : null}
@@ -189,17 +203,21 @@ export function GroupChatScreen({ groupId }: { groupId: string }) {
               onChangeText={setDraft}
               onFocus={() => setFocused(true)}
               onBlur={() => setFocused(false)}
+              editable={!paused}
               placeholder={
-                hasPhotos
-                  ? "Say what to do with the photos"
-                  : lead
-                    ? `Message ${group.name}, or @${lead.name}`
-                    : `Message ${group.name}`
+                paused
+                  ? `${group.name} is paused`
+                  : hasPhotos
+                    ? "Say what to do with the photos"
+                    : members.length > 1
+                      ? `Message ${group.name}, @ a member, or @all`
+                      : `Message ${group.name}`
               }
               placeholderTextColor={palette.dim}
               selectionColor={palette.accent}
               cursorColor={palette.accent}
               multiline
+              maxLength={4_000}
               style={[local.input, chatText, { color: palette.text }]}
             />
             <IconButton
@@ -227,6 +245,15 @@ export function GroupChatScreen({ groupId }: { groupId: string }) {
           />
         ))}
         <SheetOption
+          icon="settings"
+          label="Group settings"
+          description="Notes, reviews, standup, budget, pause"
+          onPress={() => {
+            setMenu(false);
+            navigation.push({ name: "groupSettings", groupId });
+          }}
+        />
+        <SheetOption
           icon="trash"
           label="Remove group"
           tone="danger"
@@ -241,22 +268,65 @@ export function GroupChatScreen({ groupId }: { groupId: string }) {
   );
 }
 
-/** The members side by side in the middle of the top, each body with its name under it. */
+/** The members stacked top to bottom in the middle of the top, each body tucked half under the one above. */
 function FaceRow({ members }: { members: readonly BuddyProjection[] }) {
-  const palette = usePalette();
   return (
     <View style={local.faces}>
-      {members.map((buddy) => (
-        <View key={buddy.buddyId} style={local.face}>
-          <BuddyFace buddy={buddy} size={40} body />
-          <Text style={[local.faceName, { color: palette.muted }]} numberOfLines={1}>
-            {buddy.name}
-          </Text>
+      {members.map((buddy, index) => (
+        <View key={buddy.buddyId} style={[index > 0 ? local.faceTucked : null, { zIndex: members.length - index }]}>
+          <BuddyFace buddy={buddy} size={FACE} body />
         </View>
       ))}
     </View>
   );
 }
+
+/** One line per member under the top: who is on what right now. A tap opens that member's chat. */
+function Pulse({
+  projection,
+  members,
+  onOpen,
+}: {
+  projection: RuntimeProjection;
+  members: readonly BuddyProjection[];
+  onOpen: (buddyId: string) => void;
+}) {
+  const palette = usePalette();
+  if (members.length === 0) return null;
+  return (
+    <View style={[local.pulse, { borderColor: palette.border }]}>
+      {members.map((buddy) => {
+        const now = memberNow(projection, buddy);
+        const ink = now.tone === "amber" ? palette.tones.amber.ink : now.tone === "green" ? palette.dim : palette.muted;
+        return (
+          <Tappable
+            key={buddy.buddyId}
+            accessibilityRole="button"
+            accessibilityLabel={`${buddy.name}: ${now.line}`}
+            onPress={() => onOpen(buddy.buddyId)}
+            focusRadius={radius.md}
+            style={({ pressed }) => [local.pulseRow, pressed ? { opacity: 0.6 } : null]}
+          >
+            <BuddyFace buddy={buddy} size={18} body mood={moodFor(now.tone)} />
+            <Text style={[local.pulseName, { color: palette.text }]} numberOfLines={1}>
+              {buddy.name}
+            </Text>
+            {now.tone === "blue" ? (
+              <ShimmerText text={now.line} style={[local.pulseLine, { color: ink }]} />
+            ) : (
+              <Text style={[local.pulseLine, { color: ink }]} numberOfLines={1}>
+                {now.line}
+              </Text>
+            )}
+          </Tappable>
+        );
+      })}
+    </View>
+  );
+}
+
+/** How big each member's body is in the top. */
+const FACE = 44;
 
 /** Lines further apart than this get their time above them. */
 const TIME_GAP = 15 * 60_000;
@@ -323,9 +393,8 @@ const local = StyleSheet.create({
   screen: { flex: 1 },
   top: { flexDirection: "row", alignItems: "flex-start", paddingHorizontal: space.xs, paddingBottom: space.sm },
   tag: { flex: 1, alignItems: "center", gap: space.xs + 2 },
-  faces: { flexDirection: "row", justifyContent: "center", gap: space.md },
-  face: { alignItems: "center", gap: 2, maxWidth: 64 },
-  faceName: { ...type.caption, fontWeight: "500" },
+  faces: { alignItems: "center" },
+  faceTucked: { marginTop: -FACE / 2 },
   chip: {
     flexDirection: "row",
     alignItems: "center",
@@ -363,6 +432,15 @@ const local = StyleSheet.create({
   sayName: { ...type.footnote, fontWeight: "600" },
   sayTitle: { ...type.caption },
   quiet: { ...type.footnote },
+  pulse: {
+    marginHorizontal: space.lg,
+    paddingVertical: space.xs,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  pulseRow: { flexDirection: "row", alignItems: "center", gap: space.sm, paddingVertical: 3 },
+  pulseName: { ...type.footnote, fontWeight: "600", maxWidth: 96 },
+  pulseLine: { ...type.footnote, flex: 1 },
   typing: { flexDirection: "row", alignItems: "center", gap: space.xs + 2 },
   typingText: { ...type.footnote },
   empty: { flexGrow: 1, alignItems: "center", justifyContent: "center", padding: space.xl },
