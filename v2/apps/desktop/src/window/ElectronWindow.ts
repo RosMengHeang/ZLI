@@ -122,7 +122,11 @@ export function fitTitleBar(
 }
 
 /** Keeps a window that shows the app on the app's own pages: no new windows, and no navigation away. */
-export function applyNavigationPolicy(window: BrowserWindowLike, appOrigin: string): void {
+export function applyNavigationPolicy(
+  window: BrowserWindowLike,
+  appOrigin: string,
+  onRendererCrash?: () => void,
+): void {
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   window.webContents.on("will-navigate", (event, url) => {
     if (!isAllowedMainNavigation(url, appOrigin)) event.preventDefault();
@@ -137,7 +141,10 @@ export function applyNavigationPolicy(window: BrowserWindowLike, appOrigin: stri
     const now = Date.now();
     if (now - lastCrashAt > 30_000) crashReloads = 0;
     lastCrashAt = now;
-    if (crashReloads >= 2) return;
+    if (crashReloads >= 2) {
+      onRendererCrash?.();
+      return;
+    }
     crashReloads += 1;
     window.webContents.reload();
   });
@@ -183,6 +190,7 @@ export function createMainWindow(
   platform: NodeJS.Platform = process.platform,
   icon?: string,
   chrome: WindowChrome = DEFAULT_CHROME,
+  onRendererCrash?: () => void,
 ): BrowserWindowLike {
   const window = new BrowserWindow({
     title: "ZLI",
@@ -196,6 +204,6 @@ export function createMainWindow(
     ...titleBarOptions(platform, TITLE_BAR_HEIGHT, chrome),
     webPreferences: secureWebPreferences(preloadPath),
   });
-  applyNavigationPolicy(window, appOrigin);
+  applyNavigationPolicy(window, appOrigin, onRendererCrash);
   return window;
 }

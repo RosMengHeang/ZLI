@@ -48,6 +48,7 @@ import {
   isAgentControlAction,
 } from "./agents/AgentControlActions.js";
 import { ReachRequests } from "./agents/ReachRequests.js";
+import { CrashReporter } from "./app/CrashReporter.js";
 import { busyAgentCount, QuitController, quitWarning } from "./app/QuitController.js";
 import { claimSingleInstance } from "./app/SingleInstance.js";
 import { BrowserAutomation } from "./browser/BrowserAutomation.js";
@@ -262,6 +263,26 @@ async function main(): Promise<void> {
       packaged: app.isPackaged,
     },
   });
+  const crashReporter = new CrashReporter({
+    showMessageBox: (options) =>
+      mainWindow && !mainWindow.isDestroyed()
+        ? dialog.showMessageBox(mainWindow, options)
+        : dialog.showMessageBox(options),
+    openExternal: openExternalUrl,
+    getVersion: () => app.getVersion(),
+    platform: `${process.platform}-${process.arch}`,
+    log: (level, message) => desktopDiagnostics.record(level, message, { component: "crash-reporter" }),
+    isTest: process.env.ZLI_TEST_PROVIDER === "mock",
+  });
+  process.on("uncaughtException", (error) => {
+    console.error("Uncaught exception in ZLI main process", error);
+    void crashReporter.report({ source: "Main process", error });
+  });
+  process.on("unhandledRejection", (reason) => {
+    console.error("Unhandled promise rejection in ZLI main process", reason);
+    const detail = reason instanceof Error ? reason.message : String(reason);
+    desktopDiagnostics.record("error", `Unhandled promise rejection: ${detail}`, { component: "crash-reporter" });
+  });
   chromePath = process.env.ZLI_DATABASE_PATH
     ? `${databasePath}.window-chrome.json`
     : join(app.getPath("userData"), "window-chrome.json");
@@ -277,6 +298,15 @@ async function main(): Promise<void> {
     process.platform,
     appIcon("icon-square.png"),
     readWindowChrome(chromePath),
+    () => {
+      void crashReporter.report({
+        source: "Renderer crash",
+        error: new Error("The ZLI window crashed repeatedly and could not reload automatically."),
+        onReload: () => {
+          if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.reload();
+        },
+      });
+    },
   );
   const electronWindow = window as unknown as BrowserWindow;
   mainWindow = electronWindow;
@@ -471,11 +501,12 @@ async function main(): Promise<void> {
   void bootBackend.catch((error: unknown) => {
     if (quitController.exiting) return;
     console.error("ZLI runtime failed to start", error);
-    const detail = error instanceof Error ? error.message : String(error);
-    if (process.env.ZLI_TEST_PROVIDER !== "mock") {
-      dialog.showErrorBox("ZLI could not start", detail);
-    }
-    app.quit();
+    void crashReporter.report({
+      source: "Startup",
+      error,
+      fatal: true,
+      onQuit: () => app.quit(),
+    });
   });
 
   // Register lightweight window-bound IPC services in parallel before loading the renderer so every

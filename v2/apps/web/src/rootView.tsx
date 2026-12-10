@@ -1,6 +1,7 @@
 import { lazy, type ReactElement, Suspense } from "react";
 
 import { getBridge, type ZliBridge } from "./runtime/bridge.js";
+import { CrashReportDialog } from "./ui/CrashReportDialog.js";
 import { ErrorBoundary } from "./ui/ErrorBoundary.js";
 import { TooltipLayer } from "./ui/Tooltip.js";
 
@@ -23,6 +24,7 @@ export function rootView(search: string, bridge: ZliBridge | undefined = getBrid
           <LazyMobileDeviceWindow mobile={bridge?.mobile} deviceId={deviceId} />
           <TooltipLayer />
         </Suspense>
+        <CrashReportDialog />
       </ErrorBoundary>
     );
   return (
@@ -30,6 +32,8 @@ export function rootView(search: string, bridge: ZliBridge | undefined = getBrid
       <Suspense fallback={null}>
         <LazyAppShell />
       </Suspense>
+      {/* Outside Suspense so errors are caught while the lazy shell is still loading. */}
+      <CrashReportDialog />
     </ErrorBoundary>
   );
 }
