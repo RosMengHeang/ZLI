@@ -357,7 +357,7 @@ function demoLimits() {
 }
 
 function demoUsage(range: string) {
-  const length = range === "7d" ? 7 : 30;
+  const length = range === "24h" ? 1 : range === "7d" ? 7 : range === "90d" ? 90 : 30;
   const today = new Date();
   const days = Array.from({ length }, (_, index) => {
     const date = new Date(today.getTime() - (length - 1 - index) * 86_400_000).toISOString().slice(0, 10);
@@ -388,13 +388,18 @@ function demoUsage(range: string) {
     costUsd,
     unpricedTokens: 0,
     requests,
+    premiumUsd: 0,
+    cacheSavingsUsd: costUsd * 2.4,
+    reportedUsd: 0,
   });
   const claudeCost = claudeTokens * 0.0000042;
   const codexCost = codexTokens * 0.0000031;
   return {
     range,
     timeZone: "UTC",
+    resolution: "day",
     from: days[0]?.date,
+    historyFrom: days[0]?.date,
     to: days.at(-1)?.date ?? "",
     days,
     providers: [
@@ -406,18 +411,32 @@ function demoUsage(range: string) {
         provider: "claude-code",
         model: "claude-opus-5-5",
         priced: true,
+        customPrice: false,
+        mappedFrom: [],
         ...spend(claudeTokens * 0.7, claudeCost * 0.8, 1_100),
       },
       {
         provider: "claude-code",
         model: "claude-sonnet-5-5",
         priced: true,
+        customPrice: false,
+        mappedFrom: [],
         ...spend(claudeTokens * 0.3, claudeCost * 0.2, 740),
       },
-      { provider: "codex", model: "o4", priced: true, ...spend(codexTokens, codexCost, 610) },
+      {
+        provider: "codex",
+        model: "o4",
+        priced: true,
+        customPrice: false,
+        mappedFrom: [],
+        ...spend(codexTokens, codexCost, 610),
+      },
     ],
     totals: spend(claudeTokens + codexTokens, claudeCost + codexCost, 2_450),
     files: 212,
+    savedFiles: 0,
+    sources: [],
+    prices: { source: "builtin" },
     generatedAt: new Date().toISOString(),
   };
 }

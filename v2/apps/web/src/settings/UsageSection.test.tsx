@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import type { UsageReport } from "@zli-v2/contracts";
+import { DEFAULT_USAGE_SETTINGS, type UsageReport, type UsageSettings } from "@zli-v2/contracts";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -28,10 +28,14 @@ const tokens = (input: number, output: number, cacheRead = 0, cacheWrite = 0) =>
   reasoning: 0,
 });
 
+const extra = { premiumUsd: 0, cacheSavingsUsd: 0, reportedUsd: 0 };
+const modelExtra = { ...extra, customPrice: false, mappedFrom: [] };
+
 function report(overrides: Partial<UsageReport> = {}): UsageReport {
   return {
     range: "30d",
     timeZone: "UTC",
+    resolution: "day",
     from: "2026-11-20",
     to: "2026-11-21",
     days: [
@@ -47,8 +51,22 @@ function report(overrides: Partial<UsageReport> = {}): UsageReport {
       },
     ],
     providers: [
-      { provider: "claude-code", tokens: tokens(100_000, 0, 1_000_000), costUsd: 4.5, unpricedTokens: 0, requests: 12 },
-      { provider: "codex", tokens: tokens(1_000_000, 1_000), costUsd: 0, unpricedTokens: 1_001_000, requests: 3 },
+      {
+        provider: "claude-code",
+        tokens: tokens(100_000, 0, 1_000_000),
+        costUsd: 4.5,
+        unpricedTokens: 0,
+        requests: 12,
+        ...extra,
+      },
+      {
+        provider: "codex",
+        tokens: tokens(1_000_000, 1_000),
+        costUsd: 0,
+        unpricedTokens: 1_001_000,
+        requests: 3,
+        ...extra,
+      },
     ],
     models: [
       {
@@ -59,6 +77,7 @@ function report(overrides: Partial<UsageReport> = {}): UsageReport {
         unpricedTokens: 0,
         requests: 12,
         priced: true,
+        ...modelExtra,
       },
       {
         provider: "codex",
@@ -68,10 +87,20 @@ function report(overrides: Partial<UsageReport> = {}): UsageReport {
         unpricedTokens: 1_001_000,
         requests: 3,
         priced: false,
+        ...modelExtra,
       },
     ],
-    totals: { tokens: tokens(1_100_000, 1_000, 1_000_000), costUsd: 4.5, unpricedTokens: 1_001_000, requests: 15 },
+    totals: {
+      tokens: tokens(1_100_000, 1_000, 1_000_000),
+      costUsd: 4.5,
+      unpricedTokens: 1_001_000,
+      requests: 15,
+      ...extra,
+    },
     files: 4,
+    savedFiles: 0,
+    sources: [],
+    prices: { source: "builtin" },
     generatedAt: "2026-11-21T12:00:00.000Z",
     ...overrides,
   };
@@ -79,11 +108,26 @@ function report(overrides: Partial<UsageReport> = {}): UsageReport {
 
 type Reply = { accepted: true; result: unknown } | { accepted: false; error: { code: string; message: string } };
 
-async function render(reply: (command: { type: string; range: string }) => Reply | Promise<Reply>) {
-  const sent: Array<{ type: string; range: string; timeZone?: string }> = [];
-  const dispatch = vi.fn(async (request: { commandId: string; command: { type: string; range: string } }) => {
-    sent.push(request.command);
-    return { commandId: request.commandId, ...(await reply(request.command)) };
+type SentCommand = { type: string; range: string; timeZone?: string; settings?: UsageSettings };
+
+async function render(
+  reply: (command: { type: string; range: string }) => Reply | Promise<Reply>,
+  options: { settings?: UsageSettings } = {},
+) {
+  const sent: SentCommand[] = [];
+  const saved: UsageSettings[] = [];
+  let settings = options.settings ?? DEFAULT_USAGE_SETTINGS;
+  const dispatch = vi.fn(async (request: { commandId: string; command: SentCommand }) => {
+    const command = request.command;
+    if (command.type === "usage.settings.read")
+      return { commandId: request.commandId, accepted: true, result: settings };
+    if (command.type === "usage.settings.save" && command.settings) {
+      settings = command.settings;
+      saved.push(settings);
+      return { commandId: request.commandId, accepted: true, result: settings };
+    }
+    sent.push(command);
+    return { commandId: request.commandId, ...(await reply(command)) };
   });
   const bridge = {
     runtime: { getProjection: async () => undefined, onProjection: () => () => undefined, dispatch },
@@ -98,7 +142,7 @@ async function render(reply: (command: { type: string; range: string }) => Reply
       </RuntimeProvider>,
     );
   });
-  return { container, sent };
+  return { container, sent, saved };
 }
 
 const totals = (container: HTMLElement) =>
@@ -133,8 +177,77 @@ describe("Usage page", () => {
     expect(container.querySelector(".usage-chart-detail")?.textContent).toContain("Nov 21");
 
     const modelRows = [...container.querySelectorAll(".usage-report-table")][1]?.querySelectorAll("tbody tr");
-    expect([...(modelRows ?? [])].map((row) => row.lastElementChild?.textContent)).toEqual(["$4.50", "Unknown"]);
-    expect(container.textContent).toContain("Unknown means ZLI has no price for that model.");
+    expect([...(modelRows ?? [])].map((row) => row.querySelectorAll("td")[4]?.textContent)).toEqual([
+      "$4.50",
+      "Unknown",
+    ]);
+    expect(container.textContent).toContain("Unknown means no price is listed for that model.");
+    expect(container.textContent).toContain("Prices come from ZLI's own list");
+  });
+
+  it("shows the fast mode extra, cache savings, reported cost, deleted logs, and where history starts", async () => {
+    const { container } = await render(() => ({
+      accepted: true,
+      result: report({
+        range: "all",
+        historyFrom: "2026-11-20",
+        savedFiles: 3,
+        totals: {
+          tokens: tokens(1_100_000, 1_000, 1_000_000),
+          costUsd: 4.5,
+          unpricedTokens: 0,
+          requests: 15,
+          premiumUsd: 1.25,
+          cacheSavingsUsd: 9,
+          reportedUsd: 2,
+        },
+        prices: { source: "live", fetchedAt: "2026-11-21T08:00:00.000Z" },
+      }),
+    }));
+    expect(totals(container)).toMatchObject({ "Fast mode extra": "$1.25", "Saved by cache": "$9.00" });
+    expect(container.textContent).toContain("$2.00 of the cost is the figure Claude Code wrote in its own logs");
+    expect(container.textContent).toContain("Includes use from 3 log files that the agents have since deleted.");
+    expect(container.textContent).toContain("Saved history on this computer starts Nov 20.");
+    expect(container.textContent).toContain("Prices come from LiteLLM's public price list, fetched Nov 21.");
+  });
+
+  it("sets a model's price and maps one model to another from the model table", async () => {
+    const { container, saved } = await render(() => ({ accepted: true, result: report() }));
+    const setPrice = container.querySelector<HTMLButtonElement>('[aria-label="Set price for gpt-9-mystery"]');
+    await act(async () => setPrice?.click());
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+    expect(dialog?.textContent).toContain("gpt-9-mystery");
+    const inputs = [...(dialog?.querySelectorAll<HTMLInputElement>("input") ?? [])];
+    const type = async (input: HTMLInputElement | undefined, value: string) => {
+      if (!input) return;
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+        setter?.call(input, value);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    };
+    await type(inputs[0], "2");
+    await type(inputs[1], "8");
+    const saveButton = [...(dialog?.querySelectorAll("button") ?? [])].find((button) => button.textContent === "Save");
+    await act(async () => saveButton?.click());
+    expect(saved.at(-1)?.prices).toEqual({ "gpt-9-mystery": { input: 2, output: 8 } });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it("leaves an agent out and adds a folder to read", async () => {
+    const { container, saved } = await render(() => ({ accepted: true, result: report() }));
+    const codex = container.querySelector<HTMLInputElement>('[aria-label="Count Codex"]');
+    await act(async () => codex?.click());
+    expect(saved.at(-1)?.excludedProviders).toEqual(["codex"]);
+    const folder = container.querySelector<HTMLInputElement>('input[placeholder="Folder path"]');
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(folder, "~/work-claude/projects");
+      folder?.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const add = [...container.querySelectorAll("button")].find((button) => button.textContent === "Add");
+    await act(async () => add?.click());
+    expect(saved.at(-1)?.extraDirs).toEqual([{ provider: "claude-code", dir: "~/work-claude/projects" }]);
   });
 
   it("asks again when the range changes and switches the chart to tokens", async () => {
@@ -154,7 +267,7 @@ describe("Usage page", () => {
     const empty = await render(() => ({
       accepted: true,
       result: report({
-        totals: { tokens: tokens(0, 0), costUsd: 0, unpricedTokens: 0, requests: 0 },
+        totals: { tokens: tokens(0, 0), costUsd: 0, unpricedTokens: 0, requests: 0, ...extra },
         providers: [],
         models: [],
       }),
@@ -187,6 +300,7 @@ describe("usage report helpers", () => {
     expect(formatUsd(443.734)).toBe("$443.73");
     expect(formatUsd(3_442.1)).toBe("$3,442");
     expect(shortDate("2026-01-05")).toBe("Jan 5");
+    expect(shortDate("2026-01-05T14")).toBe("Jan 5, 2 PM");
   });
 
   it("shows weeks instead of days for long ranges, ending on the last day", () => {
