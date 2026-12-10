@@ -25,6 +25,7 @@ import { removeZliFromUserSettings, syncAccountMcpServers } from "./browser-tool
 import { ToolHostProcess } from "./browser-tool/toolHostProcess.js";
 import { BuddyChatReactor } from "./buddies/BuddyChatReactor.js";
 import { GoalReactor } from "./buddies/GoalReactor.js";
+import { GroupReactor } from "./buddies/GroupReactor.js";
 import { BuddyHomes } from "./buddies/homes.js";
 import { RoutineReactor } from "./buddies/RoutineReactor.js";
 import { TaskReactor } from "./buddies/TaskReactor.js";
@@ -448,26 +449,28 @@ export async function startRuntime(options: {
     },
   });
   const buddyHomes = new BuddyHomes(engine, join(dirname(databasePath), BUDDY_HOMES_FOLDER));
+  // Auto steers away from logins near their plan limit, from readings ZLI already keeps.
+  const providerUsage = async () => {
+    const used = new Map<string, number>();
+    const { readings } = await planLimits.read();
+    for (const reading of readings) {
+      if (reading.accountId !== USUAL_LOGIN_ACCOUNT_ID) continue;
+      const most = Math.max(0, ...reading.windows.map((window) => window.usedPercent));
+      used.set(reading.provider, Math.max(used.get(reading.provider) ?? 0, most));
+    }
+    return used;
+  };
   const taskReactor = new TaskReactor(engine, {
     homes: buddyHomes,
     providers: () => providerService.discoverProviders(),
-    // Auto steers away from logins near their plan limit, from readings ZLI already keeps.
-    usage: async () => {
-      const used = new Map<string, number>();
-      const { readings } = await planLimits.read();
-      for (const reading of readings) {
-        if (reading.accountId !== USUAL_LOGIN_ACCOUNT_ID) continue;
-        const most = Math.max(0, ...reading.windows.map((window) => window.usedPercent));
-        used.set(reading.provider, Math.max(used.get(reading.provider) ?? 0, most));
-      }
-      return used;
-    },
+    usage: providerUsage,
     onError: (error) =>
       log("warn", "buddies.task", { message: error instanceof Error ? error.message : String(error) }),
   });
   const buddyChatReactor = new BuddyChatReactor(engine, {
     homes: buddyHomes,
     providers: () => providerService.discoverProviders(),
+    usage: providerUsage,
     onError: (error) =>
       log("warn", "buddies.chat", { message: error instanceof Error ? error.message : String(error) }),
   });
@@ -490,6 +493,10 @@ export async function startRuntime(options: {
   const routineReactor = new RoutineReactor(engine, {
     onError: (error) =>
       log("warn", "buddies.routine", { message: error instanceof Error ? error.message : String(error) }),
+  });
+  const groupReactor = new GroupReactor(engine, {
+    onError: (error) =>
+      log("warn", "buddies.group", { message: error instanceof Error ? error.message : String(error) }),
   });
   const server = new RpcServer({
     engine,
@@ -599,17 +606,20 @@ export async function startRuntime(options: {
       await diagnosticsReactor.waitForIdle();
       await legacyImportReactor.waitForIdle();
       routineReactor.stop();
+      groupReactor.stop();
       goalReactor.stop();
       teamReactor.stop();
+      taskReactor.stop();
+      buddyChatReactor.stop();
       await routineReactor.waitForIdle();
+      await groupReactor.waitForIdle();
       await goalReactor.waitForIdle();
       await teamReactor.waitForIdle();
       await taskReactor.waitForIdle();
+      await buddyChatReactor.waitForIdle();
       // After the terminals and chats settle, so no launch writes a file once these are gone.
       await skills.removeCopies().catch(() => undefined);
       await agentFiles.removeAll().catch(() => undefined);
-      taskReactor.stop();
-      buddyChatReactor.stop();
       worktreeReactor.stop();
       worktreeSetup.stop();
       terminalReactor.stop();

@@ -69,6 +69,7 @@ export type DomainErrorCode =
   | "group_limit"
   | "group_missing"
   | "group_lead"
+  | "group_paused"
   | "goal_closed"
   | "plan_started"
   | "plan_full"

@@ -56,6 +56,8 @@ export function jobBrief(options: {
   homePath?: string | undefined;
   /** What every buddy knows about the person. */
   about?: ReadonlyArray<{ text: string }> | undefined;
+  /** The group the job belongs to, for the notes every member keeps. */
+  group?: { name: string; notes?: string | undefined } | undefined;
 }): string {
   const { buddy, task, project, branch } = options;
   const home = isBuddyHome(project);
@@ -92,6 +94,8 @@ export function jobBrief(options: {
     );
   if (notes.length > 0)
     lines.push("", "What you know (lessons from earlier jobs):", ...notes.map((note) => `- ${note.text}`));
+  if (options.group?.notes?.trim())
+    lines.push("", `The ${options.group.name} group's notes (every member follows them):`, options.group.notes.trim());
   // The playbooks closest to this job in full; the rest by title, so the buddy knows they exist.
   const playbooks = playbooksFor(buddy, project.projectId, task.goal);
   if (playbooks.length > 0) {

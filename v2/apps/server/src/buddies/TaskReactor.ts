@@ -4,6 +4,8 @@ import {
   CommandId,
   findBuddy,
   firstSentence,
+  groupHold,
+  groupMembers,
   isActiveTask,
   isBuddyHome,
   isOpenTask,
@@ -13,11 +15,13 @@ import {
   overBudget,
   type ProjectProjection,
   type ProviderDiscovery,
+  type ReasoningEffort,
   type RuntimeCommand,
   type RuntimeEventEnvelope,
   type RuntimeProjection,
   type TaskProjection,
   type TaskResult,
+  taskGroup,
   teamDefaults,
   type WorktreeProjection,
 } from "@zli-v2/contracts";
@@ -211,6 +215,9 @@ export class TaskReactor {
       // Spending lands only when a job ends, so count each running job at this week's average cost too; otherwise
       // jobs started side by side could all slip under the budget and overshoot it together.
       if (budgetReserved(state, buddy, active, this.now())) continue;
+      // A paused group's work, or a group past its weekly budget, waits too.
+      const group = taskGroup(state, task);
+      if (group && groupHold(state, group, this.now())) continue;
       const place = sharedPlace(state, task);
       if (place && places.has(place)) continue;
       if (place) places.add(place);
@@ -346,6 +353,7 @@ export class TaskReactor {
       primary: buddy.role === "primary" && !isBuddyHome(project) && !teamOf(state, task),
       homePath: isBuddyHome(project) ? worktree.path : undefined,
       about: state.buddySettings?.aboutMe,
+      group: taskGroup(state, task),
     });
   }
 
@@ -373,6 +381,7 @@ export class TaskReactor {
       task.goal,
       `buddy:${task.taskId}:brief`,
       this.briefFor(state, task, buddy, project, worktree),
+      pick.effort,
     );
     await this.dispatch(
       {
@@ -483,17 +492,20 @@ export class TaskReactor {
       return;
     }
     if (task.status === "needs_you") return;
-    if (thread.status === "working") {
+    if (thread.status === "working" || thread.status === "starting" || thread.status === "waiting") {
       const turn = (state.turns ?? []).findLast((entry) => entry.threadId === thread.threadId && !entry.completedAt);
       const limit = this.options.turnLimitMs ?? TURN_LIMIT_MS;
-      if (turn && this.now().getTime() - Date.parse(turn.startedAt) > limit) {
+      const since = turn ? Date.parse(turn.startedAt) : Date.parse(task.updatedAt);
+      if (Number.isFinite(since) && this.now().getTime() - since > limit) {
         await this.dispatch(
           { type: "thread.stop", threadId: thread.threadId } as RuntimeCommand,
-          `task:${task.taskId}:overtime:${turn.turnId}`,
+          `task:${task.taskId}:overtime:${turn?.turnId ?? thread.status}`,
         );
         await this.fail(
           task,
-          `It worked for over ${Math.round(limit / 60_000)} minutes without finishing, so I stopped it. Try again, or split it into smaller jobs.`,
+          thread.status === "waiting"
+            ? "It got stuck waiting on a prompt nobody could answer, so I stopped it. Try again."
+            : `It worked for over ${Math.round(limit / 60_000)} minutes without finishing, so I stopped it. Try again, or split it into smaller jobs.`,
         );
         return;
       }
@@ -670,6 +682,7 @@ export class TaskReactor {
       task.goal,
       `buddy:${task.taskId}:brief:${threadId}`,
       `${this.briefFor(state, task, buddy, project, worktree)}\n\n${stepUpText(task)}`,
+      pick.effort,
     );
     await this.dispatch(
       { type: "task.engine", taskId: task.taskId, pick, threadId },
@@ -790,6 +803,11 @@ export class TaskReactor {
     if (task.profile?.kind === "plan" || task.profile?.kind === "web") return;
     // A team's tasks get their reviews from the team, not from each buddy's own rules.
     if (teamOf(state, task)) return;
+    // A group's jobs get their reviews from the group, not from each buddy's own rules.
+    if (task.origin.groupId && taskGroup(state, task)) {
+      await this.groupReview(state, task, buddy);
+      return;
+    }
     for (const rule of buddy.handoffs) {
       if (!rule.enabled || rule.when !== "finished") continue;
       const to = findBuddy(state, rule.to);
@@ -817,6 +835,37 @@ export class TaskReactor {
     }
   }
 
+  /**
+   * A job started in a group chat is checked by another member before it reaches the person: the lead, or the
+   * next member when the lead did the job. Notes go back to the job's buddy, for the group's review rounds.
+   */
+  private async groupReview(state: RuntimeProjection, task: TaskProjection, buddy: BuddyProjection): Promise<void> {
+    const group = taskGroup(state, task);
+    if (!group || !task.origin.groupId) return;
+    const rounds = groupReviewRounds(state, task) ?? 0;
+    const round = task.reviews.length + 1;
+    if (round > rounds || task.reviews.at(-1)?.verdict === "ok") return;
+    const others = groupMembers(state, group).filter((member) => member.buddyId !== buddy.buddyId);
+    const reviewer = others.find((member) => member.buddyId === group.leadId) ?? others[0];
+    if (!reviewer) return;
+    await this.dispatch(
+      {
+        type: "task.assign",
+        task: {
+          taskId: stableId(`group-review:${task.taskId}:${round}`),
+          buddyId: reviewer.buddyId,
+          projectId: task.projectId,
+          kind: "review",
+          goal: handoffGoal("check", task, buddy.name),
+          origin: { kind: "handoff", groupId: group.groupId },
+          parentTaskId: task.taskId,
+          round,
+        },
+      },
+      `task:${task.taskId}:group-review:${round}`,
+    );
+  }
+
   /** A review with notes goes back to the job's buddy, until the round limit; then the person decides. */
   private async afterReview(
     state: RuntimeProjection,
@@ -827,7 +876,7 @@ export class TaskReactor {
     const reviewer = findBuddy(state, review.buddyId);
     const owner = findBuddy(state, task.buddyId);
     const rule = owner?.handoffs.find((candidate) => candidate.to === review.buddyId && candidate.enabled);
-    const maxRounds = teamOf(state, task)?.team.reviewRounds ?? rule?.maxRounds ?? 2;
+    const maxRounds = teamOf(state, task)?.team.reviewRounds ?? groupReviewRounds(state, task) ?? rule?.maxRounds ?? 2;
     if (task.reviews.length >= maxRounds || task.status !== "ready") {
       if (task.status === "ready")
         await this.setStatus(task, "needs_you", {
@@ -857,7 +906,13 @@ export class TaskReactor {
     await this.setStatus(task, "failed", { kind: "stuck", text: why.slice(0, 300) });
   }
 
-  private queue(threadId: string, text: string, queueKey: string, context?: string): Promise<CommandReceipt> {
+  private queue(
+    threadId: string,
+    text: string,
+    queueKey: string,
+    context?: string,
+    reasoningEffort?: ReasoningEffort,
+  ): Promise<CommandReceipt> {
     return this.dispatch(
       {
         type: "thread.queue",
@@ -865,6 +920,7 @@ export class TaskReactor {
         queueId: queueKey.slice(0, 200),
         text,
         ...(context ? { context } : {}),
+        ...(reasoningEffort ? { reasoningEffort } : {}),
       } as RuntimeCommand,
       `queue:${queueKey}:${threadId}`,
     );
@@ -949,4 +1005,12 @@ export function budgetReserved(state: RuntimeProjection, buddy: BuddyProjection,
   if (costs.length === 0) return true;
   const average = costs.reduce((sum, cost) => sum + cost, 0) / costs.length;
   return spent + average * active >= buddy.budgetUsd;
+}
+
+/** The review rounds of a job started in a group chat: the group's own, or the team default. */
+function groupReviewRounds(state: RuntimeProjection, task: TaskProjection): number | undefined {
+  if (!task.origin.groupId) return undefined;
+  const group = taskGroup(state, task);
+  if (!group) return undefined;
+  return group.reviewRounds ?? teamDefaults(state.buddySettings).reviewRounds;
 }

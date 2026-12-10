@@ -84,7 +84,15 @@ export function decideBuddy(projection: RuntimeProjection, command: BuddyCommand
         ];
       }
       if (command.type === "buddy.chat.send")
-        return [{ type: "buddy.chat.sent", buddyId: buddy.buddyId, messageId: command.messageId, text: command.text }];
+        return [
+          {
+            type: "buddy.chat.sent",
+            buddyId: buddy.buddyId,
+            messageId: command.messageId,
+            text: command.text,
+            ...(command.team ? { team: command.team } : {}),
+          },
+        ];
       // A teammate named on a reply must be someone else on the team.
       for (const teammateId of [command.from, command.to]) {
         if (teammateId === undefined) continue;
@@ -111,6 +119,7 @@ export function decideBuddy(projection: RuntimeProjection, command: BuddyCommand
       // Each buddy it reaches gets its own copy, answered in its own 1:1 chat and shown back in the team chat.
       const known = new Set((projection.buddyMessages ?? []).map((message) => message.messageId));
       const group = command.groupId ? requireGroup(projection, command.groupId) : undefined;
+      if (group?.paused) throw new DomainError("group_paused", `${group.name} is paused. Resume it to send a message.`);
       const targets = group ? groupTargets(projection, group, command.text) : teamTargets(projection, command.text);
       if (targets.length === 0)
         throw new DomainError(
@@ -187,6 +196,7 @@ export function decideBuddy(projection: RuntimeProjection, command: BuddyCommand
     }
     case "buddy.setPrimary": {
       const buddy = requireBuddy(projection, command.buddyId);
+      if (buddy.archived) throw new DomainError("buddy_missing", `${buddy.name} was removed from the team.`);
       if (buddy.role === "primary") return [];
       return [{ type: "buddy.primary.changed", buddyId: buddy.buddyId }];
     }
@@ -467,7 +477,7 @@ export function decideBuddy(projection: RuntimeProjection, command: BuddyCommand
       const lead = requireBuddy(projection, command.goal.buddyId);
       if (lead.archived) throw new DomainError("buddy_missing", `${lead.name} was removed from the team.`);
       if (findGoal(projection, command.goal.goalId)) return [];
-      if (command.goal.groupId) requireGroup(projection, command.goal.groupId);
+      const startedIn = command.goal.groupId ? requireGroup(projection, command.goal.groupId) : undefined;
       const projectId =
         command.goal.projectId ?? projection.projects.find((project) => isBuddyHome(project))?.projectId;
       if (!projectId || !projection.projects.some((project) => project.projectId === projectId))
@@ -493,7 +503,8 @@ export function decideBuddy(projection: RuntimeProjection, command: BuddyCommand
             projectId,
             team: {
               autoStart: team.autoStart ?? defaults.autoStart,
-              reviewRounds: defaults.reviewRounds,
+              // A group sets its own review rounds for the work started in it.
+              reviewRounds: startedIn?.reviewRounds ?? defaults.reviewRounds,
               buddyIds: [...new Set(team.buddyIds ?? [])],
             },
           },

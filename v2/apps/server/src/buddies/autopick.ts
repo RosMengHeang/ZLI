@@ -96,7 +96,12 @@ export function candidatesFor(
       : usable.filter((provider) => provider.provider === (buddy.engine as { provider: ProviderKind }).provider);
   const out: Candidate[] = [];
   for (const provider of allowed) {
-    const wantModel = override?.model ?? (buddy.engine.mode === "locked" ? buddy.engine.model : undefined);
+    // Locked without a picked model means the agent's Default: it runs that one model, not a scored pick.
+    const wantModel =
+      override?.model ??
+      (buddy.engine.mode === "locked"
+        ? (buddy.engine.model ?? provider.models?.find((model) => model.isDefault)?.id)
+        : undefined);
     const models = (provider.models ?? []).filter((model) => !wantModel || model.id === wantModel);
     if (models.length === 0) {
       out.push({

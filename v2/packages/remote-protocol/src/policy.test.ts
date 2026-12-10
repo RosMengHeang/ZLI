@@ -116,6 +116,23 @@ describe("phone message policy", () => {
     expect(decision).toEqual({ kind: "reject", commandId, reason: "Phones cannot send project.archive." });
   });
 
+  it("answers a command with invalid payload fields as reject instead of closing the socket", () => {
+    const decision = checkPhoneMessage(
+      command({ type: "buddy.update", buddyId: "b1", changes: { name: "Dr. Bot!" } }),
+      projection,
+    );
+    expect(decision.kind).toBe("reject");
+    if (decision.kind === "reject") expect(decision.commandId).toBe(commandId);
+  });
+
+  it("forwards buddy task question answers and controls from mobile", () => {
+    expect(decide({ type: "task.question.answer", taskId: "t1", questionId: "q1", answer: "Yes" })).toBe("forward");
+    expect(decide({ type: "task.revise", taskId: "t1", note: "Add tests" })).toBe("forward");
+    expect(decide({ type: "task.cancel", taskId: "t1" })).toBe("forward");
+    expect(decide({ type: "goal.stop", goalId: "g1" })).toBe("forward");
+    expect(decide({ type: "task.retry", taskId: "t1" })).toBe("forward");
+  });
+
   it("only lists real runtime commands", () => {
     expect(PHONE_COMMANDS.every(isPhoneCommand)).toBe(true);
     expect(isPhoneCommand("files.read")).toBe(false);
@@ -194,10 +211,10 @@ describe("phone message policy", () => {
     expect(decide({ type: "files.diff", worktreeId: otherWorktreeId, path: "src/app.ts" })).toBe("reject");
     expect(decide({ type: "files.diff", worktreeId: projectId, path: "src/app.ts" })).toBe("reject");
     expect(checkPhoneMessage(command({ type: "files.diff", worktreeId, path: "../secret" }), projection).kind).toBe(
-      "invalid",
+      "reject",
     );
     expect(checkPhoneMessage(command({ type: "files.diff", worktreeId, path: "/etc/passwd" }), projection).kind).toBe(
-      "invalid",
+      "reject",
     );
   });
 
