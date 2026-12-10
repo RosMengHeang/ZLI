@@ -105,6 +105,17 @@ export const ProviderDiscovery = z.discriminatedUnion("status", [
 ]);
 export type ProviderDiscovery = z.infer<typeof ProviderDiscovery>;
 
+/**
+ * The desktop lists every agent it knows, installed or not. A phone app built before an agent was added
+ * drops that entry instead of refusing the whole projection and never loading.
+ */
+export const ProviderDiscoveryList = z.array(z.unknown()).transform((entries) =>
+  entries.flatMap((entry) => {
+    const parsed = ProviderDiscovery.safeParse(entry);
+    return parsed.success ? [parsed.data] : [];
+  }),
+);
+
 export const ProviderCapabilities = z.object({
   exactResume: z.boolean().optional(),
   structuredApproval: z.boolean().optional(),

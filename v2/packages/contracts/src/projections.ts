@@ -17,7 +17,7 @@ import { LegacyImportProjection } from "./import.js";
 import { SetupTrustProjection, WorktreeSetupProjection } from "./projectConfig.js";
 import {
   MAX_REASONING_TEXT,
-  ProviderDiscovery,
+  ProviderDiscoveryList,
   ThreadActivityProjection,
   ThreadMessageProjection,
   ThreadProjection,
@@ -128,7 +128,7 @@ export const RuntimeProjection = z.object({
   projectContexts: z.array(SharedProjectContext).optional(),
   worktrees: z.array(WorktreeProjection),
   threads: z.array(ThreadProjection),
-  providers: z.array(ProviderDiscovery).optional(),
+  providers: ProviderDiscoveryList.optional(),
   messages: z.array(ThreadMessageProjection).optional(),
   requests: z.array(ThreadRequestProjection).optional(),
   queuedMessages: z.array(ThreadQueuedMessage).optional(),
