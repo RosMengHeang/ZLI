@@ -3,12 +3,13 @@ import { useSavedAccounts } from "../accounts/accounts.js";
 import { pickableDiscoveries, useOffList } from "../agent/agentsOff.js";
 import { AgentModelPicker } from "../chat/AgentModelPicker.js";
 import { otherAgents } from "../chat/agentModels.js";
+import type { IconName } from "../ui/Icon.js";
 
 /** Auto's three levels, from cheapest to strongest. */
-export const QUALITY_LEVELS: readonly { value: BuddyQuality; label: string; description: string }[] = [
-  { value: "save", label: "Budget", description: "The cheapest model that can do the job" },
-  { value: "balanced", label: "Balanced", description: "The model each job needs" },
-  { value: "best", label: "Best", description: "Stronger models, even for small jobs" },
+export const QUALITY_LEVELS: readonly { value: BuddyQuality; label: string; description: string; icon: IconName }[] = [
+  { value: "save", label: "Budget", description: "The cheapest model that can do the job", icon: "zap" },
+  { value: "balanced", label: "Balanced", description: "The model each job needs", icon: "gauge" },
+  { value: "best", label: "Best", description: "Stronger models, even for small jobs", icon: "sparkle" },
 ];
 
 /**

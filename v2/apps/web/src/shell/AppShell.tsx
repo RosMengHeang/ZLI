@@ -35,7 +35,7 @@ import { isSelectableProvider, listedDiscoveries, preferredProvider, providerDis
 import type { BrowserOpenRequest, BrowserReveal } from "../browser/BrowserPane.js";
 import { BuddiesPane, useStarterTeam, useTeammatesToBuddies } from "../buddies/BuddiesPane.js";
 import { type ChatBranch, saveChatBranch, takeChatBranch } from "../chat/branches.js";
-import type { GuestRequest, StartRunsRequest } from "../chat/ChatView.js";
+import type { GuestRequest, SideStart, StartRunsRequest } from "../chat/ChatView.js";
 import { seedComposerDraft } from "../chat/Composer.js";
 import { forkWorktree } from "../chat/checkpointClient.js";
 import { addCodeReference } from "../chat/codeReferences.js";
@@ -169,7 +169,6 @@ import { CommandPalette, type PaletteCommand } from "./CommandPalette.js";
 import { HelpDialog } from "./HelpDialog.js";
 import { useShortcuts } from "./keybindings.js";
 import { launcherItems as buildLauncherItems } from "./launcherItems.js";
-import { type ChatFolder, NoProjectChat } from "./NoProjectChat.js";
 import {
   AgentReachDialog,
   AgentTrustDialog,
@@ -191,6 +190,7 @@ import {
   WhatsNewDialog,
   WorktreeDialog,
 } from "./lazyPanes.js";
+import { type ChatFolder, NoProjectChat } from "./NoProjectChat.js";
 import {
   DisconnectedState,
   GridEmptyState,
@@ -206,7 +206,7 @@ import {
   useNarrowWindow,
   useWorkspaceSpace,
 } from "./shellLayout.js";
-import { type SidePane, Topbar } from "./Topbar.js";
+import { type SidePane, sidePaneLabel, Topbar } from "./Topbar.js";
 import { useGlobalShortcuts } from "./useGlobalShortcuts.js";
 import { WorkspaceSidePane } from "./WorkspaceSidePane.js";
 
@@ -782,6 +782,8 @@ function WorkspaceApp() {
   /** Where Files and the panel's terminal put their own tabs: a slot in the strip right after each one's tab. */
   const [filesTabsHost, setFilesTabsHost] = useState<HTMLSpanElement | null>(null);
   const [terminalTabsHost, setTerminalTabsHost] = useState<HTMLSpanElement | null>(null);
+  /** Where the chat in focus shows its side question while the Side question tab is open. */
+  const [sideChatHost, setSideChatHost] = useState<HTMLDivElement | null>(null);
   /** Counts up each time the plus asks the panel's terminal for one more shell. */
   const [terminalRequest, setTerminalRequest] = useState(0);
   /** The panel's plus menu is open; the browser's native page would cover it, so it steps aside meanwhile. */
@@ -863,6 +865,15 @@ function WorkspaceApp() {
       openDevServer: (url) => openDevServer(url),
     },
   );
+  // A chat in focus can ask a side question from the plus too: the tab opens with the question box ready.
+  if (activeSession?.thread)
+    launcherItems.push({
+      id: "sideChat",
+      label: sidePaneLabel.sideChat,
+      detail: "Ask about this chat without adding to it",
+      icon: "message",
+      run: () => setSidePane("sideChat"),
+    });
   const toggleDrawer = () => {
     setDrawerAutoStart(true);
     updateWorkbench((state) => ({ ...state, drawerOpen: !state.drawerOpen }));
@@ -2282,10 +2293,14 @@ function WorkspaceApp() {
    * A side question: a short read-only chat in the same folder that reads the conversation it is asked about.
    * It stays off the board and the sidebar; the chat that asked shows it in its side panel.
    */
+  /**
+   * Starts a side chat: a fork of the session's chat on the same worktree. The server copies the chat's own agent
+   * session where the agent can fork one; otherwise the first question carries the conversation as text.
+   */
   const askAside = async (
     session: AgentSession,
     question: string,
-    context: string | undefined,
+    start: SideStart,
   ): Promise<{ threadId: string } | { error: string }> => {
     const current = projectionRef.current;
     const worktree = findWorktree(session.worktreeId);
@@ -2293,19 +2308,21 @@ function WorkspaceApp() {
       return { error: "The folder for this chat is not ready." };
     if (!isSelectableProvider(session.provider)) return { error: "This agent cannot answer side questions." };
     const sessionId = makeCommandId();
-    const threadId = makeCommandId();
+    const { threadId } = start;
     markSideChat(sessionId);
-    // The same account as the chat it is asked about; a chat without one runs on the usual login.
+    // The same account as the chat it forks; a chat without one runs on the usual login.
     const chatAccountId = session.thread?.provider === session.provider ? session.thread.accountId : undefined;
     const accountId = chatAccountId
       ? launchAccountId(accounts, session.provider, chatAccountId, readAppSettings().accountsOff)
       : undefined;
+    const sideModel = start.model ?? session.thread?.model;
     const failure = await startSessionAgent(dispatch, current, {
       provider: session.provider,
       mode: "chat",
-      permissionMode: "read-only",
-      ...(session.thread?.model ? { model: session.thread.model } : {}),
+      permissionMode: start.permissionMode ?? "read-only",
+      ...(sideModel ? { model: sideModel } : {}),
       ...(accountId ? { accountId } : {}),
+      ...(session.thread ? { forkOf: session.thread.threadId } : {}),
       sessionId,
       threadId,
       worktreeId: worktree.worktreeId,
@@ -2323,10 +2340,24 @@ function WorkspaceApp() {
         queueId: makeCommandId(),
         threadId,
         text: question,
-        ...(context ? { context } : {}),
+        ...(start.reasoningEffort ? { reasoningEffort: start.reasoningEffort } : {}),
+        ...(start.attachments && start.attachments.length > 0 ? { attachments: start.attachments } : {}),
+        context: start.context,
+        forkContext: start.forkContext,
       },
-    });
-    if (response?.accepted === false) return { error: response.error.message };
+    }).catch((cause: unknown) => ({
+      accepted: false as const,
+      error: { message: cause instanceof Error ? cause.message : "The question could not be sent." },
+    }));
+    if (response?.accepted === false) {
+      // The agent already started; without the question nothing would use it or close it.
+      void (async () => {
+        await send({ type: "thread.stop", threadId });
+        await send({ type: "session.delete", sessionId });
+        forgetSideChat(sessionId);
+      })();
+      return { error: response.error.message };
+    }
     return { threadId };
   };
 
@@ -3475,8 +3506,15 @@ function WorkspaceApp() {
                               onOpenAgent={openAgent}
                               onBranch={(branch) => branchChat(session, branch)}
                               onNewChatWithPrompt={(text) => newChatWithPrompt(session, text)}
-                              onAskAside={(question, context) => askAside(session, question, context)}
+                              onAskAside={(question, start) => askAside(session, question, start)}
                               onCloseAside={closeAside}
+                              sideChatPanel={{
+                                host: sideChatHost,
+                                // Only once the panel holds this chat's tabs, not the chat focus just left.
+                                tabOpen: panelOwner.current === session.sessionId && panelTabs.includes("sideChat"),
+                                onShow: () => setSidePane("sideChat"),
+                                onHide: () => closePanelTab("sideChat"),
+                              }}
                             />
                           ))}
                         </div>
@@ -3510,6 +3548,7 @@ function WorkspaceApp() {
                     terminalTabsHost={terminalTabsHost}
                     setTerminalTabsHost={setTerminalTabsHost}
                     terminalRequest={terminalRequest}
+                    setSideChatHost={setSideChatHost}
                     setSidePane={setSidePane}
                     closePanelTab={closePanelTab}
                     setPanelMenuOpen={setPanelMenuOpen}

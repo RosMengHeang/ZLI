@@ -38,7 +38,7 @@ import { SettingsGroup, TextLink } from "./SettingsLayout.js";
 
 type Editing = { index?: number; draft: McpDraft };
 
-const PROJECT_FILE_AGENTS = "Cursor, Droid, Gemini, Kimi Code, and Qwen Code";
+const PROJECT_FILE_AGENTS = "Droid, Gemini, Grok Build, Kimi Code, and Qwen Code";
 
 /** The catalog entry a saved server came from, by name or address, for its logo and title. */
 export function serverLogoId(server: McpServerConfig): string {

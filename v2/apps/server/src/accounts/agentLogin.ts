@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 import type { AgentLogin, ListedProviderKind } from "@zli-v2/contracts";
 
-import { CONFIG_DIR_ENV, grokAuthEntries, hasDroidLogin } from "./accountEnv.js";
+import { CONFIG_DIR_ENV, grokAuthEntries, hasDroidLogin, vibeLoginMethod } from "./accountEnv.js";
 
 export type LoginContext = { home: string; env: NodeJS.ProcessEnv };
 
@@ -39,6 +39,8 @@ export async function readAgentLogin(
         return await copilotLogin(context);
       case "devin":
         return await devinLogin(context);
+      case "vibe":
+        return await vibeLogin(context);
       default:
         return undefined;
     }
@@ -154,6 +156,18 @@ async function openCodeLogin(context: LoginContext): Promise<AgentLogin | undefi
   if (entries.length === 0) return { status: "signed-out" };
   const oauth = entries.some((entry) => entry?.type === "oauth");
   return { status: "signed-in", method: oauth ? "subscription" : "api-key" };
+}
+
+/**
+ * Mistral Vibe's sign-in method from its home, or MISTRAL_API_KEY in the environment, which Vibe reads first.
+ * With neither, ZLI cannot tell, since a key in the keyring alone leaves no file.
+ */
+async function vibeLogin(context: LoginContext): Promise<AgentLogin | undefined> {
+  if (context.env.MISTRAL_API_KEY?.trim()) return { status: "signed-in", method: "api-key" };
+  const method = await vibeLoginMethod(configDir("vibe", context, join(context.home, ".vibe")));
+  if (method === "oidc") return { status: "signed-in", method: "subscription" };
+  if (method === "api_key") return { status: "signed-in", method: "api-key" };
+  return undefined;
 }
 
 /**

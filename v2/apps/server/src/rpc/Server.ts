@@ -107,7 +107,7 @@ import { SkillError } from "../skills/skillFolders.js";
 import type { TerminalService, TerminalSubscription } from "../terminal/TerminalService.js";
 import { readableTerminalText } from "../terminal/terminalText.js";
 import { readZliConfig } from "../worktrees/zliConfig.js";
-import { AttachmentError, readThreadAttachment, storeThreadAttachments } from "./attachments.js";
+import { AttachmentError, readThreadAttachment, storeThreadAttachments, withAttachedPaths } from "./attachments.js";
 
 /** Fits thread.send or thread.queue with eight 10 MiB images as base64 (about 112 MB) plus the JSON envelope. */
 const MAX_FRAME_BYTES = 128 * 1024 * 1024;
@@ -1119,6 +1119,18 @@ export class RpcServer {
       if (!command.image) return request;
       const [image] = await storeThreadAttachments(this.attachmentsDir, command.threadId, [command.image]);
       return { ...request, command: { ...command, image } };
+    }
+    if (command.type === "buddy.chat.send" || command.type === "buddies.team.send") {
+      if (!command.attachments || command.attachments.length === 0) return request;
+      const folder =
+        command.type === "buddy.chat.send" ? `buddy-${command.buddyId}` : `group-${command.groupId ?? "team"}`;
+      const stored = await storeThreadAttachments(this.attachmentsDir, folder, command.attachments);
+      const { attachments: _uploads, ...rest } = command;
+      const text = withAttachedPaths(
+        stored.map((file) => file.path),
+        command.text,
+      );
+      return { ...request, command: { ...rest, text } };
     }
     if (command.type !== "thread.send" && command.type !== "thread.queue") return request;
     if (!command.attachments || command.attachments.length === 0) return request;

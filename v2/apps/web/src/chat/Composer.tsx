@@ -36,6 +36,7 @@ import { type BestOfAgentOption, BestOfPopover } from "./BestOfPopover.js";
 import { ImageViewer } from "./ChatImage.js";
 import { CONTEXT_ICONS, useComposerMenu } from "./ComposerMenu.js";
 import { CHAT_DRAG_TYPE, readDraggedChat } from "./chatDrag.js";
+import { type ChatQuote, quoteBlock } from "./citations.js";
 import { type CodeReference, referenceLabel, withReferences } from "./codeReferences.js";
 import {
   addChip,
@@ -43,6 +44,7 @@ import {
   type ComposerCommand,
   type MentionOption,
   personChip,
+  quoteChip,
   withChips,
   withPersonChips,
 } from "./composerTriggers.js";
@@ -115,15 +117,15 @@ type Upload = Exclude<Draft, { kind: "file" }>;
 const isUpload = (entry: Draft): entry is Upload => entry.kind !== "file";
 
 const IMAGE_TYPES: readonly ImageMimeType[] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
-const MAX_ATTACHMENTS = 8;
+export const MAX_ATTACHMENTS = 8;
 /** Files from disk go out as paths, so they do not count toward the upload limit. */
-const MAX_FILES = 20;
-const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
-function isImageType(value: string): value is ImageMimeType {
+export const MAX_FILES = 20;
+export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+export function isImageType(value: string): value is ImageMimeType {
   return (IMAGE_TYPES as readonly string[]).includes(value);
 }
 
-function readBase64(file: Blob): Promise<string> {
+export function readBase64(file: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -190,9 +192,11 @@ export function Composer({
   mentions?: readonly MentionOption[] | undefined;
   /**
    * Text to put at the start of the message box; a new nonce asks again. replace swaps the draft for it, as
-   * editing a sent message does. With `mention`, the person goes in as a removable chip instead.
+   * editing a sent message does. With `mention` or `quote`, it goes in as a removable chip instead.
    */
-  insertRequest?: { text: string; nonce: number; replace?: boolean; mention?: MentionOption } | undefined;
+  insertRequest?:
+    | { text: string; nonce: number; replace?: boolean; mention?: MentionOption; quote?: ChatQuote }
+    | undefined;
   displayName: string;
   /** The agent's provider. Its mark stands for the default model. */
   provider?: string | undefined;
@@ -287,8 +291,9 @@ export function Composer({
     else writeDraft(draftKey, draft);
   }, [draftKey, draft]);
   const [images, setImages] = useState<Draft[]>([]);
-  // Teammates, files, skills, and "#" items picked from the menu. They go out with the next message.
+  // Teammates, files, skills, "#" items, and cited quotes. They go out with the next message.
   const [picks, setPicks] = useState<ComposerChip[]>([]);
+  const [editingQuoteKey, setEditingQuoteKey] = useState<string>();
   const [error, setError] = useState<string>();
   const [sending, setSending] = useState(false);
   const sendingNow = useRef(false);
@@ -343,6 +348,8 @@ export function Composer({
     if (!insertRequest) return;
     const mention = insertRequest.mention;
     if (mention) setPicks((current) => addChip(current, personChip(mention)));
+    const quote = insertRequest.quote;
+    if (quote) setPicks((current) => addChip(current, quoteChip(quote)));
     const text = insertRequest.text;
     if (text || insertRequest.replace)
       setDraft((current) => (insertRequest.replace ? text : text + current.replace(/^@\S+\s*/u, "")));
@@ -512,6 +519,7 @@ export function Composer({
       const sent = await (flip ? onSubmit(outgoing, attachments, { flip }) : onSubmit(outgoing, attachments));
       if (sent) {
         setPicks((current) => current.filter((chip) => !sentChips.includes(chip)));
+        setEditingQuoteKey(undefined);
         if (references.length > 0) onReferencesSent?.();
         for (const image of images)
           if (image.kind === "image" && image.previewUrl) URL.revokeObjectURL(image.previewUrl);
@@ -918,25 +926,79 @@ export function Composer({
           ) : null}
           {menu.list}
           {picks.length > 0 ? (
-            <ul className="composer-chips" aria-label="Picked for this message">
-              {picks.map((chip) => (
-                <li className={`composer-chip is-${chip.kind}`} key={chip.key} title={chipTitle(chip)}>
-                  <ChipMark chip={chip} />
-                  <span className="composer-chip-label">{chip.label}</span>
-                  <IconButton
-                    className="composer-chip-remove"
-                    label={`Remove ${chip.label}`}
-                    icon="x"
-                    size="xs"
-                    iconSize={10}
-                    onClick={() => {
-                      setPicks((current) => current.filter((entry) => entry.key !== chip.key));
-                      textareaRef.current?.focus();
-                    }}
-                  />
-                </li>
-              ))}
-            </ul>
+            <>
+              <ul className="composer-chips" aria-label="Picked for this message">
+                {picks.map((chip) => (
+                  <li
+                    className={`composer-chip is-${chip.kind}${chip.kind === "quote" && chip.quote.note?.trim() ? " has-note" : ""}`}
+                    key={chip.key}
+                    title={chipTitle(chip)}
+                  >
+                    <ChipMark chip={chip} />
+                    {chip.kind === "quote" ? (
+                      <button
+                        type="button"
+                        className="composer-chip-label composer-chip-button"
+                        aria-expanded={editingQuoteKey === chip.key}
+                        onClick={() => setEditingQuoteKey((current) => (current === chip.key ? undefined : chip.key))}
+                      >
+                        {chip.label}
+                      </button>
+                    ) : (
+                      <span className="composer-chip-label">{chip.label}</span>
+                    )}
+                    <IconButton
+                      className="composer-chip-remove"
+                      label={`Remove ${chip.label}`}
+                      icon="x"
+                      size="xs"
+                      iconSize={10}
+                      onClick={() => {
+                        setPicks((current) => current.filter((entry) => entry.key !== chip.key));
+                        setEditingQuoteKey((current) => (current === chip.key ? undefined : current));
+                        textareaRef.current?.focus();
+                      }}
+                    />
+                  </li>
+                ))}
+              </ul>
+              {(() => {
+                const activeQuote = picks.find(
+                  (chip): chip is Extract<ComposerChip, { kind: "quote" }> =>
+                    chip.kind === "quote" && chip.key === editingQuoteKey,
+                );
+                if (!activeQuote) return null;
+                return (
+                  <div className="composer-quote-editor">
+                    <blockquote className="composer-quote-preview">{activeQuote.quote.text}</blockquote>
+                    <input
+                      type="text"
+                      className="composer-quote-note"
+                      aria-label="Comment on quote"
+                      placeholder="Add a comment on this quote (optional)"
+                      value={activeQuote.quote.note ?? ""}
+                      onChange={(event) => {
+                        const note = event.target.value;
+                        setPicks((current) =>
+                          current.map((entry) =>
+                            entry.kind === "quote" && entry.key === activeQuote.key
+                              ? { ...entry, quote: { ...entry.quote, note } }
+                              : entry,
+                          ),
+                        );
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" || event.key === "Escape") {
+                          event.preventDefault();
+                          setEditingQuoteKey(undefined);
+                          textareaRef.current?.focus();
+                        }
+                      }}
+                    />
+                  </div>
+                );
+              })()}
+            </>
           ) : null}
           <textarea
             ref={textareaRef}
@@ -1176,19 +1238,21 @@ export function Composer({
   );
 }
 
-/** Reads every "#" chip's block, in order. A source that cannot be read stops the send and says which. */
+/** Reads every "#" and quote chip's block, in order. A source that cannot be read stops the send and says which. */
 async function loadChipBlocks(chips: readonly ComposerChip[]): Promise<string[]> {
   return Promise.all(
-    chips.flatMap((chip) =>
-      chip.kind === "context"
-        ? [
-            chip.choice.load().catch((cause: unknown) => {
-              const reason = cause instanceof Error ? ` ${cause.message}` : "";
-              throw new Error(`${chip.label} could not be read.${reason}`);
-            }),
-          ]
-        : [],
-    ),
+    chips.flatMap((chip) => {
+      if (chip.kind === "context") {
+        return [
+          chip.choice.load().catch((cause: unknown) => {
+            const reason = cause instanceof Error ? ` ${cause.message}` : "";
+            throw new Error(`${chip.label} could not be read.${reason}`);
+          }),
+        ];
+      }
+      if (chip.kind === "quote") return [Promise.resolve(quoteBlock(chip.quote))];
+      return [];
+    }),
   );
 }
 
@@ -1202,6 +1266,10 @@ function chipTitle(chip: ComposerChip): string {
       return `Use the ${chip.name} skill`;
     case "context":
       return chip.choice.detail ? `${chip.label} · ${chip.choice.detail}` : chip.label;
+    case "quote":
+      return chip.quote.note?.trim()
+        ? `${chip.quote.text}\n\nComment: ${chip.quote.note.trim()}`
+        : `${chip.quote.text} (click to add a comment)`;
   }
 }
 
@@ -1217,11 +1285,13 @@ function ChipMark({ chip }: { chip: ComposerChip }) {
       return (
         <Icon className="composer-chip-icon" name={CONTEXT_ICONS[chip.choice.kind]} size={12} aria-hidden="true" />
       );
+    case "quote":
+      return <Icon className="composer-chip-icon" name="annotate" size={12} aria-hidden="true" />;
   }
 }
 
 /** Sits on the attachment's top-right corner, and shows while the attachment is hovered or focused. */
-function RemoveAttachment({ name, onRemove }: { name: string; onRemove(): void }) {
+export function RemoveAttachment({ name, onRemove }: { name: string; onRemove(): void }) {
   return (
     <IconButton
       className="composer-attachment-remove"

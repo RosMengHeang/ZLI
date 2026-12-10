@@ -2,10 +2,18 @@ name: Mobile preview
 
 # Builds ZLI Remote in demo mode for an iPhone simulator and an Android emulator, captures every screen
 # and the live status, and keeps one comment on the pull request up to date with the screenshots.
-# It runs only when the phone app or this workflow changes: work on the desktop app alone does not wait for phone
-# builds. After a change to a package the phone app shares (contracts, client-runtime, remote-protocol), run it by
-# hand from the Actions tab.
+# Runs on pull requests that touch the phone app, and on pushes to main so main seeds the native build,
+# Gradle, AVD, Maestro, CocoaPods, and base-screenshot caches that every pull request can read. A pull
+# request that changes only JavaScript reuses main's native build and rebuilds just the bundle.
 on:
+  push:
+    branches: [main]
+    paths:
+      - "v2/apps/mobile/**"
+      - "v2/packages/contracts/**"
+      - "v2/packages/client-runtime/**"
+      - "v2/packages/remote-protocol/**"
+      - ".github/workflows/mobile-preview.yml"
   pull_request:
     paths:
       - "v2/apps/mobile/**"
@@ -20,19 +28,25 @@ permissions:
   contents: read
 
 concurrency:
-  group: mobile-preview-${{ github.event.pull_request.number || inputs.pr_number || github.run_id }}
+  group: mobile-preview-${{ github.event.pull_request.number || inputs.pr_number || (github.event_name == 'push' && github.ref || github.run_id) }}
   cancel-in-progress: true
 
 jobs:
   plan:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: read
     outputs:
       head: ${{ steps.plan.outputs.head }}
       base: ${{ steps.plan.outputs.base }}
-      sides: ${{ steps.plan.outputs.sides }}
+      base_key: ${{ steps.plan.outputs.base_key }}
+      compare: ${{ steps.plan.outputs.compare }}
+      ios_sides: ${{ steps.sides.outputs.ios_sides }}
+      android_sides: ${{ steps.sides.outputs.android_sides }}
+      ios_base_cached: ${{ steps.ios-base-light.outputs.cache-hit == 'true' && steps.ios-base-dark.outputs.cache-hit == 'true' }}
+      android_base_cached: ${{ steps.android-base-light.outputs.cache-hit == 'true' && steps.android-base-dark.outputs.cache-hit == 'true' }}
       pr: ${{ steps.plan.outputs.pr }}
       publish: ${{ steps.plan.outputs.publish }}
     steps:
@@ -48,7 +62,13 @@ jobs:
           INPUT_PR: ${{ inputs.pr_number }}
         run: |
           set -euo pipefail
-          if [ "$EVENT" = pull_request ]; then
+          compare=0
+          base_key=""
+          if [ "$EVENT" = push ]; then
+            # On main pushes, build once as "base" so PRs targeting any subsequent desktop-only main commit
+            # still hit the cached screenshots by mobile tree hash.
+            pr="" head="$GITHUB_SHA" base="$GITHUB_SHA" publish=false
+          elif [ "$EVENT" = pull_request ]; then
             pr="$EVENT_PR" head="$EVENT_HEAD" base="$EVENT_BASE"
             publish=$([ "$EVENT_HEAD_REPO" = "$GITHUB_REPOSITORY" ] && echo true || echo false)
           elif [ -n "$INPUT_PR" ]; then
@@ -59,32 +79,104 @@ jobs:
           else
             pr="" head="$GITHUB_SHA" base="" publish=false
           fi
-          # A before/after needs the base to have this preview too; until then only this side is shown.
-          sides='["head"]'
+
           if [ -n "$base" ]; then
-            git fetch -q --depth=1 origin "$base" || true
+            if [ "$EVENT" != push ]; then
+              git fetch -q --depth=1 origin "$base" || true
+            fi
             if git cat-file -e "$base:v2/apps/mobile/preview/flows/screens.yaml" 2>/dev/null; then
-              sides='["base","head"]'
+              if [ "$EVENT" != push ]; then compare=1; fi
+              # Hash the mobile app and its shared package trees so desktop-only merges on main do not bust the cache.
+              base_key="$(
+                {
+                  git rev-parse "$base:v2/apps/mobile" 2>/dev/null || true
+                  git rev-parse "$base:v2/packages/contracts" 2>/dev/null || true
+                  git rev-parse "$base:v2/packages/client-runtime" 2>/dev/null || true
+                  git rev-parse "$base:v2/packages/remote-protocol" 2>/dev/null || true
+                } | sha256sum | cut -c1-16
+              )"
             fi
           fi
           {
             echo "pr=$pr"
             echo "head=$head"
             echo "base=$base"
-            echo "sides=$sides"
+            echo "base_key=$base_key"
+            echo "compare=$compare"
             echo "publish=$publish"
           } >> "$GITHUB_OUTPUT"
-          echo "Preview of $head (base ${base:-none}), sides $sides, comment on PR ${pr:-none}: $publish"
+          echo "Preview of $head (base ${base:-none}, key ${base_key:-none}), compare=$compare, comment on PR ${pr:-none}: $publish"
+      # Check on Ubuntu whether base screenshots are already cached, so a cache hit never consumes a macOS slot.
+      # Each appearance is its own job and its own cache entry; the base is skipped only when both are there.
+      - name: Check iOS base screenshot cache, light
+        if: steps.plan.outputs.compare == '1' && steps.plan.outputs.base_key != ''
+        id: ios-base-light
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .preview-cache/preview-ios-base-light
+          key: mobile-preview-ios-light-${{ steps.plan.outputs.base_key }}
+          lookup-only: true
+      - name: Check iOS base screenshot cache, dark
+        if: steps.plan.outputs.compare == '1' && steps.plan.outputs.base_key != ''
+        id: ios-base-dark
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .preview-cache/preview-ios-base-dark
+          key: mobile-preview-ios-dark-${{ steps.plan.outputs.base_key }}
+          lookup-only: true
+      - name: Check Android base screenshot cache, light
+        if: steps.plan.outputs.compare == '1' && steps.plan.outputs.base_key != ''
+        id: android-base-light
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .preview-cache/preview-android-base-light
+          key: mobile-preview-android-light-${{ steps.plan.outputs.base_key }}
+          lookup-only: true
+      - name: Check Android base screenshot cache, dark
+        if: steps.plan.outputs.compare == '1' && steps.plan.outputs.base_key != ''
+        id: android-base-dark
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .preview-cache/preview-android-base-dark
+          key: mobile-preview-android-dark-${{ steps.plan.outputs.base_key }}
+          lookup-only: true
+      - name: Decide matrix sides per platform
+        id: sides
+        env:
+          EVENT: ${{ github.event_name }}
+          COMPARE: ${{ steps.plan.outputs.compare }}
+          IOS_HIT: ${{ steps.ios-base-light.outputs.cache-hit == 'true' && steps.ios-base-dark.outputs.cache-hit == 'true' }}
+          ANDROID_HIT: ${{ steps.android-base-light.outputs.cache-hit == 'true' && steps.android-base-dark.outputs.cache-hit == 'true' }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = push ]; then
+            ios_sides='["base"]'
+            android_sides='["base"]'
+          else
+            ios_sides=$([ "$COMPARE" = 1 ] && [ "$IOS_HIT" != true ] && echo '["base","head"]' || echo '["head"]')
+            android_sides=$([ "$COMPARE" = 1 ] && [ "$ANDROID_HIT" != true ] && echo '["base","head"]' || echo '["head"]')
+          fi
+          echo "ios_sides=$ios_sides" >> "$GITHUB_OUTPUT"
+          echo "android_sides=$android_sides" >> "$GITHUB_OUTPUT"
+          echo "iOS sides: $ios_sides (base cached: ${IOS_HIT:-false}), Android sides: $android_sides (base cached: ${ANDROID_HIT:-false})"
 
+  # Light and dark run as separate jobs so their captures happen side by side. Each job builds on its own:
+  # with a cached native build for the same native fingerprint that takes a couple of minutes, and the
+  # cache lookup is the same for both. If a capture fails on an app made from the cache, the job builds
+  # everything from scratch and captures once more, so a stale cache can never fail a run.
   ios:
-    name: iPhone (${{ matrix.side }})
+    name: iPhone (${{ matrix.side }}, ${{ matrix.theme }})
     needs: plan
     runs-on: macos-26
-    timeout-minutes: 120
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        side: ${{ fromJSON(needs.plan.outputs.sides) }}
+        side: ${{ fromJSON(needs.plan.outputs.ios_sides) }}
+        theme: [light, dark]
+    env:
+      PREVIEW_THEMES: ${{ matrix.theme }}
+      PREVIEW_NATIVE_CACHE: ${{ github.workspace }}/.native-cache/ios
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -109,39 +201,116 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - name: Cache CocoaPods
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/Library/Caches/CocoaPods
           key: cocoapods-${{ hashFiles('v2/pnpm-lock.yaml') }}
           restore-keys: cocoapods-
+      - name: Cache Maestro
+        id: maestro-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.maestro
+          key: maestro-macos-v1
       - run: pnpm install --frozen-lockfile
         working-directory: v2
       - name: Install Maestro
         run: |
-          curl -fsSL "https://get.maestro.mobile.dev" | bash
+          if [ "${{ steps.maestro-cache.outputs.cache-hit }}" != "true" ]; then
+            curl -fsSL "https://get.maestro.mobile.dev" | bash
+          fi
           echo "$HOME/.maestro/bin" >> "$GITHUB_PATH"
+      # An older base commit has no native-key.sh; it then builds in full, as before.
+      - name: Work out the native build cache key
+        id: native-key
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          if [ -f v2/apps/mobile/preview/native-key.sh ]; then
+            echo "key=$(bash v2/apps/mobile/preview/native-key.sh ios)" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Restore the native build
+        id: native-cache
+        if: steps.native-key.outputs.key != ''
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .native-cache/ios
+          key: ${{ steps.native-key.outputs.key }}
       - name: Build for the simulator
-        run: bash v2/apps/mobile/preview/ios.sh build "$RUNNER_TEMP/preview"
+        id: build
+        run: |
+          bash v2/apps/mobile/preview/ios.sh build "$RUNNER_TEMP/preview"
+          echo "mode=$(cat "$RUNNER_TEMP/preview/build-mode.txt" 2>/dev/null || echo full)" >> "$GITHUB_OUTPUT"
+      # Saved before the capture: a full build is valid whatever the screens show.
+      - name: Save the native build
+        if: steps.native-key.outputs.key != '' && steps.build.outputs.mode == 'full' && steps.native-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .native-cache/ios
+          key: ${{ steps.native-key.outputs.key }}
       - name: Capture the screens
+        id: capture
+        continue-on-error: ${{ steps.build.outputs.mode == 'fast' }}
         run: bash v2/apps/mobile/preview/ios.sh capture "$RUNNER_TEMP/preview"
+      - name: Build everything after a failed capture from the cached build
+        if: steps.capture.outcome == 'failure' && steps.build.outputs.mode == 'fast'
+        env:
+          PREVIEW_FORCE_FULL: "1"
+          PREVIEW_NATIVE_CACHE: ""
+        run: |
+          rm -f "$RUNNER_TEMP/preview"/*.png
+          bash v2/apps/mobile/preview/ios.sh build "$RUNNER_TEMP/preview"
+          bash v2/apps/mobile/preview/ios.sh capture "$RUNNER_TEMP/preview"
+      - name: Stage captured PNGs
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/pngs"
+          cp "$RUNNER_TEMP/preview"/*.png "$RUNNER_TEMP/pngs/" 2>/dev/null || true
+      - name: Stage base iOS screenshots for cache
+        if: success() && matrix.side == 'base' && needs.plan.outputs.base_key != ''
+        run: |
+          mkdir -p .preview-cache/preview-ios-base-${{ matrix.theme }}
+          cp "$RUNNER_TEMP/pngs"/*-${{ matrix.theme }}.png .preview-cache/preview-ios-base-${{ matrix.theme }}/ 2>/dev/null || true
+      - name: Upload base iOS screenshots cache
+        if: success() && matrix.side == 'base' && needs.plan.outputs.base_key != ''
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .preview-cache/preview-ios-base-${{ matrix.theme }}
+          key: mobile-preview-ios-${{ matrix.theme }}-${{ needs.plan.outputs.base_key }}
+      # Upload PNGs separately from logs so the comment job downloads only screenshots.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
-          name: preview-ios-${{ matrix.side }}
+          name: preview-ios-${{ matrix.side }}-${{ matrix.theme }}
+          if-no-files-found: ignore
+          retention-days: 14
+          path: ${{ runner.temp }}/pngs/*.png
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: logs-ios-${{ matrix.side }}-${{ matrix.theme }}
           if-no-files-found: ignore
           include-hidden-files: true
           retention-days: 14
-          path: ${{ runner.temp }}/preview
+          path: |
+            ${{ runner.temp }}/preview/**
+            !${{ runner.temp }}/preview/*.png
 
   android:
-    name: Android (${{ matrix.side }})
+    name: Android (${{ matrix.side }}, ${{ matrix.theme }})
     needs: plan
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        side: ${{ fromJSON(needs.plan.outputs.sides) }}
+        side: ${{ fromJSON(needs.plan.outputs.android_sides) }}
+        theme: [light, dark]
+    env:
+      PREVIEW_THEMES: ${{ matrix.theme }}
+      PREVIEW_NATIVE_CACHE: ${{ github.workspace }}/.native-cache/android
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -159,15 +328,60 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+      # Main pushes populate the Gradle cache; pull requests read from it without bloating the cache quota.
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+      # User-home gradle.properties survives `expo prebuild --clean` and enables parallel + cached builds.
+      - name: Configure Gradle performance properties
+        run: |
+          mkdir -p ~/.gradle
+          cat >> ~/.gradle/gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1g
+          org.gradle.parallel=true
+          org.gradle.caching=true
+          EOF
+      - name: Cache Maestro
+        id: maestro-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.maestro
+          key: maestro-linux-v1
       - run: pnpm install --frozen-lockfile
         working-directory: v2
       - name: Install Maestro
         run: |
-          curl -fsSL "https://get.maestro.mobile.dev" | bash
+          if [ "${{ steps.maestro-cache.outputs.cache-hit }}" != "true" ]; then
+            curl -fsSL "https://get.maestro.mobile.dev" | bash
+          fi
           echo "$HOME/.maestro/bin" >> "$GITHUB_PATH"
+      # An older base commit has no native-key.sh; it then builds in full, as before.
+      - name: Work out the native build cache key
+        id: native-key
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          if [ -f v2/apps/mobile/preview/native-key.sh ]; then
+            echo "key=$(bash v2/apps/mobile/preview/native-key.sh android)" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Restore the native build
+        id: native-cache
+        if: steps.native-key.outputs.key != ''
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .native-cache/android
+          key: ${{ steps.native-key.outputs.key }}
       - name: Build the APK
-        run: bash v2/apps/mobile/preview/android.sh build "$RUNNER_TEMP/preview"
+        id: build
+        run: |
+          bash v2/apps/mobile/preview/android.sh build "$RUNNER_TEMP/preview"
+          echo "mode=$(cat "$RUNNER_TEMP/preview/build-mode.txt" 2>/dev/null || echo full)" >> "$GITHUB_OUTPUT"
+      # Saved before the capture: a full build is valid whatever the screens show.
+      - name: Save the native build
+        if: steps.native-key.outputs.key != '' && steps.build.outputs.mode == 'full' && steps.native-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .native-cache/android
+          key: ${{ steps.native-key.outputs.key }}
       - name: Let the emulator use KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -184,7 +398,46 @@ jobs:
           rm -rf "$ANDROID_HOME/cmdline-tools/latest"
           mv "$RUNNER_TEMP/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --version
+      - name: Restore clean Android AVD and system image
+        id: avd-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.android/avd
+            /usr/local/lib/android/sdk/system-images/android-36.1
+          key: android-avd-36.1-pixel7-6000M-a421e438-v1
+      # On a cache miss, create a clean snapshot before running capture so the saved AVD never contains
+      # an installed APK, lockscreen state, or night-mode changes.
+      - name: Create clean Android AVD snapshot
+        if: steps.avd-cache.outputs.cache-hit != 'true'
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        with:
+          api-level: 36
+          system-image-api-level: "36.1"
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7
+          force-avd-creation: true
+          disk-size: 6000M
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: echo "Created clean AVD snapshot"
+      # Save the clean AVD snapshot immediately (before capture) and only on main pushes to protect the 10 GB quota.
+      - name: Save clean Android AVD snapshot (main only)
+        if: github.event_name == 'push' && steps.avd-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.android/avd
+            /usr/local/lib/android/sdk/system-images/android-36.1
+          key: android-avd-36.1-pixel7-6000M-a421e438-v1
+      # The emulator sometimes hangs while it shuts down after the script ends, which kept a finished capture
+      # running until the job timed out. The step has its own limit, and the next step takes the result
+      # from the file android.sh writes, so a hang after good screenshots does not fail the job.
       - name: Capture the screens
+        id: capture
+        continue-on-error: true
+        timeout-minutes: 20
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
         with:
           api-level: 36
@@ -193,20 +446,96 @@ jobs:
           target: google_apis
           arch: x86_64
           profile: pixel_7
+          force-avd-creation: false
           # The 36.1 image's default data partition is too small for the release APK.
           disk-size: 6000M
           disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot-save
           pre-emulator-launch-script: grep -E "^(target|image.sysdir)" "$ANDROID_AVD_HOME/test.avd/config.ini"
           script: bash v2/apps/mobile/preview/android.sh capture "$RUNNER_TEMP/preview"
+      - name: Read the capture result
+        id: result
+        env:
+          STEP_OK: ${{ steps.capture.outcome == 'success' }}
+        run: |
+          # An older base commit writes no status file; its step result is all there is.
+          status_file="$RUNNER_TEMP/preview/capture-status"
+          if [ -f "$status_file" ]; then ok=$([ "$(cat "$status_file")" = 0 ] && echo true || echo false); else ok="$STEP_OK"; fi
+          echo "ok=$ok" >> "$GITHUB_OUTPUT"
+          echo "Capture passed: $ok"
+      - name: Build everything after a failed capture from the cached build
+        if: steps.result.outputs.ok != 'true' && steps.build.outputs.mode == 'fast'
+        env:
+          PREVIEW_FORCE_FULL: "1"
+          PREVIEW_NATIVE_CACHE: ""
+        run: |
+          rm -f "$RUNNER_TEMP/preview"/*.png "$RUNNER_TEMP/preview/capture-status"
+          bash v2/apps/mobile/preview/android.sh build "$RUNNER_TEMP/preview"
+      - name: Capture the screens from the full build
+        id: capture-full
+        if: steps.result.outputs.ok != 'true' && steps.build.outputs.mode == 'fast'
+        continue-on-error: true
+        timeout-minutes: 20
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        with:
+          api-level: 36
+          system-image-api-level: "36.1"
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7
+          force-avd-creation: false
+          disk-size: 6000M
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot-save
+          script: bash v2/apps/mobile/preview/android.sh capture "$RUNNER_TEMP/preview"
+      - name: Fail when the screens were not captured
+        env:
+          FIRST_OK: ${{ steps.result.outputs.ok }}
+          # The retry steps' own condition; a skipped step has no outcome to test.
+          RETRIED: ${{ steps.result.outputs.ok != 'true' && steps.build.outputs.mode == 'fast' }}
+          RETRY_STEP_OK: ${{ steps.capture-full.outcome == 'success' }}
+        run: |
+          ok="$FIRST_OK"
+          if [ "$RETRIED" = true ]; then
+            status_file="$RUNNER_TEMP/preview/capture-status"
+            if [ -f "$status_file" ]; then ok=$([ "$(cat "$status_file")" = 0 ] && echo true || echo false); else ok="$RETRY_STEP_OK"; fi
+          fi
+          echo "Capture passed: $ok"
+          [ "$ok" = true ]
+      - name: Stage captured PNGs
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/pngs"
+          cp "$RUNNER_TEMP/preview"/*.png "$RUNNER_TEMP/pngs/" 2>/dev/null || true
+      - name: Stage base Android screenshots for cache
+        if: success() && matrix.side == 'base' && needs.plan.outputs.base_key != ''
+        run: |
+          mkdir -p .preview-cache/preview-android-base-${{ matrix.theme }}
+          cp "$RUNNER_TEMP/pngs"/*-${{ matrix.theme }}.png .preview-cache/preview-android-base-${{ matrix.theme }}/ 2>/dev/null || true
+      - name: Upload base Android screenshots cache
+        if: success() && matrix.side == 'base' && needs.plan.outputs.base_key != ''
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .preview-cache/preview-android-base-${{ matrix.theme }}
+          key: mobile-preview-android-${{ matrix.theme }}-${{ needs.plan.outputs.base_key }}
+      # Upload PNGs separately from logs so the comment job downloads only screenshots.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
-          name: preview-android-${{ matrix.side }}
+          name: preview-android-${{ matrix.side }}-${{ matrix.theme }}
+          if-no-files-found: ignore
+          retention-days: 14
+          path: ${{ runner.temp }}/pngs/*.png
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: logs-android-${{ matrix.side }}-${{ matrix.theme }}
           if-no-files-found: ignore
           include-hidden-files: true
           retention-days: 14
-          path: ${{ runner.temp }}/preview
+          path: |
+            ${{ runner.temp }}/preview/**
+            !${{ runner.temp }}/preview/*.png
 
   # GitHub comments cannot carry image uploads, so the screenshots are pushed to a hidden ref per pull
   # request (refs/pr-media/pr-<number>, outside refs/heads/* so git clone never downloads them) as a
@@ -216,6 +545,7 @@ jobs:
     needs: [plan, ios, android]
     if: ${{ always() && needs.plan.outputs.pr != '' && needs.plan.outputs.publish == 'true' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
       pull-requests: write
@@ -225,6 +555,52 @@ jobs:
         with:
           pattern: preview-*
           path: ${{ runner.temp }}/shots
+      - name: Restore cached iOS base screenshots, light
+        if: needs.plan.outputs.ios_base_cached == 'true'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .preview-cache/preview-ios-base-light
+          key: mobile-preview-ios-light-${{ needs.plan.outputs.base_key }}
+      - name: Restore cached iOS base screenshots, dark
+        if: needs.plan.outputs.ios_base_cached == 'true'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .preview-cache/preview-ios-base-dark
+          key: mobile-preview-ios-dark-${{ needs.plan.outputs.base_key }}
+      - name: Restore cached Android base screenshots, light
+        if: needs.plan.outputs.android_base_cached == 'true'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .preview-cache/preview-android-base-light
+          key: mobile-preview-android-light-${{ needs.plan.outputs.base_key }}
+      - name: Restore cached Android base screenshots, dark
+        if: needs.plan.outputs.android_base_cached == 'true'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .preview-cache/preview-android-base-dark
+          key: mobile-preview-android-dark-${{ needs.plan.outputs.base_key }}
+      # Each appearance comes from its own job or cache entry. comment.mjs reads one folder per platform and
+      # side, preview-<ios|android>-<base|head>, so the two appearances are put back together here.
+      - name: Merge the light and dark screenshots
+        env:
+          SHOTS: ${{ runner.temp }}/shots
+        run: |
+          set -euo pipefail
+          mkdir -p "$SHOTS"
+          for platform in ios android; do
+            for side in base head; do
+              target="$SHOTS/preview-$platform-$side"
+              for theme in light dark; do
+                for dir in "$SHOTS/preview-$platform-$side-$theme" ".preview-cache/preview-$platform-$side-$theme"; do
+                  [ -d "$dir" ] || continue
+                  mkdir -p "$target"
+                  cp "$dir"/*.png "$target/" 2>/dev/null || true
+                done
+                rm -rf "$SHOTS/preview-$platform-$side-$theme"
+              done
+            done
+          done
+          find "$SHOTS" -maxdepth 2 -name '*.png' | sort
       - name: Shrink screenshots for the comment
         env:
           SHOTS: ${{ runner.temp }}/shots
@@ -237,6 +613,7 @@ jobs:
             sudo apt-get update -qq
             sudo apt-get install -y -qq --no-install-recommends python3-pil pngquant
             python3 - "$SHOTS" <<'PY'
+          import concurrent.futures
           import os
           import subprocess
           import sys
@@ -244,24 +621,29 @@ jobs:
 
           root = sys.argv[1]
           max_width = 660
+          paths = []
           for dirpath, dirnames, filenames in os.walk(root):
               dirnames[:] = [d for d in dirnames if d != "maestro"]
               for name in filenames:
-                  if not name.endswith(".png"):
-                      continue
-                  path = os.path.join(dirpath, name)
-                  with Image.open(path) as img:
-                      if img.width > max_width:
-                          height = round(img.height * max_width / img.width)
-                          img = img.resize((max_width, height), Image.Resampling.LANCZOS)
-                          img.save(path, format="PNG", optimize=True)
-                  res = subprocess.run(
-                      ["pngquant", "--quality=75-95", "--skip-if-larger", "--strip", "--force", "--ext", ".png", path],
-                      check=False,
-                  )
-                  # pngquant exits 98/99 when it skips an image that would not meet quality or shrink.
-                  if res.returncode not in (0, 98, 99):
-                      res.check_returncode()
+                  if name.endswith(".png"):
+                      paths.append(os.path.join(dirpath, name))
+
+          def shrink(path):
+              with Image.open(path) as img:
+                  if img.width > max_width:
+                      height = round(img.height * max_width / img.width)
+                      img = img.resize((max_width, height), Image.Resampling.LANCZOS)
+                      img.save(path, format="PNG", optimize=True)
+              res = subprocess.run(
+                  ["pngquant", "--speed", "8", "--quality=75-95", "--skip-if-larger", "--strip", "--force", "--ext", ".png", path],
+                  check=False,
+              )
+              # pngquant exits 98/99 when it skips an image that would not meet quality or shrink.
+              if res.returncode not in (0, 98, 99):
+                  res.check_returncode()
+
+          with concurrent.futures.ThreadPoolExecutor() as pool:
+              list(pool.map(shrink, paths))
           PY
           fi
       - name: Publish the screenshots to a hidden PR media ref
@@ -291,7 +673,7 @@ jobs:
           MEDIA_URL: ${{ steps.media.outputs.url }}
           HEAD_SHA: ${{ needs.plan.outputs.head }}
           BASE_SHA: ${{ needs.plan.outputs.base }}
-          COMPARE: ${{ needs.plan.outputs.sides == '["base","head"]' && '1' || '0' }}
+          COMPARE: ${{ needs.plan.outputs.compare }}
           IOS_RESULT: ${{ needs.ios.result }}
           ANDROID_RESULT: ${{ needs.android.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

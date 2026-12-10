@@ -1,6 +1,6 @@
 import { isBilledModel } from "./pricing.js";
 
-export type UsageProvider = "claude-code" | "codex" | "devin";
+export type UsageProvider = "claude-code" | "codex" | "devin" | "vibe";
 
 /** One billed model request read from an agent's session log. */
 export type UsageEntry = {
@@ -316,4 +316,93 @@ export function parseDevinTranscript(contents: string): UsageEntry[] {
     });
   }
   return entries;
+}
+
+/** The files of one Mistral Vibe session folder that hold its token use. */
+export type VibeSessionFiles = {
+  sessionId: string;
+  meta?: string;
+  /** The checkpoint and public state of the generation CURRENT names. */
+  checkpoint?: string;
+  projection?: string;
+  /** Journal files, oldest first. Vibe folds older ones into checkpoints, so they hold only recent turns. */
+  journals: readonly string[];
+};
+
+type VibeTotals = { input: number; cached: number; output: number };
+
+/**
+ * A Mistral Vibe session (`logs/session/unified/<id>` in Vibe's home). Vibe folds its per-request records into
+ * checkpoints, so the session's running total is the only complete count: the checkpoint's committed total,
+ * or a later total from the journal when a turn finished after it. The whole session counts on the day it was
+ * last active, under the model it last used. `inputTokens` includes the cached part.
+ */
+export function parseVibeSession(files: VibeSessionFiles): UsageEntry[] {
+  let totals: VibeTotals | undefined;
+  let at: number | undefined;
+  const offer = (next: VibeTotals | undefined) => {
+    if (next && (!totals || next.input + next.output > totals.input + totals.output)) totals = next;
+  };
+  const seen = (value: unknown) => {
+    const time = typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
+    if (time !== undefined && (at === undefined || time > at)) at = time;
+  };
+  const camel = (value: unknown): VibeTotals | undefined => {
+    const usage = record(value);
+    return usage
+      ? { input: count(usage.inputTokens), cached: count(usage.cachedInputTokens), output: count(usage.outputTokens) }
+      : undefined;
+  };
+
+  const checkpoint = parse(files.checkpoint ?? "");
+  const committed = record(checkpoint?.committed_token_usage);
+  if (committed)
+    offer({
+      input: count(committed.input_tokens),
+      cached: count(committed.cached_input_tokens),
+      output: count(committed.output_tokens),
+    });
+  const projection = parse(files.projection ?? "");
+  const snapshot = record(record(projection?.snapshot)?.session);
+  offer(camel(snapshot?.tokenUsage));
+  seen(snapshot?.updatedAt);
+  for (const journal of files.journals) {
+    for (const line of journal.split("\n")) {
+      if (!line.includes('"tokenUsage"')) continue;
+      const row = parse(line);
+      const delta = record(row?.payload)?.delta;
+      if (row?.type !== "projection_delta" || !Array.isArray(delta)) continue;
+      for (const change of delta) {
+        const session = record(record(record(change)?.state)?.session);
+        offer(camel(session?.tokenUsage));
+        seen(session?.updatedAt);
+      }
+    }
+  }
+
+  const meta = parse(files.meta ?? "");
+  const agentConfig = record(record(projection?.session_api)?.agent_config);
+  const model =
+    text(record(agentConfig?.completion)?.model) ??
+    text(record(meta?.config)?.active_model) ??
+    text(record(meta?.config)?.model_name);
+  at ??= timestamp(meta?.end_time) ?? timestamp(meta?.start_time);
+  if (!totals || at === undefined || !model || !isBilledModel(model)) return [];
+  const cacheRead = Math.min(totals.cached, totals.input);
+  if (totals.input + totals.output === 0) return [];
+  return [
+    {
+      provider: "vibe",
+      at,
+      model,
+      input: totals.input - cacheRead,
+      output: totals.output,
+      cacheRead,
+      cacheWrite: 0,
+      cacheWrite1h: 0,
+      reasoning: 0,
+      fast: false,
+      key: `vibe:${files.sessionId}`,
+    },
+  ];
 }

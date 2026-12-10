@@ -47,10 +47,12 @@ export const UserMessage = memo(function UserMessage({
   message,
   links,
   onEdit,
+  onJumpToMessage,
 }: {
   message: ThreadMessageProjection;
   links: FileLinks | undefined;
   onEdit?: ((message: ThreadMessageProjection) => void) | undefined;
+  onJumpToMessage?: ((messageId: string) => void) | undefined;
 }) {
   const typed = splitAttachedFiles(message.text);
   // What "#", "@", and "$" chips added shows as tags, not as typed words. Copy still takes all of it.
@@ -73,14 +75,16 @@ export const UserMessage = memo(function UserMessage({
     <article
       className={`chat-message chat-message-user${message.steered ? " is-steered" : ""}`}
       data-turn={message.messageId}
+      data-citation-message={message.messageId}
+      data-citation-role="user"
     >
       {message.steered ? (
-        <span className="chat-message-steered">
+        <span className="chat-message-steered" data-citation-ignore="true">
           <Icon name="steer" size={12} />
           Steered mid-turn
         </span>
       ) : null}
-      <span className="chat-message-actions">
+      <span className="chat-message-actions" data-citation-ignore="true">
         {onEdit && said ? (
           <IconButton
             label="Edit message"
@@ -160,7 +164,11 @@ export const UserMessage = memo(function UserMessage({
           {expanded ? "Show less" : "Show all"}
         </button>
       ) : null}
-      <AttachedContextTags attachments={attached.attachments} skills={attached.skills} />
+      <AttachedContextTags
+        attachments={attached.attachments}
+        skills={attached.skills}
+        onJumpToMessage={onJumpToMessage}
+      />
     </article>
   );
 });
@@ -188,13 +196,17 @@ export const AssistantMessage = memo(function AssistantMessage({
   const [copyState, copy] = useCopyFeedback();
   const citations = useMemo(() => (sources ? citationsFor(sources) : undefined), [sources]);
   return (
-    <article className="chat-message chat-message-assistant">
+    <article
+      className="chat-message chat-message-assistant"
+      data-citation-message={message.messageId}
+      data-citation-role="assistant"
+    >
       <CitationContext.Provider value={citations}>
         <Markdown text={message.text} links={links} showImages />
       </CitationContext.Provider>
       {reply && sources?.length ? <SourcesRow sources={sources} /> : null}
       {reply ? (
-        <div className="chat-reply-foot">
+        <div className="chat-reply-foot" data-citation-ignore="true">
           <IconButton
             label="Copy reply"
             tooltip={copyState === "copied" ? "Copied" : copyState === "failed" ? "Copy failed" : "Copy reply"}

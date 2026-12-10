@@ -187,9 +187,15 @@ function createMobileApi(ipc: PreloadIpc) {
  * agent costs one small IPC message per event instead of a structured clone and full validation of
  * the whole projection. Main sends the whole projection only when its own copy was replaced.
  */
+/** What the page folds itself: a whole projection when main's copy was replaced, otherwise one event. */
+export type ProjectionChangeMessage =
+  | { kind: "replace"; projection: RuntimeProjection }
+  | { kind: "event"; envelope: RuntimeEventEnvelope };
+
 function createProjectionMirror(ipc: PreloadIpc) {
   const store = new ProjectionStore();
   const listeners = new Set<(projection: RuntimeProjection) => void>();
+  const changeListeners = new Set<(change: ProjectionChangeMessage) => void>();
   let detach: (() => void) | undefined;
   let newestSequence = 0;
   let refreshing = false;
@@ -240,7 +246,12 @@ function createProjectionMirror(ipc: PreloadIpc) {
         }
       });
     };
-    const unsubscribeStore = store.subscribe((projection) => {
+    const unsubscribeStore = store.subscribe((projection, change) => {
+      // A page that folds events itself gets the small event, never a copy of the whole projection.
+      for (const listener of changeListeners) {
+        listener(change.kind === "event" ? change : { kind: "replace", projection });
+      }
+      if (listeners.size === 0) return;
       if (immediate || typeof requestAnimationFrame !== "function") {
         cancelFrame();
         emit(projection);
@@ -292,13 +303,24 @@ function createProjectionMirror(ipc: PreloadIpc) {
       detach ??= attach();
       return () => {
         listeners.delete(listener);
-        if (listeners.size === 0) {
-          detach?.();
-          detach = undefined;
-        }
+        release();
+      };
+    },
+    subscribeChanges(listener: (change: ProjectionChangeMessage) => void): () => void {
+      changeListeners.add(listener);
+      detach ??= attach();
+      return () => {
+        changeListeners.delete(listener);
+        release();
       };
     },
   };
+
+  function release() {
+    if (listeners.size > 0 || changeListeners.size > 0) return;
+    detach?.();
+    detach = undefined;
+  }
 }
 
 type CaptureSource = { id: string; name: string; kind: "window" | "screen"; thumbnail?: string };
@@ -331,6 +353,9 @@ export function createPreloadApi(ipc: PreloadIpc, options: { testMode?: boolean 
         return projection === null ? undefined : projections.offer(RuntimeProjection.parse(projection));
       },
       onProjection: (listener: (projection: RuntimeProjection) => void) => projections.subscribe(listener),
+      /** Each change as it happens, for a page that keeps its own copy of the projection. */
+      onProjectionChange: (listener: (change: ProjectionChangeMessage) => void) =>
+        projections.subscribeChanges(listener),
       attachTerminal: (terminalId: string, afterSequence = 0) =>
         ipc.invoke("zli:runtime:terminal:attach", { terminalId, afterSequence }),
       onTerminal: (

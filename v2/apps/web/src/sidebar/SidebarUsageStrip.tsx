@@ -1,6 +1,6 @@
 import type { Account, PlanLimitReading, PlanLimitWindow, ProviderDiscovery } from "@zli-v2/contracts";
 import { FIVE_HOUR_WINDOW, USUAL_LOGIN_ACCOUNT_ID, WEEKLY_WINDOW } from "@zli-v2/contracts";
-import { type CSSProperties, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
+import { type CSSProperties, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { accountLabel, USUAL_LOGIN_LABEL } from "../accounts/accounts.js";
 import { providerDisplayName } from "../agent/providers.js";
@@ -42,6 +42,10 @@ type Props = {
   offLogins?: readonly string[] | undefined;
   /** The agent the folded line always shows, chosen in Settings. */
   pinned?: string | undefined;
+  /** Agents whose logins share one ring, chosen in Settings. Every other agent gets a ring per login. */
+  combined?: readonly string[] | undefined;
+  /** For tests: how many rings fit. Measured from the footer otherwise. */
+  room?: number | undefined;
   /** For tests; the person's own time zone otherwise. */
   timeZone?: string;
   /** Opens Settings at Providers, where the card and its agents are chosen. */
@@ -77,12 +81,20 @@ type Row = {
  * The card, when it is turned on in Settings. Limits are read only while it is on, so ZLI never asks
  * a provider about a plan the person did not ask to see.
  */
-export function SidebarPlanLimits(props: Omit<Props, "readings" | "hidden" | "offLogins" | "pinned">) {
+export function SidebarPlanLimits(props: Omit<Props, "readings" | "hidden" | "offLogins" | "pinned" | "combined">) {
   const { sidebarLimits, agentsOff, accountsOff } = useAppSettings();
   // An agent switched off in Providers leaves the rings the same way as one hidden from the card.
   const hidden = useMemo(() => [...sidebarLimits.hidden, ...agentsOff], [sidebarLimits.hidden, agentsOff]);
   if (!sidebarLimits.enabled) return (props.children ?? stacked)({});
-  return <LiveUsageStrip {...props} hidden={hidden} offLogins={accountsOff} pinned={sidebarLimits.pinned} />;
+  return (
+    <LiveUsageStrip
+      {...props}
+      hidden={hidden}
+      offLogins={accountsOff}
+      pinned={sidebarLimits.pinned}
+      combined={sidebarLimits.combined}
+    />
+  );
 }
 
 function LiveUsageStrip(props: Omit<Props, "readings">) {
@@ -104,6 +116,8 @@ export function SidebarUsageStrip({
   hidden,
   offLogins,
   pinned,
+  combined,
+  room: fixedRoom,
   timeZone,
   onOpenSettings,
   onOpenUsage,
@@ -112,6 +126,8 @@ export function SidebarUsageStrip({
   const descriptionId = useId();
   const cardId = useId();
   const [openProvider, setOpenProvider] = useState<string | undefined>();
+  const [measure, measuredRoom] = useRingRoom();
+  const room = fixedRoom ?? measuredRoom;
   const shown =
     readings?.filter(
       (reading) =>
@@ -144,56 +160,163 @@ export function SidebarUsageStrip({
   const description = rows
     .map((row) => `${[row.name, row.account].filter(Boolean).join(", ")}: ${rowDescription(row, now, timeZone)}`)
     .join(" ");
-  const agents = agentsOf(rows, now, pinned);
-  const open = agents.find((agent) => agent.provider === openProvider);
+  const { agents, more } = fitRings(rows, now, pinned, combined, room);
+  const open = agents.find((agent) => agent.id === openProvider);
+  const moreOpen = openProvider === MORE && more.length > 0;
   const close = () => setOpenProvider(undefined);
+  const cardLinks = {
+    onOpenSettings: () => {
+      close();
+      onOpenSettings();
+    },
+    onOpenUsage: onOpenUsage
+      ? () => {
+          close();
+          onOpenUsage();
+        }
+      : undefined,
+  };
 
   return children({
     line: (
-      <fieldset className="usage-rings" aria-label="Plan limits" aria-describedby={descriptionId}>
+      <fieldset ref={measure} className="usage-rings" aria-label="Plan limits" aria-describedby={descriptionId}>
         <span id={descriptionId} className="sr-only">
           {description}
         </span>
         {agents.map((agent) => (
           <UsageRing
-            key={agent.provider}
+            key={agent.id}
             agent={agent}
             now={now}
-            open={agent.provider === openProvider}
+            open={agent.id === openProvider}
             cardId={cardId}
-            onToggle={() => setOpenProvider((current) => (current === agent.provider ? undefined : agent.provider))}
+            onToggle={() => setOpenProvider((current) => (current === agent.id ? undefined : agent.id))}
           />
         ))}
+        {more.length > 0 ? (
+          <button
+            type="button"
+            className="usage-ring-more"
+            aria-label={`${more.length} more plan limits`}
+            aria-expanded={moreOpen}
+            aria-controls={moreOpen ? cardId : undefined}
+            data-tooltip={moreOpen ? undefined : more.map(agentTitle).join(", ")}
+            onClick={() => setOpenProvider((current) => (current === MORE ? undefined : MORE))}
+          >
+            <span className="usage-ring-more-count" aria-hidden="true">
+              +{more.length}
+            </span>
+          </button>
+        ) : null}
       </fieldset>
     ),
     panel: open ? (
       <UsageCard
         id={cardId}
-        agent={open}
+        label={`${agentTitle(open)} usage`}
+        provider={open.provider}
+        name={open.name}
+        account={open.account}
+        lead={open}
+        rows={open.rows}
         now={now}
         timeZone={timeZone}
         onClose={close}
-        onOpenSettings={() => {
-          close();
-          onOpenSettings();
-        }}
-        onOpenUsage={
-          onOpenUsage
-            ? () => {
-                close();
-                onOpenUsage();
-              }
-            : undefined
-        }
+        {...cardLinks}
+      />
+    ) : moreOpen ? (
+      <UsageCard
+        id={cardId}
+        label="More logins usage"
+        name="More logins"
+        rows={more.flatMap((agent) => agent.rows)}
+        now={now}
+        timeZone={timeZone}
+        onClose={close}
+        {...cardLinks}
       />
     ) : undefined,
   });
 }
 
-/** One agent on the foot: its logins, and the limit that will stop it first. */
+/** The open state of the "+N" button, which no agent or login key can equal. */
+const MORE = "+more";
+
+/**
+ * How many rings fit in the footer, measured as it resizes. Undefined until measured, or where nothing can
+ * measure (tests), and then every ring shows.
+ */
+function useRingRoom(): [(node: HTMLFieldSetElement | null) => void, number | undefined] {
+  const [room, setRoom] = useState<number | undefined>();
+  const observer = useRef<ResizeObserver | undefined>(undefined);
+  const measure = useCallback((node: HTMLFieldSetElement | null) => {
+    observer.current?.disconnect();
+    observer.current = undefined;
+    if (!node || typeof ResizeObserver !== "function") return;
+    const update = () => {
+      const width = node.clientWidth;
+      // A footer with no width yet, such as a hidden sidebar, says nothing about room.
+      setRoom(width > 0 ? ringsThatFit(width) : undefined);
+    };
+    observer.current = new ResizeObserver(update);
+    observer.current.observe(node);
+    update();
+  }, []);
+  return [measure, room];
+}
+
+/**
+ * Up to five rings sit 32px wide with a 2px gap; from six on they are 30px and each tucks 5px under the
+ * last (sidebar.css). The most rings whose row is no wider than the footer.
+ */
+export function ringsThatFit(width: number): number {
+  const rowWidth = (count: number) => (count <= 5 ? count * 34 - 2 : 30 + (count - 1) * 25);
+  let count = 0;
+  while (rowWidth(count + 1) <= width) count += 1;
+  return count;
+}
+
+/**
+ * The rings that fit, and the rest behind a "+N" button. Short of room, an agent's logins go back to one
+ * ring, the agent with the most rings first and the pinned and selected ones last. Only when every agent
+ * is down to one ring does "+N" take the last place.
+ */
+function fitRings(
+  rows: readonly Row[],
+  now: number,
+  pinned: string | undefined,
+  combined: readonly string[] | undefined,
+  room: number | undefined,
+): { agents: Agent[]; more: Agent[] } {
+  const together = new Set(combined);
+  let agents = agentsOf(rows, now, pinned, [...together]);
+  if (room === undefined) return { agents, more: [] };
+  const rank = (provider: string) =>
+    provider === pinned ? 0 : agents.some((agent) => agent.provider === provider && agent.current) ? 1 : 2;
+  while (agents.length > room) {
+    const rings = new Map<string, number>();
+    for (const agent of agents) rings.set(agent.provider, (rings.get(agent.provider) ?? 0) + 1);
+    const candidates = [...rings].filter(([, count]) => count > 1);
+    if (candidates.length === 0) break;
+    const [provider] = candidates.reduce((best, next) =>
+      next[1] > best[1] || (next[1] === best[1] && rank(next[0]) > rank(best[0])) ? next : best,
+    );
+    together.add(provider);
+    agents = agentsOf(rows, now, pinned, [...together]);
+  }
+  if (agents.length <= room) return { agents, more: [] };
+  const kept = Math.max(0, room - 1);
+  return { agents: agents.slice(0, kept), more: agents.slice(kept) };
+}
+
+/** One ring on the foot: an agent's logins, or one login of it, and the limit that will stop it first. */
 type Agent = {
+  /** The agent for a ring of all its logins, the login's limit key for a ring of its own. */
+  id: string;
   provider: string;
   name: string;
+  /** The login's name, when the ring is one of several logins of the agent. */
+  account: string | undefined;
   rows: Row[];
   /** The fullest limit across its logins whose reset has not passed. */
   window: PlanLimitWindow | undefined;
@@ -206,11 +329,24 @@ type Agent = {
   stale: boolean;
 };
 
-/** The pinned agent first, then the selected one, then the rest in the order the runtime lists them. */
-function agentsOf(rows: readonly Row[], now: number, pinned: string | undefined): Agent[] {
-  const byProvider = new Map<string, Row[]>();
-  for (const row of rows) byProvider.set(row.reading.provider, [...(byProvider.get(row.reading.provider) ?? []), row]);
-  const agents = [...byProvider].map(([provider, own]): Agent => {
+/**
+ * A ring per login, or one per agent when its logins are combined in Settings. The pinned agent first, then
+ * the selected one, then the rest in the order the runtime lists them.
+ */
+function agentsOf(
+  rows: readonly Row[],
+  now: number,
+  pinned: string | undefined,
+  combined: readonly string[] | undefined,
+): Agent[] {
+  const groups = new Map<string, Row[]>();
+  for (const row of rows) {
+    const id = combined?.includes(row.reading.provider) ? row.reading.provider : row.key;
+    groups.set(id, [...(groups.get(id) ?? []), row]);
+  }
+  const agents = [...groups].map(([id, own]): Agent => {
+    const first = own[0] as Row;
+    const provider = first.reading.provider;
     let window: PlanLimitWindow | undefined;
     for (const row of own) {
       for (const entry of row.windows) {
@@ -234,8 +370,14 @@ function agentsOf(rows: readonly Row[], now: number, pinned: string | undefined)
       (entry): entry is PlanLimitWindow => entry !== undefined,
     );
     return {
+      id,
       provider,
-      name: (own[0] as Row).name,
+      name: first.name,
+      // The login is named only when it shares the foot with another ring of the same agent.
+      account:
+        id !== provider && rows.some((row) => row.reading.provider === provider && row !== first)
+          ? first.account
+          : undefined,
       rows: own,
       window,
       circles: plan.length > 0 ? plan : window ? [window] : [],
@@ -243,7 +385,10 @@ function agentsOf(rows: readonly Row[], now: number, pinned: string | undefined)
       stale: own.every((row) => row.reading.state !== "ok"),
     };
   });
-  const rank = (agent: Agent) => (agent.provider === pinned ? 0 : agent.current ? 1 : 2);
+  // An agent's rings stay together, the selected login's ring first among them.
+  const selected = new Set(agents.filter((agent) => agent.current).map((agent) => agent.provider));
+  const rank = (agent: Agent) =>
+    (agent.provider === pinned ? 0 : selected.has(agent.provider) ? 2 : 4) + (agent.current ? 0 : 1);
   return agents.sort((left, right) => rank(left) - rank(right));
 }
 
@@ -271,7 +416,7 @@ function UsageRing({
     <button
       type="button"
       className={`usage-ring${agent.stale ? " is-stale" : tone(used)}${agent.current ? " is-current" : ""}${circles.length > 1 ? " is-double" : ""}`}
-      aria-label={`${agent.name} plan limits`}
+      aria-label={`${agentTitle(agent)} plan limits`}
       aria-expanded={open}
       aria-controls={open ? cardId : undefined}
       data-tooltip={open ? undefined : ringTooltip(agent, now)}
@@ -309,23 +454,31 @@ function UsageRing({
 function ringTooltip(agent: Agent, now: number): string {
   if (agent.circles.length === 0) {
     const state = agent.rows[0]?.reading.state;
-    return state && state !== "ok" ? `${agent.name}: ${stateText[state]}` : agent.name;
+    return state && state !== "ok" ? `${agentTitle(agent)}: ${stateText[state]}` : agentTitle(agent);
   }
   const say = (window: PlanLimitWindow) => {
     const limit = [windowName(window), "limit"].filter(Boolean).join(" ");
     const resetIn = formatResetIn(window.resetsAt, now);
     return `${limit} ${formatPercent(window.usedPercent)} used${resetIn ? `, resets in ${resetIn}` : ""}`;
   };
-  return `${agent.name}: ${[...agent.circles]
+  return `${agentTitle(agent)}: ${[...agent.circles]
     .sort((left, right) => (left.durationMinutes ?? 0) - (right.durationMinutes ?? 0))
     .map(say)
     .join("; ")}`;
 }
 
-/** A ring's card: the fullest limit large, then each login with every limit and its reset. */
+/**
+ * A ring's card: the fullest limit large, then each login with every limit and its reset. The "+N" card
+ * has no lead and lists every login that did not fit.
+ */
 function UsageCard({
   id,
-  agent,
+  label,
+  provider,
+  name: title,
+  account,
+  lead,
+  rows,
   now,
   timeZone,
   onClose,
@@ -333,7 +486,12 @@ function UsageCard({
   onOpenUsage,
 }: {
   id: string;
-  agent: Agent;
+  label: string;
+  provider?: string | undefined;
+  name: string;
+  account?: string | undefined;
+  lead?: Agent | undefined;
+  rows: readonly Row[];
   now: number;
   timeZone: string | undefined;
   onClose(): void;
@@ -351,7 +509,7 @@ function UsageCard({
       const target = event.target;
       if (!(target instanceof Node) || ref.current?.contains(target)) return;
       // The rings open and close the card themselves.
-      if (target instanceof Element && target.closest(".usage-ring")) return;
+      if (target instanceof Element && target.closest(".usage-ring, .usage-ring-more")) return;
       closeRef.current();
     };
     window.addEventListener("keydown", onKey);
@@ -361,30 +519,35 @@ function UsageCard({
       window.removeEventListener("pointerdown", onDown);
     };
   }, []);
-  const used = agent.window ? Math.min(100, Math.max(0, agent.window.usedPercent)) : 0;
-  const name = agent.window ? windowName(agent.window) : undefined;
+  const used = lead?.window ? Math.min(100, Math.max(0, lead.window.usedPercent)) : 0;
+  const name = lead?.window ? windowName(lead.window) : undefined;
   return (
-    <div id={id} ref={ref} className="sidebar-usage-strip usage-card" role="dialog" aria-label={`${agent.name} usage`}>
+    <div id={id} ref={ref} className="sidebar-usage-strip usage-card" role="dialog" aria-label={label}>
       <div className="usage-card-hd">
-        <span className="usage-card-mark" aria-hidden="true">
-          <ProviderMark provider={agent.provider} size={14} />
+        {provider ? (
+          <span className="usage-card-mark" aria-hidden="true">
+            <ProviderMark provider={provider} size={14} />
+          </span>
+        ) : null}
+        <span className="usage-strip-head">
+          {title}
+          {account ? <span className="usage-strip-account"> {account}</span> : null}
         </span>
-        <span className="usage-strip-head">{agent.name}</span>
         <button type="button" className="usage-card-close" aria-label="Close" onClick={onClose}>
           <Icon name="x" size={13} />
         </button>
       </div>
-      {agent.window ? (
+      {lead?.window ? (
         <div className="usage-card-lead">
-          <span className={`usage-strip-big${agent.stale ? "" : tone(used)}`} aria-hidden="true">
+          <span className={`usage-strip-big${lead.stale ? "" : tone(used)}`} aria-hidden="true">
             {formatPercent(used)}
             <small>{name ? `of the ${name} limit` : "of the limit"}</small>
           </span>
-          <TickBar percent={used} stale={agent.stale} />
+          <TickBar percent={used} stale={lead.stale} />
         </div>
       ) : null}
       <div className="usage-strip-list">
-        {agent.rows.map((row) => (
+        {rows.map((row) => (
           <LoginRow key={row.key} row={row} now={now} timeZone={timeZone} />
         ))}
       </div>
@@ -502,6 +665,11 @@ function LimitRing({ percent }: { percent: number }) {
       />
     </svg>
   );
+}
+
+/** "Droid", or "Droid taxzy920" for a ring of one of its logins. */
+function agentTitle(agent: Agent): string {
+  return agent.account ? `${agent.name} ${agent.account}` : agent.name;
 }
 
 function tone(used: number): string {

@@ -12,7 +12,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useLink, useLinkSnapshot } from "../LinkContext.js";
 import { TerminalFeed } from "../lib/terminalFeed.js";
-import { terminalStatus } from "../lib/views.js";
+import { agentTitle, terminalStatus } from "../lib/views.js";
 import { useNavigation } from "../navigation.js";
 import { mono, radius, space, TAP, type, usePalette } from "../theme.js";
 import { Button, EmptyState, Header, IconButton, Notice, StatusText, Tappable } from "../ui/components.js";
@@ -30,7 +30,7 @@ const KEYS: { label: string; spoken: string; data: string }[] = [
   { label: "Enter", spoken: "Enter", data: "\r" },
 ];
 
-export function TerminalScreen({ terminalId }: { terminalId: string }) {
+export function TerminalScreen({ terminalId, threadId }: { terminalId: string; threadId?: string }) {
   const navigation = useNavigation();
   const link = useLink();
   const snapshot = useLinkSnapshot();
@@ -81,12 +81,17 @@ export function TerminalScreen({ terminalId }: { terminalId: string }) {
   }
 
   const status = terminal ? terminalStatus(terminal) : undefined;
+  const thread = threadId
+    ? snapshot.projection?.threads.find((candidate) => candidate.threadId === threadId)
+    : undefined;
+  const title =
+    thread && snapshot.projection ? agentTitle(thread, snapshot.projection.providers) : terminal?.title || "Terminal";
 
   return (
     <KeyboardAvoidingView behavior="padding" style={[local.screen, { backgroundColor: palette.canvas }]}>
       <Header
-        title={terminal?.title || "Terminal"}
-        leading={<Icon name="terminal" size={20} color={palette.text} />}
+        title={title}
+        {...(thread ? {} : { leading: <Icon name="terminal" size={20} color={palette.text} /> })}
         subtitle={
           <View style={local.subtitle}>
             {status ? <StatusText label={status.label} tone={status.tone} /> : null}
@@ -171,7 +176,11 @@ export function TerminalScreen({ terminalId }: { terminalId: string }) {
                   focusRadius={radius.sm}
                   style={({ pressed }) => [
                     local.key,
-                    { backgroundColor: pressed ? palette.overlay : palette.raised, opacity: online ? 1 : 0.45 },
+                    {
+                      backgroundColor: pressed ? palette.overlay : palette.surface,
+                      borderColor: palette.border,
+                      opacity: online ? 1 : 0.45,
+                    },
                   ]}
                 >
                   <Text style={[local.keyLabel, { color: palette.text }]}>{key.label}</Text>
@@ -182,8 +191,8 @@ export function TerminalScreen({ terminalId }: { terminalId: string }) {
               style={[
                 local.composer,
                 {
-                  backgroundColor: focused ? palette.overlay : palette.raised,
-                  borderColor: focused ? palette.accent : palette.border,
+                  backgroundColor: palette.surface,
+                  borderColor: focused ? palette.borderStrong : palette.border,
                 },
               ]}
             >
@@ -238,7 +247,8 @@ const local = StyleSheet.create({
     minHeight: TAP,
     minWidth: TAP + 4,
     paddingHorizontal: space.md,
-    borderRadius: radius.md,
+    borderRadius: radius.sm,
+    borderWidth: StyleSheet.hairlineWidth,
     alignItems: "center",
     justifyContent: "center",
   },

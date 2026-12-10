@@ -18,9 +18,9 @@ const claude: ProviderDiscovery = {
 };
 const cursor: ProviderDiscovery = {
   provider: "cursor-agent",
-  displayName: "Cursor",
+  displayName: "Grok Build",
   status: "missing",
-  reason: "Cursor CLI was not found on PATH or in known install locations.",
+  reason: "Grok Build CLI was not found on PATH or in known install locations.",
 };
 const droid: ProviderDiscovery = {
   provider: "droid",

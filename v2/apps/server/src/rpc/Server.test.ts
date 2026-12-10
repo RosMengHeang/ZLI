@@ -251,9 +251,9 @@ describe("authenticated local RPC server", () => {
         },
         {
           provider: "cursor-agent",
-          displayName: "Cursor",
+          displayName: "Grok Build",
           status: "missing",
-          reason: "Cursor CLI was not found on PATH or in known install locations.",
+          reason: "Grok Build CLI was not found on PATH or in known install locations.",
         },
         {
           provider: "droid",
@@ -541,6 +541,8 @@ describe("authenticated local RPC server", () => {
       "goose",
       "grok",
       "devin",
+      "antigravity",
+      "vibe",
     ]);
     expect(
       providers.every((provider) => provider.status === "missing" && provider.reason === "Provider discovery failed."),

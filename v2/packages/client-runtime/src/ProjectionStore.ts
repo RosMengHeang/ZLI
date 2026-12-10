@@ -283,6 +283,15 @@ export class ProjectionStore {
           lastSequence: envelope.sequence,
         };
         break;
+      case "thread.fork.resolved":
+        this.#projection = {
+          ...current,
+          threads: current.threads.map((thread) =>
+            thread.threadId === event.threadId ? { ...thread, forked: event.forked } : thread,
+          ),
+          lastSequence: envelope.sequence,
+        };
+        break;
       case "thread.provider-session.recorded":
         this.#projection = {
           ...current,

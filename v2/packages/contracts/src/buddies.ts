@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { keepNotes } from "./memoryGuard.js";
 
-import { PermissionMode, ProviderKind } from "./provider.js";
+import { PermissionMode, ProviderKind, ThreadAttachmentUpload } from "./provider.js";
 
 /**
  * Buddies are named helpers that take jobs. Each job runs as its own chat in its own worktree; the
@@ -849,6 +849,11 @@ export const BuddyCommand = z.discriminatedUnion("type", [
     text: z.string().trim().min(1, "Say something.").max(MAX_GOAL),
     /** Set when another buddy sends it. */
     from: Id.optional(),
+    /**
+     * Files sent with the message, such as photos from a phone. The runtime saves them and lists their paths at the
+     * end of the text, as the desktop's buddy chat attaches files, so the stored message never holds file data.
+     */
+    attachments: z.array(ThreadAttachmentUpload).max(8).optional(),
   }),
   /** A message in the team chat. It reaches the buddies it @mentions, or the Primary when it names nobody. */
   z.object({
@@ -857,6 +862,8 @@ export const BuddyCommand = z.discriminatedUnion("type", [
     text: z.string().trim().min(1, "Say something.").max(MAX_GOAL),
     /** Sent in this group: it reaches the members it @mentions, or the group's lead. */
     groupId: Id.optional(),
+    /** Files sent with it, such as photos from a phone; the runtime saves them and lists their paths after the text. */
+    attachments: z.array(ThreadAttachmentUpload).max(8).optional(),
   }),
   z.object({ type: z.literal("buddies.group.create"), group: NewGroup }),
   z.object({ type: z.literal("buddies.group.update"), groupId: Id, changes: GroupChanges }),

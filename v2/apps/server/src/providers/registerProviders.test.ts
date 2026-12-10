@@ -37,6 +37,8 @@ describe("createProviderRegistry", () => {
       "goose",
       "grok",
       "devin",
+      "antigravity",
+      "vibe",
     ]);
     const acp = {
       exactResume: false,
@@ -51,7 +53,7 @@ describe("createProviderRegistry", () => {
     for (const provider of ["opencode", "goose", "grok", "devin"] as const) {
       expect(registry.get(provider)?.capabilities).toEqual({ ...acp, compaction: "native" });
     }
-    for (const provider of ["copilot", "kimi", "qwen"] as const) {
+    for (const provider of ["copilot", "kimi", "qwen", "antigravity", "vibe"] as const) {
       expect(registry.get(provider)?.capabilities).toEqual({
         ...acp,
         compaction: "native",
@@ -249,7 +251,7 @@ describe("resolveCursorCommand", () => {
     await expect(resolveCursorCommand(found)).resolves.toBe("/tools/cursor-agent");
     await expect(resolveCursorCommand(missing)).rejects.toMatchObject({
       code: "cli_missing",
-      message: expect.stringContaining("Cursor CLI was not found on PATH or in known install locations."),
+      message: expect.stringContaining("Grok Build CLI was not found on PATH or in known install locations."),
     });
   });
 });

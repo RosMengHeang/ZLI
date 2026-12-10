@@ -33,6 +33,7 @@ import { TeamGit } from "./buddies/teamGit.js";
 import { TurnCheckpoints } from "./checkpoints/TurnCheckpoints.js";
 import { DaemonSupervisor } from "./daemon/DaemonSupervisor.js";
 import { Database } from "./db/Database.js";
+import { EventCompaction } from "./db/EventCompaction.js";
 import { HistoryRetention } from "./db/HistoryRetention.js";
 import { DevServerReactor } from "./devservers/DevServerReactor.js";
 import { DiagnosticsReactor } from "./diagnostics/DiagnosticsReactor.js";
@@ -330,6 +331,8 @@ export async function startRuntime(options: {
     (message, detail) => logger.record("info", message, {}, detail),
   );
   historyRetention.start();
+  const eventCompaction = new EventCompaction(engine, (message, detail) => logger.record("info", message, {}, detail));
+  eventCompaction.start();
   const providerService = new ProviderService(
     createProviderRegistry(process.env, {
       ...(browserTool ? { browserTool } : {}),
@@ -392,9 +395,7 @@ export async function startRuntime(options: {
     targets: async (): Promise<LimitTarget[]> => {
       const usual = await Promise.all(
         PLAN_LIMIT_PROVIDERS.map(async (provider) =>
-          mockLimits || (await resolveAgentCli(provider)) || (provider === "gemini" && (await resolveAntigravity()))
-            ? [{ provider, accountId: USUAL_LOGIN_ACCOUNT_ID }]
-            : [],
+          mockLimits || (await resolveAgentCli(provider)) ? [{ provider, accountId: USUAL_LOGIN_ACCOUNT_ID }] : [],
         ),
       );
       return [...usual.flat(), ...accounts.limitTargets()];
@@ -406,6 +407,8 @@ export async function startRuntime(options: {
     sources: () => {
       const claudeHome = process.env.CLAUDE_CONFIG_DIR?.trim() || join(userHome, ".claude");
       const codexHome = process.env.CODEX_HOME?.trim() || join(userHome, ".codex");
+      const vibeHome = process.env.VIBE_HOME?.trim() || join(userHome, ".vibe");
+      const vibeSessions = (home: string) => join(home, "logs", "session", "unified");
       const saved = accounts.usageHomes().flatMap((target): UsageSource[] =>
         target.provider === "claude-code"
           ? [{ provider: "claude-code", dir: join(target.configDir, "projects") }]
@@ -414,13 +417,16 @@ export async function startRuntime(options: {
                 { provider: "codex", dir: join(target.configDir, "sessions") },
                 { provider: "codex", dir: join(target.configDir, "archived_sessions") },
               ]
-            : [],
+            : target.provider === "vibe"
+              ? [{ provider: "vibe", dir: vibeSessions(target.configDir) }]
+              : [],
       );
       return [
         { provider: "claude-code", dir: join(claudeHome, "projects") },
         { provider: "codex", dir: join(codexHome, "sessions") },
         { provider: "codex", dir: join(codexHome, "archived_sessions") },
         { provider: "devin", dir: join(devinDataDir(process.platform, process.env, userHome), "cli", "transcripts") },
+        { provider: "vibe", dir: vibeSessions(vibeHome) },
         ...saved,
       ];
     },
@@ -550,6 +556,7 @@ export async function startRuntime(options: {
     token,
     close: async () => {
       historyRetention.stop();
+      eventCompaction.stop();
       toolHost?.stop();
       signIns.close();
       accountSignIns.dispose();

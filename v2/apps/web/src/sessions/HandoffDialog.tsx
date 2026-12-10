@@ -1,9 +1,11 @@
 import type { ListedProviderKind, RuntimeProjection, WorktreeProjection } from "@zli-v2/contracts";
-import { type KeyboardEvent, useId, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, useCallback, useId, useMemo, useRef, useState } from "react";
 
 import { useSavedAccounts } from "../accounts/accounts.js";
 import { pickableDiscoveries, useOffList } from "../agent/agentsOff.js";
 import { listedDiscoveries, providerDisplayName } from "../agent/providers.js";
+import { useRuntimeSelector } from "../runtime/RuntimeProvider.js";
+import { entriesForThread, shallowArrayEqual } from "../runtime/runtimeStore.js";
 import { Button } from "../ui/Button.js";
 import { ChoiceSegmented, FormSection, ProviderOptions } from "../ui/Choice.js";
 import { Dialog } from "../ui/Dialog.js";
@@ -61,6 +63,13 @@ export function HandoffDialog({
     () => (threadId ? (projection.messages ?? []).filter((message) => message.threadId === threadId) : []),
     [projection.messages, threadId],
   );
+  const activities = useRuntimeSelector(
+    useCallback(
+      (value: RuntimeProjection | undefined) => (threadId ? entriesForThread(value?.activities, threadId) : []),
+      [threadId],
+    ),
+    shallowArrayEqual,
+  );
   const message = useMemo(
     () =>
       handoffMessage({
@@ -68,9 +77,10 @@ export function HandoffDialog({
         fromName,
         branch: worktree.branch,
         messages,
+        activities,
         note,
       }),
-    [session, projection.messages, projection.providers, fromName, worktree.branch, messages, note],
+    [session, projection.messages, projection.providers, fromName, worktree.branch, messages, activities, note],
   );
   const toName = provider ? providerDisplayName(provider, projection.providers) : "another agent";
 

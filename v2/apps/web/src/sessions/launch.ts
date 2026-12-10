@@ -46,6 +46,8 @@ export type LaunchOptions = {
   joins?: string;
   /** The agent that started this one, which lists it under that agent. */
   startedBy?: string;
+  /** The chat this one starts from a copy of, as a side chat does. */
+  forkOf?: string;
 };
 
 export function shellForPlatform(): string {
@@ -213,6 +215,7 @@ export async function startSessionAgent(
           ...(input.continues ? { continues: input.continues } : {}),
           ...(input.joins ? { joins: input.joins } : {}),
           ...(input.startedBy ? { startedBy: input.startedBy } : {}),
+          ...(input.forkOf ? { forkOf: input.forkOf } : {}),
           // The person picked this placement, so a second agent in the same checkout is intended.
           ...(worktreeHasLiveThread(projection.threads, input.worktreeId) ? { shareWorktree: true } : {}),
         }

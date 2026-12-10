@@ -8,8 +8,11 @@ import { sendCommand } from "../lib/launch.js";
 import { space } from "../theme.js";
 import { Button, Field, Sheet, SheetOption, type SwipeAction } from "../ui/components.js";
 
+/** An entry the agent's "..." menu shows above Rename, Stop and Remove, such as its Changes or Terminal. */
+export type ToolAction = { label: string; icon: SwipeAction["icon"]; description?: string; onPress: () => void };
+
 type Target =
-  | { kind: "agent"; thread: ThreadProjection; name: string; providerName: string }
+  | { kind: "agent"; thread: ThreadProjection; name: string; providerName: string; tools?: ToolAction[] }
   | { kind: "shell"; terminal: TerminalProjection };
 
 function shellName(terminal: TerminalProjection): string {
@@ -114,13 +117,13 @@ export function useListActions(onError: (message: string | undefined) => void) {
     const live = thread.status !== "stopped" && thread.status !== "failed";
     return [
       { label: "Rename", icon: "pencil", onPress: () => startRename(target) },
-      ...(live ? [{ label: "Stop", icon: "square" as const, onPress: () => stopAgent(target) }] : []),
+      ...(live ? [{ label: "Stop", icon: "stop" as const, onPress: () => stopAgent(target) }] : []),
       { label: "Remove", icon: "trash", tone: "danger", onPress: () => removeAgent(target) },
     ];
   };
 
   const shellActions = (terminal: TerminalProjection): SwipeAction[] => [
-    { label: "Stop", icon: "square", tone: "danger", onPress: () => stopShell(terminal) },
+    { label: "Stop", icon: "stop", tone: "danger", onPress: () => stopShell(terminal) },
   ];
 
   const menuActions =
@@ -137,12 +140,26 @@ export function useListActions(onError: (message: string | undefined) => void) {
         title={menu?.kind === "agent" ? menu.name : menu ? shellName(menu.terminal) : undefined}
         onClose={() => setMenu(undefined)}
       >
+        {(menu?.kind === "agent" ? (menu.tools ?? []) : []).map((tool) => (
+          <SheetOption
+            key={`tool:${tool.label}`}
+            icon={tool.icon}
+            label={tool.label}
+            description={tool.description}
+            onPress={() => {
+              setMenu(undefined);
+              setTimeout(tool.onPress, Platform.OS === "ios" ? 350 : 0);
+            }}
+          />
+        ))}
         {menuActions.map((action) => (
           <SheetOption
             key={action.label}
             icon={action.icon}
             label={
-              action.label === "Rename" ? "Rename" : `${action.label} ${menu?.kind === "shell" ? "shell" : "agent"}`
+              action.label === "Rename"
+                ? "Rename chat"
+                : `${action.label} ${menu?.kind === "shell" ? "shell" : "agent"}`
             }
             tone={action.tone ?? "default"}
             onPress={() => {
@@ -155,17 +172,17 @@ export function useListActions(onError: (message: string | undefined) => void) {
       </Sheet>
       <Sheet
         visible={renaming !== undefined}
-        title="Rename agent"
+        title="Rename chat"
         subtitle={
           renaming
-            ? `Agents and the desktop use this name. Leave it empty to call it ${renaming.providerName}.`
+            ? `The chat list and the desktop show this name. Leave it empty to call it ${renaming.providerName}.`
             : undefined
         }
         onClose={() => setRenaming(undefined)}
       >
         <View style={local.form}>
           <Field
-            accessibilityLabel="Agent name"
+            accessibilityLabel="Chat name"
             value={draft}
             onChangeText={(value) => {
               setDraft(value);
@@ -198,8 +215,8 @@ export function useListActions(onError: (message: string | undefined) => void) {
   return {
     agentActions,
     shellActions,
-    openAgentMenu: (thread: ThreadProjection, name: string, providerName: string) =>
-      setMenu({ kind: "agent", thread, name, providerName }),
+    openAgentMenu: (thread: ThreadProjection, name: string, providerName: string, tools?: ToolAction[]) =>
+      setMenu({ kind: "agent", thread, name, providerName, ...(tools ? { tools } : {}) }),
     openShellMenu: (terminal: TerminalProjection) => setMenu({ kind: "shell", terminal }),
     stopShell,
     sheets,

@@ -141,6 +141,20 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .worktree-status.is-attention { color: var(--zli-amber); }
 .worktree-status.is-danger { color: var(--zli-red); }
 
+/* Settled: finished chats, one row pinned above the foot. Open, its list sits under the row, five rows tall, then scrolls. */
+.sidebar-settled { display: flex; flex: 0 0 auto; flex-direction: column; padding: var(--zli-space-1) var(--zli-space-2); }
+.sidebar-settled-list { max-height: calc(32px * 5); margin: 2px 0 0; overflow-y: auto; overscroll-behavior: contain; }
+.session-row.is-settled { padding-left: var(--zli-space-2-5); }
+.settled-project { max-width: 45%; overflow: hidden; color: var(--zli-dim); font-size: var(--zli-text-xs); text-overflow: ellipsis; white-space: nowrap; }
+.session-row.is-settled ~ .row-more { top: 16px; }
+.sidebar-settled-toggle { display: flex; width: 100%; align-items: center; gap: var(--zli-space-1-5); height: 28px; padding: 0 var(--zli-space-2-5); border: 0; border-radius: var(--zli-radius-md); background: transparent; color: var(--zli-muted); cursor: default; font: inherit; font-size: var(--zli-text-xs); text-align: left; transition: color var(--zli-duration-fast) var(--zli-ease), background-color var(--zli-duration-fast) var(--zli-ease); }
+.sidebar-settled-toggle:hover { background: var(--zli-hover); color: var(--zli-text); }
+.sidebar-settled-toggle:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: -2px; }
+.sidebar-settled-count { margin-left: auto; color: var(--zli-dim); font-variant-numeric: tabular-nums; }
+.sidebar-settled-chevron { flex: 0 0 auto; color: var(--zli-dim); transition: transform var(--zli-duration-fast) var(--zli-ease); }
+.sidebar-settled-toggle[aria-expanded="true"] .sidebar-settled-chevron { transform: rotate(90deg); }
+@media (prefers-reduced-motion: reduce) { .sidebar-settled-toggle, .sidebar-settled-chevron { transition: none; } }
+
 /* The foot: the plan limits line across the width when it is on, then the runtime's state and Settings. */
 .sidebar-footer { display: flex; flex: 0 0 auto; flex-direction: column; gap: 2px; padding: 0 var(--zli-space-2) var(--zli-space-2-5); color: var(--zli-muted); font-size: 11.5px; }
 .sidebar-foot-row { display: flex; min-width: 0; align-items: center; gap: 2px; padding: 0 2px 0 4px; }
@@ -483,8 +497,8 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .rail-scroll .session-entry > .row-more { top: 15px; }
 .rail-scroll .worktree-row { padding-left: var(--zli-space-2); }
 .rail-scroll .worktree-heading { padding-left: var(--zli-space-2); }
-/* Sub-agents hang under their lead with indent alone saying so: a guide line would be one more thing to read. */
-.rail-scroll :is(.sub-agent-list, .run-group), .ship-agents :is(.sub-agent-list, .run-group) { margin-left: var(--zli-space-4); padding-left: 0; border-left: 0; }
+/* In Branches, sub-agents hang under their lead with indent alone saying so. In the rail they take the project's guide line, further down. */
+.rail-scroll .run-group, .ship-agents :is(.sub-agent-list, .run-group) { margin-left: var(--zli-space-4); padding-left: 0; border-left: 0; }
 .rail-scroll .sidebar-note:not(.is-error) { margin-left: var(--zli-space-2); }
 .rail-scroll .session-worktree-alert .sidebar-note.is-error { margin-left: 44px; color: var(--zli-muted); font-size: var(--zli-text-sm); }
 .rail-scroll .session-worktree-alert .worktree-actions { margin-left: 38px; }
@@ -670,6 +684,7 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .session-row:hover .session-state, .session-row.is-active .session-state { color: var(--zli-muted); }
 .session-state.is-waiting, .session-row .session-state.is-waiting { color: var(--zli-amber); }
 .session-state.is-failed, .session-row .session-state.is-failed { color: var(--zli-red); }
+.session-found mark { border-radius: 2px; background: var(--zli-working-soft); color: var(--zli-text); }
 .session-branch { display: flex; min-width: 0; align-items: center; gap: 5px; margin-top: 1px; color: var(--zli-dim); line-height: 16px; }
 .session-branch > svg { flex: 0 0 auto; opacity: .8; }
 .session-branch .worktree-name { flex: 0 1 auto; color: var(--zli-dim); font-family: var(--zli-mono); font-size: 11px; }
@@ -902,8 +917,18 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .session-row:is(:hover, .is-active) .session-face > .session-pixels.is-idle { box-shadow: inset 0 0 0 1.5px var(--zli-dim); }
 @keyframes session-hook-pulse { 0%, 100% { box-shadow: 0 0 0 2px var(--zli-working-soft); } 50% { box-shadow: 0 0 0 4px var(--zli-working-soft); } }
 @media (prefers-reduced-motion: reduce) { .session-row .session-face > .session-pixels.is-working { animation: none; } }
-/* Sub-agents hang off their lead on a dashed line of their own. */
+/* Sub-agents hang off their lead the way chats hang off the project: one 22px step in, on a dashed line of their
+   own that sits under the lead's title, each dot on it, so every level shares one left edge. */
 .sidebar .sub-agent-list { border-left-style: dashed; }
+.sidebar .sidebar-project .sub-agent-list { margin: 1px 0 var(--zli-space-1); padding-left: 22px; border-left: 0; }
+.sidebar .sidebar-project .sub-agent-list > .session-entry > .session-row { padding-left: 8px; }
+.sidebar .sidebar-project .sub-agent-list > .session-entry::before { position: absolute; top: 0; bottom: -1px; left: -11px; border-left: 1px dashed var(--zli-border-hover); content: ""; pointer-events: none; }
+.sidebar .sidebar-project .sub-agent-list > .session-entry > .session-row > .session-face { position: absolute; top: 11px; left: -15px; z-index: 1; display: block; width: 8px; height: 8px; margin: 0; }
+.sidebar .sidebar-project .sub-agent-list > .session-entry > .session-row > .session-face > .session-pixels { background: var(--zli-sidebar); }
+.sidebar .sidebar-project .sub-agent-list > .session-entry > .session-row > .session-face > .session-pixels:is(.is-working, .is-failed, .is-unread) { background: currentColor; }
+.sidebar .sidebar-project .sub-agent-list > .session-entry > .session-row.is-active::before { position: absolute; top: -1px; left: -11px; height: 16px; border-left: 1px dashed var(--zli-working); content: ""; pointer-events: none; }
+.sidebar .sidebar-project .sub-agent-list > .session-entry > .session-row.is-active::after { position: absolute; top: 15px; left: -10px; width: 10px; border-top: 1px dashed var(--zli-working); content: ""; pointer-events: none; }
+.sidebar .sidebar-project .sub-agent-list > .session-entry > .session-row.is-active > .session-face > .session-pixels.is-idle { box-shadow: inset 0 0 0 1.5px var(--zli-working); }
 .sidebar .session-sub .session-name, .sidebar .session-name:not(.is-inline) { padding: 0; background: none; color: var(--zli-muted); }
 .sidebar:is(.chat-tint-card, .chat-tint-selection) .sidebar-project .session-row.is-active,
 .sidebar:is(.chat-tint-card, .chat-tint-selection) .sidebar-project .session-row.is-active:hover { background: var(--zli-card); }
@@ -1056,11 +1081,17 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 /* Past five agents the rings overlap like a stack of avatars, so Settings always keeps its place. */
 .usage-rings { overflow: hidden; }
 .sidebar-foot-row > .sidebar-settings { flex: 0 0 auto; }
-.usage-rings:has(> .usage-ring:nth-of-type(6)) { gap: 0; }
-.usage-rings:has(> .usage-ring:nth-of-type(6)) > .usage-ring { width: 30px; height: 30px; border-radius: 50%; background: var(--zli-canvas); }
-.usage-rings:has(> .usage-ring:nth-of-type(6)) > .usage-ring + .usage-ring { margin-left: -5px; }
-.usage-rings:has(> .usage-ring:nth-of-type(6)) > .usage-ring:hover,
-.usage-rings:has(> .usage-ring:nth-of-type(6)) > .usage-ring:focus-visible { z-index: 1; }
+/* The footer counts how many fit (ringsThatFit in SidebarUsageStrip.tsx), so keep these sizes in step with it. */
+.usage-rings:has(> button:nth-of-type(6)) { gap: 0; }
+.usage-rings:has(> button:nth-of-type(6)) > button { width: 30px; height: 30px; border-radius: 50%; background: var(--zli-canvas); }
+.usage-rings:has(> button:nth-of-type(6)) > button + button { margin-left: -5px; }
+.usage-rings:has(> button:nth-of-type(6)) > button:hover,
+.usage-rings:has(> button:nth-of-type(6)) > button:focus-visible { z-index: 1; }
+/* The logins that did not fit, counted in the last place. */
+.usage-ring-more { position: relative; display: grid; width: 32px; height: 32px; flex: 0 0 auto; place-items: center; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--zli-muted); cursor: default; }
+.usage-ring-more-count { display: grid; min-width: 24px; height: 24px; place-items: center; border-radius: 50%; background: var(--zli-card); box-shadow: var(--zli-shadow-block); font-size: 10.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.usage-ring-more:hover, .usage-ring-more[aria-expanded="true"] { color: var(--zli-text); }
+.usage-ring-more[aria-expanded="true"] .usage-ring-more-count { box-shadow: 0 0 0 1.5px var(--zli-text); }
 
 /* Two rings: the weekly limit outside, the 5-hour one inside, a little thinner, around a smaller mark. */
 .usage-ring.is-double .usage-ring-off, .usage-ring.is-double .usage-ring-fill { stroke-width: 2.1; }

@@ -112,7 +112,7 @@ export function waitingAgentCount(projection: AlertProjection): number {
 const FALLBACK_NAMES: Record<string, string> = {
   codex: "Codex",
   "claude-code": "Claude Code",
-  "cursor-agent": "Cursor",
+  "cursor-agent": "Grok Build",
   droid: "Droid",
   opencode: "OpenCode",
   gemini: "Gemini",
@@ -122,6 +122,8 @@ const FALLBACK_NAMES: Record<string, string> = {
   goose: "Goose",
   grok: "Grok",
   devin: "Devin",
+  antigravity: "Antigravity",
+  vibe: "Mistral Vibe",
 };
 
 function agentName(provider: string, providers: AlertProjection["providers"]): string {

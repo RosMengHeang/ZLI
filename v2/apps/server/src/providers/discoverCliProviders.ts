@@ -18,7 +18,7 @@ import { parseCursorStatus, readAgentLogin } from "../accounts/agentLogin.js";
 const LISTED = [
   { provider: "codex", displayName: "Codex", binary: "codex" },
   { provider: "claude-code", displayName: "Claude Code", binary: "claude" },
-  { provider: "cursor-agent", displayName: "Cursor", binary: "cursor-agent" },
+  { provider: "cursor-agent", displayName: "Grok Build", binary: "cursor-agent" },
   { provider: "droid", displayName: "Droid", binary: "droid" },
   { provider: "opencode", displayName: "OpenCode", binary: "opencode" },
   { provider: "gemini", displayName: "Gemini", binary: "gemini" },
@@ -28,6 +28,8 @@ const LISTED = [
   { provider: "goose", displayName: "Goose", binary: "goose" },
   { provider: "grok", displayName: "Grok", binary: "grok" },
   { provider: "devin", displayName: "Devin", binary: "devin" },
+  { provider: "antigravity", displayName: "Antigravity", binary: "agy" },
+  { provider: "vibe", displayName: "Mistral Vibe", binary: "vibe" },
 ] as const satisfies ReadonlyArray<{ provider: ListedProviderKind; displayName: string; binary: string }>;
 
 /** CLIs distributed through npm or bun, whose global shims land outside PATH on some machines. */
@@ -240,6 +242,8 @@ export const ACP_MODEL_ARGS = {
   goose: ["acp"],
   grok: ["agent", "stdio"],
   devin: ["acp"],
+  antigravity: ["acp"],
+  vibe: [],
 } as const satisfies Partial<Record<ListedProviderKind, readonly string[]>>;
 
 const modelCache = new Map<string, { expiresAt: number; value: Promise<readonly ProviderModelOption[] | undefined> }>();
@@ -330,6 +334,15 @@ export async function readCliModels(
     case "goose":
     case "devin":
       return readAcpSessionModels(command, ACP_MODEL_ARGS[provider]);
+    case "antigravity":
+      return (
+        (await readAcpSessionModels(command, ACP_MODEL_ARGS.antigravity)) ??
+        parseAntigravityModels(
+          await readCliOutput(command, ["models"], { timeoutMs: MODEL_TIMEOUT_MS, maxChars: MAX_MODEL_OUTPUT_CHARS }),
+        )
+      );
+    case "vibe":
+      return readAcpSessionModels(vibeAcpCommand(command), ACP_MODEL_ARGS.vibe);
     default:
       return undefined;
   }
@@ -549,6 +562,16 @@ export function parseDroidSessionModels(result: unknown): ProviderModelOption[] 
     }
   }
   return models.length > 0 ? models : undefined;
+}
+
+/**
+ * Mistral Vibe serves ACP from its own `vibe-acp` executable, which every install method puts beside `vibe`.
+ * The extension is kept, so `vibe.exe` gives `vibe-acp.exe`.
+ */
+export function vibeAcpCommand(vibePath: string): string {
+  const cut = Math.max(vibePath.lastIndexOf("/"), vibePath.lastIndexOf("\\")) + 1;
+  const name = vibePath.slice(cut).replace(/^vibe(?=\.[A-Za-z0-9]+$|$)/iu, "vibe-acp");
+  return `${vibePath.slice(0, cut)}${name}`;
 }
 
 /** Opens an ACP session just long enough to read its model and thought_level config options. No turn runs. */
@@ -794,6 +817,8 @@ function providerReasoningEfforts(
     case "goose":
     case "grok":
     case "devin":
+    case "antigravity":
+    case "vibe":
       return (
         models?.find((model) => model.isDefault)?.reasoningEfforts ??
         models?.find((model) => model.reasoningEfforts && model.reasoningEfforts.length > 0)?.reasoningEfforts
@@ -879,6 +904,21 @@ export function parseGrokModels(output: string | undefined): ProviderModelOption
     pushModel(models, id, id);
     const added = models.length > before ? models[before] : undefined;
     if (added && (match[1] === "*" || match[3])) added.isDefault = true;
+  }
+  return models.length > 0 ? models : undefined;
+}
+
+/**
+ * `agy models` prints "Fetching available models...", then one "id<TAB>label" row per model, such as
+ * "gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)". Each effort level is its own model id.
+ */
+export function parseAntigravityModels(output: string | undefined): ProviderModelOption[] | undefined {
+  if (!output) return undefined;
+  const models: ProviderModelOption[] = [];
+  for (const line of cleanLines(output)) {
+    const [id, label] = line.split("\t");
+    if (!id || label === undefined || !LAUNCHABLE_MODEL_ID.test(id)) continue;
+    pushModel(models, id, label || id);
   }
   return models.length > 0 ? models : undefined;
 }
@@ -1056,6 +1096,7 @@ function installDirs(spec: ListedSpec, probe: CliProbe, api: typeof posix | type
     if (spec.provider === "opencode") dirs.push(api.join(probe.homeDir, ".opencode", "bin"));
     if (spec.provider === "kimi") dirs.push(api.join(probe.homeDir, ".kimi-code", "bin"));
     if (spec.provider === "grok") dirs.push(api.join(probe.homeDir, ".grok", "bin"));
+    if (spec.provider === "antigravity") dirs.push(api.join(probe.homeDir, ".gemini", "bin"));
     if (PACKAGE_MANAGER_CLIS.has(spec.provider)) dirs.push(api.join(probe.homeDir, ".bun", "bin"));
   }
   if (probe.platform === "win32" && probe.localAppData && spec.provider === "cursor-agent") {
@@ -1063,6 +1104,9 @@ function installDirs(spec: ListedSpec, probe: CliProbe, api: typeof posix | type
   }
   if (probe.platform === "win32" && probe.localAppData && spec.provider === "devin") {
     dirs.push(api.join(probe.localAppData, "devin", "cli", "bin"));
+  }
+  if (probe.platform === "win32" && probe.localAppData && spec.provider === "antigravity") {
+    dirs.push(api.join(probe.localAppData, "agy", "bin"));
   }
   if (probe.platform === "win32" && probe.appData && PACKAGE_MANAGER_CLIS.has(spec.provider)) {
     dirs.push(api.join(probe.appData, "npm"));

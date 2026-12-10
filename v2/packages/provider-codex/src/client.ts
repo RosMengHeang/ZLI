@@ -195,6 +195,18 @@ export class CodexAppServerClient {
     }
   }
 
+  /**
+   * A new thread that starts from a copy of another one's conversation, which is left as it was. Like a resumed
+   * thread, it carries the past turns as history, and Codex replays their usage total as a baseline.
+   */
+  async forkSession(input: CodexSessionResumeInput): Promise<CodexSessionStarted> {
+    const result = ThreadStartResponse.parse(
+      await this.request("thread/fork", { threadId: input.providerThreadId, ...threadSettings(input) }),
+    );
+    this.restoring.add(result.thread.id);
+    return started(result);
+  }
+
   async sendTurn(input: CodexTurnInput): Promise<CodexTurnResult> {
     const result = TurnStartResponse.parse(
       await this.request("turn/start", {
@@ -501,7 +513,7 @@ async function spawnCodexPeer(options: CodexAppServerClientOptions): Promise<Spa
 const STDERR_TAIL_CHARS = 4_000;
 const REQUEST_TIMEOUT_MS = 60_000;
 const SLOW_REQUEST_TIMEOUT_MS = 300_000;
-const SLOW_CODEX_METHODS = new Set(["thread/resume", "thread/compact/start"]);
+const SLOW_CODEX_METHODS = new Set(["thread/resume", "thread/fork", "thread/compact/start"]);
 const MAX_JSONL_LINE_CHARS = 16 * 1024 * 1024;
 
 /** The last few non-empty lines of a process's stderr, on one line. */

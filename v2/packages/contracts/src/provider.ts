@@ -16,6 +16,8 @@ export const ProviderKind = z.enum([
   "goose",
   "grok",
   "devin",
+  "antigravity",
+  "vibe",
 ]);
 export type ProviderKind = z.infer<typeof ProviderKind>;
 
@@ -177,6 +179,13 @@ export const ThreadProjection = z.object({
    * chat's own agent, and the person talks to it there by name.
    */
   joins: ThreadId.optional(),
+  /**
+   * The chat this one forked from, such as a side chat. It starts with that chat's conversation: a copy of the
+   * agent's own session where the agent can fork one, else the conversation as text with its first message.
+   */
+  forkOf: ThreadId.optional(),
+  /** How the fork got the conversation, once its agent started: its own session copy, or the text. */
+  forked: z.enum(["native", "copy"]).optional(),
   createdAt: z.string().datetime({ offset: true }).optional(),
   updatedAt: z.string().datetime({ offset: true }).optional(),
 });
@@ -305,6 +314,8 @@ export const ThreadQueuedMessage = z.object({
    * before the message; the chat shows only the message.
    */
   context: z.string().min(1).max(200_000).optional(),
+  /** A fork's conversation as text, read before the message only when the agent could not fork it natively. */
+  forkContext: z.string().min(1).max(200_000).optional(),
   /** Steered: it cut the running turn short and goes next. */
   steered: z.literal(true).optional(),
   queuedAt: z.string().datetime({ offset: true }).optional(),

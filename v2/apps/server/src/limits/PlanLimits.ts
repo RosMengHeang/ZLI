@@ -152,6 +152,7 @@ export function mockLimitRead(target: LimitTarget, now = Date.now()): LimitRead 
         windows: [window(FIVE_HOUR_WINDOW, 34, 130), window(WEEKLY_WINDOW, 12, 4 * 1_440)],
       };
     case "gemini":
+    case "antigravity":
       return { state: "ok", windows: [window(undefined, 58, 540, "2.5 Pro"), window(undefined, 12, 540, "2.5 Flash")] };
     case "cursor-agent":
       return {

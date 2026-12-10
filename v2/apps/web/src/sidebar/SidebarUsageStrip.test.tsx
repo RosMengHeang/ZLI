@@ -9,7 +9,7 @@ import { resetPlanLimitsStore } from "../limits/limits.js";
 import type { ZliBridge } from "../runtime/bridge.js";
 import { RuntimeProvider } from "../runtime/RuntimeProvider.js";
 import { DEFAULT_SETTINGS, updateAppSettings } from "../settings/appSettings.js";
-import { SidebarPlanLimits, SidebarUsageStrip } from "./SidebarUsageStrip.js";
+import { ringsThatFit, SidebarPlanLimits, SidebarUsageStrip } from "./SidebarUsageStrip.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -45,6 +45,8 @@ async function render(
     currentKey?: string;
     hidden?: string[];
     pinned?: string;
+    combined?: string[];
+    room?: number;
     onOpenSettings?: () => void;
     onOpenUsage?: () => void;
     /** The agent whose ring to open, by name. */
@@ -63,6 +65,8 @@ async function render(
         currentKey={options.currentKey}
         hidden={options.hidden}
         pinned={options.pinned}
+        combined={options.combined}
+        room={options.room}
         timeZone="UTC"
         onOpenSettings={options.onOpenSettings ?? (() => undefined)}
         onOpenUsage={options.onOpenUsage}
@@ -405,7 +409,7 @@ describe("SidebarUsageStrip", () => {
       reading("claude-code", [week(63)], { accountId: "work" }),
       reading("codex", [fiveHour(34)]),
     ];
-    const claude = await render(readings, { open: "Claude Code" });
+    const claude = await render(readings, { open: "Claude Code", combined: ["claude-code"] });
     expect(rings(claude)).toEqual(["claude-code", "codex"]);
     expect(names(claude)).toEqual(["Claude CodeUsual login", "Claude CodeWork"]);
     document.body.replaceChildren();
@@ -438,7 +442,7 @@ describe("SidebarUsageStrip", () => {
         reading("codex", [fiveHour(4)], { accountId: "spare" }),
         reading("codex", [fiveHour(5)], { accountId: "other" }),
       ],
-      { currentKey: "codex:other", open: "Codex" },
+      { currentKey: "codex:other", open: "Codex", combined: ["codex", "claude-code"] },
     );
     expect(rings(container)).toEqual(["codex", "claude-code"]);
     expect(ring(container, "Codex").classList.contains("is-current")).toBe(true);
@@ -448,6 +452,92 @@ describe("SidebarUsageStrip", () => {
     expect(rows[2]?.classList.contains("is-current")).toBe(true);
     expect(container.querySelectorAll(".usage-strip-row.is-current")).toHaveLength(1);
     expect(description(container)).toContain("selected agent");
+  });
+
+  it("gives each login its own ring and card unless the agent's logins are combined", async () => {
+    const readings = [
+      reading("claude-code", [week(10)]),
+      reading("claude-code", [week(100)], { accountId: "work" }),
+      reading("codex", [week(34)]),
+    ];
+    const container = await render(readings, { currentKey: "claude-code:work", open: "Claude Code Work" });
+    expect(rings(container)).toEqual(["claude-code", "claude-code", "codex"]);
+    expect(fills(ring(container, "Claude Code Usual login"))).toEqual([0.1]);
+    expect(ring(container, "Claude Code Work").classList.contains("is-current")).toBe(true);
+    expect(ring(container, "Claude Code Usual login").classList.contains("is-current")).toBe(false);
+    expect(ring(container, "Codex").getAttribute("data-tooltip")).toMatch(/^Codex: /u);
+    expect(card(container)?.getAttribute("aria-label")).toBe("Claude Code Work usage");
+    expect(card(container)?.querySelector(".usage-card-hd")?.textContent).toBe("Claude Code Work");
+    expect(names(container)).toEqual(["Claude CodeWork"]);
+
+    await act(async () => ring(container, "Claude Code Usual login").click());
+    expect(names(container)).toEqual(["Claude CodeUsual login"]);
+
+    document.body.replaceChildren();
+    const together = await render(readings, { combined: ["claude-code"], open: "Claude Code" });
+    expect(rings(together)).toEqual(["claude-code", "codex"]);
+    expect(fills(ring(together, "Claude Code"))).toEqual([1]);
+    expect(names(together)).toEqual(["Claude CodeUsual login", "Claude CodeWork"]);
+  });
+
+  it("counts how many rings fit, side by side up to five and tucked under each other from six", () => {
+    expect(ringsThatFit(0)).toBe(0);
+    expect(ringsThatFit(100)).toBe(3);
+    expect(ringsThatFit(160)).toBe(4);
+    expect(ringsThatFit(168)).toBe(6);
+    expect(ringsThatFit(220)).toBe(8);
+  });
+
+  it("puts an agent's logins back in one ring when they do not fit, the agent with the most first", async () => {
+    const logins = (provider: string, ids: string[]) =>
+      ids.map((accountId) => reading(provider, [fiveHour(10)], { accountId }));
+    const container = await render(
+      [
+        ...logins("claude-code", ["usual", "a", "b", "c"]),
+        ...logins("droid", ["usual", "d", "e"]),
+        ...logins("codex", ["usual", "f", "g", "h"]),
+        reading("gemini", [fiveHour(10)]),
+      ],
+      { room: 6 },
+    );
+    expect(rings(container)).toEqual(["claude-code", "droid", "droid", "droid", "codex", "gemini"]);
+    expect(container.querySelector(".usage-ring-more")).toBeNull();
+  });
+
+  it("keeps the selected agent's logins apart the longest", async () => {
+    const container = await render(
+      [
+        reading("claude-code", [fiveHour(10)]),
+        reading("claude-code", [fiveHour(20)], { accountId: "work" }),
+        reading("codex", [fiveHour(30)]),
+        reading("codex", [fiveHour(40)], { accountId: "team" }),
+      ],
+      { room: 3, currentKey: "codex:team" },
+    );
+    expect(rings(container)).toEqual(["codex", "codex", "claude-code"]);
+  });
+
+  it("shows +N for the agents that still do not fit, and lists their logins in its card", async () => {
+    const container = await render(
+      [
+        reading("claude-code", [fiveHour(10)]),
+        reading("droid", [fiveHour(20)]),
+        reading("codex", [fiveHour(30)]),
+        reading("gemini", [fiveHour(40)]),
+      ],
+      { room: 3 },
+    );
+    expect(rings(container)).toEqual(["claude-code", "droid"]);
+    const more = container.querySelector<HTMLButtonElement>(".usage-ring-more");
+    expect(more?.textContent).toBe("+2");
+    expect(more?.getAttribute("aria-label")).toBe("2 more plan limits");
+    expect(more?.getAttribute("data-tooltip")).toBe("Codex, Gemini");
+    await act(async () => more?.click());
+    expect(card(container)?.getAttribute("aria-label")).toBe("More logins usage");
+    expect(names(container)).toEqual(["Codex", "Gemini"]);
+    expect(card(container)?.querySelector(".usage-strip-big")).toBeNull();
+    await act(async () => more?.click());
+    expect(card(container)).toBeNull();
   });
 
   it("leaves out a usual login whose limits were never read, and agents switched off", async () => {

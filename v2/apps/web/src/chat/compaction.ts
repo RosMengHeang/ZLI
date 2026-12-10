@@ -20,7 +20,8 @@ import type { ContextUsage } from "../usage/usage.js";
  *   agent                    native command   focus text after it
  *   claude-code              /compact         yes
  *   codex                    /compact         no (thread/compact/start)
- *   copilot, kimi            /compact         yes
+ *   copilot, kimi,           /compact         yes
+ *   antigravity, vibe
  *   qwen                     /compress        yes (the server sends /compress)
  *   grok, goose, opencode,   /compact         no
  *   devin

@@ -222,6 +222,19 @@ describe("Usage in the sidebar, on the Providers page", () => {
     expect(readAppSettings().sidebarLimits).toEqual({ enabled: true, hidden: ["codex"] });
   });
 
+  it("offers one ring for an agent's logins only when it has several, and saves the choice", async () => {
+    const container = await openUsage([ok("droid"), ok("droid", "taxzy"), ok("droid", "heang"), ok("codex")]);
+    const labels = switches(container).map((entry) => entry.label);
+    expect(labels).toContain("One ring for all Droid logins");
+    expect(labels).not.toContain("One ring for all Codex logins");
+    const combine = () => switches(container).find((entry) => entry.label === "One ring for all Droid logins");
+    expect(combine()?.checked).toBe(false);
+    await act(async () => combine()?.input.click());
+    expect(readAppSettings().sidebarLimits).toEqual({ enabled: true, hidden: [], combined: ["droid"] });
+    await act(async () => combine()?.input.click());
+    expect(readAppSettings().sidebarLimits).toEqual({ enabled: true, hidden: [] });
+  });
+
   it("pins one agent to the footer line, and Automatic lets it follow the selected agent again", async () => {
     const container = await openUsage([ok("claude-code"), ok("codex")]);
     const picker = () => container.querySelector<HTMLButtonElement>('[aria-label^="Agent in the footer"]');

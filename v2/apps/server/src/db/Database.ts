@@ -55,6 +55,33 @@ const migrations: Migration[] = [
     id: "0003-events-by-type",
     sql: "CREATE INDEX IF NOT EXISTS events_type_idx ON events(event_type);",
   },
+  {
+    // Messages, activities, usage, and checkpoints are stored one row per entry, so a snapshot writes only
+    // what changed instead of the whole projection.
+    id: "0004-projection-entries",
+    sql: `
+      CREATE TABLE IF NOT EXISTS projection_entries (
+        list TEXT NOT NULL,
+        entry_id TEXT NOT NULL,
+        ordinal INTEGER NOT NULL,
+        entry_json NOT NULL,
+        PRIMARY KEY (list, entry_id)
+      ) WITHOUT ROWID;
+      CREATE INDEX IF NOT EXISTS projection_entries_order_idx ON projection_entries(list, ordinal);
+    `,
+  },
+  {
+    // The projection without the entry lists, written often. projection_state keeps the whole projection in the
+    // format earlier versions read, written every few minutes and when the runtime stops.
+    id: "0005-projection-snapshot",
+    sql: `
+      CREATE TABLE IF NOT EXISTS projection_snapshot (
+        snapshot_id INTEGER PRIMARY KEY CHECK (snapshot_id = 1),
+        revision INTEGER NOT NULL,
+        snapshot_json TEXT NOT NULL
+      );
+    `,
+  },
 ];
 
 export class Database {
