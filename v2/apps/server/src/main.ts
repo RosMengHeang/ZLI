@@ -408,6 +408,8 @@ export async function startRuntime(options: {
       const claudeHome = process.env.CLAUDE_CONFIG_DIR?.trim() || join(userHome, ".claude");
       const codexHome = process.env.CODEX_HOME?.trim() || join(userHome, ".codex");
       const vibeHome = process.env.VIBE_HOME?.trim() || join(userHome, ".vibe");
+      // Droid reads FACTORY_HOME_OVERRIDE in place of the home folder, so its sessions sit under <home>/.factory.
+      const droidSessions = (home: string) => join(home, ".factory", "sessions");
       const vibeSessions = (home: string) => join(home, "logs", "session", "unified");
       const saved = accounts.usageHomes().flatMap((target): UsageSource[] =>
         target.provider === "claude-code"
@@ -419,13 +421,16 @@ export async function startRuntime(options: {
               ]
             : target.provider === "vibe"
               ? [{ provider: "vibe", dir: vibeSessions(target.configDir) }]
-              : [],
+              : target.provider === "droid"
+                ? [{ provider: "droid", dir: droidSessions(target.configDir) }]
+                : [],
       );
       return [
         { provider: "claude-code", dir: join(claudeHome, "projects") },
         { provider: "codex", dir: join(codexHome, "sessions") },
         { provider: "codex", dir: join(codexHome, "archived_sessions") },
         { provider: "devin", dir: join(devinDataDir(process.platform, process.env, userHome), "cli", "transcripts") },
+        { provider: "droid", dir: droidSessions(process.env.FACTORY_HOME_OVERRIDE?.trim() || userHome) },
         { provider: "vibe", dir: vibeSessions(vibeHome) },
         ...saved,
       ];
