@@ -222,6 +222,8 @@ export const AgentTile = memo(function AgentTile({
   const [editingTitle, setEditingTitle] = useState(false);
   const [headerMenu, setHeaderMenu] = useState<MenuRequest>();
   const agentName = sessionAgentName(session);
+  // The name the person gave the agent, or else the saved account it runs under.
+  const shownName = agentName ?? accountLabel;
   const branch = worktree?.branch ?? "worktree";
   const sharedChats = worktree ? otherChatsInFolder(projection, worktree.worktreeId, session.sessionId) : 0;
   // A chat with nothing sent yet can move alone to its own worktree on the branch it picks.
@@ -425,6 +427,11 @@ export const AgentTile = memo(function AgentTile({
             {title}
           </span>
         )}
+        {shownName ? (
+          <span className="tile-agent-name" title={titleHint}>
+            {shownName}
+          </span>
+        ) : null}
         {/* A failure earns a red mark beside the title, so a tile that stopped working stands out on a busy board. */}
         {failed ? (
           <span

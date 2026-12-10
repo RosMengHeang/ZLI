@@ -480,12 +480,14 @@ describe("SidebarUsageStrip", () => {
     expect(names(together)).toEqual(["Claude CodeUsual login", "Claude CodeWork"]);
   });
 
-  it("counts how many rings fit, side by side up to five and tucked under each other from six", () => {
+  it("counts how many rings fit side by side, never overlapping", () => {
     expect(ringsThatFit(0)).toBe(0);
+    expect(ringsThatFit(31)).toBe(0);
+    expect(ringsThatFit(32)).toBe(1);
     expect(ringsThatFit(100)).toBe(3);
-    expect(ringsThatFit(160)).toBe(4);
-    expect(ringsThatFit(168)).toBe(6);
-    expect(ringsThatFit(220)).toBe(8);
+    expect(ringsThatFit(167)).toBe(4);
+    expect(ringsThatFit(168)).toBe(5);
+    expect(ringsThatFit(220)).toBe(6);
   });
 
   it("puts an agent's logins back in one ring when they do not fit, the agent with the most first", async () => {

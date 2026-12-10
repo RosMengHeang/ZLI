@@ -312,6 +312,24 @@ describe("AppShell", () => {
     expect(button(container, "Right panel")?.getAttribute("aria-pressed")).toBe("true");
   });
 
+  it("leaves the screen alone when an agent in another worktree opens a page", async () => {
+    const otherWorktreeId = WorktreeId.parse("00000000-0000-4000-8000-000000000012");
+    const container = await render(
+      makeBridge({
+        ...projection,
+        worktrees: [
+          ...projection.worktrees,
+          { worktreeId: otherWorktreeId, projectId, path: "C:/repo-other", branch: "feature", status: "ready" },
+        ],
+      }),
+    );
+    await act(async () => {
+      revealListener?.({ browserTabId: "00000000-0000-4000-8000-000000000021", worktreeId: otherWorktreeId });
+    });
+    expect(container.querySelector('[aria-label="Browser panel"]')).toBeNull();
+    expect(button(container, "Right panel")?.getAttribute("aria-pressed")).not.toBe("true");
+  });
+
   it("filters palette commands and closes the palette before opening help", async () => {
     const container = await render(makeBridge(projection));
     await act(async () => {
