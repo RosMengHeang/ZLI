@@ -66,6 +66,16 @@ export function samePath(left: string, right: string): boolean {
   return normalize(left) === normalize(right);
 }
 
+/** Whether a worktree is the project's shared main checkout rather than an isolated worktree. */
+export function isCheckoutWorktree(
+  worktree: Pick<WorktreeProjection, "kind" | "path">,
+  project?: Pick<ProjectProjection, "path">,
+): boolean {
+  if (worktree.kind === "checkout") return true;
+  if (worktree.kind === "worktree") return false;
+  return project !== undefined && samePath(worktree.path, project.path);
+}
+
 /** The project's own working copy, if it is already in the workspace. */
 export function checkoutWorktree(
   projection: Pick<RuntimeProjection, "worktrees">,
@@ -75,7 +85,7 @@ export function checkoutWorktree(
     (worktree) =>
       worktree.projectId === project.projectId &&
       worktree.status !== "cancelled" &&
-      (worktree.kind === "checkout" || samePath(worktree.path, project.path)),
+      isCheckoutWorktree(worktree, project),
   );
 }
 

@@ -12,7 +12,9 @@ import {
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resetPullRequestStoreForTests } from "./review/pullRequestStore.js";
 import type { MobileBridge, ZliBridge } from "./runtime/bridge.js";
+import { setChatArchived } from "./sessions/chatArchive.js";
 import { DEFAULT_SETTINGS, updateAppSettings } from "./settings/appSettings.js";
 import { AppShell } from "./shell/AppShell.js";
 
@@ -1457,5 +1459,138 @@ describe("Welcome setup", () => {
   it("does not open when projects are already set up", async () => {
     await render(makeBridge(projection));
     expect(welcome()).toBeNull();
+  });
+});
+
+describe("Merged pull request auto-archive", () => {
+  it("keeps shared checkout chats unarchived while archiving isolated worktree chats and showing Archived in activity view", async () => {
+    updateAppSettings((current) => ({ ...current, sidebarView: "activity", archiveMergedChats: true }));
+    const project2Id = ProjectId.parse("00000000-0000-4000-8000-000000000020");
+    const checkoutWtId = WorktreeId.parse("00000000-0000-4000-8000-000000000021");
+    const legacyCheckoutWtId = WorktreeId.parse("00000000-0000-4000-8000-000000000022");
+    const isolatedWtId = WorktreeId.parse("00000000-0000-4000-8000-000000000023");
+    const checkoutChatId = "00000000-0000-4000-8000-000000000901";
+    const legacyChatId = "00000000-0000-4000-8000-000000000902";
+    const isolatedChatId = "00000000-0000-4000-8000-000000000903";
+    const current: RuntimeProjection = {
+      ...discovered,
+      projects: [
+        { projectId, path: "C:/repo", name: "repo", agentsTrusted: true },
+        { projectId: project2Id, path: "C:/api", name: "api", agentsTrusted: true },
+      ],
+      worktrees: [
+        {
+          worktreeId: checkoutWtId,
+          projectId,
+          path: "C:/repo",
+          branch: "feat/merged",
+          status: "ready",
+          kind: "checkout",
+        },
+        {
+          worktreeId: legacyCheckoutWtId,
+          projectId: project2Id,
+          path: "C:/api",
+          branch: "feat/legacy",
+          status: "ready",
+        },
+        {
+          worktreeId: isolatedWtId,
+          projectId,
+          path: "C:/repo-worktrees/feat",
+          branch: "feat/isolated",
+          status: "ready",
+          kind: "worktree",
+        },
+      ],
+      threads: [
+        {
+          threadId: "00000000-0000-4000-8000-000000000911",
+          worktreeId: checkoutWtId,
+          provider: "claude-code",
+          status: "idle",
+          capabilities: {},
+          sessionId: checkoutChatId,
+          createdAt: "2026-01-01T09:00:00.000Z",
+          updatedAt: "2026-01-01T09:00:00.000Z",
+        },
+        {
+          threadId: "00000000-0000-4000-8000-000000000912",
+          worktreeId: legacyCheckoutWtId,
+          provider: "claude-code",
+          status: "idle",
+          capabilities: {},
+          sessionId: legacyChatId,
+          createdAt: "2026-01-01T09:05:00.000Z",
+          updatedAt: "2026-01-01T09:05:00.000Z",
+        },
+        {
+          threadId: "00000000-0000-4000-8000-000000000913",
+          worktreeId: isolatedWtId,
+          provider: "claude-code",
+          status: "idle",
+          capabilities: {},
+          sessionId: isolatedChatId,
+          createdAt: "2026-01-01T09:10:00.000Z",
+          updatedAt: "2026-01-01T09:10:00.000Z",
+        },
+      ] as RuntimeProjection["threads"],
+      messages: [
+        { messageId: "m-911", threadId: "00000000-0000-4000-8000-000000000911", role: "user", text: "Checkout chat" },
+        {
+          messageId: "m-912",
+          threadId: "00000000-0000-4000-8000-000000000912",
+          role: "user",
+          text: "Legacy checkout chat",
+        },
+        {
+          messageId: "m-913",
+          threadId: "00000000-0000-4000-8000-000000000913",
+          role: "user",
+          text: "Isolated worktree chat",
+        },
+      ] as RuntimeProjection["messages"],
+    };
+    const bridge = makeBridge(current);
+    bridge.runtime.dispatch = async (request: unknown) => {
+      const command = (request as { command: { type: string; worktreeId?: string } }).command;
+      if (command.type === "review.pr.status") {
+        return {
+          commandId: CommandId.parse("00000000-0000-4000-8000-000000000099"),
+          accepted: true as const,
+          result: {
+            branch: "feat/merged",
+            pullRequest: {
+              number: 42,
+              url: "https://github.com/acme/repo/pull/42",
+              state: "MERGED",
+              isDraft: false,
+            },
+            uncommittedFiles: 0,
+            defaults: { title: "Merged", body: "", base: "main" },
+          },
+        };
+      }
+      return { commandId: CommandId.parse("00000000-0000-4000-8000-000000000099"), accepted: true as const };
+    };
+    try {
+      const container = await render(bridge);
+      await vi.waitFor(() => {
+        expect(container.querySelector(".sidebar-archive .sidebar-more-toggle")?.textContent).toContain("Archived · 1");
+      });
+      const activeTitles = [...container.querySelectorAll(".session-row.is-activity .session-title")].map(
+        (node) => node.textContent,
+      );
+      expect(activeTitles).toContain("Checkout chat");
+      expect(activeTitles).toContain("Legacy checkout chat");
+      expect(activeTitles).not.toContain("Isolated worktree chat");
+    } finally {
+      await act(async () => {
+        resetPullRequestStoreForTests();
+        setChatArchived(checkoutChatId, false);
+        setChatArchived(legacyChatId, false);
+        setChatArchived(isolatedChatId, false);
+      });
+    }
   });
 });
