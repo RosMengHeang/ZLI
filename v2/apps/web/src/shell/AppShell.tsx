@@ -653,6 +653,8 @@ function WorkspaceApp() {
     },
     [updateWorkbench],
   );
+  const contextWorktreeRef = useRef(contextWorktree);
+  contextWorktreeRef.current = contextWorktree;
   useEffect(() => {
     if (!bridge) return;
     let key = 0;
@@ -660,17 +662,20 @@ function WorkspaceApp() {
       // A buddy's browser is its own: it shows on the buddy's screen, never in this panel.
       if (projectionRef.current?.buddies?.some((buddy) => buddy.home?.worktreeId === worktreeId)) return;
       key += 1;
+      // An agent in another worktree never pulls the person away from the chat they are in: the reveal
+      // waits in BrowserPane until that worktree is on screen.
       setBrowserReveal({ browserTabId, worktreeId, key });
-      setSidePane("browser");
-      focusWorktree(worktreeId);
+      if (contextWorktreeRef.current?.worktreeId === worktreeId) setSidePane("browser");
     });
-  }, [bridge, focusWorktree, setSidePane]);
+  }, [bridge, setSidePane]);
   const mobileAvailable = Boolean(bridge?.mobile);
   const mobilePopOutAvailable = Boolean(bridge?.mobile?.popOut);
   useEffect(() => {
     if (!bridge?.mobile) return;
     let key = 0;
-    return bridge.mobile.onReveal(({ deviceId }) => {
+    return bridge.mobile.onReveal(({ deviceId, worktreeId }) => {
+      // The Mobile panel shows one device for every chat, so an agent out of view must not take it over.
+      if (worktreeId && contextWorktreeRef.current?.worktreeId !== worktreeId) return;
       key += 1;
       setMobileReveal({ deviceId, key });
       setSidePane("mobile");
@@ -704,8 +709,6 @@ function WorkspaceApp() {
     },
     [focusWorktree, setSidePane],
   );
-  const contextWorktreeRef = useRef(contextWorktree);
-  contextWorktreeRef.current = contextWorktree;
   const openQuickOpen = useCallback(() => {
     if (contextWorktreeRef.current?.status !== "ready") return;
     setPaletteOpen(false);
@@ -2124,11 +2127,18 @@ function WorkspaceApp() {
       if (!(await send({ type: "thread.stop", threadId: thread.threadId })))
         return "The current chat could not be stopped.";
     }
+    // The chat keeps the name the person gave it. The old agent is only asked to stop, so it still holds the
+    // name until it has; it lets go first, or the new agent would be refused for taking a name in use.
+    const name = thread?.name;
+    if (thread && name !== undefined && thread.status !== "stopped") {
+      await send({ type: "thread.rename", threadId: thread.threadId, name: null });
+    }
     const accountId = launchAccountId(accounts, provider, pickedAccount, readAppSettings().accountsOff);
     const failure = await startSessionAgent(dispatch, current, {
       provider,
       mode: "chat",
       permissionMode: thread?.permissionMode ?? "full-access",
+      ...(name !== undefined ? { name } : {}),
       ...(model ? { model } : {}),
       ...(accountId ? { accountId } : {}),
       ...(continues ? { continues } : {}),
