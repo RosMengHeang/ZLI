@@ -1078,15 +1078,12 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .usage-card .usage-strip-settings:hover { background: var(--zli-hover); color: var(--zli-text); }
 .usage-card .usage-strip-settings.is-primary { background: var(--zli-primary); color: var(--zli-primary-ink); font-weight: 500; }
 .usage-card .usage-strip-settings.is-primary:hover { background: var(--zli-primary-hover); }
-/* Past five agents the rings overlap like a stack of avatars, so Settings always keeps its place. */
+/*
+ * Rings never overlap; the ones that do not fit go behind "+N", so Settings always keeps its place.
+ * The footer counts how many fit (ringsThatFit in SidebarUsageStrip.tsx), so keep these sizes in step with it.
+ */
 .usage-rings { overflow: hidden; }
 .sidebar-foot-row > .sidebar-settings { flex: 0 0 auto; }
-/* The footer counts how many fit (ringsThatFit in SidebarUsageStrip.tsx), so keep these sizes in step with it. */
-.usage-rings:has(> button:nth-of-type(6)) { gap: 0; }
-.usage-rings:has(> button:nth-of-type(6)) > button { width: 30px; height: 30px; border-radius: 50%; background: var(--zli-canvas); }
-.usage-rings:has(> button:nth-of-type(6)) > button + button { margin-left: -5px; }
-.usage-rings:has(> button:nth-of-type(6)) > button:hover,
-.usage-rings:has(> button:nth-of-type(6)) > button:focus-visible { z-index: 1; }
 /* The logins that did not fit, counted in the last place. */
 .usage-ring-more { position: relative; display: grid; width: 32px; height: 32px; flex: 0 0 auto; place-items: center; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--zli-muted); cursor: default; }
 .usage-ring-more-count { display: grid; min-width: 24px; height: 24px; place-items: center; border-radius: 50%; background: var(--zli-card); box-shadow: var(--zli-shadow-block); font-size: 10.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
