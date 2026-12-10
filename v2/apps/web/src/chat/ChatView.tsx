@@ -773,15 +773,18 @@ export function ChatView({
   // Until the first message, the chat is not tied to its agent yet, so the model list offers every agent.
   const fresh = messages.length === 0 && earlierMessages.length === 0 && queued.length === 0 && !ended;
   // A started chat can move too: the pick opens a new chat in the tile that carries the conversation so far.
-  // Not while the agent works, so a click in the model list never cuts off a reply.
-  const switchable = onSwitchAgent !== undefined && !working && queued.length === 0;
+  // Not while the agent works, so a click in the model list never cuts off a reply. The other agents still
+  // show then, to browse, with the switch held until the reply ends.
+  const canSwitchAgent = onSwitchAgent !== undefined;
+  const switchable = canSwitchAgent && !working && queued.length === 0;
+  const agentSwitchBlocked = canSwitchAgent && !switchable ? "Switch agents once this reply finishes" : undefined;
   const modelLocked = thread.capabilities.modelSwitch === "unsupported" && messages.length > 0;
   const readings = useKnownPlanLimits();
   // Every saved login is offered, this agent's other ones too, so an account added in Settings shows up here at
   // once. A login the plan readings say is signed out is left out.
   const others = useMemo(
     () =>
-      switchable
+      canSwitchAgent
         ? accountChoices(otherAgents(pickable, ""), {
             accounts,
             readings,
@@ -790,7 +793,7 @@ export function ChatView({
             accountsOff: off.accounts,
           })
         : [],
-    [switchable, pickable, projection.providers, thread.provider, thread.accountId, accounts, readings, off],
+    [canSwitchAgent, pickable, projection.providers, thread.provider, thread.accountId, accounts, readings, off],
   );
   const agentName = providerDisplayName(thread.provider, projection.providers);
   const accountStatus = chatAgentStatus(discovery, thread.accountId);
@@ -2399,6 +2402,7 @@ export function ChatView({
                 agentPlan={discovery?.status === "found" ? accountPlan(discovery.login) : undefined}
                 onPickerOpen={refreshAgents}
                 otherAgents={others}
+                agentSwitchBlocked={agentSwitchBlocked}
                 onAgentChange={
                   switchable ? (next, nextModel, accountId) => switchAgent(next, nextModel, accountId) : undefined
                 }
