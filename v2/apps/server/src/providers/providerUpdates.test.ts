@@ -79,11 +79,26 @@ describe("planProviderUpdate", () => {
     expect(brew.display).toBe("brew upgrade codex");
   });
 
-  it("lets the Claude Code and Devin native installs update themselves", () => {
+  it("lets Claude Code, Droid, and Devin native installs update themselves across all three OSes", () => {
     const plan = planProviderUpdate("claude-code", "C:\\Users\\me\\.local\\bin\\claude.exe", "win32");
     expect(plan).toMatchObject({ method: "self", args: ["update"], display: "claude update" });
     const devin = planProviderUpdate("devin", "/home/me/.local/bin/devin", "linux");
     expect(devin).toMatchObject({ method: "self", args: ["update"], display: "devin update" });
+    expect(planProviderUpdate("droid", "C:\\Users\\me\\bin\\droid.exe", "win32")).toMatchObject({
+      method: "self",
+      args: ["update"],
+      display: "droid update",
+    });
+    expect(planProviderUpdate("droid", "/Users/me/bin/droid", "darwin")).toMatchObject({
+      method: "self",
+      args: ["update"],
+      display: "droid update",
+    });
+    expect(planProviderUpdate("droid", "/home/me/.local/bin/droid", "linux")).toMatchObject({
+      method: "self",
+      args: ["update"],
+      display: "droid update",
+    });
   });
 
   it("only shows a command for an install ZLI cannot place", () => {

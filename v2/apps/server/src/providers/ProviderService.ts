@@ -12,7 +12,12 @@ import {
 } from "@zli-v2/contracts";
 
 import { RunProblems, withSignInHint } from "../accounts/runProblems.js";
-import { type CliProbe, createDefaultCliProbe, discoverCliProviders } from "./discoverCliProviders.js";
+import {
+  type CliProbe,
+  createDefaultCliProbe,
+  discoverCliProviders,
+  forgetCachedCliModels,
+} from "./discoverCliProviders.js";
 import { ReasoningMemory, type ReasoningState } from "./ReasoningMemory.js";
 import type { ProviderActivity } from "./toolActivity.js";
 
@@ -203,7 +208,10 @@ export class ProviderService {
 
   /** `refresh` skips the cache, for example right after the person installed an agent. */
   async discoverProviders(refresh = false): Promise<readonly ProviderDiscovery[]> {
-    if (refresh && !this.discoveryInFlight) this.discoveryCache = undefined;
+    if (refresh && !this.discoveryInFlight) {
+      this.discoveryCache = undefined;
+      forgetCachedCliModels();
+    }
     const cached = this.discoveryCache;
     if (cached && Date.now() - cached.at < DISCOVERY_TTL_MS)
       return this.reasoningMemory.apply(this.runProblems.apply(cached.value));

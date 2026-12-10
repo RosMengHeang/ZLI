@@ -85,7 +85,7 @@ import { SignInError } from "../mcp/signIn/oauth.js";
 import type { Engine } from "../orchestration/Engine.js";
 import { isPluginError, type PluginStore } from "../plugins/PluginStore.js";
 import { runPluginCommand } from "../plugins/runPluginCommand.js";
-import { unavailableProviderDiscovery } from "../providers/discoverCliProviders.js";
+import { forgetCachedCliModels, unavailableProviderDiscovery } from "../providers/discoverCliProviders.js";
 import {
   checkProviderUpdates,
   forgetLatestVersions,
@@ -751,6 +751,7 @@ export class RpcServer {
         }
         const run = await runUpdateCommand(plan.command, plan.args);
         forgetLatestVersions();
+        forgetCachedCliModels(provider);
         const providers = [...(await discover())];
         this.lastProviders = providers;
         for (const other of this.clients) void this.sendWithProviders(other, providers);

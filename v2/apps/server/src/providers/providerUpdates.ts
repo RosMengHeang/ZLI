@@ -26,6 +26,7 @@ const NPM_PACKAGES: Partial<Record<ListedProviderKind, string>> = {
 const SELF_UPDATE: Partial<Record<ListedProviderKind, readonly string[]>> = {
   "claude-code": ["update"],
   "cursor-agent": ["update"],
+  droid: ["update"],
   opencode: ["upgrade"],
   goose: ["update"],
   devin: ["update"],

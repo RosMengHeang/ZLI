@@ -4,12 +4,14 @@ import { join, win32 } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import {
+  ACP_MODEL_ARGS,
   CLAUDE_CODE_MODELS,
   type CliProbe,
   createDefaultCliProbe,
   discoverCliProviders,
   fileLooksExecutable,
   findAntigravityCli,
+  forgetCachedCliModels,
   missingReason,
   modelsForPlan,
   parseAcpModelOption,
@@ -18,6 +20,7 @@ import {
   parseCodexModels,
   parseCursorModels,
   parseDroidModels,
+  parseDroidSessionModels,
   parseGrokModels,
   parseOpenCodeModels,
   parseOpenCodeVerboseModels,
@@ -26,6 +29,7 @@ import {
   readCliVersion,
   vibeAcpCommand,
 } from "./discoverCliProviders.js";
+import { ACP_PROVIDERS } from "./registerProviders.js";
 
 const ACP_CLIS = [
   ["opencode", "OpenCode"],
@@ -527,6 +531,67 @@ describe("model discovery", () => {
     expect(parseAcpModelOption(undefined)).toBeUndefined();
   });
 
+  it("flattens grouped ACP model options and falls back to legacy models.availableModels", () => {
+    const grouped = {
+      configOptions: [
+        {
+          id: "model",
+          category: "model",
+          currentValue: "gemini-4-neon",
+          options: [
+            {
+              group: "google",
+              name: "Google",
+              options: [
+                { value: "gemini-4-neon", name: "Gemini 4 Neon" },
+                { value: "gemini-4-carbon", name: "Gemini 4 Carbon" },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    expect(parseAcpModelOption(grouped)).toEqual([
+      { id: "gemini-4-neon", label: "Gemini 4 Neon", isDefault: true },
+      { id: "gemini-4-carbon", label: "Gemini 4 Carbon" },
+    ]);
+
+    const legacy = {
+      models: {
+        currentModelId: "gemini-2.5-pro",
+        availableModels: [
+          { modelId: "gemini-2.5-pro", name: "Gemini 2.5 Pro" },
+          { modelId: "gemini-2.5-flash" },
+          { modelId: "invalid id", name: "Skip" },
+        ],
+      },
+      configOptions: [
+        {
+          id: "effort",
+          category: "thought_level",
+          currentValue: "medium",
+          options: [{ value: "low" }, { value: "medium" }, { value: "high" }],
+        },
+      ],
+    };
+    expect(parseAcpModelOption(legacy)).toEqual([
+      {
+        id: "gemini-2.5-pro",
+        label: "Gemini 2.5 Pro",
+        isDefault: true,
+        reasoningEfforts: ["low", "medium", "high"],
+        defaultReasoningEffort: "medium",
+      },
+      { id: "gemini-2.5-flash", label: "gemini-2.5-flash" },
+    ]);
+  });
+
+  it("queries every registered ACP provider with its exact ACP launch arguments", () => {
+    for (const acp of ACP_PROVIDERS) {
+      expect(ACP_MODEL_ARGS[acp.provider]).toEqual(acp.acpArgs);
+    }
+  });
+
   it("attaches thought_level reasoning efforts from an ACP session and skips default", async () => {
     const result = {
       sessionId: "s1",
@@ -725,6 +790,9 @@ describe("model discovery", () => {
     now += 61_000;
     expect(readCachedCliModels("codex", "/cache-test/codex", clock)).not.toBe(failed);
     expect(readCachedCliModels("claude-code", "/cache-test/claude", clock)).toBe(first);
+
+    forgetCachedCliModels("claude-code");
+    expect(readCachedCliModels("claude-code", "/cache-test/claude", clock)).not.toBe(first);
   });
 });
 
@@ -785,6 +853,83 @@ describe("live model lists", () => {
       },
     ]);
     expect(parseCodexModels(undefined)).toBeUndefined();
+  });
+
+  it("reads Droid's live initialize_session availableModels, including feature-flagged models and default", () => {
+    const models = parseDroidSessionModels({
+      settings: { modelId: "claude-opus-5-5" },
+      availableModels: [
+        {
+          id: "auto",
+          displayName: "Auto Model",
+          supportedReasoningEfforts: ["none"],
+          defaultReasoningEffort: "none",
+        },
+        {
+          id: "claude-opus-5-5",
+          displayName: "Opus 5.5",
+          supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
+          defaultReasoningEffort: "medium",
+        },
+        {
+          id: "gemini-4-neon",
+          modelId: "gemini-4-neon",
+          displayName: "Gemini 4 Neon",
+          supportedReasoningEfforts: ["low", "medium", "high", "xhigh"],
+          defaultReasoningEffort: "high",
+        },
+        {
+          modelId: "gemini-4-carbon",
+          shortDisplayName: "Gemini 4 Carbon",
+          supportedReasoningEfforts: ["low", "medium", "high"],
+          defaultReasoningEffort: "medium",
+        },
+        { id: "bad id", displayName: "Invalid" },
+      ],
+    });
+    expect(models).toEqual([
+      { id: "auto", label: "Auto Model", reasoningEfforts: [] },
+      {
+        id: "claude-opus-5-5",
+        label: "Opus 5.5",
+        isDefault: true,
+        reasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
+        defaultReasoningEffort: "medium",
+      },
+      {
+        id: "gemini-4-neon",
+        label: "Gemini 4 Neon",
+        reasoningEfforts: ["low", "medium", "high", "xhigh"],
+        defaultReasoningEffort: "high",
+      },
+      {
+        id: "gemini-4-carbon",
+        label: "Gemini 4 Carbon",
+        reasoningEfforts: ["low", "medium", "high"],
+        defaultReasoningEffort: "medium",
+      },
+    ]);
+    expect(parseDroidSessionModels({})).toBeUndefined();
+    expect(parseDroidSessionModels(undefined)).toBeUndefined();
+  });
+
+  it("exposes reasoning efforts for Droid live sessions and all ACP providers", async () => {
+    const sample = [{ id: "m1", label: "M1", isDefault: true, reasoningEfforts: ["low", "high"] }];
+    const discovery = await discoverCliProviders(
+      probe({
+        pathEntries: ["/tools"],
+        fileExists: (filePath) =>
+          filePath === "/tools/droid" || filePath === "/tools/gemini" || filePath === "/tools/copilot",
+        readModels: async () => sample,
+      }),
+      { models: true },
+    );
+    for (const provider of ["droid", "gemini", "copilot"] as const) {
+      expect(discovery.find((entry) => entry.provider === provider)).toMatchObject({
+        status: "found",
+        reasoningEfforts: ["low", "high"],
+      });
+    }
   });
 });
 

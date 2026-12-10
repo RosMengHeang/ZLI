@@ -1,6 +1,6 @@
 import type { ChildProcess } from "node:child_process";
 import { statSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, hostname } from "node:os";
 import { posix, win32 } from "node:path";
 
 import {
@@ -232,7 +232,33 @@ export function readCliOutput(
   });
 }
 
+/** CLI arguments that start each ACP agent's stdio session, used to query its live model list. */
+export const ACP_MODEL_ARGS = {
+  opencode: ["acp"],
+  gemini: ["--acp"],
+  copilot: ["--acp"],
+  kimi: ["acp"],
+  qwen: ["--acp"],
+  goose: ["acp"],
+  grok: ["agent", "stdio"],
+  devin: ["acp"],
+  antigravity: ["acp"],
+  vibe: [],
+} as const satisfies Partial<Record<ListedProviderKind, readonly string[]>>;
+
 const modelCache = new Map<string, { expiresAt: number; value: Promise<readonly ProviderModelOption[] | undefined> }>();
+
+/** Drops cached model listings so the next discovery asks the CLI for its latest models. */
+export function forgetCachedCliModels(provider?: ListedProviderKind): void {
+  if (!provider) {
+    modelCache.clear();
+    return;
+  }
+  const prefix = `${provider}\u0000`;
+  for (const key of modelCache.keys()) {
+    if (key.startsWith(prefix)) modelCache.delete(key);
+  }
+}
 
 /** Shared across probes so session starts and discovery refreshes reuse one listing. */
 export function readCachedCliModels(
@@ -268,11 +294,16 @@ export async function readCliModels(
         await readCliOutput(command, ["models"], { timeoutMs: MODEL_TIMEOUT_MS, maxChars: MAX_MODEL_OUTPUT_CHARS }),
       );
     case "droid":
-      return parseDroidModels(
-        await readCliOutput(command, ["exec", "--help"], {
-          timeoutMs: MODEL_TIMEOUT_MS,
-          maxChars: MAX_MODEL_OUTPUT_CHARS,
-        }),
+      // Live session init includes feature-flagged and custom models enabled for this account;
+      // `droid exec --help` only prints the static default list, so it serves as a fallback.
+      return (
+        (await readDroidModels(command)) ??
+        parseDroidModels(
+          await readCliOutput(command, ["exec", "--help"], {
+            timeoutMs: MODEL_TIMEOUT_MS,
+            maxChars: MAX_MODEL_OUTPUT_CHARS,
+          }),
+        )
       );
     case "opencode":
       // The verbose list names each model's reasoning variants; newer OpenCode builds removed --verbose and expose
@@ -284,23 +315,34 @@ export async function readCliModels(
             maxChars: MAX_VERBOSE_MODEL_OUTPUT_CHARS,
           }).catch(() => undefined),
         ) ??
-        (await readAcpSessionModels(command)) ??
+        (await readAcpSessionModels(command, ACP_MODEL_ARGS.opencode)) ??
         parseOpenCodeModels(
           await readCliOutput(command, ["models"], { timeoutMs: MODEL_TIMEOUT_MS, maxChars: MAX_MODEL_OUTPUT_CHARS }),
         )
       );
     case "grok":
-      return parseGrokModels(
-        await readCliOutput(command, ["models"], { timeoutMs: MODEL_TIMEOUT_MS, maxChars: MAX_MODEL_OUTPUT_CHARS }),
+      return (
+        (await readAcpSessionModels(command, ACP_MODEL_ARGS.grok)) ??
+        parseGrokModels(
+          await readCliOutput(command, ["models"], { timeoutMs: MODEL_TIMEOUT_MS, maxChars: MAX_MODEL_OUTPUT_CHARS }),
+        )
       );
+    case "gemini":
+    case "copilot":
+    case "kimi":
+    case "qwen":
+    case "goose":
     case "devin":
-      return readDevinModels(command);
+      return readAcpSessionModels(command, ACP_MODEL_ARGS[provider]);
     case "antigravity":
-      return parseAntigravityModels(
-        await readCliOutput(command, ["models"], { timeoutMs: MODEL_TIMEOUT_MS, maxChars: MAX_MODEL_OUTPUT_CHARS }),
+      return (
+        (await readAcpSessionModels(command, ACP_MODEL_ARGS.antigravity)) ??
+        parseAntigravityModels(
+          await readCliOutput(command, ["models"], { timeoutMs: MODEL_TIMEOUT_MS, maxChars: MAX_MODEL_OUTPUT_CHARS }),
+        )
       );
     case "vibe":
-      return readAcpSessionModels(vibeAcpCommand(command), []);
+      return readAcpSessionModels(vibeAcpCommand(command), ACP_MODEL_ARGS.vibe);
     default:
       return undefined;
   }
@@ -447,13 +489,79 @@ async function readCodexModels(command: string): Promise<ProviderModelOption[] |
   ).then((models) => models ?? undefined);
 }
 
-/**
- * `devin models` lists every effort and speed variant (over a thousand rows, too many for the menu), while a
- * chat sets its model through the ACP session's model option. So ask a session for that option: its values
- * are the ids a chat can set. No turn runs.
- */
-async function readDevinModels(command: string): Promise<ProviderModelOption[] | undefined> {
-  return readAcpSessionModels(command);
+/** Asks a Droid JSON-RPC session for the models this account can use, including feature-flagged ones. No turn runs. */
+async function readDroidModels(command: string): Promise<ProviderModelOption[] | undefined> {
+  const cwd = homedir();
+  return askCliJson(
+    command,
+    ["exec", "--input-format", "stream-jsonrpc", "--output-format", "stream-jsonrpc", "--cwd", cwd],
+    [
+      {
+        jsonrpc: "2.0",
+        type: "request",
+        factoryApiVersion: "1.0.0",
+        id: "zli_models",
+        method: "droid.initialize_session",
+        params: { machineId: hostname() || "zli", cwd },
+      },
+    ],
+    (message) => {
+      const reply = message as { type?: unknown; id?: unknown; result?: unknown; error?: unknown };
+      if (reply.type !== "response" || reply.id !== "zli_models") return undefined;
+      if (reply.error) return null;
+      return parseDroidSessionModels(reply.result) ?? null;
+    },
+    { timeoutMs: SESSION_MODEL_TIMEOUT_MS, cwd },
+  ).then((models) => models ?? undefined);
+}
+
+type DroidSessionModelInfo = {
+  id?: unknown;
+  modelId?: unknown;
+  displayName?: unknown;
+  shortDisplayName?: unknown;
+  supportedReasoningEfforts?: unknown;
+  defaultReasoningEffort?: unknown;
+};
+
+/** Parses `droid.initialize_session`'s `availableModels` and marks `settings.modelId` as the default. */
+export function parseDroidSessionModels(result: unknown): ProviderModelOption[] | undefined {
+  const record = result as { availableModels?: unknown; settings?: { modelId?: unknown } } | undefined;
+  const list = record?.availableModels;
+  if (!Array.isArray(list)) return undefined;
+  const defaultModelId = typeof record?.settings?.modelId === "string" ? record.settings.modelId : undefined;
+  const models: ProviderModelOption[] = [];
+  for (const entry of list as DroidSessionModelInfo[]) {
+    if (!entry || typeof entry !== "object") continue;
+    const id = typeof entry.id === "string" ? entry.id : typeof entry.modelId === "string" ? entry.modelId : undefined;
+    if (!id || !LAUNCHABLE_MODEL_ID.test(id)) continue;
+    const label =
+      typeof entry.displayName === "string" && entry.displayName.trim()
+        ? entry.displayName
+        : typeof entry.shortDisplayName === "string" && entry.shortDisplayName.trim()
+          ? entry.shortDisplayName
+          : id;
+    const before = models.length;
+    pushModel(models, id, label);
+    const model = models.length > before ? models[before] : undefined;
+    if (!model) continue;
+    if (defaultModelId && id === defaultModelId) model.isDefault = true;
+    if (Array.isArray(entry.supportedReasoningEfforts)) {
+      const filtered = [
+        ...new Set(
+          entry.supportedReasoningEfforts.filter(
+            (level): level is string => typeof level === "string" && ReasoningEffort.safeParse(level).success,
+          ),
+        ),
+      ].slice(0, 20);
+      const efforts = filtered.every((level) => level === "off" || level === "none") ? [] : filtered;
+      model.reasoningEfforts = efforts;
+      if (typeof entry.defaultReasoningEffort === "string" && efforts.includes(entry.defaultReasoningEffort)) {
+        model.defaultReasoningEffort = entry.defaultReasoningEffort;
+      }
+    }
+  }
+  return models.length > 0 ? models : undefined;
 }
 
 /**
@@ -490,36 +598,37 @@ async function readAcpSessionModels(
   ).then((models) => models ?? undefined);
 }
 
-/** Collects select option values from either flat `{ value }` entries or `{ options: [...] }` groups. */
-function acpOptionValues(entries: readonly unknown[]): string[] {
-  const values: string[] = [];
+/** Collects select option entries from either flat `{ value, name }` items or `{ options: [...] }` groups. */
+function acpOptionEntries(entries: readonly unknown[]): Array<{ value: string; name?: string }> {
+  const items: Array<{ value: string; name?: string }> = [];
   for (const entry of entries) {
     if (!entry || typeof entry !== "object") continue;
-    const value = (entry as { value?: unknown }).value;
-    if (typeof value === "string") values.push(value);
-    const nested = (entry as { options?: unknown }).options;
-    if (Array.isArray(nested)) values.push(...acpOptionValues(nested));
+    const record = entry as { value?: unknown; name?: unknown; options?: unknown };
+    if (typeof record.value === "string") {
+      items.push({ value: record.value, ...(typeof record.name === "string" ? { name: record.name } : {}) });
+    }
+    if (Array.isArray(record.options)) items.push(...acpOptionEntries(record.options));
   }
-  return values;
+  return items;
 }
 
 /**
- * The values of a session/new reply's "model" config option, with its current value as the default
- * and any advertised "thought_level" reasoning efforts attached.
+ * The values of a session/new reply's "model" config option (or legacy `models.availableModels`), with its
+ * current value as the default and any advertised "thought_level" reasoning efforts attached.
  */
 export function parseAcpModelOption(result: unknown): ProviderModelOption[] | undefined {
-  const options = (result as { configOptions?: unknown } | undefined)?.configOptions;
-  if (!Array.isArray(options)) return undefined;
-  const option = options.find(
-    (entry) => (entry as { category?: unknown })?.category === "model" || (entry as { id?: unknown })?.id === "model",
-  ) as { currentValue?: unknown; options?: unknown } | undefined;
-  if (!Array.isArray(option?.options)) return undefined;
+  const record = result as {
+    configOptions?: unknown;
+    models?: { currentModelId?: unknown; availableModels?: unknown };
+  } | null;
+  if (!record || typeof record !== "object") return undefined;
+  const options = Array.isArray(record.configOptions) ? record.configOptions : [];
 
   // Matched by category alone, as the running session matches it, so a listed level can always be applied.
   const thought = options.find((entry) => (entry as { category?: unknown })?.category === "thought_level") as
     | { currentValue?: unknown; options?: unknown }
     | undefined;
-  const rawLevels = Array.isArray(thought?.options) ? acpOptionValues(thought.options) : [];
+  const rawLevels = Array.isArray(thought?.options) ? acpOptionEntries(thought.options).map((item) => item.value) : [];
   const filteredLevels = [
     ...new Set(
       rawLevels.filter((level) => level.toLowerCase() !== "default" && ReasoningEffort.safeParse(level).success),
@@ -531,13 +640,30 @@ export function parseAcpModelOption(result: unknown): ProviderModelOption[] | un
     currentThought && reasoningEfforts.includes(currentThought) ? currentThought : undefined;
 
   const models: ProviderModelOption[] = [];
-  for (const entry of option.options as { value?: unknown; name?: unknown }[]) {
-    if (typeof entry?.value !== "string" || !LAUNCHABLE_MODEL_ID.test(entry.value)) continue;
-    const before = models.length;
-    pushModel(models, entry.value, typeof entry.name === "string" ? entry.name : entry.value);
-    const added = models.length > before ? models[before] : undefined;
-    if (added && entry.value === option.currentValue) added.isDefault = true;
+  const option = options.find(
+    (entry) => (entry as { category?: unknown })?.category === "model" || (entry as { id?: unknown })?.id === "model",
+  ) as { currentValue?: unknown; options?: unknown } | undefined;
+  if (Array.isArray(option?.options)) {
+    for (const entry of acpOptionEntries(option.options)) {
+      if (!LAUNCHABLE_MODEL_ID.test(entry.value)) continue;
+      const before = models.length;
+      pushModel(models, entry.value, entry.name ?? entry.value);
+      const added = models.length > before ? models[before] : undefined;
+      if (added && entry.value === option.currentValue) added.isDefault = true;
+    }
+  } else if (Array.isArray(record.models?.availableModels)) {
+    const currentModelId = typeof record.models.currentModelId === "string" ? record.models.currentModelId : undefined;
+    for (const entry of record.models.availableModels as { modelId?: unknown; name?: unknown }[]) {
+      if (typeof entry?.modelId !== "string" || !LAUNCHABLE_MODEL_ID.test(entry.modelId)) continue;
+      const before = models.length;
+      const label = typeof entry.name === "string" && entry.name.trim() ? entry.name : entry.modelId;
+      pushModel(models, entry.modelId, label);
+      const added = models.length > before ? models[before] : undefined;
+      if (added && currentModelId && entry.modelId === currentModelId) added.isDefault = true;
+    }
   }
+  if (models.length === 0) return undefined;
+
   // The levels describe the session's current model only. Other models take the agent-wide list, so a live
   // session's own levels still win for them. Without a current model there is nothing better to go on.
   if (reasoningEfforts.length > 0) {
@@ -547,7 +673,7 @@ export function parseAcpModelOption(result: unknown): ProviderModelOption[] | un
       if (defaultReasoningEffort) model.defaultReasoningEffort = defaultReasoningEffort;
     }
   }
-  return models.length > 0 ? models : undefined;
+  return models;
 }
 
 type CodexModelInfo = {
@@ -679,9 +805,19 @@ function providerReasoningEfforts(
     case "codex":
       return CODEX_REASONING;
     case "droid":
-      return models?.find((model) => DROID_DEFAULT_LABEL.test(model.label))?.reasoningEfforts;
-    case "devin":
+      return (
+        models?.find((model) => model.isDefault || DROID_DEFAULT_LABEL.test(model.label))?.reasoningEfforts ??
+        models?.find((model) => model.reasoningEfforts && model.reasoningEfforts.length > 0)?.reasoningEfforts
+      );
     case "opencode":
+    case "gemini":
+    case "copilot":
+    case "kimi":
+    case "qwen":
+    case "goose":
+    case "grok":
+    case "devin":
+    case "antigravity":
     case "vibe":
       return (
         models?.find((model) => model.isDefault)?.reasoningEfforts ??
