@@ -248,14 +248,14 @@ export function createBuddyActions(host: BuddyActionHost): Record<BuddyAction, (
     return { state, project, job };
   };
 
-  /** The buddy whose chat called, when the call came from a buddy's home with no job of its own working there. */
+  /** The buddy whose chat called, when the call came from a buddy's home with no open job of its own there. */
   const chatBuddy = (raw: unknown): BuddyProjection | undefined => {
     const state = host.projection();
     const { worktreeId } = host.caller((raw ?? {}) as Record<string, unknown>, state);
     const buddy = (state.buddies ?? []).find((candidate) => candidate.home?.worktreeId === worktreeId);
     if (!buddy) return undefined;
-    const working = (state.tasks ?? []).some((task) => task.worktreeId === worktreeId && task.status === "working");
-    return working ? undefined : buddy;
+    const hasOpenJob = (state.tasks ?? []).some((task) => task.worktreeId === worktreeId && isOpenTask(task));
+    return hasOpenJob ? undefined : buddy;
   };
 
   return {
@@ -492,7 +492,10 @@ export function createBuddyActions(host: BuddyActionHost): Record<BuddyAction, (
         (other) =>
           other.origin.goalId === goalId &&
           other.taskId !== task.taskId &&
-          (other.status === "queued" || other.status === "preparing" || other.status === "working"),
+          (other.status === "queued" ||
+            other.status === "preparing" ||
+            other.status === "working" ||
+            other.status === "needs_you"),
       );
       if (running.length > 0)
         throw new BrowserControlError(

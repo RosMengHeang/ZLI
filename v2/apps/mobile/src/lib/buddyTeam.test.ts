@@ -1,7 +1,16 @@
 import type { BuddyMessage, BuddyProjection, RuntimeProjection, TaskProjection } from "@zli-v2/contracts";
 import { describe, expect, it } from "vitest";
 
-import { buddyStats, engineLabel, freeColor, freeLook, groupChatLines, groupWaiting } from "./buddyTeam.js";
+import {
+  buddyStats,
+  engineLabel,
+  freeColor,
+  freeLook,
+  groupChatLines,
+  groupWaiting,
+  groupWork,
+  memberNow,
+} from "./buddyTeam.js";
 
 const buddy = (buddyId: string, extra: Partial<BuddyProjection> = {}) =>
   ({ buddyId, name: buddyId, color: "sky", look: "bot", role: "buddy", ...extra }) as BuddyProjection;
@@ -55,5 +64,44 @@ describe("buddy team helpers", () => {
     expect(lines[0]?.kind === "you" ? lines[0].to.map((entry) => entry.buddyId) : []).toEqual(["a", "b"]);
     const waiting = groupWaiting(projection, { groupId: "g" }, [buddy("a"), buddy("b")]);
     expect(waiting.map((entry) => entry.buddyId)).toEqual(["b"]);
+  });
+
+  it("says what each group member is on, waiting on the person first", () => {
+    const task = (taskId: string, buddyId: string, status: TaskProjection["status"], goal: string) =>
+      ({ taskId, buddyId, status, goal, origin: { kind: "chat" } }) as unknown as TaskProjection;
+    const projection = {
+      threads: [{ threadId: "chat-c", status: "working" }],
+      tasks: [
+        task("1", "a", "working", "Fix the build\nand more"),
+        task("2", "a", "needs_you", "Pick a name"),
+        task("3", "b", "queued", "Write docs"),
+      ],
+    } as unknown as RuntimeProjection;
+    expect(memberNow(projection, buddy("a"))).toEqual({ line: "Pick a name", tone: "amber" });
+    expect(memberNow(projection, buddy("b"))).toEqual({ line: "Next: Write docs", tone: "neutral" });
+    expect(memberNow(projection, buddy("c", { chatThreadId: "chat-c" } as Partial<BuddyProjection>))).toEqual({
+      line: "Answering in chat",
+      tone: "blue",
+    });
+    expect(memberNow(projection, buddy("d"))).toEqual({ line: "Free", tone: "green" });
+  });
+
+  it("finds the group's running work for Stop all", () => {
+    const projection = {
+      buddyGroups: [{ groupId: "g", name: "G", memberIds: ["a"], leadId: "a" }],
+      goals: [
+        { goalId: "live", groupId: "g", status: "working" },
+        { goalId: "done", groupId: "g", status: "shipped" },
+        { goalId: "other", groupId: "h", status: "working" },
+      ],
+      tasks: [
+        { taskId: "own", buddyId: "a", status: "working", origin: { kind: "handoff", groupId: "g" } },
+        { taskId: "goal", buddyId: "a", status: "working", origin: { kind: "handoff", groupId: "g", goalId: "live" } },
+        { taskId: "closed", buddyId: "a", status: "shipped", origin: { kind: "handoff", groupId: "g" } },
+      ],
+    } as unknown as RuntimeProjection;
+    const work = groupWork(projection, "g");
+    expect(work.goals.map((goal) => goal.goalId)).toEqual(["live"]);
+    expect(work.tasks.map((task) => task.taskId)).toEqual(["own"]);
   });
 });

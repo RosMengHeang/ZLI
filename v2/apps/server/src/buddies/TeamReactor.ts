@@ -116,8 +116,9 @@ export class TeamReactor {
         const state = await this.engine.projection();
         for (const goal of state.goals ?? []) {
           if (!isTeam(goal) || goal.status !== "working") continue;
+          if (state.buddySettings?.paused) continue;
           if (goal.team.phase === "working") {
-            if (!state.buddySettings?.paused) await this.review(state, goal);
+            await this.review(state, goal);
             await this.startCombining(state, goal);
           } else if (goal.team.phase === "combining") await this.combine(state, goal);
         }
@@ -149,7 +150,30 @@ export class TeamReactor {
       const last = task.reviews.at(-1);
       if (last?.verdict === "ok" || task.reviews.length >= rounds) continue;
       const round = task.reviews.length + 1;
-      const reviewId = teamReviewId(task.taskId, round);
+      const attempts = (state.tasks ?? []).filter(
+        (entry) => entry.kind === "review" && entry.parentTaskId === task.taskId && entry.round === round,
+      );
+      if (attempts.some((entry) => isOpenTask(entry))) continue;
+      // If a review job failed, stopped, or was cancelled before attaching a verdict, retry once under a fresh
+      // id; if the retry also fails, alert the user instead of deadlocking the team in "in_review".
+      const dead = attempts.filter(
+        (entry) => entry.status === "failed" || entry.status === "stopped" || entry.status === "cancelled",
+      );
+      if (dead.length >= 2) {
+        await this.dispatch(
+          {
+            type: "goal.needs",
+            goalId: goal.goalId,
+            text: `Review for "${firstSentence(item.title, 80)}" failed twice. Retry or accept the task to continue.`,
+          },
+          `team:${goal.goalId}:review-failed:${task.taskId}:${round}:${goal.resumes}`,
+        );
+        continue;
+      }
+      const reviewId =
+        dead.length === 0
+          ? teamReviewId(task.taskId, round)
+          : stableId(`team-review:${task.taskId}:${round}:retry-${dead.length}`);
       if (state.tasks?.some((entry) => entry.taskId === reviewId)) continue;
       // Notes came back: wait until the buddy was asked to fix every round's notes. Being ready again after that
       // ask means it finished; the reviewer's own end time is not compared, since it can land after the ask.

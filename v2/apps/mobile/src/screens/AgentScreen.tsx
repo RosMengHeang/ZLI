@@ -45,6 +45,7 @@ import { PullBadge, pullLabel, useWorktreePullRequest } from "../ui/PullBadge.js
 import { useAgentTools } from "./agentTools.js";
 import { Composer } from "./Composer.js";
 import { ConnectionBanner } from "./ConnectionBanner.js";
+import { HandChatSheet } from "./HandChatSheet.js";
 import { useListActions } from "./ListActions.js";
 import { RequestCard } from "./RequestCard.js";
 import { UsageLimitNotice } from "./UsageLimitNotice.js";
@@ -65,6 +66,7 @@ export function AgentScreen({ threadId }: { threadId: string }) {
   const [error, setError] = useState<string>();
   const [everything, setEverything] = useState(false);
   const [pullsOpen, setPullsOpen] = useState(false);
+  const [handing, setHanding] = useState(false);
   const tools = useAgentTools(threadId, setError);
   const actions = useListActions(setError);
   const list = useRef<FlatList<TranscriptItem>>(null);
@@ -218,7 +220,19 @@ export function AgentScreen({ threadId }: { threadId: string }) {
             accessibilityHint="Changes, terminal, rename, stop and remove"
             disabled={!online && tools.length === 0}
             onPress={() =>
-              actions.openAgentMenu(thread, name, providerName(thread.provider, projection.providers), tools)
+              actions.openAgentMenu(thread, name, providerName(thread.provider, projection.providers), [
+                ...tools,
+                ...((projection.buddies ?? []).some((buddy) => !buddy.archived)
+                  ? [
+                      {
+                        label: "Hand to a buddy",
+                        icon: "users" as const,
+                        description: "A buddy or group reads this chat and carries on",
+                        onPress: () => setHanding(true),
+                      },
+                    ]
+                  : []),
+              ])
             }
           />
         }
@@ -335,6 +349,15 @@ export function AgentScreen({ threadId }: { threadId: string }) {
         ))}
       </Sheet>
       {actions.sheets}
+      <HandChatSheet
+        visible={handing}
+        chat={{
+          id: thread.threadId,
+          title: name,
+          project: projection.projects.find((entry) => entry.projectId === worktree?.projectId)?.name,
+        }}
+        onClose={() => setHanding(false)}
+      />
     </KeyboardAvoidingView>
   );
 }

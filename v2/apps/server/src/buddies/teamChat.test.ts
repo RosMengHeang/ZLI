@@ -3,6 +3,7 @@ import {
   type BuddyEvent,
   type BuddyMessage,
   EnvironmentId,
+  isGroupSumUp,
   type RuntimeCommand,
   type RuntimeProjection,
   teamTargets,
@@ -168,5 +169,67 @@ describe("groups", () => {
       start,
     );
     expect(state.buddyGroups?.[0]?.projectId).toBeUndefined();
+  });
+});
+
+describe("group features", () => {
+  it("tells the lead's sum-up request apart from the person's messages", () => {
+    expect(isGroupSumUp({ role: "you", team: "t1" })).toBe(true);
+    expect(isGroupSumUp({ role: "you", team: "t1", group: "g1" })).toBe(false);
+    expect(isGroupSumUp({ role: "you", team: "t1", from: "b1" })).toBe(false);
+    expect(isGroupSumUp({ role: "you" })).toBe(false);
+    expect(isGroupSumUp({ role: "buddy", team: "t1" })).toBe(false);
+  });
+
+  const GROUP = "00000000-0000-4000-8000-000000000611";
+  const makeGroup: RuntimeCommand = {
+    type: "buddies.group.create",
+    group: { groupId: GROUP, name: "Checkout revamp", buddyIds: [BOB, BOBBY], leadId: BOB },
+  };
+  const say = (text: string): RuntimeCommand => ({
+    type: "buddies.team.send",
+    messageId: TEAM_MESSAGE,
+    text,
+    groupId: GROUP,
+  });
+  const reached = (state: RuntimeProjection) => (state.buddyMessages ?? []).map((message) => message.buddyId);
+
+  it("reaches every member with @all or @everyone, but not with an email address", () => {
+    expect(reached(run([makeGroup, say("@all how should we split this?")], team()))).toEqual([BOB, BOBBY]);
+    expect(reached(run([makeGroup, say("Thoughts, @Everyone?")], team()))).toEqual([BOB, BOBBY]);
+    expect(reached(run([makeGroup, say("mail me at me@all.example")], team()))).toEqual([BOB]);
+  });
+
+  it("refuses a message while the group is paused", () => {
+    const paused = run(
+      [makeGroup, { type: "buddies.group.update", groupId: GROUP, changes: { paused: true } }],
+      team(),
+    );
+    expect(() => decide(paused, say("anyone there?"))).toThrow(/paused/u);
+  });
+
+  it("keeps the group's notes, reviews, standup and budget", () => {
+    const state = run(
+      [
+        makeGroup,
+        {
+          type: "buddies.group.update",
+          groupId: GROUP,
+          changes: {
+            notes: "Use pnpm.",
+            reviewRounds: 2,
+            budgetUsd: 25,
+            standup: { cron: "0 9 * * 1-5", on: true, since: "2026-11-20T08:00:00.000Z" },
+          },
+        },
+      ],
+      team(),
+    );
+    expect(state.buddyGroups?.[0]).toMatchObject({
+      notes: "Use pnpm.",
+      reviewRounds: 2,
+      budgetUsd: 25,
+      standup: { cron: "0 9 * * 1-5", on: true },
+    });
   });
 });

@@ -9,7 +9,13 @@ import { RuntimeProvider } from "../runtime/RuntimeProvider.js";
 import { setChatArchived } from "../sessions/chatArchive.js";
 import type { AgentSession } from "../sessions/sessions.js";
 import { updateAppSettings } from "../settings/appSettings.js";
-import { isBuddySession, type ProjectAgentActions, Sidebar, type WorktreeAction } from "./Sidebar.js";
+import {
+  isBuddyConversation,
+  isBuddySession,
+  type ProjectAgentActions,
+  Sidebar,
+  type WorktreeAction,
+} from "./Sidebar.js";
 import { parseSidebarCollapsed } from "./sidebarLayout.js";
 
 const bridge = {
@@ -1094,5 +1100,13 @@ describe("Sidebar buddy chats", () => {
     expect(isBuddySession(session({ unattended: true }), names)).toBe(true);
     expect(isBuddySession(session({ name: "Primary chat" }), names)).toBe(true);
     expect(isBuddySession(session({ name: "Fix login" }), names)).toBe(false);
+  });
+
+  it("lists a buddy's jobs and keeps only its own conversation out", () => {
+    const names = new Set(["Primary chat"]);
+    const chats = new Set(["t-chat"]);
+    expect(isBuddyConversation(session({ unattended: true, threadId: "t-job" as never }), chats, names)).toBe(false);
+    expect(isBuddyConversation(session({ unattended: true, threadId: "t-chat" as never }), chats, names)).toBe(true);
+    expect(isBuddyConversation(session({ name: "Primary chat", threadId: "t-old" as never }), chats, names)).toBe(true);
   });
 });

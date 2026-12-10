@@ -373,6 +373,8 @@ export const TaskOrigin = z.object({
   ruleId: Id.optional(),
   /** The goal the job is part of: a lead's planning turn, or a job the lead gave out. */
   goalId: Id.optional(),
+  /** The group whose chat started it. */
+  groupId: Id.optional(),
 });
 export type TaskOrigin = z.infer<typeof TaskOrigin>;
 
@@ -557,6 +559,16 @@ export type TeamDefaults = z.infer<typeof TeamDefaults>;
 export const DEFAULT_TEAM_DEFAULTS: TeamDefaults = { autoStart: false, maxParallel: 3, reviewRounds: 1 };
 
 export const MAX_GROUPS = 24;
+export const MAX_GROUP_NOTES = 2_000;
+export const GroupNotes = z.string().trim().max(MAX_GROUP_NOTES, `Keep the notes under ${MAX_GROUP_NOTES} characters.`);
+export const GroupStandup = z.object({
+  /** When it runs, as a cron line in local time. */
+  cron: z.string().trim().min(1).max(100),
+  on: z.boolean(),
+  /** When it was last turned on: slots before this never run. */
+  since: Time,
+});
+export type GroupStandup = z.infer<typeof GroupStandup>;
 export const GroupName = z.string().trim().min(1, "Name the group.").max(60, "Keep the name under 60 characters.");
 
 /**
@@ -572,6 +584,16 @@ export const BuddyGroup = z.object({
   leadId: Id,
   /** Where its work goes when a message does not say. */
   projectId: Id.optional(),
+  /** What every member keeps in mind for the group's work: its rules and the facts it shares. */
+  notes: GroupNotes.optional(),
+  /** Review rounds a member's work gets from another member before it reaches the person. 0 turns it off. */
+  reviewRounds: z.number().int().min(0).max(3).optional(),
+  /** A standup at set times: every member says what it did, what is next and what blocks it; the lead sums up. */
+  standup: GroupStandup.optional(),
+  /** Paused: the group's chat takes no messages and its work waits in the queue until it resumes. */
+  paused: z.boolean().optional(),
+  /** The most the group's work may cost in 7 days. Past it, its new work waits. 0 or left out: no limit. */
+  budgetUsd: z.number().min(0).max(100_000).optional(),
   createdAt: Time,
   updatedAt: Time,
 });
@@ -588,6 +610,11 @@ export const GroupChanges = z
     leadId: Id,
     /** Null takes the project off. */
     projectId: Id.nullable(),
+    notes: GroupNotes,
+    reviewRounds: z.number().int().min(0).max(3),
+    standup: GroupStandup,
+    paused: z.boolean(),
+    budgetUsd: z.number().min(0).max(100_000),
   })
   .partial();
 export type GroupChanges = z.infer<typeof GroupChanges>;
@@ -849,6 +876,8 @@ export const BuddyCommand = z.discriminatedUnion("type", [
     text: z.string().trim().min(1, "Say something.").max(MAX_GOAL),
     /** Set when another buddy sends it. */
     from: Id.optional(),
+    /** Internal: it belongs to this team chat message, so the answer shows there, as when the lead sums up @all. */
+    team: Id.optional(),
     /**
      * Files sent with the message, such as photos from a phone. The runtime saves them and lists their paths at the
      * end of the text, as the desktop's buddy chat attaches files, so the stored message never holds file data.
@@ -1256,6 +1285,61 @@ export function groupMembers(
   return group.buddyIds.flatMap((id) => live.get(id) ?? []);
 }
 
+/** The words a buddy or group gets with a chat handed to it, so it reads the chat before it acts. */
+export function handChatText(chat: { id: string; title: string; project: string | undefined }, note: string): string {
+  const where = chat.project ? ` in ${chat.project}` : "";
+  const ask = note.trim() || "Carry on with what it was doing, and tell me what you did.";
+  return `Take over this chat: "${chat.title}"${where} (agent id ${chat.id}). Read it with read_agent first. ${ask}`;
+}
+
+/**
+ * The lead's request to sum up an @all message: tied to the group message by `team` but sent by ZLI, not the person,
+ * so it is not shown as theirs and its answer starts nothing.
+ */
+export function isGroupSumUp(message: Pick<BuddyMessage, "role" | "team" | "group" | "from">): boolean {
+  return message.role === "you" && message.team !== undefined && message.group === undefined && !message.from;
+}
+
+/** "@all" or "@everyone" in a group message reaches every member, and the lead sums up their answers. */
+export function asksEveryone(text: string): boolean {
+  return /(^|[^\w@])@(all|everyone)(?![\w])/iu.test(text);
+}
+
+/** The group a job belongs to: the one whose chat started it, or the one its goal was started in. */
+export function taskGroup(
+  state: Pick<BuddyState, "buddyGroups" | "goals">,
+  task: Pick<TaskProjection, "origin">,
+): BuddyGroup | undefined {
+  const goalGroup = task.origin.goalId
+    ? (state.goals ?? []).find((goal) => goal.goalId === task.origin.goalId)?.groupId
+    : undefined;
+  const groupId = task.origin.groupId ?? goalGroup;
+  return groupId ? (state.buddyGroups ?? []).find((group) => group.groupId === groupId) : undefined;
+}
+
+/** What a group's work cost in the last 7 days. */
+export function groupSpentThisWeek(
+  state: Pick<BuddyState, "buddyGroups" | "goals" | "tasks">,
+  groupId: string,
+  now: Date,
+): number {
+  const since = new Date(now.getTime() - WEEK_MS).toISOString();
+  return (state.tasks ?? [])
+    .filter((task) => (task.endedAt ?? task.updatedAt) >= since && taskGroup(state, task)?.groupId === groupId)
+    .reduce((sum, task) => sum + (task.result?.costUsd ?? 0), 0);
+}
+
+/** Why a group's new work waits: it is paused, or it spent its weekly budget. */
+export function groupHold(
+  state: Pick<BuddyState, "buddyGroups" | "goals" | "tasks">,
+  group: BuddyGroup,
+  now: Date,
+): "paused" | "budget" | undefined {
+  if (group.paused) return "paused";
+  if (group.budgetUsd && groupSpentThisWeek(state, group.groupId, now) >= group.budgetUsd) return "budget";
+  return undefined;
+}
+
 /** Who a group message reaches: the members it @mentions, or the group's lead when it names none. */
 export function groupTargets(
   state: Pick<BuddyState, "buddies">,
@@ -1263,6 +1347,7 @@ export function groupTargets(
   text: string,
 ): BuddyProjection[] {
   const members = groupMembers(state, group);
+  if (asksEveryone(text)) return members;
   // Without a Primary among them, teamTargets returns only the names it found.
   const named = teamTargets({ buddies: members.map((buddy) => ({ ...buddy, role: "buddy" as const })) }, text);
   const picked = members.filter((buddy) => named.some((entry) => entry.buddyId === buddy.buddyId));

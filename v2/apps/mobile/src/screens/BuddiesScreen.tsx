@@ -105,7 +105,7 @@ export function BuddiesScreen() {
   );
 }
 
-/** A group as a chat row: its members' faces stacked, its name, and the last thing said in it. */
+/** A group as a chat row: its members' faces stacked top to bottom, its name, and the last thing said in it. */
 function GroupLine({ entry }: { entry: ReturnType<typeof groupRows>[number] }) {
   const navigation = useNavigation();
   const palette = usePalette();
@@ -130,9 +130,9 @@ function GroupLine({ entry }: { entry: ReturnType<typeof groupRows>[number] }) {
         {shown.map((buddy, index) => (
           <View
             key={buddy.buddyId}
-            style={[local.groupFace, { left: (index % 2) * 18, top: index > 1 ? 22 : index * 4, zIndex: 3 - index }]}
+            style={[local.groupFace, { top: index * 14 + (3 - shown.length) * 7, zIndex: 3 - index }]}
           >
-            <BuddyFace buddy={buddy} size={30} body />
+            <BuddyFace buddy={buddy} size={28} body />
           </View>
         ))}
       </View>
@@ -265,8 +265,8 @@ const local = StyleSheet.create({
     paddingBottom: space.xs,
   },
   switch: { paddingHorizontal: space.lg, paddingTop: space.sm, paddingBottom: space.xs },
-  groupFaces: { width: 50, height: 52 },
-  groupFace: { position: "absolute" },
+  groupFaces: { width: 50, height: 56 },
+  groupFace: { position: "absolute", left: 11 },
   title: { ...type.title, fontWeight: "700", flex: 1 },
   hero: { alignItems: "center", gap: 2, paddingTop: space.md, paddingBottom: space.xl },
   badge: {

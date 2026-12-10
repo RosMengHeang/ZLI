@@ -2,6 +2,7 @@ import {
   BUDDY_COLORS,
   BUDDY_LOOKS,
   type BuddyEngine,
+  BuddyName,
   type BuddyProjection,
   type BuddyQuality,
   type PermissionMode,
@@ -253,11 +254,14 @@ function NameSheet({
 }) {
   const [name, setName] = useState(buddy.name);
   const trimmed = name.trim();
+  const validName = trimmed ? BuddyName.safeParse(trimmed).success : false;
   const problem = !trimmed
     ? "Give it a name."
-    : trimmed.toLowerCase() !== buddy.name.toLowerCase() && taken(trimmed)
-      ? `Another buddy is already called ${trimmed}.`
-      : undefined;
+    : !validName
+      ? "Use up to 24 letters, numbers, spaces, - or _."
+      : trimmed.toLowerCase() !== buddy.name.toLowerCase() && taken(trimmed)
+        ? `Another buddy is already called ${trimmed}.`
+        : undefined;
   const save = async () => {
     if (problem) return;
     if (trimmed === buddy.name) {
@@ -276,7 +280,7 @@ function NameSheet({
           label="Name"
           value={name}
           onChangeText={setName}
-          maxLength={40}
+          maxLength={24}
           autoFocus
           returnKeyType="done"
           onSubmitEditing={() => void save()}
@@ -544,7 +548,8 @@ function SettingsTab({
   const engine = buddy.engine;
   const engineKey = engine.mode === "auto" ? "auto" : engine.provider;
   const budgetNumber = Number(budget.replace(",", "."));
-  const budgetValid = budget.trim() === "" || (Number.isFinite(budgetNumber) && budgetNumber >= 0);
+  const budgetValid =
+    budget.trim() === "" || (Number.isFinite(budgetNumber) && budgetNumber >= 0 && budgetNumber <= 100_000);
 
   const remove = () =>
     Alert.alert(`Remove ${buddy.name}?`, "Its chat and what it knows go too. Jobs it already did stay.", [
@@ -573,14 +578,53 @@ function SettingsTab({
             key={provider.provider}
             leading={<ProviderMark provider={provider.provider} size={18} color={palette.text} />}
             label={provider.displayName}
-            description="ZLI picks the model on this agent"
+            description={
+              engine.mode === "locked" && engine.provider === provider.provider
+                ? "Locked to one model"
+                : "ZLI picks the model on this agent"
+            }
             checked={engineKey === provider.provider}
             onPress={() =>
-              void update({ engine: { mode: "prefer", provider: provider.provider } satisfies BuddyEngine })
+              void update({
+                engine:
+                  engine.mode === "locked" && engine.provider === provider.provider
+                    ? engine
+                    : ({ mode: "prefer", provider: provider.provider } satisfies BuddyEngine),
+              })
             }
           />
         ))}
       </Section>
+      {engine.mode === "locked"
+        ? (() => {
+            const discovery = providers.find((entry) => entry.provider === engine.provider);
+            const model = discovery?.models?.find((entry) => entry.id === engine.model);
+            const levels = model?.reasoningEfforts ?? discovery?.reasoningEfforts ?? [];
+            return levels.length > 0 ? (
+              <Segmented<string>
+                label="Thinking effort"
+                value={engine.effort ?? ""}
+                onChange={(effort) =>
+                  void update({
+                    engine: {
+                      mode: "locked",
+                      provider: engine.provider,
+                      ...(engine.model ? { model: engine.model } : {}),
+                      ...(effort ? { effort } : {}),
+                    } satisfies BuddyEngine,
+                  })
+                }
+                options={[
+                  { value: "", label: "Auto" },
+                  ...levels.map((level) => ({
+                    value: level as string,
+                    label: level.slice(0, 1).toUpperCase() + level.slice(1),
+                  })),
+                ]}
+              />
+            ) : null;
+          })()
+        : null}
       {engine.mode === "auto" ? (
         <Segmented<BuddyQuality>
           label="How Auto picks"
