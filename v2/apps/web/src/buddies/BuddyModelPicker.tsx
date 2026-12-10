@@ -22,6 +22,7 @@ export function BuddyModelPicker({
   teamQuality,
   onChange,
   field = false,
+  prefer = "below",
 }: {
   engine: BuddyEngine;
   providers: readonly ProviderDiscovery[];
@@ -29,14 +30,47 @@ export function BuddyModelPicker({
   onChange(engine: BuddyEngine): void;
   /** Full width like a form field; otherwise a quiet trigger like the chat's. */
   field?: boolean;
+  /** Which side of the trigger the menu opens on when it fits there. */
+  prefer?: "above" | "below";
 }) {
   const current = engine.mode === "auto" ? undefined : engine.provider;
   const accounts = useSavedAccounts();
   // Agents switched off in Settings are not offered; a buddy already set to one keeps it.
   const pickable = pickableDiscoveries(providers, useOffList(), accounts);
   const discovery = providers.find((entry) => entry.provider === current);
+  // The thinking level a locked buddy always runs; Auto and Prefer leave it to ZLI to size per job.
+  const effort = engine.mode === "locked" ? engine.effort : undefined;
   const lock = (provider: string, model: string | undefined) =>
-    onChange({ mode: "locked", provider: provider as ProviderKind, ...(model ? { model } : {}) });
+    onChange({
+      mode: "locked",
+      provider: provider as ProviderKind,
+      ...(model ? { model } : {}),
+      ...(effort ? { effort } : {}),
+    });
+  const lockedModel =
+    engine.mode === "locked" && discovery?.status === "found"
+      ? discovery.models?.find((entry) => entry.id === engine.model)
+      : undefined;
+  const effortLevels =
+    engine.mode === "locked" && discovery?.status === "found"
+      ? (lockedModel?.reasoningEfforts ?? discovery.reasoningEfforts)
+      : undefined;
+  const thinking =
+    effortLevels && effortLevels.length > 0 && engine.mode === "locked"
+      ? {
+          noun: "Effort",
+          levels: effortLevels,
+          defaultLevel: lockedModel?.defaultReasoningEffort,
+          value: engine.effort,
+          onChange: (level: string | undefined) =>
+            onChange({
+              mode: "locked",
+              provider: engine.provider,
+              ...(engine.model ? { model: engine.model } : {}),
+              ...(level ? { effort: level } : {}),
+            }),
+        }
+      : undefined;
   return (
     <AgentModelPicker
       provider={current}
@@ -53,7 +87,8 @@ export function BuddyModelPicker({
         value: engine.mode === "auto" ? (engine.quality ?? teamQuality) : undefined,
         onPick: (quality) => onChange({ mode: "auto", quality: quality as BuddyQuality }),
       }}
-      prefer="below"
+      {...(thinking ? { thinking } : {})}
+      prefer={prefer}
       field={field}
     />
   );

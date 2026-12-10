@@ -96,6 +96,21 @@ export function isBuddySession(session: AgentSession, buddyChatNames: ReadonlySe
   return threads.some((thread) => thread.unattended || (thread.name !== undefined && buddyChatNames.has(thread.name)));
 }
 
+/**
+ * A buddy's own conversation with the person, which lives on the Buddies page. Its jobs are not: they are real
+ * agent chats on their own branches, so the sidebar lists them with the person's other chats.
+ */
+export function isBuddyConversation(
+  session: AgentSession,
+  buddyChatThreads: ReadonlySet<string>,
+  buddyChatNames: ReadonlySet<string>,
+): boolean {
+  const threads = session.threads?.length ? session.threads : session.thread ? [session.thread] : [];
+  return threads.some(
+    (thread) => buddyChatThreads.has(thread.threadId) || (thread.name !== undefined && buddyChatNames.has(thread.name)),
+  );
+}
+
 const inProgress = new Set<WorktreeProjection["status"]>(["queued", "fetching", "creating", "bootstrapping"]);
 
 /** A worktree's open or merged pull request, with a CI dot when the branch has checks. */
@@ -201,6 +216,8 @@ type Props = {
   onDeleteSession(session: AgentSession): void;
   /** Opens the dialog that names or renames a started agent. */
   onRenameSession?: ((session: AgentSession) => void) | undefined;
+  /** Hands a chat to a buddy or a group, which reads it and carries on. */
+  onHandToBuddy?: ((session: AgentSession) => void) | undefined;
   onSelectWorktree(worktree: WorktreeProjection): void;
   onNewAgent(project?: ProjectProjection): void;
   /** Opens the issue picker for the project, to start a chat from an issue. */
@@ -266,6 +283,7 @@ export const Sidebar = memo(function Sidebar({
   onSelectSession,
   onDeleteSession,
   onRenameSession,
+  onHandToBuddy,
   onSelectWorktree,
   onNewAgent,
   onStartFromIssue,
@@ -312,15 +330,22 @@ export const Sidebar = memo(function Sidebar({
   // Chats whose work is over sink to the Settled row at the foot of the sidebar. It starts folded.
   const settledChoices = useSettledChoices();
   const [settledOpen, setSettledOpen] = useState(false);
-  // Buddies' chats and jobs live on the Buddies page, never in this list.
+  // A buddy's own conversation lives on the Buddies page; its jobs are listed here with the other chats.
   const buddyChatNames = useMemo(
     () => new Set((projection?.buddies ?? []).map((buddy) => `${buddy.name} chat`)),
     [projection?.buddies],
   );
+  const buddyChatThreads = useMemo(
+    () => new Set((projection?.buddies ?? []).flatMap((buddy) => (buddy.chatThreadId ? [buddy.chatThreadId] : []))),
+    [projection?.buddies],
+  );
   const sessions = useMemo(
     () =>
-      allSessions.filter((session) => !archivedIds.has(session.sessionId) && !isBuddySession(session, buddyChatNames)),
-    [allSessions, archivedIds, buddyChatNames],
+      allSessions.filter(
+        (session) =>
+          !archivedIds.has(session.sessionId) && !isBuddyConversation(session, buddyChatThreads, buddyChatNames),
+      ),
+    [allSessions, archivedIds, buddyChatThreads, buddyChatNames],
   );
   const archivedChats = useMemo(
     () =>
@@ -866,6 +891,13 @@ export const Sidebar = memo(function Sidebar({
       const label = sessionAgentName(session) ? "Rename agent" : "Name agent";
       items.push({ label, icon: "pencil", run: () => onRenameSession(session) });
     }
+    if (onHandToBuddy && (session.thread || session.terminal))
+      items.push({
+        label: "Hand to a buddy",
+        icon: "users",
+        title: "A buddy or group reads this chat and carries on",
+        run: () => onHandToBuddy(session),
+      });
     const pinned = layout.chatPinned(session.sessionId);
     items.push({
       label: pinned ? "Unpin chat" : "Pin chat",

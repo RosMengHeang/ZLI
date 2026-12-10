@@ -1,8 +1,16 @@
-import type { PullRequestCheck, PullRequestInfo, WorktreeProjection } from "@zli-v2/contracts";
+import {
+  type BuddyProjection,
+  buddiesInOrder,
+  type PullRequestCheck,
+  type PullRequestInfo,
+  type RuntimeProjection,
+  type WorktreeProjection,
+} from "@zli-v2/contracts";
 import { type KeyboardEvent, useEffect, useState } from "react";
 
 import { Markdown } from "../chat/Markdown.js";
-import { useRuntime } from "../runtime/RuntimeProvider.js";
+import { makeCommandId } from "../runtime/commandId.js";
+import { useRuntime, useRuntimeSelector } from "../runtime/RuntimeProvider.js";
 import { relativeTime, type SessionMode } from "../sessions/sessions.js";
 import { checksView } from "../shell/overview.js";
 import { Button, IconButton } from "../ui/Button.js";
@@ -42,6 +50,14 @@ export function pullRequestState(pullRequest: PullRequestInfo): "Draft" | "Open"
  * The worktree's pull request: what it is and whether it can merge on top, then two tabs. Summary has the
  * description, checks and reviews; Code has the files the branch changes and their diffs, without leaving it.
  */
+function selectFixer(projection: RuntimeProjection | undefined): BuddyProjection | undefined {
+  return projection ? buddiesInOrder(projection)[0] : undefined;
+}
+
+function sameFixer(left: BuddyProjection | undefined, right: BuddyProjection | undefined): boolean {
+  return left?.buddyId === right?.buddyId && left?.name === right?.name;
+}
+
 export function PullRequestPane({
   worktree,
   onOpenChanges,
@@ -55,6 +71,8 @@ export function PullRequestPane({
   onShowAgent?: ((sessionId: string, mode: SessionMode) => void) | undefined;
 }) {
   const { bridge, dispatch } = useRuntime();
+  const fixer = useRuntimeSelector(selectFixer, sameFixer);
+  const [sendingToBuddy, setSendingToBuddy] = useState(false);
   const worktreeId = worktree?.worktreeId;
   const entry = usePullRequestEntry(worktreeId);
   const pullRequest = entry?.status?.pullRequest;
@@ -237,15 +255,61 @@ export function PullRequestPane({
                 <Icon name={showChecks ? "chevronUp" : "chevronDown"} size={12} />
               </button>
               {showChecks ? (
-                <ul className="pr-pane-check-list">
-                  {checks.map((check) => (
-                    <li key={`${check.workflow ?? ""}/${check.name}`} className={`pr-pane-check is-${check.state}`}>
-                      <Icon name={CHECK_ICON[check.state]} size={13} />
-                      <span className="pr-pane-check-name">{check.name}</span>
-                      <span className="pr-pane-check-state">{CHECK_WORD[check.state]}</span>
-                    </li>
-                  ))}
-                </ul>
+                <>
+                  <ul className="pr-pane-check-list">
+                    {checks.map((check) => (
+                      <li key={`${check.workflow ?? ""}/${check.name}`} className={`pr-pane-check is-${check.state}`}>
+                        <Icon name={CHECK_ICON[check.state]} size={13} />
+                        <span className="pr-pane-check-name">{check.name}</span>
+                        <span className="pr-pane-check-state">{CHECK_WORD[check.state]}</span>
+                      </li>
+                    ))}
+                  </ul>
+                  {(() => {
+                    const failedChecks = checks.filter((check) => check.state === "failed");
+                    if (failedChecks.length === 0 || !fixer) return null;
+                    return (
+                      <div style={{ marginTop: 8 }}>
+                        <Button
+                          size="xs"
+                          variant="secondary"
+                          disabled={sendingToBuddy}
+                          onClick={() => {
+                            setSendingToBuddy(true);
+                            setError(undefined);
+                            const names = failedChecks.map((check) => check.name).join(", ");
+                            void dispatch({
+                              protocolVersion: 1,
+                              commandId: makeCommandId(),
+                              command: {
+                                type: "task.assign",
+                                task: {
+                                  taskId: makeCommandId(),
+                                  buddyId: fixer.buddyId,
+                                  projectId: worktree.projectId,
+                                  kind: "job",
+                                  goal: `Fix the failing checks on PR #${pullRequest.number} (${worktree.branch}): ${names}`,
+                                  baseRef: worktree.branch,
+                                  origin: { kind: "mention" },
+                                },
+                              },
+                            })
+                              .then((response) => {
+                                if (response?.accepted === false) setError(response.error.message);
+                                else setNotice(`Sent failing checks to ${fixer.name}.`);
+                              })
+                              .catch((err: unknown) => {
+                                setError(err instanceof Error ? err.message : `Could not send to ${fixer.name}.`);
+                              })
+                              .finally(() => setSendingToBuddy(false));
+                          }}
+                        >
+                          Fix with {fixer.name}
+                        </Button>
+                      </div>
+                    );
+                  })()}
+                </>
               ) : null}
             </section>
           ) : null}

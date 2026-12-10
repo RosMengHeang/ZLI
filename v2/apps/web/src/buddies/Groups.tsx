@@ -7,7 +7,7 @@ import {
   type RuntimeProjection,
   workProjects,
 } from "@zli-v2/contracts";
-import { type FormEvent, type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { type CSSProperties, type FormEvent, type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
 import { ConfirmDialog } from "../review/ConfirmDialog.js";
 import { makeCommandId } from "../runtime/commandId.js";
@@ -20,6 +20,7 @@ import { Icon } from "../ui/Icon.js";
 import { Segmented } from "../ui/Segmented.js";
 import { buddyStatus, buddyStyle, statusMood } from "./BuddiesPane.js";
 import { GroupChat, groupChatWaiting, groupWork } from "./GroupChat.js";
+import { GroupSettings } from "./GroupSettings.js";
 import { teamPageId, teamStatus } from "./TeamView.js";
 import { type Run, useRun } from "./useRun.js";
 import "./groups.css";
@@ -49,7 +50,7 @@ export function groupStatus(projection: RuntimeProjection, group: BuddyGroup): G
   return { label: "Idle", tone: "" };
 }
 
-/** Up to three member faces, stacked, for a group's row and header. */
+/** Up to three member faces, stacked top to bottom, for a group's row and header. */
 export function GroupFaces({
   members,
   projection,
@@ -61,7 +62,7 @@ export function GroupFaces({
   size?: number;
 }) {
   return (
-    <span className="group-faces" aria-hidden="true">
+    <span className="group-faces" style={{ "--face": `${size}px` } as CSSProperties} aria-hidden="true">
       {members.slice(0, 3).map((buddy) => (
         <span key={buddy.buddyId} className="group-face" style={buddyStyle(buddy)}>
           <BuddyAvatar
@@ -267,10 +268,11 @@ export function GroupDialog({
   );
 }
 
-type GroupTab = "work" | "members";
+type GroupTab = "work" | "members" | "settings";
 const GROUP_TABS: readonly { value: GroupTab; label: string }[] = [
   { value: "work", label: "Work" },
   { value: "members", label: "Members" },
+  { value: "settings", label: "Settings" },
 ];
 
 /** Below this width the details would cover the chat, so they start folded. */
@@ -335,7 +337,7 @@ export function GroupPage({
             title={info ? "Hide details" : "Show details"}
             onClick={() => setInfo((open) => !open)}
           >
-            <GroupFaces members={members} projection={projection} size={30} />
+            <GroupFaces members={members} projection={projection} size={40} />
             <span className="buddy-view-chip">
               <h2 className="buddy-view-name">{group.name}</h2>
               {status.tone === "is-warn" ? <span className="buddy-needs">Needs you</span> : null}
@@ -360,7 +362,7 @@ export function GroupPage({
               size="sm"
               onClick={() => setInfo(false)}
             />
-            <GroupFaces members={members} size={36} />
+            <GroupFaces members={members} size={48} />
             <h3 className="group-info-name">{group.name}</h3>
             <span className="buddy-info-pills">
               <span className="buddy-info-pill" title="Project">
@@ -416,6 +418,8 @@ export function GroupPage({
                 </button>
               ))}
             </section>
+          ) : tab === "settings" ? (
+            <GroupSettings projection={projection} group={group} run={run} />
           ) : (
             <section className="group-info-section" aria-label="Members">
               <ul className="group-members">

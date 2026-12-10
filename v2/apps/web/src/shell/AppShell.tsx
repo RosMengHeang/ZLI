@@ -34,6 +34,7 @@ import { AgentInstallContext, installTerminalCommand, type RunInstall } from "..
 import { isSelectableProvider, listedDiscoveries, preferredProvider, providerDisplayName } from "../agent/providers.js";
 import type { BrowserOpenRequest, BrowserReveal } from "../browser/BrowserPane.js";
 import { BuddiesPane, useStarterTeam, useTeammatesToBuddies } from "../buddies/BuddiesPane.js";
+import { HandChatDialog } from "../buddies/HandChatDialog.js";
 import { type ChatBranch, saveChatBranch, takeChatBranch } from "../chat/branches.js";
 import type { GuestRequest, SideStart, StartRunsRequest } from "../chat/ChatView.js";
 import { seedComposerDraft } from "../chat/Composer.js";
@@ -49,12 +50,10 @@ import { FileIndexProvider, type OpenFileRequest } from "../files/FileIndex.js";
 import type { AskAgentTarget, FilesFocus } from "../files/FilesPane.js";
 import { filesWorktreeFor } from "../files/filesWorktree.js";
 import { QuickOpen } from "../files/QuickOpen.js";
-
 import { type IssueRequest, onIssueRequest } from "../issues/issueRequest.js";
 import { type IssueLink, issuePrompt, rememberIssueLink } from "../issues/issueStart.js";
 import type { MobileReveal } from "../mobile/MobilePane.js";
 import { useAgentNotifications } from "../notifications/useAgentNotifications.js";
-
 import { PluginActionDialog } from "../plugins/PluginActionDialog.js";
 import {
   actionApprovalKey,
@@ -64,9 +63,7 @@ import {
   rememberActionApproval,
   usePluginContributions,
 } from "../plugins/plugins.js";
-
 import { type ManagerRequest, onPromptManagerRequest } from "../prompts/prompts.js";
-
 import { copyFilesFrom } from "../review/pullRequestClient.js";
 import { usePullRequestEntries, usePullRequestPolling, usePullRequestTriggers } from "../review/pullRequestStore.js";
 import { ReviewNotesPill } from "../review/ReviewNotesPill.js";
@@ -297,6 +294,7 @@ function WorkspaceApp() {
   const [closeRequest, setCloseRequest] = useState<AgentSession>();
   const [deleteRequest, setDeleteRequest] = useState<AgentSession>();
   const [renameRequestId, setRenameRequestId] = useState<string>();
+  const [handRequestId, setHandRequestId] = useState<string>();
   const [actionRequest, setActionRequest] = useState<{
     action: PluginAction;
     pluginName: string;
@@ -3188,6 +3186,8 @@ function WorkspaceApp() {
   ];
   // Looked up by id so the dialog follows the agent as it changes, and closes if it is deleted.
   const renaming = renameRequestId ? sessions.find((session) => session.sessionId === renameRequestId) : undefined;
+  const handing = handRequestId ? sessions.find((session) => session.sessionId === handRequestId) : undefined;
+  const handingId = handing?.thread?.threadId ?? handing?.terminal?.terminalId;
   const otherOverlayOpen =
     paletteOpen ||
     quickOpen ||
@@ -3199,6 +3199,7 @@ function WorkspaceApp() {
     closeRequest !== undefined ||
     deleteRequest !== undefined ||
     renaming !== undefined ||
+    handing !== undefined ||
     actionRequest !== undefined ||
     handoffRequest !== undefined ||
     workbench.groups.some((group) => group.groupId === compareGroupId) ||
@@ -3295,6 +3296,7 @@ function WorkspaceApp() {
               }}
               onDeleteSession={setDeleteRequest}
               onRenameSession={(session) => setRenameRequestId(session.sessionId)}
+              onHandToBuddy={(session) => setHandRequestId(session.sessionId)}
               onSelectWorktree={(worktree) => {
                 setNotice(undefined);
                 if (worktree.projectId !== selectedProjectId) setSelectedProjectId(undefined);
@@ -3386,21 +3388,24 @@ function WorkspaceApp() {
                         </Suspense>
                       </ErrorBoundary>
                     ) : buddyView ? (
-                      <BuddiesPane
-                        projection={projection}
-                        selectedId={shownBuddy === "team" ? undefined : shownBuddy}
-                        onSelect={(next) => setBuddyView(next ?? "team")}
-                        projectId={contextProject?.projectId}
-                        onOpenThread={(threadId) => {
-                          const thread = projection.threads.find((entry) => entry.threadId === threadId);
-                          if (thread) showAgent(thread.sessionId ?? thread.threadId);
-                        }}
-                        onOpenPullRequest={(threadId) => {
-                          const thread = projection.threads.find((entry) => entry.threadId === threadId);
-                          if (thread) showAgent(thread.sessionId ?? thread.threadId);
-                          setSidePane("pullRequest");
-                        }}
-                      />
+                      <ErrorBoundary label="Buddies">
+                        <BuddiesPane
+                          projection={projection}
+                          selectedId={shownBuddy === "team" ? undefined : shownBuddy}
+                          onSelect={(next) => setBuddyView(next ?? "team")}
+                          projectId={contextProject?.projectId}
+                          onOpenThread={(threadId) => {
+                            const thread = projection.threads.find((entry) => entry.threadId === threadId);
+                            if (thread) showAgent(thread.sessionId ?? thread.threadId);
+                          }}
+                          onOpenPullRequest={(threadId) => {
+                            const thread = projection.threads.find((entry) => entry.threadId === threadId);
+                            if (thread) showAgent(thread.sessionId ?? thread.threadId);
+                            setSidePane("pullRequest");
+                          }}
+                          onOpenChanges={() => setSidePane("review")}
+                        />
+                      </ErrorBoundary>
                     ) : visibleTiles.length === 0 &&
                       projection.projects.length === 0 &&
                       workStyleOf(settings.defaults) !== "terminal" ? (
@@ -3732,6 +3737,24 @@ function WorkspaceApp() {
                   }
                   onRename={(name) => renameSession(renaming, name)}
                   onCancel={() => setRenameRequestId(undefined)}
+                />
+              ) : null}
+              {handing && handingId && projection ? (
+                <HandChatDialog
+                  projection={projection}
+                  chat={{
+                    id: handingId,
+                    title:
+                      sessionAgentName(handing) ?? sessionTitle(handing, projection.messages, projection.providers),
+                    project: projection.projects.find(
+                      (entry) => entry.projectId === findWorktree(handing.worktreeId)?.projectId,
+                    )?.name,
+                  }}
+                  onClose={() => setHandRequestId(undefined)}
+                  onSent={(pageId) => {
+                    setHandRequestId(undefined);
+                    openBuddies(pageId);
+                  }}
                 />
               ) : null}
               {actionRequest ? (
