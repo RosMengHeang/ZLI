@@ -7,9 +7,13 @@ import {
   type GitStashAction,
   GitStashListResult,
   GitStashResult,
+  ProjectId,
   PullRequestCheckLogResult,
   PullRequestCommentsResult,
+  PullRequestBranchResult,
   PullRequestCreateResult,
+  PullRequestListResult,
+  type PullRequestListState,
   PullRequestLookupResult,
   type PullRequestMergeMethod,
   PullRequestMergeResult,
@@ -54,6 +58,39 @@ export function lookupPullRequests(
     dispatch,
     { type: "review.pr.lookup", worktreeId: WorktreeId.parse(worktreeId), urls: [...urls] },
     PullRequestLookupResult,
+  );
+}
+
+/** The project's repository's pull requests, whichever branch they come from. */
+export function listPullRequests(
+  dispatch: Dispatch,
+  projectId: string,
+  state: PullRequestListState,
+  query?: string,
+): Promise<PullRequestListResult> {
+  return request(
+    dispatch,
+    { type: "review.pr.list", projectId: ProjectId.parse(projectId), state, ...(query ? { query } : {}) },
+    PullRequestListResult,
+  );
+}
+
+/** Makes a local branch at a pull request's head, for a worktree to check out. */
+export function pullRequestBranch(
+  dispatch: Dispatch,
+  projectId: string,
+  number: number,
+  headRefName?: string,
+): Promise<PullRequestBranchResult> {
+  return request(
+    dispatch,
+    {
+      type: "review.pr.branch",
+      projectId: ProjectId.parse(projectId),
+      number,
+      ...(headRefName ? { headRefName } : {}),
+    },
+    PullRequestBranchResult,
   );
 }
 
