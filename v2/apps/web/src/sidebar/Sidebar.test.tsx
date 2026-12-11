@@ -4,6 +4,7 @@ import { EnvironmentId, ProjectId, type RuntimeProjection, WorktreeId } from "@z
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { readDraft, resetDraftsForTests, sideDraftKey, writeDraft } from "../chat/drafts.js";
 import type { ZliBridge } from "../runtime/bridge.js";
 import { RuntimeProvider } from "../runtime/RuntimeProvider.js";
 import { setChatArchived } from "../sessions/chatArchive.js";
@@ -77,6 +78,8 @@ const noop = () => undefined;
 
 type MountOptions = {
   sessions?: AgentSession[];
+  draftSessions?: AgentSession[];
+  activeSessionId?: string;
   onSelectSession?: (session: AgentSession) => void;
   onDeleteSession?: (session: AgentSession) => void;
   onRenameSession?: (session: AgentSession) => void;
@@ -106,7 +109,8 @@ async function mount(current: RuntimeProjection | undefined, options: MountOptio
           sidebarStyle={options.sidebarStyle ?? "tree"}
           projection={current}
           sessions={options.sessions ?? []}
-          activeSessionId={undefined}
+          draftSessions={options.draftSessions}
+          activeSessionId={options.activeSessionId}
           backgroundSessionIds={new Set()}
           activeWorktreeId={options.activeWorktreeId}
           currentProjectId={options.currentProjectId}
@@ -1108,5 +1112,98 @@ describe("Sidebar buddy chats", () => {
     expect(isBuddyConversation(session({ unattended: true, threadId: "t-job" as never }), chats, names)).toBe(false);
     expect(isBuddyConversation(session({ unattended: true, threadId: "t-chat" as never }), chats, names)).toBe(true);
     expect(isBuddyConversation(session({ name: "Primary chat", threadId: "t-old" as never }), chats, names)).toBe(true);
+  });
+});
+
+describe("Sidebar unsent drafts", () => {
+  const checkout: RuntimeProjection["worktrees"][number] = {
+    worktreeId: checkoutId,
+    projectId,
+    path: "/work/repo",
+    branch: "main",
+    status: "ready",
+    kind: "checkout",
+  };
+  const draft: AgentSession = {
+    sessionId: "draft-1",
+    worktreeId: checkoutId,
+    provider: "claude",
+    status: "ready",
+    mode: "chat",
+    pending: {
+      sessionId: "draft-1",
+      worktreeId: checkoutId,
+      provider: "claude",
+      mode: "chat",
+      draft: true,
+      createdAt: "2025-01-01T00:00:00.000Z",
+    },
+    createdAt: "2025-01-01T00:00:00.000Z",
+  };
+  const chat: AgentSession = { ...agent(checkoutId), sessionId: "chat-1", mode: "chat", status: "ready" };
+
+  beforeEach(() => resetDraftsForTests());
+
+  it("lists a new chat with typed text at the top of its project, and opens it on a click", async () => {
+    writeDraft("draft-1", "  \n  Fix the   login redirect\nand the tests");
+    const onSelectSession = vi.fn();
+    const { container } = await mount(projection([checkout]), {
+      sessions: [chat],
+      draftSessions: [draft],
+      onSelectSession,
+    });
+    const list = container.querySelector(".sidebar-project .session-list");
+    const card = list?.querySelector<HTMLButtonElement>(".draft-card");
+    // The draft sits first, above the chats it will join, and reads as one line of what was typed.
+    expect(list?.firstElementChild?.classList.contains("draft-entry")).toBe(true);
+    expect(card?.querySelector(".draft-card-label")?.textContent).toBe("Draft");
+    expect(card?.querySelector(".draft-card-text")?.textContent).toBe("Fix the login redirect");
+    expect(card?.getAttribute("aria-label")).toBe("Unsent draft to claude: Fix the login redirect");
+    await act(async () => card?.click());
+    expect(onSelectSession).toHaveBeenCalledWith(draft);
+  });
+
+  it("follows the text as it changes, hides an empty or blank draft, and discards from the menu", async () => {
+    writeDraft("draft-1", "   ");
+    const { container } = await mount(projection([checkout]), { draftSessions: [draft] });
+    expect(container.querySelector(".draft-card")).toBeNull();
+    await act(async () => writeDraft("draft-1", "Half a thought"));
+    expect(container.querySelector(".draft-card-text")?.textContent).toBe("Half a thought");
+    await act(async () => writeDraft("draft-1", "Half a thought, finished"));
+    expect(container.querySelector(".draft-card-text")?.textContent).toBe("Half a thought, finished");
+    expect(await openMenu(container, "Draft actions")).toEqual(["Discard draft"]);
+    const discard = document.querySelector<HTMLElement>('[role="menu"] [role="menuitem"]');
+    await act(async () => discard?.click());
+    expect(container.querySelector(".draft-card")).toBeNull();
+    expect(readDraft("draft-1")).toBe("");
+  });
+
+  it("names the project on a draft in the activity list, above every chat", async () => {
+    updateAppSettings((current) => ({ ...current, sidebarView: "activity" }));
+    writeDraft("draft-1", "Plan the release");
+    const { container } = await mount(projection([checkout]), {
+      sessions: [chat],
+      draftSessions: [draft],
+      activeSessionId: "draft-1",
+    });
+    const first = container.querySelector(".sidebar-scroll .session-list");
+    expect(first?.classList.contains("draft-list")).toBe(true);
+    const card = first?.querySelector(".draft-card");
+    expect(card?.querySelector(".draft-card-meta")?.textContent).toBe("claude · repo");
+    // The open draft stays in its place, marked as the open chat.
+    expect(card?.getAttribute("aria-current")).toBe("true");
+  });
+
+  it("tags a sent chat whose message box or side question holds unsent text", async () => {
+    const { container } = await mount(projection([checkout]), { sessions: [chat] });
+    const tag = () => container.querySelector(".session-row .session-draft-tag");
+    expect(tag()).toBeNull();
+    await act(async () => writeDraft("chat-1", "Also check the logs"));
+    expect(tag()?.textContent).toBe("Draft");
+    expect(container.querySelector(".session-row")?.getAttribute("aria-label")).toContain(", unsent draft");
+    await act(async () => writeDraft("chat-1", ""));
+    expect(tag()).toBeNull();
+    await act(async () => writeDraft(sideDraftKey("chat-1"), "What does this flag do?"));
+    expect(tag()?.textContent).toBe("Draft");
   });
 });

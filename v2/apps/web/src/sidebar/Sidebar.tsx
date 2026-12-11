@@ -23,6 +23,7 @@ import { providerDisplayName } from "../agent/providers.js";
 import { SidebarBuddies } from "../buddies/SidebarBuddies.js";
 import { ChatBackdrop } from "../chat/ChatBackdrop.js";
 import { CHAT_DRAG_TYPE, chatTranscript } from "../chat/chatDrag.js";
+import { sideDraftKey, useFilledDrafts, writeDraft } from "../chat/drafts.js";
 import { limitKey } from "../limits/limits.js";
 import { projectStats, removalDetail } from "../projects/removal.js";
 import { trackDescription, trackText } from "../review/branches.js";
@@ -61,6 +62,7 @@ import { AgentStack, chatAgents } from "./AgentStack.js";
 import { type ActivityChat, activityGroups, chatSettled } from "./activity.js";
 import { BranchesView } from "./BranchesView.js";
 import { type MessageMatch, newestMatches } from "./chatSearch.js";
+import { DraftCard } from "./DraftCard.js";
 import { ProjectMark } from "./ProjectMark.js";
 import { ProjectRail } from "./ProjectRail.js";
 import { PixelGrid, SessionDot } from "./SessionDot.js";
@@ -204,6 +206,8 @@ const worktreeStatusLabel: Record<WorktreeProjection["status"], string> = {
 type Props = {
   projection: RuntimeProjection | undefined;
   sessions: readonly AgentSession[];
+  /** New chats never sent. Those holding typed text are listed as drafts, so leaving one does not lose it. */
+  draftSessions?: readonly AgentSession[] | undefined;
   activeSessionId: string | undefined;
   /** Running sessions without a tile on the board. */
   backgroundSessionIds: ReadonlySet<string>;
@@ -260,6 +264,7 @@ type Props = {
 };
 
 const noGroups: readonly RunGroup[] = [];
+const noSessions: readonly AgentSession[] = [];
 const noWorktrees: readonly WorktreeProjection[] = [];
 const noAncestors: ReadonlySet<string> = new Set();
 const SCOPE_KEY = "zli.sidebar.scope";
@@ -275,6 +280,7 @@ const noOlder: ReadonlySet<string> = new Set();
 export const Sidebar = memo(function Sidebar({
   projection,
   sessions: allSessions,
+  draftSessions = noSessions,
   activeSessionId,
   backgroundSessionIds,
   activeWorktreeId,
@@ -347,6 +353,13 @@ export const Sidebar = memo(function Sidebar({
       ),
     [allSessions, archivedIds, buddyChatThreads, buddyChatNames],
   );
+  const filledDrafts = useFilledDrafts();
+  const unsentDrafts = draftSessions.filter((session) => filledDrafts.has(session.sessionId));
+  /** The chat holds unsent text in its message box or its side question. */
+  const holdsDraft = (session: AgentSession) => {
+    const key = session.thread ? (session.thread.sessionId ?? session.thread.threadId) : session.sessionId;
+    return filledDrafts.has(key) || filledDrafts.has(sideDraftKey(key));
+  };
   const archivedChats = useMemo(
     () =>
       allSessions
@@ -447,7 +460,8 @@ export const Sidebar = memo(function Sidebar({
         (worktree) =>
           worktree.kind === "worktree" ||
           worktree.status !== "ready" ||
-          sessions.some((session) => session.worktreeId === worktree.worktreeId),
+          sessions.some((session) => session.worktreeId === worktree.worktreeId) ||
+          unsentDrafts.some((session) => session.worktreeId === worktree.worktreeId),
       )
       .map((worktree) => worktree.projectId),
   );
@@ -1019,7 +1033,7 @@ export const Sidebar = memo(function Sidebar({
         <button
           className={`session-row${twoLine ? " is-two-line" : runIndex === undefined ? " is-one-line" : ""}${active ? " is-active" : ""}${isUnread ? " is-unread" : ""}`}
           type="button"
-          aria-label={`${name}, ${providerName}, ${note?.text ?? status}${background ? ", in the background" : ""}${isUnread ? ", unread" : ""}`}
+          aria-label={`${name}, ${providerName}, ${note?.text ?? status}${background ? ", in the background" : ""}${isUnread ? ", unread" : ""}${holdsDraft(session) ? ", unsent draft" : ""}`}
           aria-current={active ? "true" : undefined}
           onClick={() => onSelectSession(session)}
           // A chat dragged onto a message box goes along with the next message as context.
@@ -1070,6 +1084,7 @@ export const Sidebar = memo(function Sidebar({
                       +{guests.length}
                     </span>
                   ) : null}
+                  {holdsDraft(session) ? <span className="session-draft-tag">Draft</span> : null}
                 </>
               ) : (
                 <>
@@ -1434,7 +1449,7 @@ export const Sidebar = memo(function Sidebar({
         <button
           type="button"
           className={`session-row is-activity${active ? " is-active" : ""}${isUnread ? " is-unread" : ""}`}
-          aria-label={`${agentName ? `${agentName}, ` : ""}${title}, ${status}${isUnread ? ", unread" : ""}`}
+          aria-label={`${agentName ? `${agentName}, ` : ""}${title}, ${status}${isUnread ? ", unread" : ""}${holdsDraft(session) ? ", unsent draft" : ""}`}
           aria-current={active ? "true" : undefined}
           title={`${title}${project ? `\n${project.name}` : ""}${worktree ? ` · ${worktree.branch}` : ""}\n${status} · ${relativeTime(session.updatedAt, now)}`}
           onClick={() => onSelectSession(session)}
@@ -1463,6 +1478,7 @@ export const Sidebar = memo(function Sidebar({
                 <span className="activity-agent">{agentName}</span>
               ) : null}
               <span className="session-title">{title}</span>
+              {holdsDraft(session) ? <span className="session-draft-tag">Draft</span> : null}
               <ChatPullRequestMark session={session} />
               <ActivityState session={session} unread={isUnread} time={relativeTime(session.updatedAt, now)} />
             </span>
@@ -1503,24 +1519,50 @@ export const Sidebar = memo(function Sidebar({
       isSettled,
     );
 
+  /** Unsent new chats, as cards above the chats they will join. `withPlace` names the project in a mixed list. */
+  const renderDrafts = (drafts: readonly AgentSession[], withPlace: boolean) =>
+    drafts.length === 0 ? null : (
+      <ul className="session-list draft-list" aria-label="Unsent drafts">
+        {drafts.map((session) => (
+          <DraftCard
+            key={session.sessionId}
+            draftKey={session.sessionId}
+            agent={providerDisplayName(session.provider, projection?.providers)}
+            place={withPlace ? projectOf(session)?.name : undefined}
+            active={session.sessionId === activeSessionId}
+            onOpen={() => onSelectSession(session)}
+            onDiscard={() => writeDraft(session.sessionId, "")}
+          />
+        ))}
+      </ul>
+    );
+
   const renderActivity = () => {
+    const drafts = unsentDrafts.filter(
+      (session) => !scopeProject || projectOf(session)?.projectId === scopeProject.projectId,
+    );
     const groups = activityChatGroups();
-    if (groups.length === 0)
+    if (groups.length === 0 && drafts.length === 0)
       return archivedInScope.length > 0 ? null : (
         <p className="sidebar-results-empty">
           {scopeProject ? `No chats in ${scopeProject.name} yet.` : "No chats yet. Start one from New chat."}
         </p>
       );
     // Settled chats live in their own row at the foot of the sidebar, see renderSettled.
-    return groups
-      .filter((group) => group.key !== "settled")
-      .map((group) => (
-        <section key={group.key} className="activity-group" aria-label={group.label}>
-          {/* Each row shows its own time, so only pinned chats get a heading. */}
-          {group.key === "pinned" ? <h3 className="activity-heading">{group.label}</h3> : null}
-          <ul className="session-list">{group.chats.map(renderActivityRow)}</ul>
-        </section>
-      ));
+    return (
+      <>
+        {renderDrafts(drafts, !scopeProject)}
+        {groups
+          .filter((group) => group.key !== "settled")
+          .map((group) => (
+            <section key={group.key} className="activity-group" aria-label={group.label}>
+              {/* Each row shows its own time, so only pinned chats get a heading. */}
+              {group.key === "pinned" ? <h3 className="activity-heading">{group.label}</h3> : null}
+              <ul className="session-list">{group.chats.map(renderActivityRow)}</ul>
+            </section>
+          ))}
+      </>
+    );
   };
 
   const renderArchived = (chats: readonly AgentSession[]) =>
@@ -2058,6 +2100,10 @@ export const Sidebar = memo(function Sidebar({
                     </div>
                     {!open ? null : (
                       <>
+                        {renderDrafts(
+                          unsentDrafts.filter((session) => worktreeIds.has(session.worktreeId)),
+                          false,
+                        )}
                         {empty ? null : (
                           <ul className="session-list">
                             {shown.map((session) => {
