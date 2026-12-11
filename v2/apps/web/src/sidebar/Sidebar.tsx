@@ -29,12 +29,17 @@ import { limitKey } from "../limits/limits.js";
 import { projectStats, removalDetail } from "../projects/removal.js";
 import { trackDescription, trackText } from "../review/branches.js";
 import { ConfirmDialog } from "../review/ConfirmDialog.js";
+import {
+  cachedChatPullRequests,
+  chatLinksIn,
+  linksByThread,
+  useChatPullRequestsVersion,
+} from "../review/chatPullRequests.js";
 import { ChatPullRequestMark } from "../review/PullRequestStack.js";
 import { type PullRequestEntry, usePullRequestEntries } from "../review/pullRequestStore.js";
-import { useShippedPullRequests } from "../review/shippedPullRequests.js";
+import { recordShippedPullRequest, useShippedPullRequests } from "../review/shippedPullRequests.js";
 import type { RunGroup, RunState } from "../sessions/bestOf.js";
 import { runStateLabel } from "../sessions/bestOf.js";
-import { setChatArchived, useArchivedChats } from "../sessions/chatArchive.js";
 import { useChatTitlesVersion } from "../sessions/chatTitles.js";
 import { isCheckoutWorktree } from "../sessions/launch.js";
 import {
@@ -63,6 +68,7 @@ import { ZliLogo } from "../ui/ZliLogo.js";
 import { AgentStack, chatAgents } from "./AgentStack.js";
 import { type ActivityChat, activityGroups, chatSettled } from "./activity.js";
 import { BranchesView } from "./BranchesView.js";
+import { chatPullRequest, settleKey } from "./chatPullRequest.js";
 import { type MessageMatch, newestMatches } from "./chatSearch.js";
 import { DraftCard } from "./DraftCard.js";
 import { ProjectMark } from "./ProjectMark.js";
@@ -331,9 +337,6 @@ export const Sidebar = memo(function Sidebar({
   }>();
   const [renamingProjectId, setRenamingProjectId] = useState<string>();
   const layout = useSidebarCollapsed();
-  // Archived chats leave their project's list for the Archived section at the bottom.
-  const archivedIds = useArchivedChats();
-  const [archiveOpen, setArchiveOpen] = useState(false);
   // Chats whose work is over sink to the Settled row at the foot of the sidebar. It starts folded.
   const settledChoices = useSettledChoices();
   const [settledOpen, setSettledOpen] = useState(false);
@@ -347,12 +350,8 @@ export const Sidebar = memo(function Sidebar({
     [projection?.buddies],
   );
   const sessions = useMemo(
-    () =>
-      allSessions.filter(
-        (session) =>
-          !archivedIds.has(session.sessionId) && !isBuddyConversation(session, buddyChatThreads, buddyChatNames),
-      ),
-    [allSessions, archivedIds, buddyChatThreads, buddyChatNames],
+    () => allSessions.filter((session) => !isBuddyConversation(session, buddyChatThreads, buddyChatNames)),
+    [allSessions, buddyChatThreads, buddyChatNames],
   );
   const filledDrafts = useFilledDrafts();
   const unsentDrafts = draftSessions.filter((session) => filledDrafts.has(session.sessionId));
@@ -365,15 +364,6 @@ export const Sidebar = memo(function Sidebar({
     const key = session.thread ? (session.thread.sessionId ?? session.thread.threadId) : session.sessionId;
     return filledDrafts.has(key) || filledDrafts.has(sideDraftKey(key));
   };
-  const archivedChats = useMemo(
-    () =>
-      allSessions
-        .filter((session) => archivedIds.has(session.sessionId) && !isBuddySession(session, buddyChatNames))
-        .sort((left, right) =>
-          (right.updatedAt ?? right.createdAt ?? "").localeCompare(left.updatedAt ?? left.createdAt ?? ""),
-        ),
-    [allSessions, archivedIds, buddyChatNames],
-  );
   // An agent brought into a chat answers inside that chat, so its replies are read there, not flagged here.
   const ownChats = useMemo(() => sessions.filter((session) => !session.thread?.joins), [sessions]);
   // Every chat gets a buddy the first time it is listed, picked so the chats around it look different.
@@ -415,23 +405,48 @@ export const Sidebar = memo(function Sidebar({
     () => new Map((projection?.projects ?? []).map((project) => [project.projectId, project])),
     [projection?.projects],
   );
+  // The pull requests each chat's agents linked, as the rows' stacks last read them.
+  const linksPerThread = useMemo(() => linksByThread(projection?.messages), [projection?.messages]);
+  const linkedReadVersion = useChatPullRequestsVersion();
+  const linkedPullRequests = (session: AgentSession): readonly PullRequestInfo[] =>
+    session.thread
+      ? cachedChatPullRequests(
+          session.worktreeId,
+          chatLinksIn(
+            linksPerThread,
+            conversationThreads(session.thread, session.threads).map((thread) => thread.threadId),
+          ),
+        )
+      : [];
   /**
-   * A chat's pull request: the one on its worktree's branch now, else the one it merged or closed before the folder
-   * moved on. Only a branch of its own speaks for it: the project's checkout is shared.
+   * A chat's own pull request, see chatPullRequest: kept after the folder moves on or is removed. The project's
+   * checkout is shared, so its branch's pull request does not speak for a chat there; the ones it linked still do.
    */
-  const chatPullRequest = (session: AgentSession): PullRequestInfo | undefined => {
+  const pullRequestOfChat = (session: AgentSession): PullRequestInfo | undefined => {
+    const shipped = shippedPullRequests.get(session.sessionId);
+    const linked = linkedPullRequests(session);
     const worktree = worktreeById.get(session.worktreeId);
-    const project = worktree ? projectById.get(worktree.projectId) : undefined;
-    if (!worktree || isCheckoutWorktree(worktree, project)) return undefined;
-    return prEntries.get(worktree.worktreeId)?.status?.pullRequest ?? shippedPullRequests.get(session.sessionId);
+    const shared = !worktree || isCheckoutWorktree(worktree, projectById.get(worktree.projectId));
+    const current = shared ? undefined : prEntries.get(worktree.worktreeId)?.status?.pullRequest;
+    return chatPullRequest(session, current, shipped, linked);
   };
+  // A chat's own merged or closed pull request is kept with it, so it stays Settled after a restart, before the links
+  // are read again.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: pullRequestOfChat reads exactly these.
+  useEffect(() => {
+    for (const session of sessions) {
+      if (session.mode !== "chat") continue;
+      const own = pullRequestOfChat(session);
+      if (own && own.state !== "OPEN") recordShippedPullRequest(session.sessionId, own);
+    }
+  }, [sessions, prEntries, shippedPullRequests, linksPerThread, linkedReadVersion, worktreeById, projectById]);
   /** Whether a chat belongs in Settled. */
   const isSettled = (session: AgentSession) => {
-    const pullRequest = chatPullRequest(session);
+    const pullRequest = pullRequestOfChat(session);
     return chatSettled({
       status: session.status,
       pullRequestState: pullRequest?.state,
-      choice: settledChoices.choice(session.sessionId),
+      choice: settledChoices.choice(session.sessionId, settleKey(pullRequest)),
       unread: unread.has(session.sessionId),
     });
   };
@@ -935,17 +950,8 @@ export const Sidebar = memo(function Sidebar({
       label: settled ? "Unsettle chat" : "Settle chat",
       icon: "check",
       title: settled ? "Move this chat back up with the others" : "Move this chat to Settled at the bottom of the list",
-      run: () => settledChoices.choose(session.sessionId, !settled),
+      run: () => settledChoices.choose(session.sessionId, !settled, settleKey(pullRequestOfChat(session))),
     });
-    if (session.mode === "chat") {
-      const archived = archivedIds.has(session.sessionId);
-      items.push({
-        label: archived ? "Unarchive chat" : "Archive chat",
-        icon: "bookmark",
-        title: archived ? undefined : "Move this chat to Archived at the bottom of the sidebar",
-        run: () => setChatArchived(session.sessionId, !archived),
-      });
-    }
     if (worktree) {
       const { branch } = worktree;
       items.push({
@@ -1316,9 +1322,8 @@ export const Sidebar = memo(function Sidebar({
     }
     return undefined;
   }
-  // Archived chats are searched too, so a chat moved out of the way can still be found.
   const matches = searching
-    ? [...sessions, ...archivedChats]
+    ? sessions
         .filter((session) => !runIds.has(session.sessionId))
         .filter((session) => {
           const worktree = worktreeById.get(session.worktreeId);
@@ -1365,9 +1370,6 @@ export const Sidebar = memo(function Sidebar({
 
   // The activity list: every chat by when it last moved, each naming its project, pull request and branch.
   const scopeProject = projects.find((project) => project.projectId === scope);
-  const archivedInScope = scopeProject
-    ? archivedChats.filter((session) => projectOf(session)?.projectId === scopeProject.projectId)
-    : archivedChats;
   const hasOpenPullRequest = (session: AgentSession) => {
     const worktreeId = session.worktreeId;
     return worktreeId ? prEntries.get(worktreeId)?.status?.pullRequest?.state === "OPEN" : false;
@@ -1502,7 +1504,11 @@ export const Sidebar = memo(function Sidebar({
               ) : null}
               {worktree ? (
                 <WorktreePrBadge
-                  pullRequest={prEntries.get(worktree.worktreeId)?.status?.pullRequest ?? chatPullRequest(session)}
+                  pullRequest={
+                    isCheckoutWorktree(worktree, projectById.get(worktree.projectId))
+                      ? (prEntries.get(worktree.worktreeId)?.status?.pullRequest ?? pullRequestOfChat(session))
+                      : pullRequestOfChat(session)
+                  }
                 />
               ) : null}
               {worktree ? (
@@ -1562,7 +1568,7 @@ export const Sidebar = memo(function Sidebar({
     );
     const groups = activityChatGroups();
     if (groups.length === 0 && drafts.length === 0)
-      return archivedInScope.length > 0 ? null : (
+      return (
         <p className="sidebar-results-empty">
           {scopeProject ? `No chats in ${scopeProject.name} yet.` : "No chats yet. Start one from New chat."}
         </p>
@@ -1584,40 +1590,7 @@ export const Sidebar = memo(function Sidebar({
     );
   };
 
-  const renderArchived = (chats: readonly AgentSession[]) =>
-    chats.length > 0 ? (
-      <section className="sidebar-more sidebar-archive" aria-label="Archived chats">
-        <button
-          className="sidebar-more-toggle"
-          type="button"
-          aria-expanded={archiveOpen}
-          aria-controls="sidebar-archive-list"
-          onClick={() => setArchiveOpen((value) => !value)}
-        >
-          <Icon name="chevronRight" size={11} className="sidebar-more-chevron" />
-          Archived · {chats.length}
-        </button>
-        {archiveOpen ? (
-          <ul id="sidebar-archive-list" className="session-list">
-            {chats.map((session) => {
-              const projectId = projectOf(session)?.projectId;
-              return renderSession(
-                session,
-                (projectId && worktreesByProject.get(projectId)) || noWorktrees,
-                undefined,
-                undefined,
-                false,
-                noAncestors,
-                false,
-                true,
-              );
-            })}
-          </ul>
-        ) : null}
-      </section>
-    ) : null;
-
-  /** A settled chat in one line: its name, and its project on the right. The work is over, so nothing else. */
+  /** A settled chat in one line: its name, the pull request it shipped, and its project on the right. */
   const renderSettledRow = (session: AgentSession) => {
     const worktree = worktrees.find((entry) => entry.worktreeId === session.worktreeId);
     const project = projectOf(session);
@@ -1636,6 +1609,7 @@ export const Sidebar = memo(function Sidebar({
           onContextMenu={(event) => openContextMenu(event, "Agent actions", menu)}
         >
           <span className="session-title">{title}</span>
+          <WorktreePrBadge pullRequest={pullRequestOfChat(session)} />
           {project ? <span className="session-side settled-project">{project.name}</span> : null}
         </button>
         <span className="row-more">
@@ -2009,7 +1983,6 @@ export const Sidebar = memo(function Sidebar({
             <>
               {listHead}
               {renderActivity()}
-              {renderArchived(archivedInScope)}
             </>
           ) : (
             <>
@@ -2211,7 +2184,6 @@ export const Sidebar = memo(function Sidebar({
                   ) : null}
                 </section>
               ) : null}
-              {renderArchived(archivedChats)}
             </>
           )}
         </div>

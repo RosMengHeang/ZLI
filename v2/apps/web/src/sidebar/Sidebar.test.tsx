@@ -5,9 +5,9 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readDraft, resetDraftsForTests, sideDraftKey, writeDraft } from "../chat/drafts.js";
+import { recordShippedPullRequest, resetShippedPullRequestsForTests } from "../review/shippedPullRequests.js";
 import type { ZliBridge } from "../runtime/bridge.js";
 import { RuntimeProvider } from "../runtime/RuntimeProvider.js";
-import { setChatArchived } from "../sessions/chatArchive.js";
 import type { AgentSession } from "../sessions/sessions.js";
 import { updateAppSettings } from "../settings/appSettings.js";
 import {
@@ -471,7 +471,7 @@ describe("Sidebar projects", () => {
     expect(container.querySelector(".project-label")).not.toBeNull();
   });
 
-  it("shows archived chats in a folded Archived section in activity view, filters by project scope, and unarchives them", async () => {
+  it("moves chats archived by an older version into Settled, and unsettles them from the menu", async () => {
     updateAppSettings((current) => ({ ...current, sidebarView: "activity" }));
     const project2Id = ProjectId.parse("00000000-0000-4000-8000-000000000020");
     const checkout2Id = WorktreeId.parse("00000000-0000-4000-8000-000000000021");
@@ -513,55 +513,85 @@ describe("Sidebar projects", () => {
         updatedAt,
       } as unknown as NonNullable<AgentSession["thread"]>,
     });
-    setChatArchived(archivedRepoId, true);
-    setChatArchived(archivedApiId, true);
+    window.localStorage.setItem("zli.chat.archived", JSON.stringify([archivedRepoId, archivedApiId]));
+    window.localStorage.setItem("zli.chat.archive-decided", JSON.stringify([archivedRepoId, archivedApiId]));
+    const { container } = await mount(current, {
+      sessions: [
+        chat(activeId, checkoutId, "2026-01-01T10:00:00.000Z"),
+        chat(archivedRepoId, checkoutId, "2026-01-01T09:00:00.000Z"),
+        chat(archivedApiId, checkout2Id, "2026-01-01T09:30:00.000Z"),
+      ],
+    });
+    expect(
+      [...container.querySelectorAll(".session-row.is-activity .session-title")].map((n) => n.textContent),
+    ).toEqual(["Active chat"]);
+    expect(container.querySelector(".sidebar-settled .sidebar-settled-count")?.textContent).toBe("2");
+    expect(window.localStorage.getItem("zli.chat.archived")).toBeNull();
+    expect(window.localStorage.getItem("zli.chat.archive-decided")).toBeNull();
+
+    await act(async () => container.querySelector<HTMLButtonElement>(".sidebar-settled-toggle")?.click());
+    expect([...container.querySelectorAll(".sidebar-settled .session-title")].map((n) => n.textContent)).toEqual([
+      "Api archived",
+      "Repo archived",
+    ]);
+
+    // Unsettling brings the chat back into the activity list.
+    const more = container.querySelector<HTMLButtonElement>(
+      '.sidebar-settled .session-entry:first-child .row-more button[aria-label="Agent actions"]',
+    );
+    await act(async () => more?.click());
+    await act(async () => button(document.body, "Unsettle chat").click());
+    expect(container.querySelector(".sidebar-settled .sidebar-settled-count")?.textContent).toBe("1");
+    expect(
+      [...container.querySelectorAll(".session-row.is-activity .session-title")].map((n) => n.textContent),
+    ).toEqual(["Active chat", "Api archived"]);
+  });
+
+  it("keeps a merged chat in Settled after its worktree is removed", async () => {
+    updateAppSettings((current) => ({ ...current, sidebarView: "activity" }));
+    const removedChatId = "activity-removed-worktree";
+    const current = projection([
+      { worktreeId: checkoutId, projectId, path: "/work/repo", branch: "main", status: "ready", kind: "checkout" },
+    ]);
+    current.messages = [
+      { messageId: "m-live", threadId: "t-live", role: "user", text: "Live chat" },
+      { messageId: "m-removed", threadId: `t-${removedChatId}`, role: "user", text: "Shipped chat" },
+    ] as RuntimeProjection["messages"];
+    const chat = (sessionId: string, threadId: string, worktreeId: string): AgentSession => ({
+      ...agent(worktreeId),
+      sessionId,
+      mode: "chat",
+      status: "ready",
+      createdAt: "2026-01-01T09:00:00.000Z",
+      updatedAt: "2026-01-01T09:00:00.000Z",
+      thread: {
+        threadId,
+        worktreeId,
+        provider: "claude",
+        status: "idle",
+        capabilities: {},
+        sessionId,
+        createdAt: "2026-01-01T09:00:00.000Z",
+        updatedAt: "2026-01-01T09:00:00.000Z",
+      } as unknown as NonNullable<AgentSession["thread"]>,
+    });
+    recordShippedPullRequest(removedChatId, {
+      number: 205,
+      url: "https://github.com/acme/repo/pull/205",
+      state: "MERGED",
+      isDraft: false,
+    });
     try {
+      // The chat's worktree (featureId) is gone from the projection, as after Remove worktree.
       const { container } = await mount(current, {
-        sessions: [
-          chat(activeId, checkoutId, "2026-01-01T10:00:00.000Z"),
-          chat(archivedRepoId, checkoutId, "2026-01-01T09:00:00.000Z"),
-          chat(archivedApiId, checkout2Id, "2026-01-01T09:30:00.000Z"),
-        ],
+        sessions: [chat("live", "t-live", checkoutId), chat(removedChatId, `t-${removedChatId}`, featureId)],
       });
       expect(
         [...container.querySelectorAll(".session-row.is-activity .session-title")].map((n) => n.textContent),
-      ).toEqual(["Active chat"]);
-      const toggle = container.querySelector<HTMLButtonElement>(".sidebar-archive .sidebar-more-toggle");
-      expect(toggle?.textContent).toBe("Archived · 2");
-      expect(toggle?.getAttribute("aria-expanded")).toBe("false");
-      expect(container.querySelectorAll(".sidebar-archive .session-row")).toHaveLength(0);
-
-      await act(async () => toggle?.click());
-      expect(toggle?.getAttribute("aria-expanded")).toBe("true");
-      expect([...container.querySelectorAll(".sidebar-archive .session-title")].map((n) => n.textContent)).toEqual([
-        "Api archived",
-        "Repo archived",
-      ]);
-
-      // Narrowing activity scope to "api" hides repo's archived chat and omits the false "No chats yet" copy.
-      await act(async () => container.querySelector<HTMLButtonElement>(".sidebar-scope")?.click());
-      await act(async () => button(document.body, "api").click());
-      expect(container.querySelector(".sidebar-results-empty")).toBeNull();
-      expect(container.querySelector(".sidebar-archive .sidebar-more-toggle")?.textContent).toBe("Archived · 1");
-      expect([...container.querySelectorAll(".sidebar-archive .session-title")].map((n) => n.textContent)).toEqual([
-        "Api archived",
-      ]);
-
-      // Unarchiving brings the chat back into the activity list.
-      const more = container.querySelector<HTMLButtonElement>(
-        '.sidebar-archive .row-more button[aria-label="Agent actions"]',
-      );
-      await act(async () => more?.click());
-      await act(async () => button(document.body, "Unarchive chat").click());
-      expect(container.querySelector(".sidebar-archive")).toBeNull();
-      expect(
-        [...container.querySelectorAll(".session-row.is-activity .session-title")].map((n) => n.textContent),
-      ).toEqual(["Api archived"]);
+      ).toEqual(["Live chat"]);
+      expect(container.querySelector(".sidebar-settled .sidebar-settled-count")?.textContent).toBe("1");
     } finally {
-      await act(async () => {
-        setChatArchived(archivedRepoId, false);
-        setChatArchived(archivedApiId, false);
-      });
+      resetShippedPullRequestsForTests();
     }
   });
 
@@ -669,10 +699,8 @@ describe("Sidebar projects", () => {
     expect(results.querySelector(".session-name")?.textContent).toBe("Login fix");
     expect(results.querySelector(".session-project")?.textContent).toBe("repo");
     expect(container.querySelector(".project-label")).toBeNull();
-    await act(async () => setChatArchived("b", true));
     await type("docs");
     expect(container.querySelector('[aria-label="Chats found"] .session-name')?.textContent).toBe("Docs");
-    await act(async () => setChatArchived("b", false));
     // The branch is looked up for every chat, and both chats sit on main.
     await type("main");
     expect(container.querySelector('[aria-label="Chats found"] .sidebar-heading')?.textContent).toBe("2 chats");

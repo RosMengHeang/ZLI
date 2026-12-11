@@ -4,6 +4,7 @@ import {
   type GitLocalBranch,
   GitPullResult,
   type GitUpstream,
+  PullRequestBranchResult,
   type PullRequestCheck,
   PullRequestCheckLogResult,
   type PullRequestCheckState,
@@ -11,7 +12,6 @@ import {
   PullRequestCommentsResult,
   PullRequestCreateResult,
   PullRequestInfo,
-  PullRequestBranchResult,
   PullRequestListResult,
   type PullRequestListState,
   PullRequestLookupResult,
@@ -76,10 +76,10 @@ const MAX_LOG_CHARS = 30_000;
 const MAX_BODY_SUBJECTS = 50;
 const GH_READY_MS = 5 * 60_000;
 const PR_FIELDS =
-  "url,state,isDraft,number,title,body,author,updatedAt,baseRefName,headRefName,additions,deletions,changedFiles,statusCheckRollup,reviewDecision,autoMergeRequest";
+  "url,state,isDraft,number,title,body,author,createdAt,updatedAt,closedAt,baseRefName,headRefName,additions,deletions,changedFiles,statusCheckRollup,reviewDecision,autoMergeRequest";
 // A list skips auto-merge, which only the open pull request on screen needs, and says which ones come from forks.
 const PR_LIST_FIELDS =
-  "url,state,isDraft,number,title,body,author,updatedAt,baseRefName,headRefName,isCrossRepository,additions,deletions,changedFiles,statusCheckRollup,reviewDecision";
+  "url,state,isDraft,number,title,body,author,createdAt,updatedAt,closedAt,baseRefName,headRefName,isCrossRepository,additions,deletions,changedFiles,statusCheckRollup,reviewDecision";
 const MAX_THREADS = 100;
 const MAX_THREAD_COMMENTS = 50;
 const MAX_REVIEWS = 30;
@@ -419,7 +419,7 @@ export class PullRequestService {
       await this.drive(() => driver.merge(cwd, open.number, request.method));
       const branchDeleted = request.deleteBranch ? await this.deleteRemoteBranch(cwd, branch) : false;
       const after = await this.drive(() => driver.view(cwd, branch));
-      const pullRequest = after ?? { ...open, state: "MERGED" as const };
+      const pullRequest = after ?? { ...open, state: "MERGED" as const, closedAt: new Date().toISOString() };
       return PullRequestMergeResult.parse({ pullRequest, branchDeleted });
     }
     const { branch, open } = await this.openPullRequest(cwd, { ready: true });
@@ -428,7 +428,11 @@ export class PullRequestService {
     });
     if (merged.code !== 0) throw new PullRequestError(mergeFailure(open.number, merged));
     const branchDeleted = request.deleteBranch ? await this.deleteRemoteBranch(cwd, branch) : false;
-    const pullRequest = (await this.view(cwd, String(open.number))) ?? { ...open, state: "MERGED" as const };
+    const pullRequest = (await this.view(cwd, String(open.number))) ?? {
+      ...open,
+      state: "MERGED" as const,
+      closedAt: new Date().toISOString(),
+    };
     return PullRequestMergeResult.parse({ pullRequest, branchDeleted });
   }
 

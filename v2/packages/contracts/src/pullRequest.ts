@@ -200,6 +200,9 @@ export const PullRequestInfo = z.object({
   body: z.string().max(100_000).optional(),
   author: z.object({ login: z.string().min(1).max(100) }).optional(),
   updatedAt: z.string().min(1).max(100).optional(),
+  createdAt: z.string().min(1).max(100).optional(),
+  /** When it merged or closed. Absent while it is open, and from forges that do not say. */
+  closedAt: z.string().min(1).max(100).optional(),
   baseRefName: z.string().min(1).max(500).optional(),
   headRefName: z.string().min(1).max(500).optional(),
   /** True when the branch lives in a fork, so origin has no branch of that name to check out. */

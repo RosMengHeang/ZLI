@@ -45,7 +45,6 @@ describe("app settings", () => {
       animateTeammates: true,
       tintProjects: true,
       chatTint: "card",
-      archiveMergedChats: true,
       busySend: "steer",
       severalChats: false,
       layout: "classic",
