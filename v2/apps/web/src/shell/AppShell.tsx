@@ -70,6 +70,7 @@ import { usePullRequestEntries, usePullRequestPolling, usePullRequestTriggers } 
 import { ReviewNotesPill } from "../review/ReviewNotesPill.js";
 import type { ReviewFocus } from "../review/ReviewPane.js";
 import type { SentNotice } from "../review/SendToAgentButton.js";
+import { recordShippedPullRequest } from "../review/shippedPullRequests.js";
 import { getBridge, type ZliBridge } from "../runtime/bridge.js";
 import { makeCommandId } from "../runtime/commandId.js";
 import { RuntimeProvider, useRuntime, useShellProjection } from "../runtime/RuntimeProvider.js";
@@ -420,11 +421,12 @@ function WorkspaceApp() {
   usePullRequestPolling(dispatch, readyWorktreeIds);
   // An agent that opens a pull request or pushes shows it at once, not on the next poll.
   usePullRequestTriggers(dispatch);
-  // A chat on a branch of its own whose pull request merged or closed is done; it moves to Archived, once,
+  // A chat on a branch of its own whose pull request merged or closed is done. Its pull request is kept with the
+  // chat, so it stays Settled after the folder moves to another branch, and the chat moves to Archived, once,
   // unless that is turned off. The project's shared checkout stays untouched, since its branch moves on.
   const pullRequests = usePullRequestEntries();
   useEffect(() => {
-    if (!settings.archiveMergedChats || !projection) return;
+    if (!projection) return;
     const worktrees = new Map<string, WorktreeProjection>(
       projection.worktrees.map((worktree) => [worktree.worktreeId, worktree]),
     );
@@ -432,19 +434,19 @@ function WorkspaceApp() {
       projection.projects.map((project) => [project.projectId, project]),
     );
     for (const session of sessions) {
-      if (
-        session.mode !== "chat" ||
-        session.status === "working" ||
-        session.status === "waiting" ||
-        session.status === "starting" ||
-        session.status === "preparing"
-      )
-        continue;
+      if (session.mode !== "chat") continue;
       const worktree = worktrees.get(session.worktreeId);
       const project = worktree ? projects.get(worktree.projectId) : undefined;
       if (!worktree || isCheckoutWorktree(worktree, project)) continue;
-      const state = pullRequests.get(session.worktreeId)?.status?.pullRequest?.state;
-      if (state === "MERGED" || state === "CLOSED") archiveChatOnce(session.sessionId);
+      const pullRequest = pullRequests.get(session.worktreeId)?.status?.pullRequest;
+      if (pullRequest?.state !== "MERGED" && pullRequest?.state !== "CLOSED") continue;
+      recordShippedPullRequest(session.sessionId, pullRequest);
+      const busy =
+        session.status === "working" ||
+        session.status === "waiting" ||
+        session.status === "starting" ||
+        session.status === "preparing";
+      if (settings.archiveMergedChats && !busy) archiveChatOnce(session.sessionId);
     }
   }, [settings.archiveMergedChats, projection, sessions, pullRequests]);
   const archivedIds = useArchivedChats();

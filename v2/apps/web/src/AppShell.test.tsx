@@ -12,7 +12,8 @@ import {
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { resetPullRequestStoreForTests } from "./review/pullRequestStore.js";
+import { refreshPullRequest, resetPullRequestStoreForTests } from "./review/pullRequestStore.js";
+import { resetShippedPullRequestsForTests } from "./review/shippedPullRequests.js";
 import type { MobileBridge, ZliBridge } from "./runtime/bridge.js";
 import { setChatArchived } from "./sessions/chatArchive.js";
 import { DEFAULT_SETTINGS, updateAppSettings } from "./settings/appSettings.js";
@@ -1608,6 +1609,75 @@ describe("Merged pull request auto-archive", () => {
         setChatArchived(checkoutChatId, false);
         setChatArchived(legacyChatId, false);
         setChatArchived(isolatedChatId, false);
+      });
+    }
+  });
+
+  it("keeps a merged chat settled after its worktree moves to a branch without a pull request", async () => {
+    updateAppSettings((current) => ({ ...current, sidebarView: "activity", archiveMergedChats: false }));
+    const worktreeId = WorktreeId.parse("00000000-0000-4000-8000-000000000031");
+    const chatId = "00000000-0000-4000-8000-000000000931";
+    const threadId = "00000000-0000-4000-8000-000000000941";
+    const current: RuntimeProjection = {
+      ...discovered,
+      projects: [{ projectId, path: "C:/repo", name: "repo", agentsTrusted: true }],
+      worktrees: [
+        {
+          worktreeId,
+          projectId,
+          path: "C:/repo-worktrees/shipped",
+          branch: "feat/shipped",
+          status: "ready",
+          kind: "worktree",
+        },
+      ],
+      threads: [
+        {
+          threadId,
+          worktreeId,
+          provider: "claude-code",
+          status: "idle",
+          capabilities: {},
+          sessionId: chatId,
+          createdAt: "2026-01-01T09:00:00.000Z",
+          updatedAt: "2026-01-01T09:00:00.000Z",
+        },
+      ] as RuntimeProjection["threads"],
+      messages: [{ messageId: "m-931", threadId, role: "user", text: "Shipped chat" }] as RuntimeProjection["messages"],
+    };
+    const commandId = CommandId.parse("00000000-0000-4000-8000-000000000099");
+    const merged = {
+      branch: "feat/shipped",
+      pullRequest: { number: 205, url: "https://github.com/acme/repo/pull/205", state: "MERGED", isDraft: false },
+      uncommittedFiles: 0,
+      defaults: { title: "Shipped", body: "", base: "main" },
+    };
+    const bridge = makeBridge(current);
+    bridge.runtime.dispatch = async (request: unknown) => {
+      const command = (request as { command: { type: string } }).command;
+      if (command.type === "review.pr.status") return { commandId, accepted: true as const, result: merged };
+      return { commandId, accepted: true as const };
+    };
+    const settledCount = (container: HTMLElement) =>
+      container.querySelector(".sidebar-settled .sidebar-settled-count")?.textContent;
+    try {
+      const container = await render(bridge);
+      await vi.waitFor(() => expect(settledCount(container)).toBe("1"));
+
+      // The agent switches the folder back to its own branch, which has no pull request on GitHub.
+      const moved = { ...merged, branch: "zli/chat", pullRequest: undefined };
+      await act(async () => {
+        await refreshPullRequest(async () => ({ commandId, accepted: true, result: moved }) as never, worktreeId, true);
+      });
+      expect(settledCount(container)).toBe("1");
+      const activeTitles = [...container.querySelectorAll(".session-row.is-activity .session-title")].map(
+        (node) => node.textContent,
+      );
+      expect(activeTitles).not.toContain("Shipped chat");
+    } finally {
+      await act(async () => {
+        resetPullRequestStoreForTests();
+        resetShippedPullRequestsForTests();
       });
     }
   });
