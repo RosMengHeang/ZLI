@@ -21,7 +21,10 @@ export type ChatTurns = {
   latestStart: number;
 };
 
-const isUser = (item: TimelineItem) => item.kind === "message" && item.message.role === "user";
+/** A message that starts a turn: the person's, or one another agent sent it to act on, such as a sub-agent's report. */
+const isUser = (item: TimelineItem) =>
+  item.kind === "message" &&
+  (item.message.role === "user" || (item.message.role === "agent" && item.message.prompted === true));
 const isReply = (item: TimelineItem) =>
   item.kind === "message" && item.message.role === "assistant" && !item.message.visual;
 /** A page or image the agent showed. It never folds away with the steps around it. */

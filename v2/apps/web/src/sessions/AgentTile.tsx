@@ -99,6 +99,7 @@ export const AgentTile = memo(function AgentTile({
   onStartRuns,
   onBringIn,
   onDiscardGuest,
+  onRemoveGuest,
   onOpenAgent,
   onBranch,
   onNewChatWithPrompt,
@@ -160,6 +161,8 @@ export const AgentTile = memo(function AgentTile({
   onBringIn?: ((request: GuestRequest) => Promise<{ threadId: string } | { error: string }>) | undefined;
   /** Lets an agent that worked on its own copy go, with its worktree and branch. */
   onDiscardGuest?: ((threadId: string) => Promise<void>) | undefined;
+  /** Takes an agent the person brought in out of the chat, with its own chat. */
+  onRemoveGuest?: ((threadId: string) => Promise<void>) | undefined;
   /** Shows another agent's own tile, found by its thread or terminal id. */
   onOpenAgent?: ((agentId: string) => void) | undefined;
   onBranch?: ((branch: { from: string; context: string }) => void) | undefined;
@@ -184,7 +187,7 @@ export const AgentTile = memo(function AgentTile({
   /** Opens the dialog that names or renames a terminal agent. Absent until the agent has started. */
   onRename?: (() => void) | undefined;
   /** The agent that started this one, for a sub-agent whose starter is still around. */
-  startedBy?: { label: string; onOpen(): void } | undefined;
+  startedBy?: { label: string; chatTitle?: string | undefined; onOpen(): void } | undefined;
   /** Opens a local address the chat runs, in the browser panel. */
   onOpenUrl?: ((url: string) => void) | undefined;
 }) {
@@ -370,6 +373,8 @@ export const AgentTile = memo(function AgentTile({
   const titleHint = [title, agentName, accountLabel ? `Account: ${accountLabel}` : undefined]
     .filter(Boolean)
     .join("\n");
+  // A chat another chat started (an agent brought in, or a helper) reads as a place inside that chat.
+  const parentChat = mode === "chat" ? startedBy?.chatTitle : undefined;
 
   return (
     <section
@@ -404,7 +409,27 @@ export const AgentTile = memo(function AgentTile({
         <span className="tile-mark" aria-hidden="true">
           {mode === "chat" ? <Icon name="message" size={13} /> : <ProviderMark provider={session.provider} size={13} />}
         </span>
-        {mode === "chat" && chatKey && editingTitle ? (
+        {parentChat && startedBy ? (
+          <>
+            <button
+              type="button"
+              className="tile-crumb"
+              data-tooltip={`Back to ${parentChat}`}
+              aria-label={`Back to ${parentChat}`}
+              onClick={startedBy.onOpen}
+            >
+              {parentChat}
+            </button>
+            <span className="tile-crumb-separator" aria-hidden="true">
+              /
+            </span>
+          </>
+        ) : null}
+        {parentChat && agentName ? (
+          <span className="tile-title" title={titleHint}>
+            {agentName}
+          </span>
+        ) : mode === "chat" && chatKey && editingTitle ? (
           <ChatTitleEditor
             title={title}
             onDone={(next) => {
@@ -644,6 +669,7 @@ export const AgentTile = memo(function AgentTile({
                 onStartRuns={onStartRuns}
                 onBringIn={onBringIn}
                 onDiscardGuest={onDiscardGuest}
+                onRemoveGuest={onRemoveGuest}
                 onOpenAgent={onOpenAgent}
                 onBranch={onBranch}
                 onNewChatWithPrompt={onNewChatWithPrompt}

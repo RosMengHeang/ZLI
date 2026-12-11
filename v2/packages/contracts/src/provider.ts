@@ -294,6 +294,11 @@ export const ThreadMessageProjection = z.object({
   text: z.string(),
   /** Sending thread when role is "agent". The text is untrusted. */
   sourceThreadId: ThreadId.optional(),
+  /**
+   * An agent's message the receiving agent took as its next message, so it starts a turn as the person's
+   * messages do. A note delivered with thread.a2a only sits in the chat and has no mark.
+   */
+  prompted: z.literal(true).optional(),
   attachments: z.array(ThreadAttachment).max(8).optional(),
   /** The person sent it while the agent worked, to join its turn or cut it short. */
   steered: z.literal(true).optional(),
@@ -329,6 +334,8 @@ export const ThreadQueuedMessage = z.object({
   forkContext: z.string().min(1).max(200_000).optional(),
   /** Steered: it cut the running turn short and goes next. */
   steered: z.literal(true).optional(),
+  /** Another agent sent it, not the person. */
+  fromThreadId: ThreadId.optional(),
   queuedAt: z.string().datetime({ offset: true }).optional(),
 });
 export type ThreadQueuedMessage = z.infer<typeof ThreadQueuedMessage>;

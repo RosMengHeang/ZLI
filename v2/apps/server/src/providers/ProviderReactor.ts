@@ -629,7 +629,7 @@ export class ProviderReactor {
     const { threadId, text } = intent;
     const attachments = intent.attachments ?? [];
     if (options.record !== false)
-      await this.message(threadId, "user", text, undefined, attachments, intent.steered === true);
+      await this.message(threadId, "user", text, undefined, attachments, intent.steered === true, intent.fromThreadId);
     if (this.parked.has(threadId)) {
       try {
         await this.wake(threadId);
@@ -674,7 +674,7 @@ ${prompt}`
           ...(attachments.length > 0 ? { attachments } : {}),
         });
         this.flushThreadDeltas(threadId);
-        await this.message(threadId, "user", text, undefined, attachments, true);
+        await this.message(threadId, "user", text, undefined, attachments, true, intent.fromThreadId);
         return;
       } catch {
         // Queued below.
@@ -695,6 +695,7 @@ ${prompt}`
           ...(intent.permissionMode ? { permissionMode: intent.permissionMode } : {}),
           ...(attachments.length > 0 ? { attachments: [...attachments] } : {}),
           ...(intent.context ? { context: intent.context } : {}),
+          ...(intent.fromThreadId ? { fromThreadId: intent.fromThreadId } : {}),
         },
       });
     } catch (error) {
@@ -1462,8 +1463,11 @@ ${prompt}`
     turnId?: string,
     attachments: readonly ThreadAttachment[] = [],
     steered = false,
+    /** Another agent sent this message, so the chat shows it as that agent's, not the person's. */
+    fromThreadId?: ThreadId,
   ): Promise<void> {
     if (this.deleted.has(threadId)) return Promise.resolve();
+    const fromAgent = role === "user" && fromThreadId !== undefined;
     return this.engine
       .dispatchPromise({
         protocolVersion: 1,
@@ -1473,7 +1477,8 @@ ${prompt}`
           message: {
             messageId: randomUUID(),
             threadId: ThreadId.parse(threadId),
-            role,
+            role: fromAgent ? "agent" : role,
+            ...(fromAgent ? { sourceThreadId: fromThreadId, prompted: true as const } : {}),
             text,
             ...(turnId ? { turnId } : {}),
             ...(attachments.length > 0 ? { attachments: [...attachments] } : {}),

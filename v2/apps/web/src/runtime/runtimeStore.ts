@@ -366,7 +366,8 @@ function firstUserMessages(messages: RuntimeProjection["messages"]): ReadonlyMap
   if (cached) return cached;
   const titles = new Map<string, string>();
   for (const message of messages ?? []) {
-    if (message.role !== "user" || titles.has(message.threadId) || !message.text.trim()) continue;
+    if ((message.role !== "user" && message.role !== "agent") || titles.has(message.threadId) || !message.text.trim())
+      continue;
     titles.set(message.threadId, message.text);
   }
   if (messages) titlesCache.set(messages, titles);

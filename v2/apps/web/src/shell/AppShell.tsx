@@ -562,8 +562,10 @@ function WorkspaceApp() {
   const parentChip = (session: AgentSession) => {
     const parent = parents.get(session.sessionId);
     if (!parent || !projection) return undefined;
+    const chatTitle = sessionTitle(parent, projection.messages, projection.providers);
     return {
-      label: sessionAgentName(parent) ?? sessionTitle(parent, projection.messages, projection.providers),
+      label: sessionAgentName(parent) ?? chatTitle,
+      chatTitle,
       onOpen: () => focusSession(parent),
     };
   };
@@ -2338,6 +2340,34 @@ function WorkspaceApp() {
     await send(guestDiscardCommand(guest.worktreeId));
   };
 
+  /**
+   * Takes an agent the person brought in out of its chat: deletes its session, which stops it, and for an
+   * agent that worked on a copy removes that worktree and branch too. The chat's own folder is never touched.
+   */
+  const removeGuest = async (threadId: string): Promise<void> => {
+    const current = projectionRef.current;
+    if (!current) return;
+    const guest = current.threads.find((entry) => entry.threadId === threadId);
+    if (!guest) {
+      // A sub-agent in a terminal: its session goes, and its folder stays.
+      const terminal = deriveSessions(current).find((candidate) => candidate.terminal?.terminalId === threadId);
+      if (terminal) await deleteSession(terminal, false, false);
+      return;
+    }
+    const host = current.threads.find((entry) => entry.threadId === guest.joins);
+    const ownCopy = host !== undefined && host.worktreeId !== guest.worktreeId;
+    const owner = deriveSessions(current).find(
+      (candidate) =>
+        candidate.thread?.threadId === threadId || candidate.threads?.some((entry) => entry.threadId === threadId),
+    );
+    if (owner) {
+      await deleteSession(owner, ownCopy, ownCopy);
+      return;
+    }
+    await send({ type: "thread.stop", threadId });
+    if (ownCopy) await send(guestDiscardCommand(guest.worktreeId));
+  };
+
   /** A new chat in the same folder that carries this conversation up to the reply it branched at. */
   const branchChat = (session: AgentSession, branch: ChatBranch) => {
     const worktree = findWorktree(session.worktreeId);
@@ -3605,6 +3635,7 @@ function WorkspaceApp() {
                               }
                               onBringIn={session.thread ? (request) => bringIntoChat(session, request) : undefined}
                               onDiscardGuest={discardGuest}
+                              onRemoveGuest={removeGuest}
                               onOpenAgent={openAgent}
                               onBranch={(branch) => branchChat(session, branch)}
                               onNewChatWithPrompt={(text) => newChatWithPrompt(session, text)}

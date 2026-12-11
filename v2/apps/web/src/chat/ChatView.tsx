@@ -31,6 +31,7 @@ import { pickableDiscoveries, useOffList } from "../agent/agentsOff.js";
 import { isSelectableProvider, listedDiscoveries, providerDisplayName } from "../agent/providers.js";
 import { type FileLinks, useFileIndexContext, useFileLinks } from "../files/FileIndex.js";
 import { useKnownPlanLimits } from "../limits/limits.js";
+import { ConfirmDialog } from "../review/ConfirmDialog.js";
 import { makeCommandId } from "../runtime/commandId.js";
 import { useRuntime, useRuntimeSelector } from "../runtime/RuntimeProvider.js";
 import { entriesForThread, entriesForThreads, entriesInOrder, shallowArrayEqual } from "../runtime/runtimeStore.js";
@@ -130,7 +131,7 @@ import {
 import { type Source, turnSources } from "./Sources.js";
 import { ErrorText } from "./StackTrace.js";
 import { isSideChat } from "./sideChats.js";
-import { isSwitchNotice, switchNotice } from "./switchNotice.js";
+import { isSwitchNotice, modelName, switchNotice } from "./switchNotice.js";
 import { durationLabel } from "./Thought.js";
 import { TurnChanges } from "./TurnChanges.js";
 import { TurnRail } from "./TurnRail.js";
@@ -155,6 +156,7 @@ export function ChatView({
   onStartRuns,
   onBringIn,
   onDiscardGuest,
+  onRemoveGuest,
   onOpenAgent,
   onBranch,
   onNewChatWithPrompt,
@@ -192,6 +194,8 @@ export function ChatView({
   onBringIn?: ((request: GuestRequest) => Promise<{ threadId: string } | { error: string }>) | undefined;
   /** Lets an agent that worked on its own copy go: stops it and removes its worktree and branch. */
   onDiscardGuest?: ((threadId: string) => Promise<void>) | undefined;
+  /** Takes an agent the person brought in out of the chat: stops it and deletes its chat, and its copy if it had one. */
+  onRemoveGuest?: ((threadId: string) => Promise<void>) | undefined;
   /** Shows an agent's own chat or terminal, found by its thread or terminal id. */
   onOpenAgent?: ((agentId: string) => void) | undefined;
   /** Starts a new chat that carries this conversation up to a reply. */
@@ -850,6 +854,11 @@ export function ChatView({
     const providerName = (provider: string) => providerDisplayName(provider, projection.providers);
     const stepOf = (list: readonly ThreadActivityProjection[], id: string) =>
       runningStep(list.filter((activity) => activity.threadId === id));
+    // "Codex · GPT-5": the model shows beside the agent, so a helper's name is never read as its model.
+    const agentOf = (entry: ThreadProjection) => {
+      const model = modelName(entry, projection.providers);
+      return model ? `${providerName(entry.provider)} · ${model}` : providerName(entry.provider);
+    };
     return [
       {
         id: thread.threadId,
@@ -865,7 +874,7 @@ export function ChatView({
         (guest): RoomPerson => ({
           id: guest.threadId,
           name: guest.name ?? providerName(guest.provider),
-          agent: providerName(guest.provider),
+          agent: agentOf(guest),
           provider: guest.provider,
           buddy: buddies.get(guest.threadId) ?? defaultBuddy(guest.provider),
           status: guest.status,
@@ -879,7 +888,7 @@ export function ChatView({
           return {
             id: helper.id,
             name: helper.thread.name ?? providerName(helper.thread.provider),
-            agent: providerName(helper.thread.provider),
+            agent: agentOf(helper.thread),
             provider: helper.thread.provider,
             buddy: buddies.get(helper.id) ?? defaultBuddy(helper.thread.provider),
             status: helper.thread.status,
@@ -1100,6 +1109,18 @@ export function ChatView({
       items: bringInItems(mode, (next) => openBringMenu(anchor, next)),
     });
   };
+  // Removing asks once, in a dialog, since the agent's chat goes with it.
+  const [removing, setRemoving] = useState<{ person: RoomPerson; busy: boolean }>();
+  const removeGuest = async (person: RoomPerson) => {
+    if (!onRemoveGuest) return;
+    setRemoving({ person, busy: true });
+    try {
+      await onRemoveGuest(person.id);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : `${person.name} could not be removed.`);
+    }
+    setRemoving(undefined);
+  };
   const personItems = (person: RoomPerson): MenuItem[] => {
     const items: MenuItem[] = [];
     if (!person.terminal) {
@@ -1158,8 +1179,20 @@ export function ChatView({
           ),
       });
     }
+    if ((person.role === "guest" || person.role === "helper") && onRemoveGuest) {
+      items.push({
+        id: "remove",
+        label: `Remove ${person.name} from chat`,
+        icon: "trash",
+        tone: "danger",
+        run: () => setRemoving({ person, busy: false }),
+      });
+    }
     return items;
   };
+  const removingCopy = removing
+    ? guestCopies.find((entry) => entry.guest.threadId === removing.person.id)?.worktree
+    : undefined;
   const mentions = useMemo((): MentionOption[] => {
     const inChat = people
       .filter((person) => person.role !== "host" && !person.terminal)
@@ -1167,7 +1200,7 @@ export function ChatView({
         name: person.name,
         buddy: person.buddy,
         provider: person.provider,
-        detail: `${person.agent} · ${person.role === "helper" ? "helper" : "in this chat"}`,
+        detail: `${person.agent} · ${person.role === "helper" ? "sub-agent" : "in this chat"}`,
       }));
     const present = new Set(inChat.map((option) => agentNameKey(option.name)));
     // An agent in another chat of the project gets the message in its own chat.
@@ -1765,7 +1798,9 @@ export function ChatView({
   // same agent. It always goes through the queue, so it runs between turns and never cuts one short.
   const compactWay = compactionMode(thread);
   const { autoCompact } = useAppSettings();
-  const conversationStarted = messages.some((message) => message.role === "user" && !isCompactionRequest(message));
+  const conversationStarted = messages.some(
+    (message) => (message.role === "user" || message.role === "agent") && !isCompactionRequest(message),
+  );
   const compactUnavailable = ended
     ? "This chat has ended."
     : compactWay === "summary" && !onSwitchAgent
@@ -1920,7 +1955,11 @@ export function ChatView({
               message={item.message}
               index={index}
               links={fileLinks}
-              source={item.message.role === "agent" ? sourceLabel(projection, item.message.sourceThreadId) : ""}
+              source={
+                item.message.role === "agent"
+                  ? sourceLabel(projection, item.message.sourceThreadId, item.message.threadId)
+                  : ""
+              }
               // A reply still being written has no Copy yet: it would copy half an answer.
               reply={working && index >= turns.latestStart ? undefined : turns.replies.get(index)}
               sources={item.message.turnId ? sourcesByTurn.get(item.message.turnId) : undefined}
@@ -2326,6 +2365,23 @@ export function ChatView({
           ) : (
             <CompactActionContext.Provider value={compactAction}>
               {bringMenu ? <Menu request={bringMenu} onClose={() => setBringMenu(undefined)} /> : null}
+              {removing ? (
+                <ConfirmDialog
+                  label={`Remove ${removing.person.name}`}
+                  title={`Remove ${removing.person.name} from this chat?`}
+                  detail={
+                    removing.person.role === "helper"
+                      ? `${removing.person.name} stops and its own chat is deleted. Any files or branch it made stay as they are.`
+                      : removingCopy
+                        ? `${removing.person.name} stops and its replies leave this chat. Its copy on ${removingCopy.branch} is deleted, with any changes you have not merged.`
+                        : `${removing.person.name} stops and its replies leave this chat. Your files stay as they are.`
+                  }
+                  confirmLabel="Remove"
+                  busy={removing.busy}
+                  onConfirm={() => void removeGuest(removing.person)}
+                  onCancel={() => setRemoving(undefined)}
+                />
+              ) : null}
               <Composer
                 peopleItems={[
                   ...(bringInItems
@@ -2783,17 +2839,7 @@ const ChatMessage = memo(function ChatMessage({
   if (message.role === "user") {
     return <UserMessage message={message} links={links} onEdit={onEdit} onJumpToMessage={onJumpToMessage} />;
   }
-  if (message.role === "agent") {
-    return (
-      <article className="chat-message chat-message-peer" data-trust="untrusted">
-        <span className="chat-message-label">
-          <Icon name="message" size={12} />
-          {source}
-        </span>
-        <p>{message.text}</p>
-      </article>
-    );
-  }
+  if (message.role === "agent") return <PeerMessage text={message.text} source={source} />;
   if (message.role === "system") return <p className="chat-system">{message.text}</p>;
   if (message.visual) return <ShownVisual message={message} visual={message.visual} />;
   return (
@@ -2808,11 +2854,54 @@ const ChatMessage = memo(function ChatMessage({
     />
   );
 });
-function sourceLabel(projection: RuntimeProjection, sourceThreadId: ThreadId | undefined): string {
-  const thread = projection.threads.find((candidate) => candidate.threadId === sourceThreadId);
-  const worktree = projection.worktrees.find((candidate) => candidate.worktreeId === thread?.worktreeId);
-  if (!worktree) return "From another agent";
-  return `From another agent, ${worktree.branch}`;
+/** Past this many lines, a message from another agent shows its start and a Show all. */
+const PEER_PREVIEW_LINES = 8;
+
+/**
+ * A message another agent sent, such as a sub-agent's report: a quote with who sent it, never the person's
+ * bubble. ZLI's own first line, which tells the receiving agent who wrote and how to reply, is for that agent,
+ * so the label says it instead.
+ */
+function PeerMessage({ text, source }: { text: string; source: string }) {
+  const [open, setOpen] = useState(false);
+  const body = peerBody(text);
+  const long = body.split("\n").length > PEER_PREVIEW_LINES || body.length > 900;
+  return (
+    <article className="chat-message chat-message-peer" data-trust="untrusted">
+      <span className="chat-message-label">
+        <Icon name="message" size={12} />
+        {source}
+      </span>
+      <p className={`chat-peer-body${long && !open ? " is-clamped" : ""}`}>{body}</p>
+      {long ? (
+        <button type="button" className="chat-peer-more" aria-expanded={open} onClick={() => setOpen(!open)}>
+          {open ? "Show less" : "Show all"}
+        </button>
+      ) : null}
+    </article>
+  );
+}
+
+/** The message without ZLI's heading line ("Message from neon4, your sub-agent, … :"). */
+function peerBody(text: string): string {
+  const match = /^(?:Message (?:to .+? )?from |Task from ).*:\r?\n\r?\n/u.exec(text);
+  return (match ? text.slice(match[0].length) : text).trim();
+}
+
+/** Who sent a message from another agent, and what that agent is to this chat's agent. */
+function sourceLabel(
+  projection: RuntimeProjection,
+  sourceThreadId: ThreadId | undefined,
+  receiverId: ThreadId,
+): string {
+  const sender = projection.threads.find((candidate) => candidate.threadId === sourceThreadId);
+  if (!sender) return "From another agent";
+  const receiver = projection.threads.find((candidate) => candidate.threadId === receiverId);
+  const name = sender.name ?? providerDisplayName(sender.provider, projection.providers);
+  if (sender.startedBy === receiverId) return `${name} · sub-agent`;
+  if (receiver?.startedBy === sender.threadId) return `${name} · started this agent`;
+  const worktree = projection.worktrees.find((candidate) => candidate.worktreeId === sender.worktreeId);
+  return worktree ? `${name} · ${worktree.branch}` : name;
 }
 
 /**

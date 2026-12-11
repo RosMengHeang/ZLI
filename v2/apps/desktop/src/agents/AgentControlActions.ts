@@ -601,7 +601,14 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
         return thread?.status === "idle" ? true : undefined;
       }, "Waiting for that agent to start");
     const busy = agent.status === "working" || agent.status === "waiting";
-    await run({ type: "thread.queue", queueId: newId(), threadId: agent.id, text });
+    await run({
+      type: "thread.queue",
+      queueId: newId(),
+      threadId: agent.id,
+      text,
+      // The chat shows it as the sender's message, not as the person's.
+      ...(sender?.kind === "chat" ? { fromThreadId: sender.id } : {}),
+    });
     return {
       ...(busy ? { delivered: false, queued: true } : { delivered: true }),
       agent: summary(agent),
@@ -764,7 +771,13 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
           input.prompt,
         ].join("\n")
       : input.prompt;
-    if (mode === "chat") await run({ type: "thread.send", threadId: agentId, text: task });
+    if (mode === "chat")
+      await run({
+        type: "thread.send",
+        threadId: agentId,
+        text: task,
+        ...(parent?.kind === "chat" ? { fromThreadId: parent.id } : {}),
+      });
     else await typeIntoTerminal(agentId, task);
     const started = projectAgents(projection(), project.projectId, callerWorktree.worktreeId).find(
       (agent) => agent.id === agentId,
