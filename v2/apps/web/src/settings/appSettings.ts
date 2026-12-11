@@ -112,8 +112,6 @@ export type AppSettings = {
   tintProjects: boolean;
   /** How the chats under a project take its colour: a faint card around the project, only the open and pointed-at chat, or not at all. */
   chatTint: ChatTint;
-  /** A chat moves to Archived once its branch's pull request merges or closes. */
-  archiveMergedChats: boolean;
   /** A message sent while the agent works: steer stops the turn so it goes next, queue waits for the turn to end. */
   busySend: BusySend;
   /** Several chats share the screen side by side. Off shows one at a time, switched from the sidebar. */
@@ -228,7 +226,6 @@ export const DEFAULT_SETTINGS: AppSettings = {
   animateTeammates: true,
   tintProjects: true,
   chatTint: "card",
-  archiveMergedChats: true,
   busySend: "steer",
   severalChats: false,
   layout: "classic",
@@ -359,7 +356,6 @@ export function parseAppSettings(raw: string | null): AppSettings {
     animateTeammates: value.animateTeammates !== false,
     tintProjects: value.tintProjects !== false,
     chatTint: value.chatTint === "selection" || value.chatTint === "none" ? value.chatTint : "card",
-    archiveMergedChats: value.archiveMergedChats !== false,
     busySend: value.busySend === "queue" ? "queue" : "steer",
     severalChats: value.severalChats === true,
     // Rounded panels are the default; Columns stays for whoever picked it.

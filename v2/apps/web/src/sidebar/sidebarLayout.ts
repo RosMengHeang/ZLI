@@ -60,11 +60,38 @@ export function parseSettledChoices(raw: string | null): SettledChoices {
   }
 }
 
+/** Where chats went before Archived became part of Settled. */
+const ARCHIVED_KEY = "zli.chat.archived";
+const ARCHIVE_DECIDED_KEY = "zli.chat.archive-decided";
+
+/** Moves chats archived by an older version into Settled, so none of them is lost from view. */
+export function withArchivedChats(choices: SettledChoices, rawArchived: string | null): SettledChoices {
+  let archived: string[];
+  try {
+    archived = ids(JSON.parse(rawArchived ?? "[]"));
+  } catch {
+    archived = [];
+  }
+  const moved = archived.filter((id) => !choices.settled.includes(id) && !choices.unsettled.includes(id));
+  return moved.length === 0 ? choices : { ...choices, settled: [...choices.settled, ...moved] };
+}
+
+function readSettledChoices(): SettledChoices {
+  const stored = parseSettledChoices(window.localStorage.getItem(SETTLED_KEY));
+  const rawArchived = window.localStorage.getItem(ARCHIVED_KEY);
+  if (rawArchived === null) return stored;
+  const choices = withArchivedChats(stored, rawArchived);
+  window.localStorage.setItem(SETTLED_KEY, JSON.stringify(choices));
+  window.localStorage.removeItem(ARCHIVED_KEY);
+  window.localStorage.removeItem(ARCHIVE_DECIDED_KEY);
+  return choices;
+}
+
 /** The settle choices, remembered across restarts. */
 export function useSettledChoices() {
   const [choices, setChoices] = useState<SettledChoices>(() => {
     try {
-      return parseSettledChoices(window.localStorage.getItem(SETTLED_KEY));
+      return readSettledChoices();
     } catch {
       return { settled: [], unsettled: [] };
     }

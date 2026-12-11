@@ -78,7 +78,6 @@ import { AgentTile } from "../sessions/AgentTile.js";
 import { keepRunCleanup, planRuns, type RunGroup, runPosition, withoutRun } from "../sessions/bestOf.js";
 import { branchTarget, chatBranchName, folderBusy } from "../sessions/branchMove.js";
 import type { KeepParts } from "../sessions/CompareRunsDialog.js";
-import { archiveChatOnce, useArchivedChats } from "../sessions/chatArchive.js";
 import { firstMessageStep, TERMINAL_FIRST_MESSAGE_DELAY_MS, terminalFirstMessage } from "../sessions/firstMessage.js";
 import type { HandoffRequest } from "../sessions/HandoffDialog.js";
 import { canHandOff, inlineFirstMessage, recentContextMessage } from "../sessions/handoff.js";
@@ -422,8 +421,8 @@ function WorkspaceApp() {
   // An agent that opens a pull request or pushes shows it at once, not on the next poll.
   usePullRequestTriggers(dispatch);
   // A chat on a branch of its own whose pull request merged or closed is done. Its pull request is kept with the
-  // chat, so it stays Settled after the folder moves to another branch, and the chat moves to Archived, once,
-  // unless that is turned off. The project's shared checkout stays untouched, since its branch moves on.
+  // chat, so it stays Settled after the folder moves to another branch. The project's shared checkout stays
+  // untouched, since its branch moves on.
   const pullRequests = usePullRequestEntries();
   useEffect(() => {
     if (!projection) return;
@@ -441,20 +440,13 @@ function WorkspaceApp() {
       const pullRequest = pullRequests.get(session.worktreeId)?.status?.pullRequest;
       if (pullRequest?.state !== "MERGED" && pullRequest?.state !== "CLOSED") continue;
       recordShippedPullRequest(session.sessionId, pullRequest);
-      const busy =
-        session.status === "working" ||
-        session.status === "waiting" ||
-        session.status === "starting" ||
-        session.status === "preparing";
-      if (settings.archiveMergedChats && !busy) archiveChatOnce(session.sessionId);
     }
-  }, [settings.archiveMergedChats, projection, sessions, pullRequests]);
-  const archivedIds = useArchivedChats();
+  }, [projection, sessions, pullRequests]);
   const buddyChatNames = useMemo(
     () => new Set((projection?.buddies ?? []).map((buddy) => `${buddy.name} chat`)),
     [projection?.buddies],
   );
-  // The board holds what the sidebar lists as chats. Archived chats, buddies' jobs, agents brought into a
+  // The board holds what the sidebar lists as chats. Buddies' jobs, agents brought into a
   // chat, and sub-agent chats stay off it unless the person opens one. Sub-agents in a terminal stay.
   const tiles = useMemo(() => {
     const parents = sessionParents(sessions);
@@ -463,13 +455,12 @@ function WorkspaceApp() {
         !workbench.closed.includes(session.sessionId) &&
         (session.sessionId === workbench.activeSessionId ||
           !(
-            archivedIds.has(session.sessionId) ||
             isBuddySession(session, buddyChatNames) ||
             session.thread?.joins ||
             (session.mode === "chat" && parents.has(session.sessionId))
           )),
     );
-  }, [sessions, workbench.closed, workbench.activeSessionId, archivedIds, buddyChatNames]);
+  }, [sessions, workbench.closed, workbench.activeSessionId, buddyChatNames]);
   const projectOf = useMemo(
     () => sessionProjects(sessions, projection?.worktrees ?? []),
     [sessions, projection?.worktrees],

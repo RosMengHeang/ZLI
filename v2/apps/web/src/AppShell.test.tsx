@@ -15,7 +15,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { refreshPullRequest, resetPullRequestStoreForTests } from "./review/pullRequestStore.js";
 import { resetShippedPullRequestsForTests } from "./review/shippedPullRequests.js";
 import type { MobileBridge, ZliBridge } from "./runtime/bridge.js";
-import { setChatArchived } from "./sessions/chatArchive.js";
 import { DEFAULT_SETTINGS, updateAppSettings } from "./settings/appSettings.js";
 import { AppShell } from "./shell/AppShell.js";
 
@@ -1481,9 +1480,9 @@ describe("Welcome setup", () => {
   });
 });
 
-describe("Merged pull request auto-archive", { timeout: 20_000 }, () => {
-  it("keeps shared checkout chats unarchived while archiving isolated worktree chats and showing Archived in activity view", async () => {
-    updateAppSettings((current) => ({ ...current, sidebarView: "activity", archiveMergedChats: true }));
+describe("Merged pull request settling", { timeout: 20_000 }, () => {
+  it("keeps shared checkout chats in the list while settling isolated worktree chats in activity view", async () => {
+    updateAppSettings((current) => ({ ...current, sidebarView: "activity" }));
     const project2Id = ProjectId.parse("00000000-0000-4000-8000-000000000020");
     const checkoutWtId = WorktreeId.parse("00000000-0000-4000-8000-000000000021");
     const legacyCheckoutWtId = WorktreeId.parse("00000000-0000-4000-8000-000000000022");
@@ -1595,7 +1594,7 @@ describe("Merged pull request auto-archive", { timeout: 20_000 }, () => {
     try {
       const container = await render(bridge);
       await vi.waitFor(() => {
-        expect(container.querySelector(".sidebar-archive .sidebar-more-toggle")?.textContent).toContain("Archived · 1");
+        expect(container.querySelector(".sidebar-settled .sidebar-settled-count")?.textContent).toBe("1");
       });
       const activeTitles = [...container.querySelectorAll(".session-row.is-activity .session-title")].map(
         (node) => node.textContent,
@@ -1604,17 +1603,12 @@ describe("Merged pull request auto-archive", { timeout: 20_000 }, () => {
       expect(activeTitles).toContain("Legacy checkout chat");
       expect(activeTitles).not.toContain("Isolated worktree chat");
     } finally {
-      await act(async () => {
-        resetPullRequestStoreForTests();
-        setChatArchived(checkoutChatId, false);
-        setChatArchived(legacyChatId, false);
-        setChatArchived(isolatedChatId, false);
-      });
+      await act(async () => resetPullRequestStoreForTests());
     }
   });
 
   it("keeps a merged chat settled after its worktree moves to a branch without a pull request", async () => {
-    updateAppSettings((current) => ({ ...current, sidebarView: "activity", archiveMergedChats: false }));
+    updateAppSettings((current) => ({ ...current, sidebarView: "activity" }));
     const worktreeId = WorktreeId.parse("00000000-0000-4000-8000-000000000031");
     const chatId = "00000000-0000-4000-8000-000000000931";
     const threadId = "00000000-0000-4000-8000-000000000941";

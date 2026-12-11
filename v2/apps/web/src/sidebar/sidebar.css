@@ -731,11 +731,6 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .session-row .session-state.is-waiting { color: var(--zli-amber); }
 .session-row .session-state.is-failed { color: var(--zli-red); }
 
-/* Archived chats: folded at the bottom, quieter than the lists above. */
-.sidebar-archive { margin-top: var(--zli-space-2); }
-.sidebar-archive .session-row { opacity: .72; }
-.sidebar-archive .session-row:hover, .sidebar-archive .session-row.is-active { opacity: 1; }
-
 /* ---------- Two-line chat rows ----------
  * Every chat is the same two lines: the title and its time, then one line of what matters (what it does or asks,
  * why it failed, its branch, or the agent) with the agent's mark. Same height everywhere, so the list scans.

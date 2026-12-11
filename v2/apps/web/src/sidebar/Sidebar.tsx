@@ -34,7 +34,6 @@ import { type PullRequestEntry, usePullRequestEntries } from "../review/pullRequ
 import { useShippedPullRequests } from "../review/shippedPullRequests.js";
 import type { RunGroup, RunState } from "../sessions/bestOf.js";
 import { runStateLabel } from "../sessions/bestOf.js";
-import { setChatArchived, useArchivedChats } from "../sessions/chatArchive.js";
 import { useChatTitlesVersion } from "../sessions/chatTitles.js";
 import { isCheckoutWorktree } from "../sessions/launch.js";
 import {
@@ -331,9 +330,6 @@ export const Sidebar = memo(function Sidebar({
   }>();
   const [renamingProjectId, setRenamingProjectId] = useState<string>();
   const layout = useSidebarCollapsed();
-  // Archived chats leave their project's list for the Archived section at the bottom.
-  const archivedIds = useArchivedChats();
-  const [archiveOpen, setArchiveOpen] = useState(false);
   // Chats whose work is over sink to the Settled row at the foot of the sidebar. It starts folded.
   const settledChoices = useSettledChoices();
   const [settledOpen, setSettledOpen] = useState(false);
@@ -347,12 +343,8 @@ export const Sidebar = memo(function Sidebar({
     [projection?.buddies],
   );
   const sessions = useMemo(
-    () =>
-      allSessions.filter(
-        (session) =>
-          !archivedIds.has(session.sessionId) && !isBuddyConversation(session, buddyChatThreads, buddyChatNames),
-      ),
-    [allSessions, archivedIds, buddyChatThreads, buddyChatNames],
+    () => allSessions.filter((session) => !isBuddyConversation(session, buddyChatThreads, buddyChatNames)),
+    [allSessions, buddyChatThreads, buddyChatNames],
   );
   const filledDrafts = useFilledDrafts();
   const unsentDrafts = draftSessions.filter((session) => filledDrafts.has(session.sessionId));
@@ -361,15 +353,6 @@ export const Sidebar = memo(function Sidebar({
     const key = session.thread ? (session.thread.sessionId ?? session.thread.threadId) : session.sessionId;
     return filledDrafts.has(key) || filledDrafts.has(sideDraftKey(key));
   };
-  const archivedChats = useMemo(
-    () =>
-      allSessions
-        .filter((session) => archivedIds.has(session.sessionId) && !isBuddySession(session, buddyChatNames))
-        .sort((left, right) =>
-          (right.updatedAt ?? right.createdAt ?? "").localeCompare(left.updatedAt ?? left.createdAt ?? ""),
-        ),
-    [allSessions, archivedIds, buddyChatNames],
-  );
   // An agent brought into a chat answers inside that chat, so its replies are read there, not flagged here.
   const ownChats = useMemo(() => sessions.filter((session) => !session.thread?.joins), [sessions]);
   // Every chat gets a buddy the first time it is listed, picked so the chats around it look different.
@@ -413,12 +396,12 @@ export const Sidebar = memo(function Sidebar({
   );
   /**
    * A chat's pull request: the one on its worktree's branch now, else the one it merged or closed before the folder
-   * moved on. Only a branch of its own speaks for it: the project's checkout is shared.
+   * moved on or was removed. Only a branch of its own speaks for it: the project's checkout is shared.
    */
   const chatPullRequest = (session: AgentSession): PullRequestInfo | undefined => {
     const worktree = worktreeById.get(session.worktreeId);
-    const project = worktree ? projectById.get(worktree.projectId) : undefined;
-    if (!worktree || isCheckoutWorktree(worktree, project)) return undefined;
+    if (!worktree) return shippedPullRequests.get(session.sessionId);
+    if (isCheckoutWorktree(worktree, projectById.get(worktree.projectId))) return undefined;
     return prEntries.get(worktree.worktreeId)?.status?.pullRequest ?? shippedPullRequests.get(session.sessionId);
   };
   /** Whether a chat belongs in Settled. */
@@ -933,15 +916,6 @@ export const Sidebar = memo(function Sidebar({
       title: settled ? "Move this chat back up with the others" : "Move this chat to Settled at the bottom of the list",
       run: () => settledChoices.choose(session.sessionId, !settled),
     });
-    if (session.mode === "chat") {
-      const archived = archivedIds.has(session.sessionId);
-      items.push({
-        label: archived ? "Unarchive chat" : "Archive chat",
-        icon: "bookmark",
-        title: archived ? undefined : "Move this chat to Archived at the bottom of the sidebar",
-        run: () => setChatArchived(session.sessionId, !archived),
-      });
-    }
     if (worktree) {
       const { branch } = worktree;
       items.push({
@@ -1068,7 +1042,7 @@ export const Sidebar = memo(function Sidebar({
               sessionMenuItems(session, runIndex === undefined ? worktree : undefined),
             )
           }
-          title={`${agentName ? `${agentName}\n` : ""}${worktree ? `${title}\n${worktree.branch} · ${worktree.path}` : title}${account ? `\nAccount: ${account}` : ""}${parentName ? `\nStarted by ${parentName}` : ""}${failure ? `\n${failure}` : ""}`}
+          title={`${agentName ? `${agentName}\n` : ""}${worktree ? `${title}\n${worktree.branch} Â· ${worktree.path}` : title}${account ? `\nAccount: ${account}` : ""}${parentName ? `\nStarted by ${parentName}` : ""}${failure ? `\n${failure}` : ""}`}
         >
           <span className="session-face">
             <SessionDot session={session} unread={isUnread} quietStart={session.mode === "chat"} />
@@ -1149,7 +1123,7 @@ export const Sidebar = memo(function Sidebar({
                   </span>
                 ) : (
                   <span className="session-via">
-                    {background ? `${providerName} · in the background` : providerName}
+                    {background ? `${providerName} Â· in the background` : providerName}
                   </span>
                 )}
               </span>
@@ -1312,9 +1286,8 @@ export const Sidebar = memo(function Sidebar({
     }
     return undefined;
   }
-  // Archived chats are searched too, so a chat moved out of the way can still be found.
   const matches = searching
-    ? [...sessions, ...archivedChats]
+    ? sessions
         .filter((session) => !runIds.has(session.sessionId))
         .filter((session) => {
           const worktree = worktreeById.get(session.worktreeId);
@@ -1337,7 +1310,7 @@ export const Sidebar = memo(function Sidebar({
       </h2>
       {matches.length === 0 ? (
         <p className="sidebar-results-empty">
-          Nothing matches “{query.trim()}” in what was said, or in a chat title, agent, project, or branch.
+          Nothing matches â€œ{query.trim()}â€ in what was said, or in a chat title, agent, project, or branch.
         </p>
       ) : (
         <ul className="session-list">
@@ -1361,9 +1334,6 @@ export const Sidebar = memo(function Sidebar({
 
   // The activity list: every chat by when it last moved, each naming its project, pull request and branch.
   const scopeProject = projects.find((project) => project.projectId === scope);
-  const archivedInScope = scopeProject
-    ? archivedChats.filter((session) => projectOf(session)?.projectId === scopeProject.projectId)
-    : archivedChats;
   const hasOpenPullRequest = (session: AgentSession) => {
     const worktreeId = session.worktreeId;
     return worktreeId ? prEntries.get(worktreeId)?.status?.pullRequest?.state === "OPEN" : false;
@@ -1458,7 +1428,7 @@ export const Sidebar = memo(function Sidebar({
           className={`session-row is-activity${active ? " is-active" : ""}${isUnread ? " is-unread" : ""}`}
           aria-label={`${agentName ? `${agentName}, ` : ""}${title}, ${status}${isUnread ? ", unread" : ""}${holdsDraft(session) ? ", unsent draft" : ""}`}
           aria-current={active ? "true" : undefined}
-          title={`${title}${project ? `\n${project.name}` : ""}${worktree ? ` · ${worktree.branch}` : ""}\n${status} · ${relativeTime(session.updatedAt, now)}`}
+          title={`${title}${project ? `\n${project.name}` : ""}${worktree ? ` Â· ${worktree.branch}` : ""}\n${status} Â· ${relativeTime(session.updatedAt, now)}`}
           onClick={() => onSelectSession(session)}
           onContextMenu={(event) => openContextMenu(event, "Agent actions", menu)}
         >
@@ -1554,7 +1524,7 @@ export const Sidebar = memo(function Sidebar({
     );
     const groups = activityChatGroups();
     if (groups.length === 0 && drafts.length === 0)
-      return archivedInScope.length > 0 ? null : (
+      return (
         <p className="sidebar-results-empty">
           {scopeProject ? `No chats in ${scopeProject.name} yet.` : "No chats yet. Start one from New chat."}
         </p>
@@ -1576,39 +1546,6 @@ export const Sidebar = memo(function Sidebar({
     );
   };
 
-  const renderArchived = (chats: readonly AgentSession[]) =>
-    chats.length > 0 ? (
-      <section className="sidebar-more sidebar-archive" aria-label="Archived chats">
-        <button
-          className="sidebar-more-toggle"
-          type="button"
-          aria-expanded={archiveOpen}
-          aria-controls="sidebar-archive-list"
-          onClick={() => setArchiveOpen((value) => !value)}
-        >
-          <Icon name="chevronRight" size={11} className="sidebar-more-chevron" />
-          Archived · {chats.length}
-        </button>
-        {archiveOpen ? (
-          <ul id="sidebar-archive-list" className="session-list">
-            {chats.map((session) => {
-              const projectId = projectOf(session)?.projectId;
-              return renderSession(
-                session,
-                (projectId && worktreesByProject.get(projectId)) || noWorktrees,
-                undefined,
-                undefined,
-                false,
-                noAncestors,
-                false,
-                true,
-              );
-            })}
-          </ul>
-        ) : null}
-      </section>
-    ) : null;
-
   /** A settled chat in one line: its name, and its project on the right. The work is over, so nothing else. */
   const renderSettledRow = (session: AgentSession) => {
     const worktree = worktrees.find((entry) => entry.worktreeId === session.worktreeId);
@@ -1623,7 +1560,7 @@ export const Sidebar = memo(function Sidebar({
           className={`session-row is-settled${active ? " is-active" : ""}`}
           aria-label={`${title}${project ? `, ${project.name}` : ""}, settled`}
           aria-current={active ? "true" : undefined}
-          title={`${title}${project ? `\n${project.name}` : ""}${worktree ? ` · ${worktree.branch}` : ""}`}
+          title={`${title}${project ? `\n${project.name}` : ""}${worktree ? ` Â· ${worktree.branch}` : ""}`}
           onClick={() => onSelectSession(session)}
           onContextMenu={(event) => openContextMenu(event, "Agent actions", menu)}
         >
@@ -2001,7 +1938,6 @@ export const Sidebar = memo(function Sidebar({
             <>
               {listHead}
               {renderActivity()}
-              {renderArchived(archivedInScope)}
             </>
           ) : (
             <>
@@ -2203,7 +2139,6 @@ export const Sidebar = memo(function Sidebar({
                   ) : null}
                 </section>
               ) : null}
-              {renderArchived(archivedChats)}
             </>
           )}
         </div>
