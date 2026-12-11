@@ -9,6 +9,7 @@ import type { ConnectedApps } from "./ConnectedApps.js";
 import type { McpProbe } from "./McpProbe.js";
 import {
   CONNECT_HEADERS_ENV,
+  liftHeaderEnv,
   liftSecretEnv,
   McpRequestError,
   McpServerStore,
@@ -369,6 +370,24 @@ describe("McpServerStore launch rules", () => {
     const lifted = liftSecretEnv(specs);
     expect(lifted.env).toEqual({ [CONNECT_HEADERS_ENV]: JSON.stringify({ Authorization: "Bearer token-wt-a" }) });
     expect(JSON.stringify(lifted.specs)).not.toContain("token-wt-a");
+  });
+
+  it("moves HTTP header values out of settings files and leaves references to the environment", () => {
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: Droid expands this reference itself, so the file holds it literally.
+    const reference = "${ZLI_MCP_HEADER_0}";
+    const auth = { Authorization: "Bearer host-token" };
+    const lifted = liftHeaderEnv([
+      { transport: "http", name: "zli-browser", url: "http://127.0.0.1:1/mcp/zli-browser/x", headers: auth },
+      { transport: "http", name: "zli", url: "http://127.0.0.1:1/mcp/zli/x", headers: auth },
+      { name: "local", command: "node", args: [], env: {} },
+    ]);
+    expect(lifted.env).toEqual({ ZLI_MCP_HEADER_0: "Bearer host-token" });
+    expect(lifted.specs.map((spec) => ("headers" in spec ? spec.headers : undefined))).toEqual([
+      { Authorization: reference },
+      { Authorization: reference },
+      undefined,
+    ]);
+    expect(JSON.stringify(lifted.specs)).not.toContain("host-token");
   });
 
   it("moves sign-in grants out of settings files and into the agent's environment", () => {
