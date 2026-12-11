@@ -45,6 +45,8 @@ export function recordShippedPullRequest(sessionId: string, pullRequest: PullReq
     state: pullRequest.state,
     isDraft: false,
     ...(pullRequest.title ? { title: pullRequest.title } : {}),
+    ...(pullRequest.createdAt ? { createdAt: pullRequest.createdAt } : {}),
+    ...(pullRequest.closedAt ? { closedAt: pullRequest.closedAt } : {}),
   });
   shipped = next;
   try {
@@ -53,6 +55,10 @@ export function recordShippedPullRequest(sessionId: string, pullRequest: PullReq
     // Without storage it is kept until the app closes.
   }
   for (const listener of listeners) listener();
+}
+
+export function shippedPullRequestOf(sessionId: string): PullRequestInfo | undefined {
+  return shipped.get(sessionId);
 }
 
 export function useShippedPullRequests(): Shipped {

@@ -22,9 +22,11 @@ import { openExternalLink } from "../review/links.js";
 const MergePullRequestDialog = lazy(() =>
   import("../review/MergePullRequestDialog.js").then((module) => ({ default: module.MergePullRequestDialog })),
 );
+
 import { ChatPullRequestStack } from "../review/PullRequestStack.js";
 import { pushBranch, switchBranch } from "../review/pullRequestClient.js";
 import { recordPullRequest, refreshPullRequest, usePullRequestEntry } from "../review/pullRequestStore.js";
+import { useShippedPullRequests } from "../review/shippedPullRequests.js";
 import { makeCommandId } from "../runtime/commandId.js";
 import { useRuntime } from "../runtime/RuntimeProvider.js";
 import { ChangesBlock, type OverviewSource, RunningBody, useOverviewData } from "../shell/OverviewCards.js";
@@ -139,6 +141,7 @@ export function EnvironmentButton({
   const [popoverOpen, setOpen] = useState(false);
   const open = card ? card.open : popoverOpen;
   const pullRequest = usePullRequestEntry(open && !noGit ? worktree.worktreeId : undefined)?.status?.pullRequest;
+  const shippedPullRequests = useShippedPullRequests();
   const [commitOpen, setCommitOpen] = useState(false);
   const [branchList, setBranchList] = useState(false);
   const branchRowRef = useRef<HTMLButtonElement>(null);
@@ -772,7 +775,11 @@ export function EnvironmentButton({
         </p>
       ) : null}
       {/* A chat that opened several pull requests lists them all here, not only its own branch's. */}
-      <ChatPullRequestStack session={card?.session} />
+      <ChatPullRequestStack
+        session={card?.session}
+        shipped={card?.session ? shippedPullRequests.get(card.session.sessionId) : undefined}
+        folderNumber={pullRequest?.number}
+      />
       {cardCommit}
     </div>
   );

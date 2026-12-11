@@ -70,7 +70,7 @@ import { usePullRequestEntries, usePullRequestPolling, usePullRequestTriggers } 
 import { ReviewNotesPill } from "../review/ReviewNotesPill.js";
 import type { ReviewFocus } from "../review/ReviewPane.js";
 import type { SentNotice } from "../review/SendToAgentButton.js";
-import { recordShippedPullRequest } from "../review/shippedPullRequests.js";
+import { recordShippedPullRequest, shippedPullRequestOf } from "../review/shippedPullRequests.js";
 import { getBridge, type ZliBridge } from "../runtime/bridge.js";
 import { makeCommandId } from "../runtime/commandId.js";
 import { RuntimeProvider, useRuntime, useShellProjection } from "../runtime/RuntimeProvider.js";
@@ -132,14 +132,12 @@ import {
 } from "../settings/appSettings.js";
 import { ExpiredSignInNotice } from "../settings/ExpiredSignInNotice.js";
 import type { IntegrationsView } from "../settings/IntegrationsSection.js";
-
 import { onSettingsRequest } from "../settings/openSettings.js";
 import type { SettingsSection } from "../settings/SettingsDialog.js";
-
 import { useAgentReach } from "../setup/agentReach.js";
 import { AGENTS_NOT_TRUSTED, useAgentTrust } from "../setup/agentTrust.js";
-
 import { nextSetupApproval, setupDeferKey } from "../setup/setup.js";
+import { chatPullRequest } from "../sidebar/chatPullRequest.js";
 import { chatAfterDelete } from "../sidebar/nextChat.js";
 import { isBuddySession, type ProjectAgentActions, Sidebar, type WorktreeAction } from "../sidebar/Sidebar.js";
 import { SidebarResizer, useSidebarWidth } from "../sidebar/SidebarResizer.js";
@@ -439,7 +437,9 @@ function WorkspaceApp() {
       if (!worktree || isCheckoutWorktree(worktree, project)) continue;
       const pullRequest = pullRequests.get(session.worktreeId)?.status?.pullRequest;
       if (pullRequest?.state !== "MERGED" && pullRequest?.state !== "CLOSED") continue;
-      recordShippedPullRequest(session.sessionId, pullRequest);
+      // Only the chat's own: not one that closed before it started, nor another chat's in the same folder.
+      const own = chatPullRequest(session, pullRequest, shippedPullRequestOf(session.sessionId));
+      if (own?.number === pullRequest.number) recordShippedPullRequest(session.sessionId, pullRequest);
     }
   }, [projection, sessions, pullRequests]);
   const buddyChatNames = useMemo(
