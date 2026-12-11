@@ -645,15 +645,15 @@ span.room-person-chip { color: var(--zli-muted); }
 .plan-step { display: flex; align-items: flex-start; gap: 10px; padding: 3px 0; color: var(--zli-muted); font-size: var(--zli-text-sm); line-height: 20px; }
 .plan-step-mark { display: inline-grid; width: 14px; height: 14px; flex: 0 0 auto; margin-top: 3px; place-items: center; border: 1.5px solid var(--zli-border-strong); border-radius: 50%; }
 .plan-step.is-in_progress { color: var(--zli-text); }
-.plan-step.is-in_progress .plan-step-mark { border-color: color-mix(in srgb, var(--zli-accent) 30%, transparent); border-top-color: var(--zli-accent); animation: plan-turn .9s linear infinite; }
-@keyframes plan-turn { to { transform: rotate(360deg); } }
+/* The step in hand: a plain red dot, still rather than turning, so a long plan costs no repaints. */
+.plan-step.is-in_progress .plan-step-mark { border-color: var(--zli-red); background: var(--zli-red); box-shadow: none; }
 .plan-step.is-completed .plan-step-mark { border: 0; color: var(--zli-green); }
 .plan-step.is-completed .plan-step-text { color: var(--zli-dim); }
-/* The ring only turns while the agent is on that step, and stops with the turn. */
-.plan-card.is-done .plan-step-mark { animation: none; }
+/* The dot is red only while the agent is on that step; once the turn ends, it goes back to an empty ring. */
+.plan-card.is-done .plan-step.is-in_progress .plan-step-mark { border-color: var(--zli-border-strong); background: none; }
 
 @media (prefers-reduced-motion: reduce) {
-  .composer-tray > *, .plan-step.is-in_progress .plan-step-mark { animation: none; }
+  .composer-tray > * { animation: none; }
 }
 
 /* While the tray holds something, the invitation above it steps back; Bring in stays. */
@@ -1023,7 +1023,6 @@ button.thought-row:hover .thought-label { color: var(--zli-muted); }
 .chat-dock { position: absolute; right: 0; bottom: 0; left: 0; z-index: 3; padding-top: var(--zli-space-3); background: linear-gradient(to top, var(--zli-surface) 0, var(--zli-surface) 116px, color-mix(in srgb, var(--zli-surface) 0%, transparent) 156px); pointer-events: none; }
 .chat-dock > * { pointer-events: auto; }
 .chat-dock::before { display: none; }
-.chat-dock .composer { background: color-mix(in srgb, color-mix(in srgb, var(--zli-raised) 45%, var(--zli-surface)) 72%, transparent); -webkit-backdrop-filter: blur(16px) saturate(1.2); backdrop-filter: blur(16px) saturate(1.2); }
 .chat-dock .chat-slot-item { border-radius: var(--zli-radius-lg); background: var(--zli-surface); }
 .turn-rail { top: calc((100% - var(--dock-h, 0px)) / 2); }
 
@@ -1044,7 +1043,6 @@ button.thought-row:hover .thought-label { color: var(--zli-muted); }
 .composer, .composer:focus-within { border: 0; border-radius: 20px; background: var(--zli-raised); box-shadow: var(--zli-highlight), 0 0 0 1px var(--zli-border-strong), var(--zli-shadow-lift); }
 .composer:hover { box-shadow: var(--zli-highlight), 0 0 0 1px var(--zli-border-hover), var(--zli-shadow-lift); }
 .composer:focus-within { box-shadow: var(--zli-highlight), 0 0 0 1px color-mix(in srgb, var(--zli-text) 24%, transparent), var(--zli-shadow-lift); }
-.chat-dock .composer { background: color-mix(in srgb, var(--zli-raised) 88%, transparent); }
 .composer-shell.is-working .composer { box-shadow: var(--zli-highlight), 0 0 0 1px color-mix(in srgb, var(--zli-accent) 32%, var(--zli-border-strong)), var(--zli-shadow-lift); }
 .composer.is-dragging { box-shadow: var(--zli-highlight), 0 0 0 1px var(--zli-accent-line), var(--zli-shadow-lift); }
 .composer-drop { inset: 5px; border-radius: 15px; }
@@ -1156,11 +1154,10 @@ button.chat-context-tag:hover, button.chat-context-tag[aria-expanded="true"] { b
 .run-card-agent { flex: 0 0 auto; color: var(--zli-text); font-weight: 500; }
 .run-card-task { min-width: 0; overflow: hidden; color: var(--zli-muted); text-overflow: ellipsis; white-space: nowrap; }
 .run-card-pill { margin-left: auto; }
-/* A thin line along the header's foot fills with the plan; with no plan it sweeps to say "still going". */
+/* A thin line along the header's foot fills with the plan; with no plan it runs full length in a faint orange to say "still going". */
 .run-card-line { position: absolute; right: 10px; bottom: 0; left: 10px; height: 1.5px; overflow: hidden; border-radius: 2px; background: var(--zli-tick-off); }
 .run-card-line > i { display: block; width: 0; height: 100%; background: var(--zli-working); transition: width var(--zli-duration-base) var(--zli-ease); }
-.run-card-line.is-unknown > i { width: 30%; animation: run-card-sweep 1.6s var(--zli-ease) infinite; }
-@keyframes run-card-sweep { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
+.run-card-line.is-unknown > i { width: 100%; opacity: .45; }
 .run-card-block { padding: 6px 4px; }
 .zli-well > .run-card-head + .zli-block { margin-top: 0; }
 .run-card-foot { display: flex; align-items: center; gap: 12px; padding: 8px 10px 5px; color: var(--zli-muted); font-family: var(--zli-mono); font-size: 11px; font-variant-numeric: tabular-nums; }
@@ -1172,8 +1169,8 @@ button.chat-context-tag:hover, button.chat-context-tag[aria-expanded="true"] { b
 .step-mark.is-completed { background: var(--zli-green); }
 .step-mark.is-failed { background: var(--zli-red); }
 .step-mark.is-denied { box-shadow: inset 0 0 0 1.5px var(--zli-border-strong); }
-.step-mark.is-running { border: 1.5px solid var(--zli-working); border-right-color: transparent; animation: step-mark-turn .9s linear infinite; }
-@keyframes step-mark-turn { to { transform: rotate(1turn); } }
+/* Running: a plain red dot, still, so a long run costs no repaints. */
+.step-mark.is-running { background: var(--zli-red); }
 .run-card .step-verb, .run-card .step-title { color: var(--zli-text); }
 .run-card .step-muted { color: var(--zli-dim); }
 .run-card .step-title.is-mono { font-size: 12px; }
@@ -1259,7 +1256,7 @@ button.chat-context-tag:hover, button.chat-context-tag[aria-expanded="true"] { b
 .plan-step-mark { width: 15px; height: 15px; margin-top: 2.5px; }
 .plan-step.is-completed .plan-step-mark { background: var(--zli-green); color: var(--zli-card); }
 .plan-step.is-completed .plan-step-mark > svg { width: 9px; height: 9px; }
-.plan-step.is-in_progress .plan-step-mark { border-color: var(--zli-working); border-right-color: transparent; }
+.plan-step.is-in_progress .plan-step-mark { border-color: var(--zli-red); background: var(--zli-red); }
 .plan-card.is-done .plan-card-steps { opacity: .8; }
 
 /* ---------- The message box ----------
@@ -1317,7 +1314,6 @@ button.chat-context-tag:hover, button.chat-context-tag[aria-expanded="true"] { b
 .capture-source:hover:not(:disabled) { box-shadow: 0 0 0 1px var(--zli-border-strong); }
 
 @media (prefers-reduced-motion: reduce) {
-  .step-mark.is-running, .run-card-line.is-unknown > i { animation: none; }
   .run-card-line > i { transition: none; }
 }
 /* Narrow tiles keep their tighter spacing. */
