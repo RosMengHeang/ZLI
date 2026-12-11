@@ -366,6 +366,12 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
    * directly from the chats' steps and a port check; nothing is recorded.
    */
   z.object({ type: z.literal("devserver.agentServers"), threadIds: z.array(ThreadId).min(1).max(20) }),
+  /** Ends a command the chat's agent left running in the background, with every process it started. */
+  z.object({
+    type: z.literal("devserver.stopBackground"),
+    threadId: ThreadId,
+    activityId: z.string().min(1).max(200),
+  }),
   ThreadAttachmentReadCommand,
   ...FileCommand.options,
   ...PullRequestCommand.options,

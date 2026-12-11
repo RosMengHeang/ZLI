@@ -121,5 +121,25 @@ export const AgentServer = z.object({
 });
 export type AgentServer = z.infer<typeof AgentServer>;
 
-export const AgentServersResult = z.object({ servers: z.array(AgentServer).max(MAX_AGENT_SERVERS) });
+/** Most background commands one lookup reports. */
+export const MAX_BACKGROUND_COMMANDS = 8;
+
+/**
+ * A command a chat's agent left running in the background, whose process is still alive under ZLI. ZLI found
+ * the process itself, so it can stop it.
+ */
+export const BackgroundCommand = z.object({
+  threadId: ThreadId,
+  activityId: z.string().min(1).max(200),
+  command: z.string().min(1).max(2_000),
+  /** The step's title, such as "Start the desktop app". */
+  title: z.string().min(1).max(500),
+});
+export type BackgroundCommand = z.infer<typeof BackgroundCommand>;
+
+export const AgentServersResult = z.object({
+  servers: z.array(AgentServer).max(MAX_AGENT_SERVERS),
+  /** Absent from a runtime that does not look for background commands. */
+  background: z.array(BackgroundCommand).max(MAX_BACKGROUND_COMMANDS).optional(),
+});
 export type AgentServersResult = z.infer<typeof AgentServersResult>;
