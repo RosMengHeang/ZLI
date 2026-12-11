@@ -288,6 +288,16 @@ export const AGENT_MCP_TOOLS: readonly McpTool[] = [
         description:
           "The model it runs, by id or name. Pick one per worker to match the task. Left out, an agent of the same kind as you runs your model. A name the agent does not offer returns the list to pick from.",
       },
+      reasoning: {
+        type: "string",
+        description:
+          "Reasoning effort level for the initial turn (e.g. low, medium, high, xhigh). Left out, uses the agent's default.",
+      },
+      account: {
+        type: "string",
+        description:
+          'Which saved account to run under, by name (label) or id, or "usual" for the default login. Supports partial label matches when unambiguous; otherwise returns the saved accounts for that agent.',
+      },
       name: {
         type: "string",
         description:

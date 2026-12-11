@@ -1,6 +1,7 @@
 import type { ThreadActivityProjection, ThreadTurnProjection } from "@zli-v2/contracts";
 
 import type { TimelineItem } from "../sessions/sessions.js";
+import { isAgentHandoffMessage } from "./agentHandoff.js";
 import { splitAttachedContext } from "./attachedContext.js";
 import { splitAttachedFiles } from "./attachedFiles.js";
 import { durationLabel, stepDuration } from "./Thought.js";
@@ -39,7 +40,7 @@ export function groupTurns(timeline: readonly TimelineItem[], latestDone = false
   const starts: number[] = [];
   timeline.forEach((item, index) => {
     if (index === 0 || isUser(item)) starts.push(index);
-    if (item.kind === "message" && item.message.role === "user") {
+    if (item.kind === "message" && item.message.role === "user" && !isAgentHandoffMessage(item.message)) {
       const text = splitAttachedContext(splitAttachedFiles(item.message.text).text).body.trim();
       if (text) prompts.push({ id: item.message.messageId, text });
     }

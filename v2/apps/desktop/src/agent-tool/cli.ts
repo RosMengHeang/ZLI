@@ -18,6 +18,8 @@ Usage:
       --same-worktree              Work in this worktree instead of a new one.
       --branch <name>              Branch name for the new worktree.
       --model <id>                 Model to use.
+      --reasoning <level>          Reasoning effort level (e.g. low, medium, high).
+      --account <name|id|usual>    Saved account to run under, or "usual" for default login.
       --as <you>                   Your own name or id, when agents share your worktree.
   zli connect <service> [reason]   Ask the person to connect a service such as github or linear.
 <agent> is a name or id from zli agents. An agent in another project can be named
@@ -43,7 +45,18 @@ export type ZliCommand =
 
 export class ZliUsageError extends Error {}
 
-const VALUE_FLAGS = new Set(["cwd", "worktree", "limit", "branch", "model", "name", "project", "as"]);
+const VALUE_FLAGS = new Set([
+  "cwd",
+  "worktree",
+  "limit",
+  "branch",
+  "model",
+  "reasoning",
+  "account",
+  "name",
+  "project",
+  "as",
+]);
 const BOOLEAN_FLAGS = new Set(["terminal", "same-worktree", "all-projects", "help"]);
 
 export function parseZliArgs(argv: readonly string[]): ZliCommand {
@@ -116,6 +129,8 @@ export function parseZliArgs(argv: readonly string[]): ZliCommand {
       if (flags.has("same-worktree")) input.worktree = "same";
       if (text("branch") !== undefined) input.branch = text("branch");
       if (text("model") !== undefined) input.model = text("model");
+      if (text("reasoning") !== undefined) input.reasoning = text("reasoning");
+      if (text("account") !== undefined) input.account = text("account");
       if (text("name") !== undefined) input.name = text("name");
       if (text("as") !== undefined) input.as = text("as");
       return { kind: "call", action: "agentstart", input };

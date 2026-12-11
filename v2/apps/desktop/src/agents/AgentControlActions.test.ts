@@ -1153,4 +1153,96 @@ describe("sub-agents", () => {
       h.dispatch("agentstart", { cwd: "/work/app", provider: "codex", prompt: "x", branch: "docs" }),
     ).rejects.toThrow("app is a folder without Git, so it has no worktrees or branches.");
   });
+
+  it("resolves a saved account by label or id for start_agent, supports usual, and rejects unknown names", async () => {
+    const accounts = [
+      { id: "acct-work", provider: "codex", label: "Work Pro", kind: "sign-in" },
+      { id: "acct-claude", provider: "claude-code", label: "Team Claude", kind: "api-key" },
+    ];
+    const h = harness({
+      results: { "accounts.list": { accounts } },
+      onCommand: (command, current) => {
+        if (command.type === "thread.start") {
+          h.update({
+            ...current,
+            threads: [
+              ...current.threads,
+              {
+                threadId: command.threadId as RuntimeProjection["threads"][number]["threadId"],
+                worktreeId: command.worktreeId as RuntimeProjection["worktrees"][number]["worktreeId"],
+                provider: command.provider as "codex",
+                status: "idle",
+                capabilities: {},
+                ...(command.accountId ? { accountId: command.accountId as string } : {}),
+                createdAt: "2026-04-01T10:00:00.000Z",
+                updatedAt: "2026-04-01T10:00:00.000Z",
+              },
+            ],
+          });
+        }
+        if (command.type === "terminal.create") {
+          h.update({
+            ...current,
+            terminals: [
+              ...current.terminals,
+              {
+                terminalId: command.terminalId as RuntimeProjection["terminals"][number]["terminalId"],
+                worktreeId: command.worktreeId as RuntimeProjection["worktrees"][number]["worktreeId"],
+                title: "Codex",
+                status: "running",
+                lastSequence: 0,
+                kind: "agent",
+              },
+            ],
+          });
+        }
+      },
+    });
+
+    await h.dispatch("agentstart", {
+      cwd: "/work/app",
+      provider: "codex",
+      prompt: "Run checks",
+      worktree: "same",
+      account: "work",
+      reasoning: "medium",
+    });
+    expect(h.sent.find((command) => command.type === "thread.start")).toMatchObject({ accountId: "acct-work" });
+    expect(h.sent.find((command) => command.type === "thread.send")).toMatchObject({ reasoningEffort: "medium" });
+
+    await h.dispatch("agentstart", {
+      cwd: "/work/app",
+      provider: "codex",
+      prompt: "Run CLI",
+      mode: "terminal",
+      worktree: "same",
+      account: "acct-work",
+    });
+    expect(h.sent.find((command) => command.type === "terminal.create")).toMatchObject({
+      agent: { provider: "codex", accountId: "acct-work" },
+    });
+
+    const beforeUsual = h.sent.length;
+    await h.dispatch("agentstart", {
+      cwd: "/work/app",
+      provider: "codex",
+      prompt: "Use default login",
+      worktree: "same",
+      account: "usual",
+    });
+    const usualCommands = h.sent.slice(beforeUsual);
+    expect(usualCommands.some((command) => command.type === "accounts.list")).toBe(false);
+    expect(usualCommands.find((command) => command.type === "thread.start")).toMatchObject({ accountId: "usual" });
+
+    const beforeBad = h.sent.length;
+    await expect(
+      h.dispatch("agentstart", {
+        cwd: "/work/app",
+        provider: "codex",
+        prompt: "Fail fast",
+        account: "Personal",
+      }),
+    ).rejects.toThrow('No Codex account named "Personal". Available accounts: Work Pro');
+    expect(h.sent.slice(beforeBad).some((command) => command.type === "worktree.create")).toBe(false);
+  });
 });

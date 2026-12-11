@@ -1,12 +1,10 @@
 import {
   agentNameKey,
-  isListedThreadStatus,
   type PermissionMode,
   type RuntimeProjection,
   type ThreadActivityProjection,
   type ThreadAttachment,
   type ThreadCheckpoint,
-  type ThreadId,
   type ThreadMessageProjection,
   type ThreadProjection,
   type ThreadQueuedMessage,
@@ -23,11 +21,10 @@ import {
   useRef,
   useState,
 } from "react";
-
-import { useAccounts } from "../accounts/accounts.js";
+import { useAccounts, useSavedAccounts } from "../accounts/accounts.js";
 import { agentUsable, chatAgentStatus } from "../agent/agentStatus.js";
 import { pickableDiscoveries, useOffList } from "../agent/agentsOff.js";
-import { isSelectableProvider, listedDiscoveries, providerDisplayName } from "../agent/providers.js";
+import { listedDiscoveries, providerDisplayName } from "../agent/providers.js";
 import { type FileLinks, useFileIndexContext, useFileLinks } from "../files/FileIndex.js";
 import { useKnownPlanLimits } from "../limits/limits.js";
 import { makeCommandId } from "../runtime/commandId.js";
@@ -40,26 +37,17 @@ import { buildTimeline, conversationThreads, type TimelineItem } from "../sessio
 import { useAppSettings } from "../settings/appSettings.js";
 import { useShortcut } from "../shell/keybindings.js";
 import { sessionTokens } from "../shell/overview.js";
-import { BuddyAvatar } from "../teammates/BuddyAvatar.js";
-import { type Buddy, buddyName } from "../teammates/buddies.js";
+import type { Buddy } from "../teammates/buddies.js";
 import { useChatBuddy } from "../teammates/chatBuddies.js";
-import {
-  buddyGuests,
-  defaultBuddy,
-  freeAgentName,
-  freeBuddy,
-  leadingMentions,
-  roomBuddies,
-  teammateNamed,
-} from "../teammates/teammates.js";
+import { buddyGuests, defaultBuddy, leadingMentions, roomBuddies, teammateNamed } from "../teammates/teammates.js";
 import { Button, IconButton } from "../ui/Button.js";
 import { Collapse } from "../ui/Collapse.js";
 import { Icon } from "../ui/Icon.js";
-import { Menu, type MenuItem, type MenuRequest } from "../ui/Menu.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
 import { latestContext } from "../usage/usage.js";
 import { discoverProviders } from "../welcome/welcomeClient.js";
 import { AgentUnavailableNotice } from "./AgentUnavailableNotice.js";
+import { type AgentHandoff, AgentHandoffRow, isAgentHandoffMessage, parseAgentHandoff } from "./agentHandoff.js";
 import { accountChoices, accountPlan, otherAgents } from "./agentModels.js";
 import { splitAttachedContext } from "./attachedContext.js";
 import { fileName, splitAttachedFiles } from "./attachedFiles.js";
@@ -103,11 +91,10 @@ import {
 } from "./compaction.js";
 import type { ComposerCommand, MentionOption } from "./composerTriggers.js";
 import { DockSlot, firstDockItem } from "./DockSlot.js";
-import { type GuestCardAction, GuestWorkCard } from "./GuestWorkCard.js";
-import { type GuestMode, guestBranchName, guestModeHint, guestModeOf } from "./guestWork.js";
+import { type GuestMode, guestModeOf } from "./guestWork.js";
 import { liveStepLabel } from "./liveStatus.js";
 import { type PendingRequest, RequestPager } from "./RequestCard.js";
-import { RoomBar, RoomLive, type RoomPerson, RoomSpeaker } from "./RoomParts.js";
+import { type RoomPerson, RoomSpeaker } from "./RoomParts.js";
 import { fastFor, reasoningLevels, startingReasoningLevel } from "./reasoning.js";
 import { loadReplaced, type ReplacedRange, replacedIndexes, replaceNote, saveReplaced } from "./replaced.js";
 import { mergeRoomTimeline, missedBy, roomBrief, roomGuests, roomHelpers, runningStep } from "./room.js";
@@ -115,6 +102,7 @@ import { ShownVisual } from "./ShownVisual.js";
 import { onSideQuestionRequest, SideChat, sideQuestionContext, sideQuestionUpdate } from "./SideChat.js";
 import { type Source, turnSources } from "./Sources.js";
 import { ErrorText } from "./StackTrace.js";
+import { buildSubAgents, type SubAgentItem, SubAgentsCard, SubAgentsTray } from "./SubAgents.js";
 import { isSideChat } from "./sideChats.js";
 import { isSwitchNotice, switchNotice } from "./switchNotice.js";
 import { durationLabel } from "./Thought.js";
@@ -139,8 +127,8 @@ export function ChatView({
   onAddFolder,
   onOpenConnectors,
   onStartRuns,
-  onBringIn,
-  onDiscardGuest,
+  onBringIn: _onBringIn,
+  onDiscardGuest: _onDiscardGuest,
   onOpenAgent,
   onBranch,
   onNewChatWithPrompt,
@@ -921,224 +909,47 @@ export function ChatView({
     return starts;
   }, [timeline, guests.length]);
 
-  const projectAgentNames = () => {
-    const projectId = worktree?.projectId;
-    const inProject = (worktreeId: string) =>
-      projection.worktrees.find((entry) => entry.worktreeId === worktreeId)?.projectId === projectId;
-    return [
-      ...projection.threads
-        .filter((entry) => inProject(entry.worktreeId) && isListedThreadStatus(entry.status))
-        .map((entry) => entry.name),
-      ...projection.terminals.filter((entry) => entry.agent && inProject(entry.worktreeId)).map((entry) => entry.name),
-    ];
-  };
-  const [bringing, setBringing] = useState<string>();
   const [insertRequest, setInsertRequest] = useState<{
     text: string;
     nonce: number;
     replace?: boolean;
     mention?: MentionOption;
   }>();
-  // Calling someone puts a removable chip for them at the start of the message box.
-  const callOut = (person: { name: string; buddy: Buddy; provider: string; detail?: string }) =>
-    setInsertRequest({
-      text: "",
-      nonce: Date.now(),
-      mention: { name: person.name, buddy: person.buddy, provider: person.provider, detail: person.detail ?? "" },
-    });
-  const bringIn = async (
-    request: GuestRequest,
-    announce: boolean,
-    buddy?: Buddy,
-  ): Promise<{ threadId: string; name: string } | undefined> => {
-    if (!onBringIn) return undefined;
-    setError(undefined);
-    const name = freeAgentName(request.name, projectAgentNames());
-    setBringing(name);
-    const result = await onBringIn({ ...request, name });
-    setBringing(undefined);
-    if ("error" in result) {
-      setError(result.error);
-      return undefined;
-    }
-    if (announce)
-      callOut({
-        name,
-        buddy: buddy ?? defaultBuddy(request.provider),
-        provider: request.provider,
-        detail: `${providerDisplayName(request.provider, projection.providers)} · in this chat`,
-      });
-    return { threadId: result.threadId, name };
-  };
-  const nextBuddy = (provider: string): Buddy => freeBuddy(provider, buddies.values());
-  const presentNames = new Set(
-    people.filter((person) => person.role !== "host").map((person) => agentNameKey(person.name)),
-  );
-  // Bring in opens from the + menu of the message box, or the Bring in button by the chips, anchored to it.
-  const [bringMenu, setBringMenu] = useState<MenuRequest>();
-  const [bringMode, setBringMode] = useState<GuestMode>("ask");
-  // Working on a copy needs Git and a branch to copy.
-  const canWork = gitProject && worktree !== undefined && worktree.branch !== "HEAD";
-  const takenBranches = () => projection.worktrees.map((entry) => entry.branch);
-  const bringInItems =
-    onBringIn && canSend && worktree
-      ? (mode: GuestMode, reopen: (mode: GuestMode) => void): MenuItem[] => {
-          const items: MenuItem[] = [];
-          // The mode comes first: picking one shows the same agents again, set to join that way.
-          items.push(
-            {
-              id: "mode-ask",
-              label: "Ask, read only",
-              icon: "message",
-              checked: mode === "ask",
-              title: guestModeHint.ask,
-              run: () => reopen("ask"),
-            },
-            ...(canWork
-              ? [
-                  {
-                    id: "mode-work",
-                    label: "Work on a copy",
-                    icon: "branch" as const,
-                    checked: mode === "work",
-                    title: guestModeHint.work,
-                    run: () => reopen("work"),
-                  },
-                ]
-              : []),
-            { separator: true },
-          );
-          const joins = (name: string, agent: string) =>
-            mode === "work"
-              ? `Works on ${guestBranchName(worktree.branch, name, takenBranches())}, on ${agent}`
-              : `Joins to answer, read only, on ${agent}`;
-          const saved = teammates.filter((teammate) => !presentNames.has(agentNameKey(teammate.name)));
-          if (saved.length > 0) {
-            items.push({ heading: "Your buddies" });
-            for (const teammate of saved) {
-              items.push({
-                id: `teammate-${teammate.id}`,
-                label: teammate.name,
-                media: <BuddyAvatar buddy={teammate.buddy} provider={teammate.provider} size={20} />,
-                title: joins(
-                  teammate.name,
-                  `${providerDisplayName(teammate.provider, projection.providers)}${teammate.model ? `, ${teammate.model}` : ""}`,
-                ),
-                run: () =>
-                  void bringIn(
-                    {
-                      provider: teammate.provider,
-                      name: teammate.name,
-                      mode,
-                      ...(teammate.model ? { model: teammate.model } : {}),
-                      ...(teammate.permissionMode ? { permissionMode: teammate.permissionMode } : {}),
-                    },
-                    true,
-                    teammate.buddy,
-                  ),
-              });
-            }
-          }
-          const agents = listedDiscoveries(pickable).filter(
-            (entry) => entry.status === "found" && isSelectableProvider(entry.provider),
-          );
-          if (agents.length > 0) {
-            items.push({ heading: saved.length > 0 ? "Or any agent" : "Any agent" });
-            for (const entry of agents) {
-              const buddy = nextBuddy(entry.provider);
-              items.push({
-                id: `agent-${entry.provider}`,
-                label: entry.displayName,
-                media: <BuddyAvatar buddy={buddy} provider={entry.provider} size={20} />,
-                title: `${buddyName(buddy)}. ${joins(buddyName(buddy), entry.displayName)}`,
-                run: () => void bringIn({ provider: entry.provider, name: buddyName(buddy), mode }, true, buddy),
-              });
-            }
-          }
-          return items;
-        }
-      : undefined;
-  // Agents working on their own copy, each with the card that shows its changes.
+  // Agents working on their own copy, if any exist from earlier sessions.
   const guestCopies = guests.flatMap((guest) => {
     if (guestModeOf(guest, thread.worktreeId) !== "work") return [];
     const copy = projection.worktrees.find((entry) => entry.worktreeId === guest.worktreeId);
     return copy && copy.status !== "cancelled" ? [{ guest, worktree: copy }] : [];
   });
-  // The chip's menu works through the card, so a merge or discard reads the same from either place.
-  const [cardAsk, setCardAsk] = useState<{ threadId: string; action: GuestCardAction; nonce: number }>();
-  const askCard = (threadId: string, action: GuestCardAction) => setCardAsk({ threadId, action, nonce: Date.now() });
-  const openBringMenu = (anchor: HTMLElement | undefined, mode: GuestMode = bringMode) => {
-    if (!bringInItems) return;
-    const rect = anchor?.getBoundingClientRect();
-    setBringMode(mode);
-    setBringMenu({
-      x: rect?.left ?? 0,
-      y: (rect?.bottom ?? 0) + 4,
-      align: "start",
-      anchor,
-      label: "Ask an agent",
-      items: bringInItems(mode, (next) => openBringMenu(anchor, next)),
-    });
-  };
-  const personItems = (person: RoomPerson): MenuItem[] => {
-    const items: MenuItem[] = [];
-    if (!person.terminal) {
-      items.push({
-        id: "call",
-        label: `Message ${person.name}`,
-        icon: "message",
-        run: () => callOut({ ...person, detail: `${person.agent} · in this chat` }),
-      });
-    }
-    const copy = person.mode === "work" ? guestCopies.find((entry) => entry.guest.threadId === person.id) : undefined;
-    if (copy) {
-      items.push({
-        id: "changes",
-        label: `Show ${person.name}'s changes`,
-        icon: "diff",
-        run: () => askCard(copy.guest.threadId, "show"),
-      });
-      if (copy.guest.status !== "working") {
-        items.push({
-          id: "merge",
-          label: "Merge into my branch",
-          icon: "merge",
-          run: () => askCard(copy.guest.threadId, "merge"),
-        });
-      }
-      if (onDiscardGuest) {
-        items.push({
-          id: "discard",
-          label: `Discard ${person.name}'s copy`,
-          icon: "trash",
-          tone: "danger",
-          run: () => askCard(copy.guest.threadId, "discard"),
-        });
+  const savedAccounts = useSavedAccounts();
+  const accountLabels = useMemo(
+    () => new Map(savedAccounts.map((account) => [account.id, account.label])),
+    [savedAccounts],
+  );
+  const subAgentSeen = useRef(new Map<string, number>());
+  const subAgents = useMemo(
+    () =>
+      buildSubAgents({
+        helpers,
+        activities: helperActivities,
+        providers: projection.providers,
+        worktrees: projection.worktrees,
+        hostWorktreeId: thread.worktreeId,
+        seenAt: subAgentSeen.current,
+        accountLabels,
+      }),
+    [helpers, helperActivities, projection.providers, projection.worktrees, thread.worktreeId, accountLabels],
+  );
+  const stopSubAgent = (item: SubAgentItem) =>
+    void run(
+      item.terminal ? { type: "terminal.stop", terminalId: item.id } : { type: "thread.stop", threadId: item.id },
+    );
+  const stopAllSubAgents = () => {
+    for (const item of subAgents) {
+      if (item.status === "waiting" || item.status === "working" || item.status === "starting") {
+        stopSubAgent(item);
       }
     }
-    if (onOpenAgent) {
-      items.push({
-        id: "open",
-        label: person.terminal ? `Open ${person.name}'s terminal` : `Open ${person.name}'s own chat`,
-        icon: "externalLink",
-        run: () => onOpenAgent(person.id),
-      });
-    }
-    if (person.status !== "stopped" && person.status !== "failed") {
-      items.push({
-        id: "stop",
-        label: `Stop ${person.name}`,
-        icon: "square",
-        tone: "danger",
-        run: () =>
-          void run(
-            person.terminal
-              ? { type: "terminal.stop", terminalId: person.id }
-              : { type: "thread.stop", threadId: person.id },
-          ),
-      });
-    }
-    return items;
   };
   const mentions = useMemo((): MentionOption[] => {
     const inChat = people
@@ -1408,10 +1219,8 @@ export function ChatView({
   useEffect(() => {
     setError(undefined);
   }, [pendingRequestKey]);
-  const busyPeople = people.filter(
-    (person) =>
-      person.role !== "host" &&
-      (person.status === "working" || person.status === "waiting" || person.status === "starting"),
+  const hasActiveSubAgents = subAgents.some(
+    (item) => item.status === "waiting" || item.status === "working" || item.status === "starting",
   );
 
   /* ---------- Plan, follow-ups, review, side questions ---------- */
@@ -1452,7 +1261,10 @@ export function ChatView({
     return -1;
   }, [timeline, guestIds]);
   const lastReply = lastReplyIndex >= 0 ? turns.replies.get(lastReplyIndex) : undefined;
-  const lastAsk = useMemo(() => messages.findLast((message) => message.role === "user")?.text ?? "", [messages]);
+  const lastAsk = useMemo(
+    () => messages.findLast((message) => message.role === "user" && !isAgentHandoffMessage(message))?.text ?? "",
+    [messages],
+  );
   const settled = !working && queued.length === 0 && canSend;
   const followUps = useMemo(() => (settled && lastReply ? followUpsIn(lastReply) : []), [settled, lastReply]);
   const findings = useMemo(
@@ -1748,7 +1560,8 @@ export function ChatView({
               message={item.message}
               index={index}
               links={fileLinks}
-              source={item.message.role === "agent" ? sourceLabel(projection, item.message.sourceThreadId) : ""}
+              handoff={parseAgentHandoff(item.message, projection)}
+              onOpenAgent={onOpenAgent}
               // A reply still being written has no Copy yet: it would copy half an answer.
               reply={working && index >= turns.latestStart ? undefined : turns.replies.get(index)}
               sources={item.message.turnId ? sourcesByTurn.get(item.message.turnId) : undefined}
@@ -1758,7 +1571,12 @@ export function ChatView({
                   : undefined
               }
               onEdit={
-                settled && item.message.threadId === thread.threadId && !replaced.has(index) ? editMessage : undefined
+                settled &&
+                item.message.threadId === thread.threadId &&
+                !replaced.has(index) &&
+                !isAgentHandoffMessage(item.message)
+                  ? editMessage
+                  : undefined
               }
               onBranch={onBranch && !working ? branchAt : undefined}
               onRegenerate={
@@ -1810,8 +1628,11 @@ export function ChatView({
         }
       : undefined;
   const traySections =
-    planTodos || trayAside || planApproval ? (
+    planTodos || trayAside || planApproval || hasActiveSubAgents ? (
       <>
+        {hasActiveSubAgents ? (
+          <SubAgentsTray items={subAgents} onOpen={onOpenAgent} onStop={stopSubAgent} onStopAll={stopAllSubAgents} />
+        ) : null}
         {planTodos || planApproval ? (
           <PlanCard
             todos={planTodos ?? []}
@@ -1879,21 +1700,7 @@ export function ChatView({
                   onOpenFile={fileLinks ? openFile : undefined}
                 />
               ) : null}
-              {worktree
-                ? guestCopies.map((copy) => (
-                    <GuestWorkCard
-                      key={copy.guest.threadId}
-                      name={nameOfThread(copy.guest)}
-                      hostBranch={worktree.branch}
-                      worktree={copy.worktree}
-                      review={projection.reviews?.find((entry) => entry.worktreeId === copy.worktree.worktreeId)}
-                      working={copy.guest.status === "working" || copy.guest.status === "starting"}
-                      onOpenChanges={() => onOpenDiff()}
-                      onDiscard={onDiscardGuest ? () => onDiscardGuest(copy.guest.threadId) : undefined}
-                      ask={cardAsk?.threadId === copy.guest.threadId ? cardAsk : undefined}
-                    />
-                  ))
-                : null}
+
               {cutOff ? (
                 <ContinueRow
                   onContinue={() => {
@@ -1911,7 +1718,8 @@ export function ChatView({
                   message={message}
                   index={timeline.length + index}
                   links={fileLinks}
-                  source=""
+                  handoff={parseAgentHandoff(message, projection)}
+                  onOpenAgent={onOpenAgent}
                 />
               ))}
               {earlyMessages.length > 0 ? (
@@ -1923,13 +1731,9 @@ export function ChatView({
                   since={turnStartedAt}
                 />
               ) : null}
-              {busyPeople.map((person) => (
-                <RoomLive
-                  key={person.id}
-                  person={person}
-                  onOpen={person.role === "helper" && onOpenAgent ? () => onOpenAgent(person.id) : undefined}
-                />
-              ))}
+              {subAgents.length > 0 ? (
+                <SubAgentsCard items={subAgents} onOpen={onOpenAgent} onStop={stopSubAgent} />
+              ) : null}
             </div>
           </div>
           <TurnRail prompts={turns.prompts} logRef={logRef} />
@@ -2107,23 +1911,8 @@ export function ChatView({
             </div>
           ) : (
             <CompactActionContext.Provider value={compactAction}>
-              {bringMenu ? <Menu request={bringMenu} onClose={() => setBringMenu(undefined)} /> : null}
               <Composer
                 peopleItems={[
-                  ...(bringInItems
-                    ? [
-                        {
-                          id: "bring-in",
-                          label: "Ask an agent",
-                          icon: "users" as const,
-                          title: "Bring an agent into this chat to answer, or to work on a copy",
-                          run: () =>
-                            openBringMenu(
-                              document.activeElement instanceof HTMLElement ? document.activeElement : undefined,
-                            ),
-                        },
-                      ]
-                    : []),
                   ...(onAskAside && !aside
                     ? [
                         {
@@ -2147,19 +1936,11 @@ export function ChatView({
                 tray={pendingRequests.length > 0 || connectorActivity?.connector ? trayAside : traySections}
                 meter={context ? <ContextMeter context={context} session={sessionUsage} /> : undefined}
                 chips={
-                  <>
-                    <RoomBar
-                      people={people}
-                      onBringIn={bringInItems ? (anchor) => openBringMenu(anchor) : undefined}
-                      bringing={bringing}
-                      personItems={personItems}
-                    />
-                    <PullRequestStrip
-                      worktreeId={worktree?.worktreeId}
-                      displayName={displayName}
-                      onAsk={canSend ? (text) => void send(text, []) : undefined}
-                    />
-                  </>
+                  <PullRequestStrip
+                    worktreeId={worktree?.worktreeId}
+                    displayName={displayName}
+                    onAsk={canSend ? (text) => void send(text, []) : undefined}
+                  />
                 }
                 workspace={
                   worktree ? (
@@ -2466,7 +2247,8 @@ const ChatMessage = memo(function ChatMessage({
   message,
   index,
   links,
-  source,
+  handoff,
+  onOpenAgent,
   reply,
   sources,
   workedFor,
@@ -2478,7 +2260,8 @@ const ChatMessage = memo(function ChatMessage({
   /** Position in the timeline, which places the message among the saved turns. */
   index: number;
   links: FileLinks | undefined;
-  source: string;
+  handoff?: AgentHandoff | undefined;
+  onOpenAgent?: ((id: string) => void) | undefined;
   /** The turn's whole reply, on its last part only, which offers to copy it. */
   reply?: string | undefined;
   /** Pages the turn's web steps read; links to them read as citations, and the last part lists them. */
@@ -2492,19 +2275,11 @@ const ChatMessage = memo(function ChatMessage({
   /** Sends the person's last message again, on the last reply. */
   onRegenerate?: (() => void) | undefined;
 }) {
+  if (handoff) {
+    return <AgentHandoffRow handoff={handoff} links={links} onOpen={onOpenAgent} />;
+  }
   if (message.role === "user") {
     return <UserMessage message={message} links={links} onEdit={onEdit} />;
-  }
-  if (message.role === "agent") {
-    return (
-      <article className="chat-message chat-message-peer" data-trust="untrusted">
-        <span className="chat-message-label">
-          <Icon name="message" size={12} />
-          {source}
-        </span>
-        <p>{message.text}</p>
-      </article>
-    );
   }
   if (message.role === "system") return <p className="chat-system">{message.text}</p>;
   if (message.visual) return <ShownVisual message={message} visual={message.visual} />;
@@ -2520,12 +2295,6 @@ const ChatMessage = memo(function ChatMessage({
     />
   );
 });
-function sourceLabel(projection: RuntimeProjection, sourceThreadId: ThreadId | undefined): string {
-  const thread = projection.threads.find((candidate) => candidate.threadId === sourceThreadId);
-  const worktree = projection.worktrees.find((candidate) => candidate.worktreeId === thread?.worktreeId);
-  if (!worktree) return "From another agent";
-  return `From another agent, ${worktree.branch}`;
-}
 
 /**
  * A new chat opens straight onto the message box, like any chat app. The agent may still be starting; the

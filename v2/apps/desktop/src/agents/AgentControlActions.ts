@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import {
+  AccountListResult,
   AgentControlAction,
   AgentControlConnectInput,
   AgentControlListInput,
@@ -31,6 +32,7 @@ import {
   type RuntimeProjection,
   SERVICE_TOOL_ACTIONS,
   TerminalReadResult,
+  USUAL_LOGIN_ACCOUNT_ID,
   type WorktreeProjection,
 } from "@zli-v2/contracts";
 
@@ -653,8 +655,46 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
         ? "Other agents share your worktree, so ZLI could not tell which one you are and did not record the new agent as your sub-agent. Pass as with your own name or id to link it."
         : undefined;
 
-    // Checked before a worktree is made, like the name, so a wrong model leaves nothing behind.
+    // Checked before a worktree is made, like the name, so a wrong model or account leaves nothing behind.
     const model = workerModel(state, input, parent);
+    let accountId: string | undefined;
+    if (input.account !== undefined) {
+      const requested = input.account.trim();
+      if (requested.toLowerCase() === USUAL_LOGIN_ACCOUNT_ID) {
+        accountId = USUAL_LOGIN_ACCOUNT_ID;
+      } else {
+        const { accounts, problem } = AccountListResult.parse(await run({ type: "accounts.list" }));
+        if (problem) throw new BrowserControlError(`ZLI could not read saved accounts: ${problem}`);
+        const forProvider = accounts.filter((account) => account.provider === input.provider);
+        const key = requested.toLowerCase();
+        let match = forProvider.find((account) => account.id === requested || account.label.toLowerCase() === key);
+        if (!match) {
+          const partials = forProvider.filter((account) => account.label.toLowerCase().includes(key));
+          const [only] = partials;
+          if (partials.length === 1 && only) {
+            match = only;
+          } else {
+            const name = providerName(state, input.provider);
+            if (forProvider.length === 0) {
+              throw new BrowserControlError(
+                `${name} has no saved accounts in ZLI. Leave out account or pass "${USUAL_LOGIN_ACCOUNT_ID}" to use the default login.`,
+              );
+            }
+            if (partials.length > 1) {
+              const labels = partials.map((account) => account.label).join(", ");
+              throw new BrowserControlError(
+                `Multiple ${name} accounts match "${requested}": ${labels}. Name one more specifically.`,
+              );
+            }
+            const labels = forProvider.map((account) => account.label).join(", ");
+            throw new BrowserControlError(
+              `No ${name} account named "${requested}". Available accounts: ${labels} (or "${USUAL_LOGIN_ACCOUNT_ID}" for the default login).`,
+            );
+          }
+        }
+        accountId = match.id;
+      }
+    }
 
     let target: WorktreeProjection;
     if (input.worktree === "same" || plainFolder) target = callerWorktree;
@@ -700,6 +740,7 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
         sessionId,
         permissionMode,
         ...(model ? { model } : {}),
+        ...(accountId ? { accountId } : {}),
         ...(input.name !== undefined ? { name: input.name } : {}),
         ...(parent ? { startedBy: parent.id } : {}),
         ...(occupied ? { shareWorktree: true } : {}),
@@ -727,6 +768,7 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
           provider: input.provider,
           permissionMode,
           ...(model ? { model } : {}),
+          ...(accountId ? { accountId } : {}),
         },
       });
       await waitFor((next) => {
@@ -755,8 +797,14 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
           input.prompt,
         ].join("\n")
       : input.prompt;
-    if (mode === "chat") await run({ type: "thread.send", threadId: agentId, text: task });
-    else await typeIntoTerminal(agentId, task);
+    if (mode === "chat") {
+      await run({
+        type: "thread.send",
+        threadId: agentId,
+        text: task,
+        ...(input.reasoning ? { reasoningEffort: input.reasoning } : {}),
+      });
+    } else await typeIntoTerminal(agentId, task);
     const started = projectAgents(projection(), project.projectId, callerWorktree.worktreeId).find(
       (agent) => agent.id === agentId,
     );

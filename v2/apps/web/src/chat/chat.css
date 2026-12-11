@@ -1088,6 +1088,147 @@ button.thought-row:hover .thought-label { color: var(--zli-muted); }
   .composer-below .composer-workspace-item.is-folder .composer-workspace-label { display: none; }
 }
 
+/* ---------- Sub-agents (inline chat card + collapsible composer tray) ---------- */
+.sub-agents-card {
+  display: flex; flex-direction: column; margin: var(--zli-space-2) 0;
+  border: 1px solid var(--zli-border); border-radius: var(--zli-radius-lg);
+  background: var(--zli-raised); overflow: hidden;
+}
+.sub-agents-head { display: flex; align-items: center; min-height: 36px; padding: 0 6px; }
+.sub-agents-toggle {
+  display: flex; min-width: 0; height: 28px; flex: 1; align-items: center; gap: var(--zli-space-2);
+  padding: 0 6px 0 8px; border: 0; border-radius: var(--zli-radius-sm);
+  background: transparent; color: inherit; cursor: default; font: inherit; text-align: left;
+  transition: background-color var(--zli-duration-fast) var(--zli-ease);
+}
+.sub-agents-toggle:hover { background: var(--zli-hover); }
+.sub-agents-toggle:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: -2px; }
+.sub-agents-title { flex: 0 0 auto; color: var(--zli-text); font-size: var(--zli-text-sm); font-weight: 500; }
+.sub-agents-pill {
+  flex: 0 0 auto; padding: 1px 7px; border: 1px solid var(--zli-border); border-radius: var(--zli-radius-pill);
+  background: var(--zli-well); color: var(--zli-muted); font-size: var(--zli-text-xs); font-variant-numeric: tabular-nums;
+}
+.sub-agents-spacer { flex: 1; min-width: 0; }
+.sub-agents-total { flex: 0 0 auto; color: var(--zli-dim); font-size: var(--zli-text-xs); font-variant-numeric: tabular-nums; }
+.sub-agents-chevron { flex: 0 0 auto; color: var(--zli-dim); transition: transform var(--zli-duration-fast) var(--zli-ease); }
+.sub-agents-toggle[aria-expanded="true"] .sub-agents-chevron { transform: rotate(180deg); }
+
+.sub-agents-filters {
+  display: flex; align-items: center; gap: 4px; padding: 0 12px 6px;
+  border-bottom: 1px solid color-mix(in srgb, var(--zli-border) 60%, transparent);
+}
+.sub-agents-filter {
+  height: 22px; padding: 0 8px; border: 1px solid transparent; border-radius: var(--zli-radius-pill);
+  background: transparent; color: var(--zli-dim); cursor: default; font: inherit; font-size: var(--zli-text-xs);
+  font-variant-numeric: tabular-nums;
+  transition: background-color var(--zli-duration-fast) var(--zli-ease), color var(--zli-duration-fast) var(--zli-ease);
+}
+.sub-agents-filter:hover { color: var(--zli-text); }
+.sub-agents-filter.is-on { border-color: var(--zli-border-strong); background: var(--zli-well); color: var(--zli-text); font-weight: 500; }
+.sub-agents-filter:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: 1px; }
+
+.sub-agents-list {
+  display: flex; flex-direction: column; max-height: 184px; margin: 0; padding: 2px 6px 6px;
+  overflow-y: auto; overscroll-behavior: contain; list-style: none; scrollbar-width: thin;
+}
+.sub-agents-list.is-tray { max-height: 140px; padding: 2px 6px 6px; }
+.sub-agent-row {
+  display: flex; min-height: 30px; align-items: center; gap: 8px; padding: 0 8px;
+  border-radius: var(--zli-radius-sm); font-size: var(--zli-text-xs);
+}
+.sub-agent-row.is-compact { min-height: 28px; }
+.sub-agent-row:hover { background: var(--zli-hover); }
+.sub-agent-dot { flex: 0 0 auto; width: 7px; height: 7px; border-radius: 50%; }
+.sub-agent-dot.is-working { background: var(--zli-working, var(--zli-accent)); }
+.sub-agent-dot.is-waiting { background: var(--zli-amber); }
+.sub-agent-mark { flex: 0 0 auto; }
+.sub-agent-mark.is-done { color: var(--zli-green); }
+.sub-agent-mark.is-failed { color: var(--zli-red); }
+.sub-agent-name {
+  flex: 0 0 auto; max-width: 140px; overflow: hidden; color: var(--zli-text);
+  font-weight: 500; text-overflow: ellipsis; white-space: nowrap;
+}
+.sub-agent-row.is-done .sub-agent-name { color: var(--zli-muted); font-weight: 400; }
+.sub-agent-branch {
+  flex: 0 0 auto; max-width: 110px; overflow: hidden; padding: 0 5px;
+  border-radius: var(--zli-radius-sm); background: var(--zli-well); color: var(--zli-dim);
+  font-family: var(--zli-mono); font-size: 11px; text-overflow: ellipsis; white-space: nowrap;
+}
+.sub-agent-detail {
+  min-width: 0; flex: 1; overflow: hidden; color: var(--zli-muted);
+  font-family: var(--zli-mono); font-size: 11.5px; text-overflow: ellipsis; white-space: nowrap;
+}
+.sub-agent-row.is-failed .sub-agent-detail { color: var(--zli-red); font-family: inherit; }
+.sub-agent-row.is-waiting .sub-agent-detail { color: var(--zli-amber); font-family: inherit; }
+.sub-agent-time {
+  flex: 0 0 auto; color: var(--zli-dim); font-family: var(--zli-mono);
+  font-size: 11px; font-variant-numeric: tabular-nums;
+}
+.sub-agent-open { flex: 0 0 auto; color: var(--zli-muted); }
+.sub-agent-stop { flex: 0 0 auto; color: var(--zli-dim); }
+.sub-agent-stop:hover { color: var(--zli-red); }
+
+.sub-agents-tray-head { gap: 4px; }
+.sub-agents-tray-body { display: flex; flex-direction: column; }
+.sub-agents-stop-all { flex: 0 0 auto; color: var(--zli-muted); }
+.sub-agents-stop-all:hover { color: var(--zli-red); }
+.sub-agents-ring {
+  flex: 0 0 auto; width: 12px; height: 12px; border: 1.5px solid color-mix(in srgb, var(--zli-working, var(--zli-accent)) 30%, transparent);
+  border-top-color: var(--zli-working, var(--zli-accent)); border-radius: 50%;
+  animation: plan-turn .9s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sub-agents-ring { animation: none; }
+}
+
+.sub-agent-logo { flex: 0 0 auto; opacity: .9; }
+.sub-agent-account {
+  flex: 0 0 auto; max-width: 96px; overflow: hidden; padding: 0 5px;
+  border-radius: var(--zli-radius-sm); background: var(--zli-well); color: var(--zli-muted);
+  font-size: 11px; text-overflow: ellipsis; white-space: nowrap;
+}
+
+/* Compact, collapsible, left-aligned handoff row for messages from sub-agents or other agents. */
+.agent-handoff {
+  display: flex; flex-direction: column; margin: var(--zli-space-1) 0;
+  border: 1px solid var(--zli-border); border-radius: var(--zli-radius-md);
+  background: var(--zli-raised); overflow: hidden;
+}
+.agent-handoff-head { display: flex; align-items: center; min-height: 30px; padding: 0 4px 0 6px; gap: 4px; }
+.agent-handoff-toggle {
+  display: flex; min-width: 0; flex: 1; align-items: center; gap: 6px; min-height: 30px;
+  padding: 0 4px; border: 0; background: transparent; color: inherit; font: inherit;
+  font-size: var(--zli-text-xs); text-align: left; cursor: default;
+}
+.agent-handoff-toggle:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: -2px; border-radius: var(--zli-radius-sm); }
+.agent-handoff-logo { flex: 0 0 auto; opacity: .9; }
+.agent-handoff-icon { flex: 0 0 auto; color: var(--zli-dim); }
+.agent-handoff-sender { flex: 0 0 auto; color: var(--zli-text); font-weight: 500; white-space: nowrap; }
+.agent-handoff-role {
+  flex: 0 0 auto; padding: 0 5px; border-radius: var(--zli-radius-pill);
+  background: var(--zli-well); color: var(--zli-muted); font-size: 10.5px; line-height: 18px;
+}
+.agent-handoff-branch {
+  flex: 0 0 auto; max-width: 110px; overflow: hidden; padding: 0 5px;
+  border-radius: var(--zli-radius-sm); background: var(--zli-well); color: var(--zli-dim);
+  font-family: var(--zli-mono); font-size: 11px; text-overflow: ellipsis; white-space: nowrap;
+}
+.agent-handoff-preview {
+  min-width: 0; flex: 1; overflow: hidden; color: var(--zli-muted);
+  text-overflow: ellipsis; white-space: nowrap;
+}
+.agent-handoff-spacer { flex: 0 1 auto; }
+.agent-handoff-chevron {
+  flex: 0 0 auto; color: var(--zli-dim);
+  transition: transform var(--zli-duration-fast) var(--zli-ease);
+}
+.agent-handoff-toggle[aria-expanded="true"] .agent-handoff-chevron { transform: rotate(180deg); }
+.agent-handoff-open { flex: 0 0 auto; color: var(--zli-muted); }
+.agent-handoff-body {
+  padding: 8px 12px 10px; border-top: 1px solid var(--zli-border);
+  background: var(--zli-card); color: var(--zli-text); font-size: var(--zli-text-sm);
+}
+
 /* ---------- A new chat ----------
    Before the first message, the greeting and the message box sit together in the middle of the panel,
    instead of the box waiting at the bottom. */
