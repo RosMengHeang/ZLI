@@ -444,6 +444,8 @@ export const ThreadActivityProjection = z.object({
   files: z.array(z.string().min(1).max(4_000)).max(100).optional(),
   /** The command line, for a command whose title is the agent's description of it. */
   command: z.string().min(1).max(2_000).optional(),
+  /** The agent left the command running in the background, so the step finished while the process may not have. */
+  background: z.literal(true).optional(),
   /** Lines an edit added and removed, when the agent reported enough to count them. */
   lines: z
     .object({ added: z.number().int().min(0).max(10_000_000), removed: z.number().int().min(0).max(10_000_000) })

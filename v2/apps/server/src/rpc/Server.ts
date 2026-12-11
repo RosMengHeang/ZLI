@@ -73,6 +73,7 @@ import { type RawData, WebSocket, WebSocketServer } from "ws";
 
 import { CheckpointError, type TurnCheckpoints } from "../checkpoints/TurnCheckpoints.js";
 import { findAgentServers } from "../devservers/agentServers.js";
+import { findBackgroundCommands, stopBackgroundCommand } from "../devservers/backgroundCommands.js";
 import { errorCode, FileService, FileServiceError } from "../files/FileService.js";
 import { CloneError, cloneRepository } from "../forges/clone.js";
 import { ForgeService } from "../forges/ForgeService.js";
@@ -933,15 +934,24 @@ export class RpcServer {
     return true;
   }
 
-  /** The local servers chat agents started themselves, read from their steps and a port check. */
+  /**
+   * The local servers chat agents started themselves, read from their steps and a port check, and the
+   * commands they left running in the background, found among ZLI's own processes.
+   */
   private async handleAgentServers(client: WebSocket, request: RpcRequest): Promise<boolean> {
     const command = request.command;
+    if (command.type === "devserver.stopBackground") return this.handleStopBackground(client, request, command);
     if (command.type !== "devserver.agentServers") return false;
     try {
-      const servers = await findAgentServers(await this.engine.projection(), command.threadIds);
+      const projection = await this.engine.projection();
+      const [servers, background] = await Promise.all([
+        findAgentServers(projection, command.threadIds),
+        // A machine whose process list cannot be read still shows the servers.
+        findBackgroundCommands(projection, command.threadIds).catch(() => []),
+      ]);
       send(client, {
         type: "response",
-        response: { commandId: request.commandId, accepted: true, result: { servers } },
+        response: { commandId: request.commandId, accepted: true, result: { servers, background } },
       });
     } catch {
       send(client, {
@@ -950,6 +960,36 @@ export class RpcServer {
           commandId: request.commandId,
           accepted: false,
           error: { code: "internal", message: "ZLI could not check the agent's servers.", retryable: true },
+        },
+      });
+    }
+    return true;
+  }
+
+  private async handleStopBackground(
+    client: WebSocket,
+    request: RpcRequest,
+    command: { threadId: string; activityId: string },
+  ): Promise<boolean> {
+    try {
+      const stopped = await stopBackgroundCommand(await this.engine.projection(), command.threadId, command.activityId);
+      send(client, {
+        type: "response",
+        response: stopped
+          ? { commandId: request.commandId, accepted: true, result: { stopped } }
+          : {
+              commandId: request.commandId,
+              accepted: false,
+              error: { code: "invalid_request", message: "That command is no longer running.", retryable: false },
+            },
+      });
+    } catch {
+      send(client, {
+        type: "response",
+        response: {
+          commandId: request.commandId,
+          accepted: false,
+          error: { code: "internal", message: "ZLI could not stop the command.", retryable: true },
         },
       });
     }

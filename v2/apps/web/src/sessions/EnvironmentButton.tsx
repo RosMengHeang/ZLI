@@ -22,6 +22,7 @@ import { openExternalLink } from "../review/links.js";
 const MergePullRequestDialog = lazy(() =>
   import("../review/MergePullRequestDialog.js").then((module) => ({ default: module.MergePullRequestDialog })),
 );
+
 import { ChatPullRequestStack } from "../review/PullRequestStack.js";
 import { pushBranch, switchBranch } from "../review/pullRequestClient.js";
 import { recordPullRequest, refreshPullRequest, usePullRequestEntry } from "../review/pullRequestStore.js";
@@ -29,6 +30,7 @@ import { makeCommandId } from "../runtime/commandId.js";
 import { useRuntime } from "../runtime/RuntimeProvider.js";
 import { ChangesBlock, type OverviewSource, RunningBody, useOverviewData } from "../shell/OverviewCards.js";
 import { checksView } from "../shell/overview.js";
+import { stopRunningEntry } from "../shell/running.js";
 import { Button, IconButton } from "../ui/Button.js";
 import { Icon } from "../ui/Icon.js";
 import { SearchList, type SearchListItem } from "../ui/SearchList.js";
@@ -986,9 +988,7 @@ function EnvironmentRunning({
       <RunningBody
         entries={running}
         onOpenUrl={onOpenUrl ?? openOutside}
-        onStop={(terminalId) =>
-          dispatch({ protocolVersion: 1, commandId: makeCommandId(), command: { type: "terminal.stop", terminalId } })
-        }
+        onStop={(entry) => stopRunningEntry(dispatch, entry)}
       />
     </div>
   );

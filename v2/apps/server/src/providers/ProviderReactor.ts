@@ -1407,6 +1407,7 @@ ${prompt}`
             ...(files.length > 0 ? { files } : {}),
             ...(lines ? { lines } : {}),
             ...(activity.command?.trim() ? { command: activity.command.trim().slice(0, 2_000) } : {}),
+            ...(activity.background ? { background: true as const } : {}),
             ...(turnId ? { textOffset: textOffset ?? 0 } : {}),
             ...(activity.connector ? { connector: activity.connector } : {}),
             ...(activity.todos ? { todos: activity.todos } : {}),

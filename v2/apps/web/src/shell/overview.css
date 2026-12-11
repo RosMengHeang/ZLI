@@ -82,10 +82,10 @@
 /* Running: a server opens from its row; Stop sits at the end of a row ZLI can stop. */
 .ov-run { display: flex; min-width: 0; align-items: center; gap: var(--zli-space-1); }
 .ov-run > .ov-row { flex: 1; }
-.ov-run > .ov-row .ov-dot { align-self: center; }
+.ov-run > .ov-row > .ov-dot { align-self: center; }
 .ov-run > .btn { flex: 0 0 auto; }
-.ov-run > .ov-stop { gap: 4px; padding-inline: 8px 10px; }
-.ov-run.is-exited .ov-row-name { color: var(--zli-dim); }
+.ov-run > .ov-stop { gap: 4px; padding-inline: 8px 10px; border-radius: var(--zli-radius-pill); background: var(--zli-red-soft); box-shadow: inset 0 0 0 1px var(--zli-red-line); color: var(--zli-red-ink); }
+.ov-run > .ov-stop:hover:not(:disabled) { background: var(--zli-danger); box-shadow: none; color: #ffffff; }
 
 /* Short lines under the rows: why Git is missing, what the last Git action said. */
 .ov-note { display: flex; align-items: flex-start; gap: 6px; margin: 0; color: var(--zli-dim); font-size: var(--zli-text-xs); line-height: 1.45; overflow-wrap: anywhere; }
