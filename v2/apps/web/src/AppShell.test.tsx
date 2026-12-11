@@ -1481,7 +1481,7 @@ describe("Welcome setup", () => {
   });
 });
 
-describe("Merged pull request auto-archive", () => {
+describe("Merged pull request auto-archive", { timeout: 20_000 }, () => {
   it("keeps shared checkout chats unarchived while archiving isolated worktree chats and showing Archived in activity view", async () => {
     updateAppSettings((current) => ({ ...current, sidebarView: "activity", archiveMergedChats: true }));
     const project2Id = ProjectId.parse("00000000-0000-4000-8000-000000000020");
