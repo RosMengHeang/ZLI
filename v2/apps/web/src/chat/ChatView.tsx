@@ -107,6 +107,7 @@ import {
 } from "./compaction.js";
 import type { ComposerCommand, MentionOption } from "./composerTriggers.js";
 import { DockSlot, firstDockItem } from "./DockSlot.js";
+import { readDraft, sideDraftKey } from "./drafts.js";
 import { type GuestCardAction, GuestWorkCard } from "./GuestWorkCard.js";
 import { type GuestMode, guestBranchName, guestModeHint, guestModeOf } from "./guestWork.js";
 import { liveStepLabel } from "./liveStatus.js";
@@ -1577,6 +1578,7 @@ export function ChatView({
   // A side question: a fork of this chat, asked beside it. It only reads unless the person lets it do more, and
   // reaches the main chat only through a message it is asked to pass on.
   // Kept by the main chat's id, so leaving this chat and coming back finds its side chat still there.
+  const sideKey = sideDraftKey(thread.sessionId ?? thread.threadId);
   const [aside, setAside] = useState<{ threadId?: string; starting: boolean; error?: string | undefined } | undefined>(
     () => {
       const kept = keptAsides.get(thread.threadId);
@@ -1584,7 +1586,8 @@ export function ChatView({
       if (kept && live && live.status !== "stopped" && live.status !== "failed")
         return { starting: false, threadId: kept.threadId };
       keptAsides.delete(thread.threadId);
-      return undefined;
+      // A side question left with unsent text opens again with it when the chat comes back.
+      return onAskAside && readDraft(sideKey).trim() ? { starting: false } : undefined;
     },
   );
   const [sideQuote, setSideQuote] = useState<{ quote: ChatQuote; nonce: number }>();
@@ -1953,6 +1956,7 @@ export function ChatView({
     <SideChat
       inPanel={Boolean(sideChatPanel)}
       threadId={aside?.threadId}
+      draftKey={sideKey}
       starting={aside?.starting ?? false}
       error={aside?.error}
       onAsk={askAside}
