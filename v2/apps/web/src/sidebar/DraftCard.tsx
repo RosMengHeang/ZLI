@@ -20,7 +20,6 @@ export function DraftCard({
   draftKey,
   agent,
   place,
-  active,
   onOpen,
   onDiscard,
 }: {
@@ -29,7 +28,6 @@ export function DraftCard({
   agent: string;
   /** Where it will run, when the list mixes projects. */
   place?: string | undefined;
-  active: boolean;
   onOpen(): void;
   onDiscard(): void;
 }) {
@@ -39,9 +37,8 @@ export function DraftCard({
     <li className="session-entry draft-entry">
       <button
         type="button"
-        className={`session-row draft-card${active ? " is-active" : ""}`}
+        className="session-row draft-card"
         aria-label={`Unsent draft to ${agent}${place ? ` in ${place}` : ""}: ${preview}`}
-        aria-current={active ? "true" : undefined}
         title={preview}
         onClick={onOpen}
       >

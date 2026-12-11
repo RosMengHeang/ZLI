@@ -356,8 +356,12 @@ export const Sidebar = memo(function Sidebar({
   );
   const filledDrafts = useFilledDrafts();
   const unsentDrafts = draftSessions.filter((session) => filledDrafts.has(session.sessionId));
-  /** The chat holds unsent text in its message box or its side question. */
+  /**
+   * The chat holds unsent text in its message box or its side question. The open chat is never marked: its text is
+   * in front of the person, so the mark appears only once they switch away.
+   */
   const holdsDraft = (session: AgentSession) => {
+    if (session.sessionId === activeSessionId) return false;
     const key = session.thread ? (session.thread.sessionId ?? session.thread.threadId) : session.sessionId;
     return filledDrafts.has(key) || filledDrafts.has(sideDraftKey(key));
   };
@@ -1531,8 +1535,10 @@ export const Sidebar = memo(function Sidebar({
     );
 
   /** Unsent new chats, as cards above the chats they will join. `withPlace` names the project in a mixed list. */
-  const renderDrafts = (drafts: readonly AgentSession[], withPlace: boolean) =>
-    drafts.length === 0 ? null : (
+  const renderDrafts = (all: readonly AgentSession[], withPlace: boolean) => {
+    // The open chat's text is in its own message box; it is listed only once the person switches away.
+    const drafts = all.filter((session) => session.sessionId !== activeSessionId);
+    return drafts.length === 0 ? null : (
       <ul className="session-list draft-list" aria-label="Unsent drafts">
         {drafts.map((session) => (
           <DraftCard
@@ -1540,17 +1546,19 @@ export const Sidebar = memo(function Sidebar({
             draftKey={session.sessionId}
             agent={providerDisplayName(session.provider, projection?.providers)}
             place={withPlace ? projectOf(session)?.name : undefined}
-            active={session.sessionId === activeSessionId}
             onOpen={() => onSelectSession(session)}
             onDiscard={() => writeDraft(session.sessionId, "")}
           />
         ))}
       </ul>
     );
+  };
 
   const renderActivity = () => {
     const drafts = unsentDrafts.filter(
-      (session) => !scopeProject || projectOf(session)?.projectId === scopeProject.projectId,
+      (session) =>
+        session.sessionId !== activeSessionId &&
+        (!scopeProject || projectOf(session)?.projectId === scopeProject.projectId),
     );
     const groups = activityChatGroups();
     if (groups.length === 0 && drafts.length === 0)

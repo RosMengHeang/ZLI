@@ -1184,14 +1184,30 @@ describe("Sidebar unsent drafts", () => {
     const { container } = await mount(projection([checkout]), {
       sessions: [chat],
       draftSessions: [draft],
-      activeSessionId: "draft-1",
     });
     const first = container.querySelector(".sidebar-scroll .session-list");
     expect(first?.classList.contains("draft-list")).toBe(true);
     const card = first?.querySelector(".draft-card");
     expect(card?.querySelector(".draft-card-meta")?.textContent).toBe("claude · repo");
-    // The open draft stays in its place, marked as the open chat.
-    expect(card?.getAttribute("aria-current")).toBe("true");
+  });
+
+  it("marks nothing as a draft in the open chat, only once the person switches away", async () => {
+    writeDraft("draft-1", "Plan the release");
+    writeDraft("chat-1", "Also check the logs");
+    const open = await mount(projection([checkout]), {
+      sessions: [chat],
+      draftSessions: [draft],
+      activeSessionId: "draft-1",
+    });
+    expect(open.container.querySelector(".draft-card")).toBeNull();
+    expect(open.container.querySelector(".session-draft-tag")?.textContent).toBe("Draft");
+    const typing = await mount(projection([checkout]), {
+      sessions: [chat],
+      draftSessions: [draft],
+      activeSessionId: "chat-1",
+    });
+    expect(typing.container.querySelector(".draft-card")).not.toBeNull();
+    expect(typing.container.querySelector(".session-draft-tag")).toBeNull();
   });
 
   it("tags a sent chat whose message box or side question holds unsent text", async () => {
