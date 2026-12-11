@@ -2,6 +2,7 @@ import type {
   Account,
   BuddyProjection,
   ProjectProjection,
+  PullRequestInfo,
   RuntimeProjection,
   WorktreeProjection,
 } from "@zli-v2/contracts";
@@ -30,6 +31,7 @@ import { trackDescription, trackText } from "../review/branches.js";
 import { ConfirmDialog } from "../review/ConfirmDialog.js";
 import { ChatPullRequestMark } from "../review/PullRequestStack.js";
 import { type PullRequestEntry, usePullRequestEntries } from "../review/pullRequestStore.js";
+import { useShippedPullRequests } from "../review/shippedPullRequests.js";
 import type { RunGroup, RunState } from "../sessions/bestOf.js";
 import { runStateLabel } from "../sessions/bestOf.js";
 import { setChatArchived, useArchivedChats } from "../sessions/chatArchive.js";
@@ -117,9 +119,8 @@ const inProgress = new Set<WorktreeProjection["status"]>(["queued", "fetching", 
 
 /** A worktree's open or merged pull request, with a CI dot when the branch has checks. */
 function pullRequestBadge(
-  entry: PullRequestEntry | undefined,
+  pullRequest: PullRequestInfo | undefined,
 ): { label: string; tone: string; title: string } | undefined {
-  const pullRequest = entry?.status?.pullRequest;
   if (!pullRequest || pullRequest.state === "CLOSED") return undefined;
   const state = pullRequest.state === "MERGED" ? "Merged" : pullRequest.isDraft ? "Draft" : "Open";
   const checks = pullRequest.checks ?? [];
@@ -181,8 +182,8 @@ export function ActivityState({
   return <span className="activity-state">{time}</span>;
 }
 
-function WorktreePrBadge({ entry }: { entry: PullRequestEntry | undefined }) {
-  const badge = pullRequestBadge(entry);
+function WorktreePrBadge({ pullRequest }: { pullRequest: PullRequestInfo | undefined }) {
+  const badge = pullRequestBadge(pullRequest);
   if (!badge) return null;
   return (
     <span className={`worktree-pr is-${badge.tone}`} title={badge.title}>
@@ -385,6 +386,7 @@ export const Sidebar = memo(function Sidebar({
   useChatTitlesVersion();
   const [now, setNow] = useState(() => Date.now());
   const prEntries = usePullRequestEntries();
+  const shippedPullRequests = useShippedPullRequests();
   const projects = projection?.projects ?? [];
   // Pinned projects first; the sort is stable, so each group keeps its order.
   const orderedProjects = [...projects].sort(
@@ -409,14 +411,19 @@ export const Sidebar = memo(function Sidebar({
     () => new Map((projection?.projects ?? []).map((project) => [project.projectId, project])),
     [projection?.projects],
   );
-  /** Whether a chat belongs in Settled. Only a branch of its own speaks for it: the project's checkout is shared. */
-  const isSettled = (session: AgentSession) => {
+  /**
+   * A chat's pull request: the one on its worktree's branch now, else the one it merged or closed before the folder
+   * moved on. Only a branch of its own speaks for it: the project's checkout is shared.
+   */
+  const chatPullRequest = (session: AgentSession): PullRequestInfo | undefined => {
     const worktree = worktreeById.get(session.worktreeId);
     const project = worktree ? projectById.get(worktree.projectId) : undefined;
-    const pullRequest =
-      worktree && !isCheckoutWorktree(worktree, project)
-        ? prEntries.get(worktree.worktreeId)?.status?.pullRequest
-        : undefined;
+    if (!worktree || isCheckoutWorktree(worktree, project)) return undefined;
+    return prEntries.get(worktree.worktreeId)?.status?.pullRequest ?? shippedPullRequests.get(session.sessionId);
+  };
+  /** Whether a chat belongs in Settled. */
+  const isSettled = (session: AgentSession) => {
+    const pullRequest = chatPullRequest(session);
     return chatSettled({
       status: session.status,
       pullRequestState: pullRequest?.state,
@@ -857,7 +864,7 @@ export const Sidebar = memo(function Sidebar({
           <span className="worktree-name">{worktree.branch}</span>
           <span className="worktree-meta">
             <WorktreeTrack entry={prEntries.get(worktree.worktreeId)} branch={worktree.branch} />
-            <WorktreePrBadge entry={prEntries.get(worktree.worktreeId)} />
+            <WorktreePrBadge pullRequest={prEntries.get(worktree.worktreeId)?.status?.pullRequest} />
             {/* Ready goes without saying; screen readers still hear it. Anything else shows. */}
             <span
               className={`worktree-status${info.statusClass}${worktree.status === "ready" && !info.setupProblem ? " sr-only" : ""}`}
@@ -1130,7 +1137,7 @@ export const Sidebar = memo(function Sidebar({
                     <Icon name="branch" size={11} />
                     <span className="worktree-name">{worktree.branch}</span>
                     <WorktreeTrack entry={prEntries.get(worktree.worktreeId)} branch={worktree.branch} />
-                    <WorktreePrBadge entry={prEntries.get(worktree.worktreeId)} />
+                    <WorktreePrBadge pullRequest={prEntries.get(worktree.worktreeId)?.status?.pullRequest} />
                     {worktree.status === "ready" && !info.badge ? null : (
                       <span className={`worktree-status${info.statusClass}`}>{info.statusText}</span>
                     )}
@@ -1489,7 +1496,11 @@ export const Sidebar = memo(function Sidebar({
                   <span>{project.name}</span>
                 </span>
               ) : null}
-              {worktree ? <WorktreePrBadge entry={prEntries.get(worktree.worktreeId)} /> : null}
+              {worktree ? (
+                <WorktreePrBadge
+                  pullRequest={prEntries.get(worktree.worktreeId)?.status?.pullRequest ?? chatPullRequest(session)}
+                />
+              ) : null}
               {worktree ? (
                 <span className="activity-branch">
                   <Icon name="branch" size={11} />
