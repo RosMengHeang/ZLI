@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { WorktreeId } from "./ids.js";
+import { ProjectId, WorktreeId } from "./ids.js";
 
 const BranchName = z.string().min(1).max(255);
 
@@ -17,6 +17,9 @@ const ThreadNodeId = z
   .max(200)
   .regex(/^[A-Za-z0-9_=-]+$/u);
 const CommentBody = z.string().trim().min(1).max(60_000);
+
+export const PullRequestListState = z.enum(["open", "merged", "closed", "all"]);
+export type PullRequestListState = z.infer<typeof PullRequestListState>;
 
 /** Handled directly by the runtime server; none of these reach the event log. */
 export const PullRequestCommand = z.discriminatedUnion("type", [
@@ -40,6 +43,27 @@ export const PullRequestCommand = z.discriminatedUnion("type", [
       )
       .min(1)
       .max(30),
+  }),
+  /**
+   * Lists the project's repository's pull requests, whichever branch they come from, newest first. `query` is the
+   * forge's own search text; Gitea matches it against titles. It runs in the project's folder, so a project with no
+   * worktree open yet can be listed.
+   */
+  z.object({
+    type: z.literal("review.pr.list"),
+    projectId: ProjectId,
+    state: PullRequestListState,
+    query: z.string().trim().max(256).optional(),
+  }),
+  /**
+   * Makes a local branch at pull request `number`'s head, so a worktree can check it out. A pull request from a
+   * branch on origin gets that branch, tracking it; one from a fork, or whose branch is gone, gets `pr-<number>`.
+   */
+  z.object({
+    type: z.literal("review.pr.branch"),
+    projectId: ProjectId,
+    number: z.number().int().positive(),
+    headRefName: BranchName.optional(),
   }),
   /** Reads the failed part of a GitHub Actions job log; `url` is the check's details link. */
   z.object({ type: z.literal("review.pr.checkLog"), worktreeId: WorktreeId, url: z.string().url().max(2_000) }),
@@ -115,6 +139,8 @@ export const PULL_REQUEST_COMMAND_TYPES = [
   "review.pr.status",
   "review.pr.push",
   "review.pr.lookup",
+  "review.pr.list",
+  "review.pr.branch",
   "review.pr.create",
   "review.pr.checkLog",
   "review.pr.comments",
@@ -176,6 +202,8 @@ export const PullRequestInfo = z.object({
   updatedAt: z.string().min(1).max(100).optional(),
   baseRefName: z.string().min(1).max(500).optional(),
   headRefName: z.string().min(1).max(500).optional(),
+  /** True when the branch lives in a fork, so origin has no branch of that name to check out. */
+  fromFork: z.boolean().optional(),
   additions: z.number().int().nonnegative().optional(),
   deletions: z.number().int().nonnegative().optional(),
   changedFiles: z.number().int().nonnegative().optional(),
@@ -235,6 +263,21 @@ export type ForgeInfo = z.infer<typeof ForgeInfo>;
 /** The pull requests a lookup found, in the order asked; links GitHub did not answer for are left out. */
 export const PullRequestLookupResult = z.object({ pullRequests: z.array(PullRequestInfo).max(30) });
 export type PullRequestLookupResult = z.infer<typeof PullRequestLookupResult>;
+
+/** The repository's pull requests. With `problem`, the forge's CLI could not be asked and the list is empty. */
+export const PullRequestListResult = z.object({
+  forge: ForgeInfo.optional(),
+  pullRequests: z.array(PullRequestInfo).max(100),
+  problem: PullRequestProblem.optional(),
+});
+export type PullRequestListResult = z.infer<typeof PullRequestListResult>;
+
+export const PullRequestBranchResult = z.object({
+  branch: BranchName,
+  /** The folder that already has the branch checked out, when one does. */
+  worktreePath: z.string().min(1).optional(),
+});
+export type PullRequestBranchResult = z.infer<typeof PullRequestBranchResult>;
 
 export const PullRequestStatusResult = z.object({
   branch: z.string().min(1),

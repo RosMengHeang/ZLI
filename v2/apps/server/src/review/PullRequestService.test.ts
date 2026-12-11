@@ -81,6 +81,128 @@ describe("PullRequestService.lookup", () => {
   });
 });
 
+describe("PullRequestService.list", () => {
+  const listed = [
+    { ...JSON.parse(PR_JSON), title: "Add login", isCrossRepository: false, author: { login: "octo", is_bot: false } },
+    {
+      number: 15,
+      url: "https://github.com/acme/app/pull/15",
+      state: "MERGED",
+      isDraft: false,
+      isCrossRepository: true,
+      statusCheckRollup: [{ __typename: "CheckRun", name: "verify", status: "COMPLETED", conclusion: "SUCCESS" }],
+    },
+    { number: "broken" },
+  ];
+
+  it("lists the repository's pull requests with gh, keeping forks marked and dropping what it cannot read", async () => {
+    const { runner, calls } = fakeRunner(({ command, args }) =>
+      command === "gh" && args[1] === "list" ? ok(JSON.stringify(listed)) : undefined,
+    );
+    const result = await new PullRequestService(runner).list(INPUT, "all", "login");
+    expect(result.problem).toBeUndefined();
+    expect(result.forge?.kind).toBe("github");
+    expect(result.pullRequests.map(({ number, fromFork }) => [number, fromFork])).toEqual([
+      [12, false],
+      [15, true],
+    ]);
+    expect(result.pullRequests[1]?.checks).toEqual([{ name: "verify", state: "passed" }]);
+    const list = calls.find((call) => call.command === "gh" && call.args[1] === "list");
+    expect(list?.args.slice(0, 6)).toEqual(["pr", "list", "--state", "all", "--limit", "50"]);
+    expect(list?.args.slice(-2)).toEqual(["--search", "login"]);
+  });
+
+  it("keeps merged ones out of Closed, since gh counts them as closed", async () => {
+    const { runner } = fakeRunner(({ command, args }) =>
+      command === "gh" && args[1] === "list"
+        ? ok(JSON.stringify([{ ...listed[1] }, { ...JSON.parse(PR_JSON), number: 3, state: "CLOSED" }]))
+        : undefined,
+    );
+    const result = await new PullRequestService(runner).list(INPUT, "closed");
+    expect(result.pullRequests.map((entry) => entry.number)).toEqual([3]);
+  });
+
+  it("answers with the problem instead of failing when gh is signed out or fails", async () => {
+    const signedOut = fakeRunner(({ command, args }) =>
+      command === "gh" && args[0] === "auth" ? fail("You are not logged into any GitHub hosts.") : undefined,
+    );
+    const out = await new PullRequestService(signedOut.runner).list(INPUT, "open");
+    expect(out).toMatchObject({ pullRequests: [], problem: { code: "gh_unauthenticated" } });
+
+    const broken = fakeRunner(({ command, args }) =>
+      command === "gh" && args[1] === "list" ? fail("HTTP 502: Bad Gateway") : undefined,
+    );
+    const failed = await new PullRequestService(broken.runner).list(INPUT, "open");
+    expect(failed.problem?.code).toBe("gh_failed");
+    expect(failed.problem?.message).toContain("502");
+  });
+});
+
+describe("PullRequestService.pullRequestBranch", () => {
+  const HEAD = "a".repeat(40);
+  /** A repository where #21's head is HEAD, origin's branch is at `onOrigin`, and `locals` are local branches. */
+  function repo(options: { onOrigin?: string; locals?: Record<string, string> } = {}) {
+    return fakeRunner(({ command, args }) => {
+      if (command !== "git") return undefined;
+      const line = args.join(" ");
+      if (line.startsWith("fetch --no-tags origin refs/pull/21/head")) return ok();
+      if (line === "rev-parse --verify FETCH_HEAD^{commit}") return ok(`${HEAD}\n`);
+      if (line.startsWith("fetch --no-tags origin +refs/heads/")) {
+        return options.onOrigin ? ok() : fail("fatal: couldn't find remote ref");
+      }
+      if (line.startsWith("rev-parse --verify --quiet refs/remotes/origin/")) {
+        return options.onOrigin ? ok(`${options.onOrigin}\n`) : fail("", 1);
+      }
+      const local = /^rev-parse --verify --quiet refs\/heads\/(.+)$/u.exec(line)?.[1];
+      if (local) return local in (options.locals ?? {}) ? ok("x\n") : fail("", 1);
+      const path = /^for-each-ref --format=%\(worktreepath\) refs\/heads\/(.+)$/u.exec(line)?.[1];
+      if (path) return ok(`${options.locals?.[path] ?? ""}\n`);
+      if (args[0] === "branch") return ok();
+      return undefined;
+    });
+  }
+  const gitLines = (calls: Call[]) =>
+    calls.filter((call) => call.command === "git" && call.args[0] === "branch").map((call) => call.args.join(" "));
+
+  it("tracks origin's branch when it is the pull request's head", async () => {
+    const { runner, calls } = repo({ onOrigin: HEAD });
+    const result = await new PullRequestService(runner).pullRequestBranch(INPUT, 21, "fix/vat");
+    expect(result).toEqual({ branch: "fix/vat" });
+    expect(gitLines(calls)).toEqual(["branch --track fix/vat origin/fix/vat"]);
+  });
+
+  it("makes pr-<number> at the head for a fork, or when origin's branch is elsewhere", async () => {
+    const fork = repo();
+    expect(await new PullRequestService(fork.runner).pullRequestBranch(INPUT, 21)).toEqual({ branch: "pr-21" });
+    expect(gitLines(fork.calls)).toEqual([`branch --force pr-21 ${HEAD}`]);
+
+    // A fork's branch named main must not be confused with origin's main.
+    const moved = repo({ onOrigin: "b".repeat(40) });
+    expect(await new PullRequestService(moved.runner).pullRequestBranch(INPUT, 21, "main")).toEqual({
+      branch: "pr-21",
+    });
+    expect(gitLines(moved.calls)).toEqual([`branch --force pr-21 ${HEAD}`]);
+  });
+
+  it("leaves a branch that is checked out alone and says where, in Windows form on Windows", async () => {
+    const { runner, calls } = repo({ locals: { "pr-21": "C:/app-worktrees/pr-21" } });
+    expect(await new PullRequestService(runner).pullRequestBranch(INPUT, 21)).toEqual({
+      branch: "pr-21",
+      worktreePath: "C:\\app-worktrees\\pr-21",
+    });
+    expect(gitLines(calls)).toEqual([]);
+  });
+
+  it("says when origin does not have the pull request", async () => {
+    const { runner } = fakeRunner(({ command, args }) =>
+      command === "git" && args[0] === "fetch" ? fail("fatal: couldn't find remote ref refs/pull/99/head") : undefined,
+    );
+    await expect(new PullRequestService(runner).pullRequestBranch(INPUT, 99)).rejects.toThrow(
+      /could not fetch #99 from origin/u,
+    );
+  });
+});
+
 describe("PullRequestService.status", () => {
   it("offers defaults from the commits since the origin default branch", async () => {
     const { runner } = fakeRunner();
@@ -1022,6 +1144,7 @@ describe("PullRequestService on other forges", () => {
       info: new GitLabDriver(async () => ok()).info,
       problem: async () => undefined,
       view: async () => MR,
+      list: async () => [MR],
       create: async (_cwd, request) => {
         seen.push(`create ${request.branch}->${request.base} ${request.title}`);
         return MR;

@@ -40,6 +40,10 @@ const done = (output = "") => {
 if (args[0] === "--version") done("gh version 2.0.0 (fake)\\n");
 if (args[0] === "auth") done();
 if (args[0] === "pr") {
+  if (args[1] === "list") {
+    const listFile = join(state, "list.json");
+    done(existsSync(listFile) ? readFileSync(listFile, "utf8") : "[]");
+  }
   if (args[1] === "view") {
     if (existsSync(prFile)) done(readFileSync(prFile, "utf8"));
     process.stderr.write('no pull requests found for branch "' + args[2] + '"\\n');
@@ -201,6 +205,66 @@ test("creates a draft pull request from the Changes panel and opens it", async (
     await expect(section.getByRole("button", { name: "Create PR" })).toHaveCount(0);
     await section.getByRole("button", { name: "View PR" }).click();
     await expect.poll(() => page.evaluate(() => window.zli?.test?.takeExternalUrl?.())).toBe(PR_URL);
+  } finally {
+    if (fixture) await closeDesktop(fixture);
+  }
+});
+
+test("lists the repository's pull requests and checks one from a fork out in a new worktree", async () => {
+  test.skip(process.env.ZLI_RUN_E2E !== "1", "Electron integration tests run explicitly in CI.");
+  const { root, repo } = await createGitFixture();
+  const origin = join(root, "origin.git");
+  await git(root, ["init", "--bare", origin]);
+  await git(repo, ["remote", "add", "origin", origin]);
+  await git(repo, ["push", "-u", "origin", "main"]);
+  // A fork's pull request: origin has its head only at refs/pull/21/head, and no branch of that name.
+  await git(repo, ["switch", "-c", "vat"]);
+  await writeFile(join(repo, "vat.txt"), "round each line\n", "utf8");
+  await git(repo, ["add", "vat.txt"]);
+  await git(repo, ["commit", "-m", "Round VAT per line"]);
+  const head = await git(repo, ["rev-parse", "HEAD"]);
+  await git(repo, ["push", "origin", "vat:refs/pull/21/head"]);
+  await git(repo, ["switch", "main"]);
+  await git(repo, ["branch", "-D", "vat"]);
+  const { ghState, env: ghEnv } = await installFakeGh(root);
+  await writeFile(
+    join(ghState, "list.json"),
+    JSON.stringify([
+      {
+        number: 21,
+        url: "https://github.com/zli/fixture/pull/21",
+        state: "OPEN",
+        isDraft: false,
+        title: "Fix rounding on VAT totals",
+        body: "Rounds each line before summing.",
+        author: { login: "sokha" },
+        headRefName: "vat",
+        baseRefName: "main",
+        isCrossRepository: true,
+        updatedAt: "2026-11-19T08:00:00Z",
+      },
+    ]),
+    "utf8",
+  );
+
+  let fixture: DesktopFixture | undefined;
+  try {
+    fixture = await launchDesktop(repo, root, { env: ghEnv });
+    const page = fixture.page;
+    await page.getByRole("button", { name: /^Pull requests/u }).click();
+    const list = page.getByRole("navigation", { name: "Pull request list" });
+    await expect(list.getByRole("button", { name: /Fix rounding on VAT totals/u })).toBeVisible({ timeout: 30_000 });
+    await list.getByRole("button", { name: /Fix rounding on VAT totals/u }).click();
+    await expect(page.locator(".pr-pane-description")).toContainText("Rounds each line before summing.");
+    await expect(page.locator(".pr-pane-fork")).toHaveText("From a fork");
+
+    await page.getByRole("button", { name: "Work on it" }).click();
+    await waitForWorktreeReady(page, "pr-21");
+    expect(await git(repo, ["rev-parse", "pr-21"])).toBe(head);
+    // The page steps aside for the new worktree.
+    await expect(page.locator(".pr-page")).toHaveCount(0);
+    const calls = await readFile(join(ghState, "calls.log"), "utf8");
+    expect(calls).toContain("pr list --state open --limit 50 --json");
   } finally {
     if (fixture) await closeDesktop(fixture);
   }

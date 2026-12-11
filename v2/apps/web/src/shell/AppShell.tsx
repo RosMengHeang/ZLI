@@ -8,6 +8,7 @@ import {
   type ProjectProjection,
   ProjectRegisterResult,
   type ProviderDiscovery,
+  type PullRequestInfo,
   primaryBuddy,
   type RuntimeProjection,
   type SetupDecision,
@@ -64,7 +65,7 @@ import {
   usePluginContributions,
 } from "../plugins/plugins.js";
 import { type ManagerRequest, onPromptManagerRequest } from "../prompts/prompts.js";
-import { copyFilesFrom } from "../review/pullRequestClient.js";
+import { copyFilesFrom, pullRequestBranch } from "../review/pullRequestClient.js";
 import { usePullRequestEntries, usePullRequestPolling, usePullRequestTriggers } from "../review/pullRequestStore.js";
 import { ReviewNotesPill } from "../review/ReviewNotesPill.js";
 import type { ReviewFocus } from "../review/ReviewPane.js";
@@ -88,6 +89,7 @@ import {
   samePath,
   startAccountSignIn,
   startSessionAgent,
+  worktreeOnBranch,
 } from "../sessions/launch.js";
 import { NewAgentDialog, type NewAgentPrefill, type NewAgentRequest } from "../sessions/NewAgentDialog.js";
 import {
@@ -1584,6 +1586,70 @@ function WorkspaceApp() {
     }).then((failure) => {
       if (failure) showError(failure);
     });
+  };
+
+  /**
+   * Work on a pull request from the Pull requests page: its head becomes a local branch, a worktree checks it out
+   * (or the one that has it already is used), and a chat opens there. The page steps aside for the chat.
+   */
+  const workOnPullRequest = async (projectId: string, pullRequest: PullRequestInfo): Promise<string | undefined> => {
+    const current = projectionRef.current;
+    const project = current?.projects.find((entry) => entry.projectId === projectId);
+    if (!current || !project) return "This pull request's project is not open.";
+    let prepared: { branch: string; worktreePath?: string | undefined };
+    try {
+      prepared = await pullRequestBranch(
+        dispatch,
+        projectId,
+        pullRequest.number,
+        pullRequest.fromFork ? undefined : pullRequest.headRefName,
+      );
+    } catch (cause) {
+      return cause instanceof Error ? cause.message : `#${pullRequest.number} could not be fetched.`;
+    }
+    const latest = projectionRef.current ?? current;
+    const existing = worktreeOnBranch(latest, projectId, prepared.branch);
+    if (!existing && prepared.worktreePath) {
+      return `${prepared.branch} is checked out in ${prepared.worktreePath}, a folder ZLI does not have open. Switch that folder to another branch, then try again.`;
+    }
+    if (existing) {
+      const session = sessionsRef.current.find((entry) => entry.worktreeId === existing.worktreeId);
+      if (session) {
+        setPullView(undefined);
+        showAgent(session.sessionId);
+        return undefined;
+      }
+    }
+    let worktreeId: string;
+    if (existing) {
+      worktreeId = existing.worktreeId;
+    } else {
+      const created = await createWorktree(dispatch, project, prepared.branch, "", true);
+      if ("error" in created) return created.error;
+      worktreeId = created.worktreeId;
+    }
+    const defaults = resolveLaunchDefaults(readAppSettings(), projectId);
+    const agent = defaultAgent(pickableProviders(latest.providers) ?? [], defaults.provider);
+    if (!agent) {
+      // With no agent to chat with, the worktree is still the work: it opens selected in the sidebar.
+      setSelectedWorktreeId(worktreeId);
+      setPullView(undefined);
+      return undefined;
+    }
+    const accountId = launchAccountId(accounts, agent.provider, undefined, readAppSettings().accountsOff);
+    const failure = await submitNewAgent({
+      project,
+      draft: true,
+      placement: { kind: "existing", worktreeId },
+      provider: agent.provider,
+      mode: "chat",
+      permissionMode: defaults.permissionMode ?? "supervised",
+      ...(defaults.provider === agent.provider && defaults.model ? { model: defaults.model } : {}),
+      ...(accountId ? { accountId } : {}),
+    });
+    if (failure) return failure;
+    setPullView(undefined);
+    return undefined;
   };
 
   /** The system folder picker, for the first chat's folder tab. */
@@ -3389,6 +3455,7 @@ function WorkspaceApp() {
                             selectedId={pullView === "all" ? undefined : pullView}
                             onSelect={setPullView}
                             onShowAgent={showAgent}
+                            onWorkOn={workOnPullRequest}
                             onOpenChanges={(worktreeId) => {
                               const session = sessions.find((entry) => entry.worktreeId === worktreeId);
                               if (session) showAgent(session.sessionId);
