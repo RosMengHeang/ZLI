@@ -166,9 +166,9 @@ export function WorkspaceBar({
           onPick={move}
         />
       ) : (
-        <span className="composer-workspace-item">
+        <span className="composer-workspace-item is-local" data-tooltip="Local folder">
           <Icon name="monitor" size={14} />
-          <span>Local</span>
+          <span className="composer-workspace-prefix">Local</span>
         </span>
       )}
       {git && local && onIsolateChange ? (

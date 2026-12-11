@@ -180,6 +180,7 @@ describe("agent control", () => {
       queueId: expect.any(String),
       threadId: PEER,
       text: `Message from another agent in ZLI, working on branch main (agent id ${ME}):\n\nPlease rebase on main.`,
+      fromThreadId: ME,
     });
     await dispatch("agentsend", { cwd: "/work/app", agent: TERMINAL, text: "line one\nline two" });
     expect(sent.slice(1).map((command) => command.data)).toEqual([
@@ -579,6 +580,7 @@ describe("agents in other projects", () => {
       queueId: expect.any(String),
       threadId: FOREIGN,
       text: `Message to Api from an agent in the ZLI project app, working on branch main (reply to app/${ME}):\n\nWhat does /login return?`,
+      fromThreadId: ME,
     });
   });
 
@@ -599,6 +601,7 @@ describe("agents in other projects", () => {
       queueId: expect.any(String),
       threadId: FOREIGN,
       text: "Message to Kim from Bob, an agent in the ZLI project app, working on branch main (reply to app/Bob):\n\nhi",
+      fromThreadId: ME,
     });
   });
 
