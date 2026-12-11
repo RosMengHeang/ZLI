@@ -6,6 +6,7 @@ import {
   EnvironmentId,
   ProjectId,
   type RuntimeProjection,
+  ThreadId,
   type ThreadProjection,
 } from "@zli-v2/contracts";
 import { act, type ComponentProps } from "react";
@@ -371,7 +372,7 @@ describe("Ask and Work", () => {
 
   it("puts a removable chip in the message box from Message Owl on the chip", async () => {
     const { container } = await render(projectionWith({ threads: [host, guest] }));
-    await act(async () => button(container, "Owl, Codex")?.click());
+    await act(async () => button(container, "Agents in this chat: Owl")?.click());
     const message = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
       (node) => node.textContent === "Message Owl",
     );
@@ -380,6 +381,82 @@ describe("Ask and Work", () => {
     expect(container.querySelector("textarea")?.value).toBe("");
     await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Remove Owl"]')?.click());
     expect(chipLabels()).toEqual([]);
+  });
+
+  it("removes a brought-in agent from the chat after asking", async () => {
+    const onRemoveGuest = vi.fn(async () => undefined);
+    const { container } = await render(projectionWith({ threads: [host, guest] }), { onRemoveGuest });
+    await act(async () => button(container, "Agents in this chat: Owl")?.click());
+    await act(async () => menuChoice("Remove Owl from chat")?.click());
+    expect(document.body.textContent).toContain("Remove Owl from this chat?");
+    expect(onRemoveGuest).not.toHaveBeenCalled();
+    const confirm = [...document.querySelectorAll<HTMLButtonElement>(".dialog-footer button")].find(
+      (node) => node.textContent?.trim() === "Remove",
+    );
+    await act(async () => confirm?.click());
+    expect(onRemoveGuest).toHaveBeenCalledWith(guestId);
+  });
+
+  it("keeps every brought-in agent behind one button, each under its own name in the menu", async () => {
+    const fox = { ...guest, threadId: "00000000-0000-4000-8000-000000000405", name: "Fox" } as ThreadProjection;
+    const { container } = await render(projectionWith({ threads: [host, guest, fox] }));
+    const room = container.querySelector('[aria-label="Who is in this chat"]') as HTMLElement;
+    expect(room.querySelectorAll("button[aria-haspopup='menu']").length).toBe(1);
+    expect(room.querySelector(".room-members-count")?.textContent).toBe("2");
+    await act(async () => button(container, "Agents in this chat: Owl, Fox")?.click());
+    const headings = [...document.querySelectorAll(".picker-group-label")].map((node) => node.textContent);
+    expect(headings).toEqual(["Owl · Codex", "Fox · Codex"]);
+    expect(menuChoice("Message Fox")).toBeDefined();
+  });
+
+  const helper = {
+    threadId: "00000000-0000-4000-8000-000000000406",
+    worktreeId,
+    provider: "codex",
+    status: "idle",
+    capabilities: {},
+    name: "neon4",
+    startedBy: hostId,
+  } as ThreadProjection;
+
+  it("keeps a sub-agent apart from the agents brought in, with no Bring in of its own", async () => {
+    const { container } = await render(projectionWith({ threads: [host, helper] }), {
+      onBringIn: vi.fn(),
+      onRemoveGuest: vi.fn(async () => undefined),
+    });
+    const room = container.querySelector('[aria-label="Who is in this chat"]') as HTMLElement;
+    expect(button(container, "Sub-agents: neon4")?.textContent).toContain("Sub-agent");
+    expect(button(container, "Ask an agent")).toBeUndefined();
+    expect(room.querySelector(".room-members.is-helpers")).not.toBeNull();
+    await act(async () => button(container, "Sub-agents: neon4")?.click());
+    const headings = [...document.querySelectorAll(".picker-group-label")].map((node) => node.textContent);
+    expect(headings).toEqual(["neon4 · sub-agent of Claude Code · Codex"]);
+    expect(menuChoice("Remove neon4 from chat")).toBeDefined();
+  });
+
+  it("shows a sub-agent's report as its message, not the person's, without ZLI's heading", async () => {
+    const { container } = await render(
+      projectionWith({
+        threads: [host, helper],
+        messages: [
+          { messageId: "m1", threadId: ThreadId.parse(hostId), role: "user", text: "Ship it" },
+          {
+            messageId: "m2",
+            threadId: ThreadId.parse(hostId),
+            role: "agent",
+            sourceThreadId: ThreadId.parse(helper.threadId),
+            prompted: true,
+            text: "Message from neon4, your sub-agent, working on branch main (reply to neon4):\n\nDocs are done.",
+          },
+        ],
+      }),
+    );
+    const peer = container.querySelector(".chat-message-peer");
+    expect(peer?.querySelector(".chat-message-label")?.textContent).toBe("neon4 · sub-agent");
+    expect(peer?.querySelector(".chat-peer-body")?.textContent).toBe("Docs are done.");
+    expect([...container.querySelectorAll(".chat-message-user")].map((node) => node.textContent)).not.toContain(
+      "Docs are done.",
+    );
   });
 
   it("lists agents in other chats of the project under @, and sends to them in their own chat", async () => {

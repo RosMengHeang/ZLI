@@ -194,6 +194,8 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
     /** Applies from this turn on. Only providers with permissionSwitch "in-session" accept a change. */
     permissionMode: PermissionMode.optional(),
     attachments: z.array(ThreadAttachmentUpload).max(8).optional(),
+    /** Another agent sent it, not the person: the chat shows it as that agent's message. */
+    fromThreadId: ThreadId.optional(),
   }),
   /** Sends when the agent finishes its turn and has no open request. Sent right away when it is idle. */
   z.object({
@@ -218,6 +220,8 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
     forkContext: z.string().min(1).max(200_000).optional(),
     /** While the agent works, stop its turn so this message goes next, as thread.steer does. */
     steer: z.boolean().optional(),
+    /** Another agent sent it, not the person: the chat shows it as that agent's message. */
+    fromThreadId: ThreadId.optional(),
   }),
   z.object({ type: z.literal("thread.queue.remove"), threadId: ThreadId, queueId: z.string().min(1).max(200) }),
   /** Moves a queued message to the front and interrupts the running turn so it goes next. */

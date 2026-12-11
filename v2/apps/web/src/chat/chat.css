@@ -162,7 +162,9 @@ button.step-row:hover .step-file { background: var(--zli-active); }
 .composer { border: 1px solid var(--zli-border-strong); transition: border-color var(--zli-duration-fast) var(--zli-ease), background-color var(--zli-duration-fast) var(--zli-ease), box-shadow var(--zli-duration-fast) var(--zli-ease); }
 .composer:hover { border-color: var(--zli-border-hover); }
 /* Where the message lands: folder, local copy or worktree, and branch, on a tab the message box sits on top of. */
-.composer-shell { position: relative; }
+/* The row under the message box drops words by the box's own width: a panel beside the chat narrows it while
+   the tile stays wide. */
+.composer-shell { position: relative; container: composer / inline-size; }
 .composer-shell > .composer { position: relative; z-index: 1; }
 .composer-workspace { display: flex; min-width: 0; align-items: center; gap: var(--zli-space-1); margin: 0 var(--zli-space-3) -16px; padding: 5px var(--zli-space-2) 21px; border: 1px solid var(--zli-border); border-bottom: 0; border-radius: 14px 14px 0 0; color: var(--zli-muted); font-size: var(--zli-text-sm); line-height: 18px; user-select: none; }
 .composer-workspace-item { display: inline-flex; min-width: 0; height: 26px; flex: 0 0 auto; align-items: center; gap: 6px; padding: 0 var(--zli-space-2); border: 0; border-radius: var(--zli-radius-sm); background: transparent; color: inherit; font: inherit; white-space: nowrap; }
@@ -645,15 +647,15 @@ span.room-person-chip { color: var(--zli-muted); }
 .plan-step { display: flex; align-items: flex-start; gap: 10px; padding: 3px 0; color: var(--zli-muted); font-size: var(--zli-text-sm); line-height: 20px; }
 .plan-step-mark { display: inline-grid; width: 14px; height: 14px; flex: 0 0 auto; margin-top: 3px; place-items: center; border: 1.5px solid var(--zli-border-strong); border-radius: 50%; }
 .plan-step.is-in_progress { color: var(--zli-text); }
-.plan-step.is-in_progress .plan-step-mark { border-color: color-mix(in srgb, var(--zli-accent) 30%, transparent); border-top-color: var(--zli-accent); animation: plan-turn .9s linear infinite; }
-@keyframes plan-turn { to { transform: rotate(360deg); } }
+/* The step in hand: a plain red dot, still rather than turning, so a long plan costs no repaints. */
+.plan-step.is-in_progress .plan-step-mark { border-color: var(--zli-red); background: var(--zli-red); box-shadow: none; }
 .plan-step.is-completed .plan-step-mark { border: 0; color: var(--zli-green); }
 .plan-step.is-completed .plan-step-text { color: var(--zli-dim); }
-/* The ring only turns while the agent is on that step, and stops with the turn. */
-.plan-card.is-done .plan-step-mark { animation: none; }
+/* The dot is red only while the agent is on that step; once the turn ends, it goes back to an empty ring. */
+.plan-card.is-done .plan-step.is-in_progress .plan-step-mark { border-color: var(--zli-border-strong); background: none; }
 
 @media (prefers-reduced-motion: reduce) {
-  .composer-tray > *, .plan-step.is-in_progress .plan-step-mark { animation: none; }
+  .composer-tray > * { animation: none; }
 }
 
 /* While the tray holds something, the invitation above it steps back; Bring in stays. */
@@ -965,6 +967,12 @@ button.thought-row:hover .thought-label { color: var(--zli-muted); }
 
 /* A message from another agent: neutral, marked only by a thin line at its left. */
 .chat-message-peer { padding: 2px 0 2px var(--zli-space-3); border-left: 2px solid var(--zli-border-strong); border-radius: 0; background: transparent; }
+/* Another agent's message reads as a quote: its own lines kept, long reports cut to their start until opened. */
+.chat-peer-body { margin: 0; color: var(--zli-muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+.chat-peer-body.is-clamped { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 8; }
+.chat-peer-more { margin-top: var(--zli-space-1); padding: 0; border: 0; background: transparent; color: var(--zli-muted); cursor: default; font: inherit; font-size: var(--zli-text-xs); }
+.chat-peer-more:hover { color: var(--zli-text); }
+.chat-peer-more:focus-visible { border-radius: var(--zli-radius-sm); outline: 2px solid var(--zli-focus); outline-offset: 1px; }
 
 /* The quiet line in the slot: an error, a failure the chat can resume from, or editing the last message. */
 .chat-note { display: flex; align-items: flex-start; gap: var(--zli-space-2); margin: 0; padding: var(--zli-space-2) var(--zli-space-3); color: var(--zli-muted); font-size: var(--zli-text-sm); line-height: var(--zli-leading-normal); overflow-wrap: anywhere; }
@@ -984,13 +992,25 @@ button.thought-row:hover .thought-label { color: var(--zli-muted); }
 .step-detail.is-trace { border-color: var(--zli-border); border-radius: var(--zli-radius-lg); background: var(--zli-raised); }
 
 /* The row under the message box: who else is in the chat, and the branch's pull request, as small chips. */
-.composer-below > .room-bar { flex: 0 1 auto; min-width: 0; min-height: 0; gap: 2px; margin: 0; padding: 0; }
-.composer-below .room-people { gap: 2px; }
-.composer-below .room-person.is-host { display: none; }
-.composer-below .room-person-chip { height: 24px; gap: 4px; padding: 0 5px 0 4px; border-radius: var(--zli-radius-sm); }
+/* Everyone brought in is one button: their faces overlapped, then a name or a count. It never shrinks under
+   its faces, so the folder and branch beside it shorten instead of sliding underneath. */
+.composer-below > .room-bar { flex: none; min-width: 0; min-height: 0; gap: 2px; margin: 0; padding: 0; }
+.room-members { height: 24px; gap: 5px; padding: 0 5px 0 4px; border-radius: var(--zli-radius-sm); color: var(--zli-muted); font-size: var(--zli-text-xs); font-weight: 400; }
+.room-members > svg:first-child { order: 3; width: 10px; height: 10px; color: var(--zli-dim); }
+.room-faces { display: inline-flex; flex: none; align-items: center; }
+.room-face { display: inline-flex; border-radius: 6px; }
+.room-face + .room-face { margin-left: -5px; }
+.room-members-count { font-variant-numeric: tabular-nums; }
 .composer-below .room-person-name { max-width: 80px; color: var(--zli-muted); font-size: var(--zli-text-xs); font-weight: 400; }
+/* Sub-agents report to this chat's agent, not to the person: their button sits apart, after a thin rule. */
+.room-bar > .room-members.is-helpers:not(:first-child) { position: relative; margin-left: 7px; }
+.room-bar > .room-members.is-helpers:not(:first-child)::before { position: absolute; top: 5px; bottom: 5px; left: -5px; width: 1px; background: var(--zli-border); content: ""; }
+/* Who is in the chat gives way before the folder and branch do: names first, then Bring in's word. The faces,
+   the + and the tooltips stay. */
+@container composer (max-width: 560px) {
+  .room-members .room-person-name, .room-members .room-person-mode, .room-members-noun, .room-bring-label { display: none; }
+}
 .composer-below .room-bring { margin-left: 0; }
-.composer-below .room-bring > span { display: none; }
 .composer-below .room-bar-joining { font-size: var(--zli-text-xs); }
 .pr-chip { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 1px; }
 .pr-chip-open { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 6px; border: 0; border-radius: var(--zli-radius-sm); background: transparent; color: var(--zli-muted); cursor: default; font: inherit; font-size: var(--zli-text-xs); font-variant-numeric: tabular-nums; }
@@ -1023,7 +1043,6 @@ button.thought-row:hover .thought-label { color: var(--zli-muted); }
 .chat-dock { position: absolute; right: 0; bottom: 0; left: 0; z-index: 3; padding-top: var(--zli-space-3); background: linear-gradient(to top, var(--zli-surface) 0, var(--zli-surface) 116px, color-mix(in srgb, var(--zli-surface) 0%, transparent) 156px); pointer-events: none; }
 .chat-dock > * { pointer-events: auto; }
 .chat-dock::before { display: none; }
-.chat-dock .composer { background: color-mix(in srgb, color-mix(in srgb, var(--zli-raised) 45%, var(--zli-surface)) 72%, transparent); -webkit-backdrop-filter: blur(16px) saturate(1.2); backdrop-filter: blur(16px) saturate(1.2); }
 .chat-dock .chat-slot-item { border-radius: var(--zli-radius-lg); background: var(--zli-surface); }
 .turn-rail { top: calc((100% - var(--dock-h, 0px)) / 2); }
 
@@ -1044,7 +1063,6 @@ button.thought-row:hover .thought-label { color: var(--zli-muted); }
 .composer, .composer:focus-within { border: 0; border-radius: 20px; background: var(--zli-raised); box-shadow: var(--zli-highlight), 0 0 0 1px var(--zli-border-strong), var(--zli-shadow-lift); }
 .composer:hover { box-shadow: var(--zli-highlight), 0 0 0 1px var(--zli-border-hover), var(--zli-shadow-lift); }
 .composer:focus-within { box-shadow: var(--zli-highlight), 0 0 0 1px color-mix(in srgb, var(--zli-text) 24%, transparent), var(--zli-shadow-lift); }
-.chat-dock .composer { background: color-mix(in srgb, var(--zli-raised) 88%, transparent); }
 .composer-shell.is-working .composer { box-shadow: var(--zli-highlight), 0 0 0 1px color-mix(in srgb, var(--zli-accent) 32%, var(--zli-border-strong)), var(--zli-shadow-lift); }
 .composer.is-dragging { box-shadow: var(--zli-highlight), 0 0 0 1px var(--zli-accent-line), var(--zli-shadow-lift); }
 .composer-drop { inset: 5px; border-radius: 15px; }
@@ -1079,14 +1097,31 @@ button.thought-row:hover .thought-label { color: var(--zli-muted); }
 .composer-below .composer-workspace-item > svg, .composer-below > .picker-trigger > svg:not(.picker-chevron), .composer-below > .composer-badge > svg { color: var(--zli-dim); }
 .composer-below .composer-workspace-item.is-folder .composer-workspace-label { max-width: 160px; }
 .composer-below .composer-workspace-item.is-branch .composer-workspace-label { max-width: 180px; font-size: var(--zli-text-xs); }
-.composer-below > :not(.composer-workspace, .picker-trigger, .composer-badge) { flex: 0 1 auto; min-width: 0; }
+.composer-below > :not(.composer-workspace, .picker-trigger, .composer-badge, .room-bar, .pr-chip) { flex: 0 1 auto; min-width: 0; }
 .composer-below > .picker-trigger { margin-left: auto; }
-@container tile (max-width: 560px) {
+/* The folder and the branch are the parts that shrink, the folder much faster, so the branch stays readable.
+   Each keeps room for its padding and icons; only the name inside gives way. */
+.composer-below .composer-workspace-item.is-folder { flex: 0 4 auto; min-width: 25px; }
+.composer-below .composer-workspace-item.is-branch { flex: 0 1 auto; min-width: 43px; }
+.composer-below .composer-workspace-item.is-branch.is-button { min-width: 58px; }
+.composer-below .composer-workspace-item.is-local { min-width: 25px; }
+/* Words go in this order as the tile narrows: Local or Worktree (the icon says it), the permission name,
+   then the folder name. Their tooltips still carry them. */
+@container composer (max-width: 560px) {
+  .composer-below .composer-workspace-prefix { display: none; }
+}
+@container composer (max-width: 520px) {
   .composer-model .picker-trigger-label:has(.composer-model-name) :is(.composer-model-agent, .composer-model-dot) { display: none; }
   .composer-below .composer-workspace-item.is-folder .composer-workspace-label { max-width: 96px; }
 }
-@container tile (max-width: 420px) {
+@container composer (max-width: 480px) {
+  .composer-below .composer-permission .picker-trigger-label, .composer-below .composer-badge-label { display: none; }
+}
+@container composer (max-width: 440px) {
   .composer-below .composer-workspace-item.is-folder .composer-workspace-label { display: none; }
+}
+@container composer (max-width: 320px) {
+  .composer-below .composer-context { display: none; }
 }
 
 /* ---------- A new chat ----------
@@ -1156,11 +1191,10 @@ button.chat-context-tag:hover, button.chat-context-tag[aria-expanded="true"] { b
 .run-card-agent { flex: 0 0 auto; color: var(--zli-text); font-weight: 500; }
 .run-card-task { min-width: 0; overflow: hidden; color: var(--zli-muted); text-overflow: ellipsis; white-space: nowrap; }
 .run-card-pill { margin-left: auto; }
-/* A thin line along the header's foot fills with the plan; with no plan it sweeps to say "still going". */
+/* A thin line along the header's foot fills with the plan; with no plan it runs full length in a faint orange to say "still going". */
 .run-card-line { position: absolute; right: 10px; bottom: 0; left: 10px; height: 1.5px; overflow: hidden; border-radius: 2px; background: var(--zli-tick-off); }
 .run-card-line > i { display: block; width: 0; height: 100%; background: var(--zli-working); transition: width var(--zli-duration-base) var(--zli-ease); }
-.run-card-line.is-unknown > i { width: 30%; animation: run-card-sweep 1.6s var(--zli-ease) infinite; }
-@keyframes run-card-sweep { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
+.run-card-line.is-unknown > i { width: 100%; opacity: .45; }
 .run-card-block { padding: 6px 4px; }
 .zli-well > .run-card-head + .zli-block { margin-top: 0; }
 .run-card-foot { display: flex; align-items: center; gap: 12px; padding: 8px 10px 5px; color: var(--zli-muted); font-family: var(--zli-mono); font-size: 11px; font-variant-numeric: tabular-nums; }
@@ -1172,8 +1206,8 @@ button.chat-context-tag:hover, button.chat-context-tag[aria-expanded="true"] { b
 .step-mark.is-completed { background: var(--zli-green); }
 .step-mark.is-failed { background: var(--zli-red); }
 .step-mark.is-denied { box-shadow: inset 0 0 0 1.5px var(--zli-border-strong); }
-.step-mark.is-running { border: 1.5px solid var(--zli-working); border-right-color: transparent; animation: step-mark-turn .9s linear infinite; }
-@keyframes step-mark-turn { to { transform: rotate(1turn); } }
+/* Running: a plain red dot, still, so a long run costs no repaints. */
+.step-mark.is-running { background: var(--zli-red); }
 .run-card .step-verb, .run-card .step-title { color: var(--zli-text); }
 .run-card .step-muted { color: var(--zli-dim); }
 .run-card .step-title.is-mono { font-size: 12px; }
@@ -1259,7 +1293,7 @@ button.chat-context-tag:hover, button.chat-context-tag[aria-expanded="true"] { b
 .plan-step-mark { width: 15px; height: 15px; margin-top: 2.5px; }
 .plan-step.is-completed .plan-step-mark { background: var(--zli-green); color: var(--zli-card); }
 .plan-step.is-completed .plan-step-mark > svg { width: 9px; height: 9px; }
-.plan-step.is-in_progress .plan-step-mark { border-color: var(--zli-working); border-right-color: transparent; }
+.plan-step.is-in_progress .plan-step-mark { border-color: var(--zli-red); background: var(--zli-red); }
 .plan-card.is-done .plan-card-steps { opacity: .8; }
 
 /* ---------- The message box ----------
@@ -1317,7 +1351,6 @@ button.chat-context-tag:hover, button.chat-context-tag[aria-expanded="true"] { b
 .capture-source:hover:not(:disabled) { box-shadow: 0 0 0 1px var(--zli-border-strong); }
 
 @media (prefers-reduced-motion: reduce) {
-  .step-mark.is-running, .run-card-line.is-unknown > i { animation: none; }
   .run-card-line > i { transition: none; }
 }
 /* Narrow tiles keep their tighter spacing. */

@@ -9,8 +9,8 @@ import {
   closeDesktop,
   createGitFixture,
   type DesktopFixture,
-  expectBrowserPage,
   launchDesktop,
+  openBrowserPage,
   openCreateWorktree,
   openNewAgentOptions,
   togglePanel,
@@ -80,9 +80,7 @@ test("annotates the page, sends the annotations to a chat agent in one message, 
     await expect(page.getByRole("textbox", { name: "Message Codex" })).toBeEnabled({ timeout: 20_000 });
     if (!(await page.getByRole("complementary", { name: "Browser panel" }).isVisible()))
       await togglePanel(page, "Browser");
-    await page.getByRole("textbox", { name: "Browser URL" }).fill(pageUrl);
-    await page.getByRole("button", { name: "Open", exact: true }).click();
-    await expectBrowserPage(fixture.app, page, "Design fixture");
+    await openBrowserPage(fixture.app, page, pageUrl, "Design fixture");
     const browserTabId = await page.evaluate(async () => {
       const projection = await window.zli?.runtime.getProjection();
       return projection?.browserTabs.at(-1)?.browserTabId;

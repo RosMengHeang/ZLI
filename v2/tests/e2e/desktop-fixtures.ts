@@ -497,12 +497,26 @@ export async function togglePanel(page: Page, name: string): Promise<void> {
 }
 
 /**
- * Waits for the Browser panel's page to load, which the pane's heading shows as the page title. The page is a native
- * view outside the renderer's DOM, so when it does not load the failure says what the main process knows about it.
+ * Opens a URL in the Browser panel and waits for the pane's heading to show the page title. On a loaded Windows runner
+ * the first load of a new tab can be aborted and never retried, so a stalled first load gets the URL submitted once
+ * more: that navigates the same tab. The page is a native view outside the renderer's DOM, so when it still does not
+ * load the failure says what the main process knows about it.
  */
-export async function expectBrowserPage(app: ElectronApplication, page: Page, title: string): Promise<void> {
+export async function openBrowserPage(app: ElectronApplication, page: Page, url: string, title: string): Promise<void> {
+  const heading = page.getByRole("heading", { name: title });
+  const submit = async () => {
+    await page.getByRole("textbox", { name: "Browser URL" }).fill(url);
+    await page.getByRole("button", { name: "Open", exact: true }).click();
+  };
+  await submit();
   try {
-    await expect(page.getByRole("heading", { name: title })).toBeVisible({ timeout: 20_000 });
+    const loaded = await heading
+      .waitFor({ state: "visible", timeout: 10_000 })
+      .then(() => true)
+      .catch(() => false);
+    if (loaded) return;
+    await submit();
+    await expect(heading).toBeVisible({ timeout: 15_000 });
   } catch (error) {
     const pages = await app
       .evaluate(({ webContents }) =>

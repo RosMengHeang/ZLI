@@ -1,10 +1,17 @@
-import type { PullRequestInfo, PullRequestMergeMethod, PullRequestProblem } from "@zli-v2/contracts";
+import type {
+  PullRequestInfo,
+  PullRequestListState,
+  PullRequestMergeMethod,
+  PullRequestProblem,
+} from "@zli-v2/contracts";
 
 import type { ProcessRunner } from "../review/PullRequestService.js";
 import {
   ForgeCliRunner,
   type ForgeDriver,
   ForgeError,
+  LIST_LIMIT,
+  LIST_OUTPUT_BYTES,
   parseJson,
   printedUrl,
   record,
@@ -100,6 +107,49 @@ export class GiteaDriver implements ForgeDriver {
     if (!found) return undefined;
     const { head: _head, ...pullRequest } = found;
     return pullRequest;
+  }
+
+  async list(cwd: string, state: PullRequestListState, query?: string): Promise<PullRequestInfo[]> {
+    // tea knows open and closed only; merged ones are closed ones with a merged state, sorted out here.
+    const teaState = state === "open" ? "open" : state === "all" ? "all" : "closed";
+    const words = query?.toLowerCase().split(/\s+/u).filter(Boolean) ?? [];
+    const keep = (pull: PullRequestInfo) =>
+      (state === "merged" ? pull.state === "MERGED" : state === "closed" ? pull.state === "CLOSED" : true) &&
+      words.every((word) => `#${pull.number} ${pull.title ?? ""}`.toLowerCase().includes(word));
+    const found: PullRequestInfo[] = [];
+    // tea cannot search, so a search or a narrower state than tea's reads a few pages to fill the list.
+    const pages = words.length > 0 || state === "merged" || state === "closed" ? 5 : 1;
+    for (let page = 1; page <= pages && found.length < LIST_LIMIT; page += 1) {
+      const result = await this.cli.run(
+        cwd,
+        [
+          "pulls",
+          "list",
+          "--state",
+          teaState,
+          "--limit",
+          String(PAGE_SIZE),
+          "--page",
+          String(page),
+          "--fields",
+          FIELDS,
+          "--output",
+          "json",
+        ],
+        LIST_OUTPUT_BYTES,
+      );
+      if (result.code !== 0) throw new ForgeError(this.cli.failure("could not list the pull requests", result));
+      const list = parseJson(result.stdout);
+      if (!Array.isArray(list)) throw new ForgeError("tea returned pull requests ZLI could not read.");
+      for (const entry of list) {
+        const pull = parseTeaPull(entry);
+        if (!pull || !keep(pull)) continue;
+        const { head: _head, ...pullRequest } = pull;
+        found.push(pullRequest);
+      }
+      if (list.length < PAGE_SIZE) break;
+    }
+    return found.slice(0, LIST_LIMIT);
   }
 
   async create(

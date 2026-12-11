@@ -46,6 +46,13 @@ export function pullRequestState(pullRequest: PullRequestInfo): "Draft" | "Open"
   return pullRequest.state === "OPEN" ? "Open" : pullRequest.state === "MERGED" ? "Merged" : "Closed";
 }
 
+/** "updated 5m ago", "updated just now", or "updated Nov 19" once it is over a week old. */
+export function updatedPhrase(iso: string): string {
+  const time = relativeTime(iso);
+  if (time === "now") return "updated just now";
+  return /^\d/u.test(time) ? `updated ${time} ago` : `updated ${time}`;
+}
+
 /**
  * The worktree's pull request: what it is and whether it can merge on top, then two tabs. Summary has the
  * description, checks and reviews; Code has the files the branch changes and their diffs, without leaving it.
@@ -171,9 +178,7 @@ export function PullRequestPane({
             <Icon name="arrowRight" size={11} />
             <span className="pr-pane-branch">{base ?? "base"}</span>
           </span>
-          {pullRequest.updatedAt ? (
-            <span className="pr-pane-time">updated {relativeTime(pullRequest.updatedAt)} ago</span>
-          ) : null}
+          {pullRequest.updatedAt ? <span className="pr-pane-time">{updatedPhrase(pullRequest.updatedAt)}</span> : null}
         </div>
       </header>
       <div className="pr-pane-tabs">

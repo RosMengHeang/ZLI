@@ -7,8 +7,8 @@ import {
   closeDesktop,
   createGitFixture,
   type DesktopFixture,
-  expectBrowserPage,
   launchDesktop,
+  openBrowserPage,
   openCreateWorktree,
   openNewAgentOptions,
   togglePanel,
@@ -131,9 +131,7 @@ test("keeps the browser page on its pane when the app is zoomed", async () => {
     await expect(page.getByRole("textbox", { name: "Message Codex" })).toBeEnabled({ timeout: 20_000 });
     if (!(await page.getByRole("complementary", { name: "Browser panel" }).isVisible()))
       await togglePanel(page, "Browser");
-    await page.getByRole("textbox", { name: "Browser URL" }).fill(`http://127.0.0.1:${port}`);
-    await page.getByRole("button", { name: "Open", exact: true }).click();
-    await expectBrowserPage(app, page, "ZLI fixture");
+    await openBrowserPage(app, page, `http://127.0.0.1:${port}`, "ZLI fixture");
 
     for (const key of ["=", "=", "-", "-", "-"]) {
       await press(app, key);

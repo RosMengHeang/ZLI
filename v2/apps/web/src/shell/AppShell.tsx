@@ -8,6 +8,7 @@ import {
   type ProjectProjection,
   ProjectRegisterResult,
   type ProviderDiscovery,
+  type PullRequestInfo,
   primaryBuddy,
   type RuntimeProjection,
   type SetupDecision,
@@ -64,7 +65,7 @@ import {
   usePluginContributions,
 } from "../plugins/plugins.js";
 import { type ManagerRequest, onPromptManagerRequest } from "../prompts/prompts.js";
-import { copyFilesFrom } from "../review/pullRequestClient.js";
+import { copyFilesFrom, pullRequestBranch } from "../review/pullRequestClient.js";
 import { usePullRequestEntries, usePullRequestPolling, usePullRequestTriggers } from "../review/pullRequestStore.js";
 import { ReviewNotesPill } from "../review/ReviewNotesPill.js";
 import type { ReviewFocus } from "../review/ReviewPane.js";
@@ -88,6 +89,7 @@ import {
   samePath,
   startAccountSignIn,
   startSessionAgent,
+  worktreeOnBranch,
 } from "../sessions/launch.js";
 import { NewAgentDialog, type NewAgentPrefill, type NewAgentRequest } from "../sessions/NewAgentDialog.js";
 import {
@@ -560,8 +562,10 @@ function WorkspaceApp() {
   const parentChip = (session: AgentSession) => {
     const parent = parents.get(session.sessionId);
     if (!parent || !projection) return undefined;
+    const chatTitle = sessionTitle(parent, projection.messages, projection.providers);
     return {
-      label: sessionAgentName(parent) ?? sessionTitle(parent, projection.messages, projection.providers),
+      label: sessionAgentName(parent) ?? chatTitle,
+      chatTitle,
       onOpen: () => focusSession(parent),
     };
   };
@@ -1586,6 +1590,70 @@ function WorkspaceApp() {
     });
   };
 
+  /**
+   * Work on a pull request from the Pull requests page: its head becomes a local branch, a worktree checks it out
+   * (or the one that has it already is used), and a chat opens there. The page steps aside for the chat.
+   */
+  const workOnPullRequest = async (projectId: string, pullRequest: PullRequestInfo): Promise<string | undefined> => {
+    const current = projectionRef.current;
+    const project = current?.projects.find((entry) => entry.projectId === projectId);
+    if (!current || !project) return "This pull request's project is not open.";
+    let prepared: { branch: string; worktreePath?: string | undefined };
+    try {
+      prepared = await pullRequestBranch(
+        dispatch,
+        projectId,
+        pullRequest.number,
+        pullRequest.fromFork ? undefined : pullRequest.headRefName,
+      );
+    } catch (cause) {
+      return cause instanceof Error ? cause.message : `#${pullRequest.number} could not be fetched.`;
+    }
+    const latest = projectionRef.current ?? current;
+    const existing = worktreeOnBranch(latest, projectId, prepared.branch);
+    if (!existing && prepared.worktreePath) {
+      return `${prepared.branch} is checked out in ${prepared.worktreePath}, a folder ZLI does not have open. Switch that folder to another branch, then try again.`;
+    }
+    if (existing) {
+      const session = sessionsRef.current.find((entry) => entry.worktreeId === existing.worktreeId);
+      if (session) {
+        setPullView(undefined);
+        showAgent(session.sessionId);
+        return undefined;
+      }
+    }
+    let worktreeId: string;
+    if (existing) {
+      worktreeId = existing.worktreeId;
+    } else {
+      const created = await createWorktree(dispatch, project, prepared.branch, "", true);
+      if ("error" in created) return created.error;
+      worktreeId = created.worktreeId;
+    }
+    const defaults = resolveLaunchDefaults(readAppSettings(), projectId);
+    const agent = defaultAgent(pickableProviders(latest.providers) ?? [], defaults.provider);
+    if (!agent) {
+      // With no agent to chat with, the worktree is still the work: it opens selected in the sidebar.
+      setSelectedWorktreeId(worktreeId);
+      setPullView(undefined);
+      return undefined;
+    }
+    const accountId = launchAccountId(accounts, agent.provider, undefined, readAppSettings().accountsOff);
+    const failure = await submitNewAgent({
+      project,
+      draft: true,
+      placement: { kind: "existing", worktreeId },
+      provider: agent.provider,
+      mode: "chat",
+      permissionMode: defaults.permissionMode ?? "supervised",
+      ...(defaults.provider === agent.provider && defaults.model ? { model: defaults.model } : {}),
+      ...(accountId ? { accountId } : {}),
+    });
+    if (failure) return failure;
+    setPullView(undefined);
+    return undefined;
+  };
+
   /** The system folder picker, for the first chat's folder tab. */
   const pickChatFolder = async (): Promise<ChatFolder | undefined> => {
     if (!bridge) {
@@ -2270,6 +2338,34 @@ function WorkspaceApp() {
     }
     await send({ type: "thread.stop", threadId });
     await send(guestDiscardCommand(guest.worktreeId));
+  };
+
+  /**
+   * Takes an agent the person brought in out of its chat: deletes its session, which stops it, and for an
+   * agent that worked on a copy removes that worktree and branch too. The chat's own folder is never touched.
+   */
+  const removeGuest = async (threadId: string): Promise<void> => {
+    const current = projectionRef.current;
+    if (!current) return;
+    const guest = current.threads.find((entry) => entry.threadId === threadId);
+    if (!guest) {
+      // A sub-agent in a terminal: its session goes, and its folder stays.
+      const terminal = deriveSessions(current).find((candidate) => candidate.terminal?.terminalId === threadId);
+      if (terminal) await deleteSession(terminal, false, false);
+      return;
+    }
+    const host = current.threads.find((entry) => entry.threadId === guest.joins);
+    const ownCopy = host !== undefined && host.worktreeId !== guest.worktreeId;
+    const owner = deriveSessions(current).find(
+      (candidate) =>
+        candidate.thread?.threadId === threadId || candidate.threads?.some((entry) => entry.threadId === threadId),
+    );
+    if (owner) {
+      await deleteSession(owner, ownCopy, ownCopy);
+      return;
+    }
+    await send({ type: "thread.stop", threadId });
+    if (ownCopy) await send(guestDiscardCommand(guest.worktreeId));
   };
 
   /** A new chat in the same folder that carries this conversation up to the reply it branched at. */
@@ -3245,6 +3341,7 @@ function WorkspaceApp() {
 
   // A new chat stays off the sidebar until its first message is sent: until then it is only a draft.
   const listedSessions = sessions.filter((session) => !isUnsentDraft(session));
+  const unsentSessions = sessions.filter(isUnsentDraft);
   const columnsLayout = settings.layout === "columns";
   // The top bar floats over the panel headers in both layouts, so the panels reach the top of the window. It comes
   // last in the page: the window takes its later drag areas over earlier ones, and the bar's buttons must win.
@@ -3294,6 +3391,7 @@ function WorkspaceApp() {
             <Sidebar
               projection={projection}
               sessions={listedSessions}
+              draftSessions={unsentSessions}
               accounts={loadedAccounts}
               activeSessionId={activeSession?.sessionId}
               backgroundSessionIds={backgroundSessionIds}
@@ -3389,6 +3487,7 @@ function WorkspaceApp() {
                             selectedId={pullView === "all" ? undefined : pullView}
                             onSelect={setPullView}
                             onShowAgent={showAgent}
+                            onWorkOn={workOnPullRequest}
                             onOpenChanges={(worktreeId) => {
                               const session = sessions.find((entry) => entry.worktreeId === worktreeId);
                               if (session) showAgent(session.sessionId);
@@ -3536,6 +3635,7 @@ function WorkspaceApp() {
                               }
                               onBringIn={session.thread ? (request) => bringIntoChat(session, request) : undefined}
                               onDiscardGuest={discardGuest}
+                              onRemoveGuest={removeGuest}
                               onOpenAgent={openAgent}
                               onBranch={(branch) => branchChat(session, branch)}
                               onNewChatWithPrompt={(text) => newChatWithPrompt(session, text)}

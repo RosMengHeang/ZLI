@@ -15,6 +15,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ZliBridge } from "../runtime/bridge.js";
 import { RuntimeProvider } from "../runtime/RuntimeProvider.js";
 import { ChatView, type SideStart } from "./ChatView.js";
+import { readDraft, resetDraftsForTests, sideDraftKey } from "./drafts.js";
 import {
   onSideQuestionRequest,
   requestSideQuestion,
@@ -339,5 +340,59 @@ describe("ChatView side question", () => {
     expect(followUp?.context).toBeUndefined();
     // The main chat got none of it.
     expect(dispatched.some((command) => command.threadId === threadId)).toBe(false);
+  });
+});
+
+describe("ChatView side question draft", () => {
+  it("keeps an unsent side question when the chat is left, and opens with it on coming back", async () => {
+    resetDraftsForTests();
+    const projection = projectionWith({
+      messages: [message("m1", "user", "Rename the helper"), message("m2", "assistant", "Renamed it.")],
+    });
+    const onAskAside = vi.fn(async () => ({ threadId: sideThreadId }));
+    const render = async () => {
+      const container = document.createElement("div");
+      document.body.append(container);
+      const root = createRoot(container);
+      await act(async () => {
+        root.render(
+          <RuntimeProvider bridge={bridgeFor(projection)}>
+            <ChatView
+              projection={projection}
+              thread={projection.threads[0] as ThreadProjection}
+              worktree={projection.worktrees[0]}
+              onOpenDiff={() => undefined}
+              onRestart={() => undefined}
+              onAskAside={onAskAside}
+              onCloseAside={() => undefined}
+              active
+            />
+          </RuntimeProvider>,
+        );
+      });
+      return { container, root };
+    };
+    const sideBox = (root: ParentNode) =>
+      root.querySelector<HTMLTextAreaElement>('textarea[aria-label="Side question"]');
+
+    const first = await render();
+    expect(sideBox(first.container)).toBeNull();
+    await act(async () => requestSideQuestion());
+    await act(async () => {
+      const input = sideBox(first.container) as HTMLTextAreaElement;
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(input, "Is this flag used?");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    // Switching to another chat unmounts this one.
+    await act(async () => first.root.unmount());
+    expect(readDraft(sideDraftKey(threadId))).toBe("Is this flag used?");
+
+    const back = await render();
+    expect(sideBox(back.container)?.value).toBe("Is this flag used?");
+    await typeAndSubmit(back.container, "Is this flag used?");
+    expect(onAskAside).toHaveBeenCalledTimes(1);
+    // Asked, so nothing is left unsent.
+    expect(readDraft(sideDraftKey(threadId))).toBe("");
+    await act(async () => back.root.unmount());
   });
 });

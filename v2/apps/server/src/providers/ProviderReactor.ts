@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { freemem, totalmem } from "node:os";
 
 import {
   APP_DRAFT_PREFIX,
@@ -86,6 +87,20 @@ export const DEFAULT_IDLE_STOP_MS = 10 * 60_000;
  */
 export const DEFAULT_MAX_WARM_AGENTS = 4;
 
+/**
+ * When the machine runs short of memory, an agent idle this long gives back its process, and only the one
+ * used last stays running. With memory to spare the usual limits above apply, so answers stay quick.
+ */
+export const LOW_MEMORY_IDLE_STOP_MS = 90_000;
+export const LOW_MEMORY_WARM_AGENTS = 1;
+const LOW_MEMORY_SWEEP_MS = 30_000;
+/** Below this share of free memory, Windows and macOS start paging, which slows the whole machine. */
+const LOW_MEMORY_FREE_SHARE = 0.15;
+
+export function systemMemoryLow(): boolean {
+  return freemem() / totalmem() < LOW_MEMORY_FREE_SHARE;
+}
+
 /** What ZLI sends for the person when it starts an agent again after its turn was cut off. */
 export const CONTINUE_PROMPT = "Your last turn was cut off before it finished. Continue where you left off.";
 const CRASH_RESUME_NOTE =
@@ -148,6 +163,8 @@ export class ProviderReactor {
   private readonly autoContinued = new Set<string>();
   private readonly autoResume: boolean;
   private readonly idleStopMs: number;
+  private readonly memoryLow: () => boolean;
+  private readonly memorySweep: ReturnType<typeof setInterval> | undefined;
   private readonly unsubscribe: () => void;
   private readonly unsubscribeProvider: () => void;
 
@@ -165,6 +182,10 @@ export class ProviderReactor {
       idleStopMs?: number;
       /** Most idle agents that keep their process. 0 keeps every one until its idle timeout. */
       maxWarmAgents?: number;
+      /** Whether the machine is short of memory, so idle agents give back their process sooner. Tests set it. */
+      memoryLow?: () => boolean;
+      /** How often memory is checked. Tests set it. */
+      memorySweepMs?: number;
       /** Off leaves a turn cut off by a crash or restart for the person to pick up. On unless set. */
       autoResume?: boolean;
       /** Where chat attachments are kept, for images the mock agent shows. */
@@ -178,11 +199,18 @@ export class ProviderReactor {
     // App cards nobody answered within a day go away, so an old one is never sent by a late click.
     this.draftSweep = setInterval(() => void this.expireAppDrafts().catch(() => undefined), APP_DRAFT_SWEEP_MS);
     this.draftSweep.unref?.();
+    this.memoryLow = options.memoryLow ?? systemMemoryLow;
+    this.memorySweep =
+      this.idleStopMs > 0
+        ? setInterval(() => this.parkWhenMemoryLow(), options.memorySweepMs ?? LOW_MEMORY_SWEEP_MS)
+        : undefined;
+    this.memorySweep?.unref?.();
     this.unsubscribeProvider = service.subscribe((event) => this.onProviderEvent(event));
   }
 
   stop(): void {
     clearInterval(this.draftSweep);
+    if (this.memorySweep) clearInterval(this.memorySweep);
     this.unsubscribe();
     this.unsubscribeProvider();
     for (const pending of this.pendingDeltas.values()) clearTimeout(pending.timer);
@@ -459,6 +487,18 @@ export class ProviderReactor {
     }
   }
 
+  /** Short of memory: agents idle past LOW_MEMORY_IDLE_STOP_MS, and all but the one used last, give back their process. */
+  private parkWhenMemoryLow(): void {
+    if (this.idleSince.size === 0 || !this.memoryLow()) return;
+    const now = Date.now();
+    const newestFirst = [...this.idleSince].sort((a, b) => b[1] - a[1]);
+    newestFirst.forEach(([threadId, since], index) => {
+      if (index < LOW_MEMORY_WARM_AGENTS && now - since < LOW_MEMORY_IDLE_STOP_MS) return;
+      this.clearIdleStop(threadId);
+      this.track(this.park(threadId));
+    });
+  }
+
   /**
    * Ends an idle agent's process and keeps the chat as it is. Only a chat that can pick up its conversation
    * again is parked: it is idle, has the CLI's conversation id, and nothing waits on the agent or the person.
@@ -589,7 +629,7 @@ export class ProviderReactor {
     const { threadId, text } = intent;
     const attachments = intent.attachments ?? [];
     if (options.record !== false)
-      await this.message(threadId, "user", text, undefined, attachments, intent.steered === true);
+      await this.message(threadId, "user", text, undefined, attachments, intent.steered === true, intent.fromThreadId);
     if (this.parked.has(threadId)) {
       try {
         await this.wake(threadId);
@@ -634,7 +674,7 @@ ${prompt}`
           ...(attachments.length > 0 ? { attachments } : {}),
         });
         this.flushThreadDeltas(threadId);
-        await this.message(threadId, "user", text, undefined, attachments, true);
+        await this.message(threadId, "user", text, undefined, attachments, true, intent.fromThreadId);
         return;
       } catch {
         // Queued below.
@@ -655,6 +695,7 @@ ${prompt}`
           ...(intent.permissionMode ? { permissionMode: intent.permissionMode } : {}),
           ...(attachments.length > 0 ? { attachments: [...attachments] } : {}),
           ...(intent.context ? { context: intent.context } : {}),
+          ...(intent.fromThreadId ? { fromThreadId: intent.fromThreadId } : {}),
         },
       });
     } catch (error) {
@@ -1422,8 +1463,11 @@ ${prompt}`
     turnId?: string,
     attachments: readonly ThreadAttachment[] = [],
     steered = false,
+    /** Another agent sent this message, so the chat shows it as that agent's, not the person's. */
+    fromThreadId?: ThreadId,
   ): Promise<void> {
     if (this.deleted.has(threadId)) return Promise.resolve();
+    const fromAgent = role === "user" && fromThreadId !== undefined;
     return this.engine
       .dispatchPromise({
         protocolVersion: 1,
@@ -1433,7 +1477,8 @@ ${prompt}`
           message: {
             messageId: randomUUID(),
             threadId: ThreadId.parse(threadId),
-            role,
+            role: fromAgent ? "agent" : role,
+            ...(fromAgent ? { sourceThreadId: fromThreadId, prompted: true as const } : {}),
             text,
             ...(turnId ? { turnId } : {}),
             ...(attachments.length > 0 ? { attachments: [...attachments] } : {}),

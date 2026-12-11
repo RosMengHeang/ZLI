@@ -678,6 +678,19 @@ describe("ProviderReactor", () => {
         expect.objectContaining({ threadId, role: "assistant", text: "Tests are running." }),
       ]),
     );
+    // Another agent's message is that agent's in the chat, not the person's.
+    const sender = ThreadId.parse("10000000-0000-4000-8000-000000000999");
+    await engine.dispatchPromise({
+      protocolVersion: 1,
+      commandId: CommandId.parse("10000000-0000-4000-8000-000000000906"),
+      command: { type: "thread.send", threadId, text: "Docs are done.", fromThreadId: sender },
+    });
+    await reactor.waitForIdle();
+    expect((await engine.projection()).messages).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ role: "agent", sourceThreadId: sender, prompted: true, text: "Docs are done." }),
+      ]),
+    );
     adapter.emit({ type: "approval.requested", threadId, requestId: "approval-1", payload: { command: "git status" } });
     await reactor.waitForIdle();
     expect((await engine.projection()).requests).toEqual([

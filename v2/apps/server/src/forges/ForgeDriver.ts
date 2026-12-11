@@ -2,6 +2,7 @@ import type {
   ForgeCapabilities,
   ForgeInfo,
   PullRequestInfo,
+  PullRequestListState,
   PullRequestMergeMethod,
   PullRequestProblem,
 } from "@zli-v2/contracts";
@@ -10,6 +11,10 @@ import { type ProcessResult, type ProcessRunner, redactSecrets } from "../review
 import { checkForgeCli, FORGE_CLIS, type ForgeCliInfo } from "./ForgeService.js";
 
 export const CLI_TIMEOUT_MS = 60_000;
+/** The most requests one list shows; the page asks again with a search to find older ones. */
+export const LIST_LIMIT = 50;
+/** A list carries a description and checks per request, more than one view's output. */
+export const LIST_OUTPUT_BYTES = 8 * 1024 * 1024;
 /** A CLI that answered as ready is trusted this long before ZLI checks it again. */
 const READY_FOR_MS = 60_000;
 
@@ -29,6 +34,8 @@ export interface ForgeDriver {
   problem(cwd: string): Promise<PullRequestProblem | undefined>;
   /** The newest pull request from `branch`, open or not; undefined when it has none. */
   view(cwd: string, branch: string): Promise<PullRequestInfo | undefined>;
+  /** The repository's requests in `state`, newest first, at most LIST_LIMIT. */
+  list(cwd: string, state: PullRequestListState, query?: string): Promise<PullRequestInfo[]>;
   create(
     cwd: string,
     request: { branch: string; title: string; body: string; base: string; draft: boolean },
@@ -55,8 +62,12 @@ export class ForgeCliRunner {
     this.info = info;
   }
 
-  run(cwd: string, args: readonly string[]): Promise<ProcessResult> {
-    return this.runner(this.info.cli, args, { cwd, timeoutMs: CLI_TIMEOUT_MS });
+  run(cwd: string, args: readonly string[], maxOutputBytes?: number): Promise<ProcessResult> {
+    return this.runner(this.info.cli, args, {
+      cwd,
+      timeoutMs: CLI_TIMEOUT_MS,
+      ...(maxOutputBytes ? { maxOutputBytes } : {}),
+    });
   }
 
   async problem(): Promise<PullRequestProblem | undefined> {
