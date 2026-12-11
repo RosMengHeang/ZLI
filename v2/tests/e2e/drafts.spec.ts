@@ -49,7 +49,7 @@ test("unsent text stays with its chat and the sidebar shows where it waits", asy
     await card.click();
     await expect(page.locator(".chat-dock textarea").first()).toHaveValue("Fix the login redirect");
     await expect(alphaRow.locator(".session-draft-tag")).toHaveText("Draft");
-    await expect(card).toHaveAttribute("aria-current", "true");
+    await expect(card).toHaveCount(0);
     await shot(page, "2-back-in-draft");
 
     // A side question left half typed comes back open with its text.

@@ -333,7 +333,10 @@ export function Composer({
       const tile = textarea.closest(".agent-tile") ?? document.body;
       if (focused instanceof HTMLElement && focused !== textarea && tile.contains(focused) && takesInput(focused))
         return;
+      if (focused === textarea) return;
       textarea.focus();
+      // Coming back to a chat with unsent text, the cursor waits after it so typing carries on where it stopped.
+      textarea.setSelectionRange(textarea.value.length, textarea.value.length);
     });
     return () => cancelAnimationFrame(frame);
   }, [active]);

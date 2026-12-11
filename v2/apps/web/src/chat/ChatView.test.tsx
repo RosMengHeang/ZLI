@@ -10,7 +10,7 @@ import { RuntimeProvider } from "../runtime/RuntimeProvider.js";
 import { updateAppSettings } from "../settings/appSettings.js";
 import { ChatView } from "./ChatView.js";
 import { addCodeReference } from "./codeReferences.js";
-import { readDraft } from "./drafts.js";
+import { readDraft, writeDraft } from "./drafts.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -1424,6 +1424,16 @@ describe("ChatView focus", () => {
     const { container } = await render(projectionWith(), vi.fn(), () => undefined, true);
     await nextFrame();
     expect(document.activeElement).toBe(container.querySelector('textarea[aria-label="Message Droid"]'));
+  });
+
+  it("puts the cursor after unsent text when the chat opens again", async () => {
+    writeDraft(threadId, "hello");
+    onTestFinished(() => writeDraft(threadId, ""));
+    const { container } = await render(projectionWith(), vi.fn(), () => undefined, true);
+    await nextFrame();
+    const box = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Droid"]');
+    expect(box?.value).toBe("hello");
+    expect([box?.selectionStart, box?.selectionEnd]).toEqual([5, 5]);
   });
 
   it("leaves the cursor in another field of the tile that the click focused", async () => {
