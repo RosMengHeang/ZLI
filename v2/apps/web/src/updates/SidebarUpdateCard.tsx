@@ -9,7 +9,6 @@ import {
   pendingAgentUpdates,
   runAgentUpdate,
   runAllAgentUpdates,
-  useAgentUpdateChecks,
   useAgentUpdates,
 } from "./agentUpdatesStore.js";
 import "./updates.css";
@@ -72,7 +71,7 @@ export function agentRows(state: AgentUpdatesState, now: number): AgentRow[] {
     if (state.running.has(entry.provider)) return [{ entry, state: "running" }];
     if (note?.tone === "ok" && now - note.at < DONE_SHOWN_MS) return [{ entry, state: "done", version: note.version }];
     if (note?.tone === "error" && entry.status === "behind") return [{ entry, state: "failed" }];
-    if (entry.status === "behind" && entry.canUpdate) return [{ entry, state: "pending" }];
+    if (entry.status === "behind") return [{ entry, state: "pending" }];
     return [];
   });
 }
@@ -93,22 +92,18 @@ export function agentDetail(row: AgentRow): string {
  */
 export function SidebarUpdateCard({
   status,
-  connected,
   onRestart,
   onOpenRelease,
   onDownload,
   onOpenSettings,
 }: {
   status: UpdateStatus | undefined;
-  /** Agent versions are only asked for once the runtime is up. */
-  connected: boolean;
   onRestart(): void;
   onOpenRelease(): void;
   onDownload(): void;
   onOpenSettings(): void;
 }) {
   const { dispatch } = useRuntime();
-  useAgentUpdateChecks(dispatch, connected);
   const agents = useAgentUpdates();
   const now = useNowUntil(nextExpiry(agents));
   const app = appUpdateLine(status, { onRestart, onOpenRelease, onDownload });
@@ -116,10 +111,7 @@ export function SidebarUpdateCard({
 
   const rows = agentRows(agents, now);
   const active = rows.some((row) => row.state === "running" || row.state === "done");
-  const signature = [
-    app ? `app:${app.title}` : "",
-    ...pendingAgentUpdates(agents).map((entry) => `${entry.provider}:${entry.latest}`),
-  ]
+  const signature = [app ? `app:${app.title}` : "", ...rows.map(({ entry }) => `${entry.provider}:${entry.latest}`)]
     .filter(Boolean)
     .join(",");
   if (!app && rows.length === 0) return null;
@@ -129,7 +121,8 @@ export function SidebarUpdateCard({
     writeDismissed(signature);
     setDismissed(signature);
   };
-  const waiting = rows.filter((row) => row.state === "pending").length;
+  const waiting = pendingAgentUpdates(agents).length;
+  const busy = agents.checking || agents.running.size > 0;
 
   return (
     <section className="sidebar-update-card" aria-label="Updates">
@@ -187,10 +180,15 @@ export function SidebarUpdateCard({
             <span className="sidebar-update-spinner spinner" aria-hidden="true" />
           ) : row.state === "done" ? (
             <Icon name="check" size={14} className="sidebar-update-done" aria-hidden="true" />
+          ) : !row.entry.canUpdate ? (
+            <button type="button" className="sidebar-update-action" onClick={onOpenSettings}>
+              Details
+            </button>
           ) : (
             <button
               type="button"
               className="sidebar-update-action"
+              disabled={busy}
               onClick={() => void runAgentUpdate(dispatch, row.entry.provider)}
             >
               {row.state === "failed" ? "Retry" : "Update"}
@@ -199,7 +197,12 @@ export function SidebarUpdateCard({
         </div>
       ))}
       {waiting > 1 ? (
-        <button type="button" className="sidebar-update-all" onClick={() => runAllAgentUpdates(dispatch)}>
+        <button
+          type="button"
+          className="sidebar-update-all"
+          disabled={busy}
+          onClick={() => void runAllAgentUpdates(dispatch)}
+        >
           Update all
         </button>
       ) : null}

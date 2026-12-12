@@ -15,11 +15,21 @@ import { pathKey } from "../browser-tool/browserTool.js";
 /** The npm package behind each agent CLI that ships through npm. */
 const NPM_PACKAGES: Partial<Record<ListedProviderKind, string>> = {
   codex: "@openai/codex",
+  droid: "@factory/cli",
   "claude-code": "@anthropic-ai/claude-code",
   opencode: "opencode-ai",
   gemini: "@google/gemini-cli",
   copilot: "@github/copilot",
+  kimi: "@moonshot-ai/kimi-code",
+  grok: "@xai-official/grok",
   qwen: "@qwen-code/qwen-code",
+};
+
+const REGISTRY_IDS: Partial<Record<ListedProviderKind, string>> = {
+  "cursor-agent": "cursor",
+  devin: "devin",
+  goose: "goose",
+  vibe: "mistral-vibe",
 };
 
 /** Agents whose CLI updates itself with this subcommand when no package manager owns it. */
@@ -27,6 +37,8 @@ const SELF_UPDATE: Partial<Record<ListedProviderKind, readonly string[]>> = {
   "claude-code": ["update"],
   "cursor-agent": ["update"],
   droid: ["update"],
+  kimi: ["upgrade"],
+  grok: ["update"],
   opencode: ["upgrade"],
   goose: ["update"],
   devin: ["update"],
@@ -44,6 +56,13 @@ export type UpdatePlan = {
   npmPackage?: string;
 };
 
+export function installedUpdatePlan(
+  entry: Extract<ProviderDiscovery, { status: "found" }>,
+  platform: NodeJS.Platform = process.platform,
+): UpdatePlan {
+  return planProviderUpdate(entry.provider, entry.path, platform, existsSync, followLinks, entry.version);
+}
+
 /**
  * Works out who installed the CLI from where its executable lives, and the command that updates it there.
  * A path ZLI does not recognise falls back to the CLI's own update command, or to a command shown but
@@ -55,18 +74,21 @@ export function planProviderUpdate(
   platform: NodeJS.Platform = process.platform,
   exists: (path: string) => boolean = existsSync,
   realPath: (path: string) => string = followLinks,
+  version?: string,
 ): UpdatePlan {
   const path = executable.replaceAll("\\", "/").toLowerCase();
   // Where a shim really points: /usr/local/bin holds npm's links and Homebrew's alike.
   const real = realPath(executable).replaceAll("\\", "/").toLowerCase();
   const homebrew = real.includes("/cellar/") || real.includes("/homebrew/") || real.includes("/linuxbrew/");
-  const npmPackage = NPM_PACKAGES[provider];
+  const openCodeV2 = provider === "opencode" && Number(parseVersion(version)?.split(".")[0]) >= 2;
+  const npmPackage = openCodeV2 ? "@opencode/cli" : NPM_PACKAGES[provider];
   const windows = platform === "win32";
   const tool = (name: string) => (windows ? `${name}.cmd` : name);
   const pkg = npmPackage ? `${npmPackage}@latest` : undefined;
   const base = npmPackage ? { npmPackage } : {};
 
-  if (pkg && !homebrew) {
+  // OpenCode 2's own upgrader handles the native postinstall step across package managers.
+  if (pkg && !homebrew && !openCodeV2) {
     if (path.includes("/.bun/")) {
       // Bun's own binary sits beside the agents it installed, and its folder need not be on PATH.
       const ownBun = (windows ? win32 : posix).join(
@@ -88,6 +110,9 @@ export function planProviderUpdate(
       return run("npm", npm, ["install", "-g", ...(prefix ? ["--prefix", prefix] : []), pkg], base);
     }
   }
+  const formula = /\/cellar\/([^/]+)\//u.exec(real)?.[1];
+  if (formula) return { method: "manual", display: `brew upgrade ${formula}`, ...base };
+  if (provider === "vibe") return { method: "manual", display: "vibe --check-upgrade" };
   const self = SELF_UPDATE[provider];
   if (self) {
     const name = (windows ? win32 : posix).basename(executable).replace(/\.(exe|cmd|bat|ps1)$/iu, "");
@@ -99,9 +124,6 @@ export function planProviderUpdate(
       ...base,
     };
   }
-  // Homebrew's copy is updated by Homebrew; the formula is the Cellar folder's name.
-  const formula = /\/cellar\/([^/]+)\//u.exec(real)?.[1];
-  if (formula) return { method: "manual", display: `brew upgrade ${formula}`, ...base };
   return { method: "manual", ...(pkg ? { display: `npm install -g ${pkg}` } : {}), ...base };
 }
 
@@ -196,20 +218,55 @@ export function forgetLatestVersions(): void {
   latestCache.clear();
 }
 
+async function releaseMetadata(url: string, request: Fetch) {
+  try {
+    const response = await request(url, { signal: AbortSignal.timeout(8_000) });
+    if (response.ok) return (await response.json()) as { agents?: unknown; tag_name?: unknown };
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
 /** Each found agent against its newest version. Missing agents are left out. */
 export async function checkProviderUpdates(
   providers: readonly ProviderDiscovery[],
-  options: { platform?: NodeJS.Platform; latest?: (npmPackage: string) => Promise<string | undefined> } = {},
+  options: {
+    platform?: NodeJS.Platform;
+    latest?: (npmPackage: string) => Promise<string | undefined>;
+    fetch?: Fetch;
+  } = {},
 ): Promise<ProviderUpdateInfo[]> {
-  const latestOf = options.latest ?? ((npmPackage: string) => latestNpmVersion(npmPackage));
+  const request = options.fetch ?? fetch;
+  let registry: ReturnType<typeof releaseMetadata> | undefined;
+  async function latestOf(provider: ListedProviderKind, plan: UpdatePlan) {
+    if (plan.npmPackage) {
+      return options.latest ? options.latest(plan.npmPackage) : latestNpmVersion(plan.npmPackage, request);
+    }
+    // The registry's agy_acp_server is a separate binary from the agy CLI ZLI launches.
+    if (provider === "antigravity") {
+      const release = await releaseMetadata(
+        "https://api.github.com/repos/google-antigravity/antigravity-cli/releases/latest",
+        request,
+      );
+      return typeof release?.tag_name === "string" ? parseVersion(release.tag_name) : undefined;
+    }
+    const id = REGISTRY_IDS[provider];
+    if (!id) return undefined;
+    registry ??= releaseMetadata("https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json", request);
+    const agents = (await registry)?.agents;
+    const version = Array.isArray(agents) ? agents.find((agent) => agent?.id === id)?.version : undefined;
+    return typeof version === "string" ? parseVersion(version) : undefined;
+  }
   return Promise.all(
     providers.flatMap((entry) => {
       if (entry.status !== "found") return [];
       return [
         (async (): Promise<ProviderUpdateInfo> => {
-          const plan = planProviderUpdate(entry.provider, entry.path, options.platform);
-          const current = parseVersion(entry.version);
-          const latest = plan.npmPackage ? await latestOf(plan.npmPackage) : undefined;
+          const plan = installedUpdatePlan(entry, options.platform);
+          const version = parseVersion(entry.version);
+          const current = entry.provider === "cursor-agent" ? version?.split("-")[0] : version;
+          const latest = await latestOf(entry.provider, plan);
           const status = current && latest ? (compareVersions(current, latest) < 0 ? "behind" : "current") : "unknown";
           return {
             provider: entry.provider,
