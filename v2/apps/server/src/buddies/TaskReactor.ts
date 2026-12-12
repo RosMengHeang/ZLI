@@ -304,13 +304,18 @@ export class TaskReactor {
       const baseRef = pinned ?? task.baseRef ?? parent?.branch;
       const sourceId =
         task.origin.threadId ?? state.goals?.find((goal) => goal.goalId === task.origin.goalId)?.sourceThreadId;
+      const sourceWorktreeId = state.threads.find((entry) => entry.threadId === sourceId)?.worktreeId;
+      // A buddy chat runs in the buddy's home, not the project, so it has no changes to carry over.
+      const source = state.worktrees.find(
+        (entry) => entry.worktreeId === sourceWorktreeId && entry.projectId === project.projectId,
+      );
       const snapshotOf =
         goal?.team?.phase === "summing_up"
           ? goal.team.combine?.worktreeId
           : pinned || goal?.team?.phase === "combining"
             ? undefined
-            : (parent?.worktreeId ?? state.threads.find((entry) => entry.threadId === sourceId)?.worktreeId);
-      if ((task.kind === "review" || sourceId) && !snapshotOf && !pinned && goal?.team?.phase !== "combining") {
+            : (parent?.worktreeId ?? source?.worktreeId);
+      if (task.kind === "review" && !snapshotOf && !pinned && goal?.team?.phase !== "combining") {
         await this.fail(task, "Restore the source worktree before retrying this job.");
         return;
       }

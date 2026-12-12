@@ -216,6 +216,45 @@ describe("TaskReactor", () => {
     );
   });
 
+  it("starts a job from a buddy chat at home without copying the home's files into the project", async () => {
+    const { engine, projectId, runtime } = await setup();
+    const home = mkdtempSync(join(tmpdir(), "zli-buddy-home-"));
+    cleanup.push(() => rmSync(home, { recursive: true, force: true }));
+    const registered = await send(engine, { type: "project.register", path: home } as RuntimeCommand);
+    const homeTree = stableId("builder-home");
+    await send(engine, {
+      type: "worktree.import",
+      worktreeId: homeTree,
+      projectId: registered.result?.projectId,
+      path: home,
+      branch: "HEAD",
+    } as RuntimeCommand);
+    const threadId = stableId("builder-chat");
+    await send(engine, {
+      type: "thread.start",
+      threadId,
+      worktreeId: homeTree,
+      provider: "claude-code",
+      cwd: home,
+      shareWorktree: true,
+    } as RuntimeCommand);
+    await send(engine, {
+      type: "task.assign",
+      task: {
+        taskId: "t1",
+        buddyId: "b1",
+        projectId,
+        kind: "job",
+        goal: "Add a login page",
+        origin: { kind: "buddy", threadId },
+      },
+    } as RuntimeCommand);
+    const state = await runtime();
+    expect(state.tasks?.find((task) => task.taskId === "t1")?.status).toBe("working");
+    const [requested] = await engine.eventsOfTypes(["worktree.create.requested"]);
+    expect(requested?.event).not.toHaveProperty("snapshotOf");
+  });
+
   it("hands finished work to the reviewer named in a rule", async () => {
     const { engine, projectId, runtime } = await setup();
     await send(engine, {
