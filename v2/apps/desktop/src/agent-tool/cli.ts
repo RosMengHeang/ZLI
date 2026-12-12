@@ -15,7 +15,7 @@ Usage:
   zli start <provider> <task>      Start an agent on a task in a new worktree.
       --name <name>                Name the agent, such as bob, to use in place of its id.
       --terminal                   Run the agent's CLI in a terminal instead of a chat.
-      --same-worktree              Work in this worktree instead of a new one.
+      --same-worktree              Top-level launches only. Sub-agents always use a separate worktree.
       --branch <name>              Branch name for the new worktree.
       --model <id>                 Model to use.
       --reasoning <level>          Reasoning effort level (e.g. low, medium, high).

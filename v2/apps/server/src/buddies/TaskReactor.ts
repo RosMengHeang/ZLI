@@ -23,6 +23,7 @@ import {
   type TaskResult,
   taskGroup,
   teamDefaults,
+  teamTaskState,
   type WorktreeProjection,
 } from "@zli-v2/contracts";
 
@@ -42,8 +43,10 @@ import {
 import type { BuddyHomes } from "./homes.js";
 import { lessonFromAnswer, lessonFromRevision } from "./lessons.js";
 import { stableId } from "./stableId.js";
+import type { TeamGit } from "./teamGit.js";
 
 export type TaskReactorOptions = {
+  git?: TeamGit;
   /** The agents ZLI found. The engine's projection does not carry them. */
   providers: () => Promise<readonly ProviderDiscovery[]>;
   /** Highest share of a plan-limit window used, 0–100, by provider. Missing readings count as 0. */
@@ -131,6 +134,7 @@ export class TaskReactor {
     if (REACTIONS.has(type)) this.reactions.push(envelope);
     if (
       type.startsWith("task.") ||
+      type.startsWith("goal.") ||
       type.startsWith("thread.") ||
       type.startsWith("worktree.") ||
       type.startsWith("buddies.") ||
@@ -202,6 +206,20 @@ export class TaskReactor {
     for (const task of queued) {
       if (total >= MAX_ACTIVE_JOBS) return;
       const team = teamOf(state, task);
+      if (team) {
+        if (team.status !== "working") continue;
+        const item = team.team.plan.find((entry) => entry.taskId === task.taskId);
+        const dependencies = team.team.plan.filter((entry) => item?.dependsOn?.includes(entry.planTaskId));
+        if (dependencies.some((entry) => teamTaskState(state, team, entry) !== "done")) continue;
+        const limit = teamDefaults(state.buddySettings).budgetUsd;
+        if (
+          limit &&
+          tasks
+            .filter((entry) => entry.origin.goalId === team.goalId)
+            .reduce((sum, entry) => sum + (entry.result?.costUsd ?? 0), 0) >= limit
+        )
+          continue;
+      }
       if (team && (perTeam.get(team.goalId) ?? 0) >= maxParallel) continue;
       const buddy = findBuddy(state, task.buddyId);
       if (!buddy || buddy.archived) {
@@ -231,15 +249,15 @@ export class TaskReactor {
     }
   }
 
-  /** Where a job works: a review reads its parent's worktree, the Primary uses the project checkout. */
   private placement(state: RuntimeProjection, task: TaskProjection, buddy: BuddyProjection) {
-    const parent = task.parentTaskId
-      ? state.tasks?.find((candidate) => candidate.taskId === task.parentTaskId)
-      : undefined;
-    if (task.kind === "review" && parent?.worktreeId)
-      return { worktreeId: parent.worktreeId, shared: true, create: false };
     // A team's task needs a branch of its own to be merged, even when the Primary does it.
-    if (buddy.role === "primary" && !teamOf(state, task)) {
+    if (
+      buddy.role === "primary" &&
+      !task.parentTaskId &&
+      !task.origin.threadId &&
+      !task.origin.goalId &&
+      !teamOf(state, task)
+    ) {
       const checkout = state.worktrees.find(
         (worktree) =>
           worktree.projectId === task.projectId && worktree.kind === "checkout" && worktree.status === "ready",
@@ -268,7 +286,7 @@ export class TaskReactor {
     }
     const place = this.placement(state, task, buddy);
     const worktree = state.worktrees.find((candidate) => candidate.worktreeId === place.worktreeId);
-    const branch = worktree?.branch ?? `${slug(buddy.name, 16)}/${slug(task.goal)}-${task.taskId.slice(0, 4)}`;
+    const branch = worktree?.branch ?? `${slug(buddy.name, 16)}/${slug(task.goal)}-${place.worktreeId.slice(0, 10)}`;
     if (!worktree) {
       if (!place.create) {
         await this.fail(task, "The worktree it should work in is gone.");
@@ -278,7 +296,24 @@ export class TaskReactor {
       const parent = task.parentTaskId
         ? state.tasks?.find((candidate) => candidate.taskId === task.parentTaskId)
         : undefined;
-      const baseRef = task.baseRef ?? parent?.branch;
+      const goal = state.goals?.find((entry) => entry.goalId === task.origin.goalId);
+      const dependency = goal?.team?.plan.find((entry) => entry.taskId === task.taskId)?.dependsOn?.[0];
+      const first = goal?.team?.plan.find((entry) => entry.planTaskId === dependency);
+      const pinned =
+        parent?.result?.commit ?? state.tasks?.find((entry) => entry.taskId === first?.taskId)?.result?.commit;
+      const baseRef = pinned ?? task.baseRef ?? parent?.branch;
+      const sourceId =
+        task.origin.threadId ?? state.goals?.find((goal) => goal.goalId === task.origin.goalId)?.sourceThreadId;
+      const snapshotOf =
+        goal?.team?.phase === "summing_up"
+          ? goal.team.combine?.worktreeId
+          : pinned || goal?.team?.phase === "combining"
+            ? undefined
+            : (parent?.worktreeId ?? state.threads.find((entry) => entry.threadId === sourceId)?.worktreeId);
+      if ((task.kind === "review" || sourceId) && !snapshotOf && !pinned && goal?.team?.phase !== "combining") {
+        await this.fail(task, "Restore the source worktree before retrying this job.");
+        return;
+      }
       const receipt = await this.dispatch(
         {
           type: "worktree.create",
@@ -287,6 +322,7 @@ export class TaskReactor {
           path: `${workspaceRoot}/${branch.replace(/[\\/]/gu, "-")}`,
           workspaceRoot,
           branch,
+          ...(snapshotOf ? { snapshotOf } : {}),
           ...(baseRef ? { baseRef } : {}),
         } as RuntimeCommand,
         `task:${task.taskId}:worktree`,
@@ -313,6 +349,37 @@ export class TaskReactor {
       return;
     }
     if (worktree.status !== "ready") return;
+    const team = teamOf(state, task);
+    const item = team?.team.plan.find((entry) => entry.taskId === task.taskId);
+    if (team && item?.dependsOn?.length && !task.threadId) {
+      const git = this.options.git;
+      try {
+        for (const id of item.dependsOn) {
+          const required = team.team.plan.find((entry) => entry.planTaskId === id);
+          const job = state.tasks?.find((entry) => entry.taskId === required?.taskId);
+          const source = state.worktrees.find((entry) => entry.worktreeId === job?.worktreeId);
+          if (
+            !git ||
+            !source ||
+            source.kind === "checkout" ||
+            !job?.branch ||
+            !required ||
+            teamTaskState(state, team, required) !== "done"
+          )
+            throw new Error("The prerequisite branch is unavailable.");
+          const commit =
+            job.result?.commit ?? (await git.checkpoint(source.path, job.branch, firstSentence(job.goal, 72)));
+          const outcome = await git.merge(worktree.path, commit, `Include ${firstSentence(job.goal, 72)}`);
+          if (outcome.kind !== "merged")
+            throw new Error(
+              outcome.kind === "conflict" ? `Resolve conflicts in ${outcome.files.join(", ")}` : outcome.message,
+            );
+        }
+      } catch (error) {
+        await this.fail(task, error instanceof Error ? error.message : "Could not include the prerequisite branch.");
+        return;
+      }
+    }
     await this.begin(state, task, buddy, project, worktree, place.shared);
   }
 
@@ -367,7 +434,15 @@ export class TaskReactor {
     shared: boolean,
   ): Promise<void> {
     const profile = this.profileOf(state, task, project);
-    const pick = await this.pick(state, task, buddy, profile);
+    const author =
+      task.kind === "review"
+        ? state.tasks?.find((entry) => entry.taskId === task.parentTaskId)?.pick?.provider
+        : undefined;
+    const independent =
+      author && buddy.engine.mode === "auto" && !task.override
+        ? await this.pick(state, task, buddy, profile, { exclude: (provider) => provider === author })
+        : undefined;
+    const pick = independent ?? (await this.pick(state, task, buddy, profile));
     if (!pick) {
       await this.fail(task, "No agent can run this job. Install or sign in to one in Settings.");
       return;
@@ -459,7 +534,7 @@ export class TaskReactor {
         worktreeId: worktree.worktreeId,
         provider: pick.provider,
         cwd: worktree.path,
-        permissionMode: pick.permissionMode,
+        permissionMode: task.kind === "review" ? "read-only" : pick.permissionMode,
         unattended: true,
         ...(pick.model ? { model: pick.model } : {}),
         ...(pick.accountId ? { accountId: pick.accountId } : {}),
@@ -532,6 +607,11 @@ export class TaskReactor {
     // The last turn's changes are snapshotted just after it ends; the result counts its files from that snapshot.
     if (this.snapshotPending(state, thread.threadId)) return;
     if (task.finished) {
+      const failedCheck = task.finished.checks?.find((check) => !check.passed);
+      if (failedCheck && teamOf(state, task)) {
+        await this.fail(task, firstSentence(`Check failed: ${failedCheck.command}`, 200));
+        return;
+      }
       await this.recordResult(state, task, task.finished.summary, task.finished.screenshots);
       return;
     }
@@ -600,13 +680,35 @@ export class TaskReactor {
       if (shared.size > 0) overlaps.push({ taskId: other.taskId, paths: [...shared].slice(0, 20) });
     }
     const startedAt = task.startedAt ? Date.parse(task.startedAt) : this.now().getTime();
+    let commit: string | undefined;
+    const own = state.worktrees.find((entry) => entry.worktreeId === task.worktreeId);
+    if (
+      this.options.git &&
+      teamOf(state, task) &&
+      task.kind === "job" &&
+      task.branch &&
+      own &&
+      own.kind !== "checkout" &&
+      own.worktreeId === stableId(`buddy-worktree:${task.taskId}`)
+    ) {
+      try {
+        commit = await this.options.git.checkpoint(own.path, task.branch, firstSentence(task.goal, 72));
+      } catch (error) {
+        await this.fail(task, error instanceof Error ? error.message : "Could not record the task commit.");
+        return;
+      }
+    }
     await this.dispatch(
       {
         type: "task.result",
         taskId: task.taskId,
         result: {
           summary: summary.slice(0, 2_000) || "Finished.",
+          ...(task.finished?.checks ? { checks: task.finished.checks } : {}),
+          ...(task.finished?.remaining ? { remaining: task.finished.remaining } : {}),
+          ...(commit ? { commit } : {}),
           files: paths.size,
+          paths: [...paths].slice(0, 100),
           insertions,
           deletions,
           screenshots: screenshots.slice(0, 8),
@@ -622,7 +724,12 @@ export class TaskReactor {
   /** An Auto job that failed starts once more on a stronger model, on the same branch. */
   private async stepUp(state: RuntimeProjection, task: TaskProjection, error: string | undefined): Promise<void> {
     const buddy = findBuddy(state, task.buddyId);
-    if (buddy && task.pick?.source === "auto" && task.picks.length === 0 && task.profile) {
+    if (
+      buddy &&
+      task.pick?.source === "auto" &&
+      task.picks.length < (teamDefaults(state.buddySettings).retries ?? 2) &&
+      task.profile
+    ) {
       const pick = await this.pick(state, task, buddy, task.profile, { minTier: modelTier(task.pick.model) });
       if (
         pick &&
@@ -645,7 +752,7 @@ export class TaskReactor {
       from &&
       task.pick?.source !== "locked" &&
       task.pick?.source !== "you" &&
-      task.picks.length < 3
+      task.picks.length < (teamDefaults(state.buddySettings).retries ?? 2)
     ) {
       const tried = new Set<string>([from, ...task.picks.map((pick) => pick.provider)]);
       const pick = await this.pick(state, task, buddy, task.profile, { exclude: (provider) => tried.has(provider) });

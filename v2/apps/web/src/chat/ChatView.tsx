@@ -8,6 +8,7 @@ import {
   type ThreadMessageProjection,
   type ThreadProjection,
   type ThreadQueuedMessage,
+  teamDefaults,
   type WorktreeProjection,
 } from "@zli-v2/contracts";
 import {
@@ -27,6 +28,8 @@ import { useAccounts, useSavedAccounts } from "../accounts/accounts.js";
 import { agentUsable, chatAgentStatus } from "../agent/agentStatus.js";
 import { pickableDiscoveries, useOffList } from "../agent/agentsOff.js";
 import { listedDiscoveries, providerDisplayName } from "../agent/providers.js";
+import { TeamView, teamStatus } from "../buddies/TeamView.js";
+import { useRun } from "../buddies/useRun.js";
 import { type FileLinks, useFileIndexContext, useFileLinks } from "../files/FileIndex.js";
 import { useKnownPlanLimits } from "../limits/limits.js";
 import { makeCommandId } from "../runtime/commandId.js";
@@ -44,6 +47,7 @@ import { useChatBuddy } from "../teammates/chatBuddies.js";
 import { buddyGuests, defaultBuddy, leadingMentions, roomBuddies, teammateNamed } from "../teammates/teammates.js";
 import { Button, IconButton } from "../ui/Button.js";
 import { Collapse } from "../ui/Collapse.js";
+import { Dialog } from "../ui/Dialog.js";
 import { Icon } from "../ui/Icon.js";
 import { Picker } from "../ui/Picker.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
@@ -104,7 +108,15 @@ import { type PendingRequest, RequestPager } from "./RequestCard.js";
 import { type RoomPerson, RoomSpeaker } from "./RoomParts.js";
 import { fastFor, reasoningLevels, reasoningNoun, startingReasoningLevel } from "./reasoning.js";
 import { loadReplaced, type ReplacedRange, replacedIndexes, replaceNote, saveReplaced } from "./replaced.js";
-import { mergeRoomTimeline, missedBy, roomBrief, roomGuests, roomHelpers, runningStep } from "./room.js";
+import {
+  descendantHelpers,
+  mergeRoomTimeline,
+  missedBy,
+  roomBrief,
+  roomGuests,
+  roomHelpers,
+  runningStep,
+} from "./room.js";
 import { SelectionToolbar } from "./SelectionToolbar.js";
 import { ShownVisual } from "./ShownVisual.js";
 import {
@@ -200,6 +212,10 @@ export function ChatView({
 }) {
   const { bridge, dispatch } = useRuntime();
   const [error, setError] = useState<string>();
+  const [teamError, setTeamError] = useState<string>();
+  const runTeam = useRun(setTeamError);
+  const [teamPage, setTeamPage] = useState<string>();
+  const [teamNext, setTeamNext] = useState<boolean>();
   const [model, setModel] = useState<string | undefined>(thread.model);
   const threadMode = thread.permissionMode ?? "full-access";
   const [permissionMode, setPermissionMode] = useState<PermissionMode>(threadMode);
@@ -307,7 +323,11 @@ export function ChatView({
     () => roomHelpers(new Set([...chainIds, ...guestIds]), projection.threads, projection.terminals),
     [chainIds, guestIds, projection.threads, projection.terminals],
   );
-  const helperKey = helpers.flatMap((helper) => (helper.kind === "chat" ? [helper.id] : [])).join(" ");
+  const descendants = useMemo(
+    () => descendantHelpers(helpers, projection.threads, projection.terminals),
+    [helpers, projection.threads, projection.terminals],
+  );
+  const helperKey = descendants.flatMap((helper) => (helper.kind === "chat" ? [helper.id] : [])).join(" ");
   const helperActivities = useRuntimeSelector(
     useCallback((value: RuntimeProjection | undefined) => entriesForThreads(value?.activities, helperKey), [helperKey]),
     shallowArrayEqual,
@@ -727,6 +747,17 @@ export function ChatView({
   // Runs each get their own worktree, which a folder without Git cannot have.
   const project = projection.projects.find((candidate) => candidate.projectId === worktree?.projectId);
   const gitProject = project?.git !== false;
+  const delegation = teamDefaults(projection.buddySettings).mode ?? "auto";
+  const lead = projection.buddies?.find((entry) => entry.role === "primary" && !entry.archived);
+  const teamChats = (projection.goals ?? []).filter((goal) => goal.sourceThreadId === threadId && goal.team);
+  const canPlan =
+    !!lead &&
+    !!worktree &&
+    gitProject &&
+    !thread.startedBy &&
+    !projection.tasks?.some((task) => task.threadId === threadId) &&
+    delegation !== "solo";
+  const planNext = canPlan && (teamNext ?? (delegation === "team" && !teamChats.length && !messages.length));
   const bestOf: ComposerBestOf | undefined =
     onStartRuns && worktree?.status === "ready" && gitProject
       ? {
@@ -959,7 +990,7 @@ export function ChatView({
   const subAgents = useMemo(
     () =>
       buildSubAgents({
-        helpers,
+        helpers: descendants,
         activities: helperActivities,
         providers: projection.providers,
         worktrees: projection.worktrees,
@@ -967,7 +998,7 @@ export function ChatView({
         seenAt: subAgentSeen.current,
         accountLabels,
       }),
-    [helpers, helperActivities, projection.providers, projection.worktrees, thread.worktreeId, accountLabels],
+    [descendants, helperActivities, projection.providers, projection.worktrees, thread.worktreeId, accountLabels],
   );
   const stopSubAgent = (item: SubAgentItem) =>
     void run(
@@ -1102,6 +1133,29 @@ export function ChatView({
       return compacting ? true : compactNow(compactFocus(text));
     }
     const callable = people.filter((person) => person.role !== "host" && !person.terminal);
+    if (planNext && worktree && lead) {
+      if (attachments.length || !text.trim()) {
+        setError("Describe the team goal in text. Remove attachments before sending.");
+        return false;
+      }
+      const goalId = makeCommandId();
+      const accepted = await runTeam({
+        type: "goal.create",
+        goal: {
+          goalId,
+          buddyId: lead.buddyId,
+          text: text.trim(),
+          projectId: worktree.projectId,
+          sourceThreadId: threadId,
+          team: {},
+        },
+      });
+      if (accepted) {
+        setTeamNext(false);
+        setTeamPage(goalId);
+      }
+      return accepted;
+    }
     const team = (projection.buddies ?? []).filter(
       (buddy) => !buddy.archived && !callable.some((person) => agentNameKey(person.name) === agentNameKey(buddy.name)),
     );
@@ -1110,6 +1164,10 @@ export function ChatView({
       team.map((buddy) => buddy.name),
     );
     if (asked.names.length > 0 && worktree) {
+      if (delegation === "solo") {
+        setError("Solo mode is on. Switch to Auto in Settings > Agents to assign jobs.");
+        return false;
+      }
       const goal = asked.rest.trim();
       if (!goal) {
         setError(`Say what the job is after @${asked.names[0]}.`);
@@ -1855,8 +1913,32 @@ export function ChatView({
         }
       : undefined;
   const traySections =
-    planTodos || planApproval || hasActiveSubAgents ? (
+    planTodos || planApproval || hasActiveSubAgents || planNext || teamChats.length || teamError ? (
       <>
+        {teamError && !teamPage ? <p role="alert">{teamError}</p> : null}
+        {planNext ? (
+          <div className="tray-head">
+            <span className="tray-title">Send to {lead?.name} for a team plan</span>
+            <Button size="xs" variant="ghost" onClick={() => setTeamNext(false)}>
+              Use chat instead
+            </Button>
+          </div>
+        ) : null}
+        {teamChats.map((goal) =>
+          goal.team ? (
+            <Button
+              key={goal.goalId}
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                setTeamError(undefined);
+                setTeamPage(goal.goalId);
+              }}
+            >
+              Team · {teamStatus({ ...goal, team: goal.team })} · {goal.text.slice(0, 48)}
+            </Button>
+          ) : null,
+        )}
         {hasActiveSubAgents ? (
           <SubAgentsTray items={subAgents} onOpen={onOpenAgent} onStop={stopSubAgent} onStopAll={stopAllSubAgents} />
         ) : null}
@@ -1873,6 +1955,32 @@ export function ChatView({
 
   return (
     <div className={`chat-view${sideChat && !sideChatPanel ? " has-side-chat" : ""}`} ref={viewRef}>
+      {teamPage && teamChats.some((goal) => goal.goalId === teamPage) ? (
+        <Dialog
+          key={`${teamPage}:${teamChats.find((goal) => goal.goalId === teamPage)?.team?.phase}`}
+          label="Team progress"
+          title="Team progress"
+          size="lg"
+          stacked
+          onClose={() => {
+            setTeamPage(undefined);
+            setTeamError(undefined);
+          }}
+        >
+          {teamError ? <p role="alert">{teamError}</p> : null}
+          <div className="dialog-body">
+            <TeamView
+              projection={projection}
+              goalId={teamPage}
+              run={runTeam}
+              onOpenThread={(id) => {
+                setTeamPage(undefined);
+                onOpenAgent?.(id);
+              }}
+            />
+          </div>
+        </Dialog>
+      ) : null}
       <ChatImageScope value={worktree?.worktreeId}>
         <div className="chat-stage">
           <SelectionToolbar
@@ -2144,6 +2252,17 @@ export function ChatView({
             <CompactActionContext.Provider value={compactAction}>
               <Composer
                 peopleItems={[
+                  ...(canPlan && !planNext
+                    ? [
+                        {
+                          id: "team-plan",
+                          label: "Plan with a team",
+                          icon: "plus" as const,
+                          title: "Send the next message to a team lead",
+                          run: () => setTeamNext(true),
+                        },
+                      ]
+                    : []),
                   ...(onAskAside && !aside
                     ? [
                         {

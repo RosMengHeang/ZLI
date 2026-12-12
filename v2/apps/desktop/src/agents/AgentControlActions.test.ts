@@ -133,6 +133,22 @@ function harness(
   return { dispatch, sent, asked, update, state: () => state };
 }
 
+function readyWorktree(command: Sent, current: RuntimeProjection) {
+  return {
+    ...current,
+    worktrees: [
+      ...current.worktrees,
+      {
+        worktreeId: command.worktreeId,
+        projectId: PROJECT,
+        path: command.path,
+        branch: command.branch,
+        status: "ready",
+      },
+    ],
+  } as RuntimeProjection;
+}
+
 const linear = {
   name: "linear",
   enabled: true,
@@ -325,6 +341,7 @@ describe("agent control", () => {
     const start = async (me: { status: string; permissionMode?: string }) => {
       const { dispatch, sent, update, state } = harness({
         onCommand: (command, current) => {
+          if (command.type === "worktree.create") update(readyWorktree(command, current));
           if (command.type !== "thread.start") return;
           update({
             ...current,
@@ -339,7 +356,7 @@ describe("agent control", () => {
         ...state(),
         threads: state().threads.map((entry) => (entry.threadId === ME ? { ...entry, ...me } : entry)),
       } as RuntimeProjection);
-      await dispatch("agentstart", { cwd: "/work/app", provider: "codex", prompt: "Review it", worktree: "same" });
+      await dispatch("agentstart", { cwd: "/work/app", provider: "codex", prompt: "Review it" });
       return sent.find((command) => command.type === "thread.start")?.permissionMode;
     };
     expect(await start({ status: "idle", permissionMode: "read-only" })).toBe("read-only");
@@ -500,6 +517,7 @@ describe("agent names", () => {
 
     const started = harness({
       onCommand: (command, current) => {
+        if (command.type === "worktree.create") started.update(readyWorktree(command, current));
         if (command.type === "thread.start")
           started.update({
             ...current,
@@ -517,10 +535,10 @@ describe("agent names", () => {
       cwd: "/work/app",
       provider: "codex",
       prompt: "Review the auth endpoint",
-      worktree: "same",
       name: "John",
     })) as { agent: { name?: string } };
-    expect(started.sent[0]).toMatchObject({ type: "thread.start", name: "John" });
+    expect(started.sent[0]).toMatchObject({ type: "worktree.create", snapshotOf: MAIN });
+    expect(started.sent[1]).toMatchObject({ type: "thread.start", name: "John" });
     expect(result.agent.name).toBe("John");
   });
 });
@@ -1049,6 +1067,23 @@ describe("sub-agents", () => {
     return h;
   };
 
+  it("reserves a slot before two concurrent starts can claim it", async () => {
+    const h = starting();
+    h.update({
+      ...h.state(),
+      buddySettings: {
+        paused: false,
+        quality: "balanced",
+        team: { autoStart: false, maxParallel: 1, reviewRounds: 1 },
+      },
+    });
+    const start = () => h.dispatch("agentstart", { cwd: "/work/app", provider: "codex", prompt: "Review" });
+    const outcomes = await Promise.allSettled([start(), start()]);
+    expect(outcomes.map((entry) => entry.status)).toEqual(["fulfilled", "rejected"]);
+    expect(h.sent.filter((command) => command.type === "worktree.create")).toHaveLength(1);
+    await expect(start()).resolves.toMatchObject({ started: true });
+  });
+
   it("links the new agent to the caller and tells it who to report back to", async () => {
     const h = starting();
     h.update({
@@ -1130,28 +1165,40 @@ describe("sub-agents", () => {
     ).rejects.toThrow("That agent is you.");
   });
 
-  it("starts a sub-agent in the folder itself when the project has no Git", async () => {
+  it("refuses Solo launches and over-depth nesting before making a worktree", async () => {
     const h = starting();
+    const team = { mode: "solo" as const, autoStart: false, maxParallel: 4, reviewRounds: 1 };
+    const input = { cwd: "/work/app", provider: "codex", prompt: "Review" };
+    h.update({ ...h.state(), buddySettings: { paused: false, quality: "balanced", team } });
+    await expect(h.dispatch("agentstart", input)).rejects.toThrow("Solo mode");
+    h.update({
+      ...h.state(),
+      buddySettings: { paused: false, quality: "balanced", team: { ...team, mode: "auto", maxDepth: 1 } },
+      threads: h.state().threads.map((t) => (t.threadId === ME ? { ...t, startedBy: PEER } : t)),
+    } as RuntimeProjection);
+    await expect(h.dispatch("agentstart", input)).rejects.toThrow("depth limit");
+    expect(h.sent).toEqual([]);
+  });
+
+  it("never falls back to sharing the parent's checkout", async () => {
+    const h = starting();
+    await expect(
+      h.dispatch("agentstart", { cwd: "/work/app", provider: "codex", prompt: "Review", worktree: "same" }),
+    ).rejects.toThrow("separate worktrees");
     h.update({
       ...h.state(),
       projects: h
         .state()
         .projects.map((project) => (project.projectId === PROJECT ? { ...project, git: false } : project)),
     });
-    const result = (await h.dispatch("agentstart", {
-      cwd: "/work/app",
-      provider: "codex",
-      prompt: "Tidy the notes",
-    })) as {
-      worktree: { path: string };
-    };
-    expect(h.sent.map((command) => command.type)).toEqual(["thread.start", "thread.send"]);
-    expect(h.sent[0]).toMatchObject({ worktreeId: MAIN, startedBy: ME, shareWorktree: true });
-    expect(result.worktree.path).toBe("/work/app");
-    expect(h.sent[1]?.text).toMatch(/^Task from the agent in ZLI that started you, working in the folder app\. /u);
-    expect(h.sent[1]?.text).toMatch(
-      /Other agents work in this folder too, so sign your messages with your name: the as field, or zli --as [0-9a-f-]+\./u,
-    );
+    await expect(
+      h.dispatch("agentstart", {
+        cwd: "/work/app",
+        provider: "codex",
+        prompt: "Tidy the notes",
+      }),
+    ).rejects.toThrow("Sub-agents need Git");
+    expect(h.sent).toEqual([]);
     await expect(
       h.dispatch("agentstart", { cwd: "/work/app", provider: "codex", prompt: "x", branch: "docs" }),
     ).rejects.toThrow("app is a folder without Git, so it has no worktrees or branches.");
@@ -1165,6 +1212,7 @@ describe("sub-agents", () => {
     const h = harness({
       results: { "accounts.list": { accounts } },
       onCommand: (command, current) => {
+        if (command.type === "worktree.create") h.update(readyWorktree(command, current));
         if (command.type === "thread.start") {
           h.update({
             ...current,
@@ -1206,7 +1254,6 @@ describe("sub-agents", () => {
       cwd: "/work/app",
       provider: "codex",
       prompt: "Run checks",
-      worktree: "same",
       account: "work",
       reasoning: "medium",
     });
@@ -1218,7 +1265,6 @@ describe("sub-agents", () => {
       provider: "codex",
       prompt: "Run CLI",
       mode: "terminal",
-      worktree: "same",
       account: "acct-work",
     });
     expect(h.sent.find((command) => command.type === "terminal.create")).toMatchObject({
@@ -1230,7 +1276,6 @@ describe("sub-agents", () => {
       cwd: "/work/app",
       provider: "codex",
       prompt: "Use default login",
-      worktree: "same",
       account: "usual",
     });
     const usualCommands = h.sent.slice(beforeUsual);

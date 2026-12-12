@@ -66,6 +66,23 @@ afterEach(() => {
 });
 
 describe("buildSubAgents & summarizeSubAgents", () => {
+  it("keeps a waiting grandchild with its parent even when the parent has finished", () => {
+    const helpers = [
+      chatHelper({ threadId: "p", name: "Builder", status: "idle" }),
+      chatHelper({ threadId: "c", startedBy: "p" as ThreadId, status: "waiting" }),
+    ];
+    const items = buildSubAgents({
+      helpers,
+      activities: [],
+      providers: undefined,
+      worktrees,
+      hostWorktreeId: worktreeId,
+      seenAt: new Map(),
+    });
+    expect(items.map((item) => item.id)).toEqual(["p", "c"]);
+    expect(items[1]?.parents).toEqual(["Builder"]);
+    expect(summarizeSubAgents(items).waiting).toBe(1);
+  });
   it("sorts waiting, then working, then failed, then done, and derives smart summaries", () => {
     const helpers: RoomHelper[] = [
       chatHelper({

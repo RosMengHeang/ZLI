@@ -12,6 +12,8 @@ import { elapsedLabel } from "./WorkLog.js";
 export type SubAgentStatus = "waiting" | "working" | "starting" | "done" | "failed";
 
 export type SubAgentItem = {
+  parentId?: string | undefined;
+  parents?: string[];
   id: string;
   name: string;
   agent: string;
@@ -131,6 +133,7 @@ export function buildSubAgents(input: {
       else detail = doneSummary(ownActivities);
       return {
         id: thread.threadId,
+        parentId: thread.startedBy,
         name,
         agent,
         provider: thread.provider,
@@ -166,6 +169,7 @@ export function buildSubAgents(input: {
     const accountId = terminal.agent?.accountId;
     return {
       id: terminal.terminalId,
+      parentId: terminal.startedBy,
       name,
       agent,
       provider,
@@ -180,11 +184,28 @@ export function buildSubAgents(input: {
       branch: branchOf(terminal.worktreeId),
     };
   });
-  return items.sort((left, right) => {
+  items.sort((left, right) => {
     const rank = STATUS_RANK[left.status] - STATUS_RANK[right.status];
     if (rank !== 0) return rank;
     return right.startedAt - left.startedAt;
   });
+  const ids = new Set(items.map((item) => item.id));
+  const children = new Map<string, SubAgentItem[]>();
+  for (const item of items) {
+    const parent = item.parentId && ids.has(item.parentId) ? item.parentId : "";
+    const siblings = children.get(parent) ?? [];
+    siblings.push(item);
+    children.set(parent, siblings);
+  }
+  const tree: SubAgentItem[] = [];
+  const visit = (id: string, parents: string[]) => {
+    for (const item of children.get(id) ?? []) {
+      tree.push(parents.length ? { ...item, parents } : item);
+      visit(item.id, [...parents, item.name]);
+    }
+  };
+  visit("", []);
+  return tree.length === items.length ? tree : items;
 }
 
 export function summarizeSubAgents(items: readonly SubAgentItem[]) {
@@ -248,7 +269,9 @@ function SubAgentRow({
 }) {
   const elapsed = Math.max(0, (item.finishedAt ?? now) - item.startedAt);
   const active = isActive(item.status);
-  const metaTitle = [item.name, item.agent, item.model, item.accountLabel].filter(Boolean).join(" · ");
+  const metaTitle = [...(item.parents ?? []), item.name, item.agent, item.model, item.accountLabel]
+    .filter(Boolean)
+    .join(" · ");
   return (
     <li className={`sub-agent-row is-${item.status}${compact ? " is-compact" : ""}`}>
       <StatusMark status={item.status} />
@@ -258,6 +281,7 @@ function SubAgentRow({
         <Icon name="terminal" size={12} className="sub-agent-logo" />
       )}
       <span className="sub-agent-name" title={metaTitle}>
+        {item.parents?.length ? `${item.parents.at(-1)} / ` : null}
         {item.name}
       </span>
       {item.accountLabel ? <span className="sub-agent-account">{item.accountLabel}</span> : null}

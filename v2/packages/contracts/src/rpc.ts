@@ -80,6 +80,7 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
     workspaceRoot: z.string().min(1),
     branch: z.string().min(1),
     baseRef: z.string().min(1).optional(),
+    snapshotOf: WorktreeId.optional(),
     checkoutExistingBranch: z.boolean().optional(),
     /** Fetch the base branch first and start from its remote copy, falling back to the local branch. */
     fromRemote: z.boolean().optional(),

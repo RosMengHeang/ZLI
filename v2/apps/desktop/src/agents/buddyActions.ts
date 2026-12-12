@@ -47,6 +47,11 @@ export type BuddyActionHost = {
 const Text = (max: number) => z.string().trim().min(1).max(max);
 const Inputs = {
   buddydone: z.object({
+    checks: z
+      .array(z.object({ command: Text(500), passed: z.boolean() }))
+      .max(20)
+      .optional(),
+    remaining: Text(1000).optional(),
     summary: Text(2_000),
     screenshots: z.array(Text(4_000)).max(8).optional(),
     playbook: z.object({ title: Text(120), steps: z.array(Text(300)).min(1).max(12) }).optional(),
@@ -76,7 +81,14 @@ const Inputs = {
   buddygoaldone: z.object({ summary: Text(2_000) }),
   buddyteamplan: z.object({
     tasks: z
-      .array(z.object({ title: Text(200), buddy: Text(40).optional(), notes: Text(2_000).optional() }))
+      .array(
+        z.object({
+          title: Text(200),
+          buddy: Text(40).optional(),
+          notes: Text(2_000).optional(),
+          after: z.array(z.number().int().positive()).max(MAX_TEAM_TASKS).optional(),
+        }),
+      )
       .min(1, "Give the plan at least one task.")
       .max(MAX_TEAM_TASKS, `A plan holds up to ${MAX_TEAM_TASKS} tasks.`),
     notes: Text(2_000).optional(),
@@ -266,6 +278,8 @@ export function createBuddyActions(host: BuddyActionHost): Record<BuddyAction, (
         type: "task.finish",
         taskId: task.taskId,
         summary: input.summary,
+        ...(input.checks ? { checks: input.checks } : {}),
+        ...(input.remaining ? { remaining: input.remaining } : {}),
         ...(input.screenshots ? { screenshots: input.screenshots } : {}),
       });
       let playbook: string | undefined;
@@ -511,8 +525,18 @@ export function createBuddyActions(host: BuddyActionHost): Record<BuddyAction, (
       const goal = (state.goals ?? []).find((entry) => entry.goalId === task.origin.goalId);
       if (task.origin.kind !== "goal" || !goal || !isTeam(goal))
         throw new BrowserControlError("team_plan is for a team lead's planning turn.", 409);
-      const plan = input.tasks.map((item) => ({
-        planTaskId: host.newId(),
+      const ids = input.tasks.map(() => host.newId());
+      const plan = input.tasks.map((item, index) => ({
+        planTaskId: ids[index],
+        ...(item.after?.length
+          ? {
+              dependsOn: item.after.map((number) => {
+                if (number > index || item.after?.indexOf(number) !== item.after?.lastIndexOf(number))
+                  throw new BrowserControlError("Use each earlier task number only once in after.", 400);
+                return ids[number - 1];
+              }),
+            }
+          : {}),
         title: item.title,
         ...(item.buddy ? { buddyId: buddyFor(state, item.buddy).buddyId } : {}),
         ...(item.notes ? { notes: item.notes } : {}),

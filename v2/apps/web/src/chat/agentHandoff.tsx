@@ -173,7 +173,7 @@ export function parseAgentHandoff(
       senderName,
       senderId: sender?.id ?? message.sourceThreadId,
       provider: sender?.provider,
-      relation: parsedWho?.relation ?? "peer",
+      relation: parsedWho?.relation ?? (taskPrefix ? "parent" : "peer"),
       branch: parsedBranch ?? sender?.branch,
       body,
       preview: firstPreviewLine(body),

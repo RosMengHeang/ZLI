@@ -34,6 +34,7 @@ import {
   type RuntimeProjection,
   SERVICE_TOOL_ACTIONS,
   TerminalReadResult,
+  teamDefaults,
   USUAL_LOGIN_ACCOUNT_ID,
   type WorktreeProjection,
 } from "@zli-v2/contracts";
@@ -666,6 +667,34 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
         `${project.name} is a folder without Git, so it has no worktrees or branches. Leave out worktree and branch, and the agent starts in the folder itself.`,
       );
     const { agent: parent, shared } = callerAgent(state, project, callerWorktree.worktreeId, input.as);
+    const policy = teamDefaults(state.buddySettings);
+    if (policy.mode === "solo")
+      throw new BrowserControlError(
+        "Solo mode is on. Change delegation in Settings > Agents to start another agent.",
+        409,
+      );
+    if ((parent || shared) && (plainFolder || input.worktree === "same"))
+      throw new BrowserControlError(
+        plainFolder
+          ? "Sub-agents need Git. Initialize this folder as a Git repository first."
+          : "Sub-agents need separate worktrees. Start again without --same-worktree.",
+        409,
+      );
+    if (parent) {
+      const owners = new Map<string, string>();
+      for (const entry of state.threads) if (entry.startedBy) owners.set(entry.threadId, entry.startedBy);
+      for (const entry of state.terminals) if (entry.startedBy) owners.set(entry.terminalId, entry.startedBy);
+      let ancestor = parent.id;
+      let depth = 1;
+      while (owners.has(ancestor)) {
+        if (++depth > (policy.maxDepth ?? 2))
+          throw new BrowserControlError(
+            "This agent reached the delegation depth limit. Return the task to its parent.",
+            409,
+          );
+        ancestor = owners.get(ancestor) as string;
+      }
+    }
     const note =
       !parent && shared
         ? "Other agents share your worktree, so ZLI could not tell which one you are and did not record the new agent as your sub-agent. Pass as with your own name or id to link it."
@@ -728,7 +757,9 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
         workspaceRoot,
         branch,
         // A branch that already exists is checked out as it is; `-b` would refuse it.
-        ...(existing === "existing" ? { checkoutExistingBranch: true } : { baseRef: callerWorktree.branch }),
+        ...(existing === "existing"
+          ? { checkoutExistingBranch: true }
+          : { baseRef: callerWorktree.branch, snapshotOf: callerWorktree.worktreeId }),
       });
       target = await waitFor((next) => {
         const created = next.worktrees.find((candidate) => candidate.worktreeId === worktreeId);
@@ -798,8 +829,35 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
     return { agentId, mode, target, project, callerWorktree, parent, note };
   };
 
+  const pendingStarts = new Map<string, number>();
   const start = async (raw: unknown) => {
     const input = AgentControlStartInput.parse(raw);
+    const state = projection();
+    const { worktree, project } = caller(input, state);
+    const { agent } = callerAgent(state, project, worktree.worktreeId, input.as);
+    if (!agent) return startAndSend(input);
+    const limit = teamDefaults(state.buddySettings).maxParallel;
+    const running = projectAgents(state, project.projectId, worktree.worktreeId).filter(
+      (child) =>
+        child.startedBy?.id === agent.id && ["starting", "working", "waiting", "running"].includes(child.status),
+    );
+    const reserved = pendingStarts.get(agent.id) ?? 0;
+    if (running.length + reserved >= limit)
+      throw new BrowserControlError(
+        `This agent already has ${limit} jobs starting or running. Wait for a job to finish before starting another.`,
+        409,
+      );
+    pendingStarts.set(agent.id, reserved + 1);
+    try {
+      return await startAndSend(input);
+    } finally {
+      const remaining = (pendingStarts.get(agent.id) ?? 1) - 1;
+      if (remaining) pendingStarts.set(agent.id, remaining);
+      else pendingStarts.delete(agent.id);
+    }
+  };
+
+  const startAndSend = async (input: AgentControlStartInput) => {
     const { agentId, mode, target, project, callerWorktree, parent, note } = await launch(input);
     const task = parent
       ? [

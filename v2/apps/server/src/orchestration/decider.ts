@@ -237,6 +237,7 @@ export function decide(projection: RuntimeProjection, command: RuntimeCommand): 
           type: "worktree.create.requested",
           workspaceRoot: command.workspaceRoot,
           ...(command.baseRef ? { baseRef: command.baseRef } : {}),
+          ...(command.snapshotOf ? { snapshotOf: command.snapshotOf } : {}),
           ...(command.checkoutExistingBranch ? { checkoutExistingBranch: true } : {}),
           ...(command.fromRemote && !command.checkoutExistingBranch ? { fromRemote: true } : {}),
           worktree: {
