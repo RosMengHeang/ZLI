@@ -1,18 +1,49 @@
-import type { PullRequestInfo, RuntimeProjection, WorktreeProjection } from "@zli-v2/contracts";
-import { type CSSProperties, useState } from "react";
+import type { ForgeInfo, PullRequestInfo, RuntimeProjection, WorktreeProjection } from "@zli-v2/contracts";
+import { type CSSProperties, useMemo, useState } from "react";
 
 import { useRuntime } from "../runtime/RuntimeProvider.js";
 import { relativeTime } from "../sessions/sessions.js";
 import { Icon } from "../ui/Icon.js";
 import { MenuButton, type MenuItem } from "../ui/Menu.js";
 import { PullRequestPane } from "./PullRequestPane.js";
+import { RepositoryPullRequestPane } from "./RepositoryPullRequestPane.js";
 import { usePullRequestEntries, usePullRequestPolling } from "./pullRequestStore.js";
+import { listSources, pullRequestKey, useRepositoryPullRequests } from "./repositoryPullRequests.js";
 
+/**
+ * One pull request in the list. With `worktree`, a folder of the app's has its branch checked out and the right
+ * side shows it live; without, it was only listed from the repository.
+ */
 export type PullRequestRow = {
-  worktree: WorktreeProjection;
+  worktree?: WorktreeProjection | undefined;
   pullRequest: PullRequestInfo;
   project?: string | undefined;
+  projectId?: string | undefined;
+  forge?: ForgeInfo | undefined;
 };
+
+/** What the page and the app call a row by: its worktree when it has one, else its link. */
+export function rowId(row: PullRequestRow): string {
+  return row.worktree?.worktreeId ?? pullRequestKey(row.pullRequest.url);
+}
+
+/** Whether a row matches every word typed in the search: number, title, branch, author or project. */
+export function matchesSearch(row: PullRequestRow, query: string): boolean {
+  const words = query.toLowerCase().split(/\s+/u).filter(Boolean);
+  if (words.length === 0) return true;
+  const { pullRequest } = row;
+  const haystack = [
+    `#${pullRequest.number}`,
+    pullRequest.title,
+    pullRequest.headRefName ?? row.worktree?.branch,
+    pullRequest.author?.login,
+    row.project,
+  ]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+  return words.every((word) => haystack.includes(word));
+}
 export type PullRequestSort = "updated" | "status" | "project" | "number";
 export type SortDirection = "desc" | "asc";
 export type PullRequestGroup = { label: string; rows: PullRequestRow[] };
@@ -153,8 +184,8 @@ function directionLabel(sort: PullRequestSort, direction: SortDirection): string
 }
 
 /**
- * Every pull request the app's worktrees have, like an inbox, in the order picked in the sort bar. The chosen one
- * opens on the right, with its summary and its code.
+ * Every pull request in the projects' repositories, like an inbox, in the order picked in the sort bar: the ones a
+ * worktree has checked out, read live, and the rest as the forge lists them. The chosen one opens on the right.
  */
 export function PullRequestsPage({
   projection,
@@ -162,16 +193,20 @@ export function PullRequestsPage({
   onSelect,
   onOpenChanges,
   onShowAgent,
+  onWorkOn,
 }: {
   projection: RuntimeProjection;
-  /** The worktree whose pull request is open on the right. */
+  /** The row open on the right: a worktree id, or the link key of a pull request no worktree has. */
   selectedId: string | undefined;
-  onSelect(worktreeId: string): void;
+  onSelect(id: string): void;
   onOpenChanges(worktreeId: string): void;
   onShowAgent(sessionId: string): void;
+  /** Checks a listed pull request out in a worktree and opens a chat there; resolves with a failure to show. */
+  onWorkOn?(projectId: string, pullRequest: PullRequestInfo): Promise<string | undefined>;
 }) {
   const entries = usePullRequestEntries();
-  const [filter, setFilter] = useState<PullRequestFilter>("all");
+  const [filter, setFilter] = useState<PullRequestFilter>("open");
+  const [query, setQuery] = useState("");
   const [{ sort, direction }, setSortState] = useState<SavedSort>(readSort);
   const setSort = (next: SavedSort) => {
     setSortState(next);
@@ -183,22 +218,38 @@ export function PullRequestsPage({
     dispatch,
     projection.worktrees.filter((entry) => entry.status === "ready").map((entry) => entry.worktreeId),
   );
+  const sources = useMemo(() => listSources(projection), [projection]);
+  const { lists, refresh } = useRepositoryPullRequests(dispatch, sources, filter, query);
+
   const rows: PullRequestRow[] = [];
+  const seen = new Set<string>();
   for (const worktree of projection.worktrees) {
     const pullRequest = entries.get(worktree.worktreeId)?.status?.pullRequest;
-    const project = projection.projects.find((entry) => entry.projectId === worktree.projectId)?.name;
-    if (pullRequest) rows.push({ worktree, pullRequest, project });
+    if (!pullRequest) continue;
+    const project = projection.projects.find((entry) => entry.projectId === worktree.projectId);
+    seen.add(pullRequestKey(pullRequest.url));
+    rows.push({ worktree, pullRequest, project: project?.name, projectId: worktree.projectId });
   }
-  const groups = groupPullRequests(
-    rows.filter((row) => inFilter(row.pullRequest, filter)),
-    sort,
-    direction,
-  );
+  for (const list of lists) {
+    for (const pullRequest of list.pullRequests) {
+      const key = pullRequestKey(pullRequest.url);
+      // A pull request a worktree has checked out shows once, as that worktree's live row.
+      if (seen.has(key)) continue;
+      seen.add(key);
+      rows.push({ pullRequest, project: list.projectName, projectId: list.projectId, forge: list.forge });
+    }
+  }
+  const shown = rows.filter((row) => inFilter(row.pullRequest, filter) && matchesSearch(row, query));
+  const groups = groupPullRequests(shown, sort, direction);
   const ordered = groups.flatMap((group) => group.rows);
   const selected =
-    rows.find((row) => row.worktree.worktreeId === selectedId) ??
+    rows.find((row) => rowId(row) === selectedId) ??
+    rows.find((row) => selectedId !== undefined && pullRequestKey(row.pullRequest.url) === selectedId) ??
     ordered.find((row) => row.pullRequest.state === "OPEN") ??
     ordered[0];
+  const loading = lists.some((list) => list.loading);
+  const firstLoad = loading && rows.length === 0;
+  const troubles = lists.filter((list) => list.problem || list.error);
   const sortOption = SORTS.find((option) => option.value === sort) ?? { label: "Last updated", short: "Updated" };
 
   const sortItems = (): MenuItem[] => [
@@ -214,24 +265,26 @@ export function PullRequestsPage({
 
   const renderRow = (row: PullRequestRow) => {
     const { worktree, pullRequest } = row;
-    const project = projection.projects.find((entry) => entry.projectId === worktree.projectId);
+    const id = rowId(row);
     const state = standing(pullRequest);
     const ticks = pullRequest.state === "CLOSED" ? undefined : checkTicks(pullRequest);
-    const active = selected?.worktree.worktreeId === worktree.worktreeId;
+    const active = selected !== undefined && rowId(selected) === id;
     return (
-      <li key={worktree.worktreeId}>
+      <li key={id}>
         <button
           type="button"
           className={`pr-list-row is-${state.tone}${active ? " is-active" : ""}`}
           aria-current={active ? "page" : undefined}
-          onClick={() => onSelect(worktree.worktreeId)}
+          onClick={() => onSelect(id)}
         >
           <span className="pr-list-tile" aria-hidden="true">
             <Icon name={pullRequest.state === "MERGED" ? "merge" : "pullRequest"} size={15} />
           </span>
           <span className="pr-list-text">
             <span className="pr-list-title">
-              <span className="pr-list-name">{pullRequest.title ?? worktree.branch}</span>
+              <span className="pr-list-name">
+                {pullRequest.title ?? worktree?.branch ?? pullRequest.headRefName ?? `#${pullRequest.number}`}
+              </span>
               {pullRequest.updatedAt ? (
                 <span className="pr-list-time">{relativeTime(pullRequest.updatedAt)}</span>
               ) : null}
@@ -240,7 +293,15 @@ export function PullRequestsPage({
               {/* The icon's color says where it stands; words only when there is something to do or know. */}
               {WORDED.has(state.tone) ? <span className={`pr-list-word is-${state.tone}`}>{state.label}</span> : null}
               <span className="pr-list-number">#{pullRequest.number}</span>
-              {project && sort !== "project" ? <span className="pr-list-project">{project.name}</span> : null}
+              {row.project && sort !== "project" ? <span className="pr-list-project">{row.project}</span> : null}
+              {worktree ? (
+                <span className="pr-list-local" title={`Checked out in ${worktree.path}`}>
+                  <Icon name="branch" size={11} />
+                  <span>Checked out</span>
+                </span>
+              ) : pullRequest.author ? (
+                <span className="pr-list-author">{pullRequest.author.login}</span>
+              ) : null}
               {ticks ? (
                 <span className="pr-list-checks" title={ticks.text}>
                   <span className="zli-ticks zli-ticks-sm" style={ticks.style} aria-hidden="true" />
@@ -284,28 +345,78 @@ export function PullRequestsPage({
               </button>
             </div>
           ) : null}
+          {sources.length > 0 ? (
+            <button
+              type="button"
+              className="pr-sort-direction pr-refresh"
+              aria-label="Read the pull requests again"
+              data-tooltip={loading ? "Reading pull requests" : "Read again"}
+              aria-busy={loading}
+              disabled={loading}
+              onClick={refresh}
+            >
+              <Icon name={loading ? "loader" : "rotate"} size={13} className={loading ? "is-spinning" : undefined} />
+            </button>
+          ) : null}
         </header>
-        {rows.length > 0 ? (
-          <fieldset className="pr-filter" aria-label="Show pull requests">
-            {FILTERS.map((option) => (
-              <button
-                key={option.value}
-                type="button"
-                aria-pressed={filter === option.value}
-                onClick={() => setFilter(option.value)}
-              >
-                {option.label}
-              </button>
-            ))}
-          </fieldset>
-        ) : null}
+        <fieldset className="pr-filter" aria-label="Show pull requests">
+          {FILTERS.map((option) => (
+            <button
+              key={option.value}
+              type="button"
+              aria-pressed={filter === option.value}
+              onClick={() => setFilter(option.value)}
+            >
+              {option.label}
+            </button>
+          ))}
+        </fieldset>
+        <label className="pr-search">
+          <Icon name="search" size={13} />
+          <input
+            type="search"
+            value={query}
+            placeholder="Search by title, number or author"
+            aria-label="Search pull requests"
+            onChange={(event) => setQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape" && query) {
+                event.stopPropagation();
+                setQuery("");
+              }
+            }}
+          />
+        </label>
         <div className="pr-list-scroll">
-          {rows.length === 0 ? (
-            <p className="pr-list-empty">
-              No pull requests yet. When an agent or a buddy opens one from its branch, it shows here.
+          {troubles.map((list) => (
+            <p key={list.projectId} className="pr-list-problem" role="status">
+              <Icon name="alert" size={13} />
+              <span>
+                {sources.length > 1 ? <strong>{list.projectName}: </strong> : null}
+                {list.problem?.message ?? `The pull requests could not be read. ${list.error ?? ""}`.trim()}
+              </span>
+            </p>
+          ))}
+          {firstLoad ? (
+            <p className="pr-list-empty" role="status">
+              <span className="spinner" aria-hidden="true" /> Reading pull requests from{" "}
+              {sources.length === 1 ? sources[0]?.projectName : `${sources.length} projects`}
             </p>
           ) : null}
-          {rows.length > 0 && groups.length === 0 ? <p className="pr-list-empty">No {filter} pull requests.</p> : null}
+          {!firstLoad && sources.length === 0 && rows.length === 0 ? (
+            <p className="pr-list-empty">
+              Open a project with a remote on GitHub, GitLab or Gitea to see its pull requests here.
+            </p>
+          ) : null}
+          {!firstLoad && sources.length > 0 && shown.length === 0 && troubles.length < sources.length ? (
+            <p className="pr-list-empty">
+              {query.trim()
+                ? `No ${filter === "all" ? "" : `${filter} `}pull requests match "${query.trim()}".`
+                : filter === "all"
+                  ? "This repository has no pull requests yet."
+                  : `No ${filter} pull requests.`}
+            </p>
+          ) : null}
           {groups.map((group) => (
             <section key={group.label} className="pr-list-section" aria-label={group.label}>
               <h3 className="pr-list-heading">
@@ -327,17 +438,32 @@ export function PullRequestsPage({
                 size={15}
                 className={`pr-page-head-icon is-${standing(selected.pullRequest).tone}`}
               />
-              <span className="pr-page-head-title">#{selected.pullRequest.number}</span>
+              <span className="pr-page-head-title">
+                {selected.forge?.kind === "gitlab" ? "!" : "#"}
+                {selected.pullRequest.number}
+              </span>
               {selected.project ? <span className="pr-page-head-branch">{selected.project}</span> : null}
             </>
           ) : null}
         </header>
-        {selected ? (
+        {selected?.worktree ? (
           <PullRequestPane
             hideNumber
             worktree={selected.worktree}
-            onOpenChanges={() => onOpenChanges(selected.worktree.worktreeId)}
+            onOpenChanges={() => selected.worktree && onOpenChanges(selected.worktree.worktreeId)}
             onShowAgent={onShowAgent}
+          />
+        ) : selected ? (
+          <RepositoryPullRequestPane
+            // A different pull request starts clean, with no failure from the last one.
+            key={selected.pullRequest.url}
+            pullRequest={selected.pullRequest}
+            forge={selected.forge}
+            onWorkOn={async () =>
+              selected.projectId && onWorkOn
+                ? onWorkOn(selected.projectId, selected.pullRequest)
+                : "This pull request's project is not open."
+            }
           />
         ) : (
           <div className="pr-page-empty">

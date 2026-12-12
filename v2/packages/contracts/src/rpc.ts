@@ -179,6 +179,8 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
     continues: ThreadId.optional(),
     /** The chat this agent joins at the person's request. It must be a chat in the same project. */
     joins: ThreadId.optional(),
+    /** Starts from a copy of this chat's conversation. It must be a chat on the same worktree. */
+    forkOf: ThreadId.optional(),
   }),
   z.object({
     type: z.literal("thread.send"),
@@ -192,6 +194,8 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
     /** Applies from this turn on. Only providers with permissionSwitch "in-session" accept a change. */
     permissionMode: PermissionMode.optional(),
     attachments: z.array(ThreadAttachmentUpload).max(8).optional(),
+    /** Another agent sent it, not the person: the chat shows it as that agent's message. */
+    fromThreadId: ThreadId.optional(),
   }),
   /** Sends when the agent finishes its turn and has no open request. Sent right away when it is idle. */
   z.object({
@@ -209,8 +213,15 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
      * before the message; the chat shows only the message.
      */
     context: z.string().min(1).max(200_000).optional(),
+    /**
+     * For a fork: the conversation it came from as text. Read before the message only when the agent could not
+     * fork its own session, so a native fork does not read the conversation twice.
+     */
+    forkContext: z.string().min(1).max(200_000).optional(),
     /** While the agent works, stop its turn so this message goes next, as thread.steer does. */
     steer: z.boolean().optional(),
+    /** Another agent sent it, not the person: the chat shows it as that agent's message. */
+    fromThreadId: ThreadId.optional(),
   }),
   z.object({ type: z.literal("thread.queue.remove"), threadId: ThreadId, queueId: z.string().min(1).max(200) }),
   /** Moves a queued message to the front and interrupts the running turn so it goes next. */
@@ -261,6 +272,12 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
     messageId: z.string().min(1).max(200),
     visual: ThreadVisual,
     image: ThreadAttachmentUpload.optional(),
+  }),
+  /** Reported by the runtime once a fork's agent started: with its own copy of the session, or empty. */
+  z.object({
+    type: z.literal("thread.fork.resolved"),
+    threadId: ThreadId,
+    forked: ThreadProjection.shape.forked.unwrap(),
   }),
   /** Reported by the runtime once the agent CLI names its own session, so a later process can resume it. */
   z.object({
@@ -349,6 +366,12 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
    * directly from the chats' steps and a port check; nothing is recorded.
    */
   z.object({ type: z.literal("devserver.agentServers"), threadIds: z.array(ThreadId).min(1).max(20) }),
+  /** Ends a command the chat's agent left running in the background, with every process it started. */
+  z.object({
+    type: z.literal("devserver.stopBackground"),
+    threadId: ThreadId,
+    activityId: z.string().min(1).max(200),
+  }),
   ThreadAttachmentReadCommand,
   ...FileCommand.options,
   ...PullRequestCommand.options,

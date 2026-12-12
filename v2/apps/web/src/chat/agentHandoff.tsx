@@ -148,18 +148,33 @@ export function parseAgentHandoff(
   projection?: RuntimeProjection,
 ): AgentHandoff | undefined {
   if (message.role === "agent") {
-    const sender = findSender(projection, { id: message.sourceThreadId });
+    const newline = message.text.indexOf("\n");
+    const firstLine = (newline === -1 ? message.text : message.text.slice(0, newline)).trim();
+    const headingMatch = HANDOFF_HEADING.exec(firstLine);
+    const parsedWho = headingMatch?.[1] ? parseWho(headingMatch[1]) : undefined;
+    const parsedBranch = headingMatch?.[2] ? parseBranch(headingMatch[2]) : undefined;
+    const sender = findSender(projection, {
+      id: message.sourceThreadId ?? headingMatch?.[4]?.trim(),
+      name: parsedWho?.name,
+      branch: parsedBranch,
+    });
     const senderName =
+      parsedWho?.name ??
       sender?.name ??
       (sender?.provider ? providerDisplayName(sender.provider, projection?.providers) : undefined) ??
       "Agent";
-    const body = message.text.trim();
+    const taskPrefix = /^Task from .*:\r?\n\r?\n/u.exec(message.text);
+    const body = parsedWho
+      ? (newline === -1 ? "" : message.text.slice(newline + 1)).trim()
+      : taskPrefix
+        ? message.text.slice(taskPrefix[0].length).trim()
+        : message.text.trim();
     return {
       senderName,
       senderId: sender?.id ?? message.sourceThreadId,
       provider: sender?.provider,
-      relation: "peer",
-      branch: sender?.branch,
+      relation: parsedWho?.relation ?? "peer",
+      branch: parsedBranch ?? sender?.branch,
       body,
       preview: firstPreviewLine(body),
     };

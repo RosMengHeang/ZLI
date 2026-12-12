@@ -532,4 +532,42 @@ describe("What's new", () => {
     });
     service.stop();
   });
+
+  it("turns a missing app-update.yml ENOENT error into an actionable message", async () => {
+    const { service, updater } = createService({ platform: "darwin" });
+    updater.checkForUpdates = async () => {
+      throw new Error(
+        "ENOENT: no such file or directory, open '/Applications/ZLI.app/Contents/Resources/app-update.yml'",
+      );
+    };
+
+    await service.check();
+    expect(service.status().state).toEqual({
+      status: "error",
+      message: "Update configuration is missing from this copy of ZLI. Download the latest release from GitHub.",
+    });
+  });
+
+  it("falls back to the release page when the macOS app bundle was moved or removed", async () => {
+    const installUnsignedMac = vi.fn();
+    const { service, updater, opened } = createService({
+      platform: "darwin",
+      installUnsignedMac,
+      isBundleAvailable: () => false,
+    });
+    updater.available = { version: "0.2.0" };
+
+    await service.check();
+    expect(updater.downloads).toBe(0);
+    expect(service.status().state).toEqual({
+      status: "available",
+      version: "0.2.0",
+      releaseUrl: "https://github.com/RosMengHeang/ZLI/releases/tag/v0.2.0",
+      canAutoInstall: false,
+    });
+
+    await service.download();
+    expect(opened).toEqual(["https://github.com/RosMengHeang/ZLI/releases/tag/v0.2.0"]);
+    expect(installUnsignedMac).not.toHaveBeenCalled();
+  });
 });

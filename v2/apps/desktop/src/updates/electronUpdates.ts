@@ -1,6 +1,9 @@
+import { existsSync } from "node:fs";
+import { dirname } from "node:path";
 import { UpdateAutoInstallInput } from "@zli-v2/contracts";
 import { app, type BrowserWindow, ipcMain } from "electron";
 
+import { ensureUpdateConfigPath } from "./fallbackUpdateConfig.js";
 import { type UpdaterLike, UpdateService } from "./UpdateService.js";
 import { UpdateSettingsStore } from "./UpdateSettingsStore.js";
 import {
@@ -39,7 +42,24 @@ export async function registerUpdates(options: {
   const installError = await readUnsignedMacInstallError(installPaths.errorPath);
   if (installError) await settings.update({ installError });
   const service = new UpdateService({
-    loadUpdater: async () => (await import("electron-updater")).default.autoUpdater as unknown as UpdaterLike,
+    loadUpdater: async () => {
+      const updater = (await import("electron-updater")).default.autoUpdater;
+      try {
+        const fallbackConfig = ensureUpdateConfigPath({
+          resourcesPath: process.resourcesPath,
+          fallbackDir: dirname(options.settingsPath),
+          isPackaged: app.isPackaged,
+        });
+        if (fallbackConfig) {
+          updater.updateConfigPath = fallbackConfig;
+          options.log("warn", `app-update.yml was missing from resources; using fallback config at ${fallbackConfig}`);
+        }
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        options.log("warn", `could not prepare fallback app-update.yml: ${detail}`);
+      }
+      return updater as unknown as UpdaterLike;
+    },
     platform: process.platform,
     isPackaged: app.isPackaged,
     env: process.env,
@@ -47,6 +67,7 @@ export async function registerUpdates(options: {
     macCanAutoInstall: signedMac,
     ...(replaceBundle && bundle
       ? {
+          isBundleAvailable: () => existsSync(bundle),
           installUnsignedMac: (zipPath: string, { reopen }: { reopen: boolean }) =>
             startUnsignedMacInstall({
               zipPath,

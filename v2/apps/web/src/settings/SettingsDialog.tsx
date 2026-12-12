@@ -124,7 +124,7 @@ const pages: readonly PageEntry[] = [
     label: "General",
     icon: "settings",
     group: "App",
-    keywords: "new agents defaults model view permissions chats archive notifications sound alerts files tree setup",
+    keywords: "new agents defaults model view permissions chats notifications sound alerts files tree setup",
   },
   {
     id: "appearance",
@@ -670,12 +670,6 @@ function GeneralSettings({
           hint="Open chats share the screen side by side. Off shows one chat at a time."
           checked={settings.severalChats}
           onChange={(checked) => updateAppSettings((current) => ({ ...current, severalChats: checked }))}
-        />
-        <Switch
-          label="Archive chats when their pull request merges"
-          hint="The chat moves to Archived at the bottom of the sidebar once its pull request merges or closes."
-          checked={settings.archiveMergedChats}
-          onChange={(checked) => updateAppSettings((current) => ({ ...current, archiveMergedChats: checked }))}
         />
         <SettingsRow
           label="Sending while the agent works"

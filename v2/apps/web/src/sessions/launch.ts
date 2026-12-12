@@ -46,6 +46,8 @@ export type LaunchOptions = {
   joins?: string;
   /** The agent that started this one, which lists it under that agent. */
   startedBy?: string;
+  /** The chat this one starts from a copy of, as a side chat does. */
+  forkOf?: string;
 };
 
 export function shellForPlatform(): string {
@@ -64,6 +66,16 @@ export function samePath(left: string, right: string): boolean {
   return normalize(left) === normalize(right);
 }
 
+/** Whether a worktree is the project's shared main checkout rather than an isolated worktree. */
+export function isCheckoutWorktree(
+  worktree: Pick<WorktreeProjection, "kind" | "path">,
+  project?: Pick<ProjectProjection, "path">,
+): boolean {
+  if (worktree.kind === "checkout") return true;
+  if (worktree.kind === "worktree") return false;
+  return project !== undefined && samePath(worktree.path, project.path);
+}
+
 /** The project's own working copy, if it is already in the workspace. */
 export function checkoutWorktree(
   projection: Pick<RuntimeProjection, "worktrees">,
@@ -73,7 +85,7 @@ export function checkoutWorktree(
     (worktree) =>
       worktree.projectId === project.projectId &&
       worktree.status !== "cancelled" &&
-      (worktree.kind === "checkout" || samePath(worktree.path, project.path)),
+      isCheckoutWorktree(worktree, project),
   );
 }
 
@@ -213,6 +225,7 @@ export async function startSessionAgent(
           ...(input.continues ? { continues: input.continues } : {}),
           ...(input.joins ? { joins: input.joins } : {}),
           ...(input.startedBy ? { startedBy: input.startedBy } : {}),
+          ...(input.forkOf ? { forkOf: input.forkOf } : {}),
           // The person picked this placement, so a second agent in the same checkout is intended.
           ...(worktreeHasLiveThread(projection.threads, input.worktreeId) ? { shareWorktree: true } : {}),
         }

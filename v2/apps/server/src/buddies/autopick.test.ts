@@ -11,7 +11,7 @@ const providers: ProviderDiscovery[] = [
     path: "claude",
     models: [
       { id: "claude-haiku-5-5", label: "Haiku" },
-      { id: "claude-sonnet-5-5", label: "Sonnet", reasoningEfforts: ["low", "medium", "high"] },
+      { id: "claude-sonnet-5-5", label: "Sonnet", reasoningEfforts: ["low", "medium", "high"], isDefault: true },
       { id: "claude-opus-5-5", label: "Opus", reasoningEfforts: ["low", "medium", "high"] },
     ],
   },
@@ -151,6 +151,28 @@ describe("pickEngine", () => {
       now,
     });
     expect(pick).toMatchObject({ provider: "codex", source: "locked", permissionMode: "supervised" });
+  });
+
+  it("locks a buddy set to an agent's Default to the default model, not a scored pick", () => {
+    const lockedDefault = {
+      engine: { mode: "locked" as const, provider: "claude-code" as const },
+      permissionMode: "full-access" as const,
+    };
+    const defaults = candidatesFor(providers, lockedDefault);
+    expect(defaults.map((candidate) => candidate.model)).toEqual(["claude-sonnet-5-5"]);
+    const pick = pickEngine({
+      buddy: lockedDefault,
+      profile: profileJob({ goal: "Fix a typo in docs" }),
+      candidates: defaults,
+      records: new Map(),
+      quality: "balanced",
+      now,
+    });
+    expect(pick?.model).toBe("claude-sonnet-5-5");
+    expect(pick?.source).toBe("locked");
+  });
+
+  it("lets reviews pick freely again", () => {
     const review = pickEngine({
       buddy: auto,
       profile: profileJob({ goal: "x", kind: "review" }),

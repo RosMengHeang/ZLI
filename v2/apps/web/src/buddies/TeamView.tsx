@@ -83,6 +83,7 @@ export function TeamView({
   run,
   onOpenThread,
   onSelect,
+  onOpenChanges,
 }: {
   projection: RuntimeProjection;
   goalId: string;
@@ -91,6 +92,8 @@ export function TeamView({
   onOpenThread(threadId: string): void;
   /** Opens a buddy's page. */
   onSelect(buddyId: string): void;
+  /** Opens the Changes panel to commit uncommitted work before creating a PR. */
+  onOpenChanges?: () => void;
 }) {
   const team = teamsOf(projection).find((entry) => entry.goalId === goalId);
   if (!team)
@@ -160,7 +163,7 @@ export function TeamView({
       ) : null}
 
       {phase === "summing_up" || phase === "done" || team.summary ? (
-        <Summary team={team} projection={projection} run={run} />
+        <Summary team={team} projection={projection} run={run} {...(onOpenChanges ? { onOpenChanges } : {})} />
       ) : null}
     </div>
   );
@@ -486,7 +489,17 @@ function Combine({
   );
 }
 
-function Summary({ team, projection, run }: { team: Team; projection: RuntimeProjection; run: Run }) {
+function Summary({
+  team,
+  projection,
+  run,
+  onOpenChanges,
+}: {
+  team: Team;
+  projection: RuntimeProjection;
+  run: Run;
+  onOpenChanges?: () => void;
+}) {
   const { bridge } = useRuntime();
   const [creating, setCreating] = useState(false);
   const combine = team.team.combine;
@@ -536,7 +549,10 @@ function Summary({ team, projection, run }: { team: Team; projection: RuntimePro
               base={team.team.baseRef}
               onClose={() => setCreating(false)}
               onCreated={(pullRequest) => void run({ type: "goal.pr", goalId: team.goalId, prUrl: pullRequest.url })}
-              onCommitFirst={() => setCreating(false)}
+              onCommitFirst={() => {
+                setCreating(false);
+                onOpenChanges?.();
+              }}
             />
           ) : null}
         </>

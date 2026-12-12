@@ -251,9 +251,9 @@ describe("authenticated local RPC server", () => {
         },
         {
           provider: "cursor-agent",
-          displayName: "Cursor",
+          displayName: "Grok Build",
           status: "missing",
-          reason: "Cursor CLI was not found on PATH or in known install locations.",
+          reason: "Grok Build CLI was not found on PATH or in known install locations.",
         },
         {
           provider: "droid",
@@ -541,6 +541,8 @@ describe("authenticated local RPC server", () => {
       "goose",
       "grok",
       "devin",
+      "antigravity",
+      "vibe",
     ]);
     expect(
       providers.every((provider) => provider.status === "missing" && provider.reason === "Provider discovery failed."),
@@ -615,6 +617,7 @@ describe("MCP commands", () => {
     const report = {
       range: "7d" as const,
       timeZone: "UTC",
+      resolution: "day" as const,
       from: "2026-11-15",
       to: "2026-11-21",
       days: [],
@@ -625,8 +628,14 @@ describe("MCP commands", () => {
         costUsd: 0,
         unpricedTokens: 0,
         requests: 0,
+        premiumUsd: 0,
+        cacheSavingsUsd: 0,
+        reportedUsd: 0,
       },
       files: 0,
+      savedFiles: 0,
+      sources: [],
+      prices: { source: "builtin" as const },
       generatedAt: "2026-11-21T00:00:00.000Z",
     };
     const server = new RpcServer({

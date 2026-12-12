@@ -9,6 +9,7 @@ import type { StoredPairing } from "./lib/pairingRecord.js";
 import { liveDisplay } from "./liveDisplay.js";
 import { createSocket, newId, random, savePairing } from "./platform.js";
 import { pushRegistration } from "./push.js";
+import { useAppUpdates } from "./useAppUpdates.js";
 
 const LinkContext = createContext<RemoteLink | undefined>(undefined);
 
@@ -55,6 +56,8 @@ export function LinkProvider({ pairing, children }: { pairing: StoredPairing; ch
       link.pause();
     };
   }, [link]);
+
+  useAppUpdates(link);
 
   return <LinkContext.Provider value={link}>{children}</LinkContext.Provider>;
 }

@@ -25,6 +25,7 @@ import { removeZliFromUserSettings, syncAccountMcpServers } from "./browser-tool
 import { ToolHostProcess } from "./browser-tool/toolHostProcess.js";
 import { BuddyChatReactor } from "./buddies/BuddyChatReactor.js";
 import { GoalReactor } from "./buddies/GoalReactor.js";
+import { GroupReactor } from "./buddies/GroupReactor.js";
 import { BuddyHomes } from "./buddies/homes.js";
 import { RoutineReactor } from "./buddies/RoutineReactor.js";
 import { TaskReactor } from "./buddies/TaskReactor.js";
@@ -33,6 +34,7 @@ import { TeamGit } from "./buddies/teamGit.js";
 import { TurnCheckpoints } from "./checkpoints/TurnCheckpoints.js";
 import { DaemonSupervisor } from "./daemon/DaemonSupervisor.js";
 import { Database } from "./db/Database.js";
+import { EventCompaction } from "./db/EventCompaction.js";
 import { HistoryRetention } from "./db/HistoryRetention.js";
 import { DevServerReactor } from "./devservers/DevServerReactor.js";
 import { DiagnosticsReactor } from "./diagnostics/DiagnosticsReactor.js";
@@ -76,7 +78,9 @@ import { RemotePtyFactory } from "./terminal/RemotePtyFactory.js";
 import { TerminalActivityReactor } from "./terminal/TerminalActivityReactor.js";
 import { TerminalReactor } from "./terminal/TerminalReactor.js";
 import { TerminalService } from "./terminal/TerminalService.js";
+import { LivePrices } from "./usage/LivePrices.js";
 import { UsageLog, type UsageSource } from "./usage/UsageLog.js";
+import { UsageSettingsStore } from "./usage/UsageSettingsStore.js";
 import { WorktreeAgentFiles } from "./worktrees/WorktreeAgentFiles.js";
 import { WorktreeReactor } from "./worktrees/WorktreeReactor.js";
 import { WorktreeService } from "./worktrees/WorktreeService.js";
@@ -330,6 +334,8 @@ export async function startRuntime(options: {
     (message, detail) => logger.record("info", message, {}, detail),
   );
   historyRetention.start();
+  const eventCompaction = new EventCompaction(engine, (message, detail) => logger.record("info", message, {}, detail));
+  eventCompaction.start();
   const providerService = new ProviderService(
     createProviderRegistry(process.env, {
       ...(browserTool ? { browserTool } : {}),
@@ -392,9 +398,7 @@ export async function startRuntime(options: {
     targets: async (): Promise<LimitTarget[]> => {
       const usual = await Promise.all(
         PLAN_LIMIT_PROVIDERS.map(async (provider) =>
-          mockLimits || (await resolveAgentCli(provider)) || (provider === "gemini" && (await resolveAntigravity()))
-            ? [{ provider, accountId: USUAL_LOGIN_ACCOUNT_ID }]
-            : [],
+          mockLimits || (await resolveAgentCli(provider)) ? [{ provider, accountId: USUAL_LOGIN_ACCOUNT_ID }] : [],
         ),
       );
       return [...usual.flat(), ...accounts.limitTargets()];
@@ -402,50 +406,71 @@ export async function startRuntime(options: {
     read: (target) => (mockLimits ? Promise.resolve(mockLimitRead(target)) : readLimits(target)),
   });
   // Token use comes from each agent's session logs: the person's own homes and every saved account's.
+  const usageSettings = new UsageSettingsStore(join(dirname(databasePath), "usage-settings.json"));
+  const livePrices = new LivePrices({
+    path: join(dirname(databasePath), "usage-prices.json"),
+    enabled: process.env.ZLI_USAGE_LIVE_PRICES !== "0",
+  });
   const usageLog = new UsageLog({
+    historyPath: join(dirname(databasePath), "usage-history.json"),
+    settings: () => usageSettings.read(),
+    prices: () => livePrices.read(),
+    home: userHome,
     sources: () => {
       const claudeHome = process.env.CLAUDE_CONFIG_DIR?.trim() || join(userHome, ".claude");
       const codexHome = process.env.CODEX_HOME?.trim() || join(userHome, ".codex");
+      const vibeHome = process.env.VIBE_HOME?.trim() || join(userHome, ".vibe");
+      // Droid reads FACTORY_HOME_OVERRIDE in place of the home folder, so its sessions sit under <home>/.factory.
+      const droidSessions = (home: string) => join(home, ".factory", "sessions");
+      const vibeSessions = (home: string) => join(home, "logs", "session", "unified");
       const saved = accounts.usageHomes().flatMap((target): UsageSource[] =>
         target.provider === "claude-code"
-          ? [{ provider: "claude-code", dir: join(target.configDir, "projects") }]
+          ? [{ provider: "claude-code", dir: join(target.configDir, "projects"), origin: "account" }]
           : target.provider === "codex"
             ? [
-                { provider: "codex", dir: join(target.configDir, "sessions") },
-                { provider: "codex", dir: join(target.configDir, "archived_sessions") },
+                { provider: "codex", dir: join(target.configDir, "sessions"), origin: "account" },
+                { provider: "codex", dir: join(target.configDir, "archived_sessions"), origin: "account" },
               ]
-            : [],
+            : target.provider === "vibe"
+              ? [{ provider: "vibe", dir: vibeSessions(target.configDir), origin: "account" }]
+              : target.provider === "droid"
+                ? [{ provider: "droid", dir: droidSessions(target.configDir), origin: "account" }]
+                : [],
       );
       return [
         { provider: "claude-code", dir: join(claudeHome, "projects") },
         { provider: "codex", dir: join(codexHome, "sessions") },
         { provider: "codex", dir: join(codexHome, "archived_sessions") },
         { provider: "devin", dir: join(devinDataDir(process.platform, process.env, userHome), "cli", "transcripts") },
+        { provider: "droid", dir: droidSessions(process.env.FACTORY_HOME_OVERRIDE?.trim() || userHome) },
+        { provider: "vibe", dir: vibeSessions(vibeHome) },
         ...saved,
       ];
     },
   });
   const buddyHomes = new BuddyHomes(engine, join(dirname(databasePath), BUDDY_HOMES_FOLDER));
+  // Auto steers away from logins near their plan limit, from readings ZLI already keeps.
+  const providerUsage = async () => {
+    const used = new Map<string, number>();
+    const { readings } = await planLimits.read();
+    for (const reading of readings) {
+      if (reading.accountId !== USUAL_LOGIN_ACCOUNT_ID) continue;
+      const most = Math.max(0, ...reading.windows.map((window) => window.usedPercent));
+      used.set(reading.provider, Math.max(used.get(reading.provider) ?? 0, most));
+    }
+    return used;
+  };
   const taskReactor = new TaskReactor(engine, {
     homes: buddyHomes,
     providers: () => providerService.discoverProviders(),
-    // Auto steers away from logins near their plan limit, from readings ZLI already keeps.
-    usage: async () => {
-      const used = new Map<string, number>();
-      const { readings } = await planLimits.read();
-      for (const reading of readings) {
-        if (reading.accountId !== USUAL_LOGIN_ACCOUNT_ID) continue;
-        const most = Math.max(0, ...reading.windows.map((window) => window.usedPercent));
-        used.set(reading.provider, Math.max(used.get(reading.provider) ?? 0, most));
-      }
-      return used;
-    },
+    usage: providerUsage,
     onError: (error) =>
       log("warn", "buddies.task", { message: error instanceof Error ? error.message : String(error) }),
   });
   const buddyChatReactor = new BuddyChatReactor(engine, {
     homes: buddyHomes,
     providers: () => providerService.discoverProviders(),
+    usage: providerUsage,
     onError: (error) =>
       log("warn", "buddies.chat", { message: error instanceof Error ? error.message : String(error) }),
   });
@@ -469,6 +494,10 @@ export async function startRuntime(options: {
     onError: (error) =>
       log("warn", "buddies.routine", { message: error instanceof Error ? error.message : String(error) }),
   });
+  const groupReactor = new GroupReactor(engine, {
+    onError: (error) =>
+      log("warn", "buddies.group", { message: error instanceof Error ? error.message : String(error) }),
+  });
   const server = new RpcServer({
     engine,
     environment,
@@ -484,7 +513,11 @@ export async function startRuntime(options: {
     accounts,
     accountSignIns,
     limits: planLimits,
-    usage: usageLog,
+    usage: {
+      read: (range, timeZone) => usageLog.read(range, timeZone),
+      readSettings: () => usageSettings.read(),
+      saveSettings: (settings) => usageSettings.save(settings),
+    },
     agentSettings,
     history: new AgentHistoryScanner({ home: userHome, env: process.env }),
     refreshProviders: () => providerService.discoverProviders(true),
@@ -550,11 +583,13 @@ export async function startRuntime(options: {
     token,
     close: async () => {
       historyRetention.stop();
+      eventCompaction.stop();
       toolHost?.stop();
       signIns.close();
       accountSignIns.dispose();
       unsubscribeWorktrees();
       await server.stop();
+      await usageLog.flush();
       await userSettingsCleanup;
       await mcpServers.waitForIdle();
       await mcpServers.closeGateway();
@@ -571,17 +606,20 @@ export async function startRuntime(options: {
       await diagnosticsReactor.waitForIdle();
       await legacyImportReactor.waitForIdle();
       routineReactor.stop();
+      groupReactor.stop();
       goalReactor.stop();
       teamReactor.stop();
+      taskReactor.stop();
+      buddyChatReactor.stop();
       await routineReactor.waitForIdle();
+      await groupReactor.waitForIdle();
       await goalReactor.waitForIdle();
       await teamReactor.waitForIdle();
       await taskReactor.waitForIdle();
+      await buddyChatReactor.waitForIdle();
       // After the terminals and chats settle, so no launch writes a file once these are gone.
       await skills.removeCopies().catch(() => undefined);
       await agentFiles.removeAll().catch(() => undefined);
-      taskReactor.stop();
-      buddyChatReactor.stop();
       worktreeReactor.stop();
       worktreeSetup.stop();
       terminalReactor.stop();

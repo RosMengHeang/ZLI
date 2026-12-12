@@ -15,6 +15,7 @@ import {
   missingReason,
   modelsForPlan,
   parseAcpModelOption,
+  parseAntigravityModels,
   parseClaudeCodeModels,
   parseCodexModels,
   parseCursorModels,
@@ -26,6 +27,7 @@ import {
   readCachedCliModels,
   readCliModels,
   readCliVersion,
+  vibeAcpCommand,
 } from "./discoverCliProviders.js";
 import { ACP_PROVIDERS } from "./registerProviders.js";
 
@@ -38,6 +40,8 @@ const ACP_CLIS = [
   ["goose", "Goose"],
   ["grok", "Grok"],
   ["devin", "Devin"],
+  ["antigravity", "Antigravity"],
+  ["vibe", "Mistral Vibe"],
 ] as const;
 
 const acpMissing = ACP_CLIS.map(([provider, displayName]) => ({
@@ -102,9 +106,9 @@ describe("discoverCliProviders", () => {
       },
       {
         provider: "cursor-agent",
-        displayName: "Cursor",
+        displayName: "Grok Build",
         status: "missing",
-        reason: expect.stringContaining("Cursor CLI was not found on PATH or in known install locations."),
+        reason: expect.stringContaining("Grok Build CLI was not found on PATH or in known install locations."),
       },
       {
         provider: "droid",
@@ -131,11 +135,11 @@ describe("discoverCliProviders", () => {
       }),
     );
 
-    expect(discovery.map((entry) => entry.status)).toEqual(Array(12).fill("missing"));
+    expect(discovery.map((entry) => entry.status)).toEqual(Array(14).fill("missing"));
     expect(discovery.map((entry) => ("reason" in entry ? entry.reason : ""))).toEqual([
       expect.stringContaining("Codex CLI was not found on PATH or in known install locations."),
       expect.stringContaining("Claude Code CLI was not found on PATH or in known install locations."),
-      expect.stringContaining("Cursor CLI was not found on PATH or in known install locations."),
+      expect.stringContaining("Grok Build CLI was not found on PATH or in known install locations."),
       expect.stringContaining("Droid CLI was not found on PATH or in known install locations."),
       ...acpMissing.map((entry) => entry.reason),
     ]);
@@ -159,7 +163,7 @@ describe("discoverCliProviders", () => {
     expect(discovery.slice(0, 4)).toEqual([
       { provider: "codex", displayName: "Codex", status: "found", path: "/usr/bin/codex" },
       { provider: "claude-code", displayName: "Claude Code", status: "found", path: "/home/dev/.claude/local/claude" },
-      { provider: "cursor-agent", displayName: "Cursor", status: "found", path: "/opt/homebrew/bin/cursor-agent" },
+      { provider: "cursor-agent", displayName: "Grok Build", status: "found", path: "/opt/homebrew/bin/cursor-agent" },
       { provider: "droid", displayName: "Droid", status: "found", path: "/home/dev/bin/droid" },
     ]);
   });
@@ -181,7 +185,7 @@ describe("discoverCliProviders", () => {
     );
     expect(installed.find((entry) => entry.provider === "cursor-agent")).toEqual({
       provider: "cursor-agent",
-      displayName: "Cursor",
+      displayName: "Grok Build",
       status: "found",
       path: "/home/dev/.cursor/bin/agent",
     });
@@ -199,6 +203,7 @@ describe("discoverCliProviders", () => {
           filePath === claudeCmd ||
           filePath === "C:\\Users\\dev\\AppData\\Local\\cursor-agent\\agent.exe" ||
           filePath === "C:\\Users\\dev\\AppData\\Local\\devin\\cli\\bin\\devin.exe" ||
+          filePath === "C:\\Users\\dev\\AppData\\Local\\agy\\bin\\agy.exe" ||
           filePath === "C:\\Users\\dev\\bin\\droid.exe",
       }),
     );
@@ -217,6 +222,10 @@ describe("discoverCliProviders", () => {
       status: "found",
       path: "C:\\Users\\dev\\AppData\\Local\\devin\\cli\\bin\\devin.exe",
     });
+    expect(discovery.find((entry) => entry.provider === "antigravity")).toMatchObject({
+      status: "found",
+      path: "C:\\Users\\dev\\AppData\\Local\\agy\\bin\\agy.exe",
+    });
     expect(discovery.find((entry) => entry.provider === "droid")).toMatchObject({
       status: "found",
       path: "C:\\Users\\dev\\bin\\droid.exe",
@@ -233,6 +242,8 @@ describe("discoverCliProviders", () => {
       "C:\\Users\\dev\\.local\\bin\\goose.exe",
       "C:\\Users\\dev\\.local\\bin\\grok.exe",
       "C:\\Users\\dev\\.local\\bin\\devin.exe",
+      "C:\\Users\\dev\\.local\\bin\\agy.exe",
+      "C:\\Users\\dev\\.local\\bin\\vibe.exe",
     ]);
     const discovery = await discoverCliProviders(
       probe({
@@ -271,6 +282,18 @@ describe("discoverCliProviders", () => {
       { provider: "goose", displayName: "Goose", status: "found", path: "C:\\Users\\dev\\.local\\bin\\goose.exe" },
       { provider: "grok", displayName: "Grok", status: "found", path: "C:\\Users\\dev\\.local\\bin\\grok.exe" },
       { provider: "devin", displayName: "Devin", status: "found", path: "C:\\Users\\dev\\.local\\bin\\devin.exe" },
+      {
+        provider: "antigravity",
+        displayName: "Antigravity",
+        status: "found",
+        path: "C:\\Users\\dev\\.local\\bin\\agy.exe",
+      },
+      {
+        provider: "vibe",
+        displayName: "Mistral Vibe",
+        status: "found",
+        path: "C:\\Users\\dev\\.local\\bin\\vibe.exe",
+      },
     ]);
   });
 
@@ -328,9 +351,9 @@ describe("CLI probe helpers", () => {
       },
       {
         provider: "cursor-agent",
-        displayName: "Cursor",
+        displayName: "Grok Build",
         status: "missing",
-        reason: expect.stringContaining("Cursor CLI was not found on PATH or in known install locations."),
+        reason: expect.stringContaining("Grok Build CLI was not found on PATH or in known install locations."),
       },
       {
         provider: "droid",
@@ -349,7 +372,7 @@ describe("CLI probe helpers", () => {
       version: "codex mock",
     });
     expect(windows.filter((entry) => entry.provider !== "codex").map((entry) => entry.status)).toEqual(
-      Array(11).fill("missing"),
+      Array(13).fill("missing"),
     );
   });
 
@@ -700,6 +723,21 @@ describe("model discovery", () => {
     expect(parseGrokModels(undefined)).toBeUndefined();
   });
 
+  it("reads Antigravity's tab-separated model list", () => {
+    const output = [
+      "Fetching available models...",
+      "gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)",
+      "gemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)",
+      "",
+    ].join("\n");
+    expect(parseAntigravityModels(output)).toEqual([
+      { id: "gemini-4-hydrogen-high", label: "Gemini 4 Hydrogen (High)" },
+      { id: "gemini-4-hydrogen-low", label: "Gemini 4 Hydrogen (Low)" },
+    ]);
+    expect(parseAntigravityModels("Fetching available models...\n")).toBeUndefined();
+    expect(parseAntigravityModels(undefined)).toBeUndefined();
+  });
+
   it("returns the static Claude Code aliases and nothing for Codex", async () => {
     await expect(readCliModels("claude-code", "/missing/claude")).resolves.toEqual(CLAUDE_CODE_MODELS);
     await expect(readCliModels("codex", "/missing/codex")).resolves.toBeUndefined();
@@ -720,7 +758,7 @@ describe("model discovery", () => {
     const discovery = await discoverCliProviders(cli);
     expect(discovery.find((entry) => entry.provider === "cursor-agent")).toEqual({
       provider: "cursor-agent",
-      displayName: "Cursor",
+      displayName: "Grok Build",
       status: "found",
       path: "/tools/cursor-agent",
       models: [{ id: "auto", label: "Auto" }],
@@ -912,8 +950,8 @@ describe("modelsForPlan", () => {
 
 describe("missingReason", () => {
   it("ends with the install command for the platform", () => {
-    expect(missingReason("cursor-agent", "Cursor", "linux")).toBe(
-      "Cursor CLI was not found on PATH or in known install locations. Install it with `curl https://cursor.com/install -fsS | bash`, then try again.",
+    expect(missingReason("cursor-agent", "Grok Build", "linux")).toBe(
+      "Grok Build CLI was not found on PATH or in known install locations. Install it with `curl https://cursor.com/install -fsS | bash`, then try again.",
     );
     expect(missingReason("droid", "Droid", "win32")).toContain("irm https://app.factory.ai/cli/windows | iex");
     expect(missingReason("claude-code", "Claude Code", "win32")).toContain("irm https://claude.ai/install.ps1 | iex");
@@ -962,5 +1000,17 @@ describe("findAntigravityCli", () => {
 
   it("is undefined when agy is not installed", () => {
     expect(findAntigravityCli(probe({ homeDir: "/home/kim", fileExists: () => false }))).toBeUndefined();
+  });
+});
+
+describe("vibeAcpCommand", () => {
+  it("starts vibe-acp from beside the vibe that was found, keeping its extension", () => {
+    expect(vibeAcpCommand("/home/dev/.local/bin/vibe")).toBe("/home/dev/.local/bin/vibe-acp");
+    expect(vibeAcpCommand(win32.join("C:", "Users", "dev", ".local", "bin", "vibe.exe"))).toBe(
+      win32.join("C:", "Users", "dev", ".local", "bin", "vibe-acp.exe"),
+    );
+    expect(vibeAcpCommand("vibe")).toBe("vibe-acp");
+    // Only the file name changes, never a folder that happens to be called vibe.
+    expect(vibeAcpCommand("/opt/vibe/bin/vibe")).toBe("/opt/vibe/bin/vibe-acp");
   });
 });

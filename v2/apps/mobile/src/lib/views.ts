@@ -11,7 +11,7 @@ import type {
   ThreadRequestProjection,
   WorktreeProjection,
 } from "@zli-v2/contracts";
-import { worktreeHasLiveThread } from "@zli-v2/contracts";
+import { workProjects, worktreeHasLiveThread } from "@zli-v2/contracts";
 import { worktreeRoot } from "@zli-v2/remote-protocol";
 
 export { agentTitle, providerName, threadMessages } from "@zli-v2/client-runtime";
@@ -99,7 +99,7 @@ export function agentRow(projection: RuntimeProjection, thread: ThreadProjection
  * a long-running desktop collects many and the phone screen is small.
  */
 export function projectSections(projection: RuntimeProjection): ProjectSection[] {
-  return projection.projects
+  return workProjects(projection.projects)
     .map((project) => {
       let stoppedAgents = 0;
       const worktrees = projection.worktrees
@@ -216,14 +216,21 @@ export function newWorktreePath(projectPath: string, branch: string): string {
   return `${worktreeRoot(projectPath)}/${safeBranchName(branch).replace(/[\\/]/gu, "-")}`;
 }
 
-export function newWorktreeCommand(project: ProjectProjection, branch: string, worktreeId: string) {
+export function newWorktreeCommand(
+  project: ProjectProjection,
+  branch: string,
+  worktreeId: string,
+  options: { checkoutExistingBranch?: boolean; baseRef?: string } = {},
+) {
   return {
     type: "worktree.create",
     worktreeId,
     projectId: project.projectId,
     path: newWorktreePath(project.path, branch),
     workspaceRoot: worktreeRoot(project.path),
-    branch: safeBranchName(branch),
+    branch: options.checkoutExistingBranch ? branch : safeBranchName(branch),
+    ...(options.checkoutExistingBranch ? { checkoutExistingBranch: true } : {}),
+    ...(options.baseRef ? { baseRef: options.baseRef } : {}),
   } as const;
 }
 

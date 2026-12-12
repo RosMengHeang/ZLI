@@ -126,11 +126,11 @@ describe("CursorAgentProviderAdapter", () => {
       message: "Not logged in",
     });
     expect(live.hasSession({ threadId })).toBe(true);
-    dropped.emit({ type: "session.closed", reason: "Cursor CLI process closed." });
+    dropped.emit({ type: "session.closed", reason: "Grok Build CLI process closed." });
     expect(liveEvents).toEqual([
       { type: "provider.error", message: CURSOR_TOOL_DENY_MESSAGE },
       { type: "provider.error", threadId, message: "Not logged in" },
-      { type: "session.closed", threadId, reason: "Cursor CLI process closed." },
+      { type: "session.closed", threadId, reason: "Grok Build CLI process closed." },
     ]);
     expect(
       liveEvents.some(
@@ -144,14 +144,17 @@ describe("CursorAgentProviderAdapter", () => {
 
     const missing = new CursorAgentProviderAdapter({
       createClient: async () => {
-        throw new CursorProviderError("cli_missing", "Cursor CLI was not found on PATH or in known install locations.");
+        throw new CursorProviderError(
+          "cli_missing",
+          "Grok Build CLI was not found on PATH or in known install locations.",
+        );
       },
     });
     const service = new ProviderService(new ProviderRegistry([missing]));
     await expect(service.startSession({ provider: "cursor-agent", threadId, cwd: "/work/tree" })).rejects.toMatchObject(
       {
         code: "cli_missing",
-        message: "Cursor CLI was not found on PATH or in known install locations.",
+        message: "Grok Build CLI was not found on PATH or in known install locations.",
       },
     );
     expect(service.listSessions()).toEqual([]);

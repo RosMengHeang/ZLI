@@ -12,8 +12,8 @@ import { useShortcuts } from "./keybindings.js";
  * The side panels. A pull request opens from its agent, so it has no key. "start" is the empty panel that lists
  * the others before one is open. The terminal here is the panel's own, apart from the drawer at the bottom.
  */
-export type SidePane = "files" | "browser" | "mobile" | "review" | "terminal" | "pullRequest" | "start";
-export type ToolbarPane = Exclude<SidePane, "pullRequest" | "start">;
+export type SidePane = "files" | "browser" | "mobile" | "review" | "terminal" | "pullRequest" | "sideChat" | "start";
+export type ToolbarPane = Exclude<SidePane, "pullRequest" | "sideChat" | "start">;
 
 export const sidePaneLabel: Record<SidePane, string> = {
   files: "Files",
@@ -22,6 +22,7 @@ export const sidePaneLabel: Record<SidePane, string> = {
   review: "Changes",
   terminal: "Terminal",
   pullRequest: "Pull request",
+  sideChat: "Side question",
   start: "Panels",
 };
 
@@ -98,10 +99,10 @@ export function Topbar({
     const element = bar.current;
     const shell = element?.closest<HTMLElement>(".app-shell");
     if (!element || !shell || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() =>
-      shell.style.setProperty("--zli-topbar-width", `${element.offsetWidth}px`),
-    );
-    observer.observe(element);
+    const sync = () => shell.style.setProperty("--zli-topbar-width", `${element.offsetWidth}px`);
+    sync();
+    const observer = new ResizeObserver(sync);
+    observer.observe(element, { box: "border-box" });
     return () => observer.disconnect();
   }, []);
 

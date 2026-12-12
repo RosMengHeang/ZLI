@@ -1,4 +1,4 @@
-import type { ThreadMessageProjection } from "@zli-v2/contracts";
+import type { ThreadActivityProjection, ThreadMessageProjection } from "@zli-v2/contracts";
 
 import { type AgentSession, conversationThreads } from "./sessions.js";
 
@@ -68,6 +68,8 @@ export function handoffMessage(input: {
   fromName: string;
   branch: string;
   messages: readonly ThreadMessageProjection[];
+  /** The earlier agent's steps, oldest first, for the record of what it changed and what failed. */
+  activities?: readonly ThreadActivityProjection[] | undefined;
   note?: string | undefined;
 }): HandoffMessage {
   const transcript = handoffTranscript(input.messages, input.fromName);
@@ -82,7 +84,7 @@ export function handoffMessage(input: {
     text,
     transcript: {
       name: HANDOFF_FILE_NAME,
-      text: `# Conversation with ${input.fromName}\n\n${transcript.text}\n`,
+      text: `${[`# Conversation with ${input.fromName}`, transcript.text, ...withRecord(input.activities)].join("\n\n")}\n`,
     },
     included: transcript.included,
     omitted: transcript.omitted,
@@ -129,6 +131,8 @@ export function takeoverContext(input: {
   /** Earlier messages of the chat, oldest first, and which agent wrote each reply. */
   messages: readonly ThreadMessageProjection[];
   nameOf(message: ThreadMessageProjection): string;
+  /** The earlier agents' steps, oldest first, for the record of what they changed and what failed. */
+  activities?: readonly ThreadActivityProjection[] | undefined;
 }): string | undefined {
   const transcript = handoffTranscript(input.messages, input.nameOf, TAKEOVER_CHAR_BUDGET);
   if (transcript.included === 0) return undefined;
@@ -142,8 +146,73 @@ export function takeoverContext(input: {
   return [
     `You are taking over this chat from ${who}, ${movedText(input.branch, input.movedFrom)} The conversation so far is below, oldest first. Files may have changed since, so check them before you rely on it. Then answer the person's new message, which follows.`,
     `<earlier-conversation>\n${pinned}${transcript.text}\n</earlier-conversation>`,
+    ...withRecord(input.activities),
     "The person's new message:",
   ].join("\n\n");
+}
+
+const LISTED_FILES = 30;
+const LISTED_FAILURES = 8;
+const FAILURE_LINE_CHARS = 300;
+
+/**
+ * What the earlier agent did, from its steps rather than its words: the files it changed, and the commands
+ * that failed and were not later run again with success. The transcript says what it meant to do; this
+ * says what happened, so the next agent does not try again what already failed.
+ */
+export function workRecord(activities: readonly ThreadActivityProjection[]): string | undefined {
+  const changed: string[] = [];
+  const seenFiles = new Set<string>();
+  const failures: string[] = [];
+  const settledCommands = new Set<string>();
+  // Newest first, so a command that failed and then passed counts as passed.
+  for (let index = activities.length - 1; index >= 0; index -= 1) {
+    const step = activities[index];
+    if (!step || step.status === "running") continue;
+    if (step.kind === "file-edit" && step.status === "completed") {
+      for (const file of step.files ?? []) {
+        if (seenFiles.has(file)) continue;
+        seenFiles.add(file);
+        changed.push(file);
+      }
+    }
+    if (step.kind !== "command") continue;
+    const line = (step.command ?? step.title).trim();
+    if (settledCommands.has(line)) continue;
+    settledCommands.add(line);
+    if (step.status === "completed" || failures.length >= LISTED_FAILURES) continue;
+    const reason = lastLine(step.detail);
+    failures.push(`- \`${oneLine(line, FAILURE_LINE_CHARS)}\`${reason ? `: ${reason}` : ""}`);
+  }
+  if (changed.length === 0 && failures.length === 0) return undefined;
+  const parts: string[] = [];
+  if (changed.length > 0) {
+    const listed = changed.slice(0, LISTED_FILES).join(", ");
+    const more = changed.length > LISTED_FILES ? `, and ${changed.length - LISTED_FILES} more` : "";
+    parts.push(`Files it changed (${changed.length}), newest first: ${listed}${more}.`);
+  }
+  if (failures.length > 0)
+    parts.push(`Commands that failed and were not run again with success:\n${failures.join("\n")}`);
+  return `## What the earlier work did\n\n${parts.join("\n\n")}`;
+}
+
+function lastLine(text: string | undefined): string | undefined {
+  const line = text
+    ?.split("\n")
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+    .at(-1);
+  return line ? oneLine(line, FAILURE_LINE_CHARS) : undefined;
+}
+
+function oneLine(text: string, limit: number): string {
+  const flat = text.replace(/\s+/gu, " ");
+  return flat.length > limit ? `${flat.slice(0, limit - 1)}…` : flat;
+}
+
+function withRecord(activities: readonly ThreadActivityProjection[] | undefined): string[] {
+  const record = activities ? workRecord(activities) : undefined;
+  return record ? [record] : [];
 }
 
 /** Where a carried-on chat now works: the same folder, or a folder the person moved it to. */

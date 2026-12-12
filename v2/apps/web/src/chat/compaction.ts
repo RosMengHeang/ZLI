@@ -20,7 +20,8 @@ import type { ContextUsage } from "../usage/usage.js";
  *   agent                    native command   focus text after it
  *   claude-code              /compact         yes
  *   codex                    /compact         no (thread/compact/start)
- *   copilot, kimi            /compact         yes
+ *   copilot, kimi,           /compact         yes
+ *   antigravity, vibe
  *   qwen                     /compress        yes (the server sends /compress)
  *   grok, goose, opencode,   /compact         no
  *   devin
@@ -214,9 +215,16 @@ export function summaryContext(input: {
   movedFrom?: string | undefined;
   nameOf(message: ThreadMessageProjection): string;
 }): string {
+  // A sub-agent's report is part of the conversation too, so a fresh session still reads it.
   const said = input.after
-    .filter((message) => (message.role === "user" || message.role === "assistant") && message.text.trim())
-    .map((message) => `## ${message.role === "user" ? "User" : input.nameOf(message)}\n\n${message.text.trim()}`);
+    .filter(
+      (message) =>
+        (message.role === "user" || message.role === "assistant" || message.role === "agent") && message.text.trim(),
+    )
+    .map(
+      (message) =>
+        `## ${message.role === "user" ? "User" : message.role === "agent" ? "Message from another agent" : input.nameOf(message)}\n\n${message.text.trim()}`,
+    );
   // The newest messages since the summary, within the same room a takeover gets.
   const later: string[] = [];
   let room = SINCE_SUMMARY_CHAR_BUDGET;

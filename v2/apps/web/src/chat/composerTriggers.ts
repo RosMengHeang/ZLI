@@ -3,6 +3,7 @@ import { agentNameKey, type FileListEntry, type SkillListResult } from "@zli-v2/
 import { rankFiles } from "../files/fuzzy.js";
 import type { Buddy } from "../teammates/buddies.js";
 import { attachedSection, MENTIONS_KIND } from "./attachedContext.js";
+import { type ChatQuote, quoteKey, quoteLabel } from "./citations.js";
 import type { ContextChoice } from "./contextSources.js";
 
 /**
@@ -190,16 +191,23 @@ export function withSkillRequests(text: string, skills: readonly string[], provi
   return text ? `${text}\n\n${line}` : line;
 }
 
-/** Something picked from the menu, shown as a chip above the text until the message goes. */
+/** Something picked from the menu or cited from a message, shown as a chip above the text until sent. */
 export type ComposerChip =
   | { kind: "person"; key: string; label: string; option: MentionOption }
   | { kind: "file"; key: string; label: string; path: string }
   | { kind: "skill"; key: string; label: string; name: string }
-  | { kind: "context"; key: string; label: string; choice: ContextChoice };
+  | { kind: "context"; key: string; label: string; choice: ContextChoice }
+  | { kind: "quote"; key: string; label: string; quote: ChatQuote };
 
 /** The chip for someone called with @Name. */
 export function personChip(option: MentionOption): ComposerChip {
   return { kind: "person", key: `person:${agentNameKey(option.name)}`, label: option.name, option };
+}
+
+/** The chip for text cited from a message. */
+export function quoteChip(quote: ChatQuote): ComposerChip {
+  const key = quote.id || quoteKey(quote.messageId, quote.text);
+  return { kind: "quote", key, label: quoteLabel(quote.text), quote: { ...quote, id: key } };
 }
 
 /** Adds a chip unless the same one is already there. */

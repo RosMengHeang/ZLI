@@ -16,6 +16,8 @@ export const ProviderKind = z.enum([
   "goose",
   "grok",
   "devin",
+  "antigravity",
+  "vibe",
 ]);
 export type ProviderKind = z.infer<typeof ProviderKind>;
 
@@ -103,6 +105,17 @@ export const ProviderDiscovery = z.discriminatedUnion("status", [
 ]);
 export type ProviderDiscovery = z.infer<typeof ProviderDiscovery>;
 
+/**
+ * The desktop lists every agent it knows, installed or not. A phone app built before an agent was added
+ * drops that entry instead of refusing the whole projection and never loading.
+ */
+export const ProviderDiscoveryList = z.array(z.unknown()).transform((entries) =>
+  entries.flatMap((entry) => {
+    const parsed = ProviderDiscovery.safeParse(entry);
+    return parsed.success ? [parsed.data] : [];
+  }),
+);
+
 export const ProviderCapabilities = z.object({
   exactResume: z.boolean().optional(),
   structuredApproval: z.boolean().optional(),
@@ -177,6 +190,13 @@ export const ThreadProjection = z.object({
    * chat's own agent, and the person talks to it there by name.
    */
   joins: ThreadId.optional(),
+  /**
+   * The chat this one forked from, such as a side chat. It starts with that chat's conversation: a copy of the
+   * agent's own session where the agent can fork one, else the conversation as text with its first message.
+   */
+  forkOf: ThreadId.optional(),
+  /** How the fork got the conversation, once its agent started: its own session copy, or the text. */
+  forked: z.enum(["native", "copy"]).optional(),
   createdAt: z.string().datetime({ offset: true }).optional(),
   updatedAt: z.string().datetime({ offset: true }).optional(),
 });
@@ -274,6 +294,11 @@ export const ThreadMessageProjection = z.object({
   text: z.string(),
   /** Sending thread when role is "agent". The text is untrusted. */
   sourceThreadId: ThreadId.optional(),
+  /**
+   * An agent's message the receiving agent took as its next message, so it starts a turn as the person's
+   * messages do. A note delivered with thread.a2a only sits in the chat and has no mark.
+   */
+  prompted: z.literal(true).optional(),
   attachments: z.array(ThreadAttachment).max(8).optional(),
   /** The person sent it while the agent worked, to join its turn or cut it short. */
   steered: z.literal(true).optional(),
@@ -305,8 +330,12 @@ export const ThreadQueuedMessage = z.object({
    * before the message; the chat shows only the message.
    */
   context: z.string().min(1).max(200_000).optional(),
+  /** A fork's conversation as text, read before the message only when the agent could not fork it natively. */
+  forkContext: z.string().min(1).max(200_000).optional(),
   /** Steered: it cut the running turn short and goes next. */
   steered: z.literal(true).optional(),
+  /** Another agent sent it, not the person. */
+  fromThreadId: ThreadId.optional(),
   queuedAt: z.string().datetime({ offset: true }).optional(),
 });
 export type ThreadQueuedMessage = z.infer<typeof ThreadQueuedMessage>;
@@ -415,6 +444,8 @@ export const ThreadActivityProjection = z.object({
   files: z.array(z.string().min(1).max(4_000)).max(100).optional(),
   /** The command line, for a command whose title is the agent's description of it. */
   command: z.string().min(1).max(2_000).optional(),
+  /** The agent left the command running in the background, so the step finished while the process may not have. */
+  background: z.literal(true).optional(),
   /** Lines an edit added and removed, when the agent reported enough to count them. */
   lines: z
     .object({ added: z.number().int().min(0).max(10_000_000), removed: z.number().int().min(0).max(10_000_000) })

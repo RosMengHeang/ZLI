@@ -43,6 +43,8 @@ export type AcpProviderConfig = {
   resolveCommand: () => Promise<string>;
   /** Arguments that start the CLI's ACP server on stdio. */
   acpArgs: readonly string[];
+  /** The ACP server's own executable, for CLIs that ship it beside the main one. Missing: the CLI itself. */
+  acpCommand?: (cliPath: string) => string;
   /** Shown when the agent reports that it needs a login. */
   authHint: string;
   /** ZLI's own tools, which run without asking the person. */
@@ -73,10 +75,21 @@ type AcpSessionClient = Pick<
   Partial<Pick<AcpClient, "reasoningEfforts" | "reasoningEffort" | "modelId" | "agentSessionId">>;
 type ClientStart = Pick<
   ProviderSessionStart,
-  "cwd" | "permissionMode" | "model" | "worktreeId" | "account" | "resumeSessionId" | "trustedProjectPath"
+  | "cwd"
+  | "permissionMode"
+  | "model"
+  | "worktreeId"
+  | "account"
+  | "resumeSessionId"
+  | "forkSessionId"
+  | "trustedProjectPath"
 >;
 
 const MAX_TITLE = 500;
+
+function acpCommand(config: Pick<AcpProviderConfig, "acpCommand">, cliPath: string): string {
+  return config.acpCommand ? config.acpCommand(cliPath) : cliPath;
+}
 const GENERIC_TITLES = new Set(["Read file", "Edit files", "Search", "List files", "Tool call"]);
 
 /** One adapter per ACP agent CLI. Each session is one long-lived `<cli> <acpArgs>` process. */
@@ -129,12 +142,14 @@ export class AcpProviderAdapter implements ProviderAdapter {
         ];
         return AcpClient.start({
           ...input,
-          command: await config.resolveCommand(),
-          // Devin's trust flag is global and `devin acp` rejects it after the subcommand.
+          command: acpCommand(config, await config.resolveCommand()),
+          // Devin's trust flag is global and `devin acp` rejects it after the subcommand. vibe-acp takes no trust flag.
           args:
             config.provider === "devin"
               ? [...(trust?.args ?? []), ...config.acpArgs]
-              : [...config.acpArgs, ...(trust?.args ?? [])],
+              : config.provider === "vibe"
+                ? [...config.acpArgs]
+                : [...config.acpArgs, ...(trust?.args ?? [])],
           displayName: config.displayName,
           authHint: config.authHint,
           ...(config.approveTool ? { approveTool: config.approveTool } : {}),
@@ -153,7 +168,11 @@ export class AcpProviderAdapter implements ProviderAdapter {
       ...(input.model ? { model: input.model } : {}),
       ...(input.worktreeId ? { worktreeId: input.worktreeId } : {}),
       ...(input.account ? { account: input.account } : {}),
-      ...(input.resumeSessionId ? { resumeSessionId: input.resumeSessionId } : {}),
+      ...(input.forkSessionId
+        ? { forkSessionId: input.forkSessionId }
+        : input.resumeSessionId
+          ? { resumeSessionId: input.resumeSessionId }
+          : {}),
       ...(input.trustedProjectPath ? { trustedProjectPath: input.trustedProjectPath } : {}),
     });
     const reasoningEfforts = offeredLevels(client);
@@ -165,6 +184,7 @@ export class AcpProviderAdapter implements ProviderAdapter {
       status: "idle",
       ...(reasoningEfforts.length > 0 ? { reasoningEfforts } : {}),
       ...(providerSessionId ? { providerSessionId } : {}),
+      ...(input.forkSessionId ? { forked: true as const } : {}),
     };
     const previous = this.sessions.get(input.threadId);
     if (previous) {

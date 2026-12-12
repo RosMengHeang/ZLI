@@ -176,13 +176,14 @@ test("lets agents list, start, read, and message each other with the zli command
     expect(started.stderr).toBe("");
     const helper = JSON.parse(started.stdout) as { agent: { id: string }; worktree: { branch: string; path: string } };
     expect(helper.worktree.branch).toBe("docs/changelog");
-    // The helper runs beside its starter, listed under it in the sidebar; opening it shows the task it was given.
+    // The helper runs beside its starter, listed under it in the sidebar; opening it shows the task it was given,
+    // as its starter's message, not the person's.
     const helperRow = page.locator(".sub-agent-list .session-row").first();
     await expect(helperRow).toBeVisible({ timeout: 20_000 });
     await helperRow.click();
-    await expect(
-      page.getByText(/^Task from the agent in ZLI that started you, working on branch /u).first(),
-    ).toBeVisible();
+    const task = page.locator(".chat-message-peer").filter({ hasText: "Write the changelog" }).first();
+    await expect(task).toBeVisible();
+    await expect(task.locator(".chat-message-label")).toHaveText("Codex · started this agent");
 
     await expect
       .poll(async () => (await zli(["read", helper.agent.id, "--cwd", firstPath])).stdout, { timeout: 20_000 })
@@ -190,11 +191,12 @@ test("lets agents list, start, read, and message each other with the zli command
 
     const sent = await zli(["send", first?.id ?? "", "The changelog is done.", "--cwd", helper.worktree.path]);
     expect(sent.stderr).toBe("");
-    // Back on the starter, the helper's message is in its chat.
+    // Back on the starter, the helper's message is in its chat, as the sub-agent's.
     await page.locator(".session-entry:has(> .sub-agent-list) > .session-row").first().click();
-    await expect(
-      page.getByText(/Message from your sub-agent, working on branch docs\/changelog/u).first(),
-    ).toBeVisible();
+    const report = page.locator(".chat-message-peer").filter({ hasText: "The changelog is done." }).first();
+    await expect(report).toBeVisible();
+    await expect(report.locator(".chat-message-label")).toHaveText("Codex · sub-agent");
+    await expect(page.locator(".chat-message-user").filter({ hasText: "The changelog is done." })).toHaveCount(0);
 
     const settings = await openAgentMessages(page);
     await settings.getByRole("button", { name: /^What agents may do with other agents: /u }).click();

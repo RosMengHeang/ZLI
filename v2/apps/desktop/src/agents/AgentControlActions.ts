@@ -18,9 +18,11 @@ import {
   agentTerminalInput,
   catalogEntryServer,
   GitBranchesResult,
+  isBuddyHome,
   isHttpServer,
   isListedTerminalStatus,
   isListedThreadStatus,
+  isOpenTask,
   MCP_CATALOG,
   McpListResult,
   McpToolsCallResult,
@@ -285,6 +287,13 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
     as?: string,
   ) => {
     if (settings.scope === "all") return;
+    // A buddy's own chat works from its home, outside every project, and looks after the person's chats in all of
+    // them when asked, so it is not kept to one project. A job running in that home, such as a web job, still is.
+    if (
+      isBuddyHome(from.project) &&
+      !(state.tasks ?? []).some((task) => task.worktreeId === from.worktree.worktreeId && isOpenTask(task))
+    )
+      return;
     if (!host.askToReach) throw keptToProject();
     // A wrong `as` fails here, before the person is asked anything.
     const self = callerAgent(state, from.project, from.worktree.worktreeId, as).agent;
@@ -594,7 +603,14 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
         return thread?.status === "idle" ? true : undefined;
       }, "Waiting for that agent to start");
     const busy = agent.status === "working" || agent.status === "waiting";
-    await run({ type: "thread.queue", queueId: newId(), threadId: agent.id, text });
+    await run({
+      type: "thread.queue",
+      queueId: newId(),
+      threadId: agent.id,
+      text,
+      // The chat shows it as the sender's message, not as the person's.
+      ...(sender?.kind === "chat" ? { fromThreadId: sender.id } : {}),
+    });
     return {
       ...(busy ? { delivered: false, queued: true } : { delivered: true }),
       agent: summary(agent),
@@ -803,6 +819,7 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
         threadId: agentId,
         text: task,
         ...(input.reasoning ? { reasoningEffort: input.reasoning } : {}),
+        ...(parent?.kind === "chat" ? { fromThreadId: parent.id } : {}),
       });
     } else await typeIntoTerminal(agentId, task);
     const started = projectAgents(projection(), project.projectId, callerWorktree.worktreeId).find(
@@ -969,6 +986,17 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
       if (settings.access === "read" && !READ_AGENT_CONTROL_ACTIONS.includes(parsed.data))
         throw new BrowserControlError(
           "ZLI Settings let agents list and read other agents, but not start or message them.",
+          403,
+        );
+    }
+    // An agent that may only read, such as a read-only buddy, can read other chats but not message one. An agent it
+    // starts runs read-only too, so starting stays open.
+    if (parsed.data === "agentsend") {
+      const state = projection();
+      const { worktree } = caller((input ?? {}) as AgentControlTarget, state);
+      if (callerPermission(state, worktree.worktreeId) === "read-only")
+        throw new BrowserControlError(
+          "You may only read here, so you cannot message other agents. Tell the person what you would send.",
           403,
         );
     }

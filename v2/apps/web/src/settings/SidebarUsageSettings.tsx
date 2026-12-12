@@ -1,10 +1,10 @@
 import { HISTORY_RETENTION_DAYS, type PlanLimitProvider, type ProviderDiscovery } from "@zli-v2/contracts";
 
-import { useId } from "react";
+import { Fragment, useId } from "react";
 
 import { providerDisplayName } from "../agent/providers.js";
 import { AUTO_COMPACT_AT_CHOICES } from "../chat/compaction.js";
-import { limitProviders, usePlanLimits } from "../limits/limits.js";
+import { limitKey, limitProviders, showsReading, usePlanLimits } from "../limits/limits.js";
 import { Select } from "../ui/Field.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
 import { Switch } from "../ui/Switch.js";
@@ -16,16 +16,30 @@ import { SettingsGroup, SettingsRow } from "./SettingsLayout.js";
 const AUTOMATIC = "automatic";
 
 const NONE_FOUND =
-  "None of your agents report plan limits yet. Sign in to Claude Code, Codex, Gemini CLI, Cursor Agent, Droid, Kimi Code, OpenCode Go, or Devin with a subscription, and it shows up here.";
+  "None of your agents report plan limits yet. Sign in to Claude Code, Codex, Gemini CLI, Grok Build, Droid, Kimi Code, OpenCode Go, or Devin with a subscription, and it shows up here.";
 
 /**
  * The plan limits card in the sidebar: whether it shows, which agent the folded line follows, and which
  * agents it lists. Only agents with a plan that reports limits are listed.
  */
 export function SidebarUsageGroup({ providers: discovered }: { providers: readonly ProviderDiscovery[] | undefined }) {
-  const { sidebarLimits } = useAppSettings();
+  const { sidebarLimits, accountsOff } = useAppSettings();
   const limits = usePlanLimits();
   const providers = limits.status === "loading" ? [] : limitProviders(limits.readings);
+  const loginsOf = (provider: PlanLimitProvider) =>
+    limits.status === "loading"
+      ? 0
+      : limits.readings.filter(
+          (reading) =>
+            reading.provider === provider &&
+            showsReading(reading) &&
+            !accountsOff.includes(limitKey(reading.provider, reading.accountId)),
+        ).length;
+  const combine = (provider: PlanLimitProvider, together: boolean) =>
+    change(({ combined = [], ...current }) => {
+      const next = together ? [...combined, provider] : combined.filter((entry) => entry !== provider);
+      return next.length > 0 ? { ...current, combined: next } : current;
+    });
   const change = (next: (current: SidebarLimits) => SidebarLimits) =>
     updateAppSettings((current) => ({ ...current, sidebarLimits: next(current.sidebarLimits) }));
   const showAgent = (provider: PlanLimitProvider, shown: boolean) =>
@@ -79,15 +93,30 @@ export function SidebarUsageGroup({ providers: discovered }: { providers: readon
       ) : providers.length === 0 ? (
         <p className="settings-empty">{limits.status === "error" ? limits.message : NONE_FOUND}</p>
       ) : (
-        providers.map((provider) => (
-          <Switch
-            key={provider}
-            label={providerDisplayName(provider, discovered)}
-            checked={!sidebarLimits.hidden.includes(provider)}
-            disabled={!sidebarLimits.enabled}
-            onChange={(shown) => showAgent(provider, shown)}
-          />
-        ))
+        providers.map((provider) => {
+          const name = providerDisplayName(provider, discovered);
+          const logins = loginsOf(provider);
+          const shown = !sidebarLimits.hidden.includes(provider);
+          return (
+            <Fragment key={provider}>
+              <Switch
+                label={name}
+                checked={shown}
+                disabled={!sidebarLimits.enabled}
+                onChange={(next) => showAgent(provider, next)}
+              />
+              {logins > 1 ? (
+                <Switch
+                  label={`One ring for all ${name} logins`}
+                  hint={`Off gives each of the ${logins} logins its own ring and card, while the footer has room.`}
+                  checked={sidebarLimits.combined?.includes(provider) ?? false}
+                  disabled={!sidebarLimits.enabled || !shown}
+                  onChange={(together) => combine(provider, together)}
+                />
+              ) : null}
+            </Fragment>
+          );
+        })
       )}
     </SettingsGroup>
   );
@@ -195,7 +224,7 @@ export function CompactingGroup() {
     <SettingsGroup title="Compacting">
       <Switch
         label="Compact chats automatically"
-        hint="After a turn ends, ZLI compacts a chat whose context is nearly full. Most agents compact with their own command. Gemini, Cursor and Droid write a summary and carry on in a fresh session."
+        hint="After a turn ends, ZLI compacts a chat whose context is nearly full. Most agents compact with their own command. Gemini, Grok Build and Droid write a summary and carry on in a fresh session."
         checked={autoCompact.enabled}
         onChange={(enabled) => change({ enabled })}
       />

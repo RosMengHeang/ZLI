@@ -20,7 +20,7 @@ const MODEL_ID = /^[A-Za-z0-9._:/[\]=,-]+$/u;
 const DISPLAY_NAMES: Record<ListedProviderKind, string> = {
   codex: "Codex",
   "claude-code": "Claude Code",
-  "cursor-agent": "Cursor",
+  "cursor-agent": "Grok Build",
   droid: "Droid",
   opencode: "OpenCode",
   gemini: "Gemini",
@@ -30,6 +30,8 @@ const DISPLAY_NAMES: Record<ListedProviderKind, string> = {
   goose: "Goose",
   grok: "Grok",
   devin: "Devin",
+  antigravity: "Antigravity",
+  vibe: "Mistral Vibe",
 };
 
 /** Agent TUIs probe these to pick their color depth; ConPTY does not set them. */
@@ -129,6 +131,23 @@ export function buildAgentArgs(agent: TerminalAgentLaunch): string[] {
         ...(mode === "supervised" ? ["--permission-mode", "accept-edits"] : []),
         ...(model ? ["--model", model] : []),
       ];
+    case "antigravity":
+      return [
+        ...(fullAccess ? ["--dangerously-skip-permissions"] : []),
+        ...(readOnly ? ["--mode", "plan"] : []),
+        ...(mode === "supervised" ? ["--mode", "accept-edits"] : []),
+        ...(model ? ["--model", model] : []),
+      ];
+    case "vibe":
+      // Vibe has no plan mode, so read only uses its ask policy, which asks before every tool call.
+      return [
+        ...(fullAccess
+          ? ["--auto-approve"]
+          : readOnly
+            ? ["--approval-policy", "ask"]
+            : ["--approval-policy", "accept-edits"]),
+        ...(model ? ["--model", model] : []),
+      ];
   }
 }
 
@@ -151,8 +170,9 @@ export function mcpConfigFileKind(provider: ListedProviderKind): McpConfigFileKi
 
 /**
  * Per-launch flags that add MCP servers without editing the CLI's own config.
- * Cursor, Droid, Gemini, Kimi, Qwen, and Grok have no such flag and read them from a project MCP file that
- * ZLI writes in the worktree (`worktreeFile`); OpenCode reads them from OPENCODE_CONFIG_CONTENT.
+ * Cursor, Droid, Gemini, Kimi, Qwen, Grok, Devin, and Antigravity have no such flag and read them from a project MCP file that
+ * ZLI writes in the worktree (`worktreeFile`); OpenCode reads them from OPENCODE_CONFIG_CONTENT. Mistral Vibe
+ * keeps its servers in config.toml, which ZLI does not edit, so its terminal starts without ZLI's servers.
  */
 export function mcpLaunchArgs(
   provider: ListedProviderKind,
@@ -181,6 +201,8 @@ export function mcpLaunchArgs(
     case "qwen":
     case "grok":
     case "devin":
+    case "antigravity":
+    case "vibe":
       return [];
   }
 }

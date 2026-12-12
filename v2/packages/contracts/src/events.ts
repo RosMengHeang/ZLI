@@ -117,6 +117,8 @@ export const RuntimeEvent = z.discriminatedUnion("type", [
     steer: z.literal(true).optional(),
     /** The person steered it: it joins the running turn, or goes next after cutting that turn short. */
     steered: z.literal(true).optional(),
+    /** Another agent sent it, not the person: the chat records it as that agent's message. */
+    fromThreadId: ThreadId.optional(),
   }),
   z.object({ type: z.literal("thread.queued"), message: ThreadQueuedMessage }),
   z.object({ type: z.literal("thread.usage.recorded"), record: ThreadUsageRecord }),
@@ -155,6 +157,11 @@ export const RuntimeEvent = z.discriminatedUnion("type", [
   }),
   z.object({ type: z.literal("thread.message.appended"), message: ThreadMessageProjection }),
   z.object({ type: z.literal("thread.limit.resume.changed"), threadId: ThreadId, autoResume: z.boolean() }),
+  z.object({
+    type: z.literal("thread.fork.resolved"),
+    threadId: ThreadId,
+    forked: ThreadProjection.shape.forked.unwrap(),
+  }),
   z.object({
     type: z.literal("thread.provider-session.recorded"),
     threadId: ThreadId,

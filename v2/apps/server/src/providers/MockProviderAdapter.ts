@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -168,6 +169,30 @@ export class MockProviderAdapter implements ProviderAdapter {
         } catch {
           // The harness only checks the reply when the folder cannot be written.
         }
+      }
+      // "[background]" stands in for an agent that leaves a command running, such as an app it started to try.
+      // The command really runs, a harmless wait, so ZLI can find it and stop it.
+      if (input.text.includes("[background]")) {
+        const command = process.platform === "win32" ? "ping -n 3600 127.0.0.1" : "sleep 3600";
+        try {
+          spawn(command, { cwd: session.cwd, shell: true, stdio: "ignore", windowsHide: true }).on("error", () => {});
+        } catch {
+          // The step is still shown when the wait cannot start.
+        }
+        this.emit({
+          type: "activity",
+          threadId: input.threadId,
+          turnId,
+          activity: {
+            activityId: randomUUID(),
+            kind: "command",
+            title: "Run the desktop app in the background",
+            status: "completed",
+            command,
+            background: true,
+            detail: "Command running in background.",
+          },
+        });
       }
       // "[reads]" stands in for an agent looking around: several file reads, then one command.
       if (input.text.includes("[reads]")) {

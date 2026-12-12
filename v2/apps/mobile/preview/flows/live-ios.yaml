@@ -4,6 +4,15 @@ appId: dev.zli.remote
 ---
 - launchApp:
     stopApp: true
+    permissions:
+      notifications: allow
+# When the screens flow did not run first, iOS asks for notifications here and covers the home screen.
+- extendedWaitUntil:
+    visible: "Needs you|Allow"
+    timeout: 90000
+- tapOn:
+    text: "Allow"
+    optional: true
 - extendedWaitUntil:
     visible: "Needs you"
     timeout: 30000

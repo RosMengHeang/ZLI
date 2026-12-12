@@ -10,7 +10,7 @@ import { RuntimeProvider } from "../runtime/RuntimeProvider.js";
 import { updateAppSettings } from "../settings/appSettings.js";
 import { ChatView } from "./ChatView.js";
 import { addCodeReference } from "./codeReferences.js";
-import { readDraft } from "./drafts.js";
+import { readDraft, writeDraft } from "./drafts.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -175,7 +175,7 @@ describe("ChatView", () => {
     expect(onSwitchAgent).toHaveBeenCalledWith("claude-code", "opus", undefined);
   });
 
-  it("offers other agents in a started chat once the agent is idle, but not while it works", async () => {
+  it("offers other agents in a started chat once the agent is idle, and shows them held while it works", async () => {
     const providers = [
       { provider: "droid", displayName: "Droid", status: "found", path: "droid" },
       {
@@ -220,16 +220,30 @@ describe("ChatView", () => {
     );
     expect(onSwitchAgent).toHaveBeenCalledWith("claude-code", "opus", undefined);
 
+    const switchWhileBusy = vi.fn(async () => undefined);
     const busy = await render(
       projectionWith({ threads: [{ ...thread, status: "working" }], providers, messages }),
       vi.fn(),
       () => undefined,
       false,
       {},
-      vi.fn(async () => undefined),
+      switchWhileBusy,
     );
     await act(async () => busy.container.querySelector<HTMLButtonElement>(".composer-model")?.click());
-    expect(document.querySelector('[aria-label="Agent"]')).toBeNull();
+    // While it works the other agents still show, to browse, but picking one waits for the reply to end.
+    expect(agentNames()).toEqual(["Droid", "Claude Code"]);
+    await act(async () =>
+      [...document.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+        .find((option) => option.dataset.agent === "claude-code:")
+        ?.focus(),
+    );
+    const opus = [...document.querySelectorAll<HTMLButtonElement>('[role="option"]')].find(
+      (option) => option.dataset.label === "Opus",
+    );
+    expect(opus?.getAttribute("aria-disabled")).toBe("true");
+    expect(opus?.dataset.tooltip).toBe("Switch agents once this reply finishes");
+    await act(async () => opus?.click());
+    expect(switchWhileBusy).not.toHaveBeenCalled();
   });
 
   it("tells the person to sign in when the chat's agent is signed out", async () => {
@@ -1410,6 +1424,16 @@ describe("ChatView focus", () => {
     const { container } = await render(projectionWith(), vi.fn(), () => undefined, true);
     await nextFrame();
     expect(document.activeElement).toBe(container.querySelector('textarea[aria-label="Message Droid"]'));
+  });
+
+  it("puts the cursor after unsent text when the chat opens again", async () => {
+    writeDraft(threadId, "hello");
+    onTestFinished(() => writeDraft(threadId, ""));
+    const { container } = await render(projectionWith(), vi.fn(), () => undefined, true);
+    await nextFrame();
+    const box = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Droid"]');
+    expect(box?.value).toBe("hello");
+    expect([box?.selectionStart, box?.selectionEnd]).toEqual([5, 5]);
   });
 
   it("leaves the cursor in another field of the tile that the click focused", async () => {

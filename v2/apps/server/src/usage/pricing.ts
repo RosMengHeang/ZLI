@@ -105,21 +105,48 @@ const UNBILLED = new Set(["<synthetic>", "synthetic"]);
 /** Effort and speed suffixes Devin CLI appends to model ids, e.g. "claude-opus-5-5-high-fast". */
 const VARIANT_SUFFIX = /(?:-(?:none|low|medium|high|xhigh|max))?(?:-fast)?$/u;
 
+/** Price rows by lower-case model name. */
+export type PriceTable = ReadonlyMap<string, ModelPrice>;
+
+const BUILTIN: PriceTable = new Map(Object.entries(MODEL_PRICES));
+
 /**
- * The price row for a logged model name. Claude Code logs dated ids ("claude-haiku-4-5-20251001") and
+ * The row for a logged model name in one table. Claude Code logs dated ids ("claude-haiku-4-5-20251001") and
  * context variants ("claude-opus-4-6[1m]"); Devin CLI appends effort and speed ("claude-opus-5-5-high-fast");
  * a provider prefix ("anthropic/", "openai/") may come first.
  */
-export function priceFor(model: string): ModelPrice | undefined {
+function lookup(table: PriceTable, model: string): ModelPrice | undefined {
   const name = normalizeModel(model);
   if (!name || UNBILLED.has(name)) return undefined;
   const base = name.replace(VARIANT_SUFFIX, "");
   return (
-    MODEL_PRICES[name] ??
-    MODEL_PRICES[name.replace(/-\d{8}$/u, "")] ??
-    MODEL_PRICES[name.replace(/-\d{4}-\d{2}-\d{2}$/u, "")] ??
-    (base !== name ? MODEL_PRICES[base] : undefined)
+    table.get(name) ??
+    table.get(name.replace(/-\d{8}$/u, "")) ??
+    table.get(name.replace(/-\d{4}-\d{2}-\d{2}$/u, "")) ??
+    (base !== name ? table.get(base) : undefined)
   );
+}
+
+/** Where prices come from, most trusted first: the person's own prices, then a fetched list, then ZLI's list. */
+export type PriceBook = { custom?: PriceTable; live?: PriceTable };
+
+export type PriceSource = "custom" | "live" | "builtin";
+
+export function resolvePrice(
+  model: string,
+  book: PriceBook = {},
+): { price: ModelPrice; source: PriceSource } | undefined {
+  const custom = book.custom ? lookup(book.custom, model) : undefined;
+  if (custom) return { price: custom, source: "custom" };
+  const live = book.live ? lookup(book.live, model) : undefined;
+  if (live) return { price: live, source: "live" };
+  const builtin = lookup(BUILTIN, model);
+  return builtin ? { price: builtin, source: "builtin" } : undefined;
+}
+
+/** ZLI's own price row for a logged model name. */
+export function priceFor(model: string): ModelPrice | undefined {
+  return lookup(BUILTIN, model);
 }
 
 export function normalizeModel(model: string): string {
@@ -147,22 +174,136 @@ export type PricedTokens = {
   fast: boolean;
 };
 
-/** The list cost of one request in dollars, or undefined when the model has no price. */
-export function requestCost(model: string, tokens: PricedTokens): number | undefined {
-  const price = priceFor(model);
-  if (!price) return undefined;
+/** One request priced: the cost, the part fast mode added, and what cache reads saved against full input. */
+export type RequestPrice = { costUsd: number; premiumUsd: number; cacheSavingsUsd: number; source: PriceSource };
+
+/** Prices one request with a known row. */
+export function priceRequest(price: ModelPrice, tokens: PricedTokens): Omit<RequestPrice, "source"> {
   const prompt = tokens.input + tokens.cacheRead + tokens.cacheWrite;
   const long = price.longContext && prompt > price.longContext.above ? price.longContext : undefined;
   const inputX = long?.inputX ?? 1;
   const outputX = long?.outputX ?? 1;
   const speedX = tokens.fast ? (price.fast ?? 1) : 1;
   const oneHour = Math.min(tokens.cacheWrite1h, tokens.cacheWrite);
-  const perMillion =
-    (tokens.input * price.input +
+  const standard =
+    ((tokens.input * price.input +
       tokens.cacheRead * price.cacheRead +
       (tokens.cacheWrite - oneHour) * price.cacheWrite +
       oneHour * (price.cacheWrite1h ?? price.cacheWrite)) *
       inputX +
-    tokens.output * price.output * outputX;
-  return (perMillion * speedX) / 1_000_000;
+      tokens.output * price.output * outputX) /
+    1_000_000;
+  const savings = (tokens.cacheRead * Math.max(0, price.input - price.cacheRead) * inputX * speedX) / 1_000_000;
+  return { costUsd: standard * speedX, premiumUsd: standard * (speedX - 1), cacheSavingsUsd: savings };
+}
+
+/** The list cost of one request in dollars, or undefined when the model has no price. */
+export function requestCost(model: string, tokens: PricedTokens, book?: PriceBook): number | undefined {
+  const found = resolvePrice(model, book);
+  return found ? priceRequest(found.price, tokens).costUsd : undefined;
+}
+
+/** A price the person set, in dollars per million tokens; cache prices default to the input price. */
+export function customPriceTable(
+  prices: Readonly<
+    Record<string, { input: number; output: number; cacheRead?: number | undefined; cacheWrite?: number | undefined }>
+  >,
+): PriceTable {
+  const table = new Map<string, ModelPrice>();
+  for (const [model, price] of Object.entries(prices)) {
+    const name = normalizeModel(model);
+    if (!name) continue;
+    const cacheWrite = price.cacheWrite ?? price.input;
+    table.set(name, {
+      input: price.input,
+      output: price.output,
+      cacheRead: price.cacheRead ?? price.input,
+      cacheWrite,
+      cacheWrite1h: cacheWrite,
+    });
+  }
+  return table;
+}
+
+type LiteLlmEntry = Readonly<Record<string, unknown>>;
+
+function finite(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+/** LiteLLM keys of the model makers' own APIs; their price beats a cloud's or reseller's for a bare name. */
+const FIRST_PARTY = new Set(["anthropic", "openai", "mistral", "gemini", "xai", "deepseek", "meta"]);
+
+const TIER_KEY = /^input_cost_per_token_above_(\d{1,7})k_tokens$/u;
+
+/** One LiteLLM entry as a price row in dollars per million tokens, or undefined without input and output prices. */
+function liteLlmRow(entry: LiteLlmEntry): ModelPrice | undefined {
+  const input = finite(entry.input_cost_per_token);
+  const output = finite(entry.output_cost_per_token);
+  if (input === undefined || output === undefined) return undefined;
+  const perMillion = (value: number) => value * 1_000_000;
+  const cacheRead = finite(entry.cache_read_input_token_cost) ?? input;
+  const cacheWrite = finite(entry.cache_creation_input_token_cost) ?? input;
+  const cacheWrite1h = finite(entry.cache_creation_input_token_cost_above_1hr) ?? cacheWrite;
+  const row: ModelPrice = {
+    input: perMillion(input),
+    output: perMillion(output),
+    cacheRead: perMillion(cacheRead),
+    cacheWrite: perMillion(cacheWrite),
+    cacheWrite1h: perMillion(cacheWrite1h),
+  };
+  const specific = entry.provider_specific_entry;
+  const fastX = typeof specific === "object" && specific !== null ? finite((specific as LiteLlmEntry).fast) : undefined;
+  const priority = finite(entry.input_cost_per_token_priority);
+  const fast = fastX && fastX > 0 ? fastX : priority && input > 0 ? priority / input : undefined;
+  if (fast && fast > 1) row.fast = fast;
+  // The lowest long-prompt threshold, as multiples of the base price.
+  const thresholds = Object.keys(entry)
+    .map((key) => TIER_KEY.exec(key)?.[1])
+    .filter((value): value is string => value !== undefined)
+    .map(Number)
+    .sort((left, right) => left - right);
+  const threshold = thresholds[0];
+  if (threshold !== undefined && input > 0) {
+    const tierInput = finite(entry[`input_cost_per_token_above_${threshold}k_tokens`]);
+    const tierOutput = finite(entry[`output_cost_per_token_above_${threshold}k_tokens`]) ?? output;
+    if (tierInput !== undefined) {
+      row.longContext = {
+        above: threshold * 1_000,
+        inputX: tierInput / input,
+        outputX: output > 0 ? tierOutput / output : 1,
+      };
+    }
+  }
+  return row;
+}
+
+/**
+ * LiteLLM's model_prices_and_context_window.json as a price table. Prefixed keys ("anthropic/claude-…") also give
+ * a bare name when nothing else holds it, preferring the model maker's own API over clouds and resellers.
+ */
+export function parseLiteLlmPrices(document: unknown): Map<string, ModelPrice> {
+  const table = new Map<string, ModelPrice>();
+  if (typeof document !== "object" || document === null) return table;
+  const aliases = new Map<string, { row: ModelPrice; firstParty: boolean }>();
+  for (const [key, raw] of Object.entries(document as Record<string, unknown>)) {
+    if (typeof raw !== "object" || raw === null) continue;
+    const row = liteLlmRow(raw as LiteLlmEntry);
+    if (!row) continue;
+    const name = key.trim().toLowerCase();
+    if (!name || name === "sample_spec") continue;
+    const slash = name.indexOf("/");
+    // Bedrock's base id ("anthropic.claude-…") also names the bare model; its regional ids carry markups.
+    const bedrock = slash === -1 && name.startsWith("anthropic.");
+    if (slash === -1 && !bedrock) {
+      table.set(name, row);
+      continue;
+    }
+    const bare = bedrock ? name.slice("anthropic.".length) : name.slice(name.lastIndexOf("/") + 1);
+    const firstParty = !bedrock && FIRST_PARTY.has(name.slice(0, slash));
+    const held = aliases.get(bare);
+    if (!held || (firstParty && !held.firstParty)) aliases.set(bare, { row, firstParty });
+  }
+  for (const [bare, { row }] of aliases) if (!table.has(bare)) table.set(bare, row);
+  return table;
 }

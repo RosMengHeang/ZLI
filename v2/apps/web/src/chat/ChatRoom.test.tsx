@@ -6,6 +6,7 @@ import {
   EnvironmentId,
   ProjectId,
   type RuntimeProjection,
+  ThreadId,
   type ThreadProjection,
 } from "@zli-v2/contracts";
 import { act, type ComponentProps } from "react";
@@ -219,23 +220,38 @@ describe("ChatView with more than one agent", () => {
     expect(container.querySelector(".composer-below .room-bar")).toBeNull();
   });
 
-  it("lists agents in other chats of the project under @, and sends to them in their own chat", async () => {
-    const other = {
-      threadId: "00000000-0000-4000-8000-000000000403",
+  it("shows a sub-agent's report as a collapsible handoff row, not the person's bubble, without ZLI's heading", async () => {
+    const helper = {
+      threadId: "00000000-0000-4000-8000-000000000406",
       worktreeId,
       provider: "codex",
       status: "idle",
       capabilities: {},
-      name: "Fox",
+      name: "neon4",
+      startedBy: hostId,
     } as ThreadProjection;
-    const { container, dispatched } = await render(projectionWith({ threads: [host, other] }));
-    await type(container, "@Fox can you check the login flow?");
-    await act(async () => button(container, "Send")?.click());
-    expect(dispatched.at(-1)?.command).toMatchObject({
-      type: "thread.a2a",
-      sourceThreadId: hostId,
-      targetThreadId: other.threadId,
-      text: "can you check the login flow?",
-    });
+    const { container } = await render(
+      projectionWith({
+        threads: [host, helper],
+        messages: [
+          { messageId: "m1", threadId: ThreadId.parse(hostId), role: "user", text: "Ship it" },
+          {
+            messageId: "m2",
+            threadId: ThreadId.parse(hostId),
+            role: "agent",
+            sourceThreadId: ThreadId.parse(helper.threadId),
+            prompted: true,
+            text: "Message from neon4, your sub-agent, working on branch main (reply to neon4):\n\nDocs are done.",
+          },
+        ],
+      }),
+    );
+    const handoff = container.querySelector(".agent-handoff");
+    expect(handoff?.querySelector(".agent-handoff-sender")?.textContent).toBe("neon4");
+    expect(handoff?.querySelector(".agent-handoff-role")?.textContent).toBe("Sub-agent");
+    expect(handoff?.querySelector(".agent-handoff-preview")?.textContent).toBe("Docs are done.");
+    expect([...container.querySelectorAll(".chat-message-user")].map((node) => node.textContent)).not.toContain(
+      "Docs are done.",
+    );
   });
 });

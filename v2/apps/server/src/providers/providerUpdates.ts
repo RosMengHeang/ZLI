@@ -30,6 +30,7 @@ const SELF_UPDATE: Partial<Record<ListedProviderKind, readonly string[]>> = {
   opencode: ["upgrade"],
   goose: ["update"],
   devin: ["update"],
+  antigravity: ["update"],
 };
 
 export type UpdatePlan = {

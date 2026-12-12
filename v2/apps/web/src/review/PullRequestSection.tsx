@@ -427,14 +427,20 @@ export function PullRequestChecks({
 }) {
   const { bridge } = useRuntime();
   const checks = pullRequest.checks ?? [];
-  const [fixing, setFixing] = useState<PullRequestCheck>();
+  const [fixing, setFixing] = useState<readonly PullRequestCheck[]>();
   const summary = checksSummary(checks);
+  const fixable = checks.filter((check) => check.state === "failed" && check.url);
   return (
     <div className="pr-checks">
       <span className="pr-checks-summary">
         <Badge tone={summary.tone} dot>
           {summary.text}
         </Badge>
+        {fixable.length > 1 ? (
+          <Button variant="ghost" size="xs" icon="message" onClick={() => setFixing(fixable)}>
+            Send all to agent
+          </Button>
+        ) : null}
       </span>
       <ul className="pr-check-list" aria-label="Checks">
         {checks.map((check) => (
@@ -454,7 +460,7 @@ export function PullRequestChecks({
               />
             ) : null}
             {check.state === "failed" && check.url ? (
-              <Button variant="ghost" size="xs" icon="message" onClick={() => setFixing(check)}>
+              <Button variant="ghost" size="xs" icon="message" onClick={() => setFixing([check])}>
                 Send to agent
               </Button>
             ) : null}
@@ -465,7 +471,7 @@ export function PullRequestChecks({
         <FixCheckDialog
           worktree={worktree}
           pullRequest={pullRequest}
-          check={fixing}
+          checks={fixing}
           onClose={() => setFixing(undefined)}
           onShowAgent={onShowAgent}
         />
@@ -485,59 +491,104 @@ export function formatCheckMessage(
   return `${intro}\n\nOutput of the failed step${log.truncated ? " (earlier lines left out)" : ""}:\n\`\`\`text\n${log.excerpt}\n\`\`\``;
 }
 
-/** Reads the failed step's log from GitHub, then lets the person send it to an agent as a fix task. */
+/** Lines kept from each failed step when several checks go in one message, so it stays a readable size. */
+const LINES_PER_CHECK_IN_GROUP = 60;
+
+/** One message for several failed checks: what failed and where, then the end of each failed step's output. */
+export function formatChecksMessage(
+  checks: readonly PullRequestCheck[],
+  pullRequest: PullRequestInfo,
+  branch: string,
+  logs: readonly { excerpt: string; truncated: boolean }[],
+): string {
+  const intro = `${checks.length} CI checks failed on pull request #${pullRequest.number} for the branch ${branch}. Please find the cause of each and fix them.`;
+  const sections = checks.map((check, index) => {
+    const log = logs[index] ?? { excerpt: "", truncated: false };
+    const heading = `## ${check.name}${check.workflow ? ` (workflow "${check.workflow}")` : ""}\n${check.url ?? ""}`;
+    if (!log.excerpt) return `${heading}\n\nThe job log had no readable output. Open the link above for details.`;
+    const lines = log.excerpt.split("\n");
+    const kept = lines.slice(-LINES_PER_CHECK_IN_GROUP).join("\n");
+    const cut = log.truncated || lines.length > LINES_PER_CHECK_IN_GROUP;
+    return `${heading}\n\nOutput of the failed step${cut ? " (earlier lines left out)" : ""}:\n\`\`\`text\n${kept}\n\`\`\``;
+  });
+  return [intro, ...sections].join("\n\n");
+}
+
+/** Reads each failed step's log from GitHub, then lets the person send them to an agent as one fix task. */
 function FixCheckDialog({
   worktree,
   pullRequest,
-  check,
+  checks,
   onClose,
   onShowAgent,
 }: {
   worktree: WorktreeProjection;
   pullRequest: PullRequestInfo;
-  check: PullRequestCheck;
+  checks: readonly PullRequestCheck[];
   onClose(): void;
   onShowAgent?: ((sessionId: string, mode: SessionMode) => void) | undefined;
 }) {
   const { dispatch } = useRuntime();
-  const [log, setLog] = useState<{ excerpt: string; truncated: boolean }>();
+  const [logs, setLogs] = useState<readonly { excerpt: string; truncated: boolean }[]>();
   const [preparing, setPreparing] = useState<string>();
-  const [loadError, setLoadError] = useState<string>();
+  const [unread, setUnread] = useState<readonly string[]>([]);
+  const urls = checks.map((check) => check.url ?? "").join("\n");
 
   useEffect(() => {
     let cancelled = false;
-    setPreparing("Reading the failed step's log from GitHub");
-    readCheckLog(dispatch, worktree.worktreeId, check.url ?? "").then(
-      (result) => {
-        if (cancelled) return;
-        setLog(result);
-        setPreparing(undefined);
-      },
-      (cause: unknown) => {
-        if (cancelled) return;
-        // The message is still useful without the log: it names the check and links to it.
-        setLog({ excerpt: "", truncated: false });
-        setLoadError(cause instanceof Error ? cause.message : "The log could not be read.");
-        setPreparing(undefined);
-      },
+    const wanted = urls.split("\n");
+    setPreparing(
+      wanted.length === 1 ? "Reading the failed step's log from GitHub" : "Reading the failed steps' logs from GitHub",
     );
+    const failures: string[] = [];
+    // One at a time: several checks often share a run, and GitHub limits how fast logs are read.
+    const read = async () => {
+      const results: { excerpt: string; truncated: boolean }[] = [];
+      for (const url of wanted) {
+        try {
+          results.push(await readCheckLog(dispatch, worktree.worktreeId, url));
+        } catch (cause) {
+          // The message is still useful without the log: it names the check and links to it.
+          results.push({ excerpt: "", truncated: false });
+          failures.push(cause instanceof Error ? cause.message : "The log could not be read.");
+        }
+      }
+      return results;
+    };
+    void read().then((results) => {
+      if (cancelled) return;
+      setLogs(results);
+      setUnread(failures);
+      setPreparing(undefined);
+    });
     return () => {
       cancelled = true;
     };
-  }, [dispatch, worktree.worktreeId, check.url]);
+  }, [dispatch, worktree.worktreeId, urls]);
+
+  const single = checks.length === 1 ? checks[0] : undefined;
+  const message = !logs
+    ? ""
+    : single
+      ? formatCheckMessage(single, pullRequest, worktree.branch, logs[0] ?? { excerpt: "", truncated: false })
+      : formatChecksMessage(checks, pullRequest, worktree.branch, logs);
+  const notice =
+    unread.length === 0
+      ? undefined
+      : single
+        ? `The log could not be read: ${unread[0]} The message links to the check instead.`
+        : `${unread.length} of ${checks.length} logs could not be read. The message links to those checks instead.`;
 
   return (
     <Suspense fallback={null}>
       <SendToAgentDialog
-        label="Send failed check"
-        title={`Fix ${check.name}`}
+        label={single ? "Send failed check" : "Send failed checks"}
+        title={single ? `Fix ${single.name}` : `Fix ${checks.length} failed checks`}
         worktree={worktree}
-        message={log ? formatCheckMessage(check, pullRequest, worktree.branch, log) : ""}
+        message={message}
         preparing={preparing}
-        notice={
-          loadError ? `The log could not be read: ${loadError} The message links to the check instead.` : undefined
-        }
-        noAgentMessage={`No agent is running in ${worktree.branch}. Start one with New agent, then send the failed check.`}
+        notice={notice}
+        noAgentMessage={`No agent is running in ${worktree.branch}. Start one with New agent, then send the ${single ? "failed check" : "failed checks"}.`}
         onClose={onClose}
         onShowAgent={onShowAgent}
       />

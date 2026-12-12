@@ -12,6 +12,7 @@ import {
   freePort,
   git,
   launchDesktop,
+  openBrowserPage,
   openCreateWorktree,
   openNewAgentOptions,
   startTerminal,
@@ -98,9 +99,7 @@ test("completes the workspace, provider, browser, review, and restoration journe
     await expect(page.locator(".chat-log").getByText("Mock response: inspect workspace")).toBeVisible();
 
     await togglePanel(page, "Browser");
-    await page.getByRole("textbox", { name: "Browser URL" }).fill(`http://127.0.0.1:${browserPort}`);
-    await page.getByRole("button", { name: "Open", exact: true }).click();
-    await expect(page.getByRole("heading", { name: "ZLI fixture" })).toBeVisible({ timeout: 20_000 });
+    await openBrowserPage(fixture.app, page, `http://127.0.0.1:${browserPort}`, "ZLI fixture");
 
     const browserTabId = await page.evaluate(async () => {
       const projection = await window.zli?.runtime.getProjection();

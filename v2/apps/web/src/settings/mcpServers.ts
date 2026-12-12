@@ -193,7 +193,7 @@ export function projectCountText(count: number): string {
 }
 
 export const PROJECT_LIMIT_NOTE =
-  "Cursor and Droid, and Gemini, Kimi Code, and Qwen Code in terminals, read servers from settings shared by every project, so they skip servers limited to some projects.";
+  "Grok Build and Droid, and Gemini, Kimi Code, and Qwen Code in terminals, read servers from settings shared by every project, so they skip servers limited to some projects.";
 
 export function urlHost(url: string): string {
   try {

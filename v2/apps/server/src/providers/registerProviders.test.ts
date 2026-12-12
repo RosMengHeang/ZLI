@@ -37,6 +37,8 @@ describe("createProviderRegistry", () => {
       "goose",
       "grok",
       "devin",
+      "antigravity",
+      "vibe",
     ]);
     const acp = {
       exactResume: false,
@@ -51,7 +53,7 @@ describe("createProviderRegistry", () => {
     for (const provider of ["opencode", "goose", "grok", "devin"] as const) {
       expect(registry.get(provider)?.capabilities).toEqual({ ...acp, compaction: "native" });
     }
-    for (const provider of ["copilot", "kimi", "qwen"] as const) {
+    for (const provider of ["copilot", "kimi", "qwen", "antigravity", "vibe"] as const) {
       expect(registry.get(provider)?.capabilities).toEqual({
         ...acp,
         compaction: "native",
@@ -167,6 +169,40 @@ describe("Cursor and Droid chats", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "keep HTTP header tokens out of Droid's project file and hand them over in its environment",
+    async () => {
+      const worktree = await fakeClis(["droid"]);
+      const writes: Array<string | undefined> = [];
+      const http: McpServerSpec = {
+        transport: "http",
+        name: "remote",
+        url: "https://mcp.example.com/mcp",
+        headers: { Authorization: "Bearer secret-token" },
+      };
+      const registry = createProviderRegistry(
+        {},
+        {
+          mcpServers: async () => [http],
+          writeWorktreeFile: async (_path, _rel, contents) => {
+            writes.push(contents);
+            return true;
+          },
+        },
+      );
+      const droidStart = vi.spyOn(DroidClient, "start").mockResolvedValue(client as never);
+      const threadId = ThreadId.parse("33333333-3333-4333-8333-333333333334");
+
+      await registry.get("droid")?.startSession({ threadId, cwd: worktree, worktreeId: "wt-1" });
+      expect(writes[0]).not.toContain("secret-token");
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: Droid expands this reference itself, so the file holds it literally.
+      expect(writes[0]).toContain("${ZLI_MCP_HEADER_0}");
+      expect(droidStart).toHaveBeenLastCalledWith(
+        expect.objectContaining({ env: expect.objectContaining({ ZLI_MCP_HEADER_0: "Bearer secret-token" }) }),
+      );
+    },
+  );
+
   it.skipIf(process.platform === "win32")("start each chat agent with its worktree's Metro port", async () => {
     const worktree = await fakeClis(["cursor-agent", "droid", "opencode"]);
     const asked: Array<string | undefined> = [];
@@ -249,7 +285,7 @@ describe("resolveCursorCommand", () => {
     await expect(resolveCursorCommand(found)).resolves.toBe("/tools/cursor-agent");
     await expect(resolveCursorCommand(missing)).rejects.toMatchObject({
       code: "cli_missing",
-      message: expect.stringContaining("Cursor CLI was not found on PATH or in known install locations."),
+      message: expect.stringContaining("Grok Build CLI was not found on PATH or in known install locations."),
     });
   });
 });

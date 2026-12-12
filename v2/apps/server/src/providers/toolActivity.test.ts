@@ -306,6 +306,30 @@ describe("edit line counts", () => {
     ).toBeUndefined();
   });
 
+  it("marks a command the agent left running in the background and keeps the command even without a description", () => {
+    const input = { command: "pnpm run desktop:dev", description: "Start the app" };
+    expect(
+      toolActivity({ callId: "c1", name: "Bash", input: { ...input, run_in_background: true }, status: "completed" }),
+    ).toMatchObject({ kind: "command", command: "pnpm run desktop:dev", background: true });
+    expect(
+      toolActivity({
+        callId: "c2",
+        name: "Bash",
+        input: { command: "pnpm run desktop:dev", run_in_background: true },
+        status: "completed",
+      }),
+    ).toMatchObject({ kind: "command", command: "pnpm run desktop:dev", background: true });
+    expect(
+      toolActivity({
+        callId: "c3",
+        name: "Execute",
+        input: { command: "pnpm run desktop:dev", fireAndForget: true },
+        status: "completed",
+      }),
+    ).toMatchObject({ kind: "command", command: "pnpm run desktop:dev", background: true });
+    expect(toolActivity({ callId: "c4", name: "Bash", input, status: "completed" })).not.toHaveProperty("background");
+  });
+
   it("titles a command by its description and keeps the command line", () => {
     expect(
       toolActivity({
