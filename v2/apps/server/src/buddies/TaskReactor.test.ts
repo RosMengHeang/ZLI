@@ -120,6 +120,70 @@ async function setup(options: Partial<TaskReactorOptions> = {}) {
 }
 
 describe("TaskReactor", () => {
+  it("rejects cycles and holds dependent jobs on failure while independent tasks run", async () => {
+    const { engine, projectId, settle } = await setup();
+    await send(engine, {
+      type: "goal.create",
+      goal: { goalId: "g", buddyId: "b1", projectId, text: "Build", team: { autoStart: true } },
+    });
+    const plan = [
+      { planTaskId: "a", title: "API", buddyId: "b2" },
+      { planTaskId: "b", title: "Client", buddyId: "b1", dependsOn: ["a"] },
+      { planTaskId: "c", title: "Docs", buddyId: "b2" },
+    ];
+    const invalid = await send(engine, {
+      type: "goal.plan.submit",
+      goalId: "g",
+      plan: [{ planTaskId: "a", title: "API", dependsOn: ["b"] }, ...plan.slice(1)],
+    });
+    expect(invalid.status).toBe("rejected");
+    expect((await send(engine, { type: "goal.plan.submit", goalId: "g", plan })).status).toBe("accepted");
+    const initial = await settle();
+    expect(initial.tasks?.map((task) => task.status)).toEqual(["preparing", "queued", "preparing"]);
+    await send(engine, { type: "task.status", taskId: "a", status: "failed" });
+    expect((await settle()).tasks?.map((task) => task.status)).toEqual(["failed", "queued", "preparing"]);
+    expect((await send(engine, { type: "goal.task.drop", goalId: "g", taskId: "a" })).status).toBe("rejected");
+    await send(engine, { type: "task.retry", taskId: "a" });
+    expect((await settle()).tasks?.map((task) => task.status)).toEqual(["preparing", "queued", "preparing"]);
+  });
+
+  it("pauses the next task at the team budget and releases it when the budget increases", async () => {
+    const { engine, projectId, settle, runtime } = await setup();
+    const budget = (budgetUsd: number) =>
+      send(engine, { type: "buddies.team", team: { autoStart: true, reviewRounds: 0, maxParallel: 1, budgetUsd } });
+    await budget(1);
+    await send(engine, {
+      type: "goal.create",
+      goal: { goalId: "g", buddyId: "b1", projectId, text: "Build", team: {} },
+    });
+    await send(engine, {
+      type: "goal.plan.submit",
+      goalId: "g",
+      plan: [
+        { planTaskId: "a", title: "API", buddyId: "b2" },
+        { planTaskId: "b", title: "Client", buddyId: "b1" },
+      ],
+    });
+    await runtime();
+    await send(engine, {
+      type: "task.result",
+      taskId: "a",
+      result: {
+        summary: "API done",
+        files: 1,
+        insertions: 1,
+        deletions: 0,
+        costUsd: 1,
+        screenshots: [],
+        durationMs: 10,
+        overlaps: [],
+      },
+    });
+    expect((await settle()).tasks?.map((task) => task.status)).toEqual(["ready", "queued"]);
+    await budget(5);
+    expect((await settle()).tasks?.map((task) => task.status)).toEqual(["ready", "preparing"]);
+  });
+
   it("runs a job from assignment to a result card", async () => {
     const { engine, projectId, runtime } = await setup();
     await send(engine, {
@@ -240,9 +304,11 @@ describe("TaskReactor", () => {
       type: "task.assign",
       task: { taskId: "p2", buddyId: "b1", projectId, kind: "job", goal: "Job p2", origin: { kind: "chat" } },
     });
-    const state = await settle();
+    await settle();
+    const state = await runtime();
     const review = state.tasks?.find((task) => task.parentTaskId === "p1");
-    expect(review?.worktreeId).toBe(stableId("checkout"));
+    expect(review?.worktreeId).toBe(stableId(`buddy-worktree:${review?.taskId}`));
+    expect(state.threads.find((thread) => thread.threadId === review?.threadId)?.permissionMode).toBe("read-only");
     expect(["preparing", "working", "needs_you"]).toContain(review?.status);
     expect(state.tasks?.find((task) => task.taskId === "p2")?.status).toBe("queued");
   });

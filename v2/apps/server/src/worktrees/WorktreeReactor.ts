@@ -137,7 +137,20 @@ export class WorktreeReactor {
             });
           }
         : undefined;
+    const source = projection.worktrees.find(
+      (entry) =>
+        entry.worktreeId === intent.snapshotOf && entry.projectId === project.projectId && entry.status === "ready",
+    );
+    if (intent.snapshotOf && (!source || intent.checkoutExistingBranch || intent.fromRemote)) {
+      await this.dispatchStatus(
+        intent.worktree.worktreeId,
+        "failed",
+        "The source checkout is unavailable. Restore it before retrying.",
+      );
+      return;
+    }
     const job = this.service.create({
+      ...(source ? { snapshotPath: source.path } : {}),
       jobId: intent.worktree.worktreeId,
       repoPath: project.path,
       workspaceRoot: intent.workspaceRoot,

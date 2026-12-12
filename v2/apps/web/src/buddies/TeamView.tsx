@@ -9,6 +9,7 @@ import {
   type TeamPlanTask,
   type TeamState,
   type TeamTaskState,
+  teamDefaults,
   teamsOf,
   teamTaskState,
 } from "@zli-v2/contracts";
@@ -91,7 +92,7 @@ export function TeamView({
   /** Opens a task's chat. */
   onOpenThread(threadId: string): void;
   /** Opens a buddy's page. */
-  onSelect(buddyId: string): void;
+  onSelect?(buddyId: string): void;
   /** Opens the Changes panel to commit uncommitted work before creating a PR. */
   onOpenChanges?: () => void;
 }) {
@@ -113,11 +114,13 @@ export function TeamView({
         <div className="team-head-text">
           <h2 className="team-goal">{team.text}</h2>
           <p className="team-meta">
-            {lead ? (
+            {lead && onSelect ? (
               <button type="button" className="team-lead" onClick={() => onSelect(lead.buddyId)}>
                 <Face buddy={lead} size={16} />
                 Led by {lead.name}
               </button>
+            ) : lead ? (
+              <span>Led by {lead.name}</span>
             ) : null}
             <span className={`team-status is-${team.status === "needs_you" ? "waiting" : team.status}`}>{status}</span>
           </p>
@@ -171,7 +174,7 @@ export function TeamView({
 
 /* ---------- Plan ---------- */
 
-type Draft = { planTaskId: string; title: string; buddyId: string; notes: string };
+type Draft = { planTaskId: string; title: string; buddyId: string; notes: string; dependsOn: string[] };
 
 /** The plan before Go: reassign, edit, remove, or add tasks, then Go. */
 function PlanEditor({ team, projection, run }: { team: Team; projection: RuntimeProjection; run: Run }) {
@@ -182,9 +185,27 @@ function PlanEditor({ team, projection, run }: { team: Team; projection: Runtime
       title: item.title,
       buddyId: item.buddyId ?? team.buddyId,
       notes: item.notes ?? "",
+      dependsOn: item.dependsOn ?? [],
     })),
   );
   const [busy, setBusy] = useState(false);
+  const previous = teamsOf(projection).filter(
+    (other) => other.goalId !== team.goalId && other.projectId === team.projectId && other.team.plan.length > 0,
+  );
+  const reuse = (goalId: string) => {
+    const plan = previous.find((goal) => goal.goalId === goalId)?.team.plan;
+    if (!plan) return;
+    const ids = new Map(plan.map((item) => [item.planTaskId, makeCommandId()]));
+    setDraft(
+      plan.map((item) => ({
+        planTaskId: ids.get(item.planTaskId) as string,
+        title: item.title,
+        notes: item.notes ?? "",
+        buddyId: people.find((person) => person.buddyId === item.buddyId)?.buddyId ?? team.buddyId,
+        dependsOn: (item.dependsOn ?? []).flatMap((id) => ids.get(id) ?? []),
+      })),
+    );
+  };
   const change = (index: number, fields: Partial<Draft>) =>
     setDraft((rows) => rows.map((row, at) => (at === index ? { ...row, ...fields } : row)));
   const ready = draft.length > 0 && draft.every((row) => row.title.trim());
@@ -196,6 +217,7 @@ function PlanEditor({ team, projection, run }: { team: Team; projection: Runtime
       goalId: team.goalId,
       plan: draft.map((row) => ({
         planTaskId: row.planTaskId,
+        ...(row.dependsOn.length ? { dependsOn: row.dependsOn } : {}),
         title: row.title.trim(),
         buddyId: row.buddyId,
         ...(row.notes.trim() ? { notes: row.notes.trim() } : {}),
@@ -206,6 +228,17 @@ function PlanEditor({ team, projection, run }: { team: Team; projection: Runtime
   return (
     <section className="team-section" aria-label="Plan">
       <h3 className="team-heading">Plan</h3>
+      {previous.length ? (
+        <Select
+          label="Replace draft with a previous plan"
+          value=""
+          options={[
+            { value: "", label: "Reuse a project plan" },
+            ...previous.map((goal) => ({ value: goal.goalId, label: goal.text.slice(0, 80) })),
+          ]}
+          onChange={reuse}
+        />
+      ) : null}
       <ol className="team-plan">
         {draft.map((row, index) => (
           <li key={row.planTaskId} className="team-card team-plan-row">
@@ -228,7 +261,13 @@ function PlanEditor({ team, projection, run }: { team: Team; projection: Runtime
                 label={`Remove task ${index + 1}`}
                 icon="x"
                 size="sm"
-                onClick={() => setDraft((rows) => rows.filter((_, at) => at !== index))}
+                onClick={() =>
+                  setDraft((rows) =>
+                    rows
+                      .filter((_, at) => at !== index)
+                      .map((entry) => ({ ...entry, dependsOn: entry.dependsOn.filter((id) => id !== row.planTaskId) })),
+                  )
+                }
               />
             </div>
             <textarea
@@ -240,6 +279,27 @@ function PlanEditor({ team, projection, run }: { team: Team; projection: Runtime
               value={row.notes}
               onChange={(event) => change(index, { notes: event.target.value })}
             />
+            {index > 0 ? (
+              <fieldset className="team-prerequisites" aria-label={`Prerequisites for task ${index + 1}`}>
+                <span>Wait for</span>
+                {draft.slice(0, index).map((prior, i) => (
+                  <label key={prior.planTaskId}>
+                    <input
+                      type="checkbox"
+                      checked={row.dependsOn.includes(prior.planTaskId)}
+                      onChange={(event) =>
+                        change(index, {
+                          dependsOn: event.target.checked
+                            ? [...row.dependsOn, prior.planTaskId]
+                            : row.dependsOn.filter((id) => id !== prior.planTaskId),
+                        })
+                      }
+                    />
+                    {prior.title || `Task ${i + 1}`}
+                  </label>
+                ))}
+              </fieldset>
+            ) : null}
           </li>
         ))}
       </ol>
@@ -252,7 +312,13 @@ function PlanEditor({ team, projection, run }: { team: Team; projection: Runtime
           onClick={() =>
             setDraft((rows) => [
               ...rows,
-              { planTaskId: makeCommandId(), title: "", buddyId: people[0]?.buddyId ?? team.buddyId, notes: "" },
+              {
+                planTaskId: makeCommandId(),
+                title: "",
+                buddyId: people[0]?.buddyId ?? team.buddyId,
+                notes: "",
+                dependsOn: [],
+              },
             ])
           }
         >
@@ -285,6 +351,10 @@ function TaskBoard({
   const tasks = projection.tasks ?? [];
   const working = team.team.phase === "working" && team.status !== "stopped";
   const done = team.team.plan.filter((item) => teamTaskState(projection, team, item) === "done").length;
+  const spent = tasks
+    .filter((task) => task.origin.goalId === team.goalId)
+    .reduce((sum, task) => sum + (task.result?.costUsd ?? 0), 0);
+  const limit = teamDefaults(projection.buddySettings).budgetUsd;
   return (
     <section className="team-section" aria-label="Tasks">
       <h3 className="team-heading">
@@ -293,11 +363,20 @@ function TaskBoard({
           {done} of {team.team.plan.length} done
         </span>
       </h3>
+      {limit && spent >= limit ? (
+        <p role="status">New jobs paused. ${spent.toFixed(2)} reported. Raise the team budget in Settings → Agents.</p>
+      ) : null}
       <ul className="team-card team-board">
         {team.team.plan.map((item) => (
           <TaskRow
             key={item.planTaskId}
             item={item}
+            waitingFor={team.team.plan
+              .filter(
+                (other) =>
+                  item.dependsOn?.includes(other.planTaskId) && teamTaskState(projection, team, other) !== "done",
+              )
+              .map((other) => other.title)}
             state={teamTaskState(projection, team, item)}
             task={tasks.find((entry) => entry.taskId === item.taskId)}
             buddy={buddies.find((entry) => entry.buddyId === item.buddyId)}
@@ -322,6 +401,7 @@ function TaskBoard({
 }
 
 function TaskRow({
+  waitingFor,
   item,
   state,
   task,
@@ -334,6 +414,7 @@ function TaskRow({
   onRetry,
 }: {
   item: TeamPlanTask;
+  waitingFor: string[];
   state: TeamTaskState;
   task: TaskProjection | undefined;
   buddy: BuddyProjection | undefined;
@@ -370,13 +451,49 @@ function TaskRow({
     <li className={`team-task is-${state}`}>
       <span className="team-task-mark" aria-hidden="true" />
       <Face buddy={buddy} size={18} {...(state === "working" ? { mood: "working" as const } : {})} />
-      <span className="team-task-text">
+      <div className="team-task-text">
         <span className="team-task-title">{item.title}</span>
         <span className="team-task-meta">
           {buddy?.name ?? "Unassigned"} · {STATE_LABEL[state]}
+          {waitingFor.length ? ` · Waiting for ${waitingFor.join(", ")}` : ""}
           {detail ? ` · ${detail}` : ""}
         </span>
-      </span>
+        {task?.branch ? (
+          <span className="team-task-meta">
+            <code>{task.branch}</code>
+            {task.result?.commit ? ` · ${task.result.commit.slice(0, 8)}` : ""}
+            {task.pick ? ` · ${task.pick.model ?? task.pick.provider}` : ""}
+          </span>
+        ) : null}
+        {task?.result ? (
+          <details>
+            <summary>
+              {task.result.files} files · +{task.result.insertions} −{task.result.deletions} ·{" "}
+              {Math.round(task.result.durationMs / 1000)}s
+              {task.result.costUsd !== undefined ? ` · $${task.result.costUsd.toFixed(2)}` : ""}
+            </summary>
+            <p>{task.result.summary}</p>
+            {task.result.checks?.length ? (
+              task.result.checks.map((check) => (
+                <p key={check.command}>
+                  {check.passed ? "Reported pass" : "Reported failure"}: <code>{check.command}</code>
+                </p>
+              ))
+            ) : (
+              <p>No checks reported</p>
+            )}
+            {task.result.remaining ? <p>Remaining: {task.result.remaining}</p> : null}
+            {task.result.paths?.map((path) => (
+              <div key={path}>
+                <code>{path}</code>
+              </div>
+            ))}
+            {task.result.overlaps.map((other) => (
+              <p key={other.taskId}>Also changed by another job: {other.paths.join(", ")}</p>
+            ))}
+          </details>
+        ) : null}
+      </div>
       <span className="team-task-actions">
         {state === "needs_you" && task?.needs?.kind === "handoff_limit" ? (
           <Button size="xs" variant="secondary" onClick={onAccept}>
@@ -519,6 +636,7 @@ function Summary({
         <p className="team-diffstat">
           {diff.files} file{diff.files === 1 ? "" : "s"} changed <span className="team-plus">+{diff.insertions}</span>{" "}
           <span className="team-minus">−{diff.deletions}</span>
+          {diff.checked ? " · Git diff check passed" : ""}
         </p>
       ) : null}
       {code && worktree ? (

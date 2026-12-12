@@ -46,6 +46,20 @@
 .team-task.is-done .team-task-mark { background: var(--zli-green); }
 .team-task.is-failed .team-task-mark { background: var(--zli-red); }
 .team-task.is-dropped { opacity: 0.6; }
+.team-prerequisites { margin: 0; padding: 0; border: 0; min-width: 0; }
+.dialog-body .team-view { padding: 0; }
+.dialog-body .team-add { flex-wrap: wrap; }
+.dialog-body .team-add .input { flex-basis: 40%; }
+.team-prerequisites, .team-prerequisites label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--zli-space-2);
+  overflow-wrap: anywhere;
+  color: var(--zli-muted);
+}
+.team-task-text details { overflow-wrap: anywhere; }
+.team-task-text summary { cursor: pointer; color: var(--zli-muted); }
 .team-task-text { display: flex; flex: 1; min-width: 0; flex-direction: column; }
 .team-task-title { overflow: hidden; color: var(--zli-text); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
 .team-task.is-dropped .team-task-title { text-decoration: line-through; }

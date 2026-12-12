@@ -1,5 +1,6 @@
-import { lstat, mkdir } from "node:fs/promises";
-import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { lstat, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { type GitProcess, GitProcessError } from "../git/GitProcess.js";
 import { applyWorktreeInclude, type WorktreeIncludeReport } from "./WorktreeInclude.js";
@@ -24,6 +25,7 @@ export type WorktreeCreateRequest = {
   worktreePath: string;
   branch: string;
   baseRef?: string;
+  snapshotPath?: string;
   checkoutExistingBranch?: boolean;
   /** Fetch the base branch and start from its remote copy. Uses the local branch when that cannot be done. */
   fromRemote?: boolean;
@@ -214,6 +216,23 @@ export class WorktreeService {
     return (await read(["rev-parse", "--verify", "--quiet", `refs/remotes/${ref}`])) ? ref : undefined;
   }
 
+  // A private index keeps the parent's staged and unstaged changes separate even during parallel starts.
+  private async snapshot(cwd: string, signal: AbortSignal) {
+    const dir = await mkdtemp(join(tmpdir(), "zli-child-"));
+    const env = { GIT_INDEX_FILE: join(dir, "index") };
+    try {
+      const head = async () => (await this.git.run(["rev-parse", "--verify", "HEAD"], { cwd, signal })).stdout.trim();
+      const base = await head();
+      await this.git.run(["read-tree", base], { cwd, signal, env });
+      await this.git.run(["add", "-A", "--", "."], { cwd, signal, env });
+      const tree = (await this.git.run(["write-tree"], { cwd, signal, env })).stdout.trim();
+      if (base !== (await head())) throw new Error("The parent changed branches. Start the task again.");
+      return { base, tree };
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+
   private async runCreate(
     request: WorktreeCreateRequest,
     controller: AbortController,
@@ -229,7 +248,8 @@ export class WorktreeService {
 
     try {
       if (controller.signal.aborted) throw new WorktreeError("cancelled", "Worktree creation was cancelled.");
-      let baseRef = request.baseRef;
+      const snapshot = request.snapshotPath ? await this.snapshot(request.snapshotPath, controller.signal) : undefined;
+      let baseRef = snapshot?.base ?? request.baseRef;
       if (request.fromRemote && !request.checkoutExistingBranch) {
         notify("fetching");
         baseRef = (await this.remoteBase(repoPath, baseRef, controller.signal)) ?? baseRef;
@@ -245,6 +265,11 @@ export class WorktreeService {
       }
       await this.git.run(args, { cwd: repoPath, signal: controller.signal });
       created = true;
+      if (snapshot) {
+        const options = { cwd: worktreePath, signal: controller.signal };
+        await this.git.run(["read-tree", "-m", "-u", snapshot.base, snapshot.tree], options);
+        await this.git.run(["restore", "--staged", "--", "."], options);
+      }
       const includeReport = await applyWorktreeInclude({
         repoPath,
         worktreePath,

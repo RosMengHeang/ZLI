@@ -17,6 +17,13 @@ export type MergeOutcome =
 export class TeamGit {
   constructor(private readonly git: GitProcess) {}
 
+  async checkpoint(cwd: string, branch: string, message: string): Promise<string> {
+    const current = (await this.git.run(["branch", "--show-current"], { cwd })).stdout.trim();
+    if (current !== branch) throw new Error("The task branch changed. Restore its branch before retrying.");
+    await this.commitLeftovers(cwd, message);
+    return (await this.git.run(["rev-parse", "--verify", "HEAD"], { cwd })).stdout.trim();
+  }
+
   /** Commits everything a job left in its worktree. Nothing to commit is fine. */
   async commitLeftovers(cwd: string, message: string): Promise<void> {
     const status = await this.git.run(["status", "--porcelain"], { cwd });
@@ -48,8 +55,9 @@ export class TeamGit {
   /** What the team branch changes against its base. */
   async diff(cwd: string, base: string | undefined): Promise<TeamDiff> {
     const range = base ? [`${base}...HEAD`] : ["HEAD"];
-    const result = await this.git.run(["diff", "--shortstat", ...range], { cwd }).catch(() => undefined);
-    return parseShortstat(result?.stdout ?? "");
+    await this.git.run(["diff", "--check", ...range], { cwd });
+    const result = await this.git.run(["diff", "--shortstat", ...range], { cwd });
+    return { ...parseShortstat(result.stdout), checked: true };
   }
 
   private async conflictedFiles(cwd: string): Promise<string[]> {

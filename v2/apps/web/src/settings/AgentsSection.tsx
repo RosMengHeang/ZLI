@@ -75,6 +75,57 @@ export function AgentsSection({ projection }: { projection: RuntimeProjection | 
       <AgentMessagesSection embedded />
       <SettingsGroup title="Team defaults">
         <SettingsRow
+          label="Delegation"
+          description="Solo blocks new sub-agents. Auto lets the agent delegate. Team sends your next chat prompt to a lead for planning."
+        >
+          <Segmented<"solo" | "auto" | "team">
+            label="Delegation"
+            value={defaults.mode ?? "auto"}
+            options={[
+              { value: "solo", label: "Solo" },
+              { value: "auto", label: "Auto" },
+              { value: "team", label: "Team" },
+            ]}
+            onChange={(mode) => void save({ mode })}
+          />
+        </SettingsRow>
+        <SettingsRow
+          label="Delegation depth"
+          description="One level lets your agent start helpers, but prevents those helpers from starting more."
+        >
+          <Select
+            label="Delegation depth"
+            value={String(defaults.maxDepth ?? 2)}
+            options={[1, 2, 3, 4, 5].map((n) => ({ label: String(n), value: String(n) }))}
+            onChange={(value) => void save({ maxDepth: Number(value) })}
+          />
+        </SettingsRow>
+        <SettingsRow
+          label="Model retries"
+          description="How often an automatic job can switch models after a failure or usage limit."
+        >
+          <Select
+            label="Model retries"
+            value={String(defaults.retries ?? 2)}
+            options={ROUNDS.map((n) => ({ label: String(n), value: String(n) }))}
+            onChange={(value) => void save({ retries: Number(value) })}
+          />
+        </SettingsRow>
+        <SettingsRow
+          label="Team budget"
+          description="Pause new jobs when reported costs reach this amount per team. Running jobs can exceed it."
+        >
+          <Select
+            label="Team budget"
+            value={String(defaults.budgetUsd ?? 0)}
+            options={[0, 1, 5, 10, 25, 50, 100, 250].map((n) => ({
+              label: n ? `$${n}` : "No limit",
+              value: String(n),
+            }))}
+            onChange={(value) => void save({ budgetUsd: Number(value) || undefined })}
+          />
+        </SettingsRow>
+        <SettingsRow
           label="New plans"
           description={
             defaults.autoStart
