@@ -17,7 +17,7 @@ import {
   writeAgentMcpConfig,
   zliMcpServerSpecs,
 } from "../browser-tool/browserTool.js";
-import { liftSecretEnv } from "../mcp/McpServerStore.js";
+import { liftHeaderEnv, liftSecretEnv } from "../mcp/McpServerStore.js";
 import { type WorktreeFileWriter, writeProjectMcpFile } from "../terminal/agentLaunch.js";
 import { agentFolderTrust } from "../terminal/agentTrust.js";
 import {
@@ -274,6 +274,13 @@ export function createProviderRegistry(
   // Servers for an agent that reads them from a file: the relay token moves to the agent's own environment.
   const fileServers = async (worktreeId: string | undefined, shared?: { cwd: string }) =>
     liftSecretEnv(await allServers(worktreeId, shared));
+  // Droid reaches ZLI's servers on the shared tool host instead of starting three of its own per chat. Droid
+  // expands ${NAME} in a file's HTTP headers, so the host's token waits in its environment, not in the worktree.
+  const droidServers = async (worktreeId: string | undefined, cwd: string) => {
+    const secrets = await fileServers(worktreeId, { cwd });
+    const headers = liftHeaderEnv(secrets.specs);
+    return { specs: headers.specs, env: { ...secrets.env, ...headers.env } };
+  };
   const chatEnv = async (
     worktreeId: string | undefined,
     account?: ProviderAccount,
@@ -379,7 +386,7 @@ export function createProviderRegistry(
     new DroidProviderAdapter({
       createClient: async ({ worktreeId, account, trustedProjectPath, ...input }) => {
         await trustFolder("droid", { cwd: input.cwd, account, trustedProjectPath });
-        const servers = await fileServers(worktreeId);
+        const servers = await droidServers(worktreeId, input.cwd);
         await worktreeMcpFile("droid", input.cwd, servers.specs);
         return DroidClient.start({
           ...input,

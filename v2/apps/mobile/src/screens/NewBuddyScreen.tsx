@@ -3,6 +3,7 @@ import {
   BUDDY_LOOKS,
   type BuddyColor,
   type BuddyLook,
+  BuddyName,
   type BuddyQuality,
   type PermissionMode,
 } from "@zli-v2/contracts";
@@ -44,7 +45,14 @@ export function NewBuddyScreen() {
 
   const trimmed = name.trim();
   const taken = team.some((buddy) => buddy.name.toLowerCase() === trimmed.toLowerCase());
-  const problem = !trimmed ? "Give it a name." : taken ? `Another buddy is already called ${trimmed}.` : undefined;
+  const validName = trimmed ? BuddyName.safeParse(trimmed).success : false;
+  const problem = !trimmed
+    ? "Give it a name."
+    : !validName
+      ? "Use up to 24 letters, numbers, spaces, - or _."
+      : taken
+        ? `Another buddy is already called ${trimmed}.`
+        : undefined;
 
   const create = async () => {
     setTried(true);
@@ -97,7 +105,7 @@ export function NewBuddyScreen() {
           value={name}
           onChangeText={setName}
           placeholder="Such as Ivy"
-          maxLength={40}
+          maxLength={24}
           autoCapitalize="words"
           error={tried ? problem : undefined}
         />

@@ -67,11 +67,13 @@ import {
   type UsageCommand,
   type UsageRange,
   type UsageReport,
+  type UsageSettings,
 } from "@zli-v2/contracts";
 import { type RawData, WebSocket, WebSocketServer } from "ws";
 
 import { CheckpointError, type TurnCheckpoints } from "../checkpoints/TurnCheckpoints.js";
 import { findAgentServers } from "../devservers/agentServers.js";
+import { findBackgroundCommands, stopBackgroundCommand } from "../devservers/backgroundCommands.js";
 import { errorCode, FileService, FileServiceError } from "../files/FileService.js";
 import { CloneError, cloneRepository } from "../forges/clone.js";
 import { ForgeService } from "../forges/ForgeService.js";
@@ -162,7 +164,11 @@ type RpcServerOptions = {
   /** Plan limits per login. Without it, limits commands are answered as unavailable. */
   limits?: { read(refresh?: boolean): Promise<PlanLimitsResult> };
   /** Tokens and cost from the agents' session logs. Without it, usage commands are answered as unavailable. */
-  usage?: { read(range: UsageRange, timeZone?: string): Promise<UsageReport> };
+  usage?: {
+    read(range: UsageRange, timeZone?: string): Promise<UsageReport>;
+    readSettings?(): Promise<UsageSettings>;
+    saveSettings?(settings: UsageSettings): Promise<UsageSettings>;
+  };
   /** Settings applied when chat agents start. Without it, agent settings commands are answered as unavailable. */
   agentSettings?: { read(): AgentSettings; save(settings: AgentSettings): Promise<AgentSettings> };
   /** Folders found in past Claude Code and Codex sessions. Without it, the scan is answered as unavailable. */
@@ -820,11 +826,26 @@ export class RpcServer {
       reject({ code: "unavailable", message: "Usage is not available here.", retryable: false });
       return true;
     }
-    try {
-      const result = await this.usage.read(command.range, command.timeZone);
-      send(client, { type: "response", response: { commandId: request.commandId, accepted: true, result } });
-    } catch {
-      reject({ code: "internal", message: "Usage could not be read.", retryable: true });
+    const usage = this.usage;
+    const answer = async (work: () => Promise<unknown> | undefined, failure: string) => {
+      const pending = work();
+      if (!pending) {
+        reject({ code: "unavailable", message: "Usage settings are not available here.", retryable: false });
+        return;
+      }
+      try {
+        const result = await pending;
+        send(client, { type: "response", response: { commandId: request.commandId, accepted: true, result } });
+      } catch {
+        reject({ code: "internal", message: failure, retryable: true });
+      }
+    };
+    if (command.type === "usage.settings.read") {
+      await answer(() => usage.readSettings?.(), "Usage settings could not be read.");
+    } else if (command.type === "usage.settings.save") {
+      await answer(() => usage.saveSettings?.(command.settings), "Usage settings could not be saved.");
+    } else {
+      await answer(() => usage.read(command.range, command.timeZone), "Usage could not be read.");
     }
     return true;
   }
@@ -913,15 +934,24 @@ export class RpcServer {
     return true;
   }
 
-  /** The local servers chat agents started themselves, read from their steps and a port check. */
+  /**
+   * The local servers chat agents started themselves, read from their steps and a port check, and the
+   * commands they left running in the background, found among ZLI's own processes.
+   */
   private async handleAgentServers(client: WebSocket, request: RpcRequest): Promise<boolean> {
     const command = request.command;
+    if (command.type === "devserver.stopBackground") return this.handleStopBackground(client, request, command);
     if (command.type !== "devserver.agentServers") return false;
     try {
-      const servers = await findAgentServers(await this.engine.projection(), command.threadIds);
+      const projection = await this.engine.projection();
+      const [servers, background] = await Promise.all([
+        findAgentServers(projection, command.threadIds),
+        // A machine whose process list cannot be read still shows the servers.
+        findBackgroundCommands(projection, command.threadIds).catch(() => []),
+      ]);
       send(client, {
         type: "response",
-        response: { commandId: request.commandId, accepted: true, result: { servers } },
+        response: { commandId: request.commandId, accepted: true, result: { servers, background } },
       });
     } catch {
       send(client, {
@@ -930,6 +960,36 @@ export class RpcServer {
           commandId: request.commandId,
           accepted: false,
           error: { code: "internal", message: "ZLI could not check the agent's servers.", retryable: true },
+        },
+      });
+    }
+    return true;
+  }
+
+  private async handleStopBackground(
+    client: WebSocket,
+    request: RpcRequest,
+    command: { threadId: string; activityId: string },
+  ): Promise<boolean> {
+    try {
+      const stopped = await stopBackgroundCommand(await this.engine.projection(), command.threadId, command.activityId);
+      send(client, {
+        type: "response",
+        response: stopped
+          ? { commandId: request.commandId, accepted: true, result: { stopped } }
+          : {
+              commandId: request.commandId,
+              accepted: false,
+              error: { code: "invalid_request", message: "That command is no longer running.", retryable: false },
+            },
+      });
+    } catch {
+      send(client, {
+        type: "response",
+        response: {
+          commandId: request.commandId,
+          accepted: false,
+          error: { code: "internal", message: "ZLI could not stop the command.", retryable: true },
         },
       });
     }

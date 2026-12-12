@@ -4,6 +4,7 @@ export * from "./agentName.js";
 export * from "./agentSettings.js";
 export * from "./browser.js";
 export * from "./buddies.js";
+export * from "./bugReport.js";
 export * from "./checkpoints.js";
 export * from "./connectedAppsCatalog.js";
 export * from "./devServers.js";

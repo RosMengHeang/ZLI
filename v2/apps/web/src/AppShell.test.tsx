@@ -12,6 +12,8 @@ import {
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { refreshPullRequest, resetPullRequestStoreForTests } from "./review/pullRequestStore.js";
+import { resetShippedPullRequestsForTests } from "./review/shippedPullRequests.js";
 import type { MobileBridge, ZliBridge } from "./runtime/bridge.js";
 import { DEFAULT_SETTINGS, updateAppSettings } from "./settings/appSettings.js";
 import { AppShell } from "./shell/AppShell.js";
@@ -308,6 +310,24 @@ describe("AppShell", () => {
     });
     expect(container.querySelector('[aria-label="Browser panel"]')).not.toBeNull();
     expect(button(container, "Right panel")?.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("leaves the screen alone when an agent in another worktree opens a page", async () => {
+    const otherWorktreeId = WorktreeId.parse("00000000-0000-4000-8000-000000000012");
+    const container = await render(
+      makeBridge({
+        ...projection,
+        worktrees: [
+          ...projection.worktrees,
+          { worktreeId: otherWorktreeId, projectId, path: "C:/repo-other", branch: "feature", status: "ready" },
+        ],
+      }),
+    );
+    await act(async () => {
+      revealListener?.({ browserTabId: "00000000-0000-4000-8000-000000000021", worktreeId: otherWorktreeId });
+    });
+    expect(container.querySelector('[aria-label="Browser panel"]')).toBeNull();
+    expect(button(container, "Right panel")?.getAttribute("aria-pressed")).not.toBe("true");
   });
 
   it("filters palette commands and closes the palette before opening help", async () => {
@@ -1457,5 +1477,202 @@ describe("Welcome setup", () => {
   it("does not open when projects are already set up", async () => {
     await render(makeBridge(projection));
     expect(welcome()).toBeNull();
+  });
+});
+
+describe("Merged pull request settling", { timeout: 20_000 }, () => {
+  it("keeps shared checkout chats in the list while settling isolated worktree chats in activity view", async () => {
+    updateAppSettings((current) => ({ ...current, sidebarView: "activity" }));
+    const project2Id = ProjectId.parse("00000000-0000-4000-8000-000000000020");
+    const checkoutWtId = WorktreeId.parse("00000000-0000-4000-8000-000000000021");
+    const legacyCheckoutWtId = WorktreeId.parse("00000000-0000-4000-8000-000000000022");
+    const isolatedWtId = WorktreeId.parse("00000000-0000-4000-8000-000000000023");
+    const checkoutChatId = "00000000-0000-4000-8000-000000000901";
+    const legacyChatId = "00000000-0000-4000-8000-000000000902";
+    const isolatedChatId = "00000000-0000-4000-8000-000000000903";
+    const current: RuntimeProjection = {
+      ...discovered,
+      projects: [
+        { projectId, path: "C:/repo", name: "repo", agentsTrusted: true },
+        { projectId: project2Id, path: "C:/api", name: "api", agentsTrusted: true },
+      ],
+      worktrees: [
+        {
+          worktreeId: checkoutWtId,
+          projectId,
+          path: "C:/repo",
+          branch: "feat/merged",
+          status: "ready",
+          kind: "checkout",
+        },
+        {
+          worktreeId: legacyCheckoutWtId,
+          projectId: project2Id,
+          path: "C:/api",
+          branch: "feat/legacy",
+          status: "ready",
+        },
+        {
+          worktreeId: isolatedWtId,
+          projectId,
+          path: "C:/repo-worktrees/feat",
+          branch: "feat/isolated",
+          status: "ready",
+          kind: "worktree",
+        },
+      ],
+      threads: [
+        {
+          threadId: "00000000-0000-4000-8000-000000000911",
+          worktreeId: checkoutWtId,
+          provider: "claude-code",
+          status: "idle",
+          capabilities: {},
+          sessionId: checkoutChatId,
+          createdAt: "2026-01-01T09:00:00.000Z",
+          updatedAt: "2026-01-01T09:00:00.000Z",
+        },
+        {
+          threadId: "00000000-0000-4000-8000-000000000912",
+          worktreeId: legacyCheckoutWtId,
+          provider: "claude-code",
+          status: "idle",
+          capabilities: {},
+          sessionId: legacyChatId,
+          createdAt: "2026-01-01T09:05:00.000Z",
+          updatedAt: "2026-01-01T09:05:00.000Z",
+        },
+        {
+          threadId: "00000000-0000-4000-8000-000000000913",
+          worktreeId: isolatedWtId,
+          provider: "claude-code",
+          status: "idle",
+          capabilities: {},
+          sessionId: isolatedChatId,
+          createdAt: "2026-01-01T09:10:00.000Z",
+          updatedAt: "2026-01-01T09:10:00.000Z",
+        },
+      ] as RuntimeProjection["threads"],
+      messages: [
+        { messageId: "m-911", threadId: "00000000-0000-4000-8000-000000000911", role: "user", text: "Checkout chat" },
+        {
+          messageId: "m-912",
+          threadId: "00000000-0000-4000-8000-000000000912",
+          role: "user",
+          text: "Legacy checkout chat",
+        },
+        {
+          messageId: "m-913",
+          threadId: "00000000-0000-4000-8000-000000000913",
+          role: "user",
+          text: "Isolated worktree chat",
+        },
+      ] as RuntimeProjection["messages"],
+    };
+    const bridge = makeBridge(current);
+    bridge.runtime.dispatch = async (request: unknown) => {
+      const command = (request as { command: { type: string; worktreeId?: string } }).command;
+      if (command.type === "review.pr.status") {
+        return {
+          commandId: CommandId.parse("00000000-0000-4000-8000-000000000099"),
+          accepted: true as const,
+          result: {
+            branch: "feat/merged",
+            pullRequest: {
+              number: 42,
+              url: "https://github.com/acme/repo/pull/42",
+              state: "MERGED",
+              isDraft: false,
+            },
+            uncommittedFiles: 0,
+            defaults: { title: "Merged", body: "", base: "main" },
+          },
+        };
+      }
+      return { commandId: CommandId.parse("00000000-0000-4000-8000-000000000099"), accepted: true as const };
+    };
+    try {
+      const container = await render(bridge);
+      await vi.waitFor(() => {
+        expect(container.querySelector(".sidebar-settled .sidebar-settled-count")?.textContent).toBe("1");
+      });
+      const activeTitles = [...container.querySelectorAll(".session-row.is-activity .session-title")].map(
+        (node) => node.textContent,
+      );
+      expect(activeTitles).toContain("Checkout chat");
+      expect(activeTitles).toContain("Legacy checkout chat");
+      expect(activeTitles).not.toContain("Isolated worktree chat");
+    } finally {
+      await act(async () => resetPullRequestStoreForTests());
+    }
+  });
+
+  it("keeps a merged chat settled after its worktree moves to a branch without a pull request", async () => {
+    updateAppSettings((current) => ({ ...current, sidebarView: "activity" }));
+    const worktreeId = WorktreeId.parse("00000000-0000-4000-8000-000000000031");
+    const chatId = "00000000-0000-4000-8000-000000000931";
+    const threadId = "00000000-0000-4000-8000-000000000941";
+    const current: RuntimeProjection = {
+      ...discovered,
+      projects: [{ projectId, path: "C:/repo", name: "repo", agentsTrusted: true }],
+      worktrees: [
+        {
+          worktreeId,
+          projectId,
+          path: "C:/repo-worktrees/shipped",
+          branch: "feat/shipped",
+          status: "ready",
+          kind: "worktree",
+        },
+      ],
+      threads: [
+        {
+          threadId,
+          worktreeId,
+          provider: "claude-code",
+          status: "idle",
+          capabilities: {},
+          sessionId: chatId,
+          createdAt: "2026-01-01T09:00:00.000Z",
+          updatedAt: "2026-01-01T09:00:00.000Z",
+        },
+      ] as RuntimeProjection["threads"],
+      messages: [{ messageId: "m-931", threadId, role: "user", text: "Shipped chat" }] as RuntimeProjection["messages"],
+    };
+    const commandId = CommandId.parse("00000000-0000-4000-8000-000000000099");
+    const merged = {
+      branch: "feat/shipped",
+      pullRequest: { number: 205, url: "https://github.com/acme/repo/pull/205", state: "MERGED", isDraft: false },
+      uncommittedFiles: 0,
+      defaults: { title: "Shipped", body: "", base: "main" },
+    };
+    const bridge = makeBridge(current);
+    bridge.runtime.dispatch = async (request: unknown) => {
+      const command = (request as { command: { type: string } }).command;
+      if (command.type === "review.pr.status") return { commandId, accepted: true as const, result: merged };
+      return { commandId, accepted: true as const };
+    };
+    const settledCount = (container: HTMLElement) =>
+      container.querySelector(".sidebar-settled .sidebar-settled-count")?.textContent;
+    try {
+      const container = await render(bridge);
+      await vi.waitFor(() => expect(settledCount(container)).toBe("1"));
+
+      // The agent switches the folder back to its own branch, which has no pull request on GitHub.
+      const moved = { ...merged, branch: "zli/chat", pullRequest: undefined };
+      await act(async () => {
+        await refreshPullRequest(async () => ({ commandId, accepted: true, result: moved }) as never, worktreeId, true);
+      });
+      expect(settledCount(container)).toBe("1");
+      const activeTitles = [...container.querySelectorAll(".session-row.is-activity .session-title")].map(
+        (node) => node.textContent,
+      );
+      expect(activeTitles).not.toContain("Shipped chat");
+    } finally {
+      await act(async () => {
+        resetPullRequestStoreForTests();
+        resetShippedPullRequestsForTests();
+      });
+    }
   });
 });

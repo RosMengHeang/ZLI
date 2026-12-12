@@ -1,3 +1,4 @@
+import { workProjects } from "@zli-v2/contracts";
 import { useState } from "react";
 import { KeyboardAvoidingView, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -23,7 +24,7 @@ export function NewGroupScreen() {
   const palette = usePalette();
   const insets = useSafeAreaInsets();
   const rows = buddyRows(snapshot.projection);
-  const projects = snapshot.projection?.projects ?? [];
+  const projects = workProjects(snapshot.projection?.projects ?? []);
   const [name, setName] = useState("");
   const [members, setMembers] = useState<string[]>([]);
   const [chosenLead, setLead] = useState<string>();

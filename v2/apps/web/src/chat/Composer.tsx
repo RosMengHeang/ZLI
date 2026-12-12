@@ -164,6 +164,7 @@ export function Composer({
   onPickerOpen,
   otherAgents = NO_AGENTS,
   onAgentChange,
+  agentSwitchBlocked,
   carriesOver = false,
   reasoningLevels = NO_LEVELS,
   defaultReasoning,
@@ -238,6 +239,8 @@ export function Composer({
   onPickerOpen?: (() => void) | undefined;
   otherAgents?: readonly AgentChoice[] | undefined;
   onAgentChange?: ((provider: string, model: string | undefined, accountId?: string) => void) | undefined;
+  /** Why the other agents can be browsed but not picked yet, such as a reply still running. */
+  agentSwitchBlocked?: string | undefined;
   /** The conversation has begun: another agent or model picks it up from the next message. */
   carriesOver?: boolean | undefined;
   /** Levels the current model takes. Empty hides the picker. */
@@ -330,7 +333,10 @@ export function Composer({
       const tile = textarea.closest(".agent-tile") ?? document.body;
       if (focused instanceof HTMLElement && focused !== textarea && tile.contains(focused) && takesInput(focused))
         return;
+      if (focused === textarea) return;
       textarea.focus();
+      // Coming back to a chat with unsent text, the cursor waits after it so typing carries on where it stopped.
+      textarea.setSelectionRange(textarea.value.length, textarea.value.length);
     });
     return () => cancelAnimationFrame(frame);
   }, [active]);
@@ -362,7 +368,7 @@ export function Composer({
   }, [insertNonce]);
   const imagesRef = useRef(images);
   imagesRef.current = images;
-  const others = onAgentChange ? otherAgents : NO_AGENTS;
+  const others = onAgentChange || agentSwitchBlocked ? otherAgents : NO_AGENTS;
   const modelLabel = useMemo(
     () =>
       modelOptions(models, model, provider).find((option) => option.value === (model ?? DEFAULT_MODEL))?.label ?? model,
@@ -1148,17 +1154,20 @@ export function Composer({
               models={models}
               model={model}
               others={others}
+              agentSwitchBlocked={agentSwitchBlocked}
               locked={modelLocked}
               tooltip={
                 modelLocked
                   ? `${modelLabel}. ${displayName} keeps its model for the whole session.`
                   : carriesOver
                     ? "Pick an agent and model. The conversation so far goes with your next message."
-                    : others.length > 0
-                      ? "Pick the agent and model before you send"
-                      : model
-                        ? `${modelLabel}. Applies from your next message.`
-                        : `The model ${displayName} is set to use. Pick another for your next message.`
+                    : agentSwitchBlocked
+                      ? `${modelLabel || displayName}. ${agentSwitchBlocked}.`
+                      : others.length > 0
+                        ? "Pick the agent and model before you send"
+                        : model
+                          ? `${modelLabel}. Applies from your next message.`
+                          : `The model ${displayName} is set to use. Pick another for your next message.`
               }
               onModelChange={onModelChange}
               onAgentChange={(next, nextModel, accountId) => onAgentChange?.(next, nextModel, accountId)}

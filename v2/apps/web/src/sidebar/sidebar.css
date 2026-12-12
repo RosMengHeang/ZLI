@@ -661,15 +661,10 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .session-face { position: relative; display: inline-grid; flex: 0 0 12px; place-items: center; height: 18px; }
 .session-dot { width: 7px; height: 7px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--zli-border-hover); transition: background-color var(--zli-duration-base) var(--zli-ease), box-shadow var(--zli-duration-base) var(--zli-ease); }
 .session-row:hover .session-dot.is-idle, .session-row.is-active .session-dot.is-idle { box-shadow: inset 0 0 0 1.5px var(--zli-dim); }
-.session-dot.is-working { background: var(--zli-working); box-shadow: 0 0 0 3px color-mix(in srgb, var(--zli-working) 22%, transparent); animation: session-dot-breathe 2s ease-in-out infinite; }
+.session-dot.is-working { background: var(--zli-working); box-shadow: 0 0 0 3px color-mix(in srgb, var(--zli-working) 22%, transparent); }
 .session-dot.is-waiting { background: var(--zli-amber); box-shadow: 0 0 0 3px color-mix(in srgb, var(--zli-amber) 22%, transparent); }
 .session-dot.is-failed { background: var(--zli-red); box-shadow: none; }
 .session-dot.is-unread { background: var(--zli-text); box-shadow: none; }
-@keyframes session-dot-breathe {
-  0%, 100% { box-shadow: 0 0 0 2px color-mix(in srgb, var(--zli-working) 16%, transparent); }
-  50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--zli-working) 30%, transparent); }
-}
-@media (prefers-reduced-motion: reduce) { .session-dot.is-working { animation: none; } }
 .session-guests { flex: 0 0 auto; padding: 0 5px; border-radius: var(--zli-radius-xs); background: var(--zli-hover); color: var(--zli-dim); font-size: var(--zli-text-xs); font-variant-numeric: tabular-nums; line-height: 16px; }
 .session-copy { min-width: 0; flex: 1; gap: 2px; padding-top: 2px; }
 .session-line { gap: var(--zli-space-2); }
@@ -723,13 +718,8 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
   box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--lantern) 75%, transparent);
   transition: background-color var(--zli-duration-base) var(--zli-ease), box-shadow var(--zli-duration-base) var(--zli-ease);
 }
-.project-lantern.is-working { background: var(--lantern); box-shadow: 0 0 0 3px color-mix(in srgb, var(--lantern) 22%, transparent); animation: lantern-glow 2.4s ease-in-out infinite; }
+.project-lantern.is-working { background: var(--lantern); box-shadow: 0 0 0 3px color-mix(in srgb, var(--lantern) 22%, transparent); }
 .project-lantern.is-waiting { background: var(--zli-amber); box-shadow: 0 0 0 3px color-mix(in srgb, var(--zli-amber) 25%, transparent); }
-@keyframes lantern-glow {
-  0%, 100% { box-shadow: 0 0 0 2px color-mix(in srgb, var(--lantern) 18%, transparent); }
-  50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--lantern) 30%, transparent); }
-}
-@media (prefers-reduced-motion: reduce) { .project-lantern.is-working { animation: none; } }
 .project-faces { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 1px; padding: 0 4px; color: var(--zli-dim); font-size: var(--zli-text-xs); font-variant-numeric: tabular-nums; }
 .project-label:hover .project-faces { display: none; }
 
@@ -740,11 +730,6 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .session-row:hover .session-state, .session-row.is-active .session-state { color: var(--zli-muted); }
 .session-row .session-state.is-waiting { color: var(--zli-amber); }
 .session-row .session-state.is-failed { color: var(--zli-red); }
-
-/* Archived chats: folded at the bottom, quieter than the lists above. */
-.sidebar-archive { margin-top: var(--zli-space-2); }
-.sidebar-archive .session-row { opacity: .72; }
-.sidebar-archive .session-row:hover, .sidebar-archive .session-row.is-active { opacity: 1; }
 
 /* ---------- Two-line chat rows ----------
  * Every chat is the same two lines: the title and its time, then one line of what matters (what it does or asks,
@@ -910,13 +895,11 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 /* The same dot, in place, wherever else a chat is listed. */
 .session-row .session-face > .session-pixels { display: block; width: 8px; height: 8px; border-radius: 50%; background: transparent; box-shadow: inset 0 0 0 1.5px var(--zli-border-hover); color: var(--zli-border-hover); filter: none; animation: none; transition: background-color var(--zli-duration-base) var(--zli-ease), box-shadow var(--zli-duration-base) var(--zli-ease); }
 .session-row .session-face > .session-pixels > span { display: none; }
-.session-row .session-face > .session-pixels.is-working { background: currentColor; color: var(--zli-working); box-shadow: 0 0 0 3px var(--zli-working-soft); animation: session-hook-pulse 2s ease-in-out infinite; }
+.session-row .session-face > .session-pixels.is-working { background: currentColor; color: var(--zli-working); box-shadow: 0 0 0 3px var(--zli-working-soft); }
 .session-row .session-face > .session-pixels.is-waiting { color: var(--zli-amber); box-shadow: inset 0 0 0 1.5px var(--zli-amber); }
 .session-row .session-face > .session-pixels.is-failed { background: currentColor; color: var(--zli-red); box-shadow: none; }
 .session-row .session-face > .session-pixels.is-unread { background: currentColor; color: var(--zli-green); box-shadow: none; }
 .session-row:is(:hover, .is-active) .session-face > .session-pixels.is-idle { box-shadow: inset 0 0 0 1.5px var(--zli-dim); }
-@keyframes session-hook-pulse { 0%, 100% { box-shadow: 0 0 0 2px var(--zli-working-soft); } 50% { box-shadow: 0 0 0 4px var(--zli-working-soft); } }
-@media (prefers-reduced-motion: reduce) { .session-row .session-face > .session-pixels.is-working { animation: none; } }
 /* Sub-agents hang off their lead the way chats hang off the project: one 22px step in, on a dashed line of their
    own that sits under the lead's title, each dot on it, so every level shares one left edge. */
 .sidebar .sub-agent-list { border-left-style: dashed; }
@@ -969,8 +952,8 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 /* One even wash, lighter than the chat's: sidebar text runs edge to edge, so there is no reading column to clear. */
 .sidebar.has-backdrop > .chat-backdrop .chat-backdrop-veil { background: color-mix(in srgb, var(--zli-surface) 40%, transparent); }
 
-/* A chat's state as a small orb of nine soft dots. Working: a ripple runs out from the centre with a faint glow.
-   Needs input: the orb breathes in amber. Failed: still and red. Done out of sight: still and green. At rest:
+/* A chat's state as a small orb of nine soft dots. Working: lit in orange with a faint glow, and still, since a
+   chat can work for an hour and motion there would repaint the sidebar all that time. Needs input: the orb breathes in amber. Failed: still and red. Done out of sight: still and green. At rest:
    faint and still, the centre a touch stronger. */
 .session-pixels { --orb: var(--zli-dim); display: inline-grid; flex: 0 0 auto; grid-template-columns: repeat(3, 2px); grid-auto-rows: 2px; gap: 1px; place-items: center; }
 .session-pixels > span { width: 2px; height: 2px; border-radius: 50%; background: var(--orb); opacity: .32; }
@@ -983,17 +966,10 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .session-pixels.is-unread { --orb: var(--zli-green); }
 .session-pixels:is(.is-waiting, .is-failed, .is-unread) > span { opacity: .55; }
 .session-pixels:is(.is-waiting, .is-failed, .is-unread) > span:nth-child(5) { opacity: 1; }
-/* The ripple: centre first, then the edges, then the corners, by distance from the middle. */
-.session-pixels.is-working > span { --d: 0s; animation: session-orb-ripple 1.4s cubic-bezier(.4, 0, .2, 1) var(--d) infinite; }
-.session-pixels.is-working > span:is(:nth-child(2), :nth-child(4), :nth-child(6), :nth-child(8)) { --d: .18s; }
-.session-pixels.is-working > span:is(:nth-child(1), :nth-child(3), :nth-child(7), :nth-child(9)) { --d: .26s; }
-@keyframes session-orb-ripple { 0%, 100% { opacity: .25; transform: scale(.6); } 35% { opacity: 1; transform: scale(1.15); } 70% { opacity: .45; transform: scale(.8); } }
+.session-pixels.is-working > span { opacity: .6; }
+.session-pixels.is-working > span:nth-child(5) { opacity: 1; }
 @keyframes session-orb-breathe { 0%, 100% { opacity: .65; } 50% { opacity: 1; } }
-@media (prefers-reduced-motion: reduce) {
-  .session-pixels.is-working > span, .session-pixels.is-waiting { animation: none; }
-  .session-pixels.is-working > span { opacity: .6; }
-  .session-pixels.is-working > span:nth-child(5) { opacity: 1; }
-}
+@media (prefers-reduced-motion: reduce) { .session-pixels.is-waiting { animation: none; } }
 /* Recent: the agent's logos sit plain. The end of the title line says the state (Working with its pixels, Needs
    input, Failed, Done) or the time; on hover the "..." menu takes its place. The branch sits bottom right. */
 .activity-mark { position: relative; color: var(--zli-muted); }
@@ -1078,15 +1054,12 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .usage-card .usage-strip-settings:hover { background: var(--zli-hover); color: var(--zli-text); }
 .usage-card .usage-strip-settings.is-primary { background: var(--zli-primary); color: var(--zli-primary-ink); font-weight: 500; }
 .usage-card .usage-strip-settings.is-primary:hover { background: var(--zli-primary-hover); }
-/* Past five agents the rings overlap like a stack of avatars, so Settings always keeps its place. */
+/*
+ * Rings never overlap; the ones that do not fit go behind "+N", so Settings always keeps its place.
+ * The footer counts how many fit (ringsThatFit in SidebarUsageStrip.tsx), so keep these sizes in step with it.
+ */
 .usage-rings { overflow: hidden; }
 .sidebar-foot-row > .sidebar-settings { flex: 0 0 auto; }
-/* The footer counts how many fit (ringsThatFit in SidebarUsageStrip.tsx), so keep these sizes in step with it. */
-.usage-rings:has(> button:nth-of-type(6)) { gap: 0; }
-.usage-rings:has(> button:nth-of-type(6)) > button { width: 30px; height: 30px; border-radius: 50%; background: var(--zli-canvas); }
-.usage-rings:has(> button:nth-of-type(6)) > button + button { margin-left: -5px; }
-.usage-rings:has(> button:nth-of-type(6)) > button:hover,
-.usage-rings:has(> button:nth-of-type(6)) > button:focus-visible { z-index: 1; }
 /* The logins that did not fit, counted in the last place. */
 .usage-ring-more { position: relative; display: grid; width: 32px; height: 32px; flex: 0 0 auto; place-items: center; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--zli-muted); cursor: default; }
 .usage-ring-more-count { display: grid; min-width: 24px; height: 24px; place-items: center; border-radius: 50%; background: var(--zli-card); box-shadow: var(--zli-shadow-block); font-size: 10.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
@@ -1138,3 +1111,26 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .sidebar-nav .sidebar-actions.is-searching .sidebar-search { background: var(--zli-hover); box-shadow: inset 0 0 0 1px var(--zli-border-hover); }
 .sidebar-nav .sidebar-actions .sidebar-search:focus-within > svg,
 .sidebar-nav .sidebar-actions.is-searching .sidebar-search > svg { color: var(--zli-text); }
+
+/* ---------- Unsent drafts ----------
+ * A new chat that holds typed text but was never sent. Amber is the "modified" color, and a draft is unsaved
+ * work; the dashed outline, like Add account in Settings, says "not sent yet" while the row keeps the list's own
+ * background. It sits above the chats it will join.
+ */
+.draft-list { margin-bottom: var(--zli-space-1); }
+.session-row.draft-card {
+  min-height: 44px; align-items: center; padding: 5px 9px;
+  border: 1px dashed color-mix(in srgb, var(--zli-amber) 55%, transparent); border-radius: 10px;
+}
+.session-row.draft-card:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: 1px; }
+.draft-card-copy { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 1px; }
+.draft-card-line { display: flex; min-width: 0; align-items: center; gap: 6px; padding-right: 20px; line-height: 16px; }
+.draft-card-label { flex: 0 0 auto; color: var(--zli-amber-ink); font-size: var(--zli-text-xs); font-weight: 600; }
+.draft-card-meta { min-width: 0; overflow: hidden; color: var(--zli-dim); font-size: var(--zli-text-xs); text-overflow: ellipsis; white-space: nowrap; }
+.draft-card-text { overflow: hidden; color: var(--zli-text); font-size: var(--zli-text-sm); line-height: 18px; text-overflow: ellipsis; white-space: nowrap; }
+.draft-entry > .row-more { top: 14px; }
+/* An existing chat with unsent text in its message box or side question. */
+.session-draft-tag {
+  flex: 0 0 auto; padding: 0 6px; border-radius: var(--zli-radius-pill); background: var(--zli-amber-soft);
+  color: var(--zli-amber-ink); font-size: 10.5px; font-weight: 500; line-height: 16px;
+}

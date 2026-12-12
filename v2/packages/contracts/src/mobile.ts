@@ -380,7 +380,11 @@ export const MobileScreenshot = z.object({
 export type MobileScreenshot = z.infer<typeof MobileScreenshot>;
 
 /** Sent to the renderer when an agent boots or drives a device, so the Mobile panel can show it. */
-export const MobileRevealEvent = z.object({ deviceId: z.string().min(1).max(300) });
+/** worktreeId names the agent's worktree, so a reveal from a chat out of view leaves the screen alone. */
+export const MobileRevealEvent = z.object({
+  deviceId: z.string().min(1).max(300),
+  worktreeId: z.string().min(1).max(300).optional(),
+});
 export type MobileRevealEvent = z.infer<typeof MobileRevealEvent>;
 
 /** A device shown in its own desktop window instead of the Mobile panel. pinned keeps the window on top. */

@@ -46,35 +46,93 @@ function write(next: SidebarCollapsed): void {
 
 const SETTLED_KEY = "zli.sidebar.settled";
 
-/** Chats the person settled or unsettled by hand, which win over the automatic rule. */
-export type SettledChoices = { settled: string[]; unsettled: string[] };
+/**
+ * Chats the person settled or unsettled by hand, which win over the automatic rule. `keys` holds the pull request
+ * each choice was made against (see settleKey); a choice without one, from before, holds whatever happens.
+ */
+export type SettledChoices = { settled: string[]; unsettled: string[]; keys?: Record<string, string> };
+
+const noChoices = (): SettledChoices => ({ settled: [], unsettled: [] });
 
 export function parseSettledChoices(raw: string | null): SettledChoices {
   try {
     const value: unknown = JSON.parse(raw ?? "{}");
-    if (typeof value !== "object" || value === null) return { settled: [], unsettled: [] };
+    if (typeof value !== "object" || value === null) return noChoices();
     const record = value as Record<string, unknown>;
-    return { settled: ids(record.settled), unsettled: ids(record.unsettled) };
+    const keys =
+      typeof record.keys === "object" && record.keys !== null && !Array.isArray(record.keys)
+        ? Object.fromEntries(
+            Object.entries(record.keys as Record<string, unknown>).filter(
+              (entry): entry is [string, string] => typeof entry[1] === "string",
+            ),
+          )
+        : undefined;
+    return { settled: ids(record.settled), unsettled: ids(record.unsettled), ...(keys ? { keys } : {}) };
   } catch {
-    return { settled: [], unsettled: [] };
+    return noChoices();
   }
+}
+
+/** The person's choice for a chat, while its pull request is still the one the choice was made against. */
+export function settledChoice(choices: SettledChoices, sessionId: string, key: string): boolean | undefined {
+  const made = choices.keys?.[sessionId];
+  if (made !== undefined && made !== key) return undefined;
+  return choices.settled.includes(sessionId) ? true : choices.unsettled.includes(sessionId) ? false : undefined;
+}
+
+export function withSettledChoice(
+  choices: SettledChoices,
+  sessionId: string,
+  settled: boolean,
+  key: string,
+): SettledChoices {
+  const without = (list: string[]) => list.filter((entry) => entry !== sessionId);
+  return {
+    settled: settled ? [...without(choices.settled), sessionId] : without(choices.settled),
+    unsettled: settled ? without(choices.unsettled) : [...without(choices.unsettled), sessionId],
+    keys: { ...choices.keys, [sessionId]: key },
+  };
+}
+
+/** Where chats went before Archived became part of Settled. */
+const ARCHIVED_KEY = "zli.chat.archived";
+const ARCHIVE_DECIDED_KEY = "zli.chat.archive-decided";
+
+/** Moves chats archived by an older version into Settled, so none of them is lost from view. */
+export function withArchivedChats(choices: SettledChoices, rawArchived: string | null): SettledChoices {
+  let archived: string[];
+  try {
+    archived = ids(JSON.parse(rawArchived ?? "[]"));
+  } catch {
+    archived = [];
+  }
+  const moved = archived.filter((id) => !choices.settled.includes(id) && !choices.unsettled.includes(id));
+  return moved.length === 0 ? choices : { ...choices, settled: [...choices.settled, ...moved] };
+}
+
+function readSettledChoices(): SettledChoices {
+  const stored = parseSettledChoices(window.localStorage.getItem(SETTLED_KEY));
+  const rawArchived = window.localStorage.getItem(ARCHIVED_KEY);
+  if (rawArchived === null) return stored;
+  const choices = withArchivedChats(stored, rawArchived);
+  window.localStorage.setItem(SETTLED_KEY, JSON.stringify(choices));
+  window.localStorage.removeItem(ARCHIVED_KEY);
+  window.localStorage.removeItem(ARCHIVE_DECIDED_KEY);
+  return choices;
 }
 
 /** The settle choices, remembered across restarts. */
 export function useSettledChoices() {
   const [choices, setChoices] = useState<SettledChoices>(() => {
     try {
-      return parseSettledChoices(window.localStorage.getItem(SETTLED_KEY));
+      return readSettledChoices();
     } catch {
-      return { settled: [], unsettled: [] };
+      return noChoices();
     }
   });
-  const choose = useCallback((sessionId: string, settled: boolean) => {
+  const choose = useCallback((sessionId: string, settled: boolean, key: string) => {
     setChoices((current) => {
-      const without = (list: string[]) => list.filter((entry) => entry !== sessionId);
-      const next = settled
-        ? { settled: [...without(current.settled), sessionId], unsettled: without(current.unsettled) }
-        : { settled: without(current.settled), unsettled: [...without(current.unsettled), sessionId] };
+      const next = withSettledChoice(current, sessionId, settled, key);
       try {
         window.localStorage.setItem(SETTLED_KEY, JSON.stringify(next));
       } catch {
@@ -84,8 +142,7 @@ export function useSettledChoices() {
     });
   }, []);
   const choice = useCallback(
-    (sessionId: string): boolean | undefined =>
-      choices.settled.includes(sessionId) ? true : choices.unsettled.includes(sessionId) ? false : undefined,
+    (sessionId: string, key: string): boolean | undefined => settledChoice(choices, sessionId, key),
     [choices],
   );
   return { choice, choose };

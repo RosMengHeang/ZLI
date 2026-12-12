@@ -35,8 +35,12 @@ folder, signed in with `eas login` or an `EXPO_TOKEN`:
 
 ```sh
 npx eas-cli build --platform android --profile preview    # an APK to install from a link
-npx eas-cli update --channel preview --message "What changed"
+node scripts/release.mjs "What changed"                   # next version, over the air
 ```
+
+`scripts/release.mjs` raises the version in `app.json` by one patch step (0.1.1 → 0.1.2), then runs
+`eas update` for the `preview` channel and for Expo Go. Commit `app.json` after it so the next release
+counts up from there. Settings → About shows the new number once the phone has applied the update.
 
 `eas update` sends new JavaScript and images to installed builds on that channel. The app looks for an
 update each time it comes to the screen and switches to it the next time it leaves the screen

@@ -123,5 +123,7 @@ export function sessionHasMessages(
   messages: readonly { threadId: string; role: string }[] | undefined,
 ): boolean {
   const threads = new Set<string>((session.threads ?? []).map((thread) => thread.threadId));
-  return (messages ?? []).some((message) => message.role === "user" && threads.has(message.threadId));
+  return (messages ?? []).some(
+    (message) => (message.role === "user" || message.role === "agent") && threads.has(message.threadId),
+  );
 }

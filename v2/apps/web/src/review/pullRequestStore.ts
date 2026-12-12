@@ -86,7 +86,8 @@ export function refreshPullRequest(dispatch: Dispatch, worktreeId: string, force
   const task = pullRequestStatus(dispatch, worktreeId)
     .then(
       (status) => {
-        if (isLatest()) setEntry(worktreeId, { status, checking: false, checkedAt: Date.now() });
+        if (isLatest())
+          setEntry(worktreeId, { status: keepKnown(status, current?.status), checking: false, checkedAt: Date.now() });
       },
       (cause: unknown) => {
         if (!isLatest()) return;
@@ -104,6 +105,20 @@ export function refreshPullRequest(dispatch: Dispatch, worktreeId: string, force
     });
   inFlight.set(worktreeId, task);
   return task;
+}
+
+/**
+ * A lookup that could not reach the forge (gh signed out for a moment, offline, a timeout) says nothing about the
+ * pull request, so the one already known for the same branch stays. Without it, merged chats leave Settled.
+ */
+export function keepKnown(
+  status: PullRequestStatusResult,
+  previous: PullRequestStatusResult | undefined,
+): PullRequestStatusResult {
+  if (status.pullRequest || !status.problem || !previous?.pullRequest || previous.branch !== status.branch) {
+    return status;
+  }
+  return { ...status, pullRequest: previous.pullRequest };
 }
 
 /** Records a pull request the person just created, so every view shows it before the next lookup. */

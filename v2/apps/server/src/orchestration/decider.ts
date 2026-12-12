@@ -69,6 +69,7 @@ export type DomainErrorCode =
   | "group_limit"
   | "group_missing"
   | "group_lead"
+  | "group_paused"
   | "goal_closed"
   | "plan_started"
   | "plan_full"
@@ -490,6 +491,7 @@ export function decide(projection: RuntimeProjection, command: RuntimeCommand): 
         ...(attachments.length > 0 ? { attachments } : {}),
         ...(command.context ? { context: command.context } : {}),
         ...(command.forkContext ? { forkContext: command.forkContext } : {}),
+        ...(command.fromThreadId ? { fromThreadId: command.fromThreadId } : {}),
       };
       if (ended) {
         const worktree = projection.worktrees.find((candidate) => candidate.worktreeId === thread.worktreeId);
@@ -1096,6 +1098,7 @@ function sendRequested(
     context?: string | undefined;
     forkContext?: string | undefined;
     steered?: true | undefined;
+    fromThreadId?: ThreadId | undefined;
   },
 ): Extract<DomainDecision, { type: "thread.send.requested" }> {
   const thread = projection.threads.find((entry) => entry.threadId === input.threadId);
@@ -1117,6 +1120,7 @@ function sendRequested(
     ...(attachments.length > 0 ? { attachments: [...attachments] } : {}),
     ...(context ? { context } : {}),
     ...(input.steered ? { steered: true as const } : {}),
+    ...(input.fromThreadId ? { fromThreadId: input.fromThreadId } : {}),
   };
 }
 

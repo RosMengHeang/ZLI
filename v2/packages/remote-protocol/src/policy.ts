@@ -54,6 +54,11 @@ export const PHONE_COMMANDS = [
   "buddies.about.add",
   "buddies.about.remove",
   "buddies.team",
+  "task.question.answer",
+  "task.revise",
+  "task.cancel",
+  "goal.stop",
+  "task.retry",
   "limits.read",
   "usage.read",
 ] as const satisfies readonly RuntimeCommand["type"][];
@@ -83,7 +88,29 @@ type PolicyProjection = PhonePolicyProjection | undefined;
  */
 export function checkPhoneMessage(input: unknown, projection: PolicyProjection): PhoneMessageDecision {
   const parsed = ClientWireMessage.safeParse(input);
-  if (!parsed.success) return { kind: "invalid", reason: "The message does not match the runtime protocol." };
+  if (!parsed.success) {
+    // If the phone sent a well-shaped command envelope whose payload failed schema validation (e.g. a name
+    // too long or text over limit), answer with a command rejection instead of dropping the WebSocket.
+    if (
+      typeof input === "object" &&
+      input !== null &&
+      (input as Record<string, unknown>).type === "command" &&
+      typeof (input as Record<string, unknown>).request === "object" &&
+      (input as Record<string, unknown>).request !== null
+    ) {
+      const req = (input as { request: Record<string, unknown> }).request;
+      const commandId = typeof req.commandId === "string" && req.commandId.trim() ? req.commandId : undefined;
+      const cmdType =
+        typeof req.command === "object" && req.command !== null
+          ? (req.command as Record<string, unknown>).type
+          : undefined;
+      if (commandId && typeof cmdType === "string") {
+        const issue = parsed.error.issues[0]?.message;
+        return { kind: "reject", commandId, reason: issue ?? "The command parameters are not valid." };
+      }
+    }
+    return { kind: "invalid", reason: "The message does not match the runtime protocol." };
+  }
   const message = parsed.data;
   switch (message.type) {
     case "hello":

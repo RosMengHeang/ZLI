@@ -29,6 +29,7 @@ import {
 } from "./Composer.js";
 import { type ChatQuote, flashCitedMessage, quoteBlock, quoteLabel } from "./citations.js";
 import { withContextBlocks } from "./contextSources.js";
+import { readDraft, writeDraft } from "./drafts.js";
 import { FileBadge } from "./FileBadge.js";
 import { attachmentOnlyMessage } from "./pastedText.js";
 import { SelectionToolbar } from "./SelectionToolbar.js";
@@ -158,6 +159,7 @@ export type SideChatPanel = {
 export function SideChat({
   inPanel = false,
   threadId,
+  draftKey,
   starting,
   error,
   onAsk,
@@ -175,6 +177,8 @@ export function SideChat({
   inPanel?: boolean;
   /** The side chat's thread, once the first question started it. */
   threadId: string | undefined;
+  /** Keeps the unsent question when the chat is left, so it is there on coming back. */
+  draftKey?: string | undefined;
   starting: boolean;
   error: string | undefined;
   /** Images go along as uploads; other files as their paths, listed in the question. */
@@ -198,7 +202,10 @@ export function SideChat({
   /** What the side agent is waiting on the person for, such as an approval, above the message box. */
   requests?: ReactNode;
 }) {
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useState(() => (draftKey ? readDraft(draftKey) : ""));
+  useEffect(() => {
+    if (draftKey) writeDraft(draftKey, draft);
+  }, [draftKey, draft]);
   const [quotes, setQuotes] = useState<ChatQuote[]>([]);
   const [attached, setAttached] = useState<SideAttachment[]>([]);
   const [attachError, setAttachError] = useState<string>();

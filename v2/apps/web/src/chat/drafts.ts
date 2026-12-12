@@ -2,6 +2,8 @@
  * Unsent text by message box, kept across switching chats and restarting the app. It lives in this browser's
  * storage only; when that is blocked, as in a private window, drafts last until the app closes.
  */
+import { useCallback, useSyncExternalStore } from "react";
+
 const STORAGE_KEY = "zli.drafts";
 /** The most drafts kept: the oldest go first. */
 const LIMIT = 50;
@@ -9,6 +11,9 @@ const LIMIT = 50;
 const MAX_CHARS = 20_000;
 
 let drafts: Map<string, string> | undefined;
+/** Keys holding more than whitespace. Replaced only when that membership changes, so lists redraw rarely. */
+let filled: ReadonlySet<string> = new Set();
+const listeners = new Set<() => void>();
 
 function load(): Map<string, string> {
   if (drafts) return drafts;
@@ -22,7 +27,12 @@ function load(): Map<string, string> {
   } catch {
     // Unreadable or blocked storage: start empty.
   }
+  filled = filledKeys(drafts);
   return drafts;
+}
+
+function filledKeys(map: Map<string, string>): Set<string> {
+  return new Set([...map].filter(([, text]) => text.trim()).map(([key]) => key));
 }
 
 function save(map: Map<string, string>): void {
@@ -31,6 +41,9 @@ function save(map: Map<string, string>): void {
   } catch {
     // Full or blocked storage: the draft still lives in memory.
   }
+  const next = filledKeys(map);
+  if (next.size !== filled.size || [...next].some((key) => !filled.has(key))) filled = next;
+  for (const listener of listeners) listener();
 }
 
 export function readDraft(key: string): string {
@@ -56,7 +69,41 @@ export function moveDraft(from: string, to: string, text: string): void {
   writeDraft(to, text);
 }
 
+/** Where a chat's side question keeps its unsent text, beside the chat's own draft under `chatKey`. */
+export function sideDraftKey(chatKey: string): string {
+  return `side:${chatKey}`;
+}
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+/** The keys whose drafts hold more than whitespace. */
+export function useFilledDrafts(): ReadonlySet<string> {
+  return useSyncExternalStore(
+    subscribe,
+    () => {
+      load();
+      return filled;
+    },
+    () => filled,
+  );
+}
+
+/** One draft's text, kept current while it is typed elsewhere. */
+export function useDraftText(key: string): string {
+  return useSyncExternalStore(
+    subscribe,
+    useCallback(() => readDraft(key), [key]),
+    () => "",
+  );
+}
+
 /** Forgets every draft in memory, so tests start clean. */
 export function resetDraftsForTests(): void {
   drafts = undefined;
+  filled = new Set();
 }

@@ -1,6 +1,6 @@
 import { isBilledModel } from "./pricing.js";
 
-export type UsageProvider = "claude-code" | "codex" | "devin" | "vibe";
+export type UsageProvider = "claude-code" | "codex" | "devin" | "droid" | "vibe";
 
 /** One billed model request read from an agent's session log. */
 export type UsageEntry = {
@@ -18,6 +18,8 @@ export type UsageEntry = {
   /** Already inside `output`. */
   reasoning: number;
   fast: boolean;
+  /** The cost the agent wrote in its log, in dollars, when it wrote one. */
+  reportedUsd?: number;
   /** Copies of one request share this key across files; requests without one are counted as they come. */
   key?: string;
 };
@@ -70,7 +72,11 @@ export function parseClaudeLine(line: string): UsageEntry[] {
   const requestId = text(row.requestId);
   const key = messageId || requestId ? `claude:${messageId ?? ""}:${requestId ?? ""}` : undefined;
   const fast = usage.speed === "fast";
-  const entries = [claudeEntry(model, at, usage, fast, key)];
+  const executor = claudeEntry(model, at, usage, fast, key);
+  // Older Claude Code wrote each reply's cost beside it; it covers the executor's own usage only.
+  const reported = row.costUSD;
+  if (typeof reported === "number" && Number.isFinite(reported) && reported >= 0) executor.reportedUsd = reported;
+  const entries = [executor];
   // Advisor calls run on another model and are reported only here, each billed at its own model's price.
   const iterations = Array.isArray(usage.iterations) ? usage.iterations : [];
   iterations.forEach((value, index) => {
@@ -403,6 +409,40 @@ export function parseVibeSession(files: VibeSessionFiles): UsageEntry[] {
       reasoning: 0,
       fast: false,
       key: `vibe:${files.sessionId}`,
+    },
+  ];
+}
+
+/**
+ * A Droid session's `<id>.settings.json`, beside its `<id>.jsonl` in `sessions/<project>/` of Droid's home.
+ * Droid logs no per-request counts, only the session's running total in `tokenUsage`, so the whole session
+ * counts as one request on the day the file last changed (`at`), under the model it last used.
+ * `tokenUsage` leaves out sub-agents, which keep their own session files; `inclusiveTokenUsage` would count
+ * them twice. `inputTokens` is uncached input, and `thinkingTokens` is already inside `outputTokens`.
+ */
+export function parseDroidSettings(contents: string, sessionId: string, at: number): UsageEntry[] {
+  const settings = parse(contents);
+  const usage = record(settings?.tokenUsage);
+  const model = text(settings?.model);
+  if (!usage || !model || !isBilledModel(model) || !Number.isFinite(at)) return [];
+  const input = count(usage.inputTokens);
+  const output = count(usage.outputTokens);
+  const cacheRead = count(usage.cacheReadTokens);
+  const cacheWrite = count(usage.cacheCreationTokens);
+  if (input + output + cacheRead + cacheWrite === 0) return [];
+  return [
+    {
+      provider: "droid",
+      at,
+      model,
+      input,
+      output,
+      cacheRead,
+      cacheWrite,
+      cacheWrite1h: 0,
+      reasoning: Math.min(count(usage.thinkingTokens), output),
+      fast: /-fast$/iu.test(model),
+      key: `droid:${sessionId}`,
     },
   ];
 }

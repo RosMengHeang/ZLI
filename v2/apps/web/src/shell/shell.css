@@ -32,7 +32,6 @@
   -webkit-app-region: drag;
 }
 .topbar :is(button, a, input, select, [role="menu"], [role="dialog"]) { -webkit-app-region: no-drag; }
-.app-shell.is-sidebar-hidden .topbar { padding-left: max(var(--zli-space-2), env(titlebar-area-x, 0px)); }
 .topbar-context { display: flex; min-width: 0; align-items: center; gap: var(--zli-space-2); font-size: var(--zli-text-base); }
 .topbar-project { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--zli-text); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
 .topbar-project.is-empty { color: var(--zli-muted); font-weight: 500; }
@@ -218,6 +217,7 @@
 
 /* The project and branch already show on the message box; the dev server chip stays with the tools. */
 .app-shell :is(.topbar-project, .topbar-separator, .topbar-branch, .topbar-spacer) { display: none; }
+.app-shell .topbar-context:not(:has(.devserver-chip)) { display: none; }
 .app-shell.is-columns .sidebar { border-right: 1px solid var(--zli-border-strong); }
 .app-shell.is-columns .main-workspace > .banner { margin: 0; padding-right: calc(var(--zli-topbar-width, 0px) + var(--zli-space-2)); border-width: 0 0 1px; border-style: solid; border-color: var(--zli-border); border-radius: 0; box-shadow: none; }
 /* Chats on a board meet at hairlines: the grid shows its border color through a 1px gap. */

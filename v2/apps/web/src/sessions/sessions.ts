@@ -164,7 +164,9 @@ export function sessionChats(
   providers: RuntimeProjection["providers"],
 ): SessionChat[] {
   const said = new Set(
-    (messages ?? []).filter((message) => message.role === "user" && message.text.trim()).map((m) => m.threadId),
+    (messages ?? [])
+      .filter((message) => (message.role === "user" || message.role === "agent") && message.text.trim())
+      .map((m) => m.threadId),
   );
   // A chat that ended before anything was said, such as one moved to another agent, has nothing to go back to.
   const empty = (thread: ThreadProjection) =>
@@ -366,7 +368,10 @@ export function sessionTitle(
   if (made) return made;
   const chain = threads ? new Set(threads.map((t) => t.threadId)) : undefined;
   const first = chain
-    ? messages?.find((message) => chain.has(message.threadId) && message.role === "user" && message.text.trim())
+    ? messages?.find(
+        (message) =>
+          chain.has(message.threadId) && (message.role === "user" || message.role === "agent") && message.text.trim(),
+      )
     : undefined;
   if (first) {
     // Blocks attached with "#" are not what the chat is about; with nothing typed, the first one names it.

@@ -172,7 +172,19 @@ not cover, add it to the primitives instead of styling it locally.
   that. Each tile switches between the agent's terminal and a chat view, can
   be maximized, and docks a restart bar when its process ends.
 - A tile header shows the bare provider mark, the title, the branch in mono,
-  and the status, then the view switch and the window actions. The header and
+  and the status, then the view switch and the window actions. A chat that
+  another chat started (an agent brought in, or a helper) shows the starting
+  chat's title first, then a slash and the agent's name; the title goes
+  back to that chat and is the first thing to shorten.
+- Agents brought into a chat sit under the message box as one button: their
+  faces overlapped, then the name and its Ask or Work tag when there is one,
+  or a count. Its menu lists each agent under its name and mode, with
+  Message, Open, Stop, and Remove from chat, which asks once. Sub-agents the
+  chat's agent started get their own button after a thin rule, tagged
+  Sub-agent, with the model beside each name in the menu; Bring in shows only
+  next to agents the person brought in. A message one agent sends another
+  reads as a quote labeled with the sender ("neon4 · sub-agent"), never as
+  the person's bubble, and a long one shows its first lines and Show all. The header and
   the body share one surface with no rule between them. The active tile gets
   an accent edge because that is where typing goes.
 - The first tile action is Environment (a monitor). It opens a small dark
@@ -210,9 +222,12 @@ not cover, add it to the primitives instead of styling it locally.
   reasoning level is written in the dim text color, so a choice the person
   made stands out. The tooltip gives the full model name.
 - In a narrow tile the row keeps every control and drops words: the
-  reasoning level under 560px, the permission label under 460px, and the
-  model name, the rule, and the context meter under 360px. Only the model
-  name truncates before that.
+  reasoning level under 560px, and the model name, the rule, and the
+  context meter under 360px. Only the model name truncates before that.
+  The row under the box does the same: the Local or Worktree word goes
+  under 600px, the permission label under 520px, and the folder name under
+  480px. The folder name shrinks before the branch does, so the branch
+  stays readable.
 - Permissions have three levels, from least to most an agent may do alone:
   Read only (a closed lock), Auto (a shield with a check), and Full access (an
   open lock). Each option carries a one-line description. The chip stays

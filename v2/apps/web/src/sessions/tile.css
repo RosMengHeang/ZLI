@@ -25,6 +25,11 @@
 .agent-tile.is-active .tile-mark { color: var(--zli-text); }
 .tile-title { min-width: 40px; flex: 0 1 auto; overflow: hidden; color: var(--zli-muted); font-size: var(--zli-text-sm); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
 .agent-tile.is-active .tile-title { color: var(--zli-text); }
+.tile-agent-name { max-width: 40%; flex: 0 1 auto; overflow: hidden; padding: 1px 6px; border-radius: var(--zli-radius-pill); background: var(--zli-hover); color: var(--zli-muted); font-size: var(--zli-text-xs); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+/* The chat this one was started from: the first part of the header to shorten, and the way back. */
+.tile-crumb { min-width: 0; height: 24px; flex: 0 1000 auto; margin: 0 -4px; padding: 0 4px; overflow: hidden; border: 0; border-radius: var(--zli-radius-sm); background: transparent; color: var(--zli-dim); cursor: default; font: inherit; font-size: var(--zli-text-sm); text-overflow: ellipsis; white-space: nowrap; transition: background-color var(--zli-duration-fast) var(--zli-ease), color var(--zli-duration-fast) var(--zli-ease); }
+.tile-crumb:hover { background: var(--zli-hover); color: var(--zli-text); }
+.tile-crumb-separator { flex: none; margin: 0 -4px; color: var(--zli-dim); font-size: var(--zli-text-sm); }
 /* The branch and the run number are quiet text after the title: no chips, no icons, first to give way. */
 .tile-branch { min-width: 0; flex: 0 100 auto; overflow: hidden; color: var(--zli-muted); font-family: var(--zli-mono); font-size: var(--zli-text-2xs); text-overflow: ellipsis; white-space: nowrap; }
 .tile-run { flex: 0 0 auto; color: var(--zli-dim); font-family: var(--zli-mono); font-size: var(--zli-text-2xs); font-variant-numeric: tabular-nums; white-space: nowrap; }

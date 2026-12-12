@@ -265,12 +265,9 @@ function useRingRoom(): [(node: HTMLFieldSetElement | null) => void, number | un
   return [measure, room];
 }
 
-/**
- * Up to five rings sit 32px wide with a 2px gap; from six on they are 30px and each tucks 5px under the
- * last (sidebar.css). The most rings whose row is no wider than the footer.
- */
+/** Rings sit 32px wide with a 2px gap (sidebar.css). The most rings whose row is no wider than the footer. */
 export function ringsThatFit(width: number): number {
-  const rowWidth = (count: number) => (count <= 5 ? count * 34 - 2 : 30 + (count - 1) * 25);
+  const rowWidth = (count: number) => count * 34 - 2;
   let count = 0;
   while (rowWidth(count + 1) <= width) count += 1;
   return count;
