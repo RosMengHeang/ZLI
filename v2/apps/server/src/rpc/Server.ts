@@ -91,8 +91,8 @@ import { forgetCachedCliModels, unavailableProviderDiscovery } from "../provider
 import {
   checkProviderUpdates,
   forgetLatestVersions,
+  installedUpdatePlan,
   parseVersion,
-  planProviderUpdate,
   runUpdateCommand,
 } from "../providers/providerUpdates.js";
 import { GitChangesError, GitChangesService, runGitChangesCommand } from "../review/GitChangesService.js";
@@ -728,6 +728,8 @@ export class RpcServer {
         try {
           const providers = [...(await discover())];
           this.lastProviders = providers;
+          for (const other of this.clients) void this.sendWithProviders(other, providers);
+          forgetLatestVersions();
           respond({ updates: await checkProviderUpdates(providers) });
         } catch {
           reject({ code: "internal", message: "ZLI could not check for agent updates. Try again.", retryable: true });
@@ -746,7 +748,7 @@ export class RpcServer {
           reject({ code: "invalid_request", message: "This agent is not installed.", retryable: false });
           return true;
         }
-        const plan = planProviderUpdate(provider, before.path);
+        const plan = installedUpdatePlan(before);
         if (!plan.command || !plan.args) {
           reject({
             code: "invalid_request",
@@ -765,17 +767,20 @@ export class RpcServer {
         const oldVersion = parseVersion(before.version);
         const newVersion = after?.status === "found" ? parseVersion(after.version) : undefined;
         const moved = newVersion !== undefined && newVersion !== oldVersion;
+        const updates = await checkProviderUpdates(providers);
+        const stillBehind = updates.some((entry) => entry.provider === provider && entry.status === "behind");
         const name = before.displayName;
         respond({
           provider,
-          outcome: !run.ok ? "failed" : moved ? "updated" : "unchanged",
-          message: !run.ok
-            ? `${name} did not update.`
-            : moved
-              ? `${name} is now on ${newVersion}.`
-              : `${name} is already up to date${newVersion ? ` on ${newVersion}` : ""}.`,
+          outcome: !run.ok || stillBehind ? "failed" : moved ? "updated" : "unchanged",
+          message:
+            !run.ok || stillBehind
+              ? `${name} did not update.`
+              : moved
+                ? `${name} is now on ${newVersion}.`
+                : `${name} is already up to date${newVersion ? ` on ${newVersion}` : ""}.`,
           ...(!run.ok && run.output ? { output: run.output } : {}),
-          updates: await checkProviderUpdates(providers),
+          updates,
         });
       } catch {
         reject({ code: "internal", message: "The update could not start. Try again.", retryable: true });

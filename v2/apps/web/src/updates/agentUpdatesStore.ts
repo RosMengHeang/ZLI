@@ -22,8 +22,7 @@ export type AgentUpdatesState = {
   notes: Partial<Record<ListedProviderKind, AgentUpdateNote>>;
 };
 
-/** How often the sidebar asks again while ZLI stays open, the same rhythm as the app's own update check. */
-export const AGENT_CHECK_EVERY_MS = 4 * 60 * 60_000;
+export const AGENT_CHECK_EVERY_MS = 15 * 60_000;
 
 const initial: AgentUpdatesState = {
   updates: undefined,
@@ -57,7 +56,7 @@ export function pendingAgentUpdates(current: AgentUpdatesState): ProviderUpdateI
 }
 
 export async function checkAgentUpdates(dispatch: Dispatch): Promise<void> {
-  if (state.checking) return;
+  if (state.checking || state.running.size > 0) return;
   set((current) => ({ ...current, checking: true }));
   const result = await checkProviderUpdates(dispatch);
   set((current) =>
@@ -68,7 +67,7 @@ export async function checkAgentUpdates(dispatch: Dispatch): Promise<void> {
 }
 
 export async function runAgentUpdate(dispatch: Dispatch, provider: ListedProviderKind): Promise<void> {
-  if (state.running.has(provider)) return;
+  if (state.running.size > 0 || state.checking) return;
   set((current) => {
     const { [provider]: _old, ...notes } = current.notes;
     return { ...current, running: new Set(current.running).add(provider), notes };
@@ -99,20 +98,31 @@ export async function runAgentUpdate(dispatch: Dispatch, provider: ListedProvide
   });
 }
 
-export function runAllAgentUpdates(dispatch: Dispatch): void {
-  for (const entry of pendingAgentUpdates(state)) void runAgentUpdate(dispatch, entry.provider);
+export async function runAllAgentUpdates(dispatch: Dispatch): Promise<void> {
+  if (state.running.size > 0 || state.checking) return;
+  // Installers can share a package directory. Each response also replaces the whole version snapshot.
+  const providers = new Set(pendingAgentUpdates(state).map((entry) => entry.provider));
+  for (const provider of providers) await runAgentUpdate(dispatch, provider);
 }
 
-/** Checks once when ZLI opens and again every few hours while it stays open. */
 export function useAgentUpdateChecks(dispatch: Dispatch, enabled: boolean): void {
   useEffect(() => {
     if (!enabled) return;
-    const due = () => state.checkedAt === undefined || Date.now() - state.checkedAt >= AGENT_CHECK_EVERY_MS;
-    if (due()) void checkAgentUpdates(dispatch);
-    const timer = setInterval(() => {
-      if (due()) void checkAgentUpdates(dispatch);
-    }, 15 * 60_000);
-    return () => clearInterval(timer);
+    const check = () => {
+      if (document.hidden || state.running.size > 0) return;
+      if (state.checkedAt === undefined || Date.now() - state.checkedAt >= AGENT_CHECK_EVERY_MS) {
+        void checkAgentUpdates(dispatch);
+      }
+    };
+    check();
+    const timer = setInterval(check, 60_000);
+    document.addEventListener("visibilitychange", check);
+    window.addEventListener("focus", check);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", check);
+      window.removeEventListener("focus", check);
+    };
   }, [dispatch, enabled]);
 }
 

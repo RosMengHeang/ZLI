@@ -12,6 +12,7 @@ import {
   planProviderUpdate,
   runUpdateCommand,
 } from "./providerUpdates.js";
+import { ACP_PROVIDERS } from "./registerProviders.js";
 
 describe("planProviderUpdate", () => {
   it("updates an npm install on Windows through the npm that owns the shim", () => {
@@ -135,6 +136,82 @@ describe("versions", () => {
 });
 
 describe("checkProviderUpdates", () => {
+  it("checks OpenCode 2 against its own package instead of offering the older CLI", async () => {
+    const [entry] = await checkProviderUpdates(
+      [
+        {
+          provider: "opencode",
+          displayName: "OpenCode",
+          status: "found",
+          path: "/home/dev/.bun/bin/opencode",
+          version: "2.4.6",
+        },
+      ],
+      { platform: "linux", latest: async (pkg) => (pkg === "@opencode/cli" ? "2.5.1" : "1.19.6") },
+    );
+    expect(entry).toMatchObject({ status: "behind", latest: "2.5.1", method: "self", command: "opencode upgrade" });
+  });
+
+  it("checks every ACP CLI, sharing one registry request and keeping interactive upgrades manual", async () => {
+    const urls: string[] = [];
+    const updates = await checkProviderUpdates(
+      ACP_PROVIDERS.map(({ provider, displayName }) => ({
+        provider,
+        displayName,
+        status: "found",
+        version: "0.1.0",
+        path: `/home/dev/.bun/bin/${provider}`,
+      })),
+      {
+        platform: "linux",
+        latest: async (pkg) =>
+          [
+            "opencode-ai",
+            "@google/gemini-cli",
+            "@github/copilot",
+            "@moonshot-ai/kimi-code",
+            "@qwen-code/qwen-code",
+            "@xai-official/grok",
+          ].includes(pkg)
+            ? "2.0.0"
+            : undefined,
+        fetch: async (url) => {
+          urls.push(url);
+          return {
+            ok: true,
+            json: async () =>
+              url.includes("google-antigravity/antigravity-cli")
+                ? { tag_name: "v1.5.28" }
+                : { agents: ["goose", "devin", "mistral-vibe"].map((id) => ({ id, version: "1.0.0" })) },
+          };
+        },
+      },
+    );
+    expect(updates).toHaveLength(ACP_PROVIDERS.length);
+    expect(updates.every((entry) => entry.status === "behind")).toBe(true);
+    expect(urls.filter((url) => url.includes("cdn.agentclientprotocol.com"))).toHaveLength(1);
+    expect(updates.find((entry) => entry.provider === "antigravity")?.latest).toBe("1.5.28");
+    expect(updates.filter((entry) => !entry.canUpdate)).toMatchObject([
+      { provider: "vibe", command: "vibe --check-upgrade" },
+    ]);
+    expect(planProviderUpdate("kimi", "/home/dev/.kimi-code/bin/kimi", "linux").display).toBe("kimi upgrade");
+    expect(planProviderUpdate("grok", "/home/dev/.grok/bin/grok", "linux").display).toBe("grok update");
+  });
+
+  it("checks the Factory release but updates the standalone Droid ZLI launches", async () => {
+    const [update] = await checkProviderUpdates(
+      [{ provider: "droid", displayName: "Droid", status: "found", path: "C:\\bin\\droid.exe", version: "1.29.0" }],
+      { platform: "win32", latest: async (pkg) => (pkg === "@factory/cli" ? "1.33.0" : undefined) },
+    );
+    expect(update).toMatchObject({
+      status: "behind",
+      latest: "1.33.0",
+      command: "droid update",
+      method: "self",
+      canUpdate: true,
+    });
+  });
+
   it("marks an agent behind when a newer version is out, and leaves missing agents out", async () => {
     const updates = await checkProviderUpdates(
       [
@@ -148,7 +225,13 @@ describe("checkProviderUpdates", () => {
         { provider: "gemini", displayName: "Gemini", status: "missing", reason: "Not found" },
         { provider: "goose", displayName: "Goose", status: "found", path: "/usr/bin/goose", version: "1.2.0" },
       ],
-      { platform: "win32", latest: async () => "0.60.0" },
+      {
+        platform: "win32",
+        latest: async () => "0.60.0",
+        fetch: async () => {
+          throw new Error("offline");
+        },
+      },
     );
     expect(updates).toEqual([
       expect.objectContaining({

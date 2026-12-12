@@ -1,6 +1,7 @@
 import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
+import { ProviderDiscovery } from "@zli-v2/contracts";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -60,6 +61,32 @@ function probe(overrides: Partial<CliProbe> & Pick<CliProbe, "fileExists">): Cli
 }
 
 describe("discoverCliProviders", () => {
+  it("keeps an ACP catalog past 400 through discovery and wire validation", async () => {
+    const options = Array.from({ length: 509 }, (_, index) => ({ value: `openai/model-${index}` }));
+    const models = parseAcpModelOption({
+      configOptions: [{ id: "model", options, currentValue: options.at(-1)?.value }],
+    });
+    const [entry] = await discoverCliProviders(
+      probe({ pathEntries: ["/bin"], fileExists: () => true, readModels: async () => models }),
+      { only: "opencode" },
+    );
+    const result = ProviderDiscovery.parse(entry);
+    expect(result.status === "found" && result.models?.length).toBe(509);
+    expect(result.status === "found" && result.models?.at(-1)).toMatchObject({
+      id: "openai/model-508",
+      isDefault: true,
+    });
+  });
+
+  it("uses legacy ACP models when the model selector is empty", () => {
+    expect(
+      parseAcpModelOption({
+        configOptions: [{ id: "model", options: [] }],
+        models: { availableModels: [{ modelId: "new-model" }] },
+      }),
+    ).toMatchObject([{ id: "new-model" }]);
+  });
+
   it("skips the copilot shim VS Code puts on PATH and finds the real Copilot CLI after it", async () => {
     const shim = "/Users/kim/Microsoft VS Code/bin/copilot-shim";
     const onlyShim = await discoverCliProviders(

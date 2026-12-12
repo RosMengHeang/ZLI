@@ -152,6 +152,7 @@ import { Icon } from "../ui/Icon.js";
 import { LoadingState } from "../ui/Pane.js";
 import { TooltipLayer } from "../ui/Tooltip.js";
 
+import { useAgentUpdateChecks } from "../updates/agentUpdatesStore.js";
 import { RestartToUpdateDialog } from "../updates/RestartToUpdateDialog.js";
 import { SidebarUpdateCard } from "../updates/SidebarUpdateCard.js";
 import { UpdatePill } from "../updates/UpdatePill.js";
@@ -579,6 +580,7 @@ function WorkspaceApp() {
   );
 
   const updates = useUpdates(bridge);
+  useAgentUpdateChecks(dispatch, projection !== undefined);
   const busyAgents = busyAgentCount(sessions);
   const readyUpdate = updates.status?.state.status === "ready" ? updates.status.state : undefined;
   /** Restarts into the downloaded update, asking first when that would cut an agent off mid-turn. */
@@ -3424,7 +3426,6 @@ function WorkspaceApp() {
               updateCard={
                 <SidebarUpdateCard
                   status={updates.status}
-                  connected={projection !== undefined}
                   onRestart={restartToUpdate}
                   onOpenRelease={() => void updates.openReleasePage()}
                   onDownload={() => void updates.download()}

@@ -56,14 +56,13 @@ export type CliProbe = {
   readLogin?(provider: ListedProviderKind, command: string): Promise<AgentLogin | undefined>;
 };
 
-const VERSION_TIMEOUT_MS = 1_000;
+const VERSION_TIMEOUT_MS = 5_000;
 const MODEL_TIMEOUT_MS = 10_000;
 /** Starting a Claude Code or Codex session to ask for its models takes longer than a plain listing. */
 const SESSION_MODEL_TIMEOUT_MS = 25_000;
 /** Model lists change rarely and listing them spawns the CLI, so they outlive the 20 s discovery cache. */
 const MODEL_CACHE_MS = 10 * 60_000;
 const MODEL_FAILURE_CACHE_MS = 60_000;
-const MAX_MODELS = 400;
 const MAX_MODEL_OUTPUT_CHARS = 256_000;
 /** `opencode models --verbose` prints a JSON block per model, several hundred kilobytes for every provider. */
 const MAX_VERBOSE_MODEL_OUTPUT_CHARS = 2_000_000;
@@ -651,7 +650,8 @@ export function parseAcpModelOption(result: unknown): ProviderModelOption[] | un
       const added = models.length > before ? models[before] : undefined;
       if (added && entry.value === option.currentValue) added.isDefault = true;
     }
-  } else if (Array.isArray(record.models?.availableModels)) {
+  }
+  if (models.length === 0 && Array.isArray(record.models?.availableModels)) {
     const currentModelId = typeof record.models.currentModelId === "string" ? record.models.currentModelId : undefined;
     for (const entry of record.models.availableModels as { modelId?: unknown; name?: unknown }[]) {
       if (typeof entry?.modelId !== "string" || !LAUNCHABLE_MODEL_ID.test(entry.modelId)) continue;
@@ -925,7 +925,7 @@ export function parseAntigravityModels(output: string | undefined): ProviderMode
 
 function pushModel(models: ProviderModelOption[], id: string, label: string): void {
   const cleanLabel = label.replace(/\s+/gu, " ").trim();
-  if (models.length >= MAX_MODELS || id.length > 200 || !cleanLabel) return;
+  if (id.length > 200 || !cleanLabel) return;
   if (models.some((model) => model.id === id)) return;
   models.push({ id, label: cleanLabel.slice(0, 200) });
 }
@@ -1020,7 +1020,7 @@ async function readFoundModels(
   if (!probe.readModels) return undefined;
   try {
     const models = await probe.readModels(provider, command);
-    return models && models.length > 0 ? models.slice(0, MAX_MODELS).map((model) => ({ ...model })) : undefined;
+    return models && models.length > 0 ? models.map((model) => ({ ...model })) : undefined;
   } catch {
     return undefined;
   }

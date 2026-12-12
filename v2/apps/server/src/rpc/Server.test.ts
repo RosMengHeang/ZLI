@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { CommandId, type EnvironmentDescriptor, EnvironmentId } from "@zli-v2/contracts";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 
 import { Database } from "../db/Database.js";
@@ -232,6 +232,47 @@ describe("authenticated local RPC server", () => {
     expect(await engine.eventsAfter(0)).toEqual([]);
     expect(JSON.stringify(database.raw.prepare("SELECT * FROM commands").all())).not.toContain("hunter2");
     socket.close();
+  });
+
+  it("publishes refreshed models to other windows during update checks", async () => {
+    using _fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ agents: [] }));
+    const database = new Database({ path: ":memory:" });
+    const engine = new Engine({ database, environment });
+    const server = new RpcServer({
+      engine,
+      environment,
+      token: "test-token",
+      refreshProviders: async () => [
+        {
+          provider: "goose",
+          displayName: "Goose",
+          status: "found",
+          path: "/bin/goose",
+          models: [{ id: "new", label: "New" }],
+        },
+      ],
+    });
+    await server.start();
+    resources.push({ database, server });
+    const socket = await connected(server);
+    const other = await connected(server);
+    const refreshed = nextMessage(other);
+    socket.send(
+      JSON.stringify({
+        type: "command",
+        request: {
+          protocolVersion: 1,
+          commandId: "00000000-0000-4000-8000-000000000152",
+          command: { type: "providers.checkUpdates" },
+        },
+      }),
+    );
+    await expect(refreshed).resolves.toMatchObject({
+      type: "projection",
+      projection: { providers: [{ provider: "goose", models: [{ id: "new" }] }] },
+    });
+    socket.close();
+    other.close();
   });
 
   it("attaches Codex, Claude Code, and Cursor discovery to projection snapshots", async () => {

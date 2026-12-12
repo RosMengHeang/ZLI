@@ -90,7 +90,7 @@ export const ProviderDiscovery = z.discriminatedUnion("status", [
     status: z.literal("found"),
     path: z.string().min(1),
     version: z.string().min(1).max(80).optional(),
-    models: z.array(ProviderModelOption).max(400).optional(),
+    models: z.array(ProviderModelOption).optional(),
     /** Levels for models that list none of their own, including the agent's default model. */
     reasoningEfforts: ReasoningEfforts.optional(),
     login: AgentLogin.optional(),
