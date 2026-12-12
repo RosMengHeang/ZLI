@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -19,6 +19,7 @@ import { Engine } from "../orchestration/Engine.js";
 import { WorktreeReactor } from "../worktrees/WorktreeReactor.js";
 import { WorktreeService } from "../worktrees/WorktreeService.js";
 import { stableId } from "./stableId.js";
+import { TaskReactor } from "./TaskReactor.js";
 import { TeamReactor, teamBranch, teamResolveId, teamReviewId } from "./TeamReactor.js";
 import { parseShortstat, TeamGit } from "./teamGit.js";
 
@@ -181,7 +182,7 @@ async function setup(options: { reviewRounds?: number } = {}) {
   };
 
   /** A team with a two-task plan, Go pressed. */
-  const startTeam = async () => {
+  const startTeam = async (dependent = false) => {
     await send(engine, {
       type: "goal.create",
       goal: { goalId: "team1", buddyId: "lead", text: "Add dark mode", projectId, team: {} },
@@ -191,7 +192,7 @@ async function setup(options: { reviewRounds?: number } = {}) {
       goalId: "team1",
       plan: [
         { planTaskId: "p1", title: "Theme tokens", buddyId: "b2" },
-        { planTaskId: "p2", title: "Settings toggle", buddyId: "b3" },
+        { planTaskId: "p2", title: "Settings toggle", buddyId: "b3", ...(dependent ? { dependsOn: ["p1"] } : {}) },
       ],
     });
     const planned = await engine.projection();
@@ -209,6 +210,56 @@ async function setup(options: { reviewRounds?: number } = {}) {
 }
 
 describe("TeamReactor", () => {
+  it("resumes a blocked plan after a scheduler restart and imports only the submitted commit", async () => {
+    const { engine, repo, settle, startTeam } = await setup();
+    await startTeam(true);
+    const start = () =>
+      new TaskReactor(engine, {
+        git: new TeamGit(new GitProcess()),
+        providers: async () => [
+          { provider: "codex", displayName: "Codex", status: "found", path: "codex", models: [] },
+        ],
+      });
+    const first = start();
+    cleanup.push(() => first.stop());
+    const before = await settle((state) => !!state.tasks?.find((task) => task.taskId === "p1")?.threadId);
+    const one = before.tasks?.find((task) => task.taskId === "p1");
+    expect(one?.threadId).toBeTruthy();
+    expect(before.tasks?.find((task) => task.taskId === "p2")?.status).toBe("queued");
+    const folder = before.worktrees.find((entry) => entry.worktreeId === one?.worktreeId)?.path as string;
+    await writeFile(join(folder, "theme.css"), "submitted\n");
+    await first.waitForIdle();
+    first.stop();
+    const commit = await new TeamGit(new GitProcess()).checkpoint(folder, one?.branch as string, "Submit theme");
+    await writeFile(join(folder, "theme.css"), "later edits\n");
+    await send(engine, { type: "task.status", taskId: "p1", status: "working" });
+    const receipt = await send(engine, {
+      type: "task.result",
+      taskId: "p1",
+      result: {
+        summary: "Theme ready",
+        commit,
+        files: 1,
+        insertions: 1,
+        deletions: 0,
+        screenshots: [],
+        durationMs: 10,
+        overlaps: [],
+      },
+    });
+    expect(receipt.status).toBe("accepted");
+    const restarted = start();
+    cleanup.push(() => restarted.stop());
+    const after = await settle((state) => !!state.tasks?.find((task) => task.taskId === "p2")?.threadId);
+    const two = after.tasks?.find((task) => task.taskId === "p2");
+    expect(two?.threadId).toBeTruthy();
+    const child = after.worktrees.find((entry) => entry.worktreeId === two?.worktreeId)?.path as string;
+    expect((await readFile(join(child, "theme.css"), "utf8")).trim()).toBe("submitted");
+    expect(await readFile(join(folder, "theme.css"), "utf8")).toBe("later edits\n");
+    expect((await git("git", ["status", "--porcelain"], { cwd: repo })).stdout).toBe("");
+    expect(after.worktrees).toHaveLength(3);
+  }, 30000);
+
   it("merges every approved task into one team branch and measures it", async () => {
     const { engine, repo, settle, work, startTeam } = await setup();
     await startTeam();
@@ -229,7 +280,7 @@ describe("TeamReactor", () => {
     expect(team?.phase).toBe("summing_up");
     expect(team?.combine).toMatchObject({ branch: teamBranch({ goalId: "team1", text: "Add dark mode" }) });
     expect(team?.combine?.merged).toEqual(["p1", "p2"]);
-    expect(team?.combine?.diff).toEqual({ files: 2, insertions: 2, deletions: 0 });
+    expect(team?.combine?.diff).toEqual({ files: 2, insertions: 2, deletions: 0, checked: true });
     // What each job left uncommitted was committed on its branch before the merge.
     const { stdout } = await git("git", ["log", "--format=%s", team?.combine?.branch ?? ""], { cwd: repo });
     expect(stdout).toContain("Merge task: Theme tokens");

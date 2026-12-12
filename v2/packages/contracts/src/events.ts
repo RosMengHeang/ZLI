@@ -54,6 +54,7 @@ export const RuntimeEvent = z.discriminatedUnion("type", [
     worktree: WorktreeProjection,
     workspaceRoot: z.string().min(1),
     baseRef: z.string().min(1).optional(),
+    snapshotOf: WorktreeId.optional(),
     checkoutExistingBranch: z.boolean().optional(),
     fromRemote: z.boolean().optional(),
   }),

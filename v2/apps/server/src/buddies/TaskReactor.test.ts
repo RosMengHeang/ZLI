@@ -120,6 +120,70 @@ async function setup(options: Partial<TaskReactorOptions> = {}) {
 }
 
 describe("TaskReactor", () => {
+  it("rejects cycles and holds dependent jobs on failure while independent tasks run", async () => {
+    const { engine, projectId, settle } = await setup();
+    await send(engine, {
+      type: "goal.create",
+      goal: { goalId: "g", buddyId: "b1", projectId, text: "Build", team: { autoStart: true } },
+    });
+    const plan = [
+      { planTaskId: "a", title: "API", buddyId: "b2" },
+      { planTaskId: "b", title: "Client", buddyId: "b1", dependsOn: ["a"] },
+      { planTaskId: "c", title: "Docs", buddyId: "b2" },
+    ];
+    const invalid = await send(engine, {
+      type: "goal.plan.submit",
+      goalId: "g",
+      plan: [{ planTaskId: "a", title: "API", dependsOn: ["b"] }, ...plan.slice(1)],
+    });
+    expect(invalid.status).toBe("rejected");
+    expect((await send(engine, { type: "goal.plan.submit", goalId: "g", plan })).status).toBe("accepted");
+    const initial = await settle();
+    expect(initial.tasks?.map((task) => task.status)).toEqual(["preparing", "queued", "preparing"]);
+    await send(engine, { type: "task.status", taskId: "a", status: "failed" });
+    expect((await settle()).tasks?.map((task) => task.status)).toEqual(["failed", "queued", "preparing"]);
+    expect((await send(engine, { type: "goal.task.drop", goalId: "g", taskId: "a" })).status).toBe("rejected");
+    await send(engine, { type: "task.retry", taskId: "a" });
+    expect((await settle()).tasks?.map((task) => task.status)).toEqual(["preparing", "queued", "preparing"]);
+  });
+
+  it("pauses the next task at the team budget and releases it when the budget increases", async () => {
+    const { engine, projectId, settle, runtime } = await setup();
+    const budget = (budgetUsd: number) =>
+      send(engine, { type: "buddies.team", team: { autoStart: true, reviewRounds: 0, maxParallel: 1, budgetUsd } });
+    await budget(1);
+    await send(engine, {
+      type: "goal.create",
+      goal: { goalId: "g", buddyId: "b1", projectId, text: "Build", team: {} },
+    });
+    await send(engine, {
+      type: "goal.plan.submit",
+      goalId: "g",
+      plan: [
+        { planTaskId: "a", title: "API", buddyId: "b2" },
+        { planTaskId: "b", title: "Client", buddyId: "b1" },
+      ],
+    });
+    await runtime();
+    await send(engine, {
+      type: "task.result",
+      taskId: "a",
+      result: {
+        summary: "API done",
+        files: 1,
+        insertions: 1,
+        deletions: 0,
+        costUsd: 1,
+        screenshots: [],
+        durationMs: 10,
+        overlaps: [],
+      },
+    });
+    expect((await settle()).tasks?.map((task) => task.status)).toEqual(["ready", "queued"]);
+    await budget(5);
+    expect((await settle()).tasks?.map((task) => task.status)).toEqual(["ready", "preparing"]);
+  });
+
   it("runs a job from assignment to a result card", async () => {
     const { engine, projectId, runtime } = await setup();
     await send(engine, {
@@ -150,6 +214,45 @@ describe("TaskReactor", () => {
     expect(state.buddies?.find((buddy) => buddy.buddyId === "b1")?.lastLine?.text).toMatch(
       /^Done: Made the test wait/u,
     );
+  });
+
+  it("starts a job from a buddy chat at home without copying the home's files into the project", async () => {
+    const { engine, projectId, runtime } = await setup();
+    const home = mkdtempSync(join(tmpdir(), "zli-buddy-home-"));
+    cleanup.push(() => rmSync(home, { recursive: true, force: true }));
+    const registered = await send(engine, { type: "project.register", path: home } as RuntimeCommand);
+    const homeTree = stableId("builder-home");
+    await send(engine, {
+      type: "worktree.import",
+      worktreeId: homeTree,
+      projectId: registered.result?.projectId,
+      path: home,
+      branch: "HEAD",
+    } as RuntimeCommand);
+    const threadId = stableId("builder-chat");
+    await send(engine, {
+      type: "thread.start",
+      threadId,
+      worktreeId: homeTree,
+      provider: "claude-code",
+      cwd: home,
+      shareWorktree: true,
+    } as RuntimeCommand);
+    await send(engine, {
+      type: "task.assign",
+      task: {
+        taskId: "t1",
+        buddyId: "b1",
+        projectId,
+        kind: "job",
+        goal: "Add a login page",
+        origin: { kind: "buddy", threadId },
+      },
+    } as RuntimeCommand);
+    const state = await runtime();
+    expect(state.tasks?.find((task) => task.taskId === "t1")?.status).toBe("working");
+    const [requested] = await engine.eventsOfTypes(["worktree.create.requested"]);
+    expect(requested?.event).not.toHaveProperty("snapshotOf");
   });
 
   it("hands finished work to the reviewer named in a rule", async () => {
@@ -240,9 +343,11 @@ describe("TaskReactor", () => {
       type: "task.assign",
       task: { taskId: "p2", buddyId: "b1", projectId, kind: "job", goal: "Job p2", origin: { kind: "chat" } },
     });
-    const state = await settle();
+    await settle();
+    const state = await runtime();
     const review = state.tasks?.find((task) => task.parentTaskId === "p1");
-    expect(review?.worktreeId).toBe(stableId("checkout"));
+    expect(review?.worktreeId).toBe(stableId(`buddy-worktree:${review?.taskId}`));
+    expect(state.threads.find((thread) => thread.threadId === review?.threadId)?.permissionMode).toBe("read-only");
     expect(["preparing", "working", "needs_you"]).toContain(review?.status);
     expect(state.tasks?.find((task) => task.taskId === "p2")?.status).toBe("queued");
   });

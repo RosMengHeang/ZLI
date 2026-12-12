@@ -181,9 +181,13 @@ test("lets agents list, start, read, and message each other with the zli command
     const helperRow = page.locator(".sub-agent-list .session-row").first();
     await expect(helperRow).toBeVisible({ timeout: 20_000 });
     await helperRow.click();
-    const task = page.locator(".chat-message-peer").filter({ hasText: "Write the changelog" }).first();
-    await expect(task).toBeVisible();
-    await expect(task.locator(".chat-message-label")).toHaveText("Codex · started this agent");
+    const task = page.locator(".agent-handoff", { hasText: "Write the changelog" });
+    await expect(task.locator(".agent-handoff-sender")).toHaveText("Codex");
+    await expect(task.locator(".agent-handoff-role")).toHaveText("Parent");
+    const toggle = task.getByRole("button", { name: /Write the changelog/u });
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await toggle.click();
+    await expect(task.locator(".agent-handoff-body")).toHaveText("Write the changelog");
 
     await expect
       .poll(async () => (await zli(["read", helper.agent.id, "--cwd", firstPath])).stdout, { timeout: 20_000 })
@@ -193,9 +197,10 @@ test("lets agents list, start, read, and message each other with the zli command
     expect(sent.stderr).toBe("");
     // Back on the starter, the helper's message is in its chat, as the sub-agent's.
     await page.locator(".session-entry:has(> .sub-agent-list) > .session-row").first().click();
-    const report = page.locator(".chat-message-peer").filter({ hasText: "The changelog is done." }).first();
-    await expect(report).toBeVisible();
-    await expect(report.locator(".chat-message-label")).toHaveText("Codex · sub-agent");
+    const report = page.locator(".agent-handoff", { hasText: "The changelog is done." });
+    await expect(report.locator(".agent-handoff-sender")).toHaveText("Codex");
+    await expect(report.locator(".agent-handoff-role")).toHaveText("Sub-agent");
+    await expect(report.locator(".agent-handoff-branch")).toHaveText("docs/changelog");
     await expect(page.locator(".chat-message-user").filter({ hasText: "The changelog is done." })).toHaveCount(0);
 
     const settings = await openAgentMessages(page);

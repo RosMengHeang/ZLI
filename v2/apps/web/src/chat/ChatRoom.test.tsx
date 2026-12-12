@@ -131,23 +131,6 @@ async function type(container: HTMLElement, text: string) {
   });
 }
 
-const chipLabels = () =>
-  [...document.querySelectorAll<HTMLElement>(".composer-chip-label")].map((chip) => chip.textContent);
-
-/** Opens "Ask an agent" from the message box's + menu. */
-async function openAskMenu(container: HTMLElement) {
-  await act(async () => button(container, "Add")?.click());
-  const ask = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((node) =>
-    node.textContent?.includes("Ask an agent"),
-  );
-  await act(async () => ask?.click());
-}
-
-const menuChoice = (label: string) =>
-  [...document.querySelectorAll<HTMLElement>('[role="menuitem"], [role="menuitemcheckbox"]')].find((node) =>
-    node.textContent?.includes(label),
-  );
-
 afterEach(() => {
   document.body.replaceChildren();
   updateAppSettings(() => structuredClone(DEFAULT_SETTINGS));
@@ -161,13 +144,13 @@ describe("ChatView with more than one agent", () => {
     { messageId: "m4", threadId: guestId, turnId: "t2", role: "assistant", text: "Found 2 bugs in login.ts." },
   ] as RuntimeProjection["messages"];
 
-  it("shows a brought-in agent's replies in the chat, in order, under its name", async () => {
+  it("shows replies in order under each speaker and keeps the bottom bar free of room chips", async () => {
     const { container } = await render(projectionWith({ threads: [host, guest], messages: roomMessages }));
     const text = container.textContent ?? "";
     expect(text.indexOf("Added login.ts.")).toBeLessThan(text.indexOf("Found 2 bugs"));
     const speakers = [...container.querySelectorAll(".room-speaker-name")].map((node) => node.textContent);
     expect(speakers).toEqual(["Claude Code", "Owl"]);
-    expect(container.querySelector('[aria-label="Who is in this chat"]')?.textContent).toContain("Owl");
+    expect(container.querySelector(".composer-below .room-bar")).toBeNull();
   });
 
   it("sends a plain message to the chat's agent with what the guest said, and @Owl to the guest", async () => {
@@ -186,30 +169,10 @@ describe("ChatView with more than one agent", () => {
     expect(toGuest.text).toBe("@Owl check again");
   });
 
-  it("brings a buddy in from the + menu, on its own agent", async () => {
-    const onBringIn = vi.fn(async () => ({ threadId: guestId }));
-    const { container } = await render(projectionWith({ buddies: [reviewer] }), { onBringIn });
-    await openAskMenu(container);
-    const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
-      (node) => node.textContent === "Reviewer",
-    );
-    await act(async () => item?.click());
-    expect(onBringIn).toHaveBeenCalledWith({
-      provider: "codex",
-      name: "Reviewer",
-      mode: "ask",
-      permissionMode: "read-only",
-    });
-    // The newcomer goes in as a chip the person can remove, not as loose text.
-    expect(chipLabels()).toEqual(["Reviewer"]);
-    expect(container.querySelector("textarea")?.value).toBe("");
-  });
-
   it("gives a buddy in the chat its instructions and what it remembers", async () => {
     const joined = { ...guest, name: "Reviewer" } as ThreadProjection;
     const { container, dispatched } = await render(
       projectionWith({ threads: [host, joined], buddies: [reviewer], messages: roomMessages?.slice(0, 2) }),
-      { onBringIn: vi.fn(async () => ({ threadId: guestId })) },
     );
     await type(container, "@Reviewer what do you think?");
     await act(async () => button(container, "Send")?.click());
@@ -220,221 +183,53 @@ describe("ChatView with more than one agent", () => {
     expect(sent.context).toContain("- Prefers small PRs.");
   });
 
-  it("brings any installed agent in from the + menu, named after the buddy it wears", async () => {
-    const onBringIn = vi.fn(async () => ({ threadId: guestId }));
-    const { container } = await render(projectionWith(), { onBringIn });
-    // Ask an agent sits in the message box's + menu while the agent is alone in the chat.
-    await openAskMenu(container);
-    const item = [...document.querySelectorAll('[role="menuitem"]')].find((node) =>
-      node.textContent?.includes("Codex"),
+  it("does not offer Ask an agent in the + menu", async () => {
+    const { container } = await render(projectionWith(), { onBringIn: vi.fn(async () => ({ threadId: guestId })) });
+    await act(async () => button(container, "Add")?.click());
+    const ask = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((node) =>
+      node.textContent?.includes("Ask an agent"),
     );
-    await act(async () => (item as HTMLElement | undefined)?.click());
-    // The guest takes a color nobody in the chat wears yet, and is named after it.
-    const [request] = onBringIn.mock.calls[0] as unknown as [{ provider: string; name: string }];
-    expect(request.provider).toBe("codex");
-    expect([
-      "Sky",
-      "Indigo",
-      "Orchid",
-      "Rose",
-      "Tomato",
-      "Tangerine",
-      "Butter",
-      "Lime",
-      "Jade",
-      "Clay",
-      "Paper",
-      "Slate",
-    ]).toContain(request.name);
-    expect(chipLabels()).toEqual([request.name]);
+    expect(ask).toBeUndefined();
   });
-});
 
-describe("Ask and Work", () => {
-  const copyId = "00000000-0000-4000-8000-000000000012";
-  const worker = { ...guest, worktreeId: copyId, permissionMode: "full-access" } as ThreadProjection;
-  const asker = { ...guest, permissionMode: "read-only" } as ThreadProjection;
-  const withCopy = (overrides: Partial<RuntimeProjection> = {}) =>
-    projectionWith({
-      threads: [host, worker],
-      worktrees: [
-        { worktreeId, projectId, path: "C:/repo", branch: "main", status: "ready" },
-        { worktreeId: copyId, projectId, path: "C:/repo-worktrees/main-owl", branch: "main-owl", status: "ready" },
-      ] as RuntimeProjection["worktrees"],
-      ...overrides,
-    });
-  const review = {
-    worktreeId: copyId,
-    baseRef: "main",
-    branch: "main-owl",
-    state: "changes",
-    files: [
-      {
-        path: "src/login.ts",
-        kind: "modified",
-        staged: false,
-        unstaged: true,
-        additions: 12,
-        deletions: 3,
-        binary: false,
-      },
-    ],
-    conflictFiles: [],
-    updatedAt: "2026-11-20T10:00:00.000Z",
-  } as unknown as NonNullable<RuntimeProjection["reviews"]>[number];
-  const commandsOf = (dispatched: Array<{ command: Record<string, unknown> }>) =>
-    dispatched.map((entry) => entry.command);
-
-  it("asks by default, and picking Work brings the agent in to work on a copy", async () => {
-    const onBringIn = vi.fn(async () => ({ threadId: guestId }));
-    const { container } = await render(projectionWith(), { onBringIn });
-    await openAskMenu(container);
-    expect(menuChoice("Ask, read only")?.getAttribute("aria-checked")).toBe("true");
-    expect(menuChoice("Work on a copy")?.getAttribute("aria-checked")).toBe("false");
-    await act(async () => menuChoice("Work on a copy")?.click());
-    // The menu stays open with the same agents, now set to work.
-    expect(menuChoice("Work on a copy")?.getAttribute("aria-checked")).toBe("true");
-    const codex = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((node) =>
-      node.textContent?.includes("Codex"),
+  it("renders spawned sub-agents in the inline chat card and composer tray, not in the bottom bar", async () => {
+    const helper1 = {
+      threadId: "00000000-0000-4000-8000-000000000501",
+      worktreeId,
+      provider: "codex",
+      status: "working",
+      capabilities: {},
+      name: "auth-audit",
+      startedBy: hostId,
+    } as ThreadProjection;
+    const helper2 = {
+      threadId: "00000000-0000-4000-8000-000000000502",
+      worktreeId,
+      provider: "claude-code",
+      status: "idle",
+      capabilities: {},
+      name: "db-check",
+      startedBy: hostId,
+    } as ThreadProjection;
+    const { container } = await render(projectionWith({ threads: [host, helper1, helper2] }));
+    expect(container.querySelector(".sub-agents-card")?.textContent).toContain("auth-audit");
+    expect(container.querySelector(".sub-agents-card")?.textContent).toContain("db-check");
+    expect(container.querySelector(".composer-tray .sub-agents-tray")?.textContent).toContain(
+      "1 of 2 sub-agents working",
     );
-    expect(codex?.getAttribute("title")).toMatch(/Works on main-[a-z]+, on Codex/u);
-    await act(async () => codex?.click());
-    const [request] = onBringIn.mock.calls[0] as unknown as [{ provider: string; mode: string }];
-    expect(request).toMatchObject({ provider: "codex", mode: "work" });
+    expect(container.querySelector(".composer-below .room-bar")).toBeNull();
   });
 
-  it("offers only Ask in a folder without Git", async () => {
-    const { container } = await render(
-      projectionWith({
-        projects: [{ projectId, path: "C:/repo", name: "repo", git: false }] as RuntimeProjection["projects"],
-      }),
-      { onBringIn: vi.fn(async () => ({ threadId: guestId })) },
-    );
-    await openAskMenu(container);
-    expect(menuChoice("Ask, read only")).toBeDefined();
-    expect(menuChoice("Work on a copy")).toBeUndefined();
-  });
-
-  it("badges each guest with how it joined", async () => {
-    const { container } = await render(withCopy());
-    expect(container.querySelector(".room-person-mode")?.textContent).toBe("Work");
-    document.body.replaceChildren();
-    const asked = await render(projectionWith({ threads: [host, asker] }));
-    expect(asked.container.querySelector(".room-person-mode")?.textContent).toBe("Ask");
-  });
-
-  it("tells an Ask guest it is read-only, and a Work guest that it works on a copy", async () => {
-    const asked = await render(projectionWith({ threads: [host, asker] }));
-    await type(asked.container, "@Owl look at login.ts");
-    await act(async () => button(asked.container, "Send")?.click());
-    const toAsker = asked.dispatched.at(-1)?.command as { context?: string } | undefined;
-    expect(toAsker?.context).toContain("your access is read-only");
-    document.body.replaceChildren();
-
-    const working = await render(withCopy());
-    await type(working.container, "@Owl fix login.ts");
-    await act(async () => button(working.container, "Send")?.click());
-    const sent = working.dispatched.filter((entry) => entry.command.type === "thread.queue").at(-1)?.command as {
-      threadId: string;
-      context?: string;
-    };
-    expect(sent.threadId).toBe(guestId);
-    expect(sent.context).toContain("You work on a copy: your own worktree on branch main-owl, made from main.");
-  });
-
-  it("shows a Work guest's changes in a card, and merges them into the chat's branch", async () => {
-    const { container, dispatched } = await render(withCopy({ reviews: [review] }));
-    expect(commandsOf(dispatched)).toContainEqual({ type: "review.refresh", worktreeId: copyId, baseRef: "main" });
-    const card = container.querySelector<HTMLElement>(`[aria-label="Owl's copy"]`) as HTMLElement;
-    expect(card.textContent).toContain("main-owl");
-    expect(card.textContent).toContain("src/login.ts");
-    await act(async () => button(card, "src/login.ts+12−3")?.click());
-    expect(commandsOf(dispatched)).toContainEqual({ type: "review.diff", worktreeId: copyId, path: "src/login.ts" });
-    await act(async () => button(card, "Merge into my branch")?.click());
-    expect(commandsOf(dispatched)).toContainEqual({
-      type: "review.merge",
-      worktreeId: copyId,
-      targetRef: "main",
-      commitMessage: "Work from Owl",
-    });
-  });
-
-  it("discards a Work guest's copy after asking", async () => {
-    const onDiscardGuest = vi.fn(async () => undefined);
-    const { container } = await render(withCopy({ reviews: [review] }), { onDiscardGuest });
-    const card = container.querySelector<HTMLElement>(`[aria-label="Owl's copy"]`) as HTMLElement;
-    await act(async () => button(card, "Discard")?.click());
-    expect(card.textContent).toContain("Discard Owl's copy and its branch?");
-    expect(onDiscardGuest).not.toHaveBeenCalled();
-    await act(async () => button(card, "Discard")?.click());
-    expect(onDiscardGuest).toHaveBeenCalledWith(guestId);
-  });
-
-  it("puts a removable chip in the message box from Message Owl on the chip", async () => {
-    const { container } = await render(projectionWith({ threads: [host, guest] }));
-    await act(async () => button(container, "Agents in this chat: Owl")?.click());
-    const message = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
-      (node) => node.textContent === "Message Owl",
-    );
-    await act(async () => message?.click());
-    expect(chipLabels()).toEqual(["Owl"]);
-    expect(container.querySelector("textarea")?.value).toBe("");
-    await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Remove Owl"]')?.click());
-    expect(chipLabels()).toEqual([]);
-  });
-
-  it("removes a brought-in agent from the chat after asking", async () => {
-    const onRemoveGuest = vi.fn(async () => undefined);
-    const { container } = await render(projectionWith({ threads: [host, guest] }), { onRemoveGuest });
-    await act(async () => button(container, "Agents in this chat: Owl")?.click());
-    await act(async () => menuChoice("Remove Owl from chat")?.click());
-    expect(document.body.textContent).toContain("Remove Owl from this chat?");
-    expect(onRemoveGuest).not.toHaveBeenCalled();
-    const confirm = [...document.querySelectorAll<HTMLButtonElement>(".dialog-footer button")].find(
-      (node) => node.textContent?.trim() === "Remove",
-    );
-    await act(async () => confirm?.click());
-    expect(onRemoveGuest).toHaveBeenCalledWith(guestId);
-  });
-
-  it("keeps every brought-in agent behind one button, each under its own name in the menu", async () => {
-    const fox = { ...guest, threadId: "00000000-0000-4000-8000-000000000405", name: "Fox" } as ThreadProjection;
-    const { container } = await render(projectionWith({ threads: [host, guest, fox] }));
-    const room = container.querySelector('[aria-label="Who is in this chat"]') as HTMLElement;
-    expect(room.querySelectorAll("button[aria-haspopup='menu']").length).toBe(1);
-    expect(room.querySelector(".room-members-count")?.textContent).toBe("2");
-    await act(async () => button(container, "Agents in this chat: Owl, Fox")?.click());
-    const headings = [...document.querySelectorAll(".picker-group-label")].map((node) => node.textContent);
-    expect(headings).toEqual(["Owl · Codex", "Fox · Codex"]);
-    expect(menuChoice("Message Fox")).toBeDefined();
-  });
-
-  const helper = {
-    threadId: "00000000-0000-4000-8000-000000000406",
-    worktreeId,
-    provider: "codex",
-    status: "idle",
-    capabilities: {},
-    name: "neon4",
-    startedBy: hostId,
-  } as ThreadProjection;
-
-  it("keeps a sub-agent apart from the agents brought in, with no Bring in of its own", async () => {
-    const { container } = await render(projectionWith({ threads: [host, helper] }), {
-      onBringIn: vi.fn(),
-      onRemoveGuest: vi.fn(async () => undefined),
-    });
-    const room = container.querySelector('[aria-label="Who is in this chat"]') as HTMLElement;
-    expect(button(container, "Sub-agents: neon4")?.textContent).toContain("Sub-agent");
-    expect(button(container, "Ask an agent")).toBeUndefined();
-    expect(room.querySelector(".room-members.is-helpers")).not.toBeNull();
-    await act(async () => button(container, "Sub-agents: neon4")?.click());
-    const headings = [...document.querySelectorAll(".picker-group-label")].map((node) => node.textContent);
-    expect(headings).toEqual(["neon4 · sub-agent of Claude Code · Codex"]);
-    expect(menuChoice("Remove neon4 from chat")).toBeDefined();
-  });
-
-  it("shows a sub-agent's report as its message, not the person's, without ZLI's heading", async () => {
+  it("shows a sub-agent's report as a collapsible handoff row, not the person's bubble, without ZLI's heading", async () => {
+    const helper = {
+      threadId: "00000000-0000-4000-8000-000000000406",
+      worktreeId,
+      provider: "codex",
+      status: "idle",
+      capabilities: {},
+      name: "neon4",
+      startedBy: hostId,
+    } as ThreadProjection;
     const { container } = await render(
       projectionWith({
         threads: [host, helper],
@@ -451,31 +246,12 @@ describe("Ask and Work", () => {
         ],
       }),
     );
-    const peer = container.querySelector(".chat-message-peer");
-    expect(peer?.querySelector(".chat-message-label")?.textContent).toBe("neon4 · sub-agent");
-    expect(peer?.querySelector(".chat-peer-body")?.textContent).toBe("Docs are done.");
+    const handoff = container.querySelector(".agent-handoff");
+    expect(handoff?.querySelector(".agent-handoff-sender")?.textContent).toBe("neon4");
+    expect(handoff?.querySelector(".agent-handoff-role")?.textContent).toBe("Sub-agent");
+    expect(handoff?.querySelector(".agent-handoff-preview")?.textContent).toBe("Docs are done.");
     expect([...container.querySelectorAll(".chat-message-user")].map((node) => node.textContent)).not.toContain(
       "Docs are done.",
     );
-  });
-
-  it("lists agents in other chats of the project under @, and sends to them in their own chat", async () => {
-    const other = {
-      threadId: "00000000-0000-4000-8000-000000000403",
-      worktreeId,
-      provider: "codex",
-      status: "idle",
-      capabilities: {},
-      name: "Fox",
-    } as ThreadProjection;
-    const { container, dispatched } = await render(projectionWith({ threads: [host, other] }));
-    await type(container, "@Fox can you check the login flow?");
-    await act(async () => button(container, "Send")?.click());
-    expect(dispatched.at(-1)?.command).toMatchObject({
-      type: "thread.a2a",
-      sourceThreadId: hostId,
-      targetThreadId: other.threadId,
-      text: "can you check the login flow?",
-    });
   });
 });

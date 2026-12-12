@@ -461,6 +461,7 @@ export async function startRuntime(options: {
     return used;
   };
   const taskReactor = new TaskReactor(engine, {
+    git: new TeamGit(new GitProcess()),
     homes: buddyHomes,
     providers: () => providerService.discoverProviders(),
     usage: providerUsage,

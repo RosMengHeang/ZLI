@@ -395,7 +395,21 @@ export const TaskReview = z.object({
 });
 export type TaskReview = z.infer<typeof TaskReview>;
 
+const TaskEvidence = z.object({
+  checks: z
+    .array(z.object({ command: z.string().trim().min(1).max(500), passed: z.boolean() }))
+    .max(20)
+    .optional(),
+  remaining: z.string().trim().max(1000).optional(),
+});
+
 export const TaskResult = z.object({
+  ...TaskEvidence.shape,
+  commit: z
+    .string()
+    .regex(/^[a-f0-9]{40,64}$/u)
+    .optional(),
+  paths: z.array(z.string().max(4000)).max(100).optional(),
   summary: z.string().min(1).max(2_000),
   files: z.number().int().nonnegative(),
   insertions: z.number().int().nonnegative(),
@@ -443,7 +457,11 @@ export const TaskProjection = z.object({
   reviews: z.array(TaskReview).max(10),
   /** The buddy called task_done with this. */
   finished: z
-    .object({ summary: z.string().min(1).max(2_000), screenshots: z.array(z.string().max(4_000)).max(8) })
+    .object({
+      ...TaskEvidence.shape,
+      summary: z.string().min(1).max(2_000),
+      screenshots: z.array(z.string().max(4_000)).max(8),
+    })
     .optional(),
   result: TaskResult.optional(),
   /** The job ended idle without task_done once and got a nudge. */
@@ -489,6 +507,7 @@ export const MAX_TEAM_TASKS = 12;
 
 /** One task of a team's plan: what to do, who does it, and the job made from it once the plan goes. */
 export const TeamPlanTask = z.object({
+  dependsOn: z.array(Id).max(MAX_TEAM_TASKS).optional(),
   planTaskId: Id,
   title: z.string().trim().min(1, "Say what the task is.").max(200),
   /** Left out: the lead's pick when the plan goes. */
@@ -510,6 +529,7 @@ export const TeamPhase = z.enum(["planning", "plan_ready", "working", "combining
 export type TeamPhase = z.infer<typeof TeamPhase>;
 
 export const TeamDiff = z.object({
+  checked: z.literal(true).optional(),
   files: z.number().int().nonnegative(),
   insertions: z.number().int().nonnegative(),
   deletions: z.number().int().nonnegative(),
@@ -549,6 +569,10 @@ export const TeamState = z.object({
 export type TeamState = z.infer<typeof TeamState>;
 
 export const TeamDefaults = z.object({
+  mode: z.enum(["solo", "auto", "team"]).optional(),
+  maxDepth: z.number().int().min(1).max(5).optional(),
+  retries: z.number().int().min(0).max(3).optional(),
+  budgetUsd: z.number().positive().max(100000).optional(),
   /** Start the plan at once, or let the person check it first. */
   autoStart: z.boolean(),
   /** Team jobs running at the same time, per team. */
@@ -556,7 +580,7 @@ export const TeamDefaults = z.object({
   reviewRounds: z.number().int().min(0).max(5),
 });
 export type TeamDefaults = z.infer<typeof TeamDefaults>;
-export const DEFAULT_TEAM_DEFAULTS: TeamDefaults = { autoStart: false, maxParallel: 3, reviewRounds: 1 };
+export const DEFAULT_TEAM_DEFAULTS: TeamDefaults = { autoStart: false, maxParallel: 4, reviewRounds: 1 };
 
 export const MAX_GROUPS = 24;
 export const MAX_GROUP_NOTES = 2_000;
@@ -628,6 +652,7 @@ export const MAX_GOALS_KEPT = 100;
  * each time all of those jobs have ended, until it says the goal is done.
  */
 export const GoalProjection = z.object({
+  sourceThreadId: Id.optional(),
   goalId: Id,
   /** The buddy that plans the goal and hands out its jobs. */
   buddyId: Id,
@@ -824,6 +849,7 @@ const NewTask = z.object({
 const NewRoutine = RoutineProjection.omit({ failuresInRow: true, seen: true, lastRunAt: true, createdAt: true });
 
 const NewGoal = z.object({
+  sourceThreadId: Id.optional(),
   goalId: Id,
   buddyId: Id,
   text: z.string().trim().min(1, "Say what the goal is.").max(MAX_GOAL),
@@ -956,6 +982,7 @@ export const BuddyCommand = z.discriminatedUnion("type", [
   }),
   z.object({
     type: z.literal("task.finish"),
+    ...TaskEvidence.shape,
     taskId: Id,
     summary: z.string().trim().min(1).max(2_000),
     screenshots: z.array(z.string().min(1).max(4_000)).max(8).optional(),
@@ -1128,6 +1155,7 @@ export const BuddyEvent = z.discriminatedUnion("type", [
   }),
   z.object({
     type: z.literal("task.finished"),
+    ...TaskEvidence.shape,
     taskId: Id,
     summary: z.string().min(1).max(2_000),
     screenshots: z.array(z.string().min(1).max(4_000)).max(8),
@@ -1739,7 +1767,12 @@ export function applyBuddyEvent(state: BuddyState, event: BuddyEvent, at: string
     case "task.finished":
       updateTask(event.taskId, (task) => ({
         ...task,
-        finished: { summary: event.summary, screenshots: event.screenshots },
+        finished: {
+          summary: event.summary,
+          screenshots: event.screenshots,
+          ...(event.checks ? { checks: event.checks } : {}),
+          ...(event.remaining ? { remaining: event.remaining } : {}),
+        },
       }));
       break;
     case "task.result.recorded":

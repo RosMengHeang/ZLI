@@ -15,6 +15,23 @@ export function roomGuests(chainIds: ReadonlySet<string>, threads: readonly Thre
   return threads.filter((thread) => thread.joins !== undefined && chainIds.has(thread.joins));
 }
 
+export function descendantHelpers(
+  direct: readonly RoomHelper[],
+  threads: readonly ThreadProjection[],
+  terminals: readonly TerminalProjection[],
+) {
+  const all = [...direct];
+  const seen = new Set(all.map((entry) => entry.id));
+  let level = seen;
+  while (level.size) {
+    const next = roomHelpers(level, threads, terminals).filter((entry) => !seen.has(entry.id));
+    level = new Set(next.map((entry) => entry.id));
+    for (const id of level) seen.add(id);
+    all.push(...next);
+  }
+  return all;
+}
+
 export function roomHelpers(
   memberIds: ReadonlySet<string>,
   threads: readonly ThreadProjection[],

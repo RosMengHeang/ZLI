@@ -12,6 +12,7 @@ import {
   type RuntimeEventEnvelope,
   type RuntimeProjection,
   type TaskProjection,
+  type TeamDiff,
   type TeamState,
   teamReviewer,
   teamTaskState,
@@ -329,7 +330,16 @@ export class TeamReactor {
       const base =
         goal.team.baseRef ??
         state.worktrees.find((entry) => entry.projectId === goal.projectId && entry.kind === "checkout")?.branch;
-      const diff = await this.options.git.diff(worktree.path, base);
+      let diff: TeamDiff;
+      try {
+        diff = await this.options.git.diff(worktree.path, base);
+      } catch {
+        await this.needs(
+          goal,
+          `Git could not validate ${combine.branch}. Check the base branch and run git diff --check against it before continuing`,
+        );
+        return;
+      }
       await this.dispatch(
         { type: "goal.combine.done", goalId: goal.goalId, diff },
         `team:${goal.goalId}:combined:${goal.resumes}`,
@@ -385,6 +395,7 @@ export class TeamReactor {
   private async mergeBranch(state: RuntimeProjection, task: TaskProjection, teamWorktree: string, message: string) {
     const team = state.worktrees.find((entry) => entry.worktreeId === teamWorktree);
     if (!team) return { kind: "failed", message: "The team branch's worktree is gone" } as const;
+    if (task.result?.commit) return this.options.git.merge(team.path, task.result.commit, message);
     const own = state.worktrees.find((entry) => entry.worktreeId === task.worktreeId);
     if (own && own.worktreeId !== teamWorktree && own.kind !== "checkout")
       try {
