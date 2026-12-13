@@ -35,7 +35,7 @@ export const MANAGED_REMOTE_LAUNCHER = "~/.zli/bin/zli-remote";
 
 export const DEFAULT_REMOTE_LAUNCHER = MANAGED_REMOTE_LAUNCHER;
 
-export const RemoteMachineId = z.string().regex(/^ssh:[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u);
+export const RemoteMachineId = z.string().regex(/^(?:ssh|peer):[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u);
 export type RemoteMachineId = z.infer<typeof RemoteMachineId>;
 
 export const MachineId = z.union([z.literal(LOCAL_MACHINE_ID), RemoteMachineId]);
@@ -43,6 +43,10 @@ export type MachineId = z.infer<typeof MachineId>;
 
 export function remoteMachineId(host: SshHostAlias): RemoteMachineId {
   return `ssh:${SshHostAlias.parse(host)}`;
+}
+
+export function peerMachineId(peerId: string): RemoteMachineId {
+  return RemoteMachineId.parse(`peer:${peerId}`);
 }
 
 /**
@@ -119,6 +123,48 @@ export const CloudMachineMeta = z.object({
 });
 export type CloudMachineMeta = z.infer<typeof CloudMachineMeta>;
 
+export const PeerHostPlatform = z.enum(["macos", "windows", "linux"]);
+export type PeerHostPlatform = z.infer<typeof PeerHostPlatform>;
+
+export const PeerProjectPermission = z.enum(["read", "collaborate"]);
+export type PeerProjectPermission = z.infer<typeof PeerProjectPermission>;
+
+/**
+ * Host-enforced access grant for a paired ZLI desktop peer.
+ * - "projects": strictly scoped to the listed projectIds (never exposes terminals or arbitrary filesystem).
+ * - "full": explicit trusted full control (all projects, terminals, and remote runtime), for your own computers.
+ */
+export const PeerGrant = z.discriminatedUnion("mode", [
+  z.object({
+    mode: z.literal("projects"),
+    projectIds: z.array(z.string().min(1).max(128)).min(1).max(100),
+    permission: PeerProjectPermission,
+  }),
+  z.object({
+    mode: z.literal("full"),
+  }),
+]);
+export type PeerGrant = z.infer<typeof PeerGrant>;
+
+export const PeerTransportKind = z.enum(["lan", "relay"]);
+export type PeerTransportKind = z.infer<typeof PeerTransportKind>;
+
+/** Non-secret metadata for a paired ZLI desktop peer saved on the client machine. Credentials stay in the OS keychain. */
+export const PeerMachineMeta = z.object({
+  peerId: z.string().min(1).max(100),
+  hostName: z.string().trim().min(1).max(80),
+  hostPlatform: PeerHostPlatform,
+  serverPublicKey: z.string().min(1).max(100),
+  fingerprint: z.string().min(1).max(64),
+  hosts: z.array(z.string().min(1).max(253)).max(8).default([]),
+  port: z.number().int().min(1).max(65_535).optional(),
+  relayUrl: z.string().url().max(512).optional(),
+  relayRoom: z.string().min(1).max(128).optional(),
+  grant: PeerGrant,
+  lastTransport: PeerTransportKind.optional(),
+});
+export type PeerMachineMeta = z.infer<typeof PeerMachineMeta>;
+
 /** A saved remote machine. Nothing secret: keys, API tokens, and passwords are never written here. */
 export const RemoteMachineConfig = z.object({
   machineId: RemoteMachineId,
@@ -129,6 +175,8 @@ export const RemoteMachineConfig = z.object({
   direct: SshDirectTarget.optional(),
   /** Set when the machine is backed by a cloud sandbox provider such as InstaBox or Boat. */
   cloud: CloudMachineMeta.optional(),
+  /** Set when the machine is another ZLI desktop paired via one-time invite and host approval. */
+  peer: PeerMachineMeta.optional(),
 });
 export type RemoteMachineConfig = z.infer<typeof RemoteMachineConfig>;
 
@@ -168,6 +216,10 @@ export const MachineProblemCode = z.enum([
   "incompatible",
   /** The runtime on the host was replaced by another one (its data was reset). */
   "runtime-replaced",
+  /** The host revoked this computer's pairing. */
+  "revoked",
+  /** The host declined the join request. */
+  "approval-declined",
   "other",
 ]);
 export type MachineProblemCode = z.infer<typeof MachineProblemCode>;
@@ -177,12 +229,13 @@ export type MachineProblem = z.infer<typeof MachineProblem>;
 
 export const MachineSummary = z.object({
   machineId: MachineId,
-  kind: z.enum(["local", "ssh"]),
+  kind: z.enum(["local", "ssh", "peer"]),
   label: z.string().min(1),
   host: SshHostAlias.optional(),
   /** `user@host` for a machine added by address. ZLI then signs in with its own key, set up with a password once. */
   address: z.string().optional(),
   cloud: CloudMachineMeta.optional(),
+  peer: PeerMachineMeta.optional(),
   link: MachineLinkState,
   runtime: MachineRuntimeState,
   problem: MachineProblem.optional(),
@@ -315,12 +368,96 @@ export type MachineView = z.infer<typeof MachineView>;
 export const MachineIdentity = z.object({
   machineId: MachineId,
   epoch: z.number().int().nonnegative(),
-  kind: z.enum(["local", "ssh"]),
+  kind: z.enum(["local", "ssh", "peer"]),
   label: z.string().min(1),
   /** The operating system the runtime runs on, which picks shells and install commands. */
   platform: z.enum(["windows", "posix"]),
+  /** Present when viewing a paired ZLI desktop peer so the UI reflects its host-enforced grant. */
+  peerGrant: PeerGrant.optional(),
 });
 export type MachineIdentity = z.infer<typeof MachineIdentity>;
+
+export const PeerInvitePreview = z.object({
+  hostName: z.string().min(1),
+  hostPlatform: PeerHostPlatform,
+  fingerprint: z.string().min(1),
+  hosts: z.array(z.string()),
+  port: z.number().int().optional(),
+  relayUrl: z.string().url().optional(),
+  expiresAt: z.string().datetime({ offset: true }),
+  expired: z.boolean(),
+});
+export type PeerInvitePreview = z.infer<typeof PeerInvitePreview>;
+
+export const PendingPeerApproval = z.object({
+  requestId: z.string().min(1).max(100),
+  peerName: z.string().min(1).max(80),
+  peerPlatform: PeerHostPlatform,
+  fingerprint: z.string().min(1).max(64),
+  via: PeerTransportKind,
+  receivedAt: z.string().datetime({ offset: true }),
+  expiresAt: z.string().datetime({ offset: true }),
+});
+export type PendingPeerApproval = z.infer<typeof PendingPeerApproval>;
+
+export const PairedPeerSummary = z.object({
+  peerId: z.string().min(1).max(100),
+  name: z.string().min(1).max(80),
+  platform: PeerHostPlatform,
+  fingerprint: z.string().min(1).max(64),
+  grant: PeerGrant,
+  connected: z.boolean(),
+  via: PeerTransportKind.optional(),
+  pairedAt: z.string().datetime({ offset: true }),
+  lastSeenAt: z.string().datetime({ offset: true }).optional(),
+});
+export type PairedPeerSummary = z.infer<typeof PairedPeerSummary>;
+
+export const PeerHostStatus = z.object({
+  enabled: z.boolean(),
+  state: z.enum(["off", "starting", "listening", "error"]),
+  errorMessage: z.string().optional(),
+  hostName: z.string().min(1),
+  hostPlatform: PeerHostPlatform,
+  fingerprint: z.string().optional(),
+  hosts: z.array(z.string()),
+  port: z.number().int().optional(),
+  relayUrl: z.string().optional(),
+  relayState: z.enum(["off", "connecting", "connected", "error"]),
+  relayError: z.string().optional(),
+  invite: z
+    .object({
+      code: z.string().min(1),
+      expiresAt: z.string().datetime({ offset: true }),
+    })
+    .optional(),
+  pending: z.array(PendingPeerApproval),
+  peers: z.array(PairedPeerSummary),
+});
+export type PeerHostStatus = z.infer<typeof PeerHostStatus>;
+
+export const PeerApproveInput = z.object({
+  requestId: z.string().min(1).max(100),
+  grant: PeerGrant,
+});
+export type PeerApproveInput = z.infer<typeof PeerApproveInput>;
+
+export const PeerUpdateGrantInput = z.object({
+  peerId: z.string().min(1).max(100),
+  grant: PeerGrant,
+});
+export type PeerUpdateGrantInput = z.infer<typeof PeerUpdateGrantInput>;
+
+export const PeerJoinInput = z.object({
+  inviteCode: z.string().trim().min(1).max(4_096),
+  label: z.string().trim().max(60).optional(),
+});
+export type PeerJoinInput = z.infer<typeof PeerJoinInput>;
+
+export const PeerRelayConfigInput = z.object({
+  relayUrl: z.string().trim().max(512).nullable(),
+});
+export type PeerRelayConfigInput = z.infer<typeof PeerRelayConfigInput>;
 
 export const HostKeyScan = z.object({
   host: SshHostAlias,

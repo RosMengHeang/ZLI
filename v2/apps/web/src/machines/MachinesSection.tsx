@@ -1,7 +1,7 @@
 import { CLOUD_PROVIDER_PLANS, type MachineSummary } from "@zli-v2/contracts";
 import { useState } from "react";
 
-import { useRuntime } from "../runtime/RuntimeProvider.js";
+import { useRuntime, useRuntimeSelector } from "../runtime/RuntimeProvider.js";
 import { requestSettings } from "../settings/openSettings.js";
 import { SettingsGroup, SettingsPageHeader } from "../settings/SettingsLayout.js";
 import { useMobileAccess } from "../settings/useMobileAccess.js";
@@ -12,27 +12,30 @@ import { MenuButton, type MenuItem } from "../ui/Menu.js";
 import { HostAgents } from "./HostAgents.js";
 import { requestHostFolder, useMachineControls } from "./MachineSwitcher.js";
 import { canShow, machineStatus } from "./machineStatus.js";
+import { formatPeerGrant, PeerSharePanel } from "./PeerSharePanel.js";
 import "../forges/forges.css";
 import "../settings/providers.css";
 
-/** Settings -> Machines: this computer, SSH hosts, cloud sandboxes, guided setup, and approved device pairing. */
+/** Settings -> Machines: this computer, paired ZLI desktops, SSH hosts, cloud sandboxes, and host sharing. */
 export function MachinesSection() {
   const { bridge } = useRuntime();
+  const projects = useRuntimeSelector((current) => current?.projects) ?? [];
   const [error, setError] = useState<string>();
   const controls = useMachineControls(bridge?.machine, setError);
   const mobileAccess = useMobileAccess();
   const { view, identity, remotes, canAddMore, busy } = controls;
   const machine = bridge?.machine;
-  const activeRemote = view?.machines.find((entry) => entry.kind === "ssh" && entry.machineId === identity?.machineId);
+  const sshRemotes = remotes.filter((entry) => entry.kind === "ssh");
+  const activeSsh = view?.machines.find((entry) => entry.kind === "ssh" && entry.machineId === identity?.machineId);
   const guidedTarget =
-    activeRemote ?? remotes.find((entry) => entry.link !== "connected" || entry.problem !== undefined);
+    activeSsh ?? sshRemotes.find((entry) => entry.link !== "connected" || entry.problem !== undefined);
   const pairedCount = mobileAccess.state.status === "ready" ? mobileAccess.state.value.devices.length : undefined;
 
   return (
     <>
       <SettingsPageHeader title="Machines">
-        Where agents run. This computer is always here. Add an SSH server or a cloud sandbox (InstaBox or Boat.dev) to
-        run agents remotely and switch to it from any project card or New agent.
+        Where agents run. This computer is always here. Pair another ZLI desktop (such as a Mac mini), connect an SSH
+        server, or open a cloud sandbox (InstaBox or Boat.dev) and switch to it from any project card or New agent.
       </SettingsPageHeader>
       <SettingsGroup title="Machines" bare>
         {error ? (
@@ -67,14 +70,14 @@ export function MachinesSection() {
             <button type="button" disabled={busy} onClick={() => controls.openAdd()}>
               <Icon name="plus" size={18} />
               <span className="account-add-label">Add a remote machine</span>
-              <span className="account-add-hint">SSH server, InstaBox free cloud, or Boat.dev VM</span>
+              <span className="account-add-hint">ZLI desktop peer, SSH server, InstaBox cloud, or Boat.dev VM</span>
             </button>
           </div>
         ) : null}
       </SettingsGroup>
       <p className="forge-footnote">
-        ZLI keeps up to 10 remote machines (SSH servers and cloud sandboxes). It asks before connecting, installing its
-        runtime, or provisioning cloud compute.
+        ZLI keeps up to 10 remote machines (paired ZLI desktops, SSH servers, and cloud sandboxes). Every new desktop
+        pairing requires a one-time invitation and explicit host approval.
       </p>
 
       {machine && guidedTarget ? (
@@ -93,14 +96,17 @@ export function MachinesSection() {
         </SettingsGroup>
       ) : null}
 
-      {identity?.kind === "ssh" &&
+      {identity &&
+      identity.kind !== "local" &&
       view?.machines.some((entry) => entry.machineId === identity.machineId && entry.link === "connected") ? (
         <HostAgents label={identity.label} />
       ) : null}
 
-      {identity?.kind !== "ssh" && bridge?.mobileAccess ? (
-        <SettingsGroup title="Approved device pairing" bare>
-          <ul className="forge-list" aria-label="Approved device pairing">
+      {identity?.kind === "local" && machine?.peer ? <PeerSharePanel machine={machine} projects={projects} /> : null}
+
+      {identity?.kind === "local" && bridge?.mobileAccess ? (
+        <SettingsGroup title="Phone access" bare>
+          <ul className="forge-list" aria-label="Phone access">
             <li className="forge-row">
               <Icon name="smartphone" size={18} className="machine-settings-icon" />
               <div className="forge-copy">
@@ -109,10 +115,10 @@ export function MachinesSection() {
                 </div>
                 <p className="forge-detail">
                   {pairedCount === undefined
-                    ? "Pair a phone with a QR code and explicit desktop approval on your local network."
+                    ? "Pair a phone with a QR code on your local network."
                     : pairedCount === 0
-                      ? "No paired devices yet. Off-LAN relay requires a deployed ZLI_RELAY_URL worker."
-                      : `${pairedCount} paired ${pairedCount === 1 ? "device" : "devices"}. Off-LAN relay requires a deployed ZLI_RELAY_URL worker.`}
+                      ? "No paired phones yet."
+                      : `${pairedCount} paired ${pairedCount === 1 ? "phone" : "phones"}.`}
                 </p>
               </div>
               <div className="forge-side">
@@ -232,19 +238,45 @@ function MachineSettingsRow({
 }) {
   const status = machineStatus(entry);
   const local = entry.kind === "local";
+  const peer = entry.peer;
   const cloudLabel = entry.cloud ? CLOUD_PROVIDER_PLANS[entry.cloud.provider].displayName : undefined;
+  const peerPlatform = peer
+    ? peer.hostPlatform === "macos"
+      ? "macOS"
+      : peer.hostPlatform === "windows"
+        ? "Windows"
+        : "Linux"
+    : undefined;
+  const peerDetail = peer
+    ? [
+        formatPeerGrant(peer.grant),
+        peer.lastTransport ? `via ${peer.lastTransport === "relay" ? "Relay" : "LAN"}` : undefined,
+        peer.fingerprint,
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : undefined;
+
   return (
     <li className={`forge-row machine-settings-row${local ? "" : " is-remote"}`}>
-      <Icon name={local ? "monitor" : entry.cloud ? "globe" : "terminal"} size={18} className="machine-settings-icon" />
+      <Icon
+        name={local || peer ? "monitor" : entry.cloud ? "globe" : "terminal"}
+        size={18}
+        className="machine-settings-icon"
+      />
       <div className="forge-copy">
         <div className="forge-title">
           <span className="forge-name">{entry.label}</span>
           {cloudLabel ? <Badge tone="quiet">{cloudLabel}</Badge> : null}
+          {peerPlatform ? <Badge tone="quiet">{peerPlatform}</Badge> : null}
+          {peer ? (
+            <Badge tone={peer.grant.mode === "full" ? "warning" : "quiet"}>{formatPeerGrant(peer.grant)}</Badge>
+          ) : null}
         </div>
         <p className="forge-detail" {...(status.detail ? { title: status.detail } : {})}>
           {local
             ? "Agents and folders on this computer"
-            : (status.detail ?? (entry.cloud ? `${cloudLabel} · ${entry.cloud.remoteId}` : entry.host))}
+            : (status.detail ?? peerDetail ?? (entry.cloud ? `${cloudLabel} · ${entry.cloud.remoteId}` : entry.host))}
         </p>
       </div>
       <div className="forge-side">

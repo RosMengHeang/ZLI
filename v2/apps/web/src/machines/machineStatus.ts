@@ -54,6 +54,10 @@ export function machineStatus(machine: MachineSummary): MachineStatus {
       return withDetail({ text: "Install failed", tone: "danger" });
     case "incompatible":
       return withDetail({ text: "Needs an update", tone: "danger" });
+    case "revoked":
+      return withDetail({ text: "Access revoked", tone: "danger" });
+    case "approval-declined":
+      return withDetail({ text: "Declined by host", tone: "warning" });
     default:
       break;
   }

@@ -8,7 +8,14 @@ import {
   HostKeyScan,
   type MachineIdentity,
   MachineView,
+  PeerApproveInput,
+  PeerHostStatus,
+  PeerInvitePreview,
+  PeerJoinInput,
+  PeerRelayConfigInput,
+  PeerUpdateGrantInput,
   REMOTE_UNSUPPORTED,
+  RemoteMachineId,
   RemoteMachineInput,
   SshDiscoveredHost,
 } from "@zli-v2/contracts";
@@ -19,6 +26,16 @@ const CloudActionResult = z.object({
   view: MachineView,
   connected: z.boolean().optional(),
   note: z.string().optional(),
+});
+
+const PeerJoinResult = z.object({
+  machineId: RemoteMachineId,
+  view: MachineView,
+});
+
+const PeerJoinStateEvent = z.object({
+  state: z.enum(["connecting", "pending", "approved", "failed"]),
+  message: z.string(),
 });
 
 import type { PreloadIpc } from "./mobile/dev/preloadIpc.js";
@@ -79,6 +96,41 @@ export function createMachineApi(ipc: PreloadIpc, identity: MachineIdentity) {
         CloudActionResult.parse(await ipc.invoke("zli:machine:cloud:stop", CloudSandboxActionInput.parse(input))),
       delete: async (input: CloudSandboxActionInput) =>
         view(await ipc.invoke("zli:machine:cloud:delete", CloudSandboxActionInput.parse(input))),
+    },
+    peer: {
+      hostStatus: async () => PeerHostStatus.parse(await ipc.invoke("zli:machine:peer:host:status")),
+      onHostStatus: (listener: (status: PeerHostStatus) => void) =>
+        ipc.on("zli:machine:peer:host-status", (_event, value) => {
+          const parsed = PeerHostStatus.safeParse(value);
+          if (parsed.success) listener(parsed.data);
+        }),
+      setEnabled: async (enabled: boolean) =>
+        PeerHostStatus.parse(await ipc.invoke("zli:machine:peer:host:set-enabled", { enabled: enabled === true })),
+      setRelayUrl: async (relayUrl: string | null) =>
+        PeerHostStatus.parse(
+          await ipc.invoke("zli:machine:peer:host:set-relay", PeerRelayConfigInput.parse({ relayUrl })),
+        ),
+      createInvite: async () => PeerHostStatus.parse(await ipc.invoke("zli:machine:peer:host:create-invite")),
+      cancelInvite: async () => PeerHostStatus.parse(await ipc.invoke("zli:machine:peer:host:cancel-invite")),
+      approve: async (input: PeerApproveInput) =>
+        PeerHostStatus.parse(await ipc.invoke("zli:machine:peer:host:approve", PeerApproveInput.parse(input))),
+      reject: async (requestId: string, reason?: string) =>
+        PeerHostStatus.parse(
+          await ipc.invoke("zli:machine:peer:host:reject", { requestId, ...(reason ? { reason } : {}) }),
+        ),
+      updateGrant: async (input: PeerUpdateGrantInput) =>
+        PeerHostStatus.parse(await ipc.invoke("zli:machine:peer:host:update-grant", PeerUpdateGrantInput.parse(input))),
+      revoke: async (peerId: string) =>
+        PeerHostStatus.parse(await ipc.invoke("zli:machine:peer:host:revoke", { peerId })),
+      previewInvite: async (inviteCode: string) =>
+        PeerInvitePreview.parse(await ipc.invoke("zli:machine:peer:preview-invite", { inviteCode })),
+      join: async (input: PeerJoinInput) =>
+        PeerJoinResult.parse(await ipc.invoke("zli:machine:peer:join", PeerJoinInput.parse(input))),
+      onJoinState: (listener: (event: z.infer<typeof PeerJoinStateEvent>) => void) =>
+        ipc.on("zli:machine:peer:join-state", (_event, value) => {
+          const parsed = PeerJoinStateEvent.safeParse(value);
+          if (parsed.success) listener(parsed.data);
+        }),
     },
     unsupported: REMOTE_UNSUPPORTED,
   };

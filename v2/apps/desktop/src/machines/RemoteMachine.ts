@@ -16,7 +16,7 @@ import {
   type RuntimeProjection,
 } from "@zli-v2/contracts";
 import {
-  availableArches,
+  availableTargets,
   type HostPlan,
   installResult,
   installScript,
@@ -63,6 +63,7 @@ export class RemoteMachineError extends Error {
  * connection attempt has a generation, and callbacks from an older one are ignored.
  */
 export class RemoteMachine {
+  readonly kind = "ssh" as const;
   #state: State = { link: "idle", runtime: "unknown", problem: undefined };
   #client: RuntimeClient | undefined;
   #generation = 0;
@@ -196,9 +197,10 @@ export class RemoteMachine {
           },
         );
       }
-      const problem = probeProblem(probe, await availableArches(this.deps.hostDir));
+      const problem = probeProblem(probe, await availableTargets(this.deps.hostDir));
       if (problem) throw this.#problem(problem);
-      const pkg = probe.arch ? await loadHostPackage(this.deps.hostDir, probe.arch) : undefined;
+      const pkg =
+        probe.arch && probe.platform ? await loadHostPackage(this.deps.hostDir, probe.arch, probe.platform) : undefined;
       if (!pkg) throw this.#problem({ code: "unsupported-host", message: "This copy of ZLI cannot set up this host." });
       const plan = planHost(probe, pkg);
       this.#set({ link: connected ? "connected" : "idle", problem: undefined });

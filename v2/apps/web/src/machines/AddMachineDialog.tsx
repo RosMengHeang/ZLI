@@ -8,14 +8,9 @@ import { Dialog } from "../ui/Dialog.js";
 import { Field } from "../ui/Field.js";
 import { Switch } from "../ui/Switch.js";
 import { CloudProviderPane } from "./CloudProviderPane.js";
+import { JoinPeerPane } from "./JoinPeerPane.js";
 
-export type AddMachineMode = "ssh" | "instabox" | "boat";
-
-const MODE_OPTIONS: readonly ChoiceOption<AddMachineMode>[] = [
-  { value: "ssh", label: "SSH server", icon: "terminal" },
-  { value: "instabox", label: "InstaBox cloud", icon: "globe" },
-  { value: "boat", label: "Boat.dev", icon: "globe" },
-];
+export type AddMachineMode = "peer" | "ssh" | "instabox" | "boat";
 
 export function AddMachineDialog({
   machine,
@@ -28,7 +23,19 @@ export function AddMachineDialog({
   onClose(): void;
   onAdded(machineId: string, alreadyConnected?: boolean): void;
 }) {
-  const [mode, setMode] = useState<AddMachineMode>(initialMode);
+  const modeOptions: ChoiceOption<AddMachineMode>[] = [
+    ...(machine.peer ? [{ value: "peer" as const, label: "ZLI desktop", icon: "monitor" as const }] : []),
+    { value: "ssh", label: "SSH server", icon: "terminal" },
+    ...(machine.cloud
+      ? [
+          { value: "instabox" as const, label: "InstaBox cloud", icon: "globe" as const },
+          { value: "boat" as const, label: "Boat.dev", icon: "globe" as const },
+        ]
+      : []),
+  ];
+  const [mode, setMode] = useState<AddMachineMode>(() =>
+    modeOptions.some((opt) => opt.value === initialMode) ? initialMode : (modeOptions[0]?.value ?? "ssh"),
+  );
   const [host, setHost] = useState("");
   const [label, setLabel] = useState("");
   const [selfInstalled, setSelfInstalled] = useState(false);
@@ -77,30 +84,34 @@ export function AddMachineDialog({
       label="Add a remote machine"
       title="Add a remote machine"
       subtitle={
-        mode === "ssh"
-          ? "Connect an existing Linux host over SSH. ZLI never stores its password."
-          : mode === "instabox"
-            ? "Create or resume a cloud Linux sandbox on InstaBox."
-            : "Create or resume a persistent Ubuntu VM on Boat.dev."
+        mode === "peer"
+          ? "Connect to another computer running ZLI (such as a Mac mini) with a one-time invitation and host approval."
+          : mode === "ssh"
+            ? "Connect an existing Linux or macOS host over SSH. ZLI never stores its password."
+            : mode === "instabox"
+              ? "Create or resume a cloud Linux sandbox on InstaBox."
+              : "Create or resume a persistent Ubuntu VM on Boat.dev."
       }
       size="md"
       stacked
       {...(mode === "ssh" ? { initialFocusRef: hostRef } : {})}
       onClose={onClose}
     >
-      {machine.cloud ? (
+      {modeOptions.length > 1 ? (
         <div className="machine-mode-bar">
           <ChoiceSegmented
             name="add-machine-mode"
             label="Machine type"
-            options={MODE_OPTIONS}
+            options={modeOptions}
             value={mode}
             onChange={(next) => setMode(next as AddMachineMode)}
           />
         </div>
       ) : null}
 
-      {mode === "ssh" ? (
+      {mode === "peer" ? (
+        <JoinPeerPane machine={machine} onClose={onClose} onConnected={onAdded} />
+      ) : mode === "ssh" ? (
         <form onSubmit={(event) => void submitSsh(event)}>
           <div className="dialog-body">
             {discovered.length > 0 ? (
@@ -176,8 +187,8 @@ export function AddMachineDialog({
               ) : (
                 <>
                   Guided setup: ZLI checks the host key, signs in (with your SSH key or a one-time password), reuses or
-                  installs its runtime in <code>~/.zli</code> on Linux with Node.js 24, then lets you pick a project
-                  folder and agents. Nothing runs as root.
+                  installs its runtime in <code>~/.zli</code> on Linux or macOS with Node.js 24, then lets you pick a
+                  project folder and agents. For a Mac running ZLI, you can also use the ZLI desktop tab above.
                 </>
               )}
             </p>

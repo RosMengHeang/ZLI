@@ -6,14 +6,17 @@ import { gzipSync } from "node:zlib";
 import type { MachineProblem } from "@zli-v2/contracts";
 
 /**
- * Installs ZLI on a remote host over the same locked-down SSH connection it uses for everything else. Two fixed
- * scripts run there through `sh -s`, read from stdin: one that only looks, and one that installs. The only values
- * put into them are checked here first: a version made of hex digits, SHA-256 digests, and a Node path of plain
- * characters. Everything lands in ~/.zli under the person's own user, with no root, no sudo, and no download on
- * the host: the files come from this computer, and the host checks their SHA-256 before using them.
+ * Installs ZLI on a remote POSIX host (Linux or macOS) over the same locked-down SSH connection it uses for
+ * everything else. Two fixed scripts run there through `sh -s`, read from stdin: one that only looks, and one
+ * that installs. The only values put into them are checked here first: a version made of hex digits, SHA-256
+ * digests, and a Node path of plain characters. Everything lands in ~/.zli under the person's own user, with no
+ * root, no sudo, and no download on the host: the files come from this computer, and the host checks their
+ * SHA-256 before using them.
  */
 
+export type HostPlatform = "linux" | "darwin";
 export type HostArch = "x64" | "arm64";
+export type HostTarget = `${HostPlatform}-${HostArch}`;
 
 /** The lowest Node.js major ZLI's host file runs on, as built for (esbuild target node24). */
 export const MIN_NODE_MAJOR = 24;
@@ -23,6 +26,7 @@ export type NodeCandidate = { path: string; version: string };
 export type HostProbe = {
   os: string;
   machine: string;
+  platform?: HostPlatform | undefined;
   arch: HostArch | undefined;
   nodes: NodeCandidate[];
   /** The version of ZLI's host files installed there, if any. */
@@ -31,6 +35,7 @@ export type HostProbe = {
 
 /** The files to install on one kind of host, and the version they make up. */
 export type HostPackage = {
+  platform?: HostPlatform;
   arch: HostArch;
   version: string;
   hostJs: Buffer;
@@ -45,8 +50,8 @@ const PROBE_END = "zli-probe-end";
 
 /**
  * Looks, changes nothing: the operating system, the processor, every Node.js it can find, and which version of ZLI
- * is installed. Non-interactive SSH shells often lack the PATH that nvm, Volta, fnm, asdf, and mise add in
- * .bashrc, so their usual folders are checked too.
+ * is installed. Non-interactive SSH shells often lack the PATH that Homebrew, nvm, Volta, fnm, asdf, and mise add
+ * in shell profiles, so their usual folders are checked too.
  */
 export const PROBE_SCRIPT = `set +e
 echo ${PROBE_START}
@@ -59,7 +64,7 @@ for candidate in "$(command -v node 2>/dev/null)" \\
   "$HOME"/.fnm/node-versions/*/installation/bin/node \\
   "$HOME"/.asdf/installs/nodejs/*/bin/node \\
   "$HOME"/.local/share/mise/installs/node/*/bin/node \\
-  "$HOME"/n/bin/node /usr/local/bin/node /usr/bin/node; do
+  "$HOME"/n/bin/node /opt/homebrew/bin/node /usr/local/bin/node /usr/bin/node; do
   case "$candidate" in /*) ;; *) continue ;; esac
   [ -x "$candidate" ] || continue
   version="$("$candidate" -p process.versions.node </dev/null 2>/dev/null)" || continue
@@ -75,7 +80,14 @@ export function parseProbe(stdout: string): HostProbe | undefined {
   const start = lines.indexOf(PROBE_START);
   const end = lines.indexOf(PROBE_END, start + 1);
   if (start < 0 || end < 0) return undefined;
-  const probe: HostProbe = { os: "", machine: "", arch: undefined, nodes: [], installed: undefined };
+  const probe: HostProbe = {
+    os: "",
+    machine: "",
+    platform: undefined,
+    arch: undefined,
+    nodes: [],
+    installed: undefined,
+  };
   for (const line of lines.slice(start + 1, end)) {
     const space = line.indexOf(" ");
     const key = space < 0 ? line : line.slice(0, space);
@@ -91,7 +103,8 @@ export function parseProbe(stdout: string): HostProbe | undefined {
       if (gap > 0 && !seen && NODE_VERSION.test(version) && NODE_PATH.test(path)) probe.nodes.push({ version, path });
     }
   }
-  probe.arch = probe.os === "Linux" ? archOf(probe.machine) : undefined;
+  probe.platform = platformOf(probe.os);
+  probe.arch = probe.platform ? archOf(probe.machine) : undefined;
   return probe;
 }
 
@@ -100,10 +113,31 @@ const NODE_VERSION = /^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,4}$/u;
 /** Absolute, and only characters that need no quoting, so it can sit inside single quotes in the launcher. */
 const NODE_PATH = /^\/[A-Za-z0-9._+@/-]{1,400}$/u;
 
+function platformOf(os: string): HostPlatform | undefined {
+  if (os === "Linux") return "linux";
+  if (os === "Darwin") return "darwin";
+  return undefined;
+}
+
 function archOf(machine: string): HostArch | undefined {
   if (machine === "x86_64" || machine === "amd64") return "x64";
   if (machine === "aarch64" || machine === "arm64") return "arm64";
   return undefined;
+}
+
+function targetOf(probe: HostProbe): HostTarget | undefined {
+  const platform = probe.platform ?? platformOf(probe.os);
+  if (!platform || !probe.arch) return undefined;
+  return `${platform}-${probe.arch}`;
+}
+
+function normalizeAvailable(available: readonly (HostTarget | HostArch)[]): Set<HostTarget> {
+  const result = new Set<HostTarget>();
+  for (const item of available) {
+    if (item === "x64" || item === "arm64") result.add(`linux-${item}`);
+    else result.add(item);
+  }
+  return result;
 }
 
 /** The newest Node.js ZLI can run on, preferring the one on PATH when it is as new. */
@@ -131,27 +165,42 @@ function compareVersions(left: string, right: string): number {
 }
 
 /** Why ZLI cannot install itself on this host, or undefined when it can. */
-export function probeProblem(probe: HostProbe, available: readonly HostArch[]): MachineProblem | undefined {
-  if (!probe.arch) {
+export function probeProblem(
+  probe: HostProbe,
+  available: readonly (HostTarget | HostArch)[],
+): MachineProblem | undefined {
+  const target = targetOf(probe);
+  if (!target) {
     const reported = [probe.os, probe.machine].filter(Boolean).join(" ") || "an unknown system";
     return {
       code: "unsupported-host",
-      message: `ZLI installs itself on Linux hosts with x64 or ARM64 processors. This host reports ${reported}.`,
+      message: `ZLI installs itself over SSH on Linux and macOS hosts with x64 or ARM64 processors. This host reports ${reported}.`,
     };
   }
-  if (!available.includes(probe.arch)) {
+  const availableSet = normalizeAvailable(available);
+  if (!availableSet.has(target)) {
+    const archLabel = probe.arch === "arm64" ? "ARM64" : "x64";
+    if (target.startsWith("darwin-")) {
+      return {
+        code: "unsupported-host",
+        message: `This copy of ZLI does not bundle a macOS ${archLabel} SSH terminal add-on. To connect to a Mac running ZLI, use ZLI-to-ZLI desktop sharing in Settings > Machines, or set up the macOS host add-on yourself.`,
+      };
+    }
     return {
       code: "unsupported-host",
-      message: `This copy of ZLI has no terminal add-on for ${probe.arch === "arm64" ? "ARM64" : "x64"} hosts. Use a release build of ZLI, or set up the host yourself.`,
+      message: `This copy of ZLI has no terminal add-on for Linux ${archLabel} hosts. Use a release build of ZLI, or set up the host yourself.`,
     };
   }
   if (!pickNode(probe.nodes)) {
     const newest = [...probe.nodes].sort((a, b) => compareVersions(b.version, a.version))[0];
+    const installHint = target.startsWith("darwin-")
+      ? `brew install node@${MIN_NODE_MAJOR} or nvm install ${MIN_NODE_MAJOR}`
+      : `nvm install ${MIN_NODE_MAJOR}`;
     return {
       code: "needs-node",
       message: newest
-        ? `The host has Node.js ${newest.version}, and ZLI needs ${MIN_NODE_MAJOR} or newer. Install Node.js ${MIN_NODE_MAJOR} on the host, for example with \`nvm install ${MIN_NODE_MAJOR}\`, then connect again.`
-        : `ZLI found no Node.js on the host. Install Node.js ${MIN_NODE_MAJOR} there, for example with \`nvm install ${MIN_NODE_MAJOR}\`, then connect again.`,
+        ? `The host has Node.js ${newest.version}, and ZLI needs ${MIN_NODE_MAJOR} or newer. Install Node.js ${MIN_NODE_MAJOR} on the host, for example with \`${installHint}\`, then connect again.`
+        : `ZLI found no Node.js on the host. Install Node.js ${MIN_NODE_MAJOR} there, for example with \`${installHint}\`, then connect again.`,
     };
   }
   return undefined;
@@ -166,32 +215,44 @@ export function planHost(probe: HostProbe, pkg: HostPackage): HostPlan {
 }
 
 /** Reads the host file and one add-on from the desktop's build. Undefined when this build lacks the add-on. */
-export async function loadHostPackage(hostDir: string, arch: HostArch): Promise<HostPackage | undefined> {
+export async function loadHostPackage(
+  hostDir: string,
+  arch: HostArch,
+  platform: HostPlatform = "linux",
+): Promise<HostPackage | undefined> {
   let addon: Buffer;
   try {
-    addon = await readFile(join(hostDir, `linux-${arch}`, "pty.node"));
+    addon = await readFile(join(hostDir, `${platform}-${arch}`, "pty.node"));
   } catch {
     return undefined;
   }
   const hostJs = await readFile(join(hostDir, "zli-host.js"));
   const version = createHash("sha256").update(hostJs).update(addon).digest("hex").slice(0, 16);
-  return { arch, version, hostJs, addon };
+  return { platform, arch, version, hostJs, addon };
 }
 
-/** The add-ons this build carries, so a host of another kind gets a clear answer before anything is copied. */
-export async function availableArches(hostDir: string): Promise<HostArch[]> {
-  const found: HostArch[] = [];
-  for (const arch of ["x64", "arm64"] as const) {
+const ALL_TARGETS: readonly HostTarget[] = ["linux-x64", "linux-arm64", "darwin-arm64", "darwin-x64"];
+
+/** The host platform/architecture add-ons this build carries. */
+export async function availableTargets(hostDir: string): Promise<HostTarget[]> {
+  const found: HostTarget[] = [];
+  for (const target of ALL_TARGETS) {
     if (
-      await readFile(join(hostDir, `linux-${arch}`, "pty.node")).then(
+      await readFile(join(hostDir, target, "pty.node")).then(
         () => true,
         () => false,
       )
     ) {
-      found.push(arch);
+      found.push(target);
     }
   }
   return found;
+}
+
+/** Linux add-on architectures this build carries (kept for existing callers). */
+export async function availableArches(hostDir: string): Promise<HostArch[]> {
+  const targets = await availableTargets(hostDir);
+  return targets.filter((t): t is `linux-${HostArch}` => t.startsWith("linux-")).map((t) => t.slice(6) as HostArch);
 }
 
 const INSTALL_OK = "zli-install-ok";
@@ -199,9 +260,10 @@ const INSTALL_ERROR = "zli-install-error";
 
 /**
  * Unpacks the two files into a new folder, checks each against its SHA-256 from this computer, runs the host file
- * once with the chosen Node, then moves the folder into place and writes the launcher. A failure at any step
- * removes the new folder and leaves the installed version as it was. The last three versions stay, so a runtime
- * started from an older one can still start its terminal daemon.
+ * once with the chosen Node, then moves the folder into place and writes the launcher. Uses Node.js itself to
+ * decode base64+gzip so the script works identically on GNU Linux and BSD macOS. A failure at any step removes
+ * the new folder and leaves the installed version as it was. The last three versions stay, so a runtime started
+ * from an older one can still start its terminal daemon.
  */
 export function installScript(pkg: HostPackage, node: NodeCandidate): string {
   if (!HOST_VERSION.test(pkg.version)) throw new Error("Host package version is malformed.");
@@ -224,14 +286,15 @@ node='${node.path}'
 root="$HOME/.zli"
 incoming="$root/host/.incoming-$version-$$"
 fail() { echo "${INSTALL_ERROR} $1"; rm -rf "$incoming"; exit 1; }
+unpack() { "$node" -e 'const fs=require("fs"),zlib=require("zlib");fs.writeFileSync(process.argv[1],zlib.gunzipSync(Buffer.from(fs.readFileSync(0,"utf8"),"base64")));' "$1"; }
 mkdir -p "$root/bin" "$root/host" || fail "Could not create $root on the host."
 chmod 700 "$root" "$root/bin" "$root/host"
 rm -rf "$incoming"
 mkdir -p "$incoming/build/Release" || fail "Could not create a folder in $root/host."
-base64 -d <<'ZLI_HOST_JS' | gzip -dc > "$incoming/zli-host.js" || fail "Could not unpack zli-host.js."
+unpack "$incoming/zli-host.js" <<'ZLI_HOST_JS' || fail "Could not unpack zli-host.js."
 ${base64Lines(gzipSync(pkg.hostJs, { level: 9 }))}
 ZLI_HOST_JS
-base64 -d <<'ZLI_PTY_NODE' | gzip -dc > "$incoming/build/Release/pty.node" || fail "Could not unpack the terminal add-on."
+unpack "$incoming/build/Release/pty.node" <<'ZLI_PTY_NODE' || fail "Could not unpack the terminal add-on."
 ${base64Lines(gzipSync(pkg.addon, { level: 9 }))}
 ZLI_PTY_NODE
 digest() { "$node" -e 'process.stdout.write(require("crypto").createHash("sha256").update(require("fs").readFileSync(process.argv[1])).digest("hex"))' "$1" </dev/null; }
@@ -274,7 +337,7 @@ function sha256(data: Buffer): string {
   return createHash("sha256").update(data).digest("hex");
 }
 
-/** base64 in 76-character lines, as base64 -d reads it. The alphabet has no underscore, so no line ends a heredoc. */
+/** base64 in 76-character lines. The alphabet has no underscore, so no line ends a heredoc. */
 function base64Lines(data: Buffer): string {
   return (
     data

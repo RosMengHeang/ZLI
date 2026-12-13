@@ -349,3 +349,113 @@
   align-items: center;
   gap: var(--zli-space-2);
 }
+
+/* Peer desktop sharing (host panel + invite join) */
+.peer-share-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--zli-space-3);
+  padding: var(--zli-space-3);
+  border: 1px solid var(--zli-border);
+  border-radius: var(--zli-radius-sm);
+  background: var(--zli-well);
+}
+
+.peer-share-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--zli-space-2);
+}
+
+.peer-share-badges,
+.peer-row-title,
+.peer-invite-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--zli-space-2);
+}
+
+.peer-meta-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--zli-space-2) var(--zli-space-4);
+  padding: var(--zli-space-2) var(--zli-space-3);
+  border-radius: var(--zli-radius-xs);
+  background: var(--zli-block);
+  border: 1px solid var(--zli-border);
+}
+
+.peer-meta-row {
+  display: flex;
+  align-items: center;
+  gap: var(--zli-space-2);
+  font-size: var(--zli-text-xs);
+}
+
+.peer-meta-label {
+  color: var(--zli-muted);
+}
+
+.peer-meta-value {
+  font-family: var(--zli-mono);
+  color: var(--zli-text);
+  font-size: var(--zli-text-xs);
+}
+
+.peer-relay-form,
+.peer-section,
+.peer-approval-scope,
+.peer-project-picks {
+  display: flex;
+  flex-direction: column;
+  gap: var(--zli-space-2);
+}
+
+.peer-relay-row {
+  display: flex;
+  align-items: center;
+  gap: var(--zli-space-2);
+}
+
+.peer-relay-row > .input {
+  flex: 1;
+  min-width: 0;
+}
+
+.peer-invite-box,
+.peer-approval-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--zli-space-2);
+  padding: var(--zli-space-3);
+  border: 1px solid var(--zli-border);
+  border-radius: var(--zli-radius-xs);
+  background: var(--zli-block);
+}
+
+.peer-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--zli-space-2);
+}
+
+.peer-invite-code {
+  display: block;
+  padding: var(--zli-space-2);
+  border-radius: var(--zli-radius-xs);
+  background: var(--zli-well);
+  font-family: var(--zli-mono);
+  font-size: var(--zli-text-2xs);
+  word-break: break-all;
+  user-select: all;
+}
+
+.peer-invite-input {
+  min-height: 72px;
+  resize: vertical;
+  word-break: break-all;
+}

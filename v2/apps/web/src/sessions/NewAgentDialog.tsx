@@ -231,9 +231,21 @@ export function NewAgentDialog({
     if (override.permissionMode) setPermissionMode(override.permissionMode);
   };
 
+  const peerGrant = machineControls.identity?.kind === "peer" ? machineControls.identity.peerGrant : undefined;
+  const peerReadOnly = peerGrant?.mode === "projects" && peerGrant.permission === "read";
+  const peerProjectScoped = peerGrant?.mode === "projects";
+  const effectiveMode: SessionMode = peerProjectScoped ? "chat" : mode;
+  const allowedPermissionOptions = useMemo(() => {
+    const all = permissionOptionsFor(provider);
+    return peerProjectScoped ? all.filter((opt) => opt.value !== "full-access") : all;
+  }, [provider, peerProjectScoped]);
+  const effectivePermissionMode: PermissionMode =
+    peerProjectScoped && permissionMode === "full-access" ? "supervised" : permissionMode;
+
   const nameError = agentNameProblem(projection, projectId, name);
 
   const ready =
+    !peerReadOnly &&
     nameError === undefined &&
     project !== undefined &&
     discovery?.status === "found" &&
@@ -263,8 +275,8 @@ export function NewAgentDialog({
         project,
         placement,
         provider,
-        mode,
-        permissionMode,
+        mode: effectiveMode,
+        permissionMode: effectivePermissionMode,
         ...(model && !modelUnsupported ? { model } : {}),
         ...(prompt.trim() ? { prompt: prompt.trim() } : {}),
         ...(accountId ? { accountId } : {}),
@@ -340,6 +352,25 @@ export function NewAgentDialog({
                           onClick={() => machineControls.switchTo(entry)}
                         >
                           Switch to {entry.label}
+                        </Button>
+                      ))}
+                    {machineControls.view.machines
+                      .filter(
+                        (entry) =>
+                          entry.machineId !== machineControls.identity?.machineId &&
+                          !canShow(entry) &&
+                          entry.kind === "peer" &&
+                          entry.problem?.code !== "revoked",
+                      )
+                      .slice(0, 1)
+                      .map((entry) => (
+                        <Button
+                          key={entry.machineId}
+                          size="xs"
+                          disabled={machineControls.busy}
+                          onClick={() => void machineControls.connectGuided(entry.machineId)}
+                        >
+                          Connect {entry.label}
                         </Button>
                       ))}
                     {machineControls.canAddMore ? (
@@ -463,7 +494,14 @@ export function NewAgentDialog({
               ) : null}
             </FormSection>
 
-            {chatOnly ? null : (
+            {peerReadOnly ? (
+              <p className="inline-error" role="status">
+                <Icon name="lock" size={13} />
+                This host granted read-only access, so starting new agents is disabled here.
+              </p>
+            ) : null}
+
+            {chatOnly || peerProjectScoped ? null : (
               <FormSection label="View" hint={viewHint[mode]}>
                 <ChoiceSegmented<SessionMode>
                   name="agent-mode"
@@ -574,18 +612,20 @@ export function NewAgentDialog({
               <FormSection
                 label="Permissions"
                 htmlFor={`${ids}-permissions`}
-                hint={permissionText(provider, permissionMode).hint}
+                hint={permissionText(provider, effectivePermissionMode).hint}
               >
                 <Picker<PermissionMode>
                   variant="field"
                   id={`${ids}-permissions`}
                   label="Permissions"
-                  value={permissionMode}
-                  options={permissionOptionsFor(provider)}
+                  value={effectivePermissionMode}
+                  options={allowedPermissionOptions}
                   onChange={setPermissionMode}
                 >
-                  <PermissionIcon mode={permissionMode} size={15} />
-                  <span className="picker-trigger-label">{permissionText(provider, permissionMode).label}</span>
+                  <PermissionIcon mode={effectivePermissionMode} size={15} />
+                  <span className="picker-trigger-label">
+                    {permissionText(provider, effectivePermissionMode).label}
+                  </span>
                 </Picker>
               </FormSection>
             </div>

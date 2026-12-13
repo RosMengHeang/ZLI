@@ -4,22 +4,25 @@ import { fileURLToPath } from "node:url";
 
 const root = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 
-/** The Linux machines a remote host can be. Each needs its own build of node-pty's add-on. */
+/** The Linux architectures CI builds host add-ons for. */
 export const HOST_ARCHES = ["x64", "arm64"];
 
+/** Optional macOS targets copied alongside Linux when prebuilt in apps/desktop/host-native. */
+export const HOST_TARGETS = ["linux-x64", "linux-arm64", "darwin-arm64", "darwin-x64"];
+
 /**
- * Copies node-pty's Linux add-ons, which CI compiles into apps/desktop/host-native/linux-<arch>, next to zli-host.js.
- * A build without one still runs; ZLI then says it cannot set up a host of that kind.
+ * Copies prebuilt node-pty add-ons from apps/desktop/host-native/<platform>-<arch> next to zli-host.js.
+ * A build without a given target still runs; ZLI then reports clearly when that target is unavailable.
  */
 export async function copyHostNative(desktopDist) {
   const found = [];
-  for (const arch of HOST_ARCHES) {
-    const source = resolve(root, "apps/desktop/host-native", `linux-${arch}`, "pty.node");
+  for (const target of HOST_TARGETS) {
+    const source = resolve(root, "apps/desktop/host-native", target, "pty.node");
     if (!(await stat(source).catch(() => undefined))) continue;
-    const target = resolve(desktopDist, "host", `linux-${arch}`, "pty.node");
-    await mkdir(resolve(target, ".."), { recursive: true });
-    await copyFile(source, target);
-    found.push(arch);
+    const targetPath = resolve(desktopDist, "host", target, "pty.node");
+    await mkdir(resolve(targetPath, ".."), { recursive: true });
+    await copyFile(source, targetPath);
+    if (target.startsWith("linux-")) found.push(target.slice(6));
   }
   return found;
 }

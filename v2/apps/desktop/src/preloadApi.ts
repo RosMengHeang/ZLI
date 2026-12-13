@@ -621,7 +621,7 @@ export function createPreloadApi(
   // A remote page lacks the members that act on this computer; the page already treats them as optional.
   const shown: typeof bridge & { machine?: ReturnType<typeof createMachineApi> } = machine
     ? {
-        ...(machine.kind === "ssh" ? (remoteBridge(bridge) as unknown as typeof bridge) : bridge),
+        ...(machine.kind !== "local" ? (remoteBridge(bridge) as unknown as typeof bridge) : bridge),
         machine: createMachineApi(ipc, machine),
       }
     : bridge;

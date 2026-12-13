@@ -57,7 +57,7 @@ export function useMachineControls(machine: MachineBridge | undefined, onError: 
   const [busy, setBusy] = useState(false);
   const identity = machine?.current();
   const shown = view?.machines.find((entry) => entry.machineId === identity?.machineId);
-  const remotes = view?.machines.filter((entry) => entry.kind === "ssh") ?? [];
+  const remotes = view?.machines.filter((entry) => entry.kind !== "local") ?? [];
   const remote = remotes[0];
   const canAddMore = remotes.length < 10;
 
@@ -92,7 +92,38 @@ export function useMachineControls(machine: MachineBridge | undefined, onError: 
 
   /** The actions on one host, in the order people reach for them. */
   const hostActions = (entry: MachineSummary): MenuItem[] => {
-    if (!machine || entry.kind !== "ssh") return [];
+    if (!machine || entry.kind === "local") return [];
+    if (entry.kind === "peer") {
+      const peerList: MenuItem[] = [];
+      if (entry.link !== "connected" && entry.problem?.code !== "revoked") {
+        peerList.push({
+          label: entry.link === "disconnected" ? "Reconnect" : "Connect",
+          icon: "reload",
+          run: () => connectGuided(entry.machineId),
+        });
+      }
+      if (entry.machineId === identity?.machineId && entry.link === "connected" && entry.peer?.grant.mode === "full") {
+        peerList.push({ label: "Open a folder on the host…", icon: "folderPlus", run: requestHostFolder });
+      }
+      if (entry.link === "connected") {
+        peerList.push({
+          label: "Disconnect",
+          icon: "power",
+          title: "Closes the peer link. Agents on the host keep running.",
+          run: () => run(() => machine.disconnect(entry.machineId)),
+        });
+      }
+      if (entry.machineId !== identity?.machineId) {
+        peerList.push({
+          label: "Remove machine",
+          icon: "trash",
+          tone: "danger",
+          title: "Forgets the saved pairing on this computer.",
+          run: () => run(() => machine.remove(entry.machineId)),
+        });
+      }
+      return peerList;
+    }
     const list: MenuItem[] = [];
     if (entry.problem?.code === "host-unknown") {
       list.push({
@@ -283,11 +314,11 @@ function HostStatus({
       >
         {status.text}
       </Badge>
-      {entry.link === "connected" || status.busy ? null : entry.runtime === "stopped" ? (
+      {entry.link === "connected" || status.busy ? null : entry.kind === "ssh" && entry.runtime === "stopped" ? (
         <Button size="xs" variant="secondary" disabled={busy} onClick={onStart}>
           Start on host
         </Button>
-      ) : entry.problem?.code === "host-key-changed" ? null : (
+      ) : entry.problem?.code === "host-key-changed" || entry.problem?.code === "revoked" ? null : (
         <Button size="xs" variant="secondary" disabled={busy} onClick={onConnect}>
           Reconnect
         </Button>
@@ -310,7 +341,7 @@ export function MachineRow({
   const controls = useMachineControls(machine, onError);
   const { view, identity, shown, busy } = controls;
   if (!machine || !identity || !view) return null;
-  const remoteShown = identity.kind === "ssh";
+  const remoteShown = identity.kind !== "local";
 
   const items = (): MenuItem[] => {
     const list: MenuItem[] = [];
@@ -394,18 +425,19 @@ export function MachineFolderPrompt({
   const shown = view?.machines.find((entry) => entry.machineId === identity?.machineId);
   // Each request opens the dialog once, not again whenever the host's state changes.
   const handled = useRef(folderRequest);
+  const canOpenHostFolder = shown?.kind === "ssh" || (shown?.kind === "peer" && shown.peer?.grant.mode === "full");
   useEffect(() => {
     if (folderRequest === handled.current) return;
     handled.current = folderRequest;
-    if (shown?.kind === "ssh") setSummary(shown);
-  }, [folderRequest, shown]);
+    if (canOpenHostFolder && shown) setSummary(shown);
+  }, [folderRequest, canOpenHostFolder, shown]);
   useEffect(() => {
     const open = () => {
-      if (shown?.kind === "ssh") setSummary(shown);
+      if (canOpenHostFolder && shown) setSummary(shown);
     };
     window.addEventListener(FOLDER_EVENT, open);
     return () => window.removeEventListener(FOLDER_EVENT, open);
-  }, [shown]);
+  }, [canOpenHostFolder, shown]);
   return summary ? (
     <RemoteFolderDialog summary={summary} onClose={() => setSummary(undefined)} onOpen={onOpenFolder} />
   ) : null;

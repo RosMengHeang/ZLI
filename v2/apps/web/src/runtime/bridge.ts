@@ -11,6 +11,12 @@ import type {
   HostKeyScan,
   MachineIdentity,
   MachineView,
+  PeerApproveInput,
+  PeerHostStatus,
+  PeerInvitePreview,
+  PeerJoinInput,
+  PeerUpdateGrantInput,
+  RemoteMachineId,
   SshDiscoveredHost,
   MobileAccessStatus,
   MobileAvdCreateInput,
@@ -233,6 +239,24 @@ export type MachineBridge = {
     pause(input: CloudSandboxActionInput): Promise<{ sandbox: CloudSandboxInfo; view: MachineView }>;
     stop(input: CloudSandboxActionInput): Promise<{ sandbox: CloudSandboxInfo; view: MachineView }>;
     delete(input: CloudSandboxActionInput): Promise<MachineView>;
+  };
+  /** ZLI-to-ZLI desktop peer sharing (host sharing + client joining over LAN or E2E relay). */
+  peer?: {
+    hostStatus(): Promise<PeerHostStatus>;
+    onHostStatus(listener: (status: PeerHostStatus) => void): () => void;
+    setEnabled(enabled: boolean): Promise<PeerHostStatus>;
+    setRelayUrl(relayUrl: string | null): Promise<PeerHostStatus>;
+    createInvite(): Promise<PeerHostStatus>;
+    cancelInvite(): Promise<PeerHostStatus>;
+    approve(input: PeerApproveInput): Promise<PeerHostStatus>;
+    reject(requestId: string, reason?: string): Promise<PeerHostStatus>;
+    updateGrant(input: PeerUpdateGrantInput): Promise<PeerHostStatus>;
+    revoke(peerId: string): Promise<PeerHostStatus>;
+    previewInvite(inviteCode: string): Promise<PeerInvitePreview>;
+    join(input: PeerJoinInput): Promise<{ machineId: RemoteMachineId; view: MachineView }>;
+    onJoinState(
+      listener: (event: { state: "connecting" | "pending" | "approved" | "failed"; message: string }) => void,
+    ): () => void;
   };
   unsupported: Readonly<Record<RemoteFeature, string>>;
 };
