@@ -35,7 +35,7 @@ export const MANAGED_REMOTE_LAUNCHER = "~/.zli/bin/zli-remote";
 
 export const DEFAULT_REMOTE_LAUNCHER = MANAGED_REMOTE_LAUNCHER;
 
-export const RemoteMachineId = z.string().regex(/^(?:ssh|peer):[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u);
+export const RemoteMachineId = z.string().regex(/^(?:ssh:[A-Za-z0-9]|peer:[A-Za-z0-9_-])[A-Za-z0-9._-]{0,127}$/u);
 export type RemoteMachineId = z.infer<typeof RemoteMachineId>;
 
 export const MachineId = z.union([z.literal(LOCAL_MACHINE_ID), RemoteMachineId]);

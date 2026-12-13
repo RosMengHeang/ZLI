@@ -119,7 +119,7 @@ export class PeerClientManager {
             mode: "pair",
             inviteId: invite.inviteId,
             inviteSecret,
-            peerName: this.#peerName(),
+            peerName: this.#peerName().slice(0, 60),
             peerPlatform: this.#peerPlatform,
             onPending: (message) => {
               this.#options.onJoinState?.({ state: "pending", message });

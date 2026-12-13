@@ -5,6 +5,7 @@ import {
   formatSshAddress,
   MachineId,
   parseSshAddress,
+  peerMachineId,
   RemoteLauncherCommand,
   RemoteMachineConfig,
   RemoteMachineInput,
@@ -14,6 +15,16 @@ import {
   SshHostAlias,
 } from "./machines.js";
 import { RuntimeCommand } from "./rpc.js";
+
+describe("peerMachineId", () => {
+  it("accepts base64url IDs starting with punctuation without loosening SSH aliases", () => {
+    for (const prefix of ["-", "_"]) {
+      const id = prefix + "a".repeat(21);
+      expect(peerMachineId(id)).toBe(`peer:${id}`);
+      expect(MachineId.safeParse(`ssh:${id}`).success).toBe(false);
+    }
+  });
+});
 
 describe("SshHostAlias", () => {
   it("accepts Host names from an SSH config", () => {

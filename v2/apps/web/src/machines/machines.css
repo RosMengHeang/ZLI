@@ -193,7 +193,7 @@
   padding: var(--zli-space-2) var(--zli-space-3);
   border: 1px solid var(--zli-border);
   border-radius: var(--zli-radius-xs);
-  background: var(--zli-block);
+  background: var(--zli-card);
 }
 
 .cloud-account-meta,
@@ -231,7 +231,7 @@
   padding: var(--zli-space-2) var(--zli-space-3);
   border: 1px solid var(--zli-border);
   border-radius: var(--zli-radius-xs);
-  background: var(--zli-block);
+  background: var(--zli-card);
 }
 
 .cloud-sandbox-copy {
@@ -384,7 +384,7 @@
   gap: var(--zli-space-2) var(--zli-space-4);
   padding: var(--zli-space-2) var(--zli-space-3);
   border-radius: var(--zli-radius-xs);
-  background: var(--zli-block);
+  background: var(--zli-card);
   border: 1px solid var(--zli-border);
 }
 
@@ -433,7 +433,7 @@
   padding: var(--zli-space-3);
   border: 1px solid var(--zli-border);
   border-radius: var(--zli-radius-xs);
-  background: var(--zli-block);
+  background: var(--zli-card);
 }
 
 .peer-section-head {

@@ -214,7 +214,7 @@ afterEach(async () => {
   }
 });
 
-async function createClientPeerStack(dir: string) {
+async function createClientPeerStack(dir: string, peerName = "Windows Workstation") {
   const store = new MachineStore(join(dir, "machines.json"));
   const secrets = new PeerSecretStore(join(dir, "peer-client.json"), testCodec, random);
   let switcher!: MachineSwitcher;
@@ -248,7 +248,7 @@ async function createClientPeerStack(dir: string) {
   const clientManager = new PeerClientManager({
     secrets,
     switcher,
-    peerName: () => "Windows Workstation",
+    peerName: () => peerName,
     peerPlatform: "windows",
     lanTimeoutMs: 2_500,
     approvalTimeoutMs: 10_000,
@@ -286,7 +286,8 @@ describe("ZLI-to-ZLI desktop peer sharing", () => {
     const inviteCode = inviteStatus.invite?.code ?? "";
     expect(inviteCode).toBeTruthy();
 
-    const { switcher, clientManager } = await createClientPeerStack(dir);
+    const longName = "mac-".padEnd(63, "a");
+    const { switcher, clientManager } = await createClientPeerStack(dir, longName);
     const preview = clientManager.previewInvite(inviteCode);
     expect(preview.hostName).toBe("Mac mini");
     expect(preview.hostPlatform).toBe("macos");
@@ -296,7 +297,7 @@ describe("ZLI-to-ZLI desktop peer sharing", () => {
     const joinPromise = clientManager.join({ inviteCode, label: "Studio Mac mini" });
 
     const pending = await waitFor(async () => (await host.status()).pending[0]);
-    expect(pending.peerName).toBe("Windows Workstation");
+    expect(pending.peerName).toBe(longName.slice(0, 60));
     expect(pending.peerPlatform).toBe("windows");
     expect(pending.via).toBe("lan");
 
