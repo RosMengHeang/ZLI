@@ -71,19 +71,44 @@ function makeBridge(view: MachineView, overrides: Partial<MachineBridge> = {}): 
       list: vi.fn(async (provider) => [
         {
           provider,
-          remoteId: "m_box1",
-          name: "agent-box",
+          remoteId: provider === "instabox" ? "m_box1" : "bx_boat1",
+          name: provider === "instabox" ? "agent-box" : "boat-box",
           state: "paused" as const,
           specs: { vcpus: 4, memGiB: 8, diskGiB: 20 },
           autoPauseMinutes: 30,
         },
       ]),
-      create: vi.fn(async () => ({
-        sandbox: { provider: "instabox" as const, remoteId: "m_new", name: "new-box", state: "running" as const },
-        view,
-      })),
-      resume: vi.fn(async () => ({
-        sandbox: { provider: "instabox" as const, remoteId: "m_box1", name: "agent-box", state: "running" as const },
+      create: vi.fn(async (input) => {
+        const remoteId = input.provider === "instabox" ? "m_new" : "bx_new";
+        const machineId = `ssh:${input.provider}-${remoteId}` as const;
+        return {
+          sandbox: { provider: input.provider, remoteId, name: input.name ?? "new-box", state: "running" as const },
+          connected: true,
+          view: {
+            ...view,
+            machines: [
+              ...view.machines,
+              {
+                machineId,
+                kind: "ssh" as const,
+                label: input.name ?? "new-box",
+                host: `${input.provider}-${remoteId}`,
+                cloud: { provider: input.provider, remoteId, state: "running" as const },
+                link: "connected" as const,
+                runtime: "running" as const,
+              },
+            ],
+          },
+        };
+      }),
+      resume: vi.fn(async (input) => ({
+        sandbox: {
+          provider: input.provider,
+          remoteId: input.remoteId,
+          name: input.label ?? "box",
+          state: "running" as const,
+        },
+        connected: true,
         view,
       })),
       pause: vi.fn(async () => ({
@@ -142,7 +167,7 @@ function mount(bridge: ZliBridge): HTMLDivElement {
 }
 
 describe("MachinesSection guided SSH & cloud setup", () => {
-  it("offers ~/.ssh/config host chips and consent-gated InstaBox cloud create/resume", async () => {
+  it("offers ~/.ssh/config host chips and consent-gated InstaBox cloud create and connect", async () => {
     const view: MachineView = {
       activeMachineId: "local",
       epoch: 0,
@@ -194,16 +219,70 @@ describe("MachinesSection guided SSH & cloud setup", () => {
     act(() => consentCheckbox?.click());
     expect(createBtn?.disabled).toBe(false);
 
-    // Clicking Resume and open calls cloud.resume
-    const resumeBtn = [...document.querySelectorAll("button")].find((b) => b.textContent?.includes("Resume and open"));
-    expect(resumeBtn).toBeTruthy();
-    act(() => resumeBtn?.click());
+    // Submitting Create and connect calls cloud.create and closes dialog once connected without double-connecting
+    act(() => createBtn?.click());
     await flush();
-    expect(bridge.machine?.cloud?.resume).toHaveBeenCalledWith({
+    expect(bridge.machine?.cloud?.create).toHaveBeenCalledWith({
       provider: "instabox",
-      remoteId: "m_box1",
-      label: "agent-box",
+      consentConfirmed: true,
     });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(bridge.machine?.connect).not.toHaveBeenCalled();
+  });
+
+  it("connects via machine.connect when cloud.create returns an unconnected machine", async () => {
+    const view: MachineView = {
+      activeMachineId: "local",
+      epoch: 0,
+      machines: [{ machineId: "local", kind: "local", label: "This PC", link: "connected", runtime: "running" }],
+    };
+    const bridge = makeBridge(view);
+    const cloud = bridge.machine?.cloud;
+    if (!cloud) throw new Error("expected cloud bridge");
+    cloud.create = vi.fn(async () => ({
+      sandbox: { provider: "boat" as const, remoteId: "bx_99", name: "boat-dev", state: "running" as const },
+      view: {
+        ...view,
+        machines: [
+          ...view.machines,
+          {
+            machineId: "ssh:boat-bx_99" as const,
+            kind: "ssh" as const,
+            label: "boat-dev",
+            host: "boat-bx_99",
+            cloud: { provider: "boat" as const, remoteId: "bx_99", state: "running" as const },
+            link: "idle" as const,
+            runtime: "unknown" as const,
+          },
+        ],
+      },
+    }));
+
+    mount(bridge);
+    await flush();
+
+    const addBtn = [...document.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("Add a remote machine"),
+    );
+    act(() => addBtn?.click());
+    await flush();
+
+    const boatRadio = [...document.querySelectorAll('input[type="radio"]')].find(
+      (input) => (input as HTMLInputElement).value === "boat",
+    ) as HTMLInputElement | undefined;
+    act(() => boatRadio?.click());
+    await flush();
+
+    const consentCheckbox = document.querySelector('.cloud-consent input[type="checkbox"]') as HTMLInputElement | null;
+    act(() => consentCheckbox?.click());
+    const createBtn = [...document.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("Create and connect"),
+    ) as HTMLButtonElement | undefined;
+    act(() => createBtn?.click());
+    await flush();
+
+    expect(cloud.create).toHaveBeenCalledWith({ provider: "boat", consentConfirmed: true });
+    expect(bridge.machine?.connect).toHaveBeenCalledWith("ssh:boat-bx_99");
   });
 
   it("renders guided setup checklist for a remote machine needing host key check", async () => {

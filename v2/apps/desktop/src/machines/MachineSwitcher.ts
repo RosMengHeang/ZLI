@@ -50,6 +50,8 @@ export type MachineSwitcherOptions = {
   machinesChanged?(machines: readonly RemoteMachineConfig[]): Promise<void>;
   /** Adds ZLI's key to a host added by address, signing in with its password this once. */
   authorizeKey?(machine: RemoteMachineConfig, password: string): Promise<void>;
+  /** Optional hook run before connect/start (for refreshing expiring cloud SSH certificates). */
+  beforeConnect?(machine: RemoteMachineConfig): Promise<RemoteMachineConfig | undefined>;
 };
 
 export class MachineEpochError extends Error {
@@ -156,7 +158,28 @@ export class MachineSwitcher {
     return this.view();
   }
 
-  /** Adds or updates a cloud-backed remote machine while preserving any active connection state when unchanged. */
+  /** Marks a machine as approved to connect in this run (used after explicit cloud Create/Resume confirmation). */
+  approveConnect(machineId: string): void {
+    this.#connectApproved.add(machineId);
+  }
+
+  /** Updates a cloud machine's saved config and SSH config in place without disposing an active RemoteMachine. */
+  async updateCloudConfig(config: RemoteMachineConfig): Promise<MachineView> {
+    const saved = await this.options.store.upsert(config);
+    await this.options.machinesChanged?.(this.options.store.list());
+    const existing = this.#remotes.get(saved.machineId);
+    if (existing && typeof existing.updateConfig === "function") {
+      existing.updateConfig(saved);
+    } else {
+      existing?.dispose();
+      this.#remotes.delete(saved.machineId);
+      this.#track(saved);
+    }
+    this.#emit();
+    return this.view();
+  }
+
+  /** Adds or updates a cloud-backed remote machine. */
   async upsertCloudMachine(config: RemoteMachineConfig): Promise<MachineView> {
     const saved = await this.options.store.upsert(config);
     await this.options.machinesChanged?.(this.options.store.list());
@@ -202,9 +225,17 @@ export class MachineSwitcher {
       if (!approved) return this.view();
       this.#connectApproved.add(machineId);
     }
+    await this.#runBeforeConnect(remote);
     if ((await this.#prepareHost(remote)) === "declined") return this.view();
     await remote.connect();
     return this.view();
+  }
+
+  async #runBeforeConnect(remote: RemoteMachine): Promise<void> {
+    const updated = await this.options.beforeConnect?.(remote.config);
+    if (updated) {
+      await this.updateCloudConfig(updated);
+    }
   }
 
   /**
@@ -262,6 +293,7 @@ export class MachineSwitcher {
     });
     if (!approved) return this.view();
     this.#connectApproved.add(machineId);
+    await this.#runBeforeConnect(remote);
     if ((await this.#prepareHost(remote)) === "declined") return this.view();
     await remote.start();
     await remote.connect();

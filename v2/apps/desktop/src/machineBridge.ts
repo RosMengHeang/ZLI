@@ -17,6 +17,7 @@ import { z } from "zod";
 const CloudActionResult = z.object({
   sandbox: CloudSandboxInfo,
   view: MachineView,
+  connected: z.boolean().optional(),
   note: z.string().optional(),
 });
 

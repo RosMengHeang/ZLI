@@ -18,10 +18,14 @@ export type CloudSshAccess = {
   host: string;
   port: number;
   username: string;
-  /** OpenSSH certificate contents to write beside ZLI's ed25519 key when the provider issues certificates. */
+  /** OpenSSH certificate contents to write to a per-machine CertificateFile when the provider issues certificates. */
   certificate?: string;
-  /** Host CA or host key line to add to ZLI's own known_hosts file. */
+  /** ISO-8601 expiry time for short-lived certificates so ZLI refreshes them before reconnecting. */
+  expiresAt?: string;
+  /** Host CA or pinned host key line to add to ZLI's own known_hosts file. */
   knownHostsLine?: string;
+  /** Optional non-blocking notice from the provider (such as an inbound IP allowlist warning). */
+  callerWarning?: string;
 };
 
 export class CloudProviderError extends Error {

@@ -44,6 +44,8 @@ export type RemoteMachineDeps = {
   hostDir: string;
   /** ZLI's own SSH config, for a machine added by address. */
   sshConfigFile?: string | undefined;
+  /** Runs before opening an SSH transport (including automatic reconnects) so expiring cloud certs can refresh. */
+  prepareSsh?: () => Promise<void>;
 };
 
 type LauncherReport = { state: "running" | "stopped"; environmentId?: string };
@@ -71,10 +73,24 @@ export class RemoteMachine {
   readonly #projectionListeners = new Set<(projection: RuntimeProjection, change: ProjectionChange) => void>();
   readonly #terminalListeners = new Set<(message: TerminalClientMessage) => void>();
 
+  #config: RemoteMachineConfig;
+
   constructor(
-    readonly config: RemoteMachineConfig,
+    config: RemoteMachineConfig,
     private readonly deps: RemoteMachineDeps,
-  ) {}
+  ) {
+    this.#config = config;
+  }
+
+  get config(): RemoteMachineConfig {
+    return this.#config;
+  }
+
+  /** Updates non-structural metadata (such as refreshed cloud cert expiry or cloud state) without closing the link. */
+  updateConfig(next: RemoteMachineConfig): void {
+    this.#config = next;
+    for (const listener of this.#listeners) listener();
+  }
 
   summary(): MachineSummary {
     return {
@@ -313,6 +329,8 @@ export class RemoteMachine {
     if (generation !== this.#generation) throw new Error("This connection was replaced.");
     this.#set({ link: "connecting" });
     try {
+      await this.deps.prepareSsh?.();
+      if (generation !== this.#generation) throw new Error("This connection was replaced.");
       const { transport, preface } = await openSshTransport({
         spawn: () => this.deps.spawner("ssh", this.#args("connect"), sshEnvironment(this.deps.env)),
         onEnd: (end) => this.#linkEnded(generation, end),

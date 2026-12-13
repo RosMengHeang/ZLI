@@ -114,6 +114,8 @@ export const CloudMachineMeta = z.object({
   templateId: z.string().trim().min(1).max(128).optional(),
   specs: CloudMachineSpecs.optional(),
   autoPauseMinutes: z.number().int().positive().optional(),
+  /** ISO-8601 expiry timestamp when the provider issued a short-lived SSH certificate (e.g. InstaBox). */
+  sshCertExpiresAt: z.string().optional(),
 });
 export type CloudMachineMeta = z.infer<typeof CloudMachineMeta>;
 

@@ -224,8 +224,12 @@ export type MachineBridge = {
     saveKey(provider: CloudProviderId, apiKey: string): Promise<CloudProviderStatus>;
     clearKey(provider: CloudProviderId): Promise<CloudProviderStatus>;
     list(provider: CloudProviderId): Promise<CloudSandboxInfo[]>;
-    create(input: CloudCreateInput): Promise<{ sandbox: CloudSandboxInfo; view: MachineView; note?: string }>;
-    resume(input: CloudSandboxActionInput): Promise<{ sandbox: CloudSandboxInfo; view: MachineView; note?: string }>;
+    create(
+      input: CloudCreateInput,
+    ): Promise<{ sandbox: CloudSandboxInfo; view: MachineView; connected?: boolean; note?: string }>;
+    resume(
+      input: CloudSandboxActionInput,
+    ): Promise<{ sandbox: CloudSandboxInfo; view: MachineView; connected?: boolean; note?: string }>;
     pause(input: CloudSandboxActionInput): Promise<{ sandbox: CloudSandboxInfo; view: MachineView }>;
     stop(input: CloudSandboxActionInput): Promise<{ sandbox: CloudSandboxInfo; view: MachineView }>;
     delete(input: CloudSandboxActionInput): Promise<MachineView>;

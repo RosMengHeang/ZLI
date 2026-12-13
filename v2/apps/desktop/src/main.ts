@@ -804,6 +804,7 @@ function registerMachines(dataDir: string, keychain: KeychainCodec): void {
     const result = mainWindow ? await dialog.showMessageBox(mainWindow, options) : await dialog.showMessageBox(options);
     return result.response === 0;
   };
+  let cloudManager: CloudMachineManager | undefined;
   machines = new MachineSwitcher({
     store,
     makeRemote: (config) =>
@@ -814,8 +815,10 @@ function registerMachines(dataDir: string, keychain: KeychainCodec): void {
         connectClient: (options) => RuntimeClient.connect(options),
         hostDir: join(DESKTOP_DIST, "host"),
         sshConfigFile: zliSsh.configFor(config),
+        prepareSsh: () => cloudManager?.refreshSshBeforeReconnect(config.machineId) ?? Promise.resolve(),
       }),
     machinesChanged: (list) => zliSsh.writeConfig(list),
+    beforeConnect: (config) => cloudManager?.ensureSshReady(config) ?? Promise.resolve(undefined),
     authorizeKey: async (config, password) => {
       if (!config.direct) throw new Error("This machine was not added by address.");
       await authorizeWithPassword({
@@ -851,6 +854,21 @@ function registerMachines(dataDir: string, keychain: KeychainCodec): void {
     localPlatform: process.platform === "win32" ? "windows" : "posix",
   });
   machines.onView((view) => send("zli:machine:view", view));
+  cloudManager = new CloudMachineManager({
+    secrets: new CloudSecretStore(join(dataDir, "cloud-keys.json"), keychain),
+    providers: {
+      instabox: new InstaboxProvider({
+        ...(process.env.INSTABOX_API_URL ? { apiUrl: process.env.INSTABOX_API_URL } : {}),
+      }),
+      boat: new BoatProvider({
+        ...(process.env.BOAT_API_BASE ? { apiUrl: process.env.BOAT_API_BASE } : {}),
+      }),
+    },
+    switcher: machines,
+    zliSsh,
+    zliKnownHostsPath: zliKnownHosts,
+    confirm: confirmAction,
+  });
   registerMachineIpc(
     ipcMain as unknown as Parameters<typeof registerMachineIpc>[0],
     machines,
@@ -864,21 +882,7 @@ function registerMachines(dataDir: string, keychain: KeychainCodec): void {
     (sender) => sender !== undefined && sender === mainWindow?.webContents,
     {
       discoverSshHosts: () => discoverSshConfigHosts(sshDir),
-      cloud: new CloudMachineManager({
-        secrets: new CloudSecretStore(join(dataDir, "cloud-keys.json"), keychain),
-        providers: {
-          instabox: new InstaboxProvider({
-            ...(process.env.INSTABOX_API_URL ? { apiUrl: process.env.INSTABOX_API_URL } : {}),
-          }),
-          boat: new BoatProvider({
-            ...(process.env.BOAT_API_BASE ? { apiUrl: process.env.BOAT_API_BASE } : {}),
-          }),
-        },
-        switcher: machines,
-        zliSsh,
-        zliKnownHostsPath: zliKnownHosts,
-        confirm: confirmAction,
-      }),
+      cloud: cloudManager,
     },
   );
   // Closing ZLI ends the SSH links only; runtimes on hosts keep running.

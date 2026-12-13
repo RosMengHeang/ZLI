@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 
 import type { CloudMachineState, CloudProviderUsage, CloudSandboxInfo } from "@zli-v2/contracts";
 
-import { CloudProviderError, type CloudProviderClient, type FetchLike } from "./CloudProvider.js";
+import { formatKnownHostsKeyLine } from "../zliSsh.js";
+import { CloudProviderError, type CloudProviderClient, type CloudSshAccess, type FetchLike } from "./CloudProvider.js";
 import { redactCloudSecrets } from "./redact.js";
 
 export const DEFAULT_BOAT_API_URL = "https://boat.dev/api/v1";
@@ -21,6 +22,7 @@ type BoatErrorBody = {
   error?: {
     code?: string;
     message?: string;
+    details?: Record<string, unknown>;
   };
 };
 
@@ -122,6 +124,59 @@ export class BoatProvider implements CloudProviderClient {
     await this.#request(apiKey, "DELETE", `/sandboxes/${id}`);
   }
 
+  /**
+   * Authorizes an OpenSSH public key on a running Boat sandbox via POST /sandboxes/{sandboxId}/sshkey.
+   * Returns the direct SSH host/port (preferring sshEndpoint when set, otherwise machineIp:22) and a
+   * validated known_hosts line when Boat returns the sandbox's public hostKey.
+   */
+  async issueSshAccess(apiKey: string, remoteId: string, publicKey: string): Promise<CloudSshAccess> {
+    const id = encodeURIComponent(remoteId);
+    const data = await this.#request<{
+      success?: boolean;
+      machineIp?: string | null;
+      sshUser?: string;
+      sshEndpoint?: string | null;
+      hostKey?: string;
+      caller?: { address?: string | null; listed?: boolean };
+    }>(apiKey, "POST", `/sandboxes/${id}/sshkey?include=caller`, {
+      body: { key: publicKey.trim() },
+    });
+    const parsedEndpoint = parseEndpoint(data.sshEndpoint ?? undefined);
+    const host = parsedEndpoint?.host ?? (typeof data.machineIp === "string" ? data.machineIp.trim() : "");
+    const port = parsedEndpoint?.port ?? 22;
+    const username = (data.sshUser?.trim() || parsedEndpoint?.user || "user").trim();
+    if (!host) {
+      throw new CloudProviderError(
+        "boat",
+        "ssh_unavailable",
+        "Boat.dev did not return a machineIp or sshEndpoint for this sandbox.",
+      );
+    }
+    let knownHostsLine: string | undefined;
+    if (typeof data.hostKey === "string" && data.hostKey.trim()) {
+      try {
+        knownHostsLine = formatKnownHostsKeyLine(host, port, data.hostKey);
+      } catch {
+        throw new CloudProviderError(
+          "boat",
+          "invalid_host_key",
+          "Boat.dev returned a malformed SSH host key; refusing to trust it.",
+        );
+      }
+    }
+    const callerWarning =
+      data.caller && data.caller.listed === false && data.caller.address
+        ? `Boat.dev noted that your API IP (${data.caller.address}) is not in this sandbox's inbound allowlist. If SSH times out, add your IP in Boat.dev network settings.`
+        : undefined;
+    return {
+      host,
+      port,
+      username,
+      ...(knownHostsLine ? { knownHostsLine } : {}),
+      ...(callerWarning ? { callerWarning } : {}),
+    };
+  }
+
   async #waitUntilReady(apiKey: string, remoteId: string, initial?: BoatSandboxRaw): Promise<CloudSandboxInfo> {
     let current = initial ? mapBoatSandbox(initial) : undefined;
     for (let attempt = 0; attempt < MAX_READY_POLLS; attempt++) {
@@ -182,7 +237,12 @@ export class BoatProvider implements CloudProviderClient {
     if (!response.ok) {
       const envelope = (parsed && typeof parsed === "object" ? parsed : {}) as BoatErrorBody;
       const code = envelope.error?.code ?? envelope.code ?? `http_${response.status}`;
-      const message = friendlyBoatError(code, response.status, envelope.error?.message ?? envelope.message);
+      const message = friendlyBoatError(
+        code,
+        response.status,
+        envelope.error?.message ?? envelope.message,
+        envelope.error?.details,
+      );
       throw new CloudProviderError(
         "boat",
         code,
@@ -258,10 +318,16 @@ function normalizeBoatState(value: string | undefined): CloudMachineState {
   }
 }
 
-function friendlyBoatError(code: string, status: number, message?: string): string {
+function friendlyBoatError(code: string, status: number, message?: string, details?: Record<string, unknown>): string {
   switch (code) {
     case "unauthorized":
       return "Boat.dev rejected the API key. Check your boat_ key in the Boat dashboard.";
+    case "inbound_closed":
+      return "This Boat.dev sandbox blocks inbound SSH (network.inbound is boat-only with no allowed IPs). Update its inbound network settings in Boat.dev before connecting.";
+    case "inbound_not_allowed": {
+      const address = typeof details?.address === "string" && details.address ? ` (${details.address})` : "";
+      return `This Boat.dev sandbox's inbound allowlist does not include your IP${address}. Add your IP in Boat.dev network settings before connecting.`;
+    }
     case "billing_required":
     case "team_member_cap_reached":
       return "Boat.dev requires billing setup or a higher usage cap before starting this sandbox.";

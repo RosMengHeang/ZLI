@@ -72,11 +72,12 @@ export function useMachineControls(machine: MachineBridge | undefined, onError: 
    * Connects, and when the host needs a step from the person first, opens it: checking an unknown host's key, or
    * the password that adds ZLI's key to a host added by address.
    */
-  const connectGuided = (machineId: string) => {
-    if (!machine) return;
+  const connectGuided = (machineId: string): Promise<void> => {
+    if (!machine) return Promise.resolve();
     setBusy(true);
-    void machine
+    return machine
       .connect(machineId)
+      .then(() => undefined)
       .catch(async (error: unknown) => {
         const latest = (await machine.view().catch(() => undefined))?.machines.find(
           (entry) => entry.machineId === machineId,
@@ -115,12 +116,21 @@ export function useMachineControls(machine: MachineBridge | undefined, onError: 
         icon: "play",
         run: () =>
           run(async () => {
-            await cloudApi.resume({
+            const result = await cloudApi.resume({
               provider: cloudMeta.provider,
               remoteId: cloudMeta.remoteId,
               label: entry.label,
             });
-            connectGuided(entry.machineId);
+            const updated = result.view.machines.find((m) => m.machineId === entry.machineId);
+            if (!result.connected && updated?.link !== "connected") {
+              if (updated?.problem?.code === "host-unknown") {
+                setDialog({ kind: "host-key", machine: updated });
+              } else if (updated?.problem?.code === "auth-failed" && updated.address) {
+                setDialog({ kind: "sign-in", machine: updated });
+              } else if (result.connected === undefined) {
+                await connectGuided(entry.machineId);
+              }
+            }
           }),
       });
     }
@@ -210,10 +220,11 @@ export function useMachineControls(machine: MachineBridge | undefined, onError: 
       machine={machine}
       {...(dialog.initialMode ? { initialMode: dialog.initialMode } : {})}
       onClose={() => setDialog(undefined)}
-      onAdded={(machineId) => {
+      onAdded={(machineId, alreadyConnected) => {
         setDialog(undefined);
+        if (alreadyConnected) return;
         // Adding a host means wanting to use it: connect now, which asks first and installs ZLI when needed.
-        connectGuided(machineId);
+        void connectGuided(machineId);
       }}
     />
   ) : dialog?.kind === "host-key" ? (

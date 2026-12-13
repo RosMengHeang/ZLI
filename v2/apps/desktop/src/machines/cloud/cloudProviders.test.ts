@@ -1,21 +1,24 @@
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import type { RemoteMachineConfig } from "@zli-v2/contracts";
 import { describe, expect, it, vi } from "vitest";
 
 import type { KeychainCodec } from "../../security/secretsKey.js";
 import { MachineStore } from "../MachineStore.js";
 import { MachineSwitcher } from "../MachineSwitcher.js";
 import type { RemoteMachine } from "../RemoteMachine.js";
-import type { ZliSsh } from "../zliSsh.js";
+import { ZliSsh } from "../zliSsh.js";
 import { BoatProvider } from "./BoatProvider.js";
 import { CloudMachineManager } from "./CloudMachineManager.js";
 import type { FetchLike } from "./CloudProvider.js";
 import { CloudSecretStore } from "./CloudSecretStore.js";
 import { InstaboxProvider } from "./InstaboxProvider.js";
 import { redactCloudSecrets, safeKeyHint } from "./redact.js";
+
+const TEST_PUBKEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGq7c4f0dQ2cYh3l3mWb7yJ3k9Q1t6s8u0v2w4x6y8z0 zli@test";
 
 function memoryKeychain(available = true, weak = false): KeychainCodec {
   return {
@@ -28,6 +31,70 @@ function memoryKeychain(available = true, weak = false): KeychainCodec {
       return text.slice("sealed:".length);
     },
   };
+}
+
+/** Real ZliSsh backed by a temp folder with a pre-seeded keypair so tests never shell out to ssh-keygen. */
+async function seededZliSsh(dir: string): Promise<ZliSsh> {
+  const ssh = new ZliSsh(dir, {
+    spawner: (() => {
+      throw new Error("unexpected spawn");
+    }) as never,
+    env: {},
+  });
+  await ssh.writeConfig([]);
+  await writeFile(ssh.keyPath, "PRIVATE KEY PLACEHOLDER\n", "utf8");
+  await writeFile(`${ssh.keyPath}.pub`, `${TEST_PUBKEY}\n`, "utf8");
+  return ssh;
+}
+
+function makeFakeRemote(
+  initialConfig: RemoteMachineConfig,
+  onConnect: (config: RemoteMachineConfig) => void,
+): RemoteMachine {
+  let currentConfig = initialConfig;
+  let link: "idle" | "connected" = "idle";
+  let runtime: "unknown" | "running" = "unknown";
+  const listeners = new Set<() => void>();
+  const remote = {
+    get config() {
+      return currentConfig;
+    },
+    managed: false,
+    updateConfig(next: RemoteMachineConfig) {
+      currentConfig = next;
+      for (const listener of listeners) listener();
+    },
+    summary: () => ({
+      machineId: currentConfig.machineId,
+      kind: "ssh" as const,
+      label: currentConfig.label,
+      host: currentConfig.host,
+      ...(currentConfig.cloud ? { cloud: currentConfig.cloud } : {}),
+      link,
+      runtime,
+    }),
+    connect: async () => {
+      onConnect(currentConfig);
+      link = "connected";
+      runtime = "running";
+      for (const listener of listeners) listener();
+    },
+    onChange: (listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    subscribe: () => () => undefined,
+    subscribeTerminal: () => () => undefined,
+    viewable: () => link === "connected",
+    disconnect: () => {
+      link = "idle";
+      for (const listener of listeners) listener();
+    },
+    dispose: () => {
+      listeners.clear();
+    },
+  };
+  return remote as unknown as RemoteMachine;
 }
 
 describe("redactCloudSecrets", () => {
@@ -69,7 +136,7 @@ describe("CloudSecretStore", () => {
 });
 
 describe("InstaboxProvider", () => {
-  it("sends X-API-Key header, Idempotency-Key, polls operations, and issues SSH certs", async () => {
+  it("sends X-API-Key header, Idempotency-Key, polls operations, and issues SSH certs with expiry", async () => {
     const calls: Array<{
       url: string;
       method?: string | undefined;
@@ -122,10 +189,12 @@ describe("InstaboxProvider", () => {
       return { ok: false, status: 404, text: async () => JSON.stringify({ error: { code: "not_found" } }) };
     };
 
+    const fixedNow = Date.parse("2026-06-01T12:00:00.000Z");
     const provider = new InstaboxProvider({
       apiUrl: "https://api.instabox.test",
       fetch: fakeFetch,
       idempotencyKey: () => "idem-1",
+      now: () => fixedNow,
     });
     const usage = await provider.getUsage("ibk_secret_token_999");
     expect(usage).toEqual({ machines: 0, limit: 1, planName: "free" });
@@ -134,10 +203,11 @@ describe("InstaboxProvider", () => {
     expect(created.remoteId).toBe("m_abc");
     expect(created.specs).toEqual({ vcpus: 4, memGiB: 8, diskGiB: 20 });
 
-    const ssh = await provider.issueSshAccess("ibk_secret_token_999", "m_abc", "ssh-ed25519 AAAAkey zli@test");
+    const ssh = await provider.issueSshAccess("ibk_secret_token_999", "m_abc", TEST_PUBKEY);
     expect(ssh.host).toBe("ssh.instabox.sh");
     expect(ssh.port).toBe(2222);
     expect(ssh.certificate).toContain("ssh-ed25519-cert-v01");
+    expect(ssh.expiresAt).toBe("2026-06-01T13:00:00.000Z");
 
     // Verify API key was sent only in header, never in URL, and Idempotency-Key was sent on POST create
     for (const call of calls) {
@@ -161,7 +231,7 @@ describe("InstaboxProvider", () => {
 });
 
 describe("BoatProvider", () => {
-  it("lists, creates, resumes, stops, and maps trial limit errors", async () => {
+  it("lists, creates, stops, and maps trial limit errors", async () => {
     const provider = new BoatProvider({
       apiUrl: "https://boat.test/api/v1",
       fetch: async (input, init) => {
@@ -198,38 +268,142 @@ describe("BoatProvider", () => {
 
     await expect(provider.listSandboxes("boat_testkey123")).rejects.toThrow(/25 hours/);
   });
+
+  it("configures SSH key via POST /sandboxes/{sandboxId}/sshkey, pins hostKey, and maps inbound 403 errors", async () => {
+    const seenBodies: string[] = [];
+    const provider = new BoatProvider({
+      apiUrl: "https://boat.test/api/v1",
+      fetch: async (input, init) => {
+        const url = String(input);
+        if (init?.body) seenBodies.push(init.body);
+        if (url.includes("/sandboxes/bx_direct/sshkey")) {
+          return {
+            ok: true,
+            status: 200,
+            text: async () =>
+              JSON.stringify({
+                ok: true,
+                type: "ssh_key.configured",
+                success: true,
+                machineIp: "203.0.113.10",
+                sshUser: "user",
+                hostKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHostKeyDirect",
+              }),
+          };
+        }
+        if (url.includes("/sandboxes/bx_fwd/sshkey")) {
+          return {
+            ok: true,
+            status: 200,
+            text: async () =>
+              JSON.stringify({
+                ok: true,
+                type: "ssh_key.configured",
+                success: true,
+                machineIp: null,
+                sshEndpoint: "203.0.113.20:22001",
+                sshUser: "user",
+                hostKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHostKeyFwd",
+                caller: { address: "198.51.100.7", listed: false },
+              }),
+          };
+        }
+        if (url.includes("/sandboxes/bx_badkey/sshkey")) {
+          return {
+            ok: true,
+            status: 200,
+            text: async () =>
+              JSON.stringify({
+                ok: true,
+                type: "ssh_key.configured",
+                success: true,
+                machineIp: "203.0.113.30",
+                sshUser: "user",
+                hostKey: "ssh-ed25519 AAAA\n* ssh-ed25519 EVIL",
+              }),
+          };
+        }
+        if (url.includes("/sandboxes/bx_closed/sshkey")) {
+          return {
+            ok: false,
+            status: 403,
+            text: async () =>
+              JSON.stringify({
+                ok: false,
+                type: "sandbox.error",
+                status: 403,
+                code: "inbound_closed",
+                message: "Inbound closed",
+                error: { code: "inbound_closed", message: "Inbound closed", status: 403 },
+              }),
+          };
+        }
+        return {
+          ok: false,
+          status: 403,
+          text: async () =>
+            JSON.stringify({
+              ok: false,
+              type: "sandbox.error",
+              status: 403,
+              code: "inbound_not_allowed",
+              message: "Not allowed",
+              error: {
+                code: "inbound_not_allowed",
+                message: "Not allowed",
+                status: 403,
+                details: { address: "198.51.100.9" },
+              },
+            }),
+        };
+      },
+    });
+
+    const direct = await provider.issueSshAccess("boat_key123", "bx_direct", TEST_PUBKEY);
+    expect(direct).toEqual({
+      host: "203.0.113.10",
+      port: 22,
+      username: "user",
+      knownHostsLine: "203.0.113.10 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHostKeyDirect",
+    });
+    expect(JSON.parse(seenBodies[0] ?? "{}")).toEqual({ key: TEST_PUBKEY });
+
+    const forwarded = await provider.issueSshAccess("boat_key123", "bx_fwd", TEST_PUBKEY);
+    expect(forwarded.host).toBe("203.0.113.20");
+    expect(forwarded.port).toBe(22001);
+    expect(forwarded.knownHostsLine).toBe("[203.0.113.20]:22001 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHostKeyFwd");
+    expect(forwarded.callerWarning).toContain("198.51.100.7");
+
+    await expect(provider.issueSshAccess("boat_key123", "bx_badkey", TEST_PUBKEY)).rejects.toThrow(
+      /malformed SSH host key/i,
+    );
+    await expect(provider.issueSshAccess("boat_key123", "bx_closed", TEST_PUBKEY)).rejects.toThrow(
+      /blocks inbound SSH/,
+    );
+    await expect(provider.issueSshAccess("boat_key123", "bx_unlisted", TEST_PUBKEY)).rejects.toThrow(/198\.51\.100\.9/);
+  });
 });
 
 describe("CloudMachineManager", () => {
-  it("enforces explicit provisioning consent and native confirmation before creating an InstaBox machine", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "zli-cloud-mgr-"));
+  it("keeps per-machine InstaBox certs isolated across two machines, connects on create, and refreshes expired certs on reconnect", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "zli-cloud-instabox-"));
     try {
       const store = new MachineStore(join(dir, "machines.json"));
       const secrets = new CloudSecretStore(join(dir, "cloud-keys.json"), memoryKeychain(true));
+      const zliSsh = await seededZliSsh(dir);
+      const knownHostsPath = join(dir, "ssh", "known_hosts");
       const confirm = vi.fn(async () => true);
+      const connectedLog: string[] = [];
 
+      let clock = Date.parse("2026-06-01T10:00:00.000Z");
+      const certRequests: Record<string, number> = { m_one: 0, m_two: 0 };
+
+      let managerRef: CloudMachineManager | undefined;
       const switcher = new MachineSwitcher({
         store,
-        makeRemote: (config) =>
-          ({
-            config,
-            managed: true,
-            summary: () => ({
-              machineId: config.machineId,
-              kind: "ssh" as const,
-              label: config.label,
-              host: config.host,
-              ...(config.cloud ? { cloud: config.cloud } : {}),
-              link: "idle" as const,
-              runtime: "unknown" as const,
-            }),
-            onChange: () => () => undefined,
-            subscribe: () => () => undefined,
-            subscribeTerminal: () => () => undefined,
-            viewable: () => false,
-            disconnect: () => undefined,
-            dispose: () => undefined,
-          }) as unknown as RemoteMachine,
+        makeRemote: (config) => makeFakeRemote(config, (c) => connectedLog.push(c.machineId)),
+        machinesChanged: (list) => zliSsh.writeConfig(list),
+        beforeConnect: (config) => managerRef?.ensureSshReady(config) ?? Promise.resolve(undefined),
         confirm,
         reloadWindow: () => undefined,
         hideLocalViews: () => undefined,
@@ -237,55 +411,49 @@ describe("CloudMachineManager", () => {
         localPlatform: "windows",
       });
 
-      const certs: string[] = [];
-      const knownHostsLines: string[] = [];
-      const fakeSsh = {
-        publicKey: async () => "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey zli@test",
-        writeCertificate: async (cert: string) => {
-          certs.push(cert);
-        },
-        addKnownHostsLine: async (_path: string, line: string) => {
-          knownHostsLines.push(line);
-        },
-      } as unknown as ZliSsh;
-
       const instabox = new InstaboxProvider({
+        now: () => clock,
         fetch: async (input, init) => {
           const url = String(input);
           if (url.endsWith("/v1/usage")) {
             return {
               ok: true,
               status: 200,
-              text: async () => JSON.stringify({ machines: 0, limits: { maxMachines: 1 } }),
+              text: async () => JSON.stringify({ machines: 0, limits: { maxMachines: 2 } }),
             };
           }
           if (url.endsWith("/v1/machines") && init?.method === "POST") {
+            const parsed = JSON.parse(init.body ?? "{}") as { name?: string };
+            const id = parsed.name === "box-two" ? "m_two" : "m_one";
             return {
               ok: true,
               status: 200,
-              text: async () =>
-                JSON.stringify({ id: "m_free1", name: "my-box", state: "running", vcpus: 4, memMiB: 8192 }),
+              text: async () => JSON.stringify({ id, name: parsed.name ?? id, state: "running" }),
             };
           }
-          if (url.endsWith("/v1/machines/m_free1")) {
+          if (url.endsWith("/v1/machines/m_one") || url.endsWith("/v1/machines/m_two")) {
+            const id = url.endsWith("m_two") ? "m_two" : "m_one";
             return {
               ok: true,
               status: 200,
-              text: async () =>
-                JSON.stringify({ id: "m_free1", name: "my-box", state: "running", vcpus: 4, memMiB: 8192 }),
+              text: async () => JSON.stringify({ id, name: id, state: "running" }),
             };
           }
-          if (url.endsWith("/v1/machines/m_free1/connections")) {
+          const connMatch = /\/v1\/machines\/(m_one|m_two)\/connections$/u.exec(url);
+          if (connMatch?.[1]) {
+            const id = connMatch[1];
+            certRequests[id] = (certRequests[id] ?? 0) + 1;
             return {
               ok: true,
               status: 200,
               text: async () =>
                 JSON.stringify({
-                  host: "ssh.instabox.sh",
+                  host: `${id.replace(/_/gu, "-")}.instabox.sh`,
                   port: 2222,
-                  username: "m_free1",
-                  certificate: "ssh-ed25519-cert-v01@openssh.com CERTDATA",
-                  knownHostsLine: "@cert-authority *.instabox.sh ssh-ed25519 CAKEY",
+                  username: id,
+                  ttlSeconds: 3600,
+                  certificate: `ssh-ed25519-cert-v01@openssh.com CERT_${id}_V${certRequests[id]}`,
+                  knownHostsLine: "@cert-authority *.instabox.sh ssh-ed25519 AAAACAKEY",
                 }),
             };
           }
@@ -298,37 +466,169 @@ describe("CloudMachineManager", () => {
         secrets,
         providers: { instabox, boat },
         switcher,
-        zliSsh: fakeSsh,
-        zliKnownHostsPath: join(dir, "known_hosts"),
+        zliSsh,
+        zliKnownHostsPath: knownHostsPath,
         confirm,
+        now: () => clock,
       });
+      managerRef = manager;
 
       await manager.saveKey("instabox", "ibk_valid_key_12345");
 
       // Missing consent must reject before confirmation or network call
       await expect(
-        manager.createAndOpen({ provider: "instabox", name: "my-box", consentConfirmed: false }),
+        manager.createAndOpen({ provider: "instabox", name: "box-one", consentConfirmed: false }),
       ).rejects.toThrow(/consent/i);
       expect(confirm).not.toHaveBeenCalled();
 
       // Declined native confirmation must not provision
       confirm.mockResolvedValueOnce(false);
       await expect(
-        manager.createAndOpen({ provider: "instabox", name: "my-box", consentConfirmed: true }),
+        manager.createAndOpen({ provider: "instabox", name: "box-one", consentConfirmed: true }),
       ).rejects.toThrow(/cancelled/i);
       expect(switcher.listConfigs()).toHaveLength(0);
 
-      // Approved creation registers cloud machine and writes SSH cert + known_hosts
-      const created = await manager.createAndOpen({ provider: "instabox", name: "my-box", consentConfirmed: true });
-      expect(created.sandbox.remoteId).toBe("m_free1");
-      expect(certs).toHaveLength(1);
-      expect(knownHostsLines).toHaveLength(1);
-      expect(
-        created.view.machines.some((m) => m.cloud?.provider === "instabox" && m.cloud.remoteId === "m_free1"),
-      ).toBe(true);
-      expect(existsSync(join(dir, "machines.json"))).toBe(true);
+      // Create two InstaBox machines and verify both connect directly with separate per-machine certs
+      const first = await manager.createAndOpen({ provider: "instabox", name: "box-one", consentConfirmed: true });
+      const second = await manager.createAndOpen({ provider: "instabox", name: "box-two", consentConfirmed: true });
+
+      expect(first.connected).toBe(true);
+      expect(second.connected).toBe(true);
+      expect(connectedLog).toEqual(["ssh:instabox-m_one", "ssh:instabox-m_two"]);
+      // Only two native confirms (one per create); no redundant "Connect to ...?" confirm
+      expect(confirm).toHaveBeenCalledTimes(3); // 1 declined + 2 creates
+
+      const certOnePath = zliSsh.certificatePath("instabox-m_one");
+      const certTwoPath = zliSsh.certificatePath("instabox-m_two");
+      expect(await readFile(certOnePath, "utf8")).toContain("CERT_m_one_V1");
+      expect(await readFile(certTwoPath, "utf8")).toContain("CERT_m_two_V1");
+      expect(existsSync(`${zliSsh.keyPath}-cert.pub`)).toBe(false);
+
+      const sshConfig = await readFile(zliSsh.configPath, "utf8");
+      expect(sshConfig).toContain(`CertificateFile "${certOnePath.replace(/\\/gu, "/")}"`);
+      expect(sshConfig).toContain(`CertificateFile "${certTwoPath.replace(/\\/gu, "/")}"`);
+
+      // Reconnect while cert is still valid (+10 minutes): no extra /connections call
+      clock += 10 * 60_000;
+      await switcher.connect("ssh:instabox-m_one");
+      expect(certRequests.m_one).toBe(1);
+
+      // Advance past 1-hour expiry (+61 minutes): reconnect automatically refreshes ONLY m_one's cert
+      clock += 51 * 60_000;
+      await switcher.connect("ssh:instabox-m_one");
+      expect(certRequests.m_one).toBe(2);
+      expect(certRequests.m_two).toBe(1);
+      expect(await readFile(certOnePath, "utf8")).toContain("CERT_m_one_V2");
+      expect(await readFile(certTwoPath, "utf8")).toContain("CERT_m_two_V1");
+
+      // Background auto-reconnect hook (RemoteMachine.#openTransport -> refreshSshBeforeReconnect) also refreshes
+      clock += 61 * 60_000;
+      await manager.refreshSshBeforeReconnect("ssh:instabox-m_one");
+      expect(certRequests.m_one).toBe(3);
+      expect(await readFile(certOnePath, "utf8")).toContain("CERT_m_one_V3");
+
+      // Secrets never leak into machines.json
       const savedMachines = await readFile(join(dir, "machines.json"), "utf8");
       expect(savedMachines).not.toContain("ibk_valid_key_12345");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("requires explicit SSH key authorization for existing Boat sandboxes, pins hostKey, and connects", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "zli-cloud-boat-"));
+    try {
+      const store = new MachineStore(join(dir, "machines.json"));
+      const secrets = new CloudSecretStore(join(dir, "cloud-keys.json"), memoryKeychain(true));
+      const zliSsh = await seededZliSsh(dir);
+      const knownHostsPath = join(dir, "ssh", "known_hosts");
+      const confirm = vi.fn(async () => true);
+      const connectedLog: string[] = [];
+      let sshKeyPostCount = 0;
+
+      const switcher = new MachineSwitcher({
+        store,
+        makeRemote: (config) => makeFakeRemote(config, (c) => connectedLog.push(c.machineId)),
+        machinesChanged: (list) => zliSsh.writeConfig(list),
+        confirm,
+        reloadWindow: () => undefined,
+        hideLocalViews: () => undefined,
+        send: () => undefined,
+        localPlatform: "windows",
+      });
+
+      const boat = new BoatProvider({
+        apiUrl: "https://boat.test/api/v1",
+        fetch: async (input, init) => {
+          const url = String(input);
+          if (url.endsWith("/limits")) {
+            return {
+              ok: true,
+              status: 200,
+              text: async () => JSON.stringify({ plan: "trial", concurrentSandboxes: 2 }),
+            };
+          }
+          if (url.endsWith("/sandboxes") && init?.method === "GET") {
+            return {
+              ok: true,
+              status: 200,
+              text: async () =>
+                JSON.stringify({
+                  sandboxes: [{ id: "bx_exist01", name: "existing-vm", state: "ready" }],
+                }),
+            };
+          }
+          if (url.includes("/sandboxes/bx_exist01/sshkey")) {
+            sshKeyPostCount += 1;
+            return {
+              ok: true,
+              status: 200,
+              text: async () =>
+                JSON.stringify({
+                  ok: true,
+                  type: "ssh_key.configured",
+                  success: true,
+                  machineIp: "203.0.113.55",
+                  sshUser: "user",
+                  hostKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBoatHostKey55",
+                }),
+            };
+          }
+          return { ok: true, status: 200, text: async () => JSON.stringify({}) };
+        },
+      });
+      const instabox = new InstaboxProvider({ fetch: async () => ({ ok: true, status: 200, text: async () => "{}" }) });
+      const manager = new CloudMachineManager({
+        secrets,
+        providers: { instabox, boat },
+        switcher,
+        zliSsh,
+        zliKnownHostsPath: knownHostsPath,
+        confirm,
+      });
+
+      await manager.saveKey("boat", "boat_secret_key_999");
+
+      // Declining explicit SSH key authorization prevents POST /sandboxes/{id}/sshkey
+      confirm.mockResolvedValueOnce(false);
+      await expect(
+        manager.resumeAndOpen({ provider: "boat", remoteId: "bx_exist01", label: "existing-vm" }),
+      ).rejects.toThrow(/authorization was cancelled/i);
+      expect(sshKeyPostCount).toBe(0);
+      expect(confirm).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: expect.stringContaining("Authorize ZLI's SSH key on existing-vm"),
+        }),
+      );
+
+      // Approving explicit SSH key authorization calls /sshkey, pins hostKey, and connects
+      const opened = await manager.resumeAndOpen({ provider: "boat", remoteId: "bx_exist01", label: "existing-vm" });
+      expect(sshKeyPostCount).toBe(1);
+      expect(opened.connected).toBe(true);
+      expect(connectedLog).toEqual(["ssh:boat-bx_exist01"]);
+
+      const pinned = await readFile(knownHostsPath, "utf8");
+      expect(pinned).toContain("203.0.113.55 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBoatHostKey55");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

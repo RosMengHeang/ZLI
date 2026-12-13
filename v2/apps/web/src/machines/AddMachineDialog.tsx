@@ -26,7 +26,7 @@ export function AddMachineDialog({
   machine: MachineBridge;
   initialMode?: AddMachineMode;
   onClose(): void;
-  onAdded(machineId: string): void;
+  onAdded(machineId: string, alreadyConnected?: boolean): void;
 }) {
   const [mode, setMode] = useState<AddMachineMode>(initialMode);
   const [host, setHost] = useState("");

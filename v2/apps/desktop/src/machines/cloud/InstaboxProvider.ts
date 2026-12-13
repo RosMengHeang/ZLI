@@ -14,6 +14,7 @@ export type InstaboxProviderOptions = {
   fetch?: FetchLike;
   idempotencyKey?: () => string;
   pollIntervalMs?: number;
+  now?: () => number;
 };
 
 type InstaboxErrorBody = {
@@ -59,12 +60,14 @@ export class InstaboxProvider implements CloudProviderClient {
   readonly #fetch: FetchLike;
   readonly #idempotencyKey: () => string;
   readonly #pollIntervalMs: number;
+  readonly #now: () => number;
 
   constructor(options: InstaboxProviderOptions = {}) {
     this.apiUrl = (options.apiUrl || DEFAULT_INSTABOX_API_URL).replace(/\/+$/u, "");
     this.#fetch = options.fetch ?? (globalThis.fetch as unknown as FetchLike);
     this.#idempotencyKey = options.idempotencyKey ?? (() => randomUUID());
     this.#pollIntervalMs = options.pollIntervalMs ?? 0;
+    this.#now = options.now ?? (() => Date.now());
   }
 
   validateKeyFormat(apiKey: string): void {
@@ -164,14 +167,17 @@ export class InstaboxProvider implements CloudProviderClient {
 
   async issueSshAccess(apiKey: string, remoteId: string, publicKey: string): Promise<CloudSshAccess> {
     const id = encodeURIComponent(remoteId);
+    const requestedTtlSeconds = 3600;
     const data = await this.#request<{
       host?: string;
       port?: number;
       username?: string;
       certificate?: string;
       knownHostsLine?: string;
+      expiresAt?: string;
+      ttlSeconds?: number;
     }>(apiKey, "POST", `/v1/machines/${id}/connections`, {
-      body: { publicKey: publicKey.trim(), ttlSeconds: 3600 },
+      body: { publicKey: publicKey.trim(), ttlSeconds: requestedTtlSeconds },
       idempotent: true,
     });
     if (!data.host || !data.username) {
@@ -181,11 +187,15 @@ export class InstaboxProvider implements CloudProviderClient {
         "InstaBox did not return SSH connection host and username.",
       );
     }
+    const parsedExpiry =
+      typeof data.expiresAt === "string" && Number.isFinite(Date.parse(data.expiresAt))
+        ? new Date(Date.parse(data.expiresAt)).toISOString()
+        : new Date(this.#now() + (positiveInt(data.ttlSeconds) ?? requestedTtlSeconds) * 1000).toISOString();
     return {
       host: data.host,
       port: positiveInt(data.port) ?? 22,
       username: data.username,
-      ...(data.certificate ? { certificate: data.certificate } : {}),
+      ...(data.certificate ? { certificate: data.certificate, expiresAt: parsedExpiry } : {}),
       ...(data.knownHostsLine ? { knownHostsLine: data.knownHostsLine } : {}),
     };
   }

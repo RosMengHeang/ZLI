@@ -26,7 +26,7 @@ export function CloudProviderPane({
   machine: MachineBridge;
   provider: CloudProviderId;
   onClose(): void;
-  onConnected(machineId: string): void;
+  onConnected(machineId: string, alreadyConnected?: boolean): void;
 }) {
   const cloud = machine.cloud;
   const plan = CLOUD_PROVIDER_PLANS[provider];
@@ -124,16 +124,27 @@ export function CloudProviderPane({
         ...(name.trim() ? { name: name.trim() } : {}),
         consentConfirmed: true,
       });
-      if (result.note) {
-        setNote(result.note);
-        await refresh();
-        return;
-      }
       const added = result.view.machines.find(
         (entry) => entry.cloud?.provider === provider && entry.cloud.remoteId === result.sandbox.remoteId,
       );
-      if (added) onConnected(added.machineId);
-      else await refresh();
+      if (added) {
+        const isConnected = result.connected === true || added.link === "connected";
+        const needsGuidedStep = added.problem?.code === "host-unknown" || added.problem?.code === "auth-failed";
+        if (isConnected) {
+          onConnected(added.machineId, true);
+          return;
+        }
+        if (needsGuidedStep || result.connected === undefined) {
+          onConnected(added.machineId, false);
+          return;
+        }
+        onClose();
+        return;
+      }
+      if (result.note) {
+        setNote(result.note);
+      }
+      await refresh();
     } catch (error) {
       setProblem(error instanceof Error ? error.message : String(error));
     } finally {
@@ -147,16 +158,27 @@ export function CloudProviderPane({
     setNote(undefined);
     try {
       const result = await cloud.resume({ provider, remoteId: box.remoteId, label: box.name });
-      if (result.note) {
-        setNote(result.note);
-        await refresh();
-        return;
-      }
       const added = result.view.machines.find(
         (entry) => entry.cloud?.provider === provider && entry.cloud.remoteId === result.sandbox.remoteId,
       );
-      if (added) onConnected(added.machineId);
-      else await refresh();
+      if (added) {
+        const isConnected = result.connected === true || added.link === "connected";
+        const needsGuidedStep = added.problem?.code === "host-unknown" || added.problem?.code === "auth-failed";
+        if (isConnected) {
+          onConnected(added.machineId, true);
+          return;
+        }
+        if (needsGuidedStep || result.connected === undefined) {
+          onConnected(added.machineId, false);
+          return;
+        }
+        onClose();
+        return;
+      }
+      if (result.note) {
+        setNote(result.note);
+      }
+      await refresh();
     } catch (error) {
       setProblem(error instanceof Error ? error.message : String(error));
     } finally {
