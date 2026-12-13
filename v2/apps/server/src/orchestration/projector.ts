@@ -19,6 +19,7 @@ import {
   upsertThreadActivity,
   upsertUsageRecord,
   withAgentName,
+  withProjectNotes,
 } from "@zli-v2/contracts";
 
 export function createEmptyProjection(environment: EnvironmentDescriptor): RuntimeProjection {
@@ -101,6 +102,14 @@ function applyProjectionEvent(projection: RuntimeProjection, envelope: RuntimeEv
         ...projection,
         projects: projection.projects.map((project) =>
           project.projectId === event.projectId ? { ...project, name: event.name } : project,
+        ),
+        lastSequence: envelope.sequence,
+      };
+    case "project.notes.changed":
+      return {
+        ...projection,
+        projects: projection.projects.map((project) =>
+          project.projectId === event.projectId ? withProjectNotes(project, event.notes, envelope.occurredAt) : project,
         ),
         lastSequence: envelope.sequence,
       };
@@ -345,9 +354,11 @@ function applyProjectionEvent(projection: RuntimeProjection, envelope: RuntimeEv
         ...projection,
         threads: projection.threads.map((thread) => {
           if (thread.threadId !== event.threadId) return thread;
+          // A send is the person going on, so an earlier Stop no longer holds.
+          const { stopRequested: _, ...rest } = thread;
           // Working from the moment a message is accepted, so a second message queues instead of racing it.
           return {
-            ...thread,
+            ...rest,
             ...(thread.status === "idle" ? { status: "working" as const, updatedAt: envelope.occurredAt } : {}),
             ...(permissionMode ? { permissionMode } : {}),
             ...(reasoningEffort ? { reasoningEffort } : {}),
@@ -400,7 +411,17 @@ function applyProjectionEvent(projection: RuntimeProjection, envelope: RuntimeEv
     }
     case "thread.interrupt.requested":
     case "thread.stop.requested":
-      return { ...projection, lastSequence: envelope.sequence };
+      // A steer cuts the turn short only to send the steered message next: the work goes on.
+      if (event.type === "thread.interrupt.requested" && event.steer)
+        return { ...projection, lastSequence: envelope.sequence };
+      // Kept in the projection, not only in memory, so a restart does not pick up work the person stopped.
+      return {
+        ...projection,
+        threads: projection.threads.map((thread) =>
+          thread.threadId === event.threadId ? { ...thread, stopRequested: true as const } : thread,
+        ),
+        lastSequence: envelope.sequence,
+      };
     case "session.deleted":
       return { ...removeSession(projection, event.terminalIds, event.threadIds), lastSequence: envelope.sequence };
     case "browser.updated":

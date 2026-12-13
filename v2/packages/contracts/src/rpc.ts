@@ -33,10 +33,12 @@ import { PluginCommand } from "./plugins.js";
 import { SetupDecision, WorktreeSetupProjection } from "./projectConfig.js";
 import {
   EnvironmentDescriptor,
+  MAX_HISTORY_PAGE,
   RuntimeProjection,
   SupportBundleProjection,
   WorktreeProjection,
 } from "./projections.js";
+import { ProjectNotes } from "./projectNotes.js";
 import {
   PermissionMode,
   ProviderCapabilities,
@@ -72,6 +74,8 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
   z.object({ type: z.literal("project.git"), projectId: ProjectId, git: z.boolean() }),
   z.object({ type: z.literal("project.agents"), projectId: ProjectId, trusted: z.boolean() }),
   z.object({ type: z.literal("project.rename"), projectId: ProjectId, name: z.string().trim().min(1) }),
+  /** Replaces the project notes as a whole. Blank sections are dropped. */
+  z.object({ type: z.literal("project.notes.set"), projectId: ProjectId, notes: ProjectNotes }),
   z.object({
     type: z.literal("worktree.create"),
     worktreeId: WorktreeId,
@@ -223,6 +227,8 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
     steer: z.boolean().optional(),
     /** Another agent sent it, not the person: the chat shows it as that agent's message. */
     fromThreadId: ThreadId.optional(),
+    /** ZLI picking up cut-off work by itself: refused once the person has stopped the agent. */
+    unlessStopped: z.literal(true).optional(),
   }),
   z.object({ type: z.literal("thread.queue.remove"), threadId: ThreadId, queueId: z.string().min(1).max(200) }),
   /** Moves a queued message to the front and interrupts the running turn so it goes next. */
@@ -263,6 +269,20 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
    */
   z.object({ type: z.literal("thread.wake"), threadId: ThreadId }),
   z.object({ type: z.literal("thread.message"), message: ThreadMessageProjection }),
+  /**
+   * Reads messages older than the ones the projection keeps, oldest first. Answered by the server; never
+   * stored in the event log. With `window`, the kept messages come too, so the answer is the whole stored
+   * conversation of those threads in the order it was said.
+   */
+  z.object({
+    type: z.literal("thread.history"),
+    threadIds: z.array(ThreadId).min(1).max(50),
+    /** Only messages said before this one. Absent: from the newest stored message. */
+    before: z.string().min(1).max(200).optional(),
+    /** The newest this many of them. Absent: all of them. */
+    limit: z.number().int().min(1).max(MAX_HISTORY_PAGE).optional(),
+    window: z.literal(true).optional(),
+  }),
   /**
    * Shows a page or an image in the chat, from an agent's show_html or show_image call. It lands in the
    * thread's running turn. The image bytes are stored before the command is recorded, as with thread.send.
@@ -402,7 +422,8 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
   /** Reads zli.json from the project folder. Answered by the server; never stored in the event log. */
   z.object({ type: z.literal("project.config"), projectId: ProjectId }),
   /** Reads the branch checked out in the project folder. Answered by the server; never stored in the event log. */
-  z.object({ type: z.literal("project.branch"), projectId: ProjectId }),
+  /** With worktreeId, the branch and commit of that worktree of the project instead of the project folder. */
+  z.object({ type: z.literal("project.branch"), projectId: ProjectId, worktreeId: WorktreeId.optional() }),
 ]);
 export type RuntimeCommand = z.infer<typeof RuntimeCommand>;
 
@@ -485,5 +506,16 @@ export const ProjectBranchResult = z.object({
   git: z.boolean(),
   branch: z.string().min(1).optional(),
   detachedAt: z.string().min(1).optional(),
+  /** The short commit HEAD points at. Unset in a repository without commits. */
+  commit: z.string().min(1).optional(),
 });
 export type ProjectBranchResult = z.infer<typeof ProjectBranchResult>;
+
+/** Answer to `thread.history`. `lost` means older messages existed but are no longer stored anywhere. */
+export const ThreadHistoryResult = z.object({
+  messages: z.array(ThreadMessageProjection),
+  /** Older stored messages remain past the oldest one returned. */
+  more: z.boolean(),
+  lost: z.boolean(),
+});
+export type ThreadHistoryResult = z.infer<typeof ThreadHistoryResult>;

@@ -1,5 +1,7 @@
 import {
   agentNameKey,
+  contextCarry,
+  contextCarryText,
   type PermissionMode,
   type RuntimeProjection,
   type ThreadActivityProjection,
@@ -33,11 +35,12 @@ import { useRun } from "../buddies/useRun.js";
 import { type FileLinks, useFileIndexContext, useFileLinks } from "../files/FileIndex.js";
 import { useKnownPlanLimits } from "../limits/limits.js";
 import { makeCommandId } from "../runtime/commandId.js";
-import { useRuntime, useRuntimeSelector } from "../runtime/RuntimeProvider.js";
+import { useRuntime, useRuntimeConnected, useRuntimeSelector } from "../runtime/RuntimeProvider.js";
 import { entriesForThread, entriesForThreads, entriesInOrder, shallowArrayEqual } from "../runtime/runtimeStore.js";
 import type { RunAgent, RunStart } from "../sessions/bestOf.js";
 import { takeoverContext } from "../sessions/handoff.js";
 import type { ChatPlace } from "../sessions/launch.js";
+import { readProjectBranch } from "../sessions/projectBranch.js";
 import { buildTimeline, conversationThreads, type TimelineItem } from "../sessions/sessions.js";
 import { useAppSettings } from "../settings/appSettings.js";
 import { useShortcut } from "../shell/keybindings.js";
@@ -76,6 +79,12 @@ import { CompactionDivider, type CompactionState } from "./CompactionDivider.js"
 import { Composer, type ComposerAttachment, type ComposerBestOf } from "./Composer.js";
 import { ConnectorCard } from "./ConnectorCard.js";
 import { ContextMeter } from "./ContextMeter.js";
+import {
+  type CompactionCheckpoint,
+  checkpointBefore,
+  checkpointContext,
+  pendingNativeCheckpoint,
+} from "./checkpoint.js";
 import { type ChatQuote, flashCitedMessage } from "./citations.js";
 import { clearCodeReferences, removeCodeReference, useCodeReferences } from "./codeReferences.js";
 import { type CompactAction, CompactActionContext } from "./compactAction.js";
@@ -85,6 +94,7 @@ import {
   compactionMode,
   compactionRequestId,
   compactRequestText,
+  contextLowNote,
   DEFAULT_COMPACT_FOCUS,
   endsWithCompaction,
   foldCompactions,
@@ -100,9 +110,19 @@ import {
 } from "./compaction.js";
 import type { ComposerCommand, MentionOption } from "./composerTriggers.js";
 import { DockSlot, firstDockItem } from "./DockSlot.js";
+import {
+  COMMAND_ID_REUSED,
+  type DeliveryOutcome,
+  deliver,
+  deliveryProblem,
+  forgetDelivery,
+  type RecipientDelivery,
+} from "./delivery.js";
 import { readDraft, sideDraftKey } from "./drafts.js";
+import { conversationMarkdown, downloadText, exportFileName } from "./exportChat.js";
 import { type GuestMode, guestModeOf } from "./guestWork.js";
 import { liveStepLabel } from "./liveStatus.js";
+import { type OlderHistory, readHistory, useOlderHistory } from "./olderHistory.js";
 import { PermissionIcon, permissionOptionsFor, permissionText } from "./permissions.js";
 import { type PendingRequest, RequestPager } from "./RequestCard.js";
 import { type RoomPerson, RoomSpeaker } from "./RoomParts.js";
@@ -130,12 +150,13 @@ import {
 import { type Source, turnSources } from "./Sources.js";
 import { ErrorText } from "./StackTrace.js";
 import { buildSubAgents, type SubAgentItem, SubAgentsCard, SubAgentsTray } from "./SubAgents.js";
+import { flushScroll, readScroll, rememberScroll } from "./scrollMemory.js";
 import { isSideChat } from "./sideChats.js";
 import { isSwitchNotice, modelName, switchNotice } from "./switchNotice.js";
 import { durationLabel } from "./Thought.js";
 import { TurnChanges } from "./TurnChanges.js";
-import { TurnRail } from "./TurnRail.js";
-import { groupTurns, trailSummary, workedFor } from "./turns.js";
+import { scrollToTurn, TurnRail } from "./TurnRail.js";
+import { type ChatRow, groupTurns, trailSummary, workedFor } from "./turns.js";
 import { UsageLimitNote } from "./UsageLimitNote.js";
 import { useDockHeight } from "./useDockHeight.js";
 import { ChangedFiles, groupDuration, WorkSteps } from "./WorkLog.js";
@@ -211,6 +232,7 @@ export function ChatView({
   active?: boolean;
 }) {
   const { bridge, dispatch } = useRuntime();
+  const connected = useRuntimeConnected();
   const [error, setError] = useState<string>();
   const [teamError, setTeamError] = useState<string>();
   const runTeam = useRun(setTeamError);
@@ -254,6 +276,13 @@ export function ChatView({
   const activities = useRuntimeSelector(
     useCallback((value: RuntimeProjection | undefined) => entriesForThread(value?.activities, threadId), [threadId]),
     shallowArrayEqual,
+  );
+  // A chat past the messages the projection keeps reads its older ones from the runtime as the person scrolls up.
+  const history = useOlderHistory(dispatch, threadId, messages);
+  // Built once per page read, so a streamed token rebuilds only the kept messages' rows.
+  const olderTimeline = useMemo(
+    () => (history.older.length > 0 ? buildTimeline(foldCompactions(history.older).messages, []) : []),
+    [history.older],
   );
   const hostRequests = useRuntimeSelector(
     useCallback(
@@ -372,6 +401,7 @@ export function ChatView({
           kind: "message",
           message: switchNotice(before, entry, projection.providers, projection.worktrees),
         });
+      if (own) items.push(...olderTimeline);
       items.push(...buildTimeline(foldCompactions(written).messages, done, previousTimeline.current));
       before = entry;
       beforeCompacted = endsWithCompaction(written) && latestSummary(written) !== undefined;
@@ -381,6 +411,7 @@ export function ChatView({
     chain,
     threadId,
     messages,
+    olderTimeline,
     activities,
     earlierMessages,
     earlierActivities,
@@ -400,29 +431,92 @@ export function ChatView({
   const latestDone = thread.status !== "working" && thread.status !== "waiting" && thread.status !== "starting";
   const turns = useMemo(() => groupTurns(timeline, latestDone), [timeline, latestDone]);
   // A long chat opens with its newest rows drawn; scrolling up draws older ones. Drawing a thousand messages
-  // through Markdown at once made long chats slow to open.
-  const [rowWindow, setRowWindow] = useState(() => ({ threadId: thread.threadId, count: ROW_WINDOW }));
-  const shownRows = rowWindow.threadId === thread.threadId ? rowWindow.count : ROW_WINDOW;
-  const hiddenRows = Math.max(0, turns.rows.length - shownRows);
-  const visibleRows = hiddenRows > 0 ? turns.rows.slice(hiddenRows) : turns.rows;
-  /** Distance from the bottom before older rows were added, so the view stays on the same message. */
-  const keepFromBottom = useRef<number | undefined>(undefined);
-  const showEarlier = useCallback(() => {
-    const log = logRef.current;
-    if (log) keepFromBottom.current = log.scrollHeight - log.scrollTop;
-    setRowWindow((current) => ({
-      threadId: thread.threadId,
-      count: (current.threadId === thread.threadId ? current.count : ROW_WINDOW) + ROW_WINDOW,
-    }));
-  }, [thread.threadId]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: runs after the added rows are drawn.
+  // through Markdown at once made long chats slow to open. Past MAX_DRAWN_ROWS, scrolling further up lets the
+  // newest drawn rows go (`endKey` names the last one still drawn) and scrolling back down draws them again,
+  // so a chat read back through thousands of messages keeps the same few hundred rows to update.
+  const [rowWindow, setRowWindow] = useState<RowWindow>(() => ({ threadId: thread.threadId, count: ROW_WINDOW }));
+  const ownWindow = rowWindow.threadId === thread.threadId ? rowWindow : undefined;
+  const shownRows = ownWindow?.count ?? ROW_WINDOW;
+  const endKey = ownWindow?.endKey;
+  const lastEnd = useRef({ at: -1, length: 0 });
+  const endAt = endKey === undefined ? -1 : rowIndexOf(turns.rows, timeline, endKey, lastEnd.current);
+  lastEnd.current = { at: endAt, length: turns.rows.length };
+  const rowEnd = endAt === -1 ? turns.rows.length : endAt + 1;
+  const hiddenRows = Math.max(0, rowEnd - shownRows);
+  const laterRows = turns.rows.length - rowEnd;
+  const visibleRows = hiddenRows > 0 || laterRows > 0 ? turns.rows.slice(hiddenRows, rowEnd) : turns.rows;
+  const drawn = useRef({ rows: turns.rows, timeline, rowEnd, laterRows });
+  drawn.current = { rows: turns.rows, timeline, rowEnd, laterRows };
+  /** A drawn row and where it was on screen, so adding and dropping rows around it does not move the view. */
+  const anchor = useRef<Anchor | undefined>(undefined);
+  const pendingJump = useRef<string | undefined>(undefined);
+  const revealTurn = useCallback(
+    (id: string) => {
+      const { rows, timeline: items } = drawn.current;
+      const index = rows.findIndex((row) => {
+        const item = row.kind === "item" ? items[row.index] : undefined;
+        return item?.kind === "message" && item.message.messageId === id;
+      });
+      if (index < 0) return;
+      stickToBottom.current = false;
+      anchor.current = undefined;
+      pendingJump.current = id;
+      const last = rows[index + ROW_WINDOW - 1];
+      setRowWindow({ threadId, count: ROW_WINDOW, endKey: last ? rowKey(last, items) : undefined });
+    },
+    [threadId],
+  );
+  useLayoutEffect(() => {
+    if (!pendingJump.current || !logRef.current) return;
+    scrollToTurn(logRef.current, pendingJump.current);
+    pendingJump.current = undefined;
+  });
+  const showEarlier = useCallback(
+    (control?: HTMLElement | null) => {
+      anchor.current = anchorAt(control?.nextElementSibling);
+      setRowWindow((current) => {
+        const count = (current.threadId === thread.threadId ? current.count : ROW_WINDOW) + ROW_WINDOW;
+        if (count <= MAX_DRAWN_ROWS) return { ...current, threadId: thread.threadId, count };
+        // Reading this far up lets the newest rows go, so the chat no longer follows new ones down.
+        stickToBottom.current = false;
+        const { rows, timeline: items, rowEnd: end } = drawn.current;
+        const last = rows[Math.max(MAX_DRAWN_ROWS, end - (count - MAX_DRAWN_ROWS)) - 1];
+        return { threadId: thread.threadId, count: MAX_DRAWN_ROWS, endKey: last ? rowKey(last, items) : undefined };
+      });
+    },
+    [thread.threadId],
+  );
+  const showLater = useCallback(
+    (control?: HTMLElement | null) => {
+      anchor.current = anchorAt(control?.previousElementSibling);
+      setRowWindow((current) => {
+        const count = current.threadId === thread.threadId ? current.count : ROW_WINDOW;
+        const { rows, timeline: items, rowEnd: end } = drawn.current;
+        const next = end + Math.min(ROW_WINDOW, Math.floor(count / 2));
+        const last = rows[next - 1];
+        // Back at the newest rows, the window follows the chat again.
+        if (next >= rows.length || !last) return { threadId: thread.threadId, count };
+        return { threadId: thread.threadId, count, endKey: rowKey(last, items) };
+      });
+    },
+    [thread.threadId],
+  );
+  const { loadOlder } = history;
+  /** With every held row drawn, reads the next page of stored messages and draws the first of them. */
+  const loadEarlier = useCallback(
+    async (control?: HTMLElement | null) => {
+      await loadOlder();
+      showEarlier(control);
+    },
+    [loadOlder, showEarlier],
+  );
   useLayoutEffect(() => {
     const log = logRef.current;
-    const kept = keepFromBottom.current;
-    if (!log || kept === undefined) return;
-    keepFromBottom.current = undefined;
-    log.scrollTop = log.scrollHeight - kept;
-  }, [shownRows]);
+    const held = anchor.current;
+    if (!log || !held) return;
+    anchor.current = undefined;
+    if (held.element.isConnected) log.scrollTop += held.element.getBoundingClientRect().top - held.top;
+  });
   // Each compaction in the chat, how it went, and about how much it freed, for the divider in its place.
   const chainUsage = useRuntimeSelector(
     useCallback((value: RuntimeProjection | undefined) => entriesForThreads(value?.usage, chainKey), [chainKey]),
@@ -435,10 +529,20 @@ export function ChatView({
   const [handoffFailed, setHandoffFailed] = useState<string>();
   const compactions = useMemo(() => {
     const all = [...earlierMessages, ...messages];
-    const views = new Map<string, { compaction: Compaction; state: CompactionState; saved: number | undefined }>();
+    const steps = [...earlierActivities, ...activities];
+    const views = new Map<
+      string,
+      {
+        compaction: Compaction;
+        state: CompactionState;
+        saved: number | undefined;
+        kept: CompactionCheckpoint | undefined;
+      }
+    >();
     for (const compaction of foldCompactions(all).compactions.values()) {
       const request = all.find((message) => message.messageId === compaction.requestId);
       if (!request) continue;
+      const kept = checkpointBefore(compaction.requestId, all, steps);
       const said = all.filter((message) => message.threadId === request.threadId);
       const usageOf = chainUsage.filter((record) => record.threadId === request.threadId);
       const own = request.threadId === threadId;
@@ -449,6 +553,7 @@ export function ChatView({
       if (compaction.mode === "native") {
         views.set(compaction.requestId, {
           compaction,
+          kept,
           state: running && !sentAfter ? "compacting" : "done",
           saved: nativeTokensSaved({
             requestId: request.messageId,
@@ -478,12 +583,24 @@ export function ChatView({
           : "stopped";
       views.set(compaction.requestId, {
         compaction,
+        kept,
         state,
         saved: summaryTokensSaved({ before, freshContext: fresh, summary: compaction.summary }),
       });
     }
     return views;
-  }, [earlierMessages, messages, chainUsage, chain, threadId, threadStatus, turnTimes, handoffFailed]);
+  }, [
+    earlierMessages,
+    messages,
+    earlierActivities,
+    activities,
+    chainUsage,
+    chain,
+    threadId,
+    threadStatus,
+    turnTimes,
+    handoffFailed,
+  ]);
   const worked = useMemo(() => {
     const labels = new Map<string, string>();
     for (const turn of turnTimes) {
@@ -594,9 +711,25 @@ export function ChatView({
     />
   );
 
+  // A chat opens where the person left it, measured from the end so replies that came since do not move it.
+  const scrollRestored = useRef(false);
+  useLayoutEffect(() => {
+    const log = logRef.current;
+    if (scrollRestored.current || !log || log.scrollHeight <= log.clientHeight) return;
+    scrollRestored.current = true;
+    const fromEnd = readScroll(threadId);
+    if (fromEnd === undefined) return;
+    stickToBottom.current = false;
+    log.scrollTop = Math.max(0, log.scrollHeight - log.clientHeight - fromEnd);
+    setAway(true);
+  });
+  useEffect(() => flushScroll, []);
+
   useEffect(() => {
     const log = logRef.current;
     if (!log || !stickToBottom.current) return;
+    // Following the chat means its newest rows are drawn, whatever was read further up before.
+    if (endKey !== undefined) setRowWindow({ threadId, count: ROW_WINDOW });
     log.scrollTop = log.scrollHeight;
   });
 
@@ -613,6 +746,7 @@ export function ChatView({
     if (!log) return;
     stickToBottom.current = true;
     setUnseen(false);
+    if (drawn.current.laterRows > 0) setRowWindow({ threadId, count: ROW_WINDOW });
     log.scrollTo({ top: log.scrollHeight, behavior: "smooth" });
   };
   const toggleFold = (key: string) =>
@@ -626,7 +760,7 @@ export function ChatView({
   const sendToHost = async (
     text: string,
     attachments: readonly (ComposerAttachment | ThreadAttachment)[],
-    options: { permissionMode?: PermissionMode; note?: string; steer?: boolean } = {},
+    options: { permissionMode?: PermissionMode; note?: string; steer?: boolean; messageId?: string } = {},
   ): Promise<boolean> => {
     setError(undefined);
     // The first message to an agent that took the chat over brings it the conversation so far. The chat
@@ -641,11 +775,17 @@ export function ChatView({
       before && before.worktreeId !== thread.worktreeId
         ? (projection.worktrees.find((entry) => entry.worktreeId === before.worktreeId)?.branch ?? "another branch")
         : undefined;
+    // The branch and commit git reports now, for the handoff brief a new agent reads. Absent when unreadable.
+    const git =
+      firstHere && !compacted && worktree
+        ? await readProjectBranch(dispatch, worktree.projectId, worktree.worktreeId)
+        : undefined;
     const takeover = compacted
       ? summaryContext({
           ...compacted,
           branch: worktree?.branch ?? "the current branch",
           movedFrom,
+          kept: checkpointContext(checkpointBefore(compacted.requestId, earlierMessages, earlierActivities)),
           nameOf: (message) => {
             const writer = chain.find((entry) => entry.threadId === message.threadId);
             return writer ? (writer.name ?? providerDisplayName(writer.provider, projection.providers)) : "Agent";
@@ -657,6 +797,7 @@ export function ChatView({
             movedFrom,
             messages: earlierMessages,
             activities: earlierActivities,
+            git,
             nameOf: (message) => {
               const writer = chain.find((entry) => entry.threadId === message.threadId);
               return writer ? (writer.name ?? providerDisplayName(writer.provider, projection.providers)) : "Agent";
@@ -677,36 +818,66 @@ export function ChatView({
             nameOf: speakerName,
           })
         : undefined);
-    const brief = [options.note, roomContext].filter(Boolean).join("\n\n") || undefined;
+    // After the agent's own /compact, the same session reads what ZLI kept word for word with the next message.
+    const nativeKept = firstHere
+      ? undefined
+      : checkpointContext(
+          pendingNativeCheckpoint(messages, [...earlierMessages, ...messages], [...earlierActivities, ...activities]),
+        );
+    const brief = [options.note, roomContext, nativeKept].filter(Boolean).join("\n\n") || undefined;
     const mode = options.permissionMode ?? permissionMode;
-    try {
-      const response = await dispatch({
-        protocolVersion: 1,
-        commandId: makeCommandId(),
-        command: {
-          type: "thread.queue",
-          queueId: makeCommandId(),
-          threadId: thread.threadId,
-          text,
-          ...(model ? { model } : {}),
-          ...(reasoningEffort ? { reasoningEffort } : {}),
-          ...(fast ? { fast } : {}),
-          ...(permissionSwitch && mode !== threadMode ? { permissionMode: mode } : {}),
-          ...(attachments.length > 0 ? { attachments } : {}),
-          ...(brief ? { context: brief } : {}),
-          ...(options.steer ? { steer: true } : {}),
+    const messageId = options.messageId ?? makeCommandId();
+    const result = await deliver(
+      messageId,
+      [
+        {
+          key: thread.threadId,
+          label: displayName,
+          command: (id) => ({
+            type: "thread.queue",
+            queueId: id,
+            threadId: thread.threadId,
+            text,
+            ...(model ? { model } : {}),
+            ...(reasoningEffort ? { reasoningEffort } : {}),
+            ...(fast ? { fast } : {}),
+            ...(permissionSwitch && mode !== threadMode ? { permissionMode: mode } : {}),
+            ...(attachments.length > 0 ? { attachments } : {}),
+            ...(brief ? { context: brief } : {}),
+            ...(options.steer ? { steer: true } : {}),
+          }),
         },
-      });
-      if (response?.accepted === false) {
-        setError(response.error.message);
-        return false;
-      }
-      stickToBottom.current = true;
-      return true;
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "The message could not be sent.");
+      ],
+      dispatchOutcome,
+    );
+    // Only a message box retries under the same id; any other send is done with either way.
+    if (!options.messageId) forgetDelivery(messageId);
+    const problem = deliveryProblem(result);
+    if (problem) {
+      setError(problem);
       return false;
     }
+    stickToBottom.current = true;
+    return true;
+  };
+
+  /**
+   * Sends one command and says whether it landed, was refused, or might have landed without an answer. Only a
+   * refusal the service will repeat counts as refused: anything else may have run, so it goes again under the
+   * same id rather than twice.
+   */
+  const dispatchOutcome = async (commandId: string, command: Record<string, unknown>): Promise<DeliveryOutcome> => {
+    const response = await dispatch({ protocolVersion: 1, commandId, command });
+    if (!response) return { kind: "unknown", message: "ZLI's background service didn't answer. Retry once it's back." };
+    if (response.accepted) return { kind: "accepted" };
+    // The id already ran with other content: this one may or may not have landed, and it cannot go again as is.
+    if (COMMAND_ID_REUSED.test(response.error.message))
+      return {
+        kind: "unknown",
+        message: "ZLI can't tell whether it got there. Check that chat before sending it again",
+      };
+    if (response.error.retryable) return { kind: "unknown", message: response.error.message };
+    return { kind: "rejected", message: response.error.message };
   };
 
   const run = async (command: Record<string, unknown>) => {
@@ -1051,29 +1222,31 @@ export function ChatView({
   }, [people, peers, projection.buddies, projection.worktrees, projection.providers]);
 
   /** A message for an agent in another chat of the project, which it reads in its own chat. */
-  const sendToPeer = async (targetThreadId: string, text: string): Promise<boolean> => {
-    try {
-      const response = await dispatch({
-        protocolVersion: 1,
-        commandId: makeCommandId(),
-        command: {
-          type: "thread.a2a",
-          messageId: makeCommandId(),
-          sourceThreadId: thread.threadId,
-          targetThreadId,
-          text,
-        },
-      });
-      if (response?.accepted === false) {
-        setError(response.error.message);
-        return false;
-      }
-      return true;
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "The message could not be sent.");
-      return false;
-    }
-  };
+  const peerCommand = (targetThreadId: string, text: string) => (id: string) => ({
+    type: "thread.a2a",
+    messageId: id,
+    sourceThreadId: thread.threadId,
+    targetThreadId,
+    text,
+  });
+
+  const queueCommand =
+    (
+      targetId: string,
+      text: string,
+      attachments: ComposerAttachment[],
+      context: string | undefined,
+      settings: SideSettings = {},
+    ) =>
+    (id: string) => ({
+      type: "thread.queue",
+      queueId: id,
+      threadId: targetId,
+      text,
+      ...settings,
+      ...(attachments.length > 0 ? { attachments } : {}),
+      ...(context ? { context } : {}),
+    });
 
   const queueTo = async (
     targetId: string,
@@ -1082,30 +1255,20 @@ export function ChatView({
     context: string | undefined,
     settings: SideSettings = {},
   ): Promise<boolean> => {
-    try {
-      const response = await dispatch({
-        protocolVersion: 1,
-        commandId: makeCommandId(),
-        command: {
-          type: "thread.queue",
-          queueId: makeCommandId(),
-          threadId: targetId,
-          text,
-          ...settings,
-          ...(attachments.length > 0 ? { attachments } : {}),
-          ...(context ? { context } : {}),
-        },
-      });
-      if (response?.accepted === false) {
-        setError(response.error.message);
-        return false;
-      }
-      stickToBottom.current = true;
-      return true;
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "The message could not be sent.");
+    const messageId = makeCommandId();
+    const result = await deliver(
+      messageId,
+      [{ key: targetId, label: "the agent", command: queueCommand(targetId, text, attachments, context, settings) }],
+      dispatchOutcome,
+    );
+    forgetDelivery(messageId);
+    const problem = deliveryProblem(result);
+    if (problem) {
+      setError(problem);
       return false;
     }
+    stickToBottom.current = true;
+    return true;
   };
 
   /**
@@ -1115,9 +1278,11 @@ export function ChatView({
   const send = async (
     text: string,
     attachments: ComposerAttachment[],
-    options: { flip?: boolean } = {},
+    options: { flip?: boolean; messageId?: string } = {},
   ): Promise<boolean> => {
     setError(undefined);
+    // The Composer keeps one id per message across retries, so a retry reaches only those that missed it.
+    const messageId = options.messageId ?? makeCommandId();
     // Ctrl+Enter sends the other way from the setting, for this one message.
     const steer = steering !== undefined && steering.byDefault !== (options.flip === true);
     // "/btw question" asks beside the chat instead of in it.
@@ -1180,30 +1345,31 @@ export function ChatView({
         );
         return false;
       }
-      for (const name of asked.names) {
+      const projectId = worktree.projectId;
+      const jobs = asked.names.flatMap((name) => {
         const buddy = team.find((candidate) => agentNameKey(candidate.name) === agentNameKey(name));
-        if (!buddy) continue;
-        const response = await dispatch({
-          protocolVersion: 1,
-          commandId: makeCommandId(),
-          command: {
-            type: "task.assign",
-            task: {
-              taskId: makeCommandId(),
-              buddyId: buddy.buddyId,
-              projectId: worktree.projectId,
-              kind: "job",
-              goal,
-              origin: { kind: "chat", threadId },
-            },
+        if (!buddy) return [];
+        return [
+          {
+            key: `buddy:${buddy.buddyId}`,
+            label: `@${buddy.name}`,
+            command: (id: string) => ({
+              type: "task.assign",
+              task: {
+                taskId: id,
+                buddyId: buddy.buddyId,
+                projectId,
+                kind: "job",
+                goal,
+                origin: { kind: "chat", threadId },
+              },
+            }),
           },
-        });
-        if (response?.accepted === false) {
-          setError(response.error.message);
-          return false;
-        }
-      }
-      return true;
+        ];
+      });
+      const problem = deliveryProblem(await deliver(messageId, jobs, dispatchOutcome));
+      if (problem) setError(problem);
+      return !problem;
     }
     // An agent in another chat of the project, called by name, when nobody here answers to it.
     const peerNamed = (name: string) =>
@@ -1223,7 +1389,11 @@ export function ChatView({
         : editing
           ? "The person edited their previous message. This message replaces it: follow this version, and undo or drop what you did for the earlier one where it no longer applies."
           : undefined;
-      const sent = await sendToHost(text, attachments, { ...(note ? { note } : {}), ...(steer ? { steer } : {}) });
+      const sent = await sendToHost(text, attachments, {
+        messageId,
+        ...(note ? { note } : {}),
+        ...(steer ? { steer } : {}),
+      });
       if (sent) {
         if (older && lastSent?.kind === "message") {
           markReplaced({ from: older.message.messageId, after: lastSent.message.messageId });
@@ -1241,12 +1411,16 @@ export function ChatView({
       );
       return false;
     }
-    let sent = true;
+    const recipients: RecipientDelivery[] = [];
     for (const called of names) {
       const target = callable.find((person) => agentNameKey(person.name) === agentNameKey(called));
       const peer = target ? undefined : peerNamed(called);
       if (peer) {
-        sent = (await sendToPeer(peer.threadId, rest.trim() || text)) && sent;
+        recipients.push({
+          key: `peer:${peer.threadId}`,
+          label: `@${nameOfThread(peer)}`,
+          command: peerCommand(peer.threadId, rest.trim() || text),
+        });
         continue;
       }
       if (!target) continue;
@@ -1279,9 +1453,17 @@ export function ChatView({
               instructions,
               mode,
             });
-      sent = (await queueTo(id, text, attachments, context)) && sent;
+      recipients.push({
+        key: `thread:${id}`,
+        label: `@${name}`,
+        command: queueCommand(id, text, attachments, context),
+      });
     }
-    return sent;
+    const result = await deliver(messageId, recipients, dispatchOutcome);
+    if (result.sent.length > 0) stickToBottom.current = true;
+    const problem = deliveryProblem(result);
+    if (problem) setError(problem);
+    return !problem;
   };
   // Every open request in the chat, the host's first, for the one card that pages through them.
   const pendingRequests: PendingRequest[] = [
@@ -1683,10 +1865,15 @@ export function ChatView({
     ...(compactRefusal && !compacting
       ? { note: compactRefusal }
       : compactWay === "summary"
-        ? { note: `${displayName} has no compact command, so it writes a summary and carries on in a fresh session.` }
+        ? { note: contextCarryText(displayName, contextCarry(thread.capabilities)) }
         : {}),
     ...(autoCompact.enabled ? { autoAt: autoCompact.at } : {}),
   };
+  const contextLow = contextLowNote({
+    context,
+    autoAt: autoCompact.enabled && !compactUnavailable ? autoCompact.at : undefined,
+    quiet: compacting || endsWithCompaction(messages),
+  });
   // Once the summary is in, the chat carries on in a fresh session of the same agent and model. The
   // summary goes to it with the person's next message.
   const handedOff = useRef<string>(undefined);
@@ -1724,6 +1911,27 @@ export function ChatView({
   // "/" in the message box: what this chat can do, and what the agent's own CLI takes as a message.
   const composerCommands: ComposerCommand[] = [
     { name: "new", description: "Start a new chat", run: onRestart },
+    {
+      name: "export",
+      description: "Save this conversation as a Markdown file",
+      source: "zli",
+      run: () => {
+        const title = thread.chatTitle ?? displayName;
+        // Every message the runtime stores for the room, older than the window included; what is held here
+        // when it cannot answer.
+        void readHistory(dispatch, { threadIds: roomKey.split(" ").slice(0, 50), window: true }).then((stored) =>
+          downloadText(
+            exportFileName(title),
+            conversationMarkdown({
+              title,
+              messages: stored?.messages ?? roomMessages,
+              nameOf: speakerName,
+              stored: stored ? (stored.lost ? "lost" : "complete") : "window",
+            }),
+          ),
+        );
+      },
+    },
     ...(onAskAside ? [{ name: "btw", description: "Ask a side question while the agent works", insert: "/btw" }] : []),
     // Native compaction is the agent's own command; the summary way is ZLI's. Both wait for the turn to end.
     ...(!compactUnavailable
@@ -1785,7 +1993,7 @@ export function ChatView({
           (() => {
             const view = compactions.get(compactionRequestId(item.message));
             return view ? (
-              <CompactionDivider compaction={view.compaction} state={view.state} saved={view.saved} />
+              <CompactionDivider compaction={view.compaction} state={view.state} saved={view.saved} kept={view.kept} />
             ) : null;
           })()
         ) : isSwitchNotice(item.message) ? (
@@ -1995,14 +2203,22 @@ export function ChatView({
             ref={logRef}
             onScroll={(event) => {
               const target = event.currentTarget;
-              const atEnd = target.scrollHeight - target.scrollTop - target.clientHeight < 48;
+              const fromEnd = target.scrollHeight - target.scrollTop - target.clientHeight;
+              // With newer rows left undrawn, the end of the drawn ones is not the end of the chat.
+              const atEnd = fromEnd < 48 && drawn.current.laterRows === 0;
               stickToBottom.current = atEnd;
+              // Scrolls ZLI makes before the saved place is put back are not the person's.
+              if (scrollRestored.current) rememberScroll(threadId, atEnd ? undefined : fromEnd);
               setAway(!atEnd);
               if (atEnd) setUnseen(false);
             }}
           >
             <div className="chat-column">
-              {hiddenRows > 0 ? <EarlierRows rootRef={logRef} onShow={showEarlier} /> : null}
+              {hiddenRows > 0 ? (
+                <EarlierRows rootRef={logRef} onShow={showEarlier} />
+              ) : (
+                <StoredHistory history={history} rootRef={logRef} onShow={loadEarlier} />
+              )}
               {timeline.length === 0 && earlyMessages.length === 0 ? (
                 <ChatStart provider={thread.provider} folder={project?.name} />
               ) : (
@@ -2024,6 +2240,7 @@ export function ChatView({
                   ),
                 )
               )}
+              {laterRows > 0 ? <EarlierRows rootRef={logRef} onShow={showLater} later /> : null}
               {placedCheckpoints.unplaced.map(turnChanges)}
               {findings.length > 0 ? (
                 <ReviewCard
@@ -2068,6 +2285,10 @@ export function ChatView({
                   label={liveLabel}
                   live={!toolRunning && thread.status !== "waiting"}
                   since={turnStartedAt}
+                  connected={connected}
+                  // Waiting on the person is not silence: the agent asked and is waiting for the answer.
+                  lastOutputAt={thread.status === "working" ? thread.updatedAt : undefined}
+                  onStop={stopTurn}
                 />
               ) : null}
               {subAgents.length > 0 ? (
@@ -2075,7 +2296,7 @@ export function ChatView({
               ) : null}
             </div>
           </div>
-          <TurnRail prompts={turns.prompts} logRef={logRef} />
+          <TurnRail prompts={turns.prompts} logRef={logRef} reveal={revealTurn} />
         </div>
       </ChatImageScope>
       <div className="chat-dock" ref={dockRef}>
@@ -2186,6 +2407,23 @@ export function ChatView({
                       <span className="chat-note-text">
                         <ErrorText text={thread.errorMessage} links={fileLinks} />
                       </span>
+                    </div>
+                  ),
+                },
+              // The context is running low: say so before the agent starts forgetting, and offer to compact.
+              !(planToApprove && !request) &&
+                !ended &&
+                contextLow && {
+                  key: "context-low",
+                  node: (
+                    <div className="chat-note is-limit" role="status">
+                      <Icon name="alert" size={12} />
+                      <span className="chat-note-text">{contextLow}</span>
+                      {compactAction.status === "ready" ? (
+                        <button type="button" onClick={() => void compactNow()}>
+                          Compact now
+                        </button>
+                      ) : null}
                     </div>
                   ),
                 },
@@ -2594,11 +2832,14 @@ export function placeCheckpoints(
   timeline: readonly TimelineItem[],
   checkpoints: readonly ThreadCheckpoint[],
 ): { after: Map<number, ThreadCheckpoint[]>; unplaced: ThreadCheckpoint[]; turns: Set<string> } {
+  // Only the checkpoints' turns are looked for, from the newest item back, which is where they usually are.
+  const wanted = new Set(checkpoints.map((checkpoint) => checkpoint.turnId));
   const lastIndex = new Map<string, number>();
-  timeline.forEach((item, index) => {
+  for (let index = timeline.length - 1; index >= 0 && lastIndex.size < wanted.size; index -= 1) {
+    const item = timeline[index] as TimelineItem;
     const turnId = item.kind === "work" ? item.turnId : item.message.turnId;
-    if (turnId) lastIndex.set(turnId, index);
-  });
+    if (turnId && wanted.has(turnId) && !lastIndex.has(turnId)) lastIndex.set(turnId, index);
+  }
   const after = new Map<number, ThreadCheckpoint[]>();
   const unplaced: ThreadCheckpoint[] = [];
   for (const checkpoint of checkpoints) {
@@ -2609,7 +2850,7 @@ export function placeCheckpoints(
     }
     after.set(index, [...(after.get(index) ?? []), checkpoint]);
   }
-  return { after, unplaced, turns: new Set(checkpoints.map((checkpoint) => checkpoint.turnId)) };
+  return { after, unplaced, turns: wanted };
 }
 
 /**
@@ -2768,28 +3009,119 @@ function displayTitle(messages: readonly ThreadMessageProjection[]): string {
 
 /** Rows a long chat draws at first, and how many more each step up adds. */
 const ROW_WINDOW = 60;
+/** The most rows drawn at once, however far up the person has read. */
+const MAX_DRAWN_ROWS = ROW_WINDOW * 4;
+
+type RowWindow = { threadId: string; count: number; endKey?: string | undefined };
+type Anchor = { element: Element; top: number };
+
+function anchorAt(element: Element | null | undefined): Anchor | undefined {
+  return element ? { element, top: element.getBoundingClientRect().top } : undefined;
+}
+
+/** A row's React key, the same one it is drawn under. */
+function rowKey(row: ChatRow, timeline: readonly TimelineItem[]): string {
+  if (row.kind === "fold") return row.key;
+  const item = timeline[row.index];
+  if (!item) return `row-${row.index}`;
+  return item.kind === "work" ? `work-${item.key}` : (item.key ?? item.message.messageId);
+}
+
+/**
+ * Where the row with this key is, or -1. It is usually where it was last time, or moved down by the rows read in
+ * above it, so those two places are tried before looking through every row.
+ */
+function rowIndexOf(
+  rows: readonly ChatRow[],
+  timeline: readonly TimelineItem[],
+  key: string,
+  last: { at: number; length: number },
+): number {
+  const keyAt = (index: number) => {
+    const row = rows[index];
+    return row ? rowKey(row, timeline) : undefined;
+  };
+  if (last.at >= 0) {
+    if (keyAt(last.at) === key) return last.at;
+    const moved = last.at + rows.length - last.length;
+    if (keyAt(moved) === key) return moved;
+  }
+  for (let index = rows.length - 1; index >= 0; index -= 1) if (keyAt(index) === key) return index;
+  return -1;
+}
 const AGENT_REFRESH_MS = 10_000;
+
+/**
+ * Above every held row: what is known about the chat's older messages. More stored ones load as the person
+ * scrolls near, a failed read waits for Try again, and a chat whose oldest messages are gone says so.
+ */
+function StoredHistory({
+  history,
+  rootRef,
+  onShow,
+}: {
+  history: OlderHistory;
+  rootRef: { current: HTMLElement | null };
+  onShow: (control: HTMLElement | null) => void;
+}) {
+  if (history.status === "loading")
+    return (
+      <div className="chat-earlier">
+        <Button size="sm" loading>
+          Loading earlier messages
+        </Button>
+      </div>
+    );
+  if (history.status === "failed")
+    return (
+      <div className="chat-earlier">
+        <p className="chat-earlier-note" role="status">
+          Earlier messages couldn't be loaded.
+        </p>
+        <Button size="sm" onClick={(event) => onShow(event.currentTarget.parentElement)}>
+          Try again
+        </Button>
+      </div>
+    );
+  if (history.more) return <EarlierRows rootRef={rootRef} onShow={onShow} />;
+  if (history.lost)
+    return (
+      <div className="chat-earlier">
+        <p className="chat-earlier-note">Messages before this are no longer stored.</p>
+      </div>
+    );
+  return null;
+}
 
 /**
  * Sits above the drawn rows of a long chat. Coming near it while scrolling up draws older rows; the button
  * does the same for keyboard and screen reader users.
  */
-function EarlierRows({ rootRef, onShow }: { rootRef: { current: HTMLElement | null }; onShow: () => void }) {
+function EarlierRows({
+  rootRef,
+  onShow,
+  later = false,
+}: {
+  rootRef: { current: HTMLElement | null };
+  onShow: (control: HTMLElement | null) => void;
+  /** Below the drawn rows, for newer ones let go while the person read further up. */
+  later?: boolean;
+}) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const element = ref.current;
     if (!element || typeof IntersectionObserver === "undefined") return;
-    const observer = new IntersectionObserver((entries) => entries.some((entry) => entry.isIntersecting) && onShow(), {
-      root: rootRef.current,
-      rootMargin: "600px 0px 0px 0px",
-    });
+    const observer = new IntersectionObserver(
+      (entries) => entries.some((entry) => entry.isIntersecting) && onShow(element),
+      { root: rootRef.current, rootMargin: later ? "0px 0px 600px 0px" : "600px 0px 0px 0px" },
+    );
     observer.observe(element);
     return () => observer.disconnect();
-  }, [onShow, rootRef]);
+  }, [onShow, rootRef, later]);
   return (
     <div ref={ref} className="chat-earlier">
-      <Button size="sm" onClick={onShow}>
-        Show earlier messages
+      <Button size="sm" onClick={() => onShow(ref.current)}>
+        {later ? "Show later messages" : "Show earlier messages"}
       </Button>
     </div>
   );

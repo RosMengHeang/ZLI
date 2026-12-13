@@ -556,7 +556,7 @@ describe("queued messages", () => {
     const events = decide(state, { type: "thread.steer", threadId, queueId: "q2" });
     expect(events.slice(1)).toEqual([
       { type: "thread.queue.prioritized", threadId, queueId: "q2" },
-      { type: "thread.interrupt.requested", threadId, turnId },
+      { type: "thread.interrupt.requested", threadId, turnId, steer: true },
     ]);
     // The message is marked as steered, so the chat can say so once it is sent.
     expect(events[0]).toMatchObject({ type: "thread.queued", message: { queueId: "q2", steered: true } });
@@ -573,7 +573,7 @@ describe("queued messages", () => {
       "thread.queue.prioritized",
       "thread.interrupt.requested",
     ]);
-    expect(events[2]).toEqual({ type: "thread.interrupt.requested", threadId, turnId });
+    expect(events[2]).toEqual({ type: "thread.interrupt.requested", threadId, turnId, steer: true });
     const steered = apply(state, steer("q2"));
     expect(steered.queuedMessages?.map((entry) => entry.queueId)).toEqual(["q2", "q1"]);
   });

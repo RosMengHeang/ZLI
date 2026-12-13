@@ -20,6 +20,7 @@ import {
 import { LegacyImportPreview } from "./import.js";
 import { SetupDecision, WorktreeSetupProjection } from "./projectConfig.js";
 import { ProjectProjection, SupportBundleProjection, WorktreeProjection } from "./projections.js";
+import { ProjectNotes } from "./projectNotes.js";
 import {
   PermissionMode,
   ProviderCapabilities,
@@ -44,6 +45,7 @@ export const RuntimeEvent = z.discriminatedUnion("type", [
   z.object({ type: z.literal("project.git.changed"), projectId: ProjectId, git: z.boolean() }),
   z.object({ type: z.literal("project.agents.changed"), projectId: ProjectId, trusted: z.boolean() }),
   z.object({ type: z.literal("project.renamed"), projectId: ProjectId, name: z.string().min(1) }),
+  z.object({ type: z.literal("project.notes.changed"), projectId: ProjectId, notes: ProjectNotes }),
   z.object({
     type: z.literal("runtime.reactor.failed"),
     reactor: z.string().min(1),
@@ -131,7 +133,13 @@ export const RuntimeEvent = z.discriminatedUnion("type", [
     projectId: ProjectId,
     message: ThreadMessageProjection,
   }),
-  z.object({ type: z.literal("thread.interrupt.requested"), threadId: ThreadId, turnId: TurnId.optional() }),
+  z.object({
+    type: z.literal("thread.interrupt.requested"),
+    threadId: ThreadId,
+    turnId: TurnId.optional(),
+    /** Cut short to send a steered message next, rather than stopped by the person. */
+    steer: z.literal(true).optional(),
+  }),
   z.object({ type: z.literal("thread.stop.requested"), threadId: ThreadId }),
   /** No name means the name was cleared. */
   z.object({ type: z.literal("thread.renamed"), threadId: ThreadId, name: AgentName.optional() }),

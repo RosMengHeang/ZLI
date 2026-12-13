@@ -170,6 +170,26 @@ export class MockProviderAdapter implements ProviderAdapter {
           // The harness only checks the reply when the folder cannot be written.
         }
       }
+      // "[tests-fail]" and "[tests-pass]" run the project's tests once, so ZLI records a check and how it ended.
+      const tests = input.text.includes("[tests-fail]")
+        ? "failed"
+        : input.text.includes("[tests-pass]")
+          ? "completed"
+          : "";
+      if (tests)
+        this.emit({
+          type: "activity",
+          threadId: input.threadId,
+          turnId,
+          activity: {
+            activityId: randomUUID(),
+            kind: "command",
+            title: "Run the tests",
+            command: "npm test",
+            status: tests,
+            ...(tests === "failed" ? { detail: "1 failing: settings saves the theme" } : {}),
+          },
+        });
       // "[background]" stands in for an agent that leaves a command running, such as an app it started to try.
       // The command really runs, a harmless wait, so ZLI can find it and stop it.
       if (input.text.includes("[background]")) {
@@ -245,7 +265,7 @@ export class MockProviderAdapter implements ProviderAdapter {
             cachedInputTokens: 8_000,
             outputTokens: 1_250,
             costUsd: 0.042,
-            contextTokens: 13_650,
+            contextTokens: input.text.includes("[near-limit]") ? 164_000 : 13_650,
             contextWindow: 200_000,
           },
         });

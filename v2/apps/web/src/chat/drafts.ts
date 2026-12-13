@@ -102,8 +102,79 @@ export function useDraftText(key: string): string {
   );
 }
 
+/**
+ * Attachments of a draft that can outlive the app: files picked by path, and pasted text up to a size that
+ * storage holds. Images are bytes in memory and are not kept.
+ */
+export type KeptAttachment =
+  | { kind: "text"; id: string; name: string; text: string; lines: number }
+  | { kind: "file"; id: string; name: string; path: string; size: number };
+
+const ATTACHMENTS_KEY = "zli.draftAttachments";
+/** The most pasted text kept per draft, so storage never fills with a pasted log. */
+const MAX_KEPT_TEXT = 200_000;
+
+let keptAttachments: Map<string, KeptAttachment[]> | undefined;
+
+function loadAttachments(): Map<string, KeptAttachment[]> {
+  if (keptAttachments) return keptAttachments;
+  keptAttachments = new Map();
+  try {
+    const saved = JSON.parse(globalThis.localStorage?.getItem(ATTACHMENTS_KEY) ?? "[]") as unknown;
+    if (Array.isArray(saved))
+      for (const entry of saved)
+        if (Array.isArray(entry) && typeof entry[0] === "string" && Array.isArray(entry[1]))
+          keptAttachments.set(entry[0], (entry[1] as unknown[]).filter(isKeptAttachment));
+  } catch {
+    // Unreadable or blocked storage: start empty.
+  }
+  return keptAttachments;
+}
+
+function isKeptAttachment(value: unknown): value is KeptAttachment {
+  const entry = value as KeptAttachment;
+  if (typeof entry !== "object" || entry === null || typeof entry.id !== "string" || typeof entry.name !== "string")
+    return false;
+  if (entry.kind === "text") return typeof entry.text === "string" && typeof entry.lines === "number";
+  return entry.kind === "file" && typeof entry.path === "string" && typeof entry.size === "number";
+}
+
+export function readDraftAttachments(key: string): KeptAttachment[] {
+  return loadAttachments().get(key) ?? [];
+}
+
+export function writeDraftAttachments(key: string, attachments: readonly KeptAttachment[]): void {
+  const map = loadAttachments();
+  let textBudget = MAX_KEPT_TEXT;
+  const kept = attachments.filter((entry) => {
+    if (entry.kind !== "text") return true;
+    textBudget -= entry.text.length;
+    return textBudget >= 0;
+  });
+  const before = JSON.stringify(map.get(key) ?? []);
+  if (before === JSON.stringify(kept)) return;
+  map.delete(key);
+  if (kept.length > 0) map.set(key, kept);
+  while (map.size > LIMIT) map.delete(map.keys().next().value as string);
+  try {
+    globalThis.localStorage?.setItem(ATTACHMENTS_KEY, JSON.stringify([...map]));
+  } catch {
+    // Full or blocked storage: the attachments still live in the box until the app closes.
+  }
+}
+
+/** Moves a draft's attachments with its text, so they do not turn up in the next chat that uses the old key. */
+export function moveDraftAttachments(from: string, to: string): void {
+  if (from === to) return;
+  const moving = readDraftAttachments(from);
+  if (moving.length === 0) return;
+  writeDraftAttachments(from, []);
+  if (readDraftAttachments(to).length === 0) writeDraftAttachments(to, moving);
+}
+
 /** Forgets every draft in memory, so tests start clean. */
 export function resetDraftsForTests(): void {
   drafts = undefined;
   filled = new Set();
+  keptAttachments = undefined;
 }

@@ -309,6 +309,21 @@ describe("TeamReactor", () => {
     expect(state.goals?.[0]?.team?.combine?.conflict).toBeUndefined();
     expect(state.goals?.[0]?.team?.combine?.diff?.files).toBe(1);
   }, 60_000);
+
+  it("does not count a conflict as merged when the fix ended without the task's work", async () => {
+    const { settle, work, startTeam } = await setup();
+    await startTeam();
+    await work("p1", { "README.md": "dark\n" });
+    await work("p2", { "README.md": "light\n" });
+    await settle((next) => next.goals?.[0]?.team?.combine?.conflict !== undefined);
+    const resolveId = teamResolveId("team1", "p2", 0);
+    // The fix job edits the file but never merges the task's branch.
+    await work(resolveId, { "README.md": "dark, edited\n" });
+    const state = await settle((next) => next.goals?.[0]?.status === "needs_you");
+    expect(state.goals?.[0]?.needs).toContain("ended without its work");
+    expect(state.goals?.[0]?.team?.combine?.merged).toEqual(["p1"]);
+    expect(state.goals?.[0]?.team?.phase).toBe("combining");
+  }, 60_000);
 });
 
 describe("TeamReactor reviews", () => {

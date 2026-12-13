@@ -17,6 +17,9 @@ import type { ZliBridge } from "../runtime/bridge.js";
 import { RuntimeProvider } from "../runtime/RuntimeProvider.js";
 import { DEFAULT_SETTINGS, updateAppSettings } from "../settings/appSettings.js";
 import { ChatView } from "./ChatView.js";
+import { resetDeliveriesForTests } from "./delivery.js";
+import { resetDraftsForTests } from "./drafts.js";
+import { resetUnsentForTests } from "./unsent.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -253,5 +256,242 @@ describe("ChatView with more than one agent", () => {
     expect([...container.querySelectorAll(".chat-message-user")].map((node) => node.textContent)).not.toContain(
       "Docs are done.",
     );
+  });
+});
+
+describe("ChatView sending to several agents when one of them misses it", () => {
+  const foxId = "00000000-0000-4000-8000-000000000403";
+  const fox = { ...guest, threadId: foxId, name: "Fox" } as ThreadProjection;
+  const queued = (dispatched: Array<{ commandId?: string; command: Record<string, unknown> }>) =>
+    dispatched.filter((request) => request.command.type === "thread.queue");
+
+  /** A ChatView whose service answers through `answer`, and that can be closed and opened again. */
+  async function open(
+    projection: RuntimeProjection,
+    dispatched: Array<{ commandId?: string; command: Record<string, unknown> }>,
+    answer: (request: { commandId: string; command: Record<string, unknown> }) => Promise<unknown>,
+  ) {
+    const bridge = {
+      runtime: {
+        dispatch: async (request: { commandId: string; command: Record<string, unknown> }) => {
+          dispatched.push(request);
+          return answer(request);
+        },
+        getProjection: async () => projection,
+        onProjection: () => () => undefined,
+        attachTerminal: async () => ({ accepted: true }),
+        onTerminal: () => () => undefined,
+      },
+    } as unknown as ZliBridge;
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(
+        <RuntimeProvider bridge={bridge}>
+          <ChatView
+            projection={projection}
+            thread={projection.threads[0] as ThreadProjection}
+            worktree={projection.worktrees[0]}
+            onOpenDiff={() => undefined}
+            onRestart={() => undefined}
+          />
+        </RuntimeProvider>,
+      );
+    });
+    return {
+      container,
+      close: async () => {
+        await act(async () => root.unmount());
+        container.remove();
+      },
+    };
+  }
+
+  /** What survives ZLI closing is what is in storage: the in-memory copies go. */
+  const restart = () => {
+    resetUnsentForTests();
+    resetDeliveriesForTests();
+    resetDraftsForTests();
+  };
+
+  afterEach(() => {
+    restart();
+    localStorage.clear();
+  });
+
+  const accepted = { commandId: "00000000-0000-4000-8000-000000000099", accepted: true as const };
+
+  it("after a restart, sending the message again from the box reaches only the one that missed it", async () => {
+    const projection = projectionWith({ threads: [host, guest, fox] });
+    const dispatched: Array<{ commandId?: string; command: Record<string, unknown> }> = [];
+    let foxDown = true;
+    const first = await open(projection, dispatched, async (request) => {
+      if (request.command.threadId === foxId && foxDown) throw new Error("Socket closed.");
+      return accepted;
+    });
+    await type(first.container, "@Owl @Fox check the login fix");
+    await act(async () => button(first.container, "Send")?.click());
+    expect(queued(dispatched).map((request) => request.command.threadId)).toEqual([guestId, foxId]);
+    expect(first.container.textContent).toContain(
+      "Sent to @Owl. Not sent to @Fox: Socket closed. Retry sends it only to @Fox.",
+    );
+    // Nothing new was typed, so the message waits back in the box.
+    expect(first.container.querySelector("textarea")?.value).toBe("@Owl @Fox check the login fix");
+    const foxCommand = queued(dispatched)[1];
+
+    await first.close();
+    restart();
+    foxDown = false;
+    const second = await open(projection, dispatched, async () => accepted);
+    expect(second.container.querySelector("textarea")?.value).toBe("@Owl @Fox check the login fix");
+    await act(async () => button(second.container, "Send")?.click());
+    const again = queued(dispatched).slice(2);
+    expect(again.map((request) => request.command.threadId)).toEqual([foxId]);
+    expect(again[0]?.commandId).toBe(foxCommand?.commandId);
+    expect(again[0]?.command).toEqual(foxCommand?.command);
+    expect(second.container.querySelector("textarea")?.value).toBe("");
+    await second.close();
+  });
+
+  it("keeps a send that failed after its chat closed in the list, and Retry reaches only the one that missed it", async () => {
+    const projection = projectionWith({ threads: [host, guest, fox] });
+    const dispatched: Array<{ commandId?: string; command: Record<string, unknown> }> = [];
+    let refuseFox: (() => void) | undefined;
+    const first = await open(projection, dispatched, async (request) => {
+      if (request.command.threadId !== foxId) return accepted;
+      await new Promise<void>((resolve) => {
+        refuseFox = resolve;
+      });
+      return {
+        commandId: request.commandId,
+        accepted: false as const,
+        error: { code: "invalid_request", message: "Fox's queue is full.", retryable: false },
+      };
+    });
+    await type(first.container, "@Owl @Fox run the tests");
+    await act(async () => button(first.container, "Send")?.click());
+    await vi.waitFor(() => expect(refuseFox).toBeDefined());
+    await type(first.container, "and then the docs");
+    await first.close();
+    await act(async () => refuseFox?.());
+
+    restart();
+    const second = await open(projection, dispatched, async () => accepted);
+    // The draft typed meanwhile is untouched; the failed message waits beside it.
+    expect(second.container.querySelector("textarea")?.value).toBe("and then the docs");
+    const retry = second.container.querySelector<HTMLButtonElement>('[aria-label="Retry: @Owl @Fox run the tests"]');
+    expect(retry).not.toBeNull();
+    await act(async () => retry?.click());
+    const again = queued(dispatched).slice(2);
+    expect(again.map((request) => request.command.threadId)).toEqual([foxId]);
+    // A refused send is a fresh attempt under a new id.
+    expect(again[0]?.commandId).not.toBe(queued(dispatched)[1]?.commandId);
+    expect(second.container.querySelector('[aria-label="Messages not sent"]')).toBeNull();
+    expect(second.container.querySelector("textarea")?.value).toBe("and then the docs");
+    await second.close();
+  });
+});
+
+describe("ChatView /export", () => {
+  it("saves every message ZLI holds for the chat, not only the rows drawn on screen", async () => {
+    const messages = Array.from({ length: 150 }, (_, index) => ({
+      messageId: `m${index}`,
+      threadId: hostId,
+      role: index % 2 === 0 ? "user" : "assistant",
+      text: `message ${index}`,
+    })) as RuntimeProjection["messages"];
+    const saved: Blob[] = [];
+    const createObjectURL = vi.fn((blob: Blob) => {
+      saved.push(blob);
+      return "blob:export";
+    });
+    const original = { createObjectURL: URL.createObjectURL, revokeObjectURL: URL.revokeObjectURL };
+    Object.assign(URL, { createObjectURL, revokeObjectURL: () => undefined });
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
+    const { container } = await render(projectionWith({ messages }));
+    // Only the newest rows are drawn.
+    expect(container.textContent).not.toMatch(/message 5(?!\d)/u);
+    await type(container, "/export");
+    const textarea = container.querySelector("textarea") as HTMLTextAreaElement;
+    await act(async () => {
+      textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(click).toHaveBeenCalledTimes(1);
+    const markdown = await new Promise<string>((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.readAsText(saved[0] as Blob);
+    });
+    expect(markdown).toContain("## You\n\nmessage 0\n");
+    expect(markdown).toContain("message 149");
+    expect(markdown.match(/^## /gmu)).toHaveLength(150);
+    click.mockRestore();
+    Object.assign(URL, original);
+  });
+});
+
+describe("ChatView while an agent works without a word", () => {
+  const busy = (minutesQuiet: number) =>
+    ({
+      ...host,
+      status: "working",
+      activeTurnId: "turn-1",
+      updatedAt: new Date(Date.now() - minutesQuiet * 60_000).toISOString(),
+    }) as ThreadProjection;
+
+  it("says how long it has been quiet, leaves it running, and offers Stop", async () => {
+    const { container, dispatched } = await render(projectionWith({ threads: [busy(9)] }));
+    const note = container.querySelector(".chat-working-note");
+    expect(note?.textContent).toBe("No output for 9 min");
+    expect(dispatched.some((request) => request.command.type === "thread.interrupt")).toBe(false);
+    await act(async () => container.querySelector<HTMLButtonElement>(".chat-working-action")?.click());
+    expect(dispatched.at(-1)?.command).toMatchObject({ type: "thread.interrupt", threadId: hostId });
+  });
+
+  it("says nothing about a turn that is still writing", async () => {
+    const { container } = await render(projectionWith({ threads: [busy(1)] }));
+    expect(container.querySelector(".chat-working")).not.toBeNull();
+    expect(container.querySelector(".chat-working-note")).toBeNull();
+  });
+
+  it("says the background service is out of reach instead of blaming the agent", async () => {
+    const projection = projectionWith({ threads: [busy(9)] });
+    let tell: ((connected: boolean) => void) | undefined;
+    const bridge = {
+      runtime: {
+        dispatch: async () => ({ commandId: CommandId.parse("00000000-0000-4000-8000-000000000099"), accepted: true }),
+        getProjection: async () => projection,
+        onProjection: () => () => undefined,
+        attachTerminal: async () => ({ accepted: true }),
+        onTerminal: () => () => undefined,
+        connected: async () => true,
+        onConnection: (listener: (connected: boolean) => void) => {
+          tell = listener;
+          return () => undefined;
+        },
+      },
+    } as unknown as ZliBridge;
+    const container = document.createElement("div");
+    document.body.append(container);
+    await act(async () => {
+      createRoot(container).render(
+        <RuntimeProvider bridge={bridge}>
+          <ChatView
+            projection={projection}
+            thread={projection.threads[0] as ThreadProjection}
+            worktree={projection.worktrees[0]}
+            onOpenDiff={() => undefined}
+            onRestart={() => undefined}
+          />
+        </RuntimeProvider>,
+      );
+    });
+    await act(async () => tell?.(false));
+    const note = container.querySelector(".chat-working-note");
+    expect(note?.textContent).toBe("Can't reach ZLI's background service. Reconnecting");
+    expect(container.querySelector(".chat-working-action")).toBeNull();
+    await act(async () => tell?.(true));
+    expect(container.querySelector(".chat-working-note")?.textContent).toBe("No output for 9 min");
   });
 });

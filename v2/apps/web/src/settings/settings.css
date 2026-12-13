@@ -88,6 +88,9 @@
 .project-running-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .project-page-back { margin: calc(-1 * var(--zli-space-2)) 0 calc(-1 * var(--zli-space-3)) calc(-1 * var(--zli-space-2)); }
 .settings-page-note .is-mono { font-family: var(--zli-mono); font-size: var(--zli-text-xs); overflow-wrap: anywhere; }
+.project-notes { display: flex; flex-direction: column; gap: var(--zli-space-3); padding: var(--zli-space-2) 0 var(--zli-space-3); }
+.project-notes-text { resize: vertical; font-size: var(--zli-text-xs); line-height: var(--zli-leading-normal); }
+.project-notes-meta { margin: 0; color: var(--zli-muted); font-size: var(--zli-text-xs); }
 .project-config-list { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--zli-space-1); margin: 0; padding: 0; list-style: none; }
 .project-config-list code { display: inline-block; max-width: 300px; overflow: hidden; padding: 1px 6px; border-radius: var(--zli-radius-sm); background: var(--zli-well); color: var(--zli-muted); font-family: var(--zli-mono); font-size: var(--zli-text-xs); text-overflow: ellipsis; white-space: nowrap; }
 .settings-value.is-dim { color: var(--zli-dim); }

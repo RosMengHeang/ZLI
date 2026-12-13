@@ -731,6 +731,60 @@ describe("ChatView", () => {
     expect(sent.context).toContain("## Droid\n\nIts cached copy is a day old.");
   });
 
+  it("hands the new agent a brief with the commit git reports, and its claims kept apart from what ZLI saw", async () => {
+    const takeover = {
+      ...thread,
+      threadId: "00000000-0000-4000-8000-000000000402",
+      provider: "claude-code",
+      status: "idle",
+      activeTurnId: undefined,
+      continues: threadId,
+    } as ThreadProjection;
+    const { container, dispatched } = await render(
+      projectionWith({
+        threads: [takeover, { ...thread, status: "stopped", activeTurnId: undefined }],
+        providers: [
+          { provider: "droid", displayName: "Droid", status: "found", path: "droid" },
+          { provider: "claude-code", displayName: "Claude Code", status: "found", path: "claude" },
+        ],
+        messages: [
+          { messageId: "m1", threadId, role: "user", text: "Make the cache refresh hourly" },
+          { messageId: "m2", threadId, turnId: "t1", role: "assistant", text: "Done, and the tests pass." },
+        ] as RuntimeProjection["messages"],
+        activities: [
+          {
+            activityId: "a1",
+            threadId,
+            turnId: "t1",
+            kind: "command",
+            title: "pnpm test",
+            command: "pnpm test",
+            status: "failed",
+            detail: "1 failed",
+          },
+        ] as RuntimeProjection["activities"],
+      }),
+      vi.fn(),
+      (command) => (command.type === "project.branch" ? { git: true, branch: "main", commit: "f00ba47" } : undefined),
+    );
+    const textarea = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Claude Code"]');
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+      setter?.call(textarea, "Carry on");
+      textarea?.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => button(container, "Send")?.click());
+    expect(dispatched.find((entry) => entry.command.type === "project.branch")?.command).toMatchObject({
+      projectId,
+      worktreeId,
+    });
+    const context = String(dispatched.at(-1)?.command.context);
+    expect(context).toContain("Branch: main, commit f00ba47.");
+    expect(context).toContain("- `pnpm test` failed: 1 failed");
+    expect(context).toMatch(/### Claimed by the earlier agent[\s\S]*> Done, and the tests pass\./u);
+    expect(context).toContain("Original request:\n> Make the cache refresh hourly");
+  });
+
   it("attaches files, a window, or an issue from the + menu", async () => {
     const sources = vi.fn(async () => []);
     const { container } = await render(
@@ -1795,6 +1849,22 @@ describe("ChatView compacting", () => {
     expect(container.textContent).not.toContain("Nothing to compact.");
   });
 
+  it("warns as the context runs low and offers to compact before the agent does it by itself", async () => {
+    const lowContext = [
+      { ...fullContext[0], usage: { contextTokens: 164_000, contextWindow: 200_000 } },
+    ] as NonNullable<RuntimeProjection["usage"]>;
+    const { container, dispatched } = await render(
+      projectionWith({ threads: [native], providers, messages: said, usage: lowContext }),
+    );
+    const note = container.querySelector(".chat-note.is-limit");
+    expect(note?.textContent).toContain("Context is 82% full. It compacts by itself at 85% after a turn ends.");
+    expect(dispatched.filter((entry) => entry.command.type === "thread.queue")).toEqual([]);
+    await act(async () => button(container, "Compact now")?.click());
+    expect(
+      dispatched.filter((entry) => entry.command.type === "thread.queue").map((entry) => entry.command.text),
+    ).toEqual(["/compact"]);
+  });
+
   it("does not compact while a turn runs", async () => {
     const { dispatched } = await render(
       projectionWith({ threads: [{ ...native, status: "working" }], providers, messages: said, usage: fullContext }),
@@ -1828,11 +1898,29 @@ describe("ChatView compacting", () => {
         ] as RuntimeProjection["usage"],
       }),
     );
-    expect(container.querySelector(".chat-compaction")?.textContent).toBe("Compacted · saved ~160k tokens");
+    expect(container.querySelector(".chat-switch-text")?.textContent).toBe("Compacted · saved ~160k tokens");
     expect([...container.querySelectorAll(".chat-message-user")].map((row) => row.textContent)).not.toEqual(
       expect.arrayContaining([expect.stringContaining("/compact")]),
     );
     expect(dispatched.filter((entry) => entry.command.type === "thread.queue")).toEqual([]);
+    // What ZLI kept from before the compaction opens under the divider, and the earlier messages stay.
+    await act(async () => button(container, "Show what was kept")?.click());
+    expect(container.querySelector(".chat-compaction-kept")?.textContent).toContain("Fix the login");
+    expect(container.textContent).toContain("Fixed.");
+
+    // The agent compacted its own session, so its next message brings what ZLI kept along.
+    const textarea = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Claude Code"]');
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+      setter?.call(textarea, "Now the signup page");
+      textarea?.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => button(container, "Send")?.click());
+    const sent = dispatched.at(-1)?.command;
+    expect(sent).toMatchObject({ type: "thread.queue", threadId, text: "Now the signup page" });
+    expect(String(sent?.context)).toMatch(
+      /^<kept-by-zli>[\s\S]*### First request\n\n> Fix the login[\s\S]*<\/kept-by-zli>$/u,
+    );
   });
 
   it("asks an agent without a compact command for a summary, then moves the chat to a fresh session", async () => {
@@ -1902,7 +1990,30 @@ describe("ChatView compacting", () => {
     const sent = dispatched.at(-1)?.command;
     expect(sent).toMatchObject({ type: "thread.queue", threadId: fresh.threadId, text: "Now the signup page" });
     expect(String(sent?.context)).toContain("<summary>\nLogin fixed in auth.ts.\n</summary>");
-    expect(String(sent?.context)).not.toContain("Fix the login");
+    // Not the old transcript: only the summary, and the person's own words ZLI kept beside it.
+    expect(String(sent?.context)).not.toContain("Fixed.");
+    expect(String(sent?.context)).toMatch(/<\/summary>\n\n<kept-by-zli>[\s\S]*> Fix the login[\s\S]*<\/kept-by-zli>/u);
+  });
+
+  it("jumps between rail prompts outside the currently drawn rows", async () => {
+    const messages = Array.from({ length: 500 }, (_, index) => ({
+      messageId: `m${index}`,
+      threadId,
+      role: index % 2 === 0 ? "user" : "assistant",
+      text: `message ${index}`,
+    })) as RuntimeProjection["messages"];
+    const { container } = await render(projectionWith({ threads: [{ ...thread, status: "idle" }], messages }));
+    const log = container.querySelector<HTMLElement>(".chat-log");
+    if (!log) throw new Error("Chat log did not mount.");
+    const scroll = vi.fn();
+    log.scrollTo = scroll;
+    for (const id of ["m0", "m250", "m498"]) {
+      expect(log.querySelector(`[data-turn="${id}"]`)).toBeNull();
+      await act(async () => container.querySelector<HTMLButtonElement>(`[data-turn-id="${id}"]`)?.click());
+      expect(log.querySelector(`[data-turn="${id}"]`)).not.toBeNull();
+      expect(log.querySelectorAll(".chat-message").length).toBeLessThanOrEqual(240);
+    }
+    expect(scroll).toHaveBeenCalledTimes(3);
   });
 
   it("draws a long chat's newest messages first and older ones on request", async () => {
@@ -1933,6 +2044,42 @@ describe("ChatView compacting", () => {
       [...container.querySelectorAll("button")].some((entry) => entry.textContent === "Show earlier messages"),
     ).toBe(false);
   });
+  it("reads a chat's stored older messages once every held one is drawn, and says when the oldest are gone", async () => {
+    const messages = Array.from({ length: 1_000 }, (_, index) => ({
+      messageId: `m${index}`,
+      threadId,
+      role: index % 2 === 0 ? "user" : "assistant",
+      text: `message ${index}`,
+    })) as RuntimeProjection["messages"];
+    const stored = [
+      { messageId: "old-0", threadId, role: "user", text: "the very first question" },
+      { messageId: "old-1", threadId, role: "assistant", text: "the very first answer" },
+    ];
+    const { container, dispatched } = await render(
+      projectionWith({ threads: [{ ...thread, status: "idle" }], messages }),
+      vi.fn(),
+      (command) => (command.type === "thread.history" ? { messages: stored, more: false, lost: true } : undefined),
+    );
+    const showEarlier = () =>
+      [...container.querySelectorAll("button")].find((entry) => entry.textContent === "Show earlier messages");
+    const drawnText = () =>
+      [...container.querySelectorAll(".chat-message")].map((entry) => entry.textContent).join(" ");
+    for (let step = 0; step < 30 && !drawnText().includes("the very first answer"); step += 1)
+      await act(async () => showEarlier()?.click());
+    const asked = dispatched.filter((request) => request.command.type === "thread.history");
+    expect(asked).toHaveLength(1);
+    expect(asked[0]?.command).toMatchObject({ threadIds: [threadId], before: "m0", limit: 200 });
+    expect(drawnText()).toContain("the very first question");
+    expect(container.textContent).toContain("Messages before this are no longer stored.");
+    expect(showEarlier()).toBeUndefined();
+    // Reading this far up drew at most a few hundred rows; the newest wait below until scrolled back to.
+    expect(container.querySelectorAll(".chat-message").length).toBeLessThanOrEqual(240);
+    const later = () =>
+      [...container.querySelectorAll("button")].find((entry) => entry.textContent === "Show later messages");
+    expect(later()).toBeDefined();
+    for (let step = 0; step < 30 && later(); step += 1) await act(async () => later()?.click());
+    expect(drawnText()).toContain("message 999");
+  }, 60_000);
 });
 
 describe("ChatView with agents switched off in Settings", () => {

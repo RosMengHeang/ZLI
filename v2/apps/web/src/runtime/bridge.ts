@@ -54,6 +54,10 @@ export type ZliBridge = {
         change: { kind: "replace"; projection: RuntimeProjection } | { kind: "event"; envelope: RuntimeEventEnvelope },
       ) => void,
     ): () => void;
+    /** Whether the background service is reachable now. Missing on older shells. */
+    connected?(): Promise<boolean>;
+    /** Each time the background service is lost or reached again. Missing on older shells. */
+    onConnection?(listener: (connected: boolean) => void): () => void;
     attachTerminal(terminalId: string, afterSequence?: number): Promise<unknown>;
     onTerminal(
       listener: (

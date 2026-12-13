@@ -544,11 +544,45 @@ export class RpcServer {
       reject("Project does not exist.", false);
       return true;
     }
+    // A worktree of this project only: a worktree id from another project is refused, not read.
+    const worktree = command.worktreeId
+      ? projection.worktrees.find(
+          (candidate) => candidate.worktreeId === command.worktreeId && candidate.projectId === project.projectId,
+        )
+      : undefined;
+    if (command.worktreeId && !worktree) {
+      reject("That worktree is not part of this project.", false);
+      return true;
+    }
     try {
-      const result = await this.gitChangesService.checkedOutBranch(project.path);
+      const result = await this.gitChangesService.checkedOutBranch(worktree?.path ?? project.path);
       send(client, { type: "response", response: { commandId: request.commandId, accepted: true, result } });
     } catch (error) {
       reject(error instanceof GitChangesError ? error.message : "The project's branch could not be read.", true);
+    }
+    return true;
+  }
+
+  /** A chat's older messages come from the database a page at a time; reading them records nothing. */
+  private async handleThreadHistory(client: WebSocket, request: RpcRequest): Promise<boolean> {
+    const command = request.command;
+    if (command.type !== "thread.history") return false;
+    try {
+      const result = await this.engine.history(command);
+      send(client, { type: "response", response: { commandId: request.commandId, accepted: true, result } });
+    } catch (error) {
+      send(client, {
+        type: "response",
+        response: {
+          commandId: request.commandId,
+          accepted: false,
+          error: {
+            code: "internal",
+            message: error instanceof Error ? error.message : "Older messages could not be read.",
+            retryable: true,
+          },
+        },
+      });
     }
     return true;
   }
@@ -1279,6 +1313,7 @@ export class RpcServer {
         if (await this.handleCheckpointCommand(client, message.data.request)) return;
         if (await this.handleProjectConfig(client, message.data.request)) return;
         if (await this.handleProjectBranch(client, message.data.request)) return;
+        if (await this.handleThreadHistory(client, message.data.request)) return;
         if (await this.handleMcpCommand(client, message.data.request)) return;
         if (await this.handleSkillCommand(client, message.data.request)) return;
         if (await this.handlePluginCommand(client, message.data.request)) return;

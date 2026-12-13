@@ -18,6 +18,7 @@ import {
   upsertDevServer,
   upsertThreadActivity,
   upsertUsageRecord,
+  withProjectNotes,
   withAgentName,
 } from "@zli-v2/contracts";
 
@@ -146,6 +147,17 @@ export class ProjectionStore {
           ...current,
           projects: current.projects.map((project) =>
             project.projectId === event.projectId ? { ...project, agentsTrusted: event.trusted } : project,
+          ),
+          lastSequence: envelope.sequence,
+        };
+        break;
+      case "project.notes.changed":
+        this.#projection = {
+          ...current,
+          projects: current.projects.map((project) =>
+            project.projectId === event.projectId
+              ? withProjectNotes(project, event.notes, envelope.occurredAt)
+              : project,
           ),
           lastSequence: envelope.sequence,
         };

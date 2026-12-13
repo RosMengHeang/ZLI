@@ -52,6 +52,17 @@ export class TeamGit {
     }
   }
 
+  /** Whether the branch checked out at cwd already holds a commit or branch, so its work is on it. */
+  async contains(cwd: string, ref: string): Promise<boolean> {
+    try {
+      await this.git.run(["merge-base", "--is-ancestor", ref, "HEAD"], { cwd });
+      return true;
+    } catch (error) {
+      if (error instanceof GitProcessError && error.code === 1) return false;
+      throw error;
+    }
+  }
+
   /** What the team branch changes against its base. */
   async diff(cwd: string, base: string | undefined): Promise<TeamDiff> {
     const range = base ? [`${base}...HEAD`] : ["HEAD"];

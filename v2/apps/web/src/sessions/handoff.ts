@@ -1,5 +1,11 @@
-import type { ThreadActivityProjection, ThreadMessageProjection } from "@zli-v2/contracts";
+import {
+  type ProjectBranchResult,
+  redactSecrets,
+  type ThreadActivityProjection,
+  type ThreadMessageProjection,
+} from "@zli-v2/contracts";
 
+import { handoffBrief } from "./handoffBrief.js";
 import { type AgentSession, conversationThreads } from "./sessions.js";
 
 /** Older messages are dropped first; the newest ones carry what the next agent needs most. */
@@ -21,7 +27,7 @@ export type HandoffMessage = {
 };
 
 function trimMessage(text: string): string {
-  const trimmed = text.trim();
+  const trimmed = redactSecrets(text.trim()).text;
   if (trimmed.length <= MESSAGE_CHAR_LIMIT) return trimmed;
   const half = Math.floor(MESSAGE_CHAR_LIMIT / 2);
   const cut = trimmed.length - half * 2;
@@ -48,7 +54,7 @@ export function handoffTranscript(
     if (!who || (!message.text.trim() && !message.attachments?.length)) return [];
     const files = (message.attachments ?? []).map((file) => `- Attached: ${file.name} (${file.path})`);
     const body = [trimMessage(message.text), ...files].filter(Boolean).join("\n");
-    return [`## ${who}\n\n${body}`];
+    return [redactSecrets(`## ${who}\n\n${body}`).text];
   });
   const kept: string[] = [];
   let used = 0;
@@ -71,12 +77,19 @@ export function handoffMessage(input: {
   /** The earlier agent's steps, oldest first, for the record of what it changed and what failed. */
   activities?: readonly ThreadActivityProjection[] | undefined;
   note?: string | undefined;
+  /** What git said about the folder at handoff. Undefined when it could not be read. */
+  git?: ProjectBranchResult | undefined;
 }): HandoffMessage {
   const transcript = handoffTranscript(input.messages, input.fromName);
   const note = input.note?.trim();
+  const brief = withBrief(input);
+  const ending =
+    brief.length > 0
+      ? ", ending with a handoff brief that separates what ZLI verified from what the earlier agent claimed"
+      : "";
   const text = [
     `Continue: ${input.title.replace(/^(Continue: )+/u, "")}`,
-    `You are taking over this work from ${input.fromName} in the same folder, on branch ${input.branch}. Its changes are already on disk. The conversation so far is in ${HANDOFF_FILE_NAME}.`,
+    `You are taking over this work from ${input.fromName} in the same folder, on branch ${input.branch}. Its changes are already on disk. The conversation so far is in ${HANDOFF_FILE_NAME}${ending}.`,
     note ||
       "Read the conversation, check the current state of the files, then carry on from where it stopped. Start by saying in a sentence or two what you will do next.",
   ].join("\n\n");
@@ -84,7 +97,12 @@ export function handoffMessage(input: {
     text,
     transcript: {
       name: HANDOFF_FILE_NAME,
-      text: `${[`# Conversation with ${input.fromName}`, transcript.text, ...withRecord(input.activities)].join("\n\n")}\n`,
+      text: `${[
+        `# Conversation with ${input.fromName}`,
+        transcript.text,
+        ...withRecord(input.activities),
+        ...brief,
+      ].join("\n\n")}\n`,
     },
     included: transcript.included,
     omitted: transcript.omitted,
@@ -133,6 +151,8 @@ export function takeoverContext(input: {
   nameOf(message: ThreadMessageProjection): string;
   /** The earlier agents' steps, oldest first, for the record of what they changed and what failed. */
   activities?: readonly ThreadActivityProjection[] | undefined;
+  /** What git said about the folder now. Undefined when it could not be read. */
+  git?: ProjectBranchResult | undefined;
 }): string | undefined {
   const transcript = handoffTranscript(input.messages, input.nameOf, TAKEOVER_CHAR_BUDGET);
   if (transcript.included === 0) return undefined;
@@ -147,6 +167,7 @@ export function takeoverContext(input: {
     `You are taking over this chat from ${who}, ${movedText(input.branch, input.movedFrom)} The conversation so far is below, oldest first. Files may have changed since, so check them before you rely on it. Then answer the person's new message, which follows.`,
     `<earlier-conversation>\n${pinned}${transcript.text}\n</earlier-conversation>`,
     ...withRecord(input.activities),
+    ...withBrief(input),
     "The person's new message:",
   ].join("\n\n");
 }
@@ -212,7 +233,17 @@ function oneLine(text: string, limit: number): string {
 
 function withRecord(activities: readonly ThreadActivityProjection[] | undefined): string[] {
   const record = activities ? workRecord(activities) : undefined;
-  return record ? [record] : [];
+  return record ? [redactSecrets(record).text] : [];
+}
+
+function withBrief(input: {
+  messages: readonly ThreadMessageProjection[];
+  activities?: readonly ThreadActivityProjection[] | undefined;
+  git?: ProjectBranchResult | undefined;
+  branch: string;
+}): string[] {
+  const brief = handoffBrief(input);
+  return brief ? [brief] : [];
 }
 
 /** Where a carried-on chat now works: the same folder, or a folder the person moved it to. */

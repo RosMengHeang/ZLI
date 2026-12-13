@@ -241,10 +241,11 @@ export class GitChangesService {
     // symbolic-ref also names the unborn branch of a repository without commits, and fails when HEAD is detached.
     const head = await this.git(["symbolic-ref", "--quiet", "--short", "HEAD"], cwd);
     const branch = head.code === 0 ? head.stdout.trim() : "";
-    if (branch) return { git: true, branch };
-    const commit = await this.git(["rev-parse", "--short", "HEAD"], cwd);
-    const detachedAt = commit.code === 0 ? commit.stdout.trim() : "";
-    return detachedAt ? { git: true, detachedAt } : { git: true };
+    // Fails on an unborn branch, which has no commit yet.
+    const sha = await this.git(["rev-parse", "--short", "HEAD"], cwd);
+    const commit = sha.code === 0 ? sha.stdout.trim() : "";
+    if (branch) return commit ? { git: true, branch, commit } : { git: true, branch };
+    return commit ? { git: true, detachedAt: commit, commit } : { git: true };
   }
 
   private git(args: readonly string[], cwd: string, maxOutputBytes?: number): Promise<ProcessResult> {

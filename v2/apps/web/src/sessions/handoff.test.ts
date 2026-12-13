@@ -22,6 +22,15 @@ function message(index: number, role: ThreadMessageProjection["role"], text: str
 }
 
 describe("handoff", () => {
+  it("filters sensitive values from the transcript as well as the brief", () => {
+    const messages = [message(1, "user", "Build with password=exampleOnly")];
+    const input = { messages, branch: "main", fromName: "Ada", title: "Build" };
+    expect(handoffMessage(input).transcript.text).not.toContain("exampleOnly");
+    expect(takeoverContext({ ...input, nameOf: () => "Ada" })).not.toContain("exampleOnly");
+    expect(recentContextMessage({ ...input, name: "Ada" }).transcript.text).not.toContain("exampleOnly");
+    expect(messages[0]?.text).toContain("exampleOnly");
+  });
+
   it("writes the conversation with speakers and attachment paths", () => {
     const transcript = handoffTranscript(
       [
@@ -76,7 +85,7 @@ describe("handoff", () => {
     });
     expect(result.text.split("\n\n")).toEqual([
       "Continue: Fix the login form",
-      `You are taking over this work from Codex in the same folder, on branch feat/login. Its changes are already on disk. The conversation so far is in ${HANDOFF_FILE_NAME}.`,
+      `You are taking over this work from Codex in the same folder, on branch feat/login. Its changes are already on disk. The conversation so far is in ${HANDOFF_FILE_NAME}, ending with a handoff brief that separates what ZLI verified from what the earlier agent claimed.`,
       "Add a test for the empty password case.",
     ]);
     expect(result.transcript.name).toBe(HANDOFF_FILE_NAME);

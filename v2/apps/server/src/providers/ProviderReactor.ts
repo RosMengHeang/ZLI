@@ -10,7 +10,9 @@ import {
   type ListedProviderKind,
   MAX_REASONING_TEXT,
   ProviderKind,
+  projectNotesContext,
   type RuntimeEventEnvelope,
+  redactSecrets,
   type ThreadAttachment,
   ThreadId,
   type ThreadProjection,
@@ -73,7 +75,10 @@ const MAX_ACTIVITY_ID = 200;
 const MAX_ENDED_TURNS = 20;
 const MAX_PROVIDER_SESSION_ID = 500;
 const FRESH_START_NOTE =
-  "The earlier conversation could not be resumed, so the agent started over. It does not remember the messages above.";
+  "The earlier conversation could not be resumed, so the agent started over. ZLI gives it the end of the messages above with your next message.";
+/** Room for the recap a fresh session gets when the agent could not reopen its conversation. */
+const RECAP_CHAR_BUDGET = 30_000;
+const RECAP_MESSAGE_CHARS = 6_000;
 /**
  * How long an agent can sit idle before ZLI ends its process. Each idle CLI holds 100 MB or more, so a
  * long list of chats would otherwise keep all of them in memory. The chat stays idle, keeps its name,
@@ -144,6 +149,8 @@ export class ProviderReactor {
    * reject a stale conversation id on the first turn, so that turn's message is kept to send again.
    */
   private readonly resuming = new Map<string, { retry?: SendIntent }>();
+  /** Threads whose agent started over without its conversation; their next turn carries a recap of it. */
+  private readonly lostConversation = new Set<string>();
   /** The send still waiting for the provider's turn id, per thread. */
   private readonly sending = new Map<string, object>();
   /**
@@ -269,27 +276,42 @@ export class ProviderReactor {
    */
   private async autoContinue(threadId: string, reason: "crash" | "restart"): Promise<void> {
     if (!this.autoResume || this.autoContinued.has(threadId) || this.deleted.has(threadId)) return;
+    // Claimed before the first wait, so a crash and a restart noticed together pick the work up only once.
+    this.autoContinued.add(threadId);
     const projection = await this.engine.projection();
     const thread = projection.threads.find((entry) => entry.threadId === threadId);
-    if (thread?.status !== "stopped" || !thread.providerSessionId) return;
-    if (hasOpenRequest(projection, threadId)) return;
-    this.autoContinued.add(threadId);
-    await this.message(threadId, "system", reason === "crash" ? CRASH_RESUME_NOTE : RESTART_RESUME_NOTE);
+    // The person stopped it, before this process or the last one died: it waits for their next message.
+    const leave =
+      thread?.status !== "stopped" ||
+      !thread.providerSessionId ||
+      thread.stopRequested === true ||
+      hasOpenRequest(projection, threadId);
+    if (leave) {
+      this.autoContinued.delete(threadId);
+      return;
+    }
+    let receipt: Awaited<ReturnType<Engine["dispatchPromise"]>> | undefined;
     try {
-      await this.engine.dispatchPromise({
+      receipt = await this.engine.dispatchPromise({
         protocolVersion: 1,
         commandId: CommandId.parse(randomUUID()),
-        // Queued like a message the person sends to a stopped chat: the chat resumes, then it goes out.
+        // Queued like a message the person sends to a stopped chat: the chat resumes, then it goes out. Steered,
+        // so the cut-off work is picked up before follow-ups that were waiting behind it. Refused if a Stop
+        // landed since the check above.
         command: {
           type: "thread.queue",
           queueId: randomUUID(),
           threadId: ThreadId.parse(threadId),
           text: CONTINUE_PROMPT,
+          steer: true,
+          unlessStopped: true,
         },
       });
     } catch {
       // The chat keeps its message saying how to pick up by hand.
     }
+    if (receipt?.status !== "accepted") return;
+    await this.message(threadId, "system", reason === "crash" ? CRASH_RESUME_NOTE : RESTART_RESUME_NOTE);
   }
 
   private onEvent(envelope: RuntimeEventEnvelope): void {
@@ -545,6 +567,7 @@ export class ProviderReactor {
       }
       const session = await this.service.startSession(input);
       await this.recordProviderSession(threadId, session.providerSessionId);
+      this.lostConversation.add(threadId);
       await this.message(threadId, "system", FRESH_START_NOTE);
     })().finally(() => {
       this.parked.delete(threadId);
@@ -573,6 +596,7 @@ export class ProviderReactor {
         return;
       }
       await this.recordProviderSession(threadId, session.providerSessionId);
+      this.lostConversation.add(threadId);
       await this.message(threadId, "system", FRESH_START_NOTE);
       const capabilities = this.sessionCapabilities(session);
       if (!retry) {
@@ -704,6 +728,27 @@ ${prompt}`
     }
   }
 
+  /**
+   * What a session reads before its first message: the project notes, for a new chat, a chat moved to another
+   * agent, or the fresh session after a summary compaction; and when the agent could not reopen its
+   * conversation, the end of that conversation as well. Only the notes of the project this thread works in. A
+   * session that resumed its conversation already read them.
+   */
+  private async sessionOpening(threadId: string, text: string): Promise<string[]> {
+    const projection = await this.engine.projection();
+    const thread = projection.threads.find((entry) => entry.threadId === threadId);
+    const projectId = projection.worktrees.find((entry) => entry.worktreeId === thread?.worktreeId)?.projectId;
+    const project = projection.projects.find((entry) => entry.projectId === projectId);
+    const said = (projection.messages ?? []).filter(
+      (message) => message.threadId === threadId && (message.role === "user" || message.role === "agent"),
+    );
+    const lost = this.lostConversation.delete(threadId);
+    const fresh = said.length <= 1 || lost;
+    const notes = fresh && project?.notes ? projectNotesContext(project.notes) : undefined;
+    const recap = lost ? conversationRecap(projection.messages ?? [], threadId, text) : undefined;
+    return [notes, recap].filter((part): part is string => !!part);
+  }
+
   private async sendTurn(
     intent: SendIntent,
     attachments: readonly ThreadAttachment[],
@@ -713,11 +758,10 @@ ${prompt}`
     // Taken before the provider sees the message, so none of the turn's edits can land first.
     const start = await this.checkpoints?.capture(threadId);
     try {
+      const opening = await this.sessionOpening(threadId, text);
       const result = await this.service.sendTurn({
         threadId: ThreadId.parse(threadId),
-        text: intent.context
-          ? `${intent.context}\n\n${promptWithAttachments(text, attachments)}`
-          : promptWithAttachments(text, attachments),
+        text: [...opening, intent.context, promptWithAttachments(text, attachments)].filter(Boolean).join("\n\n"),
         ...(model ? { model } : {}),
         ...(reasoningEffort ? { reasoningEffort } : {}),
         ...(fast ? { fast } : {}),
@@ -1590,4 +1634,41 @@ function hasOpenRequest(
   threadId: string,
 ): boolean {
   return (projection.requests ?? []).some((request) => request.threadId === threadId && !isZliCard(request.requestId));
+}
+
+/**
+ * The end of a chat's conversation, for an agent that started over without it. The message about to be sent
+ * is left out, as it follows on its own.
+ */
+export function conversationRecap(
+  messages: readonly { threadId: string; role: string; text: string }[],
+  threadId: string,
+  sending: string,
+): string | undefined {
+  const own = messages.filter(
+    (message) =>
+      message.threadId === threadId &&
+      (message.role === "user" || message.role === "assistant" || message.role === "agent") &&
+      message.text.trim(),
+  );
+  if (own.at(-1)?.role === "user" && own.at(-1)?.text === sending) own.pop();
+  const parts: string[] = [];
+  let room = RECAP_CHAR_BUDGET;
+  for (let index = own.length - 1; index >= 0 && room > 0; index -= 1) {
+    const message = own[index];
+    if (!message) continue;
+    const who = message.role === "user" ? "User" : message.role === "agent" ? "Message from another agent" : "You";
+    const body = message.text.trim();
+    const clipped = body.length > RECAP_MESSAGE_CHARS ? `${body.slice(0, RECAP_MESSAGE_CHARS)}…` : body;
+    const part = `## ${who}\n\n${redactSecrets(clipped).text}`;
+    if (parts.length > 0 && part.length > room) break;
+    parts.unshift(part);
+    room -= part.length;
+  }
+  if (parts.length === 0) return undefined;
+  const left = own.length - parts.length;
+  return [
+    "Your earlier session in this chat could not be reopened, so you start without it. Here is the end of that conversation, oldest first. Files may have changed since, so check them before you rely on it.",
+    `<earlier-conversation>\n${left > 0 ? `(${left} earlier ${left === 1 ? "message" : "messages"} left out)\n\n` : ""}${parts.join("\n\n")}\n</earlier-conversation>`,
+  ].join("\n\n");
 }

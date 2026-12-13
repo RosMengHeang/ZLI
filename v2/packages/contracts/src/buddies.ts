@@ -417,6 +417,11 @@ export const TaskResult = z.object({
   screenshots: z.array(z.string().min(1).max(4_000)).max(8),
   costUsd: z.number().nonnegative().optional(),
   durationMs: z.number().int().nonnegative(),
+  /** The check commands ZLI saw the job's chats run, with how the last run of each ended. */
+  ran: z
+    .array(z.object({ command: z.string().trim().min(1).max(500), passed: z.boolean() }))
+    .max(20)
+    .optional(),
   /** Other open jobs in the project that changed the same files. */
   overlaps: z.array(z.object({ taskId: Id, paths: z.array(z.string().max(4_000)).max(20) })).max(10),
   prUrl: z.string().url().max(2_000).optional(),
@@ -504,6 +509,8 @@ export type RoutineProjection = z.infer<typeof RoutineProjection>;
 
 /** The most tasks one team plan holds. */
 export const MAX_TEAM_TASKS = 12;
+/** The highest spending limit one team task can have. */
+export const MAX_TASK_BUDGET = 10_000;
 
 /** One task of a team's plan: what to do, who does it, and the job made from it once the plan goes. */
 export const TeamPlanTask = z.object({
@@ -517,6 +524,11 @@ export const TeamPlanTask = z.object({
   taskId: Id.optional(),
   /** The person took its work as it is, past the reviewer's notes. */
   accepted: z.literal(true).optional(),
+  /**
+   * The most this task's job may cost, in US dollars. ZLI stops the job's turn once its agent reports spending
+   * past it; an agent that reports no cost cannot be held to it.
+   */
+  budgetUsd: z.number().positive().max(MAX_TASK_BUDGET).optional(),
 });
 export type TeamPlanTask = z.infer<typeof TeamPlanTask>;
 
@@ -1039,8 +1051,18 @@ export const BuddyCommand = z.discriminatedUnion("type", [
   z.object({ type: z.literal("goal.task.add"), goalId: Id, task: NewPlanTask }),
   /** The person takes a task's work as it is, past the reviewer's notes. */
   z.object({ type: z.literal("goal.task.accept"), goalId: Id, taskId: Id }),
-  /** The person drops a task from the plan: a running job stops, and it is left out of the merge. */
-  z.object({ type: z.literal("goal.task.drop"), goalId: Id, taskId: Id }),
+  /**
+   * The person drops a task from the plan: a running job stops, and it is left out of the merge. With cascade,
+   * the tasks that wait on it are dropped with it; without, a task others wait on cannot be dropped.
+   */
+  z.object({ type: z.literal("goal.task.drop"), goalId: Id, taskId: Id, cascade: z.literal(true).optional() }),
+  /** The person sets a task's spending limit. 0 takes it off. A job stopped at its limit goes on under a higher one. */
+  z.object({
+    type: z.literal("goal.task.budget"),
+    goalId: Id,
+    taskId: Id,
+    budgetUsd: z.number().min(0).max(MAX_TASK_BUDGET),
+  }),
   /** Internal: every task is approved; merging starts on the team branch. */
   z.object({
     type: z.literal("goal.combine"),
@@ -1209,6 +1231,12 @@ export const BuddyEvent = z.discriminatedUnion("type", [
   z.object({ type: z.literal("goal.task.added"), goalId: Id, task: TeamPlanTask }),
   z.object({ type: z.literal("goal.task.accepted"), goalId: Id, taskId: Id }),
   z.object({ type: z.literal("goal.task.dropped"), goalId: Id, taskId: Id }),
+  z.object({
+    type: z.literal("goal.task.budget.set"),
+    goalId: Id,
+    taskId: Id,
+    budgetUsd: z.number().min(0).max(MAX_TASK_BUDGET),
+  }),
   z.object({
     type: z.literal("goal.combining"),
     goalId: Id,
@@ -2024,6 +2052,16 @@ export function applyBuddyEvent(state: BuddyState, event: BuddyEvent, at: string
       updateTeam(event.goalId, (team) => ({
         ...team,
         plan: team.plan.filter((item) => item.taskId !== event.taskId && item.planTaskId !== event.taskId),
+      }));
+      break;
+    case "goal.task.budget.set":
+      updateTeam(event.goalId, (team) => ({
+        ...team,
+        plan: team.plan.map((item) => {
+          if (item.taskId !== event.taskId && item.planTaskId !== event.taskId) return item;
+          const { budgetUsd: _old, ...rest } = item;
+          return event.budgetUsd > 0 ? { ...rest, budgetUsd: event.budgetUsd } : rest;
+        }),
       }));
       break;
     case "goal.combining":

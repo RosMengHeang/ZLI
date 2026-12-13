@@ -158,6 +158,11 @@ export const ThreadProjection = z.object({
    * once the limit resets.
    */
   usageLimit: UsageLimitStop.extend({ autoResume: z.boolean().optional() }).optional(),
+  /**
+   * The person stopped this agent's work and has not sent it anything since. Work cut off after that, by a crash
+   * or a restart of ZLI, is left stopped instead of picked up by itself.
+   */
+  stopRequested: z.literal(true).optional(),
   permissionMode: PermissionMode.optional(),
   /**
    * Nobody answers this agent's prompts as they come, as in a buddy's chat or job. It never stops to ask the
