@@ -52,7 +52,7 @@ export function remoteMachineId(host: SshHostAlias): RemoteMachineId {
 export const SshDirectTarget = z.object({
   user: z
     .string()
-    .regex(/^[A-Za-z_][A-Za-z0-9_.-]{0,31}$/u)
+    .regex(/^[A-Za-z_][A-Za-z0-9_.-]{0,127}$/u)
     .refine((value) => !value.startsWith("-")),
   /** A DNS name or IPv4 address. */
   hostName: z.string().regex(/^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$/u),

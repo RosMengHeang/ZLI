@@ -10,6 +10,7 @@ import type { KeychainCodec } from "../../security/secretsKey.js";
 import { MachineStore } from "../MachineStore.js";
 import { MachineSwitcher } from "../MachineSwitcher.js";
 import type { RemoteMachine } from "../RemoteMachine.js";
+import { knownHostsOption, sshArgs } from "../sshCommand.js";
 import { ZliSsh } from "../zliSsh.js";
 import { BoatProvider } from "./BoatProvider.js";
 import { CloudMachineManager } from "./CloudMachineManager.js";
@@ -153,11 +154,12 @@ describe("InstaboxProvider", () => {
           text: async () => JSON.stringify({ machines: 0, plan: "free", limits: { maxMachines: 1 } }),
         };
       }
+      const machineId = "m_234567abcdef234567abcdef23";
       if (url.endsWith("/v1/machines") && init?.method === "POST") {
         return {
           ok: true,
           status: 202,
-          text: async () => JSON.stringify({ id: "op_123", state: "running", machineId: "m_abc" }),
+          text: async () => JSON.stringify({ id: "op_123", state: "running", machineId }),
         };
       }
       if (url.includes("/v1/operations/op_123")) {
@@ -168,27 +170,43 @@ describe("InstaboxProvider", () => {
             JSON.stringify({
               id: "op_123",
               state: "succeeded",
-              machine: { id: "m_abc", name: "devbox", state: "running", vcpus: 4, memMiB: 8192, persistentDiskGiB: 20 },
+              machine: {
+                id: machineId,
+                name: "devbox",
+                state: "running",
+                vcpus: 4,
+                memMiB: 8192,
+                persistentDiskGiB: 20,
+              },
             }),
         };
       }
-      if (url.endsWith("/v1/machines/m_abc/connections")) {
+      if (url.endsWith(`/v1/machines/${machineId}/connections`)) {
         return {
           ok: true,
-          status: 200,
+          status: 201,
           text: async () =>
             JSON.stringify({
+              id: "cn_01hxyz00000000000000000000",
+              machineId,
+              transport: "ssh",
               host: "ssh.instabox.sh",
               port: 2222,
-              username: "m_abc",
+              username: machineId,
               certificate: "ssh-ed25519-cert-v01@openssh.com AAAACERT",
-              knownHostsLine: "@cert-authority *.instabox.sh ssh-ed25519 AAAACA",
+              expiresAt: "2026-06-01T13:00:00Z",
+              hostTrust: {
+                type: "ca",
+                publicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIInstaboxHostCaKey instabox-ca",
+                principals: ["ssh.instabox.sh"],
+              },
             }),
         };
       }
       return { ok: false, status: 404, text: async () => JSON.stringify({ error: { code: "not_found" } }) };
     };
 
+    const machineId = "m_234567abcdef234567abcdef23";
     const fixedNow = Date.parse("2026-06-01T12:00:00.000Z");
     const provider = new InstaboxProvider({
       apiUrl: "https://api.instabox.test",
@@ -200,14 +218,18 @@ describe("InstaboxProvider", () => {
     expect(usage).toEqual({ machines: 0, limit: 1, planName: "free" });
 
     const created = await provider.createSandbox("ibk_secret_token_999", { name: "devbox" });
-    expect(created.remoteId).toBe("m_abc");
+    expect(created.remoteId).toBe(machineId);
     expect(created.specs).toEqual({ vcpus: 4, memGiB: 8, diskGiB: 20 });
 
-    const ssh = await provider.issueSshAccess("ibk_secret_token_999", "m_abc", TEST_PUBKEY);
-    expect(ssh.host).toBe("ssh.instabox.sh");
-    expect(ssh.port).toBe(2222);
-    expect(ssh.certificate).toContain("ssh-ed25519-cert-v01");
-    expect(ssh.expiresAt).toBe("2026-06-01T13:00:00.000Z");
+    const ssh = await provider.issueSshAccess("ibk_secret_token_999", machineId, TEST_PUBKEY);
+    expect(ssh).toEqual({
+      host: "ssh.instabox.sh",
+      port: 2222,
+      username: machineId,
+      certificate: "ssh-ed25519-cert-v01@openssh.com AAAACERT",
+      expiresAt: "2026-06-01T13:00:00.000Z",
+      knownHostsLine: "@cert-authority [ssh.instabox.sh]:2222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIInstaboxHostCaKey",
+    });
 
     // Verify API key was sent only in header, never in URL, and Idempotency-Key was sent on POST create
     for (const call of calls) {
@@ -216,6 +238,117 @@ describe("InstaboxProvider", () => {
     }
     const postCreate = calls.find((c) => c.url.endsWith("/v1/machines") && c.method === "POST");
     expect(postCreate?.headers?.["Idempotency-Key"]).toBe("idem-1");
+  });
+
+  it("formats port-22 @cert-authority without brackets and rejects invalid hostTrust or missing certificate", async () => {
+    const provider = new InstaboxProvider({
+      apiUrl: "https://api.instabox.test",
+      fetch: async (input) => {
+        const url = String(input);
+        if (url.includes("/m_port22/connections")) {
+          return {
+            ok: true,
+            status: 201,
+            text: async () =>
+              JSON.stringify({
+                id: "cn_p22",
+                machineId: "m_port22",
+                transport: "ssh",
+                host: "ssh.instabox.sh",
+                port: 22,
+                username: "m_port22",
+                certificate: "ssh-ed25519-cert-v01@openssh.com AAAACERT22",
+                expiresAt: "2026-06-01T13:00:00Z",
+                hostTrust: {
+                  type: "ca",
+                  publicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICaPort22",
+                  principals: ["*.instabox.sh"],
+                },
+              }),
+          };
+        }
+        if (url.includes("/m_missing_trust/connections")) {
+          return {
+            ok: true,
+            status: 201,
+            text: async () =>
+              JSON.stringify({
+                host: "ssh.instabox.sh",
+                port: 2222,
+                username: "m_missing_trust",
+                certificate: "ssh-ed25519-cert-v01@openssh.com AAAACERT",
+              }),
+          };
+        }
+        if (url.includes("/m_bad_principal/connections")) {
+          return {
+            ok: true,
+            status: 201,
+            text: async () =>
+              JSON.stringify({
+                host: "ssh.instabox.sh",
+                port: 2222,
+                username: "m_bad_principal",
+                certificate: "ssh-ed25519-cert-v01@openssh.com AAAACERT",
+                hostTrust: {
+                  type: "ca",
+                  publicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICaKey",
+                  principals: ["other.example.com"],
+                },
+              }),
+          };
+        }
+        if (url.includes("/m_bad_ca/connections")) {
+          return {
+            ok: true,
+            status: 201,
+            text: async () =>
+              JSON.stringify({
+                host: "ssh.instabox.sh",
+                port: 2222,
+                username: "m_bad_ca",
+                certificate: "ssh-ed25519-cert-v01@openssh.com AAAACERT",
+                hostTrust: {
+                  type: "ca",
+                  publicKey: "ssh-ed25519 AAAA\n@cert-authority * ssh-ed25519 EVIL",
+                  principals: ["ssh.instabox.sh"],
+                },
+              }),
+          };
+        }
+        return {
+          ok: true,
+          status: 201,
+          text: async () =>
+            JSON.stringify({
+              host: "ssh.instabox.sh",
+              port: 2222,
+              username: "m_nocert",
+              hostTrust: {
+                type: "ca",
+                publicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICaKey",
+                principals: ["ssh.instabox.sh"],
+              },
+            }),
+        };
+      },
+    });
+
+    const p22 = await provider.issueSshAccess("ibk_valid_key", "m_port22", TEST_PUBKEY);
+    expect(p22.knownHostsLine).toBe("@cert-authority ssh.instabox.sh ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICaPort22");
+
+    await expect(provider.issueSshAccess("ibk_valid_key", "m_missing_trust", TEST_PUBKEY)).rejects.toThrow(
+      /SSH host CA trust entry/i,
+    );
+    await expect(provider.issueSshAccess("ibk_valid_key", "m_bad_principal", TEST_PUBKEY)).rejects.toThrow(
+      /principals do not match/i,
+    );
+    await expect(provider.issueSshAccess("ibk_valid_key", "m_bad_ca", TEST_PUBKEY)).rejects.toThrow(
+      /malformed SSH CA public key/i,
+    );
+    await expect(provider.issueSshAccess("ibk_valid_key", "m_nocert", TEST_PUBKEY)).rejects.toThrow(
+      /SSH user certificate/i,
+    );
   });
 
   it("maps invalid_key errors cleanly and redacts secrets", async () => {
@@ -395,8 +528,10 @@ describe("CloudMachineManager", () => {
       const confirm = vi.fn(async () => true);
       const connectedLog: string[] = [];
 
+      const idOne = "m_234567abcdef234567abcdef23";
+      const idTwo = "m_765432fedcba765432fedcba76";
       let clock = Date.parse("2026-06-01T10:00:00.000Z");
-      const certRequests: Record<string, number> = { m_one: 0, m_two: 0 };
+      const certRequests: Record<string, number> = { [idOne]: 0, [idTwo]: 0 };
 
       let managerRef: CloudMachineManager | undefined;
       const switcher = new MachineSwitcher({
@@ -424,36 +559,43 @@ describe("CloudMachineManager", () => {
           }
           if (url.endsWith("/v1/machines") && init?.method === "POST") {
             const parsed = JSON.parse(init.body ?? "{}") as { name?: string };
-            const id = parsed.name === "box-two" ? "m_two" : "m_one";
+            const id = parsed.name === "box-two" ? idTwo : idOne;
             return {
               ok: true,
               status: 200,
               text: async () => JSON.stringify({ id, name: parsed.name ?? id, state: "running" }),
             };
           }
-          if (url.endsWith("/v1/machines/m_one") || url.endsWith("/v1/machines/m_two")) {
-            const id = url.endsWith("m_two") ? "m_two" : "m_one";
+          if (url.endsWith(`/v1/machines/${idOne}`) || url.endsWith(`/v1/machines/${idTwo}`)) {
+            const id = url.endsWith(idTwo) ? idTwo : idOne;
             return {
               ok: true,
               status: 200,
               text: async () => JSON.stringify({ id, name: id, state: "running" }),
             };
           }
-          const connMatch = /\/v1\/machines\/(m_one|m_two)\/connections$/u.exec(url);
+          const connMatch = /\/v1\/machines\/(m_[a-z2-7]{26})\/connections$/u.exec(url);
           if (connMatch?.[1]) {
             const id = connMatch[1];
             certRequests[id] = (certRequests[id] ?? 0) + 1;
             return {
               ok: true,
-              status: 200,
+              status: 201,
               text: async () =>
                 JSON.stringify({
-                  host: `${id.replace(/_/gu, "-")}.instabox.sh`,
+                  id: `cn_${id}_${certRequests[id]}`,
+                  machineId: id,
+                  transport: "ssh",
+                  host: "ssh.instabox.sh",
                   port: 2222,
                   username: id,
-                  ttlSeconds: 3600,
                   certificate: `ssh-ed25519-cert-v01@openssh.com CERT_${id}_V${certRequests[id]}`,
-                  knownHostsLine: "@cert-authority *.instabox.sh ssh-ed25519 AAAACAKEY",
+                  expiresAt: new Date(clock + 3600 * 1000).toISOString(),
+                  hostTrust: {
+                    type: "ca",
+                    publicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIInstaboxGatewayCaKey",
+                    principals: ["ssh.instabox.sh"],
+                  },
                 }),
             };
           }
@@ -492,40 +634,76 @@ describe("CloudMachineManager", () => {
       const first = await manager.createAndOpen({ provider: "instabox", name: "box-one", consentConfirmed: true });
       const second = await manager.createAndOpen({ provider: "instabox", name: "box-two", consentConfirmed: true });
 
+      const hostOne = `instabox-${idOne}`;
+      const hostTwo = `instabox-${idTwo}`;
+      const machineIdOne = `ssh:${hostOne}`;
+      const machineIdTwo = `ssh:${hostTwo}`;
+
       expect(first.connected).toBe(true);
       expect(second.connected).toBe(true);
-      expect(connectedLog).toEqual(["ssh:instabox-m_one", "ssh:instabox-m_two"]);
+      expect(connectedLog).toEqual([machineIdOne, machineIdTwo]);
       // Only two native confirms (one per create); no redundant "Connect to ...?" confirm
       expect(confirm).toHaveBeenCalledTimes(3); // 1 declined + 2 creates
 
-      const certOnePath = zliSsh.certificatePath("instabox-m_one");
-      const certTwoPath = zliSsh.certificatePath("instabox-m_two");
-      expect(await readFile(certOnePath, "utf8")).toContain("CERT_m_one_V1");
-      expect(await readFile(certTwoPath, "utf8")).toContain("CERT_m_two_V1");
+      const certOnePath = zliSsh.certificatePath(hostOne);
+      const certTwoPath = zliSsh.certificatePath(hostTwo);
+      expect(await readFile(certOnePath, "utf8")).toContain(`CERT_${idOne}_V1`);
+      expect(await readFile(certTwoPath, "utf8")).toContain(`CERT_${idTwo}_V1`);
       expect(existsSync(`${zliSsh.keyPath}-cert.pub`)).toBe(false);
 
+      // Verify exact known_hosts CA line, SSH config block, and actual ssh CLI args for the InstaBox gateway
+      const knownHosts = await readFile(knownHostsPath, "utf8");
+      expect(knownHosts.trim()).toBe(
+        "@cert-authority [ssh.instabox.sh]:2222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIInstaboxGatewayCaKey",
+      );
+
       const sshConfig = await readFile(zliSsh.configPath, "utf8");
-      expect(sshConfig).toContain(`CertificateFile "${certOnePath.replace(/\\/gu, "/")}"`);
+      expect(sshConfig).toContain(
+        [
+          `Host ${hostOne}`,
+          "  HostName ssh.instabox.sh",
+          `  User ${idOne}`,
+          "  Port 2222",
+          `  IdentityFile "${zliSsh.keyPath.replace(/\\/gu, "/")}"`,
+          `  CertificateFile "${certOnePath.replace(/\\/gu, "/")}"`,
+          "  IdentitiesOnly yes",
+        ].join("\n"),
+      );
       expect(sshConfig).toContain(`CertificateFile "${certTwoPath.replace(/\\/gu, "/")}"`);
+
+      const savedOne = switcher.listConfigs().find((entry) => entry.machineId === machineIdOne);
+      if (!savedOne) throw new Error("Expected saved InstaBox machine config");
+      expect(savedOne.direct).toEqual({ user: idOne, hostName: "ssh.instabox.sh", port: 2222 });
+      const args = sshArgs({
+        host: savedOne.host,
+        knownHosts: knownHostsOption([], knownHostsPath),
+        launcher: savedOne.launcher,
+        verb: "connect",
+        configFile: zliSsh.configFor(savedOne),
+      });
+      expect(args.slice(0, 2)).toEqual(["-F", zliSsh.configPath]);
+      expect(args).toContain("StrictHostKeyChecking=yes");
+      expect(args).toContain(`UserKnownHostsFile="${knownHostsPath.replace(/\\/gu, "/")}"`);
+      expect(args.slice(-3)).toEqual(["--", hostOne, "~/.zli/bin/zli-remote connect"]);
 
       // Reconnect while cert is still valid (+10 minutes): no extra /connections call
       clock += 10 * 60_000;
-      await switcher.connect("ssh:instabox-m_one");
-      expect(certRequests.m_one).toBe(1);
+      await switcher.connect(machineIdOne);
+      expect(certRequests[idOne]).toBe(1);
 
-      // Advance past 1-hour expiry (+61 minutes): reconnect automatically refreshes ONLY m_one's cert
+      // Advance past 1-hour expiry (+61 minutes): reconnect automatically refreshes ONLY idOne's cert
       clock += 51 * 60_000;
-      await switcher.connect("ssh:instabox-m_one");
-      expect(certRequests.m_one).toBe(2);
-      expect(certRequests.m_two).toBe(1);
-      expect(await readFile(certOnePath, "utf8")).toContain("CERT_m_one_V2");
-      expect(await readFile(certTwoPath, "utf8")).toContain("CERT_m_two_V1");
+      await switcher.connect(machineIdOne);
+      expect(certRequests[idOne]).toBe(2);
+      expect(certRequests[idTwo]).toBe(1);
+      expect(await readFile(certOnePath, "utf8")).toContain(`CERT_${idOne}_V2`);
+      expect(await readFile(certTwoPath, "utf8")).toContain(`CERT_${idTwo}_V1`);
 
       // Background auto-reconnect hook (RemoteMachine.#openTransport -> refreshSshBeforeReconnect) also refreshes
       clock += 61 * 60_000;
-      await manager.refreshSshBeforeReconnect("ssh:instabox-m_one");
-      expect(certRequests.m_one).toBe(3);
-      expect(await readFile(certOnePath, "utf8")).toContain("CERT_m_one_V3");
+      await manager.refreshSshBeforeReconnect(machineIdOne);
+      expect(certRequests[idOne]).toBe(3);
+      expect(await readFile(certOnePath, "utf8")).toContain(`CERT_${idOne}_V3`);
 
       // Secrets never leak into machines.json
       const savedMachines = await readFile(join(dir, "machines.json"), "utf8");

@@ -12,6 +12,7 @@ import { sshArgs } from "./sshCommand.js";
 import {
   authorizeKeyCommand,
   authorizeWithPassword,
+  formatCertAuthorityLine,
   formatKnownHostsKeyLine,
   HostNotTrustedError,
   sshConfigText,
@@ -94,6 +95,7 @@ describe("ZLI's own SSH config", () => {
       const config = await readFile(ssh.configPath, "utf8");
       expect(config).toContain(`CertificateFile "${cert1.replace(/\\/gu, "/")}"`);
       expect(config).toContain(`CertificateFile "${cert2.replace(/\\/gu, "/")}"`);
+      expect(config).toContain("  IdentitiesOnly yes");
       expect(await readFile(cert1, "utf8")).toContain("CERT1");
       expect(await readFile(cert2, "utf8")).toContain("CERT2");
 
@@ -122,10 +124,30 @@ describe("ZLI's own SSH config", () => {
       expect(port22).toBe("203.0.113.10 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKeyOne");
       expect(portFwd).toBe("[203.0.113.10]:22001 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKeyFwd");
 
+      const caPort22 = formatCertAuthorityLine(
+        "ssh.instabox.sh",
+        22,
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICaKey22 instabox-ca",
+      );
+      const caPort2222 = formatCertAuthorityLine(
+        "ssh.instabox.sh",
+        2222,
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICaKey2222",
+      );
+      expect(caPort22).toBe("@cert-authority ssh.instabox.sh ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICaKey22");
+      expect(caPort2222).toBe("@cert-authority [ssh.instabox.sh]:2222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICaKey2222");
+      expect(() => formatCertAuthorityLine("ssh.instabox.sh", 2222, "ssh-ed25519 AAAA\n* ssh-ed25519 EVIL")).toThrow(
+        /malformed SSH CA public key/i,
+      );
+
       await ssh.addKnownHostsLine(knownHostsPath, port22);
       await ssh.addKnownHostsLine(knownHostsPath, port22); // idempotent
       await ssh.addKnownHostsLine(knownHostsPath, portFwd);
+      await ssh.addKnownHostsLine(knownHostsPath, caPort2222);
       await ssh.addKnownHostsLine(knownHostsPath, "@cert-authority *.instabox.sh ssh-ed25519 AAAACAKEY");
+      await expect(ssh.addKnownHostsLine(knownHostsPath, "@cert-authority * ssh-ed25519 AAAAWILD")).rejects.toThrow(
+        /malformed @cert-authority/i,
+      );
 
       const conflicting = formatKnownHostsKeyLine("203.0.113.10", 22, "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDiffKey");
       await expect(ssh.addKnownHostsLine(knownHostsPath, conflicting)).rejects.toThrow(

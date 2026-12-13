@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import type { CloudMachineState, CloudProviderUsage, CloudSandboxInfo } from "@zli-v2/contracts";
 
+import { formatCertAuthorityLine } from "../zliSsh.js";
 import { CloudProviderError, type CloudProviderClient, type CloudSshAccess, type FetchLike } from "./CloudProvider.js";
 import { redactCloudSecrets } from "./redact.js";
 
@@ -169,13 +170,20 @@ export class InstaboxProvider implements CloudProviderClient {
     const id = encodeURIComponent(remoteId);
     const requestedTtlSeconds = 3600;
     const data = await this.#request<{
+      id?: string;
+      machineId?: string;
+      transport?: string;
       host?: string;
       port?: number;
       username?: string;
       certificate?: string;
-      knownHostsLine?: string;
       expiresAt?: string;
       ttlSeconds?: number;
+      hostTrust?: {
+        type?: string;
+        publicKey?: string;
+        principals?: unknown;
+      };
     }>(apiKey, "POST", `/v1/machines/${id}/connections`, {
       body: { publicKey: publicKey.trim(), ttlSeconds: requestedTtlSeconds },
       idempotent: true,
@@ -187,16 +195,51 @@ export class InstaboxProvider implements CloudProviderClient {
         "InstaBox did not return SSH connection host and username.",
       );
     }
+    if (!data.certificate) {
+      throw new CloudProviderError("instabox", "ssh_unavailable", "InstaBox did not return an SSH user certificate.");
+    }
+    const hostTrust = data.hostTrust;
+    if (hostTrust?.type !== "ca" || typeof hostTrust.publicKey !== "string" || !hostTrust.publicKey.trim()) {
+      throw new CloudProviderError(
+        "instabox",
+        "invalid_response",
+        "InstaBox did not return a valid SSH host CA trust entry.",
+      );
+    }
+    if (Array.isArray(hostTrust.principals) && hostTrust.principals.length > 0) {
+      const matched = hostTrust.principals.some(
+        (principal) => typeof principal === "string" && principalMatchesHost(principal, data.host ?? ""),
+      );
+      if (!matched) {
+        throw new CloudProviderError(
+          "instabox",
+          "invalid_response",
+          "InstaBox SSH host CA principals do not match the connection host.",
+        );
+      }
+    }
+    const port = positiveInt(data.port) ?? 22;
+    let knownHostsLine: string;
+    try {
+      knownHostsLine = formatCertAuthorityLine(data.host, port, hostTrust.publicKey);
+    } catch (error) {
+      throw new CloudProviderError(
+        "instabox",
+        "invalid_response",
+        error instanceof Error ? error.message : "InstaBox returned a malformed SSH CA public key.",
+      );
+    }
     const parsedExpiry =
       typeof data.expiresAt === "string" && Number.isFinite(Date.parse(data.expiresAt))
         ? new Date(Date.parse(data.expiresAt)).toISOString()
         : new Date(this.#now() + (positiveInt(data.ttlSeconds) ?? requestedTtlSeconds) * 1000).toISOString();
     return {
       host: data.host,
-      port: positiveInt(data.port) ?? 22,
+      port,
       username: data.username,
-      ...(data.certificate ? { certificate: data.certificate, expiresAt: parsedExpiry } : {}),
-      ...(data.knownHostsLine ? { knownHostsLine: data.knownHostsLine } : {}),
+      certificate: data.certificate,
+      expiresAt: parsedExpiry,
+      knownHostsLine,
     };
   }
 
@@ -378,6 +421,18 @@ function safeJson(text: string): unknown {
   } catch {
     return undefined;
   }
+}
+
+function principalMatchesHost(principal: string, host: string): boolean {
+  const pattern = principal.trim().toLowerCase();
+  const target = host.trim().toLowerCase();
+  if (!pattern || !target) return false;
+  if (pattern === target) return true;
+  if (pattern.startsWith("*.")) {
+    const suffix = pattern.slice(1);
+    return target.endsWith(suffix) && target.length > suffix.length;
+  }
+  return false;
 }
 
 function positiveInt(value: unknown): number | undefined {

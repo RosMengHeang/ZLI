@@ -185,21 +185,37 @@ function configPath(path: string): string {
 
 const HOST_KEY_TYPE = /^[A-Za-z0-9@._-]+$/u;
 const HOST_KEY_BASE64 = /^[A-Za-z0-9+/]+={0,2}$/u;
+const CERT_AUTHORITY_PATTERN = /^[A-Za-z0-9.*:[\]-]+$/u;
+
+function parsePublicKeyMaterial(raw: string, errorMessage: string): { type: string; base64: string } {
+  if (/[\r\n]/u.test(raw)) throw new Error(errorMessage);
+  const parts = raw.trim().split(/\s+/u);
+  const type = parts[0];
+  const base64 = parts[1];
+  if (!type || !base64 || !HOST_KEY_TYPE.test(type) || !HOST_KEY_BASE64.test(base64)) {
+    throw new Error(errorMessage);
+  }
+  return { type, base64 };
+}
 
 /**
  * Formats a provider-supplied OpenSSH public host key (`<type> <base64>[ <comment>]`) into a strict known_hosts
  * line pinned to `hostName` and `port`. Rejects malformed keys or line-injection attempts.
  */
 export function formatKnownHostsKeyLine(hostName: string, port: number, hostKey: string): string {
-  if (/[\r\n]/u.test(hostKey)) throw new Error("Provider returned a malformed SSH host key.");
-  const parts = hostKey.trim().split(/\s+/u);
-  const type = parts[0];
-  const base64 = parts[1];
-  if (!type || !base64 || !HOST_KEY_TYPE.test(type) || !HOST_KEY_BASE64.test(base64)) {
-    throw new Error("Provider returned a malformed SSH host key.");
-  }
+  const { type, base64 } = parsePublicKeyMaterial(hostKey, "Provider returned a malformed SSH host key.");
   const name = knownHostsName({ hostName, port });
   return `${name} ${type} ${base64}`;
+}
+
+/**
+ * Formats a provider-supplied OpenSSH host CA public key (`<type> <base64>[ <comment>]`) into a strict
+ * `@cert-authority` known_hosts line scoped to `hostName` and `port` (`[host]:port` when port is not 22).
+ */
+export function formatCertAuthorityLine(hostName: string, port: number, publicKey: string): string {
+  const { type, base64 } = parsePublicKeyMaterial(publicKey, "Provider returned a malformed SSH CA public key.");
+  const name = knownHostsName({ hostName, port });
+  return `@cert-authority ${name} ${type} ${base64}`;
 }
 
 function validateKnownHostsLine(line: string): string {
@@ -208,7 +224,15 @@ function validateKnownHostsLine(line: string): string {
   const parts = clean.split(/\s+/u);
   if (parts[0] === "@cert-authority") {
     const [, pattern, type, base64] = parts;
-    if (!pattern || !type || !base64 || !HOST_KEY_TYPE.test(type) || !HOST_KEY_BASE64.test(base64)) {
+    if (
+      !pattern ||
+      pattern === "*" ||
+      !CERT_AUTHORITY_PATTERN.test(pattern) ||
+      !type ||
+      !base64 ||
+      !HOST_KEY_TYPE.test(type) ||
+      !HOST_KEY_BASE64.test(base64)
+    ) {
       throw new Error("Provider returned a malformed @cert-authority known_hosts line.");
     }
     return `@cert-authority ${pattern} ${type} ${base64}`;
@@ -244,6 +268,8 @@ export function sshConfigText(
         `  Port ${machine.direct.port}`,
         `  IdentityFile ${configPath(keyPath)}`,
         ...(certPath ? [`  CertificateFile ${configPath(certPath)}`] : []),
+        // Keep ssh-agent keys from consuming MaxAuthTries before ZLI's provisioned key/cert is offered.
+        ...(certPath || machine.cloud ? ["  IdentitiesOnly yes"] : []),
       ].join("\n"),
     ];
   });
