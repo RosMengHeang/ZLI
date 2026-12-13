@@ -6,6 +6,7 @@ import { withoutPrivateEnv, ZLI_AGENT_CONTROL_ENV } from "@zli-v2/contracts";
 import { planSpawn } from "@zli-v2/shared";
 
 import { prependPath } from "../browser-tool/browserTool.js";
+import { IN_HOST_BUNDLE } from "../remote/hostBundle.js";
 import type { PtyFactory, PtyProcess, PtySpawnInput } from "./TerminalService.js";
 
 type NodePtyProcess = {
@@ -33,6 +34,18 @@ type NodePtyFactoryOptions = {
 };
 
 const requireForNodePty = createRequire(import.meta.url);
+
+/**
+ * zli-host.js carries node-pty's JavaScript inside it, with its Linux add-on in build/Release next to it. Every
+ * other bundle finds node-pty in node_modules.
+ */
+async function loadNodePty(): Promise<NodePtyModule> {
+  if (IN_HOST_BUNDLE) {
+    const loaded = (await import("node-pty")) as NodePtyModule & { default?: NodePtyModule };
+    return loaded.default ?? loaded;
+  }
+  return requireForNodePty("node-pty") as NodePtyModule;
+}
 const execFileAsync = promisify(execFile);
 
 async function listProcesses(): Promise<ProcessEntry[]> {
@@ -88,7 +101,7 @@ export class NodePtyFactory implements PtyFactory {
   private readonly listProcesses: () => Promise<ProcessEntry[]>;
 
   constructor(options: NodePtyFactoryOptions = {}) {
-    this.load = options.load ?? (() => Promise.resolve(requireForNodePty("node-pty") as NodePtyModule));
+    this.load = options.load ?? loadNodePty;
     this.platform = options.platform ?? process.platform;
     this.signal = options.signal ?? ((pid, signal) => process.kill(pid, signal));
     this.listProcesses = options.listProcesses ?? listProcesses;

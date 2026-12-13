@@ -2,10 +2,11 @@ import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createConnection, type Socket } from "node:net";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { resolve } from "node:path";
 
 import { TERMINAL_DAEMON_VERSION } from "@zli-v2/contracts";
+
+import { entryCommand } from "../remote/hostBundle.js";
 
 export type DaemonEndpoint = {
   protocolVersion: number;
@@ -228,7 +229,7 @@ async function connectDaemon(endpoint: DaemonEndpoint): Promise<DaemonConnection
 }
 
 async function defaultLaunch(input: LaunchInput): Promise<{ pid: number }> {
-  const entryPath = resolve(dirname(fileURLToPath(import.meta.url)), "daemon-entry.js");
+  const entry = entryCommand("daemon", "daemon-entry.js");
   const environment = {
     ...process.env,
     ZLI_DAEMON_ENDPOINT_PATH: input.endpointPath,
@@ -240,7 +241,12 @@ async function defaultLaunch(input: LaunchInput): Promise<{ pid: number }> {
     process.platform === "win32"
       ? spawn(
           process.env.ComSpec ?? "cmd.exe",
-          ["/d", "/s", "/c", `start "" /b "${process.execPath}" "${entryPath}"`],
+          [
+            "/d",
+            "/s",
+            "/c",
+            `start "" /b "${process.execPath}" ${[entry.path, ...entry.args].map((part) => `"${part}"`).join(" ")}`,
+          ],
           {
             detached: true,
             stdio: "ignore",
@@ -249,7 +255,7 @@ async function defaultLaunch(input: LaunchInput): Promise<{ pid: number }> {
             env: environment,
           },
         )
-      : spawn(process.execPath, [entryPath], {
+      : spawn(process.execPath, [entry.path, ...entry.args], {
           detached: true,
           stdio: "ignore",
           windowsHide: true,

@@ -241,7 +241,9 @@ describe("EnvironmentButton card", () => {
     );
     const well = card()?.querySelector('section.zli-well[aria-label="Environment"]');
     expect(well).not.toBeNull();
-    expect(well?.querySelector(".env-where")?.textContent).toContain("Local");
+    // Local is said by the machine row under the folder, not by the folder row.
+    expect(well?.querySelector(".env-where")?.textContent).toContain("C:/app");
+    expect(well?.querySelector(".env-where")?.textContent).not.toContain("Local");
     // The context moved to the composer's ring.
     expect(card()?.querySelector('[aria-label="Context"]')).toBeNull();
     expect(card()?.textContent).not.toContain("Session usage");

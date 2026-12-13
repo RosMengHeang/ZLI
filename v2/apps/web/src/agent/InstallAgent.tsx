@@ -3,20 +3,28 @@ import { createContext, useContext, useRef, useState } from "react";
 
 import { openExternalLink } from "../review/links.js";
 import { makeCommandId } from "../runtime/commandId.js";
+import { runtimeOnWindows } from "../runtime/machine.js";
 import { useRuntime } from "../runtime/RuntimeProvider.js";
 import { Button } from "../ui/Button.js";
 import { Dialog } from "../ui/Dialog.js";
-import { installPlatform } from "../welcome/welcome.js";
+import { signInCommand } from "./providers.js";
 import "./installAgent.css";
 
-/** Opens a terminal tile that runs the install command. Resolves to a message when it could not start. */
-export type RunInstall = (provider: ListedProviderKind, command: string) => Promise<string | undefined>;
+/**
+ * Opens a terminal tile that runs an agent's install or sign-in command. Resolves to a message when it could not
+ * start. ZLI checks the agent again when the terminal ends.
+ */
+export type RunInstall = (
+  provider: ListedProviderKind,
+  command: string,
+  purpose?: "install" | "sign-in",
+) => Promise<string | undefined>;
 
 /** Given by the shell, which knows the worktree a terminal can open in. Without it only the command shows. */
 export const AgentInstallContext = createContext<RunInstall | undefined>(undefined);
 
 function isWindows(): boolean {
-  return typeof navigator !== "undefined" && navigator.userAgent.includes("Windows");
+  return runtimeOnWindows();
 }
 
 /**
@@ -65,7 +73,7 @@ export function InstallAgentButton({
   const [starting, setStarting] = useState(false);
   const [problem, setProblem] = useState<string>();
   const cancelRef = useRef<HTMLButtonElement>(null);
-  const platform = installPlatform(typeof navigator === "undefined" ? "" : navigator.userAgent);
+  const platform = runtimeOnWindows() ? "windows" : "posix";
   const command = installCommand(provider, platform);
   const page = command ? undefined : installPage(provider);
 
@@ -127,6 +135,31 @@ export function InstallAgentButton({
           </div>
         </Dialog>
       ) : null}
+    </span>
+  );
+}
+
+/**
+ * Runs an agent's own sign-in command in a terminal tile, on the machine the window shows. The sign-in is saved
+ * where the agent runs, so on a remote host it stays on the host. Agents whose sign-in ZLI cannot start show nothing.
+ */
+export function SignInAgentButton({ provider, size = "sm" }: { provider: ListedProviderKind; size?: "xs" | "sm" }) {
+  const run = useContext(AgentInstallContext);
+  const [starting, setStarting] = useState(false);
+  const [problem, setProblem] = useState<string>();
+  const command = signInCommand(provider);
+  if (!command || !run) return null;
+  const start = async () => {
+    setStarting(true);
+    setProblem(await run(provider, command, "sign-in"));
+    setStarting(false);
+  };
+  return (
+    <span className="install-agent">
+      <Button size={size} loading={starting} title={`Runs ${command} in a terminal`} onClick={() => void start()}>
+        Sign in
+      </Button>
+      {problem ? <span className="install-agent-problem">{problem}</span> : null}
     </span>
   );
 }
