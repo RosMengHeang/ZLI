@@ -97,6 +97,21 @@ export const bundles = [
     external: ["ws"],
   },
 
+  // Self-hosted blind end-to-end encrypted relay for ZLI-to-ZLI peer sharing across NATs/internet.
+  {
+    ...shared,
+    entryPoints: [resolve(root, "apps/desktop/src/machines/peer/relayCli.ts")],
+    outfile: resolve(desktopDist, "zli-relay.js"),
+    format: "esm",
+    external: ["bufferutil", "utf-8-validate"],
+    banner: {
+      js: [
+        'import { createRequire as __zliCreateRequire } from "node:module";',
+        "const require = __zliCreateRequire(import.meta.url);",
+      ].join("\n"),
+    },
+  },
+
   // The one file ZLI installs on a remote Linux host: launcher, runtime, and terminal daemon, with ws and node-pty's
   // JavaScript inside. node-pty's Linux add-on goes next to it at build/Release/pty.node, where node-pty looks.
   {

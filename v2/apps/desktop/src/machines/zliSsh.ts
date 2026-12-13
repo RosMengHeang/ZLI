@@ -1,9 +1,9 @@
 import { existsSync } from "node:fs";
-import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join } from "node:path";
 
-import { PASSWORD_REJECTED, type RemoteMachineConfig, type SshDirectTarget } from "@zli-v2/contracts";
+import { PASSWORD_REJECTED, type RemoteMachineConfig, type SshDirectTarget, SshHostAlias } from "@zli-v2/contracts";
 import { Client, type ConnectConfig } from "ssh2";
 
 import { fingerprintOf, knownHostsName, parseKeyscan } from "./hostKeys.js";
@@ -18,6 +18,7 @@ import { runToEnd, type SshSpawner } from "./sshProcess.js";
  */
 export class ZliSsh {
   readonly dir: string;
+  readonly certsDir: string;
   readonly configPath: string;
   readonly keyPath: string;
 
@@ -26,6 +27,7 @@ export class ZliSsh {
     private readonly options: { spawner: SshSpawner; env: NodeJS.ProcessEnv },
   ) {
     this.dir = join(dataDir, "ssh");
+    this.certsDir = join(this.dir, "certs");
     this.configPath = join(this.dir, "config");
     this.keyPath = join(this.dir, "id_ed25519");
   }
@@ -35,12 +37,82 @@ export class ZliSsh {
     return machine.direct ? this.configPath : undefined;
   }
 
-  /** Rewrites ZLI's SSH config from the machines added by address. */
+  /** Per-machine OpenSSH certificate path so multiple cloud hosts never overwrite each other's certificates. */
+  certificatePath(host: string): string {
+    const alias = SshHostAlias.parse(host);
+    return join(this.certsDir, `${alias}-cert.pub`);
+  }
+
+  /** Whether a per-machine OpenSSH certificate file exists on disk for this host alias. */
+  hasCertificate(host: string): boolean {
+    return existsSync(this.certificatePath(host));
+  }
+
+  /** Rewrites ZLI's SSH config from the machines added by address, binding each machine's own CertificateFile. */
   async writeConfig(machines: readonly RemoteMachineConfig[]): Promise<void> {
     await mkdir(this.dir, { recursive: true, mode: 0o700 });
+    await this.pruneCertificates(machines);
     const temporary = `${this.configPath}.tmp`;
-    await writeFile(temporary, sshConfigText(machines, this.keyPath), { encoding: "utf8", mode: 0o600 });
+    const text = sshConfigText(machines, this.keyPath, (machine) =>
+      this.hasCertificate(machine.host) ? this.certificatePath(machine.host) : undefined,
+    );
+    await writeFile(temporary, text, { encoding: "utf8", mode: 0o600 });
     await rename(temporary, this.configPath);
+  }
+
+  /**
+   * Writes a provider-issued OpenSSH certificate for one specific host alias into ZLI's per-machine certs folder.
+   * Removes any legacy shared `id_ed25519-cert.pub` so OpenSSH never sends one host's cert to another host.
+   */
+  async writeCertificate(host: string, certificate: string): Promise<string> {
+    const clean = certificate.replace(/[\r\n]+/gu, " ").trim();
+    if (!clean) throw new Error("Provider returned an empty SSH certificate.");
+    await mkdir(this.certsDir, { recursive: true, mode: 0o700 });
+    await rm(`${this.keyPath}-cert.pub`, { force: true }).catch(() => undefined);
+    const certPath = this.certificatePath(host);
+    const temporary = `${certPath}.tmp`;
+    await writeFile(temporary, `${clean}\n`, { encoding: "utf8", mode: 0o600 });
+    await rename(temporary, certPath);
+    return certPath;
+  }
+
+  /** Removes certificate files belonging to hosts that are no longer configured. */
+  async pruneCertificates(machines: readonly RemoteMachineConfig[]): Promise<void> {
+    if (!existsSync(this.certsDir)) return;
+    const keep = new Set(machines.map((machine) => `${machine.host}-cert.pub`));
+    const entries = await readdir(this.certsDir).catch(() => []);
+    for (const entry of entries) {
+      if (entry.endsWith("-cert.pub") && !keep.has(entry)) {
+        await rm(join(this.certsDir, entry), { force: true }).catch(() => undefined);
+      }
+    }
+  }
+
+  /**
+   * Appends a provider-supplied known_hosts line (such as a @cert-authority CA line or a pinned host key) to ZLI's
+   * own known_hosts file. Refuses to overwrite or append a conflicting host key for an already-pinned host.
+   */
+  async addKnownHostsLine(knownHostsPath: string, line: string): Promise<void> {
+    const clean = validateKnownHostsLine(line);
+    await mkdir(this.dir, { recursive: true, mode: 0o700 });
+    const current = existsSync(knownHostsPath) ? await readFile(knownHostsPath, "utf8") : "";
+    const lines = current.split(/\r?\n/u).filter(Boolean);
+    if (lines.includes(clean)) return;
+    const incoming = parsePinnedHostKey(clean);
+    if (incoming) {
+      for (const existingLine of lines) {
+        const existing = parsePinnedHostKey(existingLine);
+        if (existing && existing.host === incoming.host && existing.type === incoming.type) {
+          if (existing.base64 === incoming.base64) return;
+          throw new Error(
+            `A different ${incoming.type} host key is already pinned for ${incoming.host} in ZLI's known_hosts. Verify the host before removing the old entry.`,
+          );
+        }
+      }
+    }
+    const temporary = `${knownHostsPath}.tmp`;
+    await writeFile(temporary, `${[...lines, clean].join("\n")}\n`, { encoding: "utf8", mode: 0o600 });
+    await rename(temporary, knownHostsPath);
   }
 
   /** ZLI's public key, made the first time it is needed. No passphrase: ZLI has no terminal to ask for one. */
@@ -111,20 +183,96 @@ function configPath(path: string): string {
   return `"${normalized}"`;
 }
 
-export function sshConfigText(machines: readonly RemoteMachineConfig[], keyPath: string): string {
-  const blocks = machines.flatMap((machine) =>
-    machine.direct
-      ? [
-          [
-            `Host ${machine.host}`,
-            `  HostName ${machine.direct.hostName}`,
-            `  User ${machine.direct.user}`,
-            `  Port ${machine.direct.port}`,
-            `  IdentityFile ${configPath(keyPath)}`,
-          ].join("\n"),
-        ]
-      : [],
-  );
+const HOST_KEY_TYPE = /^[A-Za-z0-9@._-]+$/u;
+const HOST_KEY_BASE64 = /^[A-Za-z0-9+/]+={0,2}$/u;
+const CERT_AUTHORITY_PATTERN = /^[A-Za-z0-9.*:[\]-]+$/u;
+
+function parsePublicKeyMaterial(raw: string, errorMessage: string): { type: string; base64: string } {
+  if (/[\r\n]/u.test(raw)) throw new Error(errorMessage);
+  const parts = raw.trim().split(/\s+/u);
+  const type = parts[0];
+  const base64 = parts[1];
+  if (!type || !base64 || !HOST_KEY_TYPE.test(type) || !HOST_KEY_BASE64.test(base64)) {
+    throw new Error(errorMessage);
+  }
+  return { type, base64 };
+}
+
+/**
+ * Formats a provider-supplied OpenSSH public host key (`<type> <base64>[ <comment>]`) into a strict known_hosts
+ * line pinned to `hostName` and `port`. Rejects malformed keys or line-injection attempts.
+ */
+export function formatKnownHostsKeyLine(hostName: string, port: number, hostKey: string): string {
+  const { type, base64 } = parsePublicKeyMaterial(hostKey, "Provider returned a malformed SSH host key.");
+  const name = knownHostsName({ hostName, port });
+  return `${name} ${type} ${base64}`;
+}
+
+/**
+ * Formats a provider-supplied OpenSSH host CA public key (`<type> <base64>[ <comment>]`) into a strict
+ * `@cert-authority` known_hosts line scoped to `hostName` and `port` (`[host]:port` when port is not 22).
+ */
+export function formatCertAuthorityLine(hostName: string, port: number, publicKey: string): string {
+  const { type, base64 } = parsePublicKeyMaterial(publicKey, "Provider returned a malformed SSH CA public key.");
+  const name = knownHostsName({ hostName, port });
+  return `@cert-authority ${name} ${type} ${base64}`;
+}
+
+function validateKnownHostsLine(line: string): string {
+  if (/[\r\n]/u.test(line)) throw new Error("Refusing multi-line known_hosts entry.");
+  const clean = line.trim();
+  const parts = clean.split(/\s+/u);
+  if (parts[0] === "@cert-authority") {
+    const [, pattern, type, base64] = parts;
+    if (
+      !pattern ||
+      pattern === "*" ||
+      !CERT_AUTHORITY_PATTERN.test(pattern) ||
+      !type ||
+      !base64 ||
+      !HOST_KEY_TYPE.test(type) ||
+      !HOST_KEY_BASE64.test(base64)
+    ) {
+      throw new Error("Provider returned a malformed @cert-authority known_hosts line.");
+    }
+    return `@cert-authority ${pattern} ${type} ${base64}`;
+  }
+  const [host, type, base64] = parts;
+  if (!host || host.startsWith("@") || !type || !base64 || !HOST_KEY_TYPE.test(type) || !HOST_KEY_BASE64.test(base64)) {
+    throw new Error("Provider returned a malformed known_hosts line.");
+  }
+  return `${host} ${type} ${base64}`;
+}
+
+function parsePinnedHostKey(line: string): { host: string; type: string; base64: string } | undefined {
+  const trimmed = line.trim();
+  if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith("@")) return undefined;
+  const [host, type, base64] = trimmed.split(/\s+/u);
+  if (!host || !type || !base64) return undefined;
+  return { host, type, base64 };
+}
+
+export function sshConfigText(
+  machines: readonly RemoteMachineConfig[],
+  keyPath: string,
+  certPathFor?: (machine: RemoteMachineConfig) => string | undefined,
+): string {
+  const blocks = machines.flatMap((machine) => {
+    if (!machine.direct) return [];
+    const certPath = certPathFor?.(machine);
+    return [
+      [
+        `Host ${machine.host}`,
+        `  HostName ${machine.direct.hostName}`,
+        `  User ${machine.direct.user}`,
+        `  Port ${machine.direct.port}`,
+        `  IdentityFile ${configPath(keyPath)}`,
+        ...(certPath ? [`  CertificateFile ${configPath(certPath)}`] : []),
+        // Keep ssh-agent keys from consuming MaxAuthTries before ZLI's provisioned key/cert is offered.
+        ...(certPath || machine.cloud ? ["  IdentitiesOnly yes"] : []),
+      ].join("\n"),
+    ];
+  });
   return [
     "# Written by ZLI for machines added by address. Edits here are replaced; remove the machine in ZLI instead.",
     ...blocks,

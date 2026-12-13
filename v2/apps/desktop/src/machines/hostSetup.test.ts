@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import {
   availableArches,
+  availableTargets,
   type HostPackage,
   installResult,
   installScript,
@@ -27,6 +28,7 @@ function probeOutput(lines: string[]): string {
 }
 
 const PKG: HostPackage = {
+  platform: "linux",
   arch: "x64",
   version: "0123456789abcdef",
   hostJs: Buffer.from("console.log(1)"),
@@ -50,6 +52,7 @@ describe("parseProbe", () => {
     expect(probe).toEqual({
       os: "Linux",
       machine: "aarch64",
+      platform: "linux",
       arch: "arm64",
       installed: "0123456789abcdef",
       nodes: [
@@ -57,6 +60,19 @@ describe("parseProbe", () => {
         { version: "22.1.0", path: "/usr/bin/node" },
       ],
     });
+  });
+
+  it("recognizes macOS (Darwin arm64 and x86_64) hosts including Homebrew Node paths", () => {
+    const probe = parseProbe(probeOutput(["os Darwin", "machine arm64", "node 24.5.0 /opt/homebrew/bin/node"]));
+    expect(probe).toEqual({
+      os: "Darwin",
+      machine: "arm64",
+      platform: "darwin",
+      arch: "arm64",
+      installed: undefined,
+      nodes: [{ version: "24.5.0", path: "/opt/homebrew/bin/node" }],
+    });
+    expect(PROBE_SCRIPT).toContain("/opt/homebrew/bin/node");
   });
 
   it("refuses output without both markers", () => {
@@ -90,7 +106,20 @@ describe("choosing Node.js", () => {
 });
 
 describe("probeProblem", () => {
-  const linux = { os: "Linux", machine: "x86_64", arch: "x64" as const, installed: undefined };
+  const linux = {
+    os: "Linux",
+    machine: "x86_64",
+    platform: "linux" as const,
+    arch: "x64" as const,
+    installed: undefined,
+  };
+  const macArm = {
+    os: "Darwin",
+    machine: "arm64",
+    platform: "darwin" as const,
+    arch: "arm64" as const,
+    installed: undefined,
+  };
 
   it("names the old Node.js it found", () => {
     expect(probeProblem({ ...linux, nodes: [{ version: "20.1.0", path: "/usr/bin/node" }] }, ["x64"])).toMatchObject({
@@ -100,10 +129,34 @@ describe("probeProblem", () => {
     expect(probeProblem({ ...linux, nodes: [] }, ["x64"])?.message).toContain("found no Node.js");
   });
 
-  it("refuses hosts that are not Linux x64 or ARM64", () => {
+  it("refuses unsupported operating systems", () => {
     expect(
-      probeProblem({ os: "Darwin", machine: "arm64", arch: undefined, nodes: [], installed: undefined }, ["x64"]),
-    ).toMatchObject({ code: "unsupported-host", message: expect.stringContaining("Darwin arm64") });
+      probeProblem(
+        { os: "FreeBSD", machine: "amd64", platform: undefined, arch: undefined, nodes: [], installed: undefined },
+        ["linux-x64"],
+      ),
+    ).toMatchObject({ code: "unsupported-host", message: expect.stringContaining("FreeBSD amd64") });
+  });
+
+  it("gives a helpful macOS message when the macOS SSH add-on is not bundled, and accepts macOS when present", () => {
+    const missing = probeProblem({ ...macArm, nodes: [{ version: "24.5.0", path: "/opt/homebrew/bin/node" }] }, [
+      "linux-x64",
+      "linux-arm64",
+    ]);
+    expect(missing).toMatchObject({
+      code: "unsupported-host",
+      message: expect.stringContaining("ZLI-to-ZLI desktop sharing"),
+    });
+    expect(
+      probeProblem({ ...macArm, nodes: [{ version: "24.5.0", path: "/opt/homebrew/bin/node" }] }, [
+        "linux-x64",
+        "darwin-arm64",
+      ]),
+    ).toBeUndefined();
+    expect(probeProblem({ ...macArm, nodes: [] }, ["darwin-arm64"])).toMatchObject({
+      code: "needs-node",
+      message: expect.stringContaining("brew install node@24"),
+    });
   });
 
   it("says when this build lacks the host's add-on", () => {
@@ -117,7 +170,7 @@ describe("probeProblem", () => {
 
 describe("planHost", () => {
   const node = { version: "24.0.0", path: "/usr/bin/node" };
-  const probe = { os: "Linux", machine: "x86_64", arch: "x64" as const, nodes: [node] };
+  const probe = { os: "Linux", machine: "x86_64", platform: "linux" as const, arch: "x64" as const, nodes: [node] };
 
   it("installs, updates, or leaves the host alone by version", () => {
     expect(planHost({ ...probe, installed: undefined }, PKG)).toMatchObject({ state: "missing", node });
@@ -129,12 +182,13 @@ describe("planHost", () => {
 describe("installScript", () => {
   const node = { version: "24.0.0", path: "/home/me/.nvm/versions/node/v24.0.0/bin/node" };
 
-  it("checks each file's SHA-256 before moving it into place, and never uses root", () => {
+  it("checks each file's SHA-256 before moving it into place, uses portable Node unpacking, and never uses root", () => {
     const script = installScript(PKG, node);
     const checks = script.indexOf("does not match the copy on this computer");
     expect(checks).toBeGreaterThan(0);
     expect(checks).toBeLessThan(script.indexOf('mv "$incoming"'));
     expect(script).toContain("umask 077");
+    expect(script).toContain("zlib.gunzipSync(Buffer.from(");
     expect(script).not.toMatch(/\bsudo\b|\bcurl\b|\bwget\b/u);
     expect(script).toContain(`exec '${node.path}' "$HOME/.zli/host/${PKG.version}/zli-host.js" "$@"`);
     expect(script).toContain("PATH='/home/me/.nvm/versions/node/v24.0.0/bin'");
@@ -161,17 +215,26 @@ describe("installResult", () => {
 });
 
 describe("host package", () => {
-  it("reads the add-ons this build carries and versions the files by their content", async () => {
+  it("reads Linux and macOS add-ons this build carries and versions files by content", async () => {
     const dir = await mkdtemp(join(tmpdir(), "zli-host-package-"));
     dirs.push(dir);
     await writeFile(join(dir, "zli-host.js"), "host");
     await mkdir(join(dir, "linux-x64"));
-    await writeFile(join(dir, "linux-x64", "pty.node"), "addon");
+    await writeFile(join(dir, "linux-x64", "pty.node"), "addon-linux");
+    await mkdir(join(dir, "darwin-arm64"));
+    await writeFile(join(dir, "darwin-arm64", "pty.node"), "addon-darwin");
+
     expect(await availableArches(dir)).toEqual(["x64"]);
-    expect(await loadHostPackage(dir, "arm64")).toBeUndefined();
-    const first = await loadHostPackage(dir, "x64");
+    expect(await availableTargets(dir)).toEqual(["linux-x64", "darwin-arm64"]);
+    expect(await loadHostPackage(dir, "arm64", "linux")).toBeUndefined();
+
+    const first = await loadHostPackage(dir, "x64", "linux");
+    const mac = await loadHostPackage(dir, "arm64", "darwin");
     expect(first?.version).toMatch(/^[0-9a-f]{16}$/u);
+    expect(mac?.platform).toBe("darwin");
+    expect(mac?.version).not.toBe(first?.version);
+
     await writeFile(join(dir, "zli-host.js"), "host, changed");
-    expect((await loadHostPackage(dir, "x64"))?.version).not.toBe(first?.version);
+    expect((await loadHostPackage(dir, "x64", "linux"))?.version).not.toBe(first?.version);
   });
 });

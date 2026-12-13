@@ -16,9 +16,13 @@ import {
   type RuntimeProjection,
   remoteCommandVerdict,
 } from "@zli-v2/contracts";
+import type { PeerSession } from "@zli-v2/remote-protocol";
 
 import type { MachineStore } from "./MachineStore.js";
+import type { PeerMachine } from "./peer/PeerMachine.js";
 import type { RemoteMachine } from "./RemoteMachine.js";
+
+export type ManagedRemoteMachine = RemoteMachine | PeerMachine;
 
 /** This computer is named the way the system names it, so it reads like the host beside it. */
 export function localMachineLabel(): string {
@@ -37,7 +41,7 @@ export type ApprovalRequest = {
 
 export type MachineSwitcherOptions = {
   store: MachineStore;
-  makeRemote(config: RemoteMachineConfig): RemoteMachine;
+  makeRemote(config: RemoteMachineConfig): ManagedRemoteMachine;
   confirm(request: ApprovalRequest): Promise<boolean>;
   /** Reloads the main window, which throws away every view, callback, and subscription of the old machine. */
   reloadWindow(): void;
@@ -48,8 +52,12 @@ export type MachineSwitcherOptions = {
   localPlatform: "windows" | "posix";
   /** Called with every saved machine after one is added or removed, so ZLI's own SSH config stays in step. */
   machinesChanged?(machines: readonly RemoteMachineConfig[]): Promise<void>;
+  /** Called after a saved machine is removed so companion secrets (e.g. peer credentials) can be cleared. */
+  onRemoved?(machine: RemoteMachineConfig): Promise<void>;
   /** Adds ZLI's key to a host added by address, signing in with its password this once. */
   authorizeKey?(machine: RemoteMachineConfig, password: string): Promise<void>;
+  /** Optional hook run before connect/start (for refreshing expiring cloud SSH certificates). */
+  beforeConnect?(machine: RemoteMachineConfig): Promise<RemoteMachineConfig | undefined>;
 };
 
 export class MachineEpochError extends Error {
@@ -68,7 +76,7 @@ export class MachineSwitcher {
   #epoch = 0;
   /** The epoch the main window's page loaded with. Undefined between a switch and the page loading. */
   #rendererEpoch: number | undefined = 0;
-  readonly #remotes = new Map<string, RemoteMachine>();
+  readonly #remotes = new Map<string, ManagedRemoteMachine>();
   /** Hosts the person allowed ZLI to connect to in this run of the app. */
   readonly #connectApproved = new Set<string>();
   readonly #viewListeners = new Set<(view: MachineView) => void>();
@@ -85,7 +93,7 @@ export class MachineSwitcher {
     return this.#active;
   }
 
-  activeRemote(): RemoteMachine | undefined {
+  activeRemote(): ManagedRemoteMachine | undefined {
     return this.#active === LOCAL_MACHINE_ID ? undefined : this.#remotes.get(this.#active);
   }
 
@@ -122,26 +130,41 @@ export class MachineSwitcher {
   identify(fromMainWindow: boolean): MachineIdentity {
     if (fromMainWindow) this.#rendererEpoch = this.#epoch;
     const remote = this.activeRemote();
-    return remote
-      ? {
-          machineId: remote.config.machineId,
-          epoch: this.#epoch,
-          kind: "ssh",
-          label: remote.config.label,
-          platform: "posix",
-        }
-      : {
-          machineId: LOCAL_MACHINE_ID,
-          epoch: this.#epoch,
-          kind: "local",
-          label: localMachineLabel(),
-          platform: this.options.localPlatform,
-        };
+    if (!remote) {
+      return {
+        machineId: LOCAL_MACHINE_ID,
+        epoch: this.#epoch,
+        kind: "local",
+        label: localMachineLabel(),
+        platform: this.options.localPlatform,
+      };
+    }
+    if (remote.config.peer) {
+      return {
+        machineId: remote.config.machineId,
+        epoch: this.#epoch,
+        kind: "peer",
+        label: remote.config.label,
+        platform: remote.config.peer.hostPlatform === "windows" ? "windows" : "posix",
+        peerGrant: remote.config.peer.grant,
+      };
+    }
+    return {
+      machineId: remote.config.machineId,
+      epoch: this.#epoch,
+      kind: "ssh",
+      label: remote.config.label,
+      platform: "posix",
+    };
   }
 
   /** Whether a message from `source` may go to the main window now. */
   forwards(source: MachineId): boolean {
     return source === this.#active && this.#rendererEpoch === this.#epoch;
+  }
+
+  listConfigs(): readonly RemoteMachineConfig[] {
+    return this.options.store.list();
   }
 
   async add(input: RemoteMachineInput): Promise<MachineView> {
@@ -152,22 +175,90 @@ export class MachineSwitcher {
     return this.view();
   }
 
+  /** Marks a machine as approved to connect in this run (used after explicit cloud Create/Resume confirmation). */
+  approveConnect(machineId: string): void {
+    this.#connectApproved.add(machineId);
+  }
+
+  /** Updates a cloud or peer machine's saved config in place without disposing an active connection. */
+  async updateCloudConfig(config: RemoteMachineConfig): Promise<MachineView> {
+    const saved = await this.options.store.upsert(config);
+    await this.options.machinesChanged?.(this.options.store.list());
+    const existing = this.#remotes.get(saved.machineId);
+    if (existing && typeof existing.updateConfig === "function") {
+      existing.updateConfig(saved);
+    } else {
+      existing?.dispose();
+      this.#remotes.delete(saved.machineId);
+      this.#track(saved);
+    }
+    this.#emit();
+    return this.view();
+  }
+
+  /** Persists updated peer metadata (e.g. refreshed LAN/relay info or live host grant updates) in place. */
+  async updatePeerConfig(config: RemoteMachineConfig): Promise<MachineView> {
+    const saved = await this.options.store.upsert(config);
+    const existing = this.#remotes.get(saved.machineId);
+    if (existing && typeof existing.updateConfig === "function") {
+      existing.updateConfig(saved);
+    }
+    this.#emit();
+    return this.view();
+  }
+
+  /** Adds or updates a cloud-backed remote machine. */
+  async upsertCloudMachine(config: RemoteMachineConfig): Promise<MachineView> {
+    const saved = await this.options.store.upsert(config);
+    await this.options.machinesChanged?.(this.options.store.list());
+    const previous = this.#remotes.get(saved.machineId);
+    if (previous) {
+      previous.dispose();
+      this.#remotes.delete(saved.machineId);
+    }
+    this.#track(saved);
+    this.#emit();
+    return this.view();
+  }
+
+  /** Adds or updates a paired ZLI desktop peer and optionally adopts its just-approved encrypted session. */
+  async upsertPeerMachine(config: RemoteMachineConfig, initialSession?: PeerSession): Promise<MachineView> {
+    const saved = await this.options.store.upsert(config);
+    const previous = this.#remotes.get(saved.machineId);
+    if (previous) {
+      previous.dispose();
+      this.#remotes.delete(saved.machineId);
+    }
+    const created = this.#track(saved);
+    if (initialSession && isPeerMachine(created)) {
+      await created.adoptSession(initialSession);
+    }
+    this.#emit();
+    return this.view();
+  }
+
   async remove(machineId: string): Promise<MachineView> {
     if (machineId === this.#active)
       throw new Error("Switch to this computer before removing the machine you are viewing.");
     const remote = this.#remote(machineId);
+    const removedConfig = remote.config;
     remote.dispose();
     this.#remotes.delete(machineId);
     this.#connectApproved.delete(machineId);
     await this.options.store.remove(machineId);
+    await this.options.onRemoved?.(removedConfig);
     await this.options.machinesChanged?.(this.options.store.list());
     this.#emit();
     return this.view();
   }
 
-  /** Connects to a runtime already running on the host. Asks once per run of the app. */
+  /** Connects to a runtime already running on the host. SSH hosts ask once per run; paired peers connect directly. */
   async connect(machineId: string): Promise<MachineView> {
     const remote = this.#remote(machineId);
+    if (isPeerMachine(remote)) {
+      await remote.connect();
+      return this.view();
+    }
     if (!this.#connectApproved.has(machineId)) {
       const approved = await this.options.confirm({
         title: `Connect to ${remote.config.label}?`,
@@ -184,9 +275,17 @@ export class MachineSwitcher {
       if (!approved) return this.view();
       this.#connectApproved.add(machineId);
     }
+    await this.#runBeforeConnect(remote);
     if ((await this.#prepareHost(remote)) === "declined") return this.view();
     await remote.connect();
     return this.view();
+  }
+
+  async #runBeforeConnect(remote: RemoteMachine): Promise<void> {
+    const updated = await this.options.beforeConnect?.(remote.config);
+    if (updated) {
+      await this.updateCloudConfig(updated);
+    }
   }
 
   /**
@@ -202,10 +301,11 @@ export class MachineSwitcher {
       await remote.install(plan);
       return "ready";
     }
+    const osLabel = plan.pkg.platform === "darwin" ? "macOS" : "Linux";
     const approved = await this.options.confirm({
       title: `Install ZLI on ${remote.config.label}?`,
       message: `ZLI copies two files to ${remote.config.host} and runs them with Node.js ${plan.node.version} as your user. Nothing runs as root and nothing is downloaded on the host. The host checks each file's SHA-256 against this computer's copy before using it. ZLI then starts there and keeps running after you disconnect, until you stop it. Agents on the host use the sign-ins saved on the host.`,
-      detail: `~/.zli/host/${plan.pkg.version}/zli-host.js\n~/.zli/host/${plan.pkg.version}/build/Release/pty.node (Linux ${plan.pkg.arch} terminal add-on)\n~/.zli/bin/zli-remote (runs ${plan.node.path})`,
+      detail: `~/.zli/host/${plan.pkg.version}/zli-host.js\n~/.zli/host/${plan.pkg.version}/build/Release/pty.node (${osLabel} ${plan.pkg.arch} terminal add-on)\n~/.zli/bin/zli-remote (runs ${plan.node.path})`,
       confirmLabel: "Install and start",
     });
     if (!approved) return "declined";
@@ -220,7 +320,7 @@ export class MachineSwitcher {
    */
   async signIn(machineId: string, password: string): Promise<MachineView> {
     const remote = this.#remote(machineId);
-    if (!remote.config.direct || !this.options.authorizeKey) {
+    if (isPeerMachine(remote) || !remote.config.direct || !this.options.authorizeKey) {
       throw new Error("Only machines added by address sign in with a password. Use your SSH config for this one.");
     }
     await this.options.authorizeKey(remote.config, password);
@@ -236,6 +336,9 @@ export class MachineSwitcher {
   /** Starts the runtime on the host, then connects. Always asks first. */
   async start(machineId: string): Promise<MachineView> {
     const remote = this.#remote(machineId);
+    if (isPeerMachine(remote)) {
+      throw new Error("Start ZLI directly on the shared host computer, then reconnect.");
+    }
     const approved = await this.options.confirm({
       title: `Start ZLI on ${remote.config.label}?`,
       message: `This starts the ZLI runtime on ${remote.config.host} as your user. It keeps running there after you disconnect or close ZLI, until you stop it. Agents on the host use the sign-ins already saved on the host.`,
@@ -244,6 +347,7 @@ export class MachineSwitcher {
     });
     if (!approved) return this.view();
     this.#connectApproved.add(machineId);
+    await this.#runBeforeConnect(remote);
     if ((await this.#prepareHost(remote)) === "declined") return this.view();
     await remote.start();
     await remote.connect();
@@ -253,6 +357,9 @@ export class MachineSwitcher {
   /** Stops the runtime and every agent on the host. Always asks first. */
   async stop(machineId: string): Promise<MachineView> {
     const remote = this.#remote(machineId);
+    if (isPeerMachine(remote)) {
+      throw new Error("Stop ZLI on the shared host computer, or disconnect from here.");
+    }
     const approved = await this.options.confirm({
       title: `Stop ZLI on ${remote.config.label}?`,
       message: "Every agent and terminal running on the host stops. Chats and history stay on the host.",
@@ -322,7 +429,7 @@ export class MachineSwitcher {
     this.#remotes.clear();
   }
 
-  #track(config: RemoteMachineConfig): void {
+  #track(config: RemoteMachineConfig): ManagedRemoteMachine {
     const remote = this.options.makeRemote(config);
     this.#remotes.set(config.machineId, remote);
     remote.onChange(() => this.#emit());
@@ -334,9 +441,10 @@ export class MachineSwitcher {
     remote.subscribeTerminal((message: TerminalClientMessage) => {
       if (this.forwards(config.machineId)) this.options.send("zli:runtime:terminal", message);
     });
+    return remote;
   }
 
-  #remote(machineId: string): RemoteMachine {
+  #remote(machineId: string): ManagedRemoteMachine {
     const remote = this.#remotes.get(machineId);
     if (!remote) throw new Error("That machine is not added.");
     return remote;
@@ -346,6 +454,10 @@ export class MachineSwitcher {
     const view = this.view();
     for (const listener of this.#viewListeners) listener(view);
   }
+}
+
+function isPeerMachine(remote: ManagedRemoteMachine): remote is PeerMachine {
+  return remote.kind === "peer";
 }
 
 function commandIdOf(request: unknown): CommandId {

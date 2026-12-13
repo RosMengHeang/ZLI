@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -29,6 +29,7 @@ import {
   TerminalId,
   withoutPrivateEnv,
 } from "@zli-v2/contracts";
+import { fromBase64Url, toBase64Url } from "@zli-v2/remote-protocol";
 import {
   app,
   BrowserWindow,
@@ -69,14 +70,23 @@ import {
 import { createProjectCheckout } from "./browser/projectCheckout.js";
 import { type CaptureDependencies, captureSource, listCaptureSources, parseSourceId } from "./capture/WindowCapture.js";
 import { DesktopDiagnostics } from "./diagnostics/DesktopDiagnostics.js";
+import { BoatProvider } from "./machines/cloud/BoatProvider.js";
+import { CloudMachineManager } from "./machines/cloud/CloudMachineManager.js";
+import { CloudSecretStore } from "./machines/cloud/CloudSecretStore.js";
+import { InstaboxProvider } from "./machines/cloud/InstaboxProvider.js";
 import { HostKeyTrust } from "./machines/hostKeys.js";
 import { MachineStore } from "./machines/MachineStore.js";
 import { MachineSwitcher } from "./machines/MachineSwitcher.js";
 import { installMachineIpcGuard, registerMachineIpc } from "./machines/machineIpc.js";
+import { PeerClientManager } from "./machines/peer/PeerClientManager.js";
+import { PeerHostManager } from "./machines/peer/PeerHostManager.js";
+import { PeerMachine } from "./machines/peer/PeerMachine.js";
+import { PeerSecretStore } from "./machines/peer/PeerSecretStore.js";
 import { RemoteMachine } from "./machines/RemoteMachine.js";
-import { authorizeWithPassword, ZliSsh } from "./machines/zliSsh.js";
 import { knownHostsOption } from "./machines/sshCommand.js";
+import { discoverSshConfigHosts } from "./machines/sshConfigDiscovery.js";
 import { spawnSystemSsh } from "./machines/sshProcess.js";
+import { authorizeWithPassword, ZliSsh } from "./machines/zliSsh.js";
 import type { MobileDevHost, MobileDevTestOp } from "./mobile/dev/host.js";
 import { createMobileDev, type MobileDev } from "./mobile/dev/index.js";
 import { ProposalStore } from "./mobile/dev/ProposalStore.js";
@@ -93,6 +103,7 @@ import type { AgentNotifier } from "./notifications/AgentNotifier.js";
 import { registerAgentNotifications } from "./notifications/electronNotifications.js";
 import { detectApps, launchApp, nodeEnvironment, type ResolvedApp } from "./openIn/OpenInApps.js";
 import { registerMobileAccess } from "./remote/electronMobileAccess.js";
+import type { SecretCodec } from "./remote/MobileAccessStore.js";
 import { ensureDesktopDaemon, shutdownDesktopDaemon } from "./runtime/DesktopDaemon.js";
 import { EnvironmentProcess } from "./runtime/EnvironmentProcess.js";
 import { ensureScratchFolder } from "./scratch/ScratchFolder.js";
@@ -105,6 +116,7 @@ import {
 import { presenceSettings, registerPresenceIpc } from "./security/presenceSettings.js";
 import {
   handOffKey,
+  type KeychainCodec,
   removeHandoffs,
   SECRETS_KEY_FILE_ENV,
   SECRETS_KEYCHAIN_SLOW_ENV,
@@ -209,6 +221,8 @@ let mainWindow: BrowserWindow | undefined;
 let tray: TrayController | undefined;
 let notifier: AgentNotifier | undefined;
 let mobileAccess: { stop(): Promise<void> } | undefined;
+let peerHost: PeerHostManager | undefined;
+let peerUpstreamResolver: (() => Promise<{ url: string; token: string; environmentId: string }>) | undefined;
 /** Which machine the main window shows: this computer, or the one remote host. */
 let machines: MachineSwitcher | undefined;
 // Installed before any handler is registered, so every channel that acts on this computer is refused while the
@@ -307,7 +321,7 @@ async function main(): Promise<void> {
     : join(app.getPath("userData"), "window-chrome.json");
   registerIpc(desktopDiagnostics);
   // Before the window loads: its preload reads which machine it shows as the page starts.
-  registerMachines(process.env.ZLI_DATABASE_PATH ? dirname(databasePath) : app.getPath("userData"));
+  registerMachines(process.env.ZLI_DATABASE_PATH ? dirname(databasePath) : app.getPath("userData"), keychain);
   registerPresenceIpc(
     ipcMain,
     presenceSettings({ presence, codec: keychain, path: keyPath, key: () => sealingState.key }),
@@ -538,6 +552,16 @@ async function main(): Promise<void> {
 
   // Register lightweight window-bound IPC services in parallel before loading the renderer so every
   // channel exists on first render without waiting for the backend server.
+  peerUpstreamResolver = async () => {
+    await bootBackend;
+    const current = (await environment?.start()) ?? latestDescriptor;
+    if (!current) throw new Error("ZLI runtime is not running.");
+    return { url: current.url, token: current.token, environmentId };
+  };
+  void peerHost?.init().catch((error: unknown) => {
+    console.error("Desktop peer sharing could not start", error);
+  });
+
   const [registeredNotifier, , registeredMobileAccess] = await Promise.all([
     registerAgentNotifications({
       window: electronWindow,
@@ -772,7 +796,7 @@ function localForwards(): boolean {
  * Remote machines over the person's own OpenSSH. Saved names live in machines.json; hosts trusted from ZLI go
  * to a known_hosts file of ZLI's own, beside the person's files, which ZLI never edits.
  */
-function registerMachines(dataDir: string): void {
+function registerMachines(dataDir: string, keychain: KeychainCodec): void {
   const sshDir = join(homedir(), ".ssh");
   const userKnownHosts = [join(sshDir, "known_hosts"), join(sshDir, "known_hosts2")];
   const zliKnownHosts = join(dataDir, "ssh", "known_hosts");
@@ -784,18 +808,63 @@ function registerMachines(dataDir: string): void {
   const zliSsh = new ZliSsh(dataDir, { spawner: spawnSystemSsh, env: process.env });
   const store = new MachineStore(join(dataDir, "machines.json"));
   void zliSsh.writeConfig(store.list()).catch(() => undefined);
+  const confirmAction = async (request: { title: string; message: string; detail: string; confirmLabel: string }) => {
+    const options = {
+      type: "question" as const,
+      buttons: [request.confirmLabel, "Cancel"],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true,
+      title: request.title,
+      message: request.title,
+      detail: `${request.message}\n\n${request.detail}`,
+    };
+    const result = mainWindow ? await dialog.showMessageBox(mainWindow, options) : await dialog.showMessageBox(options);
+    return result.response === 0;
+  };
+  const peerRandom = (length: number) => new Uint8Array(randomBytes(length));
+  const peerCodec: SecretCodec = {
+    seal(secret) {
+      if (safeStorage.isEncryptionAvailable()) {
+        return `safe:${safeStorage.encryptString(toBase64Url(secret)).toString("base64")}`;
+      }
+      return `plain:${toBase64Url(secret)}`;
+    },
+    open(sealed) {
+      if (sealed.startsWith("safe:")) {
+        return fromBase64Url(safeStorage.decryptString(Buffer.from(sealed.slice(5), "base64")));
+      }
+      if (sealed.startsWith("plain:")) return fromBase64Url(sealed.slice(6));
+      throw new Error("Unknown peer key format.");
+    },
+  };
+  const peerSecrets = new PeerSecretStore(join(dataDir, "peer-client.json"), peerCodec, peerRandom);
+  let cloudManager: CloudMachineManager | undefined;
   machines = new MachineSwitcher({
     store,
     makeRemote: (config) =>
-      new RemoteMachine(config, {
-        spawner: spawnSystemSsh,
-        env: process.env,
-        knownHosts,
-        connectClient: (options) => RuntimeClient.connect(options),
-        hostDir: join(DESKTOP_DIST, "host"),
-        sshConfigFile: zliSsh.configFor(config),
-      }),
+      config.peer
+        ? new PeerMachine(config, {
+            secrets: peerSecrets,
+            connectClient: (options) => RuntimeClient.connect(options),
+            onConfigUpdated: async (next) => {
+              await machines?.updatePeerConfig(next);
+            },
+          })
+        : new RemoteMachine(config, {
+            spawner: spawnSystemSsh,
+            env: process.env,
+            knownHosts,
+            connectClient: (options) => RuntimeClient.connect(options),
+            hostDir: join(DESKTOP_DIST, "host"),
+            sshConfigFile: zliSsh.configFor(config),
+            prepareSsh: () => cloudManager?.refreshSshBeforeReconnect(config.machineId) ?? Promise.resolve(),
+          }),
     machinesChanged: (list) => zliSsh.writeConfig(list),
+    onRemoved: async (removed) => {
+      if (removed.peer) await peerSecrets.removeCredential(removed.peer.peerId);
+    },
+    beforeConnect: (config) => cloudManager?.ensureSshReady(config) ?? Promise.resolve(undefined),
     authorizeKey: async (config, password) => {
       if (!config.direct) throw new Error("This machine was not added by address.");
       await authorizeWithPassword({
@@ -831,6 +900,37 @@ function registerMachines(dataDir: string): void {
     localPlatform: process.platform === "win32" ? "windows" : "posix",
   });
   machines.onView((view) => send("zli:machine:view", view));
+  cloudManager = new CloudMachineManager({
+    secrets: new CloudSecretStore(join(dataDir, "cloud-keys.json"), keychain),
+    providers: {
+      instabox: new InstaboxProvider({
+        ...(process.env.INSTABOX_API_URL ? { apiUrl: process.env.INSTABOX_API_URL } : {}),
+      }),
+      boat: new BoatProvider({
+        ...(process.env.BOAT_API_BASE ? { apiUrl: process.env.BOAT_API_BASE } : {}),
+      }),
+    },
+    switcher: machines,
+    zliSsh,
+    zliKnownHostsPath: zliKnownHosts,
+    confirm: confirmAction,
+  });
+  peerHost = new PeerHostManager({
+    ...(process.env.ZLI_TEST_PROVIDER === "mock" ? { bindHost: "127.0.0.1", hosts: () => ["127.0.0.1"] } : {}),
+    settingsPath: join(dataDir, "peer-host.json"),
+    codec: peerCodec,
+    upstream: () =>
+      peerUpstreamResolver ? peerUpstreamResolver() : Promise.reject(new Error("ZLI runtime is still starting.")),
+    projection: () => runtime?.projection(),
+    random: peerRandom,
+  });
+  peerHost.onStatus((status) => send("zli:machine:peer:host-status", status));
+  const peerClient = new PeerClientManager({
+    secrets: peerSecrets,
+    switcher: machines,
+    random: peerRandom,
+    onJoinState: (event) => send("zli:machine:peer:join-state", event),
+  });
   registerMachineIpc(
     ipcMain as unknown as Parameters<typeof registerMachineIpc>[0],
     machines,
@@ -842,6 +942,12 @@ function registerMachines(dataDir: string): void {
       configFor: (host) => zliSsh.configFor(store.list().find((machine) => machine.host === host) ?? {}),
     }),
     (sender) => sender !== undefined && sender === mainWindow?.webContents,
+    {
+      discoverSshHosts: () => discoverSshConfigHosts(sshDir),
+      cloud: cloudManager,
+      peerHost,
+      peerClient,
+    },
   );
   // Closing ZLI ends the SSH links only; runtimes on hosts keep running.
   app.once("will-quit", () => machines?.dispose());
@@ -1294,6 +1400,7 @@ async function confirmQuit(busyCount: number): Promise<boolean> {
 async function shutdownRuntime(): Promise<void> {
   browserManager?.closeAll({ persist: false });
   await mobileAccess?.stop().catch(() => undefined);
+  await peerHost?.stop().catch(() => undefined);
   // Before the mobile service, so each window's bounds are saved and its stream share is let go first.
   await popOuts?.closeAll().catch((error: unknown) => console.error("Pop-out windows did not close cleanly", error));
   await mobileDev

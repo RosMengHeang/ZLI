@@ -16,7 +16,7 @@ import {
   type RuntimeProjection,
 } from "@zli-v2/contracts";
 import {
-  availableArches,
+  availableTargets,
   type HostPlan,
   installResult,
   installScript,
@@ -44,6 +44,8 @@ export type RemoteMachineDeps = {
   hostDir: string;
   /** ZLI's own SSH config, for a machine added by address. */
   sshConfigFile?: string | undefined;
+  /** Runs before opening an SSH transport (including automatic reconnects) so expiring cloud certs can refresh. */
+  prepareSsh?: () => Promise<void>;
 };
 
 type LauncherReport = { state: "running" | "stopped"; environmentId?: string };
@@ -61,6 +63,7 @@ export class RemoteMachineError extends Error {
  * connection attempt has a generation, and callbacks from an older one are ignored.
  */
 export class RemoteMachine {
+  readonly kind = "ssh" as const;
   #state: State = { link: "idle", runtime: "unknown", problem: undefined };
   #client: RuntimeClient | undefined;
   #generation = 0;
@@ -71,10 +74,24 @@ export class RemoteMachine {
   readonly #projectionListeners = new Set<(projection: RuntimeProjection, change: ProjectionChange) => void>();
   readonly #terminalListeners = new Set<(message: TerminalClientMessage) => void>();
 
+  #config: RemoteMachineConfig;
+
   constructor(
-    readonly config: RemoteMachineConfig,
+    config: RemoteMachineConfig,
     private readonly deps: RemoteMachineDeps,
-  ) {}
+  ) {
+    this.#config = config;
+  }
+
+  get config(): RemoteMachineConfig {
+    return this.#config;
+  }
+
+  /** Updates non-structural metadata (such as refreshed cloud cert expiry or cloud state) without closing the link. */
+  updateConfig(next: RemoteMachineConfig): void {
+    this.#config = next;
+    for (const listener of this.#listeners) listener();
+  }
 
   summary(): MachineSummary {
     return {
@@ -83,6 +100,7 @@ export class RemoteMachine {
       label: this.config.label,
       host: this.config.host,
       ...(this.config.direct ? { address: formatSshAddress(this.config.direct) } : {}),
+      ...(this.config.cloud ? { cloud: this.config.cloud } : {}),
       link: this.#state.link,
       runtime: this.#state.runtime,
       ...(this.#state.problem ? { problem: this.#state.problem } : {}),
@@ -179,9 +197,10 @@ export class RemoteMachine {
           },
         );
       }
-      const problem = probeProblem(probe, await availableArches(this.deps.hostDir));
+      const problem = probeProblem(probe, await availableTargets(this.deps.hostDir));
       if (problem) throw this.#problem(problem);
-      const pkg = probe.arch ? await loadHostPackage(this.deps.hostDir, probe.arch) : undefined;
+      const pkg =
+        probe.arch && probe.platform ? await loadHostPackage(this.deps.hostDir, probe.arch, probe.platform) : undefined;
       if (!pkg) throw this.#problem({ code: "unsupported-host", message: "This copy of ZLI cannot set up this host." });
       const plan = planHost(probe, pkg);
       this.#set({ link: connected ? "connected" : "idle", problem: undefined });
@@ -312,6 +331,8 @@ export class RemoteMachine {
     if (generation !== this.#generation) throw new Error("This connection was replaced.");
     this.#set({ link: "connecting" });
     try {
+      await this.deps.prepareSsh?.();
+      if (generation !== this.#generation) throw new Error("This connection was replaced.");
       const { transport, preface } = await openSshTransport({
         spawn: () => this.deps.spawner("ssh", this.#args("connect"), sshEnvironment(this.deps.env)),
         onEnd: (end) => this.#linkEnded(generation, end),

@@ -1,11 +1,4 @@
-import {
-  type HostKeyScan,
-  MANAGED_REMOTE_LAUNCHER,
-  type MachineSummary,
-  type MachineView,
-  PASSWORD_REJECTED,
-  remoteMachineIdFor,
-} from "@zli-v2/contracts";
+import { type HostKeyScan, type MachineSummary, type MachineView, PASSWORD_REJECTED } from "@zli-v2/contracts";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 
 import type { MachineBridge } from "../runtime/bridge.js";
@@ -16,7 +9,7 @@ import { Dialog } from "../ui/Dialog.js";
 import { Field } from "../ui/Field.js";
 import { Icon } from "../ui/Icon.js";
 import { MenuButton, type MenuItem } from "../ui/Menu.js";
-import { Switch } from "../ui/Switch.js";
+import { AddMachineDialog, type AddMachineMode } from "./AddMachineDialog.js";
 import { canShow, machineStatus } from "./machineStatus.js";
 import "./machines.css";
 
@@ -42,14 +35,14 @@ export function useMachineView(machine: MachineBridge | undefined): MachineView 
 }
 
 type DialogState =
-  | { kind: "add" }
+  | { kind: "add"; initialMode?: AddMachineMode }
   | { kind: "host-key"; machine: MachineSummary }
   | { kind: "sign-in"; machine: MachineSummary };
 
 const FOLDER_EVENT = "zli:open-host-folder";
 
 /** Asks the shell's folder prompt to open a folder on the host the window shows. */
-function requestHostFolder(): void {
+export function requestHostFolder(): void {
   window.dispatchEvent(new Event(FOLDER_EVENT));
 }
 
@@ -64,7 +57,9 @@ export function useMachineControls(machine: MachineBridge | undefined, onError: 
   const [busy, setBusy] = useState(false);
   const identity = machine?.current();
   const shown = view?.machines.find((entry) => entry.machineId === identity?.machineId);
-  const remote = view?.machines.find((entry) => entry.kind === "ssh");
+  const remotes = view?.machines.filter((entry) => entry.kind !== "local") ?? [];
+  const remote = remotes[0];
+  const canAddMore = remotes.length < 10;
 
   const run = (action: () => Promise<unknown>) => {
     setBusy(true);
@@ -77,11 +72,12 @@ export function useMachineControls(machine: MachineBridge | undefined, onError: 
    * Connects, and when the host needs a step from the person first, opens it: checking an unknown host's key, or
    * the password that adds ZLI's key to a host added by address.
    */
-  const connectGuided = (machineId: string) => {
-    if (!machine) return;
+  const connectGuided = (machineId: string): Promise<void> => {
+    if (!machine) return Promise.resolve();
     setBusy(true);
-    void machine
+    return machine
       .connect(machineId)
+      .then(() => undefined)
       .catch(async (error: unknown) => {
         const latest = (await machine.view().catch(() => undefined))?.machines.find(
           (entry) => entry.machineId === machineId,
@@ -96,7 +92,38 @@ export function useMachineControls(machine: MachineBridge | undefined, onError: 
 
   /** The actions on one host, in the order people reach for them. */
   const hostActions = (entry: MachineSummary): MenuItem[] => {
-    if (!machine || entry.kind !== "ssh") return [];
+    if (!machine || entry.kind === "local") return [];
+    if (entry.kind === "peer") {
+      const peerList: MenuItem[] = [];
+      if (entry.link !== "connected" && entry.problem?.code !== "revoked") {
+        peerList.push({
+          label: entry.link === "disconnected" ? "Reconnect" : "Connect",
+          icon: "reload",
+          run: () => connectGuided(entry.machineId),
+        });
+      }
+      if (entry.machineId === identity?.machineId && entry.link === "connected" && entry.peer?.grant.mode === "full") {
+        peerList.push({ label: "Open a folder on the host…", icon: "folderPlus", run: requestHostFolder });
+      }
+      if (entry.link === "connected") {
+        peerList.push({
+          label: "Disconnect",
+          icon: "power",
+          title: "Closes the peer link. Agents on the host keep running.",
+          run: () => run(() => machine.disconnect(entry.machineId)),
+        });
+      }
+      if (entry.machineId !== identity?.machineId) {
+        peerList.push({
+          label: "Remove machine",
+          icon: "trash",
+          tone: "danger",
+          title: "Forgets the saved pairing on this computer.",
+          run: () => run(() => machine.remove(entry.machineId)),
+        });
+      }
+      return peerList;
+    }
     const list: MenuItem[] = [];
     if (entry.problem?.code === "host-unknown") {
       list.push({
@@ -110,6 +137,32 @@ export function useMachineControls(machine: MachineBridge | undefined, onError: 
         label: "Sign in with password…",
         icon: "lock",
         run: () => setDialog({ kind: "sign-in", machine: entry }),
+      });
+    }
+    if (entry.cloud && machine.cloud && (entry.cloud.state === "paused" || entry.cloud.state === "stopped")) {
+      const cloudMeta = entry.cloud;
+      const cloudApi = machine.cloud;
+      list.push({
+        label: "Resume cloud machine",
+        icon: "play",
+        run: () =>
+          run(async () => {
+            const result = await cloudApi.resume({
+              provider: cloudMeta.provider,
+              remoteId: cloudMeta.remoteId,
+              label: entry.label,
+            });
+            const updated = result.view.machines.find((m) => m.machineId === entry.machineId);
+            if (!result.connected && updated?.link !== "connected") {
+              if (updated?.problem?.code === "host-unknown") {
+                setDialog({ kind: "host-key", machine: updated });
+              } else if (updated?.problem?.code === "auth-failed" && updated.address) {
+                setDialog({ kind: "sign-in", machine: updated });
+              } else if (result.connected === undefined) {
+                await connectGuided(entry.machineId);
+              }
+            }
+          }),
       });
     }
     if (entry.runtime === "stopped") {
@@ -141,6 +194,42 @@ export function useMachineControls(machine: MachineBridge | undefined, onError: 
         run: () => run(() => machine.stop(entry.machineId)),
       });
     }
+    if (entry.cloud && machine.cloud && entry.cloud.state === "running") {
+      const cloudMeta = entry.cloud;
+      const cloudApi = machine.cloud;
+      if (cloudMeta.provider === "instabox") {
+        list.push({
+          label: "Pause cloud machine",
+          icon: "pause",
+          title: "Pauses the cloud VM and keeps its files and memory.",
+          run: () =>
+            run(() =>
+              cloudApi.pause({ provider: cloudMeta.provider, remoteId: cloudMeta.remoteId, label: entry.label }),
+            ),
+        });
+      }
+      list.push({
+        label: "Stop cloud machine…",
+        icon: "stop",
+        title: "Stops the cloud VM and keeps its persistent disk.",
+        run: () =>
+          run(() => cloudApi.stop({ provider: cloudMeta.provider, remoteId: cloudMeta.remoteId, label: entry.label })),
+      });
+    }
+    if (entry.cloud && machine.cloud) {
+      const cloudMeta = entry.cloud;
+      const cloudApi = machine.cloud;
+      list.push({
+        label: "Delete cloud machine…",
+        icon: "trash",
+        tone: "danger",
+        title: "Permanently deletes the cloud VM and its disk.",
+        run: () =>
+          run(() =>
+            cloudApi.delete({ provider: cloudMeta.provider, remoteId: cloudMeta.remoteId, label: entry.label }),
+          ),
+      });
+    }
     if (entry.machineId !== identity?.machineId) {
       list.push({
         label: "Remove machine",
@@ -160,11 +249,13 @@ export function useMachineControls(machine: MachineBridge | undefined, onError: 
   const dialogs = !machine ? null : dialog?.kind === "add" ? (
     <AddMachineDialog
       machine={machine}
+      {...(dialog.initialMode ? { initialMode: dialog.initialMode } : {})}
       onClose={() => setDialog(undefined)}
-      onAdded={(machineId) => {
+      onAdded={(machineId, alreadyConnected) => {
         setDialog(undefined);
+        if (alreadyConnected) return;
         // Adding a host means wanting to use it: connect now, which asks first and installs ZLI when needed.
-        connectGuided(machineId);
+        void connectGuided(machineId);
       }}
     />
   ) : dialog?.kind === "host-key" ? (
@@ -186,13 +277,16 @@ export function useMachineControls(machine: MachineBridge | undefined, onError: 
     identity,
     shown,
     remote,
+    remotes,
+    canAddMore,
     busy,
     run,
+    connectGuided,
     hostActions,
     switchTo,
     dialog,
     setDialog,
-    openAdd: () => setDialog({ kind: "add" }),
+    openAdd: (initialMode?: AddMachineMode) => setDialog({ kind: "add", ...(initialMode ? { initialMode } : {}) }),
     dialogs,
   };
 }
@@ -220,11 +314,11 @@ function HostStatus({
       >
         {status.text}
       </Badge>
-      {entry.link === "connected" || status.busy ? null : entry.runtime === "stopped" ? (
+      {entry.link === "connected" || status.busy ? null : entry.kind === "ssh" && entry.runtime === "stopped" ? (
         <Button size="xs" variant="secondary" disabled={busy} onClick={onStart}>
           Start on host
         </Button>
-      ) : entry.problem?.code === "host-key-changed" ? null : (
+      ) : entry.problem?.code === "host-key-changed" || entry.problem?.code === "revoked" ? null : (
         <Button size="xs" variant="secondary" disabled={busy} onClick={onConnect}>
           Reconnect
         </Button>
@@ -245,9 +339,9 @@ export function MachineRow({
   onError(message: string): void;
 }) {
   const controls = useMachineControls(machine, onError);
-  const { view, identity, shown, remote, busy } = controls;
+  const { view, identity, shown, busy } = controls;
   if (!machine || !identity || !view) return null;
-  const remoteShown = identity.kind === "ssh";
+  const remoteShown = identity.kind !== "local";
 
   const items = (): MenuItem[] => {
     const list: MenuItem[] = [];
@@ -268,11 +362,12 @@ export function MachineRow({
         });
       }
     }
-    if (remote) {
-      const actions = controls.hostActions(remote);
-      if (actions.length > 0) list.push({ heading: remote.label }, ...actions);
-    } else {
-      list.push({ label: "Add a remote machine…", icon: "plus", run: controls.openAdd });
+    for (const entry of controls.remotes) {
+      const actions = controls.hostActions(entry);
+      if (actions.length > 0) list.push({ heading: entry.label }, ...actions);
+    }
+    if (controls.canAddMore) {
+      list.push({ label: "Add a remote machine…", icon: "plus", run: () => controls.openAdd() });
     }
     list.push(
       { separator: true },
@@ -330,136 +425,22 @@ export function MachineFolderPrompt({
   const shown = view?.machines.find((entry) => entry.machineId === identity?.machineId);
   // Each request opens the dialog once, not again whenever the host's state changes.
   const handled = useRef(folderRequest);
+  const canOpenHostFolder = shown?.kind === "ssh" || (shown?.kind === "peer" && shown.peer?.grant.mode === "full");
   useEffect(() => {
     if (folderRequest === handled.current) return;
     handled.current = folderRequest;
-    if (shown?.kind === "ssh") setSummary(shown);
-  }, [folderRequest, shown]);
+    if (canOpenHostFolder && shown) setSummary(shown);
+  }, [folderRequest, canOpenHostFolder, shown]);
   useEffect(() => {
     const open = () => {
-      if (shown?.kind === "ssh") setSummary(shown);
+      if (canOpenHostFolder && shown) setSummary(shown);
     };
     window.addEventListener(FOLDER_EVENT, open);
     return () => window.removeEventListener(FOLDER_EVENT, open);
-  }, [shown]);
+  }, [canOpenHostFolder, shown]);
   return summary ? (
     <RemoteFolderDialog summary={summary} onClose={() => setSummary(undefined)} onOpen={onOpenFolder} />
   ) : null;
-}
-
-function AddMachineDialog({
-  machine,
-  onClose,
-  onAdded,
-}: {
-  machine: MachineBridge;
-  onClose(): void;
-  onAdded(machineId: string): void;
-}) {
-  const [host, setHost] = useState("");
-  const [label, setLabel] = useState("");
-  const [selfInstalled, setSelfInstalled] = useState(false);
-  const [launcher, setLauncher] = useState("zli-remote");
-  const [problem, setProblem] = useState<string>();
-  const [saving, setSaving] = useState(false);
-  const hostRef = useRef<HTMLInputElement>(null);
-  const ownLauncher = launcher.trim() || "zli-remote";
-  const submit = async (event: FormEvent) => {
-    event.preventDefault();
-    setSaving(true);
-    setProblem(undefined);
-    try {
-      const trimmed = host.trim();
-      await machine.add({
-        host: trimmed,
-        ...(label.trim() ? { label: label.trim() } : {}),
-        launcher: selfInstalled ? ownLauncher : MANAGED_REMOTE_LAUNCHER,
-      });
-      onAdded(remoteMachineIdFor(trimmed));
-    } catch (error) {
-      setProblem(error instanceof Error ? error.message : String(error));
-    } finally {
-      setSaving(false);
-    }
-  };
-  return (
-    <Dialog
-      label="Add a remote machine"
-      title="Add a remote machine"
-      subtitle="A Linux computer you can reach with SSH. ZLI never stores its password."
-      size="sm"
-      stacked
-      initialFocusRef={hostRef}
-      onClose={onClose}
-    >
-      <form onSubmit={(event) => void submit(event)}>
-        <div className="dialog-body">
-          <Field
-            label="Server"
-            hint="user@address, such as me@192.168.1.50 or me@devbox.example.com:2222. A Host name from ~/.ssh/config, such as devbox, works too."
-          >
-            <input
-              ref={hostRef}
-              className="input is-mono"
-              value={host}
-              spellCheck={false}
-              autoComplete="off"
-              onChange={(event) => setHost(event.currentTarget.value)}
-            />
-          </Field>
-          <Field label="Name in ZLI" hint="Optional. Shown in place of the host name.">
-            <input
-              className="input"
-              value={label}
-              maxLength={60}
-              onChange={(event) => setLabel(event.currentTarget.value)}
-            />
-          </Field>
-          <Switch
-            label="I set up ZLI on the host myself"
-            hint="Use a launcher you installed. ZLI then never installs or updates files there."
-            checked={selfInstalled}
-            onChange={setSelfInstalled}
-          />
-          {selfInstalled ? (
-            <Field label="Launcher on the host" hint="The zli-remote command, or its full path when it is not on PATH.">
-              <input
-                className="input is-mono"
-                value={launcher}
-                spellCheck={false}
-                onChange={(event) => setLauncher(event.currentTarget.value)}
-              />
-            </Field>
-          ) : null}
-          <p className="machine-note">
-            {selfInstalled ? (
-              <>
-                Connecting runs only <code>{ownLauncher} status</code> and <code>connect</code> on the host, with agent
-                and port forwarding off. ZLI asks before each connection and before it starts anything.
-              </>
-            ) : (
-              <>
-                The host needs Linux and Node.js 24. When you connect, ZLI asks first, then copies its files to{" "}
-                <code>~/.zli</code> on the host and checks them there. It installs as your user, never as root, and
-                updates them when ZLI updates.
-              </>
-            )}
-          </p>
-          {problem ? (
-            <p className="inline-error" role="alert">
-              {problem}
-            </p>
-          ) : null}
-        </div>
-        <div className="dialog-footer">
-          <Button onClick={onClose}>Cancel</Button>
-          <Button type="submit" variant="primary" loading={saving} disabled={!host.trim()}>
-            Add and connect
-          </Button>
-        </div>
-      </form>
-    </Dialog>
-  );
 }
 
 function HostKeyDialog({

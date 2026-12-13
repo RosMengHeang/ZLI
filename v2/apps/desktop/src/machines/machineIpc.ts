@@ -1,15 +1,27 @@
 import {
+  CloudCreateInput,
+  CloudKeyInput,
+  CloudProviderId,
+  CloudSandboxActionInput,
   HostKeyTrustInput,
   MachineId,
   MachineSignInInput,
+  PeerApproveInput,
+  PeerJoinInput,
+  PeerRelayConfigInput,
+  PeerUpdateGrantInput,
   REMOTE_UNSUPPORTED,
   RemoteMachineInput,
+  type SshDiscoveredHost,
   SshHostAlias,
 } from "@zli-v2/contracts";
 import { z } from "zod";
 
+import type { CloudMachineManager } from "./cloud/CloudMachineManager.js";
 import type { HostKeyTrust } from "./hostKeys.js";
 import { MachineEpochError, type MachineSwitcher } from "./MachineSwitcher.js";
+import type { PeerClientManager } from "./peer/PeerClientManager.js";
+import type { PeerHostManager } from "./peer/PeerHostManager.js";
 
 /**
  * Channels that act on this computer: its browser views, phones, apps, screen, files picked from disk, and
@@ -66,12 +78,25 @@ export function installMachineIpcGuard(ipcMain: IpcMainLike, context: GuardConte
 const MachineIdInput = z.object({ machineId: MachineId });
 const SwitchInput = z.object({ machineId: MachineId, epoch: z.number().int().nonnegative() });
 const HostInput = z.object({ host: SshHostAlias });
+const CloudProviderInput = z.object({ provider: CloudProviderId });
+const PeerEnabledInput = z.object({ enabled: z.boolean() });
+const PeerRequestIdInput = z.object({ requestId: z.string().min(1).max(100), reason: z.string().max(300).optional() });
+const PeerIdInput = z.object({ peerId: z.string().min(1).max(100) });
+const PeerInvitePreviewInput = z.object({ inviteCode: z.string().trim().min(1).max(4_096) });
+
+export type MachineIpcExtras = {
+  discoverSshHosts?: () => Promise<SshDiscoveredHost[]>;
+  cloud?: CloudMachineManager;
+  peerHost?: PeerHostManager;
+  peerClient?: PeerClientManager;
+};
 
 export function registerMachineIpc(
   ipcMain: IpcMainLike & { on(channel: string, listener: (event: IpcEvent & { returnValue: unknown }) => void): void },
   machines: MachineSwitcher,
   hostKeys: HostKeyTrust,
   isMainWindow: (sender: unknown) => boolean,
+  extras: MachineIpcExtras = {},
 ): void {
   // Synchronous: the page reads its machine before any of its code runs.
   ipcMain.on("zli:machine:identity", (event) => {
@@ -97,5 +122,90 @@ export function registerMachineIpc(
   ipcMain.handle("zli:machine:sign-in", (_event, input) => {
     const parsed = MachineSignInInput.parse(input);
     return machines.signIn(parsed.machineId, parsed.password);
+  });
+  ipcMain.handle("zli:machine:discover-ssh-hosts", () => extras.discoverSshHosts?.() ?? []);
+  ipcMain.handle("zli:machine:cloud:status", (_event, input) => {
+    if (!extras.cloud) throw new Error("Cloud providers are not available.");
+    return extras.cloud.status(CloudProviderInput.parse(input).provider);
+  });
+  ipcMain.handle("zli:machine:cloud:save-key", (_event, input) => {
+    if (!extras.cloud) throw new Error("Cloud providers are not available.");
+    const parsed = CloudKeyInput.parse(input);
+    return extras.cloud.saveKey(parsed.provider, parsed.apiKey);
+  });
+  ipcMain.handle("zli:machine:cloud:clear-key", (_event, input) => {
+    if (!extras.cloud) throw new Error("Cloud providers are not available.");
+    return extras.cloud.clearKey(CloudProviderInput.parse(input).provider);
+  });
+  ipcMain.handle("zli:machine:cloud:list", (_event, input) => {
+    if (!extras.cloud) throw new Error("Cloud providers are not available.");
+    return extras.cloud.listSandboxes(CloudProviderInput.parse(input).provider);
+  });
+  ipcMain.handle("zli:machine:cloud:create", (_event, input) => {
+    if (!extras.cloud) throw new Error("Cloud providers are not available.");
+    return extras.cloud.createAndOpen(CloudCreateInput.parse(input));
+  });
+  ipcMain.handle("zli:machine:cloud:resume", (_event, input) => {
+    if (!extras.cloud) throw new Error("Cloud providers are not available.");
+    return extras.cloud.resumeAndOpen(CloudSandboxActionInput.parse(input));
+  });
+  ipcMain.handle("zli:machine:cloud:pause", (_event, input) => {
+    if (!extras.cloud) throw new Error("Cloud providers are not available.");
+    return extras.cloud.pauseSandbox(CloudSandboxActionInput.parse(input));
+  });
+  ipcMain.handle("zli:machine:cloud:stop", (_event, input) => {
+    if (!extras.cloud) throw new Error("Cloud providers are not available.");
+    return extras.cloud.stopSandbox(CloudSandboxActionInput.parse(input));
+  });
+  ipcMain.handle("zli:machine:cloud:delete", (_event, input) => {
+    if (!extras.cloud) throw new Error("Cloud providers are not available.");
+    return extras.cloud.deleteSandbox(CloudSandboxActionInput.parse(input));
+  });
+  ipcMain.handle("zli:machine:peer:host:status", () => {
+    if (!extras.peerHost) throw new Error("Desktop sharing is not available.");
+    return extras.peerHost.status();
+  });
+  ipcMain.handle("zli:machine:peer:host:set-enabled", (_event, input) => {
+    if (!extras.peerHost) throw new Error("Desktop sharing is not available.");
+    return extras.peerHost.setEnabled(PeerEnabledInput.parse(input).enabled);
+  });
+  ipcMain.handle("zli:machine:peer:host:set-relay", (_event, input) => {
+    if (!extras.peerHost) throw new Error("Desktop sharing is not available.");
+    return extras.peerHost.setRelayUrl(PeerRelayConfigInput.parse(input).relayUrl);
+  });
+  ipcMain.handle("zli:machine:peer:host:create-invite", () => {
+    if (!extras.peerHost) throw new Error("Desktop sharing is not available.");
+    return extras.peerHost.createInvite();
+  });
+  ipcMain.handle("zli:machine:peer:host:cancel-invite", () => {
+    if (!extras.peerHost) throw new Error("Desktop sharing is not available.");
+    return extras.peerHost.cancelInvite();
+  });
+  ipcMain.handle("zli:machine:peer:host:approve", (_event, input) => {
+    if (!extras.peerHost) throw new Error("Desktop sharing is not available.");
+    const parsed = PeerApproveInput.parse(input);
+    return extras.peerHost.approve(parsed.requestId, parsed.grant);
+  });
+  ipcMain.handle("zli:machine:peer:host:reject", (_event, input) => {
+    if (!extras.peerHost) throw new Error("Desktop sharing is not available.");
+    const parsed = PeerRequestIdInput.parse(input);
+    return extras.peerHost.reject(parsed.requestId, parsed.reason);
+  });
+  ipcMain.handle("zli:machine:peer:host:update-grant", (_event, input) => {
+    if (!extras.peerHost) throw new Error("Desktop sharing is not available.");
+    const parsed = PeerUpdateGrantInput.parse(input);
+    return extras.peerHost.updateGrant(parsed.peerId, parsed.grant);
+  });
+  ipcMain.handle("zli:machine:peer:host:revoke", (_event, input) => {
+    if (!extras.peerHost) throw new Error("Desktop sharing is not available.");
+    return extras.peerHost.revoke(PeerIdInput.parse(input).peerId);
+  });
+  ipcMain.handle("zli:machine:peer:preview-invite", (_event, input) => {
+    if (!extras.peerClient) throw new Error("Desktop peer joining is not available.");
+    return extras.peerClient.previewInvite(PeerInvitePreviewInput.parse(input).inviteCode);
+  });
+  ipcMain.handle("zli:machine:peer:join", (_event, input) => {
+    if (!extras.peerClient) throw new Error("Desktop peer joining is not available.");
+    return extras.peerClient.join(PeerJoinInput.parse(input));
   });
 }

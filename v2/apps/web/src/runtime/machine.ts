@@ -1,4 +1,4 @@
-import type { MachineIdentity, MachineView } from "@zli-v2/contracts";
+import type { MachineIdentity, MachineView, PeerGrant } from "@zli-v2/contracts";
 
 import { getBridge, type ZliBridge } from "./bridge.js";
 
@@ -12,12 +12,17 @@ export function currentMachine(bridge: ZliBridge | undefined = getBridge()): Mac
 }
 
 export function isRemoteMachine(bridge: ZliBridge | undefined = getBridge()): boolean {
-  return currentMachine(bridge)?.kind === "ssh";
+  const kind = currentMachine(bridge)?.kind;
+  return kind === "ssh" || kind === "peer";
+}
+
+export function currentPeerGrant(bridge: ZliBridge | undefined = getBridge()): PeerGrant | undefined {
+  const machine = currentMachine(bridge);
+  return machine?.kind === "peer" ? machine.peerGrant : undefined;
 }
 
 /**
- * Whether the runtime this page drives runs on Windows, which picks shells and install commands. A remote host
- * is Linux even when this computer runs Windows.
+ * Whether the runtime this page drives runs on Windows, which picks shells and install commands.
  */
 export function runtimeOnWindows(bridge: ZliBridge | undefined = getBridge()): boolean {
   const machine = currentMachine(bridge);

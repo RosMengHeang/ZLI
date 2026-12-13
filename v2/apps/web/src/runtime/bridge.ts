@@ -3,9 +3,21 @@ import type {
   AgentReachRequest,
   BrowserTabProjection,
   BrowserViewport,
+  CloudCreateInput,
+  CloudProviderId,
+  CloudProviderStatus,
+  CloudSandboxActionInput,
+  CloudSandboxInfo,
   HostKeyScan,
   MachineIdentity,
   MachineView,
+  PeerApproveInput,
+  PeerHostStatus,
+  PeerInvitePreview,
+  PeerJoinInput,
+  PeerUpdateGrantInput,
+  RemoteMachineId,
+  SshDiscoveredHost,
   MobileAccessStatus,
   MobileAvdCreateInput,
   MobileAvdList,
@@ -210,6 +222,42 @@ export type MachineBridge = {
   trustHostKey(host: string, fingerprint: string): Promise<void>;
   /** For a host added by address: signs in with its password once to add ZLI's key, then connects. */
   signIn(machineId: string, password: string): Promise<MachineView>;
+  /** Named Host entries discovered read-only from ~/.ssh/config. Missing on older shells. */
+  discoverSshHosts?(): Promise<SshDiscoveredHost[]>;
+  /** Direct cloud sandbox providers (InstaBox, Boat.dev). Missing on older shells. */
+  cloud?: {
+    status(provider: CloudProviderId): Promise<CloudProviderStatus>;
+    saveKey(provider: CloudProviderId, apiKey: string): Promise<CloudProviderStatus>;
+    clearKey(provider: CloudProviderId): Promise<CloudProviderStatus>;
+    list(provider: CloudProviderId): Promise<CloudSandboxInfo[]>;
+    create(
+      input: CloudCreateInput,
+    ): Promise<{ sandbox: CloudSandboxInfo; view: MachineView; connected?: boolean; note?: string }>;
+    resume(
+      input: CloudSandboxActionInput,
+    ): Promise<{ sandbox: CloudSandboxInfo; view: MachineView; connected?: boolean; note?: string }>;
+    pause(input: CloudSandboxActionInput): Promise<{ sandbox: CloudSandboxInfo; view: MachineView }>;
+    stop(input: CloudSandboxActionInput): Promise<{ sandbox: CloudSandboxInfo; view: MachineView }>;
+    delete(input: CloudSandboxActionInput): Promise<MachineView>;
+  };
+  /** ZLI-to-ZLI desktop peer sharing (host sharing + client joining over LAN or E2E relay). */
+  peer?: {
+    hostStatus(): Promise<PeerHostStatus>;
+    onHostStatus(listener: (status: PeerHostStatus) => void): () => void;
+    setEnabled(enabled: boolean): Promise<PeerHostStatus>;
+    setRelayUrl(relayUrl: string | null): Promise<PeerHostStatus>;
+    createInvite(): Promise<PeerHostStatus>;
+    cancelInvite(): Promise<PeerHostStatus>;
+    approve(input: PeerApproveInput): Promise<PeerHostStatus>;
+    reject(requestId: string, reason?: string): Promise<PeerHostStatus>;
+    updateGrant(input: PeerUpdateGrantInput): Promise<PeerHostStatus>;
+    revoke(peerId: string): Promise<PeerHostStatus>;
+    previewInvite(inviteCode: string): Promise<PeerInvitePreview>;
+    join(input: PeerJoinInput): Promise<{ machineId: RemoteMachineId; view: MachineView }>;
+    onJoinState(
+      listener: (event: { state: "connecting" | "pending" | "approved" | "failed"; message: string }) => void,
+    ): () => void;
+  };
   unsupported: Readonly<Record<RemoteFeature, string>>;
 };
 

@@ -223,9 +223,11 @@ describe("MachineSwitcher", () => {
     expect(remotes[0]?.command).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps one remote machine and refuses removing the one shown", async () => {
+  it("supports multiple remote machines, rejects duplicates, and refuses removing the one shown", async () => {
     const { switcher } = await fixture();
-    await expect(switcher.add({ host: "other" })).rejects.toThrow(/one remote machine/u);
+    const added = await switcher.add({ host: "other" });
+    expect(added.machines.some((m) => m.machineId === "ssh:other")).toBe(true);
+    await expect(switcher.add({ host: "other" })).rejects.toThrow(/already added/u);
     switcher.switchTo("ssh:devbox", 0);
     await expect(switcher.remove("ssh:devbox")).rejects.toThrow(/Switch to this computer/u);
   });
