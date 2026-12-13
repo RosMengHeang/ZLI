@@ -3,7 +3,8 @@
 .chat-log { min-height: 0; flex: 1; overflow: auto; }
 .chat-column { width: 100%; max-width: 52rem; margin: 0 auto; padding: 0 var(--zli-space-5); }
 .chat-log > .chat-column { display: flex; min-height: 100%; flex-direction: column; gap: var(--zli-space-4); padding-top: var(--zli-space-5); padding-bottom: var(--zli-space-5); }
-.chat-earlier { display: flex; justify-content: center; }
+.chat-earlier { display: flex; align-items: center; justify-content: center; gap: var(--zli-space-3); }
+.chat-earlier-note { margin: 0; color: var(--zli-dim); font-size: var(--zli-text-xs); }
 .chat-start { display: flex; flex-direction: column; align-items: center; gap: var(--zli-space-4); margin: auto 0; text-align: center; }
 .chat-start > .provider-mark { opacity: .85; }
 /* The one display size in chat. */
@@ -23,6 +24,13 @@
 .chat-working-label { min-width: 0; overflow: hidden; color: var(--zli-muted); text-overflow: ellipsis; white-space: nowrap; }
 .chat-working-time { flex: 0 0 auto; color: var(--zli-dim); font-variant-numeric: tabular-nums; }
 .chat-working-time::before { margin-right: var(--zli-space-2); content: "·"; }
+/* What ZLI can tell about a long silence. Muted when the agent is only quiet; amber when the service is out of reach. */
+.chat-working-note { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--zli-dim); text-overflow: ellipsis; white-space: nowrap; }
+.chat-working-note::before { margin-right: var(--zli-space-2); content: "·"; }
+.chat-working-note.is-offline { color: var(--zli-amber); }
+.chat-working-action { flex: 0 0 auto; padding: 0 var(--zli-space-1); border: 0; border-radius: var(--zli-radius-sm); background: none; color: var(--zli-muted); font: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.chat-working-action:hover { color: var(--zli-text); }
+.chat-working-action:focus-visible { outline: 2px solid var(--zli-working); outline-offset: 1px; }
 .chat-work { display: flex; flex-direction: column; gap: var(--zli-space-2); }
 /* The dock fades the log out above the composer instead of cutting it at a hard edge. */
 .chat-dock { position: relative; flex: 0 0 auto; padding: 0 0 var(--zli-space-3); }
@@ -471,6 +479,8 @@ svg.permission-icon.is-full-access, .composer-footer .picker-trigger > svg.permi
 .chat-compaction-toggle:hover { color: var(--zli-text); }
 .chat-compaction-toggle:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: 1px; }
 .chat-compaction-summary { margin: 0 0 var(--zli-space-3); padding: var(--zli-space-3); border-radius: var(--zli-radius-md); background: var(--zli-raised); color: var(--zli-muted); font-size: var(--zli-text-sm); }
+.chat-compaction-summary > * + .chat-compaction-kept { margin-top: var(--zli-space-3); padding-top: var(--zli-space-3); border-top: 1px solid var(--zli-border); }
+.chat-compaction-kept-head { margin: 0 0 var(--zli-space-2); font-size: var(--zli-text-xs); }
 
 /*
  * A chat with more than one agent. Each run of replies opens with who is speaking; members at work show as
@@ -1412,6 +1422,9 @@ button.chat-context-tag:hover, button.chat-context-tag[aria-expanded="true"] { b
 .chat-queue-item:hover .chat-queue-action, .chat-queue-item:focus-within .chat-queue-action { opacity: 1; }
 .chat-queue-action:hover:not(:disabled) { background: var(--zli-hover); color: var(--zli-text); }
 .chat-queue-item .chat-queue-action:disabled { opacity: .3; }
+/* Messages that did not go out sit above the box with the same rows as the queue; only the mark is red. */
+.chat-queue.is-unsent { margin: 0 var(--zli-space-3) var(--zli-space-2); }
+.chat-queue-alert { flex: 0 0 auto; color: var(--zli-red); }
 .follow-ups { padding: 4px; }
 .follow-up { border-radius: 8px; font-size: 12.5px; }
 /* Another agent's copy: the head in the well, its files on a block, the notes and buttons under it. */

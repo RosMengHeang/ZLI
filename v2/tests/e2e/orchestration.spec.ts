@@ -65,6 +65,7 @@ test("starts a team from a chat, edits dependencies, and reopens its board", asy
     await page.getByRole("button", { name: /Team · .*Build and test/u }).click();
     await expect(board).toContainText("Waiting for Build settings");
     await board.getByRole("button", { name: "Stop team" }).click();
+    await board.getByRole("group", { name: "Stop team?" }).getByRole("button", { name: "Stop team" }).click();
     await expect(board).toContainText("Stopped");
   } finally {
     await closeDesktop(fixture);

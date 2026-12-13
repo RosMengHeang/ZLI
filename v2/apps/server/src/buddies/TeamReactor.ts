@@ -308,6 +308,22 @@ export class TeamReactor {
       }
       const outcome = await this.mergeBranch(state, resolve, combine.worktreeId, `Merge ${original?.branch ?? title}`);
       if (outcome.kind === "merged") {
+        // The fix job is trusted only as far as git shows: the task's own work has to be on the team branch now.
+        // A fix that ended without merging it would otherwise mark the task merged and lose its changes.
+        const ref = original?.result?.commit ?? original?.branch;
+        let landed = true;
+        try {
+          landed = ref ? await this.options.git.contains(worktree.path, ref) : true;
+        } catch {
+          landed = false;
+        }
+        if (!landed) {
+          await this.needs(
+            goal,
+            `The fix for “${firstSentence(title, 60)}” ended without its work on ${combine.branch}. Merge it there by hand, or Keep going to try again`,
+          );
+          return;
+        }
         await this.dispatch(
           { type: "goal.merge", goalId: goal.goalId, taskId: conflict.taskId },
           `team:${goal.goalId}:merge:${conflict.taskId}`,

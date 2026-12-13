@@ -253,17 +253,17 @@ describe("GitChangesService with real Git", { timeout: 30_000 }, () => {
     }
   });
 
-  it("reads the checked-out branch, an unborn one, a detached HEAD, and a folder without Git", async () => {
+  it("reads the checked-out branch and its commit, an unborn one, a detached HEAD, and a folder without Git", async () => {
     const service = new GitChangesService();
     const repo = await repository();
     const unborn = await mkdtemp(join(tmpdir(), "zli-branch-unborn-"));
     const plain = await mkdtemp(join(tmpdir(), "zli-branch-plain-"));
     try {
       await git(repo, "checkout", "--quiet", "-b", "feature/branch-chip");
-      expect(await service.checkedOutBranch(repo)).toEqual({ git: true, branch: "feature/branch-chip" });
-      await git(repo, "checkout", "--quiet", "--detach");
       const short = (await git(repo, "rev-parse", "--short", "HEAD")).trim();
-      expect(await service.checkedOutBranch(repo)).toEqual({ git: true, detachedAt: short });
+      expect(await service.checkedOutBranch(repo)).toEqual({ git: true, branch: "feature/branch-chip", commit: short });
+      await git(repo, "checkout", "--quiet", "--detach");
+      expect(await service.checkedOutBranch(repo)).toEqual({ git: true, detachedAt: short, commit: short });
 
       await git(unborn, "init", "--quiet", "--initial-branch=trunk");
       expect(await service.checkedOutBranch(unborn)).toEqual({ git: true, branch: "trunk" });

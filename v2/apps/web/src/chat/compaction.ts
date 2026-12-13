@@ -1,8 +1,9 @@
-import type {
-  ThreadMessageProjection,
-  ThreadProjection,
-  ThreadTurnProjection,
-  ThreadUsageRecord,
+import {
+  contextCarry,
+  type ThreadMessageProjection,
+  type ThreadProjection,
+  type ThreadTurnProjection,
+  type ThreadUsageRecord,
 } from "@zli-v2/contracts";
 
 import { movedText } from "../sessions/handoff.js";
@@ -51,7 +52,7 @@ export const AUTO_COMPACT_AT_CHOICES: readonly number[] = [0.7, 0.8, 0.85, 0.9];
 export type CompactionMode = "native" | "summary";
 
 export function compactionMode(thread: Pick<ThreadProjection, "capabilities">): CompactionMode {
-  return thread.capabilities.compaction === "native" ? "native" : "summary";
+  return contextCarry(thread.capabilities).compaction;
 }
 
 const COMPACT_PATTERN = /^\/compact(?:\s+([\s\S]*))?$/iu;
@@ -68,7 +69,7 @@ export function compactFocus(text: string): string | undefined {
 
 /** Whether this chat's way of compacting can carry focus text. ZLI's own summary request always can. */
 export function takesCompactFocus(thread: Pick<ThreadProjection, "capabilities">): boolean {
-  return compactionMode(thread) === "summary" || thread.capabilities.compactionInstructions === true;
+  return contextCarry(thread.capabilities).compactionFocus;
 }
 
 /** What the chat sends to compact: the agent's "/compact" or ZLI's summary request, with the focus where it fits. */
@@ -187,7 +188,7 @@ export function foldCompactions(messages: readonly ThreadMessageProjection[]): {
 /** The latest summary in a chat's earlier threads, and the messages written after it, oldest first. */
 export function latestSummary(
   messages: readonly ThreadMessageProjection[],
-): { summary: string; after: readonly ThreadMessageProjection[] } | undefined {
+): { summary: string; after: readonly ThreadMessageProjection[]; requestId: string } | undefined {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
     if (message?.role !== "user" || !message.text.trimStart().startsWith(SUMMARY_REQUEST_HEAD)) continue;
@@ -199,7 +200,7 @@ export function latestSummary(
     }
     const summary = parts.join("\n\n").trim();
     if (!summary) return undefined;
-    return { summary, after: messages.slice(end) };
+    return { summary, after: messages.slice(end), requestId: message.messageId };
   }
   return undefined;
 }
@@ -214,6 +215,8 @@ export function summaryContext(input: {
   /** The branch the chat was on before the person moved it to this folder. */
   movedFrom?: string | undefined;
   nameOf(message: ThreadMessageProjection): string;
+  /** What ZLI kept word for word from before the compaction, see `checkpointContext`. */
+  kept?: string | undefined;
 }): string {
   // A sub-agent's report is part of the conversation too, so a fresh session still reads it.
   const said = input.after
@@ -236,6 +239,7 @@ export function summaryContext(input: {
   return [
     `This chat was compacted to save context. You wrote the summary below in an earlier session. You now work ${movedText(input.branch, input.movedFrom)} Carry on from it. Files may have changed since, so check them before you rely on it. Then answer the person's new message, which follows.`,
     `<summary>\n${input.summary}\n</summary>`,
+    ...(input.kept ? [input.kept] : []),
     ...(later.length > 0 ? [`<since-the-summary>\n${later.join("\n\n")}\n</since-the-summary>`] : []),
     "The person's new message:",
   ].join("\n\n");
@@ -282,6 +286,32 @@ export function shouldAutoCompact(input: {
   const { context } = input;
   if (!input.enabled || !input.idle || input.busy || input.justCompacted || !context?.window) return false;
   return context.tokens / context.window >= input.threshold;
+}
+
+/** From this share of the window the chat says the context is running low, as the meter turns amber. */
+export const CONTEXT_LOW_AT = 0.8;
+
+/**
+ * What the chat says once the context is running low, or undefined. Quiet while a compaction is under way or
+ * just done, and when the agent does not report a window to measure against.
+ */
+export function contextLowNote(input: {
+  context: ContextUsage | undefined;
+  /** The share automatic compacting starts at, when it is on. */
+  autoAt: number | undefined;
+  /** Compacting is under way, or the chat was just compacted. */
+  quiet: boolean;
+}): string | undefined {
+  const { context } = input;
+  if (input.quiet || !context?.window) return undefined;
+  const share = context.tokens / context.window;
+  if (share < CONTEXT_LOW_AT) return undefined;
+  const percent = Math.min(100, Math.round(share * 100));
+  const next =
+    input.autoAt !== undefined && input.autoAt > share
+      ? `It compacts by itself at ${Math.round(input.autoAt * 100)}% after a turn ends.`
+      : "Compact it to keep room for the work.";
+  return `Context is ${percent}% full. ${next} Your requests, instructions and the files you pointed at are kept word for word, and the messages here stay.`;
 }
 
 /** The latest request or reply in the thread is a compaction, so another one would compact nothing. */

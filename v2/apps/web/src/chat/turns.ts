@@ -31,6 +31,35 @@ const isReply = (item: TimelineItem) =>
 /** A page or image the agent showed. It never folds away with the steps around it. */
 const isShown = (item: TimelineItem) => item.kind === "message" && item.message.visual !== undefined;
 
+/** One turn worked out on its own, with indexes counted from the turn's first item. */
+type TurnPart = {
+  /** The turn's items, compared by identity to tell whether this result still holds. */
+  items: readonly TimelineItem[];
+  closed: boolean;
+  rows: ChatRow[];
+  reply: { at: number; text: string } | undefined;
+  prompt: ChatTurns["prompts"][number] | undefined;
+  /** The rows as last placed in a timeline, and where the turn started there. */
+  placed?: { start: number; rows: ChatRow[] };
+};
+
+/**
+ * Turns worked out before, by their first item. A streamed token changes only the latest turn, so every
+ * earlier one is reused instead of being worked out again on each update of a long chat.
+ */
+const turnParts = new WeakMap<TimelineItem, TurnPart>();
+/** What the person typed, without the files and context chips added to it, by message. */
+const promptTexts = new WeakMap<object, string>();
+
+function promptText(message: { text: string }): string {
+  let text = promptTexts.get(message);
+  if (text === undefined) {
+    text = splitAttachedContext(splitAttachedFiles(message.text).text).body.trim();
+    promptTexts.set(message, text);
+  }
+  return text;
+}
+
 /**
  * Splits the timeline into turns at each message the person sent. Once a turn is done, its steps and the
  * remarks between them fold into one row, so what stays in view is the question and the answer. The latest
@@ -43,66 +72,102 @@ export function groupTurns(timeline: readonly TimelineItem[], latestDone = false
   const starts: number[] = [];
   timeline.forEach((item, index) => {
     if (index === 0 || isUser(item)) starts.push(index);
-    if (item.kind === "message" && item.message.role === "user" && !isAgentHandoffMessage(item.message)) {
-      const text = splitAttachedContext(splitAttachedFiles(item.message.text).text).body.trim();
-      if (text) prompts.push({ id: item.message.messageId, text });
-    }
   });
   starts.forEach((start, turn) => {
     const end = starts[turn + 1] ?? timeline.length;
-    const latest = turn === starts.length - 1;
-    const first = timeline[start];
-    const bodyStart = first && isUser(first) ? start + 1 : start;
-    if (bodyStart > start) rows.push({ kind: "item", index: start });
-
-    let lastWork = -1;
-    let lastReply = -1;
-    const others: number[] = [];
-    const parts: string[] = [];
-    for (let index = bodyStart; index < end; index += 1) {
-      const item = timeline[index];
-      if (!item) continue;
-      if (item.kind === "work") lastWork = index;
-      else if (isReply(item)) {
-        lastReply = index;
-        parts.push(item.message.text.trim());
-      } else if (!isShown(item)) others.push(index);
+    const closed = turn !== starts.length - 1 || latestDone;
+    const first = timeline[start] as TimelineItem;
+    let part = turnParts.get(first);
+    if (!part || part.closed !== closed || !sameItems(part.items, timeline, start, end)) {
+      const earlier = part?.prompt;
+      part = workOutTurn(timeline.slice(start, end), closed);
+      // The list of messages redraws only when an entry changed, and a reply past its first lines changes none.
+      if (earlier && part.prompt && samePrompt(earlier, part.prompt)) part.prompt = earlier;
+      turnParts.set(first, part);
     }
-    if (first && isUser(first) && first.kind === "message" && parts.length > 0) {
-      const prompt = prompts.find((entry) => entry.id === first.message.messageId);
-      if (prompt) prompt.reply = parts.join("\n\n").slice(0, 600);
-    }
-    const foldable = !others.some((index) => index < lastWork);
-    if (lastReply > lastWork && parts.length > 0) replies.set(lastReply, parts.join("\n\n"));
-
-    // A note from another agent or the system in the middle of the steps keeps the turn open, so it is never hidden.
-    const foldEnd = (!latest || latestDone) && foldable && lastWork >= bodyStart ? lastWork : -1;
-    const shownInFold: number[] = [];
-    if (foldEnd >= 0) {
-      const indexes: number[] = [];
-      const activities: ThreadActivityProjection[] = [];
-      for (let index = bodyStart; index <= foldEnd; index += 1) {
-        const item = timeline[index];
-        if (!item) continue;
-        if (isShown(item)) {
-          shownInFold.push(index);
-          continue;
-        }
-        indexes.push(index);
-        if (item.kind === "work") activities.push(...item.activities);
-      }
-      const firstWork = timeline.slice(bodyStart, foldEnd + 1).find((item) => item.kind === "work");
-      rows.push({
-        kind: "fold",
-        key: `fold-${firstWork?.kind === "work" ? firstWork.key : start.toString()}`,
-        indexes,
-        activities,
-      });
-    }
-    for (const index of shownInFold) rows.push({ kind: "item", index });
-    for (let index = Math.max(bodyStart, foldEnd + 1); index < end; index += 1) rows.push({ kind: "item", index });
+    // A turn where it was last time keeps its row objects, so a long chat allocates nothing for it.
+    if (part.placed?.start !== start)
+      part.placed = {
+        start,
+        rows: part.rows.map((row) =>
+          row.kind === "item"
+            ? { kind: "item", index: start + row.index }
+            : { ...row, indexes: row.indexes.map((index) => start + index) },
+        ),
+      };
+    for (const row of part.placed.rows) rows.push(row);
+    if (part.reply) replies.set(start + part.reply.at, part.reply.text);
+    if (part.prompt) prompts.push(part.prompt);
   });
   return { rows, replies, prompts, latestStart: starts.at(-1) ?? 0 };
+}
+
+function samePrompt(left: ChatTurns["prompts"][number], right: ChatTurns["prompts"][number]): boolean {
+  return left.id === right.id && left.text === right.text && left.reply === right.reply;
+}
+
+function sameItems(items: readonly TimelineItem[], timeline: readonly TimelineItem[], start: number, end: number) {
+  if (items.length !== end - start) return false;
+  for (let index = start; index < end; index += 1) if (items[index - start] !== timeline[index]) return false;
+  return true;
+}
+
+/** One turn's rows, its reply, and its entry in the list of messages, from the items it holds. */
+function workOutTurn(items: readonly TimelineItem[], closed: boolean): TurnPart {
+  const rows: ChatRow[] = [];
+  const first = items[0];
+  const bodyStart = first && isUser(first) ? 1 : 0;
+  if (bodyStart > 0) rows.push({ kind: "item", index: 0 });
+
+  let lastWork = -1;
+  let lastReply = -1;
+  const others: number[] = [];
+  const parts: string[] = [];
+  for (let index = bodyStart; index < items.length; index += 1) {
+    const item = items[index];
+    if (!item) continue;
+    if (item.kind === "work") lastWork = index;
+    else if (isReply(item)) {
+      lastReply = index;
+      parts.push(item.message.text.trim());
+    } else if (!isShown(item)) others.push(index);
+  }
+  let prompt: TurnPart["prompt"];
+  if (first?.kind === "message" && first.message.role === "user" && !isAgentHandoffMessage(first.message)) {
+    const text = promptText(first.message);
+    if (text)
+      prompt = {
+        id: first.message.messageId,
+        text,
+        ...(parts.length > 0 ? { reply: parts.join("\n\n").slice(0, 600) } : {}),
+      };
+  }
+  const foldable = !others.some((index) => index < lastWork);
+  const reply = lastReply > lastWork && parts.length > 0 ? { at: lastReply, text: parts.join("\n\n") } : undefined;
+
+  // A note from another agent or the system in the middle of the steps keeps the turn open, so it is never hidden.
+  const foldEnd = closed && foldable && lastWork >= bodyStart ? lastWork : -1;
+  const shownInFold: number[] = [];
+  if (foldEnd >= 0) {
+    const indexes: number[] = [];
+    const activities: ThreadActivityProjection[] = [];
+    for (let index = bodyStart; index <= foldEnd; index += 1) {
+      const item = items[index];
+      if (!item) continue;
+      if (isShown(item)) {
+        shownInFold.push(index);
+        continue;
+      }
+      indexes.push(index);
+      if (item.kind === "work") activities.push(...item.activities);
+    }
+    const firstWork = items.slice(bodyStart, foldEnd + 1).find((item) => item.kind === "work");
+    rows.push({ kind: "fold", key: `fold-${firstWork?.kind === "work" ? firstWork.key : "0"}`, indexes, activities });
+  }
+  for (const index of shownInFold) rows.push({ kind: "item", index });
+  for (let index = Math.max(bodyStart, foldEnd + 1); index < items.length; index += 1)
+    rows.push({ kind: "item", index });
+  return { items, closed, rows, reply, prompt };
 }
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;

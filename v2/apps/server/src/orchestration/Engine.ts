@@ -8,14 +8,16 @@ import {
   RuntimeEvent,
   RuntimeEventEnvelope,
   type RuntimeProjection,
+  type ThreadHistoryResult,
 } from "@zli-v2/contracts";
 import * as Effect from "effect/Effect";
 
-import type { Database } from "../db/Database.js";
+import { type Database, MESSAGE_ARCHIVE_MIGRATION } from "../db/Database.js";
 import { ProjectionEntries } from "../db/ProjectionEntries.js";
 import { packJson, type StoredJson, unpackJson } from "../db/storedJson.js";
 import { type LogCorrelation, StructuredLogger } from "../diagnostics/StructuredLogger.js";
 import { DomainError, decide } from "./decider.js";
+import { type HistoryRequest, MessageHistory } from "./MessageHistory.js";
 import { createEmptyProjection, projectEvent } from "./projector.js";
 import { type NamedReactor, type Reactor, type ReactorContext, ReactorRunner } from "./ReactorRunner.js";
 
@@ -108,11 +110,17 @@ export class Engine {
   private fullSnapshotSequence = 0;
   private fullSnapshotAt = 0;
   private readonly entries: ProjectionEntries;
+  private readonly messageHistory: MessageHistory;
   private readonly recentPlainEvents: number;
 
   constructor(options: EngineOptions) {
     this.database = options.database;
     this.entries = new ProjectionEntries(options.database);
+    this.messageHistory = new MessageHistory(
+      options.database,
+      (messageId) => this.entries.messageOrdinal(messageId),
+      (message, detail) => this.logger.record("info", message, {}, detail),
+    );
     this.recentPlainEvents = options.recentPlainEvents ?? RECENT_PLAIN_EVENTS;
     this.environment = options.environment;
     this.logger = options.logger ?? new StructuredLogger();
@@ -246,6 +254,24 @@ export class Engine {
 
   projection(): Promise<RuntimeProjection> {
     return this.commandQueue.then(() => this.readProjection());
+  }
+
+  /**
+   * Messages older than the projection keeps, oldest first (see `thread.history`). The snapshot is written
+   * first, since a message leaves the projection before the snapshot that archives it is stored.
+   */
+  async history(request: HistoryRequest): Promise<ThreadHistoryResult> {
+    const saved = this.commandQueue.then(() => {
+      const projection = this.readProjection();
+      if (projection.lastSequence !== this.snapshotSequence) this.transact(() => this.saveProjection(projection));
+    });
+    this.commandQueue = saved.then(
+      () => undefined,
+      () => undefined,
+    );
+    await saved;
+    for (const threadId of new Set(request.threadIds)) await this.messageHistory.recover(threadId, () => this.current);
+    return this.commandQueue.then(() => this.messageHistory.read(this.readProjection(), request));
   }
 
   receipt(commandId: string): Promise<CommandReceipt | undefined> {
@@ -477,6 +503,7 @@ export class Engine {
     const rebuilt = this.rebuildIfRequested();
     if (rebuilt) {
       this.current = rebuilt;
+      this.noteHistoryGaps(rebuilt);
       return rebuilt;
     }
     const full = this.database.raw
@@ -498,7 +525,14 @@ export class Engine {
     this.snapshotAt = Date.now();
     this.fullSnapshotSequence = full?.revision ?? 0;
     this.fullSnapshotAt = Date.now();
+    this.noteHistoryGaps(projection);
     return projection;
+  }
+
+  /** On the first start with the message archive, lists the chats that may have dropped messages before it. */
+  private noteHistoryGaps(projection: RuntimeProjection): void {
+    if (!this.database.appliedNow.delete(MESSAGE_ARCHIVE_MIGRATION)) return;
+    this.messageHistory.noteGaps(projection);
   }
 
   /**

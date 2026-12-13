@@ -82,10 +82,35 @@ const migrations: Migration[] = [
       );
     `,
   },
+  {
+    // Messages past a chat's kept count move here instead of being dropped, so a long chat can be read back in
+    // pages. `ordinal` is the message's place in the projection's message list, the order it was said in.
+    // A chat already past the count when this ran is listed in message_history_gaps until its older
+    // messages are rebuilt from the event log, or found lost.
+    id: "0006-message-archive",
+    sql: `
+      CREATE TABLE IF NOT EXISTS message_archive (
+        thread_id TEXT NOT NULL,
+        message_id TEXT NOT NULL,
+        ordinal INTEGER NOT NULL,
+        message_json NOT NULL,
+        PRIMARY KEY (thread_id, message_id)
+      ) WITHOUT ROWID;
+      CREATE INDEX IF NOT EXISTS message_archive_order_idx ON message_archive(thread_id, ordinal);
+      CREATE TABLE IF NOT EXISTS message_history_gaps (
+        thread_id TEXT PRIMARY KEY,
+        state TEXT NOT NULL CHECK (state IN ('unknown', 'lost'))
+      );
+    `,
+  },
 ];
+
+export const MESSAGE_ARCHIVE_MIGRATION = "0006-message-archive";
 
 export class Database {
   readonly raw: DatabaseSync;
+  /** Migrations this open applied, as opposed to ones an earlier start already had. */
+  readonly appliedNow = new Set<string>();
 
   constructor(options: { path: string }) {
     this.raw = new DatabaseSync(options.path);
@@ -143,6 +168,7 @@ export class Database {
           .prepare("INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)")
           .run(migration.id, new Date().toISOString());
       });
+      this.appliedNow.add(migration.id);
     }
   }
 }

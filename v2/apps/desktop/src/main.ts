@@ -482,6 +482,10 @@ async function main(): Promise<void> {
       if (change.kind === "event") window.webContents.send("zli:runtime:projection-event", change.envelope);
       else window.webContents.send("zli:runtime:projection", projection);
     });
+    client.subscribeConnection((connected) => {
+      if (!window.webContents.isDestroyed?.() && window.webContents.send)
+        window.webContents.send("zli:runtime:connection", connected);
+    });
     client.subscribeTerminal((message) => {
       if (!window.webContents.isDestroyed?.() && window.webContents.send) {
         window.webContents.send("zli:runtime:terminal", message);
@@ -775,6 +779,8 @@ function registerIpc(desktopDiagnostics: DesktopDiagnostics): void {
     return client.command(parsed.data);
   });
   ipcMain.handle("zli:runtime:projection", () => runtime?.projection() ?? null);
+  // Before the runtime has started there is nothing to have lost, so the page reads that as connected.
+  ipcMain.handle("zli:runtime:connected", () => runtime?.connected() ?? true);
   ipcMain.handle("zli:runtime:terminal:attach", async (_event, input: unknown) => {
     const client = runtime ?? (runtimeReady ? await runtimeReady : undefined);
     if (!client) throw new Error("Runtime is not ready.");

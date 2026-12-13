@@ -65,6 +65,7 @@ import { IntegrationsSection, type IntegrationsView } from "./IntegrationsSectio
 import { MobileAccessSection } from "./MobileAccessSection.js";
 import { MobileSection } from "./MobileSection.js";
 import { requestSettings } from "./openSettings.js";
+import { ProjectNotesGroup } from "./ProjectNotesGroup.js";
 import { SettingsGroup, SettingsPageHeader, SettingsRow } from "./SettingsLayout.js";
 import { StorageGroup } from "./SidebarUsageSettings.js";
 import { SkillsSection } from "./SkillsSection.js";
@@ -907,7 +908,7 @@ function useProjectConfig(projectId: string): ProjectConfigResult | undefined {
   return config;
 }
 
-/** One project's page: name, new worktrees, agent defaults, and Remove last. */
+/** One project's page: name, notes for agents, new worktrees, agent defaults, and Remove last. */
 function ProjectPage({
   projection,
   project,
@@ -988,6 +989,8 @@ function ProjectPage({
           />
         </SettingsRow>
       </SettingsGroup>
+
+      <ProjectNotesGroup project={project} />
 
       {isGit ? (
         <SettingsGroup

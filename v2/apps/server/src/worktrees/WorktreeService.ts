@@ -80,6 +80,7 @@ export class WorktreeError extends Error {
 
 export class WorktreeService {
   private readonly jobs = new Map<string, WorktreeJob>();
+  private readonly snapshotQueues = new Map<string, Promise<unknown>>();
 
   constructor(private readonly git: Pick<GitProcess, "run">) {}
 
@@ -216,8 +217,20 @@ export class WorktreeService {
     return (await read(["rev-parse", "--verify", "--quiet", `refs/remotes/${ref}`])) ? ref : undefined;
   }
 
+  // Parallel starts from one repo take turns: two `git add` runs writing the same new objects fail on Windows.
+  private snapshot(cwd: string, signal: AbortSignal) {
+    const previous = this.snapshotQueues.get(cwd) ?? Promise.resolve();
+    const next = previous.catch(() => undefined).then(() => this.takeSnapshot(cwd, signal));
+    this.snapshotQueues.set(cwd, next);
+    void next.then(
+      () => this.snapshotQueues.get(cwd) === next && this.snapshotQueues.delete(cwd),
+      () => this.snapshotQueues.get(cwd) === next && this.snapshotQueues.delete(cwd),
+    );
+    return next;
+  }
+
   // A private index keeps the parent's staged and unstaged changes separate even during parallel starts.
-  private async snapshot(cwd: string, signal: AbortSignal) {
+  private async takeSnapshot(cwd: string, signal: AbortSignal) {
     const dir = await mkdtemp(join(tmpdir(), "zli-child-"));
     const env = { GIT_INDEX_FILE: join(dir, "index") };
     try {

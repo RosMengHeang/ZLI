@@ -372,6 +372,11 @@ export function createPreloadApi(ipc: PreloadIpc, options: { testMode?: boolean 
             if (parsed.success) listener({ kind: "stream", message: parsed.data });
           }
         }),
+      connected: async () => (await ipc.invoke("zli:runtime:connected")) !== false,
+      onConnection: (listener: (connected: boolean) => void) =>
+        ipc.on("zli:runtime:connection", (_event, value) => {
+          if (typeof value === "boolean") listener(value);
+        }),
       onEvent: (listener: (event: RuntimeEventEnvelope) => void) =>
         ipc.on("zli:runtime:event", (_event, value) => {
           const parsed = RuntimeEventEnvelope.safeParse(value);

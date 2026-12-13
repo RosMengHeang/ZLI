@@ -2,7 +2,7 @@ import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { ThreadId } from "@zli-v2/contracts";
+import { contextCarry, ThreadId } from "@zli-v2/contracts";
 import { AcpClient } from "@zli-v2/provider-acp";
 import { CursorAgentClient } from "@zli-v2/provider-cursor-agent";
 import { DroidClient } from "@zli-v2/provider-droid";
@@ -94,6 +94,32 @@ describe("createProviderRegistry", () => {
       conversationRollback: false,
       modelSwitch: "in-session",
       permissionSwitch: "in-session",
+    });
+  });
+
+  it("gives every registered agent a way to compact, and says whether focus text reaches it", () => {
+    const registry = createProviderRegistry({});
+    const carry = Object.fromEntries(
+      registry.list().map((adapter) => [adapter.provider, contextCarry(adapter.capabilities)]),
+    );
+    const native = { compaction: "native", compactionFocus: true };
+    const nativeNoFocus = { compaction: "native", compactionFocus: false };
+    const summary = { compaction: "summary", compactionFocus: true };
+    expect(carry).toEqual({
+      codex: nativeNoFocus,
+      "claude-code": native,
+      "cursor-agent": summary,
+      droid: summary,
+      opencode: nativeNoFocus,
+      gemini: summary,
+      copilot: native,
+      kimi: native,
+      qwen: native,
+      goose: nativeNoFocus,
+      grok: nativeNoFocus,
+      devin: nativeNoFocus,
+      antigravity: native,
+      vibe: native,
     });
   });
 

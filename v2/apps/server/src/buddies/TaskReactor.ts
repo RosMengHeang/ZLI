@@ -2,6 +2,8 @@ import {
   agentNameTaken,
   type BuddyProjection,
   CommandId,
+  checkEvidence,
+  checkRuns,
   findBuddy,
   firstSentence,
   groupHold,
@@ -22,7 +24,10 @@ import {
   type TaskProjection,
   type TaskResult,
   taskGroup,
+  taskSpend,
+  taskThreadIds,
   teamDefaults,
+  teamSpend,
   teamTaskState,
   type WorktreeProjection,
 } from "@zli-v2/contracts";
@@ -81,6 +86,8 @@ function slug(text: string, max = 32): string {
 }
 
 /** Events that need a one-time reaction, beyond keeping jobs in step with their chats. */
+const BUDGET_RAISED = "The person raised your spending limit for this task to";
+
 const REACTIONS = new Set([
   "task.question.answered",
   "task.revised",
@@ -90,6 +97,7 @@ const REACTIONS = new Set([
   "task.closed",
   "task.takeover.started",
   "task.takeover.ended",
+  "goal.task.budget.set",
 ]);
 
 /**
@@ -211,14 +219,11 @@ export class TaskReactor {
         const item = team.team.plan.find((entry) => entry.taskId === task.taskId);
         const dependencies = team.team.plan.filter((entry) => item?.dependsOn?.includes(entry.planTaskId));
         if (dependencies.some((entry) => teamTaskState(state, team, entry) !== "done")) continue;
+        // What the team's chats reported so far, running ones included, not only the costs of jobs that ended.
         const limit = teamDefaults(state.buddySettings).budgetUsd;
-        if (
-          limit &&
-          tasks
-            .filter((entry) => entry.origin.goalId === team.goalId)
-            .reduce((sum, entry) => sum + (entry.result?.costUsd ?? 0), 0) >= limit
-        )
-          continue;
+        if (limit && teamSpend(state, team.goalId).usd >= limit) continue;
+        // A task tried again after it hit its own limit waits until the person raises the limit.
+        if (item?.budgetUsd !== undefined && taskSpend(state, task).usd >= item.budgetUsd) continue;
       }
       if (team && (perTeam.get(team.goalId) ?? 0) >= maxParallel) continue;
       const buddy = findBuddy(state, task.buddyId);
@@ -572,6 +577,7 @@ export class TaskReactor {
       return;
     }
     if (task.status === "needs_you") return;
+    if (await this.overLimit(state, task, thread)) return;
     if (thread.status === "working" || thread.status === "starting" || thread.status === "waiting") {
       const turn = (state.turns ?? []).findLast((entry) => entry.threadId === thread.threadId && !entry.completedAt);
       const limit = this.options.turnLimitMs ?? TURN_LIMIT_MS;
@@ -599,6 +605,13 @@ export class TaskReactor {
       return;
     }
     if (thread.status === "stopped") {
+      // A job let go on past its spending limit wakes its stopped chat with a queued note: it is not over yet.
+      const resuming =
+        Boolean(thread.providerSessionId) &&
+        (state.queuedMessages ?? []).some(
+          (message) => message.threadId === thread.threadId && message.text.startsWith(BUDGET_RAISED),
+        );
+      if (resuming) return;
       await this.setStatus(task, "stopped");
       return;
     }
@@ -615,6 +628,22 @@ export class TaskReactor {
       const failedCheck = task.finished.checks?.find((check) => !check.passed);
       if (failedCheck && teamOf(state, task)) {
         await this.fail(task, firstSentence(`Check failed: ${failedCheck.command}`, 200));
+        return;
+      }
+      // A team task's claim that a check passed has to hold up against the last run of it ZLI saw.
+      const contradicted = teamOf(state, task)
+        ? checkEvidence(task.finished.checks, this.ranChecks(state, task)).find(
+            (entry) => entry.verdict === "contradicted",
+          )
+        : undefined;
+      if (contradicted) {
+        await this.fail(
+          task,
+          `It said ${contradicted.command} passed, but the last run ZLI saw failed${contradicted.detail ? `: ${contradicted.detail}` : ""}`.slice(
+            0,
+            290,
+          ),
+        );
         return;
       }
       await this.recordResult(state, task, task.finished.summary, task.finished.screenshots);
@@ -640,6 +669,35 @@ export class TaskReactor {
   }
 
   /**
+   * Stops a team task that spent past the limit the person set for it, and asks them how to go on. Spending is
+   * known only as the agent reports it, at the end of a turn or as it goes, so a turn can run past the limit
+   * before it is stopped. A job that already handed in its work, or was nudged for its summary, is left to
+   * finish: stopping it would only throw the work away.
+   */
+  private async overLimit(
+    state: RuntimeProjection,
+    task: TaskProjection,
+    thread: RuntimeProjection["threads"][number],
+  ): Promise<boolean> {
+    const limit = teamOf(state, task)?.team.plan.find((entry) => entry.taskId === task.taskId)?.budgetUsd;
+    if (limit === undefined) return false;
+    const busy = thread.status === "working" || thread.status === "starting" || thread.status === "waiting";
+    if (!busy && (thread.status !== "idle" || task.finished || task.nudged)) return false;
+    const spent = taskSpend(state, task).usd;
+    if (spent < limit) return false;
+    if (busy)
+      await this.dispatch(
+        { type: "thread.interrupt", threadId: thread.threadId } as RuntimeCommand,
+        `task:${task.taskId}:budget-stop:${thread.activeTurnId ?? thread.status}:${limit}`,
+      );
+    await this.setStatus(task, "needs_you", {
+      kind: "budget",
+      text: `Spent $${spent.toFixed(2)} of its $${limit.toFixed(2)} limit, so I stopped it. Raise the limit, use the work as it is, or drop it`,
+    });
+    return true;
+  }
+
+  /**
    * Whether the thread's last finished turn is still being snapshotted. The result waits for it, up to a short
    * grace in case no snapshot comes, as when the worktree could not be read.
    */
@@ -653,6 +711,15 @@ export class TaskReactor {
         checkpoint.threadId === threadId &&
         checkpoint.recordedAt !== undefined &&
         Date.parse(checkpoint.recordedAt) >= ended,
+    );
+  }
+
+  /** The check commands the job's chats ran, as ZLI recorded them, with how the last run of each ended. */
+  private ranChecks(state: RuntimeProjection, task: TaskProjection) {
+    const threads = new Set(taskThreadIds(state, task));
+    return checkRuns(
+      (state.activities ?? []).filter((activity) => threads.has(activity.threadId)),
+      20,
     );
   }
 
@@ -674,6 +741,7 @@ export class TaskReactor {
     const cost = (state.usage ?? [])
       .filter((record) => record.threadId === task.threadId)
       .reduce((sum, record) => sum + (record.usage.costUsd ?? 0), 0);
+    const ran = this.ranChecks(state, task);
     const overlaps: TaskResult["overlaps"] = [];
     for (const other of state.tasks ?? []) {
       if (other.taskId === task.taskId || other.projectId !== task.projectId || !isOpenTask(other) || !other.threadId)
@@ -711,6 +779,7 @@ export class TaskReactor {
           summary: summary.slice(0, 2_000) || "Finished.",
           ...(task.finished?.checks ? { checks: task.finished.checks } : {}),
           ...(task.finished?.remaining ? { remaining: task.finished.remaining } : {}),
+          ...(ran.length > 0 ? { ran: ran.map(({ command, passed }) => ({ command, passed })) } : {}),
           ...(commit ? { commit } : {}),
           files: paths.size,
           paths: [...paths].slice(0, 100),
@@ -852,6 +921,26 @@ export class TaskReactor {
             `buddy:${task.taskId}:handback:${envelope.sequence}`,
           );
         return;
+      // A job stopped at its spending limit goes on where it left off once the person raises the limit.
+      case "goal.task.budget.set": {
+        const thread = state.threads.find((entry) => entry.threadId === task.threadId);
+        // Its chat may be stopped, by the limit's own interrupt or by a restart of ZLI: a queued note wakes it.
+        const restarted = thread?.status === "stopped" && Boolean(thread.providerSessionId);
+        if (task.status !== "working" || !task.threadId || task.finished) return;
+        if (thread?.status !== "idle" && !restarted) return;
+        const limit = event.budgetUsd > 0 ? `$${event.budgetUsd.toFixed(2)}` : "no limit";
+        await this.queue(
+          task.threadId,
+          `${BUDGET_RAISED} ${limit}. Carry on where you stopped, then call task_done.`,
+          `buddy:${task.taskId}:budget-raised:${envelope.sequence}`,
+        );
+        if (restarted)
+          await this.dispatch(
+            { type: "thread.wake", threadId: task.threadId } as RuntimeCommand,
+            `task:${task.taskId}:budget-wake:${envelope.sequence}`,
+          );
+        return;
+      }
       case "task.cancelled":
         if (task.threadId)
           await this.dispatch(

@@ -79,7 +79,7 @@ test("hands a chat to another agent, starts a scratch chat, and attaches a windo
       await page.getByRole("menuitem", { name: /^A window/u }).click();
       const picker = scratchTile.getByRole("region", { name: "Attach a window" });
       // The whole screen is always there; a window in the list may have closed since it was read.
-      const source = picker.locator(".capture-source", { hasText: "Entire screen" }).first();
+      const source = picker.getByRole("button", { name: /^(?:Entire screen|Screen \d+)$/u }).first();
       await expect(source).toBeVisible({ timeout: 20_000 });
       await source.click();
       await expect(picker).toHaveCount(0, { timeout: 20_000 });

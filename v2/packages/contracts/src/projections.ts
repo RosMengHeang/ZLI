@@ -15,6 +15,7 @@ import { dropHuddleMembers, HuddlePost, HuddleProjection } from "./huddles.js";
 import { EnvironmentId, ProjectId, ThreadId, WorktreeId } from "./ids.js";
 import { LegacyImportProjection } from "./import.js";
 import { SetupTrustProjection, WorktreeSetupProjection } from "./projectConfig.js";
+import { ProjectNotes } from "./projectNotes.js";
 import {
   MAX_REASONING_TEXT,
   ProviderDiscoveryList,
@@ -54,6 +55,8 @@ export const ProjectProjection = z.object({
   git: z.boolean().optional(),
   /** The person let agents work in this folder, so ZLI answers each agent CLI's own "trust this folder?" question. */
   agentsTrusted: z.boolean().optional(),
+  /** What the person keeps about this project for its agents. Only agents working in this project read it. */
+  notes: ProjectNotes.optional(),
 });
 export type ProjectProjection = z.infer<typeof ProjectProjection>;
 
@@ -163,6 +166,8 @@ export type RuntimeProjection = z.infer<typeof RuntimeProjection>;
  * chat's messages out of the projection.
  */
 export const MAX_MESSAGES_PER_THREAD = 1_000;
+/** Older messages are stored on disk and read back this many at a time at most, see `thread.history`. */
+export const MAX_HISTORY_PAGE = 1_000;
 export const MAX_ACTIVITIES_PER_THREAD = 2_000;
 export const MAX_CHECKPOINTS_PER_THREAD = 200;
 export const MAX_USAGE_PER_THREAD = 1_000;

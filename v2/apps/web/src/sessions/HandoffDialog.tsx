@@ -1,10 +1,10 @@
-import type { ListedProviderKind, RuntimeProjection, WorktreeProjection } from "@zli-v2/contracts";
-import { type KeyboardEvent, useCallback, useId, useMemo, useRef, useState } from "react";
+import type { ListedProviderKind, ProjectBranchResult, RuntimeProjection, WorktreeProjection } from "@zli-v2/contracts";
+import { type KeyboardEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { useSavedAccounts } from "../accounts/accounts.js";
 import { pickableDiscoveries, useOffList } from "../agent/agentsOff.js";
 import { listedDiscoveries, providerDisplayName } from "../agent/providers.js";
-import { useRuntimeSelector } from "../runtime/RuntimeProvider.js";
+import { useRuntime, useRuntimeSelector } from "../runtime/RuntimeProvider.js";
 import { entriesForThread, shallowArrayEqual } from "../runtime/runtimeStore.js";
 import { Button } from "../ui/Button.js";
 import { ChoiceSegmented, FormSection, ProviderOptions } from "../ui/Choice.js";
@@ -13,6 +13,7 @@ import { Icon } from "../ui/Icon.js";
 import { Switch } from "../ui/Switch.js";
 import { type HandoffMessage, handoffMessage } from "./handoff.js";
 import { viewHint, viewOptions } from "./NewAgentDialog.js";
+import { readProjectBranch } from "./projectBranch.js";
 import { type AgentSession, type SessionMode, sessionStopCommands, sessionTitle } from "./sessions.js";
 
 export type HandoffRequest = {
@@ -70,6 +71,18 @@ export function HandoffDialog({
     ),
     shallowArrayEqual,
   );
+  // The branch and commit as git has them now, for the brief. The brief says so when git could not be read.
+  const { dispatch } = useRuntime();
+  const [git, setGit] = useState<ProjectBranchResult>();
+  useEffect(() => {
+    let live = true;
+    void readProjectBranch(dispatch, worktree.projectId, worktree.worktreeId).then((result) => {
+      if (live) setGit(result);
+    });
+    return () => {
+      live = false;
+    };
+  }, [dispatch, worktree.projectId, worktree.worktreeId]);
   const message = useMemo(
     () =>
       handoffMessage({
@@ -79,8 +92,9 @@ export function HandoffDialog({
         messages,
         activities,
         note,
+        git,
       }),
-    [session, projection.messages, projection.providers, fromName, worktree.branch, messages, activities, note],
+    [session, projection.messages, projection.providers, fromName, worktree.branch, messages, activities, note, git],
   );
   const toName = provider ? providerDisplayName(provider, projection.providers) : "another agent";
 

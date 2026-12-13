@@ -1,15 +1,25 @@
 import {
   type BuddyProjection,
   buddiesInOrder,
+  type CheckEvidence,
+  checkEvidence,
+  dependentsOf,
   type GoalProjection,
   isBuddyHome,
+  MAX_TASK_BUDGET,
   MAX_TEAM_TASKS,
   type RuntimeProjection,
   type TaskProjection,
+  type TeamBlock,
   type TeamPlanTask,
   type TeamState,
   type TeamTaskState,
+  taskSpend,
+  teamBlocks,
   teamDefaults,
+  teamOverlaps,
+  teamSpend,
+  teamStalled,
   teamsOf,
   teamTaskState,
 } from "@zli-v2/contracts";
@@ -125,11 +135,7 @@ export function TeamView({
             <span className={`team-status is-${team.status === "needs_you" ? "waiting" : team.status}`}>{status}</span>
           </p>
         </div>
-        {live ? (
-          <Button size="sm" variant="ghost" onClick={() => void run({ type: "goal.stop", goalId })}>
-            Stop team
-          </Button>
-        ) : null}
+        {live ? <StopTeam team={team} projection={projection} run={run} /> : null}
       </header>
 
       {team.status === "needs_you" && team.needs && phase !== "plan_ready" ? (
@@ -172,9 +178,62 @@ export function TeamView({
   );
 }
 
+/** How a dollar amount reads on the board. */
+function usd(value: number): string {
+  return `$${value.toFixed(2)}`;
+}
+
+/** A spending limit as typed: a positive amount, nothing for no limit, or invalid. */
+function parseLimit(text: string): number | undefined | "invalid" {
+  const trimmed = text.trim().replace(/^\$/u, "");
+  if (!trimmed) return undefined;
+  const value = Number(trimmed);
+  if (!Number.isFinite(value) || value <= 0 || value > MAX_TASK_BUDGET) return "invalid";
+  return Math.round(value * 100) / 100;
+}
+
+/**
+ * Stop team asks once, in place, saying how many jobs it stops. Jobs already running get a stop request; an agent
+ * in the middle of a tool call finishes that call before it stops.
+ */
+function StopTeam({ team, projection, run }: { team: Team; projection: RuntimeProjection; run: Run }) {
+  const [asking, setAsking] = useState(false);
+  const open = (projection.tasks ?? []).filter(
+    (task) =>
+      task.origin.goalId === team.goalId && ["queued", "preparing", "working", "needs_you"].includes(task.status),
+  ).length;
+  if (!asking)
+    return (
+      <Button size="sm" variant="ghost" onClick={() => setAsking(true)}>
+        Stop team
+      </Button>
+    );
+  return (
+    <fieldset className="team-confirm" aria-label="Stop team?">
+      <span>
+        {open > 0 ? `Stops ${open} job${open === 1 ? "" : "s"}. Their branches stay.` : "No jobs are running."}
+      </span>
+      <Button size="xs" variant="ghost" onClick={() => setAsking(false)}>
+        Cancel
+      </Button>
+      <Button size="xs" variant="danger" onClick={() => void run({ type: "goal.stop", goalId: team.goalId })}>
+        Stop team
+      </Button>
+    </fieldset>
+  );
+}
+
 /* ---------- Plan ---------- */
 
-type Draft = { planTaskId: string; title: string; buddyId: string; notes: string; dependsOn: string[] };
+type Draft = {
+  planTaskId: string;
+  title: string;
+  buddyId: string;
+  notes: string;
+  dependsOn: string[];
+  /** The spending limit as typed, empty for none. */
+  budget: string;
+};
 
 /** The plan before Go: reassign, edit, remove, or add tasks, then Go. */
 function PlanEditor({ team, projection, run }: { team: Team; projection: RuntimeProjection; run: Run }) {
@@ -186,9 +245,11 @@ function PlanEditor({ team, projection, run }: { team: Team; projection: Runtime
       buddyId: item.buddyId ?? team.buddyId,
       notes: item.notes ?? "",
       dependsOn: item.dependsOn ?? [],
+      budget: item.budgetUsd !== undefined ? String(item.budgetUsd) : "",
     })),
   );
   const [busy, setBusy] = useState(false);
+  const defaults = teamDefaults(projection.buddySettings);
   const previous = teamsOf(projection).filter(
     (other) => other.goalId !== team.goalId && other.projectId === team.projectId && other.team.plan.length > 0,
   );
@@ -203,25 +264,36 @@ function PlanEditor({ team, projection, run }: { team: Team; projection: Runtime
         notes: item.notes ?? "",
         buddyId: people.find((person) => person.buddyId === item.buddyId)?.buddyId ?? team.buddyId,
         dependsOn: (item.dependsOn ?? []).flatMap((id) => ids.get(id) ?? []),
+        budget: item.budgetUsd !== undefined ? String(item.budgetUsd) : "",
       })),
     );
   };
   const change = (index: number, fields: Partial<Draft>) =>
     setDraft((rows) => rows.map((row, at) => (at === index ? { ...row, ...fields } : row)));
-  const ready = draft.length > 0 && draft.every((row) => row.title.trim());
+  const limits = draft.map((row) => parseLimit(row.budget));
+  const ready =
+    draft.length > 0 && draft.every((row) => row.title.trim()) && limits.every((limit) => limit !== "invalid");
+  // Two tasks with the same title would do the same work twice on two branches.
+  const titles = draft.map((row) => row.title.trim().toLowerCase()).filter(Boolean);
+  const repeated = titles.some((title, index) => titles.indexOf(title) !== index);
+  const first = draft.filter((row) => row.dependsOn.length === 0).length;
   const go = async () => {
     if (!ready || busy) return;
     setBusy(true);
     await run({
       type: "goal.plan.approve",
       goalId: team.goalId,
-      plan: draft.map((row) => ({
-        planTaskId: row.planTaskId,
-        ...(row.dependsOn.length ? { dependsOn: row.dependsOn } : {}),
-        title: row.title.trim(),
-        buddyId: row.buddyId,
-        ...(row.notes.trim() ? { notes: row.notes.trim() } : {}),
-      })),
+      plan: draft.map((row, index) => {
+        const limit = limits[index];
+        return {
+          planTaskId: row.planTaskId,
+          ...(row.dependsOn.length ? { dependsOn: row.dependsOn } : {}),
+          title: row.title.trim(),
+          buddyId: row.buddyId,
+          ...(row.notes.trim() ? { notes: row.notes.trim() } : {}),
+          ...(typeof limit === "number" ? { budgetUsd: limit } : {}),
+        };
+      }),
     });
     setBusy(false);
   };
@@ -279,6 +351,24 @@ function PlanEditor({ team, projection, run }: { team: Team; projection: Runtime
               value={row.notes}
               onChange={(event) => change(index, { notes: event.target.value })}
             />
+            <label className="team-plan-limit">
+              <span>Spending limit</span>
+              <input
+                className="input input-sm"
+                aria-label={`Spending limit for task ${index + 1}`}
+                aria-invalid={limits[index] === "invalid"}
+                inputMode="decimal"
+                placeholder="No limit"
+                value={row.budget}
+                onChange={(event) => change(index, { budget: event.target.value })}
+              />
+              <span>USD</span>
+              {limits[index] === "invalid" ? (
+                <span className="team-plan-error" role="alert">
+                  Enter an amount above 0, up to {MAX_TASK_BUDGET.toLocaleString("en-US")}.
+                </span>
+              ) : null}
+            </label>
             {index > 0 ? (
               <fieldset className="team-prerequisites" aria-label={`Prerequisites for task ${index + 1}`}>
                 <span>Wait for</span>
@@ -303,6 +393,21 @@ function PlanEditor({ team, projection, run }: { team: Team; projection: Runtime
           </li>
         ))}
       </ol>
+      {draft.length > 0 ? (
+        <p className="team-hint">
+          Go starts {first} of {draft.length} task{draft.length === 1 ? "" : "s"} now, up to {defaults.maxParallel} at
+          once, each on its own branch. A task that waits starts when what it waits for is done.
+        </p>
+      ) : null}
+      {repeated ? (
+        <p className="team-hint team-warn">Two tasks have the same title, so that work would run twice.</p>
+      ) : null}
+      {limits.some((limit) => typeof limit === "number") ? (
+        <p className="team-hint">
+          A limit holds only for agents that report what they spend. ZLI stops the task once its agent reports going
+          past it, so the turn running then can go over.
+        </p>
+      ) : null}
       <footer className="team-plan-actions">
         <Button
           size="sm"
@@ -318,6 +423,7 @@ function PlanEditor({ team, projection, run }: { team: Team; projection: Runtime
                 buddyId: people[0]?.buddyId ?? team.buddyId,
                 notes: "",
                 dependsOn: [],
+                budget: "",
               },
             ])
           }
@@ -351,10 +457,13 @@ function TaskBoard({
   const tasks = projection.tasks ?? [];
   const working = team.team.phase === "working" && team.status !== "stopped";
   const done = team.team.plan.filter((item) => teamTaskState(projection, team, item) === "done").length;
-  const spent = tasks
-    .filter((task) => task.origin.goalId === team.goalId)
-    .reduce((sum, task) => sum + (task.result?.costUsd ?? 0), 0);
+  const spend = teamSpend(projection, team.goalId);
   const limit = teamDefaults(projection.buddySettings).budgetUsd;
+  const blocks = teamBlocks(projection, team);
+  const stalled = working && teamStalled(projection, team);
+  const overlaps = team.team.phase === "working" ? teamOverlaps(projection, team) : [];
+  const titleOf = (planTaskId: string) =>
+    team.team.plan.find((item) => item.planTaskId === planTaskId)?.title ?? "A task";
   return (
     <section className="team-section" aria-label="Tasks">
       <h3 className="team-heading">
@@ -362,30 +471,71 @@ function TaskBoard({
         <span className="team-count">
           {done} of {team.team.plan.length} done
         </span>
+        <span className="team-spacer" />
+        <span className="team-count" title="What the team's agents reported spending, reviews and merges included">
+          {usd(spend.usd)} reported{limit ? ` of ${usd(limit)}` : ""}
+        </span>
       </h3>
-      {limit && spent >= limit ? (
-        <p role="status">New jobs paused. ${spent.toFixed(2)} reported. Raise the team budget in Settings → Agents.</p>
+      {limit && spend.usd >= limit ? (
+        <p className="team-card team-alert" role="status">
+          New jobs wait: the team reported {usd(spend.usd)} of its {usd(limit)} budget. Raise it in Settings &gt;
+          Agents.
+        </p>
+      ) : null}
+      {spend.unmetered > 0 ? (
+        <p className="team-hint">
+          {spend.unmetered} chat{spend.unmetered === 1 ? "" : "s"} reported no cost for at least one turn. The total may
+          be higher. Limits only apply to reported costs.
+        </p>
+      ) : null}
+      {stalled ? (
+        <p className="team-card team-alert" role="status">
+          Nothing is running.{" "}
+          {blocks.length > 0
+            ? "A task others wait on did not finish. Try it again, use it as it is, or drop it with what waits on it."
+            : "Try the failed tasks again, use them as they are, or drop them."}
+        </p>
+      ) : null}
+      {overlaps.length > 0 ? (
+        <div className="team-card team-overlaps" role="note" aria-label="Files changed by more than one task">
+          {overlaps.map((overlap) => (
+            <p key={overlap.planTaskIds.join()}>
+              “{titleOf(overlap.planTaskIds[0])}” and “{titleOf(overlap.planTaskIds[1])}” both changed{" "}
+              {overlap.paths.slice(0, 3).map((path, index) => (
+                <span key={path}>
+                  {index > 0 ? ", " : ""}
+                  <code>{path}</code>
+                </span>
+              ))}
+              {overlap.paths.length > 3 ? ` and ${overlap.paths.length - 3} more` : ""}.
+            </p>
+          ))}
+          <p className="team-hint-inline">
+            Each works on its own branch, so neither overwrites the other now. They meet when the branches are merged,
+            one at a time; a conflict goes to a buddy to resolve before anything lands.
+          </p>
+        </div>
       ) : null}
       <ul className="team-card team-board">
         {team.team.plan.map((item) => (
           <TaskRow
             key={item.planTaskId}
             item={item}
+            team={team}
             waitingFor={team.team.plan
               .filter(
                 (other) =>
                   item.dependsOn?.includes(other.planTaskId) && teamTaskState(projection, team, other) !== "done",
               )
               .map((other) => other.title)}
+            block={blocks.find((block) => block.planTaskId === item.planTaskId)}
             state={teamTaskState(projection, team, item)}
             task={tasks.find((entry) => entry.taskId === item.taskId)}
             buddy={buddies.find((entry) => entry.buddyId === item.buddyId)}
             projection={projection}
             canChange={working}
+            run={run}
             onOpenThread={onOpenThread}
-            onDrop={() =>
-              void run({ type: "goal.task.drop", goalId: team.goalId, taskId: item.taskId ?? item.planTaskId })
-            }
             onAccept={() =>
               item.taskId ? void run({ type: "goal.task.accept", goalId: team.goalId, taskId: item.taskId }) : undefined
             }
@@ -400,31 +550,137 @@ function TaskBoard({
   );
 }
 
+const VERDICT_LABEL: Record<CheckEvidence["verdict"], string> = {
+  passed: "Passed",
+  failed: "Failed",
+  contradicted: "Said it passed, last run failed",
+  unverified: "Said it passed, no run recorded",
+};
+
+/** What the agent said about its checks beside what ZLI saw its chats run. */
+function Evidence({ result }: { result: NonNullable<TaskProjection["result"]> }) {
+  const rows = checkEvidence(result.checks, result.ran);
+  if (rows.length === 0) return <p>No checks reported or run.</p>;
+  return (
+    <ul className="team-evidence" aria-label="Checks">
+      {rows.map((row) => (
+        <li key={row.command} className={`is-${row.verdict}`}>
+          <code>{row.command}</code>
+          <span>
+            {VERDICT_LABEL[row.verdict]}
+            {row.claimed === undefined && row.recorded !== undefined ? " (not mentioned by the agent)" : ""}
+            {row.detail ? `: ${row.detail}` : ""}
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** A task stopped at its spending limit: set a higher one to let it go on. */
+function RaiseLimit({ team, item, spent, run }: { team: Team; item: TeamPlanTask; spent: number; run: Run }) {
+  const [text, setText] = useState(String(Math.ceil((Math.max(spent, item.budgetUsd ?? 0) * 2 + 0.01) * 100) / 100));
+  const limit = parseLimit(text);
+  const valid = typeof limit === "number" && limit > spent;
+  return (
+    <form
+      className="team-limit"
+      aria-label={`Raise the limit for ${item.title}`}
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (valid)
+          void run({ type: "goal.task.budget", goalId: team.goalId, taskId: item.planTaskId, budgetUsd: limit });
+      }}
+    >
+      <input
+        className="input input-sm"
+        aria-label={`New limit for ${item.title}`}
+        inputMode="decimal"
+        value={text}
+        onChange={(event) => setText(event.target.value)}
+      />
+      <Button size="xs" type="submit" disabled={!valid}>
+        Raise limit
+      </Button>
+    </form>
+  );
+}
+
+/** Drop asks once in the row and names the tasks that go with it, since those wait on this one. */
+function DropTask({ team, item, run }: { team: Team; item: TeamPlanTask; run: Run }) {
+  const [asking, setAsking] = useState(false);
+  const dependents = dependentsOf(team.team.plan, item.planTaskId);
+  if (!asking) return <IconButton label={`Stop ${item.title}`} icon="x" size="sm" onClick={() => setAsking(true)} />;
+  return (
+    <fieldset className="team-confirm" aria-label={`Drop ${item.title}?`}>
+      <span>
+        {dependents.length > 0
+          ? `Also drops ${dependents.map((entry) => `“${entry.title}”`).join(", ")}.`
+          : "Its job stops and it is left out."}
+      </span>
+      <Button size="xs" variant="ghost" onClick={() => setAsking(false)}>
+        Keep
+      </Button>
+      <Button
+        size="xs"
+        variant="danger"
+        onClick={() =>
+          void run({
+            type: "goal.task.drop",
+            goalId: team.goalId,
+            taskId: item.taskId ?? item.planTaskId,
+            ...(dependents.length > 0 ? { cascade: true } : {}),
+          })
+        }
+      >
+        Drop
+      </Button>
+    </fieldset>
+  );
+}
+
+function blockText(block: TeamBlock): string {
+  return block.waitsOn
+    .map((entry) => `Waits on “${entry.title}”, which ${entry.state === "failed" ? "failed" : "was dropped"}`)
+    .join("; ");
+}
+
 function TaskRow({
+  team,
   waitingFor,
+  block,
   item,
   state,
   task,
   buddy,
   projection,
   canChange,
+  run,
   onOpenThread,
-  onDrop,
   onAccept,
   onRetry,
 }: {
+  team: Team;
   item: TeamPlanTask;
   waitingFor: string[];
+  block: TeamBlock | undefined;
   state: TeamTaskState;
   task: TaskProjection | undefined;
   buddy: BuddyProjection | undefined;
   projection: RuntimeProjection;
   canChange: boolean;
+  run: Run;
   onOpenThread(threadId: string): void;
-  onDrop(): void;
   onAccept(): void;
   onRetry(): void;
 }) {
+  const spend = task ? taskSpend(projection, task) : undefined;
+  const limit = item.budgetUsd;
+  const atLimit = task?.status === "needs_you" && task.needs?.kind === "budget";
+  // Use as is fits a task waiting on the person for a reason the work itself does not settle.
+  const usable =
+    state === "needs_you" &&
+    (task?.needs?.kind === "handoff_limit" || task?.needs?.kind === "budget" || task?.needs?.kind === "stuck");
   const threadId = task?.threadId;
   const reviewer = (projection.tasks ?? []).findLast(
     (entry) => entry.kind === "review" && entry.parentTaskId === task?.taskId,
@@ -438,6 +694,7 @@ function TaskRow({
     : undefined;
   const detail =
     step ??
+    (block ? blockText(block) : undefined) ??
     (state === "in_review" && reviewerName
       ? `${reviewerName} is reviewing`
       : state === "needs_you"
@@ -453,11 +710,20 @@ function TaskRow({
       <Face buddy={buddy} size={18} {...(state === "working" ? { mood: "working" as const } : {})} />
       <div className="team-task-text">
         <span className="team-task-title">{item.title}</span>
-        <span className="team-task-meta">
-          {buddy?.name ?? "Unassigned"} · {STATE_LABEL[state]}
-          {waitingFor.length ? ` · Waiting for ${waitingFor.join(", ")}` : ""}
+        <span className="team-task-meta" title={detail}>
+          {buddy?.name ?? "Unassigned"} · {block ? "Blocked" : STATE_LABEL[state]}
+          {waitingFor.length && !block ? ` · Waiting for ${waitingFor.join(", ")}` : ""}
           {detail ? ` · ${detail}` : ""}
         </span>
+        {limit !== undefined || (spend && (spend.usd > 0 || spend.unmetered > 0)) ? (
+          <span
+            className={`team-task-meta team-task-spend${limit !== undefined && spend && spend.usd >= limit ? " is-over" : ""}`}
+          >
+            {spend?.unmetered && spend.usd === 0
+              ? `No cost reported${limit !== undefined ? `, so its ${usd(limit)} limit cannot hold` : ""}`
+              : `${usd(spend?.usd ?? 0)} reported${limit !== undefined ? ` of ${usd(limit)}` : ""}${spend?.unmetered ? ", some turns have no reported cost" : ""}`}
+          </span>
+        ) : null}
         {task?.branch ? (
           <span className="team-task-meta">
             <code>{task.branch}</code>
@@ -473,15 +739,7 @@ function TaskRow({
               {task.result.costUsd !== undefined ? ` · $${task.result.costUsd.toFixed(2)}` : ""}
             </summary>
             <p>{task.result.summary}</p>
-            {task.result.checks?.length ? (
-              task.result.checks.map((check) => (
-                <p key={check.command}>
-                  {check.passed ? "Reported pass" : "Reported failure"}: <code>{check.command}</code>
-                </p>
-              ))
-            ) : (
-              <p>No checks reported</p>
-            )}
+            <Evidence result={task.result} />
             {task.result.remaining ? <p>Remaining: {task.result.remaining}</p> : null}
             {task.result.paths?.map((path) => (
               <div key={path}>
@@ -495,7 +753,8 @@ function TaskRow({
         ) : null}
       </div>
       <span className="team-task-actions">
-        {state === "needs_you" && task?.needs?.kind === "handoff_limit" ? (
+        {atLimit && canChange && task ? <RaiseLimit team={team} item={item} spent={spend?.usd ?? 0} run={run} /> : null}
+        {usable ? (
           <Button size="xs" variant="secondary" onClick={onAccept}>
             Use as is
           </Button>
@@ -510,9 +769,7 @@ function TaskRow({
             Open chat
           </Button>
         ) : null}
-        {canChange && state !== "done" && state !== "dropped" ? (
-          <IconButton label={`Stop ${item.title}`} icon="x" size="sm" onClick={onDrop} />
-        ) : null}
+        {canChange && state !== "done" && state !== "dropped" ? <DropTask team={team} item={item} run={run} /> : null}
       </span>
     </li>
   );
@@ -523,14 +780,23 @@ function AddTask({ team, projection, run }: { team: Team; projection: RuntimePro
   const people = buddiesInOrder(projection);
   const [title, setTitle] = useState("");
   const [buddyId, setBuddyId] = useState(people.find((buddy) => buddy.role !== "primary")?.buddyId ?? team.buddyId);
+  // One id per task being added: a second press while the first is on its way, or a resend after an error, names
+  // the same task, and the team adds it once.
+  const [planTaskId, setPlanTaskId] = useState(makeCommandId);
+  const [busy, setBusy] = useState(false);
   const add = async () => {
-    if (!title.trim()) return;
+    if (!title.trim() || busy) return;
+    setBusy(true);
     const ok = await run({
       type: "goal.task.add",
       goalId: team.goalId,
-      task: { planTaskId: makeCommandId(), title: title.trim(), buddyId },
+      task: { planTaskId, title: title.trim(), buddyId },
     });
-    if (ok) setTitle("");
+    setBusy(false);
+    if (ok) {
+      setTitle("");
+      setPlanTaskId(makeCommandId());
+    }
   };
   return (
     <form
@@ -556,7 +822,7 @@ function AddTask({ team, projection, run }: { team: Team; projection: RuntimePro
         options={people.map((buddy) => ({ value: buddy.buddyId, label: buddy.name }))}
         onChange={setBuddyId}
       />
-      <Button size="sm" type="submit" disabled={!title.trim()}>
+      <Button size="sm" type="submit" loading={busy} disabled={!title.trim()}>
         Add
       </Button>
     </form>

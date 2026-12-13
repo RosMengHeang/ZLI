@@ -387,7 +387,7 @@ describe("Projects page", () => {
     expect(groupTitles(container)).toEqual(["Folders"]);
     await act(async () => container.querySelectorAll<HTMLButtonElement>(".project-open")[1]?.click());
     expect(container.querySelector(".settings-page-title")?.textContent).toBe("api");
-    expect(groupTitles(container)).toEqual(["Project", "New worktrees", "Agent defaults", "Remove"]);
+    expect(groupTitles(container)).toEqual(["Project", "Project notes", "New worktrees", "Agent defaults", "Remove"]);
     const codes = [...container.querySelectorAll(".project-config-list code")].map((node) => node.textContent);
     expect(codes).toEqual([".env", "pnpm install"]);
     await act(async () => container.querySelector<HTMLButtonElement>(".project-page-back button")?.click());
@@ -407,6 +407,39 @@ describe("Projects page", () => {
       type: "project.rename",
       projectId: "00000000-0000-4000-8000-000000000a01",
       name: "website",
+    });
+  });
+
+  it("keeps notes for the project's agents, warns about a credential, and saves only what was written", async () => {
+    const { container, commands } = await openProjects();
+    await act(async () => container.querySelector<HTMLButtonElement>(".project-open")?.click());
+    expect(container.querySelector(".project-notes-meta")?.textContent).toContain("No notes yet.");
+    expect(buttonNamed(container, "Save notes")?.disabled).toBe(true);
+    const field = (label: string) =>
+      [...container.querySelectorAll<HTMLElement>(".project-notes .field")].find(
+        (node) => node.querySelector(".field-label")?.textContent === label,
+      );
+    const write = (label: string, value: string) => {
+      const box = field(label)?.querySelector("textarea");
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+      setter?.call(box, value);
+      box?.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    await act(async () => {
+      write("Development commands", "pnpm test\nGITHUB_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123");
+      write("Decisions", "  Keep SQLite.  ");
+    });
+    expect(field("Development commands")?.querySelector(".field-hint")?.textContent).toContain(
+      "looks like it holds a password or key",
+    );
+    expect(field("Decisions")?.querySelector(".field-hint")?.textContent).toBe(
+      "What was decided and why, so agents do not reopen it.",
+    );
+    await act(async () => buttonNamed(container, "Save notes")?.click());
+    expect(commands.at(-1)).toEqual({
+      type: "project.notes.set",
+      projectId: "00000000-0000-4000-8000-000000000a01",
+      notes: { commands: "pnpm test\nGITHUB_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123", decisions: "Keep SQLite." },
     });
   });
 

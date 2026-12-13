@@ -5,6 +5,7 @@ import {
   agentNameTaken,
   assignMetroPort,
   type BuddyEvent,
+  cleanProjectNotes,
   HuddleCommand,
   type HuddleEvent,
   isBuddyCommand,
@@ -74,6 +75,8 @@ export type DomainErrorCode =
   | "plan_started"
   | "plan_full"
   | "task_exists"
+  | "goal_exists"
+  | "budget_low"
   | "unsupported_command";
 
 export class DomainError extends Error {
@@ -100,6 +103,7 @@ export type DomainDecision = Extract<
       | "project.git.changed"
       | "project.agents.changed"
       | "project.renamed"
+      | "project.notes.changed"
       | "worktree.create.requested"
       | "worktree.imported"
       | "worktree.status.changed"
@@ -225,6 +229,15 @@ export function decide(projection: RuntimeProjection, command: RuntimeCommand): 
     case "project.rename":
       assertProject(projection, command.projectId);
       return [{ type: "project.renamed", projectId: command.projectId, name: command.name }];
+    case "project.notes.set":
+      assertProject(projection, command.projectId);
+      return [
+        {
+          type: "project.notes.changed",
+          projectId: command.projectId,
+          notes: cleanProjectNotes(command.notes),
+        },
+      ];
     case "worktree.create": {
       const project = projection.projects.find((entry) => entry.projectId === command.projectId);
       if (!project) throw new DomainError("project_missing", `Project does not exist: ${command.projectId}`);
@@ -468,9 +481,14 @@ export function decide(projection: RuntimeProjection, command: RuntimeCommand): 
       const ended = thread.status === "stopped" || thread.status === "failed";
       if (ended && !thread.providerSessionId)
         throw new DomainError("unsupported_command", "This agent has ended. Start a new chat to send it more.");
+      // Checked here, with the command, so a Stop that lands while ZLI decides to pick the work up still wins.
+      if (command.unlessStopped && thread.stopRequested)
+        throw new DomainError("unsupported_command", "The agent was stopped, so its work is not picked up again.");
       const queue = queuedFor(projection, command.threadId);
       if (queue.some((queued) => queued.queueId === command.queueId)) return [];
-      if (queue.length >= MAX_QUEUED_PER_THREAD)
+      // Restarting interrupted work must not displace any of the user's 20 waiting messages.
+      const recovery = thread.status === "stopped" && command.unlessStopped && command.steer;
+      if (queue.length >= MAX_QUEUED_PER_THREAD + (recovery ? 1 : 0))
         throw new DomainError(
           "unsupported_command",
           `An agent can hold up to ${MAX_QUEUED_PER_THREAD} queued messages.`,
@@ -502,10 +520,14 @@ export function decide(projection: RuntimeProjection, command: RuntimeCommand): 
         const nameTaken =
           thread.name !== undefined &&
           agentNameTaken(projection, { projectId: worktree.projectId, name: thread.name, exceptId: thread.threadId });
-        // The message waits in the queue and goes out once the resumed agent reports idle.
+        // The message waits in the queue and goes out once the resumed agent reports idle. A steered one goes
+        // ahead of messages already waiting, as picking up a cut-off turn must.
         return [
           ...(nameTaken ? [{ type: "thread.renamed" as const, threadId: command.threadId }] : []),
           { type: "thread.queued", message },
+          ...(command.steer
+            ? [{ type: "thread.queue.prioritized" as const, threadId: command.threadId, queueId: command.queueId }]
+            : []),
           { type: "thread.resume.requested", threadId: command.threadId, cwd: worktree.path },
         ];
       }
@@ -520,6 +542,7 @@ export function decide(projection: RuntimeProjection, command: RuntimeCommand): 
             type: "thread.interrupt.requested",
             threadId: command.threadId,
             ...(thread.activeTurnId ? { turnId: thread.activeTurnId } : {}),
+            steer: true,
           },
         ];
       }
@@ -550,6 +573,7 @@ export function decide(projection: RuntimeProjection, command: RuntimeCommand): 
           type: "thread.interrupt.requested",
           threadId: command.threadId,
           ...(thread.activeTurnId ? { turnId: thread.activeTurnId } : {}),
+          steer: true,
         },
       ];
     }
