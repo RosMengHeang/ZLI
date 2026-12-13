@@ -53,6 +53,7 @@ import { filesWorktreeFor } from "../files/filesWorktree.js";
 import { QuickOpen } from "../files/QuickOpen.js";
 import { type IssueRequest, onIssueRequest } from "../issues/issueRequest.js";
 import { type IssueLink, issuePrompt, rememberIssueLink } from "../issues/issueStart.js";
+import { MachineFolderPrompt } from "../machines/MachineSwitcher.js";
 import type { MobileReveal } from "../mobile/MobilePane.js";
 import { useAgentNotifications } from "../notifications/useAgentNotifications.js";
 import { PluginActionDialog } from "../plugins/PluginActionDialog.js";
@@ -73,6 +74,7 @@ import type { SentNotice } from "../review/SendToAgentButton.js";
 import { recordShippedPullRequest, shippedPullRequestOf } from "../review/shippedPullRequests.js";
 import { getBridge, type ZliBridge } from "../runtime/bridge.js";
 import { makeCommandId } from "../runtime/commandId.js";
+import { isRemoteMachine } from "../runtime/machine.js";
 import { RuntimeProvider, useRuntime, useShellProjection } from "../runtime/RuntimeProvider.js";
 import { AgentTile } from "../sessions/AgentTile.js";
 import { keepRunCleanup, planRuns, type RunGroup, runPosition, withoutRun } from "../sessions/bestOf.js";
@@ -285,6 +287,8 @@ function WorkspaceApp() {
     action?: { label: string; run(): void };
   }>();
   const showError = useCallback((message: string) => setNotice({ message, tone: "danger" }), []);
+  /** Bumped to open the host's folder dialog, which stands in for the folder picker while a host is shown. */
+  const [remoteFolderRequest, setRemoteFolderRequest] = useState(0);
   const showSent = useCallback((sent: SentNotice) => setNotice({ ...sent, tone: "info" }), []);
   const [legacyImportBatchId, setLegacyImportBatchId] = useState<string>();
   const [helpOpen, setHelpOpen] = useState(false);
@@ -1195,6 +1199,11 @@ function WorkspaceApp() {
       showError("The desktop bridge is unavailable. Start ZLI from Electron.");
       return;
     }
+    // A folder picked on this computer means nothing on a host: ask for a path on the host instead.
+    if (isRemoteMachine(bridge)) {
+      setRemoteFolderRequest((count) => count + 1);
+      return;
+    }
     const path = await bridge.dialog.openProject();
     if (!path) return;
     const added = await registerProjectPath(path);
@@ -1655,6 +1664,10 @@ function WorkspaceApp() {
       showError("The desktop bridge is unavailable. Start ZLI from Electron.");
       return undefined;
     }
+    if (isRemoteMachine(bridge)) {
+      setRemoteFolderRequest((count) => count + 1);
+      return undefined;
+    }
     const path = await bridge.dialog.openProject();
     if (!path) return undefined;
     return { path, name: path.split(/[/]/u).filter(Boolean).at(-1) ?? path };
@@ -2050,13 +2063,18 @@ function WorkspaceApp() {
   }, [projection, dispatch]);
 
   /** Runs an install command in a tile, in the worktree in focus, so the person sees it and can stop it. */
-  const installAgent: RunInstall = async (provider, command) => {
+  const installAgent: RunInstall = async (provider, command, purpose = "install") => {
     const worktree = contextWorktree?.status === "ready" ? contextWorktree : undefined;
-    if (!projection || !worktree) return "Add a project first. The install runs in a terminal in one of its folders.";
+    if (!projection || !worktree) {
+      return purpose === "sign-in"
+        ? "Open a project first. The sign-in runs in a terminal in one of its folders."
+        : "Add a project first. The install runs in a terminal in one of its folders.";
+    }
     const sessionId = makeCommandId();
+    const name = providerDisplayName(provider, projection.providers);
     const terminal = installTerminalCommand({
       command,
-      title: `Install ${providerDisplayName(provider, projection.providers)}`,
+      title: purpose === "sign-in" ? `Sign in to ${name}` : `Install ${name}`,
       worktreeId: worktree.worktreeId,
       cwd: worktree.path,
       sessionId,
@@ -3360,6 +3378,16 @@ function WorkspaceApp() {
       onOpenDevServer={openDevServer}
       updateNotice={
         <>
+          <MachineFolderPrompt
+            machine={bridge?.machine}
+            folderRequest={remoteFolderRequest}
+            onOpenFolder={async (path) => {
+              const added = await registerProjectPath(path);
+              if ("error" in added) {
+                if (!added.late) showError(added.error);
+              } else showAddedProject(added.project, { startAgent: true, existing: added.existing });
+            }}
+          />
           {/* Changes lists the same notes with its own send button, and the strip under the bar needs the room. */}
           {sidePane === "review" ? null : <ReviewNotesPill worktree={contextWorktree} onShowAgent={showAgent} />}
           {sidebarOpen ? null : (

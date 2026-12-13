@@ -8,7 +8,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentUnavailableNotice } from "../chat/AgentUnavailableNotice.js";
 import type { ZliBridge } from "../runtime/bridge.js";
 import { RuntimeProvider } from "../runtime/RuntimeProvider.js";
-import { AgentInstallContext, InstallAgentButton, installTerminalCommand, type RunInstall } from "./InstallAgent.js";
+import {
+  AgentInstallContext,
+  InstallAgentButton,
+  installTerminalCommand,
+  type RunInstall,
+  SignInAgentButton,
+} from "./InstallAgent.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -37,7 +43,9 @@ async function render(node: ReactNode) {
     },
   } as unknown as ZliBridge;
   // The shell's runner, cut down: it opens the terminal through the bridge.
-  const run: RunInstall = async (_provider, command) => {
+  const runs: [string, string, string | undefined][] = [];
+  const run: RunInstall = async (provider, command, purpose) => {
+    runs.push([provider, command, purpose]);
     await bridge.runtime.dispatch({
       protocolVersion: 1,
       commandId: "00000000-0000-4000-8000-000000000098",
@@ -55,7 +63,7 @@ async function render(node: ReactNode) {
       </RuntimeProvider>,
     );
   });
-  return { container, commands, openExternal };
+  return { container, commands, openExternal, runs };
 }
 
 function button(name: string): HTMLButtonElement {
@@ -104,5 +112,24 @@ describe("installing a missing agent", () => {
     expect(installTerminalCommand(input, true)).toMatchObject({ shell: "powershell.exe" });
     expect(installTerminalCommand(input, true).args.at(-1)).toBe(command);
     expect(installTerminalCommand(input, false)).toMatchObject({ shell: "/bin/bash", args: ["-lc", command] });
+  });
+});
+
+describe("signing in to an agent", () => {
+  it("runs the agent's own sign-in command in a terminal", async () => {
+    const { runs, commands } = await render(<SignInAgentButton provider="codex" />);
+    await act(async () => button("Sign in").click());
+    expect(runs).toEqual([["codex", "codex login", "sign-in"]]);
+    expect(commands[0]).toMatchObject({ type: "terminal.create", args: ["-lc", "codex login"] });
+  });
+
+  it("shows nothing for an agent whose sign-in ZLI cannot start", async () => {
+    const { container } = await render(<SignInAgentButton provider="goose" />);
+    expect(container.textContent).toBe("");
+  });
+
+  it("offers it on the chat notice when the agent is signed out", async () => {
+    await render(<AgentUnavailableNotice name="Codex" provider="codex" status={{ kind: "signed-out" }} />);
+    expect(button("Sign in")).toBeTruthy();
   });
 });

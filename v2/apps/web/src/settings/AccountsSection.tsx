@@ -39,6 +39,7 @@ import {
   windowName,
 } from "../limits/limits.js";
 import { useCopyFeedback } from "../review/links.js";
+import { runtimeOnWindows } from "../runtime/machine.js";
 import { useRuntime } from "../runtime/RuntimeProvider.js";
 import { TickBar } from "../sidebar/SidebarUsageStrip.js";
 import { Button, IconButton } from "../ui/Button.js";
@@ -47,7 +48,7 @@ import { Icon } from "../ui/Icon.js";
 import { MenuButton, type MenuItem } from "../ui/Menu.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
 import { Switch } from "../ui/Switch.js";
-import { installCommand, installPlatform } from "../welcome/welcome.js";
+import { installCommand } from "../welcome/welcome.js";
 import { discoverProviders } from "../welcome/welcomeClient.js";
 import { updateAppSettings } from "./appSettings.js";
 import { SettingsGroup, SettingsPageHeader } from "./SettingsLayout.js";
@@ -344,7 +345,7 @@ export function AccountsSection({
   const unsupported = ListedProviderKind.options
     .filter((provider) => !supportsAccounts(provider))
     .map((provider) => providerDisplayName(provider, discovered));
-  const platform = installPlatform(typeof navigator === "undefined" ? "" : navigator.userAgent);
+  const platform = runtimeOnWindows() ? "windows" : "posix";
   const checking = check.status === "checking";
 
   const header = (

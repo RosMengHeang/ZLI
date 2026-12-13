@@ -14,6 +14,7 @@ import {
 import { createPortal } from "react-dom";
 
 import { OpenInButton } from "../files/OpenInButton.js";
+import { MachineRow } from "../machines/MachineSwitcher.js";
 import { BranchMenu } from "../review/BranchMenu.js";
 import { trackDescription, trackText, useBranches } from "../review/branches.js";
 import { changeTotals, stageStateOf } from "../review/changes.js";
@@ -855,11 +856,11 @@ export function EnvironmentButton({
                     <span className="env-where-name">{folderLabel}</span>
                     <span className="env-where-path">{shortPath(worktree.path, 30)}</span>
                   </span>
-                  <span className={`zli-pill env-card-kind ${local ? "is-local" : "is-info"}`}>
-                    {local ? "Local" : "Worktree"}
-                  </span>
+                  {/* Where it runs is the machine row below; only a worktree says so here. */}
+                  {local ? null : <span className="zli-pill env-card-kind is-info">Worktree</span>}
                   <OpenInButton worktreeId={worktreeId} onError={setError} />
                 </div>
+                <MachineRow machine={bridge?.machine} onError={setError} />
                 <EnvironmentRunning
                   source={{
                     worktree,
