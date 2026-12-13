@@ -16,6 +16,20 @@ export function machineStatus(machine: MachineSummary): MachineStatus {
     return { text: "Connecting", tone: "working", busy: true };
   }
   if (machine.link === "connected") return { text: "Connected", tone: "success" };
+  if (machine.cloud?.state === "paused") {
+    return {
+      text: "Paused",
+      tone: "warning",
+      detail: "Cloud machine is paused. Files are kept; resume it to continue.",
+    };
+  }
+  if (machine.cloud?.state === "stopped") {
+    return {
+      text: "Stopped",
+      tone: "neutral",
+      detail: "Cloud machine is stopped. Resume it to continue.",
+    };
+  }
   if (machine.runtime === "stopped") {
     return {
       text: "Stopped",

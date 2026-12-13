@@ -1,13 +1,19 @@
 import {
+  CloudCreateInput,
+  CloudKeyInput,
+  CloudProviderId,
+  CloudSandboxActionInput,
   HostKeyTrustInput,
   MachineId,
   MachineSignInInput,
   REMOTE_UNSUPPORTED,
   RemoteMachineInput,
+  type SshDiscoveredHost,
   SshHostAlias,
 } from "@zli-v2/contracts";
 import { z } from "zod";
 
+import type { CloudMachineManager } from "./cloud/CloudMachineManager.js";
 import type { HostKeyTrust } from "./hostKeys.js";
 import { MachineEpochError, type MachineSwitcher } from "./MachineSwitcher.js";
 
@@ -66,12 +72,19 @@ export function installMachineIpcGuard(ipcMain: IpcMainLike, context: GuardConte
 const MachineIdInput = z.object({ machineId: MachineId });
 const SwitchInput = z.object({ machineId: MachineId, epoch: z.number().int().nonnegative() });
 const HostInput = z.object({ host: SshHostAlias });
+const CloudProviderInput = z.object({ provider: CloudProviderId });
+
+export type MachineIpcExtras = {
+  discoverSshHosts?: () => Promise<SshDiscoveredHost[]>;
+  cloud?: CloudMachineManager;
+};
 
 export function registerMachineIpc(
   ipcMain: IpcMainLike & { on(channel: string, listener: (event: IpcEvent & { returnValue: unknown }) => void): void },
   machines: MachineSwitcher,
   hostKeys: HostKeyTrust,
   isMainWindow: (sender: unknown) => boolean,
+  extras: MachineIpcExtras = {},
 ): void {
   // Synchronous: the page reads its machine before any of its code runs.
   ipcMain.on("zli:machine:identity", (event) => {
@@ -97,5 +110,43 @@ export function registerMachineIpc(
   ipcMain.handle("zli:machine:sign-in", (_event, input) => {
     const parsed = MachineSignInInput.parse(input);
     return machines.signIn(parsed.machineId, parsed.password);
+  });
+  ipcMain.handle("zli:machine:discover-ssh-hosts", () => extras.discoverSshHosts?.() ?? []);
+  ipcMain.handle("zli:machine:cloud:status", (_event, input) => {
+    if (!extras.cloud) throw new Error("Cloud providers are not available.");
+    return extras.cloud.status(CloudProviderInput.parse(input).provider);
+  });
+  ipcMain.handle("zli:machine:cloud:save-key", (_event, input) => {
+    if (!extras.cloud) throw new Error("Cloud providers are not available.");
+    const parsed = CloudKeyInput.parse(input);
+    return extras.cloud.saveKey(parsed.provider, parsed.apiKey);
+  });
+  ipcMain.handle("zli:machine:cloud:clear-key", (_event, input) => {
+    if (!extras.cloud) throw new Error("Cloud providers are not available.");
+    return extras.cloud.clearKey(CloudProviderInput.parse(input).provider);
+  });
+  ipcMain.handle("zli:machine:cloud:list", (_event, input) => {
+    if (!extras.cloud) throw new Error("Cloud providers are not available.");
+    return extras.cloud.listSandboxes(CloudProviderInput.parse(input).provider);
+  });
+  ipcMain.handle("zli:machine:cloud:create", (_event, input) => {
+    if (!extras.cloud) throw new Error("Cloud providers are not available.");
+    return extras.cloud.createAndOpen(CloudCreateInput.parse(input));
+  });
+  ipcMain.handle("zli:machine:cloud:resume", (_event, input) => {
+    if (!extras.cloud) throw new Error("Cloud providers are not available.");
+    return extras.cloud.resumeAndOpen(CloudSandboxActionInput.parse(input));
+  });
+  ipcMain.handle("zli:machine:cloud:pause", (_event, input) => {
+    if (!extras.cloud) throw new Error("Cloud providers are not available.");
+    return extras.cloud.pauseSandbox(CloudSandboxActionInput.parse(input));
+  });
+  ipcMain.handle("zli:machine:cloud:stop", (_event, input) => {
+    if (!extras.cloud) throw new Error("Cloud providers are not available.");
+    return extras.cloud.stopSandbox(CloudSandboxActionInput.parse(input));
+  });
+  ipcMain.handle("zli:machine:cloud:delete", (_event, input) => {
+    if (!extras.cloud) throw new Error("Cloud providers are not available.");
+    return extras.cloud.deleteSandbox(CloudSandboxActionInput.parse(input));
   });
 }

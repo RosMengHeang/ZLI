@@ -93,7 +93,31 @@ export function remoteMachineIdFor(hostOrAddress: string): RemoteMachineId {
   return remoteMachineId(target ? directHostAlias(target) : hostOrAddress.trim());
 }
 
-/** A saved remote machine. Nothing secret: keys and passwords stay with OpenSSH. */
+export const CloudProviderId = z.enum(["instabox", "boat"]);
+export type CloudProviderId = z.infer<typeof CloudProviderId>;
+
+export const CloudMachineState = z.enum(["creating", "running", "paused", "stopped", "error", "deleting", "unknown"]);
+export type CloudMachineState = z.infer<typeof CloudMachineState>;
+
+export const CloudMachineSpecs = z.object({
+  vcpus: z.number().int().positive().optional(),
+  memGiB: z.number().positive().optional(),
+  diskGiB: z.number().positive().optional(),
+});
+export type CloudMachineSpecs = z.infer<typeof CloudMachineSpecs>;
+
+/** Non-secret cloud metadata attached to a remote machine provisioned or resumed through a cloud provider. */
+export const CloudMachineMeta = z.object({
+  provider: CloudProviderId,
+  remoteId: z.string().trim().min(1).max(128),
+  state: CloudMachineState.default("unknown"),
+  templateId: z.string().trim().min(1).max(128).optional(),
+  specs: CloudMachineSpecs.optional(),
+  autoPauseMinutes: z.number().int().positive().optional(),
+});
+export type CloudMachineMeta = z.infer<typeof CloudMachineMeta>;
+
+/** A saved remote machine. Nothing secret: keys, API tokens, and passwords are never written here. */
 export const RemoteMachineConfig = z.object({
   machineId: RemoteMachineId,
   host: SshHostAlias,
@@ -101,6 +125,8 @@ export const RemoteMachineConfig = z.object({
   launcher: RemoteLauncherCommand.default(DEFAULT_REMOTE_LAUNCHER),
   /** Set when the machine was added by address; `host` is then the name in ZLI's own SSH config. */
   direct: SshDirectTarget.optional(),
+  /** Set when the machine is backed by a cloud sandbox provider such as InstaBox or Boat. */
+  cloud: CloudMachineMeta.optional(),
 });
 export type RemoteMachineConfig = z.infer<typeof RemoteMachineConfig>;
 
@@ -154,11 +180,123 @@ export const MachineSummary = z.object({
   host: SshHostAlias.optional(),
   /** `user@host` for a machine added by address. ZLI then signs in with its own key, set up with a password once. */
   address: z.string().optional(),
+  cloud: CloudMachineMeta.optional(),
   link: MachineLinkState,
   runtime: MachineRuntimeState,
   problem: MachineProblem.optional(),
 });
 export type MachineSummary = z.infer<typeof MachineSummary>;
+
+export const SshDiscoveredHost = z.object({
+  alias: SshHostAlias,
+  hostName: z.string().optional(),
+  user: z.string().optional(),
+  port: z.number().int().min(1).max(65_535).optional(),
+});
+export type SshDiscoveredHost = z.infer<typeof SshDiscoveredHost>;
+
+export const CloudProviderPlanInfo = z.object({
+  provider: CloudProviderId,
+  displayName: z.string().min(1),
+  priceSummary: z.string().min(1),
+  specsSummary: z.string().min(1),
+  limitsSummary: z.string().min(1),
+  autoPauseSummary: z.string().min(1),
+  billingNote: z.string().min(1),
+  docsUrl: z.string().url(),
+  keyPrefixHint: z.string().min(1),
+  supportsDirectSshCert: z.boolean(),
+});
+export type CloudProviderPlanInfo = z.infer<typeof CloudProviderPlanInfo>;
+
+/** Documented free/trial plan limits from provider docs (instabox.sh and docs.boat.dev). */
+export const CLOUD_PROVIDER_PLANS: Readonly<Record<CloudProviderId, CloudProviderPlanInfo>> = {
+  instabox: {
+    provider: "instabox",
+    displayName: "InstaBox",
+    priceSummary: "Free plan ($0)",
+    specsSummary: "4 vCPU, 8 GiB RAM, 20 GiB /data disk",
+    limitsSummary:
+      "1 sandbox in any state, 100 GiB/month outbound traffic, 5 snapshots, up to 8 hours continuous runtime",
+    autoPauseSummary: "Auto-pauses after 30 minutes idle. Files persist when paused or stopped.",
+    billingNote: "Free personal plan includes 1 sandbox at $0. Model subscriptions are separate.",
+    docsUrl: "https://instabox.sh/docs",
+    keyPrefixHint: "ibk_...",
+    supportsDirectSshCert: true,
+  },
+  boat: {
+    provider: "boat",
+    displayName: "Boat.dev",
+    priceSummary: "7-day trial (card required), then from $20/mo",
+    specsSummary: "Full Ubuntu VM with Docker, SSH, and persistent snapshots",
+    limitsSummary: "Trial: 25 compute hours total, 2 concurrent sandboxes, 2-hour max auto-stop, no large/xlarge sizes",
+    autoPauseSummary:
+      "Auto-stops after 1 hour by default. Stopped sandboxes keep disk snapshots for at least 14 days (free when stopped).",
+    billingNote: "Creating or resuming a sandbox consumes trial hours or bills per second while running.",
+    docsUrl: "https://docs.boat.dev/api/v1",
+    keyPrefixHint: "boat_...",
+    supportsDirectSshCert: false,
+  },
+};
+
+export const CloudProviderUsage = z.object({
+  machines: z.number().int().nonnegative(),
+  limit: z.number().int().positive().optional(),
+  planName: z.string().optional(),
+});
+export type CloudProviderUsage = z.infer<typeof CloudProviderUsage>;
+
+export const CloudProviderStatus = z.object({
+  provider: CloudProviderId,
+  configured: z.boolean(),
+  apiUrl: z.string().url(),
+  /** Non-secret display prefix only, such as ibk_ab... */
+  keyHint: z.string().optional(),
+  usage: CloudProviderUsage.optional(),
+  error: z.string().optional(),
+});
+export type CloudProviderStatus = z.infer<typeof CloudProviderStatus>;
+
+export const CloudSandboxInfo = z.object({
+  provider: CloudProviderId,
+  remoteId: z.string().min(1),
+  name: z.string().min(1),
+  state: CloudMachineState,
+  templateId: z.string().optional(),
+  specs: CloudMachineSpecs.optional(),
+  autoPauseMinutes: z.number().int().positive().optional(),
+  sshHost: z.string().optional(),
+  sshPort: z.number().int().min(1).max(65_535).optional(),
+  sshUser: z.string().optional(),
+  createdAt: z.string().optional(),
+});
+export type CloudSandboxInfo = z.infer<typeof CloudSandboxInfo>;
+
+export const CloudKeyInput = z.object({
+  provider: CloudProviderId,
+  apiKey: z.string().trim().min(4).max(512),
+});
+export type CloudKeyInput = z.infer<typeof CloudKeyInput>;
+
+export const CloudCreateInput = z.object({
+  provider: CloudProviderId,
+  name: z
+    .string()
+    .trim()
+    .regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,59}$/u, "Use letters, numbers, dots, underscores, or dashes.")
+    .optional(),
+  templateId: z.string().trim().min(1).max(128).optional(),
+  /** Explicit user consent for cloud provisioning and any associated plan/trial usage. */
+  consentConfirmed: z.boolean(),
+});
+export type CloudCreateInput = z.infer<typeof CloudCreateInput>;
+
+export const CloudSandboxActionInput = z.object({
+  provider: CloudProviderId,
+  remoteId: z.string().trim().min(1).max(128),
+  label: z.string().trim().max(60).optional(),
+});
+export type CloudSandboxActionInput = z.infer<typeof CloudSandboxActionInput>;
 
 /**
  * What the window shows. `epoch` changes every time the window switches machine; a request made under an

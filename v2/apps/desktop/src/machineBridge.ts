@@ -1,10 +1,24 @@
 import {
+  CloudCreateInput,
+  CloudKeyInput,
+  CloudProviderId,
+  CloudProviderStatus,
+  CloudSandboxActionInput,
+  CloudSandboxInfo,
   HostKeyScan,
   type MachineIdentity,
   MachineView,
   REMOTE_UNSUPPORTED,
   RemoteMachineInput,
+  SshDiscoveredHost,
 } from "@zli-v2/contracts";
+import { z } from "zod";
+
+const CloudActionResult = z.object({
+  sandbox: CloudSandboxInfo,
+  view: MachineView,
+  note: z.string().optional(),
+});
 
 import type { PreloadIpc } from "./mobile/dev/preloadIpc.js";
 
@@ -36,6 +50,35 @@ export function createMachineApi(ipc: PreloadIpc, identity: MachineIdentity) {
     },
     signIn: async (machineId: string, password: string) =>
       view(await ipc.invoke("zli:machine:sign-in", { machineId, password })),
+    discoverSshHosts: async () => SshDiscoveredHost.array().parse(await ipc.invoke("zli:machine:discover-ssh-hosts")),
+    cloud: {
+      status: async (provider: CloudProviderId) =>
+        CloudProviderStatus.parse(
+          await ipc.invoke("zli:machine:cloud:status", { provider: CloudProviderId.parse(provider) }),
+        ),
+      saveKey: async (provider: CloudProviderId, apiKey: string) =>
+        CloudProviderStatus.parse(
+          await ipc.invoke("zli:machine:cloud:save-key", CloudKeyInput.parse({ provider, apiKey })),
+        ),
+      clearKey: async (provider: CloudProviderId) =>
+        CloudProviderStatus.parse(
+          await ipc.invoke("zli:machine:cloud:clear-key", { provider: CloudProviderId.parse(provider) }),
+        ),
+      list: async (provider: CloudProviderId) =>
+        CloudSandboxInfo.array().parse(
+          await ipc.invoke("zli:machine:cloud:list", { provider: CloudProviderId.parse(provider) }),
+        ),
+      create: async (input: CloudCreateInput) =>
+        CloudActionResult.parse(await ipc.invoke("zli:machine:cloud:create", CloudCreateInput.parse(input))),
+      resume: async (input: CloudSandboxActionInput) =>
+        CloudActionResult.parse(await ipc.invoke("zli:machine:cloud:resume", CloudSandboxActionInput.parse(input))),
+      pause: async (input: CloudSandboxActionInput) =>
+        CloudActionResult.parse(await ipc.invoke("zli:machine:cloud:pause", CloudSandboxActionInput.parse(input))),
+      stop: async (input: CloudSandboxActionInput) =>
+        CloudActionResult.parse(await ipc.invoke("zli:machine:cloud:stop", CloudSandboxActionInput.parse(input))),
+      delete: async (input: CloudSandboxActionInput) =>
+        view(await ipc.invoke("zli:machine:cloud:delete", CloudSandboxActionInput.parse(input))),
+    },
     unsupported: REMOTE_UNSUPPORTED,
   };
 }

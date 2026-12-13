@@ -3,6 +3,7 @@ import { mkdir, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
 import {
+  type CloudMachineMeta,
   DEFAULT_REMOTE_LAUNCHER,
   directHostAlias,
   formatSshAddress,
@@ -15,8 +16,8 @@ import { z } from "zod";
 
 const StoreFile = z.object({ version: z.literal(1), machines: z.array(RemoteMachineConfig) });
 
-/** This release supports one remote machine beside this computer. */
-export const MAX_REMOTE_MACHINES = 1;
+/** Maximum saved remote machines (SSH hosts and cloud sandboxes) beside this computer. */
+export const MAX_REMOTE_MACHINES = 10;
 
 /** The saved remote machines. Names and commands only; keys, passwords, and tokens are never written here. */
 export class MachineStore {
@@ -30,7 +31,7 @@ export class MachineStore {
     return this.#machines;
   }
 
-  async add(input: RemoteMachineInput): Promise<RemoteMachineConfig> {
+  async add(input: RemoteMachineInput & { cloud?: CloudMachineMeta }): Promise<RemoteMachineConfig> {
     const direct = parseSshAddress(input.host);
     const host = direct ? directHostAlias(direct) : input.host;
     const machineId = remoteMachineId(host);
@@ -38,7 +39,7 @@ export class MachineStore {
       throw new Error(`${input.host} is already added.`);
     }
     if (this.#machines.length >= MAX_REMOTE_MACHINES) {
-      throw new Error("ZLI supports one remote machine for now. Remove the other one first.");
+      throw new Error(`ZLI supports up to ${MAX_REMOTE_MACHINES} remote machines. Remove one first.`);
     }
     const machine = RemoteMachineConfig.parse({
       machineId,
@@ -46,9 +47,23 @@ export class MachineStore {
       label: input.label?.trim() || (direct ? formatSshAddress(direct) : host).slice(0, 60),
       launcher: input.launcher ?? DEFAULT_REMOTE_LAUNCHER,
       ...(direct ? { direct } : {}),
+      ...(input.cloud ? { cloud: input.cloud } : {}),
     });
     await this.#save([...this.#machines, machine]);
     return machine;
+  }
+
+  async upsert(machine: RemoteMachineConfig): Promise<RemoteMachineConfig> {
+    const parsed = RemoteMachineConfig.parse(machine);
+    const exists = this.#machines.some((entry) => entry.machineId === parsed.machineId);
+    if (!exists && this.#machines.length >= MAX_REMOTE_MACHINES) {
+      throw new Error(`ZLI supports up to ${MAX_REMOTE_MACHINES} remote machines. Remove one first.`);
+    }
+    const next = exists
+      ? this.#machines.map((entry) => (entry.machineId === parsed.machineId ? parsed : entry))
+      : [...this.#machines, parsed];
+    await this.#save(next);
+    return parsed;
   }
 
   async remove(machineId: string): Promise<void> {

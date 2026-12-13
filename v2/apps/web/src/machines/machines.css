@@ -85,3 +85,267 @@
   color: var(--zli-dim);
   font-size: var(--zli-text-2xs);
 }
+
+/* Add machine mode bar and discovered ~/.ssh/config host chips */
+.machine-mode-bar {
+  padding: 0 var(--zli-space-5) var(--zli-space-3);
+}
+
+.ssh-discovered {
+  display: flex;
+  flex-direction: column;
+  gap: var(--zli-space-2);
+}
+
+.ssh-discovered-label {
+  color: var(--zli-muted);
+  font-family: var(--zli-mono);
+  font-size: var(--zli-text-2xs);
+}
+
+.ssh-discovered-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--zli-space-1);
+}
+
+.ssh-chip {
+  height: 24px;
+  padding: 0 var(--zli-space-2);
+  border: 1px solid var(--zli-border);
+  border-radius: var(--zli-radius-xs);
+  background: var(--zli-well);
+  color: var(--zli-text);
+  font-family: var(--zli-mono);
+  font-size: var(--zli-text-xs);
+  cursor: pointer;
+}
+
+.ssh-chip:hover {
+  border-color: var(--zli-border-strong);
+}
+
+.ssh-chip.is-selected {
+  border-color: var(--zli-working);
+}
+
+.ssh-chip:focus-visible {
+  outline: 2px solid var(--zli-working);
+  outline-offset: 1px;
+}
+
+/* Cloud provider setup inside AddMachineDialog */
+.cloud-pane {
+  display: flex;
+  flex-direction: column;
+  gap: var(--zli-space-3);
+}
+
+.cloud-plan-box {
+  display: flex;
+  flex-direction: column;
+  gap: var(--zli-space-1);
+  padding: var(--zli-space-3);
+  border: 1px solid var(--zli-border);
+  border-radius: var(--zli-radius-sm);
+  background: var(--zli-well);
+}
+
+.cloud-plan-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--zli-space-2);
+}
+
+.cloud-plan-name {
+  color: var(--zli-text);
+  font-size: var(--zli-text-sm);
+  font-weight: 600;
+}
+
+.cloud-plan-specs {
+  margin: 0;
+  color: var(--zli-text);
+  font-family: var(--zli-mono);
+  font-size: var(--zli-text-xs);
+}
+
+.cloud-key-form,
+.cloud-create-form,
+.cloud-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--zli-space-2);
+}
+
+.cloud-section-title {
+  color: var(--zli-muted);
+  font-size: var(--zli-text-xs);
+  font-weight: 600;
+}
+
+.cloud-account-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--zli-space-2);
+  padding: var(--zli-space-2) var(--zli-space-3);
+  border: 1px solid var(--zli-border);
+  border-radius: var(--zli-radius-xs);
+  background: var(--zli-block);
+}
+
+.cloud-account-meta,
+.cloud-account-actions,
+.cloud-sandbox-actions,
+.cloud-inline-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--zli-space-2);
+}
+
+.cloud-key-hint,
+.cloud-usage-count {
+  color: var(--zli-muted);
+  font-family: var(--zli-mono);
+  font-size: var(--zli-text-xs);
+}
+
+.cloud-sandbox-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--zli-space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.cloud-sandbox-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--zli-space-2);
+  padding: var(--zli-space-2) var(--zli-space-3);
+  border: 1px solid var(--zli-border);
+  border-radius: var(--zli-radius-xs);
+  background: var(--zli-block);
+}
+
+.cloud-sandbox-copy {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+}
+
+.cloud-sandbox-name {
+  color: var(--zli-text);
+  font-size: var(--zli-text-xs);
+  font-weight: 600;
+}
+
+.cloud-sandbox-meta {
+  color: var(--zli-muted);
+  font-family: var(--zli-mono);
+  font-size: var(--zli-text-2xs);
+}
+
+.cloud-consent {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--zli-space-2);
+  color: var(--zli-text);
+  font-size: var(--zli-text-xs);
+  line-height: 1.45;
+  cursor: pointer;
+}
+
+.cloud-consent input {
+  margin-top: 2px;
+  flex: 0 0 auto;
+}
+
+.cloud-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--zli-space-2);
+  padding: var(--zli-space-2) var(--zli-space-3);
+  border: 1px solid var(--zli-border);
+  border-radius: var(--zli-radius-xs);
+  background: var(--zli-well);
+}
+
+.cloud-footer {
+  padding: var(--zli-space-2) 0 0;
+  border-top: 0;
+}
+
+/* Guided setup checklist and New Agent machine bar */
+.machine-guide-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--zli-space-2);
+  padding: var(--zli-space-3);
+  border: 1px solid var(--zli-border);
+  border-radius: var(--zli-radius-sm);
+  background: var(--zli-well);
+}
+
+.machine-guide-steps {
+  display: flex;
+  flex-direction: column;
+  gap: var(--zli-space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.machine-guide-step {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--zli-space-2);
+  font-size: var(--zli-text-xs);
+  color: var(--zli-text);
+}
+
+.machine-guide-step-copy {
+  display: flex;
+  align-items: center;
+  gap: var(--zli-space-2);
+  min-width: 0;
+}
+
+.machine-guide-step.is-done {
+  color: var(--zli-muted);
+}
+
+.new-agent-machine-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--zli-space-2);
+  padding: var(--zli-space-2) var(--zli-space-3);
+  border: 1px solid var(--zli-border);
+  border-radius: var(--zli-radius-sm);
+  background: var(--zli-well);
+}
+
+.new-agent-machine-copy {
+  display: flex;
+  align-items: center;
+  gap: var(--zli-space-2);
+  min-width: 0;
+  font-size: var(--zli-text-xs);
+  color: var(--zli-text);
+}
+
+.new-agent-machine-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--zli-space-2);
+}

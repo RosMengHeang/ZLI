@@ -69,14 +69,19 @@ import {
 import { createProjectCheckout } from "./browser/projectCheckout.js";
 import { type CaptureDependencies, captureSource, listCaptureSources, parseSourceId } from "./capture/WindowCapture.js";
 import { DesktopDiagnostics } from "./diagnostics/DesktopDiagnostics.js";
+import { BoatProvider } from "./machines/cloud/BoatProvider.js";
+import { CloudMachineManager } from "./machines/cloud/CloudMachineManager.js";
+import { CloudSecretStore } from "./machines/cloud/CloudSecretStore.js";
+import { InstaboxProvider } from "./machines/cloud/InstaboxProvider.js";
 import { HostKeyTrust } from "./machines/hostKeys.js";
 import { MachineStore } from "./machines/MachineStore.js";
 import { MachineSwitcher } from "./machines/MachineSwitcher.js";
 import { installMachineIpcGuard, registerMachineIpc } from "./machines/machineIpc.js";
 import { RemoteMachine } from "./machines/RemoteMachine.js";
-import { authorizeWithPassword, ZliSsh } from "./machines/zliSsh.js";
+import { discoverSshConfigHosts } from "./machines/sshConfigDiscovery.js";
 import { knownHostsOption } from "./machines/sshCommand.js";
 import { spawnSystemSsh } from "./machines/sshProcess.js";
+import { authorizeWithPassword, ZliSsh } from "./machines/zliSsh.js";
 import type { MobileDevHost, MobileDevTestOp } from "./mobile/dev/host.js";
 import { createMobileDev, type MobileDev } from "./mobile/dev/index.js";
 import { ProposalStore } from "./mobile/dev/ProposalStore.js";
@@ -110,6 +115,7 @@ import {
   SECRETS_KEYCHAIN_SLOW_ENV,
   SECRETS_NO_KEYCHAIN_ENV,
   type SealingResult,
+  type KeychainCodec,
   secretsKey,
 } from "./security/secretsKey.js";
 import { windowsHello } from "./security/windowsHello.js";
@@ -307,7 +313,7 @@ async function main(): Promise<void> {
     : join(app.getPath("userData"), "window-chrome.json");
   registerIpc(desktopDiagnostics);
   // Before the window loads: its preload reads which machine it shows as the page starts.
-  registerMachines(process.env.ZLI_DATABASE_PATH ? dirname(databasePath) : app.getPath("userData"));
+  registerMachines(process.env.ZLI_DATABASE_PATH ? dirname(databasePath) : app.getPath("userData"), keychain);
   registerPresenceIpc(
     ipcMain,
     presenceSettings({ presence, codec: keychain, path: keyPath, key: () => sealingState.key }),
@@ -772,7 +778,7 @@ function localForwards(): boolean {
  * Remote machines over the person's own OpenSSH. Saved names live in machines.json; hosts trusted from ZLI go
  * to a known_hosts file of ZLI's own, beside the person's files, which ZLI never edits.
  */
-function registerMachines(dataDir: string): void {
+function registerMachines(dataDir: string, keychain: KeychainCodec): void {
   const sshDir = join(homedir(), ".ssh");
   const userKnownHosts = [join(sshDir, "known_hosts"), join(sshDir, "known_hosts2")];
   const zliKnownHosts = join(dataDir, "ssh", "known_hosts");
@@ -784,6 +790,20 @@ function registerMachines(dataDir: string): void {
   const zliSsh = new ZliSsh(dataDir, { spawner: spawnSystemSsh, env: process.env });
   const store = new MachineStore(join(dataDir, "machines.json"));
   void zliSsh.writeConfig(store.list()).catch(() => undefined);
+  const confirmAction = async (request: { title: string; message: string; detail: string; confirmLabel: string }) => {
+    const options = {
+      type: "question" as const,
+      buttons: [request.confirmLabel, "Cancel"],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true,
+      title: request.title,
+      message: request.title,
+      detail: `${request.message}\n\n${request.detail}`,
+    };
+    const result = mainWindow ? await dialog.showMessageBox(mainWindow, options) : await dialog.showMessageBox(options);
+    return result.response === 0;
+  };
   machines = new MachineSwitcher({
     store,
     makeRemote: (config) =>
@@ -842,6 +862,24 @@ function registerMachines(dataDir: string): void {
       configFor: (host) => zliSsh.configFor(store.list().find((machine) => machine.host === host) ?? {}),
     }),
     (sender) => sender !== undefined && sender === mainWindow?.webContents,
+    {
+      discoverSshHosts: () => discoverSshConfigHosts(sshDir),
+      cloud: new CloudMachineManager({
+        secrets: new CloudSecretStore(join(dataDir, "cloud-keys.json"), keychain),
+        providers: {
+          instabox: new InstaboxProvider({
+            ...(process.env.INSTABOX_API_URL ? { apiUrl: process.env.INSTABOX_API_URL } : {}),
+          }),
+          boat: new BoatProvider({
+            ...(process.env.BOAT_API_BASE ? { apiUrl: process.env.BOAT_API_BASE } : {}),
+          }),
+        },
+        switcher: machines,
+        zliSsh,
+        zliKnownHostsPath: zliKnownHosts,
+        confirm: confirmAction,
+      }),
+    },
   );
   // Closing ZLI ends the SSH links only; runtimes on hosts keep running.
   app.once("will-quit", () => machines?.dispose());

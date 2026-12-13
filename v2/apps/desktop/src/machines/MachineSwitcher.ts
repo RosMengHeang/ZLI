@@ -144,10 +144,28 @@ export class MachineSwitcher {
     return source === this.#active && this.#rendererEpoch === this.#epoch;
   }
 
+  listConfigs(): readonly RemoteMachineConfig[] {
+    return this.options.store.list();
+  }
+
   async add(input: RemoteMachineInput): Promise<MachineView> {
     const config = await this.options.store.add(input);
     await this.options.machinesChanged?.(this.options.store.list());
     this.#track(config);
+    this.#emit();
+    return this.view();
+  }
+
+  /** Adds or updates a cloud-backed remote machine while preserving any active connection state when unchanged. */
+  async upsertCloudMachine(config: RemoteMachineConfig): Promise<MachineView> {
+    const saved = await this.options.store.upsert(config);
+    await this.options.machinesChanged?.(this.options.store.list());
+    const previous = this.#remotes.get(saved.machineId);
+    if (previous) {
+      previous.dispose();
+      this.#remotes.delete(saved.machineId);
+    }
+    this.#track(saved);
     this.#emit();
     return this.view();
   }

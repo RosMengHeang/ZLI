@@ -43,6 +43,28 @@ export class ZliSsh {
     await rename(temporary, this.configPath);
   }
 
+  /** Writes a provider-issued OpenSSH certificate next to ZLI's key so OpenSSH presents it automatically. */
+  async writeCertificate(certificate: string): Promise<void> {
+    await mkdir(this.dir, { recursive: true, mode: 0o700 });
+    const certPath = `${this.keyPath}-cert.pub`;
+    const temporary = `${certPath}.tmp`;
+    await writeFile(temporary, `${certificate.trim()}\n`, { encoding: "utf8", mode: 0o600 });
+    await rename(temporary, certPath);
+  }
+
+  /** Appends a provider-supplied known_hosts line (such as a @cert-authority line) to ZLI's own known_hosts file. */
+  async addKnownHostsLine(knownHostsPath: string, line: string): Promise<void> {
+    const clean = line.replace(/[\r\n]+/gu, " ").trim();
+    if (!clean) return;
+    await mkdir(this.dir, { recursive: true, mode: 0o700 });
+    const current = existsSync(knownHostsPath) ? await readFile(knownHostsPath, "utf8") : "";
+    const lines = current.split(/\r?\n/u).filter(Boolean);
+    if (lines.includes(clean)) return;
+    const temporary = `${knownHostsPath}.tmp`;
+    await writeFile(temporary, `${[...lines, clean].join("\n")}\n`, { encoding: "utf8", mode: 0o600 });
+    await rename(temporary, knownHostsPath);
+  }
+
   /** ZLI's public key, made the first time it is needed. No passphrase: ZLI has no terminal to ask for one. */
   async publicKey(): Promise<string> {
     if (!existsSync(this.keyPath)) {

@@ -83,6 +83,7 @@ export class RemoteMachine {
       label: this.config.label,
       host: this.config.host,
       ...(this.config.direct ? { address: formatSshAddress(this.config.direct) } : {}),
+      ...(this.config.cloud ? { cloud: this.config.cloud } : {}),
       link: this.#state.link,
       runtime: this.#state.runtime,
       ...(this.#state.problem ? { problem: this.#state.problem } : {}),
