@@ -76,7 +76,7 @@ jobs:
             if [ "$HAS_MAC_LABEL" = true ]; then mac=true; fi
             # Dependencies, patches, packaging config, and this workflow change what the macOS app is made of.
             mac_inputs="$(printf '%s\n' "$relevant" \
-              | grep -E '^(v2/pnpm-lock\.yaml|v2/package\.json|package\.json|v2/patches/|v2/apps/desktop/(package\.json|electron-builder|build/|scripts/)|\.github/workflows/v2-desktop\.yml)' \
+              | grep -E '^(v2/pnpm-lock\.yaml|v2/package\.json|package\.json|v2/patches/|v2/scripts/host/|v2/apps/desktop/(package\.json|electron-builder|build/|scripts/)|\.github/workflows/v2-desktop\.yml)' \
               || true)"
             if [ -n "$mac_inputs" ]; then mac=true; fi
           fi
@@ -222,7 +222,7 @@ jobs:
   # instead of waiting on slower OS builds.
   build-linux:
     name: build (ubuntu-24.04)
-    needs: changes
+    needs: [changes, host-addon]
     if: needs.changes.outputs.run == 'true' && needs.changes.outputs.build == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -265,10 +265,18 @@ jobs:
       - name: Name the add-on folders by architecture
         shell: bash
         run: |
+          set -euo pipefail
           for arch in x64 arm64; do
             mv "apps/desktop/host-native/host-addon-linux-$arch" "apps/desktop/host-native/linux-$arch"
           done
       - run: pnpm run build
+      - name: Verify Linux host add-ons are bundled
+        shell: bash
+        run: |
+          set -euo pipefail
+          for arch in x64 arm64; do
+            test -s "apps/desktop/dist/host/linux-$arch/pty.node"
+          done
       - name: Build the unpacked app from the build above
         if: env.RELEASE_VERSION == ''
         run: pnpm run desktop:dir:prebuilt
@@ -370,7 +378,7 @@ jobs:
 
   build-windows:
     name: build (windows-latest)
-    needs: changes
+    needs: [changes, host-addon]
     if: needs.changes.outputs.run == 'true' && needs.changes.outputs.build == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
@@ -410,7 +418,26 @@ jobs:
         if: env.RELEASE_VERSION != ''
         shell: bash
         run: node scripts/release-version.mjs apply "$RELEASE_VERSION"
+      - name: Add the Linux host add-ons
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: host-addon-linux-*
+          path: v2/apps/desktop/host-native
+      - name: Name the add-on folders by architecture
+        shell: bash
+        run: |
+          set -euo pipefail
+          for arch in x64 arm64; do
+            mv "apps/desktop/host-native/host-addon-linux-$arch" "apps/desktop/host-native/linux-$arch"
+          done
       - run: pnpm run build
+      - name: Verify Linux host add-ons are bundled
+        shell: bash
+        run: |
+          set -euo pipefail
+          for arch in x64 arm64; do
+            test -s "apps/desktop/dist/host/linux-$arch/pty.node"
+          done
       - name: Build the unpacked app from the build above
         if: env.RELEASE_VERSION == ''
         run: pnpm run desktop:dir:prebuilt
@@ -505,7 +532,7 @@ jobs:
   # ci:mac label or when the macOS build inputs change. The release gate always does.
   build-macos:
     name: build (macos-latest)
-    needs: changes
+    needs: [changes, host-addon]
     if: needs.changes.outputs.run == 'true' && needs.changes.outputs.build == 'true' && needs.changes.outputs.mac == 'true'
     runs-on: macos-latest
     timeout-minutes: 30
@@ -552,7 +579,26 @@ jobs:
       - name: Set the release version for this build
         if: env.RELEASE_VERSION != ''
         run: node scripts/release-version.mjs apply "$RELEASE_VERSION"
+      - name: Add the Linux host add-ons
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: host-addon-linux-*
+          path: v2/apps/desktop/host-native
+      - name: Name the add-on folders by architecture
+        shell: bash
+        run: |
+          set -euo pipefail
+          for arch in x64 arm64; do
+            mv "apps/desktop/host-native/host-addon-linux-$arch" "apps/desktop/host-native/linux-$arch"
+          done
       - run: pnpm run build
+      - name: Verify Linux host add-ons are bundled
+        shell: bash
+        run: |
+          set -euo pipefail
+          for arch in x64 arm64; do
+            test -s "apps/desktop/dist/host/linux-$arch/pty.node"
+          done
       - name: Build the unpacked app from the build above
         if: env.RELEASE_VERSION == ''
         run: pnpm run desktop:dir:prebuilt
