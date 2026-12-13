@@ -29,6 +29,7 @@ import {
   TerminalId,
   withoutPrivateEnv,
 } from "@zli-v2/contracts";
+import { fromBase64Url, toBase64Url } from "@zli-v2/remote-protocol";
 import {
   app,
   BrowserWindow,
@@ -74,7 +75,6 @@ import { CloudMachineManager } from "./machines/cloud/CloudMachineManager.js";
 import { CloudSecretStore } from "./machines/cloud/CloudSecretStore.js";
 import { InstaboxProvider } from "./machines/cloud/InstaboxProvider.js";
 import { HostKeyTrust } from "./machines/hostKeys.js";
-import { fromBase64Url, toBase64Url } from "@zli-v2/remote-protocol";
 import { MachineStore } from "./machines/MachineStore.js";
 import { MachineSwitcher } from "./machines/MachineSwitcher.js";
 import { installMachineIpcGuard, registerMachineIpc } from "./machines/machineIpc.js";
@@ -83,9 +83,8 @@ import { PeerHostManager } from "./machines/peer/PeerHostManager.js";
 import { PeerMachine } from "./machines/peer/PeerMachine.js";
 import { PeerSecretStore } from "./machines/peer/PeerSecretStore.js";
 import { RemoteMachine } from "./machines/RemoteMachine.js";
-import type { SecretCodec } from "./remote/MobileAccessStore.js";
-import { discoverSshConfigHosts } from "./machines/sshConfigDiscovery.js";
 import { knownHostsOption } from "./machines/sshCommand.js";
+import { discoverSshConfigHosts } from "./machines/sshConfigDiscovery.js";
 import { spawnSystemSsh } from "./machines/sshProcess.js";
 import { authorizeWithPassword, ZliSsh } from "./machines/zliSsh.js";
 import type { MobileDevHost, MobileDevTestOp } from "./mobile/dev/host.js";
@@ -104,6 +103,7 @@ import type { AgentNotifier } from "./notifications/AgentNotifier.js";
 import { registerAgentNotifications } from "./notifications/electronNotifications.js";
 import { detectApps, launchApp, nodeEnvironment, type ResolvedApp } from "./openIn/OpenInApps.js";
 import { registerMobileAccess } from "./remote/electronMobileAccess.js";
+import type { SecretCodec } from "./remote/MobileAccessStore.js";
 import { ensureDesktopDaemon, shutdownDesktopDaemon } from "./runtime/DesktopDaemon.js";
 import { EnvironmentProcess } from "./runtime/EnvironmentProcess.js";
 import { ensureScratchFolder } from "./scratch/ScratchFolder.js";
@@ -116,12 +116,12 @@ import {
 import { presenceSettings, registerPresenceIpc } from "./security/presenceSettings.js";
 import {
   handOffKey,
+  type KeychainCodec,
   removeHandoffs,
   SECRETS_KEY_FILE_ENV,
   SECRETS_KEYCHAIN_SLOW_ENV,
   SECRETS_NO_KEYCHAIN_ENV,
   type SealingResult,
-  type KeychainCodec,
   secretsKey,
 } from "./security/secretsKey.js";
 import { windowsHello } from "./security/windowsHello.js";
@@ -916,6 +916,7 @@ function registerMachines(dataDir: string, keychain: KeychainCodec): void {
     confirm: confirmAction,
   });
   peerHost = new PeerHostManager({
+    ...(process.env.ZLI_TEST_PROVIDER === "mock" ? { bindHost: "127.0.0.1", hosts: () => ["127.0.0.1"] } : {}),
     settingsPath: join(dataDir, "peer-host.json"),
     codec: peerCodec,
     upstream: () =>
