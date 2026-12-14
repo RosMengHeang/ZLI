@@ -59,7 +59,7 @@ import { discoverProviders } from "../welcome/welcomeClient.js";
 import { AgentModelPicker } from "./AgentModelPicker.js";
 import { AgentUnavailableNotice } from "./AgentUnavailableNotice.js";
 import { type AgentHandoff, AgentHandoffRow, isAgentHandoffMessage, parseAgentHandoff } from "./agentHandoff.js";
-import { accountChoices, accountPlan, otherAgents } from "./agentModels.js";
+import { accountChoices, accountPlan, otherAgents, ownLogin } from "./agentModels.js";
 import { splitAttachedContext } from "./attachedContext.js";
 import { fileName, splitAttachedFiles } from "./attachedFiles.js";
 import type { BestOfAgentOption } from "./BestOfPopover.js";
@@ -992,6 +992,13 @@ export function ChatView({
     [canSwitchAgent, pickable, projection.providers, thread.provider, thread.accountId, accounts, readings, off],
   );
   const agentName = providerDisplayName(thread.provider, projection.providers);
+  const login = ownLogin(
+    accounts,
+    readings,
+    thread.provider,
+    thread.accountId,
+    discovery?.status === "found" ? discovery.login?.email : undefined,
+  );
   const accountStatus = chatAgentStatus(discovery, thread.accountId);
   // Shown on the composer, which keeps sending off until the agent can run again.
   const unavailable = agentUsable(accountStatus) ? undefined : (
@@ -2555,7 +2562,8 @@ export function ChatView({
                 onModelChange={modelLocked && switchable ? (next) => switchAgent(thread.provider, next) : setModel}
                 carriesOver={switchable && !fresh}
                 agentName={agentName}
-                agentPlan={discovery?.status === "found" ? accountPlan(discovery.login) : undefined}
+                agentPlan={login?.plan ?? (discovery?.status === "found" ? accountPlan(discovery.login) : undefined)}
+                agentAccount={login}
                 onPickerOpen={refreshAgents}
                 otherAgents={others}
                 agentSwitchBlocked={agentSwitchBlocked}

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { EnvironmentId, ProjectId, type RuntimeProjection, WorktreeId } from "@zli-v2/contracts";
+import { type Account, EnvironmentId, ProjectId, type RuntimeProjection, WorktreeId } from "@zli-v2/contracts";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -96,6 +96,7 @@ type MountOptions = {
 
   onOpenUsage?: (section?: string) => void;
   scratchProjectId?: string;
+  accounts?: readonly Account[];
 };
 
 async function mount(current: RuntimeProjection | undefined, options: MountOptions = {}) {
@@ -110,6 +111,7 @@ async function mount(current: RuntimeProjection | undefined, options: MountOptio
           sidebarStyle={options.sidebarStyle ?? "tree"}
           projection={current}
           sessions={options.sessions ?? []}
+          accounts={options.accounts}
           draftSessions={options.draftSessions}
           activeSessionId={options.activeSessionId}
           backgroundSessionIds={new Set()}
@@ -847,6 +849,16 @@ describe("Sidebar projects", () => {
     expect(items).not.toContain("Stop agent");
     await act(async () => button(document.body, "Delete agent").click());
     expect(onDeleteSession).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "session-1" }));
+  });
+
+  it("keeps the account a chat runs under out of its name", async () => {
+    const session = { ...agent(featureId), thread: { accountId: "work" } } as unknown as AgentSession;
+    const { container } = await mount(
+      projection([{ worktreeId: featureId, projectId, path: "/work/repo-feat", branch: "feat", status: "ready" }]),
+      { sessions: [session], accounts: [{ id: "work", provider: "claude", label: "Work" } as unknown as Account] },
+    );
+    expect(container.querySelector(".session-name")).toBeNull();
+    expect(container.querySelector(".session-row")?.getAttribute("aria-label")).not.toMatch(/^Work, /u);
   });
 
   it("shows an agent's name and renames it from the ... menu", async () => {

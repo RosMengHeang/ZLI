@@ -1021,10 +1021,8 @@ export const Sidebar = memo(function Sidebar({
     const active = session.sessionId === activeSessionId;
     const background = backgroundSessionIds.has(session.sessionId);
     const agentName = sessionAgentName(session);
-    // A chat with no name of its own goes by the login it runs under, when that is a saved account.
-    const shownName = agentName ?? account;
     const runName = runIndex === undefined ? title : `Run ${runIndex}`;
-    const name = shownName ? `${shownName}, ${runName}` : runName;
+    const name = agentName ? `${agentName}, ${runName}` : runName;
     // The project's own folder needs no branch; a chat in a worktree of its own names it on its second line,
     // except in the folder view, which keeps to chats.
     const branchLine =
@@ -1111,7 +1109,7 @@ export const Sidebar = memo(function Sidebar({
                     <Icon name="pin" size={11} className="session-pin" aria-label="Pinned" />
                   ) : null}
                   {/* One line keeps the agent's own name, before the title, as the second line would. */}
-                  {!twoLine && shownName ? <span className="session-name">{shownName}</span> : null}
+                  {!twoLine && agentName ? <span className="session-name">{agentName}</span> : null}
                   <span className="session-title">{title}</span>
                   {guests.length > 0 ? (
                     <span
@@ -1137,7 +1135,7 @@ export const Sidebar = memo(function Sidebar({
               // The second line says one thing: what the chat is doing or asks, why it failed, what it last
               // said, or else where it works.
               <span className="session-sub">
-                {shownName ? <span className="session-name">{shownName}</span> : null}
+                {agentName ? <span className="session-name">{agentName}</span> : null}
                 {found ? (
                   <span className="session-state is-said session-found">
                     {found.snippet.slice(0, found.start)}
@@ -1469,9 +1467,7 @@ export const Sidebar = memo(function Sidebar({
     const project = projectOf(session);
     const owner = buddyOf(session);
     const title = sessionTitle(session, projection?.messages, projection?.providers);
-    const agentName = owner
-      ? owner.buddy.name
-      : (sessionAgentName(session) ?? accountLabel(accounts, sessionAccountId(session)));
+    const agentName = owner ? owner.buddy.name : sessionAgentName(session);
     const active = session.sessionId === activeSessionId;
     const isUnread = unread.has(session.sessionId);
     const subAgents = subAgentsOf.get(session.sessionId) ?? [];
