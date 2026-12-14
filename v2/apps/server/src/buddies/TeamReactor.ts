@@ -7,6 +7,7 @@ import {
   isBusyTask,
   isOpenTask,
   isTeam,
+  isWorktreeSetupBlocking,
   MAX_OPEN_JOBS,
   type RuntimeCommand,
   type RuntimeEventEnvelope,
@@ -282,7 +283,8 @@ export class TeamReactor {
       await this.needs(goal, "The team branch could not be made");
       return;
     }
-    if (worktree.status !== "ready") return;
+    const setup = state.worktreeSetups?.find((entry) => entry.worktreeId === worktree.worktreeId);
+    if (worktree.status !== "ready" || isWorktreeSetupBlocking(setup)) return;
     const tasks = state.tasks ?? [];
     const taskOf = (taskId: string | undefined) => tasks.find((entry) => entry.taskId === taskId);
 

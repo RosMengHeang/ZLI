@@ -94,6 +94,7 @@ export type ProjectConfigResult = z.infer<typeof ProjectConfigResult>;
  * - copying: copying the listed files from the main checkout
  * - waiting: the setup commands need the person's approval before they run
  * - running: a setup command runs in a terminal, `commandIndex` says which
+ * - interrupted: ZLI closed before setup finished; kept paused until the person resumes or continues anyway
  * - succeeded, failed, skipped: finished; failed carries the command index and exit code
  * - invalid: zli.json could not be read, so nothing was copied or run
  */
@@ -101,6 +102,7 @@ export const WorktreeSetupStatus = z.enum([
   "copying",
   "waiting",
   "running",
+  "interrupted",
   "succeeded",
   "failed",
   "skipped",
@@ -116,12 +118,35 @@ export const WorktreeSetupProjection = z.object({
   commandsHash: z.string(),
   copied: z.array(z.string()),
   skipped: z.array(z.object({ entry: z.string(), reason: z.string() })),
+  /** True once `worktree.copy` finished for this worktree, so retries do not re-copy files. */
+  copyDone: z.boolean().optional(),
+  /** Number of leading entries in `commands` that already exited with code 0. */
+  completedCommands: z.number().int().nonnegative().optional(),
+  /** Command hash the person approved for this worktree (for example with Run once). */
+  approvedHash: z.string().min(1).optional(),
+  /** True when the person explicitly chose Continue anyway after setup failed or was interrupted. */
+  continued: z.boolean().optional(),
   commandIndex: z.number().int().nonnegative().optional(),
   terminalId: TerminalId.optional(),
   exitCode: z.number().int().optional(),
   errorMessage: z.string().min(1).optional(),
 });
 export type WorktreeSetupProjection = z.infer<typeof WorktreeSetupProjection>;
+
+/** True while setup holds queued agents for this worktree. */
+export function isWorktreeSetupBlocking(
+  setup: Pick<WorktreeSetupProjection, "status" | "continued"> | undefined,
+): boolean {
+  if (!setup) return false;
+  if (setup.status === "copying" || setup.status === "waiting" || setup.status === "running") return true;
+  if ((setup.status === "failed" || setup.status === "interrupted") && !setup.continued) return true;
+  return false;
+}
+
+/** True when a failed or interrupted setup can be retried or resumed from its saved step. */
+export function canRecoverWorktreeSetup(setup: Pick<WorktreeSetupProjection, "status"> | undefined): boolean {
+  return setup?.status === "failed" || setup?.status === "interrupted";
+}
 
 /** The person allowed this exact list of setup commands to run in every new worktree of the project. */
 export const SetupTrustProjection = z.object({

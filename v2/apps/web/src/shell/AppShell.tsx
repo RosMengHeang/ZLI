@@ -12,6 +12,7 @@ import {
   primaryBuddy,
   type RuntimeProjection,
   type SetupDecision,
+  isWorktreeSetupBlocking,
   threadOccupiesWorktree,
   WorktreeId,
   type WorktreeProjection,
@@ -138,7 +139,7 @@ import { onSettingsRequest } from "../settings/openSettings.js";
 import type { SettingsSection } from "../settings/SettingsDialog.js";
 import { useAgentReach } from "../setup/agentReach.js";
 import { AGENTS_NOT_TRUSTED, useAgentTrust } from "../setup/agentTrust.js";
-import { nextSetupApproval, setupDeferKey } from "../setup/setup.js";
+import { nextSetupApproval, setupDeferKey, worktreeSetup } from "../setup/setup.js";
 import { chatPullRequest } from "../sidebar/chatPullRequest.js";
 import { chatAfterDelete } from "../sidebar/nextChat.js";
 import { isBuddySession, type ProjectAgentActions, Sidebar, type WorktreeAction } from "../sidebar/Sidebar.js";
@@ -319,6 +320,7 @@ function WorkspaceApp() {
   const [quickOpen, setQuickOpen] = useState(false);
   /** Setup approvals the person closed without answering; they stay reachable from the sidebar. */
   const [deferredSetups, setDeferredSetups] = useState<string[]>([]);
+  const setupBusyRef = useRef<Set<string>>(new Set());
   const [promptManager, setPromptManager] = useState<ManagerRequest>();
   const [restartConfirm, setRestartConfirm] = useState(false);
   const setupApprovalRef = useRef<WorktreeSetupProjection>(undefined);
@@ -1042,6 +1044,7 @@ function WorkspaceApp() {
         continue;
       }
       if (worktree.status !== "ready") continue;
+      if (isWorktreeSetupBlocking(worktreeSetup(projection, worktree.worktreeId))) continue;
       const provider = launch.provider;
       if (!isSelectableProvider(provider)) {
         fail("This agent is not supported.");
@@ -1408,7 +1411,9 @@ function WorkspaceApp() {
   const hasProjection = projection !== undefined;
   useEffect(() => {
     if (!hasProjection) return;
-    const problems = (worktreeSetups ?? []).filter((setup) => setup.status === "invalid" || setup.status === "failed");
+    const problems = (worktreeSetups ?? []).filter(
+      (setup) => setup.status === "invalid" || (setup.status === "failed" && !setup.continued),
+    );
     const key = (setup: WorktreeSetupProjection) => `${setup.worktreeId}:${setup.status}:${setup.errorMessage ?? ""}`;
     if (!announcedSetups.current) {
       announcedSetups.current = new Set(problems.map(key));
@@ -2969,6 +2974,42 @@ function WorkspaceApp() {
     setDrawerAutoStart(false);
     updateWorkbench((state) => ({ ...state, drawerOpen: true }));
   };
+  const retrySetup = async (worktreeId: string) => {
+    if (setupBusyRef.current.has(worktreeId)) return;
+    setupBusyRef.current.add(worktreeId);
+    try {
+      const response = await dispatch({
+        protocolVersion: 1,
+        commandId: makeCommandId(),
+        command: { type: "worktree.setup.retry", worktreeId },
+      });
+      if (response?.accepted === false) {
+        showError(response.error.message);
+      }
+    } catch (cause) {
+      showError(cause instanceof Error ? cause.message : "Could not retry setup.");
+    } finally {
+      setupBusyRef.current.delete(worktreeId);
+    }
+  };
+  const continueSetup = async (worktreeId: string) => {
+    if (setupBusyRef.current.has(worktreeId)) return;
+    setupBusyRef.current.add(worktreeId);
+    try {
+      const response = await dispatch({
+        protocolVersion: 1,
+        commandId: makeCommandId(),
+        command: { type: "worktree.setup.continue", worktreeId },
+      });
+      if (response?.accepted === false) {
+        showError(response.error.message);
+      }
+    } catch (cause) {
+      showError(cause instanceof Error ? cause.message : "Could not continue without setup.");
+    } finally {
+      setupBusyRef.current.delete(worktreeId);
+    }
+  };
   const trustAgents = async (projectId: string): Promise<string | undefined> => {
     try {
       const response = await dispatch({
@@ -3452,6 +3493,8 @@ function WorkspaceApp() {
               onWorktreeAction={(worktree, action) => void worktreeAction(worktree, action)}
               onReviewSetup={(worktree) => reviewSetup(worktree.worktreeId)}
               onShowSetupOutput={(worktree) => showSetupOutput(worktree.worktreeId)}
+              onRetrySetup={(worktree) => void retrySetup(worktree.worktreeId)}
+              onContinueSetup={(worktree) => void continueSetup(worktree.worktreeId)}
               onOpenSettings={openSettings}
               onOpenUsage={openUsage}
               updateCard={
@@ -3626,6 +3669,8 @@ function WorkspaceApp() {
                               onDismissPending={() => closeTileNow(session)}
                               onReviewSetup={() => reviewSetup(session.worktreeId)}
                               onShowSetupOutput={() => showSetupOutput(session.worktreeId)}
+                              onRetrySetup={() => void retrySetup(session.worktreeId)}
+                              onContinueSetup={() => void continueSetup(session.worktreeId)}
                               onSwitchAgent={
                                 newChatTarget(session)
                                   ? (provider, model, accountId) => switchChatAgent(session, provider, model, accountId)

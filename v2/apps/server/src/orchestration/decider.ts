@@ -9,6 +9,7 @@ import {
   HuddleCommand,
   type HuddleEvent,
   isBuddyCommand,
+  isWorktreeSetupBlocking,
   isZliCard,
   type PermissionMode,
   ProjectId,
@@ -49,6 +50,7 @@ export type DomainErrorCode =
   | "a2a_cross_project"
   | "a2a_invalid_target"
   | "setup_not_waiting"
+  | "setup_not_recoverable"
   | "huddle_exists"
   | "huddle_missing"
   | "huddle_closed"
@@ -166,6 +168,7 @@ export type DomainDecision = Extract<
       | "devserver.stopped"
       | "worktree.setup.changed"
       | "worktree.setup.responded"
+      | "worktree.setup.retry.requested"
       | "project.setup.trusted"
       | HuddleEvent["type"]
       | BuddyEvent["type"];
@@ -302,6 +305,11 @@ export function decide(projection: RuntimeProjection, command: RuntimeCommand): 
     }
     case "worktree.status":
       assertWorktree(projection, command.worktreeId);
+      if (
+        command.status === "ready" &&
+        isWorktreeSetupBlocking(projection.worktreeSetups?.find((setup) => setup.worktreeId === command.worktreeId))
+      )
+        return [];
       return [
         {
           type: "worktree.status.changed",
@@ -850,9 +858,16 @@ export function decide(projection: RuntimeProjection, command: RuntimeCommand): 
       return [{ type: "devserver.stopped", terminalId: command.terminalId, port: command.port }];
     case "worktree.setup":
       assertWorktree(projection, command.setup.worktreeId);
-      return [{ type: "worktree.setup.changed", setup: command.setup }];
+      return [
+        { type: "worktree.setup.changed", setup: command.setup },
+        ...(isWorktreeSetupBlocking(command.setup) ? [] : releaseSetup(projection, command.setup.worktreeId)),
+      ];
     case "worktree.setup.respond":
       return decideSetupResponse(projection, command);
+    case "worktree.setup.retry":
+      return decideSetupRetry(projection, command);
+    case "worktree.setup.continue":
+      return decideSetupContinue(projection, command);
     default:
       if (isHuddleCommand(command)) return decideHuddle(projection, command);
       if (isBuddyCommand(command)) return decideBuddy(projection, command);
@@ -866,6 +881,13 @@ const HUDDLE_COMMAND_TYPES: ReadonlySet<string> = new Set(
 
 function isHuddleCommand(command: RuntimeCommand): command is HuddleCommand {
   return HUDDLE_COMMAND_TYPES.has(command.type);
+}
+
+function releaseSetup(projection: RuntimeProjection, worktreeId: string): DomainDecision[] {
+  const worktree = projection.worktrees.find((entry) => entry.worktreeId === worktreeId);
+  return worktree?.status === "bootstrapping"
+    ? [{ type: "worktree.status.changed", worktreeId: worktree.worktreeId, status: "ready" }]
+    : [];
 }
 
 function decideSetupResponse(
@@ -890,6 +912,49 @@ function decideSetupResponse(
     ...(command.decision === "always"
       ? [{ type: "project.setup.trusted" as const, projectId: setup.projectId, commandsHash: command.commandsHash }]
       : []),
+    ...(command.decision === "skip" ? releaseSetup(projection, command.worktreeId) : []),
+  ];
+}
+
+function decideSetupRetry(
+  projection: RuntimeProjection,
+  command: Extract<RuntimeCommand, { type: "worktree.setup.retry" }>,
+): DomainDecision[] {
+  assertWorktree(projection, command.worktreeId);
+  const setup = projection.worktreeSetups?.find((entry) => entry.worktreeId === command.worktreeId);
+  if (!setup) {
+    throw new DomainError("setup_not_recoverable", "This worktree has no setup to retry.");
+  }
+  // Duplicate clicks while setup is already running or waiting for approval are safe no-ops.
+  if (setup.status === "copying" || setup.status === "running" || setup.status === "waiting") {
+    return [];
+  }
+  if (setup.status !== "failed" && setup.status !== "interrupted") {
+    throw new DomainError("setup_not_recoverable", "This worktree's setup cannot be retried.");
+  }
+  const { continued: _continued, exitCode: _exitCode, errorMessage: _error, terminalId: _terminal, ...base } = setup;
+  const nextSetup = setup.copyDone
+    ? { ...base, status: "running" as const, commandIndex: setup.completedCommands ?? setup.commandIndex ?? 0 }
+    : { ...base, status: "copying" as const, commandIndex: undefined };
+  return [
+    { type: "worktree.setup.changed", setup: nextSetup },
+    { type: "worktree.setup.retry.requested", worktreeId: command.worktreeId },
+  ];
+}
+
+function decideSetupContinue(
+  projection: RuntimeProjection,
+  command: Extract<RuntimeCommand, { type: "worktree.setup.continue" }>,
+): DomainDecision[] {
+  assertWorktree(projection, command.worktreeId);
+  const setup = projection.worktreeSetups?.find((entry) => entry.worktreeId === command.worktreeId);
+  if (!setup || (setup.status !== "failed" && setup.status !== "interrupted")) {
+    throw new DomainError("setup_not_recoverable", "This worktree is not paused on a setup error.");
+  }
+  if (setup.continued) return [];
+  return [
+    { type: "worktree.setup.changed", setup: { ...setup, continued: true } },
+    ...releaseSetup(projection, command.worktreeId),
   ];
 }
 
