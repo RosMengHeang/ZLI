@@ -4,6 +4,8 @@ import { type GitProcess, GitProcessError } from "../git/GitProcess.js";
 
 /** Used for a commit only when the repository has no name or email set, so the merge can still go through. */
 const FALLBACK_IDENTITY = ["-c", "user.name=ZLI", "-c", "user.email=zli@localhost"] as const;
+/** Tries of a command that writes the index while another git process holds index.lock. */
+const LOCK_ATTEMPTS = 6;
 
 export type MergeOutcome =
   | { kind: "merged" }
@@ -15,7 +17,11 @@ export type MergeOutcome =
  * into the team branch, and measure the result against the base.
  */
 export class TeamGit {
-  constructor(private readonly git: GitProcess) {}
+  constructor(
+    private readonly git: GitProcess,
+    /** Wait before retrying a held index.lock; the nth retry waits n times this. */
+    private readonly options: { lockRetryMs: number } = { lockRetryMs: 250 },
+  ) {}
 
   async checkpoint(cwd: string, branch: string, message: string): Promise<string> {
     const current = (await this.git.run(["branch", "--show-current"], { cwd })).stdout.trim();
@@ -28,7 +34,7 @@ export class TeamGit {
   async commitLeftovers(cwd: string, message: string): Promise<void> {
     const status = await this.git.run(["status", "--porcelain"], { cwd });
     if (!status.stdout.trim()) return;
-    await this.git.run(["add", "-A"], { cwd });
+    await this.runWhenUnlocked(["add", "-A"], cwd);
     await this.withIdentity(["commit", "--no-verify", "-m", message], cwd);
   }
 
@@ -82,10 +88,28 @@ export class TeamGit {
 
   private async withIdentity(args: readonly string[], cwd: string): Promise<void> {
     try {
-      await this.git.run(args, { cwd });
+      await this.runWhenUnlocked(args, cwd);
     } catch (error) {
       if (!(error instanceof GitProcessError) || !/user\.(name|email)|identity/iu.test(error.stderr)) throw error;
-      await this.git.run([...FALLBACK_IDENTITY, ...args], { cwd });
+      await this.runWhenUnlocked([...FALLBACK_IDENTITY, ...args], cwd);
+    }
+  }
+
+  /**
+   * Runs a command that writes the index. ZLI reads each worktree's status in the background, and git status
+   * holds index.lock while it refreshes, so a write that lands at that moment fails at once. It is tried again
+   * a few times, for about four seconds in all, before the failure is reported.
+   */
+  private async runWhenUnlocked(args: readonly string[], cwd: string): Promise<void> {
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        await this.git.run(args, { cwd });
+        return;
+      } catch (error) {
+        const locked = error instanceof GitProcessError && /index\.lock'?: File exists/iu.test(error.stderr);
+        if (!locked || attempt >= LOCK_ATTEMPTS) throw error;
+        await new Promise((resolve) => setTimeout(resolve, this.options.lockRetryMs * attempt));
+      }
     }
   }
 }
