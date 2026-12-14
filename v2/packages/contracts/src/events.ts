@@ -255,6 +255,7 @@ export const RuntimeEvent = z.discriminatedUnion("type", [
     commandsHash: z.string().min(1),
     decision: SetupDecision,
   }),
+  z.object({ type: z.literal("worktree.setup.retry.requested"), worktreeId: WorktreeId }),
   z.object({ type: z.literal("project.setup.trusted"), projectId: ProjectId, commandsHash: z.string().min(1) }),
   ...HuddleEvent.options,
   ...BuddyEvent.options,

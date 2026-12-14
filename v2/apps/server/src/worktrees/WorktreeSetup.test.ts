@@ -232,6 +232,33 @@ describe("worktree setup", () => {
     expect(terminals.started).toEqual([]);
   });
 
+  it.each(["waiting", "running"])("leaves %s setup recoverable when the runtime stops", async (status) => {
+    const fixture = await setupFixture({ version: 1, worktree: { setup: ["make"] } });
+    const runner = new WorktreeSetupRunner(fixture.engine, { subscribeExit: () => () => {} });
+    cleanups.push(() => runner.stop());
+    const run = runner.run({ ...fixture, signal: new AbortController().signal });
+    await until(async () => (await setupOf(fixture.engine, fixture.worktreeId))?.status === "waiting");
+    if (status === "running") {
+      await fixture.engine.dispatchPromise(
+        command({
+          type: "worktree.setup.respond",
+          worktreeId: fixture.worktreeId,
+          commandsHash: setupCommandsHash(["make"]),
+          decision: "run-once",
+        }),
+      );
+      await until(async () => (await fixture.engine.projection()).terminals.length === 1);
+    }
+    runner.stop();
+    await expect(run).resolves.toBeUndefined();
+    expect((await setupOf(fixture.engine, fixture.worktreeId))?.status).toBe(status);
+    const next = startRunner(fixture.engine, fakeTerminals(fixture.engine));
+    await next.reconcile();
+    expect((await setupOf(fixture.engine, fixture.worktreeId))?.status).toBe(
+      status === "running" ? "interrupted" : "waiting",
+    );
+  });
+
   it("gives up waiting when the worktree is cancelled", async () => {
     const fixture = await setupFixture({ version: 1, worktree: { setup: ["make"] } });
     const runner = startRunner(fixture.engine, fakeTerminals(fixture.engine));
@@ -266,11 +293,93 @@ describe("worktree setup", () => {
     expect(late.status).toBe("rejected");
   });
 
-  it("marks setup left running by a previous run as failed and releases the worktree", async () => {
-    const fixture = await setupFixture({ version: 1, worktree: { setup: ["make"] } });
+  it("retries from the failed step without rerunning commands that already succeeded", async () => {
+    const fixture = await setupFixture({
+      version: 1,
+      worktree: { copy: [".env"], setup: ["step1", "step2", "step3"] },
+    });
+    await writeFile(join(fixture.repoPath, ".env"), "KEY=1\n", "utf8");
+    const exitCodes: Record<string, number> = { step2: 3 };
+    const terminals = fakeTerminals(fixture.engine, exitCodes);
+    const runner = startRunner(fixture.engine, terminals);
+
+    const run = runner.run({ ...fixture, signal: new AbortController().signal });
+    await until(async () => (await setupOf(fixture.engine, fixture.worktreeId))?.status === "waiting");
+    const waiting = await setupOf(fixture.engine, fixture.worktreeId);
+    await fixture.engine.dispatchPromise(
+      command({
+        type: "worktree.setup.respond",
+        worktreeId: fixture.worktreeId,
+        commandsHash: waiting?.commandsHash ?? "",
+        decision: "run-once",
+      }),
+    );
+    await run;
+
+    const failed = await setupOf(fixture.engine, fixture.worktreeId);
+    expect(failed).toMatchObject({
+      status: "failed",
+      copyDone: true,
+      completedCommands: 1,
+      commandIndex: 1,
+      exitCode: 3,
+    });
+    expect(terminals.started).toEqual(["step1", "step2"]);
+
+    // Fix step2 and retry: resumes at step2 (index 1) without rerunning step1 or re-asking approval.
+    exitCodes.step2 = 0;
+    const retryReceipt = await fixture.engine.dispatchPromise(
+      command({ type: "worktree.setup.retry", worktreeId: fixture.worktreeId }),
+    );
+    expect(retryReceipt.status).toBe("accepted");
+    // Duplicate retry while already running is a safe no-op and spawns no extra terminal.
+    const duplicate = await fixture.engine.dispatchPromise(
+      command({ type: "worktree.setup.retry", worktreeId: fixture.worktreeId }),
+    );
+    expect(duplicate.status).toBe("accepted");
+
+    await until(async () => (await setupOf(fixture.engine, fixture.worktreeId))?.status === "succeeded");
+    expect(terminals.started).toEqual(["step1", "step2", "step2", "step3"]);
+  });
+
+  it("supports explicit continue anyway and treats duplicate continue as a no-op", async () => {
+    const fixture = await setupFixture({ version: 1, worktree: { setup: ["broken"] } });
+    const terminals = fakeTerminals(fixture.engine, { broken: 2 });
+    const runner = startRunner(fixture.engine, terminals);
+
+    const run = runner.run({ ...fixture, signal: new AbortController().signal });
+    await until(async () => (await setupOf(fixture.engine, fixture.worktreeId))?.status === "waiting");
+    const waiting = await setupOf(fixture.engine, fixture.worktreeId);
+    await fixture.engine.dispatchPromise(
+      command({
+        type: "worktree.setup.respond",
+        worktreeId: fixture.worktreeId,
+        commandsHash: waiting?.commandsHash ?? "",
+        decision: "run-once",
+      }),
+    );
+    await run;
+
+    const firstContinue = await fixture.engine.dispatchPromise(
+      command({ type: "worktree.setup.continue", worktreeId: fixture.worktreeId }),
+    );
+    expect(firstContinue.status).toBe("accepted");
+    const afterFirst = await setupOf(fixture.engine, fixture.worktreeId);
+    expect(afterFirst).toMatchObject({ status: "failed", continued: true });
+
+    const secondContinue = await fixture.engine.dispatchPromise(
+      command({ type: "worktree.setup.continue", worktreeId: fixture.worktreeId }),
+    );
+    expect(secondContinue.status).toBe("accepted");
+    expect(terminals.started).toEqual(["broken"]);
+  });
+
+  it("keeps pending approval waiting across restart, refreshes changed zli.json, and runs on answer", async () => {
+    const fixture = await setupFixture({ version: 1, worktree: { setup: ["make-v2"] } });
     await fixture.engine.dispatchPromise(
       command({ type: "worktree.status", worktreeId: fixture.worktreeId, status: "bootstrapping" }),
     );
+    const staleHash = setupCommandsHash(["make-v1"]);
     await fixture.engine.dispatchPromise(
       command({
         type: "worktree.setup",
@@ -278,20 +387,121 @@ describe("worktree setup", () => {
           worktreeId: fixture.worktreeId,
           projectId: fixture.projectId,
           status: "waiting",
-          commands: ["make"],
-          commandsHash: setupCommandsHash(["make"]),
+          commands: ["make-v1"],
+          commandsHash: staleHash,
           copied: [],
           skipped: [],
+          copyDone: true,
+          completedCommands: 0,
         },
       }),
     );
-    const runner = startRunner(fixture.engine, fakeTerminals(fixture.engine));
+    const terminals = fakeTerminals(fixture.engine);
+    const runner = startRunner(fixture.engine, terminals);
 
     await runner.reconcile();
 
     const projection = await fixture.engine.projection();
-    expect(projection.worktreeSetups?.[0]).toMatchObject({ status: "failed" });
-    expect(projection.worktrees[0]?.status).toBe("ready");
+    const freshHash = setupCommandsHash(["make-v2"]);
+    expect(projection.worktrees[0]?.status).toBe("bootstrapping");
+    expect(projection.worktreeSetups?.[0]).toMatchObject({
+      status: "waiting",
+      commands: ["make-v2"],
+      commandsHash: freshHash,
+    });
+    expect(terminals.started).toEqual([]);
+
+    // Approving the stale hash is rejected.
+    const staleAnswer = await fixture.engine.dispatchPromise(
+      command({
+        type: "worktree.setup.respond",
+        worktreeId: fixture.worktreeId,
+        commandsHash: staleHash,
+        decision: "run-once",
+      }),
+    );
+    expect(staleAnswer.status).toBe("rejected");
+
+    // Approving the refreshed hash runs the command; a duplicate response is rejected.
+    const answer = await fixture.engine.dispatchPromise(
+      command({
+        type: "worktree.setup.respond",
+        worktreeId: fixture.worktreeId,
+        commandsHash: freshHash,
+        decision: "run-once",
+      }),
+    );
+    expect(answer.status).toBe("accepted");
+    const duplicate = await fixture.engine.dispatchPromise(
+      command({
+        type: "worktree.setup.respond",
+        worktreeId: fixture.worktreeId,
+        commandsHash: freshHash,
+        decision: "run-once",
+      }),
+    );
+    expect(duplicate.status).toBe("rejected");
+
+    await until(async () => (await setupOf(fixture.engine, fixture.worktreeId))?.status === "succeeded");
+    expect(terminals.started).toEqual(["make-v2"]);
+  });
+
+  it("marks running setup as interrupted on restart without rerunning, and asks approval again if commands changed", async () => {
+    const fixture = await setupFixture({ version: 1, worktree: { setup: ["step1", "step2-fixed", "step3"] } });
+    await fixture.engine.dispatchPromise(
+      command({ type: "worktree.status", worktreeId: fixture.worktreeId, status: "bootstrapping" }),
+    );
+    const oldCommands = ["step1", "step2", "step3"];
+    const oldHash = setupCommandsHash(oldCommands);
+    await fixture.engine.dispatchPromise(
+      command({
+        type: "worktree.setup",
+        setup: {
+          worktreeId: fixture.worktreeId,
+          projectId: fixture.projectId,
+          status: "running",
+          commands: oldCommands,
+          commandsHash: oldHash,
+          copied: [],
+          skipped: [],
+          copyDone: true,
+          completedCommands: 1,
+          approvedHash: oldHash,
+          commandIndex: 1,
+        },
+      }),
+    );
+    const terminals = fakeTerminals(fixture.engine);
+    const runner = startRunner(fixture.engine, terminals);
+
+    await runner.reconcile();
+
+    const afterRestart = await setupOf(fixture.engine, fixture.worktreeId);
+    expect(afterRestart).toMatchObject({
+      status: "interrupted",
+      completedCommands: 1,
+      commandIndex: 1,
+    });
+    expect(terminals.started).toEqual([]);
+
+    // Resuming sees that zli.json changed, so it asks for approval instead of running unapproved commands.
+    await fixture.engine.dispatchPromise(command({ type: "worktree.setup.retry", worktreeId: fixture.worktreeId }));
+    await until(async () => (await setupOf(fixture.engine, fixture.worktreeId))?.status === "waiting");
+    const waiting = await setupOf(fixture.engine, fixture.worktreeId);
+    expect(waiting?.completedCommands).toBe(1);
+    expect(terminals.started).toEqual([]);
+
+    // After approving the changed commands, ZLI resumes at step2-fixed without rerunning step1.
+    await fixture.engine.dispatchPromise(
+      command({
+        type: "worktree.setup.respond",
+        worktreeId: fixture.worktreeId,
+        commandsHash: waiting?.commandsHash ?? "",
+        decision: "run-once",
+      }),
+    );
+    await until(async () => (await setupOf(fixture.engine, fixture.worktreeId))?.status === "succeeded");
+    expect(terminals.started).toEqual(["step2-fixed", "step3"]);
   });
 
   it("runs commands in a login bash on Unix and cmd.exe on Windows", () => {

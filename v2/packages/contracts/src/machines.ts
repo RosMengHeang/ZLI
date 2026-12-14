@@ -542,6 +542,8 @@ const REMOTE_ALLOWED_COMMANDS: ReadonlySet<string> = new Set([
   "worktree.remove",
   "worktree.archive",
   "worktree.setup.respond",
+  "worktree.setup.retry",
+  "worktree.setup.continue",
   "terminal.create",
   "terminal.write",
   "terminal.resize",

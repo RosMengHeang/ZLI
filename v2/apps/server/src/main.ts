@@ -526,7 +526,14 @@ export async function startRuntime(options: {
     onProvidersChanged: (listener) => providerService.onProvidersChanged(listener),
   });
   // Before the server accepts commands, so a setup started by a new request is never mistaken for a stale one.
-  await worktreeSetup.reconcile();
+  await worktreeSetup.reconcile(async (terminalId) => {
+    const connection = await daemonSupervisor.connect();
+    try {
+      await connection.request({ type: "terminal.stop", terminalId, force: true });
+    } finally {
+      connection.close();
+    }
+  });
   await server.start();
   await terminalReactor.restore();
   await providerReactor.reconcileOrphanedThreads();
@@ -583,6 +590,7 @@ export async function startRuntime(options: {
     userSettingsCleanup,
     token,
     close: async () => {
+      worktreeSetup.stop();
       historyRetention.stop();
       eventCompaction.stop();
       toolHost?.stop();
@@ -622,7 +630,6 @@ export async function startRuntime(options: {
       await skills.removeCopies().catch(() => undefined);
       await agentFiles.removeAll().catch(() => undefined);
       worktreeReactor.stop();
-      worktreeSetup.stop();
       terminalReactor.stop();
       reviewReactor.stop();
       await appsProxy.stop();

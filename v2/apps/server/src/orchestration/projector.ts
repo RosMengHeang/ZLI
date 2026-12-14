@@ -582,6 +582,24 @@ function applyProjectionEvent(projection: RuntimeProjection, envelope: RuntimeEv
         lastSequence: envelope.sequence,
       };
     case "worktree.setup.responded":
+      return {
+        ...projection,
+        worktreeSetups: (projection.worktreeSetups ?? []).map((setup) => {
+          if (setup.worktreeId !== event.worktreeId || setup.status !== "waiting") return setup;
+          if (event.decision === "skip") {
+            const { commandIndex: _index, terminalId: _terminal, exitCode: _code, ...rest } = setup;
+            return { ...rest, status: "skipped" };
+          }
+          return {
+            ...setup,
+            status: "running",
+            approvedHash: event.commandsHash,
+            commandIndex: setup.completedCommands ?? 0,
+          };
+        }),
+        lastSequence: envelope.sequence,
+      };
+    case "worktree.setup.retry.requested":
       return { ...projection, lastSequence: envelope.sequence };
     case "project.setup.trusted":
       return {

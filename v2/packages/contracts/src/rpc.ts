@@ -419,6 +419,10 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
     commandsHash: z.string().min(1).max(200),
     decision: SetupDecision,
   }),
+  /** Retries or resumes a failed or interrupted zli.json setup from its saved step. */
+  z.object({ type: z.literal("worktree.setup.retry"), worktreeId: WorktreeId }),
+  /** Releases queued agents on a worktree whose setup failed or was interrupted without rerunning setup. */
+  z.object({ type: z.literal("worktree.setup.continue"), worktreeId: WorktreeId }),
   /** Reads zli.json from the project folder. Answered by the server; never stored in the event log. */
   z.object({ type: z.literal("project.config"), projectId: ProjectId }),
   /** Reads the branch checked out in the project folder. Answered by the server; never stored in the event log. */

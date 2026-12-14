@@ -6,7 +6,7 @@ import type {
   RuntimeProjection,
   WorktreeProjection,
 } from "@zli-v2/contracts";
-import { threadOccupiesWorktree } from "@zli-v2/contracts";
+import { canRecoverWorktreeSetup, threadOccupiesWorktree } from "@zli-v2/contracts";
 import {
   type CSSProperties,
   type KeyboardEvent,
@@ -56,7 +56,7 @@ import {
 import { groupFinished } from "../sessions/useRunStates.js";
 import { updateAppSettings, useAppSettings } from "../settings/appSettings.js";
 import type { SettingsSection } from "../settings/SettingsDialog.js";
-import { setupBadge, worktreeSetup } from "../setup/setup.js";
+import { setupBadge, setupRetryLabel, worktreeSetup } from "../setup/setup.js";
 import { useShortcut } from "../shell/keybindings.js";
 import { BuddyAvatar } from "../teammates/BuddyAvatar.js";
 import { assignChatBuddies } from "../teammates/chatBuddies.js";
@@ -241,6 +241,8 @@ type Props = {
   onWorktreeAction(worktree: WorktreeProjection, action: WorktreeAction): void;
   onReviewSetup(worktree: WorktreeProjection): void;
   onShowSetupOutput(worktree: WorktreeProjection): void;
+  onRetrySetup?: ((worktree: WorktreeProjection) => void) | undefined;
+  onContinueSetup?: ((worktree: WorktreeProjection) => void) | undefined;
   /** Opens Settings, at `section` when given. */
   onOpenSettings(section?: SettingsSection): void;
   onOpenUsage(): void;
@@ -312,6 +314,8 @@ export const Sidebar = memo(function Sidebar({
   onWorktreeAction,
   onReviewSetup,
   onShowSetupOutput,
+  onRetrySetup,
+  onContinueSetup,
   onOpenSettings,
   onOpenUsage,
   updateCard,
@@ -602,8 +606,13 @@ export const Sidebar = memo(function Sidebar({
     const changed = projection?.reviews?.find((review) => review.worktreeId === worktree.worktreeId)?.files.length;
     const setup = worktreeSetup(projection, worktree.worktreeId);
     const badge = setupBadge(worktree, setup);
-    const setupProblem = badge?.tone === "danger" ? (setup?.errorMessage ?? "Setup failed.") : undefined;
-    const needsApproval = badge?.tone === "attention";
+    const needsApproval = setup?.status === "waiting";
+    const canRetrySetup = canRecoverWorktreeSetup(setup);
+    const setupPaused = canRetrySetup && !setup?.continued;
+    const setupProblem =
+      setup && (setup.status === "invalid" || setupPaused)
+        ? (setup.errorMessage ?? (setup.status === "interrupted" ? "Setup was interrupted." : "Setup failed."))
+        : undefined;
     const dotClass =
       badge?.tone === "attention"
         ? "status-waiting"
@@ -629,6 +638,8 @@ export const Sidebar = memo(function Sidebar({
       badge,
       setupProblem,
       needsApproval,
+      canRetrySetup,
+      setupPaused,
       dotClass,
       statusClass,
       statusText: badge?.label ?? worktreeStatusLabel[worktree.status],
@@ -648,11 +659,23 @@ export const Sidebar = memo(function Sidebar({
         icon: "check",
         run: () => onReviewSetup(worktree),
       });
+    if (info.canRetrySetup && info.setup && onRetrySetup)
+      items.push({
+        label: setupRetryLabel(info.setup),
+        icon: "reload",
+        run: () => onRetrySetup(worktree),
+      });
     if (info.setup?.terminalId)
       items.push({
         label: "Setup output",
         icon: "terminal",
         run: () => onShowSetupOutput(worktree),
+      });
+    if (info.setupPaused && onContinueSetup)
+      items.push({
+        label: "Continue anyway",
+        icon: "play",
+        run: () => onContinueSetup(worktree),
       });
     if (worktree.status === "failed")
       items.push({
@@ -715,9 +738,19 @@ export const Sidebar = memo(function Sidebar({
                 Review setup
               </Button>
             ) : null}
+            {info.setupPaused && info.setup && onRetrySetup ? (
+              <Button variant="ghost" size="xs" icon="reload" onClick={() => onRetrySetup(worktree)}>
+                {setupRetryLabel(info.setup)}
+              </Button>
+            ) : null}
             {info.setup?.terminalId ? (
               <Button variant="ghost" size="xs" icon="terminal" onClick={() => onShowSetupOutput(worktree)}>
                 Setup output
+              </Button>
+            ) : null}
+            {info.setupPaused && onContinueSetup ? (
+              <Button variant="ghost" size="xs" onClick={() => onContinueSetup(worktree)}>
+                Continue anyway
               </Button>
             ) : null}
             {worktree.status === "failed" ? (

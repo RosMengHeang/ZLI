@@ -12,6 +12,7 @@ import {
   isBuddyHome,
   isOpenTask,
   isTeam,
+  isWorktreeSetupBlocking,
   MAX_ACTIVE_JOBS,
   MAX_GOAL_ROUNDS,
   overBudget,
@@ -359,7 +360,8 @@ export class TaskReactor {
       await this.fail(task, "Its worktree could not be made.");
       return;
     }
-    if (worktree.status !== "ready") return;
+    const setup = state.worktreeSetups?.find((entry) => entry.worktreeId === worktree.worktreeId);
+    if (worktree.status !== "ready" || isWorktreeSetupBlocking(setup)) return;
     const team = teamOf(state, task);
     const item = team?.team.plan.find((entry) => entry.taskId === task.taskId);
     if (team && item?.dependsOn?.length && !task.threadId) {

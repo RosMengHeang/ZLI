@@ -1,4 +1,6 @@
 import {
+  canRecoverWorktreeSetup,
+  isWorktreeSetupBlocking,
   type RpcResponse,
   type RuntimeProjection,
   threadOccupiesWorktree,
@@ -15,7 +17,7 @@ import { ScratchPlaceContext } from "../chat/scratchPlace.js";
 import { useFileLinks } from "../files/FileIndex.js";
 import { makeCommandId } from "../runtime/commandId.js";
 import { useRuntime } from "../runtime/RuntimeProvider.js";
-import { setupProgress, worktreeSetup } from "../setup/setup.js";
+import { setupProgress, setupRetryLabel, worktreeSetup } from "../setup/setup.js";
 import { LazyTerminalView } from "../terminal/LazyTerminalView.js";
 import { Button, IconButton } from "../ui/Button.js";
 import { Icon } from "../ui/Icon.js";
@@ -86,6 +88,8 @@ export const AgentTile = memo(function AgentTile({
   onDismissPending,
   onReviewSetup,
   onShowSetupOutput,
+  onRetrySetup,
+  onContinueSetup,
   onSwitchAgent,
   onMoveChat,
   onSwitchBranch,
@@ -134,6 +138,8 @@ export const AgentTile = memo(function AgentTile({
   onDismissPending(): void;
   onReviewSetup(): void;
   onShowSetupOutput(): void;
+  onRetrySetup?: (() => void) | undefined;
+  onContinueSetup?: (() => void) | undefined;
   /** Starts the tile's empty chat again with another agent and model. */
   onSwitchAgent?:
     | ((provider: string, model: string | undefined, accountId?: string) => Promise<string | undefined>)
@@ -242,7 +248,8 @@ export const AgentTile = memo(function AgentTile({
   const mode = session.mode;
   const terminalLive = terminal?.status === "running" || terminal?.status === "starting";
   const fileLinks = useFileLinks(mode === "terminal" ? worktree?.worktreeId : undefined);
-  const setup = worktree?.status === "bootstrapping" ? worktreeSetup(projection, worktree.worktreeId) : undefined;
+  const rawSetup = worktree ? worktreeSetup(projection, worktree.worktreeId) : undefined;
+  const setup = rawSetup && isWorktreeSetupBlocking(rawSetup) ? rawSetup : undefined;
   const review = projection.reviews?.find((candidate) => candidate.worktreeId === worktree?.worktreeId);
   const noGit = projection.projects.some(
     (project) => project.projectId === worktree?.projectId && project.git === false,
@@ -566,6 +573,29 @@ export const AgentTile = memo(function AgentTile({
                   Dismiss
                 </Button>
               </EmptyState>
+            ) : setup && canRecoverWorktreeSetup(setup) ? (
+              <EmptyState
+                icon="alert"
+                {...(setup.status === "failed" ? { tone: "danger" as const } : {})}
+                title={setup.status === "interrupted" ? `Setup interrupted in ${branch}` : `Setup failed in ${branch}`}
+                detail={`${displayName} is paused until setup finishes or you continue anyway. ${setupProgress(setup)}`}
+              >
+                {onRetrySetup ? (
+                  <Button variant="primary" icon="reload" disabled={busy} onClick={onRetrySetup}>
+                    {setupRetryLabel(setup)}
+                  </Button>
+                ) : null}
+                {setup.terminalId ? (
+                  <Button icon="terminal" onClick={onShowSetupOutput}>
+                    Setup output
+                  </Button>
+                ) : null}
+                {onContinueSetup ? (
+                  <Button variant="ghost" disabled={busy} onClick={onContinueSetup}>
+                    Continue anyway
+                  </Button>
+                ) : null}
+              </EmptyState>
             ) : setup ? (
               <EmptyState
                 media={<span className="spinner" aria-hidden="true" />}
@@ -579,7 +609,7 @@ export const AgentTile = memo(function AgentTile({
                 ) : null}
                 {setup.terminalId ? (
                   <Button icon="terminal" onClick={onShowSetupOutput}>
-                    Show output
+                    Setup output
                   </Button>
                 ) : null}
               </EmptyState>
