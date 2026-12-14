@@ -964,7 +964,7 @@ describe("Add project", () => {
 });
 
 // Each test renders the whole shell and lazy-loads the dialog, which can pass the default 5s on macOS CI.
-describe("Settings", { timeout: 20_000 }, () => {
+describe("Settings", { timeout: 30_000 }, () => {
   const setValue = async (element: HTMLInputElement, value: string) => {
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(element, value);
@@ -1480,7 +1480,8 @@ describe("Welcome setup", () => {
   });
 });
 
-describe("Merged pull request settling", { timeout: 20_000 }, () => {
+// 30 seconds, as vitest.config.ts gives Windows: a shorter block timeout would undercut it on slow Windows runners.
+describe("Merged pull request settling", { timeout: 30_000 }, () => {
   it("keeps shared checkout chats in the list while settling isolated worktree chats in activity view", async () => {
     updateAppSettings((current) => ({ ...current, sidebarView: "activity" }));
     const project2Id = ProjectId.parse("00000000-0000-4000-8000-000000000020");

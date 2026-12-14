@@ -78,7 +78,7 @@ import { isRemoteMachine } from "../runtime/machine.js";
 import { RuntimeProvider, useRuntime, useShellProjection } from "../runtime/RuntimeProvider.js";
 import { AgentTile } from "../sessions/AgentTile.js";
 import { keepRunCleanup, planRuns, type RunGroup, runPosition, withoutRun } from "../sessions/bestOf.js";
-import { branchTarget, chatBranchName, folderBusy } from "../sessions/branchMove.js";
+import { branchTarget, chatBranchName, folderBusy, freshBranchName } from "../sessions/branchMove.js";
 import type { KeepParts } from "../sessions/CompareRunsDialog.js";
 import { firstMessageStep, TERMINAL_FIRST_MESSAGE_DELAY_MS, terminalFirstMessage } from "../sessions/firstMessage.js";
 import type { HandoffRequest } from "../sessions/HandoffDialog.js";
@@ -2651,6 +2651,9 @@ function WorkspaceApp() {
     if (target.kind === "error") return { error: target.message };
     if (target.kind === "use") return { worktreeId: target.worktree.worktreeId };
     if (target.kind === "project") return ensureCheckout(dispatch, current, project);
+    if (target.kind === "fresh") {
+      return createWorktree(dispatch, project, freshBranchName(current), target.base, false, { fromRemote: true });
+    }
     return createWorktree(dispatch, project, target.branch, "", true);
   };
 

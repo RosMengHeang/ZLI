@@ -268,12 +268,12 @@ describe("agent control", () => {
       branch: "docs/api",
     })) as { started: boolean; worktree: { branch: string; path: string } };
     expect(result.started).toBe(true);
-    expect(result.worktree).toEqual({ branch: "docs/api", path: "/work/app-worktrees/docs-api" });
+    expect(result.worktree).toEqual({ branch: "docs/api", path: "/work/app-worktrees/docs-api-000003" });
     expect(sent.map((command) => command.type)).toEqual(["worktree.create", "thread.start", "thread.send"]);
     expect(sent[0]).toMatchObject({ baseRef: "ui", workspaceRoot: "/work/app-worktrees", branch: "docs/api" });
     expect(sent[1]).toMatchObject({
       provider: "codex",
-      cwd: "/work/app-worktrees/docs-api",
+      cwd: "/work/app-worktrees/docs-api-000003",
       permissionMode: "full-access",
     });
     expect(sent[2]).toMatchObject({ type: "thread.send", text: "Write the API docs" });

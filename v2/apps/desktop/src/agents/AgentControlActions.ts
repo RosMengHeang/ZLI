@@ -37,6 +37,7 @@ import {
   teamDefaults,
   USUAL_LOGIN_ACCOUNT_ID,
   type WorktreeProjection,
+  worktreeFolderName,
 } from "@zli-v2/contracts";
 
 import {
@@ -753,7 +754,7 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
         type: "worktree.create",
         worktreeId,
         projectId: project.projectId,
-        path: `${workspaceRoot}/${branch.replace(/[\\/]/gu, "-")}`,
+        path: `${workspaceRoot}/${worktreeFolderName(branch, worktreeId)}`,
         workspaceRoot,
         branch,
         // A branch that already exists is checked out as it is; `-b` would refuse it.

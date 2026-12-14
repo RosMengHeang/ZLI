@@ -5,6 +5,7 @@ import {
   type RpcResponse,
   type RuntimeProjection,
   type WorktreeProjection,
+  worktreeFolderName,
   worktreeHasLiveThread,
 } from "@zli-v2/contracts";
 
@@ -31,6 +32,8 @@ export type ChatPlace =
       branch: string;
       /** The folder that has this branch checked out already, when Git says one does. */
       path?: string;
+      /** Start a new branch from this one, from origin's copy, instead of opening the branch itself. */
+      startNew?: true;
     };
 
 export type LaunchOptions = {
@@ -113,6 +116,8 @@ export async function createWorktree(
   baseRef: string,
   /** Check out a branch that already exists instead of making a new one from baseRef. */
   existing = false,
+  /** `fromRemote` starts from origin's copy of baseRef even when the worktree setting is off. */
+  options: { fromRemote?: boolean } = {},
 ): Promise<{ worktreeId: string } | { error: string }> {
   const safeBranch = safeBranchName(branch);
   if (!safeBranch) return { error: "Choose a branch name before creating a worktree." };
@@ -127,11 +132,11 @@ export async function createWorktree(
       type: "worktree.create",
       worktreeId,
       projectId: project.projectId,
-      path: `${workspaceRoot}/${safeBranch.replace(/[\\/]/gu, "-")}`,
+      path: `${workspaceRoot}/${worktreeFolderName(safeBranch, worktreeId)}`,
       workspaceRoot,
       branch: safeBranch,
       ...(existing ? { checkoutExistingBranch: true } : baseRef.trim() ? { baseRef: baseRef.trim() } : {}),
-      ...(!existing && prefs.fromRemote ? { fromRemote: true } : {}),
+      ...(!existing && (prefs.fromRemote || options.fromRemote) ? { fromRemote: true } : {}),
     },
   });
   if (response?.accepted === false) return { error: response.error.message };

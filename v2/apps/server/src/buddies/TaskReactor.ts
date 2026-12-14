@@ -30,6 +30,7 @@ import {
   teamSpend,
   teamTaskState,
   type WorktreeProjection,
+  worktreeFolderName,
 } from "@zli-v2/contracts";
 
 import type { CommandReceipt, Engine } from "../orchestration/Engine.js";
@@ -329,7 +330,7 @@ export class TaskReactor {
           type: "worktree.create",
           worktreeId: place.worktreeId,
           projectId: project.projectId,
-          path: `${workspaceRoot}/${branch.replace(/[\\/]/gu, "-")}`,
+          path: `${workspaceRoot}/${worktreeFolderName(branch, place.worktreeId)}`,
           workspaceRoot,
           branch,
           ...(snapshotOf ? { snapshotOf } : {}),

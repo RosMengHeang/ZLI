@@ -117,6 +117,27 @@ export async function waitForWorktreeReady(page: Page, branch: string): Promise<
     .toBe("ready");
 }
 
+/**
+ * The folder of the worktree on `branch`, as the runtime recorded it. Folder names carry part of the worktree's
+ * id, so a test cannot work the path out from the branch name.
+ */
+export async function worktreeFolderOf(page: Page, branch: string): Promise<string> {
+  let path = "";
+  await expect
+    .poll(
+      async () => {
+        path = await page.evaluate(async (name) => {
+          const projection = await window.zli?.runtime.getProjection();
+          return projection?.worktrees.find((worktree) => worktree.branch === name)?.path ?? "";
+        }, branch);
+        return path;
+      },
+      { timeout: 30_000 },
+    )
+    .not.toBe("");
+  return path;
+}
+
 export async function openCreateWorktree(page: Page): Promise<void> {
   const dialog = page.getByRole("dialog", { name: "Create worktree" });
   await expect(async () => {

@@ -67,7 +67,7 @@ describe("commands", () => {
       type: "worktree.create",
       worktreeId: "wt",
       projectId: ids.project,
-      path: "/home/dev/app-worktrees/fix-Login-page",
+      path: "/home/dev/app-worktrees/fix-Login-page-wt",
       workspaceRoot: "/home/dev/app-worktrees",
       branch: "fix/Login-page",
     });
@@ -78,7 +78,7 @@ describe("commands", () => {
     const project = sampleProjection().projects[0];
     if (!project) throw new Error("fixture has a project");
     expect(newWorktreeCommand(project, "release/1.4", "wt", { checkoutExistingBranch: true })).toMatchObject({
-      path: "/home/dev/app-worktrees/release-1.4",
+      path: "/home/dev/app-worktrees/release-1.4-wt",
       branch: "release/1.4",
       checkoutExistingBranch: true,
     });

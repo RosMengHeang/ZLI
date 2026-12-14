@@ -16,6 +16,7 @@ import {
   type TeamState,
   teamReviewer,
   teamTaskState,
+  worktreeFolderName,
 } from "@zli-v2/contracts";
 
 import type { CommandReceipt, Engine } from "../orchestration/Engine.js";
@@ -250,7 +251,7 @@ export class TeamReactor {
           type: "worktree.create",
           worktreeId,
           projectId: project.projectId,
-          path: `${workspaceRoot}/${branch.replace(/[\\/]/gu, "-")}`,
+          path: `${workspaceRoot}/${worktreeFolderName(branch, worktreeId)}`,
           workspaceRoot,
           branch,
           ...(goal.team.baseRef ? { baseRef: goal.team.baseRef } : {}),
