@@ -54,7 +54,7 @@ test("hands a chat to another agent, starts a scratch chat, and attaches a windo
     const commands = page.getByRole("dialog", { name: "Command palette" });
     await commands.getByRole("textbox", { name: "Search commands" }).fill("scratch");
     await commands.getByRole("textbox", { name: "Search commands" }).press("Enter");
-    await expect(page.locator(".project-label", { hasText: "Scratch" })).toBeVisible({ timeout: 30_000 });
+    await expect(page.locator(".project-label", { hasText: "No project" })).toBeVisible({ timeout: 30_000 });
     await expect(page.locator(".agent-tile")).toHaveCount(2);
     // The scratch tile shows a placeholder until its chat starts, so its composer is looked up inside it.
     const scratchTile = page.locator(".agent-tile").last();
