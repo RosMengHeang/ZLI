@@ -49,9 +49,25 @@
 .topbar > .btn-icon { width: 28px; height: 28px; border-radius: 8px; }
 
 /* ---------- Notices ---------- */
-/* A notice is a small card of its own above the work card, on the same inset, lifted by shadow rather than a line. */
-.main-workspace > .banner { margin: 0 var(--shell-inset) 0 0; border: 0; border-radius: 12px; box-shadow: var(--zli-shadow-card); }
-.app-shell.is-sidebar-hidden .main-workspace > .banner { margin-left: var(--shell-inset); }
+/* Notices float in the workspace's bottom-right corner, clear of the top bar and the window controls, and stay
+   until dismissed. They sit over the work, so each card is opaque and lifted; the tone's tint is laid on the card color. */
+.notice-stack {
+  position: absolute; right: var(--zli-space-4); bottom: var(--zli-space-4); z-index: calc(var(--zli-z-dialog) - 1);
+  display: flex; width: min(420px, calc(100% - 2 * var(--zli-space-4))); flex-direction: column; gap: var(--zli-space-2);
+  pointer-events: none;
+}
+.notice-stack:empty { display: none; }
+.notice-stack > .banner {
+  align-items: flex-start; padding: var(--zli-space-2) var(--zli-space-1-5) var(--zli-space-2) var(--zli-space-3);
+  border: 0; border-radius: 12px; background-color: var(--zli-card); box-shadow: var(--zli-shadow-pop);
+  pointer-events: auto; animation: notice-in var(--zli-duration-fast, 150ms) var(--zli-ease, ease-out) both;
+}
+.notice-stack > .banner > svg { margin-top: 3px; }
+.notice-stack > .banner-danger { background-image: linear-gradient(var(--zli-red-soft), var(--zli-red-soft)); }
+.notice-stack > .banner-warning { background-image: linear-gradient(var(--zli-amber-soft), var(--zli-amber-soft)); }
+.notice-stack > .banner .banner-message { min-width: 0; padding-top: 1px; }
+@keyframes notice-in { from { opacity: 0; transform: translateY(6px); } }
+@media (prefers-reduced-motion: reduce) { .notice-stack > .banner { animation: none; } }
 
 /* ---------- Attention ---------- */
 
@@ -219,7 +235,6 @@
 .app-shell :is(.topbar-project, .topbar-separator, .topbar-branch, .topbar-spacer) { display: none; }
 .app-shell .topbar-context:not(:has(.devserver-chip)) { display: none; }
 .app-shell.is-columns .sidebar { border-right: 1px solid var(--zli-border-strong); }
-.app-shell.is-columns .main-workspace > .banner { margin: 0; padding-right: calc(var(--zli-topbar-width, 0px) + var(--zli-space-2)); border-width: 0 0 1px; border-style: solid; border-color: var(--zli-border); border-radius: 0; box-shadow: none; }
 /* Chats on a board meet at hairlines: the grid shows its border color through a 1px gap. */
 .app-shell .agent-grid { gap: 1px; background: var(--zli-border); }
 .app-shell :is(.agent-tile, .tool-panel), .app-shell .agent-grid-region:has(> :is(.empty-state, .start-chat)) { border: 0; border-radius: 0; background: var(--zli-card); }
@@ -256,7 +271,6 @@
 .app-shell:not(.is-columns) .topbar { top: var(--shell-inset); right: var(--shell-inset); height: var(--zli-bar-height); }
 .app-shell:not(.is-columns) .columns-lead { top: var(--shell-inset); }
 .app-shell:not(.is-columns).is-sidebar-hidden .columns-lead { left: var(--shell-inset); }
-.app-shell:not(.is-columns) .main-workspace > .banner { margin-top: var(--shell-inset); }
 /* Before the runtime answers, its message sits in the same card the work will fill. */
 .app-shell:not(.is-columns) .main-workspace > .empty-state {
   flex: 1; margin: var(--shell-inset) var(--shell-inset) var(--shell-inset) 0;
@@ -281,8 +295,6 @@
 .start-chat-note { min-width: 0; color: var(--zli-dim); font-size: var(--zli-text-xs); }
 .start-chat-more { display: flex; justify-content: center; }
 .start-chat-more .btn { height: var(--zli-control-sm); font-size: var(--zli-text-sm); }
-/* A notice under the floating bar keeps clear of its buttons. */
-.app-shell:not(.is-columns) .main-workspace > .banner { padding-right: calc(var(--zli-topbar-width, 0px) + var(--zli-space-2)); }
 
 /* The sidebar's switch lives in the main panel's top-left corner; the chat's header keeps room for it. */
 .columns-lead:not(.is-sidebar-hidden) { padding-left: var(--zli-space-2); }
