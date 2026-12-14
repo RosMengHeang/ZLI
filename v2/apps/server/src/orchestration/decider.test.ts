@@ -977,6 +977,55 @@ describe("worktree Metro port", () => {
   });
 });
 
+describe("worktree folder", () => {
+  const projectId = ProjectId.parse("00000000-0000-4000-8000-000000000409");
+  const movedId = WorktreeId.parse("00000000-0000-4000-8000-000000000410");
+  const newId = WorktreeId.parse("00000000-0000-4000-8000-000000000411");
+  const withWorktrees = (...worktrees: RuntimeProjection["worktrees"]): RuntimeProjection => ({
+    ...projection("/work/app"),
+    worktrees,
+    projects: [{ projectId, path: "/work/app", name: "app" }],
+  });
+  const createMain: RuntimeCommand = {
+    type: "worktree.create",
+    worktreeId: newId,
+    projectId,
+    path: "D:\\work\\app-worktrees/main",
+    workspaceRoot: "D:\\work\\app-worktrees",
+    branch: "main",
+    checkoutExistingBranch: true,
+  };
+  const pathOf = (state: RuntimeProjection) => {
+    const event = decide(state, createMain)[0];
+    if (event?.type !== "worktree.create.requested") throw new Error("expected worktree.create.requested");
+    return event.worktree.path;
+  };
+
+  it("picks a free folder when the branch's folder already holds a worktree on another branch", () => {
+    const moved = {
+      worktreeId: movedId,
+      projectId,
+      path: "D:/work/app-worktrees/main",
+      branch: "fix/other",
+      status: "ready" as const,
+    };
+    expect(pathOf(withWorktrees(moved))).toBe("D:\\work\\app-worktrees/main-2");
+    const taken2 = { ...moved, worktreeId: worktreeId, path: "D:\\work\\app-worktrees\\MAIN-2" };
+    expect(pathOf(withWorktrees(moved, taken2))).toBe("D:\\work\\app-worktrees/main-3");
+  });
+
+  it("reuses the folder of a worktree whose creation failed, since no folder was made", () => {
+    const failed = {
+      worktreeId: movedId,
+      projectId,
+      path: "D:\\work\\app-worktrees/main",
+      branch: "main",
+      status: "failed" as const,
+    };
+    expect(pathOf(withWorktrees(failed))).toBe("D:\\work\\app-worktrees/main");
+  });
+});
+
 describe("agent names", () => {
   const otherWorktree = WorktreeId.parse("00000000-0000-4000-8000-000000000431");
   const firstThread = ThreadId.parse("00000000-0000-4000-8000-000000000432");

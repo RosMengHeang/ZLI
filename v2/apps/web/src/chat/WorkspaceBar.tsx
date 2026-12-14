@@ -247,8 +247,23 @@ function BranchButton({
   const names = branches
     ? [...new Set([...branches.local, ...branches.remote.filter((name) => !branches.local.includes(name))])]
     : [];
+  // Work starts on a new branch from the default one, so the default branch is never opened from this menu.
+  const base = branches?.defaultBranch ?? ["main", "master"].find((name) => names.includes(name));
+  const freshOptions: Option[] = base
+    ? [
+        {
+          key: `fresh:${base}`,
+          label: `New branch from ${base}`,
+          detail: branches?.remote.includes(base)
+            ? `Starts from origin/${base} in a new worktree`
+            : `Starts from ${base} in a new worktree`,
+          icon: <Icon name="branch" size={14} />,
+          place: { kind: "branch", projectId: worktree.projectId, branch: base, startNew: true },
+        },
+      ]
+    : [];
   const branchOptions: Option[] = names
-    .filter((name) => !inWorktree.has(name))
+    .filter((name) => !inWorktree.has(name) && name !== base)
     .map((name) => {
       const elsewhere = branches?.details?.[name]?.worktreePath;
       const remoteOnly = !branches?.local.includes(name);
@@ -272,6 +287,7 @@ function BranchButton({
       };
     });
   const groups: Group[] = [
+    { key: "fresh", options: freshOptions },
     { key: "worktrees", options: worktreeOptions },
     { key: "branches", options: branchOptions },
   ];

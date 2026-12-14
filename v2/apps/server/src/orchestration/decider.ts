@@ -256,7 +256,7 @@ export function decide(projection: RuntimeProjection, command: RuntimeCommand): 
           worktree: {
             worktreeId: command.worktreeId,
             projectId: command.projectId,
-            path: command.path,
+            path: freeWorktreePath(command.path, projection.worktrees),
             branch: command.branch,
             status: "queued",
             metroPort: assignMetroPort(command.worktreeId, projection.worktrees),
@@ -1221,6 +1221,23 @@ function assertSafeRef(ref: string): void {
     ref.endsWith(".")
   ) {
     throw new DomainError("unsupported_command", `Unsafe Git ref: ${ref}`);
+  }
+}
+
+/**
+ * Worktree folders are named after their branch, but a worktree can switch branch and keep its folder. A new
+ * worktree for that first branch then gets a numbered folder instead of failing on the one in use.
+ */
+function freeWorktreePath(path: string, worktrees: RuntimeProjection["worktrees"]): string {
+  const taken = new Set(
+    worktrees
+      .filter((worktree) => worktree.status !== "failed" && worktree.status !== "cancelled")
+      .map((worktree) => canonicalPath(worktree.path)),
+  );
+  if (!taken.has(canonicalPath(path))) return path;
+  for (let n = 2; ; n += 1) {
+    const candidate = `${path}-${n}`;
+    if (!taken.has(canonicalPath(candidate))) return candidate;
   }
 }
 

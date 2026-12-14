@@ -1,7 +1,7 @@
 import type { RuntimeProjection } from "@zli-v2/contracts";
 import { describe, expect, it } from "vitest";
 
-import { branchTarget, chatBranchName, folderBusy } from "./branchMove.js";
+import { branchTarget, chatBranchName, folderBusy, freshBranchName } from "./branchMove.js";
 
 const projectId = "00000000-0000-4000-8000-000000000a01";
 const project = { projectId, path: "C:/code/web" } as Parameters<typeof branchTarget>[1];
@@ -47,6 +47,16 @@ describe("branchTarget", () => {
     ).toEqual({ kind: "project" });
   });
 
+  it("starts a new branch from the picked one when asked, even when a folder already has it", () => {
+    const fresh = { kind: "branch", projectId, branch: "main", startNew: true } as const;
+    expect(branchTarget(projection, project, fresh)).toEqual({ kind: "fresh", base: "main" });
+    // A folder ZLI does not manage has the branch: the new branch does not need that folder.
+    expect(branchTarget({ worktrees: [] }, project, { ...fresh, path: "D:/elsewhere" })).toEqual({
+      kind: "fresh",
+      base: "main",
+    });
+  });
+
   it("refuses a branch in a folder ZLI does not manage, and moving a started chat to another project", () => {
     expect(
       branchTarget({ worktrees: [] }, project, { kind: "branch", projectId, branch: "x", path: "D:/elsewhere" }),
@@ -69,6 +79,16 @@ describe("folderBusy", () => {
     expect(busy([{ worktreeId: "local", status: "stopped" }])).toBe(false);
     expect(busy([], [{ worktreeId: "local", kind: "agent", status: "running" }])).toBe(true);
     expect(busy([], [{ worktreeId: "local", kind: "shell", status: "running" }])).toBe(false);
+  });
+});
+
+describe("freshBranchName", () => {
+  it("makes a zli/chat branch name that no folder uses yet", () => {
+    expect(freshBranchName(projection, () => "abc123")).toBe("zli/chat-abc123");
+    const ids = ["abc123", "def456"];
+    expect(
+      freshBranchName({ worktrees: [worktree("x", "zli/chat-abc123", "C:/x")] }, () => ids.shift() ?? "zzzzzz"),
+    ).toBe("zli/chat-def456");
   });
 });
 

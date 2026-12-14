@@ -11,7 +11,7 @@ import type {
   ThreadRequestProjection,
   WorktreeProjection,
 } from "@zli-v2/contracts";
-import { workProjects, worktreeHasLiveThread } from "@zli-v2/contracts";
+import { workProjects, worktreeFolderName, worktreeHasLiveThread } from "@zli-v2/contracts";
 import { worktreeRoot } from "@zli-v2/remote-protocol";
 
 export { agentTitle, providerName, threadMessages } from "@zli-v2/client-runtime";
@@ -212,8 +212,8 @@ export function safeBranchName(branch: string): string {
 }
 
 /** The same folder layout the desktop uses, which the gateway also requires. */
-export function newWorktreePath(projectPath: string, branch: string): string {
-  return `${worktreeRoot(projectPath)}/${safeBranchName(branch).replace(/[\\/]/gu, "-")}`;
+export function newWorktreePath(projectPath: string, branch: string, worktreeId: string): string {
+  return `${worktreeRoot(projectPath)}/${worktreeFolderName(safeBranchName(branch), worktreeId)}`;
 }
 
 export function newWorktreeCommand(
@@ -226,7 +226,7 @@ export function newWorktreeCommand(
     type: "worktree.create",
     worktreeId,
     projectId: project.projectId,
-    path: newWorktreePath(project.path, branch),
+    path: newWorktreePath(project.path, branch, worktreeId),
     workspaceRoot: worktreeRoot(project.path),
     branch: options.checkoutExistingBranch ? branch : safeBranchName(branch),
     ...(options.checkoutExistingBranch ? { checkoutExistingBranch: true } : {}),
