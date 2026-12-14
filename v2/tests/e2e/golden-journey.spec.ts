@@ -18,6 +18,7 @@ import {
   startTerminal,
   togglePanel,
   waitForWorktreeReady,
+  worktreeFolderOf,
 } from "./desktop-fixtures.js";
 
 test("completes the workspace, provider, browser, review, and restoration journey", async () => {
@@ -38,13 +39,12 @@ test("completes the workspace, provider, browser, review, and restoration journe
     await waitForWorktreeReady(page, "e2e");
     const worktreeId = await page.evaluate(async () => {
       const projection = await window.zli?.runtime.getProjection();
-      return projection?.worktrees.find((candidate) => candidate.path.replaceAll("\\", "/").endsWith("/e2e"))
-        ?.worktreeId;
+      return projection?.worktrees.find((candidate) => candidate.branch === "e2e")?.worktreeId;
     });
     if (!worktreeId) throw new Error("The created worktree was not present in the runtime projection.");
 
     const terminalPort = await freePort();
-    const worktreePath = join(`${repo}-worktrees`, "e2e");
+    const worktreePath = await worktreeFolderOf(page, "e2e");
     browserServer = createServer((_request, response) => {
       response.writeHead(200, { "content-type": "text/html" });
       response.end("<!doctype html><title>ZLI fixture</title><main>browser fixture ready</main>");

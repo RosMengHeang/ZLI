@@ -11,6 +11,7 @@ import {
   launchDesktop,
   openCreateWorktree,
   waitForWorktreeReady,
+  worktreeFolderOf,
 } from "./desktop-fixtures.js";
 
 async function createWorktree(page: Page, branch: string) {
@@ -45,7 +46,7 @@ test("copies zli.json files and runs setup only after the person trusts it", asy
     await expect(approval.getByRole("list", { name: "Setup commands" })).toHaveText("echo setup-ran > setup-done.txt");
     await expect(approval).toContainText("Copied from the main checkout: .env.");
     await expect(first).toContainText("Needs approval");
-    const firstPath = join(`${repo}-worktrees`, "setup-first");
+    const firstPath = await worktreeFolderOf(page, "setup-first");
     await expect(access(join(firstPath, "setup-done.txt"))).rejects.toThrow();
 
     await approval.getByRole("button", { name: "Always run for this project" }).click();
@@ -63,7 +64,7 @@ test("copies zli.json files and runs setup only after the person trusts it", asy
     await createWorktree(page, "setup-second");
     await waitForWorktreeReady(page, "setup-second");
     await expect(page.getByRole("dialog", { name: "Approve setup commands" })).toHaveCount(0);
-    const secondPath = join(`${repo}-worktrees`, "setup-second");
+    const secondPath = await worktreeFolderOf(page, "setup-second");
     await expect
       .poll(() => readFile(join(secondPath, "setup-done.txt"), "utf8").catch(() => ""))
       .toContain("setup-ran");
@@ -73,7 +74,7 @@ test("copies zli.json files and runs setup only after the person trusts it", asy
     const third = await createWorktree(page, "setup-third");
     await expect(third).toContainText("zli.json error", { timeout: 30_000 });
     await expect(page.getByRole("alert")).toContainText("worktree.copy.0");
-    await expect(access(join(`${repo}-worktrees`, "setup-third", ".env"))).rejects.toThrow();
+    await expect(access(join(await worktreeFolderOf(page, "setup-third"), ".env"))).rejects.toThrow();
   } finally {
     if (fixture) await closeDesktop(fixture);
   }

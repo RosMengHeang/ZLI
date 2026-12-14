@@ -15,6 +15,7 @@ import {
   openNewAgentOptions,
   togglePanel,
   waitForWorktreeReady,
+  worktreeFolderOf,
 } from "./desktop-fixtures.js";
 
 const execFileAsync = promisify(execFile);
@@ -159,7 +160,7 @@ test("creates a draft pull request from the Changes panel and opens it", async (
     await createWorktree.getByLabel("Branch").fill("feature");
     await createWorktree.getByRole("button", { name: "Create worktree" }).click();
     await waitForWorktreeReady(page, "feature");
-    const worktreePath = join(`${repo}-worktrees`, "feature");
+    const worktreePath = await worktreeFolderOf(page, "feature");
     await writeFile(join(worktreePath, "greeting.txt"), "hello from the feature branch\n", "utf8");
 
     await togglePanel(page, "Changes");
