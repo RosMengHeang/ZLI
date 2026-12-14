@@ -3576,26 +3576,28 @@ function WorkspaceApp() {
           ) : null}
           {sidebarOpen ? <SidebarResizer width={sidebarWidth} onChange={setSidebarWidth} /> : null}
           <main className="main-workspace">
-            {notice ? (
-              <div className={`banner banner-${notice.tone}`} role={notice.tone === "danger" ? "alert" : "status"}>
-                <Icon name={notice.tone === "danger" ? "alert" : "check"} size={14} />
-                <span className="banner-message">{notice.message}</span>
-                {notice.action ? (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => {
-                      notice.action?.run();
-                      setNotice(undefined);
-                    }}
-                  >
-                    {notice.action.label}
-                  </Button>
-                ) : null}
-                <IconButton label="Dismiss message" icon="x" size="sm" onClick={() => setNotice(undefined)} />
-              </div>
-            ) : null}
-            {bridge ? <ExpiredSignInNotice onSignInAgain={openConnectors} /> : null}
+            <div className="notice-stack">
+              {notice ? (
+                <div className={`banner banner-${notice.tone}`} role={notice.tone === "danger" ? "alert" : "status"}>
+                  <Icon name={notice.tone === "danger" ? "alert" : "check"} size={14} />
+                  <span className="banner-message">{notice.message}</span>
+                  {notice.action ? (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => {
+                        notice.action?.run();
+                        setNotice(undefined);
+                      }}
+                    >
+                      {notice.action.label}
+                    </Button>
+                  ) : null}
+                  <IconButton label="Dismiss message" icon="x" size="sm" onClick={() => setNotice(undefined)} />
+                </div>
+              ) : null}
+              {bridge ? <ExpiredSignInNotice onSignInAgain={openConnectors} /> : null}
+            </div>
             {!bridge ? (
               <DisconnectedState />
             ) : !projection ? (
