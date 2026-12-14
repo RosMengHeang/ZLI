@@ -95,6 +95,7 @@ type MountOptions = {
   onOpenSettings?: (section?: string) => void;
 
   onOpenUsage?: (section?: string) => void;
+  scratchProjectId?: string;
 };
 
 async function mount(current: RuntimeProjection | undefined, options: MountOptions = {}) {
@@ -129,6 +130,7 @@ async function mount(current: RuntimeProjection | undefined, options: MountOptio
           onOpenSettings={options.onOpenSettings ?? noop}
           onOpenUsage={options.onOpenUsage ?? noop}
           projectAgentActions={options.projectAgentActions}
+          scratchProjectId={options.scratchProjectId}
         />
       </RuntimeProvider>,
     );
@@ -198,6 +200,31 @@ describe("Sidebar primary actions", () => {
     expect(newAgent?.disabled).toBe(false);
     // Projects are headings with their initials, so no "Projects" label sits over them.
     expect(container.querySelector(".sidebar-heading")).toBeNull();
+  });
+
+  it("lists the scratch folder first, as No project", async () => {
+    const scratchId = ProjectId.parse("00000000-0000-4000-8000-000000000030");
+    const scratchCheckout = WorktreeId.parse("00000000-0000-4000-8000-000000000031");
+    const current = projection([
+      { worktreeId: checkoutId, projectId, path: "/work/repo", branch: "main", status: "ready", kind: "checkout" },
+      {
+        worktreeId: scratchCheckout,
+        projectId: scratchId,
+        path: "/data/Scratch",
+        branch: "main",
+        status: "ready",
+        kind: "checkout",
+      },
+    ]);
+    current.projects = [...current.projects, { projectId: scratchId, path: "/data/Scratch", name: "Scratch" }];
+    const { container } = await mount(current, {
+      sessions: [agent(checkoutId), { ...agent(scratchCheckout), sessionId: "session-2" }],
+      scratchProjectId: scratchId,
+    });
+    const sections = [...container.querySelectorAll(".sidebar-project")].map((entry) =>
+      entry.getAttribute("aria-label"),
+    );
+    expect(sections).toEqual(["No project", "repo"]);
   });
 
   it("keeps Add project at the top of an empty sidebar, and New chat open before any project", async () => {

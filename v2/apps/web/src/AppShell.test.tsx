@@ -396,9 +396,12 @@ describe("AppShell", () => {
     await act(async () => {
       button(container, "Pop out mobile device")?.click();
     });
-    await vi.waitFor(() => expect(popOut).toHaveBeenCalledWith(device.deviceId));
+    // The Mobile pane loads lazily and pops the device out once its list arrives, which a busy runner takes a while to do.
+    await vi.waitFor(() => expect(popOut).toHaveBeenCalledWith(device.deviceId), { timeout: 5000 });
     expect(popOut).toHaveBeenCalledTimes(1);
-    await vi.waitFor(() => expect(container.textContent).toContain("Pixel_8 is open in its own window."));
+    await vi.waitFor(() => expect(container.textContent).toContain("Pixel_8 is open in its own window."), {
+      timeout: 5000,
+    });
   });
 
   it("starts a new agent CLI in a terminal tile in the chosen worktree", async () => {

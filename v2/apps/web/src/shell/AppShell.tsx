@@ -19,7 +19,9 @@ import {
   worktreeDevServers,
 } from "@zli-v2/contracts";
 import {
+  type ComponentProps,
   type CSSProperties,
+  type ReactNode,
   type SetStateAction,
   Suspense,
   useCallback,
@@ -45,6 +47,7 @@ import type { DraftChange, DraftMessage } from "../chat/DraftChat.js";
 import { guestBranchName, guestDiscardCommand, guestPermission } from "../chat/guestWork.js";
 import { textBase64 } from "../chat/pastedText.js";
 import { requestSideQuestion } from "../chat/SideChat.js";
+import { type ScratchPlace, ScratchPlaceContext } from "../chat/scratchPlace.js";
 import { forgetSideChat, markSideChat, useSideChatIds } from "../chat/sideChats.js";
 import { devServerCommands } from "../devservers/DevServers.js";
 import { FileIndexProvider, type OpenFileRequest } from "../files/FileIndex.js";
@@ -146,21 +149,18 @@ import { SidebarResizer, useSidebarWidth } from "../sidebar/SidebarResizer.js";
 import { usePanelTerminals } from "../terminal/panelTerminals.js";
 import { TerminalDrawer } from "../terminal/TerminalDrawer.js";
 import { SYSTEM_THEME, themeChoices } from "../theme/customThemes.js";
-
 import { useThemeEditor } from "../theme/themeEditorStore.js";
 import { Button, IconButton } from "../ui/Button.js";
 import { ErrorBoundary } from "../ui/ErrorBoundary.js";
 import { Icon } from "../ui/Icon.js";
 import { LoadingState } from "../ui/Pane.js";
 import { TooltipLayer } from "../ui/Tooltip.js";
-
 import { useAgentUpdateChecks } from "../updates/agentUpdatesStore.js";
 import { RestartToUpdateDialog } from "../updates/RestartToUpdateDialog.js";
 import { SidebarUpdateCard } from "../updates/SidebarUpdateCard.js";
 import { UpdatePill } from "../updates/UpdatePill.js";
 import { busyAgentCount } from "../updates/updateCopy.js";
 import { useUpdates } from "../updates/useUpdates.js";
-
 import { defaultAgent, shouldWelcome } from "../welcome/welcome.js";
 import { discoverProviders } from "../welcome/welcomeClient.js";
 import { MIN_PANEL_WIDTH, usePanelWidth } from "../workspace/PanelResizer.js";
@@ -214,6 +214,23 @@ import { WorkspaceSidePane } from "./WorkspaceSidePane.js";
 import "./AppShell.css";
 import "./shell.css";
 import "../files/files.css";
+
+/** What every part of the shell reads without props: how to install an agent, and the No project folder. */
+function ShellContexts({
+  installAgent,
+  scratch,
+  children,
+}: {
+  installAgent: ComponentProps<typeof AgentInstallContext.Provider>["value"];
+  scratch: ScratchPlace | undefined;
+  children: ReactNode;
+}) {
+  return (
+    <AgentInstallContext.Provider value={installAgent}>
+      <ScratchPlaceContext.Provider value={scratch}>{children}</ScratchPlaceContext.Provider>
+    </AgentInstallContext.Provider>
+  );
+}
 
 export function AppShell({ bridge = getBridge() }: { bridge?: ZliBridge } = {}) {
   return (
@@ -1278,6 +1295,44 @@ function WorkspaceApp() {
   };
 
   const startingScratch = useRef(false);
+  // The scratch folder, asked for only once a project named Scratch is listed: the sidebar shows that one as
+  // No project and keeps it first, and a person's own folder called Scratch stays an ordinary project.
+  const [scratchPath, setScratchPath] = useState<string>();
+  const maybeScratch = projection?.projects.some((project) => /[\\/]Scratch[\\/]*$/u.test(project.path)) ?? false;
+  useEffect(() => {
+    if (!maybeScratch || scratchPath || !bridge?.scratch) return;
+    let live = true;
+    bridge.scratch.folder().then(
+      (path) => {
+        if (live && path) setScratchPath(path);
+      },
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [maybeScratch, scratchPath, bridge]);
+  const scratchProjectId = scratchPath
+    ? projection?.projects.find((project) => samePath(project.path, scratchPath))?.projectId
+    : undefined;
+  /** Adds the scratch folder as a project, for a new chat's No project choice. Its id, or undefined. */
+  const addScratchProject = async (): Promise<string | undefined> => {
+    const path = await bridge?.scratch?.folder().catch(() => undefined);
+    if (!path) return undefined;
+    setScratchPath(path);
+    const added = await registerProjectPath(path);
+    if ("error" in added) {
+      if (!added.late) showError(added.error);
+      return undefined;
+    }
+    return added.project.projectId;
+  };
+  const addScratchRef = useRef(addScratchProject);
+  addScratchRef.current = addScratchProject;
+  const scratchPlace = useMemo<ScratchPlace | undefined>(
+    () => (bridge?.scratch ? { projectId: scratchProjectId, add: () => addScratchRef.current() } : undefined),
+    [bridge, scratchProjectId],
+  );
   /** A chat outside any project, in a folder of its own that ZLI keeps for quick questions. */
   const startScratchChat = async () => {
     setPaletteOpen(false);
@@ -1291,6 +1346,7 @@ function WorkspaceApp() {
     try {
       const path = await bridge.scratch.folder();
       if (!path) throw new Error("The scratch folder could not be created.");
+      setScratchPath(path);
       const findProject = (current: RuntimeProjection) =>
         current.projects.find((candidate) => samePath(candidate.path, path));
       let project = projectionRef.current ? findProject(projectionRef.current) : undefined;
@@ -3407,7 +3463,7 @@ function WorkspaceApp() {
   );
 
   return (
-    <AgentInstallContext.Provider value={installAgent}>
+    <ShellContexts installAgent={installAgent} scratch={scratchPlace}>
       <FileIndexProvider onOpenFile={openFile}>
         <div
           className={`app-shell${sidebarOpen ? "" : " is-sidebar-hidden"}${columnsLayout ? " is-columns" : ""}${sidePane ? " has-panel" : ""}`}
@@ -3416,6 +3472,7 @@ function WorkspaceApp() {
           {sidebarOpen ? (
             <Sidebar
               projection={projection}
+              scratchProjectId={scratchProjectId}
               sessions={listedSessions}
               draftSessions={unsentSessions}
               accounts={loadedAccounts}
@@ -4140,6 +4197,6 @@ function WorkspaceApp() {
           <TooltipLayer />
         </div>
       </FileIndexProvider>
-    </AgentInstallContext.Provider>
+    </ShellContexts>
   );
 }
