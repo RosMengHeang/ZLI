@@ -232,6 +232,33 @@ describe("worktree setup", () => {
     expect(terminals.started).toEqual([]);
   });
 
+  it.each(["waiting", "running"])("leaves %s setup recoverable when the runtime stops", async (status) => {
+    const fixture = await setupFixture({ version: 1, worktree: { setup: ["make"] } });
+    const runner = new WorktreeSetupRunner(fixture.engine, { subscribeExit: () => () => {} });
+    cleanups.push(() => runner.stop());
+    const run = runner.run({ ...fixture, signal: new AbortController().signal });
+    await until(async () => (await setupOf(fixture.engine, fixture.worktreeId))?.status === "waiting");
+    if (status === "running") {
+      await fixture.engine.dispatchPromise(
+        command({
+          type: "worktree.setup.respond",
+          worktreeId: fixture.worktreeId,
+          commandsHash: setupCommandsHash(["make"]),
+          decision: "run-once",
+        }),
+      );
+      await until(async () => (await fixture.engine.projection()).terminals.length === 1);
+    }
+    runner.stop();
+    await expect(run).resolves.toBeUndefined();
+    expect((await setupOf(fixture.engine, fixture.worktreeId))?.status).toBe(status);
+    const next = startRunner(fixture.engine, fakeTerminals(fixture.engine));
+    await next.reconcile();
+    expect((await setupOf(fixture.engine, fixture.worktreeId))?.status).toBe(
+      status === "running" ? "interrupted" : "waiting",
+    );
+  });
+
   it("gives up waiting when the worktree is cancelled", async () => {
     const fixture = await setupFixture({ version: 1, worktree: { setup: ["make"] } });
     const runner = startRunner(fixture.engine, fakeTerminals(fixture.engine));

@@ -50,6 +50,7 @@ export function setupShell(command: string, platform: NodeJS.Platform = process.
  * interrupted until the person retries, resumes, or explicitly continues anyway.
  */
 export class WorktreeSetupRunner {
+  private readonly shutdown = new AbortController();
   private readonly decisions = new Map<string, (decision: SetupDecision) => void>();
   private readonly terminals = new Map<string, (outcome: TerminalOutcome) => void>();
   private readonly active = new Set<string>();
@@ -70,6 +71,7 @@ export class WorktreeSetupRunner {
   }
 
   stop(): void {
+    this.shutdown.abort();
     this.unsubscribe();
     this.unsubscribeExit();
     for (const controller of this.controllers.values()) controller.abort();
@@ -126,6 +128,7 @@ export class WorktreeSetupRunner {
   async run(context: WorktreeSetupContext): Promise<void> {
     if (this.active.has(context.worktreeId)) return;
     this.active.add(context.worktreeId);
+    const signal = AbortSignal.any([context.signal, this.shutdown.signal]);
     try {
       const config = await readZliConfig(context.repoPath);
       if (config.status === "missing") return;
@@ -175,7 +178,7 @@ export class WorktreeSetupRunner {
       }
       if (!(await this.isApproved(setup))) {
         setup = { ...setup, status: "waiting" };
-        const decision = await this.waitForDecision(setup, context.signal);
+        const decision = await this.waitForDecision(setup, signal);
         if (decision === "timed-out") {
           const minutes = Math.max(1, Math.round(this.approvalTimeoutMs / 60_000));
           await this.report({
@@ -191,7 +194,10 @@ export class WorktreeSetupRunner {
         }
         setup = { ...setup, approvedHash: setup.commandsHash };
       }
-      await this.runCommands(context, setup, 0);
+      await this.runCommands({ ...context, signal }, setup, 0);
+    } catch (error) {
+      // Rejecting bootstrap rolls back the Git checkout. Shutdown must leave it for recovery.
+      if (!this.shutdown.signal.aborted || context.signal.aborted || !isAbortError(error)) throw error;
     } finally {
       this.active.delete(context.worktreeId);
     }

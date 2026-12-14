@@ -590,6 +590,7 @@ export async function startRuntime(options: {
     userSettingsCleanup,
     token,
     close: async () => {
+      worktreeSetup.stop();
       historyRetention.stop();
       eventCompaction.stop();
       toolHost?.stop();
@@ -629,7 +630,6 @@ export async function startRuntime(options: {
       await skills.removeCopies().catch(() => undefined);
       await agentFiles.removeAll().catch(() => undefined);
       worktreeReactor.stop();
-      worktreeSetup.stop();
       terminalReactor.stop();
       reviewReactor.stop();
       await appsProxy.stop();
