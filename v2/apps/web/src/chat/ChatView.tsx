@@ -18,6 +18,7 @@ import {
   memo,
   type ReactNode,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -25,7 +26,6 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-
 import { useAccounts, useSavedAccounts } from "../accounts/accounts.js";
 import { agentUsable, chatAgentStatus } from "../agent/agentStatus.js";
 import { pickableDiscoveries, useOffList } from "../agent/agentsOff.js";
@@ -150,6 +150,7 @@ import {
 import { type Source, turnSources } from "./Sources.js";
 import { ErrorText } from "./StackTrace.js";
 import { buildSubAgents, type SubAgentItem, SubAgentsCard, SubAgentsTray } from "./SubAgents.js";
+import { ScratchPlaceContext } from "./scratchPlace.js";
 import { flushScroll, readScroll, rememberScroll } from "./scrollMemory.js";
 import { isSideChat } from "./sideChats.js";
 import { isSwitchNotice, modelName, switchNotice } from "./switchNotice.js";
@@ -2220,7 +2221,7 @@ export function ChatView({
                 <StoredHistory history={history} rootRef={logRef} onShow={loadEarlier} />
               )}
               {timeline.length === 0 && earlyMessages.length === 0 ? (
-                <ChatStart provider={thread.provider} folder={project?.name} />
+                <ChatStart provider={thread.provider} folder={project?.name} projectId={project?.projectId} />
               ) : (
                 visibleRows.map((row) =>
                   row.kind === "item" ? (
@@ -2964,14 +2965,19 @@ const ChatMessage = memo(function ChatMessage({
 /** The empty chat: the agent's mark and one question, so the first thing to do is type the task. */
 export function ChatStart({
   provider,
-  folder,
+  folder: folderName,
+  projectId,
   onStartFromIssue,
 }: {
   provider: string;
   folder: string | undefined;
+  /** The folder's project. A chat without a project asks the question without naming the scratch folder. */
+  projectId?: string | undefined;
   /** Offers a quiet "Start from an issue" under the question. */
   onStartFromIssue?: (() => void) | undefined;
 }) {
+  const scratch = useContext(ScratchPlaceContext);
+  const folder = projectId !== undefined && projectId === scratch?.projectId ? undefined : folderName;
   return (
     <div className="chat-start">
       <ProviderMark provider={provider} size={28} />

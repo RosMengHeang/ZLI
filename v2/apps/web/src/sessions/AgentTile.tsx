@@ -4,13 +4,14 @@ import {
   threadOccupiesWorktree,
   type WorktreeProjection,
 } from "@zli-v2/contracts";
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useContext, useEffect, useRef, useState } from "react";
 
 import { providerDisplayName } from "../agent/providers.js";
 import { ChatBackdrop } from "../chat/ChatBackdrop.js";
 import { ChatStart, ChatView, type GuestRequest, type SideStart, type StartRunsRequest } from "../chat/ChatView.js";
 import { type DraftChange, DraftChat, type DraftMessage } from "../chat/DraftChat.js";
 import type { SideChatPanel } from "../chat/SideChat.js";
+import { ScratchPlaceContext } from "../chat/scratchPlace.js";
 import { useFileLinks } from "../files/FileIndex.js";
 import { makeCommandId } from "../runtime/commandId.js";
 import { useRuntime } from "../runtime/RuntimeProvider.js";
@@ -191,6 +192,7 @@ export const AgentTile = memo(function AgentTile({
   /** Opens a local address the chat runs, in the browser panel. */
   onOpenUrl?: ((url: string) => void) | undefined;
 }) {
+  const scratch = useContext(ScratchPlaceContext);
   const { bridge, dispatch } = useRuntime();
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
@@ -481,7 +483,8 @@ export const AgentTile = memo(function AgentTile({
         ) : null}
         <span className="tile-spacer" />
         <span className="tile-actions">
-          {worktree?.status === "ready" ? (
+          {/* A chat without a project has no branch, changes, or pull request to show. */}
+          {worktree?.status === "ready" && worktree.projectId !== scratch?.projectId ? (
             <EnvironmentButton
               worktree={worktree}
               review={review}
@@ -602,6 +605,7 @@ export const AgentTile = memo(function AgentTile({
                 <ChatStart
                   provider={session.provider}
                   folder={projection.projects.find((project) => project.projectId === worktree.projectId)?.name}
+                  projectId={worktree.projectId}
                 />
               </div>
             ) : (

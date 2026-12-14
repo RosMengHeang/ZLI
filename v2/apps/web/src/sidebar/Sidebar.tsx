@@ -25,6 +25,7 @@ import { SidebarBuddies } from "../buddies/SidebarBuddies.js";
 import { ChatBackdrop } from "../chat/ChatBackdrop.js";
 import { CHAT_DRAG_TYPE, chatTranscript } from "../chat/chatDrag.js";
 import { sideDraftKey, useFilledDrafts, writeDraft } from "../chat/drafts.js";
+import { NO_PROJECT } from "../chat/scratchPlace.js";
 import { limitKey } from "../limits/limits.js";
 import { projectStats, removalDetail } from "../projects/removal.js";
 import { trackDescription, trackText } from "../review/branches.js";
@@ -268,7 +269,12 @@ type Props = {
   onOpenSearch?: (() => void) | undefined;
   /** Starts a branch from the parked styles' + buttons. Without it they start a new chat. */
   onCreateWorktree?: ((project?: ProjectProjection) => void) | undefined;
+  /** The folder scratch chats run in, once it is a project. Listed first, as No project. */
+  scratchProjectId?: string | undefined;
 };
+
+/** What the sidebar calls the scratch folder: its chats belong to no project of the person's. */
+const SCRATCH_NAME = NO_PROJECT;
 
 const noGroups: readonly RunGroup[] = [];
 const noSessions: readonly AgentSession[] = [];
@@ -285,7 +291,7 @@ const RECENT_CHATS = 5;
 const noOlder: ReadonlySet<string> = new Set();
 
 export const Sidebar = memo(function Sidebar({
-  projection,
+  projection: givenProjection,
   sessions: allSessions,
   draftSessions = noSessions,
   activeSessionId,
@@ -322,7 +328,21 @@ export const Sidebar = memo(function Sidebar({
   sidebarStyle = SIDEBAR_STYLE,
   onOpenSearch,
   onCreateWorktree,
+  scratchProjectId,
 }: Props) {
+  // Every list here names the scratch folder the same way, so it is renamed once, before anything reads it.
+  const projection = useMemo(
+    () =>
+      givenProjection && scratchProjectId
+        ? {
+            ...givenProjection,
+            projects: givenProjection.projects.map((project) =>
+              project.projectId === scratchProjectId ? { ...project, name: SCRATCH_NAME } : project,
+            ),
+          }
+        : givenProjection,
+    [givenProjection, scratchProjectId],
+  );
   const newAgentShortcut = useShortcut("newAgent");
   const settingsShortcut = useShortcut("settings");
   const sidebarShortcut = useShortcut("toggleSidebar");
@@ -382,10 +402,10 @@ export const Sidebar = memo(function Sidebar({
   const prEntries = usePullRequestEntries();
   const shippedPullRequests = useShippedPullRequests();
   const projects = projection?.projects ?? [];
-  // Pinned projects first; the sort is stable, so each group keeps its order.
-  const orderedProjects = [...projects].sort(
-    (left, right) => Number(layout.pinned(right.projectId)) - Number(layout.pinned(left.projectId)),
-  );
+  // Chats without a project first, then pinned projects; the sort is stable, so each group keeps its order.
+  const rank = (project: ProjectProjection) =>
+    project.projectId === scratchProjectId ? 2 : Number(layout.pinned(project.projectId));
+  const orderedProjects = [...projects].sort((left, right) => rank(right) - rank(left));
   const worktrees = projection?.worktrees ?? [];
   // Built once per projection, so search and the rows look a chat's worktree and project up without a scan each.
   const worktreeById = useMemo(

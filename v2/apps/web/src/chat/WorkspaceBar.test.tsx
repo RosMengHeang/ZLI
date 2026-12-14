@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ZliBridge } from "../runtime/bridge.js";
 import { RuntimeProvider } from "../runtime/RuntimeProvider.js";
 import type { ChatPlace } from "../sessions/launch.js";
+import { type ScratchPlace, ScratchPlaceContext } from "./scratchPlace.js";
 import { WorkspaceBar } from "./WorkspaceBar.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -71,21 +72,24 @@ async function render(
   onMove?: (place: ChatPlace) => Promise<string | undefined>,
   onAddFolder?: (path?: string) => Promise<string | undefined>,
   only: readonly ProjectProjection[] = projects,
+  scratch?: ScratchPlace,
 ) {
   const container = document.createElement("div");
   document.body.append(container);
   await act(async () => {
     createRoot(container).render(
       <RuntimeProvider bridge={bridge()}>
-        <WorkspaceBar
-          project={only[0]}
-          projects={only}
-          worktree={worktrees[0] as WorktreeProjection}
-          worktrees={worktrees}
-          git
-          onMove={onMove}
-          onAddFolder={onAddFolder}
-        />
+        <ScratchPlaceContext.Provider value={scratch}>
+          <WorkspaceBar
+            project={only[0]}
+            projects={only}
+            worktree={worktrees[0] as WorktreeProjection}
+            worktrees={worktrees}
+            git
+            onMove={onMove}
+            onAddFolder={onAddFolder}
+          />
+        </ScratchPlaceContext.Provider>
       </RuntimeProvider>,
     );
   });
@@ -125,6 +129,28 @@ describe("WorkspaceBar", () => {
     expect(options().map((entry) => entry.label)).toEqual(["api", "site"]);
     await act(async () => options()[1]?.option.click());
     expect(moves).toEqual([{ kind: "project", projectId: projectB }]);
+  });
+
+  it("offers No project first, adding the scratch folder and moving the chat there", async () => {
+    const scratchId = "00000000-0000-4000-8000-00000000000c";
+    const moves: ChatPlace[] = [];
+    const add = vi.fn(async () => scratchId);
+    const scratchProject = { projectId: scratchId, name: "Scratch", path: "/data/Scratch" } as ProjectProjection;
+    const container = await render(
+      async (place) => {
+        moves.push(place);
+        return undefined;
+      },
+      undefined,
+      [...projects, scratchProject],
+      { projectId: scratchId, add },
+    );
+    await openProjectMenu(container);
+    // The scratch folder is listed once, as No project, never under its folder name.
+    expect(options().map((entry) => entry.label)).toEqual(["No project", "api", "site"]);
+    await act(async () => options()[0]?.option.click());
+    expect(add).toHaveBeenCalledOnce();
+    expect(moves).toEqual([{ kind: "project", projectId: scratchId }]);
   });
 
   it("lists the project's worktrees, then branches to open in a new worktree", async () => {
