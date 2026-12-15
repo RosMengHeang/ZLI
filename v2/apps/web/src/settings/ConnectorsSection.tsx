@@ -35,6 +35,7 @@ import {
   useMcpServers,
   withProjects,
 } from "./mcpServers.js";
+import { SettingsSkeleton } from "./SettingsLayout.js";
 import "./connectors.css";
 
 /** Where a connector stands for the person, which decides the card's button. */
@@ -97,12 +98,7 @@ export function ConnectorsSection({ query }: { query: string }) {
   }, [result, pending]);
 
   if (state.status === "loading") {
-    return (
-      <p className="loading-line">
-        <span className="spinner" aria-hidden="true" />
-        Loading connectors
-      </p>
-    );
+    return <SettingsSkeleton label="Loading connectors" variant="cards" count={6} />;
   }
   if (state.status === "error" || !result) {
     return (

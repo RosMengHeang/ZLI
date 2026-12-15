@@ -161,6 +161,24 @@ const press = async (container: HTMLElement, label: string) => {
 };
 
 describe("Usage page", () => {
+  it("shows a skeleton while the initial report is loading", async () => {
+    let resolve!: (reply: Reply) => void;
+    const pending = new Promise<Reply>((next) => {
+      resolve = next;
+    });
+    const { container } = await render(() => pending);
+    const skeleton = container.querySelector(".usage-skeleton");
+    expect(skeleton?.getAttribute("role")).toBe("status");
+    expect(skeleton?.getAttribute("aria-busy")).toBe("true");
+    expect(skeleton?.textContent).toContain("Reading session logs");
+    await act(async () => {
+      resolve({ accepted: true, result: report() });
+      await pending;
+    });
+    expect(container.querySelector(".usage-skeleton")).toBeNull();
+    expect(totals(container).Cost).toBe("$4.50");
+  });
+
   it("shows totals, the daily chart, and tables by agent and model", async () => {
     const { container, sent } = await render(() => ({ accepted: true, result: report() }));
     expect(sent[0]).toMatchObject({ type: "usage.read", range: "30d" });

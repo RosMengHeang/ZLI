@@ -328,6 +328,21 @@ kbd {
 
 .loading-line { display: inline-flex; align-items: center; gap: var(--zli-space-2); margin: 0; color: var(--zli-muted); font-size: var(--zli-text-base); }
 
+.skeleton {
+  display: block;
+  border-radius: var(--zli-radius-xs);
+  background: linear-gradient(90deg, var(--zli-hover) 25%, var(--zli-pressed) 50%, var(--zli-hover) 75%);
+  background-size: 200% 100%;
+  animation: zli-skeleton 1.4s var(--zli-ease) infinite;
+}
+@keyframes zli-skeleton {
+  from { background-position: 200% 0; }
+  to { background-position: -200% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .skeleton { animation: none; background: var(--zli-hover); }
+}
+
 /* A thin orange ring: orange always means work is running. */
 .spinner { display: inline-block; width: 12px; height: 12px; flex: 0 0 12px; border: 1.5px solid var(--zli-working-soft); border-top-color: var(--zli-working); border-radius: 50%; animation: zli-spin 800ms linear infinite; }
 @keyframes zli-spin { to { transform: rotate(360deg); } }

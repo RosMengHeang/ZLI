@@ -11,7 +11,7 @@ import { Switch } from "../ui/Switch.js";
 import { formatTokens } from "../usage/usage.js";
 import { AUTO_COMPACT_CHOICES, useAgentSettings } from "./agentSettings.js";
 import { type AutoCompact, type SidebarLimits, updateAppSettings, useAppSettings } from "./appSettings.js";
-import { SettingsGroup, SettingsRow } from "./SettingsLayout.js";
+import { SettingsGroup, SettingsRow, SettingsSkeleton } from "./SettingsLayout.js";
 
 const AUTOMATIC = "automatic";
 
@@ -87,9 +87,7 @@ export function SidebarUsageGroup({ providers: discovered }: { providers: readon
         />
       </SettingsRow>
       {limits.status === "loading" ? (
-        <p className="settings-empty" role="status">
-          Checking your agents…
-        </p>
+        <SettingsSkeleton label="Checking your agents…" surface="inline" count={2} />
       ) : providers.length === 0 ? (
         <p className="settings-empty">{limits.status === "error" ? limits.message : NONE_FOUND}</p>
       ) : (

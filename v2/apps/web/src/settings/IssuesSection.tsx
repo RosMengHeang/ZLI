@@ -71,7 +71,13 @@ export function IssuesGroup() {
             <div className="forge-title">
               <span className="forge-name">Linear</span>
             </div>
-            <p className="forge-detail">{detail}</p>
+            {!status && !loadError ? (
+              <span className="skeleton forge-skel-detail" role="status" aria-busy="true" aria-label={detail}>
+                <span className="sr-only">{detail}</span>
+              </span>
+            ) : (
+              <p className="forge-detail">{detail}</p>
+            )}
             {problem ? (
               <p className="forge-detail is-error" role="alert">
                 {problem}
@@ -104,7 +110,7 @@ export function IssuesGroup() {
           </div>
           <div className="forge-side">
             {!status && !loadError ? (
-              <span className="spinner" aria-hidden="true" />
+              <span className="skeleton forge-skel-pill" aria-hidden="true" />
             ) : connected ? (
               <>
                 <span className={`forge-state is-${state}`}>

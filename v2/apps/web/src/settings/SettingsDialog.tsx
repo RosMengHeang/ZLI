@@ -67,7 +67,7 @@ import { MobileAccessSection } from "./MobileAccessSection.js";
 import { MobileSection } from "./MobileSection.js";
 import { requestSettings } from "./openSettings.js";
 import { ProjectNotesGroup } from "./ProjectNotesGroup.js";
-import { SettingsGroup, SettingsPageHeader, SettingsRow } from "./SettingsLayout.js";
+import { SettingsGroup, SettingsPageHeader, SettingsRow, SettingsSkeleton } from "./SettingsLayout.js";
 import { StorageGroup } from "./SidebarUsageSettings.js";
 import { SkillsSection } from "./SkillsSection.js";
 import { UsageSection } from "./UsageSection.js";
@@ -1012,9 +1012,7 @@ function ProjectPage({
           }
         >
           {!config ? (
-            <SettingsRow label="zli.json" description="Reading the project file.">
-              <span className="spinner" aria-hidden="true" />
-            </SettingsRow>
+            <SettingsSkeleton label="Reading the project file." surface="inline" count={2} />
           ) : config.status === "invalid" ? (
             <SettingsRow label="zli.json" description={config.message} descriptionTone="warning">
               <span className="settings-value">Not used</span>
