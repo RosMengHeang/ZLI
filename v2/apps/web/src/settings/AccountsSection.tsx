@@ -51,7 +51,7 @@ import { Switch } from "../ui/Switch.js";
 import { installCommand } from "../welcome/welcome.js";
 import { discoverProviders } from "../welcome/welcomeClient.js";
 import { updateAppSettings } from "./appSettings.js";
-import { SettingsGroup, SettingsPageHeader } from "./SettingsLayout.js";
+import { SettingsGroup, SettingsPageHeader, SettingsSkeleton } from "./SettingsLayout.js";
 import { ClaudeContextGroup, CompactingGroup, SidebarUsageGroup } from "./SidebarUsageSettings.js";
 import { watchTerminalSignIn } from "./terminalSignIns.js";
 import { useBackgroundSignIns } from "./useBackgroundSignIns.js";
@@ -401,10 +401,7 @@ export function AccountsSection({
         {check.status === "error" ? (
           checkLine
         ) : (
-          <p className="loading-line">
-            <span className="spinner" aria-hidden="true" />
-            Checking each agent's sign-in
-          </p>
+          <SettingsSkeleton label="Checking each agent's sign-in" count={4} icon />
         )}
         {usageGroups}
       </>
@@ -862,12 +859,7 @@ export function AccountsSection({
     <>
       {header}
       {checkLine}
-      {state.status === "loading" ? (
-        <p className="loading-line">
-          <span className="spinner" aria-hidden="true" />
-          Loading the accounts you added
-        </p>
-      ) : null}
+      {state.status === "loading" ? <SettingsSkeleton label="Loading the accounts you added" count={2} icon /> : null}
       {state.status === "error" ? (
         <div className="accounts-check">
           <p className="inline-error" role="alert">

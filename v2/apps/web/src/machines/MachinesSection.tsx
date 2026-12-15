@@ -3,7 +3,7 @@ import { useState } from "react";
 
 import { useRuntime, useRuntimeSelector } from "../runtime/RuntimeProvider.js";
 import { requestSettings } from "../settings/openSettings.js";
-import { SettingsGroup, SettingsPageHeader } from "../settings/SettingsLayout.js";
+import { SettingsGroup, SettingsPageHeader, SettingsSkeleton } from "../settings/SettingsLayout.js";
 import { useMobileAccess } from "../settings/useMobileAccess.js";
 import { Badge } from "../ui/Badge.js";
 import { Button } from "../ui/Button.js";
@@ -47,10 +47,7 @@ export function MachinesSection() {
         {!machine ? (
           <p className="settings-empty">Machines are available in the desktop app.</p>
         ) : !view ? (
-          <p className="loading-line">
-            <span className="spinner" aria-hidden="true" />
-            Checking machines
-          </p>
+          <SettingsSkeleton label="Checking machines" surface="list" count={2} icon />
         ) : (
           <ul className="forge-list machine-list" aria-label="Machines">
             {view.machines.map((entry) => (

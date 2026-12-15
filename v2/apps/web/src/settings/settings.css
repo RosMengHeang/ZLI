@@ -66,13 +66,29 @@
 .mcp-subhead { margin: 4px 0 0; color: var(--zli-dim); font-size: 11.5px; font-weight: 400; }
 .setting-placeholder { margin: 0; padding: 12px 0; color: var(--zli-dim); font-size: 12px; line-height: var(--zli-leading-normal); }
 .setting-placeholder.is-problem { color: var(--zli-red); }
-.settings-empty { margin: 0; color: var(--zli-muted); font-size: 12.5px; line-height: var(--zli-leading-normal); }
+.settings-empty { margin-block: 0; color: var(--zli-muted); font-size: 12.5px; line-height: var(--zli-leading-normal); }
 .settings-value { overflow: hidden; color: var(--zli-text); font-size: 12.5px; text-overflow: ellipsis; white-space: nowrap; }
 .settings-value.is-mono { font-family: var(--zli-mono); font-size: 11.5px; }
 .settings-actions { display: flex; justify-content: flex-start; }
 .settings-done { display: flex; align-items: flex-start; gap: var(--zli-space-2); margin: 0; color: var(--zli-green); font-size: 12px; line-height: var(--zli-leading-normal); overflow-wrap: anywhere; }
 .settings-done > svg { flex: 0 0 auto; margin-top: 3px; }
 .settings-done .text-link, .settings-empty .text-link, .settings-footnote .text-link { font-size: inherit; }
+
+/* Settings skeletons: rows, card grids, and compact form lines matching real Settings surfaces. */
+.settings-skel-head { width: 88px; height: 11px; }
+.settings-skel-inline { display: flex; min-width: 0; flex-direction: column; }
+.settings-skel-row { display: flex; min-width: 0; align-items: center; gap: var(--zli-space-3); min-height: 56px; padding: 12px 0; }
+.settings-skel-row + .settings-skel-row { border-top: 1px solid var(--zli-border); }
+.settings-skel-icon { width: 28px; height: 28px; flex: 0 0 28px; border-radius: 8px; }
+.settings-skel-copy { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 6px; }
+.settings-skel-title { height: 13px; }
+.settings-skel-sub { width: 32%; height: 10px; }
+.settings-skel-detail { height: 11px; }
+.settings-skel-detail.is-short { width: 54%; }
+.settings-skel-control { width: 64px; height: 22px; flex: 0 0 auto; border-radius: var(--zli-radius-pill); }
+.settings-skel-card:hover { box-shadow: var(--zli-shadow-block); }
+.settings-skel-lines { display: flex; flex-direction: column; gap: var(--zli-space-2); padding-block: var(--zli-space-1); }
+.settings-skel-line { height: 12px; }
 /* Projects: one row per folder; the selected one shows its defaults and its Remove action below the list. */
 .project-list { padding: 0; overflow: hidden; }
 .project-row { display: flex; flex-direction: column; }

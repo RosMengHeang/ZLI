@@ -8,7 +8,7 @@ import { Button } from "../ui/Button.js";
 import { Icon } from "../ui/Icon.js";
 import { ConnectorLogo } from "./connectorLogos.js";
 import { IssuesGroup } from "./IssuesSection.js";
-import { SettingsGroup, SettingsPageHeader } from "./SettingsLayout.js";
+import { SettingsGroup, SettingsPageHeader, SettingsSkeleton } from "./SettingsLayout.js";
 import "../forges/forges.css";
 
 const STATE_LABEL: Record<ForgeCliStatus["state"], string> = {
@@ -157,10 +157,7 @@ export function ForgesSection() {
             ))}
           </ul>
         ) : error ? null : (
-          <p className="loading-line">
-            <span className="spinner" aria-hidden="true" />
-            Checking gh, glab and tea
-          </p>
+          <SettingsSkeleton label="Checking gh, glab and tea" surface="list" count={3} icon />
         )}
       </SettingsGroup>
       <p className="forge-footnote">

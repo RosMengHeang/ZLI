@@ -35,7 +35,7 @@ import {
   useUsageReport,
   WEEKLY_AFTER_DAYS,
 } from "../usage/usageReport.js";
-import { SettingsGroup, SettingsPageHeader, SettingsRow } from "./SettingsLayout.js";
+import { SettingsGroup, SettingsPageHeader, SettingsRow, SettingsSkeleton } from "./SettingsLayout.js";
 import "./usageReport.css";
 
 type Metric = "cost" | "tokens";
@@ -111,9 +111,7 @@ export function UsageSection({ projection }: { projection: RuntimeProjection | u
       ) : null}
       {!report ? (
         state.status === "loading" ? (
-          <p className="settings-empty" role="status">
-            Reading session logs…
-          </p>
+          <UsageSkeleton />
         ) : null
       ) : report.totals.requests === 0 ? (
         <p className="settings-empty">
@@ -148,6 +146,87 @@ export function UsageSection({ projection }: { projection: RuntimeProjection | u
         />
       ) : null}
     </>
+  );
+}
+
+const SKELETON_LEGEND = ["46%", "34%", "24%"] as const;
+const SKELETON_TOTALS = ["cost", "tokens", "input", "output", "cache-read", "cache-write"] as const;
+const SKELETON_BARS = [26, 48, 34, 68, 42, 82, 56, 30, 74, 60, 44, 90, 52, 38] as const;
+const SKELETON_ROWS = ["34%", "26%", "30%"] as const;
+
+/** Placeholder matching Totals, DailyChart, and the first table while session logs are being read. */
+function UsageSkeleton() {
+  return (
+    <div className="usage-report usage-skeleton" role="status" aria-busy="true" aria-label="Reading session logs">
+      <span className="sr-only">Reading session logs…</span>
+      <section className="usage-report-section" aria-hidden="true">
+        <div className="usage-card">
+          <span className="skeleton usage-skel-big" />
+          <span className="skeleton usage-skel-stack" />
+          <ul className="usage-card-legend">
+            {SKELETON_LEGEND.map((width) => (
+              <li key={width}>
+                <span className="skeleton usage-skel-dot" />
+                <span className="skeleton usage-skel-line" style={{ width }} />
+                <span className="skeleton usage-skel-pct" />
+                <span className="skeleton usage-skel-val" />
+              </li>
+            ))}
+          </ul>
+        </div>
+        <div className="usage-report-totals">
+          {SKELETON_TOTALS.map((key) => (
+            <div key={key} className="usage-report-total">
+              <span className="skeleton usage-skel-label" />
+              <span className="skeleton usage-skel-stat" />
+            </div>
+          ))}
+        </div>
+      </section>
+      <section className="settings-group" aria-hidden="true">
+        <div className="settings-group-head">
+          <span className="skeleton usage-skel-head" />
+        </div>
+        <div className="settings-group-body">
+          <div className="usage-chart">
+            <div className="usage-chart-scale">
+              <span className="skeleton usage-skel-tick" />
+              <span className="skeleton usage-skel-tick" />
+            </div>
+            <div className="usage-chart-plot">
+              <div className="usage-chart-bars">
+                {SKELETON_BARS.map((height) => (
+                  <span key={height} className="usage-chart-bar">
+                    <span className="skeleton usage-skel-bar" style={{ height: `${height}%` }} />
+                  </span>
+                ))}
+              </div>
+              <div className="usage-chart-axis">
+                <span className="skeleton usage-skel-axis" />
+                <span className="skeleton usage-skel-axis" />
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section className="settings-group" aria-hidden="true">
+        <div className="settings-group-head">
+          <span className="skeleton usage-skel-head is-short" />
+        </div>
+        <div className="settings-group-body">
+          <div className="usage-report-scroll">
+            {SKELETON_ROWS.map((width) => (
+              <div key={width} className="usage-skel-row">
+                <span className="skeleton usage-skel-name" style={{ width }} />
+                <span className="skeleton usage-skel-cell" />
+                <span className="skeleton usage-skel-cell" />
+                <span className="skeleton usage-skel-cell" />
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+    </div>
   );
 }
 
@@ -704,9 +783,7 @@ function LogSources({
   if (settingsState.status === "loading") {
     return (
       <SettingsGroup title="Logs read">
-        <p className="settings-empty" role="status">
-          Loading usage settings…
-        </p>
+        <SettingsSkeleton label="Loading usage settings…" surface="inline" count={3} />
       </SettingsGroup>
     );
   }

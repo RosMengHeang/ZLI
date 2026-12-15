@@ -7,6 +7,7 @@ import {
 import { type FormEvent, useCallback, useEffect, useState } from "react";
 
 import type { MachineBridge } from "../runtime/bridge.js";
+import { SettingsSkeleton } from "../settings/SettingsLayout.js";
 import { Badge, type BadgeTone } from "../ui/Badge.js";
 import { Button } from "../ui/Button.js";
 import { Field } from "../ui/Field.js";
@@ -214,10 +215,7 @@ export function CloudProviderPane({
       </div>
 
       {loading ? (
-        <p className="loading-line">
-          <span className="spinner" aria-hidden="true" />
-          Checking {plan.displayName} account
-        </p>
+        <SettingsSkeleton label={`Checking ${plan.displayName} account`} variant="lines" count={2} />
       ) : !status?.configured ? (
         <form className="cloud-key-form" onSubmit={(event) => void saveKey(event)}>
           <Field

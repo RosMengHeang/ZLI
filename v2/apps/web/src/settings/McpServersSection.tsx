@@ -34,7 +34,7 @@ import {
   useMcpServers,
   withDisabledTools,
 } from "./mcpServers.js";
-import { SettingsGroup, TextLink } from "./SettingsLayout.js";
+import { SettingsGroup, SettingsSkeleton, TextLink } from "./SettingsLayout.js";
 
 type Editing = { index?: number; draft: McpDraft };
 
@@ -82,12 +82,7 @@ export function McpServersSection({
   const nameRef = useRef<HTMLInputElement>(null);
 
   if (state.status === "loading") {
-    return (
-      <p className="loading-line">
-        <span className="spinner" aria-hidden="true" />
-        Loading MCP servers
-      </p>
-    );
+    return <SettingsSkeleton label="Loading MCP servers" count={3} icon />;
   }
   if (state.status === "error") {
     return (

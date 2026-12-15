@@ -4,7 +4,7 @@ import { type AgentStatus, agentStatus } from "../agent/agentStatus.js";
 import { InstallAgentButton, SignInAgentButton } from "../agent/InstallAgent.js";
 import { isSelectableProvider, listedDiscoveries } from "../agent/providers.js";
 import { useRuntimeSelector } from "../runtime/RuntimeProvider.js";
-import { SettingsGroup } from "../settings/SettingsLayout.js";
+import { SettingsGroup, SettingsSkeleton } from "../settings/SettingsLayout.js";
 import { Badge, type BadgeTone } from "../ui/Badge.js";
 
 const selectProviders = (projection: RuntimeProjection | undefined) => projection?.providers;
@@ -19,10 +19,7 @@ export function HostAgents({ label }: { label: string }) {
   return (
     <SettingsGroup title={`Agents on ${label}`} bare>
       {providers.length === 0 ? (
-        <p className="loading-line">
-          <span className="spinner" aria-hidden="true" />
-          Checking which agents the host has
-        </p>
+        <SettingsSkeleton label="Checking which agents the host has" surface="list" count={3} icon />
       ) : (
         <ul className="forge-list" aria-label={`Agents on ${label}`}>
           {providers.map((entry) => (

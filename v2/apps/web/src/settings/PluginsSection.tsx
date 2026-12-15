@@ -29,7 +29,7 @@ import { Icon, type IconName } from "../ui/Icon.js";
 import { ConnectorLogo, hasConnectorLogo } from "./connectorLogos.js";
 import { PluginExportForm } from "./PluginExportForm.js";
 import { PluginGallery } from "./PluginGallery.js";
-import { SettingsGroup, TextLink } from "./SettingsLayout.js";
+import { SettingsGroup, SettingsSkeleton, TextLink } from "./SettingsLayout.js";
 import { formatBytes } from "./skills.js";
 import "../plugins/plugins.css";
 
@@ -105,12 +105,7 @@ export function PluginsSection({
   }, [view, state, apply]);
 
   if (state.status === "loading") {
-    return (
-      <p className="loading-line">
-        <span className="spinner" aria-hidden="true" />
-        Loading plugins
-      </p>
-    );
+    return <SettingsSkeleton label="Loading plugins" count={3} icon />;
   }
   if (state.status === "error") {
     return (
@@ -428,10 +423,7 @@ export function PluginsSection({
           onChange={(selected) => setInstalling((current) => (current ? { ...current, selected } : current))}
         />
       ) : inCard && looking ? (
-        <p className="loading-line plugin-install-loading">
-          <span className="spinner" aria-hidden="true" />
-          Checking what it adds
-        </p>
+        <SettingsSkeleton label="Checking what it adds" variant="lines" count={2} />
       ) : null}
       {error ? (
         <p className="inline-error" role="alert">
