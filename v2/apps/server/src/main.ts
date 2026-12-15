@@ -6,11 +6,13 @@ import { dirname, join, resolve } from "node:path";
 import {
   BUDDY_HOMES_FOLDER,
   EnvironmentId,
+  GROK_BUILD_LOGIN_ID,
   type McpServerConfig,
   PLAN_LIMIT_PROVIDERS,
   USUAL_LOGIN_ACCOUNT_ID,
 } from "@zli-v2/contracts";
 import { CodexAppServerClient } from "@zli-v2/provider-codex";
+import { grokBuildCatalog } from "@zli-v2/provider-cursor-agent";
 import { AccountSignIns } from "./accounts/AccountSignIns.js";
 import { AccountStore } from "./accounts/AccountStore.js";
 import {
@@ -66,7 +68,7 @@ import { ProviderService } from "./providers/ProviderService.js";
 import { ReasoningMemory } from "./providers/ReasoningMemory.js";
 import { createProviderRegistry } from "./providers/registerProviders.js";
 import { UsageLimitResumer } from "./providers/UsageLimitResumer.js";
-import { isMainModule } from "./remote/hostBundle.js";
+import { IN_HOST_BUNDLE, isMainModule } from "./remote/hostBundle.js";
 import { ReviewReactor } from "./review/ReviewReactor.js";
 import { ReviewService } from "./review/ReviewService.js";
 import { RpcServer } from "./rpc/Server.js";
@@ -336,8 +338,30 @@ export async function startRuntime(options: {
   historyRetention.start();
   const eventCompaction = new EventCompaction(engine, (message, detail) => logger.record("info", message, {}, detail));
   eventCompaction.start();
+  const grokBuildDir = join(dirname(databasePath), "grok-build");
+  const cliProbe = createDefaultCliProbe();
+  if (!IN_HOST_BUNDLE && process.env.ZLI_TEST_PROVIDER !== "mock") {
+    cliProbe.legacyGrok = process.env.ZLI_LEGACY_GROK_CLI === "1";
+    if (process.env.CURSOR_API_KEY?.trim()) delete cliProbe.grokModelOutput;
+    cliProbe.grokBuild = async () => {
+      const entry = {
+        provider: "cursor-agent",
+        displayName: "Grok Build",
+        status: "found",
+        bundled: true,
+        path: "Bundled SDK",
+      } as const;
+      try {
+        const { login, models } = await grokBuildCatalog(grokBuildDir, process.env.CURSOR_API_KEY);
+        return { ...entry, login, ...(models?.length ? { models: models.slice(0, 400) } : {}) };
+      } catch {
+        return entry;
+      }
+    };
+  }
   const providerService = new ProviderService(
     createProviderRegistry(process.env, {
+      ...(cliProbe.grokBuild ? { grokBuildDir } : {}),
       ...(browserTool ? { browserTool } : {}),
       ...mcpOptions,
       writeWorktreeFile,
@@ -346,18 +370,26 @@ export async function startRuntime(options: {
       privateDir: dirname(databasePath),
       claudeAutoCompactTokens: () => agentSettings.read().claudeAutoCompactTokens,
     }),
-    undefined,
+    cliProbe,
     reasoningMemory,
   );
   // Started now so it overlaps server start and terminal restore; the first projection shares this run.
   void providerService.discoverProviders().catch(() => undefined);
   const resolveAgentCli = async (provider: string): Promise<string | undefined> => {
     const discovery = (await providerService.discoverProviders()).find((entry) => entry.provider === provider);
-    return discovery?.status === "found" ? discovery.path : undefined;
+    return discovery?.status === "found" && !discovery.bundled ? discovery.path : undefined;
   };
   const accountSignIns = new AccountSignIns({
     resolveCli: resolveAgentCli,
-    resolveAccount: (accountId) => accounts.signInTarget(accountId),
+    resolveAccount: async (accountId) =>
+      accountId === GROK_BUILD_LOGIN_ID
+        ? { provider: "cursor-agent", dir: grokBuildDir, env: {} }
+        : accounts.signInTarget(accountId),
+    onGrokBuildChange: async (id) => {
+      await providerService.stopGrokBuildAccount(id === GROK_BUILD_LOGIN_ID ? undefined : id);
+      providerService.runProblems.clear("cursor-agent");
+      await providerService.discoverProviders(true);
+    },
     pty: new NodePtyFactory(),
   });
   const terminalReactor = new TerminalReactor(engine, terminalService, {
@@ -401,7 +433,7 @@ export async function startRuntime(options: {
           mockLimits || (await resolveAgentCli(provider)) ? [{ provider, accountId: USUAL_LOGIN_ACCOUNT_ID }] : [],
         ),
       );
-      return [...usual.flat(), ...accounts.limitTargets()];
+      return [...usual.flat(), ...accounts.limitTargets().filter((target) => target.provider !== "cursor-agent")];
     },
     read: (target) => (mockLimits ? Promise.resolve(mockLimitRead(target)) : readLimits(target)),
   });

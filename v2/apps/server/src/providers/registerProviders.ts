@@ -2,7 +2,12 @@ import { BUDDY_TOOL_NAMES, isBuddyToolCall } from "@zli-v2/contracts";
 import { AcpProviderError } from "@zli-v2/provider-acp";
 import { ClaudeCodeClient, ClaudeProviderError } from "@zli-v2/provider-claude-code";
 import { CodexAppServerClient, CodexProviderError } from "@zli-v2/provider-codex";
-import { CursorAgentClient, CursorProviderError } from "@zli-v2/provider-cursor-agent";
+import {
+  CursorAgentClient,
+  CursorProviderError,
+  GrokBuildClient,
+  SDK_SESSION_PREFIX,
+} from "@zli-v2/provider-cursor-agent";
 import { DroidClient, DroidProviderError } from "@zli-v2/provider-droid";
 import {
   AGENT_MCP_SERVER,
@@ -202,6 +207,7 @@ export async function resolveAcpCommand(
 }
 
 export type ProviderRegistryOptions = {
+  grokBuildDir?: string;
   /** When set, every chat agent gets the zli-browser MCP server and shell command. */
   browserTool?: BrowserToolConfig;
   /** MCP servers added in Settings, read when each chat starts. */
@@ -372,6 +378,16 @@ export function createProviderRegistry(
     }),
     new CursorAgentProviderAdapter({
       createClient: async ({ worktreeId, account, ...input }) => {
+        // Existing CLI chats must resume with the executable which owns their session IDs.
+        if (options.grokBuildDir && (!input.resumeSessionId || input.resumeSessionId.startsWith(SDK_SESSION_PREFIX))) {
+          const servers = await allServers(worktreeId, { cwd: input.cwd });
+          return new GrokBuildClient({
+            ...input,
+            dir: account?.env.CURSOR_CONFIG_DIR ?? options.grokBuildDir,
+            apiKey: account ? account.env.CURSOR_API_KEY : env.CURSOR_API_KEY,
+            mcpServers: Object.fromEntries(servers.map(({ name, transport: _transport, ...config }) => [name, config])),
+          });
+        }
         // Approval only for ZLI's own file, so servers a repository brings in .cursor/mcp.json are never approved for the person.
         const servers = await fileServers(worktreeId);
         const approveMcps = await worktreeMcpFile("cursor-agent", input.cwd, servers.specs);

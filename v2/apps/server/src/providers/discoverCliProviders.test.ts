@@ -22,6 +22,7 @@ import {
   parseCursorModels,
   parseDroidModels,
   parseDroidSessionModels,
+  parseGrokLogin,
   parseGrokModels,
   parseOpenCodeModels,
   parseOpenCodeVerboseModels,
@@ -85,6 +86,75 @@ describe("discoverCliProviders", () => {
         models: { availableModels: [{ modelId: "new-model" }] },
       }),
     ).toMatchObject([{ id: "new-model" }]);
+  });
+
+  it("shows one Grok Build and only uses an authenticated unified CLI catalog", async () => {
+    const cli = probe({
+      pathEntries: ["/bin"],
+      fileExists: (file) => file === "/bin/grok" || file === "/bin/cursor-agent",
+      readVersion: async () => "grok 2.0.9 [unified]",
+      grokBuild: async () => ({
+        provider: "cursor-agent",
+        displayName: "Grok Build",
+        bundled: true,
+        status: "found",
+        path: "Bundled SDK",
+        login: { status: "signed-out" },
+      }),
+    });
+    const entries = await discoverCliProviders(cli);
+    expect(entries.filter((entry) => entry.status === "found")).toEqual([await cli.grokBuild?.()]);
+    expect(entries.some((entry) => entry.provider === "grok")).toBe(false);
+    cli.grokModelOutput = async () =>
+      "You are logged in with cursor.com.\nAvailable models:\n  * grok-4.7 (default)\n  - composer-2.5";
+    expect((await discoverCliProviders(cli)).filter((entry) => entry.status === "found")).toMatchObject([
+      {
+        provider: "cursor-agent",
+        displayName: "Grok Build",
+        grokCli: true,
+        login: { status: "signed-in" },
+        models: [{ id: "grok-4.7", isDefault: true }, { id: "composer-2.5" }],
+      },
+    ]);
+    const old = await discoverCliProviders({ ...cli, readVersion: async () => "grok 1.0.112" });
+    expect(old.filter((entry) => entry.status === "found")).toEqual([await cli.grokBuild?.()]);
+    cli.grokModelOutput = async () => "You are not authenticated.\nAvailable models:\n * default (default)";
+    expect((await discoverCliProviders(cli)).filter((entry) => entry.status === "found")).toEqual([
+      await cli.grokBuild?.(),
+    ]);
+    const legacy = await discoverCliProviders({ ...cli, legacyGrok: true });
+    expect(legacy.find((entry) => entry.provider === "grok")?.displayName).toBe("Grok CLI (legacy)");
+  });
+
+  it.each([
+    ["grok 1.0.112 (87734434fd21)", "Grok"],
+    ["grok 2.0.9 (a43f92cc35ed, public 1.0.100) [unified]", "Grok Build"],
+  ])("distinguishes %s from a separate Cursor installation", async (version, displayName) => {
+    const entries = await discoverCliProviders(
+      probe({
+        pathEntries: ["/bin"],
+        fileExists: (file) => ["/bin/grok", "/bin/cursor-agent"].includes(file),
+        readVersion: async (file) => (file === "/bin/grok" ? version : "2026.12.10-bbb5732"),
+        readLogin: async (provider) =>
+          provider === "grok" ? { status: "signed-in", method: "subscription" } : { status: "signed-out" },
+        readModels: async (provider) =>
+          provider === "grok"
+            ? [
+                { id: "grok-4.7", label: "Grok 4.7" },
+                { id: "auto", label: "Auto" },
+              ]
+            : undefined,
+      }),
+    );
+    expect(entries.find((entry) => entry.provider === "grok")).toMatchObject({
+      displayName,
+      login: { status: "signed-in" },
+      models: [{ id: "grok-4.7" }, { id: "auto" }],
+    });
+    expect(entries.find((entry) => entry.provider === "cursor-agent")).toMatchObject({
+      displayName: "Grok Build",
+      login: { status: "signed-out" },
+    });
   });
 
   it("skips the copilot shim VS Code puts on PATH and finds the real Copilot CLI after it", async () => {
@@ -722,6 +792,16 @@ describe("model discovery", () => {
     expect(discovery.find((entry) => entry.provider === "opencode")).toMatchObject({
       status: "found",
       reasoningEfforts: ["low", "high", "max"],
+    });
+  });
+
+  it("requires an explicit Grok login, not a built-in model list", () => {
+    const listing = "Available models:\n  * grok-4.7 (default)";
+    expect(parseGrokLogin(listing)).toBeUndefined();
+    expect(parseGrokLogin(`You are not authenticated.\n${listing}`)).toBeUndefined();
+    expect(parseGrokLogin(`You are logged in with grok.com.\n${listing}`)).toEqual({
+      status: "signed-in",
+      method: "subscription",
     });
   });
 

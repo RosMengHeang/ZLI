@@ -17,6 +17,7 @@
     "release": "pnpm --dir ../.. run build && electron-builder --config electron-builder.yml --publish always"
   },
   "dependencies": {
+    "@cursor/sdk": "1.6.0",
     "@zli-v2/client-runtime": "workspace:*",
     "@zli-v2/contracts": "workspace:*",
     "@zli-v2/remote-protocol": "workspace:*",
