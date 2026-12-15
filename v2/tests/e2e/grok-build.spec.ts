@@ -69,8 +69,12 @@ test("Grok Build switches from SDK sign-in to an authenticated unified CLI on re
     const dialog = page.getByRole("dialog", { name: "New agent" });
     await dialog.getByText("Grok Build", { exact: true }).click();
     await expect(dialog.getByText("Terminal", { exact: true })).toHaveCount(0);
-    await dialog.getByRole("button", { name: "Model: grok-4.7" }).click();
-    await expect(page.getByRole("option", { name: "composer-2.5" })).toBeVisible();
+    // In a short window the click scrolls the dialog to the picker, and a scroll closes an open picker: retry the open.
+    await expect(async () => {
+      const model = dialog.getByRole("button", { name: "Model: grok-4.7" });
+      if ((await model.getAttribute("aria-expanded")) !== "true") await model.click();
+      await expect(page.getByRole("option", { name: "composer-2.5" })).toBeVisible({ timeout: 1_000 });
+    }).toPass({ timeout: 15_000 });
   } finally {
     await closeDesktop(fixture);
   }
