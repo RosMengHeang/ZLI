@@ -450,11 +450,27 @@ export function buildTimeline(
     list.push(activity);
     byTurn.set(key, list);
   }
+  const firstReply = new Map<string, number>();
   const lastReply = new Map<string, number>();
+  const promptIndexes: number[] = [];
   messages.forEach((message, index) => {
-    if (message.role === "assistant" && message.turnId && byTurn.has(message.turnId))
+    if (isPromptMessage(message)) promptIndexes.push(index);
+    if (message.role === "assistant" && message.turnId && byTurn.has(message.turnId)) {
+      if (!firstReply.has(message.turnId)) firstReply.set(message.turnId, index);
       lastReply.set(message.turnId, index);
+    }
   });
+  const promptsHaveTime =
+    promptIndexes.length > 0 &&
+    promptIndexes.every((index) => Number.isFinite(timestampOf(messages[index]?.createdAt)));
+  const nextPromptTime = new Array<number>(messages.length).fill(Number.NaN);
+  let upcomingPrompt = Number.NaN;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    nextPromptTime[index] = upcomingPrompt;
+    const message = messages[index];
+    if (message && isPromptMessage(message)) upcomingPrompt = timestampOf(message.createdAt);
+  }
+  const unanchoredBefore = placeUnanchoredTurns(byTurn, firstReply, promptIndexes, promptsHaveTime, messages.length);
   const filesByTurn = new Map<string, string[]>();
   for (const [turnId, list] of byTurn) filesByTurn.set(turnId, changedFiles(list));
   const lastGroup = new Map<string, number>();
@@ -478,9 +494,46 @@ export function buildTimeline(
     if (earlier && earlier.message.text === text) items.push(earlier);
     else items.push({ kind: "message", message: { ...message, text }, key });
   };
+  const drainTurnEnd = (turnId: string, queue: ThreadActivityProjection[], index: number) => {
+    const cutoff = nextPromptTime[index] ?? Number.NaN;
+    if (!Number.isFinite(cutoff)) {
+      pushWork(turnId, queue.splice(0));
+      return;
+    }
+    const group: ThreadActivityProjection[] = [];
+    while (queue.length > 0) {
+      const started = timestampOf(queue[0]?.startedAt);
+      if (Number.isFinite(started) && started > cutoff) break;
+      group.push(queue.shift() as ThreadActivityProjection);
+    }
+    pushWork(turnId, group);
+  };
   /** Reply text already placed per turn. A turn's reply can arrive as more than one message. */
   const consumed = new Map<string, number>();
   messages.forEach((message, index) => {
+    for (const unanchored of unanchoredBefore.get(index) ?? []) {
+      const pending = byTurn.get(unanchored);
+      if (pending && pending.length > 0) pushWork(unanchored, pending.splice(0));
+    }
+    if (isPromptMessage(message)) {
+      const promptTime = timestampOf(message.createdAt);
+      if (Number.isFinite(promptTime)) {
+        for (const [turnId, queue] of byTurn) {
+          const firstStarted = timestampOf(queue[0]?.startedAt);
+          if (!Number.isFinite(firstStarted) || firstStarted > promptTime) continue;
+          const anchored = lastReply.has(turnId);
+          const base = consumed.get(turnId) ?? 0;
+          const group: ThreadActivityProjection[] = [];
+          while (queue.length > 0) {
+            const started = timestampOf(queue[0]?.startedAt);
+            if (Number.isFinite(started) && started > promptTime) break;
+            if (anchored && placeOf(queue[0]) > base) break;
+            group.push(queue.shift() as ThreadActivityProjection);
+          }
+          pushWork(turnId, group);
+        }
+      }
+    }
     const turnId = message.role === "assistant" ? message.turnId : undefined;
     const queue = turnId ? byTurn.get(turnId) : undefined;
     if (!turnId || !queue) {
@@ -497,7 +550,7 @@ export function buildTimeline(
         group.push(queue.shift() as ThreadActivityProjection);
       pushWork(turnId, group);
       items.push(previousMessages.get(message) ?? { kind: "message", message });
-      if (lastReply.get(turnId) === index) pushWork(turnId, queue.splice(0));
+      if (lastReply.get(turnId) === index) drainTurnEnd(turnId, queue, index);
       return;
     }
     const base = consumed.get(turnId) ?? 0;
@@ -513,7 +566,7 @@ export function buildTimeline(
     }
     pushPart(message, cursor - base, end - base);
     consumed.set(turnId, end);
-    if (lastReply.get(turnId) === index) pushWork(turnId, queue.splice(0));
+    if (lastReply.get(turnId) === index) drainTurnEnd(turnId, queue, index);
   });
   for (const [turnId, queue] of byTurn) pushWork(turnId, queue.splice(0));
   items.forEach((item, index) => {
@@ -527,6 +580,62 @@ export function buildTimeline(
     items[index] = same && earlier ? earlier : { ...item, changedFiles: files };
   });
   return items;
+}
+
+function isPromptMessage(message: ThreadMessageProjection): boolean {
+  return message.role === "user" || (message.role === "agent" && message.prompted === true);
+}
+
+function timestampOf(iso: string | undefined): number {
+  return iso ? Date.parse(iso) : Number.NaN;
+}
+
+function placeUnanchoredTurns(
+  byTurn: ReadonlyMap<string, ThreadActivityProjection[]>,
+  firstReply: ReadonlyMap<string, number>,
+  promptIndexes: readonly number[],
+  promptsHaveTime: boolean,
+  messageCount: number,
+): Map<number, string[]> {
+  const before = new Map<number, string[]>();
+  if (promptIndexes.length === 0) return before;
+  const slotOf = (messageIndex: number): number => {
+    let slot = -1;
+    for (let index = 0; index < promptIndexes.length; index += 1) {
+      if ((promptIndexes[index] as number) <= messageIndex) slot = index;
+      else break;
+    }
+    return slot;
+  };
+  const order = [...byTurn.keys()];
+  const anchorSlot = new Map<string, number>();
+  for (const [turnId, messageIndex] of firstReply) anchorSlot.set(turnId, slotOf(messageIndex));
+  let index = 0;
+  while (index < order.length) {
+    const turnId = order[index] as string;
+    if (anchorSlot.has(turnId)) {
+      index += 1;
+      continue;
+    }
+    const runStart = index;
+    while (index < order.length && !anchorSlot.has(order[index] as string)) index += 1;
+    const run = order.slice(runStart, index);
+    const prevSlot = runStart > 0 ? (anchorSlot.get(order[runStart - 1] as string) ?? -1) : -1;
+    const nextSlot =
+      index < order.length ? (anchorSlot.get(order[index] as string) ?? promptIndexes.length) : promptIndexes.length;
+    const availStart = prevSlot + 1;
+    const availEnd = nextSlot - 1;
+    run.forEach((id, offset) => {
+      const list = byTurn.get(id);
+      if (promptsHaveTime && Number.isFinite(timestampOf(list?.[0]?.startedAt))) return;
+      const targetSlot = availEnd < availStart ? prevSlot : Math.max(availStart, availEnd - (run.length - 1 - offset));
+      const boundary = targetSlot + 1 < promptIndexes.length ? (promptIndexes[targetSlot + 1] as number) : messageCount;
+      const bucket = before.get(boundary) ?? [];
+      bucket.push(id);
+      before.set(boundary, bucket);
+    });
+  }
+  return before;
 }
 
 function placeOf(activity: ThreadActivityProjection | undefined): number {

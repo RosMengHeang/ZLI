@@ -812,7 +812,7 @@ ${prompt}`
         this.endTurn(threadId, active);
         this.recordCheckpoint(threadId, active);
       }
-      await this.status(threadId, "idle");
+      await this.status(threadId, "idle", active ? { turnId: active } : {});
     } catch (error) {
       await this.fail(threadId, error, "Provider interruption failed.");
     }
@@ -826,7 +826,7 @@ ${prompt}`
       this.closeTurnReasoning(threadId, turnId);
       this.endTurn(threadId, turnId);
       this.recordCheckpoint(threadId, turnId);
-      await this.status(threadId, "idle");
+      await this.status(threadId, "idle", { turnId });
     } catch (error) {
       await this.fail(threadId, error, "Provider interruption failed.");
     }

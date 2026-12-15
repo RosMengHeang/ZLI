@@ -229,6 +229,7 @@ export function removeSession(
 export function appendThreadMessage(
   messages: readonly ThreadMessageProjection[],
   message: ThreadMessageProjection,
+  at?: string,
 ): ThreadMessageProjection[] {
   if (message.role === "assistant" && message.turnId && !message.visual) {
     for (let index = messages.length - 1; index >= 0; index -= 1) {
@@ -241,8 +242,10 @@ export function appendThreadMessage(
       break;
     }
   }
+  const createdAt = message.createdAt ?? at;
+  const stamped = createdAt && !message.createdAt ? { ...message, createdAt } : message;
   return trimThread(
-    [...messages.filter((candidate) => candidate.messageId !== message.messageId), message],
+    [...messages.filter((candidate) => candidate.messageId !== message.messageId), stamped],
     message.threadId,
     MAX_MESSAGES_PER_THREAD,
   );
@@ -252,9 +255,12 @@ export function appendThreadMessage(
 export function deliverAgentMessage(
   messages: readonly ThreadMessageProjection[],
   message: ThreadMessageProjection,
+  at?: string,
 ): ThreadMessageProjection[] {
+  const createdAt = message.createdAt ?? at;
+  const stamped = createdAt && !message.createdAt ? { ...message, createdAt } : message;
   return trimThread(
-    [...messages.filter((candidate) => candidate.messageId !== message.messageId), message],
+    [...messages.filter((candidate) => candidate.messageId !== message.messageId), stamped],
     message.threadId,
     MAX_MESSAGES_PER_THREAD,
   );
@@ -366,6 +372,34 @@ export function recordTurnStatus(
       ? { ...turn, completedAt: at, status: ended }
       : turn,
   );
+}
+
+export function finishTurnActivities(
+  activities: readonly ThreadActivityProjection[],
+  change: {
+    threadId: ThreadId;
+    status: ThreadProjection["status"];
+    turnId?: string | undefined;
+    providerTurnId?: string | undefined;
+  },
+  at: string,
+): ThreadActivityProjection[] {
+  if (change.status !== "idle" && change.status !== "failed" && change.status !== "stopped") return [...activities];
+  const named = change.providerTurnId ?? change.turnId;
+  const closedStatus = change.status === "failed" ? ("failed" as const) : ("completed" as const);
+  let changed = false;
+  const next = activities.map((activity) => {
+    if (
+      activity.threadId !== change.threadId ||
+      activity.status !== "running" ||
+      (named && activity.turnId !== named)
+    ) {
+      return activity;
+    }
+    changed = true;
+    return { ...activity, status: closedStatus, completedAt: activity.completedAt ?? at };
+  });
+  return changed ? next : (activities as ThreadActivityProjection[]);
 }
 
 const retiredWorktreeStatuses = new Set<WorktreeProjection["status"]>(["cancelled"]);

@@ -6,6 +6,7 @@ import {
   deliverAgentMessage,
   deriveSharedProjectContexts,
   type EnvironmentDescriptor,
+  finishTurnActivities,
   isBuddyEvent,
   isHuddleEvent,
   pruneDevServers,
@@ -238,6 +239,9 @@ function applyProjectionEvent(projection: RuntimeProjection, envelope: RuntimeEv
     case "thread.status.changed":
       return {
         ...projection,
+        ...(projection.activities
+          ? { activities: finishTurnActivities(projection.activities, event, envelope.occurredAt) }
+          : {}),
         turns: recordTurnStatus(projection.turns ?? [], event, envelope.occurredAt),
         threads: projection.threads.map((thread) => {
           if (thread.threadId !== event.threadId) return thread;
@@ -304,7 +308,7 @@ function applyProjectionEvent(projection: RuntimeProjection, envelope: RuntimeEv
     case "thread.message.appended":
       return {
         ...projection,
-        messages: appendThreadMessage(projection.messages ?? [], event.message),
+        messages: appendThreadMessage(projection.messages ?? [], event.message, envelope.occurredAt),
         threads: touchThread(projection.threads, event.message.threadId, envelope.occurredAt),
         lastSequence: envelope.sequence,
       };
@@ -318,7 +322,7 @@ function applyProjectionEvent(projection: RuntimeProjection, envelope: RuntimeEv
     case "thread.a2a.delivered":
       return {
         ...projection,
-        messages: deliverAgentMessage(projection.messages ?? [], event.message),
+        messages: deliverAgentMessage(projection.messages ?? [], event.message, envelope.occurredAt),
         lastSequence: envelope.sequence,
       };
     case "thread.request.requested":

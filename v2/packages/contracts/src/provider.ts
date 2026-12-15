@@ -309,6 +309,7 @@ export const ThreadMessageProjection = z.object({
   steered: z.literal(true).optional(),
   /** An assistant message with no text of its own: a page or image the agent showed. */
   visual: ThreadVisual.optional(),
+  createdAt: z.string().datetime({ offset: true }).optional(),
 });
 export type ThreadMessageProjection = z.infer<typeof ThreadMessageProjection>;
 
