@@ -1225,6 +1225,120 @@ describe("ChatView", () => {
     expect(sent).not.toHaveProperty("steer");
   });
 
+  it("keeps an interrupted turn's steps above a steered message and leaves the final reply visible", async () => {
+    const id = thread.threadId;
+    const messages = [
+      {
+        messageId: "m1",
+        threadId: id,
+        role: "user" as const,
+        text: "yes please apply and test it to ensure all good",
+        createdAt: "2026-01-01T12:00:00.000Z",
+      },
+      {
+        messageId: "m2",
+        threadId: id,
+        role: "user" as const,
+        text: "is it done ?",
+        steered: true as const,
+        createdAt: "2026-01-01T12:02:00.000Z",
+      },
+    ];
+    const firstActivity = {
+      activityId: "a1",
+      threadId: id,
+      turnId: "turn-1",
+      kind: "file-edit" as const,
+      title: "Edit TrayController.ts",
+      files: ["apps/desktop/src/tray/TrayController.ts"],
+      status: "completed" as const,
+      startedAt: "2026-01-01T12:00:10.000Z",
+      completedAt: "2026-01-01T12:01:55.000Z",
+    };
+    const secondActivity = {
+      activityId: "a2",
+      threadId: id,
+      turnId: "turn-2",
+      kind: "command" as const,
+      title: "pnpm test",
+      command: "pnpm test",
+      status: "running" as const,
+      startedAt: "2026-01-01T12:02:05.000Z",
+    };
+    const firstTurn = {
+      threadId: id,
+      turnId: "turn-1",
+      startedAt: "2026-01-01T12:00:01.000Z",
+      completedAt: "2026-01-01T12:01:58.000Z",
+      status: "completed" as const,
+    };
+    const secondTurn = {
+      threadId: id,
+      turnId: "turn-2",
+      startedAt: "2026-01-01T12:02:01.000Z",
+    };
+    const during = await render(
+      projectionWith({
+        threads: [{ ...thread, status: "working" }],
+        messages,
+        activities: [firstActivity, secondActivity],
+        turns: [firstTurn, secondTurn],
+      }),
+    );
+    const duringOrder = [...during.container.querySelectorAll(".chat-message-user, .turn-fold, .chat-work")].map(
+      (node) =>
+        node.classList.contains("chat-message-user")
+          ? `user:${node.textContent?.trim()}`
+          : node.classList.contains("turn-fold")
+            ? `fold:${node.querySelector(".turn-fold-summary")?.textContent?.trim()}`
+            : `work:${node.querySelector(".run-card-task")?.textContent?.trim()}`,
+    );
+    expect(duringOrder).toEqual([
+      "user:yes please apply and test it to ensure all good",
+      "fold:Edited TrayController.ts",
+      "user:Steered mid-turnis it done ?",
+      "work:Ran 1 command",
+    ]);
+
+    const done = await render(
+      projectionWith({
+        threads: [{ ...thread, status: "idle" }],
+        messages: [
+          ...messages,
+          {
+            messageId: "m3",
+            threadId: id,
+            turnId: "turn-2",
+            role: "assistant" as const,
+            text: "Yes, tests pass and everything is verified.",
+            createdAt: "2026-01-01T12:03:00.000Z",
+          },
+        ],
+        activities: [
+          firstActivity,
+          { ...secondActivity, status: "completed" as const, completedAt: "2026-01-01T12:02:55.000Z" },
+        ],
+        turns: [firstTurn, { ...secondTurn, completedAt: "2026-01-01T12:03:00.000Z", status: "completed" as const }],
+      }),
+    );
+    const doneOrder = [
+      ...done.container.querySelectorAll(".chat-message-user, .turn-fold, .chat-message-assistant"),
+    ].map((node) =>
+      node.classList.contains("chat-message-user")
+        ? `user:${node.textContent?.trim()}`
+        : node.classList.contains("turn-fold")
+          ? `fold:${node.querySelector(".turn-fold-time")?.textContent?.trim()}:${node.querySelector(".turn-fold-summary")?.textContent?.trim()}`
+          : `assistant:${node.textContent?.trim()}`,
+    );
+    expect(doneOrder).toEqual([
+      "user:yes please apply and test it to ensure all good",
+      "fold:Worked for 1m 57s:Edited TrayController.ts",
+      "user:Steered mid-turnis it done ?",
+      "fold:Worked for 59s:Ran 1 command",
+      "assistant:Yes, tests pass and everything is verified.",
+    ]);
+  });
+
   it("shows a message sent while the agent starts in the conversation, not in a queue", async () => {
     const { container } = await render(
       projectionWith({

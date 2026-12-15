@@ -233,6 +233,123 @@ describe("timeline", () => {
   it("does not count failed edits as changed files", () => {
     expect(changedFiles([{ ...activity("edit", "t1", "file-edit", ["x.ts"]), status: "failed" }])).toEqual([]);
   });
+
+  it("keeps an interrupted reply-less turn's steps above a steered follow-up while running and after reply", () => {
+    const shape = (items: ReturnType<typeof buildTimeline>) =>
+      items.map((item) =>
+        item.kind === "work"
+          ? `work:${item.turnId}:${item.activities.map((entry) => entry.activityId).join("+")}`
+          : item.message.messageId,
+      );
+    const u1 = {
+      messageId: "u1",
+      threadId,
+      role: "user" as const,
+      text: "apply and test",
+      createdAt: "2026-01-01T10:00:00.000Z",
+    };
+    const u2 = {
+      messageId: "u2",
+      threadId,
+      role: "user" as const,
+      text: "is it done ?",
+      steered: true as const,
+      createdAt: "2026-01-01T10:01:00.000Z",
+    };
+    const a2 = { messageId: "a2", threadId, turnId: "t2", role: "assistant" as const, text: "All tests pass." };
+    const steps = [
+      { ...activity("r1", "t1", "file-read", ["a.ts"]), startedAt: "2026-01-01T10:00:05.000Z" },
+      { ...activity("c1", "t1", "command"), startedAt: "2026-01-01T10:00:30.000Z" },
+      { ...activity("c2", "t2", "command"), startedAt: "2026-01-01T10:01:05.000Z" },
+    ];
+    expect(shape(buildTimeline([u1, u2] as never, steps))).toEqual(["u1", "work:t1:r1+c1", "u2", "work:t2:c2"]);
+    expect(shape(buildTimeline([u1, u2, a2] as never, steps))).toEqual([
+      "u1",
+      "work:t1:r1+c1",
+      "u2",
+      "work:t2:c2",
+      "a2",
+    ]);
+
+    // Legacy messages without createdAt still keep turn 1 above the steered message and never after turn 2's reply.
+    const legacyU1 = { messageId: "u1", threadId, role: "user" as const, text: "apply and test" };
+    const legacyU2 = { messageId: "u2", threadId, role: "user" as const, text: "is it done ?", steered: true as const };
+    expect(shape(buildTimeline([legacyU1, legacyU2] as never, steps))).toEqual([
+      "u1",
+      "work:t1:r1+c1",
+      "u2",
+      "work:t2:c2",
+    ]);
+    expect(shape(buildTimeline([legacyU1, legacyU2, a2] as never, steps))).toEqual([
+      "u1",
+      "work:t1:r1+c1",
+      "u2",
+      "work:t2:c2",
+      "a2",
+    ]);
+    // A first turn stopped before running any tool still leaves the second turn's steps under the second message.
+    expect(shape(buildTimeline([legacyU1, legacyU2] as never, [steps[2] as ThreadActivityProjection]))).toEqual([
+      "u1",
+      "u2",
+      "work:t2:c2",
+    ]);
+  });
+
+  it("splits one native-steered turn's steps around the steered message by timestamp", () => {
+    const shape = (items: ReturnType<typeof buildTimeline>) =>
+      items.map((item) =>
+        item.kind === "work"
+          ? `work:${item.activities.map((entry) => entry.activityId).join("+")}`
+          : item.message.messageId,
+      );
+    const u1 = {
+      messageId: "u1",
+      threadId,
+      role: "user" as const,
+      text: "fix it",
+      createdAt: "2026-01-01T10:00:00.000Z",
+    };
+    const m1 = { messageId: "m1", threadId, turnId: "t1", role: "assistant" as const, text: "Looking..." };
+    const u2 = {
+      messageId: "u2",
+      threadId,
+      role: "user" as const,
+      text: "check tests too",
+      steered: true as const,
+      createdAt: "2026-01-01T10:00:20.000Z",
+    };
+    const m2 = { messageId: "m2", threadId, turnId: "t1", role: "assistant" as const, text: "Done." };
+    const steps = [
+      { ...activity("r1", "t1", "file-read"), textOffset: 0, startedAt: "2026-01-01T10:00:05.000Z" },
+      { ...activity("c1", "t1", "command"), textOffset: 10, startedAt: "2026-01-01T10:00:15.000Z" },
+      { ...activity("c2", "t1", "command"), textOffset: 10, startedAt: "2026-01-01T10:00:25.000Z" },
+    ];
+    expect(
+      shape(
+        buildTimeline(
+          [u1, u2] as never,
+          steps.map((s) => ({ ...s, textOffset: 0 })),
+        ),
+      ),
+    ).toEqual(["u1", "work:r1+c1", "u2", "work:c2"]);
+    expect(shape(buildTimeline([u1, m1, u2] as never, steps))).toEqual([
+      "u1",
+      "work:r1",
+      "m1",
+      "work:c1",
+      "u2",
+      "work:c2",
+    ]);
+    expect(shape(buildTimeline([u1, m1, u2, m2] as never, steps))).toEqual([
+      "u1",
+      "work:r1",
+      "m1",
+      "work:c1",
+      "u2",
+      "work:c2",
+      "m2",
+    ]);
+  });
 });
 
 describe("helpers", () => {

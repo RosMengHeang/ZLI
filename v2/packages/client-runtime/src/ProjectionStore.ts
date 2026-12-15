@@ -5,6 +5,7 @@ import {
   applyHuddleEvent,
   deliverAgentMessage,
   deriveSharedProjectContexts,
+  finishTurnActivities,
   isBuddyEvent,
   isHuddleEvent,
   pruneDevServers,
@@ -269,7 +270,7 @@ export class ProjectionStore {
       case "thread.a2a.delivered":
         this.#projection = {
           ...current,
-          messages: deliverAgentMessage(current.messages ?? [], event.message),
+          messages: deliverAgentMessage(current.messages ?? [], event.message, envelope.occurredAt),
           lastSequence: envelope.sequence,
         };
         break;
@@ -316,7 +317,7 @@ export class ProjectionStore {
       case "thread.message.appended":
         this.#projection = {
           ...current,
-          messages: appendThreadMessage(current.messages ?? [], event.message),
+          messages: appendThreadMessage(current.messages ?? [], event.message, envelope.occurredAt),
           threads: touchThread(current.threads, event.message.threadId, envelope.occurredAt),
           lastSequence: envelope.sequence,
         };
@@ -477,6 +478,9 @@ export class ProjectionStore {
       case "thread.status.changed":
         this.#projection = {
           ...current,
+          ...(current.activities
+            ? { activities: finishTurnActivities(current.activities, event, envelope.occurredAt) }
+            : {}),
           turns: recordTurnStatus(current.turns ?? [], event, envelope.occurredAt),
           threads: current.threads.map((thread) => {
             if (thread.threadId !== event.threadId) return thread;
