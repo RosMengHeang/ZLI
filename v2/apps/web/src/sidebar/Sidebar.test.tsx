@@ -191,7 +191,7 @@ const primaryLabels = (root: ParentNode) =>
 describe("Sidebar primary actions", () => {
   it("leads with one row: search wide, then New chat and Add project as squares beside it", async () => {
     const { container } = await mount(projection([]));
-    expect(primaryLabels(container)).toEqual(["Search", "New chat", "Add project"]);
+    expect(primaryLabels(container)).toEqual(["Search", "Add project", "New chat"]);
     // The shortcut lives in the tooltip and aria-keyshortcuts, not as words on the button.
     expect(container.querySelector(".sidebar-new-agent")?.getAttribute("aria-label")).toBe("New chat");
     expect(container.querySelector('input[aria-label="Find a chat"]')).not.toBeNull();
@@ -230,7 +230,7 @@ describe("Sidebar primary actions", () => {
   it("keeps Add project at the top of an empty sidebar, and New chat open before any project", async () => {
     const { container } = await mount({ ...projection([]), projects: [] });
     // With no project there is nothing to search, so the square leaves the row.
-    expect(primaryLabels(container)).toEqual(["New chat", "Add project"]);
+    expect(primaryLabels(container)).toEqual(["Add project", "New chat"]);
     expect(container.querySelector('input[aria-label="Find a chat"]')).toBeNull();
     expect(addProjectButtons(container)).toHaveLength(1);
     expect(container.querySelector(".sidebar-heading")).toBeNull();

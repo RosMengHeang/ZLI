@@ -1939,29 +1939,29 @@ export const Sidebar = memo(function Sidebar({
           ) : null}
           <button
             type="button"
+            className="sidebar-nav-item sidebar-add-project"
+            aria-label="Add project"
+            data-tooltip="Add project"
+            data-tooltip-side="top"
+            onClick={onOpenProject}
+          >
+            <Icon name="folderPlus" size={15} />
+          </button>
+          <button
+            type="button"
             className="sidebar-nav-item sidebar-new-agent"
             aria-label="New chat"
             aria-keyshortcuts={newAgentShortcut ? ariaShortcut(newAgentShortcut) : undefined}
             data-tooltip={newAgentShortcut ? `New chat, ${shortcutText(newAgentShortcut)}` : "New chat"}
             // Above, over the logo, so the tip never hides the first chat in the list.
             data-tooltip-side="top"
+            // It sits at the sidebar's right edge; a centered tip would spill onto the main pane.
+            data-tooltip-align="end"
             // Branches narrowed to one project starts the chat there.
             onClick={() => onNewAgent(sidebarStyle === "branches" ? branchesProject : undefined)}
           >
             <Icon name="squarePen" size={15} />
             {projects.length === 0 ? <span className="sidebar-nav-label">New chat</span> : null}
-          </button>
-          <button
-            type="button"
-            className="sidebar-nav-item sidebar-add-project"
-            aria-label="Add project"
-            data-tooltip="Add project"
-            data-tooltip-side="top"
-            // It sits at the sidebar's right edge; a centered tip would spill onto the main pane.
-            data-tooltip-align="end"
-            onClick={onOpenProject}
-          >
-            <Icon name="folderPlus" size={15} />
           </button>
         </div>
         {onOpenBuddies ? (

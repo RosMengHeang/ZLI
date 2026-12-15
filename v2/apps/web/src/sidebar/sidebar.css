@@ -989,7 +989,7 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 
 /* ---------- Top actions: Search wide, New chat and Add project as squares ---------- */
 .sidebar-nav .sidebar-actions { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 34px 34px; gap: 6px; margin: 10px 0 8px; }
-.sidebar-nav .sidebar-actions:not(:has(.sidebar-search)) { grid-template-columns: minmax(0, 1fr) 34px; }
+.sidebar-nav .sidebar-actions:not(:has(.sidebar-search)) { grid-template-columns: 34px minmax(0, 1fr); }
 .sidebar-nav .sidebar-actions .sidebar-search {
   display: flex; width: auto; min-width: 0; height: 34px; align-items: center; gap: 8px; padding: 0 10px;
   border: 0; border-radius: 10px; cursor: text;
