@@ -585,6 +585,20 @@ describe("the light feed", () => {
     link.pause();
   });
 
+  it("shows a fresh sync immediately even during a burst of events", async () => {
+    const { session, desktop } = fakeSession({ slim: true });
+    const link = makeLink(async () => session, vi.fn(), { now: () => 10_000 });
+    link.start();
+    try {
+      await until(() => link.getSnapshot().projection !== undefined);
+      desktop.emit({ type: "projection", projection: { ...projection, lastSequence: 7 } });
+      await Promise.resolve();
+      expect(link.getSnapshot().projection?.lastSequence).toBe(7);
+    } finally {
+      link.pause();
+    }
+  });
+
   it("shows a burst of events in a few redraws and ends on the last one", async () => {
     const { session, desktop } = fakeSession();
     const link = makeLink(async () => session);

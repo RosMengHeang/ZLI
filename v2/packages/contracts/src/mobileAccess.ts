@@ -1,12 +1,16 @@
 import { z } from "zod";
 
-/** A phone paired with this desktop. The credential itself never leaves the desktop's settings file. */
+export const PhoneAccess = z.enum(["view", "standard", "full"]);
+export type PhoneAccess = z.infer<typeof PhoneAccess>;
+
 export const PairedPhone = z.object({
   deviceId: z.string().min(1).max(100),
   name: z.string().min(1).max(60),
   pairedAt: z.string().datetime({ offset: true }),
   lastSeenAt: z.string().datetime({ offset: true }).optional(),
   connected: z.boolean(),
+  access: PhoneAccess.optional(),
+  lastRoute: z.enum(["lan", "relay"]).optional(),
   /** The phone gave the desktop a push token, so alerts reach it while ZLI Remote is closed. */
   push: z.boolean().default(false),
 });

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import type { MobileAccessStatus } from "@zli-v2/contracts";
+import type { MobileAccessStatus, PhoneAccess } from "@zli-v2/contracts";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -41,7 +41,9 @@ describe("mobile access helpers", () => {
 
   it("describes when a phone paired and was last seen", () => {
     const now = Date.parse("2026-03-02T12:00:00.000Z");
-    expect(deviceDetail({ ...pixel, connected: true }, now)).toMatch(/^Paired .+\. Connected now\.$/u);
+    expect(deviceDetail({ ...pixel, connected: true, lastRoute: "lan" }, now)).toMatch(
+      /^Paired .+\. Local network\.$/u,
+    );
     expect(deviceDetail({ ...pixel, lastSeenAt: "2026-03-02T11:55:00.000Z" }, now)).toMatch(/Last seen 5 min ago\.$/u);
     expect(deviceDetail({ ...pixel, lastSeenAt: "2026-03-02T11:59:40.000Z" }, now)).toMatch(/Last seen just now\.$/u);
     expect(deviceDetail(pixel, now)).toMatch(/^Paired [^.]+\.$/u);
@@ -112,6 +114,13 @@ function fakeBridge(initial: StatusFixture) {
     }),
     retryRelay: vi.fn(async () => {
       current = { ...current, relay: { ...current.relay, state: "connecting" } };
+      return current;
+    }),
+    setDeviceAccess: vi.fn(async (deviceId: string, access: PhoneAccess) => {
+      current = {
+        ...current,
+        devices: current.devices.map((device) => (device.deviceId === deviceId ? { ...device, access } : device)),
+      };
       return current;
     }),
     revoke: vi.fn(async (deviceId: string) => {
@@ -209,6 +218,31 @@ describe("MobileAccessSection", () => {
       bridge.push({ enabled: true, state: "listening", hosts: ["10.0.0.2"], port: 47321, devices: [] }),
     );
     expect(container.textContent).toContain("The pairing code expired or was already used.");
+  });
+
+  it("shows the route and changes access for only the selected phone", async () => {
+    const bridge = fakeBridge({
+      enabled: true,
+      state: "listening",
+      hosts: ["10.0.0.2"],
+      devices: [
+        { ...pixel, connected: true, lastSeenAt: new Date().toISOString(), lastRoute: "relay" },
+        { ...pixel, deviceId: "d2", name: "iPhone", access: "full" },
+      ],
+    });
+    const container = await render();
+    const picker = button(container, "Access for Pixel 9: Standard");
+    const row = picker.closest("li");
+    expect(row?.textContent).toContain("Last seen just now. Relay.");
+    expect(row?.textContent).toContain("Connected");
+    await act(async () => picker.click());
+    const menu = document.querySelector('[role="listbox"]');
+    expect(menu?.textContent).toContain("No approvals or terminal input");
+    expect(menu?.textContent).toContain("Confirm sensitive actions on this computer");
+    await act(async () => menu?.querySelector<HTMLButtonElement>('[role="option"]')?.click());
+    expect(bridge.api.setDeviceAccess).toHaveBeenCalledWith("d1", "view");
+    expect(picker.textContent).toContain("View only");
+    expect(button(container, "Access for iPhone: Full").textContent).toContain("Full");
   });
 
   it("asks before revoking a phone", async () => {

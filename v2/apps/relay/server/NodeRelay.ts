@@ -13,6 +13,7 @@ import {
   utcDay,
 } from "../src/RelayRoom.js";
 import { addressKey, parseRoute, rateLimitKey } from "../src/routes.js";
+import { RelayMetrics } from "./RelayMetrics.js";
 
 /**
  * New sockets a minute from one address. One person coming online takes three, and an office or a mobile carrier puts
@@ -57,6 +58,7 @@ export class NodeRelay {
   readonly #maxSockets: number;
   readonly #maxPerAddress: number;
   readonly #outbox: Outbox;
+  readonly #metrics = new RelayMetrics();
   readonly #http = createServer((request, response) => {
     const healthy = request.method === "GET" && request.url === "/health";
     response.writeHead(healthy ? 200 : 404, { "content-type": "text/plain" });
@@ -84,6 +86,10 @@ export class NodeRelay {
     return this.#rooms.size;
   }
 
+  takeMetrics() {
+    return this.#metrics.take(this.#server.clients.size, this.#maxSockets);
+  }
+
   async start(): Promise<number> {
     await new Promise<void>((resolve, reject) => {
       this.#http.once("error", reject);
@@ -104,8 +110,10 @@ export class NodeRelay {
 
   #upgrade(request: IncomingMessage, socket: Duplex, head: Buffer): void {
     socket.on("error", () => socket.destroy());
-    const refuse = (status: string) =>
+    const refuse = (status: string) => {
+      this.#metrics.refusedUpgrades += 1;
       socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+    };
     const address = this.#addressOf(request);
     if (!this.#allow(address)) return void refuse("429 Too Many Requests");
     const route = parseRoute((request.url ?? "/").split("?")[0] ?? "/");
@@ -154,15 +162,16 @@ export class NodeRelay {
     const session = route.session ?? newSessionId();
     ws.on("message", (data, isBinary) => room.onFrame(role, session, toFrame(data, isBinary), pipe));
     ws.on("close", (code, reason) => room.onClose(role, session, pipe, code, reason.toString()));
-    if (role === "phone") room.phoneConnected(pipe, client, session);
-    else room.sessionHostConnected(session, pipe);
+    if (role === "phone") {
+      if (room.phoneConnected(pipe, client, session) === "rejected") this.#metrics.refusedPhones += 1;
+    } else room.sessionHostConnected(session, pipe);
   }
 
   #hold(id: string) {
     let held = this.#rooms.get(id);
     if (!held) {
       const store = { load: () => this.#budgets.get(id), save: (state: BudgetState) => this.#saveBudget(id, state) };
-      held = { room: new RelayRoom(id, this.#limits, undefined, store), sockets: 0 };
+      held = { room: new RelayRoom(id, this.#limits, undefined, store, undefined, this.#metrics), sockets: 0 };
       this.#rooms.set(id, held);
     }
     held.sockets += 1;

@@ -7,6 +7,9 @@ and does nothing else.
 The phone tries the local network first and uses the relay only when that fails. The relay is off
 unless the desktop owner turns on Connect from anywhere in Settings, Phone access.
 
+Before opening access, complete the [operator release checklist](OPERATIONS.md). It covers the Node
+relay's aggregate logs, alert thresholds, recovery drill and real-device tests.
+
 ## What the relay can and cannot see
 
 It sees: the room id, when each side connects and disconnects, the size of each frame, and the

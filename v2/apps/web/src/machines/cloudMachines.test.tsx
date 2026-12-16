@@ -145,6 +145,7 @@ function makeBridge(view: MachineView, overrides: Partial<MachineBridge> = {}): 
       setEnabled: async () => ({ enabled: true, devices: [], pairing: undefined }) as never,
       startPairing: async () => ({ enabled: true, devices: [], pairing: undefined }) as never,
       cancelPairing: async () => ({ enabled: true, devices: [], pairing: undefined }) as never,
+      setDeviceAccess: async () => ({}) as never,
       revoke: async () => ({ enabled: true, devices: [], pairing: undefined }) as never,
       setRelayEnabled: async () => ({}) as never,
       setRemoteTerminalInput: async () => ({}) as never,

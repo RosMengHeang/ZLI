@@ -6,6 +6,19 @@ import { DEFAULT_PREFS, type Prefs, parsePrefs } from "./lib/prefs.js";
 const PREFS_KEY = "zli.remote.prefs.v1";
 const SEEN_KEY = "zli.remote.buddySeen.v1";
 
+let initialPrefs: Promise<Prefs> | undefined;
+function loadPrefs(): Promise<Prefs> {
+  initialPrefs ??= SecureStore.getItemAsync(PREFS_KEY).then(parsePrefs);
+  return initialPrefs;
+}
+
+// Push registration and lock-screen notices can run before React has hydrated the settings.
+let contentOverride: Prefs["notificationContent"] | undefined;
+export async function notificationContent(): Promise<Prefs["notificationContent"]> {
+  const stored = await loadPrefs().catch(() => undefined);
+  return contentOverride ?? stored?.notificationContent ?? "off";
+}
+
 /** When the person last had each buddy chat open, by buddy id, so the list can mark new replies. */
 export type BuddySeen = Readonly<Record<string, string>>;
 
@@ -40,14 +53,15 @@ export function PrefsProvider({ children }: { children: ReactNode }) {
   const [prefs, setPrefs] = useState<Prefs>(DEFAULT_PREFS);
   const [buddySeen, setBuddySeen] = useState<BuddySeen>({});
   useEffect(() => {
-    void SecureStore.getItemAsync(PREFS_KEY)
-      .then((raw) => setPrefs(parsePrefs(raw)))
+    void loadPrefs()
+      .then((stored) => setPrefs({ ...stored, notificationContent: contentOverride ?? stored.notificationContent }))
       .catch(() => {});
     void SecureStore.getItemAsync(SEEN_KEY)
       .then((raw) => setBuddySeen((current) => ({ ...parseSeen(raw), ...current })))
       .catch(() => {});
   }, []);
   const setPref = useCallback(<K extends keyof Prefs>(key: K, value: Prefs[K]) => {
+    if (key === "notificationContent") contentOverride = value as Prefs["notificationContent"];
     setPrefs((current) => {
       const next = { ...current, [key]: value };
       void SecureStore.setItemAsync(PREFS_KEY, JSON.stringify(next)).catch(() => {});

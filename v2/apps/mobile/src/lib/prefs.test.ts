@@ -3,6 +3,15 @@ import { describe, expect, it } from "vitest";
 import { alertWanted, DEFAULT_PREFS, glassTabBar, parsePrefs, resolveTheme } from "./prefs.js";
 
 describe("parsePrefs", () => {
+  it("starts private, including upgrades and invalid values, and restores explicit choices", () => {
+    for (const raw of [null, "{}", '{"notificationContent":true}', '{"notificationContent":"full"}']) {
+      expect(parsePrefs(raw).notificationContent).toBe("private");
+    }
+    for (const notificationContent of ["private", "detailed", "off"]) {
+      expect(parsePrefs(JSON.stringify({ notificationContent })).notificationContent).toBe(notificationContent);
+    }
+  });
+
   it("keeps the defaults when nothing is stored or it does not parse", () => {
     expect(parsePrefs(null)).toEqual(DEFAULT_PREFS);
     expect(parsePrefs("not json")).toEqual(DEFAULT_PREFS);

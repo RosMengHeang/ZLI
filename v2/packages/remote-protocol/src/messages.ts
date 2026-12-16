@@ -77,6 +77,23 @@ export const PushToken = z
 
 export const PushPlatform = z.enum(["ios", "android"]);
 export type PushPlatform = z.infer<typeof PushPlatform>;
+export const NotificationContent = z.enum(["private", "detailed", "off"]);
+export type NotificationContent = z.infer<typeof NotificationContent>;
+export const PRIVATE_PREVIEW = { title: "ZLI", body: "Open ZLI to see the update." } as const;
+
+export function notificationPreview(
+  alert: { title: string; body: string; state?: string; threadId?: string },
+  content: NotificationContent = "private",
+) {
+  if (content === "off") return undefined;
+  if (content !== "detailed") return PRIVATE_PREVIEW;
+  return {
+    title: alert.title,
+    body: alert.body,
+    ...(alert.state ? { subtitle: alert.state } : {}),
+    ...(alert.threadId ? { data: { threadId: alert.threadId } } : {}),
+  };
+}
 
 /** Encrypted messages from the phone that the gateway answers itself instead of passing on. */
 export const ClientControl = z.discriminatedUnion("type", [
@@ -84,11 +101,14 @@ export const ClientControl = z.discriminatedUnion("type", [
   z.object({ type: z.literal("gateway.auth"), credential: Key32 }),
   /** The phone forgets this desktop and asks it to forget the phone too. */
   z.object({ type: z.literal("gateway.unpair") }),
-  /**
-   * Where the desktop sends push notifications while the phone is not connected. A null token means
-   * the phone turned notifications off, so the desktop forgets the one it had.
-   */
-  z.object({ type: z.literal("gateway.push"), token: PushToken.nullable(), platform: PushPlatform }),
+  z.object({
+    type: z.literal("gateway.push"),
+    token: PushToken.nullable(),
+    platform: PushPlatform,
+    content: NotificationContent.optional(),
+    // Older desktops ignore privateToken and clear their detailed registration on token: null.
+    privateToken: PushToken.optional(),
+  }),
   /**
    * The app left the screen and the system is about to suspend it, so this connection will not show
    * alerts even though it may look open for a while longer.
@@ -108,6 +128,13 @@ export const ClientControl = z.discriminatedUnion("type", [
   z.object({ type: z.literal("gateway.steps"), threadId: ThreadId }),
 ]);
 export type ClientControl = z.infer<typeof ClientControl>;
+
+export function registeredPush(control: Extract<ClientControl, { type: "gateway.push" }>) {
+  const { token, platform, content, privateToken } = control;
+  if (content === "off") return undefined;
+  if (privateToken) return { token: privateToken, platform, content: "private" as const };
+  return token ? { token, platform, ...(content ? { content } : {}) } : undefined;
+}
 
 export const ServerControl = z.discriminatedUnion("type", [
   z.object({ type: z.literal("gateway.paired"), deviceId: Id16, credential: Key32 }),

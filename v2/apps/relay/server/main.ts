@@ -27,6 +27,12 @@ const relay = new NodeRelay({
 await relay.start();
 console.log(`ZLI relay listening on ${host}:${port}`);
 
+setInterval(() => {
+  const report = relay.takeMetrics();
+  if (report.warnings.length) console.warn(JSON.stringify(report));
+  else console.log(JSON.stringify(report));
+}, 60_000).unref();
+
 const stop = () => void relay.stop().then(() => process.exit(0));
 process.on("SIGINT", stop);
 process.on("SIGTERM", stop);

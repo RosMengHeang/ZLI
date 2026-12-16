@@ -348,6 +348,83 @@ describe("MobileGateway", () => {
     session.transport.close();
   });
 
+  it("checks the current profile on each message and never grants terminal input to standard phones", async () => {
+    const { session } = await pairPhone();
+    const id = session.paired?.deviceId ?? "";
+    expect(store.device(id)?.lastRoute).toBe("lan");
+    const send = (command: unknown) => {
+      const result = nextMessage(session, (message) => message.type === "response");
+      session.transport.send({ type: "command", request: { protocolVersion: 1, commandId, command } });
+      return result;
+    };
+    const text = { type: "thread.send", threadId, text: "hi" };
+    const terminal = { type: "terminal.write", terminalId, data: "hello" };
+    const denied = { response: { accepted: false, error: { code: "unauthorized" } } };
+    expect(await send(terminal)).toMatchObject(denied);
+    expect(await send({ ...text, permissionMode: "full-access" })).toMatchObject(denied);
+    expect(await send({ type: "thread.respond", threadId, requestId: "request", decision: "allow" })).toMatchObject(
+      denied,
+    );
+    expect(await send({ type: "thread.queue", threadId, queueId: "queued", text: "hi", steer: true })).toMatchObject(
+      denied,
+    );
+    await store.setDeviceAccess(id, "view");
+    expect(await send(text)).toMatchObject(denied);
+    await store.setDeviceAccess(id, "full");
+    expect(await send(terminal)).toMatchObject(denied);
+    expect(runtime.received.some((message) => (message as { type: string }).type === "command")).toBe(false);
+    await store.setDeviceAccess(id, "standard");
+    expect(await send(text)).toMatchObject({ response: { accepted: true } });
+    expect(await send({ type: "thread.queue", threadId, queueId: "queued", text: "hi" })).toMatchObject({
+      response: { accepted: true },
+    });
+    session.transport.close();
+  });
+
+  it("requires a separate desktop decision each time a full phone deletes a session", async () => {
+    const approveCommand = vi.fn(async () => false).mockResolvedValueOnce(true);
+    await restartGateway({ approveCommand });
+    const { session } = await pairPhone();
+    await store.setDeviceAccess(session.paired?.deviceId ?? "", "full");
+    const send = (id: string) => {
+      const response = nextMessage(session, (message) => message.type === "response");
+      session.transport.send({
+        type: "command",
+        request: { protocolVersion: 1, commandId: id, command: { type: "session.delete", sessionId: threadId } },
+      });
+      return response;
+    };
+    expect(await send(commandId)).toMatchObject({ response: { accepted: true } });
+    expect(await send(otherCommandId)).toMatchObject({ response: { accepted: false } });
+    expect(approveCommand).toHaveBeenCalledTimes(2);
+    expect(runtime.received.filter((message) => (message as { type: string }).type === "command")).toHaveLength(1);
+    session.transport.close();
+  });
+
+  it("ignores approval if access changed while the desktop was deciding", async () => {
+    let decide: ((allow: boolean) => void) | undefined;
+    await restartGateway({
+      approveCommand: () =>
+        new Promise<boolean>((resolve) => {
+          decide = resolve;
+        }),
+    });
+    const { session } = await pairPhone();
+    const id = session.paired?.deviceId ?? "";
+    await store.setDeviceAccess(id, "full");
+    const response = nextMessage(session, (message) => message.type === "response");
+    session.transport.send({
+      type: "command",
+      request: { protocolVersion: 1, commandId, command: { type: "thread.stop", threadId } },
+    });
+    await until(() => !!decide);
+    await store.setDeviceAccess(id, "view");
+    decide?.(true);
+    expect(await response).toMatchObject({ response: { accepted: false } });
+    expect(runtime.received.some((message) => (message as { type: string }).type === "command")).toBe(false);
+    session.transport.close();
+  });
+
   it("answers blocked commands itself and never forwards them", async () => {
     const { session } = await pairPhone();
     const response = nextMessage(session, (message) => message.type === "response");
@@ -492,6 +569,17 @@ describe("MobileGateway", () => {
     await until(() => store.device(deviceId)?.push !== undefined);
     expect(store.device(deviceId)?.push).toEqual({ token, platform: "android" });
 
+    session.transport.send({
+      type: "gateway.push",
+      token: null,
+      privateToken: token,
+      platform: "android",
+      content: "private",
+    });
+    await until(() => store.device(deviceId)?.push?.content === "private");
+    session.transport.send({ type: "gateway.push", token, platform: "android", content: "detailed" });
+    await until(() => store.device(deviceId)?.push?.content === "detailed");
+
     session.transport.send({ type: "gateway.push", token: null, platform: "android" });
     await until(() => store.device(deviceId)?.push === undefined);
     session.transport.close();
@@ -600,12 +688,16 @@ describe("MobileGateway", () => {
     });
 
     it("refuses terminal input over the relay until the desktop allows it, and keeps it on the LAN", async () => {
+      const approveCommand = vi.fn(async () => true);
+      await restartGateway({ approveCommand });
       const { phone, deviceId, credential } = await pairedPhone();
+      await store.setDeviceAccess(deviceId, "full");
       const write = (id: string) => ({
         type: "command",
         request: { protocolVersion: 1, commandId: id, command: { type: "terminal.write", terminalId, data: "ls\r" } },
       });
       const remote = await resume(phone, deviceId, credential, relay.phoneUrl("phone-a"));
+      expect(store.device(deviceId)?.lastRoute).toBe("relay");
       const refused = nextMessage(remote, (message) => message.type === "response");
       remote.transport.send(write(commandId));
       expect(await refused).toMatchObject({
@@ -631,6 +723,7 @@ describe("MobileGateway", () => {
       const allowed = nextMessage(remote, (message) => message.type === "response");
       remote.transport.send(write(thirdCommandId));
       expect(await allowed).toMatchObject({ response: { commandId: thirdCommandId, accepted: true } });
+      expect(approveCommand).toHaveBeenCalledTimes(2);
       remote.transport.close();
     });
 

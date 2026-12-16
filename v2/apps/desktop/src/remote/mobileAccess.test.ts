@@ -50,6 +50,76 @@ describe("MobileAccessStore", () => {
     expect(await readFile(path, "utf8")).toContain("sealed:");
   });
 
+  it("migrates existing pairings to protected storage and preserves them when the keychain locks", async () => {
+    const path = join(directory, "mobile.json");
+    const legacy = new MobileAccessStore(path, codec, random);
+    await legacy.load();
+    const key = await legacy.keyPair();
+    await legacy.setRelayEnabled(true);
+    await legacy.setEnabled(true);
+    await legacy.addDevice({
+      deviceId: "d1",
+      name: "My phone",
+      publicKey: "k",
+      credentialHash: "h",
+      pairedAt: new Date().toISOString(),
+    });
+    await legacy.setPush("d1", { token: "ExponentPushToken[abc123]", platform: "android", content: "private" });
+    const protectedCodec = { ...codec, protectSettings: true };
+    const migrated = new MobileAccessStore(path, protectedCodec, random);
+    await migrated.load();
+    expect(migrated.enabled).toBe(true);
+    expect(migrated.relaySecret()).toEqual(legacy.relaySecret());
+    expect((await migrated.keyPair()).publicKey).toEqual(key.publicKey);
+    expect(Object.keys(JSON.parse(await readFile(path, "utf8")))).toEqual(["protectedSettings"]);
+    await migrated.setDeviceAccess("d1", "view");
+    await migrated.touchDevice("d1", new Date().toISOString(), "relay");
+    const saved = await readFile(path, "utf8");
+    expect(saved).not.toContain("My phone");
+    expect(saved).not.toContain("ExponentPushToken");
+    const locked = new MobileAccessStore(
+      path,
+      {
+        ...protectedCodec,
+        open() {
+          throw new Error("locked");
+        },
+      },
+      random,
+    );
+    await locked.load();
+    expect(locked.locked).toBe(true);
+    expect(locked.enabled).toBe(false);
+    expect(locked.devices()).toEqual([]);
+    await expect(locked.setEnabled(true)).rejects.toThrow("keychain");
+    expect(await readFile(path, "utf8")).toBe(saved);
+    const reloaded = new MobileAccessStore(path, protectedCodec, random);
+    await reloaded.load();
+    expect(reloaded.device("d1")).toMatchObject({ access: "view", lastRoute: "relay", push: { content: "private" } });
+    expect((await reloaded.keyPair()).publicKey).toEqual(key.publicKey);
+  });
+
+  it("does not cache an unprotected key when secure storage cannot save it", async () => {
+    const path = join(directory, "mobile.json");
+    const store = new MobileAccessStore(
+      path,
+      {
+        ...codec,
+        protectSettings: true,
+        seal() {
+          throw new Error("locked");
+        },
+      },
+      random,
+    );
+    await store.load();
+    await expect(store.keyPair()).rejects.toThrow("locked");
+    await expect(store.keyPair()).rejects.toThrow("locked");
+    await expect(store.setRelayEnabled(true)).rejects.toThrow("locked");
+    expect(store.relaySecret()).toBeUndefined();
+    await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it("drops paired phones when the sealed key can no longer be opened", async () => {
     const path = join(directory, "mobile.json");
     const store = new MobileAccessStore(path, codec, random);

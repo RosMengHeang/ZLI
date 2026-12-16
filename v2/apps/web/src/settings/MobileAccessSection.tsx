@@ -5,12 +5,28 @@ import { useCopyFeedback } from "../review/links.js";
 import { Badge } from "../ui/Badge.js";
 import { Button } from "../ui/Button.js";
 import { Icon } from "../ui/Icon.js";
+import { Picker } from "../ui/Picker.js";
 import { Switch } from "../ui/Switch.js";
 import { countdown, deviceDetail, newlyPaired, qrPath } from "./mobileAccessView.js";
 import { SettingsGroup, SettingsPageHeader, SettingsRow, SettingsSkeleton } from "./SettingsLayout.js";
 import { useMobileAccess } from "./useMobileAccess.js";
 
 const QUIET_ZONE = 4;
+
+const phoneAccessOptions = [
+  { value: "view", label: "View only", description: "Read activity without making changes." },
+  {
+    value: "standard",
+    label: "Standard",
+    description: "Send or queue messages to existing agents. No approvals or terminal input.",
+  },
+  {
+    value: "full",
+    label: "Full",
+    description:
+      "Manage agents and approve requests. Confirm sensitive actions on this computer. Terminal input over the relay also requires “Allow terminal input from anywhere”.",
+  },
+] as const;
 
 function PairingCode({ code }: { code: string }) {
   const { size, path } = useMemo(() => qrPath(code), [code]);
@@ -151,7 +167,7 @@ export function MobileAccessSection() {
 
   const header = (
     <SettingsPageHeader title="Phone access">
-      Follow agents, answer their requests, and start new work from the ZLI Remote app.{" "}
+      Choose what each phone can do in ZLI Remote. New phones start with Standard access.{" "}
       {status?.relay.enabled
         ? "The phone connects on the same network as this computer, or through a relay server when it is away."
         : "The phone has to be on the same network as this computer."}
@@ -445,7 +461,12 @@ export function MobileAccessSection() {
                 </span>
                 <span className="mobile-device-copy">
                   <span className="mobile-device-name">{device.name}</span>
-                  <span className="mobile-device-meta">{deviceDetail(device, now)}</span>
+                  <span
+                    className="mobile-device-meta"
+                    title={device.lastSeenAt ? new Date(device.lastSeenAt).toLocaleString() : undefined}
+                  >
+                    {deviceDetail(device, now)}
+                  </span>
                   {device.push ? (
                     <span className="mobile-device-meta">Gets alerts while ZLI Remote is closed</span>
                   ) : null}
@@ -455,6 +476,15 @@ export function MobileAccessSection() {
                     Connected
                   </Badge>
                 ) : null}
+                <Picker
+                  label={`Access for ${device.name}`}
+                  value={device.access ?? "standard"}
+                  options={phoneAccessOptions}
+                  disabled={access.busy}
+                  onChange={(level) => void access.setDeviceAccess(device.deviceId, level)}
+                >
+                  {phoneAccessOptions.find((option) => option.value === (device.access ?? "standard"))?.label}
+                </Picker>
                 <span className="mobile-device-action">
                   {confirmRemove === device.deviceId ? (
                     <>
@@ -496,9 +526,8 @@ export function MobileAccessSection() {
       <p className="settings-footnote mobile-security">
         <Icon name="lock" size={13} />
         <span>
-          Messages between a paired phone and this computer are encrypted with keys made when they paired. A paired
-          phone can start agents and type into terminals in your projects, so revoke any phone you no longer use.
-          Revoking disconnects it right away.
+          Messages between a paired phone and this computer are encrypted with keys made when they paired. Revoke any
+          phone you no longer use. Revoking disconnects it right away.
         </span>
       </p>
     </>

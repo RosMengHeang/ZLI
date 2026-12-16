@@ -299,6 +299,7 @@ async function startDesktop(relay: Relay, pingMs?: number) {
     hosts: () => ["127.0.0.1"],
     onChange: () => undefined,
     approvePairing: (request) => desk.approve(request),
+    approveCommand: async () => true,
     relayRoute: () => route,
     log: (message, detail) => logs.push({ message, detail }),
   });
@@ -908,9 +909,10 @@ describe("remote access through the relay", () => {
     });
   });
 
-  it("refuses terminal input over the relay by default, and allows it on the LAN", async () => {
+  it("still requires relay terminal opt-in for a full-control phone approved locally", async () => {
     const desk = await desktop();
     const paired = await pairedPhone(desk);
+    await desk.store.setDeviceAccess(paired.deviceId, "full");
     const remote = await resume(desk, paired);
     const refused = nextMessage(remote, "response");
     remote.transport.send(terminalWrite(commandId));

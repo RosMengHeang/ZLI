@@ -34,7 +34,7 @@ export function routeBadge(state: string, route: RouteKind | undefined): string 
   return route === "relay" ? "Remote" : "Same network";
 }
 
-export const DEFAULT_LAN_HEAD_START_MS = 1_500;
+export const DEFAULT_LAN_HEAD_START_MS = 500;
 
 /*
  * How long a LAN socket may take to open. A phone on its home network opens one in well under a second; an address

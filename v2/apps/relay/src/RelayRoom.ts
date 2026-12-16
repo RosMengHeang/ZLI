@@ -80,6 +80,12 @@ export interface RelayBudget {
   counted(): void;
 }
 
+export interface RoomMetrics {
+  desktopReplaced(): void;
+  firstReply(elapsedMs: number): void;
+  unanswered(): void;
+}
+
 export const RELAY_LIMIT_REASON = "Relay daily limit reached.";
 
 /** The relay-wide cap when RELAY_DAILY_FRAMES is unset or not a positive number. */
@@ -197,6 +203,7 @@ export class RelayRoom {
   readonly #clock: RoomClock;
   readonly #store: BudgetStore | undefined;
   readonly #relayBudget: RelayBudget | undefined;
+  readonly #metrics: RoomMetrics | undefined;
   #host: PipeSocket | null = null;
   #hostSeenAt = 0;
   /** Control sockets that have not claimed, with when they connected. */
@@ -216,12 +223,14 @@ export class RelayRoom {
     clock: RoomClock = systemClock,
     store?: BudgetStore,
     relayBudget?: RelayBudget,
+    metrics?: RoomMetrics,
   ) {
     this.#roomId = roomId;
     this.#limits = limits;
     this.#clock = clock;
     this.#store = store;
     this.#relayBudget = relayBudget;
+    this.#metrics = metrics;
     this.#budget = store?.load() ?? { day: utcDay(clock.now()), count: 0, told: false };
   }
 
@@ -268,8 +277,10 @@ export class RelayRoom {
     this.#host = socket;
     this.#hostSeenAt = this.#clock.now();
     // A desktop that reconnects replaces its own stale socket.
-    if (previous && previous !== socket)
+    if (previous && previous !== socket) {
+      this.#metrics?.desktopReplaced();
       this.#closeControl(previous, CLOSE_REPLACED, "Another desktop claimed this room.");
+    }
     // Told even if an earlier desktop heard it today: this one was not there, and would wait on phones that cannot come.
     if (this.#overBudget()) this.#tellBudget(true);
     this.#schedule();
@@ -385,6 +396,7 @@ export class RelayRoom {
     if (from === "host") {
       // This lifts the pre-handshake caps one message before the phone has authenticated: the
       // desktop's first frame is the start of the handshake, not proof that the phone passed it.
+      if (!entry.hostSpoke) this.#metrics?.firstReply(entry.hostSeenAt - entry.openedAt);
       entry.hostSpoke = true;
       entry.phone.send(data);
     } else if (entry.host) {
@@ -416,7 +428,7 @@ export class RelayRoom {
     const entry = this.#sessions.get(session);
     if (!entry || !isJoined(entry, from, socket)) return;
     const peer = from === "phone" ? entry.host : entry.phone;
-    this.#sessions.delete(session);
+    this.#removeSession(session, entry);
     if (code !== undefined && Number.isInteger(code) && code >= 4000 && code <= 4999) {
       peer?.close(code, truncateUtf8(reason ?? "", MAX_PASSED_REASON_BYTES));
     } else {
@@ -485,8 +497,7 @@ export class RelayRoom {
     this.#liveHost();
     for (const [session, entry] of this.#sessions) {
       if (!entry.host && now - entry.openedAt >= this.#limits.dialTimeoutMs) {
-        this.#sessions.delete(session);
-        entry.phone.close(CLOSE_DESKTOP_OFFLINE, "The desktop did not answer.");
+        this.#endSession(session, entry, CLOSE_DESKTOP_OFFLINE, "The desktop did not answer.");
       } else if (entry.host && !entry.hostSpoke && now - entry.joinedAt >= this.#limits.dialTimeoutMs * 2) {
         // A desktop that dials but never answers would hold the slot while the phone trickles.
         this.#endSession(session, entry, CLOSE_POLICY, "The desktop did not answer.");
@@ -523,8 +534,13 @@ export class RelayRoom {
     socket.close(code, reason);
   }
 
-  #endSession(session: string, entry: Session, code: number, reason: string): void {
+  #removeSession(session: string, entry: Session): void {
     this.#sessions.delete(session);
+    if (!entry.hostSpoke) this.#metrics?.unanswered();
+  }
+
+  #endSession(session: string, entry: Session, code: number, reason: string): void {
+    this.#removeSession(session, entry);
     entry.phone.close(code, reason);
     entry.host?.close(code, reason);
   }

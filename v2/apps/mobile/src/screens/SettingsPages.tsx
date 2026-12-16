@@ -4,6 +4,7 @@ import { type ReactNode, useState } from "react";
 import { Alert, Platform, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { useAppLock } from "../AppLock.js";
 import { demoMode } from "../demo.js";
 import { useConnectionLabel, useLink, useLinkSnapshot } from "../LinkContext.js";
 import { QUALITY_LEVELS } from "../lib/buddyTeam.js";
@@ -41,6 +42,7 @@ import {
 import { Icon } from "../ui/Icon.js";
 import { Markdown } from "../ui/Markdown.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
+import { NotificationPrivacy } from "./NotificationPrivacy.js";
 
 /** The names the desktop's Appearance settings give its themes. */
 export const THEME_NAMES: Record<ThemeName, string> = {
@@ -378,6 +380,7 @@ function NotificationsPage() {
           onPress={() => (access === "off" ? void ask() : openSystemSettings())}
         />
       </Section>
+      <NotificationPrivacy />
       <Section
         title="Tell me when"
         footer="These choose the alerts this phone shows while it is connected. Alerts the desktop pushes while the phone is away follow the desktop's settings."
@@ -456,6 +459,7 @@ function ProvidersPage() {
 }
 
 function DesktopPage({ onForget }: { onForget: (notice?: string) => Promise<void> }) {
+  const lock = useAppLock();
   const link = useLink();
   const snapshot = useLinkSnapshot();
   const connection = useConnectionLabel();
@@ -530,6 +534,16 @@ function DesktopPage({ onForget }: { onForget: (notice?: string) => Promise<void
           leading={<Icon name="smartphone" size={20} color={palette.text} />}
           title={pairing.deviceName}
           subtitle="Paired phone"
+        />
+      </Section>
+
+      <Section title="App lock" footer={lock.error ?? "ZLI Remote locks when you switch apps or lock your phone."}>
+        <ToggleRow
+          title="Require biometrics"
+          subtitle={lock.busy ? "Checking your identity…" : "Use your face or fingerprint to open ZLI Remote."}
+          value={lock.status === "open"}
+          disabled={lock.busy}
+          onChange={lock.confirm}
         />
       </Section>
 

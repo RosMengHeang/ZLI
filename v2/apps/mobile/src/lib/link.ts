@@ -489,7 +489,10 @@ export class RemoteLink {
     this.#endConnection = end;
     const current = client.projection();
     if (current) this.#update({ projection: current });
-    const stopProjection = client.subscribe((projection) => this.#showProjection(projection));
+    const stopProjection = client.subscribe((projection, change) => {
+      if (change.kind === "replace") this.#update({ projection });
+      else this.#showProjection(projection);
+    });
     session.transport.onControl?.((message) => {
       if (message.type === "gateway.steps") {
         client.replaceThreadActivities(message.threadId, message.sequence, message.activities);

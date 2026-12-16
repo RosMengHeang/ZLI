@@ -1,10 +1,45 @@
 import { describe, expect, it } from "vitest";
 
-import { ClientControl, isControlType, ServerControl } from "./messages.js";
+import { ClientControl, isControlType, notificationPreview, registeredPush, ServerControl } from "./messages.js";
 
 const token = "ExponentPushToken[xxxxxxxxxxxxxxxxxxxxxx]";
 
 describe("ClientControl", () => {
+  it("validates private tokens and resolves old, private, detailed and disabled registrations", () => {
+    const base = { type: "gateway.push", token, platform: "ios" };
+    const registration = (fields: object) => {
+      const control = ClientControl.parse({ ...base, ...fields });
+      if (control.type !== "gateway.push") throw new Error("unexpected control");
+      return registeredPush(control);
+    };
+    expect(registration({})).toEqual({ token, platform: "ios" });
+    expect(registration({ token: null, privateToken: token, content: "private" })).toEqual({
+      token,
+      platform: "ios",
+      content: "private",
+    });
+    expect(registration({ content: "detailed" })).toEqual({ token, platform: "ios", content: "detailed" });
+    expect(registration({ content: "off" })).toBeUndefined();
+    expect(registration({ token: null })).toBeUndefined();
+    expect(() => registration({ privateToken: "bad" })).toThrow();
+    expect(() => registration({ content: true })).toThrow();
+  });
+
+  it("omits sensitive fields from alerts and one-off notices unless detailed", () => {
+    const notice = { title: "Laptop", body: "Run a command" };
+    const alert = { ...notice, state: "Approval", threadId: "id" };
+    for (const input of [notice, alert]) {
+      expect(notificationPreview(input)).toEqual({ title: "ZLI", body: "Open ZLI to see the update." });
+      expect(notificationPreview(input, "off")).toBeUndefined();
+    }
+    expect(notificationPreview(notice, "detailed")).toEqual(notice);
+    expect(notificationPreview(alert, "detailed")).toEqual({
+      ...notice,
+      subtitle: "Approval",
+      data: { threadId: "id" },
+    });
+  });
+
   it("accepts a push token or a null one, with the platform", () => {
     expect(ClientControl.parse({ type: "gateway.push", token, platform: "ios" })).toEqual({
       type: "gateway.push",

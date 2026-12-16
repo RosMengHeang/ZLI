@@ -65,6 +65,23 @@ describe("raceRoutes", () => {
     expect(urls).toEqual(["ws://192.168.1.20:47321/remote"]);
   });
 
+  it("starts the relay within half a second when a saved local address stalls", async () => {
+    const opened: string[] = [];
+    const result = raceRoutes({
+      lanHosts: ["192.168.1.20"],
+      port: 47321,
+      relay,
+      open: (_, signal, route) => {
+        opened.push(route);
+        return after(route === "lan" ? 2_000 : 300, fakeSession(), signal);
+      },
+    });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(opened).toEqual(["lan", "relay"]);
+    await vi.advanceTimersByTimeAsync(300);
+    await expect(result).resolves.toMatchObject({ route: "relay" });
+  });
+
   it("falls to the relay when LAN stalls, and aborts the LAN attempt", async () => {
     const relaySession = fakeSession();
     const aborted: string[] = [];
