@@ -7,4 +7,5 @@ export * from "./peerClient.js";
 export * from "./peerPolicy.js";
 export * from "./peerProtocol.js";
 export * from "./policy.js";
+export * from "./relay.js";
 export * from "./relayProtocol.js";

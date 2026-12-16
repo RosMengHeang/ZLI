@@ -1,13 +1,16 @@
-import { type ReactNode, useState } from "react";
-import { Alert, Platform, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import type { BuddyQuality } from "@zli-v2/contracts";
 import Constants from "expo-constants";
+import { type ReactNode, useState } from "react";
+import { Alert, Platform, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { demoMode } from "../demo.js";
 import { useConnectionLabel, useLink, useLinkSnapshot } from "../LinkContext.js";
-import { PALETTES, type Palette } from "../lib/palettes.js";
+import { QUALITY_LEVELS } from "../lib/buddyTeam.js";
+import { sendCommand } from "../lib/launch.js";
 import { unpairFromDesktop } from "../lib/pairing.js";
+import { PALETTES, type Palette } from "../lib/palettes.js";
+import { PERMISSIONS } from "../lib/permissions.js";
 import {
   CHAT_TEXT,
   type DarkThemeName,
@@ -16,11 +19,13 @@ import {
   type Prefs,
   type ThemeName,
 } from "../lib/prefs.js";
+import { routeBadge } from "../lib/routes.js";
 import { type SettingsPage, useNavigation } from "../navigation.js";
 import { type NotificationAccess, openSystemSettings, useNotificationAccess } from "../notifications.js";
 import { usePrefs } from "../PrefsContext.js";
-import { createSocket, random } from "../platform.js";
+import { createSocket, newId, random } from "../platform.js";
 import { mono, radius, space, TAP, type, usePalette } from "../theme.js";
+import { BuddyFace } from "../ui/BuddyFace.js";
 import {
   Button,
   Header,
@@ -33,14 +38,9 @@ import {
   Tappable,
   Toggle,
 } from "../ui/components.js";
-import { BuddyFace } from "../ui/BuddyFace.js";
 import { Icon } from "../ui/Icon.js";
 import { Markdown } from "../ui/Markdown.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
-import { QUALITY_LEVELS } from "../lib/buddyTeam.js";
-import { sendCommand } from "../lib/launch.js";
-import { PERMISSIONS } from "../lib/permissions.js";
-import { newId } from "../platform.js";
 
 /** The names the desktop's Appearance settings give its themes. */
 export const THEME_NAMES: Record<ThemeName, string> = {
@@ -459,6 +459,7 @@ function DesktopPage({ onForget }: { onForget: (notice?: string) => Promise<void
   const [forgetting, setForgetting] = useState(false);
   const { pairing } = snapshot;
   const address = `${pairing.lastHost ?? pairing.hosts[0] ?? ""}:${pairing.port}`;
+  const route = routeBadge(snapshot.state.kind, snapshot.route);
   const online = snapshot.state.kind === "online";
 
   const forget = async () => {
@@ -515,6 +516,7 @@ function DesktopPage({ onForget }: { onForget: (notice?: string) => Promise<void
             onPress={() => link.retryNow()}
           />
         )}
+        {route ? <Value label="Connected by" value={route} /> : null}
         <Value label="Address" value={address} monospace />
         <Value label="Paired on" value={new Date(pairing.pairedAt).toLocaleDateString()} />
       </Section>

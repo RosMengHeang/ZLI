@@ -180,6 +180,10 @@ export type ZliBridge = {
     startPairing(): Promise<MobileAccessStatus>;
     cancelPairing(): Promise<MobileAccessStatus>;
     revoke(deviceId: string): Promise<MobileAccessStatus>;
+    setRelayEnabled(enabled: boolean): Promise<MobileAccessStatus>;
+    setRemoteTerminalInput(enabled: boolean): Promise<MobileAccessStatus>;
+    retryRelay(): Promise<MobileAccessStatus>;
+    respondToPairing(id: string, allow: boolean): Promise<MobileAccessStatus>;
     onStatus(listener: (status: MobileAccessStatus) => void): () => void;
   };
   /** Present in the desktop app: which machine the window shows, and the remote host beside this computer. */
