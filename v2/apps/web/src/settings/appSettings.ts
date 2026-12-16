@@ -22,6 +22,7 @@ import type { SessionMode } from "../sessions/sessions.js";
 import { parseTeammates, type Teammate } from "../teammates/teammates.js";
 import { type CustomTheme, parseCustomThemes, SYSTEM_THEME } from "../theme/customThemes.js";
 import { DEFAULT_TYPOGRAPHY, parseTypography, type Typography } from "../theme/typography.js";
+import { DEFAULT_SIDEBAR_CUSTOM, parseSidebarCustom, type SidebarCustom } from "./sidebarCustom.js";
 
 const STORAGE_KEY = "zli.settings.v1";
 export const DEFAULT_BRANCH_TEMPLATE = "{agent}-{random}";
@@ -126,6 +127,8 @@ export type AppSettings = {
   sidebarView: SidebarView;
   /** The sidebar's background and its row height. The window layout decides whether it floats in a box. */
   sidebarLook: SidebarLook;
+  /** The sidebar's toolbar, and what each chat shows and where. */
+  sidebarCustom: SidebarCustom;
   /** Text sizes and fonts, from Settings > Appearance. */
   typography: Typography;
   /** The background behind every chat, in the theme's accent, and how strongly it shows (0 to 100). */
@@ -232,6 +235,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   compactChats: true,
   sidebarView: "activity",
   sidebarLook: DEFAULT_SIDEBAR_LOOK,
+  sidebarCustom: DEFAULT_SIDEBAR_CUSTOM,
   typography: DEFAULT_TYPOGRAPHY,
   chatBackdrop: {
     style: DEFAULT_BACKDROP_STYLE,
@@ -364,6 +368,7 @@ export function parseAppSettings(raw: string | null): AppSettings {
     compactChats: value.compactChats !== false,
     sidebarView: value.sidebarView === "projects" ? "projects" : "activity",
     sidebarLook: parseSidebarLook(value.sidebarLook),
+    sidebarCustom: parseSidebarCustom(value.sidebarCustom),
     typography: parseTypography(value.typography),
     chatBackdrop: parseChatBackdrop(value.chatBackdrop),
     pinnedAgents: parsePins(value.pinnedAgents),

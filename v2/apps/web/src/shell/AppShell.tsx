@@ -1,6 +1,7 @@
 import {
   type Account,
   isBuddyHome,
+  isWorktreeSetupBlocking,
   type ListedProviderKind,
   MCP_CATALOG,
   type PluginAction,
@@ -12,7 +13,6 @@ import {
   primaryBuddy,
   type RuntimeProjection,
   type SetupDecision,
-  isWorktreeSetupBlocking,
   threadOccupiesWorktree,
   WorktreeId,
   type WorktreeProjection,
@@ -3292,6 +3292,12 @@ function WorkspaceApp() {
       icon: "bot",
       group: "View",
       action: () => openBuddies(),
+    },
+    {
+      label: "Pull requests",
+      icon: "pullRequest",
+      group: "View",
+      action: openPullRequests,
     },
     {
       label: "New group",

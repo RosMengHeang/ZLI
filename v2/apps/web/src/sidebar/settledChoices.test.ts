@@ -14,6 +14,16 @@ describe("settle choices", () => {
     expect(settledChoice(choices, "old", "205:MERGED")).toBe(true);
   });
 
+  it("end when the person writes after settling", () => {
+    const choices = withSettledChoice(parseSettledChoices(null), "chat", true, "none", "2026-01-02T00:00:00.000Z");
+    expect(settledChoice(choices, "chat", "none", "2026-01-01T00:00:00.000Z")).toBe(true);
+    expect(settledChoice(choices, "chat", "none", "2026-01-03T00:00:00.000Z")).toBeUndefined();
+    // Settled before ZLI kept times: only messages since then count.
+    const old = { settled: ["old"], unsettled: [], since: "2026-01-02T00:00:00.000Z" };
+    expect(settledChoice(old, "old", "none", "2026-01-01T00:00:00.000Z")).toBe(true);
+    expect(settledChoice(old, "old", "none", "2026-01-03T00:00:00.000Z")).toBeUndefined();
+  });
+
   it("survive a round trip through storage", () => {
     const choices = withSettledChoice(parseSettledChoices(null), "chat", true, "none");
     const again = parseSettledChoices(JSON.stringify(choices));
