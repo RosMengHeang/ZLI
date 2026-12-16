@@ -18,7 +18,7 @@ import { PAIRING_APPROVAL_WAIT_MS } from "./MobileGateway.js";
 import { PairingApprovals } from "./PairingApprovals.js";
 import { PAIRING_TTL_MS, PairingWindow } from "./PairingWindow.js";
 import type { RelayState } from "./RelayHost.js";
-import { desktopPairingCode, RelayLink, relayUrlFrom } from "./relayAccess.js";
+import { desktopPairingCode, PUBLIC_RELAY_URL, RelayLink, relayUrlFrom } from "./relayAccess.js";
 
 const codec: SecretCodec = {
   seal: (secret) => `sealed:${toBase64Url(secret)}`,
@@ -257,10 +257,15 @@ describe("lanAddresses", () => {
 });
 
 describe("relayUrlFrom", () => {
-  it("takes a wss:// relay URL and refuses anything else", () => {
+  it("uses the public relay when none is set, which is itself a URL the pairing code takes", () => {
+    expect(relayUrlFrom(undefined)).toBe(PUBLIC_RELAY_URL);
+    expect(relayUrlFrom(" ")).toBe(PUBLIC_RELAY_URL);
+    expect(relayUrlFrom(PUBLIC_RELAY_URL)).toBe(PUBLIC_RELAY_URL);
+  });
+
+  it("takes a wss:// relay URL, and has no relay for off or anything else", () => {
     expect(relayUrlFrom("wss://relay.example.test")).toBe("wss://relay.example.test");
-    expect(relayUrlFrom(undefined)).toBeUndefined();
-    expect(relayUrlFrom("")).toBeUndefined();
+    expect(relayUrlFrom("off")).toBeUndefined();
     expect(relayUrlFrom("ws://relay.example.test")).toBeUndefined();
     expect(relayUrlFrom("https://relay.example.test")).toBeUndefined();
     expect(relayUrlFrom("wss://relay.example.test/?token=x")).toBeUndefined();

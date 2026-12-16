@@ -4,10 +4,20 @@ import type { MobileAccessStore } from "./MobileAccessStore.js";
 import type { MobileGateway } from "./MobileGateway.js";
 import type { RelayState } from "./RelayHost.js";
 
-/** The relay URL this build ships with, from ZLI_RELAY_URL. Anything that is not a plain wss:// URL counts as none. */
+/**
+ * The relay the ZLI project runs for everyone. Installed copies keep this address, so it is a name whose server can
+ * change, never a server's own address.
+ */
+export const PUBLIC_RELAY_URL = "wss://relay.taxzy.dev";
+
+/**
+ * The relay this desktop uses: the public one, or the one in ZLI_RELAY_URL. "off" means none. So does anything that is
+ * not a plain wss:// URL, since a mistyped address of someone's own relay must not send them to the public one.
+ */
 export function relayUrlFrom(value: string | undefined): string | undefined {
-  if (!value) return undefined;
-  const parsed = RelayRoute.shape.url.safeParse(value.trim());
+  const own = value?.trim();
+  if (!own) return PUBLIC_RELAY_URL;
+  const parsed = RelayRoute.shape.url.safeParse(own);
   return parsed.success ? parsed.data : undefined;
 }
 

@@ -26,7 +26,7 @@ each side connects, how large the frames are, and both sides' network addresses.
 answer that comes only through the relay is shown but never makes the phone forget its pairing.
 
 The relay URL is not configured in this app. It comes from the pairing code, which the desktop
-builds from its own `ZLI_RELAY_URL`, so the mobile build needs no relay setting.
+takes from its own setup, so the mobile build needs no relay setting.
 
 ## Run it
 
@@ -137,8 +137,8 @@ anywhere was on when the code was made. To remove a phone, revoke it on the desk
 Forget in the app's settings.
 
 Connect from anywhere is off by default, as is Allow terminal input from anywhere. Without the
-second one, a phone that is away can read terminals but cannot open one or type into it. Both need
-`ZLI_RELAY_URL` set in the desktop's environment; see `apps/relay/README.md`. Turning Connect from
+second one, a phone that is away can read terminals but cannot open one or type into it. They use the
+public relay unless the desktop has its own; see `apps/relay/README.md`. Turning Connect from
 anywhere off and on again makes a new room, so phones paired before need to pair again to use the
 relay. The local network keeps working for them.
 
@@ -211,6 +211,6 @@ phone's own X25519 key, and the device credential the desktop issued.
   the Live Activity then says to open the app, and a button press reconnects for a few seconds to
   send the answer.
 - The Android `specialUse` foreground service has to be explained in the Play Console before release.
-- Messages are plain text. Markdown, diffs, and attachments stay on the desktop.
+- Pictures and pasted text open in the chat, and Markdown is drawn. Interactive pages an agent shows are named, and open on the desktop only.
 - The terminal shows recent output as text and sends typed lines and a few keys. Full-screen
   programs such as editors do not render on the phone.
