@@ -87,6 +87,8 @@ function projectionWith(overrides: Partial<RuntimeProjection> = {}): RuntimeProj
   };
 }
 
+const roots = new Set<ReturnType<typeof createRoot>>();
+
 async function render(projection: RuntimeProjection, props: Partial<ComponentProps<typeof ChatView>> = {}) {
   const dispatched: Array<{ command: Record<string, unknown> }> = [];
   const bridge = {
@@ -104,7 +106,9 @@ async function render(projection: RuntimeProjection, props: Partial<ComponentPro
   const container = document.createElement("div");
   document.body.append(container);
   await act(async () => {
-    createRoot(container).render(
+    const root = createRoot(container);
+    roots.add(root);
+    root.render(
       <RuntimeProvider bridge={bridge}>
         <ChatView
           projection={projection}
@@ -134,7 +138,11 @@ async function type(container: HTMLElement, text: string) {
   });
 }
 
-afterEach(() => {
+afterEach(async () => {
+  await act(async () => {
+    for (const root of roots) root.unmount();
+    roots.clear();
+  });
   document.body.replaceChildren();
   updateAppSettings(() => structuredClone(DEFAULT_SETTINGS));
 });
@@ -195,7 +203,156 @@ describe("ChatView with more than one agent", () => {
     expect(ask).toBeUndefined();
   });
 
-  it("renders spawned sub-agents in the inline chat card and composer tray, not in the bottom bar", async () => {
+  it("offers one manual continuation with reports only after the last native task settles", async () => {
+    const threadId = ThreadId.parse(hostId);
+    const turnId = "native-turn";
+    for (const pending of [true, false]) {
+      const { container, dispatched } = await render(
+        projectionWith({
+          messages: [{ threadId, messageId: "u", role: "user", text: "Delegate", createdAt: "2026-12-01T11:00:00Z" }],
+          turns: [{ threadId, turnId, startedAt: "2026-12-01T11:00:01Z", completedAt: "2026-12-01T11:00:10Z" }],
+          activities: [0, 1].map((i) => ({
+            threadId,
+            turnId,
+            activityId: `task${i}`,
+            originPromptId: "u",
+            subAgent: `Review ${i}`,
+            kind: "tool" as const,
+            title: "Task",
+            status: pending && i ? ("running" as const) : ("completed" as const),
+            detail: `Report ${i}`,
+            startedAt: "2026-12-01T11:00:02Z",
+            completedAt: "2026-12-01T11:00:12Z",
+          })),
+        }),
+      );
+      const action = button(container, "Continue with reports");
+      expect(Boolean(action)).toBe(!pending);
+      await act(async () => action?.click());
+      expect(button(container, "Continue with reports")).toBeUndefined();
+      const sends = dispatched.filter((d) => d.command.type === "thread.queue");
+      expect(sends).toHaveLength(pending ? 0 : 1);
+      if (!pending) expect(sends[0]?.command.context).toContain("Report 1");
+    }
+  });
+  it("only starts a new read-only native task review after confirmation", async () => {
+    const subAgentHost = document.createElement("div");
+    const { container, dispatched } = await render(
+      projectionWith({
+        activities: [
+          {
+            threadId: ThreadId.parse(hostId),
+            activityId: "failed",
+            subAgent: "Review",
+            kind: "tool",
+            title: "Task",
+            status: "failed",
+          },
+        ],
+      }),
+      { subAgentHost },
+    );
+    await act(async () => button(subAgentHost, "Open Review")?.click());
+    await act(async () => button(container, "Continue as ZLI agent")?.click());
+    const launches = () =>
+      dispatched
+        .map((d) => d.command)
+        .filter(
+          (command) =>
+            command.type === "thread.start" || command.type === "thread.queue" || command.type === "thread.send",
+        );
+    expect(launches()).toHaveLength(0);
+    await act(async () => button(container, "Start read-only review")?.click());
+    expect(launches()).toEqual([
+      expect.objectContaining({
+        type: "thread.start",
+        provider: host.provider,
+        nativeTaskId: "failed",
+        startedBy: hostId,
+        permissionMode: "read-only",
+      }),
+    ]);
+  });
+  it("keeps overlapping agents on the launching prompts and no group on an unrelated third prompt", async () => {
+    const subAgentHost = document.createElement("div");
+    const threadId = ThreadId.parse(hostId);
+    const { container } = await render(
+      projectionWith({
+        messages: ["First", "Second", "Third"].map((text, i) => ({
+          messageId: `u${i}`,
+          threadId,
+          role: "user" as const,
+          text,
+          createdAt: `2026-12-01T12:0${i}:00Z`,
+        })),
+        activities: Array.from({ length: 5 }, (_, i) => ({
+          threadId,
+          activityId: `task${i}`,
+          kind: "tool" as const,
+          title: "Task",
+          subAgent: `Worker ${i}`,
+          status: "running" as const,
+          originPromptId: i < 2 ? "u0" : "u1",
+          startedAt: "2026-12-01T12:03:00Z",
+        })),
+      }),
+      { subAgentHost },
+    );
+    const rows = [...container.querySelectorAll(".chat-message-user, .sub-agents-title")];
+    expect(rows.map((row) => row.textContent)).toEqual(["First", "2 sub-agents", "Second", "3 sub-agents", "Third"]);
+    expect(subAgentHost.querySelector(".sub-agents-title")?.textContent).toBe("5 sub-agents");
+  });
+
+  it("keeps older native results in Computer and only the latest work inline", async () => {
+    const subAgentHost = document.createElement("div");
+    document.body.append(subAgentHost);
+    const threadId = ThreadId.parse(hostId);
+    const { container } = await render(
+      projectionWith({
+        messages: [{ threadId, messageId: "u", role: "user", text: "Next", createdAt: "2026-12-01T12:00:00Z" }],
+        activities: [
+          {
+            threadId,
+            activityId: "old",
+            kind: "tool",
+            title: "Task: Earlier",
+            subAgent: "Earlier",
+            status: "completed",
+            detail: "Earlier report",
+            startedAt: "2026-12-01T11:00:00Z",
+            completedAt: "2026-12-01T11:01:00Z",
+          },
+          {
+            threadId,
+            activityId: "new",
+            kind: "tool",
+            title: "Task: Current",
+            subAgent: "Current",
+            status: "running",
+            detail: "Read",
+            startedAt: "2026-12-01T12:01:00Z",
+          },
+        ],
+      }),
+      { subAgentHost, onOpenAgent: vi.fn() },
+    );
+    expect(container.querySelector(".sub-agents-card")?.textContent).toContain("Current");
+    expect(container.querySelector(".sub-agent-detail")?.textContent).toBe("Working");
+    expect(subAgentHost.querySelector(".sub-agent-detail")?.textContent).toBe("Read");
+    expect(container.textContent).not.toContain("Earlier");
+    expect(subAgentHost.querySelector(".sub-agents-toggle")?.textContent).toBe("2 sub-agents");
+    expect(subAgentHost.textContent).toContain("Earlier");
+    expect(subAgentHost.querySelector(".sub-agent-stop")).toBeNull();
+    await act(async () => button(subAgentHost, "Open Current")?.click());
+    expect(container.querySelector(".native-task")?.textContent).toContain("Read");
+    await act(async () => button(subAgentHost, "Open Earlier")?.click());
+    expect(container.querySelector(".native-task")?.textContent).toContain("Earlier report");
+    await act(async () => button(container, "Back to chat")?.click());
+    expect(container.querySelector(".native-task")).toBeNull();
+    expect(container.querySelector(".sub-agents-card")?.textContent).toContain("Current");
+  });
+
+  it("renders spawned sub-agents once in the chat, not in the composer", async () => {
     const helper1 = {
       threadId: "00000000-0000-4000-8000-000000000501",
       worktreeId,
@@ -214,12 +371,19 @@ describe("ChatView with more than one agent", () => {
       name: "db-check",
       startedBy: hostId,
     } as ThreadProjection;
-    const { container } = await render(projectionWith({ threads: [host, helper1, helper2] }));
+    const onOpenAgent = vi.fn();
+    const subAgentHost = document.createElement("div");
+    document.body.append(subAgentHost);
+    const { container } = await render(projectionWith({ threads: [host, helper1, helper2] }), {
+      onOpenAgent,
+      subAgentHost,
+    });
+    await act(async () => button(container, "Open auth-audit")?.click());
+    await act(async () => button(subAgentHost, "Open db-check")?.click());
+    expect(onOpenAgent.mock.calls).toEqual([[helper1.threadId], [helper2.threadId]]);
     expect(container.querySelector(".sub-agents-card")?.textContent).toContain("auth-audit");
     expect(container.querySelector(".sub-agents-card")?.textContent).toContain("db-check");
-    expect(container.querySelector(".composer-tray .sub-agents-tray")?.textContent).toContain(
-      "1 of 2 sub-agents working",
-    );
+    expect(container.querySelector(".composer-tray .sub-agents-tray")).toBeNull();
     expect(container.querySelector(".composer-below .room-bar")).toBeNull();
   });
 

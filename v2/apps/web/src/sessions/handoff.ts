@@ -79,6 +79,11 @@ export function handoffMessage(input: {
   note?: string | undefined;
   /** What git said about the folder at handoff. Undefined when it could not be read. */
   git?: ProjectBranchResult | undefined;
+  /**
+   * The chat is a sub-agent and stays one: who started it, as it is now, and the name it answers to. The
+   * new agent keeps the duty to report to that parent instead of becoming a top-level chat.
+   */
+  subAgent?: { parentId: string; parentName?: string | undefined; selfName: string } | undefined;
 }): HandoffMessage {
   const transcript = handoffTranscript(input.messages, input.fromName);
   const note = input.note?.trim();
@@ -87,9 +92,13 @@ export function handoffMessage(input: {
     brief.length > 0
       ? ", ending with a handoff brief that separates what ZLI verified from what the earlier agent claimed"
       : "";
+  const parent = input.subAgent
+    ? `You are ${input.subAgent.selfName}, a sub-agent started by ${input.subAgent.parentName ?? "another agent"} in ZLI. That relation carries over to you: when you finish or get stuck, reply to ${input.subAgent.parentName ?? "the agent that started you"} with message_agent (agent id ${input.subAgent.parentId}), reporting what you did, how you checked it, and what is left.`
+    : undefined;
   const text = [
     `Continue: ${input.title.replace(/^(Continue: )+/u, "")}`,
     `You are taking over this work from ${input.fromName} in the same folder, on branch ${input.branch}. Its changes are already on disk. The conversation so far is in ${HANDOFF_FILE_NAME}${ending}.`,
+    ...(parent ? [parent] : []),
     note ||
       "Read the conversation, check the current state of the files, then carry on from where it stopped. Start by saying in a sentence or two what you will do next.",
   ].join("\n\n");

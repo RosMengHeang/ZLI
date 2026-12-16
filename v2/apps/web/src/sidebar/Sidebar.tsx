@@ -27,6 +27,7 @@ import { ChatBackdrop } from "../chat/ChatBackdrop.js";
 import { CHAT_DRAG_TYPE, chatTranscript } from "../chat/chatDrag.js";
 import { isCompactionRequest } from "../chat/compaction.js";
 import { sideDraftKey, useFilledDrafts, writeDraft } from "../chat/drafts.js";
+import { needsLogin } from "../chat/SubAgents.js";
 import { NO_PROJECT } from "../chat/scratchPlace.js";
 import { limitKey } from "../limits/limits.js";
 import { projectStats, removalDetail } from "../projects/removal.js";
@@ -42,6 +43,8 @@ import {
 import { ChatPullRequestMark } from "../review/PullRequestStack.js";
 import { type PullRequestEntry, usePullRequestEntries } from "../review/pullRequestStore.js";
 import { recordShippedPullRequest, useShippedPullRequests } from "../review/shippedPullRequests.js";
+import { useRuntimeSelector } from "../runtime/RuntimeProvider.js";
+import { shallowArrayEqual } from "../runtime/runtimeStore.js";
 import type { RunGroup, RunState } from "../sessions/bestOf.js";
 import { runStateLabel } from "../sessions/bestOf.js";
 import { useChatTitlesVersion } from "../sessions/chatTitles.js";
@@ -471,6 +474,61 @@ export const Sidebar = memo(function Sidebar({
     groupsBySource.set(group.sourceSessionId, [...(groupsBySource.get(group.sourceSessionId) ?? []), group]);
   }
   const parents = sessionParents(sessions);
+  const nativeOwners = useRuntimeSelector(
+    (state) =>
+      state?.activities?.filter((step) => step.subAgent && step.status === "running").map((step) => step.threadId) ??
+      [],
+    shallowArrayEqual,
+  );
+  const workingTree = new Set<string>();
+  const blockedTree = new Map<string, string>();
+  for (const session of sessions) {
+    const reason = session.thread?.usageLimit
+      ? "Limit reached"
+      : needsLogin(session.thread)
+        ? "Sign in required"
+        : session.status === "waiting" && parents.has(session.sessionId)
+          ? "Needs input"
+          : undefined;
+    if (reason) {
+      let ancestor: AgentSession | undefined = session;
+      const seen = new Set<string>();
+      while (ancestor && !seen.has(ancestor.sessionId)) {
+        const id = ancestor.sessionId;
+        seen.add(id);
+        const previous = blockedTree.get(id);
+        blockedTree.set(id, previous && previous !== reason ? "Needs attention" : reason);
+        ancestor = parents.get(id);
+      }
+    }
+    const native =
+      session.thread &&
+      nativeOwners.length > 0 &&
+      conversationThreads(session.thread, session.threads).some(
+        (thread) => thread.status !== "stopped" && thread.status !== "failed" && nativeOwners.includes(thread.threadId),
+      );
+    if (!native && session.status !== "working" && session.status !== "starting") continue;
+    if (!native && !parents.has(session.sessionId)) continue;
+    let current: AgentSession | undefined = session;
+    while (current && !workingTree.has(current.sessionId)) {
+      workingTree.add(current.sessionId);
+      current = parents.get(current.sessionId);
+    }
+  }
+  const attentionLabel = (session: AgentSession) => {
+    const reason = blockedTree.get(session.sessionId);
+    if (!reason) return undefined;
+    if (session.status === "waiting" && !session.thread?.usageLimit) return "Needs input";
+    if (workingTree.has(session.sessionId) || session.status === "working" || session.status === "starting")
+      return session.thread?.usageLimit || session.status === "failed"
+        ? "Needs attention"
+        : "Working · Needs attention";
+    return reason;
+  };
+  const displayStatus = (session: AgentSession) =>
+    session.status !== "waiting" && session.status !== "failed" && workingTree.has(session.sessionId)
+      ? "working"
+      : session.status;
   const subAgentsOf = new Map<string, AgentSession[]>();
   for (const session of [...sessions].sort((left, right) =>
     (left.createdAt ?? "").localeCompare(right.createdAt ?? ""),
@@ -1079,7 +1137,14 @@ export const Sidebar = memo(function Sidebar({
     const provider = providerDisplayName(session.provider, projection?.providers);
     const providerName = account ? `${provider} (${account})` : provider;
     const runStatus = runIndex === undefined ? undefined : (runStates.get(session.sessionId) ?? "running");
-    const status = runStatus ? runStateLabel[runStatus] : sessionStatusLabel[session.status];
+    const shownStatus = displayStatus(session);
+    const status = runStatus ? runStateLabel[runStatus] : sessionStatusLabel[shownStatus];
+    const showWorking = shownStatus === "working" && workingTree.has(session.sessionId);
+    const delegatedStatus = attentionLabel(session) ? (
+      <span className="session-status is-waiting">{attentionLabel(session)}</span>
+    ) : showWorking ? (
+      <span className="session-status is-working">Working</span>
+    ) : null;
     const active = session.sessionId === activeSessionId;
     const background = backgroundSessionIds.has(session.sessionId);
     const agentName = sessionAgentName(session);
@@ -1172,7 +1237,7 @@ export const Sidebar = memo(function Sidebar({
           title={`${agentName ? `${agentName}\n` : ""}${worktree ? `${title}\n${worktree.branch} · ${worktree.path}` : title}${account ? `\nAccount: ${account}` : ""}${parentName ? `\nStarted by ${parentName}` : ""}${failure ? `\n${failure}` : ""}`}
         >
           <span className="session-face">
-            <SessionDot session={session} unread={isUnread} quietStart={session.mode === "chat"} />
+            <SessionDot session={{ status: shownStatus }} unread={isUnread} quietStart={session.mode === "chat"} />
           </span>
           <span className="session-copy">
             <span className="session-line">
@@ -1261,15 +1326,20 @@ export const Sidebar = memo(function Sidebar({
           {runIndex === undefined && !twoLine ? (
             <span className="session-side">
               {picks ? (
-                besides.after.filter((part) => part !== "project").map(pick)
+                <>
+                  {delegatedStatus}
+                  {besides.after
+                    .filter((part) => part !== "project" && (!delegatedStatus || part !== "time"))
+                    .map(pick)}
+                </>
               ) : (
-                <span className="session-time">{relativeTime(session.updatedAt, now)}</span>
+                <>{delegatedStatus ?? <span className="session-time">{relativeTime(session.updatedAt, now)}</span>}</>
               )}
             </span>
           ) : runIndex === undefined ? (
             // Time on the first line, the agent's mark on the second, like the lines they sit beside.
             <span className="session-side is-stacked">
-              <span className="session-time">{relativeTime(session.updatedAt, now)}</span>
+              <>{delegatedStatus ?? <span className="session-time">{relativeTime(session.updatedAt, now)}</span>}</>
               <span className="session-agent" aria-hidden="true">
                 <AgentStack providers={chatAgents(session, subAgentsOf.get(session.sessionId))} size={12} />
               </span>
@@ -1570,13 +1640,17 @@ export const Sidebar = memo(function Sidebar({
             lines={rowLines}
             mark={<AgentStack providers={chatAgents(session, subAgents)} size={14} />}
             part={(detail) => renderDetail(session, detail)}
-            state={(withTime) => (
-              <ActivityState
-                session={session}
-                unread={isUnread}
-                time={withTime ? relativeTime(session.updatedAt, now) : ""}
-              />
-            )}
+            state={(withTime) =>
+              attentionLabel(session) ? (
+                <span className="activity-state is-waiting">{attentionLabel(session)}</span>
+              ) : (
+                <ActivityState
+                  session={{ status: displayStatus(session) }}
+                  unread={isUnread}
+                  time={withTime ? relativeTime(session.updatedAt, now) : ""}
+                />
+              )
+            }
             title={
               <>
                 {layout.chatPinned(session.sessionId) ? (
@@ -2080,7 +2154,7 @@ export const Sidebar = memo(function Sidebar({
                 const pinned = layout.pinned(project.projectId);
                 const _agentCount = projectSessions.filter((session) => !runIds.has(session.sessionId)).length;
                 const busy = projectSessions.some(
-                  (session) => session.status === "working" || session.status === "starting",
+                  (session) => displayStatus(session) === "working" || session.status === "starting",
                 );
                 const waiting = projectSessions.some((session) => session.status === "waiting");
                 const idle = projectWorktrees.filter(

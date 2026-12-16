@@ -1315,6 +1315,30 @@ describe("ProviderReactor resume", () => {
     await cleanup();
   });
 
+  it("leaves interrupted native delegation for manual review after a restart", async () => {
+    const first = new IdentifiedAdapter();
+    const { engine, reactor, dispatch, cleanup } = await setup(first);
+    await dispatch({ type: "thread.queue", queueId: "delegate", threadId, text: "Delegate" });
+    await reactor.waitForIdle();
+    first.emit({
+      type: "activity",
+      threadId,
+      activity: { activityId: "child", kind: "tool", title: "Task", subAgent: "Review", status: "running" },
+    });
+    await reactor.waitForIdle();
+    reactor.stop();
+    const next = new IdentifiedAdapter();
+    const service = new ProviderService(new ProviderRegistry([next]));
+    const restarted = new ProviderReactor(engine, service);
+    await restarted.reconcileOrphanedThreads();
+    await restarted.waitForIdle();
+    expect(next.turnInputs).toHaveLength(0);
+    expect((await engine.projection()).activities?.[0]).toMatchObject({ status: "failed", detail: "Stopped" });
+    restarted.stop();
+    service.dispose();
+    await cleanup();
+  });
+
   it("picks a turn cut off by a restart up again, but not one from long ago", async () => {
     for (const [hoursLater, expectResume] of [
       [0, true],

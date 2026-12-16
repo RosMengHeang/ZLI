@@ -14,7 +14,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentHandoffRow, isAgentHandoffMessage, parseAgentHandoff } from "./agentHandoff.js";
 import type { RoomHelper } from "./room.js";
-import { buildSubAgents, SubAgentsCard, SubAgentsTray, summarizeSubAgents } from "./SubAgents.js";
+import { buildSubAgents, SubAgentsCard, summarizeSubAgents } from "./SubAgents.js";
 import { groupTurns } from "./turns.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -66,6 +66,60 @@ afterEach(() => {
 });
 
 describe("buildSubAgents & summarizeSubAgents", () => {
+  it("retains a task across accounts, counting active turn time instead of the recovery delay", () => {
+    const first = chatHelper({
+      threadId: "old",
+      name: "Review",
+      status: "failed",
+      usageLimit: {},
+      originPromptId: "original",
+      accountId: "account-one",
+    });
+    const middle = chatHelper({ threadId: "middle", continues: "old" as ThreadId, status: "stopped" });
+    const next = chatHelper({
+      threadId: "new",
+      accountId: "account-two",
+      continues: "middle" as ThreadId,
+      provider: "droid",
+      status: "idle",
+    });
+    const nested = chatHelper({ threadId: "nested", startedBy: "old" as ThreadId, status: "working" });
+    const helpers = [first, next, nested, middle];
+    const items = buildSubAgents({
+      helpers,
+      threads: helpers.flatMap((h) => (h.kind === "chat" ? [h.thread] : [])),
+      turns: [
+        {
+          threadId: "old" as ThreadId,
+          turnId: "1",
+          startedAt: "2026-12-01T10:00:00Z",
+          completedAt: "2026-12-01T10:00:40Z",
+        },
+        {
+          threadId: "new" as ThreadId,
+          turnId: "2",
+          startedAt: "2026-12-01T10:05:40Z",
+          completedAt: "2026-12-01T10:06:00Z",
+        },
+      ],
+      activities: [],
+      providers: undefined,
+      worktrees,
+      hostWorktreeId: worktreeId,
+      seenAt: new Map(),
+    });
+    expect(items).toHaveLength(2);
+    expect(items[0]).toMatchObject({
+      taskId: "old",
+      accountId: "account-two",
+      name: "Review",
+      id: "new",
+      provider: "droid",
+      elapsedMs: 60000,
+      originPromptId: "original",
+    });
+    expect(items[1]?.parentId).toBe("new");
+  });
   it("keeps a waiting grandchild with its parent even when the parent has finished", () => {
     const helpers = [
       chatHelper({ threadId: "p", name: "Builder", status: "idle" }),
@@ -155,7 +209,7 @@ describe("buildSubAgents & summarizeSubAgents", () => {
   });
 });
 
-describe("SubAgentsCard & SubAgentsTray", () => {
+describe("SubAgentsCard", () => {
   const makeItems = () =>
     buildSubAgents({
       helpers: Array.from({ length: 12 }, (_, index) =>
@@ -174,75 +228,105 @@ describe("SubAgentsCard & SubAgentsTray", () => {
       seenAt: new Map(),
     });
 
-  it("groups 12 sub-agents in SubAgentsCard with filters, Open, and Stop", async () => {
+  it("offers reset only for blocked agents on the same provider and account", async () => {
+    const helpers = ["a", "a", "b", "a", "b"].map((accountId, i) =>
+      chatHelper({
+        threadId: `id${i}`,
+        accountId,
+        providerSessionId: `saved-${i}`,
+        provider: i === 3 ? "droid" : "claude-code",
+        ...(i === 4 ? {} : { status: "failed", usageLimit: { resetsAt: "2099-01-01T00:00:00Z" } }),
+      }),
+    );
+    const items = buildSubAgents({
+      helpers,
+      activities: [],
+      providers: undefined,
+      worktrees,
+      hostWorktreeId: worktreeId,
+      seenAt: new Map(),
+      accountLabels: new Map([
+        ["a", "Work"],
+        ["b", "Other"],
+      ]),
+    });
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const resume = vi.fn();
+    await act(async () => root.render(<SubAgentsCard history items={items} onResumeAtReset={resume} />));
+    const actions = [...container.querySelectorAll("button")].filter((b) => b.textContent?.startsWith("Resume"));
+    expect(actions).toHaveLength(1);
+    expect(actions[0]?.textContent).toContain("Resume 2 at reset");
+    expect(resume).not.toHaveBeenCalled();
+    await act(async () => actions[0]?.click());
+    expect(resume).toHaveBeenCalledWith(items.filter((item) => item.id === "id0" || item.id === "id1"));
+    await act(async () => root.unmount());
+  });
+  it("previews three, expands all, resets on collapse and folds when the last agent finishes", async () => {
     const items = makeItems();
     const onOpen = vi.fn();
     const onStop = vi.fn();
     const container = document.createElement("div");
     document.body.append(container);
-
-    await act(async () => {
-      createRoot(container).render(<SubAgentsCard items={items} onOpen={onOpen} onStop={onStop} />);
-    });
-
-    expect(container.querySelector(".sub-agents-pill")?.textContent).toBe("7 running · 5 done");
-    expect(container.querySelector(".sub-agents-total")?.textContent).toBe("12 total");
-    expect(container.querySelectorAll(".sub-agent-row").length).toBe(12);
-
-    const runningTab = [...container.querySelectorAll<HTMLButtonElement>(".sub-agents-filter")].find((btn) =>
-      btn.textContent?.includes("Running 7"),
-    );
-    expect(runningTab).toBeTruthy();
-    await act(async () => {
-      runningTab?.click();
-    });
-    expect(container.querySelectorAll(".sub-agent-row").length).toBe(7);
-
-    const firstOpen = container.querySelector<HTMLButtonElement>(".sub-agent-open");
-    await act(async () => {
-      firstOpen?.click();
-    });
+    const root = createRoot(container);
+    const show = async (rows: typeof items) => {
+      await act(async () => root.render(<SubAgentsCard items={rows} onOpen={onOpen} onStop={onStop} />));
+    };
+    const click = async (selector: string) => {
+      await act(async () => container.querySelector<HTMLButtonElement>(selector)?.click());
+    };
+    const count = () => container.querySelectorAll(".sub-agent-row").length;
+    await show([]);
+    expect(container.textContent).toBe("");
+    await show(items.slice(0, 3));
+    expect(count()).toBe(3);
+    expect(container.querySelector(".sub-agents-more")).toBeNull();
+    await show(items);
+    expect(container.querySelector(".sub-agents-toggle")?.textContent).toBe("12 sub-agents");
+    expect(container.querySelector(".sub-agents-more")?.textContent).toBe("Show 9 more");
+    await click(".sub-agents-more");
+    expect(count()).toBe(12);
+    expect(container.querySelector(".is-working .sub-agent-row .sub-agent-detail")?.textContent).toBe("Working");
+    expect(container.querySelector(".sub-agent-row.is-done .sub-agent-detail")?.textContent).toBe("Done");
+    expect(container.querySelectorAll(".sub-agent-stop.is-danger")).toHaveLength(7);
+    expect(container.querySelectorAll(".sub-agent-time")).toHaveLength(12);
+    expect(container.querySelector(".sub-agent-row.is-done .sub-agent-time")?.textContent).toBe("10s");
+    expect(container.querySelector(".sub-agent-dot, .sub-agent-mark")).toBeNull();
+    await click(".sub-agents-more");
+    expect(count()).toBe(3);
+    await click(".sub-agent-open");
+    await click(".sub-agent-stop");
     expect(onOpen).toHaveBeenCalledTimes(1);
-
-    const firstStop = container.querySelector<HTMLButtonElement>(".sub-agent-stop");
-    await act(async () => {
-      firstStop?.click();
-    });
-    expect(onStop).toHaveBeenCalledTimes(1);
+    expect(onOpen).toHaveBeenCalledWith(items[0]?.id);
+    expect(onStop).toHaveBeenCalledWith(items[0]);
+    await click(".sub-agents-more");
+    await click(".sub-agents-toggle");
+    expect(count()).toBe(0);
+    await click(".sub-agents-toggle");
+    expect(count()).toBe(3);
+    await show(items.map((item) => ({ ...item, status: "done" })));
+    expect(count()).toBe(0);
+    await show(items);
+    expect(count()).toBe(3);
+    await act(async () => root.unmount());
   });
 
-  it("starts SubAgentsTray collapsed, expands on click, supports Stop all, and hides when idle", async () => {
-    const items = makeItems();
-    const onStopAll = vi.fn();
+  it("opens Computer history with three rows even when all ten agents have finished", async () => {
+    const items = makeItems()
+      .slice(0, 10)
+      .map((item) => ({ ...item, status: "done" as const }));
     const container = document.createElement("div");
-    document.body.append(container);
     const root = createRoot(container);
-
-    await act(async () => {
-      root.render(<SubAgentsTray items={items} onStopAll={onStopAll} />);
-    });
-
-    expect(container.querySelector(".tray-title")?.textContent).toBe("7 of 12 sub-agents working");
-    expect(container.querySelector(".sub-agents-tray-body")).toBeNull();
-
-    const toggle = container.querySelector<HTMLButtonElement>(".sub-agents-tray-toggle");
-    await act(async () => {
-      toggle?.click();
-    });
-    expect(container.querySelector(".sub-agents-tray-body")).not.toBeNull();
-    expect(container.querySelectorAll(".sub-agent-row").length).toBe(12);
-
-    const stopAll = container.querySelector<HTMLButtonElement>(".sub-agents-stop-all");
-    await act(async () => {
-      stopAll?.click();
-    });
-    expect(onStopAll).toHaveBeenCalledTimes(1);
-
-    const doneOnly = items.map((item) => ({ ...item, status: "done" as const }));
-    await act(async () => {
-      root.render(<SubAgentsTray items={doneOnly} onStopAll={onStopAll} />);
-    });
-    expect(container.querySelector(".sub-agents-tray")).toBeNull();
+    await act(async () => root.render(<SubAgentsCard history items={items} />));
+    expect(container.querySelector(".sub-agents-toggle")?.textContent).toBe("10 sub-agents");
+    expect(container.querySelectorAll(".sub-agent-row")).toHaveLength(3);
+    const more = container.querySelector<HTMLButtonElement>(".sub-agents-more");
+    expect(more?.textContent).toBe("Show 7 more");
+    await act(async () => more?.click());
+    expect(container.querySelectorAll(".sub-agent-row")).toHaveLength(10);
+    await act(async () => more?.click());
+    expect(container.querySelectorAll(".sub-agent-row")).toHaveLength(3);
+    await act(async () => root.unmount());
   });
 
   it("renders ProviderMark logo (no buddy avatar) and optional account badge in SubAgentsCard", async () => {
@@ -267,13 +351,17 @@ describe("SubAgentsCard & SubAgentsTray", () => {
 
     const container = document.createElement("div");
     document.body.append(container);
-    await act(async () => {
-      createRoot(container).render(<SubAgentsCard items={items} />);
-    });
+    const root = createRoot(container);
+    await act(async () => root.render(<SubAgentsCard items={items} />));
+    expect(container.querySelector(".sub-agent-name")?.textContent).toBe("Reviewer");
+    expect(container.querySelector(".sub-agent-detail")?.textContent).toBe("Working");
+    expect(container.querySelector(".sub-agent-account")).toBeNull();
+    await act(async () => root.render(<SubAgentsCard history items={items} />));
 
     expect(container.querySelector(".sub-agent-logo")).not.toBeNull();
     expect(container.querySelector(".buddy-avatar")).toBeNull();
     expect(container.querySelector(".sub-agent-account")?.textContent).toBe("Work Pro");
+    await act(async () => root.unmount());
   });
 });
 

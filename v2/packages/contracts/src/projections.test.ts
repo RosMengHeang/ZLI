@@ -201,6 +201,27 @@ describe("recordTurnStatus", () => {
 });
 
 describe("finishTurnActivities", () => {
+  it("keeps delegated work live on parent idle, then settles it on a session stop", () => {
+    const pending = finishTurnActivities(
+      [
+        {
+          threadId: busy,
+          activityId: "delegated",
+          turnId: "first",
+          subAgent: "Review",
+          title: "Review",
+          kind: "tool",
+          status: "running",
+        },
+      ],
+      { threadId: busy, status: "idle", providerTurnId: "first" },
+      "2026-01-01T00:00:00Z",
+    );
+    expect(pending[0]?.status).toBe("running");
+    expect(
+      finishTurnActivities(pending, { threadId: busy, status: "stopped" }, "2026-01-01T00:00:05Z")[0],
+    ).toMatchObject({ status: "failed", detail: "Stopped" });
+  });
   it("closes running steps of the ended turn without touching other turns or threads", () => {
     const step = (threadId: ThreadId, activityId: string, turnId: string): ThreadActivityProjection => ({
       activityId,

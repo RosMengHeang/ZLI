@@ -120,6 +120,7 @@ export function EnvironmentButton({
     | {
         open: boolean;
         host: HTMLElement | null;
+        subAgentRef?: (host: HTMLDivElement | null) => void;
         onOpenChange(open: boolean): void;
         /** The tile is narrow; the card still floats over the chat. */
         overlay?: boolean | undefined;
@@ -890,6 +891,7 @@ export function EnvironmentButton({
                     }}
                   />
                 )}
+                <div ref={card.subAgentRef} style={{ display: "contents" }} />
               </section>
             </section>,
             card.host,

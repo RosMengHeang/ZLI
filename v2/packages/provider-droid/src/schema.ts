@@ -13,6 +13,7 @@ export type DroidNotification =
   | { type: "text_delta"; messageId: string; blockIndex: number; text: string }
   | { type: "assistant_message"; messageId: string; texts: string[]; toolUses: DroidToolUse[] }
   | { type: "tool_call"; tool: DroidToolUse }
+  | { type: "task_progress"; callId: string; label: string }
   | { type: "tool_result"; callId: string; isError: boolean; output?: string }
   | { type: "turn_completed"; turnId?: string; reason: string; usage?: ProviderUsage }
   | { type: "error"; message: string }
@@ -98,6 +99,14 @@ function classifyNotification(record: Record<string, unknown>): DroidNotificatio
     case "tool_call": {
       const tool = toolUse(asRecord(record.toolUse));
       return tool ? { type: "tool_call", tool } : { type: "ignore" };
+    }
+    case "tool_progress_update": {
+      const callId = textValue(record.toolUseId);
+      const update = asRecord(record.update);
+      const label = textValue(update?.toolName) ?? textValue(update?.status);
+      return record.toolName === "Task" && callId && label
+        ? { type: "task_progress", callId, label }
+        : { type: "ignore" };
     }
     case "tool_result": {
       const callId = textValue(record.toolUseId);
