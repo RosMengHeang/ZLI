@@ -75,7 +75,9 @@ export async function registerMobileAccess(options: {
   const pairing = new PairingWindow(random);
   let state: MobileAccessStatus["state"] = "off";
   let errorMessage: string | undefined;
-  if (store.locked || !canProtectSettings()) {
+  // The keychain is probed only when phone access is used (seal/open and the enable switch) because
+  // safeStorage is synchronous: a keychain waiting on a prompt would block app startup otherwise.
+  if (store.locked) {
     state = "failed";
     errorMessage = keychainError;
   }

@@ -50,6 +50,28 @@ describe("MobileAccessStore", () => {
     expect(await readFile(path, "utf8")).toContain("sealed:");
   });
 
+  it("loads a fresh install without touching the keychain", async () => {
+    const path = join(directory, "mobile.json");
+    const store = new MobileAccessStore(
+      path,
+      {
+        protectSettings: true,
+        seal() {
+          throw new Error("keychain probe");
+        },
+        open() {
+          throw new Error("keychain probe");
+        },
+      },
+      random,
+    );
+    await store.load();
+    expect(store.locked).toBe(false);
+    expect(store.enabled).toBe(false);
+    expect(store.devices()).toEqual([]);
+    await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it("migrates existing pairings to protected storage and preserves them when the keychain locks", async () => {
     const path = join(directory, "mobile.json");
     const legacy = new MobileAccessStore(path, codec, random);
