@@ -3,6 +3,16 @@ import { describe, expect, it } from "vitest";
 import { activityGroups, chatSettled } from "./activity.js";
 
 describe("chatSettled", () => {
+  it("brings a merged chat back when the person writes after the merge", () => {
+    const merged = { status: "ready", pullRequestState: "MERGED", unread: false } as const;
+    const closedAt = "2026-01-02T00:00:00.000Z";
+    expect(chatSettled({ ...merged, closedAt, askedAt: "2026-01-01T00:00:00.000Z" })).toBe(true);
+    expect(chatSettled({ ...merged, closedAt, askedAt: "2026-01-03T00:00:00.000Z" })).toBe(false);
+    // A message from before ZLI did this leaves the chat where it was.
+    const since = "2026-01-04T00:00:00.000Z";
+    expect(chatSettled({ ...merged, closedAt, askedAt: "2026-01-03T00:00:00.000Z", since })).toBe(true);
+  });
+
   it("settles a chat whose pull request merged or closed, but not one that only ended", () => {
     expect(chatSettled({ status: "ready", pullRequestState: "MERGED", unread: false })).toBe(true);
     expect(chatSettled({ status: "ended", pullRequestState: "CLOSED", unread: false })).toBe(true);

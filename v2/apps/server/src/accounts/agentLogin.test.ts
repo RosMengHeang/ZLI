@@ -209,6 +209,19 @@ describe("readAgentLogin", () => {
     expect(await readAgentLogin("gemini", { home, env: {} })).toEqual({ status: "signed-in" });
   });
 
+  it("reads structured Cursor status without trusting a saved but unusable login", () => {
+    expect(parseCursorStatus('{"isAuthenticated":true,"email":"kim@example.com"}')).toEqual({
+      status: "signed-in",
+      method: "subscription",
+      email: "kim@example.com",
+    });
+    expect(parseCursorStatus('{"isAuthenticated":false}')).toEqual({ status: "signed-out" });
+    expect(
+      parseCursorStatus('{"isAuthenticated":true,"message":"Logged in (unable to fetch user details)"}'),
+    ).toBeUndefined();
+    expect(parseCursorStatus('{"message":"Logged in"')).toBeUndefined();
+  });
+
   it("reads what cursor-agent status prints", () => {
     expect(parseCursorStatus("\u001b[32m✓ Login successful!\nLogged in as kim@example.com\n")).toEqual({
       status: "signed-in",

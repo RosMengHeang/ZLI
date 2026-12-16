@@ -72,6 +72,8 @@ export function AgentUnavailableNotice({
             "Install it, then check again."
           ) : status.kind === "no-plan" ? (
             "Add a plan or credits to this account, or sign in with another, then try again."
+          ) : provider === "cursor-agent" ? (
+            "Open Providers, choose Grok Build, then select Sign in."
           ) : command ? (
             <>
               Run <code>{command}</code> in a terminal and sign in, then check again.

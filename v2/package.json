@@ -49,6 +49,7 @@
       "terser@>=5.0.0 <5.51.3": "5.51.4"
     },
     "patchedDependencies": {
+      "@cursor/sdk@1.6.0": "patches/@cursor__sdk@1.6.0.patch",
       "@xterm/addon-webgl@0.18.0": "patches/@xterm__addon-webgl@0.18.0.patch"
     }
   },

@@ -121,10 +121,10 @@ describe("withSignInHint", () => {
     );
     expect(withSignInHint("codex", "401 Unauthorized: token_expired")).toContain("run `codex login`");
     expect(withSignInHint("cursor-agent", "Not logged in. Run cursor-agent login.")).toContain(
-      "run `cursor-agent login`",
+      "Sign in to Grok Build in Settings > Providers",
     );
     expect(withSignInHint("droid", "Authentication failed")).toContain("or set FACTORY_API_KEY");
-    expect(withSignInHint("cursor-agent", "Error: Not authenticated")).toContain("run `cursor-agent login`");
+    expect(withSignInHint("cursor-agent", "Error: Not authenticated")).toContain("Settings > Providers");
     expect(withSignInHint("claude-code", "Authentication required · Sign in again to continue")).toContain("`/login`");
   });
 

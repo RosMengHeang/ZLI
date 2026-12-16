@@ -260,7 +260,7 @@ export async function checkProviderUpdates(
   }
   return Promise.all(
     providers.flatMap((entry) => {
-      if (entry.status !== "found") return [];
+      if (entry.status !== "found" || entry.bundled) return [];
       return [
         (async (): Promise<ProviderUpdateInfo> => {
           const plan = installedUpdatePlan(entry, options.platform);

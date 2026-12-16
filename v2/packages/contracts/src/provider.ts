@@ -89,6 +89,8 @@ export const ProviderDiscovery = z.discriminatedUnion("status", [
     displayName: z.string().min(1),
     status: z.literal("found"),
     path: z.string().min(1),
+    bundled: z.boolean().optional(),
+    grokCli: z.boolean().optional(),
     version: z.string().min(1).max(80).optional(),
     models: z.array(ProviderModelOption).optional(),
     /** Levels for models that list none of their own, including the agent's default model. */

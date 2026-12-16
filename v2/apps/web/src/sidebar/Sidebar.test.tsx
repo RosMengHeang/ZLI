@@ -495,8 +495,8 @@ describe("Sidebar projects", () => {
     expect(rows[0]?.querySelector(".activity-state.is-working")?.textContent).toBe("Working");
     expect(container.querySelector(".project-label")).toBeNull();
 
-    // The sort switch goes back to the project tree.
-    await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Group by project"]')?.click());
+    // Grouping by project goes back to the project tree.
+    await act(async () => updateAppSettings((current) => ({ ...current, sidebarView: "projects" })));
     expect(container.querySelector(".project-label")).not.toBeNull();
   });
 
@@ -569,11 +569,59 @@ describe("Sidebar projects", () => {
       '.sidebar-settled .session-entry:first-child .row-more button[aria-label="Agent actions"]',
     );
     await act(async () => more?.click());
-    await act(async () => button(document.body, "Unsettle chat").click());
+    await act(async () => button(document.body, "Move back to chats").click());
     expect(container.querySelector(".sidebar-settled .sidebar-settled-count")?.textContent).toBe("1");
     expect(
       [...container.querySelectorAll(".session-row.is-activity .session-title")].map((n) => n.textContent),
     ).toEqual(["Active chat", "Api archived"]);
+  });
+
+  it("marks a chat done from its row, offers Undo, and brings it back when the person writes again", async () => {
+    updateAppSettings((current) => ({ ...current, sidebarView: "activity" }));
+    const current = projection([
+      { worktreeId: checkoutId, projectId, path: "/work/repo", branch: "main", status: "ready", kind: "checkout" },
+    ]);
+    const said = (messageId: string, createdAt: string) => ({
+      messageId,
+      threadId: "t-one",
+      role: "user",
+      text: "Fix login",
+      createdAt,
+    });
+    current.messages = [said("m-1", "2026-01-01T09:00:00.000Z")] as RuntimeProjection["messages"];
+    const one: AgentSession = {
+      ...agent(checkoutId),
+      sessionId: "one",
+      mode: "chat",
+      status: "ready",
+      createdAt: "2026-01-01T09:00:00.000Z",
+      updatedAt: "2026-01-01T09:00:00.000Z",
+      thread: {
+        threadId: "t-one",
+        worktreeId: checkoutId,
+        provider: "claude",
+        status: "idle",
+        capabilities: {},
+        sessionId: "one",
+        createdAt: "2026-01-01T09:00:00.000Z",
+        updatedAt: "2026-01-01T09:00:00.000Z",
+      } as unknown as NonNullable<AgentSession["thread"]>,
+    };
+    const { container } = await mount(current, { sessions: [one] });
+    const count = () => container.querySelector(".sidebar-settled-count")?.textContent;
+
+    await act(async () => button(container, "Mark as done").click());
+    expect(count()).toBe("1");
+    await act(async () => button(container, "Undo").click());
+    expect(count()).toBeUndefined();
+
+    await act(async () => button(container, "Mark as done").click());
+    expect(count()).toBe("1");
+    const later = new Date(Date.now() + 60_000).toISOString();
+    const again = { ...current, messages: [...(current.messages ?? []), said("m-2", later)] } as RuntimeProjection;
+    const reopened = await mount(again, { sessions: [one] });
+    expect(reopened.container.querySelector(".sidebar-settled-count")).toBeNull();
+    expect(reopened.container.querySelector(".session-row.is-activity .session-title")?.textContent).toBe("Fix login");
   });
 
   it("keeps a merged chat in Settled after its worktree is removed", async () => {

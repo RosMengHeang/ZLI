@@ -9,6 +9,7 @@ import type {
 import { canRecoverWorktreeSetup, threadOccupiesWorktree } from "@zli-v2/contracts";
 import {
   type CSSProperties,
+  Fragment,
   type KeyboardEvent,
   type MouseEvent,
   memo,
@@ -21,9 +22,10 @@ import {
 
 import { accountLabel, sessionAccountId } from "../accounts/accounts.js";
 import { providerDisplayName } from "../agent/providers.js";
-import { SidebarBuddies } from "../buddies/SidebarBuddies.js";
+import { isAgentHandoffMessage } from "../chat/agentHandoff.js";
 import { ChatBackdrop } from "../chat/ChatBackdrop.js";
 import { CHAT_DRAG_TYPE, chatTranscript } from "../chat/chatDrag.js";
+import { isCompactionRequest } from "../chat/compaction.js";
 import { sideDraftKey, useFilledDrafts, writeDraft } from "../chat/drafts.js";
 import { needsLogin } from "../chat/SubAgents.js";
 import { NO_PROJECT } from "../chat/scratchPlace.js";
@@ -31,6 +33,7 @@ import { limitKey } from "../limits/limits.js";
 import { projectStats, removalDetail } from "../projects/removal.js";
 import { trackDescription, trackText } from "../review/branches.js";
 import { ConfirmDialog } from "../review/ConfirmDialog.js";
+import { changeTotals } from "../review/changes.js";
 import {
   cachedChatPullRequests,
   chatLinksIn,
@@ -59,25 +62,36 @@ import {
 import { groupFinished } from "../sessions/useRunStates.js";
 import { updateAppSettings, useAppSettings } from "../settings/appSettings.js";
 import type { SettingsSection } from "../settings/SettingsDialog.js";
+import { type ChatDetail, type ChatPart, chatLines, toolbarLines } from "../settings/sidebarCustom.js";
 import { setupBadge, setupRetryLabel, worktreeSetup } from "../setup/setup.js";
 import { useShortcut } from "../shell/keybindings.js";
 import { BuddyAvatar } from "../teammates/BuddyAvatar.js";
 import { assignChatBuddies } from "../teammates/chatBuddies.js";
 import { lookOf } from "../teammates/pixelBuddies.js";
+import { useActiveTheme } from "../theme/applyTheme.js";
 import { Button, IconButton } from "../ui/Button.js";
 import { Icon } from "../ui/Icon.js";
 import { Menu, type MenuAction, MenuButton, type MenuItem, type MenuRequest } from "../ui/Menu.js";
-import { ariaShortcut, shortcutText } from "../ui/shortcuts.js";
 import { ZliLogo } from "../ui/ZliLogo.js";
 import { AgentStack, chatAgents } from "./AgentStack.js";
-import { type ActivityChat, activityGroups, chatSettled } from "./activity.js";
+import { type ActivityChat, activityGroups, canSettle, chatSettled } from "./activity.js";
 import { BranchesView } from "./BranchesView.js";
+import {
+  ActivityState,
+  BranchName,
+  besideTitle,
+  ChangedLines,
+  ChatMeta,
+  ChatRowLines,
+  WorktreePrBadge,
+} from "./ChatRow.js";
 import { chatPullRequest, settleKey } from "./chatPullRequest.js";
 import { type MessageMatch, newestMatches } from "./chatSearch.js";
 import { DraftCard } from "./DraftCard.js";
 import { ProjectMark } from "./ProjectMark.js";
 import { ProjectRail } from "./ProjectRail.js";
-import { PixelGrid, SessionDot } from "./SessionDot.js";
+import { SessionDot } from "./SessionDot.js";
+import { SidebarToolbar, shownTools } from "./SidebarToolbar.js";
 import { SidebarPlanLimits } from "./SidebarUsageStrip.js";
 import { AskLine, LiveStep, ReplyPreview } from "./sessionLines.js";
 import {
@@ -127,31 +141,6 @@ export function isBuddyConversation(
 
 const inProgress = new Set<WorktreeProjection["status"]>(["queued", "fetching", "creating", "bootstrapping"]);
 
-/** A worktree's open or merged pull request, with a CI dot when the branch has checks. */
-function pullRequestBadge(
-  pullRequest: PullRequestInfo | undefined,
-): { label: string; tone: string; title: string } | undefined {
-  if (!pullRequest || pullRequest.state === "CLOSED") return undefined;
-  const state = pullRequest.state === "MERGED" ? "Merged" : pullRequest.isDraft ? "Draft" : "Open";
-  const checks = pullRequest.checks ?? [];
-  const failed = checks.filter((check) => check.state === "failed").length;
-  const pending = checks.filter((check) => check.state === "pending").length;
-  const tone = pullRequest.state === "MERGED" ? "info" : failed > 0 ? "danger" : pending > 0 ? "warning" : "success";
-  const detail =
-    checks.length === 0
-      ? state
-      : failed > 0
-        ? `${state}, ${failed} check${failed === 1 ? "" : "s"} failed`
-        : pending > 0
-          ? `${state}, checks running`
-          : `${state}, checks passed`;
-  return {
-    label: `#${pullRequest.number}`,
-    tone,
-    title: `Pull request ${detail.toLowerCase()}`,
-  };
-}
-
 /** Commits to push and pull, from the status lookup the sidebar already polls for pull requests. */
 function WorktreeTrack({ entry, branch }: { entry: PullRequestEntry | undefined; branch: string }) {
   const upstream = entry?.status?.branch === branch ? entry.status.upstream : undefined;
@@ -161,44 +150,6 @@ function WorktreeTrack({ entry, branch }: { entry: PullRequestEntry | undefined;
     <span className="worktree-track" title={trackDescription(upstream)}>
       <span aria-hidden="true">{text}</span>
       <span className="sr-only">{trackDescription(upstream)}</span>
-    </span>
-  );
-}
-
-/**
- * The end of an activity row's title line: what the chat is doing (Working with its pixels, Needs input, Failed,
- * Done), or when it last moved if there is nothing to say.
- */
-export function ActivityState({
-  session,
-  unread,
-  time,
-}: {
-  session: Pick<AgentSession, "status">;
-  unread: boolean;
-  time: string;
-}) {
-  const { status } = session;
-  if (status === "working" || status === "starting" || status === "preparing")
-    return (
-      <span className="activity-state is-working">
-        <PixelGrid tone="working" />
-        Working
-      </span>
-    );
-  if (status === "waiting") return <span className="activity-state is-waiting">Needs input</span>;
-  if (status === "failed") return <span className="activity-state is-failed">Failed</span>;
-  if (status === "ready" && unread) return <span className="activity-state is-done">Done</span>;
-  return <span className="activity-state">{time}</span>;
-}
-
-function WorktreePrBadge({ pullRequest }: { pullRequest: PullRequestInfo | undefined }) {
-  const badge = pullRequestBadge(pullRequest);
-  if (!badge) return null;
-  return (
-    <span className={`worktree-pr is-${badge.tone}`} title={badge.title}>
-      <Icon name="pullRequest" size={10} />
-      {badge.label}
     </span>
   );
 }
@@ -290,6 +241,8 @@ const noStates: ReadonlyMap<string, RunState> = new Map();
 
 /** How many projects without agents it takes before they fold into one row. */
 const FOLD_QUIET_PROJECTS = 3;
+/** How long Undo stays after a chat is marked done. */
+const UNDO_MS = 8_000;
 
 /** A project lists this many chats; quiet ones past it fold into one row, so old chats never bury new ones. */
 const RECENT_CHATS = 5;
@@ -367,6 +320,13 @@ export const Sidebar = memo(function Sidebar({
   // Chats whose work is over sink to the Settled row at the foot of the sidebar. It starts folded.
   const settledChoices = useSettledChoices();
   const [settledOpen, setSettledOpen] = useState(false);
+  // The chat just settled from its row, offered back for a few seconds.
+  const [justSettled, setJustSettled] = useState<{ session: AgentSession; title: string; byKeyboard: boolean }>();
+  useEffect(() => {
+    if (!justSettled) return;
+    const timer = setTimeout(() => setJustSettled(undefined), UNDO_MS);
+    return () => clearTimeout(timer);
+  }, [justSettled]);
   // A buddy's own conversation lives on the Buddies page; its jobs are listed here with the other chats.
   const buddyChatNames = useMemo(
     () => new Set((projection?.buddies ?? []).map((buddy) => `${buddy.name} chat`)),
@@ -467,14 +427,33 @@ export const Sidebar = memo(function Sidebar({
       if (own && own.state !== "OPEN") recordShippedPullRequest(session.sessionId, own);
     }
   }, [sessions, prEntries, shippedPullRequests, linksPerThread, linkedReadVersion, worktreeById, projectById]);
+  // When the person last wrote in each thread. Compacting and handed-over notes are not them asking for more work.
+  const askedAtByThread = useMemo(() => {
+    const asked = new Map<string, string>();
+    for (const message of projection?.messages ?? []) {
+      if (message.role !== "user" || !message.createdAt) continue;
+      const latest = asked.get(message.threadId);
+      if (latest && Date.parse(latest) >= Date.parse(message.createdAt)) continue;
+      if (isCompactionRequest(message) || isAgentHandoffMessage(message)) continue;
+      asked.set(message.threadId, message.createdAt);
+    }
+    return asked;
+  }, [projection?.messages]);
+  const settleChat = (session: AgentSession, settled: boolean) =>
+    settledChoices.choose(session.sessionId, settled, settleKey(pullRequestOfChat(session)));
   /** Whether a chat belongs in Settled. */
   const isSettled = (session: AgentSession) => {
     const pullRequest = pullRequestOfChat(session);
+    // A chat that went on in a new thread was last written to in the newest one.
+    const askedAt = session.thread ? askedAtByThread.get(session.thread.threadId) : undefined;
     return chatSettled({
       status: session.status,
       pullRequestState: pullRequest?.state,
-      choice: settledChoices.choice(session.sessionId, settleKey(pullRequest)),
+      choice: settledChoices.choice(session.sessionId, settleKey(pullRequest), askedAt),
       unread: unread.has(session.sessionId),
+      askedAt,
+      closedAt: pullRequest?.closedAt,
+      since: settledChoices.since,
     });
   };
   const threads = projection?.threads ?? [];
@@ -589,7 +568,16 @@ export const Sidebar = memo(function Sidebar({
   const quietProjects = fold ? quiet : [];
 
   const asideRef = useRef<HTMLElement>(null);
-  const { tintProjects, chatTint, compactChats, sidebarView, sidebarLook, layout: windowLayout } = useAppSettings();
+  const {
+    tintProjects,
+    chatTint,
+    compactChats,
+    sidebarView,
+    sidebarLook,
+    sidebarCustom,
+    layout: windowLayout,
+  } = useAppSettings();
+  const theme = useActiveTheme();
   const [branchesProjectId, chooseBranchesProject] = useBranchesProject();
   const branchesProject = projects.find((project) => project.projectId === branchesProjectId);
   // Which chats the activity list shows: all of them, or one project's. Remembered in this browser.
@@ -1058,10 +1046,10 @@ export const Sidebar = memo(function Sidebar({
     });
     const settled = isSettled(session);
     items.push({
-      label: settled ? "Unsettle chat" : "Settle chat",
+      label: settled ? "Move back to chats" : "Mark as done",
       icon: "check",
-      title: settled ? "Move this chat back up with the others" : "Move this chat to Settled at the bottom of the list",
-      run: () => settledChoices.choose(session.sessionId, !settled, settleKey(pullRequestOfChat(session))),
+      title: settled ? "Move this chat back up with the others" : "Move this chat to Done at the bottom of the list",
+      run: () => settleChat(session, !settled),
     });
     if (worktree) {
       const { branch } = worktree;
@@ -1087,6 +1075,47 @@ export const Sidebar = memo(function Sidebar({
       projection?.requests,
       parents.has(session.sessionId) ? undefined : prEntries.get(session.worktreeId)?.status?.pullRequest,
     );
+  // What each chat shows and where, from Settings. Search results keep their own rows, which show what matched.
+  const rowLines = chatLines(sidebarCustom, sidebarView);
+  const besides = besideTitle(rowLines);
+  const prShown = rowLines.some((line) => line.includes("pr"));
+  /** One detail of a chat. The branch is the folder's, so chats that share a folder say the same. */
+  const renderDetail = (session: AgentSession, detail: ChatDetail): ReactNode => {
+    const worktree = worktreeById.get(session.worktreeId);
+    if (detail === "time")
+      return <span className="session-time activity-time">{relativeTime(session.updatedAt, now)}</span>;
+    if (detail === "agent")
+      return (
+        <span className="session-agents" aria-hidden="true">
+          <AgentStack providers={chatAgents(session, subAgentsOf.get(session.sessionId))} size={13} />
+        </span>
+      );
+    if (detail === "project") {
+      const project = projectOf(session);
+      return project ? (
+        <span className="activity-project">
+          <ProjectMark project={project} projection={projection} size={12} />
+          <span>{project.name}</span>
+        </span>
+      ) : null;
+    }
+    if (detail === "changes") {
+      // Known once ZLI has read the folder's changes.
+      const files = projection?.reviews?.find((review) => review.worktreeId === session.worktreeId)?.files;
+      return <ChangedLines {...changeTotals(files ?? [])} />;
+    }
+    if (!worktree) return null;
+    if (detail === "branch") return <BranchName branch={worktree.branch} />;
+    return (
+      <WorktreePrBadge
+        pullRequest={
+          isCheckoutWorktree(worktree, projectById.get(worktree.projectId))
+            ? (prEntries.get(worktree.worktreeId)?.status?.pullRequest ?? pullRequestOfChat(session))
+            : pullRequestOfChat(session)
+        }
+      />
+    );
+  };
   const renderSession = (
     session: AgentSession,
     projectWorktrees: readonly WorktreeProjection[],
@@ -1111,6 +1140,11 @@ export const Sidebar = memo(function Sidebar({
     const shownStatus = displayStatus(session);
     const status = runStatus ? runStateLabel[runStatus] : sessionStatusLabel[shownStatus];
     const showWorking = shownStatus === "working" && workingTree.has(session.sessionId);
+    const delegatedStatus = attentionLabel(session) ? (
+      <span className="session-status is-waiting">{attentionLabel(session)}</span>
+    ) : showWorking ? (
+      <span className="session-status is-working">Working</span>
+    ) : null;
     const active = session.sessionId === activeSessionId;
     const background = backgroundSessionIds.has(session.sessionId);
     const agentName = sessionAgentName(session);
@@ -1156,10 +1190,21 @@ export const Sidebar = memo(function Sidebar({
       runIndex === undefined &&
       !(sidebarView === "projects" && !withProject) &&
       (!compactChats || !!found || !!live || !!failure || !!lastWord || !!note || !!branchLine);
+    // Under a project, a one-line chat takes the details the person picked. The heading already names the project.
+    const picks = sidebarView === "projects" && sidebarStyle === "tree" && !withProject && runIndex === undefined;
+    const inProject = (parts: readonly ChatPart[]) => parts.filter((part) => part !== "project");
+    const pick = (part: ChatDetail) => <Fragment key={part}>{renderDetail(session, part)}</Fragment>;
+    const second = picks
+      ? rowLines
+          .slice(1)
+          .map(inProject)
+          .filter((line) => line.length > 0)
+      : [];
+    const meta = second.length > 0 ? <ChatMeta lines={second} part={(part) => renderDetail(session, part)} /> : null;
     return (
       <li className={`session-entry${runIndex === undefined ? "" : " is-run"}`} key={session.sessionId}>
         <button
-          className={`session-row${twoLine ? " is-two-line" : runIndex === undefined ? " is-one-line" : ""}${active ? " is-active" : ""}${isUnread ? " is-unread" : ""}`}
+          className={`session-row${twoLine ? " is-two-line" : runIndex === undefined ? " is-one-line" : ""}${meta ? " has-meta" : ""}${active ? " is-active" : ""}${isUnread ? " is-unread" : ""}`}
           type="button"
           aria-label={`${name}, ${providerName}, ${note?.text ?? status}${background ? ", in the background" : ""}${isUnread ? ", unread" : ""}${holdsDraft(session) ? ", unsent draft" : ""}`}
           aria-current={active ? "true" : undefined}
@@ -1201,6 +1246,7 @@ export const Sidebar = memo(function Sidebar({
                   {layout.chatPinned(session.sessionId) ? (
                     <Icon name="pin" size={11} className="session-pin" aria-label="Pinned" />
                   ) : null}
+                  {picks ? besides.before.filter((part) => part !== "project").map(pick) : null}
                   {/* One line keeps the agent's own name, before the title, as the second line would. */}
                   {!twoLine && agentName ? <span className="session-name">{agentName}</span> : null}
                   <span className="session-title">{title}</span>
@@ -1275,21 +1321,28 @@ export const Sidebar = memo(function Sidebar({
                 )}
               </span>
             ) : null}
+            {meta}
           </span>
-          {runIndex === undefined ? (
-            <span className={twoLine ? "session-side is-stacked" : "session-side"}>
-              {attentionLabel(session) ? (
-                <span className="session-status is-waiting">{attentionLabel(session)}</span>
-              ) : showWorking ? (
-                <span className="session-status is-working">Working</span>
+          {runIndex === undefined && !twoLine ? (
+            <span className="session-side">
+              {picks ? (
+                <>
+                  {delegatedStatus}
+                  {besides.after
+                    .filter((part) => part !== "project" && (!delegatedStatus || part !== "time"))
+                    .map(pick)}
+                </>
               ) : (
-                <span className="session-time">{relativeTime(session.updatedAt, now)}</span>
+                <>{delegatedStatus ?? <span className="session-time">{relativeTime(session.updatedAt, now)}</span>}</>
               )}
-              {twoLine ? (
-                <span className="session-agent" aria-hidden="true">
-                  <AgentStack providers={chatAgents(session, subAgentsOf.get(session.sessionId))} size={12} />
-                </span>
-              ) : null}
+            </span>
+          ) : runIndex === undefined ? (
+            // Time on the first line, the agent's mark on the second, like the lines they sit beside.
+            <span className="session-side is-stacked">
+              <>{delegatedStatus ?? <span className="session-time">{relativeTime(session.updatedAt, now)}</span>}</>
+              <span className="session-agent" aria-hidden="true">
+                <AgentStack providers={chatAgents(session, subAgentsOf.get(session.sessionId))} size={12} />
+              </span>
             </span>
           ) : (
             <span className="session-side">
@@ -1425,7 +1478,10 @@ export const Sidebar = memo(function Sidebar({
   };
 
   // Typing in the search box lists every chat it matches, from all projects, newest first.
-  const needle = query.trim().toLowerCase();
+  // Hiding Search ends the search, so showing it again does not bring back an old one that hides chats.
+  if (query && !toolbarLines(sidebarCustom).some((line) => line.includes("search"))) setQuery("");
+  const canSearch = shownTools(sidebarCustom, projects.length > 0).some((line) => line.includes("search"));
+  const needle = canSearch ? query.trim().toLowerCase() : "";
   const searching = needle.length > 0;
   const messageMatches = searching ? newestMatches(projection?.messages, needle) : undefined;
   function messageMatchOf(session: AgentSession): MessageMatch | undefined {
@@ -1488,15 +1544,15 @@ export const Sidebar = memo(function Sidebar({
     const worktreeId = session.worktreeId;
     return worktreeId ? prEntries.get(worktreeId)?.status?.pullRequest?.state === "OPEN" : false;
   };
+  const setView = (view: "activity" | "projects") =>
+    updateAppSettings((current) => (current.sidebarView === view ? current : { ...current, sidebarView: view }));
   const openPullRequests = sessions.filter(
     (session) => !parents.has(session.sessionId) && hasOpenPullRequest(session),
   ).length;
-  const setView = (view: "activity" | "projects") =>
-    updateAppSettings((current) => (current.sidebarView === view ? current : { ...current, sidebarView: view }));
-  // The list's head: its title in one place for both views, and a switch between them on the right.
+  // The list's head: its title in one place for every view, and on the right the two ways to list chats.
   const listHead = (
     <div className="sidebar-list-head">
-      {sidebarView === "activity" ? (
+      {sidebarView !== "projects" ? (
         <button
           type="button"
           className="sidebar-scope"
@@ -1526,7 +1582,7 @@ export const Sidebar = memo(function Sidebar({
           type="button"
           className="sidebar-view-option"
           aria-label="Show all activity"
-          aria-pressed={sidebarView === "activity"}
+          aria-pressed={sidebarView !== "projects"}
           data-tooltip="By activity"
           onClick={() => setView("activity")}
         >
@@ -1573,74 +1629,68 @@ export const Sidebar = memo(function Sidebar({
       <li className="session-entry" key={session.sessionId}>
         <button
           type="button"
-          className={`session-row is-activity${active ? " is-active" : ""}${isUnread ? " is-unread" : ""}`}
+          className={`session-row is-activity${rowLines.length > 1 ? "" : " is-short"}${active ? " is-active" : ""}${isUnread ? " is-unread" : ""}`}
           aria-label={`${agentName ? `${agentName}, ` : ""}${title}, ${status}${isUnread ? ", unread" : ""}${holdsDraft(session) ? ", unsent draft" : ""}`}
           aria-current={active ? "true" : undefined}
           title={`${title}${project ? `\n${project.name}` : ""}${worktree ? ` · ${worktree.branch}` : ""}\n${status} · ${relativeTime(session.updatedAt, now)}`}
           onClick={() => onSelectSession(session)}
           onContextMenu={(event) => openContextMenu(event, "Agent actions", menu)}
         >
-          <span className="activity-mark" aria-hidden="true">
-            <AgentStack providers={chatAgents(session, subAgents)} size={14} />
-          </span>
-          <span className="activity-copy">
-            <span className="activity-title">
-              {layout.chatPinned(session.sessionId) ? (
-                <Icon name="pin" size={11} className="session-pin" aria-label="Pinned" />
-              ) : null}
-              {owner ? (
-                // A buddy's chat or job names the buddy by its face and name, not a "Builder chat" label.
-                <span className="activity-agent is-buddy">
-                  <BuddyAvatar
-                    buddy={owner.buddy.color}
-                    look={lookOf(owner.buddy)}
-                    image={owner.buddy.image}
-                    size={14}
-                  />
-                  {owner.buddy.name}
-                </span>
-              ) : agentName ? (
-                <span className="activity-agent">{agentName}</span>
-              ) : null}
-              <span className="session-title">{title}</span>
-              {holdsDraft(session) ? <span className="session-draft-tag">Draft</span> : null}
-              <ChatPullRequestMark session={session} />
-              {attentionLabel(session) ? (
+          <ChatRowLines
+            lines={rowLines}
+            mark={<AgentStack providers={chatAgents(session, subAgents)} size={14} />}
+            part={(detail) => renderDetail(session, detail)}
+            state={(withTime) =>
+              attentionLabel(session) ? (
                 <span className="activity-state is-waiting">{attentionLabel(session)}</span>
               ) : (
                 <ActivityState
                   session={{ status: displayStatus(session) }}
                   unread={isUnread}
-                  time={relativeTime(session.updatedAt, now)}
+                  time={withTime ? relativeTime(session.updatedAt, now) : ""}
                 />
-              )}
-            </span>
-            <span className="activity-meta">
-              {project ? (
-                <span className="activity-project">
-                  <ProjectMark project={project} projection={projection} size={12} />
-                  <span>{project.name}</span>
-                </span>
-              ) : null}
-              {worktree ? (
-                <WorktreePrBadge
-                  pullRequest={
-                    isCheckoutWorktree(worktree, projectById.get(worktree.projectId))
-                      ? (prEntries.get(worktree.worktreeId)?.status?.pullRequest ?? pullRequestOfChat(session))
-                      : pullRequestOfChat(session)
-                  }
-                />
-              ) : null}
-              {worktree ? (
-                <span className="activity-branch">
-                  <Icon name="branch" size={11} />
-                  <span>{worktree.branch}</span>
-                </span>
-              ) : null}
-            </span>
-          </span>
+              )
+            }
+            title={
+              <>
+                {layout.chatPinned(session.sessionId) ? (
+                  <Icon name="pin" size={11} className="session-pin" aria-label="Pinned" />
+                ) : null}
+                {owner ? (
+                  // A buddy's chat or job names the buddy by its face and name, not a "Builder chat" label.
+                  <span className="activity-agent is-buddy">
+                    <BuddyAvatar
+                      buddy={owner.buddy.color}
+                      look={lookOf(owner.buddy)}
+                      image={owner.buddy.image}
+                      size={14}
+                    />
+                    {owner.buddy.name}
+                  </span>
+                ) : agentName ? (
+                  <span className="activity-agent">{agentName}</span>
+                ) : null}
+                <span className="session-title">{title}</span>
+                {holdsDraft(session) ? <span className="session-draft-tag">Draft</span> : null}
+                {prShown ? <ChatPullRequestMark session={session} /> : null}
+              </>
+            }
+          />
         </button>
         <span className="row-more">
+          {/* A pinned chat stays on top, and a running one cannot be settled. */}
+          {canSettle(session.status) && !layout.chatPinned(session.sessionId) ? (
+            <IconButton
+              className="row-settle"
+              label="Mark as done"
+              icon="check"
+              size="xs"
+              onClick={(event) => {
+                settleChat(session, true);
+                setJustSettled({ session, title, byKeyboard: event.detail === 0 });
+              }}
+            />
+          ) : null}
           <MenuButton label="Agent actions" tooltip="More" size="xs" items={menu} />
         </span>
       </li>
@@ -1659,7 +1709,6 @@ export const Sidebar = memo(function Sidebar({
       heldChat.current,
       isSettled,
     );
-
   /** Unsent new chats, as cards above the chats they will join. `withPlace` names the project in a mixed list. */
   const renderDrafts = (all: readonly AgentSession[], withPlace: boolean) => {
     // The open chat's text is in its own message box; it is listed only once the person switches away.
@@ -1722,7 +1771,7 @@ export const Sidebar = memo(function Sidebar({
         <button
           type="button"
           className={`session-row is-settled${active ? " is-active" : ""}`}
-          aria-label={`${title}${project ? `, ${project.name}` : ""}, settled`}
+          aria-label={`${title}${project ? `, ${project.name}` : ""}, done`}
           aria-current={active ? "true" : undefined}
           title={`${title}${project ? `\n${project.name}` : ""}${worktree ? ` · ${worktree.branch}` : ""}`}
           onClick={() => onSelectSession(session)}
@@ -1733,6 +1782,13 @@ export const Sidebar = memo(function Sidebar({
           {project ? <span className="session-side settled-project">{project.name}</span> : null}
         </button>
         <span className="row-more">
+          <IconButton
+            className="row-settle"
+            label="Move back to chats"
+            icon="undo"
+            size="xs"
+            onClick={() => settleChat(session, false)}
+          />
           <MenuButton label="Agent actions" tooltip="More" size="xs" items={menu} />
         </span>
       </li>
@@ -1746,8 +1802,28 @@ export const Sidebar = memo(function Sidebar({
   const renderSettled = () => {
     const settled = activityChatGroups().find((group) => group.key === "settled");
     if (!settled) return null;
+    const undo = justSettled && settled.chats.some((chat) => chat.sessionId === justSettled.session.sessionId);
     return (
-      <section className="sidebar-settled" aria-label="Settled chats" onKeyDown={moveBetweenChats}>
+      <section className="sidebar-settled" aria-label="Done chats" onKeyDown={moveBetweenChats}>
+        {undo ? (
+          <div className="settled-undo" role="status">
+            <span className="settled-undo-text" title={justSettled.title}>
+              Marked as done
+            </span>
+            <Button
+              size="xs"
+              variant="ghost"
+              // The row the person pressed is gone, so the keyboard goes on from here.
+              autoFocus={justSettled.byKeyboard}
+              onClick={() => {
+                settleChat(justSettled.session, false);
+                setJustSettled(undefined);
+              }}
+            >
+              Undo
+            </Button>
+          </div>
+        ) : null}
         <button
           className="sidebar-settled-toggle"
           type="button"
@@ -1755,7 +1831,7 @@ export const Sidebar = memo(function Sidebar({
           aria-controls="sidebar-settled-list"
           onClick={() => setSettledOpen((value) => !value)}
         >
-          <span>Settled</span>
+          <span>Done</span>
           <span className="sidebar-settled-count">{settled.chats.length}</span>
           <Icon name="chevronRight" size={12} className="sidebar-settled-chevron" />
         </button>
@@ -1961,7 +2037,7 @@ export const Sidebar = memo(function Sidebar({
   return (
     <aside
       className={`sidebar${tintProjects ? " has-project-tint" : ""} chat-tint-${chatTint}${sidebarLookClass(sidebarLook, windowLayout)}`}
-      style={sidebarLookStyle(sidebarLook)}
+      style={sidebarLookStyle(sidebarLook, theme)}
       aria-label="Projects and agents"
       ref={asideRef}
     >
@@ -1972,81 +2048,39 @@ export const Sidebar = memo(function Sidebar({
           <span className="wordmark">ZLI</span>
         </span>
       </div>
-      {/* The menu: search wide when projects exist, with New chat and Add project as squares beside it. */}
-      <nav className="sidebar-primary sidebar-nav" aria-label="Menu">
-        <div className={`sidebar-actions${query ? " is-searching" : ""}`}>
-          {projects.length > 0 ? (
-            <label className="sidebar-search">
-              <Icon name="search" size={15} />
-              <input
-                ref={searchRef}
-                type="search"
-                placeholder="Search chats"
-                aria-label="Find a chat"
-                value={query}
-                onChange={(event) => setQuery(event.currentTarget.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Escape") {
-                    setQuery("");
-                    event.currentTarget.blur();
-                    return;
-                  }
-                  if (event.key === "ArrowDown" || event.key === "Enter") {
-                    const first = asideRef.current?.querySelector<HTMLButtonElement>(
-                      ".sidebar-scroll .session-row, .sidebar-scroll .shelf-row",
-                    );
-                    if (!first) return;
-                    event.preventDefault();
-                    if (event.key === "Enter") first.click();
-                    else first.focus();
-                  }
-                }}
-              />
-            </label>
-          ) : null}
-          <button
-            type="button"
-            className="sidebar-nav-item sidebar-new-agent"
-            aria-label="New chat"
-            aria-keyshortcuts={newAgentShortcut ? ariaShortcut(newAgentShortcut) : undefined}
-            data-tooltip={newAgentShortcut ? `New chat, ${shortcutText(newAgentShortcut)}` : "New chat"}
-            // Above, over the logo, so the tip never hides the first chat in the list.
-            data-tooltip-side="top"
-            // Branches narrowed to one project starts the chat there.
-            onClick={() => onNewAgent(sidebarStyle === "branches" ? branchesProject : undefined)}
-          >
-            <Icon name="squarePen" size={15} />
-            {projects.length === 0 ? <span className="sidebar-nav-label">New chat</span> : null}
-          </button>
-          <button
-            type="button"
-            className="sidebar-nav-item sidebar-add-project"
-            aria-label="Add project"
-            data-tooltip="Add project"
-            data-tooltip-side="top"
-            // It sits at the sidebar's right edge; a centered tip would spill onto the main pane.
-            data-tooltip-align="end"
-            onClick={onOpenProject}
-          >
-            <Icon name="folderPlus" size={15} />
-          </button>
-        </div>
-        {onOpenBuddies ? (
-          <SidebarBuddies projection={projection} onOpen={onOpenBuddies} active={activeBuddyId} />
-        ) : null}
-        {projects.length > 0 && onOpenPullRequests ? (
-          <button
-            type="button"
-            className={`sidebar-nav-item${pullRequestsOpen ? " is-active" : ""}`}
-            aria-current={pullRequestsOpen ? "page" : undefined}
-            onClick={onOpenPullRequests}
-          >
-            <Icon name="pullRequest" size={15} />
-            <span className="sidebar-nav-label">Pull requests</span>
-            {openPullRequests > 0 ? <span className="sidebar-nav-count">{openPullRequests}</span> : null}
-          </button>
-        ) : null}
-      </nav>
+      <SidebarToolbar
+        custom={sidebarCustom}
+        projection={projection}
+        hasProjects={projects.length > 0}
+        searchRef={searchRef}
+        query={query}
+        onQuery={setQuery}
+        onSearchKeyDown={(event) => {
+          if (event.key === "Escape") {
+            setQuery("");
+            event.currentTarget.blur();
+            return;
+          }
+          if (event.key === "ArrowDown" || event.key === "Enter") {
+            const first = asideRef.current?.querySelector<HTMLButtonElement>(
+              ".sidebar-scroll .session-row, .sidebar-scroll .shelf-row",
+            );
+            if (!first) return;
+            event.preventDefault();
+            if (event.key === "Enter") first.click();
+            else first.focus();
+          }
+        }}
+        newAgentShortcut={newAgentShortcut}
+        // Branches narrowed to one project starts the chat there.
+        onNewAgent={() => onNewAgent(sidebarStyle === "branches" ? branchesProject : undefined)}
+        onOpenProject={onOpenProject}
+        onOpenBuddies={onOpenBuddies}
+        activeBuddyId={activeBuddyId}
+        onOpenPullRequests={onOpenPullRequests}
+        pullRequestsOpen={pullRequestsOpen}
+        openPullRequests={openPullRequests}
+      />
       {sidebarStyle === "branches" && !searching && projects.length > 0 ? (
         <BranchesView
           projection={projection}
@@ -2099,7 +2133,7 @@ export const Sidebar = memo(function Sidebar({
             </div>
           ) : searching ? (
             renderSearch()
-          ) : sidebarView === "activity" ? (
+          ) : sidebarView !== "projects" ? (
             <>
               {listHead}
               {renderActivity()}
@@ -2308,7 +2342,7 @@ export const Sidebar = memo(function Sidebar({
           )}
         </div>
       )}
-      {sidebarStyle !== "branches" && sidebarView === "activity" && !searching && projects.length > 0
+      {sidebarStyle !== "branches" && sidebarView !== "projects" && !searching && projects.length > 0
         ? renderSettled()
         : null}
       <SidebarPlanLimits {...limitsProps}>

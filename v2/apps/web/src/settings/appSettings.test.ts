@@ -10,6 +10,7 @@ import {
   parseAppSettings,
   resolveLaunchDefaults,
 } from "./appSettings.js";
+import { DEFAULT_SIDEBAR_CUSTOM } from "./sidebarCustom.js";
 
 const settings = (patch: Partial<AppSettings>): AppSettings => ({ ...structuredClone(DEFAULT_SETTINGS), ...patch });
 
@@ -51,6 +52,7 @@ describe("app settings", () => {
       compactChats: true,
       sidebarView: "activity",
       sidebarLook: DEFAULT_SIDEBAR_LOOK,
+      sidebarCustom: DEFAULT_SIDEBAR_CUSTOM,
       typography: DEFAULT_TYPOGRAPHY,
       chatBackdrop: { style: "off", intensity: 60, imageEffect: "photo", animate: true },
       pinnedAgents: [],

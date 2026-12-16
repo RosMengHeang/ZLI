@@ -3337,6 +3337,12 @@ function WorkspaceApp() {
       action: () => openBuddies(),
     },
     {
+      label: "Pull requests",
+      icon: "pullRequest",
+      group: "View",
+      action: openPullRequests,
+    },
+    {
       label: "New group",
       icon: "users",
       group: "View",

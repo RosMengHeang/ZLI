@@ -34,7 +34,7 @@ const FALLBACK_NAMES: Record<(typeof SELECTABLE_PROVIDERS)[number], string> = {
   kimi: "Kimi Code",
   qwen: "Qwen Code",
   goose: "Goose",
-  grok: "Grok",
+  grok: "Grok CLI (legacy)",
   devin: "Devin",
   antigravity: "Antigravity",
   vibe: "Mistral Vibe",

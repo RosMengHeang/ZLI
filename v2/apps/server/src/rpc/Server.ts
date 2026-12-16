@@ -157,6 +157,7 @@ type RpcServerOptions = {
   };
   /** Background sign-ins for saved accounts. Without it, Sign in answers that it runs in a terminal. */
   accountSignIns?: {
+    signOut?(accountId: string): Promise<void>;
     start(accountId: string): Promise<AccountSignIn | undefined>;
     status(accountId: string): AccountSignIn | undefined;
     cancel(accountId: string): AccountSignIn | undefined;
@@ -708,8 +709,13 @@ export class RpcServer {
         send(client, { type: "response", response: { commandId: request.commandId, accepted: true, result } });
         return true;
       }
+      if (command.type === "accounts.signOut") {
+        if (!this.accountSignIns?.signOut) throw new Error("Sign out is not available here.");
+        await this.accountSignIns.signOut(command.accountId);
+      }
+      if (command.type === "accounts.delete") this.accountSignIns?.cancel(command.accountId);
       const result =
-        command.type === "accounts.list"
+        command.type === "accounts.list" || command.type === "accounts.signOut"
           ? await store.list()
           : command.type === "accounts.save"
             ? await store.save(command.account)
@@ -780,6 +786,10 @@ export class RpcServer {
         const before = (this.lastProviders ?? [...(await discover())]).find((entry) => entry.provider === provider);
         if (before?.status !== "found") {
           reject({ code: "invalid_request", message: "This agent is not installed.", retryable: false });
+          return true;
+        }
+        if (before.bundled) {
+          reject({ code: "invalid_request", message: "Grok Build updates with ZLI.", retryable: false });
           return true;
         }
         const plan = installedUpdatePlan(before);
