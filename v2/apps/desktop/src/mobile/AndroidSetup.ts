@@ -162,13 +162,15 @@ export class AndroidSetup {
     const { os, arch } = this.#deps.environment.deps;
     const { layout, java, systemImages, avds } = inspection;
     const plannedImage = systemImagePackage(arch);
+    // A virtual device outlives its SDK, so one left from an older install can point at an image that is gone.
+    const bootable = avds.some((avd) => !avd.systemImage || systemImages.includes(avd.systemImage));
     const needs = {
       cmdlineTools: !layout.sdkmanager || !layout.avdmanager,
       java: !java || java.major < MIN_JAVA_MAJOR,
       platformTools: !layout.adb?.startsWith(layout.root),
       emulator: !layout.emulator,
-      systemImage: !systemImages.includes(plannedImage) && avds.length === 0,
-      avd: avds.length === 0,
+      systemImage: !systemImages.includes(plannedImage) && !bootable,
+      avd: !bootable && !avds.some((avd) => avd.systemImage === plannedImage),
     };
     const anySdkPackage = needs.platformTools || needs.emulator || needs.systemImage || needs.avd;
     const effectiveNeeds = {
@@ -306,7 +308,11 @@ export class AndroidSetup {
       await runChecked(
         deps.runner,
         after.layout.avdmanager,
-        avdCreateArgs(plan.public.avdName, plan.public.systemImage, DEFAULT_AVD_DEVICE),
+        [
+          ...avdCreateArgs(plan.public.avdName, plan.public.systemImage, DEFAULT_AVD_DEVICE),
+          // The plan makes a device only when none can boot, so one with this name is already broken.
+          ...(after.avds.some((avd) => avd.name === plan.public.avdName) ? ["--force"] : []),
+        ],
         // avdmanager asks whether to create a custom hardware profile; the device definition already has one.
         { env, input: "no\n", timeoutMs: 120_000, signal },
       );
