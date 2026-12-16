@@ -13,6 +13,21 @@ const GAP = 6;
 const EDGE = 8;
 
 /**
+ * The desktop browser's page is drawn over the whole window, so a tooltip opening onto it would be hidden
+ * under the page. Panes mark that area with data-native-view.
+ */
+function nativeViewBelow(anchor: DOMRect): boolean {
+  const reach = anchor.bottom + 40;
+  const center = anchor.left + anchor.width / 2;
+  for (const view of document.querySelectorAll("[data-native-view]")) {
+    const rect = view.getBoundingClientRect();
+    if (rect.top < reach && rect.bottom > anchor.bottom && rect.left < center + 120 && rect.right > center - 120)
+      return true;
+  }
+  return false;
+}
+
+/**
  * One tooltip for the whole window. Any element with data-tooltip gets it on hover, after a short
  * delay, and at once on keyboard focus. Fixed positioning keeps it clear of panes that clip overflow.
  */
@@ -38,7 +53,7 @@ export function TooltipLayer() {
       const preferred = element.dataset.tooltipSide === "top" ? "top" : "bottom";
       const side =
         preferred === "bottom"
-          ? anchor.bottom + 40 > window.innerHeight
+          ? anchor.bottom + 40 > window.innerHeight || nativeViewBelow(anchor)
             ? "top"
             : "bottom"
           : anchor.top - 40 < 0
