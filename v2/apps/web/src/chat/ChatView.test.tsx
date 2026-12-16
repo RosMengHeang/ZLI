@@ -218,9 +218,8 @@ describe("ChatView", () => {
         .find((option) => option.dataset.label === "Opus")
         ?.click(),
     );
-    expect(onSwitchAgent).not.toHaveBeenCalled();
-    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("credits");
-    await act(async () => button(document.body, "Switch agent")?.click());
+    // A started chat switches at once, with no confirmation in between.
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(onSwitchAgent).toHaveBeenCalledWith("claude-code", "opus", undefined);
 
     const switchWhileBusy = vi.fn(async () => undefined);
@@ -724,7 +723,19 @@ describe("ChatView", () => {
     expect([...container.querySelectorAll(".chat-message-user, .chat-switch")].map((row) => row.textContent)).toEqual(
       expect.arrayContaining([expect.stringContaining("Why is the home page stale?")]),
     );
-    expect(container.querySelector(".chat-switch")?.textContent).toBe("Switched from Droid to Claude Code · Opus");
+    expect(container.querySelector(".chat-switch .sr-only")?.textContent).toBe(
+      "Switched from Droid to Claude Code · Opus",
+    );
+    // On screen the rule shows each agent's mark with its model: Droid, then Claude Code on Opus.
+    expect(
+      [...container.querySelectorAll<HTMLElement>(".chat-switch-end")].map((end) => [
+        end.dataset.provider,
+        end.textContent,
+      ]),
+    ).toEqual([
+      ["droid", "Droid"],
+      ["claude-code", "Opus"],
+    ]);
     expect(container.textContent).toContain("Its cached copy is a day old.");
     // Nothing was sent when the chat moved: the new agent waits for the person.
     expect(dispatched.filter((entry) => String(entry.command.type).startsWith("thread."))).toEqual([]);

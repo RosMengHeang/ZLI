@@ -44,6 +44,36 @@ export function switchNotice(
   return { messageId: `${PREFIX}${to.threadId}`, threadId: to.threadId, role: "system", text };
 }
 
+/** One end of an agent switch: the agent whose mark it wears, the model it runs, and its login when that changed. */
+export type SwitchSide = { provider: string; label: string; account?: string };
+export type SwitchSides = { from: SwitchSide; to: SwitchSide };
+
+/**
+ * Both ends of a switch, for the divider that draws them as marks. Undefined for a move to another branch,
+ * which names the branches instead.
+ */
+export function switchSides(
+  from: ThreadProjection,
+  to: ThreadProjection,
+  providers: RuntimeProjection["providers"],
+  accountLabels?: ReadonlyMap<string, string>,
+): SwitchSides | undefined {
+  if (from.worktreeId !== to.worktreeId) return undefined;
+  // A switch can keep the agent and model and change only the login, so each end names its login when it changed.
+  const accountMoved = from.accountId !== to.accountId;
+  const side = (thread: ThreadProjection): SwitchSide => {
+    const entry = providers?.find((candidate) => candidate.provider === thread.provider);
+    const runs = entry?.status === "found" ? entry.models?.find((option) => option.isDefault)?.label : undefined;
+    const label =
+      modelName(thread, providers) ?? thread.model ?? runs ?? providerDisplayName(thread.provider, providers);
+    const account = accountMoved
+      ? ((thread.accountId ? accountLabels?.get(thread.accountId) : undefined) ?? "Usual login")
+      : undefined;
+    return { provider: thread.provider, label, ...(account ? { account } : {}) };
+  };
+  return { from: side(from), to: side(to) };
+}
+
 export function isSwitchNotice(message: ThreadMessageProjection): boolean {
   return message.role === "system" && message.messageId.startsWith(PREFIX);
 }
