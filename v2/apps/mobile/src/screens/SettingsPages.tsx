@@ -147,7 +147,11 @@ function AppearancePage() {
 
       <Section
         title="Bottom bar"
-        footer={`${Platform.OS === "ios" ? "Glass is the iPhone default." : "Standard is the Android default."} Glass floats over the screen and blurs what scrolls under it.`}
+        footer={
+          Platform.OS === "ios"
+            ? "Glass is the iPhone default. It floats over the screen and blurs what scrolls under it."
+            : "Standard is the Android default. Glass floats over the screen, and the list scrolls under it."
+        }
       >
         <View style={local.control}>
           <Segmented<"standard" | "glass">

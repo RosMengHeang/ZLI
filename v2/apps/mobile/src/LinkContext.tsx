@@ -1,3 +1,4 @@
+import type { RuntimeProjection } from "@zli-v2/contracts";
 import { createContext, type ReactNode, useContext, useEffect, useState, useSyncExternalStore } from "react";
 import { AppState } from "react-native";
 
@@ -79,6 +80,34 @@ export function useLinkStatus(): Pick<LinkSnapshot, "state" | "pairing"> {
   const state = useSyncExternalStore(link.subscribe, () => link.getSnapshot().state);
   const pairing = useSyncExternalStore(link.subscribe, () => link.getSnapshot().pairing);
   return { state, pairing };
+}
+
+const quiet = new WeakMap<RemoteLink, { seen: RuntimeProjection | undefined; kept: RuntimeProjection | undefined }>();
+
+/** The parts that change many times a second while an agent works, and that no list of chats shows. */
+const CHATTER = new Set(["messages", "activities", "lastSequence"]);
+
+function quietProjection(link: RemoteLink): RuntimeProjection | undefined {
+  const now = link.getSnapshot().projection;
+  const known = quiet.get(link);
+  if (known && known.seen === now) return known.kept;
+  const kept = known?.kept && now && sameLists(known.kept, now) ? known.kept : now;
+  quiet.set(link, { seen: now, kept });
+  return kept;
+}
+
+function sameLists(before: RuntimeProjection, after: RuntimeProjection): boolean {
+  const keys = new Set([...Object.keys(before), ...Object.keys(after)]) as Set<keyof RuntimeProjection>;
+  return [...keys].every((key) => CHATTER.has(key) || before[key] === after[key]);
+}
+
+/**
+ * What the desktop runs, for lists and menus. It stays the same object while agents only write messages and take
+ * steps, so those screens do not redraw for every word. Its `messages` and `activities` can be out of date.
+ */
+export function useQuietProjection(): RuntimeProjection | undefined {
+  const link = useLink();
+  return useSyncExternalStore(link.subscribe, () => quietProjection(link));
 }
 
 /** "Connected", or what the link is doing instead, for headers. Counts down while offline. */

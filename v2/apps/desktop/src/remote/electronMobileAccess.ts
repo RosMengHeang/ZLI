@@ -12,6 +12,7 @@ import { DEFAULT_MOBILE_PORT, MobileGateway, type UpstreamTarget } from "./Mobil
 import { PairingApprovals } from "./PairingApprovals.js";
 import { PairingWindow } from "./PairingWindow.js";
 import { PhonePush, type PushFetch } from "./PhonePush.js";
+import { shrinkForPhone } from "./phoneImage.js";
 import { RelayHost } from "./RelayHost.js";
 import { desktopPairingCode, RelayLink, relayUrlFrom } from "./relayAccess.js";
 
@@ -147,10 +148,11 @@ export async function registerMobileAccess(options: {
     onChange: publish,
     // Read when a phone connects, so a phone paired before the relay was on, or before its room changed, learns it.
     relayRoute: (): RelayRoute | undefined => relay.route(),
+    shrinkAttachment: shrinkForPhone,
     log: (message, detail) => options.log?.("info", message, detail),
   });
 
-  // The relay URL is read from ZLI_RELAY_URL when the desktop starts. Without one, Connect from anywhere stays unavailable.
+  // Nothing connects to the relay until the person turns on Connect from anywhere.
   const relay = new RelayLink({
     url: relayUrlFrom(process.env.ZLI_RELAY_URL),
     store,
@@ -221,7 +223,7 @@ export async function registerMobileAccess(options: {
   });
   ipcMain.handle("zli:remote:set-relay-enabled", async (_event, input: unknown) => {
     const enabled = (input as { enabled?: unknown } | null)?.enabled === true;
-    if (enabled && !relay.available) throw new Error("This build has no relay set up.");
+    if (enabled && !relay.available) throw new Error("The relay is turned off for this PC.");
     await store.setRelayEnabled(enabled);
     relay.sync();
     return status();

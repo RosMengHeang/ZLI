@@ -1123,6 +1123,28 @@ describe("MobileGateway", () => {
       session.transport.close();
     });
 
+    it("makes a chat picture smaller on its way to the phone, and leaves other answers alone", async () => {
+      const shrunk: unknown[] = [];
+      await restartGateway({
+        shrinkAttachment: (result) => {
+          shrunk.push(result);
+          return { small: true };
+        },
+      });
+      const { session } = await pairPhone();
+      const ask = async (id: string, command: Record<string, unknown>) => {
+        const answer = nextMessage(session, (message) => message.type === "response");
+        session.transport.send({ type: "command", request: { protocolVersion: 1, commandId: id, command } });
+        return ((await answer) as unknown as { response: { result?: unknown } }).response.result;
+      };
+      expect(await ask(commandId, { type: "thread.attachment.read", threadId, path: "C:/a.png" })).toEqual({
+        small: true,
+      });
+      expect(await ask(otherCommandId, { type: "thread.interrupt", threadId })).toBeUndefined();
+      expect(shrunk).toHaveLength(1);
+      session.transport.close();
+    });
+
     it("sends everything to a phone that did not ask", async () => {
       const { session } = await pairPhone();
       const first = nextMessage(session, (message) => message.type === "projection");

@@ -1,3 +1,4 @@
+import { latestThoughtLine } from "@zli-v2/client-runtime";
 import { memo, useEffect, useState } from "react";
 import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
 
@@ -86,7 +87,8 @@ export const WorkBlock = memo(function WorkBlock({
                 ]}
               />
               <Text style={[local.stepText, { color: palette.text }]} numberOfLines={2}>
-                {step.command ?? step.title}
+                {step.command ??
+                  (step.kind === "reasoning" ? (latestThoughtLine(step.text) ?? "Thinking") : step.title)}
               </Text>
               {step.lines ? (
                 <Text style={[local.lines, { color: palette.muted }]}>

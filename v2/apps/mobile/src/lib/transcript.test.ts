@@ -2,6 +2,7 @@ import type { ThreadActivityProjection, ThreadMessageProjection } from "@zli-v2/
 import { describe, expect, it } from "vitest";
 
 import {
+  currentPlan,
   keepUnchanged,
   lastTurns,
   pullRequestLinks,
@@ -123,5 +124,35 @@ describe("chat helpers", () => {
         { role: "assistant", text: "See https://github.com/a/b/pull/4 again" },
       ]),
     ).toEqual(["https://github.com/a/b/pull/4", "https://github.com/a/b/pull/5"]);
+  });
+});
+
+describe("compaction and plans", () => {
+  it("folds a compaction and the summary it led to into one divider", () => {
+    const items = transcript(
+      [
+        { messageId: "1", threadId, role: "user", text: "/compact" },
+        { messageId: "2", threadId, role: "assistant", text: "We fixed the form." },
+        { messageId: "3", threadId, role: "user", text: "Go on" },
+      ],
+      [],
+    );
+    expect(items.map((item) => item.kind)).toEqual(["compacted", "message"]);
+    expect(items[0]).toMatchObject({ summary: "We fixed the form." });
+  });
+
+  it("shows the running turn's newest plan, not an older turn's", () => {
+    const step = (activityId: string, turnId: string, text: string) => ({
+      activityId,
+      threadId,
+      turnId,
+      kind: "tool" as const,
+      title: "Plan",
+      status: "completed" as const,
+      todos: [{ text, status: "pending" as const }],
+    });
+    const steps = [step("1", "t1", "Old"), step("2", "t2", "First"), step("3", "t2", "Second")];
+    expect(currentPlan(steps, threadId, "t2")?.[0]?.text).toBe("Second");
+    expect(currentPlan(steps, threadId, "t3")).toBeUndefined();
   });
 });

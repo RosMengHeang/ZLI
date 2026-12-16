@@ -63,6 +63,8 @@ export interface MobileGatewayOptions {
   approvePairing?: (request: PairingApprovalRequest) => Promise<boolean>;
   /** Where phones reach this desktop through the relay, or undefined while the relay is off. Sent in gateway.ready. */
   relayRoute?: () => RelayRoute | undefined;
+  /** Makes a chat picture smaller before it goes to a phone. Without it, pictures go as they are. */
+  shrinkAttachment?: (result: unknown) => unknown;
   now?: () => number;
   log?: (message: string, detail?: Record<string, unknown>) => void;
   createUpstreamSocket?: (url: string) => WebSocket;
@@ -265,6 +267,8 @@ export class MobileGateway {
     let slimThreads: Set<string> | undefined;
     /** The last event sequence this phone was sent, alone or inside a projection. Only kept on the light feed. */
     let forwarded = 0;
+    /** Commands reading a chat's picture, whose answers are made smaller on their way to the phone. */
+    const imageReads = new Set<string>();
     let environmentId: string | undefined;
     let approval: AbortController | undefined;
     let approvalRepeat: NodeJS.Timeout | undefined;
@@ -316,8 +320,17 @@ export class MobileGateway {
 
     /** Passes on a runtime message, cut down for a phone on the light feed. */
     const forward = (message: unknown) => {
+      const wire = message as {
+        type?: unknown;
+        projection?: RuntimeProjection;
+        envelope?: { sequence?: number };
+        response?: { commandId?: string; accepted?: boolean; result?: unknown };
+      };
+      if (wire.type === "response" && imageReads.delete(wire.response?.commandId ?? "") && wire.response?.accepted) {
+        const result = options.shrinkAttachment?.(wire.response.result) ?? wire.response.result;
+        return sendSealed({ ...wire, response: { ...wire.response, result } });
+      }
       if (!slimThreads) return sendSealed(message);
-      const wire = message as { type?: unknown; projection?: RuntimeProjection; envelope?: { sequence?: number } };
       if (wire.type === "projection" && wire.projection) {
         forwarded = Math.max(forwarded, wire.projection.lastSequence);
         return sendSealed({ ...wire, projection: slimProjection(wire.projection, slimThreads) });
@@ -602,7 +615,11 @@ export class MobileGateway {
         });
         return;
       }
-      if (upstream?.readyState === WebSocket.OPEN) upstream.send(JSON.stringify(decision.message));
+      if (upstream?.readyState !== WebSocket.OPEN) return;
+      if (decision.message.type === "command" && decision.message.request.command.type === "thread.attachment.read") {
+        imageReads.add(decision.message.request.commandId);
+      }
+      upstream.send(JSON.stringify(decision.message));
     };
 
     let handshakeBytes = 0;

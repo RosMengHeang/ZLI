@@ -18,6 +18,8 @@ export const PHONE_COMMANDS = [
   "thread.limit.resume",
   "thread.respond",
   "thread.user-input",
+  // The runtime serves only files that one of the thread's own messages carries.
+  "thread.attachment.read",
   "session.delete",
   "worktree.create",
   "worktree.import",

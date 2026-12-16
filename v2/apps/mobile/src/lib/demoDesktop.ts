@@ -7,6 +7,7 @@ import {
 } from "@zli-v2/contracts";
 import type { RemoteCloseInfo, RemoteSession, RemoteTransport } from "@zli-v2/remote-protocol";
 
+import { DEMO_PICTURE } from "./demoPicture.js";
 import { ids, sampleProjection } from "./fixtures.js";
 import type { StoredPairing } from "./pairingRecord.js";
 
@@ -201,7 +202,56 @@ function demoActivities() {
       files: ["tests/login.test.ts"],
       lines: { added: 24, removed: 0 },
     }),
+    step("a6", "tool", "Updated the plan", {
+      todos: [
+        { text: "Find what submits the form twice", status: "completed" },
+        { text: "Remove the extra key handler", status: "completed" },
+        { text: "Test that Enter sends one request", status: "in_progress" },
+        { text: "Run the whole test suite", status: "pending" },
+      ],
+    }),
+    step("a7", "tool", "Look for other key handlers", {
+      subAgent: "Look for other key handlers",
+      originPromptId: "m1",
+      input: [
+        { key: "prompt", value: "Search src for every onKeyDown handler and say which ones also submit a form." },
+      ],
+      detail:
+        "Three files use `onKeyDown`. Only the login form submitted twice.\n\n- `SearchBox.tsx` opens the results\n- `Dialog.tsx` closes on Escape",
+    }),
     step("a5", "command", "Run the tests", { command: "npm test", status: "running" }),
+    {
+      activityId: "a8",
+      threadId: demoHelpers.tests,
+      kind: "file-edit",
+      title: "Editing tests/login.test.ts",
+      status: "running",
+      startedAt: new Date(Date.now() - 2 * 60_000).toISOString(),
+    },
+  ];
+}
+
+/** Agents the working chat's agent started. */
+const demoHelpers = {
+  tests: "9a000000-0000-4000-8000-000000000001",
+  review: "9a000000-0000-4000-8000-000000000002",
+};
+
+function demoHelperThreads() {
+  const helper = (threadId: string, name: string, provider: string, status: string, startedBy: string) => ({
+    threadId,
+    worktreeId: ids.feature,
+    provider,
+    name,
+    status,
+    startedBy,
+    originPromptId: "m1",
+    createdAt: new Date(Date.now() - 4 * 60_000).toISOString(),
+    capabilities: { modelSwitch: "in-session", permissionSwitch: "in-session" },
+  });
+  return [
+    helper(demoHelpers.tests, "Write the login tests", "claude-code", "working", ids.working),
+    helper(demoHelpers.review, "Review the new tests", "codex", "idle", demoHelpers.tests),
   ];
 }
 
@@ -489,13 +539,24 @@ export function demoProjection(): RuntimeProjection {
   };
   return RuntimeProjection.parse({
     ...base,
-    threads: base.threads.map((thread) => ({
-      ...thread,
-      name: names[thread.threadId],
-      // The demo agents switch model and permissions mid-chat, so the composer's pickers can be tried.
-      capabilities: { ...thread.capabilities, modelSwitch: "in-session", permissionSwitch: "in-session" },
-      ...(thread.provider === "codex" ? { model: "gpt-5.5-codex" } : {}),
-    })),
+    threads: [
+      ...base.threads.map((thread) => ({
+        ...thread,
+        name: names[thread.threadId],
+        // The demo agents switch model and permissions mid-chat, so the composer's pickers can be tried.
+        capabilities: { ...thread.capabilities, modelSwitch: "in-session", permissionSwitch: "in-session" },
+        ...(thread.provider === "codex" ? { model: "gpt-5.5-codex" } : {}),
+      })),
+      ...demoHelperThreads(),
+    ],
+    queuedMessages: [
+      {
+        queueId: "9d000000-0000-4000-8000-000000000001",
+        threadId: ids.working,
+        text: "Then open a pull request and ask Rex to review it.",
+        queuedAt: new Date(Date.now() - 60_000).toISOString(),
+      },
+    ],
     providers: DEMO_PROVIDERS,
     reviews: [demoReview()],
     activities: demoActivities(),
@@ -638,6 +699,10 @@ export function demoProjection(): RuntimeProjection {
         threadId: ids.working,
         role: "user",
         text: "The login form submits twice when you press Enter. Fix it and add a test.",
+        attachments: [
+          { name: "sign-in.png", mimeType: "image/png", path: "/demo/sign-in.png" },
+          { name: "console.txt", mimeType: "text/plain", path: "/demo/console.txt" },
+        ],
       },
       {
         messageId: "m2",
@@ -651,6 +716,42 @@ export function demoProjection(): RuntimeProjection {
         role: "assistant",
         turnId: ids.turn,
         text: 'Added a test that presses Enter once and checks that one request goes out:\n\n```tsx\nawait user.keyboard("{Enter}");\nexpect(requests).toHaveLength(1);\n```\n\nRunning the tests now with `pnpm test`.',
+      },
+      {
+        messageId: "m3a",
+        threadId: ids.working,
+        role: "assistant",
+        turnId: ids.turn,
+        text: "",
+        attachments: [{ name: "after.png", mimeType: "image/png", path: "/demo/after.png" }],
+        visual: { kind: "image", caption: "The form after the fix", shownAt: new Date().toISOString() },
+      },
+      {
+        messageId: "m3b",
+        threadId: ids.working,
+        role: "assistant",
+        turnId: ids.turn,
+        text: "",
+        visual: { kind: "html", title: "Requests before and after", html: "-", shownAt: new Date().toISOString() },
+      },
+      {
+        messageId: "m3c",
+        threadId: ids.working,
+        role: "agent",
+        sourceThreadId: demoHelpers.tests,
+        text: "The Enter test passes. Shift+Enter is next.",
+      },
+      {
+        messageId: "h1",
+        threadId: demoHelpers.tests,
+        role: "user",
+        text: "Write a test that presses Enter once in the login form and expects one request.",
+      },
+      {
+        messageId: "h2",
+        threadId: demoHelpers.review,
+        role: "assistant",
+        text: "The test covers Enter. Shift+Enter is missing.",
       },
       {
         messageId: "m4",
@@ -670,6 +771,9 @@ export function demoProjection(): RuntimeProjection {
   });
 }
 
+/** How long a demo agent works before it answers. */
+const DEMO_REPLY_MS = 2_500;
+
 type Command = {
   type: string;
   threadId?: string;
@@ -677,7 +781,75 @@ type Command = {
   terminalId?: string;
   worktreeId?: string;
   path?: string;
+  queueId?: string;
+  sessionId?: string;
+  text?: string;
+  steer?: boolean;
+  attachments?: { name: string; mimeType: string; dataBase64: string }[];
 };
+
+/** Files the demo chats carry, and the ones sent from the phone, by path. */
+const demoFiles = new Map<string, { mimeType: string; dataBase64: string }>([
+  ["/demo/sign-in.png", { mimeType: "image/png", dataBase64: DEMO_PICTURE }],
+  ["/demo/after.png", { mimeType: "image/png", dataBase64: DEMO_PICTURE }],
+  // "POST /session 200" twice.
+  ["/demo/console.txt", { mimeType: "text/plain", dataBase64: "UE9TVCAvc2Vzc2lvbiAyMDAKUE9TVCAvc2Vzc2lvbiAyMDAK" }],
+]);
+
+/** Starts a turn with this message. The demo agent answers it a moment later (see answerTurn). */
+function startTurn(projection: RuntimeProjection, command: Command): RuntimeProjection {
+  const turnId = command.queueId;
+  const attachments = (command.attachments ?? []).map((file) => {
+    const path = `/demo/${command.queueId}/${file.name}`;
+    demoFiles.set(path, file);
+    return { name: file.name, mimeType: file.mimeType, path };
+  });
+  return RuntimeProjection.parse({
+    ...projection,
+    threads: projection.threads.map((thread) =>
+      thread.threadId === command.threadId ? { ...thread, status: "working", activeTurnId: turnId } : thread,
+    ),
+    queuedMessages: (projection.queuedMessages ?? []).filter((entry) => entry.queueId !== command.queueId),
+    messages: [
+      ...(projection.messages ?? []),
+      {
+        messageId: command.queueId,
+        threadId: command.threadId,
+        role: "user",
+        text: command.text,
+        ...(attachments.length > 0 ? { attachments } : {}),
+        ...(command.steer ? { steered: true } : {}),
+        createdAt: new Date().toISOString(),
+      },
+    ],
+  });
+}
+
+/** Ends the turn startTurn began, with a reply. Nothing happens when it was stopped or steered in the meantime. */
+function answerTurn(projection: RuntimeProjection, command: Command): RuntimeProjection | undefined {
+  const turnId = command.queueId;
+  const thread = projection.threads.find((entry) => entry.threadId === command.threadId);
+  if (!thread || thread.activeTurnId !== turnId) return undefined;
+  return RuntimeProjection.parse({
+    ...projection,
+    threads: projection.threads.map((entry) =>
+      entry === thread ? { ...entry, status: "idle", activeTurnId: undefined } : entry,
+    ),
+    messages: [
+      ...(projection.messages ?? []),
+      {
+        messageId: `${command.queueId}-reply`,
+        threadId: command.threadId,
+        role: "assistant",
+        turnId,
+        text: thread.forkOf
+          ? "The key handler called `submit()` on top of the form's own submit, so one press sent two requests."
+          : "Got it. I'll do that next.",
+        createdAt: new Date().toISOString(),
+      },
+    ],
+  });
+}
 
 /** Git state the projection does not carry: commits made in the demo that are not pushed yet. */
 type DemoGit = { ahead: number };
@@ -706,8 +878,85 @@ function apply(
   projection: RuntimeProjection,
   command: Command,
   git: DemoGit,
-): { next?: RuntimeProjection; result?: unknown } {
+): {
+  next?: RuntimeProjection;
+  result?: unknown;
+  later?: (projection: RuntimeProjection) => RuntimeProjection | undefined;
+} {
   switch (command.type) {
+    case "thread.start":
+      return {
+        next: RuntimeProjection.parse({
+          ...projection,
+          threads: [
+            ...projection.threads,
+            {
+              ...command,
+              status: "idle",
+              createdAt: new Date().toISOString(),
+              capabilities: { modelSwitch: "in-session", permissionSwitch: "in-session" },
+            },
+          ],
+        }),
+      };
+    case "thread.queue": {
+      const busy = projection.threads.find((thread) => thread.threadId === command.threadId)?.status === "working";
+      if (!busy || command.steer) {
+        return { next: startTurn(projection, command), later: (latest) => answerTurn(latest, command) };
+      }
+      const { attachments: _attachments, ...message } = command;
+      return {
+        next: RuntimeProjection.parse({
+          ...projection,
+          queuedMessages: [...(projection.queuedMessages ?? []), { ...message, queuedAt: new Date().toISOString() }],
+        }),
+      };
+    }
+    case "thread.steer": {
+      const queued = projection.queuedMessages?.find((entry) => entry.queueId === command.queueId);
+      if (!queued) return {};
+      const sent: Command = { type: "thread.queue", ...queued, steer: true, attachments: [] };
+      return { next: startTurn(projection, sent), later: (latest) => answerTurn(latest, sent) };
+    }
+    case "thread.queue.remove":
+      return {
+        next: {
+          ...projection,
+          queuedMessages: (projection.queuedMessages ?? []).filter((entry) => entry.queueId !== command.queueId),
+        },
+      };
+    case "thread.interrupt":
+      return {
+        next: {
+          ...projection,
+          threads: projection.threads.map((thread) =>
+            thread.threadId === command.threadId ? { ...thread, status: "idle", activeTurnId: undefined } : thread,
+          ),
+        },
+      };
+    case "session.delete": {
+      const gone = new Set(
+        projection.threads.filter((thread) => thread.sessionId === command.sessionId).map((thread) => thread.threadId),
+      );
+      return {
+        next: {
+          ...projection,
+          threads: projection.threads.filter((thread) => !gone.has(thread.threadId)),
+          messages: (projection.messages ?? []).filter((message) => !gone.has(message.threadId)),
+        },
+      };
+    }
+    case "thread.attachment.read": {
+      const file = demoFiles.get(command.path ?? "");
+      return {
+        result: file && {
+          name: command.path?.split("/").at(-1),
+          mimeType: file.mimeType,
+          size: Math.floor((file.dataBase64.length * 3) / 4),
+          dataBase64: file.dataBase64,
+        },
+      };
+    }
     case "review.refresh":
       return { next: { ...projection, reviews: nextReviews(projection, command.worktreeId, {}) } };
     case "review.git.branches":
@@ -987,12 +1236,15 @@ export async function openDemoSession(): Promise<RemoteSession> {
           return;
         case "command": {
           if (!message.request) return;
-          const { next, result } = apply(projection, message.request.command, git);
+          const { next, result, later } = apply(projection, message.request.command, git);
           emit({ type: "response", response: { commandId: message.request.commandId, accepted: true, result } });
-          if (next) {
-            projection = RuntimeProjection.parse({ ...next, lastSequence: projection.lastSequence + 1 });
+          const show = (changed: RuntimeProjection | undefined) => {
+            if (!changed) return;
+            projection = RuntimeProjection.parse({ ...changed, lastSequence: projection.lastSequence + 1 });
             emit({ type: "projection", projection });
-          }
+          };
+          show(next);
+          if (later) setTimeout(() => show(later(projection)), DEMO_REPLY_MS);
           return;
         }
       }

@@ -1,4 +1,7 @@
-import type { ThreadActivityProjection, ThreadMessageProjection } from "@zli-v2/contracts";
+import { isCompactionRequest } from "@zli-v2/client-runtime";
+import type { ThreadActivityProjection, ThreadActivityTodo, ThreadMessageProjection } from "@zli-v2/contracts";
+
+import type { SubAgent } from "./subAgents.js";
 
 export type WorkSummary = {
   turnId: string;
@@ -13,7 +16,11 @@ export type WorkSummary = {
 
 export type TranscriptItem =
   | { kind: "message"; key: string; message: ThreadMessageProjection }
-  | { kind: "work"; key: string; work: WorkSummary };
+  | { kind: "work"; key: string; work: WorkSummary }
+  /** The conversation was compacted here. `summary` is what the agent carries on from, when ZLI asked it to write one. */
+  | { kind: "compacted"; key: string; summary: string | undefined }
+  /** The agents one prompt led to. */
+  | { kind: "agents"; key: string; agents: SubAgent[] };
 
 function summarize(turnId: string, steps: ThreadActivityProjection[]): WorkSummary {
   const files = new Set<string>();
@@ -54,8 +61,21 @@ export function transcript(
   }
   const shown = new Set<string>();
   const items: TranscriptItem[] = [];
+  let compacted: Extract<TranscriptItem, { kind: "compacted" }> | undefined;
   for (const message of messages) {
     const turnId = message.turnId;
+    if (isCompactionRequest(message)) {
+      compacted = { kind: "compacted", key: message.messageId, summary: undefined };
+      items.push(compacted);
+      continue;
+    }
+    if (compacted && message.role === "assistant") {
+      // The reply to the request is the summary, so it belongs to the divider rather than the conversation.
+      compacted.summary = [compacted.summary, message.text.trim()].filter(Boolean).join("\n\n") || undefined;
+      if (turnId) shown.add(turnId);
+      continue;
+    }
+    compacted = undefined;
     if (message.role === "assistant" && turnId && !shown.has(turnId)) {
       const steps = byTurn.get(turnId);
       if (steps && steps.length > 0)
@@ -76,9 +96,26 @@ export function keepUnchanged(previous: readonly TranscriptItem[], next: readonl
   return next.map((item) => {
     const before = known.get(item.key);
     if (item.kind === "message") return before?.kind === "message" && before.message === item.message ? before : item;
+    if (item.kind === "compacted")
+      return before?.kind === "compacted" && before.summary === item.summary ? before : item;
+    if (item.kind === "agents") {
+      return before?.kind === "agents" && JSON.stringify(before.agents) === JSON.stringify(item.agents) ? before : item;
+    }
     if (before?.kind !== "work" || before.work.steps.length !== item.work.steps.length) return item;
     return before.work.steps.every((step, index) => step === item.work.steps[index]) ? before : item;
   });
+}
+
+/** The plan the agent is working through this turn, as of its newest update. */
+export function currentPlan(
+  activities: readonly ThreadActivityProjection[],
+  threadId: string,
+  turnId: string | undefined,
+): readonly ThreadActivityTodo[] | undefined {
+  const step = activities.findLast(
+    (activity) => activity.threadId === threadId && activity.todos !== undefined && activity.turnId === turnId,
+  );
+  return step?.todos && step.todos.length > 0 ? step.todos : undefined;
 }
 
 /** "5 steps · 2 files +12 −3", the folded work line's words. */

@@ -29,7 +29,7 @@ describe("projectSections", () => {
       ["Claude Code", "Needs you"],
       ["Codex", "Working"],
     ]);
-    expect(feature?.agents[1]?.preview).toBe("Running tests now");
+    expect(feature?.agents.map((agent) => agent.helpers)).toEqual([0, 0]);
     expect(feature?.shells.map((shell) => shell.terminalId)).toEqual([ids.shell]);
     expect(section?.worktrees[1]?.agents).toEqual([]);
   });

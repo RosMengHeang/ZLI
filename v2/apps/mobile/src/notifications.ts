@@ -3,10 +3,10 @@ import { useEffect, useRef, useState } from "react";
 import { AppState, Linking, Platform } from "react-native";
 
 import { useLink } from "./LinkContext.js";
-import { alertWanted } from "./lib/prefs.js";
-import { usePrefs } from "./PrefsContext.js";
 import { type AgentAlert, agentAlerts, answeredAlertKeys, isUrgentAlert, shouldShowAlert } from "./lib/alerts.js";
+import { alertWanted } from "./lib/prefs.js";
 import { CHANNEL_ID, ensureChannel } from "./notificationChannel.js";
+import { usePrefs } from "./PrefsContext.js";
 
 /** What the phone lets this app do: `blocked` means only the system settings can turn it back on. */
 export type NotificationAccess = "on" | "off" | "blocked";
@@ -71,10 +71,10 @@ export async function showNotice(title: string, body: string): Promise<void> {
 }
 
 /** Turns changes in the desktop's projection into notifications for as long as it is mounted. */
-export function useAgentAlerts(openThreadId: string | undefined): void {
+export function useAgentAlerts(openThread: () => string | undefined): void {
   const link = useLink();
-  const open = useRef(openThreadId);
-  open.current = openThreadId;
+  const open = useRef(openThread);
+  open.current = openThread;
   const alerts = usePrefs().prefs.alerts;
   const wanted = useRef(alerts);
   wanted.current = alerts;
@@ -89,7 +89,7 @@ export function useAgentAlerts(openThreadId: string | undefined): void {
       for (const key of answeredAlertKeys(before, next)) {
         void Notifications.dismissNotificationAsync(key).catch(() => {});
       }
-      const context = { active: AppState.currentState === "active", openThreadId: open.current };
+      const context = { active: AppState.currentState === "active", openThreadId: open.current() };
       for (const alert of agentAlerts(before, next)) {
         // A refused permission makes scheduling fail; the app works the same without alerts.
         if (shouldShowAlert(alert, context) && alertWanted(alert.kind, wanted.current)) {

@@ -1,3 +1,4 @@
+import { scheduleLabel } from "@zli-v2/client-runtime";
 import {
   BUDDY_COLORS,
   BUDDY_LOOKS,
@@ -402,7 +403,7 @@ function ActivityTab({ buddy, projection }: { buddy: BuddyProjection; projection
 function triggerLabel(routine: RoutineProjection): string {
   switch (routine.trigger.kind) {
     case "schedule":
-      return `On a schedule · ${routine.trigger.cron}`;
+      return scheduleLabel(routine.trigger.cron);
     case "ci_failed":
       return `When CI fails on ${routine.trigger.branch}`;
     case "review_requested":
