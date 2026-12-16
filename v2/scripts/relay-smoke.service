@@ -1,0 +1,16 @@
+[Unit]
+Description=ZLI synthetic encrypted relay check
+After=network-online.target
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+NoNewPrivileges=yes
+UMask=0077
+WorkingDirectory=/opt/zli/v2
+Environment=HOME=/tmp
+ExecStart=/usr/bin/node /opt/zli/v2/scripts/relay-smoke.mjs --public
+TimeoutStartSec=90

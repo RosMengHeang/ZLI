@@ -1,3 +1,5 @@
+import type { NotificationContent } from "@zli-v2/remote-protocol";
+
 /** The desktop's built-in themes, by the names its Appearance settings show. */
 export type ThemeName = "light" | "dark" | "midnight" | "tide";
 export type DarkThemeName = Exclude<ThemeName, "light">;
@@ -21,6 +23,7 @@ export type Prefs = {
   collapsedProjects: readonly string[];
   /** Which agent alerts show while the phone is connected. */
   alerts: AlertPrefs;
+  notificationContent: NotificationContent;
   /** What a new chat starts with: the last model picked, and the permissions set here or picked last. */
   newChat: NewChatPrefs;
   /** The bottom bar: a solid strip, or a floating glass bar. "default" is glass on iOS and solid on Android. */
@@ -50,6 +53,7 @@ export const DEFAULT_PREFS: Prefs = {
   compactList: false,
   collapsedProjects: [],
   alerts: { needsYou: true, finished: true, failed: true },
+  notificationContent: "private",
   newChat: { permissionMode: "full-access" },
   tabBar: "default",
 };
@@ -82,6 +86,7 @@ export function parsePrefs(raw: string | null | undefined): Prefs {
         ? value.collapsedProjects.filter((id): id is string => typeof id === "string").slice(0, 200)
         : DEFAULT_PREFS.collapsedProjects,
       alerts: parseAlerts(value.alerts),
+      notificationContent: pick(value.notificationContent, ["private", "detailed", "off"], "private"),
       newChat: parseNewChat(value.newChat),
       tabBar: pick(value.tabBar, ["default", "standard", "glass"], DEFAULT_PREFS.tabBar),
     };

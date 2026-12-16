@@ -1,19 +1,19 @@
-import {
-  ClientWireMessage,
-  EnvironmentId,
-  RpcRequest,
-  ServerWireMessage,
-  type EnvironmentDescriptor,
-  type RpcResponse,
-  type RuntimeProjection,
-  TerminalId,
-} from "@zli-v2/contracts";
 import type {
   TerminalAttachSnapshot as TerminalAttachSnapshotValue,
   TerminalStreamMessage as TerminalStreamMessageValue,
 } from "@zli-v2/contracts";
+import {
+  ClientWireMessage,
+  type EnvironmentDescriptor,
+  EnvironmentId,
+  RpcRequest,
+  type RpcResponse,
+  type RuntimeProjection,
+  ServerWireMessage,
+  TerminalId,
+} from "@zli-v2/contracts";
 
-import { ProjectionStore, type ProjectionListener } from "./ProjectionStore.js";
+import { type ProjectionListener, ProjectionStore } from "./ProjectionStore.js";
 
 export interface RuntimeTransport {
   send(message: unknown): void;
@@ -138,6 +138,11 @@ export class RuntimeClient {
 
   projection(): RuntimeProjection | undefined {
     return this.#store.current();
+  }
+
+  /** See ProjectionStore.replaceThreadActivities. */
+  replaceThreadActivities(...args: Parameters<ProjectionStore["replaceThreadActivities"]>): void {
+    this.#store.replaceThreadActivities(...args);
   }
 
   subscribe(listener: ProjectionListener): () => void {

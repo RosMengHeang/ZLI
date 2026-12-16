@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { latestThoughtLine } from "@zli-v2/client-runtime";
+import { memo, useEffect, useState } from "react";
 import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
 
 import { type WorkSummary, workLabel } from "../lib/transcript.js";
@@ -16,7 +17,7 @@ const MAX_LISTED = 40;
  * every step worked, the count, and the lines the edits changed. While the turn runs, the same line says what the
  * agent is doing and for how long, so the chat has one place for its status. Tapping it lists the steps.
  */
-export function WorkBlock({
+export const WorkBlock = memo(function WorkBlock({
   work,
   worktreeId,
   threadId,
@@ -86,7 +87,8 @@ export function WorkBlock({
                 ]}
               />
               <Text style={[local.stepText, { color: palette.text }]} numberOfLines={2}>
-                {step.command ?? step.title}
+                {step.command ??
+                  (step.kind === "reasoning" ? (latestThoughtLine(step.text) ?? "Thinking") : step.title)}
               </Text>
               {step.lines ? (
                 <Text style={[local.lines, { color: palette.muted }]}>
@@ -115,7 +117,7 @@ export function WorkBlock({
       ) : null}
     </View>
   );
-}
+});
 
 /** Seconds since this line started showing the turn, as the desktop counts it. */
 function Elapsed() {

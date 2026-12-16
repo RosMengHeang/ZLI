@@ -1,3 +1,4 @@
+import { COMPACT_PATTERN, isCompactCommand, isCompactionRequest, SUMMARY_REQUEST_HEAD } from "@zli-v2/client-runtime";
 import {
   contextCarry,
   type ThreadMessageProjection,
@@ -8,6 +9,8 @@ import {
 
 import { movedText } from "../sessions/handoff.js";
 import type { ContextUsage } from "../usage/usage.js";
+
+export { isCompactCommand, isCompactionRequest, SUMMARY_REQUEST_HEAD } from "@zli-v2/client-runtime";
 
 /**
  * Compacting a chat: the agent swaps the conversation it carries for a short summary, so the next turns
@@ -36,9 +39,6 @@ export const COMPACT_COMMAND = "/compact";
 /** The focus automatic compacting asks for, where the agent takes one. */
 export const DEFAULT_COMPACT_FOCUS = "Keep the current task, decisions made, files changed and open questions.";
 
-/** The first line of ZLI's summary request. It marks the request so the chat shows a divider instead. */
-export const SUMMARY_REQUEST_HEAD = "Compact this conversation:";
-
 export const SUMMARY_REQUEST = [
   `${SUMMARY_REQUEST_HEAD} write a summary that a fresh session of you can continue from, without the messages above.`,
   "Cover what the person asked for, what was decided and why, the files changed, where the work stands, and what is left to do. Keep exact names, paths, commands, and errors. Use short sections with plain headings.",
@@ -53,13 +53,6 @@ export type CompactionMode = "native" | "summary";
 
 export function compactionMode(thread: Pick<ThreadProjection, "capabilities">): CompactionMode {
   return contextCarry(thread.capabilities).compaction;
-}
-
-const COMPACT_PATTERN = /^\/compact(?:\s+([\s\S]*))?$/iu;
-
-/** "/compact", alone or with focus text after it. */
-export function isCompactCommand(text: string): boolean {
-  return COMPACT_PATTERN.test(text.trim());
 }
 
 /** The focus text after "/compact", if any. */
@@ -79,13 +72,6 @@ export function compactRequestText(thread: Pick<ThreadProjection, "capabilities"
     return kept ? `${SUMMARY_REQUEST}\n\nPay most attention to this: ${kept}` : SUMMARY_REQUEST;
   }
   return kept ? `${COMPACT_COMMAND} ${kept}` : COMPACT_COMMAND;
-}
-
-export function isCompactionRequest(message: ThreadMessageProjection): boolean {
-  return (
-    message.role === "user" &&
-    (isCompactCommand(message.text) || message.text.trimStart().startsWith(SUMMARY_REQUEST_HEAD))
-  );
 }
 
 /** One compaction in a chat, as the divider in its place shows it. */

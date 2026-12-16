@@ -138,6 +138,32 @@ describe("Android setup license gating", () => {
     expect(progress.at(-1)).toBe("done:");
   });
 
+  it("installs the system image again for a virtual device left from an SDK that is gone", async () => {
+    const { sdk, env } = await sdkWithTools();
+    const avd = join(root, "home", ".android", "avd");
+    await mkdir(join(avd, "ZLI_Pixel_API_35.avd"), { recursive: true });
+    await writeFile(join(avd, "ZLI_Pixel_API_35.ini"), `path=${join(avd, "ZLI_Pixel_API_35.avd")}\n`);
+    const config = join(avd, "ZLI_Pixel_API_35.avd", "config.ini");
+    await writeFile(config, "image.sysdir.1=system-images\\android-35\\google_apis\\x86_64\\\n");
+    const planned = async () => {
+      const setup = new AndroidSetup({
+        environment: environment(env, new FakeProcessRunner(javaVersion)),
+        fetch: fakeFetch(await manifests()),
+      });
+      return (await setup.plan()).steps.map((step) => step.id);
+    };
+    const image = "system-images;android-35;google_apis;x86_64";
+    expect(await planned()).toEqual(["platform-tools", "emulator", image]);
+
+    await writeFile(config, "image.sysdir.1=system-images/android-30/google_apis/x86/\n");
+    expect(await planned()).toEqual(["platform-tools", "emulator", image, "avd"]);
+
+    const installed = join(sdk, "system-images", "android-30", "google_apis", "x86");
+    await mkdir(installed, { recursive: true });
+    await writeFile(join(installed, "system.img"), "");
+    expect(await planned()).toEqual(["platform-tools", "emulator"]);
+  });
+
   it("declines a license sdkmanager asks about that the person never saw", async () => {
     const { env } = await sdkWithTools();
     const runner = new FakeProcessRunner(javaVersion, (process: FakeProcess) => {

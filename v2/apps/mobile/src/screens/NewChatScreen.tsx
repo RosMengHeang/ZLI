@@ -42,7 +42,7 @@ import {
   Tappable,
 } from "../ui/components.js";
 import { Icon } from "../ui/Icon.js";
-import { type FoundProvider, type ModelChoice, ModelChip, ModelPicker } from "../ui/ModelPicker.js";
+import { type FoundProvider, ModelChip, type ModelChoice, ModelPicker } from "../ui/ModelPicker.js";
 import { ConnectionBanner } from "./ConnectionBanner.js";
 
 type SheetKind = "project" | "branch" | "model";

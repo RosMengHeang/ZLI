@@ -1,4 +1,4 @@
-import { useLink, useLinkSnapshot } from "../LinkContext.js";
+import { useLink, useLinkStatus, useQuietProjection } from "../LinkContext.js";
 import { changeTotals, reviewFor, spokenTotals } from "../lib/changes.js";
 import { sendCommand } from "../lib/launch.js";
 import { newShellCommand } from "../lib/views.js";
@@ -13,13 +13,13 @@ import type { ToolAction } from "./ListActions.js";
 export function useAgentTools(threadId: string, onError: (message: string | undefined) => void): ToolAction[] {
   const navigation = useNavigation();
   const link = useLink();
-  const snapshot = useLinkSnapshot();
-  const projection = snapshot.projection;
+  const { state } = useLinkStatus();
+  const projection = useQuietProjection();
   const thread = projection?.threads.find((candidate) => candidate.threadId === threadId);
   const worktree = projection?.worktrees.find((candidate) => candidate.worktreeId === thread?.worktreeId);
   if (!projection || !thread || !worktree || worktree.status !== "ready") return [];
 
-  const online = snapshot.state.kind === "online";
+  const online = state.kind === "online";
   const hasGit = projection.projects.some(
     (project) => project.projectId === worktree.projectId && project.git !== false,
   );

@@ -11,6 +11,7 @@
     "@noble/curves": "2.4.0",
     "@noble/hashes": "2.4.0",
     "@zli-v2/contracts": "workspace:*",
+    "fflate": "0.8.4",
     "zod": "4.6.7"
   }
 }

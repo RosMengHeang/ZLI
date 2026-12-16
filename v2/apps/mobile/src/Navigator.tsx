@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { BackHandler, View } from "react-native";
+import { Activity, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Animated, BackHandler, Easing, Keyboard, StyleSheet, View } from "react-native";
 
-import { useLink, useLinkSnapshot } from "./LinkContext.js";
+import { useLink, useLinkStatus } from "./LinkContext.js";
+import { sideChatOf } from "./lib/sideChat.js";
 import { isTab, type Navigation, NavigationContext, type Route, type TabName } from "./navigation.js";
 import { askForNotificationsOnce, useAgentAlerts, useNotificationTaps } from "./notifications.js";
 import { AgentScreen } from "./screens/AgentScreen.js";
@@ -20,32 +21,43 @@ import { PullRequestScreen } from "./screens/PullRequestScreen.js";
 import { PullRequestsScreen } from "./screens/PullRequestsScreen.js";
 import { SettingsPageScreen } from "./screens/SettingsPages.js";
 import { SettingsScreen } from "./screens/SettingsScreen.js";
+import { SideChatScreen } from "./screens/SideChatScreen.js";
 import { TabLayout } from "./screens/TabBar.js";
 import { TerminalScreen } from "./screens/TerminalScreen.js";
 import { UsageScreen } from "./screens/UsageScreen.js";
 import { usePalette } from "./theme.js";
-import { EmptyState, Header } from "./ui/components.js";
+import { EmptyState, Header, useReducedMotion } from "./ui/components.js";
 import { useLiveStatus } from "./useLiveStatus.js";
 
 /** A screen stack under a bottom bar of four tabs. A handful of screens does not justify a navigation library. */
 export function Navigator({ onForget }: { onForget: (notice?: string) => Promise<void> }) {
   const [stack, setStack] = useState<Route[]>([{ name: "home" }]);
   const link = useLink();
-  const snapshot = useLinkSnapshot();
+  const { state, pairing } = useLinkStatus();
   const palette = usePalette();
 
-  const navigation = useMemo<Navigation>(
-    () => ({
-      push: (route) => setStack((current) => [...current, route]),
-      replace: (route) => setStack((current) => [...current.slice(0, -1), route]),
-      back: () => setStack((current) => (current.length > 1 ? current.slice(0, -1) : current)),
-      tab: (name) => setStack([{ name }]),
-    }),
-    [],
-  );
+  const navigation = useMemo<Navigation>(() => {
+    // The keyboard belongs to the screen it was opened on, so it never follows to another one.
+    const go = (change: (current: Route[]) => Route[]) => {
+      Keyboard.dismiss();
+      setStack(change);
+    };
+    return {
+      push: (route) => go((current) => (sameRoute(current[current.length - 1], route) ? current : [...current, route])),
+      replace: (route) => go((current) => [...current.slice(0, -1), route]),
+      back: () => go((current) => (current.length > 1 ? current.slice(0, -1) : current)),
+      tab: (name) => go(() => [{ name }]),
+    };
+  }, []);
 
   const top = stack[stack.length - 1];
-  useAgentAlerts(top?.name === "agent" ? top.threadId : undefined);
+  useAgentAlerts(() =>
+    top?.name === "side"
+      ? sideChatOf(link.getSnapshot().projection, top.mainId)?.threadId
+      : top?.name === "agent"
+        ? top.threadId
+        : undefined,
+  );
   const openAgent = useCallback(
     (threadId: string) =>
       setStack((current) => {
@@ -75,11 +87,11 @@ export function Navigator({ onForget }: { onForget: (notice?: string) => Promise
     return () => subscription.remove();
   }, [depth, navigation]);
 
-  if (snapshot.state.kind === "blocked") {
-    const message = snapshot.state.message;
+  if (state.kind === "blocked") {
+    const { message } = state;
     return (
       <View style={{ flex: 1, backgroundColor: palette.canvas }}>
-        <Header title={snapshot.pairing.desktopName} subtitle="Not paired" />
+        <Header title={pairing.desktopName} subtitle="Not paired" />
         <EmptyState
           title="Pair this phone again"
           message={message}
@@ -89,20 +101,75 @@ export function Navigator({ onForget }: { onForget: (notice?: string) => Promise
     );
   }
 
-  const route = stack[stack.length - 1] ?? { name: "home" };
-  const atRoot = stack.length === 1 && isTab(route);
+  const last = stack.length - 1;
+  const root = stack[0];
   return (
     <NavigationContext.Provider value={navigation}>
-      {atRoot ? (
-        <View style={{ flex: 1, backgroundColor: palette.canvas }}>
-          <TabLayout current={route.name as TabName}>
-            <Screen route={route} onForget={onForget} />
-          </TabLayout>
-        </View>
-      ) : (
-        <Screen route={route} onForget={onForget} />
-      )}
+      <View style={{ flex: 1, backgroundColor: palette.canvas }}>
+        {/* Screens under the top one stay mounted but hidden, so Back shows them at once, scrolled where they were. */}
+        {stack.map((route, index) => (
+          <Activity
+            key={index === 0 ? "root" : `${index}:${JSON.stringify(route)}`}
+            mode={index === last ? "visible" : "hidden"}
+          >
+            {index === 0 && root && isTab(root) ? (
+              <TabLayout
+                current={root.name as TabName}
+                render={(name) => <Screen route={{ name }} onForget={onForget} />}
+              />
+            ) : (
+              <Pushed>
+                <Screen route={route} onForget={onForget} />
+              </Pushed>
+            )}
+          </Activity>
+        ))}
+      </View>
     </NavigationContext.Provider>
+  );
+}
+
+function sameRoute(left: Route | undefined, right: Route): boolean {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+/** A screen that opens over the last one: it slides in from the side it goes back to, once. */
+function Pushed({ children }: { children: ReactNode }) {
+  const palette = usePalette();
+  const reduced = useReducedMotion();
+  const [enter] = useState(() => new Animated.Value(0));
+  const entered = useRef(false);
+  useEffect(() => {
+    if (entered.current || reduced) {
+      enter.setValue(1);
+      return undefined;
+    }
+    entered.current = true;
+    const slide = Animated.timing(enter, {
+      toValue: 1,
+      duration: 180,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    });
+    slide.start();
+    return () => {
+      slide.stop();
+      enter.setValue(1);
+    };
+  }, [enter, reduced]);
+  return (
+    <Animated.View
+      style={[
+        StyleSheet.absoluteFill,
+        {
+          backgroundColor: palette.canvas,
+          opacity: enter,
+          transform: [{ translateX: enter.interpolate({ inputRange: [0, 1], outputRange: [28, 0] }) }],
+        },
+      ]}
+    >
+      {children}
+    </Animated.View>
   );
 }
 
@@ -112,6 +179,8 @@ function Screen({ route, onForget }: { route: Route; onForget: () => Promise<voi
       return <HomeScreen />;
     case "agent":
       return <AgentScreen key={route.threadId} threadId={route.threadId} />;
+    case "side":
+      return <SideChatScreen key={route.mainId} mainId={route.mainId} />;
     case "start":
       return <NewChatScreen {...(route.projectId ? { projectId: route.projectId } : {})} />;
     case "terminal":

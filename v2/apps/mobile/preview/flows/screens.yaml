@@ -47,7 +47,8 @@ appId: dev.zli.remote
           text: "Fix the login form.*"
           optional: true
       - extendedWaitUntil:
-          visible: ".*Running the tests now.*"
+          # The chat opens at its end, which holds the sub-agents.
+          visible: "3 sub-agents.*"
           timeout: 15000
 - waitForAnimationToEnd:
     timeout: 3000

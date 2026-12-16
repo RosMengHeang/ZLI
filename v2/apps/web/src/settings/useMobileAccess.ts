@@ -1,4 +1,4 @@
-import type { MobileAccessStatus } from "@zli-v2/contracts";
+import type { MobileAccessStatus, PhoneAccess } from "@zli-v2/contracts";
 import { useCallback, useEffect, useState } from "react";
 
 import { getBridge } from "../runtime/bridge.js";
@@ -56,6 +56,11 @@ export function useMobileAccess() {
     setEnabled: (enabled: boolean) => run(() => api?.setEnabled(enabled)),
     startPairing: () => run(() => api?.startPairing()),
     cancelPairing: () => run(() => api?.cancelPairing()),
+    setDeviceAccess: (deviceId: string, access: PhoneAccess) => run(() => api?.setDeviceAccess(deviceId, access)),
     revoke: (deviceId: string) => run(() => api?.revoke(deviceId)),
+    setRelayEnabled: (enabled: boolean) => run(() => api?.setRelayEnabled(enabled)),
+    setRemoteTerminalInput: (enabled: boolean) => run(() => api?.setRemoteTerminalInput(enabled)),
+    retryRelay: () => run(() => api?.retryRelay()),
+    respondToPairing: (id: string, allow: boolean) => run(() => api?.respondToPairing(id, allow)),
   };
 }

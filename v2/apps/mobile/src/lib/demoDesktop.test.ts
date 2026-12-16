@@ -1,5 +1,5 @@
 import { webCryptoRandomBytes } from "@zli-v2/remote-protocol";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   changeTotals,
@@ -17,6 +17,8 @@ import { ids } from "./fixtures.js";
 import { RemoteLink } from "./link.js";
 import { liveStatus } from "./liveStatus.js";
 import { StoredPairing } from "./pairingRecord.js";
+import { endSideChat, sideChatOf, startSideChat } from "./sideChat.js";
+import { threadMessages } from "./views.js";
 
 function demoLink(): RemoteLink {
   return new RemoteLink({
@@ -45,7 +47,13 @@ describe("demo desktop", () => {
     link.start();
     await until(() => link.getSnapshot().state.kind === "online" && link.getSnapshot().projection !== undefined);
     const names = link.getSnapshot().projection?.threads.map((thread) => thread.name);
-    expect(names).toEqual(["Fix the login form", "Clean the build output", "Update the README"]);
+    expect(names).toEqual([
+      "Fix the login form",
+      "Clean the build output",
+      "Update the README",
+      "Write the login tests",
+      "Review the new tests",
+    ]);
     expect(liveStatus(link.getSnapshot().projection)).toMatchObject({
       agent: "Clean the build output",
       state: "Asks to continue",
@@ -63,6 +71,9 @@ describe("demo desktop", () => {
     expect(liveStatus(link.getSnapshot().projection)).toMatchObject({ agent: "Fix the login form", state: "Working" });
 
     await link.command({ type: "thread.stop", threadId: ids.working });
+    // The agent it started works on by itself.
+    await until(() => liveStatus(link.getSnapshot().projection)?.agent === "Write the login tests");
+    await link.command({ type: "thread.stop", threadId: "9a000000-0000-4000-8000-000000000001" });
     await until(() => liveStatus(link.getSnapshot().projection) === undefined);
     link.pause();
     await link.settled();
@@ -118,6 +129,43 @@ describe("demo desktop", () => {
       await readBranches(link, ids.feature),
     );
     expect(plan.kind).toBe("push");
+    link.pause();
+    await link.settled();
+  });
+
+  it("answers a side question, sends a queued message now, and ends the side chat", async () => {
+    const link = demoLink();
+    link.start();
+    await until(() => link.getSnapshot().projection !== undefined);
+    const projection = () => {
+      const now = link.getSnapshot().projection;
+      if (!now) throw new Error("no projection");
+      return now;
+    };
+    const main = projection().threads.find((thread) => thread.threadId === ids.working);
+    if (!main) throw new Error("no chat");
+    const question = { text: "Why twice?", permissionMode: "read-only" as const, attachments: [], steer: false };
+    expect(await startSideChat(link, { main, name: "Login", question }, () => crypto.randomUUID())).toMatchObject({
+      ok: true,
+    });
+    const side = () => sideChatOf(projection(), ids.working);
+    await until(() => side()?.status === "working");
+    await vi.waitFor(
+      () => expect(threadMessages(projection(), side()?.threadId ?? "").at(-1)?.role).toBe("assistant"),
+      {
+        timeout: 5_000,
+      },
+    );
+
+    const queueId = projection().queuedMessages?.[0]?.queueId;
+    await link.command({ type: "thread.steer", threadId: ids.working, queueId });
+    await until(() => projection().queuedMessages?.length === 0);
+    expect(threadMessages(projection(), ids.working).at(-1)).toMatchObject({ messageId: queueId, steered: true });
+
+    const open = side();
+    if (!open) throw new Error("no side chat");
+    expect(await endSideChat(link, open)).toMatchObject({ ok: true });
+    await until(() => side() === undefined);
     link.pause();
     await link.settled();
   });

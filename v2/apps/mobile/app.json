@@ -61,10 +61,11 @@
           "enableRemoteNotifications": false
         }
       ],
+      "expo-secure-store",
       [
-        "expo-secure-store",
+        "expo-local-authentication",
         {
-          "faceIDPermission": false
+          "faceIDPermission": "Use Face ID to unlock ZLI Remote and change the app lock setting."
         }
       ],
       [

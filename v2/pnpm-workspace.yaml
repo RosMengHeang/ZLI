@@ -5,6 +5,7 @@ packages:
 onlyBuiltDependencies:
   - electron
   - node-pty
+  - workerd
 
 # expo-blur's types use React's types without depending on them, so they took whichever @types/react pnpm
 # hoisted: the web app's 19.1 on some installs, which breaks the phone app's blur refs. As a peer, it gets

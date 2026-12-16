@@ -1,10 +1,10 @@
-import { BlurTargetView, BlurView } from "expo-blur";
+import { BlurView } from "expo-blur";
 import { GlassView, isLiquidGlassAvailable } from "expo-glass-effect";
-import { type ComponentRef, type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
+import { Activity, type ReactNode, useEffect, useRef, useState } from "react";
 import { Animated, Easing, Platform, StyleSheet, Text, View } from "react-native";
 import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { useLinkSnapshot } from "../LinkContext.js";
+import { useQuietProjection } from "../LinkContext.js";
 import { buddyRows } from "../lib/buddies.js";
 import { glassTabBar } from "../lib/prefs.js";
 import { limitedAgents } from "../lib/usageLimit.js";
@@ -26,18 +26,21 @@ const TABS: { name: TabName; label: string; icon: IconName }[] = [
 /** The glass bar's own height, before the gap above the home indicator. */
 const GLASS_HEIGHT = 66;
 const GLASS_GAP = space.md;
-/** Apple's own Liquid Glass, on iOS 26 and later. Elsewhere the bar is drawn with a blur. */
+/**
+ * Apple's own Liquid Glass, on iOS 26 and later. Older iPhones draw the bar with a blur. Android has no cheap blur: it
+ * draws the whole screen again for every frame, which made phones crawl, so its bar is a solid pane instead.
+ */
 const nativeGlass = Platform.OS === "ios" && isLiquidGlassAvailable();
 
 /**
  * A tab's screen and the bar under it. The standard bar is a solid strip the screen sits above. The glass bar floats
  * over the screen's bottom edge, so the screen reaches the bottom and keeps clear of the bar by its bottom inset.
- * Which one shows is Settings > Appearance > Tab bar.
+ * Which one shows is Settings > Appearance > Bottom bar. A tab that was opened stays mounted, so going back to it is
+ * instant and finds it where it was left.
  */
-export function TabLayout({ current, children }: { current: TabName; children: ReactNode }) {
+export function TabLayout({ current, render }: { current: TabName; render: (tab: TabName) => ReactNode }) {
   const insets = useSafeAreaInsets();
   const glass = glassTabBar(usePrefs().prefs.tabBar, Platform.OS);
-  const target = useRef<ComponentRef<typeof View>>(null);
   const reduced = useReducedMotion();
   // The bar fades in each time its style changes, so the switch reads as one bar turning into the other.
   const shown = useRef(new Animated.Value(1)).current;
@@ -70,6 +73,9 @@ export function TabLayout({ current, children }: { current: TabName; children: R
     }).start();
   }, [current, reduced, enter]);
 
+  const [opened, setOpened] = useState<readonly TabName[]>([current]);
+  if (!opened.includes(current)) setOpened([...opened, current]);
+
   const clearance = glass ? GLASS_HEIGHT + GLASS_GAP + Math.max(insets.bottom, space.sm) : 0;
   // The same views whichever bar shows, so switching never rebuilds the screen or loses its scroll; only the
   // screen's bottom inset and the bar change.
@@ -84,20 +90,17 @@ export function TabLayout({ current, children }: { current: TabName; children: R
           },
         ]}
       >
-        {children}
+        {opened.map((tab) => (
+          <Activity key={tab} mode={tab === current ? "visible" : "hidden"}>
+            <View style={local.screen}>{render(tab)}</View>
+          </Activity>
+        ))}
       </Animated.View>
     </SafeAreaInsetsContext.Provider>
   );
   return (
     <View style={local.screen}>
-      {/* Android blurs only what sits in a blur target; iOS blurs whatever is behind on its own. */}
-      {Platform.OS === "android" ? (
-        <BlurTargetView ref={target} style={local.screen}>
-          {screen}
-        </BlurTargetView>
-      ) : (
-        <View style={local.screen}>{screen}</View>
-      )}
+      <View style={local.screen}>{screen}</View>
       <Animated.View
         pointerEvents="box-none"
         style={[
@@ -108,25 +111,17 @@ export function TabLayout({ current, children }: { current: TabName; children: R
           },
         ]}
       >
-        <TabBar current={current} glass={glass} blurTarget={target} />
+        <TabBar current={current} glass={glass} />
       </Animated.View>
     </View>
   );
 }
 
-function TabBar({
-  current,
-  glass = false,
-  blurTarget,
-}: {
-  current: TabName;
-  glass?: boolean;
-  blurTarget?: RefObject<ComponentRef<typeof View> | null>;
-}) {
+function TabBar({ current, glass = false }: { current: TabName; glass?: boolean }) {
   const navigation = useNavigation();
   const palette = usePalette();
   const insets = useSafeAreaInsets();
-  const { projection } = useLinkSnapshot();
+  const projection = useQuietProjection();
   const dark = palette.scheme === "dark";
   // Counts of things waiting on the person, the only reason a tab carries a number.
   const badges: Partial<Record<TabName, number>> = {
@@ -248,18 +243,18 @@ function TabBar({
           <View
             style={[local.float, { borderColor: dark ? "rgba(255, 255, 255, 0.16)" : "rgba(255, 255, 255, 0.85)" }]}
           >
-            <BlurView
-              intensity={dark ? 60 : 80}
-              tint={dark ? "dark" : "light"}
-              blurMethod="dimezisBlurViewSdk31Plus"
-              {...(blurTarget ? { blurTarget } : {})}
-              style={StyleSheet.absoluteFill}
-            />
-            {/* A thin wash keeps the labels readable over busy content without hiding what is under the glass. */}
+            {Platform.OS === "ios" ? (
+              <BlurView intensity={dark ? 60 : 80} tint={dark ? "dark" : "light"} style={StyleSheet.absoluteFill} />
+            ) : null}
+            {/* Over the blur a thin wash keeps the labels readable. Alone, it hides what passes under. */}
             <View
               style={[
                 StyleSheet.absoluteFill,
-                { backgroundColor: dark ? "rgba(20, 20, 24, 0.32)" : "rgba(255, 255, 255, 0.28)" },
+                {
+                  backgroundColor: dark
+                    ? `rgba(30, 30, 35, ${Platform.OS === "ios" ? 0.32 : 1})`
+                    : `rgba(255, 255, 255, ${Platform.OS === "ios" ? 0.28 : 1})`,
+                },
               ]}
             />
             {/* The bright rim along the top that reads as the edge of a pane of glass. */}
