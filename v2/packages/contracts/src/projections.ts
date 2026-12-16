@@ -169,6 +169,22 @@ export const MAX_MESSAGES_PER_THREAD = 1_000;
 /** Older messages are stored on disk and read back this many at a time at most, see `thread.history`. */
 export const MAX_HISTORY_PAGE = 1_000;
 export const MAX_ACTIVITIES_PER_THREAD = 2_000;
+
+/** Follow replacements within one session, never a separate chat copied from it. */
+export function conversationHeadThread(threads: readonly ThreadProjection[], threadId: string) {
+  let current = threads.find((thread) => thread.threadId === threadId);
+  const seen = new Set<string>();
+  while (current?.sessionId && !seen.has(current.threadId)) {
+    seen.add(current.threadId);
+    const prior = current;
+    const next = threads.findLast(
+      (thread) => thread.continues === prior.threadId && thread.sessionId === prior.sessionId,
+    );
+    if (!next) break;
+    current = next;
+  }
+  return current;
+}
 export const MAX_CHECKPOINTS_PER_THREAD = 200;
 export const MAX_USAGE_PER_THREAD = 1_000;
 export const MAX_TURNS_PER_THREAD = 1_000;
@@ -392,11 +408,14 @@ export function finishTurnActivities(
     if (
       activity.threadId !== change.threadId ||
       activity.status !== "running" ||
+      (activity.subAgent && change.status === "idle") ||
       (named && activity.turnId !== named)
     ) {
       return activity;
     }
     changed = true;
+    if (activity.subAgent && change.status === "stopped")
+      return { ...activity, status: "failed" as const, detail: "Stopped", completedAt: at };
     return { ...activity, status: closedStatus, completedAt: activity.completedAt ?? at };
   });
   return changed ? next : (activities as ThreadActivityProjection[]);

@@ -1,4 +1,10 @@
-import type { ProviderDiscovery, ThreadActivityProjection, WorktreeProjection } from "@zli-v2/contracts";
+import type {
+  ProviderDiscovery,
+  ThreadActivityProjection,
+  ThreadProjection,
+  ThreadTurnProjection,
+  WorktreeProjection,
+} from "@zli-v2/contracts";
 import { useEffect, useMemo, useState } from "react";
 
 import { providerDisplayName } from "../agent/providers.js";
@@ -9,9 +15,24 @@ import { liveStepLabel } from "./liveStatus.js";
 import { type RoomHelper, runningStep } from "./room.js";
 import { elapsedLabel } from "./WorkLog.js";
 
-export type SubAgentStatus = "waiting" | "working" | "starting" | "done" | "failed";
+export type SubAgentStatus = "waiting" | "working" | "starting" | "done" | "failed" | "limited" | "stopped" | "login";
+
+export function needsLogin(thread: ThreadProjection | undefined) {
+  return (
+    thread?.status === "failed" &&
+    /\b(?:not logged in|sign in required|authentication required|please (?:sign|log) in|login required)\b/iu.test(
+      thread.errorMessage ?? "",
+    )
+  );
+}
 
 export type SubAgentItem = {
+  originPromptId?: string | undefined;
+  turnId?: string | undefined;
+  taskId?: string;
+  attempts?: ThreadProjection[];
+  elapsedMs?: number;
+  runningSince?: number | undefined;
   parentId?: string | undefined;
   parents?: string[];
   id: string;
@@ -23,15 +44,19 @@ export type SubAgentItem = {
   accountLabel?: string | undefined;
   status: SubAgentStatus;
   detail: string;
+  native?: boolean;
+  prompt?: string | undefined;
+  report?: string | undefined;
   terminal?: boolean | undefined;
   startedAt: number;
   finishedAt?: number | undefined;
   branch?: string | undefined;
 };
 
-type Filter = "all" | "active" | "done";
-
 const STATUS_RANK: Record<SubAgentStatus, number> = {
+  login: 0,
+  limited: 0,
+  stopped: 4,
   waiting: 0,
   working: 1,
   starting: 2,
@@ -39,7 +64,8 @@ const STATUS_RANK: Record<SubAgentStatus, number> = {
   done: 4,
 };
 
-const isActive = (status: SubAgentStatus) => status === "waiting" || status === "working" || status === "starting";
+export const isActive = (status: SubAgentStatus) =>
+  status === "waiting" || status === "working" || status === "starting";
 
 function parseTime(iso: string | undefined): number | undefined {
   if (!iso) return undefined;
@@ -81,6 +107,7 @@ function doneSummary(activities: readonly ThreadActivityProjection[]): string {
 }
 
 function normalizeThreadStatus(status: string): SubAgentStatus {
+  if (status === "stopped") return "stopped";
   if (status === "waiting") return "waiting";
   if (status === "working") return "working";
   if (status === "starting") return "starting";
@@ -96,6 +123,9 @@ function normalizeTerminalStatus(status: string): SubAgentStatus {
 }
 
 export function buildSubAgents(input: {
+  turns?: readonly ThreadTurnProjection[];
+  nativeActivities?: readonly ThreadActivityProjection[];
+  threads?: readonly ThreadProjection[];
   helpers: readonly RoomHelper[];
   activities: readonly ThreadActivityProjection[];
   providers: readonly ProviderDiscovery[] | undefined;
@@ -110,80 +140,180 @@ export function buildSubAgents(input: {
     if (worktreeId === hostWorktreeId) return undefined;
     return worktrees.find((entry) => entry.worktreeId === worktreeId)?.branch;
   };
-  const items: SubAgentItem[] = helpers.map((helper) => {
-    if (helper.kind === "chat") {
-      const { thread } = helper;
-      const status = normalizeThreadStatus(thread.status);
-      const ownActivities = activities.filter((entry) => entry.threadId === thread.threadId);
-      const step = status === "working" ? runningStep(ownActivities) : undefined;
-      const agent = providerDisplayName(thread.provider, providers);
-      const name = thread.name ?? agent;
-      const created = parseTime(thread.createdAt);
-      let startedAt = created ?? seenAt.get(thread.threadId);
+  const attempts = new Map<string, ThreadProjection[]>();
+  const latest = new Map<string, string>();
+  for (const helper of helpers) {
+    if (helper.kind !== "chat") continue;
+    const chain = [helper.thread];
+    const seen = new Set([helper.id]);
+    let earlier = helper.thread.continues;
+    while (earlier && !seen.has(earlier)) {
+      const previous = input.threads?.find((entry) => entry.threadId === earlier);
+      if (!previous || previous.sessionId !== helper.thread.sessionId) break;
+      seen.add(previous.threadId);
+      chain.unshift(previous);
+      earlier = previous.continues;
+    }
+    attempts.set(helper.id, chain);
+    for (const previous of chain.slice(0, -1)) {
+      const current = latest.get(previous.threadId);
+      if (!current || chain.some((entry) => entry.threadId === current)) latest.set(previous.threadId, helper.id);
+    }
+  }
+  const items: SubAgentItem[] = helpers
+    .filter((helper) => !latest.has(helper.id))
+    .map((helper) => {
+      if (helper.kind === "chat") {
+        const { thread } = helper;
+        const chain = attempts.get(helper.id) ?? [thread];
+        const first = chain[0] ?? thread;
+        const status = thread.usageLimit
+          ? "limited"
+          : needsLogin(thread)
+            ? "login"
+            : normalizeThreadStatus(thread.status);
+        const ownActivities = activities.filter((entry) => entry.threadId === thread.threadId);
+        const step = status === "working" ? runningStep(ownActivities) : undefined;
+        const agent = providerDisplayName(thread.provider, providers);
+        const name = first.name ?? thread.name ?? first.chatTitle ?? thread.chatTitle ?? agent;
+        const created = parseTime(first.createdAt);
+        let startedAt = created ?? seenAt.get(thread.threadId);
+        if (startedAt === undefined) {
+          startedAt = now;
+          seenAt.set(thread.threadId, startedAt);
+        }
+        const ticking = status === "working" || status === "starting";
+        const finishedAt = ticking ? undefined : (parseTime(thread.updatedAt) ?? startedAt);
+        let detail: string;
+        if (status === "limited") detail = "Limit reached";
+        else if (status === "login") detail = "Sign in required";
+        else if (status === "stopped") detail = "Stopped";
+        else if (status === "waiting") detail = "Needs your input";
+        else if (status === "starting") detail = "Starting";
+        else if (status === "failed") detail = firstLine(thread.errorMessage) ?? "Failed";
+        else if (status === "working") detail = step ? liveStepLabel(step) : "Thinking";
+        else detail = doneSummary(ownActivities);
+        const turns = input.turns?.filter((turn) => chain.some((entry) => entry.threadId === turn.threadId)) ?? [];
+        const runningSince = turns.findLast(
+          (turn) => !turn.completedAt && turn.threadId === thread.threadId,
+        )?.startedAt;
+        const elapsedMs = turns.reduce(
+          (total, turn) =>
+            total + (turn.completedAt ? Math.max(0, Date.parse(turn.completedAt) - Date.parse(turn.startedAt)) : 0),
+          0,
+        );
+        return {
+          id: thread.threadId,
+          taskId: first.threadId,
+          attempts: chain,
+          originPromptId: first.originPromptId ?? thread.originPromptId,
+          ...(turns.length ? { elapsedMs, runningSince: ticking ? parseTime(runningSince) : undefined } : {}),
+          parentId: first.startedBy ?? thread.startedBy,
+          name,
+          agent,
+          provider: thread.provider,
+          model: thread.model,
+          accountId: thread.accountId,
+          accountLabel: thread.accountId ? accountLabels?.get(thread.accountId) : undefined,
+          status,
+          detail,
+          startedAt,
+          finishedAt,
+          branch: branchOf(thread.worktreeId),
+        };
+      }
+      const { terminal } = helper;
+      const provider = terminal.agent?.provider ?? "";
+      const agent = provider ? providerDisplayName(provider, providers) : "Terminal";
+      const name = terminal.name ?? agent;
+      const status = normalizeTerminalStatus(terminal.status);
+      let startedAt = parseTime(terminal.createdAt) ?? seenAt.get(terminal.terminalId);
       if (startedAt === undefined) {
         startedAt = now;
-        seenAt.set(thread.threadId, startedAt);
+        seenAt.set(terminal.terminalId, startedAt);
       }
-      const finishedAt = isActive(status) ? undefined : (parseTime(thread.updatedAt) ?? startedAt);
-      let detail: string;
-      if (status === "waiting") detail = "Needs your input";
-      else if (status === "starting") detail = "Starting";
-      else if (status === "failed") detail = firstLine(thread.errorMessage) ?? "Failed";
-      else if (status === "working") detail = step ? liveStepLabel(step) : "Thinking";
-      else detail = doneSummary(ownActivities);
+      const finishedAt = isActive(status) ? undefined : (parseTime(terminal.updatedAt) ?? startedAt);
+      const detail =
+        status === "starting"
+          ? "Starting terminal"
+          : status === "working"
+            ? "Working in terminal"
+            : status === "failed"
+              ? "Terminal failed"
+              : "Finished";
+      const accountId = terminal.agent?.accountId;
       return {
-        id: thread.threadId,
-        parentId: thread.startedBy,
+        id: terminal.terminalId,
+        originPromptId: terminal.originPromptId,
+        parentId: terminal.startedBy,
         name,
         agent,
-        provider: thread.provider,
-        model: thread.model,
-        accountId: thread.accountId,
-        accountLabel: thread.accountId ? accountLabels?.get(thread.accountId) : undefined,
+        provider,
+        model: terminal.agent?.model,
+        accountId,
+        accountLabel: accountId ? accountLabels?.get(accountId) : undefined,
         status,
         detail,
+        terminal: true,
         startedAt,
         finishedAt,
-        branch: branchOf(thread.worktreeId),
+        branch: branchOf(terminal.worktreeId),
       };
+    });
+  for (const activity of input.nativeActivities ?? []) {
+    if (!activity.subAgent) continue;
+    const startedAt = parseTime(activity.startedAt) ?? seenAt.get(activity.activityId) ?? now;
+    if (!activity.startedAt) seenAt.set(activity.activityId, startedAt);
+    const owner = input.threads?.find((entry) => entry.threadId === activity.threadId);
+    if (!owner) continue;
+    const provider = owner.provider;
+    const stopped = activity.status === "running" && (owner.status === "stopped" || owner.status === "failed");
+    const running = activity.status === "running" && !stopped;
+    const failed = stopped || activity.status === "failed";
+    const recovery = items.find(
+      (item) =>
+        item.attempts?.[0]?.nativeTaskId === activity.activityId && item.attempts[0].startedBy === owner.threadId,
+    );
+    if (recovery) {
+      recovery.taskId = activity.activityId;
+      recovery.name = activity.subAgent;
+      recovery.originPromptId = activity.originPromptId;
+      recovery.turnId = activity.turnId;
+      const duration = Math.max(0, (parseTime(activity.completedAt) ?? startedAt) - startedAt);
+      if (recovery.elapsedMs === undefined) {
+        recovery.elapsedMs = Math.max(0, (recovery.finishedAt ?? recovery.startedAt) - recovery.startedAt);
+        if (!recovery.finishedAt) recovery.runningSince = recovery.startedAt;
+      }
+      recovery.elapsedMs += duration;
+      recovery.startedAt = startedAt;
+      continue;
     }
-    const { terminal } = helper;
-    const provider = terminal.agent?.provider ?? "";
-    const agent = provider ? providerDisplayName(provider, providers) : "Terminal";
-    const name = terminal.name ?? agent;
-    const status = normalizeTerminalStatus(terminal.status);
-    let startedAt = parseTime(terminal.createdAt) ?? seenAt.get(terminal.terminalId);
-    if (startedAt === undefined) {
-      startedAt = now;
-      seenAt.set(terminal.terminalId, startedAt);
-    }
-    const finishedAt = isActive(status) ? undefined : (parseTime(terminal.updatedAt) ?? startedAt);
-    const detail =
-      status === "starting"
-        ? "Starting terminal"
-        : status === "working"
-          ? "Working in terminal"
-          : status === "failed"
-            ? "Terminal failed"
-            : "Finished";
-    const accountId = terminal.agent?.accountId;
-    return {
-      id: terminal.terminalId,
-      parentId: terminal.startedBy,
-      name,
-      agent,
+    items.push({
+      id: activity.activityId,
+      originPromptId: activity.originPromptId,
+      turnId: activity.turnId,
+      accountId: owner.accountId,
+      model: owner.model,
+      accountLabel: owner.accountId ? accountLabels?.get(owner.accountId) : undefined,
+      parentId: activity.threadId,
+      native: true,
+      prompt: activity.input?.find((field) => field.key === "prompt")?.value,
+      name: activity.subAgent,
+      agent: providerDisplayName(provider, providers),
       provider,
-      model: terminal.agent?.model,
-      accountId,
-      accountLabel: accountId ? accountLabels?.get(accountId) : undefined,
-      status,
-      detail,
-      terminal: true,
       startedAt,
-      finishedAt,
-      branch: branchOf(terminal.worktreeId),
-    };
-  });
+      finishedAt: running ? undefined : (parseTime(activity.completedAt ?? owner.updatedAt) ?? startedAt),
+      status: running ? "working" : stopped || activity.detail === "Stopped" ? "stopped" : failed ? "failed" : "done",
+      detail: running
+        ? (firstLine(activity.detail) ?? "Working")
+        : stopped || activity.detail === "Stopped"
+          ? "Stopped"
+          : failed
+            ? "Failed"
+            : "Done",
+      report: activity.status === "running" ? undefined : activity.detail,
+    });
+  }
   items.sort((left, right) => {
     const rank = STATUS_RANK[left.status] - STATUS_RANK[right.status];
     if (rank !== 0) return rank;
@@ -192,6 +322,7 @@ export function buildSubAgents(input: {
   const ids = new Set(items.map((item) => item.id));
   const children = new Map<string, SubAgentItem[]>();
   for (const item of items) {
+    if (item.parentId) item.parentId = latest.get(item.parentId) ?? item.parentId;
     const parent = item.parentId && ids.has(item.parentId) ? item.parentId : "";
     const siblings = children.get(parent) ?? [];
     siblings.push(item);
@@ -214,9 +345,9 @@ export function summarizeSubAgents(items: readonly SubAgentItem[]) {
   let done = 0;
   let failed = 0;
   for (const item of items) {
-    if (item.status === "waiting") waiting += 1;
+    if (item.status === "waiting" || item.status === "limited" || item.status === "login") waiting += 1;
     else if (item.status === "working" || item.status === "starting") working += 1;
-    else if (item.status === "failed") failed += 1;
+    else if (item.status === "failed" || item.status === "stopped") failed += 1;
     else done += 1;
   }
   const active = waiting + working;
@@ -249,58 +380,97 @@ function useLiveClock(active: boolean): number {
 
 function StatusMark({ status }: { status: SubAgentStatus }) {
   if (status === "done") return <Icon name="check" size={12} className="sub-agent-mark is-done" />;
-  if (status === "failed") return <Icon name="x" size={12} className="sub-agent-mark is-failed" />;
-  if (status === "waiting") return <span className="sub-agent-dot is-waiting" aria-hidden="true" />;
+  if (status === "failed" || status === "stopped")
+    return <Icon name="x" size={12} className="sub-agent-mark is-failed" />;
+  if (status === "waiting" || status === "limited" || status === "login")
+    return <span className="sub-agent-dot is-waiting" aria-hidden="true" />;
   return <span className="sub-agent-dot is-working" aria-hidden="true" />;
 }
 
+const chatStatus: Record<SubAgentStatus, string> = {
+  login: "Sign in required",
+  limited: "Limit reached",
+  stopped: "Stopped",
+  starting: "Working",
+  working: "Working",
+  done: "Done",
+  waiting: "Needs input",
+  failed: "Failed",
+};
+
 function SubAgentRow({
   item,
+  history,
   now,
   onOpen,
   onStop,
-  compact = false,
 }: {
   item: SubAgentItem;
+  history: boolean;
   now: number;
   onOpen?: ((id: string) => void) | undefined;
   onStop?: ((item: SubAgentItem) => void) | undefined;
-  compact?: boolean;
 }) {
-  const elapsed = Math.max(0, (item.finishedAt ?? now) - item.startedAt);
+  const elapsed =
+    item.elapsedMs === undefined
+      ? Math.max(0, (item.finishedAt ?? now) - item.startedAt)
+      : item.elapsedMs + (item.runningSince === undefined ? 0 : Math.max(0, now - item.runningSince));
   const active = isActive(item.status);
   const metaTitle = [...(item.parents ?? []), item.name, item.agent, item.model, item.accountLabel]
     .filter(Boolean)
     .join(" · ");
   return (
-    <li className={`sub-agent-row is-${item.status}${compact ? " is-compact" : ""}`}>
-      <StatusMark status={item.status} />
-      {item.provider ? (
-        <ProviderMark provider={item.provider} size={13} className="sub-agent-logo" />
-      ) : (
-        <Icon name="terminal" size={12} className="sub-agent-logo" />
-      )}
-      <span className="sub-agent-name" title={metaTitle}>
-        {item.parents?.length ? `${item.parents.at(-1)} / ` : null}
-        {item.name}
-      </span>
-      {item.accountLabel ? <span className="sub-agent-account">{item.accountLabel}</span> : null}
-      {item.branch ? <code className="sub-agent-branch">{item.branch}</code> : null}
-      <span
-        className={`sub-agent-detail${item.status === "working" && item.detail === "Thinking" ? " shimmer-text" : ""}`}
-        title={item.detail}
+    <li className={`sub-agent-row is-${item.status}`}>
+      <button
+        type="button"
+        className="sub-agent-open"
+        disabled={!onOpen}
+        aria-label={`Open ${item.name}`}
+        onClick={() => onOpen?.(item.id)}
       >
-        {item.detail}
-      </span>
-      <span className="sub-agent-time">{elapsedLabel(elapsed)}</span>
-      {onOpen ? (
-        <Button variant="ghost" size="xs" className="sub-agent-open" onClick={() => onOpen(item.id)}>
-          Open
-        </Button>
-      ) : null}
-      {active && onStop ? (
+        {history ? <StatusMark status={item.status} /> : null}
+        {item.provider ? (
+          <ProviderMark provider={item.provider} size={13} className="sub-agent-logo" />
+        ) : (
+          <Icon name="terminal" size={12} className="sub-agent-logo" />
+        )}
+        <span className="sub-agent-name" title={metaTitle}>
+          {history && item.parents?.length ? `${item.parents.at(-1)} / ` : null}
+          {item.name}
+        </span>
+        {history ? (
+          <>
+            {item.attempts && item.attempts.length > 1 ? (
+              <span
+                className="sub-agent-account"
+                title={item.attempts
+                  .map(
+                    (attempt, index) =>
+                      `${index + 1}. ${attempt.provider} · ${attempt.model ?? "Default"} · ${attempt.usageLimit ? "Limit reached" : attempt.status}`,
+                  )
+                  .join("\n")}
+              >
+                {item.attempts.length} attempts
+              </span>
+            ) : null}
+            {item.accountLabel ? <span className="sub-agent-account">{item.accountLabel}</span> : null}
+            {item.branch ? <code className="sub-agent-branch">{item.branch}</code> : null}
+            <span
+              className={`sub-agent-detail${item.status === "working" && item.detail === "Thinking" ? " shimmer-text" : ""}`}
+              title={item.detail}
+            >
+              {item.detail}
+            </span>
+          </>
+        ) : (
+          <span className="sub-agent-detail">{chatStatus[item.status]}</span>
+        )}
+        <span className="sub-agent-time">{elapsedLabel(elapsed)}</span>
+      </button>
+      {active && !item.native && onStop ? (
         <IconButton
           icon="square"
+          {...(history ? {} : { tone: "danger" as const })}
           size="xs"
           iconSize={10}
           className="sub-agent-stop"
@@ -313,215 +483,182 @@ function SubAgentRow({
   );
 }
 
-/**
- * Grouped, collapsible card inside the chat stream for all sub-agents spawned by this chat.
- * Scales cleanly from 1 to 20+ parallel sub-agents with status sorting and a capped scroll area.
- */
+export function NativeTaskView({
+  item,
+  onBack,
+  onRecover,
+}: {
+  item: SubAgentItem;
+  onBack(): void;
+  onRecover?: (() => Promise<string | undefined>) | undefined;
+}) {
+  const [confirm, setConfirm] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string>();
+  return (
+    <section className="chat-log native-task" aria-label={item.name}>
+      <div className="chat-column">
+        <div className="native-task-head">
+          <Button variant="ghost" size="sm" onClick={onBack}>
+            Back to chat
+          </Button>
+          <span>Read only</span>
+        </div>
+        <div className="chat-message chat-message-user">
+          <p>{item.prompt || item.name}</p>
+        </div>
+        <div className="chat-message chat-message-assistant">
+          <div className="chat-message-label">
+            <StatusMark status={item.status} />
+            {item.agent} · {item.detail}
+          </div>
+          {item.report ? <p>{item.report}</p> : null}
+          {onRecover ? (
+            confirm ? (
+              <>
+                <p>
+                  Start a new read-only chat with {item.agent} (
+                  {item.accountLabel ?? (item.accountId ? "same saved account" : "default account")}) on this worktree?
+                  It uses credits to review the available task and output. This does not resume the original process.
+                </p>
+                <Button
+                  size="sm"
+                  disabled={pending}
+                  onClick={async () => {
+                    setPending(true);
+                    const failure = await onRecover();
+                    if (failure) {
+                      setError(failure);
+                      setPending(false);
+                    }
+                  }}
+                >
+                  Start read-only review
+                </Button>
+                <Button variant="ghost" size="sm" disabled={pending} onClick={() => setConfirm(false)}>
+                  Cancel
+                </Button>
+                {error ? <p role="alert">{error}</p> : null}
+              </>
+            ) : (
+              <Button size="sm" onClick={() => setConfirm(true)}>
+                Continue as ZLI agent
+              </Button>
+            )
+          ) : null}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+const PREVIEW_ROWS = 3;
+
 export function SubAgentsCard({
   items,
   onOpen,
   onStop,
+  history = false,
+  onResumeAtReset,
 }: {
   items: readonly SubAgentItem[];
   onOpen?: ((id: string) => void) | undefined;
   onStop?: ((item: SubAgentItem) => void) | undefined;
+  history?: boolean;
+  onResumeAtReset?: ((items: readonly SubAgentItem[]) => void) | undefined;
 }) {
   const stats = useMemo(() => summarizeSubAgents(items), [items]);
-  const [open, setOpen] = useState(true);
-  const [filter, setFilter] = useState<Filter>("all");
-  const now = useLiveClock(stats.active > 0);
+  const active = stats.active > 0;
+  const [open, setOpen] = useState(history || active);
+  const [all, setAll] = useState(false);
+  const [previousActive, setPreviousActive] = useState(active);
+  const now = useLiveClock(stats.working > 0 && open);
+  if (previousActive !== active) {
+    setPreviousActive(active);
+    if (!history) setOpen(active);
+    setAll(false);
+  }
+  if (!items.length) return null;
 
-  if (items.length === 0) return null;
-
-  const showFilters = items.length >= 6 && stats.active > 0 && stats.done + stats.failed > 0;
-  const activeFilter: Filter = showFilters ? filter : "all";
-  const visible =
-    activeFilter === "active"
-      ? items.filter((item) => isActive(item.status))
-      : activeFilter === "done"
-        ? items.filter((item) => !isActive(item.status))
-        : items;
-
-  const headStatus: SubAgentStatus =
-    stats.waiting > 0 ? "waiting" : stats.working > 0 ? "working" : stats.failed > 0 ? "failed" : "done";
-
+  const status = stats.waiting ? "waiting" : stats.working ? "working" : stats.failed ? "failed" : "done";
+  const ordered = [...items].sort((a, b) => STATUS_RANK[a.status] - STATUS_RANK[b.status]);
+  const extra = items.length - PREVIEW_ROWS;
+  const limited = history ? items.filter((item) => item.status === "limited") : [];
+  const resetGroups = new Map<string, SubAgentItem[]>();
+  for (const item of limited) {
+    const attempt = item.attempts?.at(-1);
+    if (!attempt?.providerSessionId || attempt.stopRequested) continue;
+    const limit = attempt.usageLimit;
+    if (!limit?.resetsAt || limit.autoResume || !(Date.parse(limit.resetsAt) > Date.now())) continue;
+    const key = JSON.stringify([item.provider, item.accountId]);
+    resetGroups.set(key, [...(resetGroups.get(key) ?? []), item]);
+  }
   return (
-    <section className={`sub-agents-card is-${headStatus}`} aria-label="Sub-agents">
+    <section
+      className={`sub-agents-card is-${status}${history ? " zli-block is-history" : ""}`}
+      aria-label="Sub-agents"
+    >
       <div className="sub-agents-head">
         <button
           type="button"
           className="sub-agents-toggle"
           aria-expanded={open}
-          onClick={() => setOpen((current) => !current)}
+          onClick={() => {
+            setOpen(!open);
+            setAll(false);
+          }}
         >
-          <StatusMark status={headStatus} />
-          <span className="sub-agents-title">{items.length === 1 ? "Sub-agent" : "Sub-agents"}</span>
-          {stats.summary ? <span className="sub-agents-pill">{stats.summary}</span> : null}
-          <span className="sub-agents-spacer" />
-          {items.length > 1 ? <span className="sub-agents-total">{items.length} total</span> : null}
+          <Icon name="bot" size={14} className="sub-agents-icon" />
+          <span className="sub-agents-title">
+            {items.length} {items.length === 1 ? "sub-agent" : "sub-agents"}
+          </span>
           <Icon name="chevronDown" size={12} className="sub-agents-chevron" />
         </button>
       </div>
       {open ? (
         <>
-          {showFilters ? (
-            <div className="sub-agents-filters" role="tablist" aria-label="Filter sub-agents">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeFilter === "all"}
-                className={`sub-agents-filter${activeFilter === "all" ? " is-on" : ""}`}
-                onClick={() => setFilter("all")}
-              >
-                All {stats.total}
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeFilter === "active"}
-                className={`sub-agents-filter${activeFilter === "active" ? " is-on" : ""}`}
-                onClick={() => setFilter("active")}
-              >
-                Running {stats.active}
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeFilter === "done"}
-                className={`sub-agents-filter${activeFilter === "done" ? " is-on" : ""}`}
-                onClick={() => setFilter("done")}
-              >
-                Done {stats.done + stats.failed}
-              </button>
-            </div>
-          ) : null}
           <ul className="sub-agents-list">
-            {visible.map((item) => (
-              <SubAgentRow key={item.id} item={item} now={now} onOpen={onOpen} onStop={onStop} />
+            {(all ? ordered : ordered.slice(0, PREVIEW_ROWS)).map((item) => (
+              <SubAgentRow
+                key={item.taskId ?? item.id}
+                item={item}
+                history={history}
+                now={now}
+                onOpen={onOpen}
+                onStop={onStop}
+              />
             ))}
           </ul>
-        </>
-      ) : null}
-    </section>
-  );
-}
-
-/**
- * Collapsible live-status tray docked above the composer while sub-agents are working.
- * Starts collapsed to one line so it stays out of the way, and disappears once all finish.
- */
-export function SubAgentsTray({
-  items,
-  onOpen,
-  onStop,
-  onStopAll,
-}: {
-  items: readonly SubAgentItem[];
-  onOpen?: ((id: string) => void) | undefined;
-  onStop?: ((item: SubAgentItem) => void) | undefined;
-  onStopAll?: (() => void) | undefined;
-}) {
-  const stats = useMemo(() => summarizeSubAgents(items), [items]);
-  const [open, setOpen] = useState(false);
-  const [filter, setFilter] = useState<Filter>("all");
-  const now = useLiveClock(stats.active > 0);
-
-  useEffect(() => {
-    if (stats.active === 0) setOpen(false);
-  }, [stats.active]);
-
-  if (stats.active === 0) return null;
-
-  const lead = items.find((item) => isActive(item.status));
-  const heading =
-    stats.waiting > 0 && stats.working === 0
-      ? stats.waiting === 1
-        ? "1 sub-agent needs you"
-        : `${stats.waiting} sub-agents need you`
-      : stats.total === 1
-        ? "1 sub-agent working"
-        : stats.active === stats.total
-          ? `${stats.active} sub-agents working`
-          : `${stats.active} of ${stats.total} sub-agents working`;
-
-  const showFilters = stats.total >= 4 && stats.done + stats.failed > 0;
-  const activeFilter: Filter = showFilters ? filter : "all";
-  const visible =
-    activeFilter === "active"
-      ? items.filter((item) => isActive(item.status))
-      : activeFilter === "done"
-        ? items.filter((item) => !isActive(item.status))
-        : items;
-
-  return (
-    <section className="sub-agents-tray" aria-label="Active sub-agents">
-      <div className="tray-head sub-agents-tray-head">
-        <button
-          type="button"
-          className="plan-card-toggle sub-agents-tray-toggle"
-          aria-expanded={open}
-          onClick={() => setOpen((current) => !current)}
-        >
-          {stats.waiting > 0 ? (
-            <span className="sub-agent-dot is-waiting" aria-hidden="true" />
-          ) : (
-            <span className="sub-agents-ring" aria-hidden="true" />
-          )}
-          <span className="tray-title">{heading}</span>
-          {!open && lead ? (
-            <span className="tray-meta">
-              {lead.name}: {lead.detail}
-            </span>
-          ) : (
-            <span className="tray-meta" />
-          )}
-          <Icon name="chevronDown" size={12} className="plan-card-chevron" />
-        </button>
-        {onStopAll ? (
-          <Button variant="ghost" size="xs" className="sub-agents-stop-all" onClick={onStopAll}>
-            {stats.active === 1 ? "Stop" : "Stop all"}
-          </Button>
-        ) : null}
-      </div>
-      {open ? (
-        <div className="sub-agents-tray-body">
-          {showFilters ? (
-            <div className="sub-agents-filters" role="tablist" aria-label="Filter active sub-agents">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeFilter === "all"}
-                className={`sub-agents-filter${activeFilter === "all" ? " is-on" : ""}`}
-                onClick={() => setFilter("all")}
-              >
-                All {stats.total}
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeFilter === "active"}
-                className={`sub-agents-filter${activeFilter === "active" ? " is-on" : ""}`}
-                onClick={() => setFilter("active")}
-              >
-                Running {stats.active}
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeFilter === "done"}
-                className={`sub-agents-filter${activeFilter === "done" ? " is-on" : ""}`}
-                onClick={() => setFilter("done")}
-              >
-                Done {stats.done + stats.failed}
-              </button>
-            </div>
+          {limited.some((blocked) =>
+            items.some(
+              (item) =>
+                isActive(item.status) && item.provider === blocked.provider && item.accountId === blocked.accountId,
+            ),
+          ) ? (
+            <span className="sub-agent-detail">Another agent on this account hit a limit. Running work continues.</span>
           ) : null}
-          <ul className="sub-agents-list is-tray">
-            {visible.map((item) => (
-              <SubAgentRow key={item.id} item={item} now={now} onOpen={onOpen} onStop={onStop} compact />
-            ))}
-          </ul>
-        </div>
+          {onResumeAtReset
+            ? [...resetGroups].map(([key, group]) => {
+                const first = group[0];
+                return first && group.length > 1 && (!first.accountId || first.accountLabel) ? (
+                  <Button key={key} variant="ghost" size="xs" onClick={() => onResumeAtReset(group)}>
+                    Resume {group.length} at reset · {first.agent} ({first.accountLabel ?? "default"})
+                  </Button>
+                ) : null;
+              })
+            : null}
+          {extra > 0 ? (
+            <Button
+              variant="ghost"
+              size="xs"
+              className="sub-agents-more"
+              aria-expanded={all}
+              onClick={() => setAll(!all)}
+            >
+              {all ? "Show less" : `Show ${extra} more`}
+            </Button>
+          ) : null}
+        </>
       ) : null}
     </section>
   );

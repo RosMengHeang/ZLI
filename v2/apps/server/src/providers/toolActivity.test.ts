@@ -13,6 +13,13 @@ import {
 } from "./toolActivity.js";
 
 describe("tool input", () => {
+  it("marks native delegation without turning ordinary tool calls into agents", () => {
+    const task = { callId: "t", input: { description: "Review" }, status: "running" as const };
+    expect(toolActivity({ ...task, name: "Task" }).subAgent).toBe("Review");
+    expect(toolActivity({ ...task, name: "Agent" }).subAgent).toBe("Review");
+    expect(toolActivity({ ...task, name: "TaskOutput" }).subAgent).toBeUndefined();
+  });
+
   it("lists an MCP call's arguments as text, with JSON for anything that is not a string", () => {
     const activity = toolActivity({
       callId: "m1",

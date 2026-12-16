@@ -218,6 +218,9 @@ describe("ChatView", () => {
         .find((option) => option.dataset.label === "Opus")
         ?.click(),
     );
+    expect(onSwitchAgent).not.toHaveBeenCalled();
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("credits");
+    await act(async () => button(document.body, "Switch agent")?.click());
     expect(onSwitchAgent).toHaveBeenCalledWith("claude-code", "opus", undefined);
 
     const switchWhileBusy = vi.fn(async () => undefined);
@@ -691,7 +694,17 @@ describe("ChatView", () => {
     } as ThreadProjection;
     const { container, dispatched } = await render(
       projectionWith({
-        threads: [takeover, { ...thread, status: "stopped", activeTurnId: undefined }],
+        threads: [
+          takeover,
+          { ...thread, status: "stopped", activeTurnId: undefined },
+          {
+            ...thread,
+            threadId: "00000000-0000-4000-8000-000000000403",
+            name: "Check cache",
+            startedBy: threadId,
+            status: "working",
+          } as ThreadProjection,
+        ],
         providers: [
           { provider: "droid", displayName: "Droid", status: "found", path: "droid" },
           {
@@ -729,6 +742,8 @@ describe("ChatView", () => {
     expect(sent.context).toContain("You are taking over this chat from Droid");
     expect(sent.context).toContain("## User\n\nWhy is the home page stale?");
     expect(sent.context).toContain("## Droid\n\nIts cached copy is a day old.");
+    expect(sent.context).toContain("Do not recreate them");
+    expect(sent.context).toContain("Check cache (00000000-0000-4000-8000-000000000403): working");
   });
 
   it("hands the new agent a brief with the commit git reports, and its claims kept apart from what ZLI saw", async () => {

@@ -202,6 +202,7 @@ export const AgentTile = memo(function AgentTile({
   const { bridge, dispatch } = useRuntime();
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const [subAgentHost, setSubAgentHost] = useState<HTMLDivElement | null>(null);
   const [cardHost, setCardHost] = useState<HTMLDivElement | null>(null);
   // The computer column sits beside the chat and shows unless the person closed it, the right panel open or not.
   // A tile too narrow for both opens it over the chat instead, only when asked, so a busy board is not covered.
@@ -504,6 +505,7 @@ export const AgentTile = memo(function AgentTile({
                   ? {
                       open: envCardOpen,
                       host: cardHost,
+                      subAgentRef: setSubAgentHost,
                       overlay: narrowTile,
                       onOpenChange: setEnvCardOpen,
                       session,
@@ -705,6 +707,8 @@ export const AgentTile = memo(function AgentTile({
                 onDiscardGuest={onDiscardGuest}
                 onRemoveGuest={onRemoveGuest}
                 onOpenAgent={onOpenAgent}
+                subAgentHost={subAgentHost}
+                onSubAgentSelect={() => setOverlayOpen(false)}
                 onBranch={onBranch}
                 onNewChatWithPrompt={onNewChatWithPrompt}
                 onAskAside={onAskAside}

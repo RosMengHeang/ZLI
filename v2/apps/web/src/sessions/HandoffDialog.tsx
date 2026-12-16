@@ -14,7 +14,7 @@ import { Switch } from "../ui/Switch.js";
 import { type HandoffMessage, handoffMessage } from "./handoff.js";
 import { viewHint, viewOptions } from "./NewAgentDialog.js";
 import { readProjectBranch } from "./projectBranch.js";
-import { type AgentSession, type SessionMode, sessionStopCommands, sessionTitle } from "./sessions.js";
+import { type AgentSession, type SessionMode, sessionStarter, sessionStopCommands, sessionTitle } from "./sessions.js";
 
 export type HandoffRequest = {
   provider: ListedProviderKind;
@@ -83,6 +83,11 @@ export function HandoffDialog({
       live = false;
     };
   }, [dispatch, worktree.projectId, worktree.worktreeId]);
+  // A sub-agent handed to another agent stays its parent's sub-agent, so the new one knows who to report to.
+  const starter = useMemo(
+    () => sessionStarter(session, { threads: projection.threads, terminals: projection.terminals }),
+    [session, projection.threads, projection.terminals],
+  );
   const message = useMemo(
     () =>
       handoffMessage({
@@ -93,8 +98,28 @@ export function HandoffDialog({
         activities,
         note,
         git,
+        ...(starter
+          ? {
+              subAgent: {
+                parentId: starter.id,
+                ...(starter.name ? { parentName: starter.name } : {}),
+                selfName: session.thread?.name ?? fromName,
+              },
+            }
+          : {}),
       }),
-    [session, projection.messages, projection.providers, fromName, worktree.branch, messages, activities, note, git],
+    [
+      session,
+      projection.messages,
+      projection.providers,
+      fromName,
+      worktree.branch,
+      messages,
+      activities,
+      note,
+      git,
+      starter,
+    ],
   );
   const toName = provider ? providerDisplayName(provider, projection.providers) : "another agent";
 

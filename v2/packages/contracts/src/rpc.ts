@@ -182,6 +182,7 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
     accountId: AccountId.optional(),
     /** The thread of the same chat this one carries on, when the chat moves to another agent or model. */
     continues: ThreadId.optional(),
+    nativeTaskId: z.string().min(1).max(200).optional(),
     /** The chat this agent joins at the person's request. It must be a chat in the same project. */
     joins: ThreadId.optional(),
     /** Starts from a copy of this chat's conversation. It must be a chat on the same worktree. */

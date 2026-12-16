@@ -1033,6 +1033,27 @@ describe("agents in other projects", () => {
 });
 
 describe("sub-agents", () => {
+  it("routes a report by the previous parent id and leaves a limited parent paused", async () => {
+    const h = harness();
+    h.update({
+      ...h.state(),
+      threads: h
+        .state()
+        .threads.map((t) =>
+          t.threadId === ME
+            ? { ...t, startedBy: STOPPED }
+            : t.threadId === PEER
+              ? { ...t, continues: STOPPED, sessionId: "same", status: "failed", usageLimit: {} }
+              : t.threadId === STOPPED
+                ? { ...t, sessionId: "same" }
+                : t,
+        ),
+    } as RuntimeProjection);
+    await expect(
+      h.dispatch("agentsend", { cwd: "/work/app", agent: STOPPED, text: "Review finished" }),
+    ).resolves.toMatchObject({ delivered: false, saved: true });
+    expect(h.sent.at(-1)).toMatchObject({ type: "thread.queue", threadId: PEER, fromThreadId: ME });
+  });
   const starting = () => {
     const h = harness({
       onCommand: (command, current) => {

@@ -189,6 +189,31 @@ const execArgs = [
 ];
 
 describe("DroidClient", () => {
+  it.each([false, true])("keeps a late Task result on its parent turn (next turn: %s)", async (overlap) => {
+    const { client, children, events } = await harness();
+    const turn = await client.sendTurn({ text: "Delegate" });
+    const droid = child(children);
+    droid.notify({
+      type: "tool_call",
+      toolUse: { type: "tool_use", id: "task", name: "Task", input: { description: "Review" } },
+    });
+    completeTurn(droid, turn.providerTurnId);
+    if (overlap) await client.sendTurn({ text: "Continue" });
+    droid.notify({
+      type: "tool_progress_update",
+      toolUseId: "task",
+      toolName: "Task",
+      update: { type: "tool_call", toolName: "Read" },
+    });
+    droid.notify({ type: "tool_result", toolUseId: "task", content: "Report" });
+    droid.notify({ type: "tool_result", toolUseId: "task", content: "Duplicate" });
+    expect(events.filter((event) => event.type === "tool.updated")).toMatchObject([
+      { providerTurnId: turn.providerTurnId, tool: { name: "Task", status: "running" } },
+      { providerTurnId: turn.providerTurnId, tool: { name: "Task", status: "running", output: "Read" } },
+      { providerTurnId: turn.providerTurnId, tool: { name: "Task", status: "completed", output: "Report" } },
+    ]);
+    await client.close();
+  });
   it("starts one JSON-RPC process on the first turn and streams turns through one session", async () => {
     const { client, children, calls, events } = await harness();
     expect(calls).toHaveLength(0);
