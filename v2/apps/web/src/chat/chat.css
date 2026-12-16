@@ -948,7 +948,7 @@ button.thought-row:hover .thought-label { color: var(--zli-muted); }
 @media (prefers-reduced-motion: reduce) { .cite-card { animation: none; } .thought-chevron, .sources-chevron, .site-icon, .source-chip, .md-cite { transition: none; } }
 
 /* The new chat's quiet way in from an issue, under "What should we work on?". */
-.chat-start-issue { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border: 0; border-radius: var(--zli-radius-pill); background: transparent; color: var(--zli-dim); cursor: default; font: inherit; font-size: var(--zli-text-sm); transition: color var(--zli-duration-fast) var(--zli-ease), background-color var(--zli-duration-fast) var(--zli-ease); }
+.chat-start-issue { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border: 0; border-radius: var(--zli-radius-pill); background: transparent; color: var(--zli-muted); cursor: default; font: inherit; font-size: var(--zli-text-sm); transition: color var(--zli-duration-fast) var(--zli-ease), background-color var(--zli-duration-fast) var(--zli-ease); }
 .chat-start-issue:hover { background: var(--zli-hover); color: var(--zli-text); }
 .chat-start-issue:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: 1px; }
 
