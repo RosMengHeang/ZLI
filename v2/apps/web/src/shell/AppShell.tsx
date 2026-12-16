@@ -109,6 +109,7 @@ import {
   sessionAgentName,
   sessionParents,
   sessionRenameCommand,
+  sessionStartedBy,
   sessionStopCommands,
   sessionTitle,
 } from "../sessions/sessions.js";
@@ -1091,6 +1092,8 @@ function WorkspaceApp() {
               ...(launch.model ? { model: launch.model } : {}),
               ...(launch.accountId ? { accountId: launch.accountId } : {}),
               ...(launch.name ? { name: launch.name } : {}),
+              ...(launch.continues ? { continues: launch.continues } : {}),
+              ...(launch.startedBy ? { startedBy: launch.startedBy } : {}),
               sessionId: launch.sessionId,
               worktreeId: worktree.worktreeId,
               cwd: worktree.path,
@@ -1794,7 +1797,18 @@ function WorkspaceApp() {
   const submitHandoff = async (from: AgentSession, request: HandoffRequest): Promise<string | undefined> => {
     const worktree = findWorktree(from.worktreeId);
     if (worktree?.status !== "ready") return "The worktree for this agent is gone.";
-    if (request.stopCurrent) await stopSession(from);
+    const thread = from.thread;
+    const continues = request.stopCurrent && request.mode === "chat" ? thread?.threadId : undefined;
+    const startedBy = sessionStartedBy(from);
+    const name = thread?.name;
+    if (request.stopCurrent) {
+      await stopSession(from);
+      // The stopped agent lets go of its name first, so the one that carries the work on can keep it:
+      // its parent and the person still reach it by that name.
+      if (thread && name !== undefined && thread.status !== "stopped") {
+        await send({ type: "thread.rename", threadId: thread.threadId, name: null });
+      }
+    }
     // The same agent keeps the same login; another agent gets its own default.
     const accountId = launchAccountId(
       accounts,
@@ -1807,8 +1821,11 @@ function WorkspaceApp() {
       worktreeId: worktree.worktreeId,
       provider: request.provider,
       mode: request.mode,
-      permissionMode: from.thread?.permissionMode ?? "full-access",
+      permissionMode: from.thread?.permissionMode ?? from.terminal?.agent?.permissionMode ?? "supervised",
       ...(accountId ? { accountId } : {}),
+      ...(request.stopCurrent && name !== undefined ? { name } : {}),
+      ...(continues ? { continues } : {}),
+      ...(startedBy ? { startedBy } : {}),
       prompt: request.message.text,
       promptFile: request.message.transcript,
       createdAt: new Date().toISOString(),
@@ -2164,6 +2181,10 @@ function WorkspaceApp() {
     const model = session.thread?.model ?? session.terminal?.agent?.model;
     const accountId = sessionAccountId(session);
     const provider = session.provider;
+    // Restarting a session that ended carries its conversation and its parent link on, so a sub-agent
+    // that comes back still reports to the agent that started it.
+    const continues = session.threads?.at(-1)?.threadId;
+    const startedBy = sessionStartedBy(session);
     const started = ensureTrusted(worktree.projectId).then((trusted) =>
       trusted
         ? startSessionAgent(dispatch, projection, {
@@ -2172,6 +2193,8 @@ function WorkspaceApp() {
             permissionMode: session.thread?.permissionMode ?? session.terminal?.agent?.permissionMode ?? "full-access",
             ...(model ? { model } : {}),
             ...(accountId ? { accountId } : {}),
+            ...(continues ? { continues } : {}),
+            ...(startedBy ? { startedBy } : {}),
             sessionId: session.sessionId,
             worktreeId: worktree.worktreeId,
             cwd: worktree.path,
@@ -2265,7 +2288,22 @@ function WorkspaceApp() {
     if (worktree.status !== "ready") return "The worktree is not ready yet.";
     if (!isSelectableProvider(provider)) return "This agent is not supported.";
     const thread = session.thread;
-    const said = thread ? canHandOff({ thread }, current.messages) : false;
+    const said = thread
+      ? Boolean(thread.startedBy || thread.usageLimit || canHandOff({ thread }, current.messages))
+      : false;
+    const accountId =
+      provider === thread?.provider && !pickedAccount
+        ? thread.accountId
+        : launchAccountId(accounts, provider, pickedAccount, readAppSettings().accountsOff);
+    if (pickedAccount && accountId !== pickedAccount)
+      return "That account is no longer available. Choose another account.";
+    if (
+      thread &&
+      current.activities?.some(
+        (step) => step.threadId === thread.threadId && step.subAgent && step.status === "running",
+      )
+    )
+      return "Wait for native tasks to finish before switching.";
     const continues = thread ? (said ? thread.threadId : thread.continues) : undefined;
     if (thread && thread.status !== "stopped" && thread.status !== "failed") {
       if (!(await send({ type: "thread.stop", threadId: thread.threadId })))
@@ -2277,15 +2315,17 @@ function WorkspaceApp() {
     if (thread && name !== undefined && thread.status !== "stopped") {
       await send({ type: "thread.rename", threadId: thread.threadId, name: null });
     }
-    const accountId = launchAccountId(accounts, provider, pickedAccount, readAppSettings().accountsOff);
+    // A sub-agent switched to another model, account, or provider stays its parent's sub-agent.
+    const startedBy = sessionStartedBy(session);
     const failure = await startSessionAgent(dispatch, current, {
       provider,
       mode: "chat",
-      permissionMode: thread?.permissionMode ?? "full-access",
+      permissionMode: thread?.permissionMode ?? "supervised",
       ...(name !== undefined ? { name } : {}),
       ...(model ? { model } : {}),
       ...(accountId ? { accountId } : {}),
       ...(continues ? { continues } : {}),
+      ...(startedBy ? { startedBy } : {}),
       sessionId: session.sessionId,
       worktreeId: worktree.worktreeId,
       cwd: worktree.path,
@@ -2775,6 +2815,8 @@ function WorkspaceApp() {
     }
     const accountId =
       thread.accountId ?? launchAccountId(accounts, session.provider, undefined, readAppSettings().accountsOff);
+    // The chat keeps its parent link across the move, the way it keeps its conversation.
+    const startedBy = sessionStartedBy(session);
     const failure = await startSessionAgent(dispatch, projectionRef.current ?? latest, {
       provider: session.provider,
       mode: "chat",
@@ -2782,6 +2824,7 @@ function WorkspaceApp() {
       ...(thread.model ? { model: thread.model } : {}),
       ...(accountId ? { accountId } : {}),
       ...(continues ? { continues } : {}),
+      ...(startedBy ? { startedBy } : {}),
       sessionId: session.sessionId,
       worktreeId: target.worktreeId,
       cwd: target.path,
@@ -3294,6 +3337,12 @@ function WorkspaceApp() {
       icon: "bot",
       group: "View",
       action: () => openBuddies(),
+    },
+    {
+      label: "Pull requests",
+      icon: "pullRequest",
+      group: "View",
+      action: openPullRequests,
     },
     {
       label: "New group",

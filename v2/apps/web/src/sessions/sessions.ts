@@ -1,6 +1,7 @@
 import {
   AgentName,
   agentNameTaken,
+  conversationHeadThread,
   type PermissionMode,
   type RuntimeProjection,
   type TerminalProjection,
@@ -49,6 +50,10 @@ export type PendingLaunch = {
   promptFile?: FirstMessageFile;
   /** A best-of run copies these files into its new worktree before the agent starts. */
   fork?: RunStart;
+  /** The thread of the chat this one carries on, so the conversation stays one across a switch. */
+  continues?: string;
+  /** The agent that started this one, kept across switches so a sub-agent stays linked to its parent. */
+  startedBy?: string;
 };
 
 export type AgentSession = {
@@ -279,6 +284,26 @@ export function sessionStartedBy(session: Pick<AgentSession, "terminal" | "threa
     session.thread?.startedBy ??
     session.terminal?.startedBy
   );
+}
+
+/**
+ * The agent that started a session, as it is now: the thread or terminal that started it, following a
+ * chat it has since moved to another agent or model. Undefined when nothing started it, or when its
+ * record is gone from the workspace.
+ */
+export function sessionStarter(
+  session: Pick<AgentSession, "terminal" | "thread" | "threads">,
+  projection: Pick<RuntimeProjection, "threads" | "terminals">,
+): { id: string; name: string | undefined } | undefined {
+  const starterId = sessionStartedBy(session);
+  if (!starterId) return undefined;
+  const thread = projection.threads.find((entry) => entry.threadId === starterId);
+  if (thread) {
+    const head = conversationHeadThread(projection.threads, starterId) ?? thread;
+    return { id: head.threadId, name: head.name };
+  }
+  const terminal = projection.terminals.find((entry) => entry.terminalId === starterId);
+  return terminal ? { id: terminal.terminalId, name: terminal.name } : undefined;
 }
 
 /**

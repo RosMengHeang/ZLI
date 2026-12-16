@@ -44,6 +44,7 @@ export const TerminalProjection = z.object({
   /** The name the person gave this terminal's agent. Only agent terminals have one. */
   name: AgentName.optional(),
   startedBy: StartedBy.optional(),
+  originPromptId: z.string().min(1).optional(),
   sessionId: SessionId.optional(),
   /** Agent terminals only, and only while the process runs. Absent means nothing has been seen yet. */
   activity: TerminalActivity.optional(),

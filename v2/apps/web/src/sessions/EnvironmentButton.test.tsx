@@ -219,7 +219,12 @@ function CardHarness({
         review={current}
         noGit={false}
         onOpenChanges={onOpenChanges}
-        card={{ open: true, host, onOpenChange: () => undefined }}
+        card={{
+          open: true,
+          host,
+          onOpenChange: () => undefined,
+          subAgentRef: (node) => node?.setAttribute("data-testid", "sub-agent-host"),
+        }}
       />
     </>
   );
@@ -248,6 +253,7 @@ describe("EnvironmentButton card", () => {
     expect(card()?.querySelector('[aria-label="Context"]')).toBeNull();
     expect(card()?.textContent).not.toContain("Session usage");
     const changes = well?.querySelector('[aria-label="Changes"]');
+    expect(well?.lastElementChild?.getAttribute("data-testid")).toBe("sub-agent-host");
     expect(changes?.textContent).toContain("2 files not committed");
     expect([...(changes?.querySelectorAll(".ov-file-name") ?? [])].map((name) => name.textContent)).toEqual([
       "a.ts",

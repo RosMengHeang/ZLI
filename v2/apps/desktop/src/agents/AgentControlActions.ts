@@ -17,6 +17,7 @@ import {
   agentNameTaken,
   agentTerminalInput,
   catalogEntryServer,
+  conversationHeadThread,
   GitBranchesResult,
   isBuddyHome,
   isHttpServer,
@@ -196,8 +197,9 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
     ]);
     const parent = (startedBy: string | undefined) => {
       if (startedBy === undefined) return {};
-      const name = names.get(startedBy);
-      return { startedBy: { id: startedBy, ...(name ? { name } : {}) } };
+      const id = conversationHeadThread(state.threads, startedBy)?.threadId ?? startedBy;
+      const name = names.get(id);
+      return { startedBy: { id, ...(name ? { name } : {}) } };
     };
     const placed = (worktree: WorktreeProjection) => ({
       branch: worktree.branch,
@@ -210,6 +212,11 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
     for (const thread of state.threads) {
       const worktree = worktrees.get(thread.worktreeId);
       if (!worktree || !isListedThreadStatus(thread.status)) continue;
+      if (
+        thread.status === "failed" &&
+        conversationHeadThread(state.threads, thread.threadId)?.threadId !== thread.threadId
+      )
+        continue;
       agents.push({
         id: thread.threadId,
         ...(thread.name ? { name: thread.name } : {}),
@@ -431,6 +438,10 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
       return { ...from, ...stillRunning(agent, from.worktree.worktreeId), crossProject };
     }
     const local = projectAgents(state, from.project.projectId, from.worktree.worktreeId);
+    if (options.refuse && !local.some((agent) => agent.id === agentRef || agent.name === agentRef)) {
+      const replacement = conversationHeadThread(state.threads, agentRef);
+      if (replacement && local.some((agent) => agent.id === replacement.threadId)) agentRef = replacement.threadId;
+    }
     try {
       const agent = findAgent(local, agentRef, from.project.name);
       options.refuse?.(agent);
@@ -559,10 +570,17 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
 
   const send = async (raw: unknown, settings: AgentSettings) => {
     const input = AgentControlSendInput.parse(raw);
-    const { worktree, project, agent, crossProject, state } = await target(projection(), input, settings, {
+    const snapshot = projection();
+    const localProject = caller(input, snapshot).project.projectId;
+    const { worktree, project, agent, crossProject, state } = await target(snapshot, input, settings, {
       as: input.as,
       refuse: (found) => {
-        if (found.status === "failed") throw failedAgent();
+        if (
+          found.status === "failed" &&
+          (found.projectId !== localProject ||
+            !snapshot.threads.some((thread) => thread.threadId === found.id && thread.usageLimit))
+        )
+          throw failedAgent();
       },
     });
     const { agent: sender, shared } = callerAgent(state, project, worktree.worktreeId, input.as);
@@ -596,7 +614,16 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
       await typeIntoTerminal(agent.id, text);
       return { delivered: true, agent: summary(agent), ...(note ? { note } : {}) };
     }
-    if (agent.status === "failed") throw failedAgent();
+    if (agent.status === "failed") {
+      if (crossProject || relation !== "sub-agent" || sender?.kind !== "chat") throw failedAgent();
+      await run({ type: "thread.queue", queueId: newId(), threadId: agent.id, fromThreadId: sender.id, text });
+      return {
+        delivered: false,
+        saved: true,
+        agent: summary(agent),
+        note: "Report saved in the parent chat. Its usage limit is still active.",
+      };
+    }
     if (agent.status === "starting")
       await waitFor((next) => {
         const thread = next.threads.find((candidate) => candidate.threadId === agent.id);

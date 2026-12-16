@@ -1,6 +1,8 @@
 import { type AccountSignIn, BACKGROUND_SIGN_IN, type ListedProviderKind } from "@zli-v2/contracts";
+import { grokBuildSignIn, grokBuildSignOut } from "@zli-v2/provider-cursor-agent";
 import { spawnCli } from "@zli-v2/shared";
 
+import { IN_HOST_BUNDLE } from "../remote/hostBundle.js";
 import type { PtyFactory } from "../terminal/TerminalService.js";
 import { loginStamp, signInStatus } from "./accountEnv.js";
 
@@ -8,7 +10,6 @@ import { loginStamp, signInStatus } from "./accountEnv.js";
 const LOGIN_ARGS: Partial<Record<ListedProviderKind, readonly string[]>> = {
   codex: ["login"],
   "claude-code": ["auth", "login", "--claudeai"],
-  "cursor-agent": ["login"],
   grok: ["login", "--oauth"],
   kimi: ["login"],
   copilot: ["login"],
@@ -76,6 +77,7 @@ type LoginProcess = {
 };
 
 export type AccountSignInsOptions = {
+  onGrokBuildChange?(accountId: string): Promise<void>;
   /** The agent CLI's path, or undefined when it is not installed. */
   resolveCli(provider: ListedProviderKind): Promise<string | undefined>;
   /** The account's provider, environment, and folder, or an error message. */
@@ -120,6 +122,11 @@ export class AccountSignIns {
 
   private async launch(accountId: string, generation: number): Promise<AccountSignIn | undefined> {
     const account = await this.options.resolveAccount(accountId);
+    if (account.provider === "cursor-agent" && !IN_HOST_BUNDLE) {
+      if (this.disposed || generation !== this.generations.get(accountId)) return undefined;
+      this.sessions.get(accountId)?.stop();
+      return this.startGrokBuild(accountId, account.dir);
+    }
     const kind = BACKGROUND_SIGN_IN[account.provider];
     const args = LOGIN_ARGS[account.provider];
     const screen = SCREEN_LOGINS[account.provider];
@@ -247,6 +254,47 @@ export class AccountSignIns {
     if (this.disposed || this.generations.get(accountId) !== generation) session.stop();
     return session.state;
   }
+  private startGrokBuild(accountId: string, dir: string): AccountSignIn {
+    const controller = new AbortController();
+    const finish = (state: AccountSignIn["state"], message?: string) => {
+      if (session.state.state !== "waiting") return;
+      clearTimeout(timer);
+      session.state = { accountId, opensBrowser: false, state, ...(message ? { message } : {}) };
+      if (state === "done") this.options.onDone?.(accountId);
+    };
+    const session: Session = {
+      state: { accountId, state: "waiting", opensBrowser: false },
+      stop: () => {
+        finish("cancelled");
+        controller.abort();
+      },
+    };
+    this.sessions.set(accountId, session);
+    const timer = setTimeout(() => {
+      finish("failed", "The sign-in took too long.");
+      controller.abort();
+    }, this.options.timeoutMs ?? SIGN_IN_TIMEOUT_MS);
+    void grokBuildSignIn(dir, controller.signal, (url) => {
+      if (!controller.signal.aborted) session.state = { ...session.state, url };
+    })
+      .then(async () => {
+        if (controller.signal.aborted) return;
+        await this.options.onGrokBuildChange?.(accountId);
+        finish("done");
+      })
+      .catch(() => finish("failed", "Grok Build could not finish signing in."));
+    return session.state;
+  }
+
+  async signOut(accountId: string): Promise<void> {
+    this.cancel(accountId);
+    const account = await this.options.resolveAccount(accountId);
+    if (account.provider !== "cursor-agent") throw new Error("This account does not support signing out here.");
+    await grokBuildSignOut(account.dir);
+    this.sessions.delete(accountId);
+    await this.options.onGrokBuildChange?.(accountId);
+  }
+
   private bump(accountId: string): number {
     const generation = (this.generations.get(accountId) ?? 0) + 1;
     this.generations.set(accountId, generation);

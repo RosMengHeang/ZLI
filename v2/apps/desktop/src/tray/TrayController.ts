@@ -19,15 +19,9 @@ export type TrayHost = {
   command(command: Record<string, unknown>): Promise<unknown>;
 };
 
-/** Routines that are on need ZLI running, so closing the window hides it instead of quitting. */
-export function keepsRunning(projection: RuntimeProjection | undefined): boolean {
-  if (!projection || projection.buddySettings?.paused) return false;
-  return (projection.routines ?? []).some((routine) => !routine.paused);
-}
-
 /**
- * The tray icon for buddies that keep working while the window is closed. It exists only while a
- * routine is on. Quit in its menu always stops everything.
+ * The tray icon that keeps ZLI running in the background when the window is closed.
+ * Quit in its menu always stops everything.
  */
 export class TrayController {
   private tray: TrayLike | undefined;
@@ -40,33 +34,41 @@ export class TrayController {
   }
 
   update(projection: RuntimeProjection | undefined): void {
-    if (!keepsRunning(projection)) {
-      this.tray?.destroy();
-      this.tray = undefined;
-      return;
-    }
     if (!this.tray) {
       this.tray = this.host.createTray();
       this.tray.onClick(() => this.host.showWindow());
     }
     const waiting = needsYou(projection ?? {}).length;
+    const routines = projection?.routines ?? [];
+    const hasRoutines = routines.length > 0;
     const paused = projection?.buddySettings?.paused ?? false;
-    this.tray.setToolTip(waiting > 0 ? `ZLI · ${waiting} need${waiting === 1 ? "s" : ""} you` : "ZLI · buddies are on");
-    this.tray.setMenu([
-      { label: "Open ZLI", click: () => this.host.showWindow() },
-      {
+    const buddiesActive = !paused && routines.some((routine) => !routine.paused);
+    this.tray.setToolTip(
+      waiting > 0
+        ? `ZLI · ${waiting} need${waiting === 1 ? "s" : ""} you`
+        : buddiesActive
+          ? "ZLI · buddies are on"
+          : "ZLI",
+    );
+    const items: TrayMenuItem[] = [{ label: "Open ZLI", click: () => this.host.showWindow() }];
+    if (waiting > 0 || hasRoutines) {
+      items.push({
         label: waiting > 0 ? `Needs you (${waiting})` : "Nothing needs you",
         enabled: waiting > 0,
         click: () => this.host.showWindow(),
-      },
-      { type: "separator" },
-      {
-        label: paused ? "Resume buddies" : "Pause all buddies",
-        click: () => void this.host.command({ type: paused ? "buddies.resume" : "buddies.pause" }),
-      },
-      { type: "separator" },
-      { label: "Quit ZLI", click: () => this.host.quit() },
-    ]);
+      });
+    }
+    if (hasRoutines) {
+      items.push(
+        { type: "separator" },
+        {
+          label: paused ? "Resume buddies" : "Pause all buddies",
+          click: () => void this.host.command({ type: paused ? "buddies.resume" : "buddies.pause" }),
+        },
+      );
+    }
+    items.push({ type: "separator" }, { label: "Quit ZLI", click: () => this.host.quit() });
+    this.tray.setMenu(items);
   }
 
   /** The window is closing. Returns true when it was hidden to the tray instead. */
@@ -75,10 +77,7 @@ export class TrayController {
     this.host.hideWindow();
     if (!this.noted) {
       this.noted = true;
-      this.tray.notify?.(
-        "ZLI is still running",
-        "Your buddies' routines keep running from the tray. Quit from the tray menu to stop them.",
-      );
+      this.tray.notify?.("ZLI is still running", "ZLI keeps running in the tray. Quit from the tray menu to stop it.");
     }
     return true;
   }

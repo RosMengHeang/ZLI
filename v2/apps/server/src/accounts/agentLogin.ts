@@ -255,6 +255,20 @@ async function grokLogin(context: LoginContext): Promise<AgentLogin> {
  */
 export function parseCursorStatus(output: string | undefined): AgentLogin | undefined {
   if (!output) return undefined;
+  if (output.trimStart().startsWith("{")) {
+    let result: Record<string, unknown> | undefined;
+    try {
+      result = record(JSON.parse(output));
+    } catch {
+      return undefined;
+    }
+    if (result?.isAuthenticated === false) return { status: "signed-out" };
+    if (result?.isAuthenticated !== true) return undefined;
+    const message = text(result.message);
+    if (message && /unable to fetch user details|not logged in/iu.test(message)) return undefined;
+    const email = text(result.email) ?? text(result.userEmail) ?? message?.match(/\blogged in as (\S+)/iu)?.[1];
+    return { status: "signed-in", method: "subscription", ...withEmail(email) };
+  }
   // Colour codes sit around whole lines, so the words still match without stripping them.
   if (/\bnot logged in\b/iu.test(output)) return { status: "signed-out" };
   // Seen with a session the CLI could not use: its models and about commands both said it was not logged in.

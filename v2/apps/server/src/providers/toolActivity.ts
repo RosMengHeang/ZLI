@@ -28,6 +28,7 @@ export type LineCounts = { added: number; removed: number };
 
 export type ProviderActivity = {
   activityId: string;
+  subAgent?: string;
   kind: ThreadActivityKind;
   title: string;
   detail?: string;
@@ -142,8 +143,12 @@ export function toolActivity(update: ToolCallUpdate, cwd?: string): ProviderActi
   // Commands, reads, and edits already show their arguments as the command line, files, and line counts.
   const args = kind === "command" || kind === "file-read" || kind === "file-edit" ? [] : inputEntries(input);
   const urls = kind === "web" ? webSources(input, update.sources, update.output) : [];
+  const subAgent = /^(Task|Agent)$/iu.test(update.name)
+    ? (firstString(input, ["description", "subagent_type", "subagentType"]) ?? update.name)
+    : undefined;
   return {
     activityId: update.callId,
+    ...(subAgent ? { subAgent: clip(firstLine(subAgent), MAX_TITLE) } : {}),
     kind,
     title,
     status: update.status,

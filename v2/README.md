@@ -2,6 +2,12 @@
 
 ZLI V2 is the clean Electron rebuild. The desktop shell owns the secure window, embedded Chromium views, preload bridge, and local runtime process; the renderer communicates through typed contracts and the server owns durable projections, PTY sessions, Git worktrees/review, structured providers, and diagnostics.
 
+## Grok Build
+
+Open **Settings > Providers > Grok Build**. If the unified Grok CLI is already signed in and ZLI has no SDK login, the **Grok CLI** row lists that account's models and runs chats through the CLI. ZLI does not copy its credentials. Otherwise, choose **Sign in** to use the bundled SDK without installing a CLI. `CURSOR_API_KEY` takes priority over the SDK browser login. Use **Add account** for a separate browser login or API key.
+
+Changing accounts or signing out stops that login's SDK sessions but keeps chat history. Existing Cursor CLI sessions still need their original CLI to resume. Existing Grok CLI conversations and accounts stay on disk. To offer the older Grok CLI alongside Grok Build, set `ZLI_LEGACY_GROK_CLI=1` before starting ZLI. Its `XAI_API_KEY` does not sign you in to Grok Build.
+
 ## Project file: zli.json
 
 Put a `zli.json` at the root of a repository to share worktree setup with the team. ZLI reads it from the project folder every time it creates a worktree, so edits apply to the next one without a restart.

@@ -163,9 +163,14 @@ export class DroidProviderAdapter implements ProviderAdapter {
       case "turn.completed":
         this.emit({ type: "turn.completed", threadId, turnId: event.providerTurnId, status: event.status });
         return;
-      case "turn.failed":
-        this.emit({ type: "provider.error", threadId, message: event.message });
+      case "turn.failed": {
+        const limited =
+          /\b(?:(?:usage|plan|monthly|weekly|daily|token|credit) limit (?:has been )?(?:exceeded|reached)|(?:hit|reached|exceeded) (?:your |the )?(?:usage|plan|monthly|weekly|daily|token|credit) limit|out of (?:credits|tokens)|insufficient credits|quota exceeded)\b/iu.test(
+            event.message,
+          );
+        this.emit({ type: "provider.error", threadId, message: event.message, ...(limited ? { usageLimit: {} } : {}) });
         return;
+      }
       case "usage.updated":
         this.emit({ type: "usage", threadId, turnId: event.providerTurnId, usage: event.usage });
         return;

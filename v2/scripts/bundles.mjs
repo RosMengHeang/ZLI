@@ -78,7 +78,7 @@ export const bundles = [
     entryPoints: [resolve(root, "apps/server/src/main.ts")],
     outfile: resolve(desktopDist, "server-entry.js"),
     format: "esm",
-    external: ["node-pty", "ws"],
+    external: ["node-pty", "ws", "@cursor/sdk"],
   },
 
   {
@@ -86,7 +86,7 @@ export const bundles = [
     entryPoints: [resolve(root, "apps/server/src/daemon-entry.ts")],
     outfile: resolve(desktopDist, "daemon-entry.js"),
     format: "esm",
-    external: ["node-pty"],
+    external: ["node-pty", "@cursor/sdk"],
   },
 
   // The launcher a remote Linux host runs as `zli-remote`, next to server-entry.js and daemon-entry.js there.
@@ -122,7 +122,7 @@ export const bundles = [
     format: "esm",
     sourcemap: false,
     // ws loads these speedups only when installed; the host never has them.
-    external: ["bufferutil", "utf-8-validate"],
+    external: ["bufferutil", "utf-8-validate", "@cursor/sdk"],
     define: { __ZLI_HOST_BUNDLE__: "true" },
     // node-pty and ws are CommonJS that call require and read __dirname, which an ES module does not have.
     banner: {

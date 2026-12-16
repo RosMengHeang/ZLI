@@ -495,8 +495,8 @@ describe("Sidebar projects", () => {
     expect(rows[0]?.querySelector(".activity-state.is-working")?.textContent).toBe("Working");
     expect(container.querySelector(".project-label")).toBeNull();
 
-    // The sort switch goes back to the project tree.
-    await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Group by project"]')?.click());
+    // Grouping by project goes back to the project tree.
+    await act(async () => updateAppSettings((current) => ({ ...current, sidebarView: "projects" })));
     expect(container.querySelector(".project-label")).not.toBeNull();
   });
 
@@ -569,11 +569,59 @@ describe("Sidebar projects", () => {
       '.sidebar-settled .session-entry:first-child .row-more button[aria-label="Agent actions"]',
     );
     await act(async () => more?.click());
-    await act(async () => button(document.body, "Unsettle chat").click());
+    await act(async () => button(document.body, "Move back to chats").click());
     expect(container.querySelector(".sidebar-settled .sidebar-settled-count")?.textContent).toBe("1");
     expect(
       [...container.querySelectorAll(".session-row.is-activity .session-title")].map((n) => n.textContent),
     ).toEqual(["Active chat", "Api archived"]);
+  });
+
+  it("marks a chat done from its row, offers Undo, and brings it back when the person writes again", async () => {
+    updateAppSettings((current) => ({ ...current, sidebarView: "activity" }));
+    const current = projection([
+      { worktreeId: checkoutId, projectId, path: "/work/repo", branch: "main", status: "ready", kind: "checkout" },
+    ]);
+    const said = (messageId: string, createdAt: string) => ({
+      messageId,
+      threadId: "t-one",
+      role: "user",
+      text: "Fix login",
+      createdAt,
+    });
+    current.messages = [said("m-1", "2026-01-01T09:00:00.000Z")] as RuntimeProjection["messages"];
+    const one: AgentSession = {
+      ...agent(checkoutId),
+      sessionId: "one",
+      mode: "chat",
+      status: "ready",
+      createdAt: "2026-01-01T09:00:00.000Z",
+      updatedAt: "2026-01-01T09:00:00.000Z",
+      thread: {
+        threadId: "t-one",
+        worktreeId: checkoutId,
+        provider: "claude",
+        status: "idle",
+        capabilities: {},
+        sessionId: "one",
+        createdAt: "2026-01-01T09:00:00.000Z",
+        updatedAt: "2026-01-01T09:00:00.000Z",
+      } as unknown as NonNullable<AgentSession["thread"]>,
+    };
+    const { container } = await mount(current, { sessions: [one] });
+    const count = () => container.querySelector(".sidebar-settled-count")?.textContent;
+
+    await act(async () => button(container, "Mark as done").click());
+    expect(count()).toBe("1");
+    await act(async () => button(container, "Undo").click());
+    expect(count()).toBeUndefined();
+
+    await act(async () => button(container, "Mark as done").click());
+    expect(count()).toBe("1");
+    const later = new Date(Date.now() + 60_000).toISOString();
+    const again = { ...current, messages: [...(current.messages ?? []), said("m-2", later)] } as RuntimeProjection;
+    const reopened = await mount(again, { sessions: [one] });
+    expect(reopened.container.querySelector(".sidebar-settled-count")).toBeNull();
+    expect(reopened.container.querySelector(".session-row.is-activity .session-title")?.textContent).toBe("Fix login");
   });
 
   it("keeps a merged chat in Settled after its worktree is removed", async () => {
@@ -885,9 +933,77 @@ describe("Sidebar projects", () => {
     expect(onRenameSession).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "session-1" }));
   });
 
+  it("keeps an idle Droid parent working only while its native task runs", async () => {
+    const state = projection([
+      { worktreeId: checkoutId, projectId, path: "/work/repo", branch: "main", status: "ready", kind: "checkout" },
+    ]);
+    const thread = {
+      threadId: "thread-droid",
+      worktreeId: checkoutId,
+      provider: "droid",
+      status: "idle",
+    } as NonNullable<AgentSession["thread"]>;
+    const session: AgentSession = { ...agent(checkoutId), mode: "chat", status: "ready", thread };
+    const task = {
+      threadId: thread.threadId,
+      activityId: "t",
+      title: "Task: Read",
+      subAgent: "Read",
+      kind: "tool" as const,
+    };
+    for (const status of ["running", "completed"] as const) {
+      const get = vi
+        .spyOn(bridge.runtime, "getProjection")
+        .mockResolvedValue({ ...state, threads: [thread], activities: [{ ...task, status }] });
+      try {
+        const { container } = await mount(state, { sessions: [session] });
+        expect(container.querySelector(".session-status.is-working")?.textContent).toBe(
+          status === "running" ? "Working" : undefined,
+        );
+      } finally {
+        get.mockRestore();
+      }
+    }
+  });
+
+  it.each([
+    ["ready", "Limit reached"],
+    ["working", "Working · Needs attention"],
+  ] as const)("shows a blocked helper on its %s parent", async (status, label) => {
+    const lead: AgentSession = {
+      ...agent(featureId),
+      mode: "chat",
+      status,
+      thread: { threadId: "lead", worktreeId: featureId, name: "Lead" } as unknown as NonNullable<
+        AgentSession["thread"]
+      >,
+    };
+    const helper: AgentSession = {
+      ...agent(checkoutId),
+      mode: "chat",
+      sessionId: "helper",
+      status: "failed",
+      thread: {
+        threadId: "child",
+        worktreeId: checkoutId,
+        name: "Child",
+        startedBy: "lead",
+        usageLimit: {},
+      } as unknown as NonNullable<AgentSession["thread"]>,
+    };
+    const { container } = await mount(
+      projection([
+        { worktreeId: checkoutId, projectId, path: "/work/repo", branch: "main", status: "ready", kind: "checkout" },
+        { worktreeId: featureId, projectId, path: "/work/repo-feat", branch: "feat", status: "ready" },
+      ]),
+      { sessions: [helper, lead] },
+    );
+    expect(container.querySelector(".sidebar-project .session-row .session-status")?.textContent).toBe(label);
+  });
   it("lists a sub-agent under the agent that started it", async () => {
     const lead: AgentSession = {
       ...agent(featureId),
+      status: "ready",
       mode: "chat",
       thread: { threadId: "thread-lead", worktreeId: featureId, name: "Lead" } as unknown as NonNullable<
         AgentSession["thread"]
@@ -896,6 +1012,7 @@ describe("Sidebar projects", () => {
     const helper: AgentSession = {
       ...agent(checkoutId),
       sessionId: "session-2",
+      status: "working",
       createdAt: "2025-01-02T00:00:00.000Z",
       terminal: {
         terminalId: "terminal-helper",
@@ -918,6 +1035,8 @@ describe("Sidebar projects", () => {
     );
     expect(top.map((row) => row.querySelector(".session-name")?.textContent)).toEqual(["Lead"]);
     const nested = container.querySelector('[aria-label="Sub-agents of Lead"]');
+    expect(top[0]?.querySelector(".session-status")?.textContent).toBe("Working");
+    expect(nested?.querySelector(".session-status")?.textContent).toBe("Working");
     expect(nested?.querySelector(".session-name")?.textContent).toBe("Helper");
     expect(nested?.querySelector(".session-row")?.getAttribute("title")).toMatch(/Started by Lead$/u);
   });

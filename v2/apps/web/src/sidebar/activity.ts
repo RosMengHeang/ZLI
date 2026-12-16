@@ -11,6 +11,9 @@ export type ActivityGroup<T> = { key: string; label: string; chats: T[] };
 /** What a chat is doing now puts it in Recent, whenever it last changed. */
 const BUSY = new Set(["working", "starting", "waiting", "preparing"]);
 
+/** Whether a chat can be settled now. One that runs or waits on the person cannot. */
+export const canSettle = (status: string): boolean => !BUSY.has(status);
+
 export type SettledInput = {
   status: string;
   /** The state of the pull request for the chat's own branch, when it has one. */
@@ -19,17 +22,40 @@ export type SettledInput = {
   choice?: boolean | undefined;
   /** A finished chat the person has not opened yet stays in view until they do. */
   unread: boolean;
+  /** When the person last wrote in the chat. Writing after its work was over brings the chat back. */
+  askedAt?: string | undefined;
+  /** When the pull request merged or closed, if its forge says. */
+  closedAt?: string | undefined;
+  /** Messages from before this time never bring a chat back. */
+  since?: string | undefined;
 };
+
+/** Whether the person wrote after `settledAt`. Nothing counts from before `since`. */
+export function askedAfter(askedAt: string | undefined, settledAt: string | undefined, since?: string): boolean {
+  const asked = Date.parse(askedAt ?? "");
+  const settled = Date.parse(settledAt ?? "");
+  if (Number.isNaN(asked) || Number.isNaN(settled)) return false;
+  return asked > Math.max(settled, Date.parse(since ?? "") || 0);
+}
 
 /**
  * A chat whose work is over: its pull request merged or closed. "ended" is not enough, since every chat ends when the
  * app closes. The person can settle or unsettle any chat by hand. A chat that is running again, or waits on the
  * person, is never settled, whatever was chosen.
  */
-export function chatSettled({ status, pullRequestState, choice, unread }: SettledInput): boolean {
+export function chatSettled({
+  status,
+  pullRequestState,
+  choice,
+  unread,
+  askedAt,
+  closedAt,
+  since,
+}: SettledInput): boolean {
   if (BUSY.has(status)) return false;
   if (choice !== undefined) return choice;
   if (unread) return false;
+  if (askedAfter(askedAt, closedAt, since)) return false;
   return pullRequestState === "MERGED" || pullRequestState === "CLOSED";
 }
 /** A chat that moved in the last hour is Recent too. */
@@ -51,7 +77,7 @@ export function activityGroups<T extends ActivityChat>(
   const groups: ActivityGroup<T>[] = [
     { key: "pinned", label: "Pinned", chats: [] },
     { key: "chats", label: "Chats", chats: [] },
-    { key: "settled", label: "Settled", chats: [] },
+    { key: "settled", label: "Done", chats: [] },
   ];
   const asSorted = (chat: T): ActivityChat => (held && chat.sessionId === held.sessionId ? held : chat);
   const at = (chat: T) => {

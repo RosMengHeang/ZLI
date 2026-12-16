@@ -149,6 +149,10 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .session-row.is-settled { padding-left: var(--zli-space-2-5); }
 .settled-project { max-width: 45%; overflow: hidden; color: var(--zli-dim); font-size: var(--zli-text-xs); text-overflow: ellipsis; white-space: nowrap; }
 .session-row.is-settled ~ .row-more { top: 16px; }
+/* Just settled: the chat's name and Undo, for a few seconds. */
+.settled-undo { display: flex; align-items: center; gap: var(--zli-space-2); height: 28px; padding-left: var(--zli-space-2-5); color: var(--zli-muted); font-size: var(--zli-text-xs); }
+.settled-undo-text { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.settled-undo .btn { flex: 0 0 auto; color: var(--zli-text); }
 .sidebar-settled-toggle { display: flex; width: 100%; align-items: center; gap: var(--zli-space-1-5); height: 28px; padding: 0 var(--zli-space-2-5); border: 0; border-radius: var(--zli-radius-md); background: transparent; color: var(--zli-muted); cursor: default; font: inherit; font-size: var(--zli-text-xs); text-align: left; transition: color var(--zli-duration-fast) var(--zli-ease), background-color var(--zli-duration-fast) var(--zli-ease); }
 .sidebar-settled-toggle:hover { background: var(--zli-hover); color: var(--zli-text); }
 .sidebar-settled-toggle:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: -2px; }
@@ -658,7 +662,9 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 }
 .session-row:hover { background: var(--zli-hover); }
 /* The open chat is a white chip lifted off the canvas, the same as the open place in the menu. */
-.session-row.is-active, .session-row.is-active:hover { background: var(--zli-card); box-shadow: var(--zli-shadow-card); }
+/* The open chat is grey in every theme, mixed from its own text and sidebar colors so it also shows on black. */
+.session-row { --row-open: var(--zli-row-open, color-mix(in srgb, var(--zli-text) 13%, var(--zli-sidebar))); }
+.session-row.is-active, .session-row.is-active:hover { background: var(--row-open); box-shadow: none; }
 /* A chat is a dot, not a face: faces mean buddies. The dot sits on the title's line and carries the state. */
 .session-face { position: relative; display: inline-grid; flex: 0 0 12px; place-items: center; height: 18px; }
 .session-dot { width: 7px; height: 7px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--zli-border-hover); transition: background-color var(--zli-duration-base) var(--zli-ease), box-shadow var(--zli-duration-base) var(--zli-ease); }
@@ -772,6 +778,11 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .sidebar-scope:hover, .sidebar-scope[aria-expanded="true"] { background: var(--zli-hover); color: var(--zli-text); }
 .sidebar-scope-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sidebar-scope > svg { flex: 0 0 auto; color: var(--zli-dim); }
+.sidebar-view-switch { display: inline-flex; flex: 0 0 auto; gap: 2px; min-width: 0; margin: 0; padding: 2px; border: 0; border-radius: 8px; background: var(--zli-hover); }
+.sidebar-view-option { display: grid; width: 26px; height: 20px; place-items: center; padding: 0; border: 0; border-radius: 7px; background: transparent; color: var(--zli-dim); cursor: default; transition: background-color var(--zli-duration-fast) var(--zli-ease), color var(--zli-duration-fast) var(--zli-ease); }
+.sidebar-view-option:hover { color: var(--zli-text); }
+.sidebar-view-option[aria-pressed="true"] { background: var(--zli-card); box-shadow: var(--zli-shadow-block); color: var(--zli-text); }
+.sidebar-view-option:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: 1px; }
 .activity-group + .activity-group { margin-top: var(--zli-space-3); }
 .activity-heading { margin: 0 0 2px; padding: 0 var(--zli-space-2); color: var(--zli-dim); font-size: var(--zli-text-xs); font-weight: 500; }
 .session-row.is-activity { height: auto; min-height: 46px; align-items: flex-start; gap: 9px; padding: 6px 10px 6px 8px; }
@@ -857,11 +868,6 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .sidebar-list-head { min-height: 30px; padding-right: var(--zli-space-2); }
 .sidebar-scope.is-static { cursor: default; }
 .sidebar-scope.is-static:hover { background: transparent; color: var(--zli-dim); }
-.sidebar-view-switch { display: inline-flex; flex: 0 0 auto; gap: 2px; min-width: 0; margin: 0; padding: 2px; border: 0; border-radius: 8px; background: var(--zli-hover); }
-.sidebar-view-option { display: grid; width: 26px; height: 20px; place-items: center; padding: 0; border: 0; border-radius: 7px; background: transparent; color: var(--zli-dim); cursor: default; transition: background-color var(--zli-duration-fast) var(--zli-ease), color var(--zli-duration-fast) var(--zli-ease); }
-.sidebar-view-option:hover { color: var(--zli-text); }
-.sidebar-view-option[aria-pressed="true"] { background: var(--zli-card); box-shadow: var(--zli-shadow-block); color: var(--zli-text); }
-.sidebar-view-option:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: 1px; }
 
 /* An activity row: the project on the left of its second line, the branch on the right. */
 .activity-meta .activity-branch { max-width: 55%; flex: 0 1 auto; margin-left: auto; }
@@ -916,7 +922,7 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .sidebar .sidebar-project .sub-agent-list > .session-entry > .session-row.is-active > .session-face > .session-pixels.is-idle { box-shadow: inset 0 0 0 1.5px var(--zli-working); }
 .sidebar .session-sub .session-name, .sidebar .session-name:not(.is-inline) { padding: 0; background: none; color: var(--zli-muted); }
 .sidebar:is(.chat-tint-card, .chat-tint-selection) .sidebar-project .session-row.is-active,
-.sidebar:is(.chat-tint-card, .chat-tint-selection) .sidebar-project .session-row.is-active:hover { background: var(--zli-card); }
+.sidebar:is(.chat-tint-card, .chat-tint-selection) .sidebar-project .session-row.is-active:hover { background: var(--row-open); }
 
 /* ---------- Row polish ---------- */
 /* The row's menu button sits up by the title, not over the second line. */
@@ -987,27 +993,31 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .sidebar.is-dense .session-row.is-activity { min-height: 46px; padding-top: 6px; padding-bottom: 6px; }
 .sidebar.is-dense .session-row.is-activity ~ .row-more { top: 15px; }
 
-/* ---------- Top actions: Search wide, New chat and Add project as squares ---------- */
-.sidebar-nav .sidebar-actions { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 34px 34px; gap: 6px; margin: 10px 0 8px; }
-.sidebar-nav .sidebar-actions:not(:has(.sidebar-search)) { grid-template-columns: minmax(0, 1fr) 34px; }
+/* ---------- Lines of buttons: Search wide, the rest as icons or names ---------- */
+.sidebar-nav .sidebar-actions { position: relative; display: flex; align-items: center; gap: 4px; margin: 2px 0; }
+.sidebar-nav .sidebar-actions:first-child { margin-top: 10px; }
+.sidebar-nav .sidebar-actions:has(.sidebar-search) { margin-bottom: 6px; }
 .sidebar-nav .sidebar-actions .sidebar-search {
-  display: flex; width: auto; min-width: 0; height: 34px; align-items: center; gap: 8px; padding: 0 10px;
+  display: flex; width: auto; min-width: 0; height: 34px; flex: 1; align-items: center; gap: 8px; padding: 0 10px;
   border: 0; border-radius: 10px; cursor: text;
   transition: background-color var(--zli-duration-fast) var(--zli-ease), box-shadow var(--zli-duration-fast) var(--zli-ease);
 }
 .sidebar-nav .sidebar-actions .sidebar-search > svg { color: var(--zli-dim); }
 .sidebar-nav .sidebar-actions .sidebar-search input { min-width: 0; flex: 1; height: 100%; padding: 0; border: 0; outline: none; background: transparent; color: var(--zli-text); font: inherit; font-size: var(--zli-text-sm); }
 .sidebar-nav .sidebar-actions .sidebar-search input::placeholder { color: var(--zli-dim); }
-.sidebar-nav .sidebar-actions .sidebar-new-agent,
-.sidebar-nav .sidebar-actions .sidebar-add-project {
-  display: grid; width: 34px; height: 34px; padding: 0; place-items: center; border: 0; border-radius: 10px;
-  transition: background-color var(--zli-duration-fast) var(--zli-ease), box-shadow var(--zli-duration-fast) var(--zli-ease), transform var(--zli-duration-fast) var(--zli-ease);
-}
-.sidebar-nav .sidebar-actions:not(:has(.sidebar-search)) .sidebar-new-agent {
-  display: flex; width: auto; justify-content: flex-start; gap: 8px; padding: 0 10px; font-weight: 500;
-}
-.sidebar-nav .sidebar-actions .sidebar-new-agent:active,
-.sidebar-nav .sidebar-actions .sidebar-add-project:active { transform: scale(.98); }
+/* The long button fills its line; short ones are icons. */
+.sidebar-nav .sidebar-actions .sidebar-nav-item { position: relative; width: auto; height: 32px; flex: 1 1 auto; gap: 8px; }
+.sidebar-nav .sidebar-actions .sidebar-nav-item.is-short { width: 34px; flex: 0 0 34px; justify-content: center; gap: 0; padding: 0; }
+.sidebar-nav .sidebar-actions .sidebar-nav-item.is-boxed { height: 34px; border-radius: 10px; box-shadow: inset 0 0 0 1px var(--zli-border-strong); }
+.sidebar-nav .sidebar-actions .sidebar-nav-item.is-boxed:is(:hover, :focus-visible) { box-shadow: inset 0 0 0 1px var(--zli-border-hover); }
+.sidebar-nav .sidebar-actions .is-short > :is(.sidebar-nav-count, .sidebar-nav-badge) { position: absolute; top: -1px; right: -1px; min-width: 14px; height: 14px; padding: 0 3px; border-radius: var(--zli-radius-pill); background: var(--zli-sidebar); font-size: 9px; line-height: 14px; text-align: center; }
+.sidebar-nav .sidebar-actions .is-short > .sidebar-nav-badge { background: var(--zli-amber-soft); }
+.sidebar-nav .sidebar-actions .sidebar-search { min-width: 110px; }
+/* A short search is its icon until someone types in it, then the names beside it make room. */
+.sidebar-nav .sidebar-actions:has(.sidebar-search.is-short:is(:focus-within, .is-searching)) .sidebar-nav-item { width: 34px; flex: 0 0 34px; justify-content: center; gap: 0; padding: 0; }
+.sidebar-nav .sidebar-actions:has(.sidebar-search.is-short:is(:focus-within, .is-searching)) .sidebar-nav-item > :not(svg) { display: none; }
+.sidebar-nav .sidebar-actions .sidebar-search.is-short:not(:focus-within, .is-searching) { width: 34px; min-width: 0; flex: 0 0 34px; justify-content: center; gap: 0; padding: 0; cursor: default; }
+.sidebar-nav .sidebar-actions .sidebar-search.is-short:not(:focus-within, .is-searching) input { width: 0; flex: 0 0 0; opacity: 0; }
 
 /* ---------- Foot: usage rings and Settings ---------- */
 .sidebar-bottom { position: relative; }
@@ -1074,45 +1084,41 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 
 
 /* ---------- Recent rows: the two-line row, lightly tuned ---------- */
-/* The open chat is a white chip on the gray ground, like the project view. */
 .sidebar .session-row.is-activity { border-radius: 9px; }
-.sidebar .session-row.is-activity.is-active { background: var(--zli-card); box-shadow: var(--zli-shadow-card); }
+/* The quietest text steps up on the grey. */
+.session-row.is-active { --zli-dim: var(--zli-muted); }
 /* Unread chats carry a heavier title. */
 .session-row.is-activity.is-unread .session-title { color: var(--zli-text); font-weight: 600; }
 /* A state worth a look is a small dot pill; a plain time stays quiet mono. */
 .activity-state { font-family: var(--zli-mono); font-size: var(--zli-text-2xs); }
-.activity-state:is(.is-working, .is-waiting, .is-failed, .is-done) {
-  height: 18px; gap: 5px; padding: 0 7px; border-radius: var(--zli-radius-pill);
-  font-family: var(--zli-font, inherit); font-size: var(--zli-text-2xs); font-weight: 500; line-height: 18px;
-}
-.activity-state.is-working { background: var(--zli-working-soft); }
-.activity-state.is-waiting { background: var(--zli-amber-soft); }
-.activity-state.is-failed { background: var(--zli-red-soft); color: var(--zli-red); }
-.activity-state.is-done { background: var(--zli-green-soft); }
-.activity-state:is(.is-waiting, .is-failed, .is-done)::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+/* States are colored words in line with the times. Only the one that waits on the person is filled, so it stands out. */
+.activity-state:is(.is-working, .is-waiting, .is-failed, .is-done) { gap: 5px; font-family: var(--zli-font, inherit); font-size: var(--zli-text-xs); font-weight: 500; }
+.activity-state.is-waiting { color: var(--zli-amber-ink); margin-right: -3px; padding: 0 7px; border-radius: var(--zli-radius-pill); background: var(--zli-amber-soft); }
+/* The words lean toward the text color to read on the open chat's grey; the dots keep the full color. */
+.activity-state.is-working { color: color-mix(in srgb, var(--zli-working) 60%, var(--zli-text)); }
+.activity-state.is-failed { color: color-mix(in srgb, var(--zli-red) 60%, var(--zli-text)); }
+.activity-state.is-done { color: color-mix(in srgb, var(--zli-green) 50%, var(--zli-text)); }
+.activity-state:is(.is-failed, .is-done)::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--zli-green); }
+.activity-state.is-failed::before { background: var(--zli-red); }
 /* Where it works, in quiet mono: the project's name stays whole, the branch gives way. */
 .session-row.is-activity .activity-meta { font-family: var(--zli-mono); font-size: var(--zli-text-2xs); }
 .session-row.is-activity .activity-project { flex: 0 0 auto; max-width: none; font-family: var(--zli-font, inherit); font-size: var(--zli-text-2xs); color: var(--zli-muted); }
 .session-row.is-activity .activity-meta .activity-branch { min-width: 0; flex: 0 1 auto; margin-left: 0; }
 
-/* ---------- Top actions: outlined, no fill, in the sidebar's own text color ---------- */
-.sidebar-nav .sidebar-actions .sidebar-new-agent,
-.sidebar-nav .sidebar-actions .sidebar-add-project,
+/* ---------- The search: no fill, in the sidebar's own text color, with an outline when boxed ---------- */
 .sidebar-nav .sidebar-actions .sidebar-search {
-  background: transparent; color: var(--zli-text); box-shadow: inset 0 0 0 1px var(--zli-border-strong);
+  background: transparent; color: var(--zli-text);
 }
-.sidebar-nav .sidebar-actions .sidebar-new-agent > svg,
-.sidebar-nav .sidebar-actions .sidebar-add-project > svg { color: var(--zli-text); }
+.sidebar-nav .sidebar-actions .sidebar-search.is-boxed { box-shadow: inset 0 0 0 1px var(--zli-border-strong); }
 .sidebar-nav .sidebar-actions .sidebar-search > svg { color: var(--zli-dim); }
-.sidebar-nav .sidebar-actions .sidebar-new-agent:hover, .sidebar-nav .sidebar-actions .sidebar-new-agent:focus-visible,
-.sidebar-nav .sidebar-actions .sidebar-add-project:hover, .sidebar-nav .sidebar-actions .sidebar-add-project:focus-visible,
 .sidebar-nav .sidebar-actions .sidebar-search:hover {
-  background: var(--zli-hover); box-shadow: inset 0 0 0 1px var(--zli-border-hover);
+  background: var(--zli-hover);
 }
+.sidebar-nav .sidebar-actions .sidebar-search.is-boxed:is(:hover, :focus-within, .is-searching) { box-shadow: inset 0 0 0 1px var(--zli-border-hover); }
 .sidebar-nav .sidebar-actions .sidebar-search:focus-within,
-.sidebar-nav .sidebar-actions.is-searching .sidebar-search { background: var(--zli-hover); box-shadow: inset 0 0 0 1px var(--zli-border-hover); }
+.sidebar-nav .sidebar-search.is-searching { background: var(--zli-hover); }
 .sidebar-nav .sidebar-actions .sidebar-search:focus-within > svg,
-.sidebar-nav .sidebar-actions.is-searching .sidebar-search > svg { color: var(--zli-text); }
+.sidebar-nav .sidebar-search.is-searching > svg { color: var(--zli-text); }
 
 /* ---------- Unsent drafts ----------
  * A new chat that holds typed text but was never sent. Amber is the "modified" color, and a draft is unsaved
@@ -1136,3 +1142,37 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
   flex: 0 0 auto; padding: 0 6px; border-radius: var(--zli-radius-pill); background: var(--zli-amber-soft);
   color: var(--zli-amber-ink); font-size: var(--zli-text-2xs); font-weight: 500; line-height: 16px;
 }
+
+/* ---------- The details picked for each chat ---------- */
+.chat-changes { display: inline-flex; flex: 0 0 auto; gap: 5px; font-family: var(--zli-mono); font-size: var(--zli-text-2xs); font-variant-numeric: tabular-nums; line-height: 18px; }
+.chat-changes .is-added { color: var(--zli-green); }
+.chat-changes .is-removed { color: var(--zli-red); }
+/* The time sits before the state, which says more. */
+.activity-state + .activity-state { margin-left: 0; padding-left: 3px; }
+.activity-state + .activity-state.is-waiting { padding: 0 7px; }
+/* Settle sits beside the menu on hover, so the title leaves room for both. Touch has it in the menu. */
+.session-entry:has(> .row-more > .row-settle):is(:has(> .session-row:hover), :has(> .row-more:hover), :has(> .row-more :focus-visible), :has(> .row-more [aria-expanded="true"])) > .session-row :is(.activity-state:last-child, .session-side) { min-width: 46px; }
+@media (hover: none) { .row-settle { display: none; } }
+/* Without a second line the row closes up. */
+.session-row.is-activity.is-short { min-height: 32px; padding-top: 7px; padding-bottom: 7px; }
+.session-row.is-activity.is-short ~ .row-more { top: 16px; }
+.sidebar.is-dense .session-row.is-activity.is-short { min-height: 26px; padding-top: 4px; padding-bottom: 4px; }
+.sidebar.is-dense .session-row.is-activity.is-short ~ .row-more { top: 13px; }
+/* Under a project the row keeps its one line and grows by the details below it. */
+.session-row.is-one-line.has-meta { height: auto; min-height: 46px; align-items: flex-start; padding-top: 6px; padding-bottom: 6px; }
+.sidebar.is-dense .session-row.is-one-line.has-meta { height: auto; min-height: 40px; padding-top: 4px; padding-bottom: 4px; }
+.session-row.is-one-line .session-side { gap: 8px; }
+.session-row.has-meta .activity-meta { font-family: var(--zli-mono); font-size: var(--zli-text-2xs); }
+.session-row.has-meta .activity-meta .activity-branch { max-width: none; flex: 0 1 auto; margin-left: 0; }
+.session-agents { display: inline-flex; flex: 0 0 auto; color: var(--zli-muted); }
+.session-line .session-agents { margin-right: 6px; }
+/* Details moved beside the title keep the quiet look they have under it. */
+:is(.activity-title, .session-line) > .activity-time, :is(.activity-title, .session-line, .session-side) > :is(.activity-project, .activity-branch) { display: inline-flex; overflow: hidden; min-width: 0; max-width: 40%; flex: 0 1 auto; align-items: center; gap: 4px; margin: 0; color: var(--zli-dim); font-family: var(--zli-mono); font-size: var(--zli-text-2xs); }
+:is(.activity-title, .session-line, .session-side) > :is(.activity-project, .activity-branch) > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.activity-time { flex: 0 0 auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.session-line > :is(.activity-project, .activity-branch, .activity-time, .chat-changes, .worktree-pr) { margin-right: 6px; }
+.session-side > .activity-branch { max-width: 110px; }
+/* A full line gives up the branch and project before the title. */
+:is(.activity-title, .session-line):has(> :is(.activity-project, .activity-branch)) > .session-title { min-width: 64px; }
+/* With no time at the end, the buttons that show on hover need room of their own. */
+.session-entry:has(> .row-more > .row-settle):is(:has(> .session-row:hover), :has(> .row-more:hover), :has(> .row-more :focus-visible), :has(> .row-more [aria-expanded="true"])) > .session-row.is-activity .activity-title:not(:has(> .activity-state:last-child)) { padding-right: 52px; }

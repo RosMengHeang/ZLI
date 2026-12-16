@@ -89,6 +89,8 @@ export const ProviderDiscovery = z.discriminatedUnion("status", [
     displayName: z.string().min(1),
     status: z.literal("found"),
     path: z.string().min(1),
+    bundled: z.boolean().optional(),
+    grokCli: z.boolean().optional(),
     version: z.string().min(1).max(80).optional(),
     models: z.array(ProviderModelOption).optional(),
     /** Levels for models that list none of their own, including the agent's default model. */
@@ -177,6 +179,7 @@ export const ThreadProjection = z.object({
   /** The name the person gave this agent. */
   name: AgentName.optional(),
   startedBy: StartedBy.optional(),
+  originPromptId: z.string().min(1).optional(),
   sessionId: SessionId.optional(),
   /**
    * The agent CLI's own id for this conversation, such as a Claude session or a Codex thread. A new process
@@ -190,6 +193,7 @@ export const ThreadProjection = z.object({
    * shows both as one conversation.
    */
   continues: ThreadId.optional(),
+  nativeTaskId: z.string().min(1).max(200).optional(),
   /**
    * The chat this agent was brought into by the person. Its replies show inside that chat, beside the
    * chat's own agent, and the person talks to it there by name.
@@ -439,6 +443,8 @@ export const MAX_ACTIVITY_SOURCES = 20;
  */
 export const ThreadActivityProjection = z.object({
   activityId: z.string().min(1).max(200),
+  subAgent: z.string().trim().min(1).max(500).optional(),
+  originPromptId: z.string().min(1).optional(),
   threadId: ThreadId,
   turnId: z.string().min(1).optional(),
   kind: ThreadActivityKind,

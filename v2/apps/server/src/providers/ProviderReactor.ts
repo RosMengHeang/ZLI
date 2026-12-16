@@ -285,6 +285,14 @@ export class ProviderReactor {
       thread?.status !== "stopped" ||
       !thread.providerSessionId ||
       thread.stopRequested === true ||
+      thread.usageLimit !== undefined ||
+      projection.activities?.some(
+        (step) =>
+          step.threadId === threadId &&
+          step.subAgent &&
+          step.detail === "Stopped" &&
+          step.completedAt === thread.updatedAt,
+      ) ||
       hasOpenRequest(projection, threadId);
     if (leave) {
       this.autoContinued.delete(threadId);
@@ -381,14 +389,14 @@ export class ProviderReactor {
     const live = this.service.liveReasoning?.(threadId);
     if (!live) return undefined;
     return {
-      ...this.service.getCapabilities(live.provider),
+      ...this.service.getCapabilities(live.provider, threadId),
       ...(live.state.levels.length > 0 ? { reasoningEfforts: [...live.state.levels] } : {}),
     };
   }
 
   private sessionCapabilities(session: ProviderSession): NonNullable<StatusDetail["capabilities"]> {
     return {
-      ...this.service.getCapabilities(session.provider),
+      ...this.service.getCapabilities(session.provider, session.threadId),
       ...(session.reasoningEfforts?.length ? { reasoningEfforts: [...session.reasoningEfforts] } : {}),
     };
   }
@@ -532,6 +540,8 @@ export class ProviderReactor {
     const projection = await this.engine.projection();
     const thread = projection.threads.find((entry) => entry.threadId === threadId);
     if (thread?.status !== "idle" || !thread.providerSessionId) return;
+    if (projection.activities?.some((step) => step.threadId === threadId && step.subAgent && step.status === "running"))
+      return;
     if ((projection.requests ?? []).some((request) => request.threadId === threadId)) return;
     if ((projection.queuedMessages ?? []).some((queued) => queued.threadId === threadId)) return;
     // Checked again after the read: a send that arrived meanwhile keeps the process.
@@ -964,7 +974,7 @@ ${prompt}`
       // Only a process that died in the middle of a turn is started again; an idle one waits for the next message.
       this.track(
         this.status(threadId, "stopped", { errorMessage: event.reason }).then(() =>
-          active ? this.autoContinue(threadId, "crash") : undefined,
+          active && !event.intentional ? this.autoContinue(threadId, "crash") : undefined,
         ),
       );
       return;
@@ -1442,6 +1452,7 @@ ${prompt}`
           type: "thread.activity",
           activity: {
             activityId: scopedActivityId(event.threadId, activity.activityId),
+            ...(activity.subAgent ? { subAgent: activity.subAgent } : {}),
             threadId: ThreadId.parse(event.threadId),
             ...(turnId ? { turnId } : {}),
             kind: activity.kind,
@@ -1462,7 +1473,17 @@ ${prompt}`
           },
         },
       })
-      .then(() => undefined);
+      .then(async () => {
+        if (!activity.subAgent || activity.status === "running") return;
+        const state = await this.engine.projection();
+        if (
+          state.threads.some((thread) => thread.threadId === event.threadId && thread.status === "idle") &&
+          !state.activities?.some(
+            (step) => step.threadId === event.threadId && step.subAgent && step.status === "running",
+          )
+        )
+          this.armIdleStop(event.threadId);
+      });
   }
 
   private usage(event: UsageEvent): Promise<void> {

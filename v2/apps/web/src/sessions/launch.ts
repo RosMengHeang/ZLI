@@ -248,6 +248,8 @@ export async function startSessionAgent(
           rows: 32,
           sessionId: input.sessionId,
           ...(input.name ? { name: input.name } : {}),
+          // A sub-agent run as a terminal keeps its parent link, the way a chat one does.
+          ...(input.startedBy ? { startedBy: input.startedBy } : {}),
           agent: {
             provider: input.provider,
             permissionMode: input.permissionMode,

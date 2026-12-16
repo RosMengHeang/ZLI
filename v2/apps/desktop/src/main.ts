@@ -53,7 +53,7 @@ import {
 import { ReachRequests } from "./agents/ReachRequests.js";
 import { CrashReporter } from "./app/CrashReporter.js";
 import { busyAgentCount, QuitController, quitWarning } from "./app/QuitController.js";
-import { claimSingleInstance } from "./app/SingleInstance.js";
+import { bringToFront, claimSingleInstance } from "./app/SingleInstance.js";
 import { BrowserAutomation } from "./browser/BrowserAutomation.js";
 import { createBrowserControlActions } from "./browser/BrowserControlActions.js";
 import { BrowserControlServer } from "./browser/BrowserControlServer.js";
@@ -366,20 +366,16 @@ async function main(): Promise<void> {
   });
   const taskbarDetails = process.platform === "win32" ? windowsAppDetails(process.execPath, app.isPackaged) : undefined;
   if (taskbarDetails) electronWindow.setAppDetails(taskbarDetails);
-  // Closing the window goes through the quit, which may ask first and keep the window open.
+  // Closing hides ZLI to the tray so it keeps running in the background until quit from the tray menu.
   electronWindow.on("close", (event) => {
     if (quitController.exiting) return;
     event.preventDefault();
-    // While a buddy routine is on, closing hides ZLI to the tray so the routine keeps running.
     if (tray?.hideOnClose()) return;
     app.quit();
   });
   tray = new TrayController({
     createTray: () => createElectronTray(appIcon(process.platform === "darwin" ? "icon.png" : "icon-square.png")),
-    showWindow: () => {
-      electronWindow.show();
-      electronWindow.focus();
-    },
+    showWindow: () => bringToFront(electronWindow),
     hideWindow: () => electronWindow.hide(),
     quit: () => app.quit(),
     command: (command) =>
@@ -387,6 +383,7 @@ async function main(): Promise<void> {
         ? runtime.command({ protocolVersion: 1, commandId: randomUUID(), command })
         : Promise.reject(new Error("ZLI's runtime is still starting.")),
   });
+  tray.update(undefined);
   runtimeFeed.subscribe((projection) => tray?.update(projection));
   browserManager = new BrowserManager(
     {
@@ -1351,6 +1348,7 @@ if (firstInstance) {
 }
 
 app.on("will-quit", () => {
+  tray?.destroy();
   browserControl?.stop();
 });
 
@@ -1365,7 +1363,9 @@ const quitController = new QuitController({
 
 app.on("before-quit", (event) => quitController.beforeQuit(event));
 
-// ZLI has one window, and nothing reopens it, so closing it quits on every platform.
+app.on("activate", () => bringToFront(mainWindow));
+
+// ZLI has one window, and nothing reopens it once destroyed, so closing all windows quits on every platform.
 app.on("window-all-closed", () => app.quit());
 
 async function confirmQuit(busyCount: number): Promise<boolean> {
@@ -1379,7 +1379,7 @@ async function confirmQuit(busyCount: number): Promise<boolean> {
     noLink: true,
   };
   const { response } =
-    mainWindow && !mainWindow.isDestroyed()
+    mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()
       ? await dialog.showMessageBox(mainWindow, options)
       : await dialog.showMessageBox(options);
   return response === 0;

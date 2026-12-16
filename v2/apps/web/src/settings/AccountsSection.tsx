@@ -4,6 +4,7 @@ import {
   type AccountSignIn,
   accountKinds,
   BACKGROUND_SIGN_IN,
+  GROK_BUILD_LOGIN_ID,
   ListedProviderKind,
   type PlanLimitReading,
   type PlanLimitWindow,
@@ -19,6 +20,7 @@ import {
   accountsFor,
   defaultAccountId,
   loginKey,
+  signOutAccount,
   supportsAccounts,
   USUAL_LOGIN_LABEL,
   useAccounts,
@@ -115,7 +117,11 @@ function shownProviders(
     listedDiscoveries(providers).flatMap((entry) => (entry.status === "found" ? [entry.provider] : [])),
   );
   return ListedProviderKind.options.filter(
-    (provider) => found.has(provider) || (supportsAccounts(provider) && accountsFor(accounts, provider).length > 0),
+    (provider) =>
+      found.has(provider) ||
+      (supportsAccounts(provider) &&
+        accountsFor(accounts, provider).length > 0 &&
+        (provider !== "grok" || !providers?.some((entry) => entry.status === "found" && entry.bundled))),
   );
 }
 
@@ -655,6 +661,16 @@ export function AccountsSection({
 
   const fullDetail = (row: ProviderRow) => {
     const { provider, name, status } = row;
+    const bundled = row.entry?.status === "found" && row.entry.bundled;
+    const grokCli = row.entry?.status === "found" && row.entry.grokCli;
+    const sdkProgress = bundled ? background.signIns[GROK_BUILD_LOGIN_ID] : undefined;
+    const signOut = (accountId: string) =>
+      void run(async () => {
+        await signOutAccount(dispatch, accountId);
+        await background.cancel(accountId);
+        refresh();
+        await recheck(provider);
+      });
     const own = accountsFor(accounts, provider);
     const usualIsDefault = !own.some((account) => account.default);
     const canAdd = accountsReady && supportsAccounts(provider);
@@ -688,13 +704,45 @@ export function AccountsSection({
           off={agentOff(off, provider, accounts)}
           actions={
             <>
-              <UsualActions
-                status={status}
-                name={name}
-                provider={provider}
-                checking={checking}
-                onCheck={(clearProblem) => void recheck(clearProblem ? provider : undefined)}
-              />
+              {grokCli ? (
+                <Button size="xs" disabled={checking} onClick={() => void recheck(provider)}>
+                  Check again
+                </Button>
+              ) : bundled ? (
+                sdkProgress?.state === "waiting" ? (
+                  <Button size="xs" onClick={() => void background.cancel(GROK_BUILD_LOGIN_ID)}>
+                    Cancel
+                  </Button>
+                ) : status.kind !== "api-key" ? (
+                  <>
+                    <Button
+                      size="xs"
+                      disabled={saving}
+                      onClick={() =>
+                        void run(async () => {
+                          const error = await background.start(GROK_BUILD_LOGIN_ID);
+                          if (error) throw new Error(error);
+                        })
+                      }
+                    >
+                      {status.kind === "subscription" ? "Change account" : "Sign in"}
+                    </Button>
+                    {status.kind === "subscription" ? (
+                      <Button size="xs" variant="ghost" disabled={saving} onClick={() => signOut(GROK_BUILD_LOGIN_ID)}>
+                        Sign out
+                      </Button>
+                    ) : null}
+                  </>
+                ) : null
+              ) : (
+                <UsualActions
+                  status={status}
+                  name={name}
+                  provider={provider}
+                  checking={checking}
+                  onCheck={(clearProblem) => void recheck(clearProblem ? provider : undefined)}
+                />
+              )}
               <Switch
                 className="providers-head-switch"
                 label={`Use ${name}`}
@@ -710,7 +758,7 @@ export function AccountsSection({
             <AccountRow
               className={`accounts-usual is-${status.kind}`}
               avatar={<ProviderMark provider={provider} size={16} />}
-              name={OWN_LOGIN_LABEL}
+              name={grokCli ? "Grok CLI" : OWN_LOGIN_LABEL}
               kind={status.kind === "api-key" ? "API key" : undefined}
               state={usualLoginState(status, usualReading)}
               isDefault={own.length > 0 && startsWith === USUAL_LOGIN_ACCOUNT_ID}
@@ -718,7 +766,14 @@ export function AccountsSection({
               onToggle={(on) => setLoginOn(provider, USUAL_LOGIN_ACCOUNT_ID, on)}
               loginName={OWN_LOGIN_LABEL}
               details={[usualEmail, usualPlan]}
-              info={statusDetail(status, name, provider)}
+              info={
+                grokCli
+                  ? "This login runs chats through the unified Grok CLI. Use Add account for a separate ZLI login."
+                  : bundled
+                    ? "Grok Build uses a separate login in ZLI. CURSOR_API_KEY takes priority over browser sign-in."
+                    : statusDetail(status, name, provider)
+              }
+              progress={sdkProgress ? <SignInProgress signIn={sdkProgress} /> : undefined}
               warning={
                 usualProblem
                   ? `Its last run said: “${usualProblem}”`
@@ -751,6 +806,12 @@ export function AccountsSection({
                         run: () => void signIn(account),
                       },
                     ]
+                  : []),
+                ...(bundled &&
+                account.kind === "sign-in" &&
+                account.status === "signed-in" &&
+                progress?.state !== "waiting"
+                  ? [{ label: "Sign out", icon: "user" as const, disabled: saving, run: () => signOut(account.id) }]
                   : []),
                 ...(account.default ? [] : [defaultItem(account.id, account.label)]),
                 { separator: true },
