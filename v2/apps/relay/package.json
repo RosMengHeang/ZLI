@@ -6,13 +6,18 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
-    "deploy": "wrangler deploy"
+    "deploy": "wrangler deploy",
+    "build:server": "esbuild server/main.ts --bundle --platform=node --target=node24 --format=esm --outfile=deploy/relay.mjs --external:bufferutil --external:utf-8-validate --banner:js=\"import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\""
   },
   "dependencies": {
-    "@zli-v2/remote-protocol": "workspace:*"
+    "@zli-v2/remote-protocol": "workspace:*",
+    "ws": "8.21.3"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261125.1",
+    "@types/node": "24.10.1",
+    "@types/ws": "8.18.1",
+    "esbuild": "0.28.1",
     "wrangler": "4.168.0"
   }
 }

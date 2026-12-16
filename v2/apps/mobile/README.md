@@ -19,7 +19,7 @@ The badge under the header says which one is in use while the phone is online: S
 Remote. Offline, the app shows the usual out-of-reach message instead. Settings shows the same
 word under Connected by.
 
-The relay is a Cloudflare Worker that passes bytes between the two sides; see `apps/relay`. The
+The relay is a small server, on your own machine or Cloudflare, that passes bytes between the two sides; see `apps/relay`. The
 phone and the desktop encrypt and authenticate every frame with keys that never reach it, so it
 cannot read, change, or invent traffic, and it cannot pair a device. It does see the room id, when
 each side connects, how large the frames are, and both sides' network addresses. A "not paired"

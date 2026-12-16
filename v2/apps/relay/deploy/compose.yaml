@@ -1,0 +1,41 @@
+# The relay and Caddy, which gets and renews the HTTPS certificate. See ../README.md, "Run it on your own server".
+services:
+  relay:
+    image: node:24-alpine
+    command: ["node", "/app/relay.mjs"]
+    user: node
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1g
+    restart: unless-stopped
+    environment:
+      RELAY_HOST: 0.0.0.0
+      RELAY_PORT: "8787"
+      # No port is published, so only Caddy can reach the relay and set this header.
+      RELAY_TRUST_PROXY: "1"
+    volumes:
+      - ./relay.mjs:/app/relay.mjs:ro
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8787/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on: [relay]
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      RELAY_DOMAIN: ${RELAY_DOMAIN:?Set RELAY_DOMAIN in .env, for example relay.example.com}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:

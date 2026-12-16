@@ -1,6 +1,6 @@
 # ZLI relay
 
-A Cloudflare Worker with one Durable Object per paired desktop. It lets the phone app reach the
+A small relay that runs on your own server or as a Cloudflare Worker. It lets the phone app reach the
 desktop when they are not on the same network. It passes encrypted frames between the two sockets
 and does nothing else.
 
@@ -66,7 +66,41 @@ Defaults are in `src/RelayRoom.ts` (`DEFAULT_LIMITS`) and `wrangler.toml`.
 - The relay-wide counter is fed in batches, so it can run up to 63 frames per room behind, and an
   eviction can lose that many. The cap is a cost guard, not an exact count.
 
-## Deploy
+## Run it on your own server
+
+Any small Linux server with a public address works. The relay only passes frames along, so 1 vCPU and 1 GB of memory is
+enough. Caddy sits in front of it and gets and renews the HTTPS certificate.
+
+1. Point a name at the server: an `A` record for `relay.<your-domain>` with the server's IPv4 address. If the DNS is on
+   Cloudflare, set that record to "DNS only".
+2. Allow ports 80 and 443 in the server's firewall, and install Docker with its compose plugin.
+3. Build the relay from `v2/` on your own computer, and copy the folder over:
+
+   ```sh
+   pnpm --filter @zli-v2/relay build:server
+   scp -r apps/relay/deploy <user>@<server>:zli-relay
+   ```
+
+4. Start it on the server:
+
+   ```sh
+   cd zli-relay
+   echo "RELAY_DOMAIN=relay.<your-domain>" > .env
+   docker compose up -d
+   ```
+
+5. Check it: `https://relay.<your-domain>/health` answers `ok`.
+
+It starts again after a crash or a reboot. To update it, copy a new `relay.mjs` over and run
+`docker compose restart relay`. Phones and desktops reconnect by themselves.
+
+This version keeps the limits below with three differences: a room may pass 5 000 000 frames a day, there is no
+relay-wide daily cap since nobody bills you per frame, and counts live in memory, so a restart clears them. It also takes
+at most 2 000 sockets at once.
+
+Then go on with "Point the desktop at it".
+
+## Deploy to Cloudflare
 
 You need a Cloudflare account on a domain you own, with its DNS on Cloudflare. Use two-factor
 sign-in on the account and a registrar lock on the domain: whoever controls either one controls
@@ -92,7 +126,7 @@ which server the app talks to. Everything here is run from `v2/`.
 
 ## Before you publish a relay URL
 
-The relay is self-hosted: it runs on your Cloudflare account and you pay for what it uses. Nobody
+On Cloudflare the relay runs on your account and you pay for what it uses. Nobody
 else runs one for you, and the app ships without a relay URL. Before you put `ZLI_RELAY_URL` in a
 build or share it with anyone:
 
@@ -122,7 +156,8 @@ ZLI_RELAY_URL=wss://relay.<your-domain> pnpm desktop:dev      # from v2/, dev ru
 $env:ZLI_RELAY_URL = "wss://relay.<your-domain>"; pnpm desktop:dev
 ```
 
-For an installed build, set it as a user environment variable before launching the app. The value
+For an installed build, set it as a user environment variable and start ZLI again (on Windows,
+`setx ZLI_RELAY_URL wss://relay.<your-domain>`; quit ZLI from the tray first, since closing its window keeps it running). The value
 must be a plain `wss://` URL with no query, fragment, or credentials; anything else counts as unset
 and Connect from anywhere stays disabled ("This build has no relay set up.").
 

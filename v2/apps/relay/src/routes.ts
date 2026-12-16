@@ -30,8 +30,11 @@ export function isWebSocketUpgrade(request: Request): boolean {
  * client. The relay belongs to the desktop's owner, so the key tells the desktop nothing its owner could not read in
  * the relay's own logs.
  */
-export async function clientKey(request: Request): Promise<string> {
-  const address = request.headers.get("CF-Connecting-IP") ?? "unknown";
+export function clientKey(request: Request): Promise<string> {
+  return addressKey(request.headers.get("CF-Connecting-IP") ?? "unknown");
+}
+
+export async function addressKey(address: string): Promise<string> {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(address)));
   return [...digest.slice(0, 16)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
