@@ -35,7 +35,8 @@ test("unsent text stays with its chat and the sidebar shows where it waits", asy
 
     // A new chat, typed in but never sent, then left for another chat.
     await page.locator(".sidebar-new-agent").click();
-    const draftBox = page.locator(".chat-dock textarea").first();
+    // Alpha's focused box stays up for a moment after the click, so wait for the box that is not Alpha's.
+    const draftBox = page.locator('.chat-dock textarea:not([aria-label="Message Alpha"])');
     await expect(draftBox).toBeFocused();
     await draftBox.fill("Fix the login redirect");
     await alphaRow.click();
