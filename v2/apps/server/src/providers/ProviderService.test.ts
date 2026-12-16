@@ -12,7 +12,7 @@ import {
 const threadId = ThreadId.parse("00000000-0000-4000-8000-000000000601");
 
 class FakeAdapter implements ProviderAdapter {
-  readonly provider = "codex" as const;
+  constructor(readonly provider: ProviderSession["provider"] = "codex") {}
   readonly capabilities = {
     exactResume: true,
     structuredApproval: true,
@@ -25,10 +25,16 @@ class FakeAdapter implements ProviderAdapter {
   private readonly sessions = new Map<string, ProviderSession>();
   failStart?: Error;
 
-  async startSession(input: { threadId: ThreadId; cwd: string }): Promise<ProviderSession> {
+  async startSession(input: { threadId: ThreadId; cwd: string; resumeSessionId?: string }): Promise<ProviderSession> {
     if (this.failStart) throw this.failStart;
     this.calls.push(`start:${input.cwd}`);
-    const session = { threadId: input.threadId, provider: this.provider, cwd: input.cwd, status: "idle" as const };
+    const session = {
+      threadId: input.threadId,
+      provider: this.provider,
+      cwd: input.cwd,
+      status: "idle" as const,
+      ...(this.provider === "grok" ? { providerSessionId: input.resumeSessionId ?? "cli-id" } : {}),
+    };
     this.sessions.set(input.threadId, session);
     return session;
   }
@@ -90,6 +96,45 @@ class FakeAdapter implements ProviderAdapter {
 }
 
 describe("ProviderService", () => {
+  it("uses the signed-in unified CLI for the usual login but keeps SDK accounts and resumed sessions separate", async () => {
+    const sdk = new FakeAdapter("cursor-agent");
+    const cli = new FakeAdapter("grok");
+    let signedIn = false;
+    const service = new ProviderService(new ProviderRegistry([sdk, cli]), {
+      platform: "linux",
+      pathEntries: ["/bin"],
+      fileExists: (file) => file === "/bin/grok",
+      readVersion: async () => "grok 2.0.21 [unified]",
+      grokModelOutput: async () =>
+        "You are logged in with cursor.com.\nAvailable models:\n * grok-4.7 (default)\n - composer-2.5",
+      grokBuild: async () => ({
+        provider: "cursor-agent",
+        displayName: "Grok Build",
+        bundled: true,
+        path: "Bundled SDK",
+        status: "found",
+        login: { status: signedIn ? "signed-in" : "signed-out" },
+      }),
+    });
+    const start = { provider: "cursor-agent" as const, threadId, cwd: "/work" };
+    const session = await service.startSession(start);
+    expect(session).toMatchObject({ provider: "cursor-agent", providerSessionId: "grok-cli:cli-id" });
+    expect(service.listSessions()).toEqual([session]);
+    await service.sendTurn({ threadId, text: "test" });
+    expect(cli.calls).toContain("turn:test");
+    await service.stopSession({ threadId });
+    await service.startSession({ ...start, account: { accountId: "saved", env: {} } });
+    expect(sdk.calls).toEqual(["start:/work"]);
+    await service.stopSession({ threadId });
+    signedIn = true;
+    await service.discoverProviders(true);
+    expect(await service.startSession({ ...start, resumeSessionId: "grok-cli:cli-id" })).toEqual(session);
+    await service.stopSession({ threadId });
+    await service.startSession(start);
+    expect(sdk.calls).toEqual(["start:/work", "stop", "start:/work"]);
+    await service.stopAll();
+  });
+
   it("routes sessions and turns through the selected provider and fans out canonical events", async () => {
     const adapter = new FakeAdapter();
     const service = new ProviderService(new ProviderRegistry([adapter]));

@@ -2,6 +2,7 @@ import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 
 import type { ListedProviderKind } from "@zli-v2/contracts";
+import { grokBuildAccount } from "@zli-v2/provider-cursor-agent";
 
 /**
  * The variable that moves each CLI's config and login to another directory. Sources:
@@ -78,6 +79,8 @@ export function accountLoginArgs(provider: ListedProviderKind): string[] | undef
 export async function signInStatus(provider: ListedProviderKind, dir: string): Promise<"signed-in" | "not-checked"> {
   try {
     switch (provider) {
+      case "cursor-agent":
+        return (await grokBuildAccount(dir)) ? "signed-in" : "not-checked";
       case "codex":
         return (await isFile(join(dir, "auth.json"))) ? "signed-in" : "not-checked";
       case "claude-code": {

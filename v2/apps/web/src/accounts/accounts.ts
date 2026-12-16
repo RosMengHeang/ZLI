@@ -62,6 +62,10 @@ export function listAccounts(dispatch: Dispatch): Promise<AccountListResult> {
   return request(dispatch, { type: "accounts.list" });
 }
 
+export function signOutAccount(dispatch: Dispatch, accountId: string): Promise<AccountListResult> {
+  return request(dispatch, { type: "accounts.signOut", accountId });
+}
+
 export function saveAccount(dispatch: Dispatch, account: AccountDraft): Promise<AccountListResult> {
   return request(dispatch, { type: "accounts.save", account });
 }

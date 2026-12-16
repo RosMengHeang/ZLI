@@ -41,6 +41,27 @@ class FakeClient {
 }
 
 describe("CursorAgentProviderAdapter", () => {
+  it("stops only the affected Grok Build login without crash recovery", async () => {
+    const adapter = new CursorAgentProviderAdapter({ createClient: async () => new FakeClient() });
+    const service = new ProviderService(new ProviderRegistry([adapter]));
+    const events: ProviderEvent[] = [];
+    service.subscribe((event) => events.push(event));
+    const saved = ThreadId.parse("00000000-0000-4000-8000-000000000823");
+    await service.startSession({ provider: "cursor-agent", threadId, cwd: "/work" });
+    await service.startSession({
+      provider: "cursor-agent",
+      threadId: saved,
+      cwd: "/work",
+      account: { accountId: "second", env: {} },
+    });
+    await service.stopGrokBuildAccount(undefined);
+    expect(service.hasSession(threadId)).toBe(false);
+    expect(service.hasSession(saved)).toBe(true);
+    expect(events).toContainEqual(expect.objectContaining({ type: "session.closed", threadId, intentional: true }));
+    await service.stopGrokBuildAccount("second");
+    expect(service.listSessions()).toEqual([]);
+  });
+
   it("keeps capability flags honest and maps a live turn, including turn.started", async () => {
     const client = new FakeClient();
     const adapter = new CursorAgentProviderAdapter({ createClient: async () => client });

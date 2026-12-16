@@ -41,6 +41,9 @@ const LAUNCHABLE_MODEL_ID = /^[A-Za-z0-9._:/[\]=,-]+$/u;
 type ListedSpec = (typeof LISTED)[number];
 
 export type CliProbe = {
+  grokBuild?: () => Promise<ProviderDiscovery>;
+  grokModelOutput?: (command: string) => Promise<string | undefined>;
+  legacyGrok?: boolean;
   pathEntries: readonly string[];
   homeDir?: string;
   localAppData?: string;
@@ -51,7 +54,6 @@ export type CliProbe = {
   readVersion?(command: string): Promise<string | undefined>;
   /** Models the CLI offers. Undefined means unknown, never "no models". */
   readModels?(provider: ListedProviderKind, command: string): Promise<readonly ProviderModelOption[] | undefined>;
-  /** Who the CLI is signed in as. Undefined means unknown. */
   /** Who the CLI is signed in as. Most agents say so in their files; Cursor only through its own command. */
   readLogin?(provider: ListedProviderKind, command: string): Promise<AgentLogin | undefined>;
 };
@@ -100,18 +102,27 @@ export function createDefaultCliProbe(
     platform,
     fileExists: (filePath) => fileLooksExecutable(filePath, platform),
     readVersion: (command) => readCliVersion(command),
+    grokModelOutput: (command) =>
+      readCliOutput(command, ["models"], { timeoutMs: MODEL_TIMEOUT_MS, maxChars: MAX_MODEL_OUTPUT_CHARS }),
     readModels: (provider, command) => readCachedCliModels(provider, command),
     ...(homeDir
       ? {
-          readLogin: async (provider: ListedProviderKind, command: string) =>
-            provider === "cursor-agent"
-              ? parseCursorStatus(
-                  await readCliOutput(command, ["status"], {
-                    timeoutMs: MODEL_TIMEOUT_MS,
-                    maxChars: MAX_MODEL_OUTPUT_CHARS,
-                  }).catch(() => undefined),
-                )
-              : readAgentLogin(provider, { home: homeDir, env }),
+          readLogin: async (provider: ListedProviderKind, command: string) => {
+            const options = { timeoutMs: MODEL_TIMEOUT_MS, maxChars: MAX_MODEL_OUTPUT_CHARS };
+            if (provider === "cursor-agent") {
+              const status = await readCliOutput(command, ["status", "--format", "json"], options);
+              if (
+                status &&
+                /(?:unknown|unrecognized|unexpected|invalid) (?:option|argument).*--format/iu.test(status)
+              ) {
+                return parseCursorStatus(await readCliOutput(command, ["status"], options));
+              }
+              return parseCursorStatus(status);
+            }
+            const login = await readAgentLogin(provider, { home: homeDir, env });
+            if (provider !== "grok" || login?.status !== "signed-out") return login;
+            return parseGrokLogin(await readCliOutput(command, ["models"], options)) ?? login;
+          },
         }
       : {}),
   };
@@ -166,8 +177,16 @@ export async function discoverCliProviders(
 ): Promise<ProviderDiscovery[]> {
   const includeModels = options.models ?? true;
   const includeVersion = options.version ?? true;
-  const specs = options.only ? LISTED.filter((spec) => spec.provider === options.only) : LISTED;
-  const found = await Promise.all(specs.map((spec) => discoverOne(spec, probe, includeModels, includeVersion)));
+  const specs = LISTED.filter((spec) =>
+    options.only ? spec.provider === options.only : !probe.grokBuild || probe.legacyGrok || spec.provider !== "grok",
+  );
+  const found = await Promise.all(
+    specs.map((spec) =>
+      spec.provider === "cursor-agent" && probe.grokBuild
+        ? discoverGrokBuild(probe, probe.grokBuild)
+        : discoverOne(spec, probe, includeModels, includeVersion),
+    ),
+  );
   // Fable runs only on Claude plans that include it. When the person's Claude login says theirs does not, every
   // agent's Fable models go, OpenCode's and Copilot's routes to it too, so none is offered and then refused.
   const claude = found.find((entry) => entry.provider === "claude-code");
@@ -923,6 +942,34 @@ export function parseAntigravityModels(output: string | undefined): ProviderMode
   return models.length > 0 ? models : undefined;
 }
 
+export function parseGrokLogin(output: string | undefined): AgentLogin | undefined {
+  if (!output || /\bnot authenticated\b/iu.test(output)) return undefined;
+  if (cleanLines(output).some((line) => /^you are logged in with (?:grok|cursor)\.com\.?$/iu.test(line))) {
+    return { status: "signed-in", method: "subscription" };
+  }
+  return undefined;
+}
+
+const UNIFIED_GROK = /^(?:grok\s+)?v?2\.|\[unified\]/iu;
+
+async function discoverGrokBuild(probe: CliProbe, sdk: () => Promise<ProviderDiscovery>): Promise<ProviderDiscovery> {
+  const entry = await sdk();
+  if (entry.status !== "found" || entry.login?.status !== "signed-out" || probe.legacyGrok || !probe.grokModelOutput) {
+    return entry;
+  }
+  const grok = LISTED.find((spec) => spec.provider === "grok");
+  const path = grok && firstExisting(grok, probe);
+  if (!path) return entry;
+  const version = await readFoundVersion(probe, path);
+  if (!version || !UNIFIED_GROK.test(version)) return entry;
+  // A signed-out CLI still returns a default model. Require the same invocation to confirm both.
+  const output = await probe.grokModelOutput(path).catch(() => undefined);
+  const login = parseGrokLogin(output);
+  const models = parseGrokModels(output);
+  if (!login || !models) return entry;
+  return { ...entry, grokCli: true, path, version, login, models };
+}
+
 function pushModel(models: ProviderModelOption[], id: string, label: string): void {
   const cleanLabel = label.replace(/\s+/gu, " ").trim();
   if (id.length > 200 || !cleanLabel) return;
@@ -984,9 +1031,11 @@ async function discoverOne(
   ]);
   const reasoningEfforts =
     includeModels && probe.readModels ? providerReasoningEfforts(spec.provider, models) : undefined;
+  const unified = spec.provider === "grok" && UNIFIED_GROK.test(version ?? "");
   return {
     provider: spec.provider,
-    displayName: spec.displayName,
+    displayName:
+      spec.provider === "grok" && probe.grokBuild ? "Grok CLI (legacy)" : unified ? "Grok Build" : spec.displayName,
     status: "found",
     path,
     ...(version ? { version } : {}),

@@ -381,14 +381,14 @@ export class ProviderReactor {
     const live = this.service.liveReasoning?.(threadId);
     if (!live) return undefined;
     return {
-      ...this.service.getCapabilities(live.provider),
+      ...this.service.getCapabilities(live.provider, threadId),
       ...(live.state.levels.length > 0 ? { reasoningEfforts: [...live.state.levels] } : {}),
     };
   }
 
   private sessionCapabilities(session: ProviderSession): NonNullable<StatusDetail["capabilities"]> {
     return {
-      ...this.service.getCapabilities(session.provider),
+      ...this.service.getCapabilities(session.provider, session.threadId),
       ...(session.reasoningEfforts?.length ? { reasoningEfforts: [...session.reasoningEfforts] } : {}),
     };
   }
@@ -964,7 +964,7 @@ ${prompt}`
       // Only a process that died in the middle of a turn is started again; an idle one waits for the next message.
       this.track(
         this.status(threadId, "stopped", { errorMessage: event.reason }).then(() =>
-          active ? this.autoContinue(threadId, "crash") : undefined,
+          active && !event.intentional ? this.autoContinue(threadId, "crash") : undefined,
         ),
       );
       return;

@@ -19,7 +19,6 @@ import { ISSUE_SOURCE_NAMES, type IssueRef, issueBranchName } from "../issues/is
 import { useMachineControls } from "../machines/MachineSwitcher.js";
 import { canShow, machineStatus } from "../machines/machineStatus.js";
 import { getBridge } from "../runtime/bridge.js";
-import { Badge } from "../ui/Badge.js";
 import {
   branchFromTemplate,
   type LaunchDefaults,
@@ -27,6 +26,7 @@ import {
   useAppSettings,
   workStyleOf,
 } from "../settings/appSettings.js";
+import { Badge } from "../ui/Badge.js";
 import { Button } from "../ui/Button.js";
 import { type ChoiceOption, ChoiceSegmented, FormSection, ProviderOptions } from "../ui/Choice.js";
 import { Dialog } from "../ui/Dialog.js";
@@ -111,8 +111,11 @@ export function NewAgentDialog({
   const [initial] = useState(() => launchStart(listed, resolveLaunchDefaults(settings, projectId, last)));
   const [provider, setProvider] = useState<ListedProviderKind | undefined>(initial.provider);
   // Chat only, set in Settings, means every new agent is a chat and the dialog does not ask.
-  const chatOnly = workStyleOf(settings.defaults) === "chat";
-  const [mode, setMode] = useState<SessionMode>(chatOnly ? "chat" : (initial.mode ?? "terminal"));
+  const chatOnly =
+    workStyleOf(settings.defaults) === "chat" ||
+    listed.some((entry) => entry.provider === provider && entry.status === "found" && entry.bundled);
+  const [chosenMode, setMode] = useState<SessionMode>(initial.mode ?? "terminal");
+  const mode = chatOnly ? "chat" : chosenMode;
   const [permissionMode, setPermissionMode] = useState<PermissionMode>(initial.permissionMode ?? "supervised");
   const [model, setModel] = useState(initial.model ?? "");
   const [showMissing, setShowMissing] = useState(false);

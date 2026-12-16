@@ -106,6 +106,22 @@ async function detailOf(container: HTMLElement, name: string): Promise<HTMLEleme
 }
 
 describe("AccountsSection", () => {
+  it("starts and cancels browser sign-in on the bundled Grok Build row", async () => {
+    const providers = [found("cursor-agent", "Grok Build", { bundled: true, login: { status: "signed-out" } })];
+    const { container, commands } = await render((command) =>
+      command.type === "accounts.signIn"
+        ? { signIn: { state: "waiting", accountId: "grok-build-usual", opensBrowser: false } }
+        : { providers },
+    );
+    const button = (label: string) =>
+      [...container.querySelectorAll("button")].find((item) => item.textContent === label);
+    expect(agentTabs(container)).toEqual([{ name: "Grok Build", status: "Not signed in", selected: true }]);
+    await act(async () => button("Sign in")?.click());
+    expect(commands).toContainEqual({ type: "accounts.signIn", accountId: "grok-build-usual" });
+    await act(async () => button("Cancel")?.click());
+    expect(commands).toContainEqual({ type: "accounts.signInCancel", accountId: "grok-build-usual" });
+  });
+
   it("lists every agent, ready ones first, and opens on the first one ready to run", async () => {
     const { container, commands } = await render(() => ({ providers: PROVIDERS }));
     expect(commands.filter((command) => command.type === "providers.discover")).toHaveLength(1);
