@@ -70,6 +70,17 @@ export function transcript(
   return items;
 }
 
+/** `next` with the items that did not change taken from `previous`, so the list redraws only the rows that did. */
+export function keepUnchanged(previous: readonly TranscriptItem[], next: readonly TranscriptItem[]): TranscriptItem[] {
+  const known = new Map(previous.map((item) => [item.key, item]));
+  return next.map((item) => {
+    const before = known.get(item.key);
+    if (item.kind === "message") return before?.kind === "message" && before.message === item.message ? before : item;
+    if (before?.kind !== "work" || before.work.steps.length !== item.work.steps.length) return item;
+    return before.work.steps.every((step, index) => step === item.work.steps[index]) ? before : item;
+  });
+}
+
 /** "5 steps · 2 files +12 −3", the folded work line's words. */
 export function workLabel(work: WorkSummary): string {
   const steps = `${work.steps.length} ${work.steps.length === 1 ? "step" : "steps"}`;

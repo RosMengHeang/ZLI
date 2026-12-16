@@ -16,11 +16,12 @@ import {
   recordTurnStatus,
   removeDevServer,
   removeSession,
+  type ThreadActivityProjection,
   upsertDevServer,
   upsertThreadActivity,
   upsertUsageRecord,
-  withProjectNotes,
   withAgentName,
+  withProjectNotes,
 } from "@zli-v2/contracts";
 
 function touchThread(
@@ -39,6 +40,11 @@ export type EventApplication = "applied" | "duplicate" | "gap";
 export class ProjectionStore {
   #projection: RuntimeProjectionValue | undefined;
   readonly #listeners = new Set<ProjectionListener>();
+  /** Steps from `replaceThreadActivities` that are ahead of the events folded so far, by thread. */
+  readonly #waitingActivities = new Map<
+    string,
+    { sequence: number; activities: readonly ThreadActivityProjection[] }
+  >();
 
   current(): RuntimeProjectionValue | undefined {
     return this.#projection;
@@ -51,8 +57,35 @@ export class ProjectionStore {
   /** Replaces the projection when the caller has already validated it with RuntimeProjection. */
   replaceValidated(parsed: RuntimeProjectionValue): RuntimeProjectionValue {
     this.#projection = { ...parsed, projectContexts: deriveSharedProjectContexts(parsed) };
+    this.#settleActivities();
     this.#publish({ kind: "replace" });
     return this.#projection;
+  }
+
+  /**
+   * Sets one thread's steps to what they were right after the event `sequence`, for a client whose projection came
+   * without them. Updates add to a step's text, so the steps go in exactly when that event is the last one folded.
+   */
+  replaceThreadActivities(threadId: string, sequence: number, activities: readonly ThreadActivityProjection[]): void {
+    this.#waitingActivities.set(threadId, { sequence, activities });
+    if (this.#settleActivities()) this.#publish({ kind: "replace" });
+  }
+
+  #settleActivities(): boolean {
+    const current = this.#projection;
+    if (current === undefined || this.#waitingActivities.size === 0) return false;
+    let activities = current.activities ?? [];
+    let changed = false;
+    for (const [threadId, waiting] of this.#waitingActivities) {
+      if (waiting.sequence > current.lastSequence) continue;
+      this.#waitingActivities.delete(threadId);
+      // A whole projection from after the request already has these steps.
+      if (waiting.sequence < current.lastSequence) continue;
+      activities = [...activities.filter((activity) => activity.threadId !== threadId), ...waiting.activities];
+      changed = true;
+    }
+    if (changed) this.#projection = { ...current, activities };
+    return changed;
   }
 
   apply(input: unknown): EventApplication {
@@ -86,6 +119,12 @@ export class ProjectionStore {
   }
 
   #fold(envelope: RuntimeEventEnvelopeValue): EventApplication {
+    const status = this.#foldEvent(envelope);
+    if (status === "applied") this.#settleActivities();
+    return status;
+  }
+
+  #foldEvent(envelope: RuntimeEventEnvelopeValue): EventApplication {
     const current = this.#projection;
     if (current === undefined) return "gap";
     if (envelope.sequence <= current.lastSequence) return "duplicate";

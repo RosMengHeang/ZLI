@@ -1,6 +1,6 @@
 import type { Duplex } from "node:stream";
 
-import { ClientWireMessage, EnvironmentId, type RuntimeProjection } from "@zli-v2/contracts";
+import { ClientWireMessage, EnvironmentId, type RuntimeProjection, type ThreadId } from "@zli-v2/contracts";
 import {
   acceptClientHello,
   ClientControl,
@@ -25,6 +25,7 @@ import { type RawData, WebSocket, WebSocketServer } from "ws";
 import { AttemptLimiter } from "./AttemptLimiter.js";
 import type { MobileAccessStore } from "./MobileAccessStore.js";
 import type { PairingWindow } from "./PairingWindow.js";
+import { packJson, slimProjection } from "./slimFeed.js";
 
 export type UpstreamTarget = { url: string; token: string; environmentId: string };
 
@@ -40,6 +41,9 @@ export type ConnectionOrigin = { route: "lan"; address: string } | { route: "rel
  */
 export type PairingApprovalRequest = { deviceName: string; route: "lan" | "relay"; code: string; signal: AbortSignal };
 
+export type GatewayProjection = Pick<RuntimeProjection, "projects" | "worktrees" | "reviews"> &
+  Partial<Pick<RuntimeProjection, "activities" | "lastSequence">>;
+
 export interface MobileGatewayOptions {
   store: MobileAccessStore;
   pairing: PairingWindow;
@@ -47,7 +51,7 @@ export interface MobileGatewayOptions {
   /** Where the loopback runtime listens now, with its token. The runtime can restart on a new port. */
   upstream: () => Promise<UpstreamTarget>;
   /** The phone policy checks commands against these: projects, worktrees, and the files each review lists. */
-  projection: () => Pick<RuntimeProjection, "projects" | "worktrees" | "reviews"> | undefined;
+  projection: () => GatewayProjection | undefined;
   desktopName: () => string;
   hosts: () => string[];
   /** Paired phones, live connections, or the open pairing code changed. */
@@ -78,6 +82,8 @@ const MAX_PHONE_FRAME_BYTES = 8 * 1024 * 1024;
 const MAX_HANDSHAKE_FRAME_BYTES = 64 * 1024;
 /** Frame settings for every phone socket: the LAN server listens with them, and relay sockets must be dialed with them. */
 export const PHONE_SOCKET_OPTIONS = { maxPayload: MAX_PHONE_FRAME_BYTES, perMessageDeflate: false } as const;
+const STEPS_WAIT_MS = 2_000;
+const STEPS_POLL_MS = 20;
 const MAX_BUFFERED_BYTES = 32 * 1024 * 1024;
 const MAX_UNAUTHENTICATED = 16;
 /** Relay connections share this smaller part of MAX_UNAUTHENTICATED, so strangers online cannot crowd out the LAN. */
@@ -255,6 +261,10 @@ export class MobileGateway {
     let deviceId: string | undefined;
     let upstream: WebSocket | undefined;
     let upstreamHello: unknown;
+    /** The chats whose steps this phone gets, once it asked for the light feed. */
+    let slimThreads: Set<string> | undefined;
+    /** The last event sequence this phone was sent, alone or inside a projection. Only kept on the light feed. */
+    let forwarded = 0;
     let environmentId: string | undefined;
     let approval: AbortController | undefined;
     let approvalRepeat: NodeJS.Timeout | undefined;
@@ -301,7 +311,42 @@ export class MobileGateway {
         close(RemoteCloseCode.tryAgain);
         return;
       }
-      socket.send(channel.sealJson(message));
+      socket.send(slimThreads ? channel.seal(packJson(message)) : channel.sealJson(message));
+    };
+
+    /** Passes on a runtime message, cut down for a phone on the light feed. */
+    const forward = (message: unknown) => {
+      if (!slimThreads) return sendSealed(message);
+      const wire = message as { type?: unknown; projection?: RuntimeProjection; envelope?: { sequence?: number } };
+      if (wire.type === "projection" && wire.projection) {
+        forwarded = Math.max(forwarded, wire.projection.lastSequence);
+        return sendSealed({ ...wire, projection: slimProjection(wire.projection, slimThreads) });
+      }
+      if (wire.type === "event") forwarded = Math.max(forwarded, wire.envelope?.sequence ?? 0);
+      sendSealed(message);
+    };
+
+    /**
+     * Sends a chat's steps from the desktop's own projection. That projection has its own connection to the runtime, so
+     * it can trail what this phone already got; the phone can only take steps that are level with it or ahead.
+     */
+    const sendSteps = async (threadId: ThreadId) => {
+      for (let waited = 0; waited < STEPS_WAIT_MS; waited += STEPS_POLL_MS) {
+        if (phase !== "open") return;
+        const projection = options.projection();
+        if (projection?.lastSequence !== undefined && projection.lastSequence >= forwarded) {
+          const steps: ServerControl = {
+            type: "gateway.steps",
+            threadId,
+            sequence: projection.lastSequence,
+            activities: (projection.activities ?? []).filter((activity) => activity.threadId === threadId),
+          };
+          return sendSealed(steps);
+        }
+        await new Promise((resolve) => setTimeout(resolve, STEPS_POLL_MS));
+      }
+      // A fresh projection includes the chat's steps, since the chat is in slimThreads by now.
+      if (upstream?.readyState === WebSocket.OPEN) upstream.send(JSON.stringify({ type: "projection.get" }));
     };
 
     const onHello = async (data: RawData, isBinary: boolean) => {
@@ -356,7 +401,7 @@ export class MobileGateway {
 
     /**
      * Holds a pairing until the person allows it. The connection stays unpaired meanwhile: it keeps its place in the
-     * unpaired count and the small frame limit, and anything the phone sends closes it.
+     * unpaired count and the small frame limit, and anything the phone sends but a keepalive closes it.
      */
     const approve = async (deviceName: string): Promise<boolean> => {
       const ask = options.approvePairing;
@@ -367,7 +412,7 @@ export class MobileGateway {
       // The approval wait replaces the handshake deadline.
       clearTimeout(timer);
       timer = setTimeout(() => deny("expired"), PAIRING_APPROVAL_WAIT_MS);
-      const waiting: ServerControl = { type: "gateway.waiting", reason: "approval" };
+      const waiting: ServerControl = { type: "gateway.waiting", reason: "approval", keepalive: true };
       sendSealed(waiting);
       approvalRepeat = setInterval(() => sendSealed(waiting), APPROVAL_REPEAT_MS);
       const cancelled = new Promise<false>((resolve) =>
@@ -477,12 +522,13 @@ export class MobileGateway {
                 port: this.#port(),
                 push: true,
                 keepalive: true,
+                slim: true,
                 relay: options.relayRoute?.() ?? null,
               };
               sendSealed(ready);
               return;
             }
-            sendSealed(message);
+            forward(message);
           });
           connection.on("close", () => {
             if (upstream === connection) close(RemoteCloseCode.tryAgain);
@@ -519,6 +565,13 @@ export class MobileGateway {
           case "gateway.keepalive":
             // Its passing through the relay was the point.
             return;
+          case "gateway.slim":
+            slimThreads = new Set(control.data.threads);
+            return;
+          case "gateway.steps":
+            if (!slimThreads) return close(RemoteCloseCode.protocol);
+            slimThreads.add(control.data.threadId);
+            return sendSteps(control.data.threadId);
           default:
             return close(RemoteCloseCode.protocol);
         }
@@ -585,6 +638,8 @@ export class MobileGateway {
         void onControl(message).catch(() => close(RemoteCloseCode.protocol));
         return;
       }
+      // The phone answers each gateway.waiting so the relay sees it is still there. One can land just after Allow.
+      if (relay && phase === "upstream" && (message as { type?: unknown } | null)?.type === "gateway.keepalive") return;
       if (phase !== "open") return close(RemoteCloseCode.protocol);
       void onWire(message).catch(() => close(RemoteCloseCode.protocol));
     });

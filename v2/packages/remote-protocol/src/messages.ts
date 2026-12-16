@@ -1,4 +1,4 @@
-import { EnvironmentId } from "@zli-v2/contracts";
+import { EnvironmentId, ThreadActivityProjection, ThreadId } from "@zli-v2/contracts";
 import { z } from "zod";
 
 export const REMOTE_PROTOCOL_VERSION = 1 as const;
@@ -99,6 +99,13 @@ export const ClientControl = z.discriminatedUnion("type", [
    * reads it and answers nothing. Only sent to a desktop whose gateway.ready says `keepalive`.
    */
   z.object({ type: z.literal("gateway.keepalive") }),
+  /**
+   * Asks for the light feed: large frames compressed, and tool steps only for `threads` and for steps still running.
+   * Sent before the runtime hello, and only to a desktop whose gateway.ready says `slim`.
+   */
+  z.object({ type: z.literal("gateway.slim"), threads: z.array(ThreadId).max(8) }),
+  /** The phone opened a chat and needs its steps. Answered with gateway.steps. Only on the light feed. */
+  z.object({ type: z.literal("gateway.steps"), threadId: ThreadId }),
 ]);
 export type ClientControl = z.infer<typeof ClientControl>;
 
@@ -108,7 +115,12 @@ export const ServerControl = z.discriminatedUnion("type", [
    * The desktop holds a pairing that came through the relay until the person there allows it. Sent again now and then
    * while it waits, so the relay does not close the quiet connection. Only phones that can use the relay ever see it.
    */
-  z.object({ type: z.literal("gateway.waiting"), reason: z.literal("approval") }),
+  z.object({
+    type: z.literal("gateway.waiting"),
+    reason: z.literal("approval"),
+    /** The phone may answer each of these with gateway.keepalive. Older desktops close the pairing on it. */
+    keepalive: z.boolean().optional(),
+  }),
   /**
    * The desktop did not allow that pairing: the person refused it, or nobody answered in time. Sent sealed just before
    * the close, because a close code that crossed the relay is not authenticated and older relays replaced it with 1000.
@@ -125,12 +137,21 @@ export const ServerControl = z.discriminatedUnion("type", [
     push: z.boolean().optional(),
     /** The gateway takes gateway.keepalive. Older desktops close the connection on it. */
     keepalive: z.boolean().optional(),
+    /** The gateway takes gateway.slim and gateway.steps. Older desktops close the connection on them. */
+    slim: z.boolean().optional(),
     /**
      * Where the phone reaches this desktop through the relay, so a phone paired before the relay was on (or before its
      * room changed) learns the route. Null means the relay is off. Older desktops leave it out, and the phone keeps what
      * it has.
      */
     relay: RelayRoute.nullable().optional(),
+  }),
+  /** One chat's tool steps as they stood right after the event `sequence`. */
+  z.object({
+    type: z.literal("gateway.steps"),
+    threadId: ThreadId,
+    sequence: z.number().int().nonnegative(),
+    activities: z.array(ThreadActivityProjection),
   }),
 ]);
 export type ServerControl = z.infer<typeof ServerControl>;

@@ -16,6 +16,7 @@ import {
   pairingPrivacyNote,
   pairWithDesktop,
   previewPairingCode,
+  unpairFromDesktop,
   waitingMessage,
 } from "./pairing.js";
 
@@ -213,6 +214,42 @@ describe("pairWithDesktop", () => {
     });
     await expect(pairWithDesktop(code, "Pixel", unreachable)).rejects.toThrow(/Could not reach Studio/u);
     await expect(pairWithDesktop(code, "  ", unreachable)).rejects.toBeInstanceOf(PairError);
+  });
+});
+
+describe("unpairFromDesktop", () => {
+  const key = toBase64Url(webCryptoRandomBytes(32));
+  const relay = { url: "wss://relay.example", room: toBase64Url(webCryptoRandomBytes(16)) };
+  const stored = {
+    v: 1 as const,
+    desktopName: "Studio",
+    hosts: ["192.168.1.20"],
+    port: 47321,
+    desktopKey: key,
+    deviceId: toBase64Url(webCryptoRandomBytes(16)),
+    credential: key,
+    phoneSecret: key,
+    deviceName: "Pixel",
+    pairedAt: "2026-01-01T00:00:00.000Z",
+    relay,
+  };
+  const deps = { random: webCryptoRandomBytes, createSocket: () => ({}) as never };
+
+  it("asks through the relay when the desktop is not on this network", async () => {
+    const urls: string[] = [];
+    const unpair = async ({ url }: { url: string }) => {
+      urls.push(url);
+      if (url.startsWith("ws://")) throw new RemoteConnectError("network", "down");
+    };
+    expect(await unpairFromDesktop(stored, { ...deps, unpair })).toBe(true);
+    expect(urls).toEqual(["ws://192.168.1.20:47321/remote", `wss://relay.example/v1/phone/${relay.room}`]);
+  });
+
+  it("does not take a relay's word that the desktop already forgot the phone", async () => {
+    const unpair = async ({ url }: { url: string }) => {
+      throw new RemoteConnectError(url.startsWith("wss://") ? "not-paired" : "network", "no");
+    };
+    expect(await unpairFromDesktop(stored, { ...deps, unpair })).toBe(false);
   });
 });
 

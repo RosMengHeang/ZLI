@@ -75,6 +75,9 @@ async function fakeRuntime() {
     url: `ws://127.0.0.1:${port}/rpc`,
     received,
     tokens,
+    sendAll: (message: unknown) => {
+      for (const client of server.clients) client.send(JSON.stringify(message));
+    },
     dropAll: () => {
       for (const client of server.clients) client.terminate();
     },
@@ -1058,5 +1061,74 @@ describe("MobileGateway", () => {
     await gateway.stop();
     expect(await code).toBe(1001);
     expect(gateway.listening).toBe(false);
+  });
+
+  describe("the light feed", () => {
+    const otherThread = threadId.replace(/1$/u, "2");
+    const step = (id: number, thread: string, status = "completed") => ({
+      activityId: `80000000-0000-4000-8000-00000000000${id}`,
+      threadId: thread,
+      kind: "command",
+      title: "Run tests ".repeat(20),
+      status,
+    });
+    const full = () => ({
+      environment: { environmentId, label: "Local", protocolVersion: 1, capabilities: {} },
+      projects: [],
+      worktrees: [],
+      threads: [],
+      terminals: [],
+      browserTabs: [],
+      attention: [],
+      checkpoints: [],
+      usage: [],
+      activities: [step(1, threadId), step(2, otherThread), step(3, otherThread, "running")],
+      lastSequence: 5,
+    });
+
+    it("leaves out the steps of chats the phone has not opened, and sends them once it opens one", async () => {
+      let lastSequence = 5;
+      await restartGateway({
+        projection: () => ({ ...gatewayOptions.projection(), ...full(), lastSequence }) as never,
+      });
+      const { session } = await pairPhone();
+      expect(session.ready.slim).toBe(true);
+      session.transport.send({ type: "gateway.slim", threads: [threadId] });
+      session.transport.send({ type: "subscribe", afterSequence: 0 });
+      await until(() => runtime.received.some((message) => (message as { type: string }).type === "subscribe"));
+      const first = nextMessage(session, (message) => message.type === "projection");
+      runtime.sendAll({ type: "projection", projection: full() });
+      const { projection } = (await first) as unknown as { projection: Record<string, unknown> };
+      expect(projection.activities).toEqual([step(1, threadId), step(3, otherThread, "running")]);
+      expect(projection).not.toHaveProperty("checkpoints");
+      expect(projection).not.toHaveProperty("usage");
+
+      // The phone has event 6 while the desktop's own projection is still at 5, so the steps wait for it.
+      const event = nextMessage(session, (message) => message.type === "event");
+      runtime.sendAll({ type: "event", envelope: { sequence: 6 } });
+      await event;
+      const steps: unknown[] = [];
+      session.transport.onControl?.((message) => steps.push(message));
+      session.transport.send({ type: "gateway.steps", threadId: otherThread });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(steps).toEqual([]);
+      lastSequence = 6;
+      await until(() => steps.length === 1);
+      expect(steps[0]).toEqual({
+        type: "gateway.steps",
+        threadId: otherThread,
+        sequence: 6,
+        activities: [step(2, otherThread), step(3, otherThread, "running")],
+      });
+      session.transport.close();
+    });
+
+    it("sends everything to a phone that did not ask", async () => {
+      const { session } = await pairPhone();
+      const first = nextMessage(session, (message) => message.type === "projection");
+      runtime.sendAll({ type: "projection", projection: full() });
+      expect(((await first) as unknown as { projection: unknown }).projection).toEqual(full());
+      session.transport.close();
+    });
   });
 });

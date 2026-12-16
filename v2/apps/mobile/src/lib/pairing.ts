@@ -12,6 +12,7 @@ import {
   PairingCodeError,
   type RandomBytes,
   RemoteConnectError,
+  relayUrl,
   remoteUrl,
   requestUnpair,
   toBase64Url,
@@ -159,22 +160,27 @@ export async function unpairFromDesktop(
   deps: Pick<PairDeps, "random" | "createSocket"> & { unpair?: typeof requestUnpair },
 ): Promise<boolean> {
   const unpair = deps.unpair ?? requestUnpair;
-  for (const host of hostsToTry(pairing)) {
+  const lan = hostsToTry(pairing).map((host) => ({ url: remoteUrl(host, pairing.port), route: "lan" as const }));
+  const relay = pairing.relay ? [{ url: relayUrl(pairing.relay, "phone"), route: "relay" as const }] : [];
+  // Away from home the LAN addresses only time out, so the route that worked last goes first.
+  const routes = pairing.lastRoute === "relay" ? [...relay, ...lan] : [...lan, ...relay];
+  for (const { url, route } of routes) {
     try {
       await unpair({
-        url: remoteUrl(host, pairing.port),
+        url,
         serverPublicKey: fromBase64Url(pairing.desktopKey),
         clientStatic: keyPairFromSecret(fromBase64Url(pairing.phoneSecret)),
         target: { mode: "resume", deviceId: pairing.deviceId, credential: credentialBytes(pairing.credential) },
         random: deps.random,
         createSocket: deps.createSocket,
         timeoutMs: 5_000,
+        ...(route === "lan" ? { openTimeoutMs: LAN_OPEN_TIMEOUT_MS } : {}),
       });
       return true;
     } catch (error) {
       if (!(error instanceof RemoteConnectError)) throw error;
-      // A desktop that already forgot the phone needs nothing more.
-      if (error.failure === "not-paired") return true;
+      // A desktop that already forgot the phone needs nothing more. A relay can claim that too, so its word is not enough.
+      if (error.failure === "not-paired" && route === "lan") return true;
     }
   }
   return false;

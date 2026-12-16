@@ -8,6 +8,7 @@ import {
   ServerControl,
   ServerWelcome,
 } from "./messages.js";
+import { unpackJson } from "./packed.js";
 
 /** The part of the WebSocket API that browsers, Node 22+, and React Native all provide. */
 export interface WebSocketLike {
@@ -107,6 +108,8 @@ export interface RemoteTransport {
   close(): void;
   onMessage(listener: (message: unknown) => void): () => void;
   onClose(listener: (info: RemoteCloseInfo) => void): () => void;
+  /** Gateway messages that come after gateway.ready. */
+  onControl?(listener: (message: ServerControl) => void): () => void;
 }
 
 export type RemoteSession = {
@@ -187,6 +190,7 @@ export function openRemoteSession(options: {
     let waiting = false;
     const messageListeners = new Set<(message: unknown) => void>();
     const closeListeners = new Set<(info: RemoteCloseInfo) => void>();
+    const controlListeners = new Set<(message: ServerControl) => void>();
 
     const fail = (
       failure: RemoteFailure,
@@ -238,6 +242,10 @@ export function openRemoteSession(options: {
         closeListeners.add(listener);
         return () => closeListeners.delete(listener);
       },
+      onControl(listener) {
+        controlListeners.add(listener);
+        return () => controlListeners.delete(listener);
+      },
     };
 
     socket.onopen = () => {
@@ -281,7 +289,7 @@ export function openRemoteSession(options: {
       if (!bytes) return fail("protocol");
       let message: unknown;
       try {
-        message = channel.openJson(bytes);
+        message = unpackJson(channel.open(bytes));
       } catch {
         return fail("protocol");
       }
@@ -301,12 +309,19 @@ export function openRemoteSession(options: {
         }
         if (control.data.type === "gateway.waiting") {
           if (target.mode !== "pair" || paired || settled) return fail("protocol");
+          // The relay closes a side that stays quiet for a minute, and the person may take longer than that.
+          if (control.data.keepalive) sendControl({ type: "gateway.keepalive" });
           // Repeats only keep the connection busy; the phone's own deadline is set once.
           if (waiting) return;
           waiting = true;
           clearTimeout(timer);
           timer = setTimeout(() => fail("timeout", 1000), PAIRING_APPROVAL_TIMEOUT_MS);
           if (options.onWaiting && channel) options.onWaiting(confirmationCode(channel));
+          return;
+        }
+        if (control.data.type === "gateway.steps") {
+          if (!settled) return fail("protocol");
+          for (const listener of controlListeners) listener(control.data);
           return;
         }
         if (settled) return fail("protocol");

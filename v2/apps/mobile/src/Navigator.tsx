@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { BackHandler, View } from "react-native";
 
-import { useLink, useLinkSnapshot } from "./LinkContext.js";
+import { useLink, useLinkStatus } from "./LinkContext.js";
 import { isTab, type Navigation, NavigationContext, type Route, type TabName } from "./navigation.js";
 import { askForNotificationsOnce, useAgentAlerts, useNotificationTaps } from "./notifications.js";
 import { AgentScreen } from "./screens/AgentScreen.js";
@@ -31,7 +31,7 @@ import { useLiveStatus } from "./useLiveStatus.js";
 export function Navigator({ onForget }: { onForget: (notice?: string) => Promise<void> }) {
   const [stack, setStack] = useState<Route[]>([{ name: "home" }]);
   const link = useLink();
-  const snapshot = useLinkSnapshot();
+  const { state, pairing } = useLinkStatus();
   const palette = usePalette();
 
   const navigation = useMemo<Navigation>(
@@ -75,11 +75,11 @@ export function Navigator({ onForget }: { onForget: (notice?: string) => Promise
     return () => subscription.remove();
   }, [depth, navigation]);
 
-  if (snapshot.state.kind === "blocked") {
-    const message = snapshot.state.message;
+  if (state.kind === "blocked") {
+    const { message } = state;
     return (
       <View style={{ flex: 1, backgroundColor: palette.canvas }}>
-        <Header title={snapshot.pairing.desktopName} subtitle="Not paired" />
+        <Header title={pairing.desktopName} subtitle="Not paired" />
         <EmptyState
           title="Pair this phone again"
           message={message}

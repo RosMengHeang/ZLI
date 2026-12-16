@@ -1,5 +1,5 @@
 import type { ThreadMessageProjection } from "@zli-v2/contracts";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { FlatList, KeyboardAvoidingView, Linking, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -7,6 +7,7 @@ import { useLink, useLinkSnapshot } from "../LinkContext.js";
 import { listTime } from "../lib/buddies.js";
 import { sendCommand } from "../lib/launch.js";
 import {
+  keepUnchanged,
   lastTurns,
   pullRequestLinks,
   type TranscriptItem,
@@ -73,16 +74,17 @@ export function AgentScreen({ threadId }: { threadId: string }) {
   const [scrolledUp, setScrolledUp] = useState(false);
   const { copied, copy } = useCopy();
 
-  const items = useMemo(
-    () =>
-      projection
-        ? transcript(
-            threadMessages(projection, threadId),
-            (projection.activities ?? []).filter((activity) => activity.threadId === threadId),
-          )
-        : [],
-    [projection, threadId],
-  );
+  const lastItems = useRef<TranscriptItem[]>([]);
+  const items = useMemo(() => {
+    if (!projection) return [];
+    const next = transcript(
+      threadMessages(projection, threadId),
+      (projection.activities ?? []).filter((activity) => activity.threadId === threadId),
+    );
+    lastItems.current = keepUnchanged(lastItems.current, next);
+    return lastItems.current;
+  }, [projection, threadId]);
+  useEffect(() => link.viewThread(threadId), [link, threadId]);
   const folded = useMemo(
     () => (everything ? { shown: items, hidden: 0 } : lastTurns(items, TURNS_SHOWN)),
     [items, everything],
@@ -268,7 +270,7 @@ export function AgentScreen({ threadId }: { threadId: string }) {
                   time={starts.get(item.key)}
                   copyable={ends.has(item.key) && item.key !== writingKey}
                   copied={copied === item.key}
-                  onCopy={() => copy(item.message.text, item.key)}
+                  onCopy={copy}
                 />
               )
             }
@@ -381,7 +383,7 @@ function WorkingStatus({ label }: { label: string }) {
   );
 }
 
-function Message({
+const Message = memo(function Message({
   message,
   time,
   copyable,
@@ -392,7 +394,7 @@ function Message({
   time: string | undefined;
   copyable: boolean;
   copied: boolean;
-  onCopy: () => void;
+  onCopy: (text: string, key: string) => void;
 }) {
   const palette = usePalette();
   const chatText = useChatText();
@@ -465,7 +467,7 @@ function Message({
         <Tappable
           accessibilityRole="button"
           accessibilityLabel={copied ? "Copied" : "Copy this reply"}
-          onPress={onCopy}
+          onPress={() => onCopy(message.text, message.messageId)}
           hitSlop={8}
           focusRadius={radius.sm}
           style={({ pressed }) => [local.copy, pressed ? { backgroundColor: palette.raised } : null]}
@@ -478,7 +480,7 @@ function Message({
       ) : null}
     </View>
   );
-}
+});
 
 const local = StyleSheet.create({
   screen: { flex: 1 },

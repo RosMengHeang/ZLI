@@ -43,7 +43,12 @@ const projection = {
   lastSequence: 0,
 };
 
-type FakeDesktop = { transport: RemoteTransport; sent: unknown[]; close(info: RemoteCloseInfo): void };
+type FakeDesktop = {
+  transport: RemoteTransport;
+  sent: unknown[];
+  emit(message: unknown): void;
+  close(info: RemoteCloseInfo): void;
+};
 
 function fakeSession(ready: Partial<RemoteSession["ready"]> = {}): { session: RemoteSession; desktop: FakeDesktop } {
   const messageListeners = new Set<(message: unknown) => void>();
@@ -88,7 +93,7 @@ function fakeSession(ready: Partial<RemoteSession["ready"]> = {}): { session: Re
         ...ready,
       },
     },
-    desktop: { transport, sent, close },
+    desktop: { transport, sent, emit, close },
   };
 }
 
@@ -546,6 +551,64 @@ describe("RemoteLink", () => {
     link.pause();
     await link.settled();
     expect(link.getSnapshot().state.kind).toBe("paused");
+  });
+});
+
+describe("the light feed", () => {
+  const chat = "60000000-0000-4000-8000-000000000001";
+  const gatewayMessages = (desktop: FakeDesktop) =>
+    desktop.sent.filter((message) => /^gateway\.s/u.test((message as { type: string }).type));
+
+  it("asks for it before the runtime hello, and loads each chat's steps once", async () => {
+    const { session, desktop } = fakeSession({ slim: true });
+    const link = makeLink(async () => session);
+    link.viewThread(chat);
+    link.start();
+    await vi.waitFor(() => expect(link.getSnapshot().state.kind).toBe("online"));
+    expect(desktop.sent[0]).toEqual({ type: "gateway.slim", threads: [chat] });
+    link.viewThread(chat);
+    const other = chat.replace(/1$/u, "2");
+    link.viewThread(other);
+    link.viewThread(other);
+    expect(gatewayMessages(desktop).slice(1)).toEqual([{ type: "gateway.steps", threadId: other }]);
+    link.pause();
+  });
+
+  it("is never asked for from a desktop without it", async () => {
+    const { session, desktop } = fakeSession();
+    const link = makeLink(async () => session);
+    link.viewThread(chat);
+    link.start();
+    await vi.waitFor(() => expect(link.getSnapshot().state.kind).toBe("online"));
+    link.viewThread(chat);
+    expect(gatewayMessages(desktop)).toEqual([]);
+    link.pause();
+  });
+
+  it("shows a burst of events in a few redraws and ends on the last one", async () => {
+    const { session, desktop } = fakeSession();
+    const link = makeLink(async () => session);
+    link.start();
+    await vi.waitFor(() => expect(link.getSnapshot().projection).toBeDefined());
+    let redraws = 0;
+    link.subscribe(() => {
+      redraws += 1;
+    });
+    for (let sequence = 1; sequence <= 50; sequence += 1) {
+      desktop.emit({
+        type: "event",
+        envelope: {
+          protocolVersion: 1,
+          sequence,
+          eventId: crypto.randomUUID(),
+          occurredAt: "2026-01-01T00:00:00.000Z",
+          event: { type: "runtime.ready" },
+        },
+      });
+    }
+    await vi.waitFor(() => expect(link.getSnapshot().projection?.lastSequence).toBe(50));
+    expect(redraws).toBeLessThanOrEqual(2);
+    link.pause();
   });
 });
 

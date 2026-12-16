@@ -73,6 +73,14 @@ export function useLinkSnapshot(): LinkSnapshot {
   return useSyncExternalStore(link.subscribe, link.getSnapshot);
 }
 
+/** The connection state and the pairing alone, for screens that should not redraw on every event from the desktop. */
+export function useLinkStatus(): Pick<LinkSnapshot, "state" | "pairing"> {
+  const link = useLink();
+  const state = useSyncExternalStore(link.subscribe, () => link.getSnapshot().state);
+  const pairing = useSyncExternalStore(link.subscribe, () => link.getSnapshot().pairing);
+  return { state, pairing };
+}
+
 /** "Connected", or what the link is doing instead, for headers. Counts down while offline. */
 export function useConnectionLabel(): string {
   const snapshot = useLinkSnapshot();

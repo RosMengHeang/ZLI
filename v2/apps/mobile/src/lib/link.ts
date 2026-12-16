@@ -1,5 +1,5 @@
 import { RuntimeClient, type TerminalClientMessage } from "@zli-v2/client-runtime";
-import type { RpcResponse, RuntimeProjection } from "@zli-v2/contracts";
+import { type RpcResponse, type RuntimeProjection, ThreadId } from "@zli-v2/contracts";
 import {
   type ClientControl,
   type CreateWebSocket,
@@ -36,6 +36,8 @@ const PHONE_TOKEN = "paired-phone";
 const RETRY_DELAYS_MS = [1_000, 2_000, 5_000, 10_000, 20_000, 30_000];
 const RATE_LIMIT_DELAY_MS = 60_000;
 const HELLO_TIMEOUT_MS = 10_000;
+/** The screen is redrawn for new events at most this often. */
+const PROJECTION_INTERVAL_MS = 100;
 /** A connection that drops sooner than this counts as a failed attempt, so a flapping desktop backs off. */
 const STABLE_CONNECTION_MS = 5_000;
 /** While online over the relay, how often the phone checks whether the desktop is on its network again. */
@@ -113,6 +115,15 @@ export class RemoteLink {
   /** The current connection, when its desktop takes push and away messages. */
   #controls: RemoteTransport | undefined;
   #away = false;
+  /** The current connection, when its desktop sends the light feed. */
+  #slim: RemoteTransport | undefined;
+  /** The chat on screen, and the chats whose steps this connection already has. */
+  #viewed: ThreadId | undefined;
+  #loaded = new Set<string>();
+  /** A projection newer than the snapshot, waiting for PROJECTION_INTERVAL_MS to pass. */
+  #nextProjection: RuntimeProjection | undefined;
+  #projectionTimer: ReturnType<typeof setTimeout> | undefined;
+  #projectionAt = Number.NEGATIVE_INFINITY;
   #endConnection: (() => void) | undefined;
   /** Aborts the route race in flight, for `pause`. */
   #stopRace: AbortController | undefined;
@@ -180,11 +191,24 @@ export class RemoteLink {
     if (!client || this.#snapshot.state.kind !== "online") {
       throw new Error("Not connected to the desktop.");
     }
-    return explainRefusal(await client.command({ protocolVersion: 1, commandId: this.#options.newId(), command }));
+    const response = await client.command({ protocolVersion: 1, commandId: this.#options.newId(), command });
+    // What the command made is already in the projection, and the screen may go straight to it.
+    if (this.#nextProjection) this.#update({});
+    return explainRefusal(response);
   }
 
   attachTerminal(terminalId: string, afterSequence = 0): void {
     this.#client?.attachTerminal(terminalId, afterSequence);
+  }
+
+  /** Loads a chat's tool steps when it opens. On the light feed the projection comes without them. */
+  viewThread(threadId: string): void {
+    const parsed = ThreadId.safeParse(threadId);
+    if (!parsed.success) return;
+    this.#viewed = parsed.data;
+    if (!this.#slim || this.#loaded.has(parsed.data)) return;
+    this.#loaded.add(parsed.data);
+    this.#sendControl(this.#slim, { type: "gateway.steps", threadId: parsed.data });
   }
 
   /**
@@ -225,8 +249,24 @@ export class RemoteLink {
     }
   }
 
+  /** Busy agents send many events a second and each one redraws the screen, so they are shown in batches. */
+  #showProjection(projection: RuntimeProjection): void {
+    const wait = this.#projectionAt + PROJECTION_INTERVAL_MS - this.#now();
+    if (wait <= 0 || wait > PROJECTION_INTERVAL_MS) {
+      this.#update({ projection });
+      return;
+    }
+    this.#nextProjection = projection;
+    this.#projectionTimer ??= setTimeout(() => this.#update({}), wait);
+  }
+
   #update(patch: Partial<LinkSnapshot>): void {
-    this.#snapshot = { ...this.#snapshot, ...patch };
+    const projection = patch.projection ?? this.#nextProjection;
+    clearTimeout(this.#projectionTimer);
+    this.#projectionTimer = undefined;
+    this.#nextProjection = undefined;
+    if (projection) this.#projectionAt = this.#now();
+    this.#snapshot = { ...this.#snapshot, ...patch, ...(projection ? { projection } : {}) };
     for (const listener of this.#listeners) listener();
   }
 
@@ -414,6 +454,13 @@ export class RemoteLink {
         }
       : end;
 
+    const slim = session.ready.slim === true;
+    const loaded = new Set<string>(this.#viewed ? [this.#viewed] : []);
+    // Goes ahead of the runtime hello, so the first projection is already the light one.
+    if (slim) {
+      this.#sendControl(session.transport, { type: "gateway.slim", threads: this.#viewed ? [this.#viewed] : [] });
+    }
+
     let client: RuntimeClient;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -442,7 +489,16 @@ export class RemoteLink {
     this.#endConnection = end;
     const current = client.projection();
     if (current) this.#update({ projection: current });
-    const stopProjection = client.subscribe((projection) => this.#update({ projection }));
+    const stopProjection = client.subscribe((projection) => this.#showProjection(projection));
+    session.transport.onControl?.((message) => {
+      if (message.type === "gateway.steps") {
+        client.replaceThreadActivities(message.threadId, message.sequence, message.activities);
+      }
+    });
+    this.#slim = slim ? session.transport : undefined;
+    this.#loaded = loaded;
+    // The chat on screen may have changed while this connection was opening.
+    if (this.#viewed) this.viewThread(this.#viewed);
     const stopTerminal = client.subscribeTerminal((message) => {
       for (const listener of this.#terminalListeners) listener(message);
     });
@@ -482,6 +538,7 @@ export class RemoteLink {
         client.close();
         if (this.#client === client) this.#client = undefined;
         if (this.#controls === session.transport) this.#controls = undefined;
+        if (this.#slim === session.transport) this.#slim = undefined;
         if (this.#endConnection === end) this.#endConnection = undefined;
         return info;
       }),
