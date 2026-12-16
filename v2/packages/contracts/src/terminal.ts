@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 
 import { AgentName, StartedBy } from "./agentName.js";
 import { AccountId, SessionId, TerminalId, WorktreeId } from "./ids.js";

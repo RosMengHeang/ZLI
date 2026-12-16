@@ -220,6 +220,14 @@ describe("AcpClient handshake", () => {
     expect(capable.received[1]?.params).toEqual({ cwd: "/work/tree", mcpServers: [stdio, http] });
   });
 
+  it.each([true, false])("selects the MCP transport after initialize (HTTP: %s)", async (http) => {
+    const agent = new FakeAgent({ protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http } } });
+    const local = { name: "zli", command: "zli", args: ["mcp"], env: [] };
+    const shared = { name: "zli", type: "http" as const, url: "http://127.0.0.1:1234/mcp", headers: [] };
+    await harness(agent, { mcpServers: async (supported) => [supported ? shared : local] });
+    expect(agent.received[1]?.params).toEqual({ cwd: "/work/tree", mcpServers: [http ? shared : local] });
+  });
+
   it("turns an auth failure on session/new into a sign-in hint and stops the agent", async () => {
     const agent = new FakeAgent();
     agent.handlers.set("session/new", () => new RpcFailure(-32000, "Authentication required"));

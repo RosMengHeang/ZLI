@@ -197,6 +197,7 @@ async function openNewAgentOptions(container: HTMLElement) {
   await act(async () => {
     button(container, "New agent with options")?.click();
   });
+  await act(() => vi.dynamicImportSettled());
 }
 
 function button(container: HTMLElement, name: string): HTMLButtonElement | undefined {
@@ -469,6 +470,7 @@ describe("AppShell", () => {
     await act(async () => {
       button(container, "Close tile")?.click();
     });
+    await act(() => vi.dynamicImportSettled());
     expect(container.querySelector('[role="dialog"][aria-label="Close agent"]')).not.toBeNull();
     await act(async () => {
       button(container, "Keep running")?.click();
@@ -490,6 +492,7 @@ describe("AppShell", () => {
     await act(async () => {
       button(container, "Close tile")?.click();
     });
+    await act(() => vi.dynamicImportSettled());
     await act(async () => {
       button(container, "Stop and close")?.click();
     });
@@ -506,6 +509,7 @@ describe("AppShell", () => {
     await act(async () => {
       button(document.body, "Delete agent")?.click();
     });
+    await act(() => vi.dynamicImportSettled());
     const dialog = container.querySelector('[role="dialog"][aria-label="Delete agent"]');
     expect(dialog?.textContent).toContain("Stops Claude Code");
     await act(async () => {
@@ -530,6 +534,7 @@ describe("AppShell", () => {
     await act(async () => {
       button(document.body, "Delete agent")?.click();
     });
+    await act(() => vi.dynamicImportSettled());
     const dialog = container.querySelector('[role="dialog"][aria-label="Delete agent"]');
     expect(dialog?.textContent).not.toContain("Stops");
     const checkbox = dialog?.querySelector<HTMLInputElement>('input[type="checkbox"]');
@@ -674,6 +679,7 @@ describe("AppShell", () => {
     const terminals = () => commands(dispatched).filter((command) => command.type === "terminal.create");
 
     await runFromPalette();
+    await act(() => vi.dynamicImportSettled());
     const dialog = container.querySelector('[role="dialog"][aria-label="Run plugin action"]');
     expect(dialog?.querySelector(".dialog-title")?.textContent).toBe("Run Test from Kit?");
     expect(dialog?.querySelector("pre code")?.textContent).toBe("npm test");

@@ -1,6 +1,7 @@
 import {
   type Account,
   isBuddyHome,
+  isWorktreeSetupBlocking,
   type ListedProviderKind,
   MCP_CATALOG,
   type PluginAction,
@@ -12,7 +13,6 @@ import {
   primaryBuddy,
   type RuntimeProjection,
   type SetupDecision,
-  isWorktreeSetupBlocking,
   threadOccupiesWorktree,
   WorktreeId,
   type WorktreeProjection,
@@ -37,8 +37,7 @@ import { offListOf, pickableDiscoveries } from "../agent/agentsOff.js";
 import { AgentInstallContext, installTerminalCommand, type RunInstall } from "../agent/InstallAgent.js";
 import { isSelectableProvider, listedDiscoveries, preferredProvider, providerDisplayName } from "../agent/providers.js";
 import type { BrowserOpenRequest, BrowserReveal } from "../browser/BrowserPane.js";
-import { BuddiesPane, useStarterTeam, useTeammatesToBuddies } from "../buddies/BuddiesPane.js";
-import { HandChatDialog } from "../buddies/HandChatDialog.js";
+import { useStarterTeam, useTeammatesToBuddies } from "../buddies/buddyStartup.js";
 import { type ChatBranch, saveChatBranch, takeChatBranch } from "../chat/branches.js";
 import type { GuestRequest, SideStart, StartRunsRequest } from "../chat/ChatView.js";
 import { seedComposerDraft } from "../chat/Composer.js";
@@ -60,7 +59,6 @@ import { type IssueLink, issuePrompt, rememberIssueLink } from "../issues/issueS
 import { MachineFolderPrompt } from "../machines/MachineSwitcher.js";
 import type { MobileReveal } from "../mobile/MobilePane.js";
 import { useAgentNotifications } from "../notifications/useAgentNotifications.js";
-import { PluginActionDialog } from "../plugins/PluginActionDialog.js";
 import {
   actionApprovalKey,
   actionTerminalCommand,
@@ -97,11 +95,12 @@ import {
   startSessionAgent,
   worktreeOnBranch,
 } from "../sessions/launch.js";
-import { NewAgentDialog, type NewAgentPrefill, type NewAgentRequest } from "../sessions/NewAgentDialog.js";
+import type { NewAgentPrefill, NewAgentRequest } from "../sessions/NewAgentDialog.js";
 import {
   type AgentSession,
   agentNameProblem,
   conversationThreads,
+  deletableWorktree,
   deriveSessions,
   gridLayout,
   isUnsentDraft,
@@ -165,7 +164,6 @@ import { useUpdates } from "../updates/useUpdates.js";
 import { defaultAgent, shouldWelcome } from "../welcome/welcome.js";
 import { discoverProviders } from "../welcome/welcomeClient.js";
 import { MIN_PANEL_WIDTH, usePanelWidth } from "../workspace/PanelResizer.js";
-import { deletableWorktree } from "./AgentDialogs.js";
 import { stepAfterAddingProject } from "./addedProject.js";
 import { CommandPalette, type PaletteCommand } from "./CommandPalette.js";
 import { HelpDialog } from "./HelpDialog.js";
@@ -174,14 +172,18 @@ import { launcherItems as buildLauncherItems } from "./launcherItems.js";
 import {
   AgentReachDialog,
   AgentTrustDialog,
+  BuddiesPane,
   CloneDialog,
   CloseAgentDialog,
   CompareRunsDialog,
   DeleteAgentDialog,
+  HandChatDialog,
   HandoffDialog,
   IssuesDialog,
   KeepRunDialog,
   LegacyImportDialog,
+  NewAgentDialog,
+  PluginActionDialog,
   PromptsDialog,
   PullRequestsPage,
   RenameAgentDialog,
@@ -3625,22 +3627,24 @@ function WorkspaceApp() {
                       </ErrorBoundary>
                     ) : buddyView ? (
                       <ErrorBoundary label="Buddies">
-                        <BuddiesPane
-                          projection={projection}
-                          selectedId={shownBuddy === "team" ? undefined : shownBuddy}
-                          onSelect={(next) => setBuddyView(next ?? "team")}
-                          projectId={contextProject?.projectId}
-                          onOpenThread={(threadId) => {
-                            const thread = projection.threads.find((entry) => entry.threadId === threadId);
-                            if (thread) showAgent(thread.sessionId ?? thread.threadId);
-                          }}
-                          onOpenPullRequest={(threadId) => {
-                            const thread = projection.threads.find((entry) => entry.threadId === threadId);
-                            if (thread) showAgent(thread.sessionId ?? thread.threadId);
-                            setSidePane("pullRequest");
-                          }}
-                          onOpenChanges={() => setSidePane("review")}
-                        />
+                        <Suspense fallback={<LoadingState label="Loading buddies" />}>
+                          <BuddiesPane
+                            projection={projection}
+                            selectedId={shownBuddy === "team" ? undefined : shownBuddy}
+                            onSelect={(next) => setBuddyView(next ?? "team")}
+                            projectId={contextProject?.projectId}
+                            onOpenThread={(threadId) => {
+                              const thread = projection.threads.find((entry) => entry.threadId === threadId);
+                              if (thread) showAgent(thread.sessionId ?? thread.threadId);
+                            }}
+                            onOpenPullRequest={(threadId) => {
+                              const thread = projection.threads.find((entry) => entry.threadId === threadId);
+                              if (thread) showAgent(thread.sessionId ?? thread.threadId);
+                              setSidePane("pullRequest");
+                            }}
+                            onOpenChanges={() => setSidePane("review")}
+                          />
+                        </Suspense>
                       </ErrorBoundary>
                     ) : visibleTiles.length === 0 &&
                       projection.projects.length === 0 &&
@@ -3979,22 +3983,24 @@ function WorkspaceApp() {
                 />
               ) : null}
               {handing && handingId && projection ? (
-                <HandChatDialog
-                  projection={projection}
-                  chat={{
-                    id: handingId,
-                    title:
-                      sessionAgentName(handing) ?? sessionTitle(handing, projection.messages, projection.providers),
-                    project: projection.projects.find(
-                      (entry) => entry.projectId === findWorktree(handing.worktreeId)?.projectId,
-                    )?.name,
-                  }}
-                  onClose={() => setHandRequestId(undefined)}
-                  onSent={(pageId) => {
-                    setHandRequestId(undefined);
-                    openBuddies(pageId);
-                  }}
-                />
+                <Suspense fallback={null}>
+                  <HandChatDialog
+                    projection={projection}
+                    chat={{
+                      id: handingId,
+                      title:
+                        sessionAgentName(handing) ?? sessionTitle(handing, projection.messages, projection.providers),
+                      project: projection.projects.find(
+                        (entry) => entry.projectId === findWorktree(handing.worktreeId)?.projectId,
+                      )?.name,
+                    }}
+                    onClose={() => setHandRequestId(undefined)}
+                    onSent={(pageId) => {
+                      setHandRequestId(undefined);
+                      openBuddies(pageId);
+                    }}
+                  />
+                </Suspense>
               ) : null}
               {actionRequest ? (
                 <PluginActionDialog

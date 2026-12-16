@@ -104,7 +104,7 @@ import { registerAgentNotifications } from "./notifications/electronNotification
 import { detectApps, launchApp, nodeEnvironment, type ResolvedApp } from "./openIn/OpenInApps.js";
 import { registerMobileAccess } from "./remote/electronMobileAccess.js";
 import type { SecretCodec } from "./remote/MobileAccessStore.js";
-import { ensureDesktopDaemon, shutdownDesktopDaemon } from "./runtime/DesktopDaemon.js";
+import { shutdownDesktopDaemon } from "./runtime/DesktopDaemon.js";
 import { EnvironmentProcess } from "./runtime/EnvironmentProcess.js";
 import { ensureScratchFolder } from "./scratch/ScratchFolder.js";
 import {
@@ -197,7 +197,6 @@ trimCodeCaches(app.getPath("sessionData"), appBuildId());
 let environment: EnvironmentProcess | undefined;
 let runtime: RuntimeClient | undefined;
 let runtimeReady: Promise<RuntimeClient> | undefined;
-let daemonReady: Promise<unknown> | undefined;
 let sealingState: SealingResult = {};
 const runtimeListeners = new Set<(projection: RuntimeProjection, change: ProjectionChange) => void>();
 const runtimeFeed: Pick<RuntimeClient, "projection" | "subscribe"> = {
@@ -350,7 +349,7 @@ async function main(): Promise<void> {
   const rendererUrl = process.env.ZLI_RENDERER_URL ?? `${APP_ORIGIN}/index.html`;
   popOuts = new PopOutWindows({
     create: (options) => new BrowserWindow(options) as unknown as PopOutWindowLike,
-    preloadPath: join(DESKTOP_DIST, "preload.js"),
+    preloadPath: join(DESKTOP_DIST, "device-preload.js"),
     appOrigin: APP_ORIGIN,
     rendererUrl,
     platform: process.platform,
@@ -441,20 +440,10 @@ async function main(): Promise<void> {
     },
   );
 
-  // Boot the daemon, keychain, and runtime server in parallel with window creation so the shell
-  // paints immediately on Windows, macOS, and Linux instead of waiting on child processes or D-Bus.
+  // The runtime starts or adopts the terminal daemon on the first PTY, including restored terminals.
   let latestDescriptor: { url: string; token: string } | undefined;
   const bootBackend = (async (): Promise<RuntimeClient> => {
-    const daemonPromise = ensureDesktopDaemon({
-      entryPath: join(DESKTOP_DIST, "daemon-entry.js"),
-      endpointPath: daemonEndpointPath,
-    }).then((result) => {
-      markStartup("daemon-ready");
-      return result;
-    });
-    daemonReady = daemonPromise;
-    const [, browserToolPaths, sealing] = await Promise.all([
-      daemonPromise,
+    const [browserToolPaths, sealing] = await Promise.all([
       startBrowserControl(databasePath).then((result) => {
         markStartup("browser-control-ready");
         return result;
@@ -515,7 +504,7 @@ async function main(): Promise<void> {
       // While a remote machine is shown, this computer's runtime keeps working but stays out of the window.
       if (!localForwards()) return;
       if (window.webContents.isDestroyed?.() || !window.webContents.send) return;
-      // The preload folds events into its own copy; whole projections cross only when main's was replaced.
+      // The page folds events into its own copy; whole projections cross only when main's was replaced.
       if (change.kind === "event") window.webContents.send("zli:runtime:projection-event", change.envelope);
       else window.webContents.send("zli:runtime:projection", projection);
     });
@@ -1414,8 +1403,6 @@ async function shutdownRuntime(): Promise<void> {
   runtime?.close();
   runtime = undefined;
   await environment?.shutdown();
-  // Wait for any in-flight daemon spawn so quitting during startup never leaves an orphan daemon.
-  await daemonReady?.catch(() => undefined);
   // After the server, which would otherwise start a new daemon when this one goes away.
   if (daemonEndpointPath) await shutdownDesktopDaemon({ endpointPath: daemonEndpointPath });
 }

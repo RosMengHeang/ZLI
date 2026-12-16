@@ -7,6 +7,7 @@ import {
   type ThreadActivityProjection,
   type ThreadMessageProjection,
   type ThreadProjection,
+  type WorktreeProjection,
 } from "@zli-v2/contracts";
 
 import { providerDisplayName } from "../agent/providers.js";
@@ -74,6 +75,20 @@ export type AgentSession = {
 /** A chat opened but never sent: no agent has run in it yet. */
 export function isUnsentDraft(session: AgentSession): boolean {
   return Boolean(session.pending?.draft) && !session.thread && !session.terminal;
+}
+
+/** A worktree that only this session uses, which deleting the agent may also delete. */
+export function deletableWorktree(
+  projection: RuntimeProjection,
+  sessions: readonly AgentSession[],
+  session: AgentSession,
+): WorktreeProjection | undefined {
+  const worktree = projection.worktrees.find((entry) => entry.worktreeId === session.worktreeId);
+  if (!worktree || worktree.kind === "checkout") return undefined;
+  const shared = sessions.some(
+    (other) => other.sessionId !== session.sessionId && other.worktreeId === session.worktreeId,
+  );
+  return shared ? undefined : worktree;
 }
 
 type Builder = Omit<AgentSession, "status" | "mode" | "threads"> & {

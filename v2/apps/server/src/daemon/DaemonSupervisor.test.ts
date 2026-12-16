@@ -52,6 +52,52 @@ afterEach(async () => {
 });
 
 describe("DaemonSupervisor", () => {
+  it.each(["silent", "closed"])("rejects a %s daemon handshake without hanging startup", async (behavior) => {
+    const server = createServer((socket) => {
+      socket.on("error", () => undefined);
+      socket.on("data", () => {
+        if (behavior === "closed") socket.end();
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    servers.push(server);
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing TCP address");
+    const supervisor = new DaemonSupervisor({ endpointPath: "unused" });
+    await expect(
+      supervisor.connect({
+        host: "127.0.0.1",
+        port: address.port,
+        pid: process.pid,
+        token: "test",
+        protocolVersion: 1,
+        daemonVersion: "test-daemon",
+      }),
+    ).rejects.toThrow();
+  });
+
+  it("shares one cold launch across simultaneous terminal restores and rechecks after exit", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "zli-daemon-test-"));
+    directories.push(directory);
+    const endpointPath = join(directory, "daemon.json");
+    let launches = 0;
+    const supervisor = new DaemonSupervisor({
+      endpointPath,
+      daemonVersion: "test-daemon",
+      launch: async ({ token }) => {
+        launches++;
+        return makeDaemon(endpointPath, token);
+      },
+    });
+    const endpoints = await Promise.all(Array.from({ length: 10 }, () => supervisor.ensure()));
+    expect(launches).toBe(1);
+    expect(new Set(endpoints.map((endpoint) => endpoint.port)).size).toBe(1);
+    const server = servers.pop();
+    if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
+    await supervisor.ensure();
+    expect(launches).toBe(2);
+  });
+
   it("notifies terminal clients when a daemon socket disconnects", async () => {
     const server = createServer((socket) => socket.once("data", () => socket.end()));
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));

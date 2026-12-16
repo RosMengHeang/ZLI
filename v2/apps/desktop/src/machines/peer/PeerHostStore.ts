@@ -9,7 +9,7 @@ import {
   type RandomBytes,
   toBase64Url,
 } from "@zli-v2/remote-protocol";
-import { z } from "zod";
+import * as z from "zod";
 
 import type { SecretCodec } from "../../remote/MobileAccessStore.js";
 import { writeJsonFile } from "../../storage/writeJsonFile.js";

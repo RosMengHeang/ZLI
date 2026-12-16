@@ -9,13 +9,10 @@ import {
   agentEnv,
   agentZliMcpServerSpecs,
   type BrowserToolConfig,
-  codexMcpArgs,
   codexServerConfig,
-  codexThreadConfig,
   type McpServerSource,
   type McpServerSpec,
   writeAgentMcpConfig,
-  zliMcpServerSpecs,
 } from "../browser-tool/browserTool.js";
 import { liftHeaderEnv, liftSecretEnv } from "../mcp/McpServerStore.js";
 import { type WorktreeFileWriter, writeProjectMcpFile } from "../terminal/agentLaunch.js";
@@ -243,13 +240,8 @@ export function createProviderRegistry(
       return [];
     }
   };
-  // `shared` gives ZLI's own servers as URLs on the shared tool host, for agents whose config stays private.
-  const allServers = async (worktreeId: string | undefined, shared?: { cwd: string }) => [
-    ...(browserTool
-      ? shared
-        ? agentZliMcpServerSpecs(browserTool, worktreeId, shared.cwd)
-        : zliMcpServerSpecs(browserTool, worktreeId)
-      : []),
+  const allServers = async (worktreeId: string | undefined, cwd: string) => [
+    ...(browserTool ? await agentZliMcpServerSpecs(browserTool, worktreeId, cwd) : []),
     ...(await addedServers(worktreeId)),
   ];
   // Claude Code, Codex, and Droid take folder trust only from their settings files, so nothing is added to the launch.
@@ -272,13 +264,11 @@ export function createProviderRegistry(
     }
   };
   // Servers for an agent that reads them from a file: the relay token moves to the agent's own environment.
-  const fileServers = async (worktreeId: string | undefined, shared?: { cwd: string }) =>
-    liftSecretEnv(await allServers(worktreeId, shared));
-  // Droid reaches ZLI's servers on the shared tool host instead of starting three of its own per chat. Droid
-  // expands ${NAME} in a file's HTTP headers, so the host's token waits in its environment, not in the worktree.
-  const droidServers = async (worktreeId: string | undefined, cwd: string) => {
-    const secrets = await fileServers(worktreeId, { cwd });
-    const headers = liftHeaderEnv(secrets.specs);
+  const fileServers = async (worktreeId: string | undefined, cwd: string) =>
+    liftSecretEnv(await allServers(worktreeId, cwd));
+  const projectServers = async (provider: "cursor-agent" | "droid", worktreeId: string | undefined, cwd: string) => {
+    const secrets = await fileServers(worktreeId, cwd);
+    const headers = liftHeaderEnv(secrets.specs, provider);
     return { specs: headers.specs, env: { ...secrets.env, ...headers.env } };
   };
   const chatEnv = async (
@@ -325,12 +315,8 @@ export function createProviderRegistry(
     options.writeWorktreeFile ? writeProjectMcpFile(provider, specs, cwd, options.writeWorktreeFile) : false;
   // One app server serves every Codex thread, so servers from Settings join per thread and edits
   // reach the next thread without restarting it.
-  const codexThreadOverrides = async (worktreeId: string | undefined) => {
-    const config = Object.assign(
-      {},
-      ...(browserTool ? zliMcpServerSpecs(browserTool, worktreeId).map(codexThreadConfig) : []),
-      ...(await addedServers(worktreeId)).map(codexServerConfig),
-    );
+  const codexThreadOverrides = async (worktreeId: string | undefined, cwd: string) => {
+    const config = Object.assign({}, ...(await allServers(worktreeId, cwd)).map(codexServerConfig));
     return Object.keys(config).length > 0 ? config : undefined;
   };
   return new ProviderRegistry([
@@ -339,13 +325,12 @@ export function createProviderRegistry(
       createClient: async ({ account }) =>
         CodexAppServerClient.connect({
           command: await resolveCodexCommand(),
-          ...(browserTool ? { args: zliMcpServerSpecs(browserTool).flatMap(codexMcpArgs) } : {}),
           approveTool: (server, tool) => server === AGENT_MCP_SERVER && BUDDY_TOOL_NAMES.has(tool),
           ...browserEnv(undefined, account),
         }),
       threadConfig: async (input) => {
         await trustFolder("codex", input);
-        const servers = browserTool || options.mcpServers ? await codexThreadOverrides(input.worktreeId) : undefined;
+        const servers = await codexThreadOverrides(input.worktreeId, input.cwd);
         if (!input.unattended) return servers;
         // A buddy works on its own brief: the person's plugins, and the skills that come with them, stay out.
         return { ...(servers ?? {}), "features.plugins": false };
@@ -356,7 +341,7 @@ export function createProviderRegistry(
         await trustFolder("claude-code", { cwd: input.cwd, account, trustedProjectPath });
         const autoCompactTokens = options.claudeAutoCompactTokens?.();
         // Claude's config file sits in ZLI's own folder, so the tool host's token stays out of the project.
-        const servers = await fileServers(worktreeId, { cwd: input.cwd });
+        const servers = await fileServers(worktreeId, input.cwd);
         return ClaudeCodeClient.start({
           ...input,
           approveTool: isBuddyToolCall,
@@ -373,7 +358,7 @@ export function createProviderRegistry(
     new CursorAgentProviderAdapter({
       createClient: async ({ worktreeId, account, ...input }) => {
         // Approval only for ZLI's own file, so servers a repository brings in .cursor/mcp.json are never approved for the person.
-        const servers = await fileServers(worktreeId);
+        const servers = await projectServers("cursor-agent", worktreeId, input.cwd);
         const approveMcps = await worktreeMcpFile("cursor-agent", input.cwd, servers.specs);
         return CursorAgentClient.start({
           ...input,
@@ -386,7 +371,7 @@ export function createProviderRegistry(
     new DroidProviderAdapter({
       createClient: async ({ worktreeId, account, trustedProjectPath, ...input }) => {
         await trustFolder("droid", { cwd: input.cwd, account, trustedProjectPath });
-        const servers = await droidServers(worktreeId, input.cwd);
+        const servers = await projectServers("droid", worktreeId, input.cwd);
         await worktreeMcpFile("droid", input.cwd, servers.specs);
         return DroidClient.start({
           ...input,

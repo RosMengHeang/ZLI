@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 import { AccountCommand } from "./accounts.js";
 import { AgentName, StartedBy } from "./agentName.js";
 import { AgentSettingsCommand } from "./agentSettings.js";

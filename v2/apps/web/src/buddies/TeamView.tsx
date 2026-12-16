@@ -35,8 +35,11 @@ import { lookOf } from "../teammates/pixelBuddies.js";
 import { Button, IconButton } from "../ui/Button.js";
 import { Select } from "../ui/Field.js";
 import { friendlySteps } from "./stepLabel.js";
+import { teamStatus } from "./teamStatus.js";
 import type { Run } from "./useRun.js";
 import "./teamView.css";
+
+export { teamStatus };
 
 type Team = GoalProjection & { team: TeamState };
 
@@ -60,24 +63,6 @@ const STATE_LABEL: Record<TeamTaskState, string> = {
   failed: "Failed",
   dropped: "Dropped",
 };
-
-/** What the team as a whole is doing, in a word or two. */
-export function teamStatus(team: Team): string {
-  if (team.status === "stopped") return "Stopped";
-  if (team.status === "done" || team.team.phase === "done") return "Done";
-  if (team.team.phase === "plan_ready") return "Plan ready";
-  if (team.status === "needs_you") return "Waiting for you";
-  switch (team.team.phase) {
-    case "planning":
-      return "Planning";
-    case "combining":
-      return "Combining";
-    case "summing_up":
-      return "Writing summary";
-    default:
-      return "Working";
-  }
-}
 
 function Face({ buddy, size = 18, mood }: { buddy: BuddyProjection | undefined; size?: number; mood?: "working" }) {
   if (!buddy) return null;

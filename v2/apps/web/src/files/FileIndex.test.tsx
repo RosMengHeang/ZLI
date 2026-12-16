@@ -92,4 +92,81 @@ describe("FileIndexProvider", () => {
     expect(lists).toHaveLength(2);
     await act(async () => root.unmount());
   });
+
+  it("drops the list of a worktree that left the projection, keeps the others, and loads it again on return", async () => {
+    const otherId = WorktreeId.parse("00000000-0000-4000-8000-000000000012");
+    const other = { worktreeId: otherId, projectId, path: "C:/other", branch: "other", status: "ready" as const };
+    const both: RuntimeProjection = { ...projection, worktrees: [...projection.worktrees, other], lastSequence: 2 };
+    const lists: Array<{ worktreeId: string; resolve(listing: Listing): void }> = [];
+    let publish: ((next: RuntimeProjection) => void) | undefined;
+    const bridge = {
+      runtime: {
+        getProjection: async () => both,
+        onProjection: (listener: (next: RuntimeProjection) => void) => {
+          publish = listener;
+          return () => undefined;
+        },
+        dispatch: (request: { command: { type: string; worktreeId: string } }) =>
+          new Promise<RpcResponse>((resolve) => {
+            if (request.command.type !== "files.list") throw new Error(`Unexpected ${request.command.type}`);
+            lists.push({
+              worktreeId: request.command.worktreeId,
+              resolve: (result) =>
+                resolve({ commandId: CommandId.parse("00000000-0000-4000-8000-000000000099"), accepted: true, result }),
+            });
+          }),
+      },
+    } as unknown as ZliBridge;
+    let context: ReturnType<typeof useFileIndexContext>;
+    function Probe() {
+      context = useFileIndexContext();
+      return null;
+    }
+    const root = createRoot(document.createElement("div"));
+    await act(async () => {
+      root.render(
+        <RuntimeProvider bridge={bridge}>
+          <FileIndexProvider onOpenFile={() => undefined}>
+            <Probe />
+          </FileIndexProvider>
+        </RuntimeProvider>,
+      );
+    });
+    await vi.waitFor(() => expect(context?.rootsKey).toContain(otherId));
+
+    const first = context?.refresh(worktreeId);
+    const second = context?.refresh(otherId);
+    await act(async () => {
+      for (const list of lists) list.resolve({ files: [{ path: `${list.worktreeId}.md` }], truncated: false });
+      await Promise.all([first, second]);
+    });
+    expect([...(context?.indexes.keys() ?? [])].sort()).toEqual([worktreeId, otherId].sort());
+    const kept = context?.indexes.get(worktreeId);
+    const session = context?.session(otherId);
+
+    // A list still loading when its worktree goes away does not come back once it finishes.
+    const late = context?.refresh(otherId);
+    expect(lists).toHaveLength(3);
+    await act(async () => publish?.({ ...projection, lastSequence: 3 }));
+    await vi.waitFor(() => expect(context?.indexes.has(otherId)).toBe(false));
+    await act(async () => {
+      lists[2]?.resolve({ files: [{ path: "late.md" }], truncated: false });
+      await late;
+    });
+    expect(context?.indexes.has(otherId)).toBe(false);
+    expect(context?.indexes.get(worktreeId)).toBe(kept);
+    expect(context?.session(otherId)).toBe(session);
+
+    await act(async () => publish?.({ ...both, lastSequence: 4 }));
+    await vi.waitFor(() => expect(context?.rootsKey).toContain(otherId));
+    const again = context?.refresh(otherId);
+    expect(lists).toHaveLength(4);
+    await act(async () => {
+      lists[3]?.resolve({ files: [{ path: "back.md" }], truncated: false });
+      await again;
+    });
+    expect(context?.indexes.get(otherId)?.entries).toEqual([{ path: "back.md" }]);
+    expect(context?.indexes.get(worktreeId)).toBe(kept);
+    await act(async () => root.unmount());
+  });
 });

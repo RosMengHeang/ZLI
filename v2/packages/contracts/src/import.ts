@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 
 const LegacyRecordState = z.enum(["ready", "missing", "moved", "duplicate"]);
 const LegacyResumeState = z.enum(["exact", "unsupported", "unknown"]);

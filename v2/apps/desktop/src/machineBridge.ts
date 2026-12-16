@@ -19,7 +19,7 @@ import {
   RemoteMachineInput,
   SshDiscoveredHost,
 } from "@zli-v2/contracts";
-import { z } from "zod";
+import * as z from "zod";
 
 const CloudActionResult = z.object({
   sandbox: CloudSandboxInfo,

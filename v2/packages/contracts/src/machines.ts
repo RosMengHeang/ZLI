@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 
 /**
  * Machines: where a runtime runs. "local" is the runtime the desktop app starts on this computer. A remote

@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 
 import { AccountId } from "./ids.js";
 import { ListedProviderKind } from "./provider.js";

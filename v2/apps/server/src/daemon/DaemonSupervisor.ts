@@ -4,8 +4,9 @@ import { readFile } from "node:fs/promises";
 import { createConnection, type Socket } from "node:net";
 import { resolve } from "node:path";
 
-import { TERMINAL_DAEMON_VERSION } from "@zli-v2/contracts";
+import { TERMINAL_DAEMON_VERSION, withoutPrivateEnv, ZLI_AGENT_CONTROL_ENV } from "@zli-v2/contracts";
 
+import type { ToolHostEndpoint } from "../browser-tool/browserTool.js";
 import { entryCommand } from "../remote/hostBundle.js";
 
 export type DaemonEndpoint = {
@@ -34,6 +35,7 @@ type SupervisorOptions = {
 };
 
 export class DaemonSupervisor {
+  private starting: Promise<DaemonEndpoint> | undefined;
   private readonly endpointPath: string;
   private readonly protocolVersion: number;
   private readonly daemonVersion: string;
@@ -50,7 +52,15 @@ export class DaemonSupervisor {
     this.stopProcess = options.stopProcess ?? stopDaemonProcess;
   }
 
-  async ensure(): Promise<DaemonEndpoint> {
+  ensure(): Promise<DaemonEndpoint> {
+    // A restore can request several PTYs at once. Only share in-flight work: an idle daemon can exit.
+    this.starting ??= this.adoptOrLaunch().finally(() => {
+      this.starting = undefined;
+    });
+    return this.starting;
+  }
+
+  private async adoptOrLaunch(): Promise<DaemonEndpoint> {
     const existing = await this.readEndpoint();
     if (existing && existing.host === "127.0.0.1" && (await this.handshake(existing))) {
       if (this.isCompatible(existing)) return existing;
@@ -82,17 +92,24 @@ export class DaemonSupervisor {
 
   async connect(endpoint?: DaemonEndpoint): Promise<DaemonConnection> {
     const target = endpoint ?? (await this.ensure());
-    const connection = await connectDaemon(target);
-    const hello = await connection.request({
-      type: "hello",
-      protocolVersion: this.protocolVersion,
-      token: target.token,
-    });
-    if (!isHelloResponse(hello, this.protocolVersion)) {
+    return connectDaemon(target, this.protocolVersion);
+  }
+
+  /** Terminal agents can outlive the runtime, so their shared host belongs to the daemon. */
+  async terminalToolHost(): Promise<ToolHostEndpoint | undefined> {
+    const connection = await this.connect();
+    const timer = setTimeout(() => connection.close(), 2_500);
+    try {
+      const reply = await connection.request({ type: "tools.endpoint" });
+      if (!reply || typeof reply !== "object" || !("url" in reply) || !("token" in reply)) return undefined;
+      const { url, token } = reply;
+      if (typeof url !== "string" || !/^http:\/\/127\.0\.0\.1:\d{1,5}$/u.test(url)) return undefined;
+      if (typeof token !== "string" || !/^[\w-]{43}$/u.test(token)) return undefined;
+      return { url, token };
+    } finally {
+      clearTimeout(timer);
       connection.close();
-      throw new Error("Terminal daemon handshake was rejected.");
     }
-    return connection;
   }
 
   private async readEndpoint(): Promise<DaemonEndpoint | undefined> {
@@ -116,14 +133,9 @@ export class DaemonSupervisor {
 
   private async handshake(endpoint: DaemonEndpoint): Promise<boolean> {
     try {
-      const connection = await connectDaemon(endpoint);
-      const response = await connection.request({
-        type: "hello",
-        protocolVersion: this.protocolVersion,
-        token: endpoint.token,
-      });
+      const connection = await this.connect(endpoint);
       connection.close();
-      return isHelloResponse(response, this.protocolVersion);
+      return true;
     } catch {
       return false;
     }
@@ -219,26 +231,33 @@ function isUnsolicitedDaemonMessage(value: unknown): boolean {
   return Boolean(value && typeof value === "object" && (value as { type?: unknown }).type === "terminal");
 }
 
-async function connectDaemon(endpoint: DaemonEndpoint): Promise<DaemonConnection> {
+async function connectDaemon(endpoint: DaemonEndpoint, protocolVersion: number): Promise<DaemonConnection> {
   const socket = createConnection({ host: endpoint.host, port: endpoint.port });
-  await new Promise<void>((resolveConnection, reject) => {
-    socket.once("connect", resolveConnection);
-    socket.once("error", reject);
-  });
-  return new DaemonConnection(socket);
+  const connection = new DaemonConnection(socket);
+  const timer = setTimeout(() => socket.destroy(new Error("Daemon handshake timed out.")), 1_000);
+  try {
+    const hello = await connection.request({ type: "hello", protocolVersion, token: endpoint.token });
+    if (!isHelloResponse(hello, protocolVersion)) throw new Error("Terminal daemon handshake was rejected.");
+    return connection;
+  } catch (error) {
+    socket.destroy();
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function defaultLaunch(input: LaunchInput): Promise<{ pid: number }> {
   const entry = entryCommand("daemon", "daemon-entry.js");
   const environment = {
-    ...process.env,
+    ...withoutPrivateEnv(process.env, { keep: [ZLI_AGENT_CONTROL_ENV] }),
     ZLI_DAEMON_ENDPOINT_PATH: input.endpointPath,
     ZLI_DAEMON_PROTOCOL_VERSION: String(input.protocolVersion),
     ZLI_DAEMON_VERSION: input.daemonVersion,
     ZLI_DAEMON_TOKEN: input.token,
   };
   const child =
-    process.platform === "win32"
+    process.platform === "win32" && !process.versions.electron
       ? spawn(
           process.env.ComSpec ?? "cmd.exe",
           [

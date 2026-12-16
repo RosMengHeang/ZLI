@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 
 /** A forge: where a repository is hosted. Each is driven by its own CLI, signed in with the person's account. */
 export const ForgeKind = z.enum(["github", "gitlab", "gitea"]);

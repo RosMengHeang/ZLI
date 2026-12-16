@@ -180,10 +180,12 @@ export function liftSecretEnv(specs: readonly McpServerSpec[]): {
 }
 
 /**
- * For an agent that expands `${NAME}` in the HTTP headers of its settings file (Droid): every header value
- * becomes a reference, and the value itself moves to the agent's environment, so no token lands in the file.
+ * Project files contain only environment references, never the host's bearer token.
  */
-export function liftHeaderEnv(specs: readonly McpServerSpec[]): {
+export function liftHeaderEnv(
+  specs: readonly McpServerSpec[],
+  provider: "cursor-agent" | "droid" = "droid",
+): {
   specs: McpServerSpec[];
   env: Record<string, string>;
 } {
@@ -199,7 +201,7 @@ export function liftHeaderEnv(specs: readonly McpServerSpec[]): {
           names.set(value, name);
           env[name] = value;
         }
-        return [header, `\${${name}}`];
+        return [header, provider === "cursor-agent" ? `\${env:${name}}` : `\${${name}}`];
       }),
     );
     return { ...spec, headers };

@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 
 export const DiagnosticLog = z.object({
   level: z.enum(["debug", "info", "warn", "error"]),
