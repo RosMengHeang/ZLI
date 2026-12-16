@@ -45,7 +45,7 @@ async function mount(updates: ProviderUpdateInfo[], app?: UpdateStatus) {
   const commands: string[] = [];
   const dispatch = vi.fn(async (request: { commandId: string; command: { type: string } }) => {
     commands.push(request.command.type);
-    return { commandId: request.commandId, accepted: true, result: { updates } };
+    return { commandId: request.commandId, accepted: true, result: { updates } as Record<string, unknown> };
   });
   const bridge = {
     runtime: { getProjection: async () => undefined, onProjection: () => () => undefined, dispatch },
@@ -61,7 +61,7 @@ async function mount(updates: ProviderUpdateInfo[], app?: UpdateStatus) {
       </RuntimeProvider>,
     );
   });
-  return { container, commands, root };
+  return { container, commands, dispatch, root };
 }
 
 describe("appUpdateLine", () => {
@@ -147,6 +147,33 @@ describe("SidebarUpdateCard", () => {
     await act(async () => all?.click());
     expect(two.commands.filter((type) => type === "providers.update")).toHaveLength(2);
     act(() => two.root.unmount());
+  });
+
+  it("says Updating… on the Update all button until the last agent is done", async () => {
+    const opencode = { ...codex, provider: "opencode" as const, displayName: "OpenCode" };
+    const { container, dispatch, root } = await mount([codex, opencode]);
+    const finish: (() => void)[] = [];
+    let updates: ProviderUpdateInfo[] = [codex, opencode];
+    dispatch.mockImplementation(async (request) => {
+      const { provider } = request.command as unknown as { provider: string };
+      await new Promise<void>((resolve) => finish.push(resolve));
+      updates = updates.map((entry) => (entry.provider === provider ? { ...entry, status: "current" } : entry));
+      return {
+        commandId: request.commandId,
+        accepted: true,
+        result: { provider, outcome: "updated", message: "Updated.", updates },
+      };
+    });
+    const button = () => container.querySelector<HTMLButtonElement>(".sidebar-update-all");
+    await act(async () => button()?.click());
+    expect(button()?.textContent).toBe("Updating…");
+    expect(button()?.disabled).toBe(true);
+    await act(async () => finish[0]?.());
+    expect(finish).toHaveLength(2);
+    expect(button()?.textContent).toBe("Updating…");
+    await act(async () => finish[1]?.());
+    expect(button()).toBeNull();
+    act(() => root.unmount());
   });
 
   it("shows manual updates and runs each shared installer once, even after a failure", async () => {

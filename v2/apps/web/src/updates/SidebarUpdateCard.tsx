@@ -108,6 +108,7 @@ export function SidebarUpdateCard({
   const now = useNowUntil(nextExpiry(agents));
   const app = appUpdateLine(status, { onRestart, onOpenRelease, onDownload });
   const [dismissed, setDismissed] = useState(readDismissed);
+  const [updatingAll, setUpdatingAll] = useState(false);
 
   const rows = agentRows(agents, now);
   const active = rows.some((row) => row.state === "running" || row.state === "done");
@@ -122,7 +123,12 @@ export function SidebarUpdateCard({
     setDismissed(signature);
   };
   const waiting = pendingAgentUpdates(agents).length;
-  const busy = agents.checking || agents.running.size > 0;
+  const updating = updatingAll || agents.running.size > 0;
+  const busy = agents.checking || updating;
+  const updateAll = () => {
+    setUpdatingAll(true);
+    void runAllAgentUpdates(dispatch).finally(() => setUpdatingAll(false));
+  };
 
   return (
     <section className="sidebar-update-card" aria-label="Updates">
@@ -196,14 +202,14 @@ export function SidebarUpdateCard({
           )}
         </div>
       ))}
-      {waiting > 1 ? (
+      {waiting > 1 || updatingAll ? (
         <button
           type="button"
-          className="sidebar-update-all"
+          className={`sidebar-update-all${updating ? " is-updating" : ""}`}
           disabled={busy}
-          onClick={() => void runAllAgentUpdates(dispatch)}
+          onClick={updateAll}
         >
-          Update all
+          {updating ? "Updating…" : "Update all"}
         </button>
       ) : null}
       {rows.length > MAX_ROWS ? (
