@@ -93,6 +93,8 @@ describe("SettingsDialog", () => {
     expect(settingsPageFor("files")).toBe("general");
     expect(settingsPageFor("notifications")).toBe("general");
     expect(settingsPageFor("issues")).toBe("forges");
+    expect(settingsPageFor("sidebar")).toBe("appearance");
+    expect(matchingSections("sidebar toolbar").map((entry) => entry.id)).toEqual(["appearance"]);
     expect(settingsPageFor("usage")).toBe("usage");
   });
 

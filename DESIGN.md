@@ -309,6 +309,25 @@ not cover, add it to the primitives instead of styling it locally.
   the label and a short description on the left, the control on the right.
   Switches are square-cornered and neutral: on is a light track, not the
   accent.
+- Settings > Appearance > Sidebar customizes the sidebar, beside a live preview
+  drawn with the sidebar's own rows and sample chats. The toolbar and each chat
+  are Line 1, Line 2 and so on, plus Hidden, and dropping a piece under the last
+  line starts a new one. Drag a piece, or use the arrow keys, to move it; click
+  it to hide or show it. A menu on each toolbar button puts a box around it or
+  not and makes it long, with its name, or short, only its icon. A line has one
+  long button: picking another makes the first one short. Until one is
+  picked, it is the search or the first on the line, and the search, New chat and
+  Add project have a box. A short search opens when it is clicked. The time sits before the
+  state. The
+  sidebar itself keeps only its two list buttons. Until a person moves
+  something, each grouping shows its usual lines. The title stays on the first
+  line, and the state always shows. States are colored words; only Needs input
+  is filled, because it waits on the person. The open chat is grey in every
+  theme. Done, at the foot, holds chats whose pull request merged or
+  closed and ones marked done from the row, with Undo for a few seconds.
+  Writing in a done chat brings it back. An unread reply says Finished, so
+  Done means one thing. A tint never takes sidebar text
+  below 4.5:1.
 - Settings > Mobile works like an IDE's device manager: the devices with
   their state and Boot or Shut down, the device frame and agent switches,
   then the Android SDK location and each tool it needs, and iPhone

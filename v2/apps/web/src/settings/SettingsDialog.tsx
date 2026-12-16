@@ -95,9 +95,10 @@ export type SettingsPage =
  * Where Settings can be asked to open. "agents", "files", and "notifications" were pages of their own before
  * they moved into General, and "issues" before it joined Forges; each still opens its new home, so older links and callers keep working.
  */
-export type SettingsSection = SettingsPage | "agents" | "files" | "notifications" | "issues";
+export type SettingsSection = SettingsPage | "agents" | "files" | "notifications" | "issues" | "sidebar";
 
 const movedPages: Partial<Record<SettingsSection, SettingsPage>> = {
+  sidebar: "appearance",
   agents: "general",
   files: "general",
   notifications: "general",
@@ -120,6 +121,9 @@ type PageEntry = {
   keywords: string;
 };
 
+/** Words that open Appearance at its Sidebar part. */
+const sidebarKeywords = "sidebar customize toolbar buttons chats rows details size";
+
 /** In sidebar order: the settings people change most come first. */
 const pages: readonly PageEntry[] = [
   {
@@ -134,7 +138,7 @@ const pages: readonly PageEntry[] = [
     label: "Appearance",
     icon: "palette",
     group: "App",
-    keywords: "theme colors dark light pink black sidebar project heading tint",
+    keywords: `theme colors dark light pink black background font layout compact tint project heading ${sidebarKeywords}`,
   },
   { id: "shortcuts", label: "Shortcuts", icon: "command", group: "App", keywords: "keys keyboard bindings" },
   { id: "updates", label: "Updates", icon: "download", group: "App", keywords: "version channel" },
@@ -290,11 +294,13 @@ export function SettingsDialog({
   onClose,
 }: Props) {
   const [page, setPage] = useState<SettingsPage>(() => settingsPageFor(initialSection));
+  const [sidebarTarget, setSidebarTarget] = useState(initialSection === "sidebar");
   const lastInitialSection = useRef(initialSection);
   // A link inside Settings, such as Issues pointing to Forges, asks for another section while the dialog is open.
   useEffect(() => {
     if (lastInitialSection.current === initialSection) return;
     lastInitialSection.current = initialSection;
+    setSidebarTarget(initialSection === "sidebar");
     setPage(settingsPageFor(initialSection));
   }, [initialSection]);
   // The agent open on Providers, kept while the dialog is open so leaving the page and coming back keeps it.
@@ -311,6 +317,13 @@ export function SettingsDialog({
   const focusable = visible.some((entry) => entry.id === page) ? page : visible[0]?.id;
 
   const select = (next: SettingsPage) => {
+    setSidebarTarget(
+      next === "appearance" &&
+        query
+          .toLowerCase()
+          .split(/\s+/)
+          .some((word) => word.length >= 3 && sidebarKeywords.includes(word)),
+    );
     setPage(next);
     if (panelRef.current) panelRef.current.scrollTop = 0;
   };
@@ -419,7 +432,9 @@ export function SettingsDialog({
             {page === "general" ? (
               <GeneralSettings projection={projection} notifications={notifications} onRunSetup={onRunSetup} />
             ) : null}
-            {page === "appearance" ? <AppearanceSection /> : null}
+            {page === "appearance" ? (
+              <AppearanceSection key={String(sidebarTarget)} openSidebar={sidebarTarget} />
+            ) : null}
             {page === "shortcuts" ? <ShortcutSettings /> : null}
             {page === "updates" ? <UpdatesSection updates={updates} onRestart={onRestartToUpdate} /> : null}
             {page === "accounts" ? (
