@@ -94,9 +94,36 @@ enough. Caddy sits in front of it and gets and renews the HTTPS certificate.
 It starts again after a crash or a reboot. To update it, copy a new `relay.mjs` over and run
 `docker compose restart relay`. Phones and desktops reconnect by themselves.
 
-This version keeps the limits below with three differences: a room may pass 5 000 000 frames a day, there is no
-relay-wide daily cap since nobody bills you per frame, and counts live in memory, so a restart clears them. It also takes
-at most 2 000 sockets at once.
+This version keeps the limits under "Limits" with these differences:
+
+- A room may pass 5 000 000 frames a day, and there is no relay-wide daily cap, since nobody bills you per frame. Counts
+  live in memory, so a restart clears them.
+- At most 4 500 sockets at once. A desktop with one phone takes three, so that is about 1 500 people. Change it with
+  `RELAY_MAX_SOCKETS` in `.env`.
+- One address may hold a quarter of those (`RELAY_MAX_SOCKETS_PER_ADDRESS`) and open 600 a minute
+  (`RELAY_UPGRADES_PER_MINUTE`), since an office or a mobile carrier puts many people behind one address.
+- At most 256 MB waits in memory for sides that stopped reading. Over that, the connection holding the most is closed,
+  and it reconnects.
+
+In a local test held to 2 CPU threads, 1 500 desktop and phone pairs with an agent writing in each used about two
+thirds of the CPU and under 1 GB of memory. At 3 000 the CPU was full.
+
+Then go on with "Point the desktop at it".
+
+## Run it on ServerOS
+
+ServerOS runs its own HTTPS proxy on ports 80 and 443, so use only the relay there, not `compose.yaml`.
+
+1. Build the relay from `v2/`: `pnpm --filter @zli-v2/relay build:server`.
+2. Put `Dockerfile` and `relay.mjs` from `apps/relay/deploy` in one `.zip`, with both files at its top level.
+3. In ServerOS, open the machine, press **Deploy service**, and upload the `.zip` under **Upload a folder or .zip**. The
+   app listens on port 8787, and its health check is `/health`.
+4. Under **Address**, keep the free address or pick **Your domain**. For a domain of your own, add an `A` record with the
+   machine's IP address first.
+5. Check it: `https://<address>/health` answers `ok`.
+
+The limits above are set as environment variables of the app instead of in `.env`. This container has no memory limit of
+its own.
 
 Then go on with "Point the desktop at it".
 
@@ -126,9 +153,8 @@ which server the app talks to. Everything here is run from `v2/`.
 
 ## Before you publish a relay URL
 
-On Cloudflare the relay runs on your account and you pay for what it uses. Nobody
-else runs one for you, and the app ships without a relay URL. Before you put `ZLI_RELAY_URL` in a
-build or share it with anyone:
+The app ships with the relay the ZLI project runs, `wss://relay.taxzy.dev`, so most people need none of this. A relay
+of your own on Cloudflare runs on your account, and you pay for what it uses. Before you share its URL with anyone:
 
 1. In the Cloudflare dashboard, set a usage notification for Workers requests and Durable Object
    usage, at a level you would want to hear about (for example 70% of what your plan includes).
@@ -145,8 +171,9 @@ binding the per-address limit is skipped.
 
 ## Point the desktop at it
 
-The desktop reads `ZLI_RELAY_URL` from its environment when it starts. It is read at run time, not
-built into the app, so set it wherever the desktop is launched:
+Without any setting the desktop uses the public relay, `wss://relay.taxzy.dev` (`PUBLIC_RELAY_URL` in
+`apps/desktop/src/remote/relayAccess.ts`), once someone turns on Connect from anywhere. To use your own, set
+`ZLI_RELAY_URL` wherever the desktop is launched. It is read when the desktop starts:
 
 ```sh
 ZLI_RELAY_URL=wss://relay.<your-domain> pnpm desktop:dev      # from v2/, dev run
@@ -158,8 +185,8 @@ $env:ZLI_RELAY_URL = "wss://relay.<your-domain>"; pnpm desktop:dev
 
 For an installed build, set it as a user environment variable and start ZLI again (on Windows,
 `setx ZLI_RELAY_URL wss://relay.<your-domain>`; quit ZLI from the tray first, since closing its window keeps it running). The value
-must be a plain `wss://` URL with no query, fragment, or credentials; anything else counts as unset
-and Connect from anywhere stays disabled ("This build has no relay set up.").
+must be a plain `wss://` URL with no query, fragment, or credentials. With `off`, or anything else, there is no relay and
+Connect from anywhere stays disabled ("The relay is turned off for this PC."). It never falls back to the public one.
 
 The mobile app has no relay setting. It gets the relay route (URL and room) from the pairing code
 the desktop shows, and again, sealed, each time it connects, so there is nothing to set for a

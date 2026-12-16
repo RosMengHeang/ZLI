@@ -171,6 +171,73 @@ describe("the self-hosted relay", () => {
     const statuses = await Promise.all(Array.from({ length: 20 }, () => status("/v1/nothing")));
     expect(statuses.filter((code) => code === 429)).toHaveLength(2);
   });
+
+  /** A desktop and a phone that dial the relay directly, without the encryption on top. */
+  async function pair(to: number): Promise<{ phone: WsSocket; host: WsSocket; close: () => void }> {
+    const secret = random(32);
+    const base = `ws://127.0.0.1:${to}/v1`;
+    const room = roomIdFromSecret(secret);
+    const control = new WsSocket(`${base}/host/${room}`);
+    await new Promise((resolve) => control.once("open", resolve));
+    control.send(JSON.stringify({ type: "claim", secret: toBase64Url(secret) }));
+    const opened = new Promise<string>((resolve) =>
+      control.on("message", (data) => resolve((JSON.parse(data.toString()) as { session: string }).session)),
+    );
+    const phone = new WsSocket(`${base}/phone/${room}`);
+    phone.on("error", () => undefined);
+    const host = new WsSocket(`${base}/host/${room}/${await opened}`);
+    host.on("error", () => undefined);
+    await new Promise((resolve) => host.once("open", resolve));
+    const close = () => {
+      for (const socket of [phone, host, control]) socket.terminate();
+    };
+    return { phone, host, close };
+  }
+
+  it("cuts the phone holding the most memory, and leaves the others connected", async () => {
+    const small = new NodeRelay({ host: "127.0.0.1", port: 0, maxBufferedBytes: 8 * 1024 * 1024 });
+    const to = await small.start();
+    const stalled = await pair(to);
+    const reading = await pair(to);
+    cleanups.push(
+      () => small.stop(),
+      () => stalled.close(),
+      () => reading.close(),
+    );
+    stalled.phone.pause();
+    const cut = new Promise((resolve) => stalled.host.once("close", resolve));
+    const chunk = Buffer.alloc(1024 * 1024);
+    // Far more than the sockets' own buffers take, so the rest has to wait in the relay.
+    for (let index = 0; index < 40; index += 1) stalled.host.send(chunk);
+    await cut;
+    const answer = new Promise<string>((resolve) => reading.phone.once("message", (data) => resolve(data.toString())));
+    reading.host.send("still here");
+    expect(await answer).toBe("still here");
+    expect(reading.phone.readyState).toBe(WsSocket.OPEN);
+  });
+
+  it("keeps one address from taking every socket, and frees its share when they close", async () => {
+    const small = new NodeRelay({ host: "127.0.0.1", port: 0, maxSockets: 100, maxSocketsPerAddress: 4 });
+    const to = await small.start();
+    const first = await pair(to);
+    cleanups.push(
+      () => small.stop(),
+      () => first.close(),
+    );
+    const refused = () =>
+      new Promise<number>((resolve) => {
+        const socket = new WsSocket(`ws://127.0.0.1:${to}/v1/host/${toBase64Url(random(16))}`);
+        cleanups.push(() => socket.terminate());
+        socket.on("error", () => undefined);
+        socket.on("open", () => resolve(101));
+        socket.on("unexpected-response", (_request, response) => resolve(response.statusCode ?? 0));
+      });
+    expect(await refused()).toBe(101);
+    expect(await refused()).toBe(429);
+    first.close();
+    await until(() => small.roomCount === 1);
+    expect(await refused()).toBe(101);
+  });
 });
 
 async function until(check: () => boolean): Promise<void> {

@@ -2,3 +2,4 @@
 .dev.vars
 deploy/relay.mjs
 deploy/.env
+deploy/zli-relay.zip
