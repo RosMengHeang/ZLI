@@ -55,6 +55,33 @@ test("leaves no ZLI process running after it quits with a terminal open", async 
   }
 });
 
+test("hides to the tray when the window closes instead of quitting", async () => {
+  test.skip(process.env.ZLI_RUN_E2E !== "1", "Electron integration tests run explicitly in CI.");
+  test.setTimeout(120_000);
+  const { root, repo } = await createGitFixture();
+  let fixture: DesktopFixture | undefined;
+  try {
+    fixture = await launchDesktop(repo, root);
+    const { app } = fixture;
+    const main = app.process();
+
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.close());
+    await expect
+      .poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.isVisible()))
+      .toBe(false);
+    expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.isDestroyed())).toBe(false);
+    expect(main.exitCode).toBeNull();
+
+    const exited = new Promise<void>((resolveExit) => main.once("exit", () => resolveExit()));
+    await app.close();
+    await exited;
+    fixture = undefined;
+  } finally {
+    if (fixture) await closeDesktop(fixture);
+    else await rm(root, { recursive: true, force: true });
+  }
+});
+
 function isRunning(pid: number): boolean {
   try {
     process.kill(pid, 0);
