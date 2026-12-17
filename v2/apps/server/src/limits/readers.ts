@@ -15,6 +15,8 @@ import { agyRunner, defaultLimitReaderDeps, keyringSecret, runCli } from "./read
 /** Reads each provider's limits the way its own CLI stores the login. */
 export function planLimitReader(options: {
   home: string;
+  /** Folder holding ZLI's bundled Grok Build SDK login, when used. */
+  grokBuildDir?: string;
   /** The installed CLI's path, or undefined when it is not installed. */
   resolveCli(provider: PlanLimitProvider): Promise<string | undefined>;
   connectCodex(command: string, codexHome: string | undefined): Promise<CodexLimitClient>;
@@ -47,7 +49,7 @@ export function planLimitReader(options: {
         return readGoogleLogin(() => readAntigravityLimits(agyRunner(agy)), readGeminiCli);
       }
       case "cursor-agent":
-        return readCursorLimits(target.configDir, deps);
+        return readCursorLimits(target.configDir, deps, options.grokBuildDir);
       case "droid": {
         // A saved account's folder stands in for the home folder Droid keeps .factory in.
         const home = target.configDir ?? deps.home;
