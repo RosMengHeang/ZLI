@@ -63,6 +63,13 @@ export function SetupApprovalDialog({
             Not copied: {setup.skipped.map((entry) => entry.entry).join(", ")}.
           </p>
         ) : null}
+        {setup.completedCommands && setup.completedCommands > 0 && setup.completedCommands < setup.commands.length ? (
+          <p className="setup-note">
+            {setup.completedCommands === 1
+              ? "Step 1 already finished. ZLI will resume at step 2."
+              : `Steps 1 to ${setup.completedCommands} already finished. ZLI will resume at step ${setup.completedCommands + 1}.`}
+          </p>
+        ) : null}
         <p className="setup-note">
           "Always run" remembers this exact list for {project?.name ?? "the project"}. If zli.json changes it, ZLI asks
           again.

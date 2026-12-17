@@ -12,10 +12,19 @@ export function SidebarBuddies({
   projection,
   onOpen,
   active,
+  icon = false,
+  narrow = false,
+  look = "",
 }: {
   projection: RuntimeProjection | undefined;
   /** The buddy, group or team page open on the Buddies page, if it is open. */
   active?: string | undefined;
+  /** Only its mark and count, beside other buttons. */
+  icon?: boolean;
+  /** Shares its line: no room for the Beta tag. */
+  narrow?: boolean;
+  /** Classes for its box and size. */
+  look?: string;
   /** Opens the Buddies page. */
   onOpen(buddyId?: string): void;
 }) {
@@ -25,15 +34,19 @@ export function SidebarBuddies({
   return (
     <button
       type="button"
-      className={`sidebar-nav-item sidebar-team${active ? " is-active" : ""}`}
+      className={`sidebar-nav-item sidebar-team${look}${active ? " is-active" : ""}`}
       aria-current={active ? "page" : undefined}
+      aria-label={icon ? `Buddies${waiting > 0 ? `, ${waiting} need you` : ""}` : undefined}
+      data-tooltip={icon ? "Buddies" : undefined}
       onClick={() => onOpen()}
     >
       <BuddyGlyph size={16} />
-      <span className="sidebar-nav-label">Buddies</span>
-      <span className="sidebar-beta" title="Buddies are new and still changing">
-        Beta
-      </span>
+      {icon ? null : <span className="sidebar-nav-label">Buddies</span>}
+      {icon || narrow ? null : (
+        <span className="sidebar-beta" title="Buddies are new and still changing">
+          Beta
+        </span>
+      )}
       {waiting > 0 ? (
         <span className="sidebar-nav-badge is-needs" title={`${waiting} need${waiting === 1 ? "s" : ""} you`}>
           {waiting}

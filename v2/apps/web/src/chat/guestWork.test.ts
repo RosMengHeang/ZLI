@@ -45,7 +45,7 @@ describe("guest modes", () => {
       projectId: project.projectId,
       branch: "main-owl",
       baseRef: "main",
-      path: "C:/repo-worktrees/main-owl",
+      path: expect.stringMatching(/^C:\/repo-worktrees\/main-owl-[0-9a-f]{6}$/u),
     });
   });
 

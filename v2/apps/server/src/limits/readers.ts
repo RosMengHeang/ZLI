@@ -69,6 +69,11 @@ export function planLimitReader(options: {
         return readOpenCodeLimits({ ...deps, credentials: openCodeCredentials });
       case "devin":
         return readDevinLimits(deps);
+      case "antigravity": {
+        const agy = await options.resolveAntigravity();
+        if (!agy) return { state: "unavailable", message: "Antigravity is not installed.", windows: [] };
+        return readAntigravityLimits(agyRunner(agy));
+      }
     }
   };
 }

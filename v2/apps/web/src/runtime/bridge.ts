@@ -3,6 +3,21 @@ import type {
   AgentReachRequest,
   BrowserTabProjection,
   BrowserViewport,
+  CloudCreateInput,
+  CloudProviderId,
+  CloudProviderStatus,
+  CloudSandboxActionInput,
+  CloudSandboxInfo,
+  HostKeyScan,
+  MachineIdentity,
+  MachineView,
+  PeerApproveInput,
+  PeerHostStatus,
+  PeerInvitePreview,
+  PeerJoinInput,
+  PeerUpdateGrantInput,
+  RemoteMachineId,
+  SshDiscoveredHost,
   MobileAccessStatus,
   MobileAvdCreateInput,
   MobileAvdList,
@@ -28,7 +43,9 @@ import type {
   MobileWifiQrPairInput,
   MobileWifiResult,
   OpenInApp,
+  RemoteFeature,
   RpcResponse,
+  RuntimeEventEnvelope,
   RuntimeProjection,
   TerminalAttachSnapshot,
   TerminalStreamMessage,
@@ -43,6 +60,20 @@ export type ZliBridge = {
     dispatch(request: unknown): Promise<RpcResponse>;
     getProjection(): Promise<RuntimeProjection | undefined>;
     onProjection(listener: (projection: RuntimeProjection) => void): () => void;
+    /**
+     * Each projection change as it happens: the whole projection when it was replaced, otherwise the one event
+     * to fold. Lets the page keep its own copy instead of receiving a copy of the whole projection per update.
+     * Missing on older shells.
+     */
+    onProjectionChange?(
+      listener: (
+        change: { kind: "replace"; projection: RuntimeProjection } | { kind: "event"; envelope: RuntimeEventEnvelope },
+      ) => void,
+    ): () => void;
+    /** Whether the background service is reachable now. Missing on older shells. */
+    connected?(): Promise<boolean>;
+    /** Each time the background service is lost or reached again. Missing on older shells. */
+    onConnection?(listener: (connected: boolean) => void): () => void;
     attachTerminal(terminalId: string, afterSequence?: number): Promise<unknown>;
     onTerminal(
       listener: (
@@ -151,6 +182,8 @@ export type ZliBridge = {
     revoke(deviceId: string): Promise<MobileAccessStatus>;
     onStatus(listener: (status: MobileAccessStatus) => void): () => void;
   };
+  /** Present in the desktop app: which machine the window shows, and the remote host beside this computer. */
+  machine?: MachineBridge;
   /** Present in the desktop app. Questions from agents that want to reach other projects. */
   agentReach?: {
     current(): Promise<AgentReachRequest | undefined>;
@@ -169,6 +202,63 @@ export type ZliBridge = {
     whatsNew(): Promise<WhatsNew | undefined>;
     dismissWhatsNew(): Promise<void>;
   };
+};
+
+export type MachineBridge = {
+  /** The machine this page was loaded for. Switching machines reloads the page. */
+  current(): MachineIdentity;
+  view(): Promise<MachineView>;
+  onView(listener: (view: MachineView) => void): () => void;
+  add(input: { host: string; label?: string; launcher?: string }): Promise<MachineView>;
+  remove(machineId: string): Promise<MachineView>;
+  /** Asks the person in a system dialog before it runs anything on the host. */
+  connect(machineId: string): Promise<MachineView>;
+  /** Closes the SSH link; the runtime and its agents keep running on the host. */
+  disconnect(machineId: string): Promise<MachineView>;
+  start(machineId: string): Promise<MachineView>;
+  stop(machineId: string): Promise<MachineView>;
+  switchTo(machineId: string): Promise<MachineView>;
+  scanHostKey(host: string): Promise<HostKeyScan>;
+  trustHostKey(host: string, fingerprint: string): Promise<void>;
+  /** For a host added by address: signs in with its password once to add ZLI's key, then connects. */
+  signIn(machineId: string, password: string): Promise<MachineView>;
+  /** Named Host entries discovered read-only from ~/.ssh/config. Missing on older shells. */
+  discoverSshHosts?(): Promise<SshDiscoveredHost[]>;
+  /** Direct cloud sandbox providers (InstaBox, Boat.dev). Missing on older shells. */
+  cloud?: {
+    status(provider: CloudProviderId): Promise<CloudProviderStatus>;
+    saveKey(provider: CloudProviderId, apiKey: string): Promise<CloudProviderStatus>;
+    clearKey(provider: CloudProviderId): Promise<CloudProviderStatus>;
+    list(provider: CloudProviderId): Promise<CloudSandboxInfo[]>;
+    create(
+      input: CloudCreateInput,
+    ): Promise<{ sandbox: CloudSandboxInfo; view: MachineView; connected?: boolean; note?: string }>;
+    resume(
+      input: CloudSandboxActionInput,
+    ): Promise<{ sandbox: CloudSandboxInfo; view: MachineView; connected?: boolean; note?: string }>;
+    pause(input: CloudSandboxActionInput): Promise<{ sandbox: CloudSandboxInfo; view: MachineView }>;
+    stop(input: CloudSandboxActionInput): Promise<{ sandbox: CloudSandboxInfo; view: MachineView }>;
+    delete(input: CloudSandboxActionInput): Promise<MachineView>;
+  };
+  /** ZLI-to-ZLI desktop peer sharing (host sharing + client joining over LAN or E2E relay). */
+  peer?: {
+    hostStatus(): Promise<PeerHostStatus>;
+    onHostStatus(listener: (status: PeerHostStatus) => void): () => void;
+    setEnabled(enabled: boolean): Promise<PeerHostStatus>;
+    setRelayUrl(relayUrl: string | null): Promise<PeerHostStatus>;
+    createInvite(): Promise<PeerHostStatus>;
+    cancelInvite(): Promise<PeerHostStatus>;
+    approve(input: PeerApproveInput): Promise<PeerHostStatus>;
+    reject(requestId: string, reason?: string): Promise<PeerHostStatus>;
+    updateGrant(input: PeerUpdateGrantInput): Promise<PeerHostStatus>;
+    revoke(peerId: string): Promise<PeerHostStatus>;
+    previewInvite(inviteCode: string): Promise<PeerInvitePreview>;
+    join(input: PeerJoinInput): Promise<{ machineId: RemoteMachineId; view: MachineView }>;
+    onJoinState(
+      listener: (event: { state: "connecting" | "pending" | "approved" | "failed"; message: string }) => void,
+    ): () => void;
+  };
+  unsupported: Readonly<Record<RemoteFeature, string>>;
 };
 
 export type MobileBridge = {

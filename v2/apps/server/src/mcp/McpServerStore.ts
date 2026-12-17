@@ -179,6 +179,34 @@ export function liftSecretEnv(specs: readonly McpServerSpec[]): {
   return { specs: out, env };
 }
 
+/**
+ * For an agent that expands `${NAME}` in the HTTP headers of its settings file (Droid): every header value
+ * becomes a reference, and the value itself moves to the agent's environment, so no token lands in the file.
+ */
+export function liftHeaderEnv(specs: readonly McpServerSpec[]): {
+  specs: McpServerSpec[];
+  env: Record<string, string>;
+} {
+  const env: Record<string, string> = {};
+  const names = new Map<string, string>();
+  const out = specs.map((spec): McpServerSpec => {
+    if (!("headers" in spec) || Object.keys(spec.headers).length === 0) return spec;
+    const headers = Object.fromEntries(
+      Object.entries(spec.headers).map(([header, value]) => {
+        let name = names.get(value);
+        if (!name) {
+          name = `ZLI_MCP_HEADER_${names.size}`;
+          names.set(value, name);
+          env[name] = value;
+        }
+        return [header, `\${${name}}`];
+      }),
+    );
+    return { ...spec, headers };
+  });
+  return { specs: out, env };
+}
+
 /** Connect bridge header file contents: one `Name: value` per line. */
 export function mcpRemoteHeaderFile(headers: Readonly<Record<string, string>>): string {
   return Object.entries(headers)

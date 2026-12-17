@@ -16,6 +16,9 @@ import { InstallAgentButton } from "../agent/InstallAgent.js";
 import { listedDiscoveries, preferredProvider } from "../agent/providers.js";
 import { PermissionIcon, permissionOptionsFor, permissionText } from "../chat/permissions.js";
 import { ISSUE_SOURCE_NAMES, type IssueRef, issueBranchName } from "../issues/issueStart.js";
+import { useMachineControls } from "../machines/MachineSwitcher.js";
+import { canShow, machineStatus } from "../machines/machineStatus.js";
+import { getBridge } from "../runtime/bridge.js";
 import {
   branchFromTemplate,
   type LaunchDefaults,
@@ -23,6 +26,7 @@ import {
   useAppSettings,
   workStyleOf,
 } from "../settings/appSettings.js";
+import { Badge } from "../ui/Badge.js";
 import { Button } from "../ui/Button.js";
 import { type ChoiceOption, ChoiceSegmented, FormSection, ProviderOptions } from "../ui/Choice.js";
 import { Dialog } from "../ui/Dialog.js";
@@ -107,8 +111,11 @@ export function NewAgentDialog({
   const [initial] = useState(() => launchStart(listed, resolveLaunchDefaults(settings, projectId, last)));
   const [provider, setProvider] = useState<ListedProviderKind | undefined>(initial.provider);
   // Chat only, set in Settings, means every new agent is a chat and the dialog does not ask.
-  const chatOnly = workStyleOf(settings.defaults) === "chat";
-  const [mode, setMode] = useState<SessionMode>(chatOnly ? "chat" : (initial.mode ?? "terminal"));
+  const chatOnly =
+    workStyleOf(settings.defaults) === "chat" ||
+    listed.some((entry) => entry.provider === provider && entry.status === "found" && entry.bundled);
+  const [chosenMode, setMode] = useState<SessionMode>(initial.mode ?? "terminal");
+  const mode = chatOnly ? "chat" : chosenMode;
   const [permissionMode, setPermissionMode] = useState<PermissionMode>(initial.permissionMode ?? "supervised");
   const [model, setModel] = useState(initial.model ?? "");
   const [showMissing, setShowMissing] = useState(false);
@@ -157,6 +164,9 @@ export function NewAgentDialog({
     : chosenPlacement === "existing" && existingId === undefined
       ? "new"
       : chosenPlacement;
+  const machineBridge = getBridge()?.machine;
+  const [machineError, setMachineError] = useState<string>();
+  const machineControls = useMachineControls(machineBridge, setMachineError);
   const [busy, setBusy] = useState(false);
   // `busy` state lags a render behind, so two quick Cmd/Ctrl+Enter presses would both see it false.
   const launching = useRef(false);
@@ -224,9 +234,21 @@ export function NewAgentDialog({
     if (override.permissionMode) setPermissionMode(override.permissionMode);
   };
 
+  const peerGrant = machineControls.identity?.kind === "peer" ? machineControls.identity.peerGrant : undefined;
+  const peerReadOnly = peerGrant?.mode === "projects" && peerGrant.permission === "read";
+  const peerProjectScoped = peerGrant?.mode === "projects";
+  const effectiveMode: SessionMode = peerProjectScoped ? "chat" : mode;
+  const allowedPermissionOptions = useMemo(() => {
+    const all = permissionOptionsFor(provider);
+    return peerProjectScoped ? all.filter((opt) => opt.value !== "full-access") : all;
+  }, [provider, peerProjectScoped]);
+  const effectivePermissionMode: PermissionMode =
+    peerProjectScoped && permissionMode === "full-access" ? "supervised" : permissionMode;
+
   const nameError = agentNameProblem(projection, projectId, name);
 
   const ready =
+    !peerReadOnly &&
     nameError === undefined &&
     project !== undefined &&
     discovery?.status === "found" &&
@@ -256,8 +278,8 @@ export function NewAgentDialog({
         project,
         placement,
         provider,
-        mode,
-        permissionMode,
+        mode: effectiveMode,
+        permissionMode: effectivePermissionMode,
         ...(model && !modelUnsupported ? { model } : {}),
         ...(prompt.trim() ? { prompt: prompt.trim() } : {}),
         ...(accountId ? { accountId } : {}),
@@ -273,304 +295,399 @@ export function NewAgentDialog({
   };
 
   return (
-    <Dialog
-      label="New agent"
-      size="lg"
-      title="New agent"
-      subtitle={projection.projects.length > 1 ? undefined : project?.name}
-      className="new-agent-dialog"
-      scrimLabel="Close new agent dialog"
-      initialFocusRef={submitRef}
-      onClose={onClose}
-    >
-      <form
-        className="dialog-form"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void submit();
-        }}
-        onKeyDown={(event) => {
-          if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+    <>
+      <Dialog
+        label="New agent"
+        size="lg"
+        title="New agent"
+        subtitle={projection.projects.length > 1 ? undefined : project?.name}
+        className="new-agent-dialog"
+        scrimLabel="Close new agent dialog"
+        initialFocusRef={submitRef}
+        onClose={onClose}
+      >
+        <form
+          className="dialog-form"
+          onSubmit={(event) => {
             event.preventDefault();
             void submit();
-          }
-        }}
-      >
-        <div className="dialog-body new-agent-body">
-          {projection.projects.length > 1 ? (
-            <FormSection label="Project" htmlFor={`${ids}-project`}>
-              <Select<string>
-                id={`${ids}-project`}
-                label="Project"
-                value={projectId ?? ""}
-                options={projection.projects.map((candidate) => ({
-                  value: candidate.projectId,
-                  label: candidate.name,
-                  icon: <Icon name="folder" size={15} />,
-                }))}
-                onChange={(next) => chooseProject(next as typeof projectId)}
-              />
-            </FormSection>
-          ) : null}
-
-          <FormSection label="Agent">
-            {projection.providers === undefined ? (
-              <p className="loading-line">
-                <span className="spinner" aria-hidden="true" />
-                Looking for installed agent CLIs
-              </p>
-            ) : listed.length === 0 ? (
-              <p className="form-section-hint">
-                {listedDiscoveries(projection.providers).length > 0
-                  ? "Every agent is switched off. Turn one on in Settings > Providers."
-                  : "No agent CLIs were found on this computer."}
-              </p>
-            ) : (
-              <>
-                <ProviderOptions
-                  name="agent-provider"
-                  entries={shownProviders}
-                  value={provider}
-                  onChange={(next) => {
-                    setProvider(next as ListedProviderKind);
-                    setModel("");
-                    setPickedAccount(undefined);
-                  }}
-                />
-                {installed.length > 0 && missing.length > 0 ? (
-                  <button
-                    className="form-link"
-                    type="button"
-                    aria-expanded={showMissing}
-                    onClick={() => setShowMissing((value) => !value)}
-                  >
-                    {showMissing ? "Hide not installed" : `Show ${missing.length} not installed`}
-                  </button>
-                ) : null}
-                {missing.length > 0 && (installed.length === 0 || showMissing) ? (
-                  <ul className="new-agent-missing" aria-label="Agents not installed">
-                    {missing.map((entry) => (
-                      <li key={entry.provider}>
-                        <span>{entry.displayName}</span>
-                        <InstallAgentButton provider={entry.provider} name={entry.displayName} size="xs" />
-                      </li>
-                    ))}
-                  </ul>
-                ) : null}
-              </>
-            )}
-          </FormSection>
-
-          {accountChoices.length > 0 ? (
-            <FormSection label="Account" htmlFor={`${ids}-account`}>
-              <Select<string>
-                id={`${ids}-account`}
-                label="Account"
-                value={shownAccount}
-                options={accountChoices.map((option) => ({ ...option, icon: <Icon name="user" size={15} /> }))}
-                onChange={setPickedAccount}
-              />
-            </FormSection>
-          ) : null}
-
-          <FormSection
-            label="Name"
-            htmlFor={`${ids}-name`}
-            hint={nameError ? undefined : "Optional. You and other agents can use it in place of the agent's id."}
-          >
-            <input
-              id={`${ids}-name`}
-              className="input"
-              aria-label="Name"
-              aria-invalid={nameError ? true : undefined}
-              aria-describedby={nameError ? `${ids}-name-error` : undefined}
-              value={name}
-              maxLength={MAX_AGENT_NAME_LENGTH}
-              onChange={(event) => setName(event.target.value)}
-              placeholder="Bob"
-              autoComplete="off"
-              spellCheck={false}
-            />
-            {nameError ? (
-              <p id={`${ids}-name-error`} className="form-section-hint is-warning" role="alert">
-                {nameError}
-              </p>
-            ) : null}
-          </FormSection>
-
-          {chatOnly ? null : (
-            <FormSection label="View" hint={viewHint[mode]}>
-              <ChoiceSegmented<SessionMode>
-                name="agent-mode"
-                label="View"
-                value={mode}
-                options={viewOptions}
-                onChange={setMode}
-              />
-            </FormSection>
-          )}
-
-          <FormSection
-            label="Workspace"
-            hint={noGit ? "This folder is not a Git repository, so the agent works in the folder itself." : undefined}
-          >
-            <ChoiceSegmented<typeof placementKind>
-              name="agent-placement"
-              label="Workspace"
-              value={placementKind}
-              options={placementOptions}
-              onChange={setPlacementKind}
-            />
-            <div className="workspace-detail">
-              {placementKind === "new" ? (
-                <div className="form-grid">
-                  <FormSection label="Branch name" htmlFor={`${ids}-branch`}>
-                    <input
-                      id={`${ids}-branch`}
-                      className="input is-mono"
-                      aria-label="Branch name"
-                      value={branch}
-                      onChange={(event) => {
-                        setBranch(event.target.value);
-                        setBranchEdited(true);
-                      }}
-                      placeholder="feature/my-change"
-                      spellCheck={false}
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+              event.preventDefault();
+              void submit();
+            }
+          }}
+        >
+          <div className="dialog-body new-agent-body">
+            {machineBridge && machineControls.identity && machineControls.view ? (
+              <FormSection label="Machine">
+                <div className="new-agent-machine-bar">
+                  <div className="new-agent-machine-copy">
+                    <Icon
+                      name={
+                        machineControls.identity.kind === "local"
+                          ? "monitor"
+                          : machineControls.shown?.cloud
+                            ? "globe"
+                            : "terminal"
+                      }
+                      size={15}
                     />
-                  </FormSection>
-                  <FormSection label="Start from" htmlFor={`${ids}-base`}>
-                    <input
-                      id={`${ids}-base`}
-                      className="input is-mono"
-                      aria-label="Start from"
-                      value={baseRef}
-                      onChange={(event) => setBaseRef(event.target.value)}
-                      placeholder={currentBranch ?? "HEAD"}
-                      spellCheck={false}
-                    />
-                    {branchRead && branchRead.status !== "done" ? (
-                      <span className="workspace-hint">
-                        <BranchStatus read={branchRead} onRetry={folderBranch.retry} />
-                      </span>
-                    ) : branchRead?.status === "done" && branchRead.result.detachedAt ? (
-                      <span className="workspace-hint">
-                        <BranchStatus read={branchRead} />
-                      </span>
+                    <span>{machineControls.identity.label}</span>
+                    {machineControls.shown ? (
+                      <Badge tone={machineStatus(machineControls.shown).tone} dot>
+                        {machineControls.identity.kind === "local"
+                          ? "Local"
+                          : machineStatus(machineControls.shown).text}
+                      </Badge>
                     ) : null}
-                  </FormSection>
+                  </div>
+                  <div className="new-agent-machine-actions">
+                    {machineControls.view.machines
+                      .filter((entry) => entry.machineId !== machineControls.identity?.machineId && canShow(entry))
+                      .slice(0, 2)
+                      .map((entry) => (
+                        <Button
+                          key={entry.machineId}
+                          size="xs"
+                          disabled={machineControls.busy}
+                          onClick={() => machineControls.switchTo(entry)}
+                        >
+                          Switch to {entry.label}
+                        </Button>
+                      ))}
+                    {machineControls.view.machines
+                      .filter(
+                        (entry) =>
+                          entry.machineId !== machineControls.identity?.machineId &&
+                          !canShow(entry) &&
+                          entry.kind === "peer" &&
+                          entry.problem?.code !== "revoked",
+                      )
+                      .slice(0, 1)
+                      .map((entry) => (
+                        <Button
+                          key={entry.machineId}
+                          size="xs"
+                          disabled={machineControls.busy}
+                          onClick={() => void machineControls.connectGuided(entry.machineId)}
+                        >
+                          Connect {entry.label}
+                        </Button>
+                      ))}
+                    {machineControls.canAddMore ? (
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        disabled={machineControls.busy}
+                        onClick={() => machineControls.openAdd()}
+                      >
+                        Add machine…
+                      </Button>
+                    ) : null}
+                  </div>
                 </div>
-              ) : placementKind === "checkout" ? (
-                <p className="workspace-path" title={project?.path}>
-                  <Icon name="folder" size={14} />
-                  <span>{project?.path ?? "The project folder"}</span>
-                  {branchRead?.status === "done" && !branchRead.result.git ? null : (
-                    <BranchStatus read={branchRead} onRetry={folderBranch.retry} />
-                  )}
+                {machineError ? (
+                  <p className="inline-error" role="alert">
+                    {machineError}
+                  </p>
+                ) : null}
+              </FormSection>
+            ) : null}
+
+            {projection.projects.length > 1 ? (
+              <FormSection label="Project" htmlFor={`${ids}-project`}>
+                <Select<string>
+                  id={`${ids}-project`}
+                  label="Project"
+                  value={projectId ?? ""}
+                  options={projection.projects.map((candidate) => ({
+                    value: candidate.projectId,
+                    label: candidate.name,
+                    icon: <Icon name="folder" size={15} />,
+                  }))}
+                  onChange={(next) => chooseProject(next as typeof projectId)}
+                />
+              </FormSection>
+            ) : null}
+
+            <FormSection label="Agent">
+              {projection.providers === undefined ? (
+                <p className="loading-line">
+                  <span className="spinner" aria-hidden="true" />
+                  Looking for installed agent CLIs
+                </p>
+              ) : listed.length === 0 ? (
+                <p className="form-section-hint">
+                  {listedDiscoveries(projection.providers).length > 0
+                    ? "Every agent is switched off. Turn one on in Settings > Providers."
+                    : "No agent CLIs were found on this computer."}
                 </p>
               ) : (
-                <Select<string>
-                  label="Worktree"
-                  value={existingId ?? ""}
-                  options={projectWorktrees.map((worktree) => ({
-                    value: worktree.worktreeId,
-                    label: worktree.branch,
-                    icon: <Icon name="branch" size={15} />,
-                  }))}
-                  onChange={setExistingId}
-                />
+                <>
+                  <ProviderOptions
+                    name="agent-provider"
+                    entries={shownProviders}
+                    value={provider}
+                    onChange={(next) => {
+                      setProvider(next as ListedProviderKind);
+                      setModel("");
+                      setPickedAccount(undefined);
+                    }}
+                  />
+                  {installed.length > 0 && missing.length > 0 ? (
+                    <button
+                      className="form-link"
+                      type="button"
+                      aria-expanded={showMissing}
+                      onClick={() => setShowMissing((value) => !value)}
+                    >
+                      {showMissing ? "Hide not installed" : `Show ${missing.length} not installed`}
+                    </button>
+                  ) : null}
+                  {missing.length > 0 && (installed.length === 0 || showMissing) ? (
+                    <ul className="new-agent-missing" aria-label="Agents not installed">
+                      {missing.map((entry) => (
+                        <li key={entry.provider}>
+                          <span>{entry.displayName}</span>
+                          <InstallAgentButton provider={entry.provider} name={entry.displayName} size="xs" />
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
+                </>
               )}
-            </div>
-            {sharing ? (
-              <p className="form-section-hint is-warning">
-                Another agent is already working here, so both will edit the same files.
-              </p>
+            </FormSection>
+
+            {accountChoices.length > 0 ? (
+              <FormSection label="Account" htmlFor={`${ids}-account`}>
+                <Select<string>
+                  id={`${ids}-account`}
+                  label="Account"
+                  value={shownAccount}
+                  options={accountChoices.map((option) => ({ ...option, icon: <Icon name="user" size={15} /> }))}
+                  onChange={setPickedAccount}
+                />
+              </FormSection>
             ) : null}
-          </FormSection>
 
-          <div className="form-grid">
             <FormSection
-              label="Model"
-              htmlFor={`${ids}-model`}
-              hint={modelUnsupported ? "Droid picks its model inside the CLI." : undefined}
+              label="Name"
+              htmlFor={`${ids}-name`}
+              hint={nameError ? undefined : "Optional. You and other agents can use it in place of the agent's id."}
             >
-              <Picker
-                variant="field"
-                id={`${ids}-model`}
-                label="Model"
-                value={shownModel}
-                options={modelChoices}
-                disabled={modelUnsupported}
-                onChange={setModel}
-              >
-                <ModelMark id={shownModel || undefined} label={modelLabel} agent={provider} size={15} />
-                <span className="picker-trigger-label">{modelLabel}</span>
-              </Picker>
-            </FormSection>
-            <FormSection
-              label="Permissions"
-              htmlFor={`${ids}-permissions`}
-              hint={permissionText(provider, permissionMode).hint}
-            >
-              <Picker<PermissionMode>
-                variant="field"
-                id={`${ids}-permissions`}
-                label="Permissions"
-                value={permissionMode}
-                options={permissionOptionsFor(provider)}
-                onChange={setPermissionMode}
-              >
-                <PermissionIcon mode={permissionMode} size={15} />
-                <span className="picker-trigger-label">{permissionText(provider, permissionMode).label}</span>
-              </Picker>
-            </FormSection>
-          </div>
-
-          {prefill ? (
-            <FormSection
-              label="First message"
-              htmlFor={`${ids}-prompt`}
-              hint="Sent to the agent as soon as it is ready. Edit it as you like."
-            >
-              <p className="new-agent-issue">
-                <Icon name="issue" size={14} />
-                <span>
-                  From {ISSUE_SOURCE_NAMES[prefill.issue.source]} issue{" "}
-                  <span className="issue-ref">{prefill.issue.reference}</span>
-                </span>
-              </p>
-              <textarea
-                id={`${ids}-prompt`}
-                className="textarea new-agent-prompt"
-                aria-label="First message"
-                rows={8}
-                value={prompt}
-                onChange={(event) => setPrompt(event.target.value)}
+              <input
+                id={`${ids}-name`}
+                className="input"
+                aria-label="Name"
+                aria-invalid={nameError ? true : undefined}
+                aria-describedby={nameError ? `${ids}-name-error` : undefined}
+                value={name}
+                maxLength={MAX_AGENT_NAME_LENGTH}
+                onChange={(event) => setName(event.target.value)}
+                placeholder="Bob"
+                autoComplete="off"
+                spellCheck={false}
               />
+              {nameError ? (
+                <p id={`${ids}-name-error`} className="form-section-hint is-warning" role="alert">
+                  {nameError}
+                </p>
+              ) : null}
             </FormSection>
-          ) : null}
 
-          {error ? (
-            <p className="inline-error" role="alert">
-              <Icon name="alert" size={13} />
-              {error}
-            </p>
-          ) : null}
-        </div>
-        <div className="dialog-footer">
-          <span className="dialog-footer-note">
-            {newBranch ? (
-              <>
-                Creates branch <code>{newBranch}</code>
-              </>
+            {peerReadOnly ? (
+              <p className="inline-error" role="status">
+                <Icon name="lock" size={13} />
+                This host granted read-only access, so starting new agents is disabled here.
+              </p>
             ) : null}
-          </span>
-          <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" type="submit" ref={submitRef} disabled={!ready} loading={busy} shortcut="Mod+Enter">
-            {busy ? "Starting" : "Start agent"}
-          </Button>
-        </div>
-      </form>
-    </Dialog>
+
+            {chatOnly || peerProjectScoped ? null : (
+              <FormSection label="View" hint={viewHint[mode]}>
+                <ChoiceSegmented<SessionMode>
+                  name="agent-mode"
+                  label="View"
+                  value={mode}
+                  options={viewOptions}
+                  onChange={setMode}
+                />
+              </FormSection>
+            )}
+
+            <FormSection
+              label="Workspace"
+              hint={noGit ? "This folder is not a Git repository, so the agent works in the folder itself." : undefined}
+            >
+              <ChoiceSegmented<typeof placementKind>
+                name="agent-placement"
+                label="Workspace"
+                value={placementKind}
+                options={placementOptions}
+                onChange={setPlacementKind}
+              />
+              <div className="workspace-detail">
+                {placementKind === "new" ? (
+                  <div className="form-grid">
+                    <FormSection label="Branch name" htmlFor={`${ids}-branch`}>
+                      <input
+                        id={`${ids}-branch`}
+                        className="input is-mono"
+                        aria-label="Branch name"
+                        value={branch}
+                        onChange={(event) => {
+                          setBranch(event.target.value);
+                          setBranchEdited(true);
+                        }}
+                        placeholder="feature/my-change"
+                        spellCheck={false}
+                      />
+                    </FormSection>
+                    <FormSection label="Start from" htmlFor={`${ids}-base`}>
+                      <input
+                        id={`${ids}-base`}
+                        className="input is-mono"
+                        aria-label="Start from"
+                        value={baseRef}
+                        onChange={(event) => setBaseRef(event.target.value)}
+                        placeholder={currentBranch ?? "HEAD"}
+                        spellCheck={false}
+                      />
+                      {branchRead && branchRead.status !== "done" ? (
+                        <span className="workspace-hint">
+                          <BranchStatus read={branchRead} onRetry={folderBranch.retry} />
+                        </span>
+                      ) : branchRead?.status === "done" && branchRead.result.detachedAt ? (
+                        <span className="workspace-hint">
+                          <BranchStatus read={branchRead} />
+                        </span>
+                      ) : null}
+                    </FormSection>
+                  </div>
+                ) : placementKind === "checkout" ? (
+                  <p className="workspace-path" title={project?.path}>
+                    <Icon name="folder" size={14} />
+                    <span>{project?.path ?? "The project folder"}</span>
+                    {branchRead?.status === "done" && !branchRead.result.git ? null : (
+                      <BranchStatus read={branchRead} onRetry={folderBranch.retry} />
+                    )}
+                  </p>
+                ) : (
+                  <Select<string>
+                    label="Worktree"
+                    value={existingId ?? ""}
+                    options={projectWorktrees.map((worktree) => ({
+                      value: worktree.worktreeId,
+                      label: worktree.branch,
+                      icon: <Icon name="branch" size={15} />,
+                    }))}
+                    onChange={setExistingId}
+                  />
+                )}
+              </div>
+              {sharing ? (
+                <p className="form-section-hint is-warning">
+                  Another agent is already working here, so both will edit the same files.
+                </p>
+              ) : null}
+            </FormSection>
+
+            <div className="form-grid">
+              <FormSection
+                label="Model"
+                htmlFor={`${ids}-model`}
+                hint={modelUnsupported ? "Droid picks its model inside the CLI." : undefined}
+              >
+                <Picker
+                  variant="field"
+                  id={`${ids}-model`}
+                  label="Model"
+                  value={shownModel}
+                  options={modelChoices}
+                  disabled={modelUnsupported}
+                  onChange={setModel}
+                >
+                  <ModelMark id={shownModel || undefined} label={modelLabel} agent={provider} size={15} />
+                  <span className="picker-trigger-label">{modelLabel}</span>
+                </Picker>
+              </FormSection>
+              <FormSection
+                label="Permissions"
+                htmlFor={`${ids}-permissions`}
+                hint={permissionText(provider, effectivePermissionMode).hint}
+              >
+                <Picker<PermissionMode>
+                  variant="field"
+                  id={`${ids}-permissions`}
+                  label="Permissions"
+                  value={effectivePermissionMode}
+                  options={allowedPermissionOptions}
+                  onChange={setPermissionMode}
+                >
+                  <PermissionIcon mode={effectivePermissionMode} size={15} />
+                  <span className="picker-trigger-label">
+                    {permissionText(provider, effectivePermissionMode).label}
+                  </span>
+                </Picker>
+              </FormSection>
+            </div>
+
+            {prefill ? (
+              <FormSection
+                label="First message"
+                htmlFor={`${ids}-prompt`}
+                hint="Sent to the agent as soon as it is ready. Edit it as you like."
+              >
+                <p className="new-agent-issue">
+                  <Icon name="issue" size={14} />
+                  <span>
+                    From {ISSUE_SOURCE_NAMES[prefill.issue.source]} issue{" "}
+                    <span className="issue-ref">{prefill.issue.reference}</span>
+                  </span>
+                </p>
+                <textarea
+                  id={`${ids}-prompt`}
+                  className="textarea new-agent-prompt"
+                  aria-label="First message"
+                  rows={8}
+                  value={prompt}
+                  onChange={(event) => setPrompt(event.target.value)}
+                />
+              </FormSection>
+            ) : null}
+
+            {error ? (
+              <p className="inline-error" role="alert">
+                <Icon name="alert" size={13} />
+                {error}
+              </p>
+            ) : null}
+          </div>
+          <div className="dialog-footer">
+            <span className="dialog-footer-note">
+              {newBranch ? (
+                <>
+                  Creates branch <code>{newBranch}</code>
+                </>
+              ) : null}
+            </span>
+            <Button onClick={onClose}>Cancel</Button>
+            <Button
+              variant="primary"
+              type="submit"
+              ref={submitRef}
+              disabled={!ready}
+              loading={busy}
+              shortcut="Mod+Enter"
+            >
+              {busy ? "Starting" : "Start agent"}
+            </Button>
+          </div>
+        </form>
+      </Dialog>
+      {machineControls.dialogs}
+    </>
   );
 }
 

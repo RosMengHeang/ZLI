@@ -190,8 +190,10 @@ export function BuddyScreen({
     };
   }, [bridge, tabId, open, working, onScreen]);
 
+  // With nothing to show, the screen folds to one short row instead of an empty 16:10 box.
+  const empty = !(shot && tab) && !working;
   return (
-    <section className="buddy-screen" aria-label={`${buddy.name}'s screen`}>
+    <section className={`buddy-screen${empty ? " is-empty" : ""}`} aria-label={`${buddy.name}'s screen`}>
       <button
         ref={frameRef}
         type="button"
@@ -216,7 +218,7 @@ export function BuddyScreen({
           </span>
         ) : null}
       </button>
-      <p className="buddy-screen-caption">
+      <p className="buddy-screen-caption" hidden={empty}>
         {buddy.name}'s screen{tab?.url && tab.url !== "about:blank" ? ` · ${hostOf(tab.url)}` : ""}
       </p>
       {open && worktree ? (

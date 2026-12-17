@@ -36,6 +36,8 @@ export type SkillCopyOptions = {
 export function userSkillsPath(dir: string, home: string, env: NodeJS.ProcessEnv = process.env): string {
   const kimiHome = env.KIMI_CODE_HOME?.trim();
   if (dir === ".kimi-code/skills" && kimiHome) return join(kimiHome, "skills");
+  const vibeHome = env.VIBE_HOME?.trim();
+  if (dir === ".vibe/skills" && vibeHome) return join(vibeHome, "skills");
   return join(home, ...dir.split("/"));
 }
 

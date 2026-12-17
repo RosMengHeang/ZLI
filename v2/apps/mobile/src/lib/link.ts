@@ -141,7 +141,7 @@ export class RemoteLink {
     if (!client || this.#snapshot.state.kind !== "online") {
       throw new Error("Not connected to the desktop.");
     }
-    return client.command({ protocolVersion: 1, commandId: this.#options.newId(), command });
+    return explainRefusal(await client.command({ protocolVersion: 1, commandId: this.#options.newId(), command }));
   }
 
   attachTerminal(terminalId: string, afterSequence = 0): void {
@@ -347,4 +347,20 @@ export class RemoteLink {
       }),
     };
   }
+}
+
+/**
+ * A desktop without this app's newer features refuses the commands it does not let phones send, with
+ * "Phones cannot send review.pr.status." That reads as a bug, so the phone says what fixes it.
+ */
+export function explainRefusal(response: RpcResponse): RpcResponse {
+  if (response.accepted || response.error.code !== "unauthorized") return response;
+  if (!/^Phones cannot send \S+\.$/u.test(response.error.message)) return response;
+  return {
+    ...response,
+    error: {
+      ...response.error,
+      message: "Your desktop's ZLI does not support this yet. Update ZLI on the desktop when a new version is out.",
+    },
+  };
 }

@@ -22,7 +22,7 @@ type Token = { found: string } | { unavailable: string } | undefined;
 export async function readCursorLimits(configDir: string | undefined, deps: LimitReaderDeps): Promise<LimitRead> {
   const token = await cursorToken(configDir, deps);
   if (token && "unavailable" in token) return { state: "unavailable", message: token.unavailable, windows: [] };
-  if (!token) return { state: "signed-out", message: "Not signed in to Cursor Agent.", windows: [] };
+  if (!token) return { state: "signed-out", message: "Not signed in to Grok Build.", windows: [] };
   const expiresAt = jwtExpiry(token.found);
   if (expiresAt !== undefined && expiresAt <= deps.now()) return expired();
   const response = await send(deps, CURSOR_USAGE_URL, {
@@ -41,12 +41,13 @@ export async function readCursorLimits(configDir: string | undefined, deps: Limi
   if (response.status === 429) {
     return {
       state: "error",
-      message: "Cursor is limiting usage checks. ZLI will try again later.",
+      message: "Grok Build is limiting usage checks. ZLI will try again later.",
       windows: [],
       retryAfterMs: retryAfterMs(response.headers.get("retry-after"), deps.now()),
     };
   }
-  if (!response.ok) return { state: "error", message: "Cursor did not report usage. ZLI will try again.", windows: [] };
+  if (!response.ok)
+    return { state: "error", message: "Grok Build did not report usage. ZLI will try again.", windows: [] };
   return cursorLimitRead(await jsonBody(response));
 }
 
@@ -75,7 +76,7 @@ export function cursorLimitRead(body: unknown): LimitRead {
     });
   }
   if (windows.length === 0) {
-    return { state: "unavailable", message: "This Cursor plan reports no usage limits.", windows: [] };
+    return { state: "unavailable", message: "This Grok Build plan reports no usage limits.", windows: [] };
   }
   return { state: "ok", windows };
 }
@@ -83,7 +84,7 @@ export function cursorLimitRead(body: unknown): LimitRead {
 function expired(): LimitRead {
   return {
     state: "expired",
-    message: "The Cursor sign-in needs a refresh. Open Cursor Agent with this account once.",
+    message: "The Grok Build sign-in needs a refresh. Run cursor-agent with this account once.",
     windows: [],
   };
 }
@@ -98,12 +99,12 @@ async function cursorToken(configDir: string | undefined, deps: LimitReaderDeps)
     const token = await fileToken(join(configDir, "auth.json"), deps);
     if (token) return { found: token };
     return deps.platform === "darwin"
-      ? { unavailable: "Cursor keeps this account's sign-in in the Keychain, which ZLI cannot tell apart." }
+      ? { unavailable: "Grok Build keeps this account's sign-in in the Keychain, which ZLI cannot tell apart." }
       : undefined;
   }
   const fromEnv = secret(deps.env.CURSOR_AUTH_TOKEN);
   if (fromEnv) return { found: fromEnv };
-  if (secret(deps.env.CURSOR_API_KEY)) return { unavailable: "Cursor API keys have no plan limits." };
+  if (secret(deps.env.CURSOR_API_KEY)) return { unavailable: "Grok Build API keys have no plan limits." };
   if (deps.platform === "darwin") {
     const fromKeychain = secret(await deps.keychain(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT));
     if (fromKeychain) return { found: fromKeychain };

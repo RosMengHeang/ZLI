@@ -67,11 +67,13 @@ import {
   type UsageCommand,
   type UsageRange,
   type UsageReport,
+  type UsageSettings,
 } from "@zli-v2/contracts";
 import { type RawData, WebSocket, WebSocketServer } from "ws";
 
 import { CheckpointError, type TurnCheckpoints } from "../checkpoints/TurnCheckpoints.js";
 import { findAgentServers } from "../devservers/agentServers.js";
+import { findBackgroundCommands, stopBackgroundCommand } from "../devservers/backgroundCommands.js";
 import { errorCode, FileService, FileServiceError } from "../files/FileService.js";
 import { CloneError, cloneRepository } from "../forges/clone.js";
 import { ForgeService } from "../forges/ForgeService.js";
@@ -89,8 +91,8 @@ import { forgetCachedCliModels, unavailableProviderDiscovery } from "../provider
 import {
   checkProviderUpdates,
   forgetLatestVersions,
+  installedUpdatePlan,
   parseVersion,
-  planProviderUpdate,
   runUpdateCommand,
 } from "../providers/providerUpdates.js";
 import { GitChangesError, GitChangesService, runGitChangesCommand } from "../review/GitChangesService.js";
@@ -107,7 +109,7 @@ import { SkillError } from "../skills/skillFolders.js";
 import type { TerminalService, TerminalSubscription } from "../terminal/TerminalService.js";
 import { readableTerminalText } from "../terminal/terminalText.js";
 import { readZliConfig } from "../worktrees/zliConfig.js";
-import { AttachmentError, readThreadAttachment, storeThreadAttachments } from "./attachments.js";
+import { AttachmentError, readThreadAttachment, storeThreadAttachments, withAttachedPaths } from "./attachments.js";
 
 /** Fits thread.send or thread.queue with eight 10 MiB images as base64 (about 112 MB) plus the JSON envelope. */
 const MAX_FRAME_BYTES = 128 * 1024 * 1024;
@@ -155,6 +157,7 @@ type RpcServerOptions = {
   };
   /** Background sign-ins for saved accounts. Without it, Sign in answers that it runs in a terminal. */
   accountSignIns?: {
+    signOut?(accountId: string): Promise<void>;
     start(accountId: string): Promise<AccountSignIn | undefined>;
     status(accountId: string): AccountSignIn | undefined;
     cancel(accountId: string): AccountSignIn | undefined;
@@ -162,7 +165,11 @@ type RpcServerOptions = {
   /** Plan limits per login. Without it, limits commands are answered as unavailable. */
   limits?: { read(refresh?: boolean): Promise<PlanLimitsResult> };
   /** Tokens and cost from the agents' session logs. Without it, usage commands are answered as unavailable. */
-  usage?: { read(range: UsageRange, timeZone?: string): Promise<UsageReport> };
+  usage?: {
+    read(range: UsageRange, timeZone?: string): Promise<UsageReport>;
+    readSettings?(): Promise<UsageSettings>;
+    saveSettings?(settings: UsageSettings): Promise<UsageSettings>;
+  };
   /** Settings applied when chat agents start. Without it, agent settings commands are answered as unavailable. */
   agentSettings?: { read(): AgentSettings; save(settings: AgentSettings): Promise<AgentSettings> };
   /** Folders found in past Claude Code and Codex sessions. Without it, the scan is answered as unavailable. */
@@ -538,11 +545,45 @@ export class RpcServer {
       reject("Project does not exist.", false);
       return true;
     }
+    // A worktree of this project only: a worktree id from another project is refused, not read.
+    const worktree = command.worktreeId
+      ? projection.worktrees.find(
+          (candidate) => candidate.worktreeId === command.worktreeId && candidate.projectId === project.projectId,
+        )
+      : undefined;
+    if (command.worktreeId && !worktree) {
+      reject("That worktree is not part of this project.", false);
+      return true;
+    }
     try {
-      const result = await this.gitChangesService.checkedOutBranch(project.path);
+      const result = await this.gitChangesService.checkedOutBranch(worktree?.path ?? project.path);
       send(client, { type: "response", response: { commandId: request.commandId, accepted: true, result } });
     } catch (error) {
       reject(error instanceof GitChangesError ? error.message : "The project's branch could not be read.", true);
+    }
+    return true;
+  }
+
+  /** A chat's older messages come from the database a page at a time; reading them records nothing. */
+  private async handleThreadHistory(client: WebSocket, request: RpcRequest): Promise<boolean> {
+    const command = request.command;
+    if (command.type !== "thread.history") return false;
+    try {
+      const result = await this.engine.history(command);
+      send(client, { type: "response", response: { commandId: request.commandId, accepted: true, result } });
+    } catch (error) {
+      send(client, {
+        type: "response",
+        response: {
+          commandId: request.commandId,
+          accepted: false,
+          error: {
+            code: "internal",
+            message: error instanceof Error ? error.message : "Older messages could not be read.",
+            retryable: true,
+          },
+        },
+      });
     }
     return true;
   }
@@ -668,8 +709,13 @@ export class RpcServer {
         send(client, { type: "response", response: { commandId: request.commandId, accepted: true, result } });
         return true;
       }
+      if (command.type === "accounts.signOut") {
+        if (!this.accountSignIns?.signOut) throw new Error("Sign out is not available here.");
+        await this.accountSignIns.signOut(command.accountId);
+      }
+      if (command.type === "accounts.delete") this.accountSignIns?.cancel(command.accountId);
       const result =
-        command.type === "accounts.list"
+        command.type === "accounts.list" || command.type === "accounts.signOut"
           ? await store.list()
           : command.type === "accounts.save"
             ? await store.save(command.account)
@@ -722,6 +768,8 @@ export class RpcServer {
         try {
           const providers = [...(await discover())];
           this.lastProviders = providers;
+          for (const other of this.clients) void this.sendWithProviders(other, providers);
+          forgetLatestVersions();
           respond({ updates: await checkProviderUpdates(providers) });
         } catch {
           reject({ code: "internal", message: "ZLI could not check for agent updates. Try again.", retryable: true });
@@ -740,7 +788,11 @@ export class RpcServer {
           reject({ code: "invalid_request", message: "This agent is not installed.", retryable: false });
           return true;
         }
-        const plan = planProviderUpdate(provider, before.path);
+        if (before.bundled) {
+          reject({ code: "invalid_request", message: "Grok Build updates with ZLI.", retryable: false });
+          return true;
+        }
+        const plan = installedUpdatePlan(before);
         if (!plan.command || !plan.args) {
           reject({
             code: "invalid_request",
@@ -759,17 +811,20 @@ export class RpcServer {
         const oldVersion = parseVersion(before.version);
         const newVersion = after?.status === "found" ? parseVersion(after.version) : undefined;
         const moved = newVersion !== undefined && newVersion !== oldVersion;
+        const updates = await checkProviderUpdates(providers);
+        const stillBehind = updates.some((entry) => entry.provider === provider && entry.status === "behind");
         const name = before.displayName;
         respond({
           provider,
-          outcome: !run.ok ? "failed" : moved ? "updated" : "unchanged",
-          message: !run.ok
-            ? `${name} did not update.`
-            : moved
-              ? `${name} is now on ${newVersion}.`
-              : `${name} is already up to date${newVersion ? ` on ${newVersion}` : ""}.`,
+          outcome: !run.ok || stillBehind ? "failed" : moved ? "updated" : "unchanged",
+          message:
+            !run.ok || stillBehind
+              ? `${name} did not update.`
+              : moved
+                ? `${name} is now on ${newVersion}.`
+                : `${name} is already up to date${newVersion ? ` on ${newVersion}` : ""}.`,
           ...(!run.ok && run.output ? { output: run.output } : {}),
-          updates: await checkProviderUpdates(providers),
+          updates,
         });
       } catch {
         reject({ code: "internal", message: "The update could not start. Try again.", retryable: true });
@@ -820,11 +875,26 @@ export class RpcServer {
       reject({ code: "unavailable", message: "Usage is not available here.", retryable: false });
       return true;
     }
-    try {
-      const result = await this.usage.read(command.range, command.timeZone);
-      send(client, { type: "response", response: { commandId: request.commandId, accepted: true, result } });
-    } catch {
-      reject({ code: "internal", message: "Usage could not be read.", retryable: true });
+    const usage = this.usage;
+    const answer = async (work: () => Promise<unknown> | undefined, failure: string) => {
+      const pending = work();
+      if (!pending) {
+        reject({ code: "unavailable", message: "Usage settings are not available here.", retryable: false });
+        return;
+      }
+      try {
+        const result = await pending;
+        send(client, { type: "response", response: { commandId: request.commandId, accepted: true, result } });
+      } catch {
+        reject({ code: "internal", message: failure, retryable: true });
+      }
+    };
+    if (command.type === "usage.settings.read") {
+      await answer(() => usage.readSettings?.(), "Usage settings could not be read.");
+    } else if (command.type === "usage.settings.save") {
+      await answer(() => usage.saveSettings?.(command.settings), "Usage settings could not be saved.");
+    } else {
+      await answer(() => usage.read(command.range, command.timeZone), "Usage could not be read.");
     }
     return true;
   }
@@ -913,15 +983,24 @@ export class RpcServer {
     return true;
   }
 
-  /** The local servers chat agents started themselves, read from their steps and a port check. */
+  /**
+   * The local servers chat agents started themselves, read from their steps and a port check, and the
+   * commands they left running in the background, found among ZLI's own processes.
+   */
   private async handleAgentServers(client: WebSocket, request: RpcRequest): Promise<boolean> {
     const command = request.command;
+    if (command.type === "devserver.stopBackground") return this.handleStopBackground(client, request, command);
     if (command.type !== "devserver.agentServers") return false;
     try {
-      const servers = await findAgentServers(await this.engine.projection(), command.threadIds);
+      const projection = await this.engine.projection();
+      const [servers, background] = await Promise.all([
+        findAgentServers(projection, command.threadIds),
+        // A machine whose process list cannot be read still shows the servers.
+        findBackgroundCommands(projection, command.threadIds).catch(() => []),
+      ]);
       send(client, {
         type: "response",
-        response: { commandId: request.commandId, accepted: true, result: { servers } },
+        response: { commandId: request.commandId, accepted: true, result: { servers, background } },
       });
     } catch {
       send(client, {
@@ -930,6 +1009,36 @@ export class RpcServer {
           commandId: request.commandId,
           accepted: false,
           error: { code: "internal", message: "ZLI could not check the agent's servers.", retryable: true },
+        },
+      });
+    }
+    return true;
+  }
+
+  private async handleStopBackground(
+    client: WebSocket,
+    request: RpcRequest,
+    command: { threadId: string; activityId: string },
+  ): Promise<boolean> {
+    try {
+      const stopped = await stopBackgroundCommand(await this.engine.projection(), command.threadId, command.activityId);
+      send(client, {
+        type: "response",
+        response: stopped
+          ? { commandId: request.commandId, accepted: true, result: { stopped } }
+          : {
+              commandId: request.commandId,
+              accepted: false,
+              error: { code: "invalid_request", message: "That command is no longer running.", retryable: false },
+            },
+      });
+    } catch {
+      send(client, {
+        type: "response",
+        response: {
+          commandId: request.commandId,
+          accepted: false,
+          error: { code: "internal", message: "ZLI could not stop the command.", retryable: true },
         },
       });
     }
@@ -1120,6 +1229,18 @@ export class RpcServer {
       const [image] = await storeThreadAttachments(this.attachmentsDir, command.threadId, [command.image]);
       return { ...request, command: { ...command, image } };
     }
+    if (command.type === "buddy.chat.send" || command.type === "buddies.team.send") {
+      if (!command.attachments || command.attachments.length === 0) return request;
+      const folder =
+        command.type === "buddy.chat.send" ? `buddy-${command.buddyId}` : `group-${command.groupId ?? "team"}`;
+      const stored = await storeThreadAttachments(this.attachmentsDir, folder, command.attachments);
+      const { attachments: _uploads, ...rest } = command;
+      const text = withAttachedPaths(
+        stored.map((file) => file.path),
+        command.text,
+      );
+      return { ...request, command: { ...rest, text } };
+    }
     if (command.type !== "thread.send" && command.type !== "thread.queue") return request;
     if (!command.attachments || command.attachments.length === 0) return request;
     const attachments = await storeThreadAttachments(this.attachmentsDir, command.threadId, command.attachments);
@@ -1202,6 +1323,7 @@ export class RpcServer {
         if (await this.handleCheckpointCommand(client, message.data.request)) return;
         if (await this.handleProjectConfig(client, message.data.request)) return;
         if (await this.handleProjectBranch(client, message.data.request)) return;
+        if (await this.handleThreadHistory(client, message.data.request)) return;
         if (await this.handleMcpCommand(client, message.data.request)) return;
         if (await this.handleSkillCommand(client, message.data.request)) return;
         if (await this.handlePluginCommand(client, message.data.request)) return;

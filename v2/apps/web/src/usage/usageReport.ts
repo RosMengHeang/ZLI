@@ -1,4 +1,11 @@
-import { type RpcResponse, type UsageDay, type UsageRange, UsageReport, type UsageTokens } from "@zli-v2/contracts";
+import {
+  type RpcResponse,
+  type UsageDay,
+  type UsageRange,
+  UsageReport,
+  UsageSettings,
+  type UsageTokens,
+} from "@zli-v2/contracts";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { makeCommandId } from "../runtime/commandId.js";
@@ -7,8 +14,10 @@ import { useRuntime } from "../runtime/RuntimeProvider.js";
 type Dispatch = (request: unknown) => Promise<RpcResponse | undefined>;
 
 export const USAGE_RANGE_OPTIONS: readonly { value: UsageRange; label: string }[] = [
+  { value: "24h", label: "24 hours" },
   { value: "7d", label: "7 days" },
   { value: "30d", label: "30 days" },
+  { value: "90d", label: "90 days" },
   { value: "all", label: "All" },
 ];
 
@@ -31,6 +40,25 @@ export async function readUsageReport(dispatch: Dispatch, range: UsageRange): Pr
   if (!response.accepted) throw new Error(response.error.message);
   const parsed = UsageReport.safeParse(response.result);
   if (!parsed.success) throw new Error("The runtime sent an unexpected reply.");
+  return parsed.data;
+}
+
+async function sendUsageCommand(dispatch: Dispatch, command: Record<string, unknown>): Promise<unknown> {
+  const response = await dispatch({ protocolVersion: 1, commandId: makeCommandId(), command });
+  if (!response) throw new Error("ZLI is not connected to its runtime.");
+  if (!response.accepted) throw new Error(response.error.message);
+  return response.result;
+}
+
+export async function readUsageSettings(dispatch: Dispatch): Promise<UsageSettings> {
+  const parsed = UsageSettings.safeParse(await sendUsageCommand(dispatch, { type: "usage.settings.read" }));
+  if (!parsed.success) throw new Error("The runtime sent unexpected usage settings.");
+  return parsed.data;
+}
+
+export async function saveUsageSettings(dispatch: Dispatch, settings: UsageSettings): Promise<UsageSettings> {
+  const parsed = UsageSettings.safeParse(await sendUsageCommand(dispatch, { type: "usage.settings.save", settings }));
+  if (!parsed.success) throw new Error("The runtime sent unexpected usage settings.");
   return parsed.data;
 }
 
@@ -93,7 +121,7 @@ export const WEEKLY_AFTER_DAYS = 92;
 
 /** The chart's bars: one per day, or one per 7 days ending on the last day for long ranges. */
 export function chartBars(days: readonly UsageDay[]): ChartBar[] {
-  if (days.length <= WEEKLY_AFTER_DAYS) {
+  if (days.length <= WEEKLY_AFTER_DAYS || days.some((day) => isHour(day.date))) {
     return days.map((day) => ({ key: day.date, label: shortDate(day.date), ...pick(day) }));
   }
   const bars: ChartBar[] = [];
@@ -129,8 +157,25 @@ function pick(day: UsageDay) {
   return { tokens: day.tokens, costUsd: day.costUsd, providers: day.providers };
 }
 
-/** "Nov 21" for a YYYY-MM-DD day, read as a calendar day so no time zone moves it. */
+function isHour(key: string): boolean {
+  return key.length > 10;
+}
+
+/**
+ * "Nov 21" for a YYYY-MM-DD day, or "Nov 21, 2 PM" for a YYYY-MM-DDTHH hour, read as calendar time so no time zone
+ * moves it.
+ */
 export function shortDate(day: string): string {
+  if (isHour(day)) {
+    const [date = "", hour = "0"] = day.split("T");
+    const [year, month, dayOfMonth] = date.split("-").map(Number);
+    return new Intl.DateTimeFormat("en-US", {
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      timeZone: "UTC",
+    }).format(Date.UTC(year ?? 1970, (month ?? 1) - 1, dayOfMonth ?? 1, Number(hour)));
+  }
   const [year, month, date] = day.split("-").map(Number);
   return new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "UTC" }).format(
     Date.UTC(year ?? 1970, (month ?? 1) - 1, date ?? 1),

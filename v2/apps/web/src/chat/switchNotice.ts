@@ -5,7 +5,7 @@ import { modelOptions } from "../ui/ModelMark.js";
 
 const PREFIX = "switch:";
 
-function modelName(thread: ThreadProjection, providers: RuntimeProjection["providers"]): string | undefined {
+export function modelName(thread: ThreadProjection, providers: RuntimeProjection["providers"]): string | undefined {
   if (!thread.model) return undefined;
   const models = providers?.find((entry) => entry.provider === thread.provider);
   const listed = models?.status === "found" ? models.models : undefined;

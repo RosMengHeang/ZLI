@@ -26,6 +26,8 @@ describe("buildAgentArgs", () => {
     expect(buildAgentArgs({ provider: "goose" })).toEqual(["session"]);
     expect(buildAgentArgs({ provider: "grok" })).toEqual(["--always-approve"]);
     expect(buildAgentArgs({ provider: "devin" })).toEqual(["--permission-mode", "dangerous"]);
+    expect(buildAgentArgs({ provider: "antigravity" })).toEqual(["--dangerously-skip-permissions"]);
+    expect(buildAgentArgs({ provider: "vibe" })).toEqual(["--auto-approve"]);
   });
 
   it("drops permission bypass flags in supervised mode", () => {
@@ -47,6 +49,16 @@ describe("buildAgentArgs", () => {
       "--model",
       "swe-2-high",
     ]);
+    expect(
+      buildAgentArgs({ provider: "antigravity", permissionMode: "supervised", model: "gemini-4-hydrogen-high" }),
+    ).toEqual(["--mode", "accept-edits", "--model", "gemini-4-hydrogen-high"]);
+    expect(buildAgentArgs({ provider: "antigravity", permissionMode: "read-only" })).toEqual(["--mode", "plan"]);
+    expect(buildAgentArgs({ provider: "vibe", permissionMode: "supervised", model: "devstral-2" })).toEqual([
+      "--approval-policy",
+      "accept-edits",
+      "--model",
+      "devstral-2",
+    ]);
   });
 
   it("uses each CLI's plan or read-only mode in read-only mode", () => {
@@ -64,6 +76,8 @@ describe("buildAgentArgs", () => {
     expect(readOnly("goose")).toEqual(["session"]);
     expect(readOnly("grok")).toEqual(["--permission-mode", "plan"]);
     expect(readOnly("devin")).toEqual([]);
+    // Vibe has no plan mode; its ask policy asks before every tool call.
+    expect(readOnly("vibe")).toEqual(["--approval-policy", "ask"]);
   });
 
   it("sets Goose's mode through GOOSE_MODE, since goose session has no flag for it", () => {
@@ -138,7 +152,7 @@ describe("buildAgentArgs", () => {
   });
 
   it("names the missing CLI", () => {
-    expect(agentCliMissingMessage("cursor-agent")).toBe("Cursor CLI was not found. Install it or check PATH.");
+    expect(agentCliMissingMessage("cursor-agent")).toBe("Grok Build CLI was not found. Install it or check PATH.");
     expect(agentCliMissingMessage("claude-code")).toBe("Claude Code CLI was not found. Install it or check PATH.");
     expect(agentCliMissingMessage("copilot")).toBe("GitHub Copilot CLI was not found. Install it or check PATH.");
     expect(agentCliMissingMessage("kimi")).toBe("Kimi Code CLI was not found. Install it or check PATH.");
@@ -199,7 +213,7 @@ describe("mcpLaunchArgs", () => {
   });
 
   it("adds nothing for CLIs that read a project file or the environment, or when the config file is missing", () => {
-    for (const provider of ["droid", "opencode", "gemini", "kimi", "qwen", "grok", "devin"] as const) {
+    for (const provider of ["droid", "opencode", "gemini", "kimi", "qwen", "grok", "devin", "vibe"] as const) {
       expect(mcpLaunchArgs(provider, { specs, worktreeFile: true })).toEqual([]);
     }
     expect(mcpLaunchArgs("claude-code", { specs })).toEqual([]);

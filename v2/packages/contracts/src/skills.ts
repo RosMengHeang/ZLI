@@ -25,6 +25,8 @@ export const MAX_SKILL_INSTRUCTIONS = 200_000;
  * - Goose: https://goose-docs.ai/docs/guides/context-engineering/using-skills/
  * - Grok Build: user guide 08-skills.md, shipped in ~/.grok/docs (Claude and Cursor folders are on by default)
  * - Devin: https://docs.devin.ai/cli/extensibility/skills (it also imports other tools' folders)
+ * - Antigravity: https://antigravity.google/docs/cli/gcli-migration/ (updated skills paths)
+ * - Mistral Vibe: vibe/core/paths/_local_config_files.py in the mistral-vibe package (`.vibe` moves with VIBE_HOME)
  */
 export const AGENT_SKILL_DIRS: Record<ListedProviderKind, { user: readonly string[]; project: readonly string[] }> = {
   "claude-code": { user: [".claude/skills"], project: [".claude/skills"] },
@@ -64,6 +66,8 @@ export const AGENT_SKILL_DIRS: Record<ListedProviderKind, { user: readonly strin
       ".codex/skills",
     ],
   },
+  antigravity: { user: [".gemini/skills", ".gemini/antigravity-cli/skills"], project: [".agents/skills"] },
+  vibe: { user: [".vibe/skills", ".agents/skills"], project: [".vibe/skills", ".agents/skills"] },
 };
 
 /** Agents that read a folder, in the order of the table. */

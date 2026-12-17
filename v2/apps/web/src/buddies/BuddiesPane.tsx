@@ -2,7 +2,6 @@ import {
   type BuddyProjection,
   type BuddyQuality,
   buddiesInOrder,
-  firstSentence,
   isOpenTask,
   needsYou,
   openQuestion,
@@ -12,6 +11,7 @@ import {
   spentThisWeek,
   type TaskProjection,
   taskLine,
+  workProjects,
 } from "@zli-v2/contracts";
 import { type CSSProperties, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
@@ -32,8 +32,8 @@ import { BuddyScreen } from "./BuddyAutonomy.js";
 import { BuddyChat } from "./BuddyChat.js";
 import { BuddyList } from "./BuddyList.js";
 import { BuddyLookEditor } from "./BuddyLookEditor.js";
-import { QUALITY_LEVELS } from "./BuddyModelPicker.js";
-import { accessLabel, LibraryTab, SettingsTab } from "./BuddyTabs.js";
+import { BuddyModelPicker, QUALITY_LEVELS } from "./BuddyModelPicker.js";
+import { LibraryTab, SettingsTab } from "./BuddyTabs.js";
 import { isWebTask } from "./Goals.js";
 import { GroupDialog, GroupPage, groupFromPageId, groupPageId } from "./Groups.js";
 import { TeamView, teamFromPageId } from "./TeamView.js";
@@ -96,17 +96,6 @@ export function statusMood(status: BuddyStatus): AvatarMood {
   return "idle";
 }
 
-/** The model a buddy runs, short enough for a pill: Auto's level, or the agent's model. */
-function engineLabel(buddy: BuddyProjection, projection: RuntimeProjection): string {
-  const engine = buddy.engine;
-  if (engine.mode === "auto") {
-    const quality = engine.quality ?? projection.buddySettings?.quality ?? "balanced";
-    return QUALITY_LEVELS.find((level) => level.value === quality)?.label ?? "Auto";
-  }
-  if (engine.mode === "locked" && engine.model) return engine.model;
-  return providerDisplayName(engine.provider, projection.providers);
-}
-
 /** Its color as CSS variables, for the tinted tiles, shadows and cards around its face. */
 export function buddyStyle(buddy: BuddyProjection): CSSProperties {
   return { "--buddy": buddyHex(buddy.color) } as CSSProperties;
@@ -121,6 +110,8 @@ export type BuddiesPaneProps = {
   onOpenThread(threadId: string): void;
   /** Opens the pull request panel for a job's chat. */
   onOpenPullRequest(threadId: string): void;
+  /** Opens the Changes panel beside Buddies. */
+  onOpenChanges?: () => void;
   /** The project the person is looking at, for new jobs. */
   projectId: string | undefined;
 };
@@ -184,6 +175,7 @@ export function BuddiesPane(props: BuddiesPaneProps) {
               run={run}
               onOpenThread={props.onOpenThread}
               onSelect={props.onSelect}
+              {...(props.onOpenChanges ? { onOpenChanges: props.onOpenChanges } : {})}
             />
           </div>
         ) : selected ? (
@@ -540,7 +532,7 @@ function ImportBuddy({ run, projection }: { run: Run; projection: RuntimeProject
     if (!ok) return;
     for (const text of parsed.buddy.memory)
       await run({ type: "buddy.memory.add", buddyId, note: { noteId: makeCommandId(), text, source: "you" } });
-    const project = projection.projects[0];
+    const project = workProjects(projection.projects)[0];
     if (project)
       for (const routine of parsed.routines)
         await run({
@@ -617,14 +609,21 @@ function BuddyPage({
   const [tab, setTab] = useState<InfoTab>("activity");
   const status = buddyStatus(buddy, projection);
   const faceMood = statusMood(status);
-  const title =
-    buddy.role === "primary" ? "Primary buddy" : buddy.title && buddy.title !== buddy.name ? buddy.title : "";
-  const focus = title || firstSentence(buddy.instructions ?? "", 80);
+  // Only a title of its own goes under the name; "Primary buddy" under "Primary" says nothing new.
+  const focus = buddy.role !== "primary" && buddy.title && buddy.title !== buddy.name ? buddy.title : "";
   return (
     <div className="buddy-view" ref={viewRef} style={buddyStyle(buddy)}>
       <div className="buddy-view-main">
-        {/* The chat runs under a floating name tag, like a message thread. */}
         <header className="buddy-view-top">
+          {/* Floats in the chat's top-left corner, the same model picker the buddy's settings use. */}
+          <div className="buddy-view-model">
+            <BuddyModelPicker
+              engine={buddy.engine}
+              providers={listedDiscoveries(projection.providers ?? [])}
+              teamQuality={projection.buddySettings?.quality ?? "balanced"}
+              onChange={(engine) => void run({ type: "buddy.update", buddyId: buddy.buddyId, changes: { engine } })}
+            />
+          </div>
           <button
             type="button"
             className="buddy-view-tag"
@@ -633,7 +632,7 @@ function BuddyPage({
             title={info ? "Hide details" : "Show details"}
             onClick={() => setInfo((open) => !open)}
           >
-            <BuddyAvatar buddy={buddy.color} look={lookOf(buddy)} image={buddy.image} size={52} mood={faceMood} />
+            <BuddyAvatar buddy={buddy.color} look={lookOf(buddy)} image={buddy.image} size={64} mood={faceMood} />
             <span className="buddy-view-chip">
               <h2 className="buddy-view-name">{buddy.name}</h2>
               {status.tone === "is-warn" ? <span className="buddy-needs">Needs you</span> : null}
@@ -677,14 +676,6 @@ function BuddyPage({
             <BuddyLookEditor buddy={buddy} mood={faceMood} run={run} />
             <BuddyNameEdit buddy={buddy} run={run} />
             {focus ? <span className="buddy-info-focus">{focus}</span> : null}
-            <span className="buddy-info-pills">
-              <span className="buddy-info-pill" title="Model">
-                {engineLabel(buddy, projection)}
-              </span>
-              <span className="buddy-info-pill" title="Most it may do">
-                {accessLabel(buddy.permissionMode)}
-              </span>
-            </span>
           </div>
           <Segmented<InfoTab>
             className="buddy-tabs"
@@ -983,13 +974,16 @@ export function JobCard({
           </Button>
         </form>
       ) : null}
-      {confirmUndo ? (
+      {confirmUndo && task.status === "ready" ? (
         <fieldset className="job-card-confirm" aria-label="Undo job">
           <span>Delete its branch and worktree? This can't be undone.</span>
           <Button
             size="sm"
             variant="danger"
-            onClick={() => void run({ type: "task.close", taskId: task.taskId, undo: true })}
+            onClick={() => {
+              setConfirmUndo(false);
+              void run({ type: "task.close", taskId: task.taskId, undo: true });
+            }}
           >
             Undo job
           </Button>
@@ -1119,7 +1113,9 @@ function ActivityTab({ buddy, projection, run }: { buddy: BuddyProjection; proje
             ))}
           </ul>
         ) : null}
-        {projection.projects.length > 0 ? <AddRoutine buddy={buddy} projection={projection} run={run} /> : null}
+        {workProjects(projection.projects).length > 0 ? (
+          <AddRoutine buddy={buddy} projection={projection} run={run} />
+        ) : null}
       </section>
 
       <section className="buddies-section" aria-label="Browser">
@@ -1174,13 +1170,17 @@ function RoutineRow({ routine, run }: { routine: RoutineProjection; run: Run }) 
 type TriggerChoice = "schedule" | "ci_failed" | "review_requested" | "issue_labeled";
 
 function AddRoutine({ buddy, projection, run }: { buddy: BuddyProjection; projection: RuntimeProjection; run: Run }) {
+  const projects = workProjects(projection.projects);
   const [open, setOpen] = useState(false);
   const [kind, setKind] = useState<TriggerChoice>("schedule");
   const [cron, setCron] = useState(SCHEDULES[0]?.cron ?? "0 9 * * 1-5");
   const [branch, setBranch] = useState("main");
   const [label, setLabel] = useState("bug");
   const [goal, setGoal] = useState("");
-  const [project, setProject] = useState(projection.projects[0]?.projectId ?? "");
+  const [project, setProject] = useState(projects[0]?.projectId ?? "");
+  const effectiveProject = projects.some((entry) => entry.projectId === project)
+    ? project
+    : (projects[0]?.projectId ?? "");
   if (!open)
     return (
       <Button size="sm" variant="ghost" icon="plus" onClick={() => setOpen(true)}>
@@ -1206,7 +1206,7 @@ function AddRoutine({ buddy, projection, run }: { buddy: BuddyProjection; projec
           routine: {
             routineId: makeCommandId(),
             buddyId: buddy.buddyId,
-            projectId: project,
+            projectId: effectiveProject,
             goal: goal.trim(),
             trigger,
             paused: false,
@@ -1252,11 +1252,11 @@ function AddRoutine({ buddy, projection, run }: { buddy: BuddyProjection; projec
           onChange={(event) => setLabel(event.target.value)}
         />
       ) : null}
-      {projection.projects.length > 1 ? (
+      {projects.length > 1 ? (
         <Select
           label="Project"
-          value={project}
-          options={projection.projects.map((entry) => ({ value: entry.projectId, label: entry.name }))}
+          value={effectiveProject}
+          options={projects.map((entry) => ({ value: entry.projectId, label: entry.name }))}
           onChange={setProject}
         />
       ) : null}

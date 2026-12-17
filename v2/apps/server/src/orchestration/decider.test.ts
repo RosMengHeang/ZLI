@@ -491,6 +491,17 @@ describe("queued messages", () => {
     steer: true,
   });
 
+  it("refuses a fork's chat and rules that together would not fit in one send", () => {
+    const state = withThread("working");
+    const command = {
+      ...queue("q1", "hi"),
+      context: "r".repeat(60_000),
+      forkContext: "c".repeat(150_000),
+    } as RuntimeCommand;
+    expect(() => decide(state, command)).toThrow("too long");
+    expect(() => decide(state, { ...command, context: "r".repeat(40_000) } as RuntimeCommand)).not.toThrow();
+  });
+
   it("sends at once to an idle agent and marks it working so the next message waits", () => {
     const state = withThread("idle");
     expect(decide(state, queue("q1", "first"))).toEqual([{ type: "thread.send.requested", threadId, text: "first" }]);
@@ -545,7 +556,7 @@ describe("queued messages", () => {
     const events = decide(state, { type: "thread.steer", threadId, queueId: "q2" });
     expect(events.slice(1)).toEqual([
       { type: "thread.queue.prioritized", threadId, queueId: "q2" },
-      { type: "thread.interrupt.requested", threadId, turnId },
+      { type: "thread.interrupt.requested", threadId, turnId, steer: true },
     ]);
     // The message is marked as steered, so the chat can say so once it is sent.
     expect(events[0]).toMatchObject({ type: "thread.queued", message: { queueId: "q2", steered: true } });
@@ -562,7 +573,7 @@ describe("queued messages", () => {
       "thread.queue.prioritized",
       "thread.interrupt.requested",
     ]);
-    expect(events[2]).toEqual({ type: "thread.interrupt.requested", threadId, turnId });
+    expect(events[2]).toEqual({ type: "thread.interrupt.requested", threadId, turnId, steer: true });
     const steered = apply(state, steer("q2"));
     expect(steered.queuedMessages?.map((entry) => entry.queueId)).toEqual(["q2", "q1"]);
   });
@@ -966,6 +977,55 @@ describe("worktree Metro port", () => {
   });
 });
 
+describe("worktree folder", () => {
+  const projectId = ProjectId.parse("00000000-0000-4000-8000-000000000409");
+  const movedId = WorktreeId.parse("00000000-0000-4000-8000-000000000410");
+  const newId = WorktreeId.parse("00000000-0000-4000-8000-000000000411");
+  const withWorktrees = (...worktrees: RuntimeProjection["worktrees"]): RuntimeProjection => ({
+    ...projection("/work/app"),
+    worktrees,
+    projects: [{ projectId, path: "/work/app", name: "app" }],
+  });
+  const createMain: RuntimeCommand = {
+    type: "worktree.create",
+    worktreeId: newId,
+    projectId,
+    path: "D:\\work\\app-worktrees/main",
+    workspaceRoot: "D:\\work\\app-worktrees",
+    branch: "main",
+    checkoutExistingBranch: true,
+  };
+  const pathOf = (state: RuntimeProjection) => {
+    const event = decide(state, createMain)[0];
+    if (event?.type !== "worktree.create.requested") throw new Error("expected worktree.create.requested");
+    return event.worktree.path;
+  };
+
+  it("picks a free folder when the branch's folder already holds a worktree on another branch", () => {
+    const moved = {
+      worktreeId: movedId,
+      projectId,
+      path: "D:/work/app-worktrees/main",
+      branch: "fix/other",
+      status: "ready" as const,
+    };
+    expect(pathOf(withWorktrees(moved))).toBe("D:\\work\\app-worktrees/main-2");
+    const taken2 = { ...moved, worktreeId: worktreeId, path: "D:\\work\\app-worktrees\\MAIN-2" };
+    expect(pathOf(withWorktrees(moved, taken2))).toBe("D:\\work\\app-worktrees/main-3");
+  });
+
+  it("reuses the folder of a worktree whose creation failed, since no folder was made", () => {
+    const failed = {
+      worktreeId: movedId,
+      projectId,
+      path: "D:\\work\\app-worktrees/main",
+      branch: "main",
+      status: "failed" as const,
+    };
+    expect(pathOf(withWorktrees(failed))).toBe("D:\\work\\app-worktrees/main");
+  });
+});
+
 describe("agent names", () => {
   const otherWorktree = WorktreeId.parse("00000000-0000-4000-8000-000000000431");
   const firstThread = ThreadId.parse("00000000-0000-4000-8000-000000000432");
@@ -1093,10 +1153,79 @@ describe("agent names", () => {
     expect(state.threads[0]).not.toHaveProperty("name");
   });
 
+  it("accepts only one read-only handoff of a failed native task on its original account", () => {
+    let state = fold(twoProjects(), decide(twoProjects(), start(firstThread, "Lead")));
+    state.activities = [
+      {
+        threadId: firstThread,
+        activityId: "task",
+        kind: "tool",
+        title: "Task",
+        subAgent: "Review",
+        originPromptId: "prompt",
+        status: "failed",
+        detail: "Partial work",
+      },
+    ];
+    const request = {
+      ...start(secondThread, "Retry"),
+      startedBy: firstThread,
+      nativeTaskId: "task",
+      permissionMode: "read-only" as const,
+    };
+    expect(() => decide(state, { ...request, permissionMode: "full-access" })).toThrow("cannot be continued");
+    expect(() => decide(state, { ...request, accountId: "other" })).toThrow("cannot be continued");
+    state = fold(state, decide(state, request));
+    expect(state.threads[1]).toMatchObject({
+      nativeTaskId: "task",
+      originPromptId: "prompt",
+      permissionMode: "read-only",
+    });
+    expect(state.queuedMessages?.[0]?.context).toContain("Partial work");
+    expect(() =>
+      decide(state, { ...request, threadId: ThreadId.parse("00000000-0000-4000-8000-000000000499"), name: "Other" }),
+    ).toThrow("already has a ZLI agent");
+  });
+  it("saves one child report without resuming a limited parent or starting another turn", () => {
+    let state = fold(twoProjects(), decide(twoProjects(), start(firstThread, "Lead")));
+    state = fold(state, decide(state, { ...start(secondThread, "Child"), startedBy: firstThread }));
+    state = fold(
+      state,
+      decide(state, { type: "thread.status", threadId: firstThread, status: "failed", usageLimit: {} }),
+    );
+    const report = {
+      type: "thread.queue" as const,
+      queueId: "report",
+      threadId: firstThread,
+      fromThreadId: secondThread,
+      text: "Review complete",
+    };
+    const events = decide(state, report);
+    expect(events.map((e) => e.type)).toEqual(["thread.a2a.delivered"]);
+    state = fold(state, events);
+    expect(state.threads[0]?.usageLimit).toEqual({});
+    expect(decide(state, { ...report, queueId: "retry" })).toEqual([]);
+  });
   it("links a sub-agent to the agent in the same project that started it", () => {
     let state = fold(twoProjects(), decide(twoProjects(), start(firstThread, "Bob")));
+    state.messages = [{ threadId: firstThread, messageId: "origin", role: "user", text: "Start a task" }];
     state = fold(state, decide(state, { ...start(secondThread, "John"), startedBy: firstThread }));
-    expect(state.threads[1]).toMatchObject({ name: "John", startedBy: firstThread });
+    expect(state.threads[1]).toMatchObject({ name: "John", startedBy: firstThread, originPromptId: "origin" });
+    const activity = {
+      threadId: firstThread,
+      activityId: "task",
+      title: "Review",
+      subAgent: "Review",
+      kind: "tool" as const,
+      status: "running" as const,
+    };
+    state = fold(state, decide(state, { type: "thread.activity", activity }));
+    state.messages = [
+      ...(state.messages ?? []),
+      { threadId: firstThread, messageId: "later", role: "user", text: "Next" },
+    ];
+    state = fold(state, decide(state, { type: "thread.activity", activity: { ...activity, status: "completed" } }));
+    expect(state.activities?.[0]).toMatchObject({ originPromptId: "origin", status: "completed" });
     state = fold(
       state,
       decide(state, {

@@ -116,6 +116,23 @@ describe("phone message policy", () => {
     expect(decision).toEqual({ kind: "reject", commandId, reason: "Phones cannot send project.archive." });
   });
 
+  it("answers a command with invalid payload fields as reject instead of closing the socket", () => {
+    const decision = checkPhoneMessage(
+      command({ type: "buddy.update", buddyId: "b1", changes: { name: "Dr. Bot!" } }),
+      projection,
+    );
+    expect(decision.kind).toBe("reject");
+    if (decision.kind === "reject") expect(decision.commandId).toBe(commandId);
+  });
+
+  it("forwards buddy task question answers and controls from mobile", () => {
+    expect(decide({ type: "task.question.answer", taskId: "t1", questionId: "q1", answer: "Yes" })).toBe("forward");
+    expect(decide({ type: "task.revise", taskId: "t1", note: "Add tests" })).toBe("forward");
+    expect(decide({ type: "task.cancel", taskId: "t1" })).toBe("forward");
+    expect(decide({ type: "goal.stop", goalId: "g1" })).toBe("forward");
+    expect(decide({ type: "task.retry", taskId: "t1" })).toBe("forward");
+  });
+
   it("only lists real runtime commands", () => {
     expect(PHONE_COMMANDS.every(isPhoneCommand)).toBe(true);
     expect(isPhoneCommand("files.read")).toBe(false);
@@ -194,10 +211,125 @@ describe("phone message policy", () => {
     expect(decide({ type: "files.diff", worktreeId: otherWorktreeId, path: "src/app.ts" })).toBe("reject");
     expect(decide({ type: "files.diff", worktreeId: projectId, path: "src/app.ts" })).toBe("reject");
     expect(checkPhoneMessage(command({ type: "files.diff", worktreeId, path: "../secret" }), projection).kind).toBe(
-      "invalid",
+      "reject",
     );
     expect(checkPhoneMessage(command({ type: "files.diff", worktreeId, path: "/etc/passwd" }), projection).kind).toBe(
-      "invalid",
+      "reject",
+    );
+  });
+
+  it("reads and opens pull requests only in a worktree ZLI knows", () => {
+    expect(decide({ type: "review.pr.status", worktreeId })).toBe("forward");
+    expect(
+      decide({ type: "review.pr.create", worktreeId, title: "Fix login", body: "", base: "main", draft: false }),
+    ).toBe("forward");
+    expect(decide({ type: "review.pr.status", worktreeId: projectId })).toBe("reject");
+    expect(
+      decide({ type: "review.pr.create", worktreeId: projectId, title: "x", body: "", base: "main", draft: false }),
+    ).toBe("reject");
+  });
+
+  it("reads review comments and failed check logs only in a worktree ZLI knows", () => {
+    const url = "https://github.com/sam/app/actions/runs/1/job/2";
+    expect(decide({ type: "review.pr.comments", worktreeId })).toBe("forward");
+    expect(decide({ type: "review.pr.checkLog", worktreeId, url })).toBe("forward");
+    expect(decide({ type: "review.pr.comments", worktreeId: projectId })).toBe("reject");
+    expect(decide({ type: "review.pr.checkLog", worktreeId: projectId, url })).toBe("reject");
+  });
+
+  it("makes and changes buddies and groups as the person", () => {
+    const buddyId = "80000000-0000-4000-8000-000000000001";
+    const other = "80000000-0000-4000-8000-000000000002";
+    const groupId = "81000000-0000-4000-8000-000000000001";
+    const noteId = "82000000-0000-4000-8000-000000000001";
+    const buddy = {
+      buddyId,
+      name: "Ivy",
+      color: "jade",
+      look: "sprout",
+      role: "buddy",
+      engine: { mode: "auto" },
+      permissionMode: "supervised",
+      maxActiveJobs: 2,
+      handoffs: [],
+    };
+    expect(decide({ type: "buddy.create", buddy })).toBe("forward");
+    expect(decide({ type: "buddy.create", buddy: { ...buddy, role: "primary" } })).toBe("reject");
+    expect(decide({ type: "buddy.update", buddyId, changes: { title: "Tester", permissionMode: "read-only" } })).toBe(
+      "forward",
+    );
+    expect(decide({ type: "buddy.setPrimary", buddyId })).toBe("forward");
+    expect(decide({ type: "buddy.archive", buddyId })).toBe("forward");
+    expect(decide({ type: "buddy.memory.accept", buddyId, noteId })).toBe("forward");
+    expect(decide({ type: "buddy.memory.remove", buddyId, noteId })).toBe("forward");
+    expect(decide({ type: "buddy.memory.add", buddyId, note: { noteId, text: "Use pnpm", source: "you" } })).toBe(
+      "forward",
+    );
+    expect(decide({ type: "buddy.memory.add", buddyId, note: { noteId, text: "x", source: "lesson" } })).toBe("reject");
+    const group = { groupId, name: "Web", buddyIds: [buddyId, other], leadId: buddyId };
+    expect(decide({ type: "buddies.group.create", group })).toBe("forward");
+    expect(decide({ type: "buddies.group.update", groupId, changes: { name: "Site" } })).toBe("forward");
+    expect(decide({ type: "buddies.group.remove", groupId })).toBe("forward");
+    expect(decide({ type: "buddies.team.send", messageId: noteId, text: "Ship it", groupId })).toBe("forward");
+    const photo = { name: "screen.jpg", mimeType: "image/jpeg", dataBase64: "AAAA" };
+    const path = { name: "id_rsa", mimeType: "text/plain", path: "/home/sam/.ssh/id_rsa" };
+    expect(decide({ type: "buddies.team.send", messageId: noteId, text: "See", groupId, attachments: [photo] })).toBe(
+      "forward",
+    );
+    expect(decide({ type: "buddies.team.send", messageId: noteId, text: "See", groupId, attachments: [path] })).toBe(
+      "reject",
+    );
+  });
+
+  it("pauses the team, sets how Auto picks, and keeps notes about the person", () => {
+    const noteId = "82000000-0000-4000-8000-000000000009";
+    const buddyId = "80000000-0000-4000-8000-000000000001";
+    expect(decide({ type: "buddies.pause" })).toBe("forward");
+    expect(decide({ type: "buddies.resume" })).toBe("forward");
+    expect(decide({ type: "buddies.quality", quality: "best" })).toBe("forward");
+    expect(decide({ type: "buddies.about.add", note: { noteId, text: "I work in UTC+7" } })).toBe("forward");
+    expect(decide({ type: "buddies.about.add", note: { noteId, text: "x", by: buddyId } })).toBe("reject");
+    expect(decide({ type: "buddies.about.remove", noteId })).toBe("forward");
+    expect(decide({ type: "buddies.team", team: { autoStart: true, maxParallel: 2, reviewRounds: 0 } })).toBe(
+      "forward",
+    );
+  });
+
+  it("keeps a buddy's home folder and its playbooks on the desktop", () => {
+    const buddyId = "80000000-0000-4000-8000-000000000001";
+    expect(decide({ type: "buddy.home", buddyId, worktreeId, path: "/home/sam" })).toBe("reject");
+    expect(decide({ type: "buddy.playbook.remove", buddyId, playbookId: buddyId })).toBe("reject");
+  });
+
+  it("keeps reviewing, replying, and resolving on the desktop", () => {
+    expect(decide({ type: "review.pr.review", worktreeId, event: "APPROVE", body: "" })).toBe("reject");
+    expect(decide({ type: "review.pr.comment", worktreeId, body: "Looks good" })).toBe("reject");
+  });
+
+  it("reads plan limits and the usage report", () => {
+    expect(decide({ type: "limits.read" })).toBe("forward");
+    expect(decide({ type: "limits.read", refresh: true })).toBe("forward");
+    expect(decide({ type: "usage.read", range: "30d" })).toBe("forward");
+  });
+
+  it("keeps merging pull requests on the desktop", () => {
+    expect(decide({ type: "review.pr.merge", worktreeId, method: "squash", deleteBranch: true })).toBe("reject");
+  });
+
+  it("sends buddy messages as the person, never as another buddy", () => {
+    const buddyId = "80000000-0000-4000-8000-000000000001";
+    const messageId = "90000000-0000-4000-8000-000000000001";
+    expect(decide({ type: "buddy.chat.send", buddyId, messageId, text: "How is the login fix going?" })).toBe(
+      "forward",
+    );
+    expect(decide({ type: "buddy.chat.send", buddyId, messageId, text: "Done", from: buddyId })).toBe("reject");
+    const photo = { name: "screen.jpg", mimeType: "image/jpeg", dataBase64: "AAAA" };
+    expect(decide({ type: "buddy.chat.send", buddyId, messageId, text: "See this", attachments: [photo] })).toBe(
+      "forward",
+    );
+    const path = { name: "id_rsa", mimeType: "text/plain", path: "/home/sam/.ssh/id_rsa" };
+    expect(decide({ type: "buddy.chat.send", buddyId, messageId, text: "See this", attachments: [path] })).toBe(
+      "reject",
     );
   });
 

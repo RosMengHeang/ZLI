@@ -112,6 +112,8 @@ export type ClaudeCodeClientOptions = {
   model?: string;
   /** Conversation id from an earlier process. The CLI continues it instead of starting a new one. */
   resumeSessionId?: string;
+  /** An earlier conversation to start from a copy of, under a new id. The earlier one is not touched. */
+  forkSessionId?: string;
   /** MCP config file (or JSON) passed as --mcp-config for this session. */
   mcpConfig?: string;
   /** Replaces the clock used for prompt cache expiry. */
@@ -205,7 +207,8 @@ export class ClaudeCodeClient {
 
   static async start(options: ClaudeCodeClientOptions): Promise<ClaudeCodeClient> {
     const command = options.command ?? "claude";
-    const sessionId = options.resumeSessionId?.trim() || randomUUID();
+    // A fork gets a new id of its own; a resume keeps the conversation's.
+    const sessionId = (options.forkSessionId?.trim() ? undefined : options.resumeSessionId?.trim()) || randomUUID();
     const peer = options.peer ?? spawnClaudePeer(options, command, sessionId);
     const client = new ClaudeCodeClient(
       peer,
@@ -792,7 +795,11 @@ function spawnClaudePeer(options: ClaudeCodeClientOptions, command: string, sess
     ...(options.permissionMode ? { permissionMode: options.permissionMode } : {}),
     ...(options.unattended ? { unattended: true } : {}),
     ...(options.model?.trim() ? { model: options.model.trim() } : {}),
-    ...(options.resumeSessionId?.trim() ? { resumeSessionId: options.resumeSessionId.trim() } : { sessionId }),
+    ...(options.forkSessionId?.trim()
+      ? { forkSessionId: options.forkSessionId.trim(), sessionId }
+      : options.resumeSessionId?.trim()
+        ? { resumeSessionId: options.resumeSessionId.trim() }
+        : { sessionId }),
     ...(options.mcpConfig ? { mcpConfig: options.mcpConfig } : {}),
     ...(options.name ? { name: options.name } : {}),
     ...(options.autoCompactTokens !== undefined ? { autoCompactTokens: options.autoCompactTokens } : {}),
@@ -836,7 +843,7 @@ export const ZLI_CLAUDE_ENTRYPOINT = "zli";
  * Claude Code tells the agent they disconnected, which can cost a turn of it working around them.
  */
 function sessionEnv(options: ClaudeCodeClientOptions): NodeJS.ProcessEnv {
-  const resuming = Boolean(options.resumeSessionId?.trim());
+  const resuming = Boolean(options.resumeSessionId?.trim() || options.forkSessionId?.trim());
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     CLAUDE_CODE_ENTRYPOINT: ZLI_CLAUDE_ENTRYPOINT,

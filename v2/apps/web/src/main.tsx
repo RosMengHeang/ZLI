@@ -1,3 +1,5 @@
+// First, before any module reads saved state: a page showing a remote machine keeps its own storage.
+import "./runtime/machineStorage.js";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 

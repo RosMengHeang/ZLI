@@ -23,6 +23,7 @@ type ClientStart = Pick<
   | "worktreeId"
   | "account"
   | "resumeSessionId"
+  | "forkSessionId"
   | "trustedProjectPath"
   | "title"
 >;
@@ -62,7 +63,11 @@ export class ClaudeCodeProviderAdapter implements ProviderAdapter {
       ...(input.model ? { model: input.model } : {}),
       ...(input.worktreeId ? { worktreeId: input.worktreeId } : {}),
       ...(input.account ? { account: input.account } : {}),
-      ...(input.resumeSessionId ? { resumeSessionId: input.resumeSessionId } : {}),
+      ...(input.forkSessionId
+        ? { forkSessionId: input.forkSessionId }
+        : input.resumeSessionId
+          ? { resumeSessionId: input.resumeSessionId }
+          : {}),
       ...(input.trustedProjectPath ? { trustedProjectPath: input.trustedProjectPath } : {}),
       ...(input.title ? { title: input.title } : {}),
     };
@@ -73,6 +78,7 @@ export class ClaudeCodeProviderAdapter implements ProviderAdapter {
       cwd: input.cwd,
       status: "idle",
       ...(client.sessionId ? { providerSessionId: client.sessionId } : {}),
+      ...(start.forkSessionId ? { forked: true as const } : {}),
     };
     const unsubscribe = client.subscribe((event) => this.onClaudeEvent(input.threadId, input.cwd, event));
     this.sessions.set(input.threadId, { session, client, unsubscribe, start });
@@ -271,7 +277,9 @@ export class ClaudeCodeProviderAdapter implements ProviderAdapter {
         "Claude Code cannot change permissions in this chat yet. Start a new chat to use another mode.",
       );
     }
-    const start: ClientStart = { ...context.start, permissionMode, resumeSessionId };
+    // The fork already happened: the new process resumes the copy, not the conversation it came from.
+    const { forkSessionId: _forked, ...earlier } = context.start;
+    const start: ClientStart = { ...earlier, permissionMode, resumeSessionId };
     context.unsubscribe();
     await context.client.close();
     let client: ClaudeClient;

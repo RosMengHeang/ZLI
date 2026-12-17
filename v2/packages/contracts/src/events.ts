@@ -20,6 +20,7 @@ import {
 import { LegacyImportPreview } from "./import.js";
 import { SetupDecision, WorktreeSetupProjection } from "./projectConfig.js";
 import { ProjectProjection, SupportBundleProjection, WorktreeProjection } from "./projections.js";
+import { ProjectNotes } from "./projectNotes.js";
 import {
   PermissionMode,
   ProviderCapabilities,
@@ -44,6 +45,7 @@ export const RuntimeEvent = z.discriminatedUnion("type", [
   z.object({ type: z.literal("project.git.changed"), projectId: ProjectId, git: z.boolean() }),
   z.object({ type: z.literal("project.agents.changed"), projectId: ProjectId, trusted: z.boolean() }),
   z.object({ type: z.literal("project.renamed"), projectId: ProjectId, name: z.string().min(1) }),
+  z.object({ type: z.literal("project.notes.changed"), projectId: ProjectId, notes: ProjectNotes }),
   z.object({
     type: z.literal("runtime.reactor.failed"),
     reactor: z.string().min(1),
@@ -54,6 +56,7 @@ export const RuntimeEvent = z.discriminatedUnion("type", [
     worktree: WorktreeProjection,
     workspaceRoot: z.string().min(1),
     baseRef: z.string().min(1).optional(),
+    snapshotOf: WorktreeId.optional(),
     checkoutExistingBranch: z.boolean().optional(),
     fromRemote: z.boolean().optional(),
   }),
@@ -117,6 +120,8 @@ export const RuntimeEvent = z.discriminatedUnion("type", [
     steer: z.literal(true).optional(),
     /** The person steered it: it joins the running turn, or goes next after cutting that turn short. */
     steered: z.literal(true).optional(),
+    /** Another agent sent it, not the person: the chat records it as that agent's message. */
+    fromThreadId: ThreadId.optional(),
   }),
   z.object({ type: z.literal("thread.queued"), message: ThreadQueuedMessage }),
   z.object({ type: z.literal("thread.usage.recorded"), record: ThreadUsageRecord }),
@@ -128,7 +133,13 @@ export const RuntimeEvent = z.discriminatedUnion("type", [
     projectId: ProjectId,
     message: ThreadMessageProjection,
   }),
-  z.object({ type: z.literal("thread.interrupt.requested"), threadId: ThreadId, turnId: TurnId.optional() }),
+  z.object({
+    type: z.literal("thread.interrupt.requested"),
+    threadId: ThreadId,
+    turnId: TurnId.optional(),
+    /** Cut short to send a steered message next, rather than stopped by the person. */
+    steer: z.literal(true).optional(),
+  }),
   z.object({ type: z.literal("thread.stop.requested"), threadId: ThreadId }),
   /** No name means the name was cleared. */
   z.object({ type: z.literal("thread.renamed"), threadId: ThreadId, name: AgentName.optional() }),
@@ -155,6 +166,11 @@ export const RuntimeEvent = z.discriminatedUnion("type", [
   }),
   z.object({ type: z.literal("thread.message.appended"), message: ThreadMessageProjection }),
   z.object({ type: z.literal("thread.limit.resume.changed"), threadId: ThreadId, autoResume: z.boolean() }),
+  z.object({
+    type: z.literal("thread.fork.resolved"),
+    threadId: ThreadId,
+    forked: ThreadProjection.shape.forked.unwrap(),
+  }),
   z.object({
     type: z.literal("thread.provider-session.recorded"),
     threadId: ThreadId,
@@ -239,6 +255,7 @@ export const RuntimeEvent = z.discriminatedUnion("type", [
     commandsHash: z.string().min(1),
     decision: SetupDecision,
   }),
+  z.object({ type: z.literal("worktree.setup.retry.requested"), worktreeId: WorktreeId }),
   z.object({ type: z.literal("project.setup.trusted"), projectId: ProjectId, commandsHash: z.string().min(1) }),
   ...HuddleEvent.options,
   ...BuddyEvent.options,

@@ -31,7 +31,36 @@ export const PHONE_COMMANDS = [
   "review.commit",
   "review.git.branches",
   "review.pr.push",
+  "review.pr.status",
+  "review.pr.create",
+  "review.pr.comments",
+  "review.pr.checkLog",
   "files.diff",
+  "buddy.chat.send",
+  "buddy.create",
+  "buddy.update",
+  "buddy.archive",
+  "buddy.setPrimary",
+  "buddy.memory.accept",
+  "buddy.memory.add",
+  "buddy.memory.remove",
+  "buddies.team.send",
+  "buddies.group.create",
+  "buddies.group.update",
+  "buddies.group.remove",
+  "buddies.pause",
+  "buddies.resume",
+  "buddies.quality",
+  "buddies.about.add",
+  "buddies.about.remove",
+  "buddies.team",
+  "task.question.answer",
+  "task.revise",
+  "task.cancel",
+  "goal.stop",
+  "task.retry",
+  "limits.read",
+  "usage.read",
 ] as const satisfies readonly RuntimeCommand["type"][];
 
 export type PhoneCommandType = (typeof PHONE_COMMANDS)[number];
@@ -59,7 +88,29 @@ type PolicyProjection = PhonePolicyProjection | undefined;
  */
 export function checkPhoneMessage(input: unknown, projection: PolicyProjection): PhoneMessageDecision {
   const parsed = ClientWireMessage.safeParse(input);
-  if (!parsed.success) return { kind: "invalid", reason: "The message does not match the runtime protocol." };
+  if (!parsed.success) {
+    // If the phone sent a well-shaped command envelope whose payload failed schema validation (e.g. a name
+    // too long or text over limit), answer with a command rejection instead of dropping the WebSocket.
+    if (
+      typeof input === "object" &&
+      input !== null &&
+      (input as Record<string, unknown>).type === "command" &&
+      typeof (input as Record<string, unknown>).request === "object" &&
+      (input as Record<string, unknown>).request !== null
+    ) {
+      const req = (input as { request: Record<string, unknown> }).request;
+      const commandId = typeof req.commandId === "string" && req.commandId.trim() ? req.commandId : undefined;
+      const cmdType =
+        typeof req.command === "object" && req.command !== null
+          ? (req.command as Record<string, unknown>).type
+          : undefined;
+      if (commandId && typeof cmdType === "string") {
+        const issue = parsed.error.issues[0]?.message;
+        return { kind: "reject", commandId, reason: issue ?? "The command parameters are not valid." };
+      }
+    }
+    return { kind: "invalid", reason: "The message does not match the runtime protocol." };
+  }
   const message = parsed.data;
   switch (message.type) {
     case "hello":
@@ -130,6 +181,10 @@ function commandRejection(request: RpcRequest, projection: PolicyProjection): st
     case "review.commit":
     case "review.git.branches":
     case "review.pr.push":
+    case "review.pr.status":
+    case "review.pr.create":
+    case "review.pr.comments":
+    case "review.pr.checkLog":
       return hasWorktree(projection, command.worktreeId) ? undefined : "That worktree does not exist.";
     case "files.diff": {
       if (!hasWorktree(projection, command.worktreeId)) return "That worktree does not exist.";
@@ -138,6 +193,25 @@ function commandRejection(request: RpcRequest, projection: PolicyProjection): st
       const listed = reviewOf(projection, command.worktreeId)?.files.some((file) => file.path === command.path);
       return listed ? undefined : "Phones read diffs of changed files only.";
     }
+    case "buddy.chat.send":
+      // `from` marks a message one buddy sent another; the person never writes as a buddy.
+      if (command.from !== undefined) return "Phones send buddy messages as the person.";
+      return command.attachments?.some((attachment) => attachment.path !== undefined)
+        ? "Phones send attachments as file contents, not desktop paths."
+        : undefined;
+    case "buddies.team.send":
+      return command.attachments?.some((attachment) => attachment.path !== undefined)
+        ? "Phones send attachments as file contents, not desktop paths."
+        : undefined;
+    case "buddy.create":
+      // A buddy made on a phone is a teammate; the Primary changes only through setPrimary.
+      return command.buddy.role === "buddy" ? undefined : "Phones make buddies, not a new Primary.";
+    case "buddies.about.add":
+      // A note the person writes about themselves; buddies add the ones they learn on the desktop.
+      return command.note.by === undefined ? undefined : "Phones add notes about you as you.";
+    case "buddy.memory.add":
+      // Lessons and lookbacks come from the buddy's own work; the person adds what they told it.
+      return command.note.source === "you" ? undefined : "Phones add notes as the person.";
     default:
       return undefined;
   }

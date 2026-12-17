@@ -8,6 +8,7 @@ export type AccountKind = z.infer<typeof AccountKind>;
 
 /** Stands for the person's own login: the agent starts with ZLI's environment, as before accounts existed. */
 export const USUAL_LOGIN_ACCOUNT_ID = "usual";
+export const GROK_BUILD_LOGIN_ID = "grok-build-usual";
 export const MAX_ACCOUNTS = 100;
 export const MAX_ACCOUNT_LABEL = 60;
 
@@ -28,6 +29,8 @@ export const ACCOUNT_SUPPORT: Readonly<Record<ListedProviderKind, { signIn: bool
   goose: { signIn: false, apiKey: false },
   grok: { signIn: true, apiKey: true },
   devin: { signIn: false, apiKey: true },
+  antigravity: { signIn: false, apiKey: false },
+  vibe: { signIn: true, apiKey: true },
 };
 
 export function accountKinds(provider: ListedProviderKind): AccountKind[] {
@@ -75,6 +78,7 @@ export const AccountCommand = z.discriminatedUnion("type", [
   z.object({ type: z.literal("accounts.signIn"), accountId: AccountId }),
   z.object({ type: z.literal("accounts.signInStatus"), accountId: AccountId }),
   z.object({ type: z.literal("accounts.signInCancel"), accountId: AccountId }),
+  z.object({ type: z.literal("accounts.signOut"), accountId: AccountId }),
 ]);
 export type AccountCommand = z.infer<typeof AccountCommand>;
 export const ACCOUNT_COMMAND_TYPES = [
@@ -85,6 +89,7 @@ export const ACCOUNT_COMMAND_TYPES = [
   "accounts.signIn",
   "accounts.signInStatus",
   "accounts.signInCancel",
+  "accounts.signOut",
 ] as const;
 
 /**

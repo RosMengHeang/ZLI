@@ -3,7 +3,7 @@ import { type KeyboardEvent, useEffect, useId, useLayoutEffect, useRef, useState
 import { createPortal } from "react-dom";
 import { togglePin, updateAppSettings, useAppSettings } from "../settings/appSettings.js";
 import { scrollMovesAnchor, useAnchoredPlacement } from "../ui/anchoredPopup.js";
-import { Icon } from "../ui/Icon.js";
+import { Icon, type IconName } from "../ui/Icon.js";
 import { Menu, type MenuRequest } from "../ui/Menu.js";
 import { DEFAULT_MODEL, modelOptions } from "../ui/ModelMark.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
@@ -31,7 +31,7 @@ const AUTO = "auto";
 
 /** Auto as the first choice in the picker: ZLI picks the agent and model, at one of these levels. */
 export type AutoChoice = {
-  levels: readonly { value: string; label: string; description: string }[];
+  levels: readonly { value: string; label: string; description: string; icon?: IconName | undefined }[];
   /** The level picked; undefined while a set agent and model are picked instead. */
   value: string | undefined;
   onPick(level: string): void;
@@ -69,6 +69,7 @@ export function AgentModelPicker({
   tooltip,
   onModelChange,
   onAgentChange,
+  agentSwitchBlocked,
   auto,
   thinking,
   prefer = "above",
@@ -90,6 +91,8 @@ export function AgentModelPicker({
   tooltip: string;
   onModelChange(model: string | undefined): void;
   onAgentChange(provider: string, model: string | undefined, accountId?: string): void;
+  /** Shows the other agents to browse but holds the switch, saying why. */
+  agentSwitchBlocked?: string | undefined;
   /** Offers Auto before the agents, for a buddy whose model ZLI may pick. */
   auto?: AutoChoice | undefined;
   /** The thinking level, for an agent that has levels. */
@@ -139,7 +142,7 @@ export function AgentModelPicker({
       ? (auto?.levels ?? []).map((level) => ({
           value: level.value,
           label: level.label,
-          icon: null,
+          icon: level.icon ? <Icon name={level.icon} size={13} /> : null,
           description: level.description,
         }))
       : modelOptions(agent.models, current, agent.provider || undefined);
@@ -268,6 +271,7 @@ export function AgentModelPicker({
   };
 
   const pick = (agent: Row, value: string) => {
+    if (agentSwitchBlocked && choiceKey(agent) !== ownKey && !isAuto(agent)) return;
     close(true);
     if (isAuto(agent)) {
       if (value !== auto?.value) auto?.onPick(value);
@@ -518,7 +522,9 @@ export function AgentModelPicker({
                       <span className="agent-model-head-name">
                         {isAuto(active)
                           ? "ZLI picks for each job"
-                          : [active.name, active.account, active.plan].filter(Boolean).join(" · ")}
+                          : !isOwn && agentSwitchBlocked
+                            ? `${active.name} · ${agentSwitchBlocked}`
+                            : [active.name, active.account, active.plan].filter(Boolean).join(" · ")}
                       </span>
                       {isAuto(active) ? null : (
                         <button
@@ -553,6 +559,7 @@ export function AgentModelPicker({
                       const pinned = pinnedModels.includes(pinKey);
                       const after = filtered[index + 1];
                       const lastPinned = pinned && after !== undefined && !pinnedModels.includes(modelPin(after.value));
+                      const blocked = !isOwn && agentSwitchBlocked !== undefined;
                       return (
                         <button
                           key={option.value}
@@ -560,15 +567,20 @@ export function AgentModelPicker({
                           role="option"
                           tabIndex={-1}
                           aria-selected={selected}
+                          aria-disabled={blocked || undefined}
                           className={`picker-option${pinned ? " is-pinned" : ""}${lastPinned ? " is-last-pinned" : ""}`}
                           data-label={option.label}
-                          data-tooltip={"description" in option ? option.description : undefined}
+                          data-tooltip={
+                            blocked ? agentSwitchBlocked : "description" in option ? option.description : undefined
+                          }
                           onPointerMove={hoverFocus}
                           onClick={() => pick(active, option.value)}
                         >
-                          <span className="picker-option-icon" aria-hidden="true">
-                            {option.icon}
-                          </span>
+                          {option.icon ? (
+                            <span className="picker-option-icon" aria-hidden="true">
+                              {option.icon}
+                            </span>
+                          ) : null}
                           <span className="picker-option-label">{option.label}</span>
                           {/* Not a button inside a button: a span that takes the click before the row does. */}
                           {isAuto(active) ? null : (

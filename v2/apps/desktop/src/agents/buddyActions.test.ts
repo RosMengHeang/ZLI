@@ -81,8 +81,9 @@ describe("buddy actions", () => {
 
   it("finishes the caller's job by its worktree", async () => {
     const { actions, sent } = host();
-    await actions.buddydone({ summary: "Added the page." });
-    expect(sent).toEqual([{ type: "task.finish", taskId: "t1", summary: "Added the page." }]);
+    const evidence = { checks: [{ command: "pnpm test", passed: true }], remaining: "Check on mobile" };
+    await actions.buddydone({ summary: "Added the page.", ...evidence });
+    expect(sent).toEqual([{ type: "task.finish", taskId: "t1", summary: "Added the page.", ...evidence }]);
   });
 
   it("keeps the steps a finished job worked out as a playbook for its project", async () => {

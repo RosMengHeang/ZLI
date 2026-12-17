@@ -8,16 +8,20 @@ type Dispatch = (request: unknown) => Promise<RpcResponse | undefined>;
 /** What is known about a folder's branch: still being read, could not be read, or what git said. */
 export type BranchRead = { status: "loading" } | { status: "failed" } | { status: "done"; result: ProjectBranchResult };
 
-/** Asks the runtime which branch the project folder has checked out. Undefined when it could not say. */
+/**
+ * Asks the runtime which branch the project folder, or one of its worktrees, has checked out. Undefined when
+ * it could not say.
+ */
 export async function readProjectBranch(
   dispatch: Dispatch,
   projectId: string,
+  worktreeId?: string,
 ): Promise<ProjectBranchResult | undefined> {
   try {
     const response = await dispatch({
       protocolVersion: 1,
       commandId: makeCommandId(),
-      command: { type: "project.branch", projectId },
+      command: { type: "project.branch", projectId, ...(worktreeId ? { worktreeId } : {}) },
     });
     return response?.accepted ? ProjectBranchResult.safeParse(response.result).data : undefined;
   } catch {

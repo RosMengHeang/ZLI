@@ -3,6 +3,8 @@ import { useEffect, useRef, useState } from "react";
 import { AppState, Linking, Platform } from "react-native";
 
 import { useLink } from "./LinkContext.js";
+import { alertWanted } from "./lib/prefs.js";
+import { usePrefs } from "./PrefsContext.js";
 import { type AgentAlert, agentAlerts, answeredAlertKeys, isUrgentAlert, shouldShowAlert } from "./lib/alerts.js";
 import { CHANNEL_ID, ensureChannel } from "./notificationChannel.js";
 
@@ -73,6 +75,9 @@ export function useAgentAlerts(openThreadId: string | undefined): void {
   const link = useLink();
   const open = useRef(openThreadId);
   open.current = openThreadId;
+  const alerts = usePrefs().prefs.alerts;
+  const wanted = useRef(alerts);
+  wanted.current = alerts;
 
   useEffect(() => {
     let previous = link.getSnapshot().projection;
@@ -87,7 +92,9 @@ export function useAgentAlerts(openThreadId: string | undefined): void {
       const context = { active: AppState.currentState === "active", openThreadId: open.current };
       for (const alert of agentAlerts(before, next)) {
         // A refused permission makes scheduling fail; the app works the same without alerts.
-        if (shouldShowAlert(alert, context)) void show(alert).catch(() => {});
+        if (shouldShowAlert(alert, context) && alertWanted(alert.kind, wanted.current)) {
+          void show(alert).catch(() => {});
+        }
       }
     });
   }, [link]);

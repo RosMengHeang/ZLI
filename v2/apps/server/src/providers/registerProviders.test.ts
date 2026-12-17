@@ -2,7 +2,7 @@ import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { ThreadId } from "@zli-v2/contracts";
+import { contextCarry, ThreadId } from "@zli-v2/contracts";
 import { AcpClient } from "@zli-v2/provider-acp";
 import { CursorAgentClient } from "@zli-v2/provider-cursor-agent";
 import { DroidClient } from "@zli-v2/provider-droid";
@@ -37,6 +37,8 @@ describe("createProviderRegistry", () => {
       "goose",
       "grok",
       "devin",
+      "antigravity",
+      "vibe",
     ]);
     const acp = {
       exactResume: false,
@@ -51,7 +53,7 @@ describe("createProviderRegistry", () => {
     for (const provider of ["opencode", "goose", "grok", "devin"] as const) {
       expect(registry.get(provider)?.capabilities).toEqual({ ...acp, compaction: "native" });
     }
-    for (const provider of ["copilot", "kimi", "qwen"] as const) {
+    for (const provider of ["copilot", "kimi", "qwen", "antigravity", "vibe"] as const) {
       expect(registry.get(provider)?.capabilities).toEqual({
         ...acp,
         compaction: "native",
@@ -92,6 +94,32 @@ describe("createProviderRegistry", () => {
       conversationRollback: false,
       modelSwitch: "in-session",
       permissionSwitch: "in-session",
+    });
+  });
+
+  it("gives every registered agent a way to compact, and says whether focus text reaches it", () => {
+    const registry = createProviderRegistry({});
+    const carry = Object.fromEntries(
+      registry.list().map((adapter) => [adapter.provider, contextCarry(adapter.capabilities)]),
+    );
+    const native = { compaction: "native", compactionFocus: true };
+    const nativeNoFocus = { compaction: "native", compactionFocus: false };
+    const summary = { compaction: "summary", compactionFocus: true };
+    expect(carry).toEqual({
+      codex: nativeNoFocus,
+      "claude-code": native,
+      "cursor-agent": summary,
+      droid: summary,
+      opencode: nativeNoFocus,
+      gemini: summary,
+      copilot: native,
+      kimi: native,
+      qwen: native,
+      goose: nativeNoFocus,
+      grok: nativeNoFocus,
+      devin: nativeNoFocus,
+      antigravity: native,
+      vibe: native,
     });
   });
 
@@ -164,6 +192,40 @@ describe("Cursor and Droid chats", () => {
       ours = false;
       await registry.get("cursor-agent")?.startSession({ threadId, cwd: worktree, worktreeId: "wt-1" });
       expect(cursorStart.mock.lastCall?.[0]).not.toHaveProperty("approveMcps");
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "keep HTTP header tokens out of Droid's project file and hand them over in its environment",
+    async () => {
+      const worktree = await fakeClis(["droid"]);
+      const writes: Array<string | undefined> = [];
+      const http: McpServerSpec = {
+        transport: "http",
+        name: "remote",
+        url: "https://mcp.example.com/mcp",
+        headers: { Authorization: "Bearer secret-token" },
+      };
+      const registry = createProviderRegistry(
+        {},
+        {
+          mcpServers: async () => [http],
+          writeWorktreeFile: async (_path, _rel, contents) => {
+            writes.push(contents);
+            return true;
+          },
+        },
+      );
+      const droidStart = vi.spyOn(DroidClient, "start").mockResolvedValue(client as never);
+      const threadId = ThreadId.parse("33333333-3333-4333-8333-333333333334");
+
+      await registry.get("droid")?.startSession({ threadId, cwd: worktree, worktreeId: "wt-1" });
+      expect(writes[0]).not.toContain("secret-token");
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: Droid expands this reference itself, so the file holds it literally.
+      expect(writes[0]).toContain("${ZLI_MCP_HEADER_0}");
+      expect(droidStart).toHaveBeenLastCalledWith(
+        expect.objectContaining({ env: expect.objectContaining({ ZLI_MCP_HEADER_0: "Bearer secret-token" }) }),
+      );
     },
   );
 
@@ -249,7 +311,7 @@ describe("resolveCursorCommand", () => {
     await expect(resolveCursorCommand(found)).resolves.toBe("/tools/cursor-agent");
     await expect(resolveCursorCommand(missing)).rejects.toMatchObject({
       code: "cli_missing",
-      message: expect.stringContaining("Cursor CLI was not found on PATH or in known install locations."),
+      message: expect.stringContaining("Grok Build CLI was not found on PATH or in known install locations."),
     });
   });
 });

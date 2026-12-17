@@ -129,7 +129,7 @@ describe("runtime contracts", () => {
     ).toHaveLength(1);
   });
 
-  it("reports listed CLI discovery and rejects unknown CLIs in that list", () => {
+  it("reports listed CLI discovery and skips CLIs this build does not know", () => {
     expect(
       RuntimeProjection.parse({
         environment: {
@@ -157,9 +157,9 @@ describe("runtime contracts", () => {
           },
           {
             provider: "cursor-agent",
-            displayName: "Cursor",
+            displayName: "Grok Build",
             status: "missing",
-            reason: "Cursor CLI was not found on PATH or in known install locations.",
+            reason: "Grok Build CLI was not found on PATH or in known install locations.",
           },
           {
             provider: "droid",
@@ -175,7 +175,7 @@ describe("runtime contracts", () => {
       }).providers?.map((provider) => provider.provider),
     ).toEqual(["codex", "claude-code", "cursor-agent", "droid"]);
 
-    expect(() =>
+    expect(
       RuntimeProjection.parse({
         environment: {
           environmentId,
@@ -186,13 +186,16 @@ describe("runtime contracts", () => {
         projects: [],
         worktrees: [],
         threads: [],
-        providers: [{ provider: "aider", displayName: "Aider", status: "found", path: "/usr/local/bin/aider" }],
+        providers: [
+          { provider: "aider", displayName: "Aider", status: "found", path: "/usr/local/bin/aider" },
+          { provider: "codex", displayName: "Codex", status: "found", path: "/usr/local/bin/codex" },
+        ],
         terminals: [],
         browserTabs: [],
         attention: [],
         lastSequence: 0,
-      }),
-    ).toThrowError(ZodError);
+      }).providers?.map((provider) => provider.provider),
+    ).toEqual(["codex"]);
   });
 
   it("parses a shared project context card without transcript fields", () => {

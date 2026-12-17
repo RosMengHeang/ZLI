@@ -49,6 +49,30 @@ function fakeEngine(thread: Partial<ThreadProjection>, refuse = 0, queued = 0) {
 afterEach(() => vi.useRealTimers());
 
 describe("UsageLimitResumer", () => {
+  it("does not spend on a previous account after switching", async () => {
+    const { engine, sent } = fakeEngine({ usageLimit: { resetsAt: new Date(reset).toISOString(), autoResume: true } });
+    const state = await engine.projection();
+    const original = state.threads[0] as ThreadProjection;
+    vi.spyOn(engine, "projection").mockResolvedValue({
+      ...state,
+      threads: [
+        { ...original, sessionId: "same", accountId: "old" },
+        {
+          ...original,
+          sessionId: "same",
+          accountId: "new",
+          usageLimit: undefined,
+          status: "idle",
+          threadId: "00000000-0000-4000-8000-000000000102",
+          continues: original.threadId,
+        },
+      ] as ThreadProjection[],
+    });
+    const resumer = new UsageLimitResumer(engine, { now: () => reset + 31000 });
+    await resumer.check();
+    expect(sent).toEqual([]);
+    resumer.stop();
+  });
   it("tells the agent to continue once the reset has passed, and only once", async () => {
     let now = reset - 60_000;
     const { engine, sent } = fakeEngine({ usageLimit: { resetsAt: new Date(reset).toISOString(), autoResume: true } });

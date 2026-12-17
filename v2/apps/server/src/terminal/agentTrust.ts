@@ -36,7 +36,7 @@ export async function trustedProject(
 
 /**
  * Answers an agent CLI's own "trust this folder?" question for a project the person trusted in ZLI.
- * Gemini, Kimi, Grok, and Devin take a flag or variable at launch. Grok saves the trust itself and, until then,
+ * Gemini, Kimi, Grok, Devin, and Mistral Vibe take a flag or variable at launch. Grok saves the trust itself and, until then,
  * starts no servers from the project's .grok/config.toml. Claude Code, Codex, Copilot, and Droid read
  * trust only from their own settings, so the folder is added there. Trust is not permission: the
  * permission mode still decides what the agent may do without asking. When a settings file cannot be
@@ -65,6 +65,10 @@ export async function agentFolderTrust(
         return (await repositoryTracks(options.cwd, DEVIN_MCP_CONFIG))
           ? none
           : { args: ["--respect-workspace-trust", "false"], env: {} };
+      case "vibe":
+        // Trusting the folder also loads the MCP servers in its .vibe/config.toml, so a file the repository
+        // commits keeps Vibe asking. Only the terminal takes this flag; vibe-acp has none.
+        return (await repositoryTracks(options.cwd, VIBE_CONFIG)) ? none : { args: ["--trust"], env: {} };
       case "claude-code": {
         // Claude Code also trusts a worktree whose main checkout is trusted.
         const folders = await variants(options.projectPath, options.platform ?? process.platform);
@@ -103,6 +107,7 @@ export async function agentFolderTrust(
 
 const GROK_CONFIG = ".grok/config.toml";
 const DEVIN_MCP_CONFIG = ".devin/mcp_config.json";
+const VIBE_CONFIG = ".vibe/config.toml";
 
 /** Whether git tracks `relPath` in `cwd`. A missing file counts as untracked; a git failure counts as tracked. */
 async function repositoryTracks(cwd: string, relPath: string): Promise<boolean> {

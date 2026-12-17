@@ -11,6 +11,7 @@ import {
   git,
   launchDesktop,
   togglePanel,
+  worktreeFolderOf,
 } from "./desktop-fixtures.js";
 
 const ISSUE = {
@@ -158,7 +159,7 @@ test("lists GitHub issues and starts an agent from one", async () => {
     await expect(newAgent).toHaveCount(0);
 
     await expect(page.getByText(/Mock response: Work on GitHub issue #42/u).first()).toBeVisible({ timeout: 30_000 });
-    const worktreePath = join(`${repo}-worktrees`, "issue-42-login-button-does-nothing");
+    const worktreePath = await worktreeFolderOf(page, "issue-42-login-button-does-nothing");
     expect(await git(worktreePath, ["rev-parse", "--abbrev-ref", "HEAD"])).toBe("issue-42-login-button-does-nothing");
 
     // The pull request from this worktree closes the issue.

@@ -5,8 +5,14 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ZliBridge } from "../runtime/bridge.js";
-import { RuntimeProvider } from "../runtime/RuntimeProvider.js";
-import { type AgentUpdatesState, resetAgentUpdates } from "./agentUpdatesStore.js";
+import { RuntimeProvider, useRuntime } from "../runtime/RuntimeProvider.js";
+import {
+  AGENT_CHECK_EVERY_MS,
+  type AgentUpdatesState,
+  resetAgentUpdates,
+  runAllAgentUpdates,
+  useAgentUpdateChecks,
+} from "./agentUpdatesStore.js";
 import { agentDetail, agentRows, appUpdateLine, SidebarUpdateCard } from "./SidebarUpdateCard.js";
 
 const codex: ProviderUpdateInfo = {
@@ -29,6 +35,11 @@ const status = (state: UpdateStatus["state"]): UpdateStatus => ({
 
 const handlers = { onRestart: vi.fn(), onOpenRelease: vi.fn(), onDownload: vi.fn() };
 
+function Checks() {
+  useAgentUpdateChecks(useRuntime().dispatch, true);
+  return null;
+}
+
 async function mount(updates: ProviderUpdateInfo[], app?: UpdateStatus) {
   resetAgentUpdates();
   const commands: string[] = [];
@@ -45,7 +56,8 @@ async function mount(updates: ProviderUpdateInfo[], app?: UpdateStatus) {
   await act(async () => {
     root.render(
       <RuntimeProvider bridge={bridge}>
-        <SidebarUpdateCard status={app} connected {...handlers} onOpenSettings={() => undefined} />
+        <Checks />
+        <SidebarUpdateCard status={app} {...handlers} onOpenSettings={() => undefined} />
       </RuntimeProvider>,
     );
   });
@@ -72,7 +84,34 @@ describe("appUpdateLine", () => {
 });
 
 describe("SidebarUpdateCard", () => {
-  afterEach(() => window.localStorage.clear());
+  afterEach(() => {
+    window.localStorage.clear();
+    vi.useRealTimers();
+  });
+
+  it("picks up a Droid release on focus without checking twice", async () => {
+    vi.useFakeTimers();
+    const updates: ProviderUpdateInfo[] = [];
+    const { container, commands, root } = await mount(updates);
+    updates.push({
+      provider: "droid",
+      displayName: "Droid",
+      method: "self",
+      canUpdate: true,
+      current: "1.29.0",
+      latest: "1.33.0",
+      status: "behind",
+    });
+    vi.setSystemTime(Date.now() + AGENT_CHECK_EVERY_MS);
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(container.textContent).toContain("Droid");
+    expect(container.textContent).toContain("1.29.0 → 1.33.0");
+    expect(commands).toEqual(["providers.checkUpdates", "providers.checkUpdates"]);
+    act(() => root.unmount());
+  });
 
   it("shows nothing while everything is up to date", async () => {
     const { container, root } = await mount([{ ...codex, status: "current", current: "0.171.0" }]);
@@ -108,6 +147,37 @@ describe("SidebarUpdateCard", () => {
     await act(async () => all?.click());
     expect(two.commands.filter((type) => type === "providers.update")).toHaveLength(2);
     act(() => two.root.unmount());
+  });
+
+  it("shows manual updates and runs each shared installer once, even after a failure", async () => {
+    const droid = { ...codex, provider: "droid" as const, displayName: "Droid" };
+    const vibe = {
+      ...codex,
+      provider: "vibe" as const,
+      displayName: "Mistral Vibe",
+      canUpdate: false,
+      method: "manual" as const,
+    };
+    const { container, root } = await mount([codex, droid, vibe]);
+    expect(container.textContent).toContain("Mistral Vibe");
+    expect(container.textContent).toContain("Details");
+    const calls: string[] = [];
+    let active = 0;
+    let maxActive = 0;
+    const dispatch = async (request: unknown) => {
+      const { command } = request as { command: { provider: string } };
+      calls.push(command.provider);
+      maxActive = Math.max(maxActive, ++active);
+      await Promise.resolve();
+      active--;
+      return undefined;
+    };
+    await act(async () => {
+      await Promise.all([runAllAgentUpdates(dispatch), runAllAgentUpdates(dispatch)]);
+    });
+    expect(calls).toEqual(["codex", "droid"]);
+    expect(maxActive).toBe(1);
+    act(() => root.unmount());
   });
 });
 

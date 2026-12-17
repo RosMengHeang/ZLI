@@ -12,6 +12,7 @@ import {
   openCreateWorktree,
   togglePanel,
   waitForWorktreeReady,
+  worktreeFolderOf,
 } from "./desktop-fixtures.js";
 
 test("creates, switches, renames, and deletes branches from the Changes panel", async () => {
@@ -31,7 +32,7 @@ test("creates, switches, renames, and deletes branches from the Changes panel", 
     await createWorktree.getByLabel("Branch").fill("feature");
     await createWorktree.getByRole("button", { name: "Create worktree" }).click();
     await waitForWorktreeReady(page, "feature");
-    const worktreePath = join(`${repo}-worktrees`, "feature");
+    const worktreePath = await worktreeFolderOf(page, "feature");
     // The app reads this worktree's status in the background, and git refuses to write while it holds index.lock,
     // so each commit is tried again until the lock is free.
     const commit = (file: string, message: string) =>

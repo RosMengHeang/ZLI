@@ -36,6 +36,7 @@ import { type BestOfAgentOption, BestOfPopover } from "./BestOfPopover.js";
 import { ImageViewer } from "./ChatImage.js";
 import { CONTEXT_ICONS, useComposerMenu } from "./ComposerMenu.js";
 import { CHAT_DRAG_TYPE, readDraggedChat } from "./chatDrag.js";
+import { type ChatQuote, quoteBlock } from "./citations.js";
 import { type CodeReference, referenceLabel, withReferences } from "./codeReferences.js";
 import {
   addChip,
@@ -43,10 +44,20 @@ import {
   type ComposerCommand,
   type MentionOption,
   personChip,
+  quoteChip,
   withChips,
   withPersonChips,
 } from "./composerTriggers.js";
-import { moveDraft, readDraft, writeDraft } from "./drafts.js";
+import { rebuildPendingCommands } from "./delivery.js";
+import {
+  type KeptAttachment,
+  moveDraft,
+  moveDraftAttachments,
+  readDraft,
+  readDraftAttachments,
+  writeDraft,
+  writeDraftAttachments,
+} from "./drafts.js";
 import { FileBadge } from "./FileBadge.js";
 import "./composerChips.css";
 import {
@@ -59,6 +70,21 @@ import {
 } from "./pastedText.js";
 import { PermissionIcon, permissionOptionsFor, permissionText } from "./permissions.js";
 import { reasoningNoun } from "./reasoning.js";
+import {
+  discardUnsent,
+  heldUnsent,
+  holdUnsent,
+  isInFlight,
+  localUnsentKey,
+  MAX_KEPT_TEXT,
+  moveUnsent,
+  putUnsent,
+  readUnsent,
+  removeUnsent,
+  type UnsentMessage,
+  updateUnsent,
+  useUnsent,
+} from "./unsent.js";
 
 const NO_LEVELS: readonly string[] = [];
 const NO_AGENTS: readonly AgentChoice[] = [];
@@ -113,17 +139,41 @@ type Draft =
 type Upload = Exclude<Draft, { kind: "file" }>;
 
 const isUpload = (entry: Draft): entry is Upload => entry.kind !== "file";
+/** Files by path and pasted text outlive a restart with the draft; images are bytes and do not. */
+const isKept = (entry: Draft): entry is KeptAttachment => entry.kind !== "image";
+
+/** What a message carried that storage cannot hold: its attachments as sent, its box entries and its chips. */
+type Held = { attachments: ComposerAttachment[]; drafts: Draft[]; chips: ComposerChip[] };
+
+/** Which attachments a message carries, by their entries in the box, so changing them makes a new message. */
+function attachmentSignature(drafts: readonly Draft[]): string {
+  return drafts.map((entry) => entry.id).join(",");
+}
+
+/** The attachments of a message that storage keeps: files by path, and pasted text up to a budget. */
+function keptOf(drafts: readonly Draft[]): KeptAttachment[] {
+  let budget = MAX_KEPT_TEXT;
+  return drafts.filter(isKept).filter((entry) => {
+    if (entry.kind !== "text") return true;
+    budget -= entry.text.length;
+    return budget >= 0;
+  });
+}
+
+function newMessageId(): string {
+  return globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
 
 const IMAGE_TYPES: readonly ImageMimeType[] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
-const MAX_ATTACHMENTS = 8;
+export const MAX_ATTACHMENTS = 8;
 /** Files from disk go out as paths, so they do not count toward the upload limit. */
-const MAX_FILES = 20;
-const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
-function isImageType(value: string): value is ImageMimeType {
+export const MAX_FILES = 20;
+export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+export function isImageType(value: string): value is ImageMimeType {
   return (IMAGE_TYPES as readonly string[]).includes(value);
 }
 
-function readBase64(file: Blob): Promise<string> {
+export function readBase64(file: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -162,6 +212,7 @@ export function Composer({
   onPickerOpen,
   otherAgents = NO_AGENTS,
   onAgentChange,
+  agentSwitchBlocked,
   carriesOver = false,
   reasoningLevels = NO_LEVELS,
   defaultReasoning,
@@ -190,9 +241,11 @@ export function Composer({
   mentions?: readonly MentionOption[] | undefined;
   /**
    * Text to put at the start of the message box; a new nonce asks again. replace swaps the draft for it, as
-   * editing a sent message does. With `mention`, the person goes in as a removable chip instead.
+   * editing a sent message does. With `mention` or `quote`, it goes in as a removable chip instead.
    */
-  insertRequest?: { text: string; nonce: number; replace?: boolean; mention?: MentionOption } | undefined;
+  insertRequest?:
+    | { text: string; nonce: number; replace?: boolean; mention?: MentionOption; quote?: ChatQuote }
+    | undefined;
   displayName: string;
   /** The agent's provider. Its mark stands for the default model. */
   provider?: string | undefined;
@@ -234,6 +287,8 @@ export function Composer({
   onPickerOpen?: (() => void) | undefined;
   otherAgents?: readonly AgentChoice[] | undefined;
   onAgentChange?: ((provider: string, model: string | undefined, accountId?: string) => void) | undefined;
+  /** Why the other agents can be browsed but not picked yet, such as a reply still running. */
+  agentSwitchBlocked?: string | undefined;
   /** The conversation has begun: another agent or model picks it up from the next message. */
   carriesOver?: boolean | undefined;
   /** Levels the current model takes. Empty hides the picker. */
@@ -256,8 +311,15 @@ export function Composer({
   references?: readonly CodeReference[] | undefined;
   onRemoveReference?(id: string): void;
   onReferencesSent?(): void;
-  /** flip: sent with Ctrl+Enter, the other way from the steer or queue setting. */
-  onSubmit(text: string, attachments: ComposerAttachment[], options?: { flip?: boolean }): Promise<boolean>;
+  /**
+   * flip: sent with Ctrl+Enter, the other way from the steer or queue setting. messageId: the same for every
+   * retry of one message, so the chat can send it only where it did not land.
+   */
+  onSubmit(
+    text: string,
+    attachments: ComposerAttachment[],
+    options?: { flip?: boolean; messageId?: string },
+  ): Promise<boolean>;
   /** Stops the turn that is running. Absent while the agent is not working. */
   onStop?: (() => void) | undefined;
   bestOf?: ComposerBestOf | undefined;
@@ -283,12 +345,38 @@ export function Composer({
     const previous = savedUnder.current;
     savedUnder.current = draftKey;
     if (!draftKey) return;
-    if (previous && previous !== draftKey) moveDraft(previous, draftKey, draft);
-    else writeDraft(draftKey, draft);
+    if (previous && previous !== draftKey) {
+      // The chat got its session id: its draft, attachments and unsent messages go with it.
+      moveDraft(previous, draftKey, draft);
+      moveDraftAttachments(previous, draftKey);
+      moveUnsent(previous, draftKey);
+    } else writeDraft(draftKey, draft);
   }, [draftKey, draft]);
-  const [images, setImages] = useState<Draft[]>([]);
-  // Teammates, files, skills, and "#" items picked from the menu. They go out with the next message.
+  const [images, setImages] = useState<Draft[]>(() => (draftKey ? readDraftAttachments(draftKey) : []));
+  useEffect(() => {
+    if (draftKey) writeDraftAttachments(draftKey, images.filter(isKept));
+  }, [draftKey, images]);
+  // Messages on their way or that did not go out, apart from the draft. They wait for Retry, Edit or Discard.
+  const [localBox] = useState(() => localUnsentKey(newMessageId()));
+  const box = draftKey ?? localBox;
+  const outbox = useUnsent(box);
+  // The message this box is sending right now: it shows in the box's own Send state, not in the list.
+  const [submitting, setSubmitting] = useState<string>();
+  const unsent = outbox.filter((item) => item.status !== "box" && item.id !== submitting);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  // Teammates, files, skills, "#" items, and cited quotes. They go out with the next message.
   const [picks, setPicks] = useState<ComposerChip[]>([]);
+  const picksRef = useRef(picks);
+  picksRef.current = picks;
+  const [editingQuoteKey, setEditingQuoteKey] = useState<string>();
   const [error, setError] = useState<string>();
   const [sending, setSending] = useState(false);
   const sendingNow = useRef(false);
@@ -325,7 +413,10 @@ export function Composer({
       const tile = textarea.closest(".agent-tile") ?? document.body;
       if (focused instanceof HTMLElement && focused !== textarea && tile.contains(focused) && takesInput(focused))
         return;
+      if (focused === textarea) return;
       textarea.focus();
+      // Coming back to a chat with unsent text, the cursor waits after it so typing carries on where it stopped.
+      textarea.setSelectionRange(textarea.value.length, textarea.value.length);
     });
     return () => cancelAnimationFrame(frame);
   }, [active]);
@@ -343,6 +434,8 @@ export function Composer({
     if (!insertRequest) return;
     const mention = insertRequest.mention;
     if (mention) setPicks((current) => addChip(current, personChip(mention)));
+    const quote = insertRequest.quote;
+    if (quote) setPicks((current) => addChip(current, quoteChip(quote)));
     const text = insertRequest.text;
     if (text || insertRequest.replace)
       setDraft((current) => (insertRequest.replace ? text : text + current.replace(/^@\S+\s*/u, "")));
@@ -355,7 +448,7 @@ export function Composer({
   }, [insertNonce]);
   const imagesRef = useRef(images);
   imagesRef.current = images;
-  const others = onAgentChange ? otherAgents : NO_AGENTS;
+  const others = onAgentChange || agentSwitchBlocked ? otherAgents : NO_AGENTS;
   const modelLabel = useMemo(
     () =>
       modelOptions(models, model, provider).find((option) => option.value === (model ?? DEFAULT_MODEL))?.label ?? model,
@@ -487,10 +580,21 @@ export function Composer({
     setSending(true);
     setError(undefined);
     const sentChips = picks;
+    const sentImages = images;
+    const sentIds = new Set(sentImages.map((image) => image.id));
+    const sentFrom = box;
+    // The box empties at once. Anything typed, attached or picked while this one is prepared and sent belongs
+    // to the next message, and nothing that happens to this one writes over it.
+    setDraft("");
+    setImages((current) => current.filter((image) => !sentIds.has(image.id)));
+    setPicks((current) => current.filter((chip) => !sentChips.includes(chip)));
+    let id: string | undefined;
+    let sent = false;
+    let problem: string | undefined;
     try {
       const blocks = await loadChipBlocks(sentChips);
-      const uploads = images.filter(isUpload);
-      const paths = images.flatMap((image) => (image.kind === "file" ? [image.path] : []));
+      const uploads = sentImages.filter(isUpload);
+      const paths = sentImages.flatMap((image) => (image.kind === "file" ? [image.path] : []));
       const attachments = await Promise.all(
         uploads.map(
           async (image): Promise<ComposerAttachment> =>
@@ -503,27 +607,147 @@ export function Composer({
                 },
         ),
       );
-      setDraft("");
       const texts = uploads.filter((image) => image.kind === "text").length;
       const message =
-        text || (images.length > 0 ? attachmentOnlyMessage(uploads.length - texts, texts, paths.length) : "");
+        text || (sentImages.length > 0 ? attachmentOnlyMessage(uploads.length - texts, texts, paths.length) : "");
       const asked = withChips(message, sentChips, { knownSkills: menu.skillNames, provider, blocks });
       const outgoing = withPersonChips(sentChips, withReferences(references, withAttachedFiles(paths, asked)));
-      const sent = await (flip ? onSubmit(outgoing, attachments, { flip }) : onSubmit(outgoing, attachments));
-      if (sent) {
-        setPicks((current) => current.filter((chip) => !sentChips.includes(chip)));
-        if (references.length > 0) onReferencesSent?.();
-        for (const image of images)
-          if (image.kind === "image" && image.previewUrl) URL.revokeObjectURL(image.previewUrl);
-        setImages([]);
-      } else setDraft(text);
+      const signature = attachmentSignature(sentImages);
+      // A message that failed and went back into the box keeps its id when it goes again unchanged, so it
+      // reaches only those that missed it. Changed, it is a new message, and the old one is let go.
+      const previous = readUnsent(sentFrom).find((item) => item.status === "box");
+      if (previous && previous.outgoing === outgoing && previous.inMemory > 0 && !heldUnsent(previous.id)) {
+        if (sentImages.length < previous.kept.length + previous.inMemory) {
+          throw new Error("Reattach the missing files before retrying this message.");
+        }
+        id = previous.id;
+        rebuildPendingCommands(id);
+      } else if (previous && previous.outgoing === outgoing && previous.signature === signature) {
+        id = previous.id;
+      } else {
+        if (previous) discardUnsent(previous.id);
+        id = newMessageId();
+      }
+      const kept = keptOf(sentImages);
+      holdUnsent(id, { attachments, drafts: sentImages, chips: sentChips } satisfies Held);
+      // Written before it goes, so a crash or a closed chat leaves it here to retry instead of losing it.
+      putUnsent(sentFrom, {
+        id,
+        text,
+        outgoing,
+        kept,
+        inMemory: sentImages.length - kept.length,
+        signature,
+        ...(flip ? { flip } : {}),
+        status: "sending",
+      });
+      setSubmitting(id);
+      sent = await onSubmit(outgoing, attachments, { ...(flip ? { flip } : {}), messageId: id });
     } catch (cause) {
-      setDraft(text);
-      setError(cause instanceof Error ? cause.message : "The message could not be sent.");
+      problem = cause instanceof Error ? cause.message : "The message could not be sent.";
+    } finally {
+      sendingNow.current = false;
+      setSending(false);
+      setSubmitting(undefined);
+    }
+    if (sent && id) {
+      removeUnsent(id);
+      for (const image of sentImages)
+        if (image.kind === "image" && image.previewUrl) URL.revokeObjectURL(image.previewUrl);
+      setEditingQuoteKey(undefined);
+      if (references.length > 0) onReferencesSent?.();
+      return;
+    }
+    if (!id) {
+      // It failed before going anywhere, so it all goes back into the box, ahead of anything new.
+      restore(text, sentImages, sentChips);
+      if (problem) setError(problem);
+      return;
+    }
+    if (mounted.current && boxUntouched()) {
+      // Nothing new was started, so it goes back into the box as it was, and sending it again keeps its id.
+      updateUnsent(id, { status: "box", error: undefined });
+      restore(text, sentImages, sentChips);
+      if (problem) setError(problem);
+      return;
+    }
+    // The person moved on, or the box closed: it waits in the list beside the box instead of replacing it.
+    updateUnsent(id, { status: "failed", error: problem });
+  };
+
+  const boxUntouched = () =>
+    !draftRef.current.trim() && imagesRef.current.length === 0 && picksRef.current.length === 0;
+
+  /** Puts a message back into the box, ahead of anything typed, attached or picked since. */
+  const restore = (text: string, drafts: readonly Draft[], chips: readonly ComposerChip[]) => {
+    const ahead = (current: string) => (current.trim() ? `${text}\n\n${current}` : text);
+    if (!mounted.current) {
+      // The box closed: its stored draft takes the text and the attachments that outlive it.
+      if (draftKey && text) writeDraft(draftKey, ahead(readDraft(draftKey)));
+      if (draftKey) writeDraftAttachments(draftKey, [...drafts.filter(isKept), ...readDraftAttachments(draftKey)]);
+      return;
+    }
+    if (text) setDraft(ahead);
+    if (drafts.length > 0)
+      setImages((current) => [...drafts, ...current.filter((entry) => !drafts.some((back) => back.id === entry.id))]);
+    if (chips.length > 0)
+      setPicks((current) => [...chips, ...current.filter((chip) => !chips.some((back) => back.key === chip.key))]);
+  };
+
+  const releaseHeld = (id: string) => {
+    for (const image of heldUnsent<Held>(id)?.drafts ?? [])
+      if (image.kind === "image" && image.previewUrl) URL.revokeObjectURL(image.previewUrl);
+  };
+
+  /** Sends a message that did not go out again, as it was, under its own id. */
+  const retryUnsent = async (item: UnsentMessage) => {
+    if (disabled || blocked || sendingNow.current || isInFlight(item.id)) return;
+    const kept = heldUnsent<Held>(item.id);
+    if (item.inMemory > 0 && !kept) return;
+    // After a restart only pasted text is left to send again; files by path are named in the text itself.
+    const attachments =
+      kept?.attachments ??
+      item.kept.flatMap((entry): ComposerAttachment[] =>
+        entry.kind === "text" ? [{ name: entry.name, mimeType: "text/plain", dataBase64: textBase64(entry.text) }] : [],
+      );
+    sendingNow.current = true;
+    setSending(true);
+    updateUnsent(item.id, { status: "sending" });
+    let sent = false;
+    let problem: string | undefined;
+    try {
+      sent = await onSubmit(item.outgoing, attachments, {
+        ...(item.flip ? { flip: item.flip } : {}),
+        messageId: item.id,
+      });
+    } catch (cause) {
+      problem = cause instanceof Error ? cause.message : "The message could not be sent.";
     } finally {
       sendingNow.current = false;
       setSending(false);
     }
+    if (sent) {
+      releaseHeld(item.id);
+      removeUnsent(item.id);
+    } else updateUnsent(item.id, { status: "failed", error: problem });
+  };
+
+  /** Puts a message that did not go out back into the box, ahead of anything typed since. */
+  const editUnsent = (item: UnsentMessage) => {
+    const kept = heldUnsent<Held>(item.id);
+    if (boxUntouched()) {
+      // Sent unchanged, it is the same message: it keeps its id and skips those it already reached.
+      const previous = readUnsent(box).find((entry) => entry.status === "box" && entry.id !== item.id);
+      if (previous) discardUnsent(previous.id);
+      updateUnsent(item.id, { status: "box", error: undefined });
+    } else discardUnsent(item.id);
+    restore(item.text, kept?.drafts ?? item.kept, kept?.chips ?? []);
+    textareaRef.current?.focus();
+  };
+
+  const discardMessage = (item: UnsentMessage) => {
+    releaseHeld(item.id);
+    discardUnsent(item.id);
   };
 
   // Text typed on the empty screen goes out once this box can send, so starting a chat there takes one Enter.
@@ -772,6 +996,89 @@ export function Composer({
           {tray}
         </div>
       ) : null}
+      {unsent.length > 0 ? (
+        <section className="chat-queue is-unsent" aria-label="Messages not sent">
+          <p className="chat-queue-head">
+            <span className="chat-queue-title">Not sent</span>
+            <span className="chat-queue-note">Retry sends it as it was. Edit puts it back in the box.</span>
+          </p>
+          <ol className="chat-queue-list">
+            {unsent.map((item) => {
+              const count = item.kept.length + item.inMemory;
+              const preview =
+                item.text.trim().split(/\r?\n/u)[0] || `${count} ${count === 1 ? "attachment" : "attachments"}`;
+              const going = item.status === "sending" && isInFlight(item.id);
+              // Left "sending" by a crash or a closed app: it may have landed, and Retry will not double it.
+              const cutOff = item.status === "sending" && !going;
+              const lost = item.inMemory > 0 && !heldUnsent<Held>(item.id);
+              const state = going
+                ? { label: "Sending", detail: "On its way." }
+                : lost
+                  ? {
+                      label: "Attachments lost",
+                      detail:
+                        "Edit this message to reattach the missing files. Keep the text unchanged to retry only where delivery failed.",
+                    }
+                  : cutOff
+                    ? {
+                        label: "May have gone out",
+                        detail: "ZLI closed before hearing back. Retry won't send it twice where it already landed.",
+                      }
+                    : undefined;
+              return (
+                <li className="chat-queue-item" key={item.id}>
+                  <Icon name="alert" size={12} className="chat-queue-alert" />
+                  <span className="chat-queue-text" title={item.error ? `${item.text}\n\n${item.error}` : item.text}>
+                    {preview}
+                  </span>
+                  {state ? (
+                    <span className="chat-queue-meta" title={state.detail}>
+                      {state.label}
+                    </span>
+                  ) : null}
+                  {count > 0 ? (
+                    <span className="chat-queue-meta">
+                      <Icon name="paperclip" size={11} />
+                      {count}
+                      <span className="sr-only">{count === 1 ? " attachment" : " attachments"}</span>
+                    </span>
+                  ) : null}
+                  <IconButton
+                    className="chat-queue-action"
+                    label={`Retry: ${preview}`}
+                    tooltip={lost ? "Edit it to attach the images again" : "Retry"}
+                    icon="reload"
+                    size="xs"
+                    iconSize={12}
+                    disabled={going || lost || disabled || Boolean(blocked) || sending}
+                    onClick={() => void retryUnsent(item)}
+                  />
+                  <IconButton
+                    className="chat-queue-action"
+                    label={`Edit: ${preview}`}
+                    tooltip="Edit"
+                    icon="pencil"
+                    size="xs"
+                    iconSize={12}
+                    disabled={going}
+                    onClick={() => editUnsent(item)}
+                  />
+                  <IconButton
+                    className="chat-queue-action"
+                    label={`Discard: ${preview}`}
+                    tooltip="Discard"
+                    icon="x"
+                    size="xs"
+                    iconSize={12}
+                    disabled={going}
+                    onClick={() => discardMessage(item)}
+                  />
+                </li>
+              );
+            })}
+          </ol>
+        </section>
+      ) : null}
       {/* One well holds the white input block and, under it, the tray row of secondary controls. */}
       <div className="composer-well">
         <form
@@ -918,25 +1225,79 @@ export function Composer({
           ) : null}
           {menu.list}
           {picks.length > 0 ? (
-            <ul className="composer-chips" aria-label="Picked for this message">
-              {picks.map((chip) => (
-                <li className={`composer-chip is-${chip.kind}`} key={chip.key} title={chipTitle(chip)}>
-                  <ChipMark chip={chip} />
-                  <span className="composer-chip-label">{chip.label}</span>
-                  <IconButton
-                    className="composer-chip-remove"
-                    label={`Remove ${chip.label}`}
-                    icon="x"
-                    size="xs"
-                    iconSize={10}
-                    onClick={() => {
-                      setPicks((current) => current.filter((entry) => entry.key !== chip.key));
-                      textareaRef.current?.focus();
-                    }}
-                  />
-                </li>
-              ))}
-            </ul>
+            <>
+              <ul className="composer-chips" aria-label="Picked for this message">
+                {picks.map((chip) => (
+                  <li
+                    className={`composer-chip is-${chip.kind}${chip.kind === "quote" && chip.quote.note?.trim() ? " has-note" : ""}`}
+                    key={chip.key}
+                    title={chipTitle(chip)}
+                  >
+                    <ChipMark chip={chip} />
+                    {chip.kind === "quote" ? (
+                      <button
+                        type="button"
+                        className="composer-chip-label composer-chip-button"
+                        aria-expanded={editingQuoteKey === chip.key}
+                        onClick={() => setEditingQuoteKey((current) => (current === chip.key ? undefined : chip.key))}
+                      >
+                        {chip.label}
+                      </button>
+                    ) : (
+                      <span className="composer-chip-label">{chip.label}</span>
+                    )}
+                    <IconButton
+                      className="composer-chip-remove"
+                      label={`Remove ${chip.label}`}
+                      icon="x"
+                      size="xs"
+                      iconSize={10}
+                      onClick={() => {
+                        setPicks((current) => current.filter((entry) => entry.key !== chip.key));
+                        setEditingQuoteKey((current) => (current === chip.key ? undefined : current));
+                        textareaRef.current?.focus();
+                      }}
+                    />
+                  </li>
+                ))}
+              </ul>
+              {(() => {
+                const activeQuote = picks.find(
+                  (chip): chip is Extract<ComposerChip, { kind: "quote" }> =>
+                    chip.kind === "quote" && chip.key === editingQuoteKey,
+                );
+                if (!activeQuote) return null;
+                return (
+                  <div className="composer-quote-editor">
+                    <blockquote className="composer-quote-preview">{activeQuote.quote.text}</blockquote>
+                    <input
+                      type="text"
+                      className="composer-quote-note"
+                      aria-label="Comment on quote"
+                      placeholder="Add a comment on this quote (optional)"
+                      value={activeQuote.quote.note ?? ""}
+                      onChange={(event) => {
+                        const note = event.target.value;
+                        setPicks((current) =>
+                          current.map((entry) =>
+                            entry.kind === "quote" && entry.key === activeQuote.key
+                              ? { ...entry, quote: { ...entry.quote, note } }
+                              : entry,
+                          ),
+                        );
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" || event.key === "Escape") {
+                          event.preventDefault();
+                          setEditingQuoteKey(undefined);
+                          textareaRef.current?.focus();
+                        }
+                      }}
+                    />
+                  </div>
+                );
+              })()}
+            </>
           ) : null}
           <textarea
             ref={textareaRef}
@@ -1086,17 +1447,20 @@ export function Composer({
               models={models}
               model={model}
               others={others}
+              agentSwitchBlocked={agentSwitchBlocked}
               locked={modelLocked}
               tooltip={
                 modelLocked
                   ? `${modelLabel}. ${displayName} keeps its model for the whole session.`
                   : carriesOver
                     ? "Pick an agent and model. The conversation so far goes with your next message."
-                    : others.length > 0
-                      ? "Pick the agent and model before you send"
-                      : model
-                        ? `${modelLabel}. Applies from your next message.`
-                        : `The model ${displayName} is set to use. Pick another for your next message.`
+                    : agentSwitchBlocked
+                      ? `${modelLabel || displayName}. ${agentSwitchBlocked}.`
+                      : others.length > 0
+                        ? "Pick the agent and model before you send"
+                        : model
+                          ? `${modelLabel}. Applies from your next message.`
+                          : `The model ${displayName} is set to use. Pick another for your next message.`
               }
               onModelChange={onModelChange}
               onAgentChange={(next, nextModel, accountId) => onAgentChange?.(next, nextModel, accountId)}
@@ -1176,19 +1540,21 @@ export function Composer({
   );
 }
 
-/** Reads every "#" chip's block, in order. A source that cannot be read stops the send and says which. */
+/** Reads every "#" and quote chip's block, in order. A source that cannot be read stops the send and says which. */
 async function loadChipBlocks(chips: readonly ComposerChip[]): Promise<string[]> {
   return Promise.all(
-    chips.flatMap((chip) =>
-      chip.kind === "context"
-        ? [
-            chip.choice.load().catch((cause: unknown) => {
-              const reason = cause instanceof Error ? ` ${cause.message}` : "";
-              throw new Error(`${chip.label} could not be read.${reason}`);
-            }),
-          ]
-        : [],
-    ),
+    chips.flatMap((chip) => {
+      if (chip.kind === "context") {
+        return [
+          chip.choice.load().catch((cause: unknown) => {
+            const reason = cause instanceof Error ? ` ${cause.message}` : "";
+            throw new Error(`${chip.label} could not be read.${reason}`);
+          }),
+        ];
+      }
+      if (chip.kind === "quote") return [Promise.resolve(quoteBlock(chip.quote))];
+      return [];
+    }),
   );
 }
 
@@ -1202,6 +1568,10 @@ function chipTitle(chip: ComposerChip): string {
       return `Use the ${chip.name} skill`;
     case "context":
       return chip.choice.detail ? `${chip.label} · ${chip.choice.detail}` : chip.label;
+    case "quote":
+      return chip.quote.note?.trim()
+        ? `${chip.quote.text}\n\nComment: ${chip.quote.note.trim()}`
+        : `${chip.quote.text} (click to add a comment)`;
   }
 }
 
@@ -1217,11 +1587,13 @@ function ChipMark({ chip }: { chip: ComposerChip }) {
       return (
         <Icon className="composer-chip-icon" name={CONTEXT_ICONS[chip.choice.kind]} size={12} aria-hidden="true" />
       );
+    case "quote":
+      return <Icon className="composer-chip-icon" name="annotate" size={12} aria-hidden="true" />;
   }
 }
 
 /** Sits on the attachment's top-right corner, and shows while the attachment is hovered or focused. */
-function RemoveAttachment({ name, onRemove }: { name: string; onRemove(): void }) {
+export function RemoveAttachment({ name, onRemove }: { name: string; onRemove(): void }) {
   return (
     <IconButton
       className="composer-attachment-remove"

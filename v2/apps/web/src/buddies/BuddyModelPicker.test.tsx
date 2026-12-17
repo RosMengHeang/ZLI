@@ -57,6 +57,7 @@ describe("BuddyModelPicker", () => {
         (entry) => entry.dataset.label,
       ),
     ).toEqual(["Budget", "Balanced", "Best"]);
+    expect(document.querySelectorAll('.agent-model-models [role="option"] .picker-option-icon svg')).toHaveLength(3);
   });
 
   it("picks an Auto level", () => {

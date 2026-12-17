@@ -134,6 +134,8 @@ export type AcpClientOptions = {
   mcpServers?: readonly AcpMcpServer[];
   /** An ACP session id from an earlier process to continue through session/load instead of opening a new one. */
   resumeSessionId?: string;
+  /** An ACP session to copy into a new one through session/fork. Agents that cannot fork refuse to start. */
+  forkSessionId?: string;
   requestTimeoutMs?: number;
   spawnProcess?: (command: string, args: readonly string[], options: AcpSpawnOptions) => AcpChild;
   readAttachment?: (path: string) => Promise<Buffer>;
@@ -257,6 +259,7 @@ export class AcpClient {
         options.model?.trim() || undefined,
         options.mcpServers ?? [],
         options.resumeSessionId?.trim() || undefined,
+        options.forkSessionId?.trim() || undefined,
       );
     } catch (error) {
       await client.close();
@@ -385,6 +388,7 @@ export class AcpClient {
     model: string | undefined,
     mcpServers: readonly AcpMcpServer[],
     resumeSessionId: string | undefined,
+    forkSessionId?: string,
   ): Promise<void> {
     const init = InitializeResult.safeParse(
       await this.connection.request("initialize", initializeParams(), this.timeoutMs),
@@ -403,9 +407,12 @@ export class AcpClient {
     // Agents must accept stdio servers; HTTP ones only when they say so, or session/new may fail outright.
     const http = init.data.agentCapabilities?.mcpCapabilities?.http === true;
     const offered = http ? mcpServers : mcpServers.filter((server) => !("type" in server && server.type === "http"));
-    const state = resumeSessionId
-      ? await this.loadSession(resumeSessionId, offered, init.data.agentCapabilities?.loadSession === true)
-      : await this.newSession(offered);
+    const canFork = init.data.agentCapabilities?.sessionCapabilities?.fork != null;
+    const state = forkSessionId
+      ? await this.forkSession(forkSessionId, offered, canFork)
+      : resumeSessionId
+        ? await this.loadSession(resumeSessionId, offered, init.data.agentCapabilities?.loadSession === true)
+        : await this.newSession(offered);
     this.configOptions = parseConfigOptions(state.configOptions);
     if (state.models) {
       this.legacyModels = true;
@@ -435,6 +442,37 @@ export class AcpClient {
     const session = NewSessionResult.safeParse(created);
     if (!session.success) {
       throw new AcpProviderError("invalid_response", `${this.displayName} did not return an ACP session id.`);
+    }
+    this.sessionId = session.data.sessionId;
+    return session.data;
+  }
+
+  /** A new session holding a copy of an earlier one's conversation. The earlier session is left as it was. */
+  private async forkSession(
+    sessionId: string,
+    mcpServers: readonly AcpMcpServer[],
+    supported: boolean,
+  ): Promise<NewSessionResult> {
+    if (!supported) throw new AcpProviderError("unsupported", `${this.displayName} cannot fork sessions.`);
+    // Some agents replay the copied conversation as updates before they answer; that is history, not output.
+    this.loading = true;
+    let forked: unknown;
+    try {
+      forked = await this.connection.request("session/fork", { sessionId, cwd: this.cwd, mcpServers }, this.timeoutMs);
+    } catch (error) {
+      if (isAuthError(error)) throw new AcpProviderError("auth_required", this.authMessage(error), { cause: error });
+      if (error instanceof AcpProviderError) throw error;
+      throw new AcpProviderError(
+        "request_failed",
+        `${this.displayName} could not fork session ${sessionId}: ${errorDetail(error)}`,
+        { cause: error },
+      );
+    } finally {
+      this.loading = false;
+    }
+    const session = NewSessionResult.safeParse(forked);
+    if (!session.success) {
+      throw new AcpProviderError("invalid_response", `${this.displayName} did not return the forked session's id.`);
     }
     this.sessionId = session.data.sessionId;
     return session.data;
@@ -628,7 +666,9 @@ export class AcpClient {
         this.emit({ type: "protocol.error", message: `Malformed ${this.displayName} session update.` });
       return;
     }
-    if (notification.sessionId !== this.sessionId) return;
+    // While session/fork runs, the new session's id is not known yet; its replayed config and usage still count.
+    const forking = this.loading && this.sessionId === "";
+    if (notification.sessionId !== this.sessionId && !forking) return;
     const { update } = notification;
     // Replayed config and usage still describe the session as it is now; with no turn running,
     // usage only sets the cost baseline the next turn is measured against.

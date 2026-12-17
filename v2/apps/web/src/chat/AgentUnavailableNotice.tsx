@@ -2,7 +2,7 @@ import type { ListedProviderKind } from "@zli-v2/contracts";
 import { useState } from "react";
 
 import { type AgentStatus, agentStatus, agentUsable } from "../agent/agentStatus.js";
-import { InstallAgentButton } from "../agent/InstallAgent.js";
+import { InstallAgentButton, SignInAgentButton } from "../agent/InstallAgent.js";
 import { isSelectableProvider, signInCommand } from "../agent/providers.js";
 import { useRuntime } from "../runtime/RuntimeProvider.js";
 import { requestSettings } from "../settings/openSettings.js";
@@ -72,6 +72,8 @@ export function AgentUnavailableNotice({
             "Install it, then check again."
           ) : status.kind === "no-plan" ? (
             "Add a plan or credits to this account, or sign in with another, then try again."
+          ) : provider === "cursor-agent" ? (
+            "Open Providers, choose Grok Build, then select Sign in."
           ) : command ? (
             <>
               Run <code>{command}</code> in a terminal and sign in, then check again.
@@ -97,6 +99,7 @@ export function AgentUnavailableNotice({
         />
       ) : null}
       {status.kind === "missing" && listed ? <InstallAgentButton provider={listed} name={name} /> : null}
+      {command && listed ? <SignInAgentButton provider={listed} /> : null}
       <Button size="sm" variant="ghost" onClick={() => requestSettings("accounts")}>
         Providers
       </Button>

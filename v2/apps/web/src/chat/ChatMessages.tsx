@@ -10,6 +10,7 @@ import { splitAttachedContext } from "./attachedContext.js";
 import { fileName, splitAttachedFiles } from "./attachedFiles.js";
 import { ChatImage, isImagePath } from "./ChatImage.js";
 import { FileBadge } from "./FileBadge.js";
+import { liveness } from "./liveStatus.js";
 import { Markdown } from "./Markdown.js";
 import { CitationContext, citationsFor, type Source, SourcesRow } from "./Sources.js";
 import { elapsedLabel } from "./WorkLog.js";
@@ -20,7 +21,23 @@ import { elapsedLabel } from "./WorkLog.js";
  * Mounted for as long as the agent works. The time counts from when the turn started, or, before the
  * turn is known, from the moment the message went out.
  */
-export function WorkingStatus({ label, live, since }: { label: string; live: boolean; since?: string | undefined }) {
+export function WorkingStatus({
+  label,
+  live,
+  since,
+  lastOutputAt,
+  connected = true,
+  onStop,
+}: {
+  label: string;
+  live: boolean;
+  since?: string | undefined;
+  /** When the agent last wrote anything, so a long silence can be named instead of looking like progress. */
+  lastOutputAt?: string | undefined;
+  /** Whether ZLI's background service can be reached. Without it nothing about the agent is known. */
+  connected?: boolean | undefined;
+  onStop?: (() => void) | undefined;
+}) {
   const [mountedAt] = useState(() => Date.now());
   const [now, setNow] = useState(mountedAt);
   const sinceAt = since ? Date.parse(since) : Number.NaN;
@@ -29,12 +46,35 @@ export function WorkingStatus({ label, live, since }: { label: string; live: boo
     const timer = setInterval(() => setNow(Date.now()), 1_000);
     return () => clearInterval(timer);
   }, []);
+  const state = liveness({ connected, lastOutputAt, now });
   return (
     <p className="chat-working">
-      <span className={`chat-working-label${live ? " shimmer-text" : ""}`} role="status">
+      <span className={`chat-working-label${live && !state ? " shimmer-text" : ""}`} role="status">
         {label}
       </span>
       <span className="chat-working-time">{elapsedLabel(now - startedAt)}</span>
+      {state?.kind === "offline" ? (
+        <span
+          className="chat-working-note is-offline"
+          title="Nothing from the agent can arrive until ZLI reconnects, so whether it is still working can't be seen."
+        >
+          Can't reach ZLI's background service. Reconnecting
+        </span>
+      ) : state?.kind === "quiet" ? (
+        <>
+          <span
+            className="chat-working-note"
+            title="Its process hasn't exited, so ZLI leaves it running. Long builds and tests are often quiet. Stop it if it looks stuck."
+          >
+            No output for {state.minutes} min
+          </span>
+          {onStop ? (
+            <button type="button" className="chat-working-action" onClick={onStop}>
+              Stop
+            </button>
+          ) : null}
+        </>
+      ) : null}
     </p>
   );
 }
@@ -47,10 +87,12 @@ export const UserMessage = memo(function UserMessage({
   message,
   links,
   onEdit,
+  onJumpToMessage,
 }: {
   message: ThreadMessageProjection;
   links: FileLinks | undefined;
   onEdit?: ((message: ThreadMessageProjection) => void) | undefined;
+  onJumpToMessage?: ((messageId: string) => void) | undefined;
 }) {
   const typed = splitAttachedFiles(message.text);
   // What "#", "@", and "$" chips added shows as tags, not as typed words. Copy still takes all of it.
@@ -73,14 +115,16 @@ export const UserMessage = memo(function UserMessage({
     <article
       className={`chat-message chat-message-user${message.steered ? " is-steered" : ""}`}
       data-turn={message.messageId}
+      data-citation-message={message.messageId}
+      data-citation-role="user"
     >
       {message.steered ? (
-        <span className="chat-message-steered">
+        <span className="chat-message-steered" data-citation-ignore="true">
           <Icon name="steer" size={12} />
           Steered mid-turn
         </span>
       ) : null}
-      <span className="chat-message-actions">
+      <span className="chat-message-actions" data-citation-ignore="true">
         {onEdit && said ? (
           <IconButton
             label="Edit message"
@@ -160,7 +204,11 @@ export const UserMessage = memo(function UserMessage({
           {expanded ? "Show less" : "Show all"}
         </button>
       ) : null}
-      <AttachedContextTags attachments={attached.attachments} skills={attached.skills} />
+      <AttachedContextTags
+        attachments={attached.attachments}
+        skills={attached.skills}
+        onJumpToMessage={onJumpToMessage}
+      />
     </article>
   );
 });
@@ -188,13 +236,17 @@ export const AssistantMessage = memo(function AssistantMessage({
   const [copyState, copy] = useCopyFeedback();
   const citations = useMemo(() => (sources ? citationsFor(sources) : undefined), [sources]);
   return (
-    <article className="chat-message chat-message-assistant">
+    <article
+      className="chat-message chat-message-assistant"
+      data-citation-message={message.messageId}
+      data-citation-role="assistant"
+    >
       <CitationContext.Provider value={citations}>
         <Markdown text={message.text} links={links} showImages />
       </CitationContext.Provider>
       {reply && sources?.length ? <SourcesRow sources={sources} /> : null}
       {reply ? (
-        <div className="chat-reply-foot">
+        <div className="chat-reply-foot" data-citation-ignore="true">
           <IconButton
             label="Copy reply"
             tooltip={copyState === "copied" ? "Copied" : copyState === "failed" ? "Copy failed" : "Copy reply"}

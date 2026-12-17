@@ -30,14 +30,21 @@ export function setupBadge(
   setup: WorktreeSetupProjection | undefined,
 ): SetupBadge | undefined {
   if (!setup) return undefined;
+  const active = worktree.status === "bootstrapping" || worktree.status === "ready";
   switch (setup.status) {
     case "copying":
     case "running":
-      return worktree.status === "bootstrapping" ? { label: "Setting up", tone: "progress" } : undefined;
+      return active ? { label: "Setting up", tone: "progress" } : undefined;
     case "waiting":
-      return worktree.status === "bootstrapping" ? { label: "Needs approval", tone: "attention" } : undefined;
+      return active ? { label: "Needs approval", tone: "attention" } : undefined;
+    case "interrupted":
+      if (!active) return undefined;
+      return setup.continued
+        ? { label: "Setup bypassed", tone: "muted" }
+        : { label: "Setup interrupted", tone: "attention" };
     case "failed":
-      return worktree.status === "ready" ? { label: "Setup failed", tone: "danger" } : undefined;
+      if (!active) return undefined;
+      return setup.continued ? { label: "Setup bypassed", tone: "muted" } : { label: "Setup failed", tone: "danger" };
     case "invalid":
       return worktree.status === "ready" ? { label: "zli.json error", tone: "danger" } : undefined;
     case "skipped":
@@ -61,6 +68,8 @@ export function setupProgress(setup: WorktreeSetupProjection): string {
         ? `Running setup command ${index + 1} of ${setup.commands.length}: ${command}`
         : `Running setup: ${command}`;
     }
+    case "interrupted":
+      return setup.errorMessage ?? "Setup was interrupted before it finished.";
     case "failed":
       return setup.errorMessage ?? "Setup failed.";
     case "invalid":
@@ -70,4 +79,9 @@ export function setupProgress(setup: WorktreeSetupProjection): string {
     case "succeeded":
       return "Setup finished.";
   }
+}
+
+/** Label for the retry/resume action on a failed or interrupted setup. */
+export function setupRetryLabel(setup: Pick<WorktreeSetupProjection, "status">): string {
+  return setup.status === "interrupted" ? "Resume setup" : "Retry setup";
 }

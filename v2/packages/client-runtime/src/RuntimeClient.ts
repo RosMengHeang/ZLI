@@ -98,6 +98,8 @@ export class RuntimeClient {
   readonly #commandTimeoutMs;
   readonly #store = new ProjectionStore();
   readonly #terminalListeners = new Set<(message: TerminalClientMessage) => void>();
+  readonly #connectionListeners = new Set<(connected: boolean) => void>();
+  #connected = false;
   readonly #pending = new Map<string, PendingCommand>();
   /** Last sequence seen per attached terminal, so streams can resume after a reconnect. */
   readonly #terminalAttachments = new Map<string, number>();
@@ -140,6 +142,26 @@ export class RuntimeClient {
 
   subscribe(listener: ProjectionListener): () => void {
     return this.#store.subscribe(listener);
+  }
+
+  /**
+   * Whether the background service is reachable now, as it changes: false from the moment the connection drops
+   * until a new one has shaken hands. While it is false, nothing new is heard from any agent, so a quiet chat
+   * says nothing about the agent itself.
+   */
+  subscribeConnection(listener: (connected: boolean) => void): () => void {
+    this.#connectionListeners.add(listener);
+    return () => this.#connectionListeners.delete(listener);
+  }
+
+  connected(): boolean {
+    return this.#connected;
+  }
+
+  #setConnected(connected: boolean): void {
+    if (this.#connected === connected) return;
+    this.#connected = connected;
+    for (const listener of this.#connectionListeners) listener(connected);
   }
 
   subscribeTerminal(listener: (message: TerminalClientMessage) => void): () => void {
@@ -230,6 +252,7 @@ export class RuntimeClient {
     if (this.#transport !== transport || this.#closed) return;
     this.#descriptor = descriptor;
     this.#handshake = undefined;
+    this.#setConnected(true);
     transport.send(
       ClientWireMessage.parse({
         type: "subscribe",
@@ -330,6 +353,7 @@ export class RuntimeClient {
 
   #disconnected(transport: RuntimeTransport): void {
     if (transport !== this.#transport || this.#closed) return;
+    this.#setConnected(false);
     const error = new Error("connection closed before command completed");
     this.#handshake?.reject(error);
     this.#handshake = undefined;

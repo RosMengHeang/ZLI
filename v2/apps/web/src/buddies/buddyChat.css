@@ -14,7 +14,7 @@
 /* The face on top, lit from below in its own color, and a white chip with its name and status under it. */
 .buddy-view-tag { display: inline-flex; flex-direction: column; align-items: center; gap: 6px; padding: 0; border: 0; background: none; color: inherit; cursor: default; font: inherit; }
 .buddy-view-tag > .buddy-avatar { filter: drop-shadow(0 10px 12px color-mix(in srgb, var(--buddy, transparent) 35%, transparent)); }
-.buddy-view-chip { display: inline-flex; max-width: 280px; height: 26px; align-items: center; gap: 7px; padding: 0 4px 0 11px; border-radius: var(--zli-radius-pill); background: var(--zli-card); box-shadow: 0 0 0 1px var(--zli-border), 0 4px 10px -6px rgb(0 0 0 / .25); transition: box-shadow var(--zli-duration-fast) var(--zli-ease); }
+.buddy-view-chip { display: inline-flex; max-width: 280px; height: 26px; align-items: center; gap: 7px; padding: 0 11px; border-radius: var(--zli-radius-pill); background: var(--zli-card); box-shadow: 0 0 0 1px var(--zli-border), 0 4px 10px -6px rgb(0 0 0 / .25); transition: box-shadow var(--zli-duration-fast) var(--zli-ease); }
 .buddy-view-name { min-width: 0; margin: 0; overflow: hidden; color: var(--zli-text); font-size: var(--zli-text-sm); font-weight: 600; line-height: 1; text-overflow: ellipsis; white-space: nowrap; }
 .buddy-view-status { height: 18px; padding: 0 7px; font-size: var(--zli-text-2xs); }
 .buddy-view-main .buddy-chat-column { padding-top: 116px; }
@@ -27,12 +27,12 @@
 @media (prefers-reduced-motion: reduce) { .buddy-view-info, .buddy-view-info-inner { transition: none; } }
 .buddy-info-close.btn { position: absolute; top: 8px; left: 8px; color: var(--zli-muted); }
 /* The character card: its color as a soft light from the top, the face lit from below. */
-.buddy-info-hero { position: relative; display: flex; flex: 0 0 auto; flex-direction: column; align-items: center; gap: 4px; padding: 20px 14px 14px; border-radius: 16px; background: radial-gradient(120% 90% at 50% 0%, color-mix(in srgb, var(--buddy) 22%, var(--zli-card)), color-mix(in srgb, var(--buddy) 6%, var(--zli-card)) 60%, var(--zli-card)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--buddy) 18%, var(--zli-border)); text-align: center; }
+.buddy-info-hero { position: relative; display: flex; flex: 0 0 auto; flex-direction: column; align-items: center; gap: 4px; padding: 20px 14px 14px; border-radius: var(--zli-radius-card); background: radial-gradient(120% 90% at 50% 0%, color-mix(in srgb, var(--buddy) 22%, var(--zli-card)), color-mix(in srgb, var(--buddy) 6%, var(--zli-card)) 60%, var(--zli-card)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--buddy) 18%, var(--zli-border)); text-align: center; }
 .buddy-info-hero .buddy-look-face > .buddy-avatar { filter: drop-shadow(0 12px 14px color-mix(in srgb, var(--buddy) 38%, transparent)); }
 .buddy-info-hero h2 { margin: 6px 0 0; color: var(--zli-text); font-size: 16px; font-weight: 600; letter-spacing: -.01em; }
 .buddy-info-focus { display: -webkit-box; max-width: 100%; overflow: hidden; color: var(--zli-muted); font-size: var(--zli-text-xs); line-height: 1.4; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
 .buddy-info-pills { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 6px; }
-.buddy-info-pill { max-width: 150px; height: 20px; overflow: hidden; padding: 0 8px; border-radius: var(--zli-radius-pill); background: color-mix(in srgb, var(--zli-text) 7%, transparent); color: var(--zli-text); font-size: var(--zli-text-2xs); font-weight: 500; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
+.buddy-info-pill { max-width: 160px; height: 20px; overflow: hidden; padding: 0 8px; border-radius: var(--zli-radius-pill); background: color-mix(in srgb, var(--zli-text) 7%, transparent); color: var(--zli-text); font-size: var(--zli-text-2xs); font-weight: 500; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
 .buddy-tabs.segmented { align-self: center; }
 .buddy-tabs .segmented-item { padding: 4px 12px; border-radius: var(--zli-radius-pill); }
 .buddy-view-info .buddy-profile { gap: var(--zli-space-4); }
@@ -62,14 +62,15 @@
 /* ---------- The transcript: your messages as soft bubbles on the right, the buddy's as plain text, events between ---------- */
 .buddy-chat { display: flex; min-height: 0; flex: 1; flex-direction: column; }
 .buddy-chat-log { min-height: 0; flex: 1; overflow-y: auto; }
-.buddy-chat-column { display: flex; width: 100%; max-width: 760px; flex-direction: column; gap: var(--zli-space-3); margin: 0 auto; padding: 64px var(--zli-space-6) var(--zli-space-2); }
+.buddy-chat-column { display: flex; width: 100%; max-width: 740px; flex-direction: column; gap: var(--zli-space-3); margin: 0 auto; padding: 24px var(--zli-space-6) var(--zli-space-3); }
 .buddy-chat-entry { display: flex; flex-direction: column; }
 .buddy-focus-answers { display: flex; flex-wrap: wrap; gap: var(--zli-space-1-5); min-width: 0; margin: var(--zli-space-2) 0 0; padding: 0; border: 0; }
 .buddy-chat-entry.is-event, .buddy-chat-entry.is-event + .buddy-chat-entry,
 .buddy-chat-entry.is-you + .buddy-chat-entry:not(.is-you), .buddy-chat-entry:not(.is-you) + .buddy-chat-entry.is-you { margin-top: var(--zli-space-2); }
 .buddy-chat-time { margin: var(--zli-space-3) 0 var(--zli-space-2); color: var(--zli-muted); font-size: var(--zli-text-xs); font-variant-numeric: tabular-nums; text-align: center; }
 .buddy-chat-you {
-  align-self: flex-end; max-width: 75%; padding: 10px 16px; border-radius: 20px; background: color-mix(in srgb, var(--zli-text) 9%, var(--zli-surface));
+  align-self: flex-end; max-width: 75%; padding: 10px 16px; border-radius: 20px; background: color-mix(in srgb, var(--zli-text) 7%, var(--zli-surface));
+  box-shadow: inset 0 0 0 1px var(--zli-border);
   color: var(--zli-text); font-size: var(--zli-text-chat); line-height: var(--zli-leading-relaxed); overflow-wrap: anywhere; white-space: pre-wrap;
 }
 .buddy-chat-say {
@@ -189,13 +190,13 @@
 .buddy-chat-end { flex: 0 0 auto; height: var(--dock-h, 0px); }
 .buddy-chat-dock { position: absolute; right: 0; bottom: 0; left: 0; z-index: 3; display: flex; flex-direction: column; padding-top: var(--zli-space-2); background: linear-gradient(to top, var(--zli-surface) 0, var(--zli-surface) 14px, color-mix(in srgb, var(--zli-surface) 0%, transparent) 40px); pointer-events: none; }
 .buddy-chat-dock > * { pointer-events: auto; }
-.buddy-chat-dock .buddy-chat-composer { background: color-mix(in srgb, var(--zli-raised) 80%, transparent); -webkit-backdrop-filter: blur(16px) saturate(1.2); backdrop-filter: blur(16px) saturate(1.2); }
 .buddy-chat-resend { display: flex; margin-top: var(--zli-space-2); }
 
 /* Calm chat: the same soft bubble and round box as an agent's chat. */
-.buddy-chat-you { padding: 10px 18px; border-radius: 22px; background: var(--zli-overlay); }
-.buddy-chat-composer, .buddy-chat-dock .buddy-chat-composer { border-color: transparent; border-radius: 26px; background: var(--zli-overlay); box-shadow: 0 0 0 1px var(--zli-border), var(--zli-shadow-lift); }
-.buddy-chat-composer:focus-within { border-color: transparent; }
+.buddy-chat-you { padding: 10px 18px; border-radius: 22px; background: var(--zli-overlay); box-shadow: none; color: var(--zli-text); }
+.buddy-chat-composer, .buddy-chat-dock .buddy-chat-composer { max-width: 712px; padding: 7px; border: 0; border-radius: 999px; background: var(--zli-overlay); box-shadow: 0 0 0 1px var(--zli-border), var(--zli-shadow-lift); }
+.buddy-chat-composer:has(.buddy-chat-files), .buddy-chat-dock .buddy-chat-composer:has(.buddy-chat-files) { border-radius: 24px; }
+.buddy-chat-composer:focus-within, .buddy-chat-dock .buddy-chat-composer:focus-within { box-shadow: 0 0 0 1px var(--zli-border-strong), var(--zli-shadow-lift); }
 
 /* A job handed to a teammate: their face (its mood is the job's), the job, and a word for how it is going. */
 .buddy-chat-job { display: flex; align-self: stretch; min-width: 0; align-items: center; gap: 11px; padding: 8px 12px; border-radius: 14px; }
@@ -213,25 +214,59 @@
 /* The team down the left, the chosen buddy's chat (or the team board) on the right. */
 .buddies-main.is-split { flex-direction: row; }
 .buddies-detail { display: flex; min-width: 0; min-height: 0; flex: 1; flex-direction: column; }
-.buddy-list { display: flex; width: 300px; min-height: 0; flex: 0 0 auto; flex-direction: column; border-right: 1px solid var(--zli-border); }
-.buddy-list-head { display: flex; height: 52px; flex: 0 0 auto; align-items: center; gap: 2px; padding: 0 var(--zli-space-2) 0 18px; }
-.buddy-list-head h2 { min-width: 0; flex: 1; margin: 0; color: var(--zli-text); font-size: 15px; font-weight: 600; letter-spacing: -.01em; }
-.buddy-list-find { display: flex; height: 32px; flex: 0 0 auto; align-items: center; gap: 8px; margin: 0 var(--zli-space-3) var(--zli-space-2); padding: 0 10px; border-radius: 10px; background: var(--zli-hover); color: var(--zli-dim); }
+.buddy-list { display: flex; width: 272px; min-height: 0; flex: 0 0 auto; flex-direction: column; border-right: 1px solid var(--zli-border); background: var(--zli-surface); }
+.buddy-list-head { display: flex; height: 48px; flex: 0 0 auto; align-items: center; gap: 2px; padding: 0 var(--zli-space-2) 0 16px; }
+.buddy-list-head h2 { min-width: 0; flex: 1; margin: 0; color: var(--zli-text); font-size: 14px; font-weight: 600; letter-spacing: -.01em; }
+.buddy-list-find { display: flex; height: 30px; flex: 0 0 auto; align-items: center; gap: 8px; margin: 0 10px 6px; padding: 0 10px; border-radius: 9px; background: var(--zli-hover); color: var(--zli-dim); }
 .buddy-list-find input { min-width: 0; flex: 1; border: 0; outline: none; background: transparent; color: var(--zli-text); font: inherit; font-size: var(--zli-text-sm); }
 .buddy-list-scroll { min-height: 0; flex: 1; overflow-y: auto; padding: 2px 10px 12px; scrollbar-width: thin; }
+
+/* Primary buddy centered on top with a bigger avatar and no dedicated background box. */
+.buddy-primary-wrap { margin: 4px 0 14px; }
+.buddy-list-row.buddy-primary-card { position: relative; display: flex; width: 100%; flex-direction: column; align-items: center; gap: 6px; padding: 12px 10px 10px; border: 0; border-radius: 14px; background: transparent; box-shadow: none; color: inherit; cursor: default; font: inherit; text-align: center; transition: background-color var(--zli-duration-fast) var(--zli-ease); }
+.buddy-list-row.buddy-primary-card:hover { background: var(--zli-hover); }
+.buddy-list-row.buddy-primary-card.is-active, .buddy-list-row.buddy-primary-card.is-active:hover { background: var(--zli-hover); box-shadow: none; }
+.buddy-primary-card:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: 1px; }
+.buddy-primary-avatar { position: relative; display: grid; place-items: center; }
+.buddy-primary-avatar > .buddy-avatar { filter: drop-shadow(0 8px 12px color-mix(in srgb, var(--buddy, transparent) 28%, transparent)); }
+.buddy-primary-star { position: absolute; right: -4px; bottom: -2px; display: grid; width: 18px; height: 18px; place-items: center; border-radius: 50%; background: var(--zli-amber); color: #ffffff; box-shadow: 0 0 0 2px var(--zli-surface); }
+.buddy-primary-name { max-width: 100%; overflow: hidden; color: var(--zli-text); font-size: 13px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Clean 2-column teammate grid under Primary. */
+.buddy-mate-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin: 0; padding: 0; list-style: none; }
+.buddy-mate-grid .buddies-row { margin: 0; padding: 0; border: 0; background: transparent; }
+.buddy-list-row.buddy-mate-tile { position: relative; display: flex; width: 100%; min-width: 0; flex-direction: column; align-items: center; gap: 5px; padding: 10px 6px 8px; border: 1px solid transparent; border-radius: 10px; background: transparent; color: inherit; cursor: default; font: inherit; text-align: center; transition: background-color var(--zli-duration-fast) var(--zli-ease), border-color var(--zli-duration-fast) var(--zli-ease); }
+.buddy-mate-tile:hover { background: var(--zli-hover); }
+.buddy-mate-tile.is-active, .buddy-mate-tile.is-active:hover { border-color: var(--zli-border); background: var(--zli-card); }
+.buddy-mate-tile:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: 1px; }
+.buddy-mate-avatar { display: grid; place-items: center; }
+.buddy-mate-name { max-width: 100%; overflow: hidden; color: var(--zli-text); font-size: 11.5px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.buddy-tile-dot { position: absolute; top: 7px; right: 7px; width: 6px; height: 6px; border-radius: 50%; background: var(--zli-dim); }
+.buddy-tile-dot.is-working { background: var(--zli-working); }
+.buddy-tile-dot.is-warn { background: var(--zli-amber); }
+.buddy-tile-dot.is-bad { background: var(--zli-red); }
+.buddy-tile-dot.is-ok { background: var(--zli-green); }
+.buddy-tile-dot.is-inline { position: static; margin-left: auto; flex: 0 0 auto; }
+
+/* Compact group rows under the teammate grid. */
+.buddy-group-row, .buddy-list-row.buddy-group-row { display: flex; width: 100%; min-width: 0; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--zli-text); cursor: default; font: inherit; font-size: 12px; font-weight: 500; text-align: left; transition: background-color var(--zli-duration-fast) var(--zli-ease), border-color var(--zli-duration-fast) var(--zli-ease); }
+.buddy-group-row:hover { background: var(--zli-hover); }
+.buddy-group-row.is-active, .buddy-group-row.is-active:hover { border-color: var(--zli-border); background: var(--zli-card); }
+.buddy-group-row.is-new { margin-top: 2px; color: var(--zli-muted); font-weight: 400; }
+.buddy-group-row:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: 1px; }
 .buddy-list-row:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: 1px; }
-.buddy-list-section { margin-top: 14px; }
+.buddy-list-section { margin-top: 12px; }
 .buddy-list-section:first-child { margin-top: 2px; }
 .buddy-list-heading { display: flex; gap: 4px; margin: 0 0 4px; padding: 0 8px; }
 .buddy-list-heading span { font-variant-numeric: tabular-nums; }
 .buddy-list-items { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; list-style: none; }
 .buddy-list-items .buddies-row { margin: 0; padding: 0; border: 0; background: transparent; }
-.buddy-list-row { display: flex; width: 100%; min-width: 0; align-items: center; gap: 10px; padding: 8px 10px; border: 0; border-radius: 12px; background: transparent; color: inherit; cursor: default; font: inherit; text-align: left; transition: background-color var(--zli-duration-fast) var(--zli-ease), box-shadow var(--zli-duration-fast) var(--zli-ease); }
+.buddy-list-row { display: flex; width: 100%; min-width: 0; align-items: center; gap: 9px; padding: 6px 8px; border: 0; border-radius: 9px; background: transparent; color: inherit; cursor: default; font: inherit; text-align: left; transition: background-color var(--zli-duration-fast) var(--zli-ease), box-shadow var(--zli-duration-fast) var(--zli-ease); }
 .buddy-list-row:hover { background: var(--zli-hover); }
-.buddy-list-row.is-active, .buddy-list-row.is-active:hover { background: var(--zli-card); box-shadow: 0 0 0 1px var(--zli-border), 0 6px 16px -10px rgb(0 0 0 / .25); }
-/* The face on a tile tinted with its own color; mixed with the card, so dark themes get a dark tint. */
-.buddy-list-tile { display: grid; width: 38px; height: 38px; flex: 0 0 auto; place-items: center; border-radius: 11px; background: color-mix(in srgb, var(--buddy) 18%, var(--zli-card)); }
-.buddy-list-board { display: grid; width: 38px; height: 38px; flex: 0 0 auto; place-items: center; border-radius: 11px; background: var(--zli-raised); box-shadow: inset 0 0 0 1px var(--zli-border); color: var(--zli-muted); }
+.buddy-list-row.is-active, .buddy-list-row.is-active:hover { background: var(--zli-hover); box-shadow: none; }
+/* Bigger buddy faces in the vertical list. */
+.buddy-list-tile { display: grid; width: 42px; height: 42px; flex: 0 0 auto; place-items: center; border-radius: 12px; background: transparent; }
+.buddy-list-board { display: grid; width: 42px; height: 42px; flex: 0 0 auto; place-items: center; border-radius: 12px; background: var(--zli-raised); box-shadow: inset 0 0 0 1px var(--zli-border); color: var(--zli-muted); }
 .buddy-list-text { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 2px; }
 .buddy-list-name { display: flex; min-width: 0; align-items: center; gap: 6px; color: var(--zli-text); font-size: var(--zli-text-sm); font-weight: 600; }
 .buddy-list-person { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -242,8 +277,8 @@
 .buddy-list-line-text { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; }
 .buddy-list-line.is-ask { display: block; color: var(--zli-amber-ink); }
 .buddy-list-empty { margin: var(--zli-space-2) 10px; color: var(--zli-dim); font-size: var(--zli-text-sm); }
-.buddy-list-foot { flex: 0 0 auto; padding: 8px 10px 12px; }
-.buddy-list-foot-btn { display: flex; width: 100%; align-items: center; gap: 8px; padding: 10px; border: 0; border-radius: 12px; background: transparent; box-shadow: inset 0 0 0 1px var(--zli-border); color: var(--zli-muted); cursor: default; font: inherit; font-size: var(--zli-text-sm); text-align: left; transition: background-color var(--zli-duration-fast) var(--zli-ease), color var(--zli-duration-fast) var(--zli-ease); }
+.buddy-list-foot { flex: 0 0 auto; padding: 8px; border-top: 1px solid var(--zli-border); }
+.buddy-list-foot-btn { display: flex; width: 100%; align-items: center; gap: 8px; padding: 7px 9px; border: 0; border-radius: 8px; background: transparent; color: var(--zli-muted); cursor: default; font: inherit; font-size: 12.5px; text-align: left; transition: background-color var(--zli-duration-fast) var(--zli-ease), color var(--zli-duration-fast) var(--zli-ease); }
 .buddy-list-foot-btn > span { min-width: 0; flex: 1; }
 .buddy-list-foot-btn:hover { background: var(--zli-hover); color: var(--zli-text); }
 .buddy-list-foot-btn:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: 2px; }
@@ -253,7 +288,7 @@
 .buddy-view-meta { overflow: hidden; color: var(--zli-dim); font-size: var(--zli-text-xs); text-overflow: ellipsis; white-space: nowrap; }
 .buddies-main.is-split .buddies-home { max-width: 820px; }
 @media (max-width: 860px) {
-  .buddy-list { width: 232px; }
+  .buddy-list { width: 224px; }
 }
 /* The sidebar's switch sits in the panel's top-left corner; the list's head leaves room for it. */
 .app-shell:not(.is-sidebar-hidden) .buddy-list-head { padding-left: 52px; }
@@ -286,31 +321,24 @@
 .buddy-body-choice[aria-pressed="true"] { border-color: transparent; background: var(--zli-card); box-shadow: var(--zli-shadow-block), 0 0 0 1.5px var(--zli-text); color: var(--zli-text); }
 .buddy-view-info .buddy-bodies { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-bottom: var(--zli-space-2); }
 
-/* ---------- The buddy's bubbles ---------- */
-/* Its words sit in a grey bubble on the left, the same grey as yours: two sides of one chat. */
-.buddy-chat-say.is-bubble { align-self: flex-start; max-width: min(85%, 640px); padding: 10px 16px; border-radius: 20px 20px 20px 6px; background: var(--zli-overlay); }
-/* A reply is Markdown in the bubble: paragraphs keep their own spacing, so the bubble does not add pre-wrap gaps. */
-.buddy-chat-say.is-bubble { position: relative; white-space: normal; }
+/* ---------- The buddy's replies ---------- */
+.buddy-chat-say.is-bubble { position: relative; align-self: flex-start; max-width: min(85%, 640px); padding: 10px 16px; border: 0; border-radius: 20px 20px 20px 6px; background: var(--zli-overlay); white-space: normal; }
 .buddy-chat-say.is-bubble .markdown { font-size: inherit; }
 .buddy-chat-say.is-bubble .markdown ul, .buddy-chat-say.is-bubble .markdown ol { padding-left: 20px; }
 .buddy-chat-say.is-bubble .markdown li::marker { color: var(--zli-muted); }
 .buddy-chat-say.is-bubble .markdown .md-link { overflow-wrap: anywhere; }
 .buddy-chat-say.is-bubble .markdown .md-table-wrap { max-width: 100%; overflow-x: auto; }
-/* Copy sits just outside the bubble's bottom-right corner and shows on hover or keyboard focus. */
 .buddy-chat-say-tools { position: absolute; right: -34px; bottom: 2px; opacity: 0; transition: opacity var(--zli-duration-fast) var(--zli-ease); }
 .buddy-chat-say.is-bubble:hover .buddy-chat-say-tools, .buddy-chat-say-tools:focus-within { opacity: 1; }
 @media (hover: none) { .buddy-chat-say-tools { display: none; } }
 
 /* ---------- The message box ---------- */
-/* One rounded pill: a round + to attach, the words, and a round send button in the buddy's color. */
-.buddy-chat-dock .buddy-chat-composer, .buddy-chat-composer { padding: 7px; border-radius: 999px; }
-.buddy-chat-composer:has(.buddy-chat-files) { border-radius: 24px; }
 .buddy-chat-row { align-items: center; gap: 8px; }
 .buddy-chat-attach.btn { width: 34px; height: 34px; border-radius: 50%; background: var(--zli-active); color: var(--zli-text); }
 .buddy-chat-attach.btn:hover { background: var(--zli-pressed); }
 .buddy-chat-input { padding: 6px 2px; }
 .buddy-chat-input::placeholder { color: var(--zli-dim); }
-.buddy-chat-composer .send-button:not(.is-stop) { width: 34px; height: 34px; background: var(--buddy, var(--zli-text)); color: var(--buddy-ink, #fff); }
+.buddy-chat-composer .send-button:not(.is-stop) { width: 34px; height: 34px; border-radius: 50%; background: var(--buddy, var(--zli-text)); color: var(--buddy-ink, #fff); }
 .buddy-chat-composer .send-button:not(.is-stop):hover:not(:disabled) { background: color-mix(in srgb, var(--buddy, var(--zli-text)) 85%, #fff); }
 .buddy-chat-composer .send-button:not(.is-stop):disabled { background: color-mix(in srgb, var(--buddy, var(--zli-text)) 35%, var(--zli-overlay)); color: color-mix(in srgb, #fff 60%, transparent); }
 
@@ -543,3 +571,16 @@
 .bset-row.is-link { padding-right: 0; }
 .blib-heading { color: var(--zli-dim); font-family: var(--zli-mono); font-size: 10.5px; font-weight: 400; letter-spacing: .05em; text-transform: uppercase; }
 .blib-ask { box-shadow: inset 0 0 0 1px var(--zli-border); }
+
+/* Details panel: the buddy stands on the panel itself, no card behind it. */
+.buddy-info-hero { padding: 26px 14px 6px; background: none; box-shadow: none; }
+/* The model picker floats in the chat's top-left corner, clear of the centered buddy. */
+.buddy-view-model { position: absolute; top: 12px; left: var(--zli-space-3); z-index: 3; display: flex; max-width: calc(50% - 56px); }
+.buddy-view-model .picker-trigger { max-width: 100%; height: 30px; padding: 0 10px; border-radius: var(--zli-radius-pill); background: color-mix(in srgb, var(--zli-overlay) 82%, transparent); box-shadow: 0 0 0 1px var(--zli-border), var(--zli-shadow-lift); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
+.buddy-view-model .picker-trigger:hover { box-shadow: 0 0 0 1px var(--zli-border-strong), var(--zli-shadow-lift); }
+/* Section names read as plain words here, not as code labels. */
+.buddy-view-info .buddy-label { color: var(--zli-muted); font-family: inherit; font-size: var(--zli-text-xs); font-weight: 600; letter-spacing: 0; text-transform: none; }
+.buddy-view-info .buddies-section > .btn { align-self: flex-start; }
+.buddy-screen.is-empty .buddy-screen-frame { aspect-ratio: auto; height: 40px; padding: 0; }
+.buddy-screen.is-empty .buddy-screen-empty { flex-direction: row; justify-content: flex-start; gap: 8px; padding: 0 12px; background: transparent; box-shadow: none; color: var(--zli-muted); }
+.buddy-screen.is-empty .buddy-screen-empty svg { width: 14px; height: 14px; }

@@ -1,0 +1,46 @@
+/* Settings > Appearance > Sidebar: the preview beside the controls, or above them when the page is narrow. */
+.sidebar-settings-page { display: grid; grid-template-columns: 256px minmax(0, 1fr); align-items: start; gap: var(--zli-space-5); }
+.sidebar-settings-controls { display: flex; min-width: 0; flex-direction: column; gap: var(--zli-space-4); }
+.sidebar-settings-head { display: flex; align-items: center; justify-content: space-between; gap: var(--zli-space-3); }
+.sidebar-preview { position: sticky; top: 0; overflow: hidden; border-radius: 12px; box-shadow: var(--zli-shadow-block); }
+.sidebar-preview .sidebar { width: 100%; min-width: 0; max-width: none; min-height: 340px; flex: none; padding-bottom: var(--zli-space-3); }
+.sidebar-preview .sidebar-scroll { flex: none; overflow: hidden; }
+
+.line-editor-help { margin: 0; color: var(--zli-muted); font-size: var(--zli-text-sm); }
+/* Each line is a track that holds its pieces, so the page looks like what it makes. */
+.line-editor { display: flex; min-width: 0; flex-direction: column; gap: 4px; padding: 0; border: 0; }
+.line-editor-line { display: flex; min-height: 42px; align-items: center; gap: var(--zli-space-2); padding: 6px 8px 6px 12px; border-radius: 10px; background: var(--zli-card); box-shadow: var(--zli-shadow-block); transition: box-shadow var(--zli-duration-fast) var(--zli-ease); }
+.line-editor-line.is-over { box-shadow: inset 0 0 0 1.5px var(--zli-accent); }
+.line-editor-label { width: 42px; flex: 0 0 auto; color: var(--zli-muted); font-size: var(--zli-text-xs); }
+.line-editor-items { display: flex; min-width: 0; flex: 1; flex-wrap: wrap; align-items: center; gap: 6px; }
+.line-editor-item { display: inline-flex; height: 30px; align-items: center; gap: 6px; padding: 0 10px 0 6px; border: 0; border-radius: 8px; background: var(--zli-hover); color: var(--zli-text); cursor: grab; font: inherit; font-size: var(--zli-text-sm); white-space: nowrap; touch-action: none; transition: background-color var(--zli-duration-fast) var(--zli-ease); }
+.line-editor-item > svg { flex: 0 0 auto; color: var(--zli-muted); }
+.line-editor-item > .line-editor-grip { color: var(--zli-dim); }
+.line-editor-item:hover { background: var(--zli-pressed); }
+.line-editor-item:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: 1px; }
+.line-editor-item.is-dragged { opacity: .35; }
+.line-editor-item.drag-ghost { position: fixed; top: 0; left: 0; z-index: calc(var(--zli-z-dialog) + 2); margin: 0; background: var(--zli-card); box-shadow: var(--zli-shadow-float); opacity: .92; pointer-events: none; }
+/* A piece with a menu: one chip, with the menu at its right end. */
+.line-editor-chip { display: inline-flex; align-items: center; border-radius: 8px; background: var(--zli-hover); }
+.line-editor-chip.is-dragged { opacity: .35; }
+.line-editor-chip > .line-editor-item { gap: 5px; padding-right: 3px; border-radius: 8px 0 0 8px; background: transparent; opacity: 1; }
+.line-editor-chip > .line-editor-item:hover { background: var(--zli-pressed); }
+.line-editor-chip > .line-editor-more { width: 22px; height: 30px; border-radius: 0 8px 8px 0; color: var(--zli-muted); }
+.line-editor-chip > .line-editor-more:is(:hover, [aria-expanded="true"]) { background: var(--zli-pressed); color: var(--zli-text); }
+/* Where the piece would land. It takes no room, so nothing shifts under the pointer. */
+.line-editor-mark { width: 2px; height: 24px; flex: 0 0 2px; margin: 0 -4px; border-radius: 1px; background: var(--zli-accent); pointer-events: none; }
+.line-editor-raise { flex: 0 0 auto; color: var(--zli-dim); opacity: 0; }
+.line-editor-line:hover > .line-editor-raise, .line-editor-raise:focus-visible { opacity: 1; }
+.line-editor-line.is-new { min-height: 34px; justify-content: center; padding: 0; background: transparent; box-shadow: inset 0 0 0 1px transparent; outline: 1px dashed var(--zli-border-strong); outline-offset: -1px; color: var(--zli-muted); font-size: var(--zli-text-xs); }
+.line-editor-line.is-new.is-over { outline: 1.5px solid var(--zli-accent); color: var(--zli-text); }
+.line-editor-line.is-hidden { background: transparent; }
+.line-editor-line.is-hidden:not(.is-over) { box-shadow: none; }
+.is-hidden .line-editor-item { color: var(--zli-muted); }
+.line-editor-empty { color: var(--zli-dim); font-size: var(--zli-text-sm); }
+body.is-dragging-item, body.is-dragging-item * { cursor: grabbing; -webkit-user-select: none; user-select: none; }
+@media (hover: none) { .line-editor-raise { opacity: 1; } }
+@media (pointer: coarse) { .line-editor-item, .line-editor-chip > .line-editor-more { height: 40px; } }
+@media (max-width: 900px) {
+  .sidebar-settings-page { grid-template-columns: minmax(0, 1fr); }
+  .sidebar-preview { position: static; width: 100%; max-width: 320px; }
+}

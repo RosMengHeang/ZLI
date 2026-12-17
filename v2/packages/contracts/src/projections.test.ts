@@ -4,6 +4,7 @@ import type { ThreadId } from "./ids.js";
 import {
   appendThreadMessage,
   deliverAgentMessage,
+  finishTurnActivities,
   MAX_ACTIVITIES_PER_THREAD,
   MAX_MESSAGES_PER_THREAD,
   RuntimeProjection,
@@ -196,5 +197,62 @@ describe("recordTurnStatus", () => {
       { threadId: quiet, turnId: "q1", startedAt: "2026-01-01T00:00:05.000Z" },
     ]);
     expect(RuntimeProjection.shape.turns.safeParse(turns).success).toBe(true);
+  });
+});
+
+describe("finishTurnActivities", () => {
+  it("keeps delegated work live on parent idle, then settles it on a session stop", () => {
+    const pending = finishTurnActivities(
+      [
+        {
+          threadId: busy,
+          activityId: "delegated",
+          turnId: "first",
+          subAgent: "Review",
+          title: "Review",
+          kind: "tool",
+          status: "running",
+        },
+      ],
+      { threadId: busy, status: "idle", providerTurnId: "first" },
+      "2026-01-01T00:00:00Z",
+    );
+    expect(pending[0]?.status).toBe("running");
+    expect(
+      finishTurnActivities(pending, { threadId: busy, status: "stopped" }, "2026-01-01T00:00:05Z")[0],
+    ).toMatchObject({ status: "failed", detail: "Stopped" });
+  });
+  it("closes running steps of the ended turn without touching other turns or threads", () => {
+    const step = (threadId: ThreadId, activityId: string, turnId: string): ThreadActivityProjection => ({
+      activityId,
+      threadId,
+      turnId,
+      kind: "command",
+      title: activityId,
+      status: "running",
+      startedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const list = [step(busy, "a1", "t1"), step(busy, "a2", "t2"), step(quiet, "a3", "t1")];
+    const afterIdle = finishTurnActivities(
+      list,
+      { threadId: busy, status: "idle", providerTurnId: "t1" },
+      "2026-01-01T00:00:05.000Z",
+    );
+    expect(afterIdle[0]).toMatchObject({ status: "completed", completedAt: "2026-01-01T00:00:05.000Z" });
+    expect(afterIdle[1]?.status).toBe("running");
+    expect(afterIdle[2]?.status).toBe("running");
+    const afterFail = finishTurnActivities(afterIdle, { threadId: busy, status: "failed" }, "2026-01-01T00:00:09.000Z");
+    expect(afterFail[0]?.status).toBe("completed");
+    expect(afterFail[1]).toMatchObject({ status: "failed", completedAt: "2026-01-01T00:00:09.000Z" });
+    expect(afterFail[2]?.status).toBe("running");
+  });
+
+  it("stamps createdAt on appended messages when given an event time", () => {
+    const first = { messageId: "m1", threadId: busy, role: "assistant" as const, turnId: "t1", text: "Hi" };
+    const second = { messageId: "m2", threadId: busy, role: "assistant" as const, turnId: "t1", text: "!" };
+    const stamped = appendThreadMessage([], first, "2026-01-01T00:00:01.000Z");
+    expect(stamped[0]?.createdAt).toBe("2026-01-01T00:00:01.000Z");
+    const merged = appendThreadMessage(stamped, second, "2026-01-01T00:00:02.000Z");
+    expect(merged).toEqual([{ ...first, text: "Hi!", createdAt: "2026-01-01T00:00:01.000Z" }]);
   });
 });

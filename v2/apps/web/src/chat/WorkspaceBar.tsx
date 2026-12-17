@@ -1,5 +1,5 @@
 import type { ProjectProjection, WorktreeProjection } from "@zli-v2/contracts";
-import { type KeyboardEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { useBranches } from "../review/branches.js";
@@ -7,6 +7,7 @@ import { useRuntime } from "../runtime/RuntimeProvider.js";
 import type { ChatPlace } from "../sessions/launch.js";
 import { scrollMovesAnchor, useAnchoredPlacement } from "../ui/anchoredPopup.js";
 import { Icon } from "../ui/Icon.js";
+import { NO_PROJECT, ScratchPlaceContext } from "./scratchPlace.js";
 
 type Option = {
   key: string;
@@ -74,7 +75,9 @@ export function WorkspaceBar({
   const [moving, setMoving] = useState(false);
   const [error, setError] = useState<string>();
   const local = isLocal(worktree);
-  const folder = project?.name ?? folderName(worktree.path);
+  const scratch = useContext(ScratchPlaceContext);
+  const inScratch = scratch?.projectId !== undefined && scratch.projectId === worktree.projectId;
+  const folder = inScratch ? NO_PROJECT : (project?.name ?? folderName(worktree.path));
   const barRef = useRef<HTMLDivElement>(null);
   // The part whose menu moved the chat. Its button is plain text while the chat moves, so focus comes back after.
   const [refocus, setRefocus] = useState<"folder" | "branch">();
@@ -104,16 +107,42 @@ export function WorkspaceBar({
     if (onMove) void shift(place.kind === "project" ? "folder" : "branch", () => onMove(place));
   };
   const folderGroups: Group[] = [
+    ...(scratch
+      ? [
+          {
+            key: "scratch",
+            options: [
+              {
+                key: "no-project",
+                label: NO_PROJECT,
+                detail: "Just ask. The chat runs in a folder of its own, away from your projects",
+                icon: <Icon name="scratch" size={14} />,
+                current: inScratch,
+                run: () => {
+                  setOpen(undefined);
+                  void shift("folder", async () => {
+                    const projectId = await scratch.add();
+                    if (!projectId) return "A chat without a project could not start here.";
+                    return projectId === worktree.projectId ? undefined : onMove?.({ kind: "project", projectId });
+                  });
+                },
+              },
+            ],
+          },
+        ]
+      : []),
     {
       key: "projects",
-      options: projects.map((candidate) => ({
-        key: candidate.projectId,
-        label: candidate.name,
-        detail: candidate.path,
-        icon: <Icon name="folder" size={14} />,
-        current: candidate.projectId === worktree.projectId,
-        place: { kind: "project", projectId: candidate.projectId },
-      })),
+      options: projects
+        .filter((candidate) => candidate.projectId !== scratch?.projectId)
+        .map((candidate) => ({
+          key: candidate.projectId,
+          label: candidate.name,
+          detail: candidate.path,
+          icon: <Icon name="folder" size={14} />,
+          current: candidate.projectId === worktree.projectId,
+          place: { kind: "project", projectId: candidate.projectId },
+        })),
     },
     ...(onAddFolder
       ? [
@@ -148,13 +177,14 @@ export function WorkspaceBar({
         menuLabel="Move this chat to another project"
         menuClassName="folder-menu"
         open={open === "folder"}
-        enabled={!!onMove && !started && (projects.length > 1 || !!onAddFolder) && !moving}
+        enabled={!!onMove && !started && (projects.length > 1 || !!onAddFolder || !!scratch) && !moving}
         onOpen={(next) => setOpen(next ? "folder" : undefined)}
         groups={folderGroups}
         search="Search projects"
         onPick={move}
       />
-      {git ? (
+      {/* The scratch folder's branch and worktree are ZLI's own bookkeeping, not something to pick. */}
+      {inScratch ? null : git ? (
         <BranchButton
           worktree={worktree}
           worktrees={worktrees}
@@ -166,12 +196,12 @@ export function WorkspaceBar({
           onPick={move}
         />
       ) : (
-        <span className="composer-workspace-item">
+        <span className="composer-workspace-item is-local" data-tooltip="Local folder">
           <Icon name="monitor" size={14} />
-          <span>Local</span>
+          <span className="composer-workspace-prefix">Local</span>
         </span>
       )}
-      {git && local && onIsolateChange ? (
+      {git && local && !inScratch && onIsolateChange ? (
         <label
           className="composer-isolate"
           data-tooltip={
@@ -247,8 +277,23 @@ function BranchButton({
   const names = branches
     ? [...new Set([...branches.local, ...branches.remote.filter((name) => !branches.local.includes(name))])]
     : [];
+  // Work starts on a new branch from the default one, so the default branch is never opened from this menu.
+  const base = branches?.defaultBranch ?? ["main", "master"].find((name) => names.includes(name));
+  const freshOptions: Option[] = base
+    ? [
+        {
+          key: `fresh:${base}`,
+          label: `New branch from ${base}`,
+          detail: branches?.remote.includes(base)
+            ? `Starts from origin/${base} in a new worktree`
+            : `Starts from ${base} in a new worktree`,
+          icon: <Icon name="branch" size={14} />,
+          place: { kind: "branch", projectId: worktree.projectId, branch: base, startNew: true },
+        },
+      ]
+    : [];
   const branchOptions: Option[] = names
-    .filter((name) => !inWorktree.has(name))
+    .filter((name) => !inWorktree.has(name) && name !== base)
     .map((name) => {
       const elsewhere = branches?.details?.[name]?.worktreePath;
       const remoteOnly = !branches?.local.includes(name);
@@ -272,6 +317,7 @@ function BranchButton({
       };
     });
   const groups: Group[] = [
+    { key: "fresh", options: freshOptions },
     { key: "worktrees", options: worktreeOptions },
     { key: "branches", options: branchOptions },
   ];

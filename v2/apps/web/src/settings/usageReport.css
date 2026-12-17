@@ -56,3 +56,43 @@
 .usage-report-name { display: inline-flex; max-width: 28ch; align-items: center; gap: var(--zli-space-2); }
 .usage-report-name > svg { flex: 0 0 auto; }
 .usage-report-model { overflow: hidden; text-overflow: ellipsis; }
+
+/* A model counted under another name lists those names under its own, small and quiet. */
+.usage-report-mapped { display: block; max-width: 36ch; overflow: hidden; padding-left: 22px; color: var(--zli-dim); font-size: 11px; font-weight: 400; text-overflow: ellipsis; }
+.usage-report-table td.usage-report-action { width: 1%; padding-block: 4px; padding-left: 4px; }
+
+/* The price dialog: two price fields per row, one under narrow widths. */
+.usage-price-body { display: flex; flex-direction: column; gap: var(--zli-space-3); }
+.usage-price-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--zli-space-3); }
+.usage-price-error { margin: 0; }
+.usage-price-spacer { flex: 1 1 auto; }
+@media (max-width: 520px) { .usage-price-grid { grid-template-columns: minmax(0, 1fr); } }
+
+/* Folders read: each path in mono with its file count, wrapping instead of pushing the row wide. */
+.usage-source-list { display: flex; flex-direction: column; gap: 4px; margin-top: 2px; }
+.usage-source { display: flex; min-width: 0; flex-wrap: wrap; gap: 2px var(--zli-space-2); }
+.usage-source-dir { min-width: 0; color: var(--zli-muted); font-family: var(--zli-mono); font-size: 11.5px; overflow-wrap: anywhere; }
+.usage-source-meta { color: var(--zli-dim); font-size: 11.5px; }
+.usage-source-add { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--zli-space-2); }
+.usage-source-add .input { width: 220px; max-width: 100%; }
+
+/* Loading skeleton: mirrors Totals, DailyChart, and the first table so nothing jumps when data lands. */
+.usage-skeleton[aria-busy="true"] { opacity: 1; }
+.usage-skel-big { width: 180px; max-width: 60%; height: 26px; margin-bottom: 10px; }
+.usage-skel-stack { width: 100%; height: 6px; border-radius: 3px; }
+.usage-skel-dot { width: 7px; height: 7px; border-radius: 50%; }
+.usage-skel-line { height: 12px; }
+.usage-skel-pct { width: 28px; height: 11px; }
+.usage-skel-val { width: 44px; height: 11px; justify-self: end; }
+.usage-skel-label { width: 48px; height: 11px; }
+.usage-skel-stat { width: 64px; height: 15px; }
+.usage-skel-head { width: 84px; height: 11px; }
+.usage-skel-head.is-short { width: 60px; }
+.usage-skel-tick { width: 26px; height: 10px; }
+.usage-skeleton .usage-chart-bar:hover { background: transparent; }
+.usage-skel-bar { width: 100%; border-radius: 1px; }
+.usage-skel-axis { width: 42px; height: 10px; }
+.usage-skel-row { display: grid; grid-template-columns: minmax(0, 1fr) 56px 56px 56px; align-items: center; gap: var(--zli-space-3); padding: 12px 14px; }
+.usage-skel-row + .usage-skel-row { border-top: 1px solid var(--zli-border); }
+.usage-skel-name { height: 12px; }
+.usage-skel-cell { width: 44px; height: 11px; justify-self: end; }
