@@ -65,9 +65,13 @@
 .sidebar-update-icon { display: grid; width: 24px; height: 24px; flex: 0 0 auto; place-items: center; border-radius: 7px; background: var(--zli-raised); box-shadow: inset 0 0 0 1px var(--zli-border); color: var(--zli-text); }
 .sidebar-update-all {
   height: 28px; margin-top: 2px; border: 0; border-radius: var(--zli-radius-pill); background: var(--zli-primary); color: var(--zli-primary-ink);
-  cursor: default; font-size: var(--zli-text-xs); font-weight: 500; transition: background-color var(--zli-duration-fast) var(--zli-ease);
+  cursor: default; font-size: var(--zli-text-xs); font-weight: 500;
+  transition: background-color var(--zli-duration-fast) var(--zli-ease), color var(--zli-duration-fast) var(--zli-ease);
 }
-.sidebar-update-all:hover { background: var(--zli-primary-hover); }
+.sidebar-update-all:hover:not(:disabled) { background: var(--zli-blue); color: var(--zli-card); }
+.sidebar-update-all:active:not(:disabled) { background: color-mix(in srgb, var(--zli-blue) 85%, var(--zli-text)); }
+.sidebar-update-all:disabled { opacity: .45; }
+.sidebar-update-all.is-updating { background: var(--zli-active); color: var(--zli-muted); opacity: 1; }
 .sidebar-update-done { flex: 0 0 auto; margin-right: var(--zli-space-1-5); color: var(--zli-green); }
 .sidebar-update-row.is-done .sidebar-update-detail { color: var(--zli-green); }
 .sidebar-update-row.is-failed .sidebar-update-detail { color: var(--zli-red); }
@@ -83,9 +87,11 @@
 .sidebar-update-action {
   flex: 0 0 auto; height: 24px; padding: 0 10px; border: 0; border-radius: var(--zli-radius-pill);
   background: var(--zli-primary); color: var(--zli-primary-ink); cursor: default; font-size: var(--zli-text-xs); font-weight: 500;
-  transition: background-color var(--zli-duration-fast) var(--zli-ease);
+  transition: background-color var(--zli-duration-fast) var(--zli-ease), color var(--zli-duration-fast) var(--zli-ease);
 }
-.sidebar-update-action:hover { background: var(--zli-primary-hover); }
+.sidebar-update-action:hover:not(:disabled) { background: var(--zli-blue); color: var(--zli-card); }
+.sidebar-update-action:active:not(:disabled) { background: color-mix(in srgb, var(--zli-blue) 85%, var(--zli-text)); }
+.sidebar-update-action:disabled { opacity: .45; }
 .sidebar-update-spinner { flex: 0 0 auto; margin-right: var(--zli-space-1-5); }
 .rail-panel-updates { padding: 0 var(--zli-space-2); }
 .rail-panel-updates .sidebar-update-card { margin: 0 0 var(--zli-space-1-5); }
