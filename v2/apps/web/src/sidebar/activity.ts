@@ -69,7 +69,7 @@ const RECENT_MS = 60 * 60_000;
  * now, pinned or not, and drops back once it stops. Chats that moved in the last hour lead each group; each row
  * shows its own time, so the list needs no day headings. Empty groups are left out. `held` is the open chat as it
  * was when the person opened it: it keeps that place in its group while they read it, and takes its real place
- * once they leave.
+ * once they leave. `statusOf` is what the chat's row shows, which counts the work of its sub-agents.
  */
 export function activityGroups<T extends ActivityChat>(
   chats: readonly T[],
@@ -77,6 +77,7 @@ export function activityGroups<T extends ActivityChat>(
   pinned: (sessionId: string) => boolean,
   held?: ActivityChat,
   settled: (chat: T) => boolean = () => false,
+  statusOf: (chat: T) => string = (chat) => chat.status,
 ): ActivityGroup<T>[] {
   const groups: ActivityGroup<T>[] = [
     { key: "waiting", label: "Needs input", chats: [] },
@@ -93,8 +94,9 @@ export function activityGroups<T extends ActivityChat>(
   const recent = (chat: T) => BUSY.has(asSorted(chat).status) || now.getTime() - at(chat) < RECENT_MS;
   const sorted = [...chats].sort((left, right) => Number(recent(right)) - Number(recent(left)) || at(right) - at(left));
   const groupOf = (chat: T) => {
-    if (chat.status === "waiting") return 0;
-    if (WORKING.has(chat.status)) return 3;
+    const status = statusOf(chat);
+    if (status === "waiting") return 0;
+    if (WORKING.has(status)) return 3;
     if (pinned(chat.sessionId)) return 1;
     return settled(chat) ? 4 : 2;
   };

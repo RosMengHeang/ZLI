@@ -76,6 +76,27 @@ describe("activityGroups", () => {
     ]);
   });
 
+  it("groups a chat by what its row shows, so a sub-agent's work moves its parent too", () => {
+    const now = new Date(2026, 10, 17, 15, 0);
+    const chats = [
+      { sessionId: "lead", status: "ready", updatedAt: new Date(2026, 10, 17, 14, 0).toISOString() },
+      { sessionId: "asks", status: "ready", updatedAt: new Date(2026, 10, 17, 13, 0).toISOString() },
+    ];
+    const shown = (chat: (typeof chats)[number]) => (chat.sessionId === "lead" ? "working" : "waiting");
+    const groups = activityGroups(
+      chats,
+      now,
+      () => false,
+      undefined,
+      () => true,
+      shown,
+    );
+    expect(groups.map((group) => [group.key, group.chats.map((chat) => chat.sessionId)])).toEqual([
+      ["waiting", ["asks"]],
+      ["working", ["lead"]],
+    ]);
+  });
+
   it("keeps the open chat where it was opened while it updates, and moves it once the person leaves", () => {
     const now = new Date(2026, 10, 17, 15, 0);
     const chats = [

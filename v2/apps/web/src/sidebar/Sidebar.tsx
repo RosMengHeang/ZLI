@@ -248,6 +248,9 @@ const UNDO_MS = 8_000;
 const RECENT_CHATS = 5;
 const noOlder: ReadonlySet<string> = new Set();
 
+/** Every chat row the keyboard walks, in the order they show: the list, then the Working and Done rows. */
+const chatRows = ".sidebar-scroll .session-row, .sidebar-scroll .shelf-row, .sidebar-settled .session-row";
+
 export const Sidebar = memo(function Sidebar({
   projection: givenProjection,
   sessions: allSessions,
@@ -1710,6 +1713,8 @@ export const Sidebar = memo(function Sidebar({
       (sessionId) => layout.chatPinned(sessionId),
       heldChat.current,
       isSettled,
+      // Grouped by what the row shows: a chat whose sub-agent runs or needs the person counts as doing so itself.
+      (session) => (blockedTree.has(session.sessionId) ? "waiting" : displayStatus(session)),
     );
   /** Unsent new chats, as cards above the chats they will join. `withPlace` names the project in a mixed list. */
   const renderDrafts = (all: readonly AgentSession[], withPlace: boolean) => {
@@ -1883,7 +1888,11 @@ export const Sidebar = memo(function Sidebar({
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
     const target = event.target as HTMLElement;
     if (!target.matches(".session-row, .shelf-row")) return;
-    const rows = [...event.currentTarget.querySelectorAll<HTMLButtonElement>(".session-row, .shelf-row")];
+    // The list, the Working row and the Done row are one run of chats for the keyboard.
+    const all = [...(asideRef.current ?? event.currentTarget).querySelectorAll<HTMLButtonElement>(chatRows)];
+    const rows = all.includes(target as HTMLButtonElement)
+      ? all
+      : [...event.currentTarget.querySelectorAll<HTMLButtonElement>(".session-row, .shelf-row")];
     const index = rows.indexOf(target as HTMLButtonElement);
     const next = rows[event.key === "ArrowDown" ? index + 1 : index - 1];
     event.preventDefault();
@@ -2096,9 +2105,7 @@ export const Sidebar = memo(function Sidebar({
             return;
           }
           if (event.key === "ArrowDown" || event.key === "Enter") {
-            const first = asideRef.current?.querySelector<HTMLButtonElement>(
-              ".sidebar-scroll .session-row, .sidebar-scroll .shelf-row",
-            );
+            const first = asideRef.current?.querySelector<HTMLButtonElement>(chatRows);
             if (!first) return;
             event.preventDefault();
             if (event.key === "Enter") first.click();

@@ -506,6 +506,18 @@ describe("Sidebar projects", () => {
     expect(working?.querySelector(".session-row")).toBeNull();
     expect(container.querySelectorAll(".session-row.is-activity")).toHaveLength(1);
 
+    // Up and Down walk from the list into the Working row and back.
+    await act(async () => toggle?.click());
+    const listRow = container.querySelector<HTMLButtonElement>(".sidebar-scroll .session-row");
+    const workingRow = working?.querySelector<HTMLButtonElement>(".session-row");
+    listRow?.focus();
+    const press = (row: Element | null | undefined, key: string) =>
+      act(async () => row?.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })));
+    await press(listRow, "ArrowDown");
+    expect(document.activeElement).toBe(workingRow);
+    await press(workingRow, "ArrowUp");
+    expect(document.activeElement).toBe(listRow);
+
     // Grouping by project goes back to the project tree.
     await act(async () => updateAppSettings((current) => ({ ...current, sidebarView: "projects" })));
     expect(container.querySelector(".project-label")).not.toBeNull();
