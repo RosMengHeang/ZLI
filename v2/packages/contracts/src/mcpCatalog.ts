@@ -419,6 +419,18 @@ export const MCP_CATALOG: readonly McpCatalogEntry[] = [
     template: remote("https://mcp.exa.ai/mcp"),
   },
   {
+    id: "health-vietnam",
+    title: "Health Vietnam",
+    description:
+      "Public health guides, WHO Asia-Pacific clinical calculators, and medical directory search. Informational only; avoid submitting PHI.",
+    homepage: "https://github.com/healthvietnam/healthvietnam.com",
+    category: "ai",
+    cost: "free",
+    costLabel: "Free, no sign-in",
+    fields: [],
+    template: remote("https://healthvietnam.com/mcp"),
+  },
+  {
     id: "playwright",
     title: "Playwright",
     description: "Drive a real browser: open pages, click, type, and read the page through its accessibility tree.",
