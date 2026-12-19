@@ -12,7 +12,7 @@ import {
   type RemoteMachineInput,
   remoteMachineId,
 } from "@zli-v2/contracts";
-import { z } from "zod";
+import * as z from "zod";
 
 const StoreFile = z.object({ version: z.literal(1), machines: z.array(RemoteMachineConfig) });
 

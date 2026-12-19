@@ -1,5 +1,17 @@
 import { lazy } from "react";
 
+export const BuddiesPane = lazy(() =>
+  import("../buddies/BuddiesPane.js").then((module) => ({ default: module.BuddiesPane })),
+);
+export const HandChatDialog = lazy(() =>
+  import("../buddies/HandChatDialog.js").then((module) => ({ default: module.HandChatDialog })),
+);
+export const NewAgentDialog = lazy(() =>
+  import("../sessions/NewAgentDialog.js").then((module) => ({ default: module.NewAgentDialog })),
+);
+export const PluginActionDialog = lazy(() =>
+  import("../plugins/PluginActionDialog.js").then((module) => ({ default: module.PluginActionDialog })),
+);
 export const FilesPane = lazy(() => import("../files/FilesPane.js").then((module) => ({ default: module.FilesPane })));
 export const HandoffDialog = lazy(() =>
   import("../sessions/HandoffDialog.js").then((module) => ({ default: module.HandoffDialog })),

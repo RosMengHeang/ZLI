@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 import { keepNotes } from "./memoryGuard.js";
 
 import { PermissionMode, ProviderKind, ThreadAttachmentUpload } from "./provider.js";

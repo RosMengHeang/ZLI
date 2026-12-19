@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 
 /**
  * What the person keeps about one project for every agent that works in it, whichever agent that is. ZLI

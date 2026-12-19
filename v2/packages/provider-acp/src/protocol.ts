@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 
 export const ACP_PROTOCOL_VERSION = 1;
 export const MAX_ACP_LINE_CHARS = 8_000_000;

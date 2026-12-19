@@ -1,19 +1,19 @@
-import {
-  ClientWireMessage,
-  EnvironmentId,
-  RpcRequest,
-  ServerWireMessage,
-  type EnvironmentDescriptor,
-  type RpcResponse,
-  type RuntimeProjection,
-  TerminalId,
-} from "@zli-v2/contracts";
 import type {
   TerminalAttachSnapshot as TerminalAttachSnapshotValue,
   TerminalStreamMessage as TerminalStreamMessageValue,
 } from "@zli-v2/contracts";
+import {
+  ClientWireMessage,
+  type EnvironmentDescriptor,
+  EnvironmentId,
+  RpcRequest,
+  type RpcResponse,
+  type RuntimeProjection,
+  ServerWireMessage,
+  TerminalId,
+} from "@zli-v2/contracts";
 
-import { ProjectionStore, type ProjectionListener } from "./ProjectionStore.js";
+import { type ProjectionListener, ProjectionStore } from "./ProjectionStore.js";
 
 export interface RuntimeTransport {
   send(message: unknown): void;
@@ -200,7 +200,7 @@ export class RuntimeClient {
           }, timeoutMs)
         : undefined;
     this.#pending.set(request.commandId, { resolve: pending.resolve, reject: pending.reject, timer });
-    transport.send(ClientWireMessage.parse({ type: "command", request }));
+    transport.send({ type: "command", request });
     return pending.promise;
   }
 

@@ -1,5 +1,5 @@
 import { compactUsage, costAmount, type ProviderUsage, tokenCount } from "@zli-v2/shared";
-import { z } from "zod";
+import * as z from "zod";
 
 import { parseConfigOptions, type SessionConfigOption } from "./protocol.js";
 

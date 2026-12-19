@@ -17,8 +17,10 @@ import {
 } from "@zli-v2/contracts";
 import {
   Fragment,
+  lazy,
   memo,
   type ReactNode,
+  Suspense,
   useCallback,
   useContext,
   useEffect,
@@ -32,7 +34,7 @@ import { useAccounts, useSavedAccounts } from "../accounts/accounts.js";
 import { agentUsable, chatAgentStatus } from "../agent/agentStatus.js";
 import { pickableDiscoveries, useOffList } from "../agent/agentsOff.js";
 import { listedDiscoveries, providerDisplayName } from "../agent/providers.js";
-import { TeamView, teamStatus } from "../buddies/TeamView.js";
+import { teamStatus } from "../buddies/teamStatus.js";
 import { useRun } from "../buddies/useRun.js";
 import { type FileLinks, useFileIndexContext, useFileLinks } from "../files/FileIndex.js";
 import { useKnownPlanLimits } from "../limits/limits.js";
@@ -54,6 +56,7 @@ import { Button, IconButton } from "../ui/Button.js";
 import { Collapse } from "../ui/Collapse.js";
 import { Dialog } from "../ui/Dialog.js";
 import { Icon } from "../ui/Icon.js";
+import { LoadingState } from "../ui/Pane.js";
 import { Picker } from "../ui/Picker.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
 import { latestContext } from "../usage/usage.js";
@@ -167,6 +170,8 @@ import { useDockHeight } from "./useDockHeight.js";
 import { ChangedFiles, groupDuration, WorkSteps } from "./WorkLog.js";
 import { WorkspaceBar } from "./WorkspaceBar.js";
 import "./chat.css";
+
+const TeamView = lazy(() => import("../buddies/TeamView.js").then((module) => ({ default: module.TeamView })));
 
 export function ChatView({
   projection,
@@ -2315,15 +2320,17 @@ export function ChatView({
         >
           {teamError ? <p role="alert">{teamError}</p> : null}
           <div className="dialog-body">
-            <TeamView
-              projection={projection}
-              goalId={teamPage}
-              run={runTeam}
-              onOpenThread={(id) => {
-                setTeamPage(undefined);
-                onOpenAgent?.(id);
-              }}
-            />
+            <Suspense fallback={<LoadingState label="Loading team" />}>
+              <TeamView
+                projection={projection}
+                goalId={teamPage}
+                run={runTeam}
+                onOpenThread={(id) => {
+                  setTeamPage(undefined);
+                  onOpenAgent?.(id);
+                }}
+              />
+            </Suspense>
           </div>
         </Dialog>
       ) : null}

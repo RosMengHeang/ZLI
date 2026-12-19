@@ -1,25 +1,10 @@
-import { MAX_AGENT_NAME_LENGTH, type RuntimeProjection, type WorktreeProjection } from "@zli-v2/contracts";
+import { MAX_AGENT_NAME_LENGTH, type WorktreeProjection } from "@zli-v2/contracts";
 import { useId, useRef, useState } from "react";
 
-import type { AgentSession } from "../sessions/sessions.js";
 import { readAppSettings } from "../settings/appSettings.js";
 import { Button } from "../ui/Button.js";
 import { Dialog } from "../ui/Dialog.js";
 import { Icon } from "../ui/Icon.js";
-
-/** A worktree that only this session uses, which deleting the agent may also delete. */
-export function deletableWorktree(
-  projection: RuntimeProjection,
-  sessions: readonly AgentSession[],
-  session: AgentSession,
-): WorktreeProjection | undefined {
-  const worktree = projection.worktrees.find((entry) => entry.worktreeId === session.worktreeId);
-  if (!worktree || worktree.kind === "checkout") return undefined;
-  const shared = sessions.some(
-    (other) => other.sessionId !== session.sessionId && other.worktreeId === session.worktreeId,
-  );
-  return shared ? undefined : worktree;
-}
 
 export function CloseAgentDialog({
   title,

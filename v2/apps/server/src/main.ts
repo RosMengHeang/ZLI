@@ -175,11 +175,7 @@ export async function startRuntime(options: {
           { log: (message, detail) => logger.record("warn", message, {}, detail ?? {}) },
         )
       : undefined;
-  if (browserTool && toolHost) {
-    // Not awaited, so startup never waits on it; an agent that starts first gets its own servers.
-    void toolHost.start().catch(() => undefined);
-    browserTool.toolHost = toolHost;
-  }
+  if (browserTool && toolHost) browserTool.toolHost = toolHost;
   const userHome = options.userHome ?? homedir();
   const cleanUpUserSettings = options.cleanUpUserSettings !== false;
   const log = (level: "info" | "warn", message: string, context: Record<string, unknown>) =>
@@ -235,7 +231,6 @@ export async function startRuntime(options: {
     plugins.load(),
     signInBroker.start().catch(() => undefined),
     signIns.load(),
-    appsProxy.start().catch(() => undefined),
     connectedApps.load(),
     agentSettings.load(),
     reasoningMemory.load(),
@@ -396,7 +391,17 @@ export async function startRuntime(options: {
     resolveAgentCli,
     resolveAccount,
     writeWorktreeFile,
-    ...(browserTool ? { browserTool } : {}),
+    ...(browserTool
+      ? {
+          browserTool: {
+            ...browserTool,
+            mcpConfigDir: join(browserTool.mcpConfigDir, "terminal"),
+            ...(toolHost
+              ? { toolHost: { endpoint: () => daemonSupervisor.terminalToolHost().catch(() => undefined) } }
+              : {}),
+          },
+        }
+      : {}),
     ...mcpOptions,
   });
   const checkpoints = new TurnCheckpoints(engine, new GitProcess({ maxOutputBytes: 4 * 1024 * 1024 }));

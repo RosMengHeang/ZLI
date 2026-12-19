@@ -15,7 +15,7 @@ import {
   type TaskProjection,
   taskLine,
 } from "@zli-v2/contracts";
-import { z } from "zod";
+import * as z from "zod";
 
 import { BrowserControlError } from "../browser/BrowserControlActions.js";
 

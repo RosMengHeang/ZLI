@@ -4,7 +4,7 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 
 import { PASSWORD_REJECTED, type RemoteMachineConfig, type SshDirectTarget, SshHostAlias } from "@zli-v2/contracts";
-import { Client, type ConnectConfig } from "ssh2";
+import type { ConnectConfig } from "ssh2";
 
 import { fingerprintOf, knownHostsName, parseKeyscan } from "./hostKeys.js";
 import { sshEnvironment } from "./sshCommand.js";
@@ -349,7 +349,8 @@ export async function authorizeWithPassword(
   }
 }
 
-function connectAndRun(config: ConnectConfig, command: string): Promise<{ code: number | null; stderr: string }> {
+async function connectAndRun(config: ConnectConfig, command: string): Promise<{ code: number | null; stderr: string }> {
+  const { Client } = await import("ssh2");
   return new Promise((resolve, reject) => {
     const client = new Client();
     let stderr = "";

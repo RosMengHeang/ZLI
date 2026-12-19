@@ -5,15 +5,16 @@ import {
   type RuntimeProjection,
   rulesOf,
 } from "@zli-v2/contracts";
-import { useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 
-import { BrowserPane } from "../browser/BrowserPane.js";
 import { useRuntime } from "../runtime/RuntimeProvider.js";
+import { BrowserPane } from "../shell/lazyPanes.js";
 import { BuddyAvatar } from "../teammates/BuddyAvatar.js";
 import { lookOf } from "../teammates/pixelBuddies.js";
 import { IconButton } from "../ui/Button.js";
 import { Dialog } from "../ui/Dialog.js";
 import { Icon } from "../ui/Icon.js";
+import { LoadingState } from "../ui/Pane.js";
 import type { Run } from "./useRun.js";
 
 const GROUPS: readonly { key: keyof BuddyRules; label: string; add: string }[] = [
@@ -231,20 +232,24 @@ export function BuddyScreen({
           onClose={() => setOpen(false)}
         >
           <div className="buddy-screen-full">
-            <BrowserPane
-              worktree={worktree}
-              chrome={{
-                owner: (
-                  <span className="chrome-owner-who">
-                    <BuddyAvatar buddy={buddy.color} look={lookOf(buddy)} image={buddy.image} size={18} />
-                    {buddy.name}'s browser
-                  </span>
-                ),
-                ownerName: buddy.name,
-                onClose: () => setOpen(false),
-                banner: <ControlBar buddy={buddy} projection={projection} worktreeId={worktree.worktreeId} run={run} />,
-              }}
-            />
+            <Suspense fallback={<LoadingState label="Loading browser" />}>
+              <BrowserPane
+                worktree={worktree}
+                chrome={{
+                  owner: (
+                    <span className="chrome-owner-who">
+                      <BuddyAvatar buddy={buddy.color} look={lookOf(buddy)} image={buddy.image} size={18} />
+                      {buddy.name}'s browser
+                    </span>
+                  ),
+                  ownerName: buddy.name,
+                  onClose: () => setOpen(false),
+                  banner: (
+                    <ControlBar buddy={buddy} projection={projection} worktreeId={worktree.worktreeId} run={run} />
+                  ),
+                }}
+              />
+            </Suspense>
           </div>
         </Dialog>
       ) : null}

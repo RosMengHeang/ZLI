@@ -424,6 +424,51 @@ describe("TerminalReactor", () => {
       "running",
     ]);
   });
+  it("uses the terminal host for Codex without putting its bearer token in the arguments", async () => {
+    const spawned: PtySpawnInput[] = [];
+    const token = "q".repeat(43);
+    const { engine, reactor, worktreeId } = await setup(
+      {
+        spawn: async (input) => {
+          spawned.push(input);
+          return new FakePty();
+        },
+      },
+      {
+        resolveAgentCli: async () => "/bin/codex",
+        browserTool: {
+          command: "/zli",
+          script: "/browser.js",
+          agentScript: "/agent.js",
+          mobileScript: "/mobile.js",
+          controlFile: "/control",
+          shimDir: "/bin",
+          mcpConfigDir: "/configs",
+          toolHost: { endpoint: async () => ({ url: "http://127.0.0.1:1234", token }) },
+        },
+      },
+    );
+    await engine.dispatchPromise(
+      command("terminal.create", {
+        terminalId: TerminalId.parse("00000000-0000-4000-8000-000000000329"),
+        worktreeId,
+        cwd: "C:/workspace/project-tree",
+        shell: "powershell.exe",
+        title: "Terminal",
+        cols: 120,
+        rows: 32,
+        agent: { provider: "codex" },
+      }),
+    );
+    await reactor.waitForIdle();
+    expect(spawned[0]?.envOverrides?.ZLI_TOOL_HOST_BEARER).toBe(token);
+    const args = spawned[0]?.args?.join(" ");
+    expect(args).not.toContain(token);
+    expect(args).toContain("mcp_servers.zli.bearer_token_env_var='ZLI_TOOL_HOST_BEARER'");
+    expect(args).toContain("http://127.0.0.1:1234/mcp/zli-browser/");
+    expect(args).not.toContain(".command=");
+  });
+
   it("hands MCP servers from Settings to agents even without the browser tool", async () => {
     const spawned: PtySpawnInput[] = [];
     const written: Array<{ dir: string; kind: string; names: string[] }> = [];
