@@ -147,7 +147,7 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .sidebar-settled { display: flex; flex: 0 0 auto; flex-direction: column; padding: var(--zli-space-1) var(--zli-space-2); }
 .sidebar-settled-list { max-height: calc(32px * 5); margin: 2px 0 0; overflow-y: auto; overscroll-behavior: contain; }
 /* Working rows are the full two-line activity rows, so its box holds about three of them before it scrolls. */
-.sidebar-working-list { max-height: calc(46px * 3 + 8px); }
+.sidebar-working-list { max-height: calc(54px * 3 + 4px); }
 .sidebar-settled.is-working + .sidebar-settled { padding-top: 0; }
 .session-row.is-settled { padding-left: var(--zli-space-2-5); }
 .settled-project { max-width: 45%; overflow: hidden; color: var(--zli-dim); font-size: var(--zli-text-xs); text-overflow: ellipsis; white-space: nowrap; }
