@@ -534,6 +534,9 @@ export const Sidebar = memo(function Sidebar({
     session.status !== "waiting" && session.status !== "failed" && workingTree.has(session.sessionId)
       ? "working"
       : session.status;
+  /** What a chat's row says it is doing: a chat whose sub-agent runs or needs the person counts as doing so itself. */
+  const shownStatus = (session: AgentSession) =>
+    blockedTree.has(session.sessionId) ? "waiting" : displayStatus(session);
   const subAgentsOf = new Map<string, AgentSession[]>();
   for (const session of [...sessions].sort((left, right) =>
     (left.createdAt ?? "").localeCompare(right.createdAt ?? ""),
@@ -1684,7 +1687,7 @@ export const Sidebar = memo(function Sidebar({
         </button>
         <span className="row-more">
           {/* A pinned chat stays on top, and a running one cannot be settled. */}
-          {canSettle(session.status) && !layout.chatPinned(session.sessionId) ? (
+          {canSettle(shownStatus(session)) && !layout.chatPinned(session.sessionId) ? (
             <IconButton
               className="row-settle"
               label="Mark as done"
@@ -1713,8 +1716,7 @@ export const Sidebar = memo(function Sidebar({
       (sessionId) => layout.chatPinned(sessionId),
       heldChat.current,
       isSettled,
-      // Grouped by what the row shows: a chat whose sub-agent runs or needs the person counts as doing so itself.
-      (session) => (blockedTree.has(session.sessionId) ? "waiting" : displayStatus(session)),
+      shownStatus,
     );
   /** Unsent new chats, as cards above the chats they will join. `withPlace` names the project in a mixed list. */
   const renderDrafts = (all: readonly AgentSession[], withPlace: boolean) => {

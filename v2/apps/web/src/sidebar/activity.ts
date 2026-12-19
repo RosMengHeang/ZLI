@@ -91,7 +91,9 @@ export function activityGroups<T extends ActivityChat>(
     const { updatedAt, createdAt } = asSorted(chat);
     return Date.parse(updatedAt ?? createdAt ?? "") || 0;
   };
-  const recent = (chat: T) => BUSY.has(asSorted(chat).status) || now.getTime() - at(chat) < RECENT_MS;
+  // The held chat sorts by its status when opened; the rest by what their rows show.
+  const busy = (chat: T) => BUSY.has(held && chat.sessionId === held.sessionId ? held.status : statusOf(chat));
+  const recent = (chat: T) => busy(chat) || now.getTime() - at(chat) < RECENT_MS;
   const sorted = [...chats].sort((left, right) => Number(recent(right)) - Number(recent(left)) || at(right) - at(left));
   const groupOf = (chat: T) => {
     const status = statusOf(chat);
