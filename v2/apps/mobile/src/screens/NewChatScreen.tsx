@@ -1,0 +1,591 @@
+import { reasoningLevels } from "@zli-v2/client-runtime";
+import type { GitBranchesResult, PermissionMode } from "@zli-v2/contracts";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ActivityIndicator,
+  KeyboardAvoidingView,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  useWindowDimensions,
+  View,
+} from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+
+import { useLink, useLinkSnapshot } from "../LinkContext.js";
+import { attachmentUploads } from "../lib/attachments.js";
+import { type BranchTarget, branchChoices, filterBranches } from "../lib/branches.js";
+import { type LaunchStep, launchAgent, type Placement, sendCommand } from "../lib/launch.js";
+import {
+  branchSuffix,
+  checkoutWorktree,
+  installedProviders,
+  readyWorktrees,
+  safeBranchName,
+  suggestedBranch,
+} from "../lib/views.js";
+import { useNavigation } from "../navigation.js";
+import { usePrefs } from "../PrefsContext.js";
+import { newId } from "../platform.js";
+import { mono, radius, space, TAP, type, useChatText, usePalette } from "../theme.js";
+import { PasteImageButton, PhotoStrip, useClipboardImage, usePhotoDrafts } from "../ui/AttachPhotos.js";
+import {
+  EmptyState,
+  Field,
+  Header,
+  IconButton,
+  Notice,
+  Sheet,
+  SheetOption,
+  ShimmerText,
+  Tappable,
+} from "../ui/components.js";
+import { Icon } from "../ui/Icon.js";
+import { type FoundProvider, type ModelChoice, ModelChip, ModelPicker } from "../ui/ModelPicker.js";
+import { ConnectionBanner } from "./ConnectionBanner.js";
+
+type SheetKind = "project" | "branch" | "model";
+/** Where the chat works: a new branch, or one of the project's branches. */
+type Target = { kind: "new" } | BranchTarget;
+type BranchRead =
+  | { kind: "loading" }
+  | { kind: "loaded"; result: GitBranchesResult }
+  | { kind: "failed"; message: string };
+
+const stepLabels: Record<LaunchStep, string> = {
+  "creating-worktree": "Making the worktree",
+  "starting-agent": "Starting the agent",
+};
+
+/**
+ * A new chat as a setup card and the message box. The card holds the project, and in a sunken well the two choices
+ * that matter: the branch (any branch the project has, or a new one) and the model (any installed agent, with its
+ * reasoning and permissions). Send starts the agent there and hands it the message.
+ */
+export function NewChatScreen({ projectId }: { projectId?: string }) {
+  const navigation = useNavigation();
+  const link = useLink();
+  const snapshot = useLinkSnapshot();
+  const palette = usePalette();
+  const chatText = useChatText();
+  const insets = useSafeAreaInsets();
+  const { height } = useWindowDimensions();
+  const projection = snapshot.projection;
+  const providers = installedProviders(projection);
+  const projects = projection?.projects ?? [];
+
+  const [chosenProject, setChosenProject] = useState(projectId);
+  const [chosenTarget, setTarget] = useState<Target>();
+  const [typedBranch, setBranch] = useState<string>();
+  const suffix = useMemo(branchSuffix, []);
+  const [picked, setPicked] = useState<ModelChoice>();
+  const [chosenReasoning, setReasoning] = useState<string | null>();
+  const { prefs, setPref } = usePrefs();
+  const remembered = prefs.newChat;
+  const [permissionMode, setPermissionMode] = useState<PermissionMode>(remembered.permissionMode);
+  const [draft, setDraft] = useState("");
+  const [focused, setFocused] = useState(false);
+  const [sheet, setSheet] = useState<SheetKind>();
+  const [query, setQuery] = useState("");
+  const [branches, setBranches] = useState<Record<string, BranchRead>>({});
+  const [step, setStep] = useState<LaunchStep>();
+  const [error, setError] = useState<string>();
+  const drafts = usePhotoDrafts(setError);
+  const clipboardImage = useClipboardImage(focused);
+  const waiting = useRef<AbortController | undefined>(undefined);
+  useEffect(() => () => waiting.current?.abort(), []);
+
+  // The project list can arrive after the screen opens, so an unpicked project follows the first one.
+  const project = projects.find((candidate) => candidate.projectId === chosenProject) ?? projects[0];
+  const worktrees = project && projection ? readyWorktrees(projection, project) : [];
+  const checkout = project && projection ? checkoutWorktree(projection, project) : undefined;
+  const noGit = project?.git === false;
+  // Branches are read through a worktree the project already has; the checkout reads them best.
+  const reader = checkout ?? worktrees[0];
+  const read = project ? branches[project.projectId] : undefined;
+
+  const loadBranches = useCallback(async () => {
+    if (!project || !reader || noGit) return;
+    const key = project.projectId;
+    setBranches((current) => ({ ...current, [key]: { kind: "loading" } }));
+    const outcome = await sendCommand(
+      link,
+      { type: "review.git.branches", worktreeId: reader.worktreeId },
+      "The desktop did not list the branches.",
+    );
+    setBranches((current) => ({
+      ...current,
+      [key]: outcome.ok
+        ? { kind: "loaded", result: outcome.result as GitBranchesResult }
+        : { kind: "failed", message: outcome.error },
+    }));
+  }, [link, project, reader, noGit]);
+
+  if (!projection) {
+    return (
+      <View style={[local.screen, { backgroundColor: palette.canvas }]}>
+        <Header title="New chat" onBack={navigation.back} />
+        <EmptyState busy title="Loading projects and agents" />
+      </View>
+    );
+  }
+
+  // The last model picked, while its agent is still installed; else the first agent's default.
+  const rememberedChoice =
+    remembered.provider && providers.some((provider) => provider.provider === remembered.provider)
+      ? { provider: remembered.provider, model: remembered.model }
+      : undefined;
+  const choice: ModelChoice | undefined = picked ?? rememberedChoice ?? defaultChoice(providers);
+  const providerEntry = providers.find((candidate) => candidate.provider === choice?.provider);
+  const models = providerEntry?.models ?? [];
+  const modelEntry = models.find((candidate) => candidate.id === choice?.model);
+  const modelLabel = modelEntry?.label ?? (providerEntry ? `${providerEntry.displayName} default` : "No agent");
+  const reasoning = reasoningLevels(models, choice?.model, {}, providerEntry);
+  const reasoningEffort =
+    chosenReasoning === null
+      ? undefined
+      : [chosenReasoning, reasoning.defaultLevel].find(
+          (level): level is string => level !== undefined && reasoning.levels.includes(level),
+        );
+
+  // Without a pick, the chat works in the project folder when there is one, else on a new branch.
+  const target: Target = noGit
+    ? { kind: "checkout" }
+    : (chosenTarget ?? (checkout ? { kind: "checkout" } : { kind: "new" }));
+  const defaultBranch = read?.kind === "loaded" ? read.result.defaultBranch : undefined;
+  const newBranch = typedBranch ?? suggestedBranch(choice?.provider, () => suffix);
+  const branchView = describeTarget(target, {
+    checkout: checkout?.branch,
+    worktrees,
+    newBranch,
+    base: defaultBranch,
+    noGit,
+  });
+
+  const online = snapshot.state.kind === "online";
+  const starting = step !== undefined;
+  const hasPhotos = drafts.photos.length > 0;
+  const missing = !project
+    ? "Add a project on the desktop to start a chat."
+    : !providerEntry
+      ? "Install an agent on the desktop to start a chat."
+      : target.kind === "new" && !safeBranchName(newBranch)
+        ? "Name the new branch."
+        : undefined;
+  const canSend = online && !starting && !missing && (draft.trim().length > 0 || hasPhotos) && !drafts.attaching;
+
+  const openBranches = () => {
+    setQuery("");
+    setSheet("branch");
+    if (read?.kind !== "loaded" && read?.kind !== "loading") void loadBranches();
+  };
+
+  const send = async () => {
+    if (!project || !providerEntry || !choice) return;
+    const text = draft.trim() || "Look at these photos.";
+    const placement: Placement =
+      target.kind === "new"
+        ? { kind: "new", branch: newBranch, base: defaultBranch }
+        : target.kind === "checkout"
+          ? { kind: "checkout" }
+          : target.kind === "existing"
+            ? { kind: "existing", worktreeId: target.worktreeId }
+            : { kind: "branch", branch: target.branch };
+    const controller = new AbortController();
+    waiting.current = controller;
+    setError(undefined);
+    const outcome = await launchAgent(
+      link,
+      { project, placement, provider: providerEntry.provider, model: choice.model, permissionMode },
+      newId,
+      setStep,
+      controller.signal,
+    );
+    if (controller.signal.aborted) return;
+    waiting.current = undefined;
+    if (!("threadId" in outcome)) {
+      setStep(undefined);
+      setError(outcome.error);
+      return;
+    }
+    const sent = await sendCommand(
+      link,
+      {
+        type: "thread.queue",
+        threadId: outcome.threadId,
+        queueId: newId(),
+        text,
+        ...(choice.model ? { model: choice.model } : {}),
+        ...(reasoningEffort ? { reasoningEffort } : {}),
+        ...(hasPhotos ? { attachments: attachmentUploads(drafts.photos) } : {}),
+      },
+      "The agent started, but the message did not reach it.",
+    );
+    setStep(undefined);
+    setPref("newChat", { provider: choice.provider, model: choice.model, permissionMode });
+    navigation.replace({ name: "agent", threadId: outcome.threadId });
+    if (!sent.ok) setError(sent.error);
+  };
+
+  const close = () => setSheet(undefined);
+  const choices = read?.kind === "loaded" ? filterBranches(branchChoices(read.result, worktrees, checkout), query) : [];
+
+  return (
+    <KeyboardAvoidingView behavior="padding" style={[local.screen, { backgroundColor: palette.canvas }]}>
+      <Header
+        title="New chat"
+        onBack={navigation.back}
+        actions={
+          <>
+            <IconButton
+              icon="folder"
+              label={`Project, ${project?.name ?? "none"}`}
+              variant="plain"
+              disabled={projects.length === 0 || starting}
+              onPress={() => setSheet("project")}
+            />
+            <IconButton
+              icon="branch"
+              label={`Branch, ${branchView.name}`}
+              variant="plain"
+              disabled={!project || noGit || starting}
+              onPress={openBranches}
+            />
+          </>
+        }
+      />
+      <ConnectionBanner />
+      <ScrollView contentContainerStyle={local.content} keyboardShouldPersistTaps="handled">
+        {project ? (
+          <View style={local.intro}>
+            <Text style={[local.introTitle, { color: palette.text }]}>What should we build in</Text>
+            <Tappable
+              accessibilityRole="button"
+              accessibilityLabel={`Project, ${project.name}`}
+              accessibilityHint="Picks another project"
+              disabled={starting || projects.length < 2}
+              onPress={() => setSheet("project")}
+              focusRadius={radius.round}
+              style={({ pressed }) => [
+                local.projectPill,
+                { backgroundColor: pressed ? palette.raised : palette.surface, borderColor: palette.border },
+              ]}
+            >
+              <View style={[local.projectTile, { backgroundColor: palette.well }]}>
+                <Icon name="folder" size={16} color={palette.text} />
+              </View>
+              <Text style={[local.projectName, { color: palette.text }]} numberOfLines={1}>
+                {project.name}
+              </Text>
+              {projects.length > 1 ? <Icon name="chevronDown" size={16} color={palette.muted} /> : null}
+            </Tappable>
+            <Text style={[local.projectPath, { color: palette.dim }]} numberOfLines={1}>
+              {project.path}
+            </Text>
+          </View>
+        ) : (
+          <EmptyState
+            icon="folder"
+            title="No projects yet"
+            message={`Add a project in ZLI on ${snapshot.pairing.desktopName}, then start a chat in it from here.`}
+          />
+        )}
+      </ScrollView>
+
+      <View style={[local.dock, { paddingBottom: insets.bottom + space.sm }]}>
+        {error ? <Notice tone="error" message={error} /> : null}
+        {clipboardImage && drafts.room > 0 ? (
+          <PasteImageButton onPress={drafts.paste} disabled={!online || drafts.attaching} />
+        ) : null}
+        {starting ? (
+          <View style={local.status} accessibilityLiveRegion="polite">
+            <ShimmerText text={stepLabels[step]} style={local.statusText} />
+          </View>
+        ) : project ? (
+          <Tappable
+            accessibilityRole="button"
+            accessibilityLabel={`Branch, ${branchView.name}, ${branchView.note}`}
+            accessibilityHint="Picks a branch or a new one"
+            disabled={noGit}
+            onPress={openBranches}
+            focusRadius={radius.sm}
+            style={({ pressed }) => [local.where, pressed ? { opacity: 0.6 } : null]}
+          >
+            <Icon name="branch" size={15} color={palette.muted} />
+            <Text style={[local.whereBranch, { color: palette.text }]} numberOfLines={1}>
+              {branchView.name}
+            </Text>
+            <Text style={[local.whereNote, { color: palette.dim }]} numberOfLines={1}>
+              {branchView.note}
+            </Text>
+            {noGit ? null : <Icon name="chevronRight" size={14} color={palette.dim} />}
+          </Tappable>
+        ) : null}
+        {missing && project && !starting ? (
+          <Text style={[local.status, local.statusText, { color: palette.muted }]}>{missing}</Text>
+        ) : null}
+        <View
+          style={[
+            local.composer,
+            { backgroundColor: palette.surface, borderColor: focused ? palette.borderStrong : palette.border },
+          ]}
+        >
+          <PhotoStrip photos={drafts.photos} attaching={drafts.attaching} onRemove={drafts.remove} />
+          <TextInput
+            accessibilityLabel="First message"
+            value={draft}
+            onChangeText={setDraft}
+            onFocus={() => setFocused(true)}
+            onBlur={() => setFocused(false)}
+            placeholder={hasPhotos ? "Say what to do with the photos" : "Describe the task"}
+            placeholderTextColor={palette.dim}
+            selectionColor={palette.accent}
+            cursorColor={palette.accent}
+            multiline
+            editable={!starting}
+            style={[local.input, chatText, { color: palette.text }]}
+          />
+          <View style={local.footer}>
+            <IconButton
+              icon="plus"
+              label="Attach photos"
+              variant="plain"
+              busy={drafts.attaching}
+              disabled={!online || drafts.room === 0 || starting}
+              onPress={drafts.openSheet}
+            />
+            <View style={[local.rule, { backgroundColor: palette.borderStrong }]} />
+            <View style={local.chips}>
+              {providerEntry ? (
+                <ModelChip
+                  model={choice?.model}
+                  label={modelLabel}
+                  levels={reasoning.levels}
+                  effort={reasoningEffort}
+                  permission={permissionMode}
+                  disabled={starting}
+                  onPress={() => setSheet("model")}
+                />
+              ) : null}
+            </View>
+            <IconButton
+              icon="arrowUp"
+              label="Start the chat"
+              variant="primary"
+              busy={starting}
+              disabled={!canSend}
+              onPress={() => void send()}
+            />
+          </View>
+        </View>
+      </View>
+
+      <Sheet visible={sheet === "project"} title="Project" onClose={close}>
+        <ScrollView style={{ maxHeight: height * 0.6 }}>
+          {projects.map((candidate) => (
+            <SheetOption
+              key={candidate.projectId}
+              icon="folder"
+              label={candidate.name}
+              description={candidate.path}
+              checked={candidate.projectId === project?.projectId}
+              onPress={() => {
+                setChosenProject(candidate.projectId);
+                setTarget(undefined);
+                close();
+              }}
+            />
+          ))}
+        </ScrollView>
+      </Sheet>
+
+      <Sheet visible={sheet === "branch"} title="Branch" subtitle={project?.name} onClose={close}>
+        <View style={local.search}>
+          <Field
+            placeholder="Find a branch"
+            value={query}
+            onChangeText={setQuery}
+            autoCapitalize="none"
+            autoCorrect={false}
+            monospace
+          />
+        </View>
+        <ScrollView style={{ maxHeight: height * 0.5 }} keyboardShouldPersistTaps="handled">
+          <SheetOption
+            icon="plus"
+            label="New branch"
+            description={`Its own worktree, from ${defaultBranch ?? "the default branch"}`}
+            checked={target.kind === "new"}
+            onPress={() => setTarget({ kind: "new" })}
+          />
+          {target.kind === "new" ? (
+            <View style={local.newBranch}>
+              <Field
+                label="Name"
+                monospace
+                value={newBranch}
+                onChangeText={setBranch}
+                autoCapitalize="none"
+                autoCorrect={false}
+                {...(safeBranchName(newBranch) ? {} : { error: "Use letters, numbers, dashes, dots or slashes." })}
+              />
+            </View>
+          ) : null}
+          {!reader ? (
+            <Text style={[local.sheetNote, { color: palette.muted }]}>
+              The desktop lists branches once the project has a worktree or its folder is open in ZLI.
+            </Text>
+          ) : read?.kind === "loading" || read === undefined ? (
+            <View style={local.loading}>
+              <ActivityIndicator size="small" color={palette.muted} />
+              <Text style={[local.sheetNote, { color: palette.muted }]}>Reading branches</Text>
+            </View>
+          ) : read.kind === "failed" ? (
+            <View style={local.sheetPad}>
+              <Notice
+                tone="error"
+                message={read.message}
+                action={{ label: "Try again", onPress: () => void loadBranches() }}
+              />
+            </View>
+          ) : choices.length === 0 ? (
+            <Text style={[local.sheetNote, { color: palette.muted }]}>{`No branch matches "${query.trim()}".`}</Text>
+          ) : (
+            choices.map((entry) => {
+              const note = [entry.isDefault ? "Default" : undefined, entry.note].filter(Boolean).join(" · ");
+              return (
+                <SheetOption
+                  key={entry.branch}
+                  icon="branch"
+                  label={entry.branch}
+                  labelMono
+                  {...(note ? { description: note } : {})}
+                  checked={sameTarget(target, entry.target)}
+                  disabled={entry.unavailable}
+                  onPress={() => {
+                    setTarget(entry.target);
+                    close();
+                  }}
+                />
+              );
+            })
+          )}
+        </ScrollView>
+      </Sheet>
+
+      <ModelPicker
+        visible={sheet === "model"}
+        onClose={close}
+        providers={providers}
+        value={choice ?? { provider: "", model: undefined }}
+        onModel={(next) => {
+          setPicked(next);
+          setReasoning(undefined);
+        }}
+        levels={reasoning.levels}
+        defaultLevel={reasoning.defaultLevel}
+        effort={reasoningEffort}
+        onEffort={setReasoning}
+        permission={permissionMode}
+        onPermission={setPermissionMode}
+      />
+      {drafts.sheet}
+    </KeyboardAvoidingView>
+  );
+}
+
+/** The first agent's default model, or the model it marks as its default. */
+function defaultChoice(providers: readonly FoundProvider[]): ModelChoice | undefined {
+  const first = providers[0];
+  if (!first) return undefined;
+  return { provider: first.provider, model: first.models?.find((model) => model.isDefault)?.id };
+}
+
+function sameTarget(left: Target, right: BranchTarget): boolean {
+  if (left.kind !== right.kind) return false;
+  if (left.kind === "existing" && right.kind === "existing") return left.worktreeId === right.worktreeId;
+  if (left.kind === "branch" && right.kind === "branch") return left.branch === right.branch;
+  return true;
+}
+
+/** The branch block's words for where the chat will work. */
+function describeTarget(
+  target: Target,
+  context: {
+    checkout: string | undefined;
+    worktrees: readonly { worktreeId: string; branch: string }[];
+    newBranch: string;
+    base: string | undefined;
+    noGit: boolean;
+  },
+): { name: string; note: string } {
+  if (context.noGit) return { name: "Project folder", note: "No Git here, so it works in the folder" };
+  switch (target.kind) {
+    case "new":
+      return { name: context.newBranch, note: `New branch from ${context.base ?? "the default branch"}` };
+    case "checkout":
+      return {
+        name: context.checkout && context.checkout !== "HEAD" ? context.checkout : "Current checkout",
+        note: "In the project folder",
+      };
+    case "existing":
+      return {
+        name: context.worktrees.find((worktree) => worktree.worktreeId === target.worktreeId)?.branch ?? "Worktree",
+        note: "In its worktree",
+      };
+    case "branch":
+      return { name: target.branch, note: "In a new worktree on this branch" };
+  }
+}
+
+const local = StyleSheet.create({
+  screen: { flex: 1 },
+  content: { flexGrow: 1, justifyContent: "center", padding: space.xl },
+  intro: { alignItems: "center", gap: space.sm },
+  introTitle: { fontSize: 28, lineHeight: 34, fontWeight: "700", letterSpacing: -0.3, textAlign: "center" },
+  projectPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.sm,
+    maxWidth: "100%",
+    minHeight: TAP + 4,
+    paddingLeft: space.xs + 2,
+    paddingRight: space.md,
+    borderRadius: radius.round,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  projectTile: { width: 34, height: 34, borderRadius: 17, alignItems: "center", justifyContent: "center" },
+  projectName: { ...type.headline, fontWeight: "600", flexShrink: 1 },
+  projectPath: { fontFamily: mono, fontSize: 11.5, lineHeight: 15, maxWidth: "100%" },
+  where: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.sm,
+    alignSelf: "flex-start",
+    maxWidth: "100%",
+    minHeight: TAP - 8,
+    paddingHorizontal: space.sm,
+  },
+  whereBranch: { fontFamily: mono, fontSize: 13, fontWeight: "500", flexShrink: 1 },
+  whereNote: { ...type.caption, flexShrink: 1 },
+  dock: { paddingHorizontal: space.md, paddingTop: space.xs, gap: space.sm },
+  status: { paddingHorizontal: space.sm },
+  statusText: { ...type.meta },
+  composer: {
+    paddingHorizontal: space.xs + 2,
+    paddingTop: space.xs,
+    paddingBottom: space.xs,
+    borderRadius: radius.composer,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  input: { minHeight: TAP, maxHeight: 160, paddingHorizontal: space.md, paddingTop: 11, paddingBottom: 6 },
+  footer: { flexDirection: "row", alignItems: "center", gap: 2 },
+  rule: { width: StyleSheet.hairlineWidth, height: 18, marginHorizontal: space.xs },
+  chips: { flex: 1, minWidth: 0, flexDirection: "row", overflow: "hidden" },
+  search: { paddingHorizontal: space.md, paddingBottom: space.sm },
+  newBranch: { paddingHorizontal: space.md, paddingBottom: space.sm },
+  sheetNote: { ...type.meta, paddingHorizontal: space.lg, paddingVertical: space.md },
+  sheetPad: { padding: space.md },
+  loading: { flexDirection: "row", alignItems: "center", paddingLeft: space.lg },
+});

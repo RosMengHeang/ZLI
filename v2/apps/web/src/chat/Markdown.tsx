@@ -273,7 +273,7 @@ function fileLink(
   const suffix = location.line ? `:${location.line}${location.column ? `:${location.column}` : ""}` : "";
   return (
     <button
-      className={`md-file-link${chip ? " is-chip" : ""}`}
+      className={`md-file-link ${chip ? "is-chip" : "is-plain"}`}
       type="button"
       key={key}
       title={`Open ${location.path}${suffix}`}

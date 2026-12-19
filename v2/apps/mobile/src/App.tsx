@@ -10,6 +10,7 @@ import { demoPairing } from "./lib/demoDesktop.js";
 import { PairError } from "./lib/pairing.js";
 import type { StoredPairing } from "./lib/pairingRecord.js";
 import { Navigator } from "./Navigator.js";
+import { PrefsProvider } from "./PrefsContext.js";
 import { clearPairing, loadPairing, savePairing } from "./platform.js";
 import { PairScreen } from "./screens/PairScreen.js";
 import { usePalette } from "./theme.js";
@@ -25,9 +26,11 @@ type Boot =
 export function App() {
   return (
     <SafeAreaProvider>
-      <ErrorBoundary>
-        <Root />
-      </ErrorBoundary>
+      <PrefsProvider>
+        <ErrorBoundary>
+          <Root />
+        </ErrorBoundary>
+      </PrefsProvider>
     </SafeAreaProvider>
   );
 }

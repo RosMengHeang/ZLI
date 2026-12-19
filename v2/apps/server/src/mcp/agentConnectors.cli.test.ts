@@ -335,7 +335,8 @@ async function readBack(
     case "gemini":
     case "kimi":
     case "qwen":
-    case "devin": {
+    case "devin":
+    case "antigravity": {
       const file = projectMcpFile(provider);
       if (!file) throw new Error("No project MCP file.");
       return settingsEntries(JSON.parse(await readFile(join(context.project, ...file.split("/")), "utf8")));
@@ -348,6 +349,8 @@ async function readBack(
       });
       return grokEntries(JSON.parse(stdout) as unknown[]);
     }
+    case "vibe":
+      throw new Error("Mistral Vibe gets MCP servers only in chats, not in terminals.");
   }
 }
 
@@ -376,7 +379,7 @@ function settingsEntries(parsed: unknown): Map<string, Entry> {
   const entries = new Map<string, Entry>();
   for (const [name, raw] of Object.entries(servers)) {
     const server = record(raw);
-    const url = server.url ?? server.httpUrl;
+    const url = server.url ?? server.httpUrl ?? server.serverUrl;
     entries.set(
       name,
       typeof url === "string"

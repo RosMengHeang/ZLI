@@ -5,15 +5,19 @@
  * as a tag under the message instead of as part of what the person typed.
  */
 
-const OPEN = /^<zli-context kind="([a-zA-Z]+)"(?: label="([^"\n]*)")?>$/u;
+const OPEN = /^<zli-context kind="([a-zA-Z]+)"(?: label="([^"\n]*)")?(?: source="([^"\n]*)")?>$/u;
 const CLOSE = "</zli-context>";
 
 /** The section the picked files and skills go in. */
 export const MENTIONS_KIND = "mentions";
+/** A snippet cited from a message in the chat or side chat. */
+export const QUOTE_KIND = "quote";
 
 export type AttachedContext = {
   kind: string;
   label: string;
+  /** Optional source message id for cited quotes so the UI can jump back to it. */
+  source?: string | undefined;
   /** Everything between the markers, exactly as it was sent. */
   content: string;
 };
@@ -29,13 +33,17 @@ export type SplitContext = {
   skills: string[];
 };
 
-/** One attached section. The label is for the chat's tag; quotes and line breaks cannot go in it. */
-export function attachedSection(kind: string, label: string, content: string): string {
-  const clean = label
+const cleanAttr = (value: string) =>
+  value
     .replace(/[\r\n]+/gu, " ")
     .replaceAll('"', "'")
     .trim();
-  return `<zli-context kind="${kind}"${clean ? ` label="${clean}"` : ""}>\n${content.trim()}\n${CLOSE}`;
+
+/** One attached section. The label is for the chat's tag; quotes and line breaks cannot go in it. */
+export function attachedSection(kind: string, label: string, content: string, source?: string): string {
+  const cleanLabel = cleanAttr(label);
+  const cleanSource = source ? cleanAttr(source) : "";
+  return `<zli-context kind="${kind}"${cleanLabel ? ` label="${cleanLabel}"` : ""}${cleanSource ? ` source="${cleanSource}"` : ""}>\n${content.trim()}\n${CLOSE}`;
 }
 
 const lineOf = (line: string) => line.replace(/\r$/u, "");
@@ -57,7 +65,13 @@ function sectionsFrom(lines: readonly string[], start: number): AttachedContext[
       if (depth === 0) break;
     }
     if (depth !== 0) return undefined;
-    sections.push({ kind: open[1] ?? "", label: open[2] ?? "", content: lines.slice(at + 1, end).join("\n") });
+    const source = open[3] || undefined;
+    sections.push({
+      kind: open[1] ?? "",
+      label: open[2] ?? "",
+      ...(source ? { source } : {}),
+      content: lines.slice(at + 1, end).join("\n"),
+    });
     at = end + 1;
     if (at < lines.length && lineOf(lines[at] ?? "") !== "") return undefined;
     while (at < lines.length && lineOf(lines[at] ?? "").trim() === "") at += 1;

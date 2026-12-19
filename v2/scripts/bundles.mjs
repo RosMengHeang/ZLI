@@ -20,7 +20,8 @@ export const bundles = [
     outfile: resolve(desktopDist, "main.js"),
     format: "esm",
     // electron-updater stays a package in node_modules: it is CommonJS that requires its own files lazily.
-    external: ["electron", "electron-updater", "ws"],
+    // ssh2 stays a package too: it loads optional native add-ons it ships, when they were built.
+    external: ["electron", "electron-updater", "ws", "ssh2"],
     // Squirrel.Mac only installs updates into a signed app, so release builds say whether theirs is.
     define: { __ZLI_MAC_SIGNED__: JSON.stringify(process.env.ZLI_MAC_SIGNED === "1") },
   },
@@ -76,7 +77,7 @@ export const bundles = [
     entryPoints: [resolve(root, "apps/server/src/main.ts")],
     outfile: resolve(desktopDist, "server-entry.js"),
     format: "esm",
-    external: ["node-pty", "ws"],
+    external: ["node-pty", "ws", "@cursor/sdk"],
   },
 
   {
@@ -84,6 +85,54 @@ export const bundles = [
     entryPoints: [resolve(root, "apps/server/src/daemon-entry.ts")],
     outfile: resolve(desktopDist, "daemon-entry.js"),
     format: "esm",
-    external: ["node-pty"],
+    external: ["node-pty", "@cursor/sdk"],
+  },
+
+  // The launcher a remote Linux host runs as `zli-remote`, next to server-entry.js and daemon-entry.js there.
+  {
+    ...shared,
+    entryPoints: [resolve(root, "apps/server/src/remote-entry.ts")],
+    outfile: resolve(desktopDist, "zli-remote.js"),
+    format: "esm",
+    external: ["ws"],
+  },
+
+  // Self-hosted blind end-to-end encrypted relay for ZLI-to-ZLI peer sharing across NATs/internet.
+  {
+    ...shared,
+    entryPoints: [resolve(root, "apps/desktop/src/machines/peer/relayCli.ts")],
+    outfile: resolve(desktopDist, "zli-relay.js"),
+    format: "esm",
+    external: ["bufferutil", "utf-8-validate"],
+    banner: {
+      js: [
+        'import { createRequire as __zliCreateRequire } from "node:module";',
+        "const require = __zliCreateRequire(import.meta.url);",
+      ].join("\n"),
+    },
+  },
+
+  // The one file ZLI installs on a remote Linux host: launcher, runtime, and terminal daemon, with ws and node-pty's
+  // JavaScript inside. node-pty's Linux add-on goes next to it at build/Release/pty.node, where node-pty looks.
+  {
+    ...shared,
+    entryPoints: [resolve(root, "apps/server/src/host-entry.ts")],
+    outfile: resolve(desktopDist, "host/zli-host.js"),
+    format: "esm",
+    sourcemap: false,
+    // ws loads these speedups only when installed; the host never has them.
+    external: ["bufferutil", "utf-8-validate", "@cursor/sdk"],
+    define: { __ZLI_HOST_BUNDLE__: "true" },
+    // node-pty and ws are CommonJS that call require and read __dirname, which an ES module does not have.
+    banner: {
+      js: [
+        'import { createRequire as __zliCreateRequire } from "node:module";',
+        'import { fileURLToPath as __zliFileURLToPath } from "node:url";',
+        'import { dirname as __zliDirname } from "node:path";',
+        "const require = __zliCreateRequire(import.meta.url);",
+        "const __filename = __zliFileURLToPath(import.meta.url);",
+        "const __dirname = __zliDirname(__filename);",
+      ].join("\n"),
+    },
   },
 ];

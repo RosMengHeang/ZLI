@@ -1,0 +1,344 @@
+import { BlurTargetView, BlurView } from "expo-blur";
+import { GlassView, isLiquidGlassAvailable } from "expo-glass-effect";
+import { type ComponentRef, type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
+import { Animated, Easing, Platform, StyleSheet, Text, View } from "react-native";
+import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area-context";
+
+import { useLinkSnapshot } from "../LinkContext.js";
+import { buddyRows } from "../lib/buddies.js";
+import { glassTabBar } from "../lib/prefs.js";
+import { limitedAgents } from "../lib/usageLimit.js";
+import { pendingRequests } from "../lib/views.js";
+import { type TabName, useNavigation } from "../navigation.js";
+import { usePrefs } from "../PrefsContext.js";
+import { space, type, usePalette } from "../theme.js";
+import { BuddyGlyph } from "../ui/BuddyGlyph.js";
+import { Tappable, useReducedMotion } from "../ui/components.js";
+import { Icon, type IconName } from "../ui/Icon.js";
+
+const TABS: { name: TabName; label: string; icon: IconName }[] = [
+  { name: "home", label: "Chats", icon: "message" },
+  { name: "buddies", label: "Buddies", icon: "users" },
+  { name: "pulls", label: "PRs", icon: "pullRequest" },
+  { name: "settings", label: "Settings", icon: "settings" },
+];
+
+/** The glass bar's own height, before the gap above the home indicator. */
+const GLASS_HEIGHT = 66;
+const GLASS_GAP = space.md;
+/** Apple's own Liquid Glass, on iOS 26 and later. Elsewhere the bar is drawn with a blur. */
+const nativeGlass = Platform.OS === "ios" && isLiquidGlassAvailable();
+
+/**
+ * A tab's screen and the bar under it. The standard bar is a solid strip the screen sits above. The glass bar floats
+ * over the screen's bottom edge, so the screen reaches the bottom and keeps clear of the bar by its bottom inset.
+ * Which one shows is Settings > Appearance > Tab bar.
+ */
+export function TabLayout({ current, children }: { current: TabName; children: ReactNode }) {
+  const insets = useSafeAreaInsets();
+  const glass = glassTabBar(usePrefs().prefs.tabBar, Platform.OS);
+  const target = useRef<ComponentRef<typeof View>>(null);
+  const reduced = useReducedMotion();
+  // The bar fades in each time its style changes, so the switch reads as one bar turning into the other.
+  const shown = useRef(new Animated.Value(1)).current;
+  const lastStyle = useRef(glass);
+  useEffect(() => {
+    if (lastStyle.current === glass) return;
+    lastStyle.current = glass;
+    if (reduced) return;
+    shown.setValue(0);
+    Animated.timing(shown, {
+      toValue: 1,
+      duration: 240,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start();
+  }, [glass, reduced, shown]);
+
+  const enter = useRef(new Animated.Value(1)).current;
+  const lastTab = useRef(current);
+  useEffect(() => {
+    if (lastTab.current === current) return;
+    lastTab.current = current;
+    if (reduced) return;
+    enter.setValue(0);
+    Animated.timing(enter, {
+      toValue: 1,
+      duration: 200,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start();
+  }, [current, reduced, enter]);
+
+  const clearance = glass ? GLASS_HEIGHT + GLASS_GAP + Math.max(insets.bottom, space.sm) : 0;
+  // The same views whichever bar shows, so switching never rebuilds the screen or loses its scroll; only the
+  // screen's bottom inset and the bar change.
+  const screen = (
+    <SafeAreaInsetsContext.Provider value={{ ...insets, bottom: clearance }}>
+      <Animated.View
+        style={[
+          local.screen,
+          {
+            opacity: enter,
+            transform: [{ translateY: enter.interpolate({ inputRange: [0, 1], outputRange: [8, 0] }) }],
+          },
+        ]}
+      >
+        {children}
+      </Animated.View>
+    </SafeAreaInsetsContext.Provider>
+  );
+  return (
+    <View style={local.screen}>
+      {/* Android blurs only what sits in a blur target; iOS blurs whatever is behind on its own. */}
+      {Platform.OS === "android" ? (
+        <BlurTargetView ref={target} style={local.screen}>
+          {screen}
+        </BlurTargetView>
+      ) : (
+        <View style={local.screen}>{screen}</View>
+      )}
+      <Animated.View
+        pointerEvents="box-none"
+        style={[
+          glass ? local.glassLayer : null,
+          {
+            opacity: shown,
+            transform: [{ translateY: shown.interpolate({ inputRange: [0, 1], outputRange: [16, 0] }) }],
+          },
+        ]}
+      >
+        <TabBar current={current} glass={glass} blurTarget={target} />
+      </Animated.View>
+    </View>
+  );
+}
+
+function TabBar({
+  current,
+  glass = false,
+  blurTarget,
+}: {
+  current: TabName;
+  glass?: boolean;
+  blurTarget?: RefObject<ComponentRef<typeof View> | null>;
+}) {
+  const navigation = useNavigation();
+  const palette = usePalette();
+  const insets = useSafeAreaInsets();
+  const { projection } = useLinkSnapshot();
+  const dark = palette.scheme === "dark";
+  // Counts of things waiting on the person, the only reason a tab carries a number.
+  const badges: Partial<Record<TabName, number>> = {
+    home: pendingRequests(projection).length + limitedAgents(projection).length,
+    buddies: buddyRows(projection).filter((row) => row.status.tone === "amber").length,
+  };
+  // The picked tab sits in a rounded capsule: a lighter pane of glass on the glass bar, the raised fill on the strip.
+  const capsule = glass ? (dark ? "rgba(255, 255, 255, 0.14)" : "rgba(255, 255, 255, 0.7)") : palette.raised;
+  // One capsule for the whole row, measured from the tabs and sprung across to the picked one, so changing tab
+  // slides rather than jumps.
+  const reduced = useReducedMotion();
+  const [frames, setFrames] = useState<Record<number, { x: number; y: number; width: number; height: number }>>({});
+  const index = Math.max(
+    0,
+    TABS.findIndex((tab) => tab.name === current),
+  );
+  const frame = frames[index];
+  const slide = useRef(new Animated.Value(0)).current;
+  const placed = useRef(false);
+  useEffect(() => {
+    if (!frame) return;
+    if (!placed.current || reduced) {
+      placed.current = true;
+      slide.setValue(frame.x);
+      return;
+    }
+    Animated.spring(slide, { toValue: frame.x, useNativeDriver: true, speed: 18, bounciness: 5 }).start();
+  }, [frame, reduced, slide]);
+  const capsuleView = frame ? (
+    <Animated.View
+      pointerEvents="none"
+      style={[
+        local.capsule,
+        {
+          top: frame.y,
+          width: frame.width,
+          height: frame.height,
+          borderRadius: frame.height / 2,
+          backgroundColor: capsule,
+          transform: [{ translateX: slide }],
+        },
+      ]}
+    />
+  ) : null;
+
+  const tabs = TABS.map((tab, position) => {
+    const selected = tab.name === current;
+    const badge = badges[tab.name] ?? 0;
+    const color = selected ? palette.text : palette.muted;
+    return (
+      <Tappable
+        key={tab.name}
+        accessibilityRole="tab"
+        accessibilityState={{ selected }}
+        accessibilityLabel={badge > 0 ? `${tab.label}, ${badge} waiting on you` : tab.label}
+        onPress={() => {
+          if (!selected) navigation.tab(tab.name);
+        }}
+        focusRadius={TAB_RADIUS}
+        onLayout={(event) => {
+          const { x, y, width, height } = event.nativeEvent.layout;
+          setFrames((current) => {
+            const known = current[position];
+            return known && known.x === x && known.y === y && known.width === width && known.height === height
+              ? current
+              : { ...current, [position]: { x, y, width, height } };
+          });
+        }}
+        style={({ pressed }) => [
+          glass ? local.glassTab : local.tab,
+          pressed && !selected ? { backgroundColor: palette.overlay } : null,
+        ]}
+      >
+        <View style={local.icon}>
+          {tab.name === "buddies" ? (
+            <BuddyGlyph size={22} color={color} eyes={glass ? palette.surface : capsule} filled={selected} />
+          ) : (
+            <Icon name={tab.icon} size={22} color={color} strokeWidth={selected ? 2.25 : 1.75} />
+          )}
+          {badge > 0 ? (
+            <View style={[local.badge, { backgroundColor: palette.tones.amber.ink, borderColor: palette.surface }]}>
+              <Text style={[local.badgeText, { color: palette.surface }]}>{badge > 9 ? "9+" : badge}</Text>
+            </View>
+          ) : null}
+        </View>
+        <Text style={[local.label, { color }, selected ? local.labelSelected : null]}>{tab.label}</Text>
+      </Tappable>
+    );
+  });
+
+  if (!glass) {
+    return (
+      <View
+        accessibilityRole="tabbar"
+        style={[
+          local.bar,
+          { paddingBottom: insets.bottom + space.xs, backgroundColor: palette.surface, borderColor: palette.border },
+        ]}
+      >
+        {capsuleView}
+        {tabs}
+      </View>
+    );
+  }
+  return (
+    <View
+      pointerEvents="box-none"
+      style={[local.floatWrap, { bottom: Math.max(insets.bottom, space.sm) + GLASS_GAP / 2 }]}
+    >
+      <View style={[local.shadow, { shadowOpacity: dark ? 0.45 : 0.16 }]}>
+        {nativeGlass ? (
+          <GlassView style={local.float} glassEffectStyle="regular" isInteractive>
+            <View accessibilityRole="tabbar" style={local.floatRow}>
+              {capsuleView}
+              {tabs}
+            </View>
+          </GlassView>
+        ) : (
+          <View
+            style={[local.float, { borderColor: dark ? "rgba(255, 255, 255, 0.16)" : "rgba(255, 255, 255, 0.85)" }]}
+          >
+            <BlurView
+              intensity={dark ? 60 : 80}
+              tint={dark ? "dark" : "light"}
+              blurMethod="dimezisBlurViewSdk31Plus"
+              {...(blurTarget ? { blurTarget } : {})}
+              style={StyleSheet.absoluteFill}
+            />
+            {/* A thin wash keeps the labels readable over busy content without hiding what is under the glass. */}
+            <View
+              style={[
+                StyleSheet.absoluteFill,
+                { backgroundColor: dark ? "rgba(20, 20, 24, 0.32)" : "rgba(255, 255, 255, 0.28)" },
+              ]}
+            />
+            {/* The bright rim along the top that reads as the edge of a pane of glass. */}
+            <View
+              style={[local.rim, { backgroundColor: dark ? "rgba(255, 255, 255, 0.18)" : "rgba(255, 255, 255, 0.95)" }]}
+            />
+            <View accessibilityRole="tabbar" style={local.floatRow}>
+              {capsuleView}
+              {tabs}
+            </View>
+          </View>
+        )}
+      </View>
+    </View>
+  );
+}
+
+/** Tabs are capsules, so a press, focus or the picked state is never a square. */
+const TAB_RADIUS = 24;
+
+const local = StyleSheet.create({
+  screen: { flex: 1 },
+  capsule: { position: "absolute", left: 0 },
+  bar: {
+    flexDirection: "row",
+    gap: space.xs,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingTop: space.xs + 2,
+    paddingHorizontal: space.sm,
+  },
+  tab: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 2,
+    minHeight: 52,
+    borderRadius: TAB_RADIUS,
+    overflow: "hidden",
+  },
+  glassTab: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 1,
+    height: GLASS_HEIGHT - 12,
+    borderRadius: (GLASS_HEIGHT - 12) / 2,
+    overflow: "hidden",
+  },
+  icon: { height: 26, justifyContent: "center", alignItems: "center" },
+  glassLayer: { position: "absolute", left: 0, right: 0, bottom: 0, top: 0 },
+  floatWrap: { position: "absolute", left: space.lg, right: space.lg },
+  shadow: {
+    borderRadius: GLASS_HEIGHT / 2,
+    shadowColor: "#000",
+    shadowRadius: 22,
+    shadowOffset: { width: 0, height: 10 },
+    elevation: 12,
+  },
+  float: {
+    height: GLASS_HEIGHT,
+    borderRadius: GLASS_HEIGHT / 2,
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: "hidden",
+  },
+  rim: { position: "absolute", top: 0, left: GLASS_HEIGHT / 2, right: GLASS_HEIGHT / 2, height: 1 },
+  floatRow: { flex: 1, flexDirection: "row", alignItems: "center", paddingHorizontal: 6, gap: 2 },
+  badge: {
+    position: "absolute",
+    top: -4,
+    right: -12,
+    minWidth: 18,
+    height: 18,
+    paddingHorizontal: 4,
+    borderRadius: 9,
+    borderWidth: 2,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  badgeText: { fontSize: 10, lineHeight: 12, fontWeight: "700", fontVariant: ["tabular-nums"] },
+  label: { ...type.caption, fontWeight: "500" },
+  labelSelected: { fontWeight: "700" },
+});

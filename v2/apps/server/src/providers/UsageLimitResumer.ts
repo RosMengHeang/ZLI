@@ -1,6 +1,12 @@
 import { randomUUID } from "node:crypto";
 
-import { CommandId, type RuntimeEventEnvelope, ThreadId, type ThreadProjection } from "@zli-v2/contracts";
+import {
+  CommandId,
+  conversationHeadThread,
+  type RuntimeEventEnvelope,
+  ThreadId,
+  type ThreadProjection,
+} from "@zli-v2/contracts";
 
 import type { Engine } from "../orchestration/Engine.js";
 
@@ -50,7 +56,11 @@ export class UsageLimitResumer {
     let next = Number.POSITIVE_INFINITY;
     for (const thread of projection.threads) {
       const dueAt = resumeDueAt(thread);
-      if (dueAt === undefined) {
+      if (
+        dueAt === undefined ||
+        thread.stopRequested ||
+        conversationHeadThread(projection.threads, thread.threadId) !== thread
+      ) {
         this.sent.delete(thread.threadId);
         continue;
       }

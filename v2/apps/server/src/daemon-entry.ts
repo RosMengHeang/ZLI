@@ -1,13 +1,13 @@
 import { timingSafeEqual } from "node:crypto";
 import { chmod, mkdir, writeFile } from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
-import { basename, delimiter, dirname, isAbsolute, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { basename, delimiter, dirname, isAbsolute } from "node:path";
 
 import { AccountId, TERMINAL_DAEMON_VERSION, TerminalId, WorktreeId } from "@zli-v2/contracts";
 import { API_KEY_ENV, CONFIG_DIR_ENV } from "./accounts/accountEnv.js";
 
 import { DaemonLifecycle } from "./daemon/DaemonLifecycle.js";
+import { isMainModule } from "./remote/hostBundle.js";
 import { NodePtyFactory } from "./terminal/NodePtyFactory.js";
 import { TerminalService, type TerminalStreamMessage } from "./terminal/TerminalService.js";
 import { TerminalCwdError } from "./terminal/terminalCwd.js";
@@ -351,7 +351,7 @@ function send(socket: Socket, message: unknown): void {
   if (!socket.destroyed) socket.write(`${JSON.stringify(message)}\n`);
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
+if (isMainModule(import.meta.url)) {
   void main().catch((error) => {
     process.stderr.write(`${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`);
     process.exitCode = 1;

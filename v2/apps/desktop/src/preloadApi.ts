@@ -22,6 +22,7 @@ import {
   BrowserTabProjection,
   type BrowserViewport,
   BrowserWaitForNetworkIdleInput,
+  type MachineIdentity,
   MobileAccessStatus,
   MobileAvdCreateInput,
   MobileAvdDeleteInput,
@@ -68,6 +69,7 @@ import {
   WhatsNew,
 } from "@zli-v2/contracts";
 
+import { createMachineApi, remoteBridge } from "./machineBridge.js";
 import { listenParsed, type PreloadIpc } from "./mobile/dev/preloadIpc.js";
 import { createMobileDevApi } from "./mobileDevApi.js";
 import {
@@ -187,9 +189,15 @@ function createMobileApi(ipc: PreloadIpc) {
  * agent costs one small IPC message per event instead of a structured clone and full validation of
  * the whole projection. Main sends the whole projection only when its own copy was replaced.
  */
+/** What the page folds itself: a whole projection when main's copy was replaced, otherwise one event. */
+export type ProjectionChangeMessage =
+  | { kind: "replace"; projection: RuntimeProjection }
+  | { kind: "event"; envelope: RuntimeEventEnvelope };
+
 function createProjectionMirror(ipc: PreloadIpc) {
   const store = new ProjectionStore();
   const listeners = new Set<(projection: RuntimeProjection) => void>();
+  const changeListeners = new Set<(change: ProjectionChangeMessage) => void>();
   let detach: (() => void) | undefined;
   let newestSequence = 0;
   let refreshing = false;
@@ -240,7 +248,12 @@ function createProjectionMirror(ipc: PreloadIpc) {
         }
       });
     };
-    const unsubscribeStore = store.subscribe((projection) => {
+    const unsubscribeStore = store.subscribe((projection, change) => {
+      // A page that folds events itself gets the small event, never a copy of the whole projection.
+      for (const listener of changeListeners) {
+        listener(change.kind === "event" ? change : { kind: "replace", projection });
+      }
+      if (listeners.size === 0) return;
       if (immediate || typeof requestAnimationFrame !== "function") {
         cancelFrame();
         emit(projection);
@@ -292,13 +305,24 @@ function createProjectionMirror(ipc: PreloadIpc) {
       detach ??= attach();
       return () => {
         listeners.delete(listener);
-        if (listeners.size === 0) {
-          detach?.();
-          detach = undefined;
-        }
+        release();
+      };
+    },
+    subscribeChanges(listener: (change: ProjectionChangeMessage) => void): () => void {
+      changeListeners.add(listener);
+      detach ??= attach();
+      return () => {
+        changeListeners.delete(listener);
+        release();
       };
     },
   };
+
+  function release() {
+    if (listeners.size > 0 || changeListeners.size > 0) return;
+    detach?.();
+    detach = undefined;
+  }
 }
 
 type CaptureSource = { id: string; name: string; kind: "window" | "screen"; thumbnail?: string };
@@ -318,7 +342,10 @@ function parseCapture(value: unknown): { name: string; dataBase64: string } {
   return { name, dataBase64 };
 }
 
-export function createPreloadApi(ipc: PreloadIpc, options: { testMode?: boolean } = {}) {
+export function createPreloadApi(
+  ipc: PreloadIpc,
+  options: { testMode?: boolean; machine?: MachineIdentity | undefined } = {},
+) {
   const projections = createProjectionMirror(ipc);
   const bridge = {
     runtime: {
@@ -331,6 +358,9 @@ export function createPreloadApi(ipc: PreloadIpc, options: { testMode?: boolean 
         return projection === null ? undefined : projections.offer(RuntimeProjection.parse(projection));
       },
       onProjection: (listener: (projection: RuntimeProjection) => void) => projections.subscribe(listener),
+      /** Each change as it happens, for a page that keeps its own copy of the projection. */
+      onProjectionChange: (listener: (change: ProjectionChangeMessage) => void) =>
+        projections.subscribeChanges(listener),
       attachTerminal: (terminalId: string, afterSequence = 0) =>
         ipc.invoke("zli:runtime:terminal:attach", { terminalId, afterSequence }),
       onTerminal: (
@@ -346,6 +376,11 @@ export function createPreloadApi(ipc: PreloadIpc, options: { testMode?: boolean 
             const parsed = TerminalStreamMessage.safeParse(message.message);
             if (parsed.success) listener({ kind: "stream", message: parsed.data });
           }
+        }),
+      connected: async () => (await ipc.invoke("zli:runtime:connected")) !== false,
+      onConnection: (listener: (connected: boolean) => void) =>
+        ipc.on("zli:runtime:connection", (_event, value) => {
+          if (typeof value === "boolean") listener(value);
         }),
       onEvent: (listener: (event: RuntimeEventEnvelope) => void) =>
         ipc.on("zli:runtime:event", (_event, value) => {
@@ -582,9 +617,17 @@ export function createPreloadApi(ipc: PreloadIpc, options: { testMode?: boolean 
       },
     },
   };
+  const machine = options.machine;
+  // A remote page lacks the members that act on this computer; the page already treats them as optional.
+  const shown: typeof bridge & { machine?: ReturnType<typeof createMachineApi> } = machine
+    ? {
+        ...(machine.kind !== "local" ? (remoteBridge(bridge) as unknown as typeof bridge) : bridge),
+        machine: createMachineApi(ipc, machine),
+      }
+    : bridge;
   return options.testMode
     ? {
-        ...bridge,
+        ...shown,
         test: {
           restartRuntime: () => ipc.invoke("zli:test:restart-runtime"),
           crashMain: () => ipc.invoke("zli:test:crash-main"),
@@ -594,5 +637,5 @@ export function createPreloadApi(ipc: PreloadIpc, options: { testMode?: boolean 
           mobile: (op: string, input?: unknown) => ipc.invoke("zli:test:mobile", { op, input }),
         },
       }
-    : bridge;
+    : shown;
 }

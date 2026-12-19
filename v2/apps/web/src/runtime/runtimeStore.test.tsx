@@ -3,7 +3,7 @@
 import { EnvironmentId, ProjectId, type RuntimeProjection } from "@zli-v2/contracts";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { ZliBridge } from "./bridge.js";
 import { RuntimeProvider, useRuntimeSelector, useShellProjection } from "./RuntimeProvider.js";
@@ -113,6 +113,62 @@ describe("createRuntimeStore", () => {
   });
 });
 
+describe("createRuntimeStore folding events", () => {
+  function foldingBridge(initial: RuntimeProjection) {
+    let send: (change: unknown) => void = () => undefined;
+    let fetches = 0;
+    const bridge = {
+      runtime: {
+        getProjection: async () => {
+          fetches += 1;
+          return initial;
+        },
+        onProjection: () => () => undefined,
+        onProjectionChange: (listener: (change: unknown) => void) => {
+          send = listener;
+          return () => {
+            send = () => undefined;
+          };
+        },
+        dispatch: async () => undefined,
+      },
+    } as unknown as ZliBridge;
+    return { bridge, send: (change: unknown) => send(change), fetches: () => fetches };
+  }
+
+  function appended(sequence: number, text: string) {
+    return {
+      protocolVersion: 1,
+      sequence,
+      eventId: `00000000-0000-4000-8000-00000000090${sequence}`,
+      occurredAt: "2026-12-09T10:00:00.000Z",
+      event: { type: "thread.message.appended", message: message(text) },
+    };
+  }
+
+  it("folds forwarded events into its own copy and keeps untouched parts", async () => {
+    const fake = foldingBridge(projection(1, { messages: [message("Hi")] }));
+    const store = createRuntimeStore(fake.bridge);
+    store.start();
+    await vi.waitFor(() => expect(store.getSnapshot()?.lastSequence).toBe(1));
+    const before = store.getSnapshot();
+    fake.send({ kind: "event", envelope: appended(2, "Next") });
+    await vi.waitFor(() => expect(store.getSnapshot()?.lastSequence).toBe(2));
+    const after = store.getSnapshot();
+    expect(after?.messages?.map((entry) => entry.text)).toEqual(["Hi", "Next"]);
+    expect(after?.projects).toBe(before?.projects);
+  });
+
+  it("fetches the whole projection again when an event was missed", async () => {
+    const fake = foldingBridge(projection(1));
+    const store = createRuntimeStore(fake.bridge);
+    store.start();
+    await vi.waitFor(() => expect(store.getSnapshot()?.lastSequence).toBe(1));
+    fake.send({ kind: "event", envelope: appended(5, "Later") });
+    await vi.waitFor(() => expect(fake.fetches()).toBe(2));
+  });
+});
+
 describe("createSelection", () => {
   it("returns the previous value while the comparison says nothing changed", () => {
     let current = projection(1, { terminals: [] });
@@ -135,6 +191,30 @@ describe("entriesForThread", () => {
   });
 });
 
+describe("entriesForThread after a streamed update", () => {
+  it("re-indexes only the thread that changed and keeps the other threads' arrays", () => {
+    const other = { ...message("Elsewhere"), threadId: "other" };
+    const first = [message("One"), other, message("Two")];
+    const otherBefore = entriesForThread(first, "other");
+    entriesForThread(first, threadId);
+    const grown = { ...message("Two"), text: "Two and more" };
+    const next = [first[0], other, grown] as typeof first;
+    expect(entriesForThread(next, "other")).toBe(otherBefore);
+    expect(entriesForThread(next, threadId).map((entry) => entry.text)).toEqual(["One", "Two and more"]);
+  });
+
+  it("indexes a thread that appears for the first time and drops one whose entries are gone", () => {
+    const other = { ...message("Elsewhere"), threadId: "other" };
+    const first = [other, message("One")];
+    entriesForThread(first, threadId);
+    const added = { ...message("New"), threadId: "added" };
+    const next = [message("One"), added] as typeof first;
+    expect(entriesForThread(next, "added").map((entry) => entry.text)).toEqual(["New"]);
+    expect(entriesForThread(next, "other")).toEqual([]);
+    expect(entriesForThread(next, threadId).map((entry) => entry.text)).toEqual(["One"]);
+  });
+});
+
 describe("sameShellProjection", () => {
   it("ignores new chat messages that do not change an agent's first prompt", () => {
     const before = projection(1, { messages: [message("Fix the build")] });
@@ -150,6 +230,23 @@ describe("sameShellProjection", () => {
     expect(sameShellProjection(before, shareUnchanged(before, projection(2, { messages: [message("Hi")] })))).toBe(
       false,
     );
+  });
+
+  it("ignores a thread's updated time moving within the same minute", () => {
+    const thread = { threadId, status: "working", updatedAt: "2026-12-09T10:15:01.000Z" } as never;
+    const before = projection(1, { threads: [thread] });
+    const sameMinute = projection(2, {
+      threads: [{ ...(thread as object), updatedAt: "2026-12-09T10:15:42.000Z" } as never],
+    });
+    const nextMinute = projection(3, {
+      threads: [{ ...(thread as object), updatedAt: "2026-12-09T10:16:00.000Z" } as never],
+    });
+    const statusChanged = projection(4, {
+      threads: [{ ...(thread as object), status: "idle", updatedAt: "2026-12-09T10:15:42.000Z" } as never],
+    });
+    expect(sameShellProjection(before, shareUnchanged(before, sameMinute))).toBe(true);
+    expect(sameShellProjection(before, shareUnchanged(before, nextMinute))).toBe(false);
+    expect(sameShellProjection(before, shareUnchanged(before, statusChanged))).toBe(false);
   });
 
   it("notices changes outside chat state", () => {

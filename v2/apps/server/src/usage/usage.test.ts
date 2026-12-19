@@ -1,4 +1,4 @@
-import { appendFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -10,6 +10,7 @@ import {
   parseClaudeLine,
   parseCodexLine,
   parseDevinTranscript,
+  parseDroidSettings,
   type UsageEntry,
 } from "./transcripts.js";
 import { aggregate, mergeCopies, UsageLog } from "./UsageLog.js";
@@ -289,6 +290,50 @@ describe("Devin transcripts", () => {
   });
 });
 
+describe("Droid session settings", () => {
+  const settings = (tokenUsage: Record<string, number>, model = "claude-opus-5-5") =>
+    JSON.stringify({
+      model,
+      tokenUsage,
+      // Sub-agents keep their own session files, so the inclusive total is not used.
+      inclusiveTokenUsage: { inputTokens: 9_999_999, outputTokens: 9_999_999 },
+    });
+
+  it("reads the session's own running total as one request at the given time", () => {
+    const at = Date.parse("2026-11-21T09:00:00Z");
+    const contents = settings({
+      inputTokens: 647,
+      outputTokens: 11_119,
+      cacheCreationTokens: 172_048,
+      cacheReadTokens: 1_513_954,
+      thinkingTokens: 2_626,
+      factoryCredits: 554_446,
+    });
+    expect(parseDroidSettings(contents, "675939f8", at)).toEqual([
+      {
+        provider: "droid",
+        at,
+        model: "claude-opus-5-5",
+        input: 647,
+        output: 11_119,
+        cacheRead: 1_513_954,
+        cacheWrite: 172_048,
+        cacheWrite1h: 0,
+        reasoning: 2_626,
+        fast: false,
+        key: "droid:675939f8",
+      },
+    ]);
+  });
+
+  it("skips empty sessions, missing models, and bad JSON", () => {
+    const zero = { inputTokens: 0, outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0, thinkingTokens: 0 };
+    expect(parseDroidSettings(settings(zero), "s", NOW)).toEqual([]);
+    expect(parseDroidSettings(JSON.stringify({ tokenUsage: { inputTokens: 5 } }), "s", NOW)).toEqual([]);
+    expect(parseDroidSettings("{not json", "s", NOW)).toEqual([]);
+  });
+});
+
 describe("aggregate", () => {
   const entry = (at: string, model: string, provider: UsageEntry["provider"] = "claude-code"): UsageEntry => ({
     provider,
@@ -445,6 +490,129 @@ describe("UsageLog", () => {
     const second = await log.read("7d", "UTC");
     expect(second.totals.requests).toBe(2);
     expect(second.totals.tokens.output).toBe(350);
+  });
+
+  it("reads Droid session settings by their file time and re-reads them as the total grows", async () => {
+    const root = await mkdtemp(join(tmpdir(), "zli-usage-droid-"));
+    dirs.push(root);
+    const project = join(root, "-home-dev-repo");
+    await mkdir(project, { recursive: true });
+    const file = join(project, "2837e6fe.settings.json");
+    const write = async (output: number, at: string) => {
+      await writeFile(
+        file,
+        JSON.stringify({
+          model: "claude-opus-5-5",
+          tokenUsage: { inputTokens: 10, outputTokens: output, cacheCreationTokens: 2_000, cacheReadTokens: 100_000 },
+        }),
+      );
+      await utimes(file, new Date(at), new Date(at));
+    };
+    await write(1_000, "2026-11-21T10:00:00Z");
+    // The chat log and Droid's backup copy beside it hold no counts and are not read.
+    await writeFile(join(project, "2837e6fe.jsonl"), `${JSON.stringify({ type: "message" })}\n`);
+    await writeFile(join(project, "2837e6fe.settings.json.bak"), await readFile(file, "utf8"));
+    const log = new UsageLog({
+      now: () => NOW,
+      // Listed twice, as when a saved account shares the usual home; read once.
+      sources: () => [
+        { provider: "droid", dir: root },
+        { provider: "droid", dir: root },
+      ],
+    });
+
+    const first = await log.read("7d", "UTC");
+    expect(first.files).toBe(1);
+    expect(first.providers.map((row) => [row.provider, row.requests])).toEqual([["droid", 1]]);
+    expect(first.days.at(-1)).toMatchObject({ date: "2026-11-21" });
+    expect(first.totals.tokens).toEqual({
+      input: 10,
+      output: 1_000,
+      cacheRead: 100_000,
+      cacheWrite: 2_000,
+      reasoning: 0,
+    });
+    // 10 x $4 + 1,000 x $20 + 100,000 x $0.20 + 2,000 x $5, per million.
+    expect(first.totals.costUsd).toBeCloseTo(0.05004, 10);
+
+    await write(1_500, "2026-11-21T11:00:00Z");
+    const second = await log.read("7d", "UTC");
+    expect(second.totals.requests).toBe(1);
+    expect(second.totals.tokens.output).toBe(1_500);
+
+    // A session last used before the range is left out.
+    await write(1_500, "2026-11-01T11:00:00Z");
+    expect((await log.read("7d", "UTC")).totals.requests).toBe(0);
+  });
+
+  it("reads Mistral Vibe session folders and picks up a turn finished after the checkpoint", async () => {
+    const root = await mkdtemp(join(tmpdir(), "zli-usage-vibe-"));
+    dirs.push(root);
+    const session = join(root, "ec3fd669-1797-88af-316b-4b93e1b75041");
+    const generation = join(session, "generations", "0000000000000042");
+    await mkdir(generation, { recursive: true });
+    await mkdir(join(session, "journal"));
+    // A folder without CURRENT is not a session, such as Vibe's lock files' folder.
+    await mkdir(join(root, "plugins"));
+    const at = Date.parse("2026-11-21T10:00:00.000Z");
+    await writeFile(join(session, "CURRENT"), JSON.stringify({ generation: "0000000000000042" }));
+    await writeFile(join(session, "meta.json"), JSON.stringify({ config: { active_model: "mistral-large-4-0" } }));
+    await writeFile(
+      join(generation, "checkpoint.json"),
+      JSON.stringify({
+        committed_token_usage: { input_tokens: 48_871, cached_input_tokens: 38_400, output_tokens: 106 },
+      }),
+    );
+    await writeFile(
+      join(generation, "projection-state.json"),
+      JSON.stringify({
+        session_api: { agent_config: { completion: { model: "mistral-large-4-0" } } },
+        snapshot: {
+          session: {
+            updatedAt: at,
+            tokenUsage: { inputTokens: 48_871, cachedInputTokens: 38_400, outputTokens: 106 },
+          },
+        },
+      }),
+    );
+    const journal = join(session, "journal", "0000000000000043.jsonl");
+    await writeFile(journal, `${JSON.stringify({ type: "action_result", payload: {} })}\n`);
+    const log = new UsageLog({ now: () => NOW, sources: () => [{ provider: "vibe", dir: root }] });
+
+    const first = await log.read("7d", "UTC");
+    expect(first.files).toBe(1);
+    expect(first.models.map((row) => [row.provider, row.model, row.priced])).toEqual([
+      ["vibe", "mistral-large-4-0", false],
+    ]);
+    expect(first.totals.tokens).toEqual({ input: 10_471, output: 106, cacheRead: 38_400, cacheWrite: 0, reasoning: 0 });
+    expect(first.totals.requests).toBe(1);
+
+    // The next turn lands in the journal as a larger running total before Vibe writes a new checkpoint.
+    const delta = {
+      type: "projection_delta",
+      payload: {
+        delta: [
+          {
+            state: {
+              session: {
+                updatedAt: at + 60_000,
+                tokenUsage: { inputTokens: 61_000, cachedInputTokens: 50_000, outputTokens: 200 },
+              },
+            },
+          },
+        ],
+      },
+    };
+    await appendFile(journal, `${JSON.stringify(delta)}\n`);
+    const second = await log.read("7d", "UTC");
+    expect(second.totals.tokens).toEqual({
+      input: 11_000,
+      output: 200,
+      cacheRead: 50_000,
+      cacheWrite: 0,
+      reasoning: 0,
+    });
+    expect(second.totals.requests).toBe(1);
   });
 
   it("reports nothing when there are no logs", async () => {

@@ -1,15 +1,22 @@
 // @vitest-environment jsdom
 
-import { EnvironmentId, ProjectId, type RuntimeProjection, WorktreeId } from "@zli-v2/contracts";
+import { type Account, EnvironmentId, ProjectId, type RuntimeProjection, WorktreeId } from "@zli-v2/contracts";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { readDraft, resetDraftsForTests, sideDraftKey, writeDraft } from "../chat/drafts.js";
+import { recordShippedPullRequest, resetShippedPullRequestsForTests } from "../review/shippedPullRequests.js";
 import type { ZliBridge } from "../runtime/bridge.js";
 import { RuntimeProvider } from "../runtime/RuntimeProvider.js";
-import { setChatArchived } from "../sessions/chatArchive.js";
 import type { AgentSession } from "../sessions/sessions.js";
 import { updateAppSettings } from "../settings/appSettings.js";
-import { isBuddySession, type ProjectAgentActions, Sidebar, type WorktreeAction } from "./Sidebar.js";
+import {
+  isBuddyConversation,
+  isBuddySession,
+  type ProjectAgentActions,
+  Sidebar,
+  type WorktreeAction,
+} from "./Sidebar.js";
 import { parseSidebarCollapsed } from "./sidebarLayout.js";
 
 const bridge = {
@@ -71,6 +78,8 @@ const noop = () => undefined;
 
 type MountOptions = {
   sessions?: AgentSession[];
+  draftSessions?: AgentSession[];
+  activeSessionId?: string;
   onSelectSession?: (session: AgentSession) => void;
   onDeleteSession?: (session: AgentSession) => void;
   onRenameSession?: (session: AgentSession) => void;
@@ -86,6 +95,8 @@ type MountOptions = {
   onOpenSettings?: (section?: string) => void;
 
   onOpenUsage?: (section?: string) => void;
+  scratchProjectId?: string;
+  accounts?: readonly Account[];
 };
 
 async function mount(current: RuntimeProjection | undefined, options: MountOptions = {}) {
@@ -100,7 +111,9 @@ async function mount(current: RuntimeProjection | undefined, options: MountOptio
           sidebarStyle={options.sidebarStyle ?? "tree"}
           projection={current}
           sessions={options.sessions ?? []}
-          activeSessionId={undefined}
+          accounts={options.accounts}
+          draftSessions={options.draftSessions}
+          activeSessionId={options.activeSessionId}
           backgroundSessionIds={new Set()}
           activeWorktreeId={options.activeWorktreeId}
           currentProjectId={options.currentProjectId}
@@ -119,6 +132,7 @@ async function mount(current: RuntimeProjection | undefined, options: MountOptio
           onOpenSettings={options.onOpenSettings ?? noop}
           onOpenUsage={options.onOpenUsage ?? noop}
           projectAgentActions={options.projectAgentActions}
+          scratchProjectId={options.scratchProjectId}
         />
       </RuntimeProvider>,
     );
@@ -188,6 +202,31 @@ describe("Sidebar primary actions", () => {
     expect(newAgent?.disabled).toBe(false);
     // Projects are headings with their initials, so no "Projects" label sits over them.
     expect(container.querySelector(".sidebar-heading")).toBeNull();
+  });
+
+  it("lists the scratch folder first, as No project", async () => {
+    const scratchId = ProjectId.parse("00000000-0000-4000-8000-000000000030");
+    const scratchCheckout = WorktreeId.parse("00000000-0000-4000-8000-000000000031");
+    const current = projection([
+      { worktreeId: checkoutId, projectId, path: "/work/repo", branch: "main", status: "ready", kind: "checkout" },
+      {
+        worktreeId: scratchCheckout,
+        projectId: scratchId,
+        path: "/data/Scratch",
+        branch: "main",
+        status: "ready",
+        kind: "checkout",
+      },
+    ]);
+    current.projects = [...current.projects, { projectId: scratchId, path: "/data/Scratch", name: "Scratch" }];
+    const { container } = await mount(current, {
+      sessions: [agent(checkoutId), { ...agent(scratchCheckout), sessionId: "session-2" }],
+      scratchProjectId: scratchId,
+    });
+    const sections = [...container.querySelectorAll(".sidebar-project")].map((entry) =>
+      entry.getAttribute("aria-label"),
+    );
+    expect(sections).toEqual(["No project", "repo"]);
   });
 
   it("keeps Add project at the top of an empty sidebar, and New chat open before any project", async () => {
@@ -456,9 +495,181 @@ describe("Sidebar projects", () => {
     expect(rows[0]?.querySelector(".activity-state.is-working")?.textContent).toBe("Working");
     expect(container.querySelector(".project-label")).toBeNull();
 
-    // The sort switch goes back to the project tree.
-    await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Group by project"]')?.click());
+    // Grouping by project goes back to the project tree.
+    await act(async () => updateAppSettings((current) => ({ ...current, sidebarView: "projects" })));
     expect(container.querySelector(".project-label")).not.toBeNull();
+  });
+
+  it("moves chats archived by an older version into Settled, and unsettles them from the menu", async () => {
+    updateAppSettings((current) => ({ ...current, sidebarView: "activity" }));
+    const project2Id = ProjectId.parse("00000000-0000-4000-8000-000000000020");
+    const checkout2Id = WorktreeId.parse("00000000-0000-4000-8000-000000000021");
+    const activeId = "activity-active-chat";
+    const archivedRepoId = "activity-archived-repo";
+    const archivedApiId = "activity-archived-api";
+    const current = projection([
+      { worktreeId: checkoutId, projectId, path: "/work/repo", branch: "main", status: "ready", kind: "checkout" },
+      {
+        worktreeId: checkout2Id,
+        projectId: project2Id,
+        path: "/work/api",
+        branch: "main",
+        status: "ready",
+        kind: "checkout",
+      },
+    ]);
+    current.projects = [...current.projects, { projectId: project2Id, path: "/work/api", name: "api" }];
+    current.messages = [
+      { messageId: "m-active", threadId: `t-${activeId}`, role: "user", text: "Active chat" },
+      { messageId: "m-repo", threadId: `t-${archivedRepoId}`, role: "user", text: "Repo archived" },
+      { messageId: "m-api", threadId: `t-${archivedApiId}`, role: "user", text: "Api archived" },
+    ] as RuntimeProjection["messages"];
+    const chat = (sessionId: string, worktreeId: string, updatedAt: string): AgentSession => ({
+      ...agent(worktreeId),
+      sessionId,
+      mode: "chat",
+      status: "ready",
+      createdAt: updatedAt,
+      updatedAt,
+      thread: {
+        threadId: `t-${sessionId}`,
+        worktreeId,
+        provider: "claude",
+        status: "idle",
+        capabilities: {},
+        sessionId,
+        createdAt: updatedAt,
+        updatedAt,
+      } as unknown as NonNullable<AgentSession["thread"]>,
+    });
+    window.localStorage.setItem("zli.chat.archived", JSON.stringify([archivedRepoId, archivedApiId]));
+    window.localStorage.setItem("zli.chat.archive-decided", JSON.stringify([archivedRepoId, archivedApiId]));
+    const { container } = await mount(current, {
+      sessions: [
+        chat(activeId, checkoutId, "2026-01-01T10:00:00.000Z"),
+        chat(archivedRepoId, checkoutId, "2026-01-01T09:00:00.000Z"),
+        chat(archivedApiId, checkout2Id, "2026-01-01T09:30:00.000Z"),
+      ],
+    });
+    expect(
+      [...container.querySelectorAll(".session-row.is-activity .session-title")].map((n) => n.textContent),
+    ).toEqual(["Active chat"]);
+    expect(container.querySelector(".sidebar-settled .sidebar-settled-count")?.textContent).toBe("2");
+    expect(window.localStorage.getItem("zli.chat.archived")).toBeNull();
+    expect(window.localStorage.getItem("zli.chat.archive-decided")).toBeNull();
+
+    await act(async () => container.querySelector<HTMLButtonElement>(".sidebar-settled-toggle")?.click());
+    expect([...container.querySelectorAll(".sidebar-settled .session-title")].map((n) => n.textContent)).toEqual([
+      "Api archived",
+      "Repo archived",
+    ]);
+
+    // Unsettling brings the chat back into the activity list.
+    const more = container.querySelector<HTMLButtonElement>(
+      '.sidebar-settled .session-entry:first-child .row-more button[aria-label="Agent actions"]',
+    );
+    await act(async () => more?.click());
+    await act(async () => button(document.body, "Move back to chats").click());
+    expect(container.querySelector(".sidebar-settled .sidebar-settled-count")?.textContent).toBe("1");
+    expect(
+      [...container.querySelectorAll(".session-row.is-activity .session-title")].map((n) => n.textContent),
+    ).toEqual(["Active chat", "Api archived"]);
+  });
+
+  it("marks a chat done from its row, offers Undo, and brings it back when the person writes again", async () => {
+    updateAppSettings((current) => ({ ...current, sidebarView: "activity" }));
+    const current = projection([
+      { worktreeId: checkoutId, projectId, path: "/work/repo", branch: "main", status: "ready", kind: "checkout" },
+    ]);
+    const said = (messageId: string, createdAt: string) => ({
+      messageId,
+      threadId: "t-one",
+      role: "user",
+      text: "Fix login",
+      createdAt,
+    });
+    current.messages = [said("m-1", "2026-01-01T09:00:00.000Z")] as RuntimeProjection["messages"];
+    const one: AgentSession = {
+      ...agent(checkoutId),
+      sessionId: "one",
+      mode: "chat",
+      status: "ready",
+      createdAt: "2026-01-01T09:00:00.000Z",
+      updatedAt: "2026-01-01T09:00:00.000Z",
+      thread: {
+        threadId: "t-one",
+        worktreeId: checkoutId,
+        provider: "claude",
+        status: "idle",
+        capabilities: {},
+        sessionId: "one",
+        createdAt: "2026-01-01T09:00:00.000Z",
+        updatedAt: "2026-01-01T09:00:00.000Z",
+      } as unknown as NonNullable<AgentSession["thread"]>,
+    };
+    const { container } = await mount(current, { sessions: [one] });
+    const count = () => container.querySelector(".sidebar-settled-count")?.textContent;
+
+    await act(async () => button(container, "Mark as done").click());
+    expect(count()).toBe("1");
+    await act(async () => button(container, "Undo").click());
+    expect(count()).toBeUndefined();
+
+    await act(async () => button(container, "Mark as done").click());
+    expect(count()).toBe("1");
+    const later = new Date(Date.now() + 60_000).toISOString();
+    const again = { ...current, messages: [...(current.messages ?? []), said("m-2", later)] } as RuntimeProjection;
+    const reopened = await mount(again, { sessions: [one] });
+    expect(reopened.container.querySelector(".sidebar-settled-count")).toBeNull();
+    expect(reopened.container.querySelector(".session-row.is-activity .session-title")?.textContent).toBe("Fix login");
+  });
+
+  it("keeps a merged chat in Settled after its worktree is removed", async () => {
+    updateAppSettings((current) => ({ ...current, sidebarView: "activity" }));
+    const removedChatId = "activity-removed-worktree";
+    const current = projection([
+      { worktreeId: checkoutId, projectId, path: "/work/repo", branch: "main", status: "ready", kind: "checkout" },
+    ]);
+    current.messages = [
+      { messageId: "m-live", threadId: "t-live", role: "user", text: "Live chat" },
+      { messageId: "m-removed", threadId: `t-${removedChatId}`, role: "user", text: "Shipped chat" },
+    ] as RuntimeProjection["messages"];
+    const chat = (sessionId: string, threadId: string, worktreeId: string): AgentSession => ({
+      ...agent(worktreeId),
+      sessionId,
+      mode: "chat",
+      status: "ready",
+      createdAt: "2026-01-01T09:00:00.000Z",
+      updatedAt: "2026-01-01T09:00:00.000Z",
+      thread: {
+        threadId,
+        worktreeId,
+        provider: "claude",
+        status: "idle",
+        capabilities: {},
+        sessionId,
+        createdAt: "2026-01-01T09:00:00.000Z",
+        updatedAt: "2026-01-01T09:00:00.000Z",
+      } as unknown as NonNullable<AgentSession["thread"]>,
+    });
+    recordShippedPullRequest(removedChatId, {
+      number: 205,
+      url: "https://github.com/acme/repo/pull/205",
+      state: "MERGED",
+      isDraft: false,
+    });
+    try {
+      // The chat's worktree (featureId) is gone from the projection, as after Remove worktree.
+      const { container } = await mount(current, {
+        sessions: [chat("live", "t-live", checkoutId), chat(removedChatId, `t-${removedChatId}`, featureId)],
+      });
+      expect(
+        [...container.querySelectorAll(".session-row.is-activity .session-title")].map((n) => n.textContent),
+      ).toEqual(["Live chat"]);
+      expect(container.querySelector(".sidebar-settled .sidebar-settled-count")?.textContent).toBe("1");
+    } finally {
+      resetShippedPullRequestsForTests();
+    }
   });
 
   it("folds quiet chats past the newest five into one row that opens", async () => {
@@ -565,10 +776,8 @@ describe("Sidebar projects", () => {
     expect(results.querySelector(".session-name")?.textContent).toBe("Login fix");
     expect(results.querySelector(".session-project")?.textContent).toBe("repo");
     expect(container.querySelector(".project-label")).toBeNull();
-    await act(async () => setChatArchived("b", true));
     await type("docs");
     expect(container.querySelector('[aria-label="Chats found"] .session-name')?.textContent).toBe("Docs");
-    await act(async () => setChatArchived("b", false));
     // The branch is looked up for every chat, and both chats sit on main.
     await type("main");
     expect(container.querySelector('[aria-label="Chats found"] .sidebar-heading')?.textContent).toBe("2 chats");
@@ -690,6 +899,16 @@ describe("Sidebar projects", () => {
     expect(onDeleteSession).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "session-1" }));
   });
 
+  it("keeps the account a chat runs under out of its name", async () => {
+    const session = { ...agent(featureId), thread: { accountId: "work" } } as unknown as AgentSession;
+    const { container } = await mount(
+      projection([{ worktreeId: featureId, projectId, path: "/work/repo-feat", branch: "feat", status: "ready" }]),
+      { sessions: [session], accounts: [{ id: "work", provider: "claude", label: "Work" } as unknown as Account] },
+    );
+    expect(container.querySelector(".session-name")).toBeNull();
+    expect(container.querySelector(".session-row")?.getAttribute("aria-label")).not.toMatch(/^Work, /u);
+  });
+
   it("shows an agent's name and renames it from the ... menu", async () => {
     const onRenameSession = vi.fn();
     const session: AgentSession = {
@@ -714,9 +933,77 @@ describe("Sidebar projects", () => {
     expect(onRenameSession).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "session-1" }));
   });
 
+  it("keeps an idle Droid parent working only while its native task runs", async () => {
+    const state = projection([
+      { worktreeId: checkoutId, projectId, path: "/work/repo", branch: "main", status: "ready", kind: "checkout" },
+    ]);
+    const thread = {
+      threadId: "thread-droid",
+      worktreeId: checkoutId,
+      provider: "droid",
+      status: "idle",
+    } as NonNullable<AgentSession["thread"]>;
+    const session: AgentSession = { ...agent(checkoutId), mode: "chat", status: "ready", thread };
+    const task = {
+      threadId: thread.threadId,
+      activityId: "t",
+      title: "Task: Read",
+      subAgent: "Read",
+      kind: "tool" as const,
+    };
+    for (const status of ["running", "completed"] as const) {
+      const get = vi
+        .spyOn(bridge.runtime, "getProjection")
+        .mockResolvedValue({ ...state, threads: [thread], activities: [{ ...task, status }] });
+      try {
+        const { container } = await mount(state, { sessions: [session] });
+        expect(container.querySelector(".session-status.is-working")?.textContent).toBe(
+          status === "running" ? "Working" : undefined,
+        );
+      } finally {
+        get.mockRestore();
+      }
+    }
+  });
+
+  it.each([
+    ["ready", "Limit reached"],
+    ["working", "Working · Needs attention"],
+  ] as const)("shows a blocked helper on its %s parent", async (status, label) => {
+    const lead: AgentSession = {
+      ...agent(featureId),
+      mode: "chat",
+      status,
+      thread: { threadId: "lead", worktreeId: featureId, name: "Lead" } as unknown as NonNullable<
+        AgentSession["thread"]
+      >,
+    };
+    const helper: AgentSession = {
+      ...agent(checkoutId),
+      mode: "chat",
+      sessionId: "helper",
+      status: "failed",
+      thread: {
+        threadId: "child",
+        worktreeId: checkoutId,
+        name: "Child",
+        startedBy: "lead",
+        usageLimit: {},
+      } as unknown as NonNullable<AgentSession["thread"]>,
+    };
+    const { container } = await mount(
+      projection([
+        { worktreeId: checkoutId, projectId, path: "/work/repo", branch: "main", status: "ready", kind: "checkout" },
+        { worktreeId: featureId, projectId, path: "/work/repo-feat", branch: "feat", status: "ready" },
+      ]),
+      { sessions: [helper, lead] },
+    );
+    expect(container.querySelector(".sidebar-project .session-row .session-status")?.textContent).toBe(label);
+  });
   it("lists a sub-agent under the agent that started it", async () => {
     const lead: AgentSession = {
       ...agent(featureId),
+      status: "ready",
       mode: "chat",
       thread: { threadId: "thread-lead", worktreeId: featureId, name: "Lead" } as unknown as NonNullable<
         AgentSession["thread"]
@@ -725,6 +1012,7 @@ describe("Sidebar projects", () => {
     const helper: AgentSession = {
       ...agent(checkoutId),
       sessionId: "session-2",
+      status: "working",
       createdAt: "2025-01-02T00:00:00.000Z",
       terminal: {
         terminalId: "terminal-helper",
@@ -747,6 +1035,8 @@ describe("Sidebar projects", () => {
     );
     expect(top.map((row) => row.querySelector(".session-name")?.textContent)).toEqual(["Lead"]);
     const nested = container.querySelector('[aria-label="Sub-agents of Lead"]');
+    expect(top[0]?.querySelector(".session-status")?.textContent).toBe("Working");
+    expect(nested?.querySelector(".session-status")?.textContent).toBe("Working");
     expect(nested?.querySelector(".session-name")?.textContent).toBe("Helper");
     expect(nested?.querySelector(".session-row")?.getAttribute("title")).toMatch(/Started by Lead$/u);
   });
@@ -1000,5 +1290,122 @@ describe("Sidebar buddy chats", () => {
     expect(isBuddySession(session({ unattended: true }), names)).toBe(true);
     expect(isBuddySession(session({ name: "Primary chat" }), names)).toBe(true);
     expect(isBuddySession(session({ name: "Fix login" }), names)).toBe(false);
+  });
+
+  it("lists a buddy's jobs and keeps only its own conversation out", () => {
+    const names = new Set(["Primary chat"]);
+    const chats = new Set(["t-chat"]);
+    expect(isBuddyConversation(session({ unattended: true, threadId: "t-job" as never }), chats, names)).toBe(false);
+    expect(isBuddyConversation(session({ unattended: true, threadId: "t-chat" as never }), chats, names)).toBe(true);
+    expect(isBuddyConversation(session({ name: "Primary chat", threadId: "t-old" as never }), chats, names)).toBe(true);
+  });
+});
+
+describe("Sidebar unsent drafts", () => {
+  const checkout: RuntimeProjection["worktrees"][number] = {
+    worktreeId: checkoutId,
+    projectId,
+    path: "/work/repo",
+    branch: "main",
+    status: "ready",
+    kind: "checkout",
+  };
+  const draft: AgentSession = {
+    sessionId: "draft-1",
+    worktreeId: checkoutId,
+    provider: "claude",
+    status: "ready",
+    mode: "chat",
+    pending: {
+      sessionId: "draft-1",
+      worktreeId: checkoutId,
+      provider: "claude",
+      mode: "chat",
+      draft: true,
+      createdAt: "2025-01-01T00:00:00.000Z",
+    },
+    createdAt: "2025-01-01T00:00:00.000Z",
+  };
+  const chat: AgentSession = { ...agent(checkoutId), sessionId: "chat-1", mode: "chat", status: "ready" };
+
+  beforeEach(() => resetDraftsForTests());
+
+  it("lists a new chat with typed text at the top of its project, and opens it on a click", async () => {
+    writeDraft("draft-1", "  \n  Fix the   login redirect\nand the tests");
+    const onSelectSession = vi.fn();
+    const { container } = await mount(projection([checkout]), {
+      sessions: [chat],
+      draftSessions: [draft],
+      onSelectSession,
+    });
+    const list = container.querySelector(".sidebar-project .session-list");
+    const card = list?.querySelector<HTMLButtonElement>(".draft-card");
+    // The draft sits first, above the chats it will join, and reads as one line of what was typed.
+    expect(list?.firstElementChild?.classList.contains("draft-entry")).toBe(true);
+    expect(card?.querySelector(".draft-card-label")?.textContent).toBe("Draft");
+    expect(card?.querySelector(".draft-card-text")?.textContent).toBe("Fix the login redirect");
+    expect(card?.getAttribute("aria-label")).toBe("Unsent draft to claude: Fix the login redirect");
+    await act(async () => card?.click());
+    expect(onSelectSession).toHaveBeenCalledWith(draft);
+  });
+
+  it("follows the text as it changes, hides an empty or blank draft, and discards from the menu", async () => {
+    writeDraft("draft-1", "   ");
+    const { container } = await mount(projection([checkout]), { draftSessions: [draft] });
+    expect(container.querySelector(".draft-card")).toBeNull();
+    await act(async () => writeDraft("draft-1", "Half a thought"));
+    expect(container.querySelector(".draft-card-text")?.textContent).toBe("Half a thought");
+    await act(async () => writeDraft("draft-1", "Half a thought, finished"));
+    expect(container.querySelector(".draft-card-text")?.textContent).toBe("Half a thought, finished");
+    expect(await openMenu(container, "Draft actions")).toEqual(["Discard draft"]);
+    const discard = document.querySelector<HTMLElement>('[role="menu"] [role="menuitem"]');
+    await act(async () => discard?.click());
+    expect(container.querySelector(".draft-card")).toBeNull();
+    expect(readDraft("draft-1")).toBe("");
+  });
+
+  it("names the project on a draft in the activity list, above every chat", async () => {
+    updateAppSettings((current) => ({ ...current, sidebarView: "activity" }));
+    writeDraft("draft-1", "Plan the release");
+    const { container } = await mount(projection([checkout]), {
+      sessions: [chat],
+      draftSessions: [draft],
+    });
+    const first = container.querySelector(".sidebar-scroll .session-list");
+    expect(first?.classList.contains("draft-list")).toBe(true);
+    const card = first?.querySelector(".draft-card");
+    expect(card?.querySelector(".draft-card-meta")?.textContent).toBe("claude · repo");
+  });
+
+  it("marks nothing as a draft in the open chat, only once the person switches away", async () => {
+    writeDraft("draft-1", "Plan the release");
+    writeDraft("chat-1", "Also check the logs");
+    const open = await mount(projection([checkout]), {
+      sessions: [chat],
+      draftSessions: [draft],
+      activeSessionId: "draft-1",
+    });
+    expect(open.container.querySelector(".draft-card")).toBeNull();
+    expect(open.container.querySelector(".session-draft-tag")?.textContent).toBe("Draft");
+    const typing = await mount(projection([checkout]), {
+      sessions: [chat],
+      draftSessions: [draft],
+      activeSessionId: "chat-1",
+    });
+    expect(typing.container.querySelector(".draft-card")).not.toBeNull();
+    expect(typing.container.querySelector(".session-draft-tag")).toBeNull();
+  });
+
+  it("tags a sent chat whose message box or side question holds unsent text", async () => {
+    const { container } = await mount(projection([checkout]), { sessions: [chat] });
+    const tag = () => container.querySelector(".session-row .session-draft-tag");
+    expect(tag()).toBeNull();
+    await act(async () => writeDraft("chat-1", "Also check the logs"));
+    expect(tag()?.textContent).toBe("Draft");
+    expect(container.querySelector(".session-row")?.getAttribute("aria-label")).toContain(", unsent draft");
+    await act(async () => writeDraft("chat-1", ""));
+    expect(tag()).toBeNull();
+    await act(async () => writeDraft(sideDraftKey("chat-1"), "What does this flag do?"));
+    expect(tag()?.textContent).toBe("Draft");
   });
 });

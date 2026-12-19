@@ -10,7 +10,7 @@ import { RuntimeProvider } from "../runtime/RuntimeProvider.js";
 import { updateAppSettings } from "../settings/appSettings.js";
 import { ChatView } from "./ChatView.js";
 import { addCodeReference } from "./codeReferences.js";
-import { readDraft } from "./drafts.js";
+import { readDraft, writeDraft } from "./drafts.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -175,7 +175,7 @@ describe("ChatView", () => {
     expect(onSwitchAgent).toHaveBeenCalledWith("claude-code", "opus", undefined);
   });
 
-  it("offers other agents in a started chat once the agent is idle, but not while it works", async () => {
+  it("offers other agents in a started chat once the agent is idle, and shows them held while it works", async () => {
     const providers = [
       { provider: "droid", displayName: "Droid", status: "found", path: "droid" },
       {
@@ -218,18 +218,35 @@ describe("ChatView", () => {
         .find((option) => option.dataset.label === "Opus")
         ?.click(),
     );
+    expect(onSwitchAgent).not.toHaveBeenCalled();
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("credits");
+    await act(async () => button(document.body, "Switch agent")?.click());
     expect(onSwitchAgent).toHaveBeenCalledWith("claude-code", "opus", undefined);
 
+    const switchWhileBusy = vi.fn(async () => undefined);
     const busy = await render(
       projectionWith({ threads: [{ ...thread, status: "working" }], providers, messages }),
       vi.fn(),
       () => undefined,
       false,
       {},
-      vi.fn(async () => undefined),
+      switchWhileBusy,
     );
     await act(async () => busy.container.querySelector<HTMLButtonElement>(".composer-model")?.click());
-    expect(document.querySelector('[aria-label="Agent"]')).toBeNull();
+    // While it works the other agents still show, to browse, but picking one waits for the reply to end.
+    expect(agentNames()).toEqual(["Droid", "Claude Code"]);
+    await act(async () =>
+      [...document.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+        .find((option) => option.dataset.agent === "claude-code:")
+        ?.focus(),
+    );
+    const opus = [...document.querySelectorAll<HTMLButtonElement>('[role="option"]')].find(
+      (option) => option.dataset.label === "Opus",
+    );
+    expect(opus?.getAttribute("aria-disabled")).toBe("true");
+    expect(opus?.dataset.tooltip).toBe("Switch agents once this reply finishes");
+    await act(async () => opus?.click());
+    expect(switchWhileBusy).not.toHaveBeenCalled();
   });
 
   it("tells the person to sign in when the chat's agent is signed out", async () => {
@@ -677,7 +694,17 @@ describe("ChatView", () => {
     } as ThreadProjection;
     const { container, dispatched } = await render(
       projectionWith({
-        threads: [takeover, { ...thread, status: "stopped", activeTurnId: undefined }],
+        threads: [
+          takeover,
+          { ...thread, status: "stopped", activeTurnId: undefined },
+          {
+            ...thread,
+            threadId: "00000000-0000-4000-8000-000000000403",
+            name: "Check cache",
+            startedBy: threadId,
+            status: "working",
+          } as ThreadProjection,
+        ],
         providers: [
           { provider: "droid", displayName: "Droid", status: "found", path: "droid" },
           {
@@ -715,6 +742,62 @@ describe("ChatView", () => {
     expect(sent.context).toContain("You are taking over this chat from Droid");
     expect(sent.context).toContain("## User\n\nWhy is the home page stale?");
     expect(sent.context).toContain("## Droid\n\nIts cached copy is a day old.");
+    expect(sent.context).toContain("Do not recreate them");
+    expect(sent.context).toContain("Check cache (00000000-0000-4000-8000-000000000403): working");
+  });
+
+  it("hands the new agent a brief with the commit git reports, and its claims kept apart from what ZLI saw", async () => {
+    const takeover = {
+      ...thread,
+      threadId: "00000000-0000-4000-8000-000000000402",
+      provider: "claude-code",
+      status: "idle",
+      activeTurnId: undefined,
+      continues: threadId,
+    } as ThreadProjection;
+    const { container, dispatched } = await render(
+      projectionWith({
+        threads: [takeover, { ...thread, status: "stopped", activeTurnId: undefined }],
+        providers: [
+          { provider: "droid", displayName: "Droid", status: "found", path: "droid" },
+          { provider: "claude-code", displayName: "Claude Code", status: "found", path: "claude" },
+        ],
+        messages: [
+          { messageId: "m1", threadId, role: "user", text: "Make the cache refresh hourly" },
+          { messageId: "m2", threadId, turnId: "t1", role: "assistant", text: "Done, and the tests pass." },
+        ] as RuntimeProjection["messages"],
+        activities: [
+          {
+            activityId: "a1",
+            threadId,
+            turnId: "t1",
+            kind: "command",
+            title: "pnpm test",
+            command: "pnpm test",
+            status: "failed",
+            detail: "1 failed",
+          },
+        ] as RuntimeProjection["activities"],
+      }),
+      vi.fn(),
+      (command) => (command.type === "project.branch" ? { git: true, branch: "main", commit: "f00ba47" } : undefined),
+    );
+    const textarea = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Claude Code"]');
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+      setter?.call(textarea, "Carry on");
+      textarea?.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => button(container, "Send")?.click());
+    expect(dispatched.find((entry) => entry.command.type === "project.branch")?.command).toMatchObject({
+      projectId,
+      worktreeId,
+    });
+    const context = String(dispatched.at(-1)?.command.context);
+    expect(context).toContain("Branch: main, commit f00ba47.");
+    expect(context).toContain("- `pnpm test` failed: 1 failed");
+    expect(context).toMatch(/### Claimed by the earlier agent[\s\S]*> Done, and the tests pass\./u);
+    expect(context).toContain("Original request:\n> Make the cache refresh hourly");
   });
 
   it("attaches files, a window, or an issue from the + menu", async () => {
@@ -1157,6 +1240,120 @@ describe("ChatView", () => {
     expect(sent).not.toHaveProperty("steer");
   });
 
+  it("keeps an interrupted turn's steps above a steered message and leaves the final reply visible", async () => {
+    const id = thread.threadId;
+    const messages = [
+      {
+        messageId: "m1",
+        threadId: id,
+        role: "user" as const,
+        text: "yes please apply and test it to ensure all good",
+        createdAt: "2026-01-01T12:00:00.000Z",
+      },
+      {
+        messageId: "m2",
+        threadId: id,
+        role: "user" as const,
+        text: "is it done ?",
+        steered: true as const,
+        createdAt: "2026-01-01T12:02:00.000Z",
+      },
+    ];
+    const firstActivity = {
+      activityId: "a1",
+      threadId: id,
+      turnId: "turn-1",
+      kind: "file-edit" as const,
+      title: "Edit TrayController.ts",
+      files: ["apps/desktop/src/tray/TrayController.ts"],
+      status: "completed" as const,
+      startedAt: "2026-01-01T12:00:10.000Z",
+      completedAt: "2026-01-01T12:01:55.000Z",
+    };
+    const secondActivity = {
+      activityId: "a2",
+      threadId: id,
+      turnId: "turn-2",
+      kind: "command" as const,
+      title: "pnpm test",
+      command: "pnpm test",
+      status: "running" as const,
+      startedAt: "2026-01-01T12:02:05.000Z",
+    };
+    const firstTurn = {
+      threadId: id,
+      turnId: "turn-1",
+      startedAt: "2026-01-01T12:00:01.000Z",
+      completedAt: "2026-01-01T12:01:58.000Z",
+      status: "completed" as const,
+    };
+    const secondTurn = {
+      threadId: id,
+      turnId: "turn-2",
+      startedAt: "2026-01-01T12:02:01.000Z",
+    };
+    const during = await render(
+      projectionWith({
+        threads: [{ ...thread, status: "working" }],
+        messages,
+        activities: [firstActivity, secondActivity],
+        turns: [firstTurn, secondTurn],
+      }),
+    );
+    const duringOrder = [...during.container.querySelectorAll(".chat-message-user, .turn-fold, .chat-work")].map(
+      (node) =>
+        node.classList.contains("chat-message-user")
+          ? `user:${node.textContent?.trim()}`
+          : node.classList.contains("turn-fold")
+            ? `fold:${node.querySelector(".turn-fold-summary")?.textContent?.trim()}`
+            : `work:${node.querySelector(".run-card-task")?.textContent?.trim()}`,
+    );
+    expect(duringOrder).toEqual([
+      "user:yes please apply and test it to ensure all good",
+      "fold:Edited TrayController.ts",
+      "user:Steered mid-turnis it done ?",
+      "work:Ran 1 command",
+    ]);
+
+    const done = await render(
+      projectionWith({
+        threads: [{ ...thread, status: "idle" }],
+        messages: [
+          ...messages,
+          {
+            messageId: "m3",
+            threadId: id,
+            turnId: "turn-2",
+            role: "assistant" as const,
+            text: "Yes, tests pass and everything is verified.",
+            createdAt: "2026-01-01T12:03:00.000Z",
+          },
+        ],
+        activities: [
+          firstActivity,
+          { ...secondActivity, status: "completed" as const, completedAt: "2026-01-01T12:02:55.000Z" },
+        ],
+        turns: [firstTurn, { ...secondTurn, completedAt: "2026-01-01T12:03:00.000Z", status: "completed" as const }],
+      }),
+    );
+    const doneOrder = [
+      ...done.container.querySelectorAll(".chat-message-user, .turn-fold, .chat-message-assistant"),
+    ].map((node) =>
+      node.classList.contains("chat-message-user")
+        ? `user:${node.textContent?.trim()}`
+        : node.classList.contains("turn-fold")
+          ? `fold:${node.querySelector(".turn-fold-time")?.textContent?.trim()}:${node.querySelector(".turn-fold-summary")?.textContent?.trim()}`
+          : `assistant:${node.textContent?.trim()}`,
+    );
+    expect(doneOrder).toEqual([
+      "user:yes please apply and test it to ensure all good",
+      "fold:Worked for 1m 57s:Edited TrayController.ts",
+      "user:Steered mid-turnis it done ?",
+      "fold:Worked for 59s:Ran 1 command",
+      "assistant:Yes, tests pass and everything is verified.",
+    ]);
+  });
+
   it("shows a message sent while the agent starts in the conversation, not in a queue", async () => {
     const { container } = await render(
       projectionWith({
@@ -1410,6 +1607,16 @@ describe("ChatView focus", () => {
     const { container } = await render(projectionWith(), vi.fn(), () => undefined, true);
     await nextFrame();
     expect(document.activeElement).toBe(container.querySelector('textarea[aria-label="Message Droid"]'));
+  });
+
+  it("puts the cursor after unsent text when the chat opens again", async () => {
+    writeDraft(threadId, "hello");
+    onTestFinished(() => writeDraft(threadId, ""));
+    const { container } = await render(projectionWith(), vi.fn(), () => undefined, true);
+    await nextFrame();
+    const box = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Droid"]');
+    expect(box?.value).toBe("hello");
+    expect([box?.selectionStart, box?.selectionEnd]).toEqual([5, 5]);
   });
 
   it("leaves the cursor in another field of the tile that the click focused", async () => {
@@ -1771,6 +1978,22 @@ describe("ChatView compacting", () => {
     expect(container.textContent).not.toContain("Nothing to compact.");
   });
 
+  it("warns as the context runs low and offers to compact before the agent does it by itself", async () => {
+    const lowContext = [
+      { ...fullContext[0], usage: { contextTokens: 164_000, contextWindow: 200_000 } },
+    ] as NonNullable<RuntimeProjection["usage"]>;
+    const { container, dispatched } = await render(
+      projectionWith({ threads: [native], providers, messages: said, usage: lowContext }),
+    );
+    const note = container.querySelector(".chat-note.is-limit");
+    expect(note?.textContent).toContain("Context is 82% full. It compacts by itself at 85% after a turn ends.");
+    expect(dispatched.filter((entry) => entry.command.type === "thread.queue")).toEqual([]);
+    await act(async () => button(container, "Compact now")?.click());
+    expect(
+      dispatched.filter((entry) => entry.command.type === "thread.queue").map((entry) => entry.command.text),
+    ).toEqual(["/compact"]);
+  });
+
   it("does not compact while a turn runs", async () => {
     const { dispatched } = await render(
       projectionWith({ threads: [{ ...native, status: "working" }], providers, messages: said, usage: fullContext }),
@@ -1804,11 +2027,29 @@ describe("ChatView compacting", () => {
         ] as RuntimeProjection["usage"],
       }),
     );
-    expect(container.querySelector(".chat-compaction")?.textContent).toBe("Compacted · saved ~160k tokens");
+    expect(container.querySelector(".chat-switch-text")?.textContent).toBe("Compacted · saved ~160k tokens");
     expect([...container.querySelectorAll(".chat-message-user")].map((row) => row.textContent)).not.toEqual(
       expect.arrayContaining([expect.stringContaining("/compact")]),
     );
     expect(dispatched.filter((entry) => entry.command.type === "thread.queue")).toEqual([]);
+    // What ZLI kept from before the compaction opens under the divider, and the earlier messages stay.
+    await act(async () => button(container, "Show what was kept")?.click());
+    expect(container.querySelector(".chat-compaction-kept")?.textContent).toContain("Fix the login");
+    expect(container.textContent).toContain("Fixed.");
+
+    // The agent compacted its own session, so its next message brings what ZLI kept along.
+    const textarea = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Claude Code"]');
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+      setter?.call(textarea, "Now the signup page");
+      textarea?.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => button(container, "Send")?.click());
+    const sent = dispatched.at(-1)?.command;
+    expect(sent).toMatchObject({ type: "thread.queue", threadId, text: "Now the signup page" });
+    expect(String(sent?.context)).toMatch(
+      /^<kept-by-zli>[\s\S]*### First request\n\n> Fix the login[\s\S]*<\/kept-by-zli>$/u,
+    );
   });
 
   it("asks an agent without a compact command for a summary, then moves the chat to a fresh session", async () => {
@@ -1878,7 +2119,30 @@ describe("ChatView compacting", () => {
     const sent = dispatched.at(-1)?.command;
     expect(sent).toMatchObject({ type: "thread.queue", threadId: fresh.threadId, text: "Now the signup page" });
     expect(String(sent?.context)).toContain("<summary>\nLogin fixed in auth.ts.\n</summary>");
-    expect(String(sent?.context)).not.toContain("Fix the login");
+    // Not the old transcript: only the summary, and the person's own words ZLI kept beside it.
+    expect(String(sent?.context)).not.toContain("Fixed.");
+    expect(String(sent?.context)).toMatch(/<\/summary>\n\n<kept-by-zli>[\s\S]*> Fix the login[\s\S]*<\/kept-by-zli>/u);
+  });
+
+  it("jumps between rail prompts outside the currently drawn rows", async () => {
+    const messages = Array.from({ length: 500 }, (_, index) => ({
+      messageId: `m${index}`,
+      threadId,
+      role: index % 2 === 0 ? "user" : "assistant",
+      text: `message ${index}`,
+    })) as RuntimeProjection["messages"];
+    const { container } = await render(projectionWith({ threads: [{ ...thread, status: "idle" }], messages }));
+    const log = container.querySelector<HTMLElement>(".chat-log");
+    if (!log) throw new Error("Chat log did not mount.");
+    const scroll = vi.fn();
+    log.scrollTo = scroll;
+    for (const id of ["m0", "m250", "m498"]) {
+      expect(log.querySelector(`[data-turn="${id}"]`)).toBeNull();
+      await act(async () => container.querySelector<HTMLButtonElement>(`[data-turn-id="${id}"]`)?.click());
+      expect(log.querySelector(`[data-turn="${id}"]`)).not.toBeNull();
+      expect(log.querySelectorAll(".chat-message").length).toBeLessThanOrEqual(240);
+    }
+    expect(scroll).toHaveBeenCalledTimes(3);
   });
 
   it("draws a long chat's newest messages first and older ones on request", async () => {
@@ -1909,6 +2173,42 @@ describe("ChatView compacting", () => {
       [...container.querySelectorAll("button")].some((entry) => entry.textContent === "Show earlier messages"),
     ).toBe(false);
   });
+  it("reads a chat's stored older messages once every held one is drawn, and says when the oldest are gone", async () => {
+    const messages = Array.from({ length: 1_000 }, (_, index) => ({
+      messageId: `m${index}`,
+      threadId,
+      role: index % 2 === 0 ? "user" : "assistant",
+      text: `message ${index}`,
+    })) as RuntimeProjection["messages"];
+    const stored = [
+      { messageId: "old-0", threadId, role: "user", text: "the very first question" },
+      { messageId: "old-1", threadId, role: "assistant", text: "the very first answer" },
+    ];
+    const { container, dispatched } = await render(
+      projectionWith({ threads: [{ ...thread, status: "idle" }], messages }),
+      vi.fn(),
+      (command) => (command.type === "thread.history" ? { messages: stored, more: false, lost: true } : undefined),
+    );
+    const showEarlier = () =>
+      [...container.querySelectorAll("button")].find((entry) => entry.textContent === "Show earlier messages");
+    const drawnText = () =>
+      [...container.querySelectorAll(".chat-message")].map((entry) => entry.textContent).join(" ");
+    for (let step = 0; step < 30 && !drawnText().includes("the very first answer"); step += 1)
+      await act(async () => showEarlier()?.click());
+    const asked = dispatched.filter((request) => request.command.type === "thread.history");
+    expect(asked).toHaveLength(1);
+    expect(asked[0]?.command).toMatchObject({ threadIds: [threadId], before: "m0", limit: 200 });
+    expect(drawnText()).toContain("the very first question");
+    expect(container.textContent).toContain("Messages before this are no longer stored.");
+    expect(showEarlier()).toBeUndefined();
+    // Reading this far up drew at most a few hundred rows; the newest wait below until scrolled back to.
+    expect(container.querySelectorAll(".chat-message").length).toBeLessThanOrEqual(240);
+    const later = () =>
+      [...container.querySelectorAll("button")].find((entry) => entry.textContent === "Show later messages");
+    expect(later()).toBeDefined();
+    for (let step = 0; step < 30 && later(); step += 1) await act(async () => later()?.click());
+    expect(drawnText()).toContain("message 999");
+  }, 60_000);
 });
 
 describe("ChatView with agents switched off in Settings", () => {

@@ -9,7 +9,7 @@ import { isHttpSpec, isPlainObject, type McpServerSpec, writeFileAtomic } from "
 export type SettingsFileProvider = Extract<ListedProviderKind, "cursor-agent" | "droid" | "kimi" | "gemini" | "qwen">;
 
 /** Agents that read MCP servers from a project file ZLI can write in the worktree. */
-export type ProjectFileProvider = SettingsFileProvider | "grok" | "devin";
+export type ProjectFileProvider = SettingsFileProvider | "grok" | "devin" | "antigravity";
 
 /**
  * The project-level MCP file each of these CLIs reads from the folder it starts in, relative to that folder:
@@ -21,6 +21,7 @@ export type ProjectFileProvider = SettingsFileProvider | "grok" | "devin";
  * - Grok Build: user guide 07-mcp-servers.md, shipped in ~/.grok/docs. Grok starts the servers in this
  *   file only in a trusted folder; see agentFolderTrust.
  * - Devin: `devin mcp add -s project` writes .devin/mcp_config.json (docs.devin.ai/cli/reference/commands).
+ * - Antigravity: workspace servers in .agents/mcp_config.json (antigravity.google/docs/cli/gcli-migration/).
  */
 export const PROJECT_MCP_FILES: Readonly<Record<ProjectFileProvider, string>> = {
   "cursor-agent": ".cursor/mcp.json",
@@ -30,6 +31,7 @@ export const PROJECT_MCP_FILES: Readonly<Record<ProjectFileProvider, string>> = 
   qwen: ".qwen/settings.json",
   grok: ".grok/config.toml",
   devin: ".devin/mcp_config.json",
+  antigravity: ".agents/mcp_config.json",
 };
 
 export function projectMcpFile(provider: ListedProviderKind): string | undefined {
@@ -39,7 +41,12 @@ export function projectMcpFile(provider: ListedProviderKind): string | undefined
 /** A whole project MCP file holding `specs`, in the provider's format. */
 export function projectMcpFileContents(provider: ProjectFileProvider, specs: readonly McpServerSpec[]): string {
   if (provider === "grok") return grokConfigToml(specs);
-  const entry = provider === "devin" ? devinMcpEntry : (spec: McpServerSpec) => mcpSettingsEntry(provider, spec);
+  const entry =
+    provider === "devin"
+      ? devinMcpEntry
+      : provider === "antigravity"
+        ? antigravityMcpEntry
+        : (spec: McpServerSpec) => mcpSettingsEntry(provider, spec);
   const mcpServers = Object.fromEntries(specs.map((spec) => [spec.name, entry(spec)]));
   return `${JSON.stringify({ mcpServers }, null, 2)}\n`;
 }
@@ -129,6 +136,15 @@ function devinMcpEntry(spec: McpServerSpec): Record<string, unknown> {
     return { url: spec.url, transport: "http", ...headers };
   }
   return { command: spec.command, args: [...spec.args], env: { ...spec.env }, transport: "stdio" };
+}
+
+/** One server as `agy mcp add` writes it: a URL server's address goes in serverUrl. */
+function antigravityMcpEntry(spec: McpServerSpec): Record<string, unknown> {
+  if (isHttpSpec(spec)) {
+    const headers = Object.keys(spec.headers).length > 0 ? { headers: { ...spec.headers } } : {};
+    return { serverUrl: spec.url, ...headers };
+  }
+  return { command: spec.command, args: [...spec.args], env: { ...spec.env } };
 }
 
 /**

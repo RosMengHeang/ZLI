@@ -68,7 +68,7 @@ export function RoomLive({ person, onOpen }: { person: RoomPerson; onOpen?: (() 
       <span className="room-live-copy">
         <span className="room-live-who">
           {person.name}
-          <span className="room-live-role">{person.role === "helper" ? "helper" : person.agent}</span>
+          <span className="room-live-role">{person.role === "helper" ? "sub-agent" : person.agent}</span>
         </span>
         <span className={`room-live-step${person.step ? "" : " shimmer-text"}`}>{liveText(person)}</span>
       </span>
@@ -83,8 +83,10 @@ export function RoomLive({ person, onOpen }: { person: RoomPerson; onOpen?: (() 
 }
 
 /**
- * Who is in the chat, above the message box: the chat's agent, the agents brought in, and helpers. Each one's
- * avatar shows what it is doing; a click offers to call it, open its own chat, or let it go.
+ * Who is in the chat, under the message box. The agents the person brought in share one button, and the
+ * sub-agents this chat's agent started share another, marked as such: they report to that agent, not to the
+ * person, so they never read as guests. Each button opens one menu with each member's actions under its name.
+ * A row of chips would crowd out the folder and branch beside it.
  */
 export function RoomBar({
   people,
@@ -99,48 +101,27 @@ export function RoomBar({
   bringing?: string | undefined;
   personItems(person: RoomPerson): MenuItem[];
 }) {
-  const others = people.filter((person) => person.role !== "host");
+  const host = people.find((person) => person.role === "host");
+  const guests = people.filter((person) => person.role === "guest");
+  const helpers = people.filter((person) => person.role === "helper");
   // Alone, the chat's agent needs no bar: Bring in sits in the message box's + menu.
-  if (others.length === 0 && !bringing) return null;
+  if (guests.length === 0 && helpers.length === 0 && !bringing) return null;
   return (
     <section className="room-bar" aria-label="Who is in this chat">
-      {others.length > 0 ? (
-        <ul className="room-people">
-          {people.map((person) => (
-            <li key={person.id} className={`room-person is-${person.role}`}>
-              {person.role === "host" ? (
-                <span className="room-person-chip" title={`${person.name}, this chat's agent`}>
-                  <PersonAvatar person={person} size={16} />
-                  <span className="room-person-name">{person.name}</span>
-                </span>
-              ) : (
-                <MenuButton
-                  className="room-person-chip"
-                  label={`${person.name}, ${person.role === "helper" ? "helper" : person.agent}`}
-                  tooltip={person.role === "helper" ? `${person.name}, started by an agent here` : person.agent}
-                  icon="chevronDown"
-                  size="xs"
-                  items={() => personItems(person)}
-                >
-                  <PersonAvatar person={person} size={16} />
-                  <span className="room-person-name">{person.name}</span>
-                  {person.mode ? (
-                    <span className={`room-person-mode is-${person.mode}`} title={guestModeHint[person.mode]}>
-                      {guestModeLabel[person.mode]}
-                    </span>
-                  ) : null}
-                </MenuButton>
-              )}
-            </li>
-          ))}
-        </ul>
+      {guests.length > 0 ? (
+        <MembersButton
+          members={guests}
+          host={host}
+          label={`Agents in this chat: ${names(guests)}`}
+          personItems={personItems}
+        />
       ) : null}
       {bringing ? (
         <span className="room-bar-joining shimmer-text" role="status">
           {bringing} is joining
         </span>
       ) : null}
-      {onBringIn && others.length > 0 ? (
+      {onBringIn && guests.length > 0 ? (
         <Button
           className="room-bring"
           variant="ghost"
@@ -151,9 +132,89 @@ export function RoomBar({
           tooltip="Add a buddy or an agent to this chat"
           onClick={(event) => onBringIn(event.currentTarget)}
         >
-          Bring in
+          <span className="room-bring-label">Bring in</span>
         </Button>
+      ) : null}
+      {helpers.length > 0 ? (
+        <MembersButton
+          members={helpers}
+          host={host}
+          label={`Sub-agents: ${names(helpers)}`}
+          personItems={personItems}
+        />
       ) : null}
     </section>
   );
+}
+
+const names = (members: readonly RoomPerson[]) => members.map((person) => person.name).join(", ");
+
+/** One button for a group of members: their faces, then the name and its tag, or how many there are. */
+function MembersButton({
+  members,
+  host,
+  label,
+  personItems,
+}: {
+  members: readonly RoomPerson[];
+  host: RoomPerson | undefined;
+  label: string;
+  personItems(person: RoomPerson): MenuItem[];
+}) {
+  const helpers = members[0]?.role === "helper";
+  const single = members.length === 1 ? members[0] : undefined;
+  const tooltip = single
+    ? `${[single.name, personRole(single, host)].filter(Boolean).join(", ")}. ${single.mode ? guestModeHint[single.mode] : single.agent}`
+    : helpers
+      ? `${names(members)}. Sub-agents ${host?.name ?? "this chat's agent"} started. They report to it, not to you`
+      : `${names(members)}. Message, open, stop, or remove them`;
+  return (
+    <MenuButton
+      className={`room-members${helpers ? " is-helpers" : ""}`}
+      label={label}
+      tooltip={tooltip}
+      icon="chevronDown"
+      size="xs"
+      items={() =>
+        members.flatMap((person): MenuItem[] => [
+          { heading: [person.name, personRole(person, host), person.agent].filter(Boolean).join(" · ") },
+          ...personItems(person),
+        ])
+      }
+    >
+      <span className="room-faces" aria-hidden="true">
+        {members.slice(0, 3).map((person) => (
+          <span key={person.id} className="room-face">
+            <PersonAvatar person={person} size={16} />
+          </span>
+        ))}
+      </span>
+      {single ? (
+        <>
+          <span className="room-person-name">{single.name}</span>
+          {single.mode ? (
+            <span className={`room-person-mode is-${single.mode}`}>{guestModeLabel[single.mode]}</span>
+          ) : helpers ? (
+            <span className="room-person-mode is-helper">Sub-agent</span>
+          ) : null}
+        </>
+      ) : (
+        <>
+          <span className="room-members-count">
+            {members.length}
+            {helpers ? <span className="room-members-noun"> sub-agents</span> : null}
+          </span>
+          <span className="sr-only">{names(members)}</span>
+        </>
+      )}
+    </MenuButton>
+  );
+}
+
+/** How a member takes part, in words: the mode it was brought in with, or which agent here started it. */
+function personRole(person: RoomPerson, host: RoomPerson | undefined): string {
+  if (person.role === "helper") return host ? `sub-agent of ${host.name}` : "sub-agent";
+  if (person.mode === "work") return "Work on a copy";
+  if (person.mode === "ask") return "Ask, read only";
+  return "";
 }

@@ -4,6 +4,8 @@ node_modules/
 **/coverage/
 **/*.tsbuildinfo
 apps/desktop/renderer/
+# node-pty add-ons for remote hosts, compiled by CI with scripts/host/build-pty.sh.
+apps/desktop/host-native/
 release/
 release-e2e/
 test-results/

@@ -4,6 +4,7 @@ import {
   type GitLocalBranch,
   GitPullResult,
   type GitUpstream,
+  PullRequestBranchResult,
   type PullRequestCheck,
   PullRequestCheckLogResult,
   type PullRequestCheckState,
@@ -11,6 +12,8 @@ import {
   PullRequestCommentsResult,
   PullRequestCreateResult,
   PullRequestInfo,
+  PullRequestListResult,
+  type PullRequestListState,
   PullRequestLookupResult,
   type PullRequestMergeMethod,
   PullRequestMergeResult,
@@ -29,7 +32,13 @@ import {
 } from "@zli-v2/contracts";
 import { spawnCli } from "@zli-v2/shared";
 
-import { type ForgeDriver, ForgeError, GITHUB_CAPABILITIES } from "../forges/ForgeDriver.js";
+import {
+  type ForgeDriver,
+  ForgeError,
+  GITHUB_CAPABILITIES,
+  LIST_LIMIT,
+  LIST_OUTPUT_BYTES,
+} from "../forges/ForgeDriver.js";
 import { GiteaDriver } from "../forges/GiteaDriver.js";
 import { GitLabDriver } from "../forges/GitLabDriver.js";
 import { CLI_HOSTS, type KnownHosts, readProjectRemotes } from "../forges/remotes.js";
@@ -67,7 +76,10 @@ const MAX_LOG_CHARS = 30_000;
 const MAX_BODY_SUBJECTS = 50;
 const GH_READY_MS = 5 * 60_000;
 const PR_FIELDS =
-  "url,state,isDraft,number,title,body,author,updatedAt,baseRefName,headRefName,additions,deletions,changedFiles,statusCheckRollup,reviewDecision,autoMergeRequest";
+  "url,state,isDraft,number,title,body,author,createdAt,updatedAt,closedAt,baseRefName,headRefName,additions,deletions,changedFiles,statusCheckRollup,reviewDecision,autoMergeRequest";
+// A list skips auto-merge, which only the open pull request on screen needs, and says which ones come from forks.
+const PR_LIST_FIELDS =
+  "url,state,isDraft,number,title,body,author,createdAt,updatedAt,closedAt,baseRefName,headRefName,isCrossRepository,additions,deletions,changedFiles,statusCheckRollup,reviewDecision";
 const MAX_THREADS = 100;
 const MAX_THREAD_COMMENTS = 50;
 const MAX_REVIEWS = 30;
@@ -407,7 +419,7 @@ export class PullRequestService {
       await this.drive(() => driver.merge(cwd, open.number, request.method));
       const branchDeleted = request.deleteBranch ? await this.deleteRemoteBranch(cwd, branch) : false;
       const after = await this.drive(() => driver.view(cwd, branch));
-      const pullRequest = after ?? { ...open, state: "MERGED" as const };
+      const pullRequest = after ?? { ...open, state: "MERGED" as const, closedAt: new Date().toISOString() };
       return PullRequestMergeResult.parse({ pullRequest, branchDeleted });
     }
     const { branch, open } = await this.openPullRequest(cwd, { ready: true });
@@ -416,7 +428,11 @@ export class PullRequestService {
     });
     if (merged.code !== 0) throw new PullRequestError(mergeFailure(open.number, merged));
     const branchDeleted = request.deleteBranch ? await this.deleteRemoteBranch(cwd, branch) : false;
-    const pullRequest = (await this.view(cwd, String(open.number))) ?? { ...open, state: "MERGED" as const };
+    const pullRequest = (await this.view(cwd, String(open.number))) ?? {
+      ...open,
+      state: "MERGED" as const,
+      closedAt: new Date().toISOString(),
+    };
     return PullRequestMergeResult.parse({ pullRequest, branchDeleted });
   }
 
@@ -791,6 +807,115 @@ export class PullRequestService {
     return parseUpstream(name, track);
   }
 
+  /**
+   * The repository's pull requests in `state`, newest first, from whichever forge origin is on. A CLI that is
+   * missing or signed out comes back as `problem` with an empty list, so the page can say what to do.
+   */
+  async list(input: PullRequestInput, state: PullRequestListState, query?: string): Promise<PullRequestListResult> {
+    const cwd = input.worktreePath;
+    const target = await this.forgeTarget(cwd);
+    if (target.kind === "unknown") {
+      return PullRequestListResult.parse({
+        pullRequests: [],
+        problem: { code: "unknown_forge", message: unknownForge(target.host) },
+      });
+    }
+    const forge = forgeInfo(target);
+    const result = (pullRequests: PullRequestInfo[], problem?: PullRequestProblem) =>
+      PullRequestListResult.parse({ ...(forge ? { forge } : {}), pullRequests, ...(problem ? { problem } : {}) });
+    if (target.kind === "driver") {
+      const problem = await target.driver.problem(cwd);
+      if (problem) return result([], problem);
+      try {
+        return result(await target.driver.list(cwd, state, query));
+      } catch (error) {
+        if (!(error instanceof ForgeError)) throw error;
+        return result([], { code: "cli_failed", message: error.message });
+      }
+    }
+    const problem = await this.ghProblem(cwd);
+    if (problem) return result([], problem);
+    const args = ["pr", "list", "--state", state, "--limit", String(LIST_LIMIT), "--json", PR_LIST_FIELDS];
+    if (query) args.push("--search", query);
+    const listed = await this.gh(args, cwd, { maxOutputBytes: LIST_OUTPUT_BYTES });
+    if (listed.code !== 0) {
+      if (/none of the git remotes|not a known github host|no git remotes/iu.test(listed.stderr)) {
+        return result([], { code: "unknown_forge", message: unknownForge(target.host) });
+      }
+      return result([], { code: "gh_failed", message: ghFailure("could not list the pull requests", listed) });
+    }
+    const raw = parseJson(listed.stdout);
+    if (!Array.isArray(raw)) return result([], { code: "gh_failed", message: UNREADABLE_PULL_REQUEST });
+    const pullRequests = raw
+      .map(pullRequestOf)
+      .filter((entry): entry is PullRequestInfo => entry !== undefined)
+      // gh counts merged ones as closed; the Closed filter means closed without merging.
+      .filter((entry) => state !== "closed" || entry.state === "CLOSED");
+    return result(pullRequests.slice(0, LIST_LIMIT));
+  }
+
+  /**
+   * Makes a local branch at pull request `number`'s head. When origin's branch of `headRefName` is that same
+   * commit, the local branch takes its name and tracks it, so pushing updates the pull request. Otherwise (a
+   * fork, or a branch deleted after merging) it is `pr-<number>`, at the commit the forge keeps for it.
+   */
+  async pullRequestBranch(
+    input: PullRequestInput,
+    number: number,
+    headRefName?: string,
+  ): Promise<PullRequestBranchResult> {
+    const cwd = input.worktreePath;
+    if (!(await this.hasOrigin(cwd))) throw new PullRequestError(NO_ORIGIN);
+    const target = await this.forgeTarget(cwd);
+    const isGitLab = target.kind === "driver" && target.driver.info.kind === "gitlab";
+    const headRef = isGitLab ? `refs/merge-requests/${number}/head` : `refs/pull/${number}/head`;
+    const fetched = await this.git(["fetch", "--no-tags", "origin", headRef], cwd);
+    if (fetched.code !== 0) {
+      throw new PullRequestError(
+        remoteFailure(`could not fetch ${isGitLab ? "!" : "#"}${number} from origin`, fetched),
+      );
+    }
+    const head = (await this.git(["rev-parse", "--verify", "FETCH_HEAD^{commit}"], cwd)).stdout.trim();
+    if (!/^[0-9a-f]{40,64}$/u.test(head)) throw new PullRequestError(`Git could not read the head of #${number}.`);
+
+    const sameBranch = headRefName && isSafeRef(headRefName) ? headRefName : undefined;
+    if (sameBranch) {
+      const remoteRef = `refs/remotes/origin/${sameBranch}`;
+      await this.git(["fetch", "--no-tags", "origin", `+refs/heads/${sameBranch}:${remoteRef}`], cwd);
+      const onOrigin = (
+        await this.git(["rev-parse", "--verify", "--quiet", `${remoteRef}^{commit}`], cwd)
+      ).stdout.trim();
+      if (onOrigin === head) {
+        const local = await this.localBranch(cwd, sameBranch);
+        if (!local) {
+          const created = await this.git(["branch", "--track", sameBranch, `origin/${sameBranch}`], cwd);
+          if (created.code !== 0) throw new PullRequestError(gitFailure(`could not create ${sameBranch}`, created));
+        }
+        return PullRequestBranchResult.parse({
+          branch: sameBranch,
+          ...(local?.worktreePath ? { worktreePath: local.worktreePath } : {}),
+        });
+      }
+    }
+
+    const branch = `pr-${number}`;
+    const local = await this.localBranch(cwd, branch);
+    // A branch checked out somewhere is left alone: that folder may have work on it.
+    if (local?.worktreePath) return PullRequestBranchResult.parse({ branch, worktreePath: local.worktreePath });
+    const moved = await this.git(["branch", "--force", branch, head], cwd);
+    if (moved.code !== 0) throw new PullRequestError(gitFailure(`could not create ${branch}`, moved));
+    return PullRequestBranchResult.parse({ branch });
+  }
+
+  /** Whether `branch` exists locally, and the folder that has it checked out, if one does. */
+  private async localBranch(cwd: string, branch: string): Promise<{ worktreePath?: string } | undefined> {
+    const exists = await this.git(["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], cwd);
+    if (exists.code !== 0) return undefined;
+    const result = await this.git(["for-each-ref", "--format=%(worktreepath)", `refs/heads/${branch}`], cwd);
+    const path = result.code === 0 ? result.stdout.trim() : "";
+    return path ? { worktreePath: nativeGitPath(path) } : {};
+  }
+
   /** Reads each pull request by its link, a few at a time; one GitHub cannot read is left out. */
   async lookup(input: PullRequestInput, urls: readonly string[]): Promise<PullRequestLookupResult> {
     const cwd = input.worktreePath;
@@ -953,7 +1078,7 @@ export async function runPullRequestCommand(
   onBranches?: (worktree: WorktreeProjection, result: GitBranchesResult) => Promise<void>,
 ): Promise<unknown> {
   const result = await runCommand(service, projection, command);
-  if (onBranches && BRANCH_RESULT_COMMANDS.has(command.type)) {
+  if (onBranches && "worktreeId" in command && BRANCH_RESULT_COMMANDS.has(command.type)) {
     const worktree = projection.worktrees.find((candidate) => candidate.worktreeId === command.worktreeId);
     if (worktree) await onBranches(worktree, result as GitBranchesResult);
   }
@@ -965,6 +1090,15 @@ async function runCommand(
   projection: RuntimeProjection,
   command: PullRequestCommand,
 ): Promise<unknown> {
+  if (command.type === "review.pr.list" || command.type === "review.pr.branch") {
+    // The repository is the same from every folder, so these run in the project's own, open in ZLI or not.
+    const project = projection.projects.find((candidate) => candidate.projectId === command.projectId);
+    if (!project) throw new PullRequestError("Project does not exist.");
+    const input: PullRequestInput = { worktreePath: project.path, fallbackBase: "main" };
+    return command.type === "review.pr.list"
+      ? service.list(input, command.state, command.query)
+      : service.pullRequestBranch(input, command.number, command.headRefName);
+  }
   const worktree = projection.worktrees.find((candidate) => candidate.worktreeId === command.worktreeId);
   if (!worktree) throw new PullRequestError("Worktree does not exist.");
   if (worktree.status !== "ready") throw new PullRequestError("Worktree is not ready.");
@@ -1246,14 +1380,16 @@ function pushFailure(branch: string, result: ProcessResult): string {
 }
 
 function parsePullRequest(stdout: string): PullRequestInfo | undefined {
-  let raw: unknown;
-  try {
-    raw = JSON.parse(stdout);
-  } catch {
-    return undefined;
-  }
-  if (!raw || typeof raw !== "object") return undefined;
-  const { statusCheckRollup, reviewDecision, autoMergeRequest, ...rest } = raw as Record<string, unknown>;
+  return pullRequestOf(parseJson(stdout));
+}
+
+/** One pull request as gh prints it, alone from `gh pr view` or as an entry of `gh pr list`. */
+export function pullRequestOf(raw: unknown): PullRequestInfo | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const { statusCheckRollup, reviewDecision, autoMergeRequest, isCrossRepository, ...rest } = raw as Record<
+    string,
+    unknown
+  >;
   const checks = summarizeChecks(statusCheckRollup);
   const autoMerge = autoMergeOf(autoMergeRequest);
   // GitHub sends null for a missing author or an empty description; a missing field reads better than none.
@@ -1267,6 +1403,7 @@ function parsePullRequest(stdout: string): PullRequestInfo | undefined {
     ...present,
     ...(checks ? { checks } : {}),
     ...(autoMerge ? { autoMerge } : {}),
+    ...(typeof isCrossRepository === "boolean" ? { fromFork: isCrossRepository } : {}),
     ...(reviewDecision === "APPROVED" || reviewDecision === "CHANGES_REQUESTED" || reviewDecision === "REVIEW_REQUIRED"
       ? { reviewDecision }
       : {}),

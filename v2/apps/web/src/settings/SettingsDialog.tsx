@@ -11,6 +11,7 @@ import { useSavedAccounts } from "../accounts/accounts.js";
 import { agentOff, useOffList } from "../agent/agentsOff.js";
 import { listedDiscoveries, preferredProvider } from "../agent/providers.js";
 import { permissionHint, permissionOptions } from "../chat/permissions.js";
+import { MachinesSection } from "../machines/MachinesSection.js";
 import {
   clearCustomSound,
   DEFAULT_NOTIFICATION_TONE,
@@ -65,7 +66,8 @@ import { IntegrationsSection, type IntegrationsView } from "./IntegrationsSectio
 import { MobileAccessSection } from "./MobileAccessSection.js";
 import { MobileSection } from "./MobileSection.js";
 import { requestSettings } from "./openSettings.js";
-import { SettingsGroup, SettingsPageHeader, SettingsRow } from "./SettingsLayout.js";
+import { ProjectNotesGroup } from "./ProjectNotesGroup.js";
+import { SettingsGroup, SettingsPageHeader, SettingsRow, SettingsSkeleton } from "./SettingsLayout.js";
 import { StorageGroup } from "./SidebarUsageSettings.js";
 import { SkillsSection } from "./SkillsSection.js";
 import { UsageSection } from "./UsageSection.js";
@@ -85,6 +87,7 @@ export type SettingsPage =
   | "worktrees"
   | "forges"
   | "integrations"
+  | "machines"
   | "mobile"
   | "phoneAccess";
 
@@ -92,9 +95,10 @@ export type SettingsPage =
  * Where Settings can be asked to open. "agents", "files", and "notifications" were pages of their own before
  * they moved into General, and "issues" before it joined Forges; each still opens its new home, so older links and callers keep working.
  */
-export type SettingsSection = SettingsPage | "agents" | "files" | "notifications" | "issues";
+export type SettingsSection = SettingsPage | "agents" | "files" | "notifications" | "issues" | "sidebar";
 
 const movedPages: Partial<Record<SettingsSection, SettingsPage>> = {
+  sidebar: "appearance",
   agents: "general",
   files: "general",
   notifications: "general",
@@ -117,6 +121,9 @@ type PageEntry = {
   keywords: string;
 };
 
+/** Words that open Appearance at its Sidebar part. */
+const sidebarKeywords = "sidebar customize toolbar buttons chats rows details size";
+
 /** In sidebar order: the settings people change most come first. */
 const pages: readonly PageEntry[] = [
   {
@@ -124,14 +131,14 @@ const pages: readonly PageEntry[] = [
     label: "General",
     icon: "settings",
     group: "App",
-    keywords: "new agents defaults model view permissions chats archive notifications sound alerts files tree setup",
+    keywords: "new agents defaults model view permissions chats notifications sound alerts files tree setup",
   },
   {
     id: "appearance",
     label: "Appearance",
     icon: "palette",
     group: "App",
-    keywords: "theme colors dark light pink black sidebar project heading tint",
+    keywords: `theme colors dark light pink black background font layout compact tint project heading ${sidebarKeywords}`,
   },
   { id: "shortcuts", label: "Shortcuts", icon: "command", group: "App", keywords: "keys keyboard bindings" },
   { id: "updates", label: "Updates", icon: "download", group: "App", keywords: "version channel" },
@@ -187,6 +194,13 @@ const pages: readonly PageEntry[] = [
     icon: "puzzle",
     group: "Tools",
     keywords: "mcp servers connectors plugins",
+  },
+  {
+    id: "machines",
+    label: "Machines",
+    icon: "monitor",
+    group: "Tools",
+    keywords: "remote ssh host computer machine server linux connect devbox",
   },
   {
     id: "mobile",
@@ -280,11 +294,13 @@ export function SettingsDialog({
   onClose,
 }: Props) {
   const [page, setPage] = useState<SettingsPage>(() => settingsPageFor(initialSection));
+  const [sidebarTarget, setSidebarTarget] = useState(initialSection === "sidebar");
   const lastInitialSection = useRef(initialSection);
   // A link inside Settings, such as Issues pointing to Forges, asks for another section while the dialog is open.
   useEffect(() => {
     if (lastInitialSection.current === initialSection) return;
     lastInitialSection.current = initialSection;
+    setSidebarTarget(initialSection === "sidebar");
     setPage(settingsPageFor(initialSection));
   }, [initialSection]);
   // The agent open on Providers, kept while the dialog is open so leaving the page and coming back keeps it.
@@ -301,6 +317,13 @@ export function SettingsDialog({
   const focusable = visible.some((entry) => entry.id === page) ? page : visible[0]?.id;
 
   const select = (next: SettingsPage) => {
+    setSidebarTarget(
+      next === "appearance" &&
+        query
+          .toLowerCase()
+          .split(/\s+/)
+          .some((word) => word.length >= 3 && sidebarKeywords.includes(word)),
+    );
     setPage(next);
     if (panelRef.current) panelRef.current.scrollTop = 0;
   };
@@ -409,7 +432,9 @@ export function SettingsDialog({
             {page === "general" ? (
               <GeneralSettings projection={projection} notifications={notifications} onRunSetup={onRunSetup} />
             ) : null}
-            {page === "appearance" ? <AppearanceSection /> : null}
+            {page === "appearance" ? (
+              <AppearanceSection key={String(sidebarTarget)} openSidebar={sidebarTarget} />
+            ) : null}
             {page === "shortcuts" ? <ShortcutSettings /> : null}
             {page === "updates" ? <UpdatesSection updates={updates} onRestart={onRestartToUpdate} /> : null}
             {page === "accounts" ? (
@@ -438,6 +463,7 @@ export function SettingsDialog({
                 onAgentMessages={() => select("agentMessages")}
               />
             ) : null}
+            {page === "machines" ? <MachinesSection /> : null}
             {page === "mobile" ? <MobileSection /> : null}
             {page === "phoneAccess" ? <MobileAccessSection /> : null}
           </section>
@@ -670,12 +696,6 @@ function GeneralSettings({
           hint="Open chats share the screen side by side. Off shows one chat at a time."
           checked={settings.severalChats}
           onChange={(checked) => updateAppSettings((current) => ({ ...current, severalChats: checked }))}
-        />
-        <Switch
-          label="Archive chats when their pull request merges"
-          hint="The chat moves to Archived at the bottom of the sidebar once its pull request merges or closes."
-          checked={settings.archiveMergedChats}
-          onChange={(checked) => updateAppSettings((current) => ({ ...current, archiveMergedChats: checked }))}
         />
         <SettingsRow
           label="Sending while the agent works"
@@ -913,7 +933,7 @@ function useProjectConfig(projectId: string): ProjectConfigResult | undefined {
   return config;
 }
 
-/** One project's page: name, new worktrees, agent defaults, and Remove last. */
+/** One project's page: name, notes for agents, new worktrees, agent defaults, and Remove last. */
 function ProjectPage({
   projection,
   project,
@@ -995,6 +1015,8 @@ function ProjectPage({
         </SettingsRow>
       </SettingsGroup>
 
+      <ProjectNotesGroup project={project} />
+
       {isGit ? (
         <SettingsGroup
           title="New worktrees"
@@ -1005,9 +1027,7 @@ function ProjectPage({
           }
         >
           {!config ? (
-            <SettingsRow label="zli.json" description="Reading the project file.">
-              <span className="spinner" aria-hidden="true" />
-            </SettingsRow>
+            <SettingsSkeleton label="Reading the project file." surface="inline" count={2} />
           ) : config.status === "invalid" ? (
             <SettingsRow label="zli.json" description={config.message} descriptionTone="warning">
               <span className="settings-value">Not used</span>

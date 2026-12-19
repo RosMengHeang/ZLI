@@ -7,7 +7,7 @@ import { Button } from "../ui/Button.js";
 import { Icon } from "../ui/Icon.js";
 import { Switch } from "../ui/Switch.js";
 import { countdown, deviceDetail, newlyPaired, qrPath } from "./mobileAccessView.js";
-import { SettingsGroup, SettingsPageHeader, SettingsRow } from "./SettingsLayout.js";
+import { SettingsGroup, SettingsPageHeader, SettingsRow, SettingsSkeleton } from "./SettingsLayout.js";
 import { useMobileAccess } from "./useMobileAccess.js";
 
 const QUIET_ZONE = 4;
@@ -100,10 +100,7 @@ export function MobileAccessSection() {
     return (
       <>
         {header}
-        <p className="loading-line">
-          <span className="spinner" aria-hidden="true" />
-          Loading phone access
-        </p>
+        <SettingsSkeleton label="Loading phone access" count={3} />
       </>
     );
   }

@@ -7,14 +7,13 @@ import type {
   ThreadProjection,
   WorktreeProjection,
 } from "@zli-v2/contracts";
-import { type CSSProperties, type ReactNode, useCallback, useId, useMemo, useState } from "react";
+import { type CSSProperties, type ReactNode, useCallback, useEffect, useId, useMemo, useState } from "react";
 
 import { providerDisplayName } from "../agent/providers.js";
 import { OpenInButton } from "../files/OpenInButton.js";
 import { changeTotals } from "../review/changes.js";
 import { openExternalLink } from "../review/links.js";
 import { usePullRequestEntry } from "../review/pullRequestStore.js";
-import { makeCommandId } from "../runtime/commandId.js";
 import { useRuntime, useRuntimeSelector } from "../runtime/RuntimeProvider.js";
 import { entriesForThreads, shallowArrayEqual } from "../runtime/runtimeStore.js";
 import { type AgentSession, conversationThreads } from "../sessions/sessions.js";
@@ -35,7 +34,7 @@ import {
   readCollapsedCards,
   writeCollapsedCards,
 } from "./overview.js";
-import { type RunningEntry, useRunning } from "./running.js";
+import { type RunningEntry, stopRunningEntry, useRunning } from "./running.js";
 import "./overview.css";
 
 /** Checks shown before "Show more". */
@@ -278,8 +277,7 @@ export function OverviewCards({
 
   const { environment, checks, mcps, running } = data;
   const openUrl = onOpenUrl ?? openLink;
-  const stopTerminal = (terminalId: string) =>
-    dispatch({ protocolVersion: 1, commandId: makeCommandId(), command: { type: "terminal.stop", terminalId } });
+  const stopRunning = (entry: RunningEntry) => stopRunningEntry(dispatch, entry);
   const changes = git?.noGit ? undefined : data.changes;
   const worktreeId = environment?.worktreeId;
   const cards = [
@@ -297,7 +295,7 @@ export function OverviewCards({
             }
             actions={git?.actions}
             running={
-              running.length > 0 ? <RunningBody entries={running} onOpenUrl={openUrl} onStop={stopTerminal} /> : null
+              running.length > 0 ? <RunningBody entries={running} onOpenUrl={openUrl} onStop={stopRunning} /> : null
             }
             onOpenFolder={
               worktreeId && bridge?.openIn
@@ -731,37 +729,52 @@ export function RunningBody({
 }: {
   entries: readonly RunningEntry[];
   onOpenUrl(url: string): void;
-  onStop(terminalId: string): Promise<unknown>;
+  onStop(entry: RunningEntry): Promise<unknown>;
 }) {
   const [stopping, setStopping] = useState<ReadonlySet<string>>(() => new Set());
-  const stop = (terminalId: string) => {
-    setStopping((current) => new Set(current).add(terminalId));
-    void onStop(terminalId).catch(() =>
+  useEffect(() => {
+    setStopping((current) => {
+      if (current.size === 0) return current;
+      const liveIds = new Set(entries.filter((entry) => entry.status !== "exited").map((entry) => entry.id));
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of current) {
+        if (liveIds.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : current;
+    });
+  }, [entries]);
+  const stop = (entry: RunningEntry) => {
+    setStopping((current) => new Set(current).add(entry.id));
+    void onStop(entry).catch(() =>
       setStopping((current) => {
         const next = new Set(current);
-        next.delete(terminalId);
+        next.delete(entry.id);
         return next;
       }),
     );
   };
+  const active = entries.filter((entry) => entry.status !== "exited");
+  if (active.length === 0) return null;
   return (
     <ul className="ov-rows">
-      {entries.map((entry) => {
+      {active.map((entry) => {
         const status = RUNNING_STATUS[entry.status];
-        const url = entry.status === "exited" ? undefined : entry.url;
-        const terminalId = entry.status === "exited" ? undefined : entry.terminalId;
+        const url = entry.url;
+        const stoppable = entry.terminalId !== undefined || entry.background !== undefined;
         const main = (
           <>
             <Icon name={entry.icon} size={14} className="ov-row-icon" />
             <span className="ov-row-stack">
-              <span className={`ov-row-name${entry.url ? "" : " is-mono"}`}>{entry.name}</span>
-              {entry.detail ? <span className="ov-row-sub is-mono">{entry.detail}</span> : null}
+              <span className={`ov-row-name${url ? "" : " is-mono"}`}>{entry.name}</span>
+              {entry.detail ? <span className={`ov-row-sub${url ? " is-mono" : ""}`}>{entry.detail}</span> : null}
             </span>
             <span className={`ov-dot is-${status.tone}`} role="img" aria-label={status.label} />
           </>
         );
         return (
-          <li key={entry.id} className={`ov-run${entry.status === "exited" ? " is-exited" : ""}`}>
+          <li key={entry.id} className="ov-run">
             {url ? (
               <button
                 type="button"
@@ -772,17 +785,17 @@ export function RunningBody({
                 {main}
               </button>
             ) : (
-              <span className="ov-row is-tall">{main}</span>
+              <span className="ov-row">{main}</span>
             )}
-            {terminalId ? (
+            {stoppable ? (
               <Button
-                variant="danger"
+                variant="ghost"
                 size="xs"
                 icon="stop"
                 className="ov-stop"
-                loading={stopping.has(terminalId)}
-                tooltip="Stop the terminal that runs it"
-                onClick={() => stop(terminalId)}
+                loading={stopping.has(entry.id)}
+                tooltip={entry.terminalId ? "Stop the terminal that runs it" : "Stop the command and what it started"}
+                onClick={() => stop(entry)}
               >
                 Stop
               </Button>

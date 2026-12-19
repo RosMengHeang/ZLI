@@ -1153,6 +1153,31 @@ describe("ClaudeCodeClient usage", () => {
 });
 
 describe("ClaudeCodeClient resume", () => {
+  it("forks an earlier conversation into a new one with its own id, leaving the earlier one as it was", async () => {
+    const child = new FakeProcess();
+    let args: readonly string[] = [];
+    const pending = ClaudeCodeClient.start({
+      command: "/usr/bin/claude",
+      cwd: "/work/tree",
+      forkSessionId: " sess-main ",
+      spawnProcess: (_command, spawnedArgs) => {
+        args = spawnedArgs;
+        return child;
+      },
+    });
+    child.stdout.emit("data", initializeReply(child.written));
+    const client = await pending;
+    const at = args.indexOf("--resume");
+    expect(args.slice(at, at + 5)).toEqual([
+      "--resume",
+      "sess-main",
+      "--fork-session",
+      "--session-id",
+      client.sessionId,
+    ]);
+    expect(client.sessionId).not.toBe("sess-main");
+  });
+
   it("resumes an earlier conversation with --resume placed before the variadic --mcp-config", async () => {
     const child = new FakeProcess();
     let args: readonly string[] = [];

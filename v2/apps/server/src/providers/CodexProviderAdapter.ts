@@ -25,7 +25,8 @@ type CodexClient = Pick<
   | "rollbackThread"
   | "subscribe"
   | "close"
->;
+> &
+  Partial<Pick<CodexAppServerClient, "forkSession">>;
 
 type Connection = { client: CodexClient; unsubscribe: () => void };
 type Policy = { approvalPolicy: unknown; sandboxPolicy: unknown };
@@ -117,15 +118,21 @@ export class CodexProviderAdapter implements ProviderAdapter {
           : {}),
     };
     // A failed resume throws so the caller decides whether to start over; a fresh thread here would lose that choice.
-    const started = input.resumeSessionId
-      ? await client.resumeSession({ providerThreadId: input.resumeSessionId, ...settings })
-      : await client.startSession(settings);
+    if (input.forkSessionId && !client.forkSession)
+      throw new Error("This Codex cannot fork threads. Update Codex to fork a chat.");
+    const started =
+      input.forkSessionId && client.forkSession
+        ? await client.forkSession({ providerThreadId: input.forkSessionId, ...settings })
+        : input.resumeSessionId
+          ? await client.resumeSession({ providerThreadId: input.resumeSessionId, ...settings })
+          : await client.startSession(settings);
     const session: ProviderSession = {
       threadId: input.threadId,
       provider: this.provider,
       cwd: input.cwd,
       status: "idle",
       providerSessionId: started.providerThreadId,
+      ...(input.forkSessionId ? { forked: true as const } : {}),
     };
     const mode = input.permissionMode ?? "full-access";
     this.sessions.set(input.threadId, {

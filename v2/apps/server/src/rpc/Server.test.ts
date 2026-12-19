@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { CommandId, type EnvironmentDescriptor, EnvironmentId } from "@zli-v2/contracts";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 
 import { Database } from "../db/Database.js";
@@ -234,6 +234,47 @@ describe("authenticated local RPC server", () => {
     socket.close();
   });
 
+  it("publishes refreshed models to other windows during update checks", async () => {
+    using _fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ agents: [] }));
+    const database = new Database({ path: ":memory:" });
+    const engine = new Engine({ database, environment });
+    const server = new RpcServer({
+      engine,
+      environment,
+      token: "test-token",
+      refreshProviders: async () => [
+        {
+          provider: "goose",
+          displayName: "Goose",
+          status: "found",
+          path: "/bin/goose",
+          models: [{ id: "new", label: "New" }],
+        },
+      ],
+    });
+    await server.start();
+    resources.push({ database, server });
+    const socket = await connected(server);
+    const other = await connected(server);
+    const refreshed = nextMessage(other);
+    socket.send(
+      JSON.stringify({
+        type: "command",
+        request: {
+          protocolVersion: 1,
+          commandId: "00000000-0000-4000-8000-000000000152",
+          command: { type: "providers.checkUpdates" },
+        },
+      }),
+    );
+    await expect(refreshed).resolves.toMatchObject({
+      type: "projection",
+      projection: { providers: [{ provider: "goose", models: [{ id: "new" }] }] },
+    });
+    socket.close();
+    other.close();
+  });
+
   it("attaches Codex, Claude Code, and Cursor discovery to projection snapshots", async () => {
     const database = new Database({ path: ":memory:" });
     const engine = new Engine({ database, environment });
@@ -251,9 +292,9 @@ describe("authenticated local RPC server", () => {
         },
         {
           provider: "cursor-agent",
-          displayName: "Cursor",
+          displayName: "Grok Build",
           status: "missing",
-          reason: "Cursor CLI was not found on PATH or in known install locations.",
+          reason: "Grok Build CLI was not found on PATH or in known install locations.",
         },
         {
           provider: "droid",
@@ -541,6 +582,8 @@ describe("authenticated local RPC server", () => {
       "goose",
       "grok",
       "devin",
+      "antigravity",
+      "vibe",
     ]);
     expect(
       providers.every((provider) => provider.status === "missing" && provider.reason === "Provider discovery failed."),
@@ -615,6 +658,7 @@ describe("MCP commands", () => {
     const report = {
       range: "7d" as const,
       timeZone: "UTC",
+      resolution: "day" as const,
       from: "2026-11-15",
       to: "2026-11-21",
       days: [],
@@ -625,8 +669,14 @@ describe("MCP commands", () => {
         costUsd: 0,
         unpricedTokens: 0,
         requests: 0,
+        premiumUsd: 0,
+        cacheSavingsUsd: 0,
+        reportedUsd: 0,
       },
       files: 0,
+      savedFiles: 0,
+      sources: [],
+      prices: { source: "builtin" as const },
       generatedAt: "2026-11-21T00:00:00.000Z",
     };
     const server = new RpcServer({

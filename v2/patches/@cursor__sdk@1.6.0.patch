@@ -1,0 +1,15 @@
+diff --git a/dist/esm/stubs.d.ts b/dist/esm/stubs.d.ts
+--- a/dist/esm/stubs.d.ts
++++ b/dist/esm/stubs.d.ts
+@@ -13,11 +13,6 @@
+ export declare class UnimplementedRun implements Run {
+     readonly id = "unimplemented-run";
+     readonly agentId = "unimplemented-agent";
+-    readonly result: undefined;
+-    readonly model: undefined;
+-    readonly durationMs: undefined;
+-    readonly usage: undefined;
+-    readonly git: undefined;
+     supports(_operation: RunOperation): boolean;
+     unsupportedReason(operation: RunOperation): string | undefined;
+     stream(): AsyncGenerator<SDKMessage, void>;

@@ -678,6 +678,19 @@ describe("ProviderReactor", () => {
         expect.objectContaining({ threadId, role: "assistant", text: "Tests are running." }),
       ]),
     );
+    // Another agent's message is that agent's in the chat, not the person's.
+    const sender = ThreadId.parse("10000000-0000-4000-8000-000000000999");
+    await engine.dispatchPromise({
+      protocolVersion: 1,
+      commandId: CommandId.parse("10000000-0000-4000-8000-000000000906"),
+      command: { type: "thread.send", threadId, text: "Docs are done.", fromThreadId: sender },
+    });
+    await reactor.waitForIdle();
+    expect((await engine.projection()).messages).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ role: "agent", sourceThreadId: sender, prompted: true, text: "Docs are done." }),
+      ]),
+    );
     adapter.emit({ type: "approval.requested", threadId, requestId: "approval-1", payload: { command: "git status" } });
     await reactor.waitForIdle();
     expect((await engine.projection()).requests).toEqual([
@@ -701,7 +714,7 @@ describe("ProviderReactor", () => {
     expect((await engine.projection()).threads[0]).toMatchObject({ status: "working" });
     adapter.emit({
       type: "provider.error",
-      message: "Cursor CLI denied a tool call, which this adapter does not approve.",
+      message: "Grok Build CLI denied a tool call, which this adapter does not approve.",
     });
     await reactor.waitForIdle();
     expect((await engine.projection()).threads[0]).toMatchObject({ status: "working" });
@@ -765,12 +778,12 @@ describe("ProviderReactor", () => {
       ["assistant", "PONG!"],
     ]);
 
-    adapter.emit({ type: "provider.error", threadId, message: "Cursor CLI exited (1): not logged in" });
+    adapter.emit({ type: "provider.error", threadId, message: "Grok Build CLI exited (1): not logged in" });
     await reactor.waitForIdle();
     expect((await engine.projection()).threads[0]).toMatchObject({
       status: "failed",
       errorMessage:
-        "Cursor CLI exited (1): not logged in Sign in to Codex in a terminal (run `codex login`), then try again.",
+        "Grok Build CLI exited (1): not logged in Sign in to Codex in a terminal (run `codex login`), then try again.",
     });
 
     await engine.dispatchPromise({
@@ -855,6 +868,67 @@ describe("ProviderReactor", () => {
     expect((await engine.projection()).messages?.filter((message) => message.threadId === threadId)).toEqual([
       expect.objectContaining({ role: "user", text: "Redeploy it" }),
     ]);
+  });
+
+  it("gives a session's first turn its own project's notes, without credentials, and later turns none", async () => {
+    const database = new Database({ path: ":memory:" });
+    databases.push(database);
+    const engine = new Engine({ database, environment });
+    const adapter = new FakeAdapter();
+    const service = new ProviderService(new ProviderRegistry([adapter]));
+    const reactor = new ProviderReactor(engine, service);
+    const dispatch = (n: number, command: Record<string, unknown>) =>
+      engine.dispatchPromise({
+        protocolVersion: 1,
+        commandId: CommandId.parse(`10000000-0000-4000-8000-0000000008${String(n).padStart(2, "0")}`),
+        command: command as never,
+      });
+
+    await dispatch(10, { type: "project.register", path: "C:\\workspace\\notes" });
+    await dispatch(11, { type: "project.register", path: "C:\\workspace\\other" });
+    const [project, other] = (await engine.projection()).projects;
+    if (!project || !other) throw new Error("Expected both projects in the projection.");
+    await dispatch(12, {
+      type: "project.notes.set",
+      projectId: other.projectId,
+      notes: { decisions: "OTHER PROJECT SECRET PLAN" },
+    });
+    await dispatch(13, {
+      type: "project.notes.set",
+      projectId: project.projectId,
+      notes: { commands: "pnpm test\nAPI_KEY=abcd1234efgh", architecture: "  ", decisions: "Use SQLite." },
+    });
+    expect((await engine.projection()).projects.find((entry) => entry.projectId === project.projectId)?.notes).toEqual({
+      commands: "pnpm test\nAPI_KEY=abcd1234efgh",
+      decisions: "Use SQLite.",
+      updatedAt: expect.any(String),
+    });
+    await dispatch(14, {
+      type: "worktree.create",
+      worktreeId,
+      projectId: ProjectId.parse(project.projectId),
+      path: "C:\\workspace\\notes-tree",
+      workspaceRoot: "C:\\workspace",
+      branch: "main",
+    });
+    await dispatch(15, { type: "thread.start", threadId, worktreeId, provider: "codex", cwd: "C:\\x" });
+    await reactor.waitForIdle();
+
+    await dispatch(16, { type: "thread.queue", threadId, queueId: "q-1", text: "Fix the build", context: "BRIEF" });
+    await reactor.waitForIdle();
+    const first = adapter.turnInputs.at(-1)?.text ?? "";
+    expect(first).toMatch(/^<project-notes>[\s\S]*## Development commands\n\npnpm test\nAPI_KEY=\[secret removed\]/u);
+    expect(first).toContain("## Decisions\n\nUse SQLite.");
+    expect(first).not.toContain("abcd1234efgh");
+    expect(first).not.toContain("OTHER PROJECT");
+    expect(first).not.toContain("Architecture");
+    expect(first).toMatch(/<\/project-notes>\n\nBRIEF\n\nFix the build$/u);
+
+    adapter.emit({ type: "turn.completed", threadId, turnId: "provider-turn", status: "completed" });
+    await reactor.waitForIdle();
+    await dispatch(17, { type: "thread.queue", threadId, queueId: "q-2", text: "And the tests" });
+    await reactor.waitForIdle();
+    expect(adapter.turnInputs.at(-1)?.text).toBe("And the tests");
   });
 
   it("passes permission mode and model to the session, attachments to the turn, and records tool activity in order", async () => {
@@ -1105,6 +1179,71 @@ describe("ProviderReactor resume", () => {
     }
   }
 
+  class ForkingAdapter extends IdentifiedAdapter {
+    canFork = true;
+    override async startSession(input: ProviderSessionStart): Promise<ProviderSession> {
+      if (!input.forkSessionId) return super.startSession(input);
+      this.startInputs.push(input);
+      if (!this.canFork) throw new Error("cannot fork");
+      return {
+        threadId: input.threadId,
+        provider: this.provider,
+        cwd: input.cwd,
+        status: "idle",
+        providerSessionId: `fork-of-${input.forkSessionId}`,
+        forked: true,
+      };
+    }
+  }
+
+  const sideId = ThreadId.parse("00000000-0000-4000-8000-000000000905");
+  async function askSide(adapter: ForkingAdapter) {
+    const { reactor, dispatch, engine, cleanup } = await setup(adapter);
+    await dispatch({
+      type: "thread.start",
+      threadId: sideId,
+      worktreeId,
+      provider: "codex",
+      cwd: "C:\\workspace\\resume-tree",
+      shareWorktree: true,
+      forkOf: threadId,
+    });
+    await dispatch({
+      type: "thread.queue",
+      queueId: "side-1",
+      threadId: sideId,
+      text: "Which file?",
+      context: "SIDE RULES",
+      forkContext: "MAIN CHAT AS TEXT",
+    });
+    await reactor.waitForIdle();
+    const side = (await engine.projection()).threads.find((entry) => entry.threadId === sideId);
+    return { side, sent: adapter.turnInputs.at(-1)?.text ?? "", cleanup };
+  }
+
+  it("forks the main chat's own session for a side chat, and skips the conversation text it already has", async () => {
+    const adapter = new ForkingAdapter();
+    const { side, sent, cleanup } = await askSide(adapter);
+    expect(adapter.startInputs.at(-1)).toMatchObject({ threadId: sideId, forkSessionId: "conv-1" });
+    expect(side).toMatchObject({ forkOf: threadId, forked: "native", providerSessionId: "fork-of-conv-1" });
+    expect(sent).toContain("SIDE RULES");
+    expect(sent).toContain("Which file?");
+    expect(sent).not.toContain("MAIN CHAT AS TEXT");
+    await cleanup();
+  });
+
+  it("starts an empty side chat that reads the conversation as text when the agent cannot fork", async () => {
+    const adapter = new ForkingAdapter();
+    adapter.canFork = false;
+    const { side, sent, cleanup } = await askSide(adapter);
+    expect(adapter.startInputs.at(-1)).not.toHaveProperty("forkSessionId");
+    expect(side).toMatchObject({ forkOf: threadId, forked: "copy", status: "working" });
+    expect(sent).toContain("MAIN CHAT AS TEXT");
+    expect(sent).toContain("SIDE RULES");
+    expect(sent.indexOf("MAIN CHAT AS TEXT")).toBeLessThan(sent.indexOf("Which file?"));
+    await cleanup();
+  });
+
   it("records the agent's conversation id and resumes it when an ended chat gets a message", async () => {
     const adapter = new IdentifiedAdapter();
     const { reactor, dispatch, thread, messages, cleanup } = await setup(adapter);
@@ -1176,6 +1315,30 @@ describe("ProviderReactor resume", () => {
     await cleanup();
   });
 
+  it("leaves interrupted native delegation for manual review after a restart", async () => {
+    const first = new IdentifiedAdapter();
+    const { engine, reactor, dispatch, cleanup } = await setup(first);
+    await dispatch({ type: "thread.queue", queueId: "delegate", threadId, text: "Delegate" });
+    await reactor.waitForIdle();
+    first.emit({
+      type: "activity",
+      threadId,
+      activity: { activityId: "child", kind: "tool", title: "Task", subAgent: "Review", status: "running" },
+    });
+    await reactor.waitForIdle();
+    reactor.stop();
+    const next = new IdentifiedAdapter();
+    const service = new ProviderService(new ProviderRegistry([next]));
+    const restarted = new ProviderReactor(engine, service);
+    await restarted.reconcileOrphanedThreads();
+    await restarted.waitForIdle();
+    expect(next.turnInputs).toHaveLength(0);
+    expect((await engine.projection()).activities?.[0]).toMatchObject({ status: "failed", detail: "Stopped" });
+    restarted.stop();
+    service.dispose();
+    await cleanup();
+  });
+
   it("picks a turn cut off by a restart up again, but not one from long ago", async () => {
     for (const [hoursLater, expectResume] of [
       [0, true],
@@ -1207,6 +1370,67 @@ describe("ProviderReactor resume", () => {
       service.dispose();
       await cleanup();
     }
+  });
+
+  it("does not pick up work the person stopped when ZLI restarts before the stop lands, until they send again", async () => {
+    const first = new (class extends IdentifiedAdapter {
+      override interruptTurn(): Promise<void> {
+        // ZLI goes away before the agent answers the stop.
+        return new Promise(() => undefined);
+      }
+    })();
+    const { engine, reactor, dispatch, cleanup } = await setup(first);
+    await dispatch({ type: "thread.queue", queueId: "x1", threadId, text: "long job" });
+    await reactor.waitForIdle();
+    await dispatch({ type: "thread.interrupt", threadId });
+    expect((await engine.projection()).threads[0]).toMatchObject({ status: "working", stopRequested: true });
+    // ZLI goes away with the stop unanswered. The next run knows only what the log kept.
+    reactor.stop();
+    await engine.rebuildProjection();
+    const next = new IdentifiedAdapter();
+    const service = new ProviderService(new ProviderRegistry([next]));
+    const restarted = new ProviderReactor(engine, service);
+    await restarted.reconcileOrphanedThreads();
+    await restarted.waitForIdle();
+    expect(next.startInputs).toEqual([]);
+    expect((await engine.projection()).threads[0]?.status).toBe("stopped");
+    expect(((await engine.projection()).messages ?? []).map((message) => message.text).join("\n")).not.toContain(
+      "asked it to continue",
+    );
+
+    // The person's next message picks it up and lifts the stop.
+    await dispatch({ type: "thread.queue", queueId: "x2", threadId, text: "carry on" });
+    await restarted.waitForIdle();
+    expect(next.turnInputs.map((input) => input.text)).toEqual(["carry on"]);
+    expect((await engine.projection()).threads[0]?.stopRequested).toBeUndefined();
+    restarted.stop();
+    service.dispose();
+    await cleanup();
+  });
+
+  it("refuses ZLI's own pick-up once a stop has landed, so a stop that races it wins", async () => {
+    const { engine, dispatch, cleanup } = await setup(new IdentifiedAdapter());
+    await dispatch({ type: "thread.stop", threadId });
+    const receipt = await dispatch({
+      type: "thread.queue",
+      queueId: "auto-1",
+      threadId,
+      text: CONTINUE_PROMPT,
+      steer: true,
+      unlessStopped: true,
+    });
+    expect(receipt.status).toBe("rejected");
+    expect((await engine.projection()).queuedMessages ?? []).toEqual([]);
+    await cleanup();
+  });
+
+  it("does not count a steer's interrupt as the person stopping the agent", async () => {
+    const { engine, reactor, dispatch, cleanup } = await setup(new IdentifiedAdapter());
+    await dispatch({ type: "thread.queue", queueId: "s1", threadId, text: "long job" });
+    await reactor.waitForIdle();
+    await dispatch({ type: "thread.queue", queueId: "s2", threadId, text: "do this instead", steer: true });
+    expect((await engine.projection()).threads[0]?.stopRequested).toBeUndefined();
+    await cleanup();
   });
 
   it("leaves a turn that was asking the person something for them after a restart", async () => {
@@ -1248,11 +1472,15 @@ describe("ProviderReactor resume", () => {
     expect(await thread()).toMatchObject({ status: "working", providerSessionId: "conv-1" });
 
     // Dying in the first turn after a resume reads as the conversation being refused: ZLI starts a fresh one
-    // and sends the same message, as it always has.
+    // and sends the same message, after a recap of the conversation the fresh session does not have.
     adapter.emit({ type: "session.closed", threadId, reason: "Codex exited (1)." });
     await reactor.waitForIdle();
     expect(adapter.startInputs.map((input) => input.resumeSessionId)).toEqual([undefined, "conv-1", undefined]);
-    expect(adapter.turnInputs.map((input) => input.text)).toEqual(["long job", CONTINUE_PROMPT, CONTINUE_PROMPT]);
+    expect(adapter.turnInputs.map((input) => input.text).slice(0, 2)).toEqual(["long job", CONTINUE_PROMPT]);
+    expect(adapter.turnInputs[2]?.text).toMatch(
+      /^Your earlier session in this chat could not be reopened[\s\S]*<earlier-conversation>\n## User\n\nlong job\n<\/earlier-conversation>\n\n/u,
+    );
+    expect(adapter.turnInputs[2]?.text.endsWith(`\n\n${CONTINUE_PROMPT}`)).toBe(true);
 
     // Dying yet again before any turn finished leaves it for the person instead of starting over and over.
     adapter.emit({ type: "session.closed", threadId, reason: "Codex exited (1)." });
@@ -1270,6 +1498,62 @@ describe("ProviderReactor resume", () => {
     adapter.emit({ type: "session.closed", threadId, reason: "Codex exited (1)." });
     await reactor.waitForIdle();
     expect(adapter.turnInputs.map((input) => input.text).at(-1)).toBe(CONTINUE_PROMPT);
+    await cleanup();
+  });
+
+  it("picks up a cut-off turn before follow-ups that were queued behind it", async () => {
+    const adapter = new (class extends IdentifiedAdapter {
+      override async sendTurn(input: ProviderTurnInput): Promise<{ turnId: string }> {
+        this.turnInputs.push(input);
+        return { turnId: `turn-${this.turnInputs.length}` };
+      }
+    })();
+    const { reactor, dispatch, engine, cleanup } = await setup(adapter);
+    await dispatch({ type: "thread.queue", queueId: "q1", threadId, text: "long job" });
+    await reactor.waitForIdle();
+    const followUps = ["then the docs", "then the tests", ...Array.from({ length: 18 }, (_, i) => `job ${i}`)];
+    for (const [i, text] of followUps.entries())
+      await dispatch({ type: "thread.queue", queueId: `q${i + 2}`, threadId, text });
+    await reactor.waitForIdle();
+    expect(adapter.turnInputs.map((input) => input.text)).toEqual(["long job"]);
+
+    adapter.emit({ type: "session.closed", threadId, reason: "Codex exited (1)." });
+    await reactor.waitForIdle();
+    expect(adapter.turnInputs.map((input) => input.text)).toEqual(["long job", CONTINUE_PROMPT]);
+    expect((await engine.projection()).queuedMessages?.map((queued) => queued.text)).toEqual(followUps);
+
+    adapter.emit({ type: "turn.completed", threadId, turnId: "turn-2", status: "completed" });
+    await reactor.waitForIdle();
+    expect(adapter.turnInputs.map((input) => input.text)).toEqual(["long job", CONTINUE_PROMPT, "then the docs"]);
+    await cleanup();
+  });
+
+  it("does not start a turn the person stopped again when its process dies before the stop lands", async () => {
+    const adapter = new (class extends IdentifiedAdapter {
+      override async sendTurn(input: ProviderTurnInput): Promise<{ turnId: string }> {
+        this.turnInputs.push(input);
+        return { turnId: `turn-${this.turnInputs.length}` };
+      }
+      override async interruptTurn(): Promise<void> {
+        throw new Error("The agent did not answer the stop.");
+      }
+    })();
+    const { reactor, dispatch, thread, cleanup } = await setup(adapter);
+    await dispatch({ type: "thread.queue", queueId: "s1", threadId, text: "long job" });
+    await reactor.waitForIdle();
+    await dispatch({ type: "thread.interrupt", threadId });
+    await reactor.waitForIdle();
+
+    adapter.emit({ type: "session.closed", threadId, reason: "Codex exited (1)." });
+    await reactor.waitForIdle();
+    expect(adapter.turnInputs.map((input) => input.text)).toEqual(["long job"]);
+    expect(adapter.startInputs).toHaveLength(1);
+    expect(await thread()).toMatchObject({ status: "stopped" });
+
+    // The person picks it up by sending again.
+    await dispatch({ type: "thread.queue", queueId: "s2", threadId, text: "carry on" });
+    await reactor.waitForIdle();
+    expect(adapter.turnInputs.map((input) => input.text)).toEqual(["long job", "carry on"]);
     await cleanup();
   });
 

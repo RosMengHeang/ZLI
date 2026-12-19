@@ -56,6 +56,27 @@ describe("pullRequestStore", () => {
     expect(pullRequestEntry("11111111-1111-4111-8111-111111111111")?.error).toBe("offline");
   });
 
+  it("keeps the known pull request when gh cannot be asked", async () => {
+    const merged = {
+      ...STATUS,
+      pullRequest: { number: 7, url: "https://github.com/acme/app/pull/7", state: "MERGED" as const, isDraft: false },
+    };
+    let answer: PullRequestStatusResult = merged;
+    const dispatch: Dispatch = async () => accepted(answer);
+    const id = "11111111-1111-4111-8111-111111111111";
+    await refreshPullRequest(dispatch, id);
+    const { pullRequest: _merged, ...withoutPullRequest } = merged;
+    answer = { ...withoutPullRequest, problem: { code: "gh_unauthenticated", message: "Sign in to gh." } };
+    await refreshPullRequest(dispatch, id, true);
+    expect(pullRequestEntry(id)?.status?.pullRequest?.state).toBe("MERGED");
+    expect(pullRequestEntry(id)?.status?.problem?.code).toBe("gh_unauthenticated");
+
+    // A real answer of no pull request, or one for another branch, replaces it.
+    answer = { ...withoutPullRequest, branch: "other", problem: { code: "gh_failed", message: "Timed out." } };
+    await refreshPullRequest(dispatch, id, true);
+    expect(pullRequestEntry(id)?.status?.pullRequest).toBeUndefined();
+  });
+
   it("records a pull request that was just created", async () => {
     const dispatch: Dispatch = async () => accepted(STATUS);
     await refreshPullRequest(dispatch, "11111111-1111-4111-8111-111111111111");

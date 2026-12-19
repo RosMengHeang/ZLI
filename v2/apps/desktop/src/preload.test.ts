@@ -31,8 +31,11 @@ describe("preload API", () => {
       "dispatch",
       "getProjection",
       "onProjection",
+      "onProjectionChange",
       "attachTerminal",
       "onTerminal",
+      "connected",
+      "onConnection",
       "onEvent",
     ]);
     expect("send" in api).toBe(false);

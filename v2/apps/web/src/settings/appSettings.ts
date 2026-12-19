@@ -22,6 +22,7 @@ import type { SessionMode } from "../sessions/sessions.js";
 import { parseTeammates, type Teammate } from "../teammates/teammates.js";
 import { type CustomTheme, parseCustomThemes, SYSTEM_THEME } from "../theme/customThemes.js";
 import { DEFAULT_TYPOGRAPHY, parseTypography, type Typography } from "../theme/typography.js";
+import { DEFAULT_SIDEBAR_CUSTOM, parseSidebarCustom, type SidebarCustom } from "./sidebarCustom.js";
 
 const STORAGE_KEY = "zli.settings.v1";
 export const DEFAULT_BRANCH_TEMPLATE = "{agent}-{random}";
@@ -79,7 +80,13 @@ export type FileTreePosition = "right" | "left";
  * switched off. `pinned` is the agent the folded line always shows; without it, the line follows the
  * selected agent.
  */
-export type SidebarLimits = { enabled: boolean; hidden: PlanLimitProvider[]; pinned?: PlanLimitProvider };
+export type SidebarLimits = {
+  enabled: boolean;
+  hidden: PlanLimitProvider[];
+  pinned?: PlanLimitProvider;
+  /** Agents whose logins share one ring. Unlisted agents get a ring per login. */
+  combined?: PlanLimitProvider[];
+};
 
 export type AppSettings = {
   defaults: LaunchDefaults;
@@ -106,8 +113,6 @@ export type AppSettings = {
   tintProjects: boolean;
   /** How the chats under a project take its colour: a faint card around the project, only the open and pointed-at chat, or not at all. */
   chatTint: ChatTint;
-  /** A chat moves to Archived once its branch's pull request merges or closes. */
-  archiveMergedChats: boolean;
   /** A message sent while the agent works: steer stops the turn so it goes next, queue waits for the turn to end. */
   busySend: BusySend;
   /** Several chats share the screen side by side. Off shows one at a time, switched from the sidebar. */
@@ -122,6 +127,8 @@ export type AppSettings = {
   sidebarView: SidebarView;
   /** The sidebar's background and its row height. The window layout decides whether it floats in a box. */
   sidebarLook: SidebarLook;
+  /** The sidebar's toolbar, and what each chat shows and where. */
+  sidebarCustom: SidebarCustom;
   /** Text sizes and fonts, from Settings > Appearance. */
   typography: Typography;
   /** The background behind every chat, in the theme's accent, and how strongly it shows (0 to 100). */
@@ -222,13 +229,13 @@ export const DEFAULT_SETTINGS: AppSettings = {
   animateTeammates: true,
   tintProjects: true,
   chatTint: "card",
-  archiveMergedChats: true,
   busySend: "steer",
   severalChats: false,
   layout: "classic",
   compactChats: true,
   sidebarView: "activity",
   sidebarLook: DEFAULT_SIDEBAR_LOOK,
+  sidebarCustom: DEFAULT_SIDEBAR_CUSTOM,
   typography: DEFAULT_TYPOGRAPHY,
   chatBackdrop: {
     style: DEFAULT_BACKDROP_STYLE,
@@ -283,7 +290,15 @@ function parseSidebarLimits(value: unknown): SidebarLimits {
     ? PLAN_LIMIT_PROVIDERS.filter((provider) => (value.hidden as unknown[]).includes(provider))
     : [];
   const pinned = PLAN_LIMIT_PROVIDERS.find((provider) => provider === value.pinned);
-  return { enabled: value.enabled !== false, hidden, ...(pinned ? { pinned } : {}) };
+  const combined = Array.isArray(value.combined)
+    ? PLAN_LIMIT_PROVIDERS.filter((provider) => (value.combined as unknown[]).includes(provider))
+    : [];
+  return {
+    enabled: value.enabled !== false,
+    hidden,
+    ...(pinned ? { pinned } : {}),
+    ...(combined.length > 0 ? { combined } : {}),
+  };
 }
 
 function parseChatBackdrop(value: unknown): ChatBackdrop {
@@ -345,7 +360,6 @@ export function parseAppSettings(raw: string | null): AppSettings {
     animateTeammates: value.animateTeammates !== false,
     tintProjects: value.tintProjects !== false,
     chatTint: value.chatTint === "selection" || value.chatTint === "none" ? value.chatTint : "card",
-    archiveMergedChats: value.archiveMergedChats !== false,
     busySend: value.busySend === "queue" ? "queue" : "steer",
     severalChats: value.severalChats === true,
     // Rounded panels are the default; Columns stays for whoever picked it.
@@ -354,6 +368,7 @@ export function parseAppSettings(raw: string | null): AppSettings {
     compactChats: value.compactChats !== false,
     sidebarView: value.sidebarView === "projects" ? "projects" : "activity",
     sidebarLook: parseSidebarLook(value.sidebarLook),
+    sidebarCustom: parseSidebarCustom(value.sidebarCustom),
     typography: parseTypography(value.typography),
     chatBackdrop: parseChatBackdrop(value.chatBackdrop),
     pinnedAgents: parsePins(value.pinnedAgents),

@@ -67,11 +67,26 @@ describe("commands", () => {
       type: "worktree.create",
       worktreeId: "wt",
       projectId: ids.project,
-      path: "/home/dev/app-worktrees/fix-Login-page",
+      path: "/home/dev/app-worktrees/fix-Login-page-wt",
       workspaceRoot: "/home/dev/app-worktrees",
       branch: "fix/Login-page",
     });
     expect(safeBranchName("//")).toBe("");
+  });
+
+  it("checks out a branch that exists as it is named, or starts a new one from a base", () => {
+    const project = sampleProjection().projects[0];
+    if (!project) throw new Error("fixture has a project");
+    expect(newWorktreeCommand(project, "release/1.4", "wt", { checkoutExistingBranch: true })).toMatchObject({
+      path: "/home/dev/app-worktrees/release-1.4-wt",
+      branch: "release/1.4",
+      checkoutExistingBranch: true,
+    });
+    expect(newWorktreeCommand(project, "codex-ab12", "wt", { baseRef: "main" })).toMatchObject({
+      branch: "codex-ab12",
+      baseRef: "main",
+    });
+    expect(newWorktreeCommand(project, "codex-ab12", "wt")).not.toHaveProperty("baseRef");
   });
 
   it("starts an agent in its worktree folder and marks a shared worktree", () => {

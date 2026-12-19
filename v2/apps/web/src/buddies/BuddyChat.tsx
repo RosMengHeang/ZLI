@@ -4,6 +4,7 @@ import {
   firstSentence,
   isActiveTask,
   isAppDraft,
+  isGroupSumUp,
   openQuestion,
   type RuntimeProjection,
   type TaskProjection,
@@ -85,7 +86,10 @@ function closingLine(task: TaskProjection): string | undefined {
 export function buddyTranscript(buddy: BuddyProjection, state: RuntimeProjection): ChatItem[] {
   const items: ChatItem[] = [];
   const tasks = state.tasks ?? [];
-  const messages = (state.buddyMessages ?? []).filter((message) => message.buddyId === buddy.buddyId);
+  // The lead's sum-up request is ZLI's, not the person's; only its answer shows.
+  const messages = (state.buddyMessages ?? []).filter(
+    (message) => message.buddyId === buddy.buddyId && !isGroupSumUp(message),
+  );
   let lastAsked: string | undefined;
   for (const message of messages) {
     if (message.role === "you" && !message.from) lastAsked = message.text;
@@ -254,9 +258,10 @@ export function buddyTranscript(buddy: BuddyProjection, state: RuntimeProjection
     items.push({ kind: "reply", key: `${task.taskId}-reply`, at: task.updatedAt, task });
   }
   // Your message is waiting on its answer.
-  // Lines the buddy sent while working do not answer it: it keeps working after them.
-  const last = messages.at(-1);
-  const asked = messages.findLast((message) => !(message.role === "buddy" && message.progress));
+  // Lines the buddy sent while working do not answer it, and teammate messages do not affect your turn.
+  const direct = messages.filter((message) => !message.from && !message.to);
+  const last = direct.at(-1);
+  const asked = direct.findLast((message) => !(message.role === "buddy" && message.progress));
   if (asked?.role === "you" && last)
     items.push({ kind: "thinking", key: `${asked.messageId}-thinking`, at: last.at, threadId: buddy.chatThreadId });
   // Stable by time, so entries recorded at the same moment keep the order they were added in.
@@ -371,6 +376,21 @@ export function BuddyChat({
   const drafts = (projection.requests ?? []).filter(
     (request) => request.threadId === buddy.chatThreadId && isAppDraft(request.requestId),
   );
+  // Tool approvals and input prompts for the buddy's chat stay visible even if the chat is no longer in "thinking".
+  const chatThread = projection.threads.find((entry) => entry.threadId === buddy.chatThreadId);
+  const pendingAsks = (projection.requests ?? [])
+    .filter((request) => request.threadId === buddy.chatThreadId && !isAppDraft(request.requestId))
+    .map((request) => ({
+      request,
+      provider: chatThread?.provider ?? "",
+      displayName: buddy.name,
+      onRespond: async (decision: unknown) => {
+        await run({ type: "thread.respond", threadId: request.threadId, requestId: request.requestId, decision });
+      },
+      onAnswer: async (answers: Record<string, string>) => {
+        await run({ type: "thread.user-input", threadId: request.threadId, requestId: request.requestId, answers });
+      },
+    }));
   const view = useRef<HTMLDivElement>(null);
   const log = useRef<HTMLDivElement>(null);
   const dock = useRef<HTMLDivElement>(null);
@@ -450,7 +470,6 @@ export function BuddyChat({
                 projection={projection}
                 onOpenThread={onOpenThread}
                 renderReply={renderReply}
-                run={run}
                 // Only the newest note offers to send again: an older one was already followed by something.
                 {...(index === items.length - 1 ? { onResend: resend } : {})}
               />
@@ -459,6 +478,13 @@ export function BuddyChat({
           {asking ? (
             <div className="buddy-chat-entry is-answers">
               <FocusAnswers buddy={buddy} run={run} />
+            </div>
+          ) : null}
+          {pendingAsks.length > 0 ? (
+            <div className="buddy-chat-entry is-thinking">
+              <div className="buddy-chat-ask">
+                <RequestPager requests={pendingAsks} />
+              </div>
             </div>
           ) : null}
           {drafts.map((request) => (
@@ -609,7 +635,6 @@ function ChatEntry({
   onOpenThread,
   renderReply,
   onResend,
-  run,
   grouped = false,
   onRetry,
 }: {
@@ -622,7 +647,6 @@ function ChatEntry({
   onOpenThread(threadId: string): void;
   renderReply(task: TaskProjection): ReactNode;
   onResend?: (text: string) => void;
-  run: Run;
 }) {
   switch (item.kind) {
     case "you":
@@ -677,27 +701,11 @@ function ChatEntry({
       return <div className="buddy-chat-card">{renderReply(item.task)}</div>;
     case "thinking": {
       const steps = recentSteps(projection, item.threadId, 12);
-      // Something only the person can allow: asked right here, like any chat, and the buddy carries on after.
-      const thread = projection.threads.find((entry) => entry.threadId === item.threadId);
-      const asks = (projection.requests ?? [])
-        .filter((request) => request.threadId === item.threadId && !isAppDraft(request.requestId))
-        .map((request) => ({
-          request,
-          provider: thread?.provider ?? "",
-          displayName: buddy.name,
-          onRespond: async (decision: unknown) => {
-            await run({ type: "thread.respond", threadId: request.threadId, requestId: request.requestId, decision });
-          },
-          onAnswer: async (answers: Record<string, string>) => {
-            await run({ type: "thread.user-input", threadId: request.threadId, requestId: request.requestId, answers });
-          },
-        }));
-      if (asks.length > 0)
-        return (
-          <div className="buddy-chat-ask">
-            <RequestPager requests={asks} />
-          </div>
-        );
+      // Pending requests for this thread are rendered by BuddyChat directly so they never vanish if thinking ends.
+      const hasAsk = (projection.requests ?? []).some(
+        (request) => request.threadId === item.threadId && !isAppDraft(request.requestId),
+      );
+      if (hasAsk) return null;
       return (
         <div className="buddy-chat-live is-thinking" role="status" aria-label={`${buddy.name} is thinking`}>
           <div className="buddy-chat-live-head">
@@ -800,22 +808,30 @@ function Composer({
     });
     setBusy(false);
   };
-  // Replying: your last message has no answer yet. Stop ends the reply and drops what is queued behind it.
-  const messages = (projection.buddyMessages ?? []).filter((message) => message.buddyId === buddy.buddyId);
+  // Replying: your last direct message has no answer yet. Stop ends the reply and drops what is queued behind it.
+  const messages = (projection.buddyMessages ?? []).filter(
+    (message) => message.buddyId === buddy.buddyId && !message.from && !message.to,
+  );
   const replying = messages.findLast((message) => !(message.role === "buddy" && message.progress))?.role === "you";
+  const stopping = useRef(false);
   const stop = async () => {
-    const threadId = buddy.chatThreadId;
-    if (threadId) {
-      for (const queued of projection.queuedMessages ?? [])
-        if (queued.threadId === threadId) await run({ type: "thread.queue.remove", threadId, queueId: queued.queueId });
-      const thread = projection.threads.find((entry) => entry.threadId === threadId);
-      if (thread && (thread.status === "working" || thread.status === "waiting" || thread.status === "starting"))
-        await run({ type: "thread.interrupt", threadId });
+    if (stopping.current) return;
+    stopping.current = true;
+    try {
+      const threadId = buddy.chatThreadId;
+      if (threadId) {
+        for (const queued of projection.queuedMessages ?? [])
+          if (queued.threadId === threadId)
+            await run({ type: "thread.queue.remove", threadId, queueId: queued.queueId });
+        const thread = projection.threads.find((entry) => entry.threadId === threadId);
+        if (thread && (thread.status === "working" || thread.status === "waiting" || thread.status === "starting"))
+          await run({ type: "thread.interrupt", threadId });
+      }
+      await run({ type: "buddy.chat.reply", buddyId: buddy.buddyId, messageId: makeCommandId(), text: "Stopped." });
+    } finally {
+      stopping.current = false;
     }
-    await run({ type: "buddy.chat.reply", buddyId: buddy.buddyId, messageId: makeCommandId(), text: "Stopped." });
   };
-  if (projection.projects.length === 0)
-    return <p className="buddies-hint buddy-chat-note">Add a project to give jobs.</p>;
   return (
     <form
       className="buddy-chat-composer"
@@ -874,7 +890,7 @@ function Composer({
           maxLength={4_000}
           onChange={(event) => setText(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.shiftKey) {
+            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
               event.preventDefault();
               void send();
             }

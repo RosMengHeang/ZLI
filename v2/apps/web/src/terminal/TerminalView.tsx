@@ -312,7 +312,7 @@ export function TerminalView({
       unsubscribe();
       terminalRef.current = undefined;
       refitRef.current = undefined;
-      terminal.dispose();
+      disposeAfterPendingSync(terminal);
     };
   }, [bridge, terminalId]);
 
@@ -389,6 +389,21 @@ function loadWebglRenderer(terminal: Terminal, onFallback: () => void): void {
   } catch {
     switchToDomRenderer();
   }
+}
+
+/**
+ * xterm's viewport syncs its scroll area on a timer after open() and on the next frame after reset(),
+ * and that sync throws once the terminal is disposed. A pane closed right after opening (the drawer
+ * toggling, or React mounting effects twice in development) would hit it, so the terminal leaves the
+ * page now and is disposed after those callbacks have run.
+ */
+function disposeAfterPendingSync(terminal: Terminal): void {
+  terminal.element?.remove();
+  if (typeof requestAnimationFrame !== "function") {
+    setTimeout(() => terminal.dispose());
+    return;
+  }
+  requestAnimationFrame(() => setTimeout(() => terminal.dispose()));
 }
 
 /**

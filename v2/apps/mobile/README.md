@@ -28,6 +28,55 @@ Set `EXPO_PUBLIC_ZLI_DEMO=1` to run the app against a demo desktop inside it
 (`src/lib/demoDesktop.ts`) instead of a paired one. It shows the sample agents and accepts every
 command. The flag is read at build time, so never set it for a build people install.
 
+## Builds and updates
+
+Expo's cloud builds the app installs from the `zli-remote` project on Expo (`eas.json`). From this
+folder, signed in with `eas login` or an `EXPO_TOKEN`:
+
+```sh
+npx eas-cli build --platform android --profile preview    # an APK to install from a link
+node scripts/release.mjs "What changed"                   # next version, over the air
+```
+
+`scripts/release.mjs` raises the version in `app.json` by one patch step (0.1.1 → 0.1.2), then runs
+`eas update` for the `preview` channel and for Expo Go. Commit `app.json` after it so the next release
+counts up from there. Settings → About shows the new number once the phone has applied the update.
+
+`eas update` sends new JavaScript and images to installed builds on that channel. The app looks for an
+update each time it comes to the screen and switches to it the next time it leaves the screen
+(`src/useAppUpdates.ts`). An update only reaches builds with the same native code: a new native module,
+a changed plugin or permission in `app.json`, or a new app icon needs a new build, which people
+install over the old one.
+
+## iPhone testers: Expo Go
+
+An iPhone build needs a paid Apple Developer account. Until there is one, invited testers can run ZLI
+Remote inside Expo Go. Expo Go only opens the project for people signed in to an Expo account that is a
+member of the account owning it (`taxzygg`); anyone else gets "not viewable in Expo Go". So this is for
+testers, not for handing out to the public.
+
+1. An admin of the `taxzygg` Expo account invites the tester's Expo account as a member.
+2. The tester installs [Expo Go](https://apps.apple.com/app/expo-go/id982107779) from the App Store
+   and signs in to it with that account.
+3. Scan this QR code with the Camera app, or open the link on the phone:
+   [exp://u.expo.dev/292d0ddf-5427-4c1d-a649-375100c5980e?runtime-version=exposdk%3A58.0.0&channel-name=expo-go](exp://u.expo.dev/292d0ddf-5427-4c1d-a649-375100c5980e?runtime-version=exposdk%3A58.0.0&channel-name=expo-go)
+
+   ![QR code that opens ZLI Remote in Expo Go](https://qr.expo.dev/eas-update?slug=exp&projectId=292d0ddf-5427-4c1d-a649-375100c5980e&channel=expo-go&runtimeVersion=exposdk:58.0.0)
+
+4. Pair with the desktop as usual.
+
+Inside Expo Go there is no Dynamic Island live status or widget, alerts arrive only while the app is
+open, and the ZLI icon shows only inside Expo Go. Expo Go runs one SDK at a time: when it moves to a
+newer SDK than the app's (`expo` in `package.json`), the link stops opening until the app upgrades and
+a new update is published.
+
+Publish to Expo Go from this folder. `ZLI_EXPO_GO=1` makes `app.config.ts` give the update the SDK
+runtime version Expo Go asks for, while builds and their updates keep the fingerprint one:
+
+```sh
+ZLI_EXPO_GO=1 npx eas-cli update --channel expo-go --environment preview --message "What changed"
+```
+
 ## Phone preview on pull requests
 
 The Mobile preview workflow (`.github/workflows/mobile-preview.yml`) runs on pull requests that

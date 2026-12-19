@@ -36,13 +36,25 @@ function checksLine(pullRequest: PullRequestInfo): { text: string; tone: string 
 
 /**
  * Every pull request the chat opened, in the computer column: the newest first, the rest one click away. Each shows
- * its title, number, and checks; one with a failing check links straight to it.
+ * its title, number, and checks; one with a failing check links straight to it. `shipped` is the one the chat
+ * merged or closed, kept with it, which may never have been linked. The list shows once the chat has one the
+ * Changes block does not: that block only knows `folderNumber`, the pull request of the branch the folder is on now.
  */
-export function ChatPullRequestStack({ session }: { session: AgentSession | undefined }) {
+export function ChatPullRequestStack({
+  session,
+  shipped,
+  folderNumber,
+}: {
+  session: AgentSession | undefined;
+  shipped?: PullRequestInfo | undefined;
+  folderNumber?: number | undefined;
+}) {
   const { bridge } = useRuntime();
-  const pullRequests = useSessionPullRequests(session);
+  const linked = useSessionPullRequests(session);
   const [open, setOpen] = useState(false);
-  if (pullRequests.length < 2) return null;
+  const pullRequests =
+    shipped && !linked.some((pullRequest) => pullRequest.number === shipped.number) ? [...linked, shipped] : linked;
+  if (!pullRequests.some((pullRequest) => pullRequest.number !== folderNumber)) return null;
   const shown = open ? pullRequests : pullRequests.slice(0, 1);
   const openLink = (url: string) => {
     if (bridge) void openExternalLink(bridge, url);

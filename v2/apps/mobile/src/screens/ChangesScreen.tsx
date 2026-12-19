@@ -21,40 +21,13 @@ import {
   refreshChanges,
   reviewFor,
   splitPath,
-  spokenTotals,
 } from "../lib/changes.js";
+import { agentTitle } from "../lib/views.js";
 import { useNavigation } from "../navigation.js";
-import { mono, radius, space, TAP, type, usePalette } from "../theme.js";
-import { Button, EmptyState, Field, Header, IconButton, Notice, Row, Section, Tappable } from "../ui/components.js";
+import { mono, radius, space, type, usePalette } from "../theme.js";
+import { Button, EmptyState, Field, Header, IconButton, Notice, Row, Section } from "../ui/components.js";
 import { Icon } from "../ui/Icon.js";
 import { ConnectionBanner } from "./ConnectionBanner.js";
-
-/** The agent screen's way in: the line totals of the worktree's changes, as the desktop's Environment popover shows them. */
-export function ChangesEntry({ worktreeId }: { worktreeId: string }) {
-  const navigation = useNavigation();
-  const snapshot = useLinkSnapshot();
-  const palette = usePalette();
-  const review = reviewFor(snapshot.projection, worktreeId);
-  const totals = review ? changeTotals(review.files) : undefined;
-  return (
-    <View style={local.entryWrap}>
-      <Tappable
-        accessibilityRole="button"
-        accessibilityLabel={totals ? `Changes, ${spokenTotals(totals)}` : "Changes"}
-        accessibilityHint="Shows the changed files and their diffs, and lets you commit"
-        onPress={() => navigation.push({ name: "changes", worktreeId })}
-        focusRadius={radius.md}
-        style={({ pressed }) => [local.entry, { backgroundColor: pressed ? palette.raised : palette.surface }]}
-      >
-        <Icon name="diff" size={18} color={palette.muted} />
-        <Text style={[local.entryLabel, { color: palette.text }]}>Changes</Text>
-        <View style={local.grow} />
-        {totals ? <Totals totals={totals} /> : null}
-        <Icon name="chevronRight" size={18} color={palette.dim} />
-      </Tappable>
-    </View>
-  );
-}
 
 function Totals({ totals }: { totals: ChangeTotals }) {
   const palette = usePalette();
@@ -75,7 +48,7 @@ function Totals({ totals }: { totals: ChangeTotals }) {
 }
 
 /** The worktree's changed files, each opening its diff, and the one Git action the desktop offers for them. */
-export function ChangesScreen({ worktreeId }: { worktreeId: string }) {
+export function ChangesScreen({ worktreeId, threadId }: { worktreeId: string; threadId?: string }) {
   const navigation = useNavigation();
   const link = useLink();
   const snapshot = useLinkSnapshot();
@@ -169,24 +142,27 @@ export function ChangesScreen({ worktreeId }: { worktreeId: string }) {
     );
   };
 
+  const thread = threadId ? projection?.threads.find((candidate) => candidate.threadId === threadId) : undefined;
   const header = (
-    <Header
-      title="Changes"
-      {...(branchName ? { subtitle: branchName, subtitleMono: true } : {})}
-      onBack={navigation.back}
-      actions={
-        worktree && !noGit ? (
-          <IconButton
-            icon="reload"
-            label="Read the changes again"
-            variant="plain"
-            busy={reading}
-            disabled={!online}
-            onPress={() => void read()}
-          />
-        ) : undefined
-      }
-    />
+    <>
+      <Header
+        title={thread && projection ? agentTitle(thread, projection.providers) : "Changes"}
+        {...(branchName ? { subtitle: branchName, subtitleMono: true } : {})}
+        onBack={navigation.back}
+        actions={
+          worktree && !noGit ? (
+            <IconButton
+              icon="reload"
+              label="Read the changes again"
+              variant="plain"
+              busy={reading}
+              disabled={!online}
+              onPress={() => void read()}
+            />
+          ) : undefined
+        }
+      />
+    </>
   );
 
   if (!projection || !worktree || noGit || !review) {
@@ -390,16 +366,6 @@ export function KindBadge({ kind }: { kind: FileKindView }) {
 const local = StyleSheet.create({
   screen: { flex: 1 },
   grow: { flex: 1 },
-  entryWrap: { paddingHorizontal: space.md, paddingBottom: space.xs },
-  entry: {
-    minHeight: TAP,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: space.sm,
-    paddingHorizontal: space.md,
-    borderRadius: radius.md,
-  },
-  entryLabel: { ...type.footnote, fontWeight: "600" },
   totals: { ...type.meta, fontVariant: ["tabular-nums"], flexShrink: 1 },
   content: { paddingHorizontal: space.md, paddingTop: space.xs, gap: space.lg, flexGrow: 1 },
   counts: { ...type.meta, fontFamily: mono, fontVariant: ["tabular-nums"] },

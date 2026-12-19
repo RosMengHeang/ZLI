@@ -2,23 +2,27 @@ import { useId, useState } from "react";
 
 import { Collapse } from "../ui/Collapse.js";
 import { formatTokens } from "../usage/usage.js";
+import { type CompactionCheckpoint, checkpointMarkdown } from "./checkpoint.js";
 import type { Compaction } from "./compaction.js";
 import { Markdown } from "./Markdown.js";
 
 export type CompactionState = "compacting" | "done" | "stopped";
 
 /**
- * The quiet line where a chat was compacted: "Compacted · saved ~42k tokens". A summary the agent wrote
- * opens under it.
+ * The quiet line where a chat was compacted: "Compacted · saved ~42k tokens". Under it opens the summary the
+ * agent wrote, and what ZLI kept word for word from before: the person's requests and instructions, what they
+ * pointed at, and the files and checks its record shows. The messages above the line stay as they were.
  */
 export function CompactionDivider({
   compaction,
   state,
   saved,
+  kept,
 }: {
   compaction: Compaction;
   state: CompactionState;
   saved: number | undefined;
+  kept?: CompactionCheckpoint | undefined;
 }) {
   const [open, setOpen] = useState(false);
   const summaryId = useId();
@@ -36,6 +40,16 @@ export function CompactionDivider({
             ? `Compacting failed${detail ? ` · ${clip(detail)}` : ""}`
             : `Compacted${saved ? ` · saved ~${formatTokens(saved)} tokens` : ""}`;
   const summary = state === "done" ? compaction.summary?.trim() : undefined;
+  // Kept once the compaction went through; a skipped or failed one left the conversation as it was.
+  const keptText = state === "done" && !outcome && kept ? checkpointMarkdown(kept) : "";
+  const hasBody = !!summary || !!keptText;
+  const toggleLabel = summary
+    ? open
+      ? "Hide summary"
+      : "Show summary"
+    : open
+      ? "Hide what was kept"
+      : "Show what was kept";
   return (
     <div className="chat-compaction" role="note">
       <div className="chat-switch">
@@ -46,7 +60,7 @@ export function CompactionDivider({
         >
           {text}
         </span>
-        {summary ? (
+        {hasBody ? (
           <button
             type="button"
             className="chat-compaction-toggle"
@@ -54,15 +68,24 @@ export function CompactionDivider({
             aria-controls={summaryId}
             onClick={() => setOpen((value) => !value)}
           >
-            {open ? "Hide summary" : "Show summary"}
+            {toggleLabel}
           </button>
         ) : null}
         <span className="chat-switch-line" aria-hidden="true" />
       </div>
-      {summary ? (
+      {hasBody ? (
         <Collapse open={open}>
           <div id={summaryId} className="chat-compaction-summary">
-            <Markdown text={summary} />
+            {summary ? <Markdown text={summary} /> : null}
+            {keptText ? (
+              <section className="chat-compaction-kept" aria-label="Kept by ZLI">
+                <p className="chat-compaction-kept-head">
+                  Kept by ZLI from the messages above, word for word. The next session reads this with{" "}
+                  {summary ? "the summary" : "your next message"}.
+                </p>
+                <Markdown text={keptText} />
+              </section>
+            ) : null}
           </div>
         </Collapse>
       ) : null}

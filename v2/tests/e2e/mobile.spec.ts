@@ -10,6 +10,7 @@ import {
   launchDesktop,
   openCreateWorktree,
   waitForWorktreeReady,
+  worktreeFolderOf,
 } from "./desktop-fixtures.js";
 
 /** The Mobile panel's own tests run on the fake mobile service: one online Android emulator and scripted probes. */
@@ -57,7 +58,7 @@ test("a proposed file change is written only after the person chooses Write, and
     const { page } = fixture;
     const worktreeId = await openWorktree(page, "notes");
     const mobile = await openMobilePanel(page);
-    const agentsFile = join(`${repo}-worktrees`, "notes", "AGENTS.md");
+    const agentsFile = join(await worktreeFolderOf(page, "notes"), "AGENTS.md");
 
     await mobileTest(page, "propose", {
       worktreeId,

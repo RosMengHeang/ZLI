@@ -28,6 +28,7 @@ export type LineCounts = { added: number; removed: number };
 
 export type ProviderActivity = {
   activityId: string;
+  subAgent?: string;
   kind: ThreadActivityKind;
   title: string;
   detail?: string;
@@ -35,6 +36,8 @@ export type ProviderActivity = {
   files?: string[];
   lines?: LineCounts;
   command?: string;
+  /** The agent asked for the command to keep running in the background. */
+  background?: true;
   connector?: ThreadActivityConnector;
   todos?: ThreadActivityTodo[];
   input?: ThreadActivityInput[];
@@ -130,19 +133,30 @@ export function toolActivity(update: ToolCallUpdate, cwd?: string): ProviderActi
   const showDetail = update.status === "failed" || (kind !== "file-read" && kind !== "file-edit");
   const detail = showDetail ? tail(update.output) : undefined;
   const command = kind === "command" ? commandText(input) : undefined;
+  const background =
+    kind === "command" &&
+    (input.run_in_background === true ||
+      input.fireAndForget === true ||
+      input.is_background === true ||
+      input.background === true);
   const lines = kind === "file-edit" && update.status !== "failed" ? (update.lines ?? editLines(input)) : undefined;
   // Commands, reads, and edits already show their arguments as the command line, files, and line counts.
   const args = kind === "command" || kind === "file-read" || kind === "file-edit" ? [] : inputEntries(input);
   const urls = kind === "web" ? webSources(input, update.sources, update.output) : [];
+  const subAgent = /^(Task|Agent)$/iu.test(update.name)
+    ? (firstString(input, ["description", "subagent_type", "subagentType"]) ?? update.name)
+    : undefined;
   return {
     activityId: update.callId,
+    ...(subAgent ? { subAgent: clip(firstLine(subAgent), MAX_TITLE) } : {}),
     kind,
     title,
     status: update.status,
     ...(detail ? { detail } : {}),
     ...(files.length > 0 ? { files: [...new Set(files)].slice(0, 100) } : {}),
     ...(lines && (lines.added > 0 || lines.removed > 0) ? { lines } : {}),
-    ...(command && command !== title ? { command: clip(command, MAX_COMMAND) } : {}),
+    ...(command && (background || command !== title) ? { command: clip(command, MAX_COMMAND) } : {}),
+    ...(background ? { background: true as const } : {}),
     ...(connector ? { connector } : {}),
     ...(args.length > 0 ? { input: args } : {}),
     ...(urls.length > 0 ? { urls } : {}),

@@ -31,6 +31,16 @@ const BUDDY_TOOLS: readonly McpTool[] = [
     description: `${BUDDY_JOB} Call this when the job is done, with a 2–3 sentence summary of what you changed and how you checked it. For UI changes, pass the screenshot paths from browser_screenshot. If you worked out steps worth reusing on the next job like this in this project, pass them as a playbook. Then end your turn.`,
     properties: {
       summary: { type: "string", description: "What you did and how you checked it, 2–3 sentences." },
+      checks: {
+        type: "array",
+        description: "Commands actually run and their outcomes. Omit private values.",
+        items: {
+          type: "object",
+          properties: { command: { type: "string" }, passed: { type: "boolean" } },
+          required: ["command", "passed"],
+        },
+      },
+      remaining: { type: "string", description: "Outstanding risks, skipped checks and decisions needed." },
       screenshots: {
         type: "array",
         items: { type: "string" },
@@ -186,6 +196,12 @@ const BUDDY_TOOLS: readonly McpTool[] = [
           properties: {
             title: { type: "string", description: "What to do, up to 200 characters." },
             buddy: { type: "string", description: "The buddy's name, from your brief or list_buddies." },
+            after: {
+              type: "array",
+              items: { type: "integer", minimum: 1 },
+              description:
+                "Earlier task numbers (starting at 1) whose approved changes this task needs. Omit for parallel tasks.",
+            },
             notes: { type: "string", description: "What done looks like, files to look at, how to test it." },
           },
           required: ["title"],
@@ -276,7 +292,8 @@ export const AGENT_MCP_TOOLS: readonly McpTool[] = [
       worktree: {
         type: "string",
         enum: ["new", "same"],
-        description: "new (default) makes a worktree on its own branch. same shares your worktree and files.",
+        description:
+          "Use new for sub-agents. New branches include the caller's pending changes. Only a top-level launch without a running agent can use same.",
       },
       branch: {
         type: "string",
@@ -287,6 +304,16 @@ export const AGENT_MCP_TOOLS: readonly McpTool[] = [
         type: "string",
         description:
           "The model it runs, by id or name. Pick one per worker to match the task. Left out, an agent of the same kind as you runs your model. A name the agent does not offer returns the list to pick from.",
+      },
+      reasoning: {
+        type: "string",
+        description:
+          "Reasoning effort level for the initial turn (e.g. low, medium, high, xhigh). Left out, uses the agent's default.",
+      },
+      account: {
+        type: "string",
+        description:
+          'Which saved account to run under, by name (label) or id, or "usual" for the default login. Supports partial label matches when unambiguous; otherwise returns the saved accounts for that agent.',
       },
       name: {
         type: "string",

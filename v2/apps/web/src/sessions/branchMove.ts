@@ -13,11 +13,13 @@ import { type ChatPlace, samePath, worktreeOnBranch } from "./launch.js";
  * - `use`: a folder ZLI already has on that branch.
  * - `project`: the project's own folder, which has the branch but is not in ZLI yet.
  * - `checkout`: a new worktree that checks the branch out, since no folder has it.
+ * - `fresh`: a new worktree on a new branch made from `base`, so the branch itself is never opened.
  */
 export type BranchTarget =
   | { kind: "use"; worktree: WorktreeProjection }
   | { kind: "project" }
   | { kind: "checkout"; branch: string }
+  | { kind: "fresh"; base: string }
   | { kind: "error"; message: string };
 
 export function branchTarget(
@@ -30,6 +32,7 @@ export function branchTarget(
     const worktree = projection.worktrees.find((entry) => entry.worktreeId === place.worktreeId);
     return worktree ? { kind: "use", worktree } : { kind: "error", message: "That folder is gone." };
   }
+  if (place.startNew) return { kind: "fresh", base: place.branch };
   const open = worktreeOnBranch(projection, project.projectId, place.branch);
   if (open) return { kind: "use", worktree: open };
   if (!place.path) return { kind: "checkout", branch: place.branch };
@@ -52,6 +55,18 @@ export function folderBusy(projection: Pick<RuntimeProjection, "threads" | "term
       (terminal) => terminal.worktreeId === worktreeId && terminal.kind === "agent" && terminal.status === "running",
     )
   );
+}
+
+/** The branch for a chat that starts fresh from another one: `zli/chat-` and a short id no folder uses. */
+export function freshBranchName(
+  projection: Pick<RuntimeProjection, "worktrees">,
+  shortId: () => string = () => crypto.randomUUID().slice(-6),
+): string {
+  const taken = new Set(projection.worktrees.map((entry) => entry.branch));
+  for (;;) {
+    const name = `zli/chat-${shortId()}`;
+    if (!taken.has(name)) return name;
+  }
 }
 
 /**

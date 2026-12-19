@@ -28,7 +28,10 @@ export async function sendCommand(
 }
 
 export type Placement =
-  | { kind: "new"; branch: string }
+  /** A new worktree on a new branch, started from `base` (the repository default when absent). */
+  | { kind: "new"; branch: string; base?: string | undefined }
+  /** A new worktree that checks out a branch that already exists. */
+  | { kind: "branch"; branch: string }
   | { kind: "checkout" }
   | { kind: "existing"; worktreeId: string };
 
@@ -80,13 +83,22 @@ export async function launchAgent(
   signal?: AbortSignal,
 ): Promise<{ threadId: string } | { error: string }> {
   let worktreeId: string;
-  if (input.placement.kind === "new") {
+  if (input.placement.kind === "new" || input.placement.kind === "branch") {
     if (!safeBranchName(input.placement.branch)) return { error: "Choose a branch name for the new worktree." };
     onStep("creating-worktree");
     worktreeId = newId();
     const created = await sendCommand(
       link,
-      newWorktreeCommand(input.project, input.placement.branch, worktreeId),
+      newWorktreeCommand(
+        input.project,
+        input.placement.branch,
+        worktreeId,
+        input.placement.kind === "branch"
+          ? { checkoutExistingBranch: true }
+          : input.placement.base
+            ? { baseRef: input.placement.base }
+            : {},
+      ),
       "The worktree could not be created.",
     );
     if (!created.ok) return { error: created.error };

@@ -8,3 +8,10 @@
 .composer-chip-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer-chip .composer-chip-remove.btn-icon { width: 18px; height: 18px; flex: 0 0 auto; border-radius: var(--zli-radius-pill); color: var(--zli-dim); }
 .composer-chip .composer-chip-remove.btn-icon:hover:not(:disabled) { background: var(--zli-hover); color: var(--zli-text); }
+.composer-chip.is-quote.has-note { border-color: var(--zli-border-hover); }
+.composer-chip-button { padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.composer-chip-button:hover { color: var(--zli-text); }
+.composer-quote-editor { display: flex; flex-direction: column; gap: var(--zli-space-1-5); margin: 0 0 var(--zli-space-2); padding: var(--zli-space-2) var(--zli-space-2-5); border: 1px solid var(--zli-border); border-radius: var(--zli-radius-md); background: var(--zli-surface); }
+.composer-quote-preview { max-height: 5.5rem; margin: 0; padding: 0 0 0 var(--zli-space-2); overflow: auto; border-left: 2px solid var(--zli-border-strong); color: var(--zli-muted); font-size: var(--zli-text-xs); line-height: 1.45; white-space: pre-wrap; }
+.composer-quote-note { width: 100%; height: 26px; padding: 0 var(--zli-space-2); border: 1px solid var(--zli-border); border-radius: var(--zli-radius-sm); background: var(--zli-raised); color: var(--zli-text); font: inherit; font-size: var(--zli-text-xs); }
+.composer-quote-note:focus { outline: none; border-color: var(--zli-working); }

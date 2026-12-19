@@ -55,10 +55,62 @@ const migrations: Migration[] = [
     id: "0003-events-by-type",
     sql: "CREATE INDEX IF NOT EXISTS events_type_idx ON events(event_type);",
   },
+  {
+    // Messages, activities, usage, and checkpoints are stored one row per entry, so a snapshot writes only
+    // what changed instead of the whole projection.
+    id: "0004-projection-entries",
+    sql: `
+      CREATE TABLE IF NOT EXISTS projection_entries (
+        list TEXT NOT NULL,
+        entry_id TEXT NOT NULL,
+        ordinal INTEGER NOT NULL,
+        entry_json NOT NULL,
+        PRIMARY KEY (list, entry_id)
+      ) WITHOUT ROWID;
+      CREATE INDEX IF NOT EXISTS projection_entries_order_idx ON projection_entries(list, ordinal);
+    `,
+  },
+  {
+    // The projection without the entry lists, written often. projection_state keeps the whole projection in the
+    // format earlier versions read, written every few minutes and when the runtime stops.
+    id: "0005-projection-snapshot",
+    sql: `
+      CREATE TABLE IF NOT EXISTS projection_snapshot (
+        snapshot_id INTEGER PRIMARY KEY CHECK (snapshot_id = 1),
+        revision INTEGER NOT NULL,
+        snapshot_json TEXT NOT NULL
+      );
+    `,
+  },
+  {
+    // Messages past a chat's kept count move here instead of being dropped, so a long chat can be read back in
+    // pages. `ordinal` is the message's place in the projection's message list, the order it was said in.
+    // A chat already past the count when this ran is listed in message_history_gaps until its older
+    // messages are rebuilt from the event log, or found lost.
+    id: "0006-message-archive",
+    sql: `
+      CREATE TABLE IF NOT EXISTS message_archive (
+        thread_id TEXT NOT NULL,
+        message_id TEXT NOT NULL,
+        ordinal INTEGER NOT NULL,
+        message_json NOT NULL,
+        PRIMARY KEY (thread_id, message_id)
+      ) WITHOUT ROWID;
+      CREATE INDEX IF NOT EXISTS message_archive_order_idx ON message_archive(thread_id, ordinal);
+      CREATE TABLE IF NOT EXISTS message_history_gaps (
+        thread_id TEXT PRIMARY KEY,
+        state TEXT NOT NULL CHECK (state IN ('unknown', 'lost'))
+      );
+    `,
+  },
 ];
+
+export const MESSAGE_ARCHIVE_MIGRATION = "0006-message-archive";
 
 export class Database {
   readonly raw: DatabaseSync;
+  /** Migrations this open applied, as opposed to ones an earlier start already had. */
+  readonly appliedNow = new Set<string>();
 
   constructor(options: { path: string }) {
     this.raw = new DatabaseSync(options.path);
@@ -116,6 +168,7 @@ export class Database {
           .prepare("INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)")
           .run(migration.id, new Date().toISOString());
       });
+      this.appliedNow.add(migration.id);
     }
   }
 }

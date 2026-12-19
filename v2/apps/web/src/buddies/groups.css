@@ -65,3 +65,26 @@
 .buddy-needs { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 5px; margin-left: auto; color: var(--zli-amber-ink); font-size: var(--zli-text-2xs); font-weight: 600; white-space: nowrap; }
 .buddy-needs::before { width: 6px; height: 6px; border-radius: 50%; background: var(--zli-amber); content: ""; }
 .buddy-view-chip .buddy-needs { margin-left: 2px; }
+
+/* A group's faces stand on nothing and stack top to bottom, each one tucked half under the one above it. */
+.group-faces { flex-direction: column; justify-content: center; }
+.group-face, .buddy-list-tile.is-group .group-face, .group-view-tag .group-face, .group-info-hero .group-face { width: auto; height: auto; border-radius: 0; background: none; box-shadow: none; }
+.group-face + .group-face, .group-view-tag .group-face + .group-face, .group-info-hero .group-face + .group-face { margin-top: calc(var(--face, 20px) * -0.5); margin-left: 0; }
+.group-face .buddy-avatar { filter: drop-shadow(0 -1px 0 var(--zli-surface)); }
+.group-face.is-empty { padding: 0; color: var(--zli-dim); }
+.group-face-more { margin: 2px 0 0; line-height: 1; }
+.buddy-list-tile.is-group { min-width: 38px; padding: 0; background: none; box-shadow: none; }
+/* The bigger stack needs a taller header over the group chat. */
+.group-view .buddy-view-top { height: 142px; }
+.group-view .buddy-view-main .buddy-chat-column { padding-top: 140px; }
+
+/* What each member is on, pinned under the header as the chat scrolls. It shares the page's own color. */
+.group-pulse { position: sticky; top: 124px; z-index: 1; display: flex; flex-wrap: wrap; gap: 2px 14px; margin: 0 0 8px; padding: 6px 2px 8px; background: var(--zli-surface); list-style: none; }
+.group-pulse-row { display: flex; max-width: 260px; align-items: center; gap: 6px; padding: 2px 4px; border: 0; border-radius: 6px; background: transparent; color: inherit; cursor: default; font: inherit; font-size: var(--zli-text-xs); }
+.group-pulse-row:hover { background: var(--zli-hover); }
+.group-pulse-row:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: 1px; }
+.group-pulse-name { flex: 0 0 auto; color: var(--zli-text); font-weight: 600; }
+.group-pulse-line { min-width: 0; overflow: hidden; color: var(--zli-muted); text-overflow: ellipsis; white-space: nowrap; }
+.group-pulse-row.is-working .group-pulse-line { color: var(--zli-text); }
+.group-pulse-row.is-warn .group-pulse-line { color: var(--zli-amber-ink); }
+.group-pulse-row.is-idle .group-pulse-line { color: var(--zli-dim); }

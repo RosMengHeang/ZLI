@@ -13,6 +13,7 @@ import { SendToAgentButton, type SentNotice } from "../review/SendToAgentButton.
 import type { OtherWorktrees } from "../review/sendToAgent.js";
 import { useRuntime, useRuntimeSelector } from "../runtime/RuntimeProvider.js";
 import type { SessionMode } from "../sessions/sessions.js";
+import { usePopupOver } from "../ui/anchoredPopup.js";
 import { Button, cx, IconButton } from "../ui/Button.js";
 import { Icon } from "../ui/Icon.js";
 import { EmptyState } from "../ui/Pane.js";
@@ -71,7 +72,7 @@ const selectDevServers = (projection: RuntimeProjection | undefined) => projecti
 
 export function BrowserPane({
   worktree,
-  obscured: obscuredByApp = false,
+  obscured: obscuredByDialog = false,
   reveal,
   openRequest,
   onShowAgent,
@@ -85,6 +86,8 @@ export function BrowserPane({
   const browserTabs = useRuntimeSelector(selectBrowserTabs);
   const allDevServers = useRuntimeSelector(selectDevServers);
   const surfaceRef = useRef<HTMLDivElement>(null);
+  const popupOver = usePopupOver(surfaceRef);
+  const obscuredByApp = obscuredByDialog || popupOver;
   const urlInputRef = useRef<HTMLInputElement>(null);
   const urlEditedRef = useRef(false);
   const obscuredRef = useRef(obscuredByApp);
