@@ -473,6 +473,11 @@ svg.permission-icon.is-full-access, .composer-footer .picker-trigger > svg.permi
 .chat-switch { display: flex; align-items: center; gap: var(--zli-space-3); margin: var(--zli-space-2) 0; color: var(--zli-dim); font-size: var(--zli-text-xs); }
 .chat-switch-line { flex: 1 1 0; height: 1px; background: var(--zli-border); }
 .chat-switch-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-switch-pair { display: inline-flex; align-items: center; gap: var(--zli-space-2); }
+.chat-switch-end { display: inline-flex; min-width: 0; align-items: center; gap: 6px; }
+.chat-switch-end .provider-mark { flex: 0 0 auto; }
+.chat-switch-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.chat-switch-arrow { flex: 0 0 auto; }
 /* Where the chat was compacted: the same quiet rule, with the agent's summary folded under it. */
 .chat-compaction .chat-switch-text.is-live { color: var(--zli-muted); }
 .chat-compaction-toggle { flex: 0 0 auto; padding: 0 var(--zli-space-1); border: 0; border-radius: var(--zli-radius-sm); background: transparent; color: var(--zli-muted); font: inherit; cursor: pointer; }
