@@ -146,6 +146,9 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 /* Settled: finished chats, one row pinned above the foot. Open, its list sits under the row, five rows tall, then scrolls. */
 .sidebar-settled { display: flex; flex: 0 0 auto; flex-direction: column; padding: var(--zli-space-1) var(--zli-space-2); }
 .sidebar-settled-list { max-height: calc(32px * 5); margin: 2px 0 0; overflow-y: auto; overscroll-behavior: contain; }
+/* Working rows are the full two-line activity rows, so its box holds about three of them before it scrolls. */
+.sidebar-working-list { max-height: calc(54px * 3 + 4px); }
+.sidebar-settled.is-working + .sidebar-settled { padding-top: 0; }
 .session-row.is-settled { padding-left: var(--zli-space-2-5); }
 .settled-project { max-width: 45%; overflow: hidden; color: var(--zli-dim); font-size: var(--zli-text-xs); text-overflow: ellipsis; white-space: nowrap; }
 .session-row.is-settled ~ .row-more { top: 16px; }
@@ -716,7 +719,7 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .shelf-reason { font-size: var(--zli-text-sm); }
 
 .sidebar-results-empty { margin: 0; padding: 0 10px; color: var(--zli-dim); font-size: var(--zli-text-sm); line-height: var(--zli-leading-normal); overflow-wrap: anywhere; }
-.sidebar-results .session-row:focus-visible, .sidebar-scroll .session-row:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: -2px; }
+.sidebar-results .session-row:focus-visible, .sidebar-scroll .session-row:focus-visible, .sidebar-settled .session-row:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: -2px; }
 
 /* ---------- Project lanterns ---------- */
 /* Hollow while nothing runs, lit while an agent in the project works, amber when something needs the person. */

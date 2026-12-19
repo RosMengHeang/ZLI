@@ -248,6 +248,9 @@ const UNDO_MS = 8_000;
 const RECENT_CHATS = 5;
 const noOlder: ReadonlySet<string> = new Set();
 
+/** Every chat row the keyboard walks, in the order they show: the list, then the Working and Done rows. */
+const chatRows = ".sidebar-scroll .session-row, .sidebar-scroll .shelf-row, .sidebar-settled .session-row";
+
 export const Sidebar = memo(function Sidebar({
   projection: givenProjection,
   sessions: allSessions,
@@ -320,6 +323,8 @@ export const Sidebar = memo(function Sidebar({
   // Chats whose work is over sink to the Settled row at the foot of the sidebar. It starts folded.
   const settledChoices = useSettledChoices();
   const [settledOpen, setSettledOpen] = useState(false);
+  /** The Working row above Done starts open, so running chats are in view until the person folds them. */
+  const [workingOpen, setWorkingOpen] = useState(true);
   // The chat just settled from its row, offered back for a few seconds.
   const [justSettled, setJustSettled] = useState<{ session: AgentSession; title: string; byKeyboard: boolean }>();
   useEffect(() => {
@@ -529,6 +534,9 @@ export const Sidebar = memo(function Sidebar({
     session.status !== "waiting" && session.status !== "failed" && workingTree.has(session.sessionId)
       ? "working"
       : session.status;
+  /** What a chat's row says it is doing: a chat whose sub-agent runs or needs the person counts as doing so itself. */
+  const shownStatus = (session: AgentSession) =>
+    blockedTree.has(session.sessionId) ? "waiting" : displayStatus(session);
   const subAgentsOf = new Map<string, AgentSession[]>();
   for (const session of [...sessions].sort((left, right) =>
     (left.createdAt ?? "").localeCompare(right.createdAt ?? ""),
@@ -1679,7 +1687,7 @@ export const Sidebar = memo(function Sidebar({
         </button>
         <span className="row-more">
           {/* A pinned chat stays on top, and a running one cannot be settled. */}
-          {canSettle(session.status) && !layout.chatPinned(session.sessionId) ? (
+          {canSettle(shownStatus(session)) && !layout.chatPinned(session.sessionId) ? (
             <IconButton
               className="row-settle"
               label="Mark as done"
@@ -1708,6 +1716,7 @@ export const Sidebar = memo(function Sidebar({
       (sessionId) => layout.chatPinned(sessionId),
       heldChat.current,
       isSettled,
+      shownStatus,
     );
   /** Unsent new chats, as cards above the chats they will join. `withPlace` names the project in a mixed list. */
   const renderDrafts = (all: readonly AgentSession[], withPlace: boolean) => {
@@ -1742,16 +1751,18 @@ export const Sidebar = memo(function Sidebar({
           {scopeProject ? `No chats in ${scopeProject.name} yet.` : "No chats yet. Start one from New chat."}
         </p>
       );
-    // Settled chats live in their own row at the foot of the sidebar, see renderSettled.
+    // Working and settled chats live in their own rows at the foot of the sidebar, see renderWorking and renderSettled.
     return (
       <>
         {renderDrafts(drafts, !scopeProject)}
         {groups
-          .filter((group) => group.key !== "settled")
+          .filter((group) => group.key !== "settled" && group.key !== "working")
           .map((group) => (
             <section key={group.key} className="activity-group" aria-label={group.label}>
-              {/* Each row shows its own time, so only pinned chats get a heading. */}
-              {group.key === "pinned" ? <h3 className="activity-heading">{group.label}</h3> : null}
+              {/* Each row shows its own time, so only chats waiting on the person and pinned ones get a heading. */}
+              {group.key === "pinned" || group.key === "waiting" ? (
+                <h3 className="activity-heading">{group.label}</h3>
+              ) : null}
               <ul className="session-list">{group.chats.map(renderActivityRow)}</ul>
             </section>
           ))}
@@ -1792,6 +1803,36 @@ export const Sidebar = memo(function Sidebar({
           <MenuButton label="Agent actions" tooltip="More" size="xs" items={menu} />
         </span>
       </li>
+    );
+  };
+
+  /**
+   * Running chats, in a row of their own just above Done. A chat joins it when it starts and leaves when it stops
+   * or asks the person something. Folding it keeps the open chat in view, so the row being read does not vanish.
+   */
+  const renderWorking = () => {
+    const working = activityChatGroups().find((group) => group.key === "working");
+    if (!working) return null;
+    const shown = workingOpen ? working.chats : working.chats.filter((chat) => chat.sessionId === activeSessionId);
+    return (
+      <section className="sidebar-settled is-working" aria-label="Working chats" onKeyDown={moveBetweenChats}>
+        <button
+          className="sidebar-settled-toggle"
+          type="button"
+          aria-expanded={workingOpen}
+          aria-controls="sidebar-working-list"
+          onClick={() => setWorkingOpen((value) => !value)}
+        >
+          <span>Working</span>
+          <span className="sidebar-settled-count">{working.chats.length}</span>
+          <Icon name="chevronRight" size={12} className="sidebar-settled-chevron" />
+        </button>
+        {shown.length > 0 ? (
+          <ul id="sidebar-working-list" className="session-list sidebar-settled-list sidebar-working-list">
+            {shown.map(renderActivityRow)}
+          </ul>
+        ) : null}
+      </section>
     );
   };
 
@@ -1849,7 +1890,11 @@ export const Sidebar = memo(function Sidebar({
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
     const target = event.target as HTMLElement;
     if (!target.matches(".session-row, .shelf-row")) return;
-    const rows = [...event.currentTarget.querySelectorAll<HTMLButtonElement>(".session-row, .shelf-row")];
+    // The list, the Working row and the Done row are one run of chats for the keyboard.
+    const all = [...(asideRef.current ?? event.currentTarget).querySelectorAll<HTMLButtonElement>(chatRows)];
+    const rows = all.includes(target as HTMLButtonElement)
+      ? all
+      : [...event.currentTarget.querySelectorAll<HTMLButtonElement>(".session-row, .shelf-row")];
     const index = rows.indexOf(target as HTMLButtonElement);
     const next = rows[event.key === "ArrowDown" ? index + 1 : index - 1];
     event.preventDefault();
@@ -2062,9 +2107,7 @@ export const Sidebar = memo(function Sidebar({
             return;
           }
           if (event.key === "ArrowDown" || event.key === "Enter") {
-            const first = asideRef.current?.querySelector<HTMLButtonElement>(
-              ".sidebar-scroll .session-row, .sidebar-scroll .shelf-row",
-            );
+            const first = asideRef.current?.querySelector<HTMLButtonElement>(chatRows);
             if (!first) return;
             event.preventDefault();
             if (event.key === "Enter") first.click();
@@ -2342,9 +2385,12 @@ export const Sidebar = memo(function Sidebar({
           )}
         </div>
       )}
-      {sidebarStyle !== "branches" && sidebarView !== "projects" && !searching && projects.length > 0
-        ? renderSettled()
-        : null}
+      {sidebarStyle !== "branches" && sidebarView !== "projects" && !searching && projects.length > 0 ? (
+        <>
+          {renderWorking()}
+          {renderSettled()}
+        </>
+      ) : null}
       <SidebarPlanLimits {...limitsProps}>
         {({ line, panel }) => (
           <div className="sidebar-bottom">

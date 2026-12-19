@@ -484,16 +484,39 @@ describe("Sidebar projects", () => {
       { sessions: [chat("old", checkoutId, 3 * 24 * 60), chat("busy", featureId, 600, "working")] },
     );
     const groups = [...container.querySelectorAll(".activity-group")].map((group) => group.getAttribute("aria-label"));
-    // One list, the busy chat first; each row shows its own time, so there are no day headings.
+    // One list; each row shows its own time, so there are no day headings. The busy chat sits in the Working row
+    // at the foot of the sidebar, just above Done, and that row starts open.
     expect(groups).toEqual(["Chats"]);
     expect(container.querySelector(".activity-heading")).toBeNull();
+    const working = container.querySelector(".sidebar-settled.is-working");
+    const toggle = working?.querySelector<HTMLButtonElement>(".sidebar-settled-toggle");
+    expect(toggle?.textContent).toBe("Working1");
+    expect(toggle?.getAttribute("aria-expanded")).toBe("true");
     const rows = [...container.querySelectorAll(".session-row.is-activity")];
-    expect(rows.map((row) => row.querySelector(".activity-branch")?.textContent)).toEqual(["feat/login", "main"]);
-    expect(rows[0]?.querySelector(".activity-project")?.textContent).toBe("repo");
+    expect(rows.map((row) => row.querySelector(".activity-branch")?.textContent)).toEqual(["main", "feat/login"]);
+    const busy = working?.querySelector(".session-row.is-activity");
+    expect(busy?.querySelector(".activity-project")?.textContent).toBe("repo");
     // A working chat keeps its agent's logo plain and says "Working" on the right.
-    expect(rows[0]?.querySelector(".activity-mark .provider-mark")).not.toBeNull();
-    expect(rows[0]?.querySelector(".activity-state.is-working")?.textContent).toBe("Working");
+    expect(busy?.querySelector(".activity-mark .provider-mark")).not.toBeNull();
+    expect(busy?.querySelector(".activity-state.is-working")?.textContent).toBe("Working");
     expect(container.querySelector(".project-label")).toBeNull();
+    // Folding Working hides its chats and keeps the count.
+    await act(async () => toggle?.click());
+    expect(toggle?.getAttribute("aria-expanded")).toBe("false");
+    expect(working?.querySelector(".session-row")).toBeNull();
+    expect(container.querySelectorAll(".session-row.is-activity")).toHaveLength(1);
+
+    // Up and Down walk from the list into the Working row and back.
+    await act(async () => toggle?.click());
+    const listRow = container.querySelector<HTMLButtonElement>(".sidebar-scroll .session-row");
+    const workingRow = working?.querySelector<HTMLButtonElement>(".session-row");
+    listRow?.focus();
+    const press = (row: Element | null | undefined, key: string) =>
+      act(async () => row?.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })));
+    await press(listRow, "ArrowDown");
+    expect(document.activeElement).toBe(workingRow);
+    await press(workingRow, "ArrowUp");
+    expect(document.activeElement).toBe(listRow);
 
     // Grouping by project goes back to the project tree.
     await act(async () => updateAppSettings((current) => ({ ...current, sidebarView: "projects" })));
