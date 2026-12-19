@@ -34,7 +34,7 @@ describe("chatSettled", () => {
 });
 
 describe("activityGroups", () => {
-  it("lists chats newest first in one group, with pinned ones apart and busy or recent ones on top", () => {
+  it("lists chats newest first, with ones waiting on the person on top and working ones in their own group", () => {
     const now = new Date(2026, 10, 17, 15, 0);
     const at = (days: number, hours = 0) => new Date(2026, 10, 17 - days, 15 - hours, 0).toISOString();
     const chats = [
@@ -45,11 +45,15 @@ describe("activityGroups", () => {
       { sessionId: "yesterday", status: "ready", updatedAt: at(1) },
       { sessionId: "week", status: "failed", updatedAt: at(4) },
       { sessionId: "pinned", status: "ready", updatedAt: at(30) },
+      { sessionId: "asking", status: "waiting", updatedAt: at(2) },
+      { sessionId: "pinnedBusy", status: "starting", updatedAt: at(0, 2) },
     ];
-    const groups = activityGroups(chats, now, (id) => id === "pinned");
+    const groups = activityGroups(chats, now, (id) => id.startsWith("pinned"));
     expect(groups.map((group) => [group.label, group.chats.map((chat) => chat.sessionId)])).toEqual([
+      ["Needs input", ["asking"]],
       ["Pinned", ["pinned"]],
-      ["Chats", ["just", "busy", "today", "yesterday", "week", "old"]],
+      ["Chats", ["just", "today", "yesterday", "week", "old"]],
+      ["Working", ["pinnedBusy", "busy"]],
     ]);
     expect(activityGroups([], now, () => false)).toEqual([]);
   });
@@ -82,7 +86,10 @@ describe("activityGroups", () => {
     const held = { sessionId: "open", status: "ready", updatedAt: new Date(2026, 10, 17, 14, 40).toISOString() };
     const order = (groups: ReturnType<typeof activityGroups<(typeof chats)[number]>>) =>
       groups.flatMap((group) => group.chats.map((chat) => chat.sessionId));
-    expect(order(activityGroups(chats, now, () => false, held))).toEqual(["older", "open", "other"]);
-    expect(order(activityGroups(chats, now, () => false))).toEqual(["open", "older", "other"]);
+    // A working chat sits in Working either way: only its place within a group is held.
+    expect(order(activityGroups(chats, now, () => false, held))).toEqual(["older", "other", "open"]);
+    const ready = chats.map((chat) => ({ ...chat, status: "ready" }));
+    expect(order(activityGroups(ready, now, () => false, held))).toEqual(["older", "open", "other"]);
+    expect(order(activityGroups(ready, now, () => false))).toEqual(["open", "older", "other"]);
   });
 });

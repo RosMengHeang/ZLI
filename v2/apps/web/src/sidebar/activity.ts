@@ -10,6 +10,8 @@ export type ActivityGroup<T> = { key: string; label: string; chats: T[] };
 
 /** What a chat is doing now puts it in Recent, whenever it last changed. */
 const BUSY = new Set(["working", "starting", "waiting", "preparing"]);
+/** Chats that are running now. A chat waiting on the person sits apart, at the top. */
+const WORKING = new Set(["working", "starting", "preparing"]);
 
 /** Whether a chat can be settled now. One that runs or waits on the person cannot. */
 export const canSettle = (status: string): boolean => !BUSY.has(status);
@@ -62,10 +64,12 @@ export function chatSettled({
 const RECENT_MS = 60 * 60_000;
 
 /**
- * Every chat from newest to oldest: pinned ones first, then the rest in one list, then the settled ones at the
- * bottom. Busy chats and ones that moved in the last hour lead the list; each row shows its own time, so the list
- * needs no day headings. Empty groups are left out. `held` is the open chat as it was when the person opened it:
- * it keeps that place while they read it, and takes its real place once they leave.
+ * Every chat from newest to oldest: those waiting on the person first, then pinned ones, then the rest in one list,
+ * then the working ones and the settled ones at the bottom. A chat joins Needs input or Working by what it is doing
+ * now, pinned or not, and drops back once it stops. Chats that moved in the last hour lead each group; each row
+ * shows its own time, so the list needs no day headings. Empty groups are left out. `held` is the open chat as it
+ * was when the person opened it: it keeps that place in its group while they read it, and takes its real place
+ * once they leave.
  */
 export function activityGroups<T extends ActivityChat>(
   chats: readonly T[],
@@ -75,8 +79,10 @@ export function activityGroups<T extends ActivityChat>(
   settled: (chat: T) => boolean = () => false,
 ): ActivityGroup<T>[] {
   const groups: ActivityGroup<T>[] = [
+    { key: "waiting", label: "Needs input", chats: [] },
     { key: "pinned", label: "Pinned", chats: [] },
     { key: "chats", label: "Chats", chats: [] },
+    { key: "working", label: "Working", chats: [] },
     { key: "settled", label: "Done", chats: [] },
   ];
   const asSorted = (chat: T): ActivityChat => (held && chat.sessionId === held.sessionId ? held : chat);
@@ -86,6 +92,12 @@ export function activityGroups<T extends ActivityChat>(
   };
   const recent = (chat: T) => BUSY.has(asSorted(chat).status) || now.getTime() - at(chat) < RECENT_MS;
   const sorted = [...chats].sort((left, right) => Number(recent(right)) - Number(recent(left)) || at(right) - at(left));
-  for (const chat of sorted) groups[pinned(chat.sessionId) ? 0 : settled(chat) ? 2 : 1]?.chats.push(chat);
+  const groupOf = (chat: T) => {
+    if (chat.status === "waiting") return 0;
+    if (WORKING.has(chat.status)) return 3;
+    if (pinned(chat.sessionId)) return 1;
+    return settled(chat) ? 4 : 2;
+  };
+  for (const chat of sorted) groups[groupOf(chat)]?.chats.push(chat);
   return groups.filter((group) => group.chats.length > 0);
 }

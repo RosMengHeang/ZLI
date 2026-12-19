@@ -320,6 +320,8 @@ export const Sidebar = memo(function Sidebar({
   // Chats whose work is over sink to the Settled row at the foot of the sidebar. It starts folded.
   const settledChoices = useSettledChoices();
   const [settledOpen, setSettledOpen] = useState(false);
+  /** The Working row above Done starts open, so running chats are in view until the person folds them. */
+  const [workingOpen, setWorkingOpen] = useState(true);
   // The chat just settled from its row, offered back for a few seconds.
   const [justSettled, setJustSettled] = useState<{ session: AgentSession; title: string; byKeyboard: boolean }>();
   useEffect(() => {
@@ -1742,16 +1744,18 @@ export const Sidebar = memo(function Sidebar({
           {scopeProject ? `No chats in ${scopeProject.name} yet.` : "No chats yet. Start one from New chat."}
         </p>
       );
-    // Settled chats live in their own row at the foot of the sidebar, see renderSettled.
+    // Working and settled chats live in their own rows at the foot of the sidebar, see renderWorking and renderSettled.
     return (
       <>
         {renderDrafts(drafts, !scopeProject)}
         {groups
-          .filter((group) => group.key !== "settled")
+          .filter((group) => group.key !== "settled" && group.key !== "working")
           .map((group) => (
             <section key={group.key} className="activity-group" aria-label={group.label}>
-              {/* Each row shows its own time, so only pinned chats get a heading. */}
-              {group.key === "pinned" ? <h3 className="activity-heading">{group.label}</h3> : null}
+              {/* Each row shows its own time, so only chats waiting on the person and pinned ones get a heading. */}
+              {group.key === "pinned" || group.key === "waiting" ? (
+                <h3 className="activity-heading">{group.label}</h3>
+              ) : null}
               <ul className="session-list">{group.chats.map(renderActivityRow)}</ul>
             </section>
           ))}
@@ -1792,6 +1796,36 @@ export const Sidebar = memo(function Sidebar({
           <MenuButton label="Agent actions" tooltip="More" size="xs" items={menu} />
         </span>
       </li>
+    );
+  };
+
+  /**
+   * Running chats, in a row of their own just above Done. A chat joins it when it starts and leaves when it stops
+   * or asks the person something. Folding it keeps the open chat in view, so the row being read does not vanish.
+   */
+  const renderWorking = () => {
+    const working = activityChatGroups().find((group) => group.key === "working");
+    if (!working) return null;
+    const shown = workingOpen ? working.chats : working.chats.filter((chat) => chat.sessionId === activeSessionId);
+    return (
+      <section className="sidebar-settled is-working" aria-label="Working chats" onKeyDown={moveBetweenChats}>
+        <button
+          className="sidebar-settled-toggle"
+          type="button"
+          aria-expanded={workingOpen}
+          aria-controls="sidebar-working-list"
+          onClick={() => setWorkingOpen((value) => !value)}
+        >
+          <span>Working</span>
+          <span className="sidebar-settled-count">{working.chats.length}</span>
+          <Icon name="chevronRight" size={12} className="sidebar-settled-chevron" />
+        </button>
+        {shown.length > 0 ? (
+          <ul id="sidebar-working-list" className="session-list sidebar-settled-list sidebar-working-list">
+            {shown.map(renderActivityRow)}
+          </ul>
+        ) : null}
+      </section>
     );
   };
 
@@ -2342,9 +2376,12 @@ export const Sidebar = memo(function Sidebar({
           )}
         </div>
       )}
-      {sidebarStyle !== "branches" && sidebarView !== "projects" && !searching && projects.length > 0
-        ? renderSettled()
-        : null}
+      {sidebarStyle !== "branches" && sidebarView !== "projects" && !searching && projects.length > 0 ? (
+        <>
+          {renderWorking()}
+          {renderSettled()}
+        </>
+      ) : null}
       <SidebarPlanLimits {...limitsProps}>
         {({ line, panel }) => (
           <div className="sidebar-bottom">
