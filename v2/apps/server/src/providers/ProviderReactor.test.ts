@@ -1,3 +1,6 @@
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   CommandId,
   EnvironmentId,
@@ -97,6 +100,72 @@ afterEach(() => {
 });
 
 describe("ProviderReactor", () => {
+  it("sends a moved chat's refused first message again with the earlier chat in a file, once", async () => {
+    const database = new Database({ path: ":memory:" });
+    databases.push(database);
+    const engine = new Engine({ database, environment });
+    let turns = 0;
+    const adapter = new (class extends FakeAdapter {
+      override async sendTurn(input: ProviderTurnInput): Promise<{ turnId: string }> {
+        this.turnInputs.push(input);
+        turns += 1;
+        return { turnId: `turn-${turns}` };
+      }
+    })();
+    const attachmentsDir = await mkdtemp(join(tmpdir(), "zli-refusal-"));
+    const service = new ProviderService(new ProviderRegistry([adapter]));
+    const reactor = new ProviderReactor(engine, service, undefined, { attachmentsDir });
+    let sequence = 0;
+    const dispatch = (command: Parameters<Engine["dispatchPromise"]>[0]["command"]) => {
+      sequence += 1;
+      return engine.dispatchPromise({
+        protocolVersion: 1,
+        commandId: CommandId.parse(`10000000-0000-4000-8000-0000000007${String(sequence).padStart(2, "0")}`),
+        command,
+      });
+    };
+    try {
+      await dispatch({ type: "project.register", path: "C:\\workspace\\refusal" });
+      const project = (await engine.projection()).projects[0];
+      if (!project) throw new Error("Expected the registered project in the projection.");
+      await dispatch({
+        type: "worktree.create",
+        worktreeId,
+        projectId: ProjectId.parse(project.projectId),
+        path: "C:\\workspace\\refusal-tree",
+        workspaceRoot: "C:\\workspace",
+        branch: "main",
+      });
+      await dispatch({
+        type: "thread.start",
+        threadId,
+        worktreeId,
+        provider: "codex",
+        cwd: "C:\\workspace\\refusal-tree",
+      });
+      await reactor.waitForIdle();
+      await dispatch({ type: "thread.queue", queueId: "q1", threadId, text: "continue", context: "EARLIER CHAT" });
+      await reactor.waitForIdle();
+      expect(adapter.turnInputs.at(-1)?.text).toContain("EARLIER CHAT\n\ncontinue");
+
+      const refusal = "Request failed due to triggering the model provider's content moderation policy.";
+      adapter.emit({ type: "turn.completed", threadId, turnId: "turn-1", status: "failed", errorMessage: refusal });
+      await reactor.waitForIdle();
+      const retried = adapter.turnInputs.at(-1)?.text ?? "";
+      expect(adapter.turnInputs).toHaveLength(2);
+      expect(retried).not.toContain("EARLIER CHAT");
+      expect(retried).toMatch(/moved to you from another agent[\s\S]*read it before you answer\.\n\ncontinue$/u);
+      const file = /saved in (\S+); read it/u.exec(retried)?.[1];
+      expect(file && (await readFile(file, "utf8"))).toBe("EARLIER CHAT");
+
+      adapter.emit({ type: "turn.completed", threadId, turnId: "turn-2", status: "failed", errorMessage: refusal });
+      await reactor.waitForIdle();
+      expect(adapter.turnInputs).toHaveLength(2);
+    } finally {
+      await rm(attachmentsDir, { recursive: true, force: true });
+    }
+  });
+
   it("sends queued messages one turn at a time and steers by interrupting", async () => {
     const database = new Database({ path: ":memory:" });
     databases.push(database);

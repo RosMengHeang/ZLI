@@ -11,7 +11,7 @@ import {
   type TurnUsage,
 } from "@zli-v2/contracts";
 
-import { RunProblems, withSignInHint } from "../accounts/runProblems.js";
+import { RunProblems, withRefusalHint, withSignInHint } from "../accounts/runProblems.js";
 import {
   type CliProbe,
   createDefaultCliProbe,
@@ -457,11 +457,12 @@ export class ProviderService {
   }
 }
 
-/** A signed-out error in the chat ends with how to sign in again. */
+/** A signed-out error in the chat ends with how to sign in again, and a content-filter refusal with what to try. */
 function withSignInStep(provider: ProviderKind, event: ProviderEvent): ProviderEvent {
-  if (event.type === "provider.error") return { ...event, message: withSignInHint(provider, event.message) };
+  const hinted = (message: string) => withRefusalHint(withSignInHint(provider, message));
+  if (event.type === "provider.error") return { ...event, message: hinted(event.message) };
   if (event.type === "turn.completed" && event.errorMessage)
-    return { ...event, errorMessage: withSignInHint(provider, event.errorMessage) };
+    return { ...event, errorMessage: hinted(event.errorMessage) };
   return event;
 }
 
