@@ -76,6 +76,18 @@ describe("activityGroups", () => {
     ]);
   });
 
+  it("lists working chats by when they started, newest first, however often they update", () => {
+    const now = new Date(2026, 10, 17, 15, 0);
+    const at = (minutes: number) => new Date(2026, 10, 17, 15, -minutes).toISOString();
+    const chats = [
+      { sessionId: "first", status: "working", createdAt: at(30), updatedAt: at(0) },
+      { sessionId: "newest", status: "starting", createdAt: at(2), updatedAt: at(2) },
+      { sessionId: "middle", status: "working", createdAt: at(10), updatedAt: at(5) },
+    ];
+    const working = activityGroups(chats, now, () => false).find((group) => group.key === "working");
+    expect(working?.chats.map((chat) => chat.sessionId)).toEqual(["newest", "middle", "first"]);
+  });
+
   it("groups a chat by what its row shows, so a sub-agent's work moves its parent too", () => {
     const now = new Date(2026, 10, 17, 15, 0);
     const chats = [

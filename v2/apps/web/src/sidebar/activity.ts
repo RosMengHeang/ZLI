@@ -103,5 +103,9 @@ export function activityGroups<T extends ActivityChat>(
     return settled(chat) ? 4 : 3;
   };
   for (const chat of sorted) groups[groupOf(chat)]?.chats.push(chat);
+  // A running chat moves on every message it streams, so Working lists by when each chat started, newest first:
+  // the rows hold their places while they run, and a new chat comes in on top.
+  const started = (chat: T) => Date.parse(chat.createdAt ?? "") || 0;
+  groups[1]?.chats.sort((left, right) => started(right) - started(left));
   return groups.filter((group) => group.chats.length > 0);
 }
