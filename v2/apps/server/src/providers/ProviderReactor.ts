@@ -18,6 +18,7 @@ import {
   type ThreadProjection,
   TurnId,
 } from "@zli-v2/contracts";
+import { isContentRefusal } from "../accounts/runProblems.js";
 import { AGENT_MCP_SERVER, BROWSER_MCP_SERVER, MOBILE_MCP_SERVER } from "../browser-tool/browserTool.js";
 import type { TurnCheckpoints, TurnStart } from "../checkpoints/TurnCheckpoints.js";
 import type { AppsCall, AppsRunResult, AppsVerdict } from "../mcp/AppsProxy.js";
@@ -73,6 +74,8 @@ const MAX_ACTIVITY_TITLE = 500;
 const MAX_ACTIVITY_DETAIL = 4_000;
 const MAX_ACTIVITY_ID = 200;
 const MAX_ENDED_TURNS = 20;
+const TAKEOVER_RETRY_BRIEF =
+  "This chat was moved to you from another agent in ZLI, in the same folder. Its earlier conversation was left out of this message.";
 const MAX_PROVIDER_SESSION_ID = 500;
 const FRESH_START_NOTE =
   "The earlier conversation could not be resumed, so the agent started over. ZLI gives it the end of the messages above with your next message.";
@@ -142,6 +145,11 @@ export class ProviderReactor {
   private readonly endedTurns = new Map<string, string[]>();
   /** The files before each running turn, keyed by thread and the provider's turn id. */
   private readonly turnStarts = new Map<string, TurnStart>();
+  /**
+   * The first message of a chat just moved to this agent, kept until its turn ends. A content filter may refuse
+   * the earlier chat pasted into it, so a refused one goes out once more with that chat in a file instead.
+   */
+  private readonly takeovers = new Map<string, { intent: SendIntent; turnId?: string; retried?: boolean }>();
   /** Reply characters recorded so far per turn, keyed like pendingDeltas. Tool calls note it as their place. */
   private readonly replyLengths = new Map<string, number>();
   /**
@@ -767,6 +775,7 @@ ${prompt}`
     const { threadId, text, model, reasoningEffort, fast, permissionMode } = intent;
     // Taken before the provider sees the message, so none of the turn's edits can land first.
     const start = await this.checkpoints?.capture(threadId);
+    if (intent.context && !this.takeovers.has(threadId)) this.takeovers.set(threadId, { intent });
     try {
       const opening = await this.sessionOpening(threadId, text);
       const result = await this.service.sendTurn({
@@ -779,6 +788,8 @@ ${prompt}`
         ...(attachments.length > 0 ? { attachments } : {}),
       });
       if (start) this.turnStarts.set(turnKey(threadId, result.turnId), start);
+      const takeover = this.takeovers.get(threadId);
+      if (takeover?.intent === intent) takeover.turnId = result.turnId;
       if (this.turnEnded(threadId, result.turnId)) {
         this.recordCheckpoint(threadId, result.turnId);
       } else if (this.stoppedSends.has(sendToken)) {
@@ -795,6 +806,7 @@ ${prompt}`
         await this.recoverResume(threadId, retry);
         return;
       }
+      if (await this.retryRefusedTakeover(threadId, error instanceof Error ? error.message : undefined)) return;
       await this.fail(threadId, error, "Provider turn failed.");
     }
   }
@@ -933,6 +945,11 @@ ${prompt}`
       if (this.turnEnded(event.threadId, event.turnId)) return;
       this.endTurn(event.threadId, event.turnId);
       this.recordCheckpoint(event.threadId, event.turnId);
+      if (this.refusedTakeover(event.threadId, event.errorMessage, event.turnId)) {
+        this.track(this.retryRefusedTakeover(event.threadId, event.errorMessage).then(() => undefined));
+        return;
+      }
+      if (this.takeovers.get(event.threadId)?.turnId === event.turnId) this.takeovers.delete(event.threadId);
       const capabilities = this.liveCapabilities(event.threadId);
       this.track(
         this.status(event.threadId, "idle", { turnId: event.turnId, ...(capabilities ? { capabilities } : {}) }),
@@ -982,6 +999,13 @@ ${prompt}`
     if (event.threadId) {
       this.flushThreadDeltas(event.threadId);
       this.closeThreadReasoning(event.threadId);
+      if (event.type === "provider.error" && this.refusedTakeover(event.threadId, event.message)) {
+        const active = this.activeTurns.get(event.threadId);
+        if (active) this.endTurn(event.threadId, active);
+        this.track(this.retryRefusedTakeover(event.threadId, event.message).then(() => undefined));
+        return;
+      }
+      this.takeovers.delete(event.threadId);
       this.track(
         this.status(event.threadId, "failed", {
           errorMessage: event.message,
@@ -989,6 +1013,52 @@ ${prompt}`
         }),
       );
     }
+  }
+
+  /** A content filter refused the first message after a move, which has not been sent again yet. */
+  private refusedTakeover(threadId: string, message: string | undefined, turnId?: string): boolean {
+    const takeover = this.takeovers.get(threadId);
+    if (!takeover || takeover.retried || !isContentRefusal(message)) return false;
+    return turnId === undefined || takeover.turnId === undefined || takeover.turnId === turnId;
+  }
+
+  /**
+   * Sends a refused first message again, once, with the earlier chat in a file the agent reads instead of
+   * pasted into the message, where a filter can take another agent's words for the person's.
+   */
+  private async retryRefusedTakeover(threadId: string, message: string | undefined): Promise<boolean> {
+    const takeover = this.takeovers.get(threadId);
+    if (!takeover?.intent.context || takeover.retried || !isContentRefusal(message)) return false;
+    const { intent } = takeover;
+    let brief = TAKEOVER_RETRY_BRIEF;
+    try {
+      const [file] = await storeThreadAttachments(this.options.attachmentsDir, threadId, [
+        {
+          name: "earlier-conversation.md",
+          mimeType: "text/plain",
+          dataBase64: Buffer.from(intent.context ?? "", "utf8").toString("base64"),
+        },
+      ]);
+      if (file) brief = `${brief} It is saved in ${file.path}; read it before you answer.`;
+    } catch {
+      // Without a place for the file the agent starts from the person's message alone.
+    }
+    await this.message(
+      threadId,
+      "system",
+      "The model's content filter refused the earlier conversation sent with this message, so ZLI sent it again with that conversation in a file instead.",
+    );
+    const retry: SendIntent = { ...intent, context: brief };
+    this.takeovers.set(threadId, { intent: retry, retried: true });
+    const sendToken = {};
+    this.sending.set(threadId, sendToken);
+    try {
+      await this.sendTurn(retry, intent.attachments ?? [], sendToken);
+    } finally {
+      if (this.sending.get(threadId) === sendToken) this.sending.delete(threadId);
+      this.stoppedSends.delete(sendToken);
+    }
+    return true;
   }
 
   private turnEnded(threadId: string, turnId: string): boolean {
