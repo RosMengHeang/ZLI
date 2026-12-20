@@ -3,7 +3,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
 import { type ProviderDiscovery, ReasoningEffort } from "@zli-v2/contracts";
-import { z } from "zod";
+import * as z from "zod";
 
 /** What an agent said about reasoning in a session: the model it ran and the levels that model takes. */
 export type ReasoningState = {

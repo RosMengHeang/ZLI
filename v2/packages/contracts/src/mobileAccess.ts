@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 
 /** A phone paired with this desktop. The credential itself never leaves the desktop's settings file. */
 export const PairedPhone = z.object({

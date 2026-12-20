@@ -16,6 +16,25 @@ import {
 /** The Mobile panel's own tests run on the fake mobile service: one online Android emulator and scripted probes. */
 const FAKE_MOBILE = { ZLI_TEST_MOBILE: "fake" };
 
+test("the device window shows its device without loading the workspace bridge", async () => {
+  test.skip(process.env.ZLI_RUN_E2E !== "1", "Electron integration tests run explicitly in CI.");
+  const { root, repo } = await createGitFixture();
+  const fixture = await launchDesktop(repo, root, { env: FAKE_MOBILE });
+  try {
+    const device = await fixture.page.evaluate(async () => (await window.zli?.mobile?.devices())?.[0]);
+    if (!device) throw new Error("Missing fake device");
+    const [popOut] = await Promise.all([
+      fixture.app.waitForEvent("window"),
+      fixture.page.evaluate((id) => window.zli?.mobile?.popOut?.(id), device.deviceId),
+    ]);
+    await expect(popOut.locator(".mobile-window-title")).toHaveText(device.name);
+    expect(await popOut.evaluate(() => Boolean(window.zli?.runtime))).toBe(false);
+    await fixture.page.evaluate((id) => window.zli?.mobile?.closePopOut?.(id), device.deviceId);
+  } finally {
+    await closeDesktop(fixture);
+  }
+});
+
 test("a proposed command runs in a terminal only after the person chooses Run", async () => {
   test.skip(process.env.ZLI_RUN_E2E !== "1", "Electron integration tests run explicitly in CI.");
   test.setTimeout(120_000);

@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 
 function id<T extends string>() {
   return z.string().uuid().brand<T>();

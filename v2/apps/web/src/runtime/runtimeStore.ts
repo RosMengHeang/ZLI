@@ -84,21 +84,26 @@ function startFolding(bridge: ZliBridge, publish: (projection: RuntimeProjection
   const store = new ProjectionStore();
   let active = true;
   let fetching = false;
-  const fetch = () => {
+  let missedThrough = 0;
+  const fetch = async () => {
     if (fetching) return;
     fetching = true;
-    void bridge.runtime
-      .getProjection()
-      .then((fetched) => {
+    try {
+      // A gap can arrive while the initial snapshot is crossing the bridge.
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        missedThrough = 0;
+        const fetched = await bridge.runtime.getProjection();
         if (!active || !fetched) return;
         const current = store.current();
         if (!current) store.replaceValidated(fetched);
         else if (fetched.lastSequence > current.lastSequence) store.replaceValidated(shareUnchanged(current, fetched));
-      })
-      .catch(() => undefined)
-      .finally(() => {
-        fetching = false;
-      });
+        if ((store.current()?.lastSequence ?? 0) >= missedThrough) return;
+      }
+    } catch {
+      // A later gap requests another snapshot.
+    } finally {
+      fetching = false;
+    }
   };
   const unsubscribeStore = store.subscribe((projection) => {
     if (active) publish(projection);
@@ -111,9 +116,12 @@ function startFolding(bridge: ZliBridge, publish: (projection: RuntimeProjection
       store.replaceValidated(current ? shareUnchanged(current, change.projection) : change.projection);
     }
     // An event that does not follow the page's copy means one was missed: fetch the whole projection again.
-    else if (store.applyValidated(change.envelope) === "gap") fetch();
+    else if (store.applyValidated(change.envelope) === "gap") {
+      missedThrough = Math.max(missedThrough, change.envelope.sequence);
+      void fetch();
+    }
   });
-  fetch();
+  void fetch();
   return () => {
     active = false;
     unsubscribeStore();
@@ -139,25 +147,34 @@ export function withoutBuddyHomes(projection: RuntimeProjection): RuntimeProject
 export function shareUnchanged<T>(previous: T, next: T): T {
   if (Object.is(previous, next)) return previous;
   if (Array.isArray(previous) && Array.isArray(next)) {
-    let same = previous.length === next.length;
-    const shared = next.map((item, index) => {
-      const value = index < previous.length ? shareUnchanged(previous[index], item) : item;
-      if (value !== previous[index]) same = false;
-      return value;
-    });
-    return (same ? previous : shared) as T;
+    let shared: unknown[] | undefined;
+    const common = Math.min(previous.length, next.length);
+    for (let index = 0; index < common; index++) {
+      const value = shareUnchanged(previous[index], next[index]);
+      if (!Object.is(value, previous[index])) shared ??= previous.slice(0, index);
+      shared?.push(value);
+    }
+    if (!shared && previous.length === next.length) return previous;
+    shared ??= previous.slice(0, common);
+    for (let index = common; index < next.length; index++) shared.push(next[index]);
+    return shared as T;
   }
   if (!isPlainObject(previous) || !isPlainObject(next)) return next;
   const previousKeys = Object.keys(previous);
   const nextKeys = Object.keys(next);
-  let same = previousKeys.length === nextKeys.length;
-  const shared: Record<string, unknown> = {};
+  let shared: Record<string, unknown> | undefined;
   for (const key of nextKeys) {
-    const value = Object.hasOwn(previous, key) ? shareUnchanged(previous[key], next[key]) : next[key];
-    if (value !== previous[key] || !Object.hasOwn(previous, key)) same = false;
-    shared[key] = value;
+    const known = Object.hasOwn(previous, key);
+    const value = known ? shareUnchanged(previous[key], next[key]) : next[key];
+    if (known && Object.is(value, previous[key])) continue;
+    shared ??= { ...previous };
+    Object.defineProperty(shared, key, { value, writable: true, enumerable: true, configurable: true });
   }
-  return (same ? previous : shared) as T;
+  if (shared || previousKeys.length !== nextKeys.length) {
+    shared ??= { ...previous };
+    for (const key of previousKeys) if (!Object.hasOwn(next, key)) delete shared[key];
+  }
+  return (shared ?? previous) as T;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -204,7 +221,7 @@ type Keyed = { threadId: string };
 const byThreadCache = new WeakMap<readonly Keyed[], ThreadIndex>();
 const EMPTY: readonly never[] = [];
 /** Lists indexed most recently, so the next version of one can reuse its index. */
-const recentlyIndexed: { entries: readonly Keyed[]; index: ThreadIndex }[] = [];
+const recentlyIndexed: WeakRef<readonly Keyed[]>[] = [];
 const RECENT_LISTS = 4;
 /** Past this many changed threads, indexing the whole list again is as cheap as patching it. */
 const MAX_PATCHED_THREADS = 4;
@@ -222,7 +239,7 @@ export function entriesForThread<T extends { threadId: string }>(
   if (!index) {
     index = patchedIndex(entries) ?? groupByThread(entries);
     byThreadCache.set(entries, index);
-    recentlyIndexed.unshift({ entries, index });
+    recentlyIndexed.unshift(new WeakRef(entries));
     recentlyIndexed.length = Math.min(recentlyIndexed.length, RECENT_LISTS);
   }
   return (index.get(threadId) as readonly T[] | undefined) ?? EMPTY;
@@ -245,7 +262,8 @@ function groupByThread(entries: readonly Keyed[]): ThreadIndex {
  */
 function patchedIndex(entries: readonly Keyed[]): ThreadIndex | undefined {
   for (const previous of recentlyIndexed) {
-    const before = previous.entries;
+    const before = previous.deref();
+    if (!before) continue;
     let start = 0;
     const shorter = Math.min(before.length, entries.length);
     while (start < shorter && before[start] === entries[start]) start += 1;
@@ -257,7 +275,7 @@ function patchedIndex(entries: readonly Keyed[]): ThreadIndex | undefined {
     for (let at = start; at < before.length - end; at += 1) touched.add((before[at] as Keyed).threadId);
     for (let at = start; at < entries.length - end; at += 1) touched.add((entries[at] as Keyed).threadId);
     if (touched.size > MAX_PATCHED_THREADS) return undefined;
-    const index = new Map(previous.index);
+    const index = new Map(byThreadCache.get(before));
     for (const threadId of touched) {
       const list = entries.filter((entry) => entry.threadId === threadId);
       if (list.length > 0) index.set(threadId, list);

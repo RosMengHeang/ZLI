@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { NotificationSettings, ZliBridge } from "../runtime/bridge.js";
-import { buddyIcon } from "../teammates/buddyIcon.js";
 import { hashedBuddy, storedChatBuddy } from "../teammates/chatBuddies.js";
 import { isNotificationTone, playNotificationTone } from "./sounds.js";
 
@@ -44,14 +43,25 @@ export function useAgentNotifications(
     if (!setFaces) return;
     let live = true;
     const ids = JSON.parse(chatsKey) as string[];
-    void Promise.all(
-      ids.map(async (id) => [id, await buddyIcon(storedChatBuddy(id) ?? hashedBuddy(id))] as const),
-    ).then((pairs) => {
-      if (!live) return;
+    const loadFaces = async () => {
       const faces: Record<string, string> = {};
-      for (const [id, icon] of pairs) if (icon) faces[id] = icon;
-      void setFaces(faces).catch(() => undefined);
-    });
+      if (!ids.length) return faces;
+      const { buddyIcon } = await import("../teammates/buddyIcon.js");
+      if (!live) return faces;
+      await Promise.all(
+        ids.map(async (id) => {
+          const icon = await buddyIcon(storedChatBuddy(id) ?? hashedBuddy(id));
+          if (icon) faces[id] = icon;
+        }),
+      );
+      return faces;
+    };
+    void loadFaces()
+      .then((faces) => {
+        if (!live) return;
+        return setFaces(faces);
+      })
+      .catch(() => undefined);
     return () => {
       live = false;
     };

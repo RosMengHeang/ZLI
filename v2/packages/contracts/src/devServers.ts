@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 
 import { TerminalId, ThreadId, WorktreeId } from "./ids.js";
 import type { RuntimeProjection } from "./projections.js";

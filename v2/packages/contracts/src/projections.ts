@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 import { BrowserTabProjection } from "./browser.js";
 import {
   BuddyGroup,

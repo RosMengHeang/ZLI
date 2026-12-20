@@ -22,6 +22,8 @@ test("leaves no ZLI process running after it quits with a terminal open", async 
   try {
     fixture = await launchDesktop(repo, root);
     const { page } = fixture;
+    const daemonFile = join(root, "runtime.sqlite.daemon.json");
+    await expect(readFile(daemonFile)).rejects.toMatchObject({ code: "ENOENT" });
     await openCreateWorktree(page);
     const dialog = page.getByRole("dialog", { name: "Create worktree" });
     await dialog.getByLabel("Branch").fill("quit");
@@ -36,7 +38,7 @@ test("leaves no ZLI process running after it quits with a terminal open", async 
       )
       .toBe("running");
 
-    const endpoint = JSON.parse(await readFile(join(root, "runtime.sqlite.daemon.json"), "utf8")) as { pid: number };
+    const endpoint = JSON.parse(await readFile(daemonFile, "utf8")) as { pid: number };
     const main = fixture.app.process();
     const pids = [
       ...new Set([...(await captureProcessTree(main.pid)), ...(await captureProcessTree(endpoint.pid)), endpoint.pid]),

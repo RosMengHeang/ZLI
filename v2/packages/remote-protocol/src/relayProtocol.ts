@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 
 import { Key32 } from "./messages.js";
 import { RelayRoomId, RelayUrlSchema } from "./peerProtocol.js";

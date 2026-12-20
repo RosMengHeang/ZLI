@@ -79,7 +79,7 @@ import {
 } from "./notifications/notificationSettings.js";
 import { parsePresenceStatus } from "./security/presenceStatus.js";
 
-function createMobileApi(ipc: PreloadIpc) {
+export function createMobileApi(ipc: PreloadIpc) {
   const device = (deviceId: string) => MobileDeviceIdInput.parse({ deviceId });
   return {
     status: async (options: { recheckAcceleration?: boolean } = {}) =>
@@ -184,20 +184,15 @@ function createMobileApi(ipc: PreloadIpc) {
   };
 }
 
-/**
- * Keeps a copy of the main process projection by folding the events main forwards, so a streaming
- * agent costs one small IPC message per event instead of a structured clone and full validation of
- * the whole projection. Main sends the whole projection only when its own copy was replaced.
- */
 /** What the page folds itself: a whole projection when main's copy was replaced, otherwise one event. */
 export type ProjectionChangeMessage =
   | { kind: "replace"; projection: RuntimeProjection }
   | { kind: "event"; envelope: RuntimeEventEnvelope };
 
-function createProjectionMirror(ipc: PreloadIpc) {
+/** Only legacy onProjection subscribers need a full copy in preload. */
+function createProjectionMirror(ipc: PreloadIpc, onEmpty: () => void) {
   const store = new ProjectionStore();
   const listeners = new Set<(projection: RuntimeProjection) => void>();
-  const changeListeners = new Set<(change: ProjectionChangeMessage) => void>();
   let detach: (() => void) | undefined;
   let newestSequence = 0;
   let refreshing = false;
@@ -248,12 +243,7 @@ function createProjectionMirror(ipc: PreloadIpc) {
         }
       });
     };
-    const unsubscribeStore = store.subscribe((projection, change) => {
-      // A page that folds events itself gets the small event, never a copy of the whole projection.
-      for (const listener of changeListeners) {
-        listener(change.kind === "event" ? change : { kind: "replace", projection });
-      }
-      if (listeners.size === 0) return;
+    const unsubscribeStore = store.subscribe((projection) => {
       if (immediate || typeof requestAnimationFrame !== "function") {
         cancelFrame();
         emit(projection);
@@ -298,31 +288,21 @@ function createProjectionMirror(ipc: PreloadIpc) {
       if (!detach) return projection;
       const current = store.current();
       if (current && current.lastSequence >= projection.lastSequence) return current;
-      return store.replace(projection);
+      return store.replaceValidated(projection);
     },
     subscribe(listener: (projection: RuntimeProjection) => void): () => void {
       listeners.add(listener);
       detach ??= attach();
       return () => {
-        listeners.delete(listener);
-        release();
-      };
-    },
-    subscribeChanges(listener: (change: ProjectionChangeMessage) => void): () => void {
-      changeListeners.add(listener);
-      detach ??= attach();
-      return () => {
-        changeListeners.delete(listener);
-        release();
+        if (!listeners.delete(listener)) return;
+        if (listeners.size === 0) {
+          detach?.();
+          detach = undefined;
+          onEmpty();
+        }
       };
     },
   };
-
-  function release() {
-    if (listeners.size > 0 || changeListeners.size > 0) return;
-    detach?.();
-    detach = undefined;
-  }
 }
 
 type CaptureSource = { id: string; name: string; kind: "window" | "screen"; thumbnail?: string };
@@ -342,11 +322,22 @@ function parseCapture(value: unknown): { name: string; dataBase64: string } {
   return { name, dataBase64 };
 }
 
+export function createAppApi(ipc: PreloadIpc) {
+  return {
+    getVersion: () => ipc.invoke("zli:app:version"),
+    quit: () => ipc.invoke("zli:app:quit"),
+    zoom: (zoom: "in" | "out" | "reset") => ipc.invoke("zli:app:zoom", { zoom }),
+    openExternal: (url: string) => ipc.invoke("zli:app:open-external", { url }),
+    setChrome: (colors: { background: string; symbols: string; controls?: string }) =>
+      ipc.invoke("zli:app:set-chrome", colors),
+  };
+}
+
 export function createPreloadApi(
   ipc: PreloadIpc,
   options: { testMode?: boolean; machine?: MachineIdentity | undefined } = {},
 ) {
-  const projections = createProjectionMirror(ipc);
+  let projections: ReturnType<typeof createProjectionMirror> | undefined;
   const bridge = {
     runtime: {
       dispatch: async (request: unknown) => {
@@ -355,12 +346,33 @@ export function createPreloadApi(
       },
       getProjection: async () => {
         const projection = await ipc.invoke("zli:runtime:projection");
-        return projection === null ? undefined : projections.offer(RuntimeProjection.parse(projection));
+        if (projection === null) return undefined;
+        const parsed = RuntimeProjection.parse(projection);
+        return projections?.offer(parsed) ?? parsed;
       },
-      onProjection: (listener: (projection: RuntimeProjection) => void) => projections.subscribe(listener),
+      onProjection: (listener: (projection: RuntimeProjection) => void) => {
+        projections ??= createProjectionMirror(ipc, () => {
+          projections = undefined;
+        });
+        return projections.subscribe(listener);
+      },
       /** Each change as it happens, for a page that keeps its own copy of the projection. */
-      onProjectionChange: (listener: (change: ProjectionChangeMessage) => void) =>
-        projections.subscribeChanges(listener),
+      onProjectionChange: (listener: (change: ProjectionChangeMessage) => void) => {
+        const offProjection = listenParsed(
+          ipc,
+          "zli:runtime:projection",
+          RuntimeProjection,
+        )((projection) => listener({ kind: "replace", projection }));
+        const offEvent = listenParsed(
+          ipc,
+          "zli:runtime:projection-event",
+          RuntimeEventEnvelope,
+        )((envelope) => listener({ kind: "event", envelope }));
+        return () => {
+          offProjection();
+          offEvent();
+        };
+      },
       attachTerminal: (terminalId: string, afterSequence = 0) =>
         ipc.invoke("zli:runtime:terminal:attach", { terminalId, afterSequence }),
       onTerminal: (
@@ -500,14 +512,7 @@ export function createPreloadApi(
     menu: {
       trigger: (command: string) => ipc.invoke("zli:menu:trigger", { command }),
     },
-    app: {
-      getVersion: () => ipc.invoke("zli:app:version"),
-      quit: () => ipc.invoke("zli:app:quit"),
-      zoom: (zoom: "in" | "out" | "reset") => ipc.invoke("zli:app:zoom", { zoom }),
-      openExternal: (url: string) => ipc.invoke("zli:app:open-external", { url }),
-      setChrome: (colors: { background: string; symbols: string; controls?: string }) =>
-        ipc.invoke("zli:app:set-chrome", colors),
-    },
+    app: createAppApi(ipc),
     /** "Unlock connected apps with Windows Hello". Only the status and an error come back, never key material. */
     security: {
       presenceStatus: async () => parsePresenceStatus(await ipc.invoke("zli:security:presence-status")),

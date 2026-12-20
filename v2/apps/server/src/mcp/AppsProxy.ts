@@ -60,7 +60,16 @@ export class AppsProxy {
     },
   ) {}
 
-  async start(): Promise<void> {
+  #starting: Promise<void> | undefined;
+
+  start(): Promise<void> {
+    this.#starting ??= this.listen().finally(() => {
+      this.#starting = undefined;
+    });
+    return this.#starting;
+  }
+
+  private async listen(): Promise<void> {
     if (this.#server) return;
     const server = createServer((request, response) => {
       void this.handle(request, response).catch(() => {
@@ -77,6 +86,7 @@ export class AppsProxy {
   }
 
   async stop(): Promise<void> {
+    await this.#starting?.catch(() => undefined);
     const server = this.#server;
     this.#server = undefined;
     this.#port = undefined;

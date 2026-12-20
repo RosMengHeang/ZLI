@@ -276,6 +276,37 @@ describe("TerminalDrawer", () => {
     expect(terminal?.options.lineHeight).toBe(1.15);
   });
 
+  it("waits for an offscreen terminal to become visible before allocating WebGL", async () => {
+    let show: (visible: boolean) => void = () => {
+      throw new Error("Terminal was not observed");
+    };
+    const disconnect = vi.fn();
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        disconnect = disconnect;
+        observe() {}
+        constructor(callback: (entries: { isIntersecting: boolean }[], observer: { disconnect(): void }) => void) {
+          show = (isIntersecting) => callback([{ isIntersecting }], this);
+        }
+      },
+    );
+    try {
+      await render(makeBridge().bridge, [
+        { terminalId: firstId, worktreeId, title: "Terminal 1", status: "running", lastSequence: 0 },
+      ]);
+      const hasWebgl = () =>
+        xterm.FakeTerminal.instances[0]?.addons.some((addon) => addon instanceof xterm.FakeWebglAddon);
+      show(false);
+      expect(hasWebgl()).toBe(false);
+      show(true);
+      expect(hasWebgl()).toBe(true);
+      expect(disconnect).toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("drops the line height to 1 when WebGL is unavailable", async () => {
     xterm.FakeWebglAddon.unavailable = true;
     const { bridge } = makeBridge();

@@ -8,7 +8,7 @@ import {
   PushToken,
   type RandomBytes,
 } from "@zli-v2/remote-protocol";
-import { z } from "zod";
+import * as z from "zod";
 
 import { writeJsonFile } from "../storage/writeJsonFile.js";
 

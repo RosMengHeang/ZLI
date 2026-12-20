@@ -1,6 +1,6 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 import { EnvironmentId, PeerGrant, PeerHostPlatform } from "@zli-v2/contracts";
-import { z } from "zod";
+import * as z from "zod";
 
 import { fromBase64Url, toBase64Url, utf8Decode, utf8Encode } from "./bytes.js";
 import { DeviceName, Id16, Key32, REMOTE_PROTOCOL_VERSION, RemoteHost } from "./messages.js";

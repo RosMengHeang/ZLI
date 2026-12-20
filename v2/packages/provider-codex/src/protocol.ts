@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 
 export const JsonRpcId = z.union([z.string().min(1), z.number().int().nonnegative()]);
 export type JsonRpcId = z.infer<typeof JsonRpcId>;
