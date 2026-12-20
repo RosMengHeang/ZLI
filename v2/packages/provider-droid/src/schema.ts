@@ -14,6 +14,7 @@ export type DroidNotification =
   | { type: "assistant_message"; messageId: string; texts: string[]; toolUses: DroidToolUse[] }
   | { type: "tool_call"; tool: DroidToolUse }
   | { type: "task_progress"; callId: string; label: string }
+  | { type: "task_finished"; results: { taskId: string; isError: boolean; output: string }[] }
   | { type: "tool_result"; callId: string; isError: boolean; output?: string }
   | { type: "turn_completed"; turnId?: string; reason: string; usage?: ProviderUsage }
   | { type: "error"; message: string }
@@ -80,6 +81,26 @@ function classifyNotification(record: Record<string, unknown>): DroidNotificatio
     }
     case "create_message": {
       const message = asRecord(record.message);
+      if (message?.role === "user" && Array.isArray(message.content)) {
+        const results = [];
+        for (const entry of message.content) {
+          const block = asRecord(entry);
+          if (block?.type !== "text" || typeof block.text !== "string") continue;
+          const match =
+            /^Background task (completed|failed|cancelled|canceled|stopped|killed|timed out)\.\r?\ntask_id: ([\w-]+)(?=\s|$)/i.exec(
+              block.text,
+            );
+          if (match?.[2]) {
+            const output = /^output:\s*([\s\S]*)/im.exec(block.text)?.[1]?.trim();
+            results.push({
+              taskId: match[2],
+              isError: match[1]?.toLowerCase() !== "completed",
+              output: output || block.text,
+            });
+          }
+        }
+        if (results.length) return { type: "task_finished", results };
+      }
       const messageId = textValue(message?.id);
       if (!message || !messageId || message.role !== "assistant") return { type: "ignore" };
       const blocks = Array.isArray(message.content) ? message.content.map(asRecord) : [];

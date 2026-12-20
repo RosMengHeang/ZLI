@@ -189,6 +189,89 @@ const execArgs = [
 ];
 
 describe("DroidClient", () => {
+  it.each(["notice", "poll"])("settles a timeout from a %s without a trailing newline", async (source) => {
+    const { client, children, events } = await harness();
+    await client.sendTurn({ text: "Delegate" });
+    const droid = child(children);
+    droid.notify({ type: "tool_call", toolUse: { id: "call", name: "Task", input: { description: "Review" } } });
+    droid.notify({ type: "tool_result", toolUseId: "call", content: "Task launched in background.\ntask_id: job-1" });
+    if (source === "poll") {
+      droid.notify({ type: "tool_call", toolUse: { id: "poll", name: "TaskOutput", input: { task_id: "job-1" } } });
+      droid.notify({ type: "tool_result", toolUseId: "poll", content: "Task ID: job-1\nStatus: timed out" });
+    } else {
+      droid.notify({
+        type: "create_message",
+        message: { role: "user", content: [{ type: "text", text: "Background task timed out.\ntask_id: job-1" }] },
+      });
+    }
+    expect(events.filter((e) => e.type === "tool.updated" && e.tool.callId === "call").at(-1)).toMatchObject({
+      tool: { status: "failed" },
+    });
+    await client.close();
+  });
+
+  it("settles every child in a batched report and ignores status lines inside running output", async () => {
+    const { client, children, events } = await harness();
+    await client.sendTurn({ text: "Delegate" });
+    const droid = child(children);
+    for (const id of ["a", "b"]) {
+      droid.notify({ type: "tool_call", toolUse: { id, name: "Task", input: { description: id } } });
+      droid.notify({
+        type: "tool_result",
+        toolUseId: id,
+        content: `Task launched in background.\ntask_id: job-${id}\n`,
+      });
+    }
+    droid.notify({ type: "tool_call", toolUse: { id: "poll", name: "TaskOutput", input: { task_id: "job-a" } } });
+    droid.notify({
+      type: "tool_result",
+      toolUseId: "poll",
+      content: "Task ID: job-a\nStatus: running\nOutput:\nStatus: completed",
+    });
+    droid.notify({
+      type: "create_message",
+      message: {
+        role: "user",
+        content: [
+          { type: "text", text: "Background task failed.\ntask_id: job-b\noutput: Error" },
+          { type: "text", text: "Background task completed.\ntask_id: job-a\noutput: Report\noutput: More" },
+        ],
+      },
+    });
+    expect(
+      events.filter((e) => e.type === "tool.updated" && e.tool.name === "Task" && e.tool.status !== "running"),
+    ).toMatchObject([
+      { tool: { callId: "b", status: "failed", output: "Error" } },
+      { tool: { callId: "a", status: "completed", output: "Report\noutput: More" } },
+    ]);
+    await client.close();
+  });
+
+  it.each(["completed", "failed"])("waits for a background task's %s message", async (status) => {
+    const { client, children, events } = await harness();
+    const turn = await client.sendTurn({ text: "Delegate" });
+    const droid = child(children);
+    droid.notify({ type: "tool_call", toolUse: { id: "call", name: "Task", input: { description: "Review" } } });
+    droid.notify({ type: "tool_result", toolUseId: "call", content: "Task launched in background.\ntask_id: job-1\n" });
+    completeTurn(droid, turn.providerTurnId);
+    await client.sendTurn({ text: "Next" });
+    const done = {
+      type: "create_message",
+      message: {
+        id: "notice",
+        role: "user",
+        content: [{ type: "text", text: `Background task ${status}.\ntask_id: job-1\noutput: Report` }],
+      },
+    };
+    droid.notify(done);
+    droid.notify(done);
+    expect(events.filter((e) => e.type === "tool.updated")).toMatchObject([
+      { tool: { status: "running" } },
+      { providerTurnId: turn.providerTurnId, tool: { callId: "call", status, output: "Report" } },
+    ]);
+    await client.close();
+  });
+
   it.each([false, true])("keeps a late Task result on its parent turn (next turn: %s)", async (overlap) => {
     const { client, children, events } = await harness();
     const turn = await client.sendTurn({ text: "Delegate" });

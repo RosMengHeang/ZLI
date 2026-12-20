@@ -282,7 +282,12 @@ export const AGENT_MCP_TOOLS: readonly McpTool[] = [
     action: "agentstart",
     description: `${ROOM} Start another coding agent on a task so it runs in parallel with you. By default it gets its own worktree on a new branch that starts from your branch's last commit, so your uncommitted changes are not in it. In a folder without Git it works in the same folder. The new agent is your sub-agent: its task says you started it and how to reply to you. Follow its progress with read_agent. Not for switching your own branch: when the person asks you to switch branches, do it yourself in your worktree.`,
     properties: {
-      provider: { type: "string", enum: [...ListedProviderKind.options], description: "Which agent to start." },
+      provider: {
+        type: "string",
+        enum: [...ListedProviderKind.options],
+        description:
+          "Omit unless the person names a provider. ZLI uses your provider by default or finds the installed provider offering the requested model.",
+      },
       prompt: { type: "string", description: "The task, written as the first message the agent gets." },
       mode: {
         type: "string",
@@ -303,7 +308,7 @@ export const AGENT_MCP_TOOLS: readonly McpTool[] = [
       model: {
         type: "string",
         description:
-          "The model it runs, by id or name. Pick one per worker to match the task. Left out, an agent of the same kind as you runs your model. A name the agent does not offer returns the list to pick from.",
+          "Pass the requested model by id or name. Otherwise omit it to inherit your model on the same provider.",
       },
       reasoning: {
         type: "string",
@@ -322,7 +327,7 @@ export const AGENT_MCP_TOOLS: readonly McpTool[] = [
       },
       as: AS_CALLER,
     },
-    required: ["provider", "prompt"],
+    required: ["prompt"],
   },
   {
     name: "find_tools",

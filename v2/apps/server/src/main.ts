@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import { mkdir, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -706,6 +706,14 @@ export function takeLaunchOptions(env: NodeJS.ProcessEnv): Parameters<typeof sta
   const keychainSlow = SecretBox.keychainSlow(env);
   const noKeychain = SecretBox.noKeychain(env);
   const browserTool = browserToolConfigFromEnv(env);
+  const callerKey = env.ZLI_CALLER_KEY;
+  delete env.ZLI_CALLER_KEY;
+  if (browserTool && callerKey) {
+    browserTool.callerProof = (worktreeId, threadId) =>
+      createHmac("sha256", callerKey)
+        .update(JSON.stringify([worktreeId, threadId]))
+        .digest("base64url");
+  }
   // A remote host's launcher keeps one environment id per host, so the desktop app tells that runtime apart
   // from this computer's and notices when the host's runtime was replaced.
   const environmentId = env.ZLI_ENVIRONMENT_ID?.trim();
