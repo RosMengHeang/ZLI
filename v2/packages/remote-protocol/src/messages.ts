@@ -1,5 +1,5 @@
 import { EnvironmentId, ThreadActivityProjection, ThreadId } from "@zli-v2/contracts";
-import { z } from "zod";
+import * as z from "zod";
 
 export const REMOTE_PROTOCOL_VERSION = 1 as const;
 

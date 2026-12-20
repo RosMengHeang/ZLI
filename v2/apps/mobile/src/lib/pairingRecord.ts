@@ -1,6 +1,6 @@
 import type { RemoteReady } from "@zli-v2/remote-protocol";
 import { DeviceName, Id16, Key32, RelayRoute, RemoteHost } from "@zli-v2/remote-protocol";
-import { z } from "zod";
+import * as z from "zod";
 
 const MAX_HOSTS = 8;
 
