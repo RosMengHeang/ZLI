@@ -172,6 +172,12 @@ export class ProviderRegistry {
     this.adapters.set(adapter.provider, adapter);
   }
 
+  unregister(provider: ProviderKind): ProviderAdapter | undefined {
+    const existing = this.adapters.get(provider);
+    if (existing) this.adapters.delete(provider);
+    return existing;
+  }
+
   get(provider: ProviderKind): ProviderAdapter | undefined {
     return this.adapters.get(provider);
   }
@@ -188,7 +194,7 @@ const GROK_CLI_SESSION = "grok-cli:";
 export class ProviderService {
   private readonly sessions = new Map<string, ProviderAdapter>();
   private readonly listeners = new Set<(event: ProviderEvent) => void>();
-  private readonly unsubscribers: Array<() => void> = [];
+  private readonly adapterUnsubscribers = new Map<ProviderKind, () => void>();
   private discoveryCache: { at: number; value: readonly ProviderDiscovery[] } | undefined;
   /** Discovery spawns every installed CLI, so concurrent callers share one run. */
   private discoveryInFlight: Promise<readonly ProviderDiscovery[]> | undefined;
@@ -205,7 +211,66 @@ export class ProviderService {
     private readonly reasoningMemory: ReasoningMemory = new ReasoningMemory(),
   ) {
     for (const adapter of registry.list()) {
-      this.unsubscribers.push(adapter.subscribe((event) => this.onAdapterEvent(adapter, event)));
+      this.attachAdapter(adapter);
+    }
+  }
+
+  private attachAdapter(adapter: ProviderAdapter): void {
+    this.adapterUnsubscribers.get(adapter.provider)?.();
+    this.adapterUnsubscribers.set(
+      adapter.provider,
+      adapter.subscribe((event) => this.onAdapterEvent(adapter, event)),
+    );
+  }
+
+  registerAdapter(adapter: ProviderAdapter): void {
+    const previous = this.registry.get(adapter.provider);
+    if (previous && previous !== adapter) {
+      this.closeAdapterSessions(previous, `${adapter.provider} configuration was updated.`);
+    }
+    this.registry.register(adapter);
+    this.attachAdapter(adapter);
+    this.discoveryCache = undefined;
+  }
+
+  async unregisterAdapter(provider: ProviderKind): Promise<void> {
+    this.adapterUnsubscribers.get(provider)?.();
+    this.adapterUnsubscribers.delete(provider);
+    const removed = this.registry.unregister(provider);
+    if (removed) {
+      await this.closeAdapterSessionsAsync(removed, `${provider} was removed.`);
+    }
+    this.discoveryCache = undefined;
+  }
+
+  private closeAdapterSessions(adapter: ProviderAdapter, reason: string): void {
+    const closedThreads: ThreadId[] = [];
+    for (const [threadId, active] of this.sessions) {
+      if (active === adapter) {
+        this.sessions.delete(threadId);
+        this.grokBuildAccounts.delete(threadId as ThreadId);
+        closedThreads.push(threadId as ThreadId);
+      }
+    }
+    this.adapterUnsubscribers.get(adapter.provider)?.();
+    void adapter.stopAll().catch(() => undefined);
+    for (const threadId of closedThreads) {
+      this.emit({ type: "session.closed", threadId, intentional: true, reason });
+    }
+  }
+
+  private async closeAdapterSessionsAsync(adapter: ProviderAdapter, reason: string): Promise<void> {
+    const closedThreads: ThreadId[] = [];
+    for (const [threadId, active] of this.sessions) {
+      if (active === adapter) {
+        this.sessions.delete(threadId);
+        this.grokBuildAccounts.delete(threadId as ThreadId);
+        closedThreads.push(threadId as ThreadId);
+      }
+    }
+    await adapter.stopAll().catch(() => undefined);
+    for (const threadId of closedThreads) {
+      this.emit({ type: "session.closed", threadId, intentional: true, reason });
     }
   }
 
@@ -300,6 +365,10 @@ export class ProviderService {
           ? { ...input, resumeSessionId: input.resumeSessionId.slice(GROK_CLI_SESSION.length) }
           : input,
       );
+      if (this.registry.get(useCli ? "grok" : input.provider) !== adapter) {
+        await adapter.stopSession({ threadId: input.threadId }).catch(() => undefined);
+        throw new ProviderServiceError("provider_missing", `Provider changed while starting: ${input.provider}`);
+      }
       this.sessions.set(input.threadId, adapter);
       if (input.provider === "cursor-agent") this.grokBuildAccounts.set(input.threadId, input.account?.accountId);
       this.liveReasoning(input.threadId);
@@ -418,7 +487,8 @@ export class ProviderService {
   }
 
   dispose(): void {
-    for (const unsubscribe of this.unsubscribers.splice(0)) unsubscribe();
+    for (const unsubscribe of this.adapterUnsubscribers.values()) unsubscribe();
+    this.adapterUnsubscribers.clear();
     this.listeners.clear();
   }
 

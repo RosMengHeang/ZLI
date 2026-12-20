@@ -1,4 +1,4 @@
-import { BUDDY_TOOL_NAMES, isBuddyToolCall } from "@zli-v2/contracts";
+import { BUDDY_TOOL_NAMES, isBuddyToolCall, type SavedAcpAgent } from "@zli-v2/contracts";
 import { AcpProviderError } from "@zli-v2/provider-acp";
 import { ClaudeCodeClient, ClaudeProviderError } from "@zli-v2/provider-claude-code";
 import { CodexAppServerClient, CodexProviderError } from "@zli-v2/provider-codex";
@@ -40,6 +40,7 @@ import {
   createDefaultCliProbe,
   discoverCliProviders,
   missingReason,
+  resolveBareCommand,
   vibeAcpCommand,
 } from "./discoverCliProviders.js";
 import { MockProviderAdapter } from "./MockProviderAdapter.js";
@@ -230,9 +231,45 @@ export type ProviderRegistryOptions = {
   instructionsDir?: string;
   /** Read at each Claude chat start: the token count at which Claude summarizes older context, or undefined for Claude's own setting. */
   claudeAutoCompactTokens?: () => number | undefined;
+  /** Saved dynamic ACP agents (from the ACP Registry or custom configs) to register on startup. */
+  acpAgents?: readonly SavedAcpAgent[];
 };
 
 export type { MetroEnvSource };
+
+/** Builds an AcpProviderAdapter for a saved ACP Registry or custom ACP agent. */
+export function createDynamicAcpAdapter(
+  agent: SavedAcpAgent,
+  options: ProviderRegistryOptions = {},
+): AcpProviderAdapter {
+  const addedServers = async (worktreeId: string | undefined): Promise<readonly McpServerSpec[]> => {
+    try {
+      return (await options.mcpServers?.(worktreeId ? { worktreeId } : {})) ?? [];
+    } catch {
+      return [];
+    }
+  };
+  const metroEnv = async (worktreeId: string | undefined) => {
+    try {
+      return (await options.metroEnv?.(worktreeId)) ?? {};
+    } catch {
+      return {};
+    }
+  };
+  return new AcpProviderAdapter({
+    provider: agent.id,
+    displayName: agent.name,
+    acpArgs: agent.args,
+    resolveCommand: async () => resolveBareCommand(agent.command, { ...process.env, ...agent.env }),
+    authHint: `Check that ${agent.name} is installed and signed in, then try again.`,
+    approveTool: isBuddyToolCall,
+    ...(agent.env ? { extraEnv: agent.env } : {}),
+    ...(options.privateDir ? { privateDir: options.privateDir } : {}),
+    ...(options.browserTool ? { browserTool: options.browserTool } : {}),
+    ...(options.mcpServers ? { mcpServers: (context) => addedServers(context.worktreeId) } : {}),
+    ...(options.metroEnv ? { metroEnv } : {}),
+  });
+}
 
 export function createProviderRegistry(
   env: NodeJS.ProcessEnv = process.env,
@@ -425,5 +462,6 @@ export function createProviderRegistry(
           ...(options.metroEnv ? { metroEnv } : {}),
         }),
     ),
+    ...(options.acpAgents ?? []).map((agent) => createDynamicAcpAdapter(agent, options)),
   ]);
 }

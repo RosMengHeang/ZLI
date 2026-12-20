@@ -3,7 +3,7 @@ import { z } from "zod";
 import { AgentName, StartedBy } from "./agentName.js";
 import { AccountId, ProjectId, SessionId, ThreadId, TurnId, WorktreeId } from "./ids.js";
 
-export const ProviderKind = z.enum([
+export const BuiltInProviderKind = z.enum([
   "codex",
   "claude-code",
   "cursor-agent",
@@ -19,11 +19,27 @@ export const ProviderKind = z.enum([
   "antigravity",
   "vibe",
 ]);
+export type BuiltInProviderKind = z.infer<typeof BuiltInProviderKind>;
+export const BUILT_IN_PROVIDERS = BuiltInProviderKind.options;
+
+/** Identifier for an ACP agent added dynamically from the ACP Registry or a custom command. */
+export const DynamicAcpProviderId = z.string().regex(/^acp:[a-z0-9][a-z0-9._-]{0,63}$/u);
+export type DynamicAcpProviderId = z.infer<typeof DynamicAcpProviderId>;
+
+export const ProviderKind = z.union([BuiltInProviderKind, DynamicAcpProviderId]);
 export type ProviderKind = z.infer<typeof ProviderKind>;
 
 /** Providers a person can see in discovery. */
 export const ListedProviderKind = ProviderKind;
 export type ListedProviderKind = z.infer<typeof ListedProviderKind>;
+
+export function isBuiltInProvider(value: string): value is BuiltInProviderKind {
+  return (BuiltInProviderKind.options as readonly string[]).includes(value);
+}
+
+export function isDynamicAcpProvider(value: string): value is DynamicAcpProviderId {
+  return DynamicAcpProviderId.safeParse(value).success;
+}
 
 /** How much an agent may do without asking. Full access is the default for every launch. */
 /** read-only plans without changing files, supervised edits but asks or refuses before risky commands. */
@@ -97,6 +113,14 @@ export const ProviderDiscovery = z.discriminatedUnion("status", [
     reasoningEfforts: ReasoningEfforts.optional(),
     login: AgentLogin.optional(),
     problem: AgentRunProblem.optional(),
+    /** Present for dynamic ACP agents added from the ACP Registry or custom configuration. */
+    acpSource: z.enum(["registry", "custom"]).optional(),
+    /** Optional icon URL from the ACP Registry. */
+    iconUrl: z.string().url().max(2_000).optional(),
+    /** Optional short description from the ACP Registry or custom configuration. */
+    description: z.string().max(400).optional(),
+    /** True when the agent only supports Chat mode (e.g. dynamic ACP agents). */
+    chatOnly: z.boolean().optional(),
   }),
   z.object({
     provider: ListedProviderKind,

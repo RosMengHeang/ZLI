@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { AccountCommand } from "./accounts.js";
+import { AcpAgentCommand } from "./acpAgents.js";
 import { AgentName, StartedBy } from "./agentName.js";
 import { AgentSettingsCommand } from "./agentSettings.js";
 import { BrowserTabProjection } from "./browser.js";
@@ -405,6 +406,7 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
   ...SkillCommand.options,
   ...PluginCommand.options,
   ...AccountCommand.options,
+  ...AcpAgentCommand.options,
   ...LimitsCommand.options,
   ...UsageCommand.options,
   ...AgentSettingsCommand.options,

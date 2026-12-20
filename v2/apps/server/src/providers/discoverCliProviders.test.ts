@@ -685,7 +685,7 @@ describe("model discovery", () => {
 
   it("queries every registered ACP provider with its exact ACP launch arguments", () => {
     for (const acp of ACP_PROVIDERS) {
-      expect(ACP_MODEL_ARGS[acp.provider]).toEqual(acp.acpArgs);
+      expect(ACP_MODEL_ARGS[acp.provider as keyof typeof ACP_MODEL_ARGS]).toEqual(acp.acpArgs);
     }
   });
 
