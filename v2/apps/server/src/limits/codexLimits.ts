@@ -14,14 +14,23 @@ const READ_TIMEOUT_MS = 20_000;
 export async function readCodexLimits(connect: () => Promise<CodexLimitClient>): Promise<LimitRead> {
   let client: CodexLimitClient | undefined;
   let timer: NodeJS.Timeout | undefined;
+  let timedOut = false;
   try {
     const raw = await Promise.race([
       (async () => {
-        client = await connect();
+        const connected = await connect();
+        if (timedOut) {
+          await connected.close().catch(() => undefined);
+          return undefined;
+        }
+        client = connected;
         return client.readRateLimits();
       })(),
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error("Codex took too long to answer.")), READ_TIMEOUT_MS);
+        timer = setTimeout(() => {
+          timedOut = true;
+          reject(new Error("Codex took too long to answer."));
+        }, READ_TIMEOUT_MS);
       }),
     ]);
     return codexLimitRead(raw);

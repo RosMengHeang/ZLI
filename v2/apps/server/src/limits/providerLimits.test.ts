@@ -138,6 +138,53 @@ describe("readGeminiLimits", () => {
     ).toBe(true);
   });
 
+  it("reports a transient error instead of expired when token refresh fails with network error or HTTP 429", async () => {
+    const offline = fakeDeps({
+      files: { [credsPath]: creds(NOW - 1) },
+      reply: () => {
+        throw new Error("ENOTFOUND");
+      },
+    });
+    const offlineDeps: GeminiLimitDeps = {
+      ...offline.deps,
+      oauthClient: async () => ({ clientId: "cli-id", clientSecret: "cli-secret" }),
+    };
+    expect(await readGeminiLimits(undefined, offlineDeps)).toMatchObject({ state: "error" });
+
+    const limited = fakeDeps({
+      files: { [credsPath]: creds(NOW - 1) },
+      reply: () => ({ status: 429, headers: { "retry-after": "1800" } }),
+    });
+    const limitedDeps: GeminiLimitDeps = {
+      ...limited.deps,
+      oauthClient: async () => ({ clientId: "cli-id", clientSecret: "cli-secret" }),
+    };
+    expect(await readGeminiLimits(undefined, limitedDeps)).toMatchObject({ state: "error", retryAfterMs: 1_800_000 });
+  });
+
+  it("treats a token response whose body arrives interrupted as transient, not expired", async () => {
+    const deps: GeminiLimitDeps = {
+      platform: "linux",
+      home: "/home/me",
+      env: {},
+      now: () => NOW,
+      readFile: async (path: string) => {
+        if (normalize(path) === normalize(credsPath)) return creds(NOW - 1);
+        throw new Error("ENOENT");
+      },
+      keychain: async () => undefined,
+      fetch: (async () => ({
+        status: 200,
+        ok: true,
+        headers: new Headers(),
+        text: () => Promise.reject(new Error("interrupted")),
+        json: () => Promise.reject(new Error("interrupted")),
+      })) as unknown as typeof fetch,
+      oauthClient: async () => ({ clientId: "cli-id", clientSecret: "cli-secret" }),
+    };
+    expect(await readGeminiLimits(undefined, deps)).toMatchObject({ state: "error" });
+  });
+
   it("waits for Gemini CLI when the token expired and its client cannot be found", async () => {
     const { deps, calls } = geminiDeps({ [credsPath]: creds(NOW - 1) }, false);
     expect((await readGeminiLimits(undefined, deps)).state).toBe("expired");

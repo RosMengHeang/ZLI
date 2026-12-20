@@ -1,11 +1,20 @@
 import { createHash } from "node:crypto";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
 import { CLAUDE_BACKOFF_MS, type ClaudeLimitDeps, claudeLimitRead, readClaudeLimits } from "./claudeLimits.js";
 import { codexLimitRead, readCodexLimits } from "./codexLimits.js";
-import { LIMITS_FRESH_MS, LIMITS_MIN_REFRESH_MS, type LimitRead, type LimitTarget, PlanLimits } from "./PlanLimits.js";
+import {
+  LIMITS_ERROR_RETRY_MS,
+  LIMITS_FRESH_MS,
+  LIMITS_MIN_REFRESH_MS,
+  type LimitRead,
+  type LimitTarget,
+  PlanLimits,
+} from "./PlanLimits.js";
 
 describe("codexLimitRead", () => {
   it("reads the current camelCase answer, sorted by window length", () => {
@@ -348,5 +357,428 @@ describe("PlanLimits", () => {
     expect(calls).toBe(1);
     expect(first.readings[0]?.state).toBe("error");
     expect(second.readings[0]?.state).toBe("error");
+  });
+
+  it("retries transient errors quickly with exponential backoff instead of waiting 5 minutes", async () => {
+    const err: LimitRead = { state: "error", message: "Offline.", windows: [] };
+    const { limits, calls, advance } = service([err, err, ok(42)]);
+    expect((await limits.read()).readings[0]?.state).toBe("error");
+    advance(LIMITS_ERROR_RETRY_MS - 1);
+    await limits.read();
+    expect(calls()).toBe(1);
+    advance(1);
+    expect((await limits.read()).readings[0]?.state).toBe("error");
+    expect(calls()).toBe(2);
+    // Second consecutive failure backs off to 2x LIMITS_ERROR_RETRY_MS.
+    advance(LIMITS_ERROR_RETRY_MS);
+    await limits.read();
+    expect(calls()).toBe(2);
+    advance(LIMITS_ERROR_RETRY_MS);
+    expect((await limits.read()).readings[0]).toMatchObject({ state: "ok", windows: [{ usedPercent: 42 }] });
+    expect(calls()).toBe(3);
+  });
+
+  it("retries an errored or expired reading immediately on refresh", async () => {
+    const { limits, calls } = service([{ state: "error", message: "Offline.", windows: [] }, ok(15)]);
+    expect((await limits.read()).readings[0]?.state).toBe("error");
+    expect((await limits.read(true)).readings[0]).toMatchObject({ state: "ok", windows: [{ usedPercent: 15 }] });
+    expect(calls()).toBe(2);
+  });
+
+  it("drops a local timeout backoff across system sleep, while keeping HTTP 429 rate-limit backoffs", async () => {
+    let clock = 1_000_000;
+    let calls = 0;
+    const timeoutLimits = new PlanLimits({
+      targets: async () => [usual],
+      now: () => clock,
+      read: async () => {
+        calls += 1;
+        if (calls === 1) {
+          clock += 180_000;
+          return {
+            state: "error",
+            message: "Timed out.",
+            windows: [],
+            retryAfterMs: 15 * 60_000,
+            retryAfterKind: "timeout",
+          };
+        }
+        return ok(25);
+      },
+    });
+    expect((await timeoutLimits.read()).readings[0]?.state).toBe("error");
+    clock += LIMITS_ERROR_RETRY_MS;
+    expect((await timeoutLimits.read()).readings[0]).toMatchObject({ state: "ok", windows: [{ usedPercent: 25 }] });
+    expect(calls).toBe(2);
+
+    let rateClock = 1_000_000;
+    let rateCalls = 0;
+    const rateLimits = new PlanLimits({
+      targets: async () => [usual],
+      now: () => rateClock,
+      read: async () => {
+        rateCalls += 1;
+        if (rateCalls === 1) {
+          rateClock += 120_000;
+          return { state: "error", message: "Rate limited.", windows: [], retryAfterMs: 10 * 60_000 };
+        }
+        return ok(30);
+      },
+    });
+    expect((await rateLimits.read()).readings[0]?.state).toBe("error");
+    rateClock += LIMITS_ERROR_RETRY_MS;
+    expect((await rateLimits.read(true)).readings[0]?.state).toBe("error");
+    expect(rateCalls).toBe(1);
+  });
+
+  it("only returns partial results when partial: true is requested; complete reads wait for all targets", async () => {
+    const claude: LimitTarget = { provider: "claude-code", accountId: "usual" };
+    const agy: LimitTarget = { provider: "antigravity", accountId: "usual" };
+    let finishAgy!: (read: LimitRead) => void;
+    const limits = new PlanLimits({
+      targets: async () => [claude, agy],
+      waitMs: 25,
+      read: async (target) => {
+        if (target.provider === "claude-code") return ok(12);
+        return new Promise<LimitRead>((resolve) => {
+          finishAgy = resolve;
+        });
+      },
+    });
+    const partial = await limits.read(false, { partial: true });
+    expect(partial.pending).toBe(true);
+    expect(partial.readings).toHaveLength(1);
+    expect(partial.readings[0]?.provider).toBe("claude-code");
+
+    const completePromise = limits.read();
+    finishAgy(ok(55));
+    const complete = await completePromise;
+    expect(complete.pending).toBeUndefined();
+    expect(complete.readings.map((reading) => reading.provider)).toEqual(["claude-code", "antigravity"]);
+  });
+
+  it("seeds recent disk-cached readings, skips stale or reset windows, and preserves last-good windows on partial error", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "zli-limits-cache-"));
+    try {
+      const now = Date.parse("2026-06-01T12:00:00.000Z");
+      const cachePath = join(dir, "plan-limits-cache.json");
+      await writeFile(
+        cachePath,
+        JSON.stringify([
+          {
+            provider: "codex",
+            accountId: "usual",
+            state: "ok",
+            checkedAt: new Date(now - 60_000).toISOString(),
+            windows: [
+              { durationMinutes: 300, usedPercent: 33, resetsAt: new Date(now + 3_600_000).toISOString() },
+              { durationMinutes: 10_080, usedPercent: 99, resetsAt: new Date(now - 1_000).toISOString() },
+            ],
+          },
+          {
+            provider: "claude-code",
+            accountId: "usual",
+            state: "ok",
+            checkedAt: new Date(now - 48 * 3_600_000).toISOString(),
+            windows: [{ durationMinutes: 300, usedPercent: 80 }],
+          },
+        ]),
+        "utf8",
+      );
+      const claude: LimitTarget = { provider: "claude-code", accountId: "usual" };
+      let finishCodex!: (read: LimitRead) => void;
+      const limits = new PlanLimits({
+        targets: async () => [usual, claude],
+        now: () => now,
+        waitMs: 25,
+        cachePath,
+        read: (target) => {
+          if (target.provider === "claude-code") return Promise.resolve(ok(18));
+          return new Promise<LimitRead>((resolve) => {
+            finishCodex = resolve;
+          });
+        },
+      });
+      const first = await limits.read(false, { partial: true });
+      expect(first.pending).toBe(true);
+      // Stale claude cache entry (>24h) was skipped so live 18% wins; codex shows only its un-reset 33% window.
+      const codexFirst = first.readings.find((r) => r.provider === "codex");
+      expect(codexFirst?.windows).toEqual([
+        { durationMinutes: 300, usedPercent: 33, resetsAt: new Date(now + 3_600_000).toISOString() },
+      ]);
+
+      // Even if codex fails after claude succeeds, its last-good windows stay in disk cache.
+      finishCodex({ state: "error", message: "Offline.", windows: [] });
+      await limits.read();
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      const saved = JSON.parse(await readFile(cachePath, "utf8")) as Array<{ provider: string; windows: unknown[] }>;
+      expect(saved.map((entry) => entry.provider).sort()).toEqual(["claude-code", "codex"]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("returns cached readings while target discovery is still running", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "zli-limits-cache-"));
+    try {
+      const cachePath = join(dir, "plan-limits-cache.json");
+      await writeFile(
+        cachePath,
+        JSON.stringify([
+          {
+            provider: "codex",
+            accountId: "usual",
+            state: "ok",
+            checkedAt: new Date(Date.now() - 60_000).toISOString(),
+            windows: [
+              { durationMinutes: 300, usedPercent: 33, resetsAt: new Date(Date.now() + 3_600_000).toISOString() },
+            ],
+          },
+        ]),
+        "utf8",
+      );
+      let releaseTargets!: (targets: LimitTarget[]) => void;
+      const once = new Promise<LimitTarget[]>((resolve) => (releaseTargets = resolve));
+      const limits = new PlanLimits({
+        targets: () => once,
+        waitMs: 25,
+        cachePath,
+        read: () => Promise.resolve(ok(44)),
+      });
+      const first = await limits.read(false, { partial: true });
+      expect(first.pending).toBe(true);
+      expect(first.readings[0]?.windows[0]?.usedPercent).toBe(33);
+
+      releaseTargets([usual]);
+      const second = await limits.read();
+      expect(second.pending).toBeUndefined();
+      expect(second.readings[0]).toMatchObject({ state: "ok", windows: [{ usedPercent: 44 }] });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("shares the disk-cache load so concurrent startup reads keep the seed", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "zli-limits-cache-"));
+    try {
+      const cachePath = join(dir, "plan-limits-cache.json");
+      await writeFile(
+        cachePath,
+        JSON.stringify([
+          {
+            provider: "codex",
+            accountId: "usual",
+            state: "ok",
+            checkedAt: new Date(Date.now() - 60_000).toISOString(),
+            windows: [{ durationMinutes: 300, usedPercent: 48 }],
+          },
+        ]),
+        "utf8",
+      );
+      const limits = new PlanLimits({
+        targets: async () => [usual],
+        cachePath,
+        read: async () => ({ state: "error", message: "Offline.", windows: [] }),
+      });
+      const [first, second] = await Promise.all([limits.read(), limits.read()]);
+      // A failed read keeps the seeded windows instead of wiping them for whichever caller would
+      // otherwise have missed the cache load.
+      for (const result of [first, second]) {
+        expect(result.readings[0]).toMatchObject({ state: "error", windows: [{ usedPercent: 48 }] });
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("never waits longer than a local timeout backoff dropped because the read spanned a sleep", async () => {
+    let clock = 1_000_000;
+    let calls = 0;
+    const limits = new PlanLimits({
+      targets: async () => [usual],
+      now: () => clock,
+      read: async () => {
+        calls += 1;
+        clock += 180_000;
+        return {
+          state: "error",
+          message: "Timed out.",
+          windows: [],
+          retryAfterMs: 120_000,
+          retryAfterKind: "timeout",
+        };
+      },
+    });
+    for (let i = 0; i < 5; i += 1) {
+      await limits.read();
+      clock += 125_000;
+    }
+    // The fifth consecutive failure would back off 240 s without the cap; the 120 s timeout it
+    // replaces is the longest it may wait.
+    expect((await limits.read()).readings[0]?.state).toBe("error");
+    expect(calls).toBe(6);
+  });
+
+  it("does not persist an expired sign-in's old windows to the disk cache", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "zli-limits-cache-"));
+    try {
+      const cachePath = join(dir, "plan-limits-cache.json");
+      let clock = 1_000_000;
+      let calls = 0;
+      const limits = new PlanLimits({
+        targets: async () => [usual],
+        now: () => clock,
+        cachePath,
+        read: async () => (calls++ === 0 ? ok(33) : { state: "expired", message: "Stale.", windows: [] }),
+      });
+      await limits.read();
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      expect(JSON.parse(await readFile(cachePath, "utf8")) as unknown[]).toHaveLength(1);
+      clock += 5 * 60_000;
+      await limits.read();
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      const saved = JSON.parse(await readFile(cachePath, "utf8")) as unknown[];
+      expect(saved).toEqual([]);
+      // A restarted instance must not restore the expired login from disk.
+      const restarted = new PlanLimits({
+        targets: async () => [usual],
+        now: () => clock,
+        cachePath,
+        waitMs: 10,
+        read: () => new Promise(() => undefined),
+      });
+      expect(await restarted.read(false, { partial: true })).toEqual({ readings: [], pending: true });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves an explicit refresh when slow discovery finishes on a subsequent poll", async () => {
+    let clock = 1_000_000;
+    let reads = 0;
+    let discoveryCalls = 0;
+    let releaseDiscovery: ((targets: LimitTarget[]) => void) | undefined;
+    const limits = new PlanLimits({
+      targets: () => {
+        discoveryCalls += 1;
+        if (discoveryCalls === 1) return Promise.resolve([usual]);
+        return new Promise((resolve) => {
+          releaseDiscovery = resolve;
+        });
+      },
+      now: () => clock,
+      waitMs: 10,
+      read: async () => ok(++reads * 10),
+    });
+    expect((await limits.read(false, { partial: true })).readings[0]?.windows[0]?.usedPercent).toBe(10);
+    // Advance past the 60 s refresh floor (still inside the 5 min fresh window).
+    clock += 90_000;
+    const pendingRefresh = await limits.read(true, { partial: true });
+    expect(pendingRefresh.pending).toBe(true);
+    // Discovery resolves and the caller follows up with a normal partial poll (refresh: false).
+    releaseDiscovery?.([usual]);
+    const settled = await limits.read(false, { partial: true });
+    expect(settled.pending).toBeUndefined();
+    expect(settled.readings[0]?.windows[0]?.usedPercent).toBe(20);
+    expect(discoveryCalls).toBe(2);
+  });
+
+  it("does not shorten local timeout backoff for awake combined CLI fallback durations", async () => {
+    let clock = 1_000_000;
+    let calls = 0;
+    const limits = new PlanLimits({
+      targets: async () => [usual],
+      now: () => clock,
+      read: async () => {
+        calls += 1;
+        clock += 70_000;
+        return {
+          state: "error",
+          message: "Timed out.",
+          windows: [],
+          retryAfterMs: 120_000,
+          retryAfterKind: "timeout",
+        };
+      },
+    });
+    await limits.read();
+    clock += 60_000;
+    await limits.read(true);
+    expect(calls).toBe(1);
+    clock += 60_000;
+    await limits.read();
+    expect(calls).toBe(2);
+  });
+
+  it("persists cache pruning and stops removed in-flight targets from repopulating the cache", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "zli-limits-prune-"));
+    try {
+      const cachePath = join(dir, "plan-limits-cache.json");
+      const claude: LimitTarget = { provider: "claude-code", accountId: "usual" };
+      const codex: LimitTarget = { provider: "codex", accountId: "usual" };
+      const clock = 1_000_000;
+      let active: LimitTarget[] = [claude, codex];
+      let finishRemovedCodex: ((read: LimitRead) => void) | undefined;
+      let codexCalls = 0;
+
+      const limits = new PlanLimits({
+        targets: async () => active,
+        now: () => clock,
+        cachePath,
+        waitMs: 10,
+        read: async (target) => {
+          if (target.provider === "codex") {
+            codexCalls += 1;
+            if (codexCalls === 2) {
+              return new Promise((resolve) => {
+                finishRemovedCodex = resolve;
+              });
+            }
+          }
+          return ok(target.provider === "claude-code" ? 15 : 40);
+        },
+      });
+      await limits.read();
+      await new Promise((resolve) => setTimeout(resolve, 600));
+
+      // Start a refresh for codex, then remove codex from targets while that fetch is still in flight.
+      await limits.read(true, { partial: true });
+      active = [claude];
+      const pruned = await limits.read();
+      expect(pruned.readings.map((r) => r.provider)).toEqual(["claude-code"]);
+      // Let the removed codex fetch resolve; it must not repopulate the cache.
+      finishRemovedCodex?.(ok(55));
+      await new Promise((resolve) => setTimeout(resolve, 600));
+
+      const restarted = new PlanLimits({
+        targets: async () => [claude],
+        now: () => clock,
+        cachePath,
+        waitMs: 10,
+        read: () => new Promise(() => undefined),
+      });
+      const seeded = await restarted.read(false, { partial: true });
+      expect(seeded.readings.map((r) => r.provider)).toEqual(["claude-code"]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("subtracts discovery time from the partial reader wait budget", async () => {
+    let clock = 1_000_000;
+    const limits = new PlanLimits({
+      targets: async () => {
+        clock += 200;
+        return [usual];
+      },
+      now: () => clock,
+      waitMs: 100,
+      read: () => new Promise(() => undefined),
+    });
+    const start = Date.now();
+    const result = await limits.read(false, { partial: true });
+    expect(result).toEqual({ readings: [], pending: true });
+    // Because discovery already exceeded waitMs according to the clock, the reader race returns immediately.
+    expect(Date.now() - start).toBeLessThan(80);
   });
 });

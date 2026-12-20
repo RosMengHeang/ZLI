@@ -20,7 +20,7 @@ const TAG_BYTES = 16;
 
 export type DroidLimitDeps = LimitReaderDeps & {
   /** A password from the OS keyring, as keytar stores it, or undefined when there is none. */
-  secretStore(service: string, account: string): Promise<string | undefined>;
+  secretStore(service: string, account: string, options?: { refresh?: boolean }): Promise<string | undefined>;
   /** Has Droid renew its own sign-in. Undefined when Droid is not installed. */
   refreshLogin?(): Promise<void>;
 };
@@ -119,17 +119,35 @@ async function droidLogin(deps: DroidLimitDeps): Promise<Login | "locked" | unde
  */
 async function savedLogin(deps: DroidLimitDeps): Promise<Saved> {
   const dir = join(deps.home, ".factory");
-  const stores: Array<{ file: string; key: () => Promise<string | undefined> }> = [
-    { file: "auth.v2.keyring", key: () => deps.secretStore(KEY_SERVICE, "auth-encryption-key") },
-    { file: "auth.v2.loginkeychain", key: () => deps.secretStore(KEY_SERVICE, "auth-encryption-key-security-cli") },
+  const stores: Array<{
+    file: string;
+    key: (refresh?: boolean) => Promise<string | undefined>;
+    retryFresh?: boolean;
+  }> = [
+    {
+      file: "auth.v2.keyring",
+      key: (refresh) => deps.secretStore(KEY_SERVICE, "auth-encryption-key", refresh ? { refresh: true } : undefined),
+      retryFresh: true,
+    },
+    {
+      file: "auth.v2.loginkeychain",
+      key: (refresh) =>
+        deps.secretStore(KEY_SERVICE, "auth-encryption-key-security-cli", refresh ? { refresh: true } : undefined),
+      retryFresh: true,
+    },
     { file: "auth.v2.file", key: () => deps.readFile(join(dir, "auth.v2.key")).catch(() => undefined) },
   ];
   let locked = false;
   for (const store of stores) {
     const sealed = await deps.readFile(join(dir, store.file)).catch(() => undefined);
     if (!sealed) continue;
-    const key = await store.key().catch(() => undefined);
-    const token = key ? accessToken(sealed, key) : undefined;
+    const key = await store.key(false).catch(() => undefined);
+    let token = key ? accessToken(sealed, key) : undefined;
+    if (!token && key && store.retryFresh && deps.platform === "win32") {
+      // Cached Windows Credential Manager keys can go stale if Droid rotates its encryption key.
+      const freshKey = await store.key(true).catch(() => undefined);
+      if (freshKey && freshKey !== key) token = accessToken(sealed, freshKey);
+    }
     if (token) return { token };
     locked = true;
   }

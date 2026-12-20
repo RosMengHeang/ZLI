@@ -10,7 +10,7 @@ import {
   USUAL_LOGIN_ACCOUNT_ID,
   WEEKLY_WINDOW,
 } from "@zli-v2/contracts";
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 
 import { makeCommandId } from "../runtime/commandId.js";
 import { useRuntime } from "../runtime/RuntimeProvider.js";
@@ -24,20 +24,32 @@ export const LIMIT_WARN_PERCENT = 80;
 /** Most windows a row shows; the tightest model limits come after the whole-plan ones. */
 const MAX_WINDOWS = 3;
 
-export async function readPlanLimits(dispatch: Dispatch, refresh = false): Promise<PlanLimitReading[]> {
+async function readPlanLimitsResult(
+  dispatch: Dispatch,
+  refresh = false,
+  partial = false,
+): Promise<{ readings: PlanLimitReading[]; pending: boolean }> {
   const response = await dispatch({
     protocolVersion: 1,
     commandId: makeCommandId(),
-    command: { type: "limits.read", ...(refresh ? { refresh: true } : {}) },
+    command: {
+      type: "limits.read",
+      ...(refresh ? { refresh: true } : {}),
+      ...(partial ? { partial: true } : {}),
+    },
   });
   if (!response) throw new Error("ZLI is not connected to its runtime.");
   if (!response.accepted) {
-    if (response.error.code === "unavailable") return [];
+    if (response.error.code === "unavailable") return { readings: [], pending: false };
     throw new Error(response.error.message);
   }
   const parsed = PlanLimitsResult.safeParse(response.result);
   if (!parsed.success) throw new Error("The runtime sent an unexpected reply.");
-  return parsed.data.readings;
+  return { readings: parsed.data.readings, pending: parsed.data.pending === true };
+}
+
+export async function readPlanLimits(dispatch: Dispatch, refresh = false): Promise<PlanLimitReading[]> {
+  return (await readPlanLimitsResult(dispatch, refresh, false)).readings;
 }
 
 /** The key that matches a reading to the agent using that login. */
@@ -187,26 +199,250 @@ function subscribe(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
-async function load(dispatch: Dispatch): Promise<void> {
-  try {
-    publish({ status: "ready", readings: await readPlanLimits(dispatch) });
-  } catch (error) {
-    const readings = shared.status === "loading" ? [] : shared.readings;
-    publish({ status: "error", message: error instanceof Error ? error.message : String(error), readings });
+/** Re-poll interval while slower providers (such as Antigravity or Codex) are still reading on startup. */
+const LIMITS_PENDING_POLL_MS = 2_000;
+/** Initial retry delay after a transient read failure, backing off up to a minute. */
+const LIMITS_ERROR_POLL_MS = 15_000;
+const LIMITS_MAX_ERROR_POLL_MS = 60_000;
+/** Matches the server's 60 s minimum refresh cadence for expired tokens and recently checked readings. */
+const LIMITS_MIN_SERVER_REFRESH_MS = 60_000;
+/** Wait briefly after the network comes back or the machine wakes so DNS and sockets settle. */
+const ONLINE_SETTLE_MS = 1_500;
+const WAKE_SETTLE_MS = 3_000;
+/** Wall-clock jump detector: a 15 s tick that takes over 45 s indicates system sleep/wake. */
+const WAKE_CHECK_MS = 15_000;
+const WAKE_JUMP_MS = 45_000;
+const RESET_POLL_GRACE_MS = 15_000;
+
+type LoadOutcome = { ok: boolean; pending: boolean; readings: readonly PlanLimitReading[] };
+
+let inFlight: Promise<LoadOutcome> | undefined;
+let inFlightRefresh = false;
+let queuedRefresh: { dispatch: Dispatch; explicit: boolean } | undefined;
+let explicitPendingDispatch: Dispatch | undefined;
+let explicitLoopRunning = false;
+let headlessPollTimer: ReturnType<typeof setTimeout> | undefined;
+const outcomeListeners = new Set<(outcome: LoadOutcome) => void>();
+
+function clearHeadlessPoll(): void {
+  if (headlessPollTimer !== undefined) {
+    clearTimeout(headlessPollTimer);
+    headlessPollTimer = undefined;
   }
 }
 
-/** Reads every login again now, as after a sign-in, for the card and Settings alike. */
-export async function reloadPlanLimits(dispatch: Dispatch): Promise<void> {
-  try {
-    publish({ status: "ready", readings: await readPlanLimits(dispatch, true) });
-  } catch {
-    // The next regular read tries again.
+function scheduleHeadlessPoll(dispatch: Dispatch): void {
+  if (explicitLoopRunning || outcomeListeners.size > 0 || headlessPollTimer !== undefined) return;
+  headlessPollTimer = setTimeout(() => {
+    headlessPollTimer = undefined;
+    if (outcomeListeners.size > 0 || explicitPendingDispatch !== dispatch) return;
+    void load(dispatch, false, true);
+  }, LIMITS_PENDING_POLL_MS);
+}
+
+async function load(dispatch: Dispatch, refresh = false, explicit = false): Promise<LoadOutcome> {
+  if (inFlight) {
+    if (refresh && (explicit || !inFlightRefresh)) {
+      queuedRefresh = { dispatch, explicit: explicit || queuedRefresh?.explicit === true };
+    }
+    return inFlight;
   }
+  inFlightRefresh = refresh;
+  const run = (async (): Promise<LoadOutcome> => {
+    try {
+      const { readings, pending } = await readPlanLimitsResult(dispatch, refresh, true);
+      if (!(shared.status === "loading" && pending && readings.length === 0)) {
+        publish({ status: "ready", readings });
+      }
+      return { ok: true, pending, readings };
+    } catch (error) {
+      const readings = shared.status === "loading" ? [] : shared.readings;
+      publish({ status: "error", message: error instanceof Error ? error.message : String(error), readings });
+      return { ok: false, pending: false, readings };
+    } finally {
+      inFlight = undefined;
+      inFlightRefresh = false;
+    }
+  })();
+  inFlight = run;
+  const outcome = await run;
+  for (const listener of outcomeListeners) listener(outcome);
+  const queued = queuedRefresh;
+  queuedRefresh = undefined;
+  if (queued && (queued.explicit || outcomeListeners.size > 0)) {
+    return load(queued.dispatch, true, queued.explicit);
+  }
+  if (!outcome.pending) {
+    explicitPendingDispatch = undefined;
+    clearHeadlessPoll();
+  } else if (outcomeListeners.size === 0 && explicitPendingDispatch) {
+    scheduleHeadlessPoll(explicitPendingDispatch);
+  }
+  return outcome;
+}
+
+/**
+ * Reads every login again now, as after a sign-in, for the card and Settings alike. A mounted
+ * scheduler follows up on `pending: true`; with none mounted (sidebar collapsed, Settings closed)
+ * this loop does it instead, so an explicit reload always finishes and a new sign-in shows up.
+ */
+export async function reloadPlanLimits(dispatch: Dispatch): Promise<void> {
+  explicitPendingDispatch = dispatch;
+  clearHeadlessPoll();
+  explicitLoopRunning = true;
+  try {
+    let outcome = await load(dispatch, true, true);
+    while (outcome.pending && outcomeListeners.size === 0) {
+      await new Promise((resolve) => setTimeout(resolve, LIMITS_PENDING_POLL_MS));
+      if (explicitPendingDispatch !== dispatch || outcomeListeners.size > 0) return;
+      outcome = await load(dispatch, false, true);
+    }
+  } finally {
+    explicitLoopRunning = false;
+  }
+  if (explicitPendingDispatch === dispatch && outcomeListeners.size === 0 && !inFlight) {
+    scheduleHeadlessPoll(dispatch);
+  }
+}
+
+type RuntimeBridge = ReturnType<typeof useRuntime>["bridge"];
+type Consumer = { bridge: RuntimeBridge; dispatch: Dispatch };
+type SharedScheduler = { bridge: RuntimeBridge; dispatch: Dispatch; stop: () => void };
+
+const activeConsumers = new Set<Consumer>();
+let activeScheduler: SharedScheduler | undefined;
+
+function startScheduler(bridge: RuntimeBridge, dispatch: Dispatch): SharedScheduler {
+  let active = true;
+  let pollTimer: ReturnType<typeof setTimeout> | undefined;
+  let pollDueAt = 0;
+  let settleTimer: ReturnType<typeof setTimeout> | undefined;
+  let errorStreak = 0;
+
+  const clearPoll = () => {
+    if (pollTimer !== undefined) {
+      clearTimeout(pollTimer);
+      pollTimer = undefined;
+    }
+  };
+
+  const scheduleNext = (outcome: LoadOutcome) => {
+    if (!active) return;
+    if (!outcome.pending) {
+      const failed = !outcome.ok || outcome.readings.some((reading) => reading.state === "error");
+      errorStreak = failed ? errorStreak + 1 : 0;
+    }
+    const now = Date.now();
+    const delay = nextPollDelay(outcome, errorStreak, now);
+    const dueAt = now + delay;
+    // A read the scheduler did not start itself (a focus event) must not push an already
+    // scheduled poll further out, unless that timer's wall-clock deadline has already passed
+    // (for example, while timers were suspended during system sleep).
+    if (pollTimer !== undefined && pollDueAt > now && dueAt >= pollDueAt) return;
+    clearPoll();
+    pollDueAt = dueAt;
+    pollTimer = setTimeout(() => {
+      pollTimer = undefined;
+      if (active) void load(dispatch, false);
+    }, delay);
+  };
+
+  clearHeadlessPoll();
+  outcomeListeners.add(scheduleNext);
+
+  const scheduleRefresh = (delayMs: number) => {
+    if (!active) return;
+    if (settleTimer !== undefined) clearTimeout(settleTimer);
+    settleTimer = setTimeout(() => {
+      settleTimer = undefined;
+      if (active) void load(dispatch, true);
+    }, delayMs);
+  };
+
+  const onFocus = () => {
+    if (active) void load(dispatch, hasStaleReading(shared));
+  };
+  const onVisibility = () => {
+    if (active && document.visibilityState === "visible") void load(dispatch, hasStaleReading(shared));
+  };
+  const onOnline = () => scheduleRefresh(ONLINE_SETTLE_MS);
+
+  // Start from the real state, so a runtime that was already down when this mounted still
+  // refreshes when it comes back. An event heard while the first reading was on its way is newer.
+  let wasConnected = true;
+  let heardState = false;
+  const offConnection = bridge?.runtime.onConnection?.((connected) => {
+    heardState = true;
+    if (connected && !wasConnected) scheduleRefresh(500);
+    wasConnected = connected;
+  });
+  void bridge?.runtime.connected?.().then(
+    (value) => {
+      if (!heardState) wasConnected = value;
+    },
+    () => undefined,
+  );
+
+  let lastTick = Date.now();
+  const wakeTimer = setInterval(() => {
+    const now = Date.now();
+    const elapsed = now - lastTick;
+    lastTick = now;
+    if (elapsed > WAKE_JUMP_MS) {
+      clearPoll();
+      scheduleRefresh(WAKE_SETTLE_MS);
+    }
+  }, WAKE_CHECK_MS);
+
+  window.addEventListener("focus", onFocus);
+  document.addEventListener("visibilitychange", onVisibility);
+  window.addEventListener("online", onOnline);
+
+  return {
+    bridge,
+    dispatch,
+    stop: () => {
+      active = false;
+      outcomeListeners.delete(scheduleNext);
+      clearPoll();
+      if (settleTimer !== undefined) clearTimeout(settleTimer);
+      clearInterval(wakeTimer);
+      offConnection?.();
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("online", onOnline);
+    },
+  };
+}
+
+function syncScheduler(): boolean {
+  const latest = [...activeConsumers].at(-1);
+  if (!latest) {
+    activeScheduler?.stop();
+    activeScheduler = undefined;
+    if (explicitPendingDispatch && !inFlight) scheduleHeadlessPoll(explicitPendingDispatch);
+    return false;
+  }
+  if (activeScheduler && activeScheduler.bridge === latest.bridge && activeScheduler.dispatch === latest.dispatch) {
+    return false;
+  }
+  activeScheduler?.stop();
+  activeScheduler = startScheduler(latest.bridge, latest.dispatch);
+  return true;
 }
 
 /** Forgets the shared readings, for tests that start a new runtime. */
 export function resetPlanLimitsStore(): void {
+  activeScheduler?.stop();
+  activeScheduler = undefined;
+  activeConsumers.clear();
+  inFlight = undefined;
+  inFlightRefresh = false;
+  queuedRefresh = undefined;
+  explicitPendingDispatch = undefined;
+  explicitLoopRunning = false;
+  clearHeadlessPoll();
+  outcomeListeners.clear();
   publish({ status: "loading" });
 }
 
@@ -217,24 +453,66 @@ export function useKnownPlanLimits(): readonly PlanLimitReading[] {
 }
 const NO_READINGS: readonly PlanLimitReading[] = [];
 
+function hasStaleReading(state: PlanLimitsState): boolean {
+  if (state.status === "error") return true;
+  if (state.status === "loading") return false;
+  return state.readings.some((reading) => reading.state === "error" || reading.state === "expired");
+}
+
+export function nextPollDelay(outcome: LoadOutcome, errorStreak: number, now: number): number {
+  if (outcome.pending) return LIMITS_PENDING_POLL_MS;
+  const hasError = !outcome.ok || outcome.readings.some((reading) => reading.state === "error");
+  if (hasError) return Math.min(LIMITS_MAX_ERROR_POLL_MS, LIMITS_ERROR_POLL_MS * 2 ** Math.max(0, errorStreak - 1));
+  let soonest = LIMITS_POLL_MS;
+  if (outcome.readings.some((reading) => reading.state === "expired")) {
+    soonest = Math.min(soonest, LIMITS_MIN_SERVER_REFRESH_MS);
+  }
+  for (const reading of outcome.readings) {
+    const checkedAtMs = reading.checkedAt ? Date.parse(reading.checkedAt) : Number.NaN;
+    const serverMinAt = Number.isFinite(checkedAtMs) ? checkedAtMs + LIMITS_MIN_SERVER_REFRESH_MS : 0;
+    for (const window of reading.windows) {
+      if (!window.resetsAt) continue;
+      const at = Date.parse(window.resetsAt);
+      if (!Number.isFinite(at)) continue;
+      // Align with the server's 60 s floor so a window resetting soon doesn't poll early and then wait 5 min.
+      const targetAt = Math.max(at + RESET_POLL_GRACE_MS, serverMinAt);
+      const until = targetAt - now;
+      if (until <= 0) {
+        // The reset has passed and the server's own floor with it; wait out that floor instead of
+        // pinning the client at the 15 s error retry.
+        soonest = Math.min(soonest, LIMITS_MIN_SERVER_REFRESH_MS);
+        continue;
+      }
+      if (until < soonest) soonest = Math.max(LIMITS_ERROR_POLL_MS, until);
+    }
+  }
+  return soonest;
+}
+
 /**
  * Plan limits for every login, read when the window opens, every few minutes, when ZLI comes back to
- * the front, and when `reloadKey` changes (for example after an account is added).
+ * the front, after system sleep/wake or network reconnect, and when `reloadKey` changes.
  */
 export function usePlanLimits(reloadKey?: string): PlanLimitsState {
-  const { dispatch } = useRuntime();
+  const { bridge, dispatch } = useRuntime();
   const state = useSyncExternalStore(subscribe, () => shared);
+  const lastReloadKey = useRef(reloadKey);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: reloadKey only triggers a fresh read.
   useEffect(() => {
-    void load(dispatch);
-    const timer = setInterval(() => void load(dispatch), LIMITS_POLL_MS);
-    const onFocus = () => void load(dispatch);
-    window.addEventListener("focus", onFocus);
+    const consumer: Consumer = { bridge, dispatch };
+    activeConsumers.add(consumer);
+    const started = syncScheduler();
+    if (started || shared.status === "loading") void load(dispatch, false);
     return () => {
-      clearInterval(timer);
-      window.removeEventListener("focus", onFocus);
+      activeConsumers.delete(consumer);
+      syncScheduler();
     };
+  }, [bridge, dispatch]);
+
+  useEffect(() => {
+    if (lastReloadKey.current === reloadKey) return;
+    lastReloadKey.current = reloadKey;
+    void load(dispatch, false);
   }, [dispatch, reloadKey]);
 
   return state;
