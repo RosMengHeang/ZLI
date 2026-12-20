@@ -32,7 +32,6 @@ import { type RawData, WebSocket, WebSocketServer } from "ws";
 import { AttemptLimiter } from "./AttemptLimiter.js";
 import type { MobileAccessStore } from "./MobileAccessStore.js";
 import type { PairingWindow } from "./PairingWindow.js";
-import { phonePermission } from "./phonePermissions.js";
 import { packJson, slimProjection } from "./slimFeed.js";
 
 export type UpstreamTarget = { url: string; token: string; environmentId: string };
@@ -69,13 +68,6 @@ export interface MobileGatewayOptions {
    * desktop from anywhere. Without it, relay pairings are refused.
    */
   approvePairing?: (request: PairingApprovalRequest) => Promise<boolean>;
-  approveCommand?: (request: {
-    deviceName: string;
-    route: ConnectionOrigin["route"];
-    action: string;
-    command: RuntimeCommand;
-    signal: AbortSignal;
-  }) => Promise<boolean>;
   /** Where phones reach this desktop through the relay, or undefined while the relay is off. Sent in gateway.ready. */
   relayRoute?: () => RelayRoute | undefined;
   /** Makes a chat picture smaller before it goes to a phone. Without it, pictures go as they are. */
@@ -210,10 +202,6 @@ export class MobileGateway {
     for (const close of [...(this.#byDevice.get(deviceId) ?? [])]) close(RemoteCloseCode.notPaired);
   }
 
-  refreshAccess(deviceId: string): void {
-    for (const close of [...(this.#byDevice.get(deviceId) ?? [])]) close(RemoteCloseCode.tryAgain);
-  }
-
   /**
    * Takes a phone connection that did not come through the LAN server, such as one the relay handed over. Create the
    * socket with PHONE_SOCKET_OPTIONS: the gateway can only check a frame once it has arrived whole, so the frame cap has
@@ -290,8 +278,6 @@ export class MobileGateway {
     const imageReads = new Set<string>();
     let environmentId: string | undefined;
     let approval: AbortController | undefined;
-    let commandApproval: AbortController | undefined;
-    const allowedTerminals = new Set<string>();
     let approvalRepeat: NodeJS.Timeout | undefined;
     let counted = true;
     this.#unauthenticated += 1;
@@ -309,7 +295,6 @@ export class MobileGateway {
       clearTimeout(timer);
       clearInterval(approvalRepeat);
       approval?.abort();
-      commandApproval?.abort();
       uncount();
       this.#relaySockets.delete(socket);
       this.#everyone.delete(close);
@@ -634,51 +619,7 @@ export class MobileGateway {
       const decision = policy();
       if (decision.kind === "invalid") return close(RemoteCloseCode.protocol);
       if (decision.kind === "reject") return refuse(decision.commandId, decision.reason);
-      if (!deviceId) return close(RemoteCloseCode.notPaired);
-      const device = options.store.device(deviceId);
-      if (!device) return close(RemoteCloseCode.notPaired);
-      if (decision.message.type === "command") {
-        const { command, commandId } = decision.message.request;
-        const permission = phonePermission(device.access ?? "standard", command);
-        if (permission.kind === "deny") return refuse(commandId, permission.reason);
-        const terminal = command.type === "terminal.write" ? command.terminalId : undefined;
-        if (permission.kind === "confirm" && !(terminal && allowedTerminals.has(terminal))) {
-          if (commandApproval || !options.approveCommand) return refuse(commandId, "Desktop approval is unavailable.");
-          const controller = new AbortController();
-          commandApproval = controller;
-          const timeout = setTimeout(() => controller.abort(), 60_000);
-          let approved = false;
-          try {
-            approved = await Promise.race([
-              new Promise<false>((resolve) =>
-                controller.signal.addEventListener("abort", () => resolve(false), { once: true }),
-              ),
-              options.approveCommand({
-                deviceName: device.name,
-                route,
-                command,
-                action: permission.action,
-                signal: controller.signal,
-              }),
-            ]);
-          } catch {
-            approved = false;
-          } finally {
-            clearTimeout(timeout);
-            commandApproval = undefined;
-          }
-          if (isClosed()) return;
-          if (
-            !approved ||
-            controller.signal.aborted ||
-            options.store.device(deviceId)?.access !== "full" ||
-            policy().kind !== "forward"
-          ) {
-            return refuse(commandId, "The desktop did not approve this action.");
-          }
-          if (terminal) allowedTerminals.add(terminal);
-        }
-      }
+      if (!deviceId || !options.store.device(deviceId)) return close(RemoteCloseCode.notPaired);
       if (upstream?.readyState !== WebSocket.OPEN) return;
       if (decision.message.type === "command" && decision.message.request.command.type === "thread.attachment.read") {
         imageReads.add(decision.message.request.commandId);

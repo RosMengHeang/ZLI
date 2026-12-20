@@ -909,10 +909,9 @@ describe("remote access through the relay", () => {
     });
   });
 
-  it("still requires relay terminal opt-in for a full-control phone approved locally", async () => {
+  it("still requires relay terminal opt-in for a paired phone over the relay", async () => {
     const desk = await desktop();
     const paired = await pairedPhone(desk);
-    await desk.store.setDeviceAccess(paired.deviceId, "full");
     const remote = await resume(desk, paired);
     const refused = nextMessage(remote, "response");
     remote.transport.send(terminalWrite(commandId));

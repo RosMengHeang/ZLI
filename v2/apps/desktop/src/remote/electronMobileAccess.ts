@@ -1,9 +1,9 @@
 import { randomBytes } from "node:crypto";
 import { hostname, networkInterfaces } from "node:os";
 
-import { MobileAccessStatus, PhoneAccess, type RuntimeProjection } from "@zli-v2/contracts";
+import { MobileAccessStatus, type RuntimeProjection } from "@zli-v2/contracts";
 import { fromBase64Url, type RelayRoute, toBase64Url } from "@zli-v2/remote-protocol";
-import { type BrowserWindow, dialog, ipcMain, safeStorage } from "electron";
+import { type BrowserWindow, ipcMain, safeStorage } from "electron";
 import { WebSocket } from "ws";
 
 import { lanAddresses } from "./lanAddresses.js";
@@ -124,7 +124,6 @@ export async function registerMobileAccess(options: {
       devices: store.devices().map((device) => ({
         deviceId: device.deviceId,
         name: device.name,
-        access: device.access ?? "standard",
         lastRoute: device.lastRoute,
         pairedAt: device.pairedAt,
         ...(device.lastSeenAt ? { lastSeenAt: device.lastSeenAt } : {}),
@@ -152,32 +151,10 @@ export async function registerMobileAccess(options: {
   // The person is already in Settings, looking at the code, so the request shows there and needs no notification.
   const approvals = new PairingApprovals({ random, onChange: () => publish() });
 
-  let asking = false;
   const gateway = new MobileGateway({
     store,
     pairing,
     approvePairing: (request) => approvals.ask(request),
-    approveCommand: async ({ deviceName, route, action, command, signal }) => {
-      if (asking || signal.aborted || window.isDestroyed()) return false;
-      asking = true;
-      try {
-        const details = Object.entries(command)
-          .filter(([key]) => key.endsWith("Id") || key === "decision" || key === "branch")
-          .map(([key, value]) => `${key}: ${JSON.stringify(value).slice(0, 160)}`);
-        const result = await dialog.showMessageBox(window, {
-          type: "warning",
-          message: `${action}?`,
-          detail: [`${deviceName} (${route === "relay" ? "Internet" : "Local network"})`, ...details].join("\n"),
-          buttons: ["Deny", "Allow"],
-          defaultId: 0,
-          cancelId: 0,
-          signal,
-        });
-        return result.response === 1 && !signal.aborted;
-      } finally {
-        asking = false;
-      }
-    },
     random,
     upstream: options.upstream,
     projection: options.projection,
@@ -304,17 +281,6 @@ export async function registerMobileAccess(options: {
     if (typeof id !== "string" || id.length === 0 || id.length > 100) throw new Error("Choose a pairing request.");
     // An answer for a request that already ended is ignored; the status shows what is waiting now.
     approvals.respond(id, allow === true);
-    return status();
-  });
-  ipcMain.handle("zli:remote:set-device-access", async (_event, input: unknown) => {
-    const { deviceId, access } = (input ?? {}) as { deviceId?: unknown; access?: unknown };
-    if (typeof deviceId !== "string" || !store.device(deviceId)) throw new Error("Choose a paired phone.");
-    const level = PhoneAccess.parse(access);
-    if ((store.device(deviceId)?.access ?? "standard") !== level) {
-      gateway.refreshAccess(deviceId);
-      await store.setDeviceAccess(deviceId, level);
-      publish();
-    }
     return status();
   });
   ipcMain.handle("zli:remote:revoke", async (_event, input: unknown) => {

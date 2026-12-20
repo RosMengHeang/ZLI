@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import type { MobileAccessStatus, PhoneAccess } from "@zli-v2/contracts";
+import type { MobileAccessStatus } from "@zli-v2/contracts";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -116,13 +116,6 @@ function fakeBridge(initial: StatusFixture) {
       current = { ...current, relay: { ...current.relay, state: "connecting" } };
       return current;
     }),
-    setDeviceAccess: vi.fn(async (deviceId: string, access: PhoneAccess) => {
-      current = {
-        ...current,
-        devices: current.devices.map((device) => (device.deviceId === deviceId ? { ...device, access } : device)),
-      };
-      return current;
-    }),
     revoke: vi.fn(async (deviceId: string) => {
       current = { ...current, devices: current.devices.filter((device) => device.deviceId !== deviceId) };
       return current;
@@ -220,29 +213,22 @@ describe("MobileAccessSection", () => {
     expect(container.textContent).toContain("The pairing code expired or was already used.");
   });
 
-  it("shows the route and changes access for only the selected phone", async () => {
-    const bridge = fakeBridge({
+  it("shows each paired phone's connection status and route", async () => {
+    fakeBridge({
       enabled: true,
       state: "listening",
       hosts: ["10.0.0.2"],
       devices: [
         { ...pixel, connected: true, lastSeenAt: new Date().toISOString(), lastRoute: "relay" },
-        { ...pixel, deviceId: "d2", name: "iPhone", access: "full" },
+        { ...pixel, deviceId: "d2", name: "iPhone" },
       ],
     });
     const container = await render();
-    const picker = button(container, "Access for Pixel 9: Standard");
-    const row = picker.closest("li");
+    const revoke = button(container, "Revoke Pixel 9");
+    const row = revoke.closest("li");
     expect(row?.textContent).toContain("Last seen just now. Relay.");
     expect(row?.textContent).toContain("Connected");
-    await act(async () => picker.click());
-    const menu = document.querySelector('[role="listbox"]');
-    expect(menu?.textContent).toContain("No approvals or terminal input");
-    expect(menu?.textContent).toContain("Confirm sensitive actions on this computer");
-    await act(async () => menu?.querySelector<HTMLButtonElement>('[role="option"]')?.click());
-    expect(bridge.api.setDeviceAccess).toHaveBeenCalledWith("d1", "view");
-    expect(picker.textContent).toContain("View only");
-    expect(button(container, "Access for iPhone: Full").textContent).toContain("Full");
+    expect(container.textContent).toContain("iPhone");
   });
 
   it("asks before revoking a phone", async () => {

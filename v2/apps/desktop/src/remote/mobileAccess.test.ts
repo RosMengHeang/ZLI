@@ -94,7 +94,6 @@ describe("MobileAccessStore", () => {
     expect(migrated.relaySecret()).toEqual(legacy.relaySecret());
     expect((await migrated.keyPair()).publicKey).toEqual(key.publicKey);
     expect(Object.keys(JSON.parse(await readFile(path, "utf8")))).toEqual(["protectedSettings"]);
-    await migrated.setDeviceAccess("d1", "view");
     await migrated.touchDevice("d1", new Date().toISOString(), "relay");
     const saved = await readFile(path, "utf8");
     expect(saved).not.toContain("My phone");
@@ -117,7 +116,7 @@ describe("MobileAccessStore", () => {
     expect(await readFile(path, "utf8")).toBe(saved);
     const reloaded = new MobileAccessStore(path, protectedCodec, random);
     await reloaded.load();
-    expect(reloaded.device("d1")).toMatchObject({ access: "view", lastRoute: "relay", push: { content: "private" } });
+    expect(reloaded.device("d1")).toMatchObject({ lastRoute: "relay", push: { content: "private" } });
     expect((await reloaded.keyPair()).publicKey).toEqual(key.publicKey);
   });
 

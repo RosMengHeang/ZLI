@@ -41,7 +41,6 @@ import type {
   PeerInvitePreview,
   PeerJoinInput,
   PeerUpdateGrantInput,
-  PhoneAccess,
   RemoteFeature,
   RemoteMachineId,
   RpcResponse,
@@ -180,7 +179,6 @@ export type ZliBridge = {
     setEnabled(enabled: boolean): Promise<MobileAccessStatus>;
     startPairing(): Promise<MobileAccessStatus>;
     cancelPairing(): Promise<MobileAccessStatus>;
-    setDeviceAccess(deviceId: string, access: PhoneAccess): Promise<MobileAccessStatus>;
     revoke(deviceId: string): Promise<MobileAccessStatus>;
     setRelayEnabled(enabled: boolean): Promise<MobileAccessStatus>;
     setRemoteTerminalInput(enabled: boolean): Promise<MobileAccessStatus>;

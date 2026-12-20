@@ -323,7 +323,6 @@ describe("preload API", () => {
           pairedAt: "2026-01-02T03:04:05.000Z",
           connected: true,
           push: false,
-          access: "view",
           lastRoute: "relay",
         },
       ],
@@ -344,7 +343,6 @@ describe("preload API", () => {
     expect(await api.mobileAccess.getStatus()).toEqual(status);
     await api.mobileAccess.setEnabled("yes" as never);
     await api.mobileAccess.startPairing();
-    expect(await api.mobileAccess.setDeviceAccess("d1", "view")).toEqual(status);
     await api.mobileAccess.revoke("d1");
     await api.mobileAccess.setRelayEnabled("yes" as never);
     await api.mobileAccess.setRelayEnabled(true);
@@ -357,7 +355,6 @@ describe("preload API", () => {
       { channel: "zli:remote:get-status", payload: undefined },
       { channel: "zli:remote:set-enabled", payload: { enabled: false } },
       { channel: "zli:remote:start-pairing", payload: undefined },
-      { channel: "zli:remote:set-device-access", payload: { deviceId: "d1", access: "view" } },
       { channel: "zli:remote:revoke", payload: { deviceId: "d1" } },
       { channel: "zli:remote:set-relay-enabled", payload: { enabled: false } },
       { channel: "zli:remote:set-relay-enabled", payload: { enabled: true } },

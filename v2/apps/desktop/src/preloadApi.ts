@@ -59,7 +59,6 @@ import {
   MobileWifiResult,
   OpenInApp,
   OpenInRequest,
-  PhoneAccess,
   RpcRequest,
   RpcResponse,
   RuntimeEventEnvelope,
@@ -562,10 +561,6 @@ export function createPreloadApi(
       /** Opens a new one-time pairing code, replacing any code still open. */
       startPairing: async () => MobileAccessStatus.parse(await ipc.invoke("zli:remote:start-pairing")),
       cancelPairing: async () => MobileAccessStatus.parse(await ipc.invoke("zli:remote:cancel-pairing")),
-      setDeviceAccess: async (deviceId: string, access: PhoneAccess) =>
-        MobileAccessStatus.parse(
-          await ipc.invoke("zli:remote:set-device-access", { deviceId, access: PhoneAccess.parse(access) }),
-        ),
       /** Forgets a paired phone and closes its connections. */
       revoke: async (deviceId: string) =>
         MobileAccessStatus.parse(await ipc.invoke("zli:remote:revoke", { deviceId: String(deviceId).slice(0, 100) })),

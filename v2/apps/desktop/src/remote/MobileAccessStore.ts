@@ -1,6 +1,5 @@
 import { readFile } from "node:fs/promises";
 
-import { PhoneAccess } from "@zli-v2/contracts";
 import {
   generateKeyPair,
   type KeyPair,
@@ -32,7 +31,6 @@ const StoredDevice = z.object({
   pairedAt: z.string().datetime({ offset: true }),
   lastSeenAt: z.string().datetime({ offset: true }).optional(),
   lastRoute: z.enum(["lan", "relay"]).optional(),
-  access: PhoneAccess.optional(),
   /** Where Expo delivers push notifications for this phone, set by the phone itself. */
   push: z.object({ token: PushToken, platform: PushPlatform, content: NotificationContent.optional() }).optional(),
 });
@@ -233,14 +231,6 @@ export class MobileAccessStore {
     if (devices.length === this.#settings.devices.length) return false;
     await this.#save({ ...this.#settings, devices });
     return true;
-  }
-
-  async setDeviceAccess(deviceId: string, access: PhoneAccess): Promise<void> {
-    const phone = this.device(deviceId);
-    if (!phone) throw new Error("This phone is no longer paired.");
-    if ((phone.access ?? "standard") === access) return;
-    const devices = this.#settings.devices.map((entry) => (entry.deviceId === deviceId ? { ...entry, access } : entry));
-    await this.#save({ ...this.#settings, devices });
   }
 
   async touchDevice(deviceId: string, seenAt: string, route?: "lan" | "relay"): Promise<void> {
