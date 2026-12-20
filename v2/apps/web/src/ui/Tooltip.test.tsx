@@ -60,4 +60,19 @@ describe("TooltipLayer", () => {
   it("ends at the button's right edge when end-aligned, so it stays inside the pane", () => {
     expect(hover(100, "top", "end")?.left).toBe("54px");
   });
+
+  it("opens above when the desktop browser page sits right under the button", () => {
+    const page = document.createElement("div");
+    page.dataset.nativeView = "";
+    page.getBoundingClientRect = () => new DOMRect(0, 140, 600, 400);
+    document.body.append(page);
+    expect(hover(100)?.top).toBe("94px");
+  });
+
+  it("still opens below over a browser panel whose page is hidden", () => {
+    const page = document.createElement("div");
+    page.getBoundingClientRect = () => new DOMRect(0, 140, 600, 400);
+    document.body.append(page);
+    expect(hover(100)?.top).toBe("140px");
+  });
 });

@@ -292,6 +292,107 @@ describe("readCursorLimits", () => {
     expect((await readCursorLimits("/accounts/work", fakeDeps({ platform: "darwin" }).deps)).state).toBe("unavailable");
     expect((await readCursorLimits("/accounts/work", fakeDeps({}).deps)).state).toBe("signed-out");
   });
+
+  it("reads unified Grok CLI cursor::session even when legacy Cursor auth.json is expired", async () => {
+    const grokToken = "grok-session-key";
+    const { deps, calls } = fakeDeps({
+      files: {
+        "/home/me/.grok/auth.json": JSON.stringify({
+          "cursor::session": {
+            key: grokToken,
+            api_origin: "https://api2.cursor.sh",
+            expires_at: new Date(NOW + 3_600_000).toISOString(),
+          },
+        }),
+        "/home/me/.config/cursor/auth.json": JSON.stringify({ accessToken: jwt(NOW / 1000 - 10) }),
+      },
+      reply: () => ({ body: usage }),
+    });
+    const reading = await readCursorLimits(undefined, deps);
+    expect(reading.state).toBe("ok");
+    expect(reading.windows).toHaveLength(3);
+    expect(calls[0]).toMatchObject({
+      url: "https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage",
+      headers: { Authorization: `Bearer ${grokToken}` },
+    });
+  });
+
+  it("ignores non-Cursor api_origin and skips expired cursor::session tokens", async () => {
+    const { deps: badOriginDeps, calls: badOriginCalls } = fakeDeps({
+      files: {
+        "/home/me/.grok/auth.json": JSON.stringify({
+          "cursor::session": {
+            key: "grok-session-key",
+            api_origin: "https://evil.example",
+            expires_at: new Date(NOW + 3_600_000).toISOString(),
+          },
+        }),
+      },
+      reply: () => ({ body: usage }),
+    });
+    expect((await readCursorLimits(undefined, badOriginDeps)).state).toBe("ok");
+    expect(badOriginCalls[0]?.url).toBe("https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage");
+
+    const { deps: expiredDeps, calls: expiredCalls } = fakeDeps({
+      files: {
+        "/home/me/.grok/auth.json": JSON.stringify({
+          "cursor::session": {
+            key: "grok-session-key",
+            expires_at: new Date(NOW - 1_000).toISOString(),
+          },
+        }),
+      },
+    });
+    expect((await readCursorLimits(undefined, expiredDeps)).state).toBe("expired");
+    expect(expiredCalls).toHaveLength(0);
+  });
+
+  it("reads bundled SDK grok-build.json for usual and saved accounts, falling back when expired", async () => {
+    const { deps: usualDeps, calls: usualCalls } = fakeDeps({
+      files: {
+        "/zli/grok-build/grok-build.json": JSON.stringify({
+          version: 1,
+          apiKey: "sdk-usual-key",
+          apiKeyExpiresAtMs: NOW + 60_000,
+        }),
+      },
+      reply: () => ({ body: usage }),
+    });
+    expect((await readCursorLimits(undefined, usualDeps, "/zli/grok-build")).state).toBe("ok");
+    expect(usualCalls[0]).toMatchObject({ headers: { Authorization: "Bearer sdk-usual-key" } });
+
+    const { deps: savedDeps, calls: savedCalls } = fakeDeps({
+      files: {
+        "/accounts/work/grok-build.json": JSON.stringify({
+          version: 1,
+          apiKey: "sdk-saved-key",
+          apiKeyExpiresAtMs: NOW + 60_000,
+        }),
+      },
+      reply: () => ({ body: usage }),
+    });
+    expect((await readCursorLimits("/accounts/work", savedDeps)).state).toBe("ok");
+    expect(savedCalls[0]).toMatchObject({ headers: { Authorization: "Bearer sdk-saved-key" } });
+
+    const { deps: fallbackDeps, calls: fallbackCalls } = fakeDeps({
+      files: {
+        "/zli/grok-build/grok-build.json": JSON.stringify({
+          version: 1,
+          apiKey: "sdk-expired-key",
+          apiKeyExpiresAtMs: NOW - 1_000,
+        }),
+        "/home/me/.grok/auth.json": JSON.stringify({
+          "cursor::session": {
+            key: "grok-fallback-key",
+            expires_at: new Date(NOW + 60_000).toISOString(),
+          },
+        }),
+      },
+      reply: () => ({ body: usage }),
+    });
+    expect((await readCursorLimits(undefined, fallbackDeps, "/zli/grok-build")).state).toBe("ok");
+    expect(fallbackCalls[0]).toMatchObject({ headers: { Authorization: "Bearer grok-fallback-key" } });
+  });
 });
 
 describe("readKimiLimits", () => {
