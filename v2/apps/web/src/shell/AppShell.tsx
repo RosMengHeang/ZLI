@@ -426,7 +426,10 @@ function WorkspaceApp() {
       projection
         ? deriveSessions(projection, workbench.pending, workbench.chats).filter(
             (session) =>
-              !sideChatIds.has(session.sessionId) && !(session.thread && buddyChatIds.has(session.thread.threadId)),
+              !sideChatIds.has(session.sessionId) &&
+              // A side chat the person opened on their phone.
+              !session.thread?.forkOf &&
+              !(session.thread && buddyChatIds.has(session.thread.threadId)),
           )
         : [],
     [projection, workbench.pending, workbench.chats, sideChatIds, buddyChatIds],
@@ -2621,7 +2624,10 @@ function WorkspaceApp() {
   useEffect(() => {
     if (sideSweepDone.current || !projection) return;
     sideSweepDone.current = true;
-    for (const sessionId of sideChatIds) {
+    const fromPhone = projection.threads.flatMap((thread) =>
+      thread.forkOf && thread.sessionId ? [thread.sessionId] : [],
+    );
+    for (const sessionId of new Set([...sideChatIds, ...fromPhone])) {
       const threads = projection.threads.filter((thread) => thread.sessionId === sessionId);
       if (threads.some((thread) => thread.status !== "stopped" && thread.status !== "failed")) continue;
       if (threads.length === 0) forgetSideChat(sessionId);

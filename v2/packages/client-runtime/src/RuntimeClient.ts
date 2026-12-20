@@ -140,6 +140,11 @@ export class RuntimeClient {
     return this.#store.current();
   }
 
+  /** See ProjectionStore.replaceThreadActivities. */
+  replaceThreadActivities(...args: Parameters<ProjectionStore["replaceThreadActivities"]>): void {
+    this.#store.replaceThreadActivities(...args);
+  }
+
   subscribe(listener: ProjectionListener): () => void {
     return this.#store.subscribe(listener);
   }

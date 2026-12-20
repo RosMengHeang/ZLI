@@ -51,9 +51,9 @@ function ago(iso: string, now: number): string {
 /** The line under a phone's name in Settings. */
 export function deviceDetail(device: PairedPhone, now: number): string {
   const paired = `Paired ${shortDate(device.pairedAt, now)}`;
-  if (device.connected) return `${paired}. Connected now.`;
-  if (!device.lastSeenAt) return `${paired}.`;
-  return `${paired}. Last seen ${ago(device.lastSeenAt, now)}.`;
+  const route = device.lastRoute === "lan" ? "Local network" : device.lastRoute === "relay" ? "Relay" : undefined;
+  const seen = device.lastSeenAt ? ` Last seen ${ago(device.lastSeenAt, now)}.` : "";
+  return `${paired}.${seen}${route ? ` ${route}.` : ""}`;
 }
 
 /** Phones in the list that were not there before, for the "paired" confirmation. */

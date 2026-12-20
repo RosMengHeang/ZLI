@@ -5,7 +5,9 @@ import { StyleSheet, TextInput, View } from "react-native";
 
 import { useLink } from "../LinkContext.js";
 import { attachmentUploads, MAX_ATTACHMENTS } from "../lib/attachments.js";
-import { sendCommand } from "../lib/launch.js";
+import { useDraft } from "../lib/drafts.js";
+import { type CommandOutcome, sendCommand } from "../lib/launch.js";
+import type { SideQuestion } from "../lib/sideChat.js";
 import { usePrefs } from "../PrefsContext.js";
 import { newId } from "../platform.js";
 import { radius, space, TAP, type, usePalette } from "../theme.js";
@@ -20,6 +22,8 @@ import { ModelChip, ModelPicker } from "../ui/ModelPicker.js";
 export function Composer({
   thread,
   name,
+  draftKey = thread.threadId,
+  placeholder = `Message ${name}`,
   provider,
   hasMessages,
   online,
@@ -27,9 +31,13 @@ export function Composer({
   interrupting,
   onInterrupt,
   onError,
+  submit,
 }: {
   thread: ThreadProjection;
   name: string;
+  /** What the unsent words are kept under, when that is not this chat. */
+  draftKey?: string;
+  placeholder?: string;
   provider: ProviderDiscovery | undefined;
   hasMessages: boolean;
   online: boolean;
@@ -37,10 +45,12 @@ export function Composer({
   interrupting: boolean;
   onInterrupt: () => void;
   onError: (message: string | undefined) => void;
+  /** Sends the message some other way than to this chat. */
+  submit?: (question: SideQuestion) => Promise<CommandOutcome>;
 }) {
   const link = useLink();
   const palette = usePalette();
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useDraft(draftKey);
   const drafts = usePhotoDrafts(onError);
   const [sending, setSending] = useState<"queue" | "steer">();
   const [focused, setFocused] = useState(false);
@@ -80,21 +90,30 @@ export function Composer({
     if (!text) return;
     setSending(steer ? "steer" : "queue");
     onError(undefined);
-    const outcome = await sendCommand(
-      link,
-      {
-        type: "thread.queue",
-        threadId: thread.threadId,
-        queueId: newId(),
-        text,
-        ...(model ? { model } : {}),
-        ...(reasoningEffort ? { reasoningEffort } : {}),
-        ...(permissionSwitch && permissionMode !== threadMode ? { permissionMode } : {}),
-        ...(photos.length > 0 ? { attachments: attachmentUploads(photos) } : {}),
-        ...(steer ? { steer: true } : {}),
-      },
-      "The message did not reach the desktop.",
-    );
+    const outcome = submit
+      ? await submit({
+          text,
+          model,
+          reasoningEffort,
+          permissionMode,
+          attachments: photos.length > 0 ? attachmentUploads(photos) : [],
+          steer,
+        })
+      : await sendCommand(
+          link,
+          {
+            type: "thread.queue",
+            threadId: thread.threadId,
+            queueId: newId(),
+            text,
+            ...(model ? { model } : {}),
+            ...(reasoningEffort ? { reasoningEffort } : {}),
+            ...(permissionSwitch && permissionMode !== threadMode ? { permissionMode } : {}),
+            ...(photos.length > 0 ? { attachments: attachmentUploads(photos) } : {}),
+            ...(steer ? { steer: true } : {}),
+          },
+          "The message did not reach the desktop.",
+        );
     setSending(undefined);
     if (outcome.ok) {
       setDraft("");
@@ -129,7 +148,7 @@ export function Composer({
                 ? steerFirst
                   ? "Steer now, or queue for after this turn"
                   : "Queue for after this turn, or steer now"
-                : `Message ${name}`
+                : placeholder
           }
           placeholderTextColor={palette.dim}
           selectionColor={palette.accent}

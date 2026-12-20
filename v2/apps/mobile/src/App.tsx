@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { View } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 
+import { AppLock } from "./AppLock.js";
 import { demoMode } from "./demo.js";
 import { LinkProvider } from "./LinkContext.js";
 import { demoPairing } from "./lib/demoDesktop.js";
@@ -28,7 +29,9 @@ export function App() {
     <SafeAreaProvider>
       <PrefsProvider>
         <ErrorBoundary>
-          <Root />
+          <AppLock>
+            <Root />
+          </AppLock>
         </ErrorBoundary>
       </PrefsProvider>
     </SafeAreaProvider>

@@ -3,6 +3,8 @@ import { createContext, useContext } from "react";
 export type Route =
   | { name: "home" }
   | { name: "agent"; threadId: string }
+  /** The side chat beside the chat `mainId`. */
+  | { name: "side"; mainId: string }
   | { name: "start"; projectId?: string }
   /** With `threadId`, the terminal is one of that agent's tools and shows its tool switch. */
   | { name: "terminal"; terminalId: string; threadId?: string }

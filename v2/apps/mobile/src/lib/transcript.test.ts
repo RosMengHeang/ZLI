@@ -1,7 +1,16 @@
 import type { ThreadActivityProjection, ThreadMessageProjection } from "@zli-v2/contracts";
 import { describe, expect, it } from "vitest";
 
-import { lastTurns, pullRequestLinks, transcript, turnEnds, turnStarts, workLabel } from "./transcript.js";
+import {
+  currentPlan,
+  keepUnchanged,
+  lastTurns,
+  pullRequestLinks,
+  transcript,
+  turnEnds,
+  turnStarts,
+  workLabel,
+} from "./transcript.js";
 
 const threadId = "60000000-0000-4000-8000-000000000001" as ThreadMessageProjection["threadId"];
 
@@ -20,6 +29,25 @@ function step(activityId: string, turnId: string, extra: Partial<ThreadActivityP
     ...extra,
   } as ThreadActivityProjection;
 }
+
+describe("keepUnchanged", () => {
+  it("keeps the rows whose message or steps are the same, and takes the rest anew", () => {
+    const ask = message("ask", "user");
+    const read = step("read", "t1");
+    const before = transcript([ask, message("r1", "assistant", "t1")], [read]);
+    const next = transcript(
+      [ask, message("r1", "assistant", "t1"), message("more", "user")],
+      [read, step("edit", "t2")],
+    );
+    const kept = keepUnchanged(before, next);
+    expect(kept.map((item) => item.key)).toEqual(next.map((item) => item.key));
+    expect(kept[0]).toBe(before[0]);
+    expect(kept[1]).toBe(before[1]);
+    expect(kept[2]).toBe(next[2]);
+    const grown = transcript([ask], [read, step("edit", "t1")]);
+    expect(keepUnchanged(before, grown)[1]).toBe(grown[1]);
+  });
+});
 
 describe("transcript", () => {
   it("puts each turn's work before its first reply, once", () => {
@@ -96,5 +124,35 @@ describe("chat helpers", () => {
         { role: "assistant", text: "See https://github.com/a/b/pull/4 again" },
       ]),
     ).toEqual(["https://github.com/a/b/pull/4", "https://github.com/a/b/pull/5"]);
+  });
+});
+
+describe("compaction and plans", () => {
+  it("folds a compaction and the summary it led to into one divider", () => {
+    const items = transcript(
+      [
+        { messageId: "1", threadId, role: "user", text: "/compact" },
+        { messageId: "2", threadId, role: "assistant", text: "We fixed the form." },
+        { messageId: "3", threadId, role: "user", text: "Go on" },
+      ],
+      [],
+    );
+    expect(items.map((item) => item.kind)).toEqual(["compacted", "message"]);
+    expect(items[0]).toMatchObject({ summary: "We fixed the form." });
+  });
+
+  it("shows the running turn's newest plan, not an older turn's", () => {
+    const step = (activityId: string, turnId: string, text: string) => ({
+      activityId,
+      threadId,
+      turnId,
+      kind: "tool" as const,
+      title: "Plan",
+      status: "completed" as const,
+      todos: [{ text, status: "pending" as const }],
+    });
+    const steps = [step("1", "t1", "Old"), step("2", "t2", "First"), step("3", "t2", "Second")];
+    expect(currentPlan(steps, threadId, "t2")?.[0]?.text).toBe("Second");
+    expect(currentPlan(steps, threadId, "t3")).toBeUndefined();
   });
 });

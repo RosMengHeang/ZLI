@@ -1,22 +1,12 @@
-import type { ThreadMessageProjection } from "@zli-v2/contracts";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { FlatList, KeyboardAvoidingView, Linking, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useEffect, useMemo, useState } from "react";
+import { KeyboardAvoidingView, Linking, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useLink, useLinkSnapshot } from "../LinkContext.js";
-import { listTime } from "../lib/buddies.js";
-import { sendCommand } from "../lib/launch.js";
-import {
-  lastTurns,
-  pullRequestLinks,
-  type TranscriptItem,
-  transcript,
-  turnEnds,
-  turnStarts,
-} from "../lib/transcript.js";
+import { sideChatOf } from "../lib/sideChat.js";
+import { pullRequestLinks } from "../lib/transcript.js";
 import {
   agentTitle,
-  currentActivity,
   pendingRequests,
   providerName,
   queuedMessages,
@@ -24,37 +14,32 @@ import {
   threadStatus,
 } from "../lib/views.js";
 import { useNavigation } from "../navigation.js";
-import { mono, radius, space, type, useChatText, usePalette } from "../theme.js";
-import {
-  Button,
-  EmptyState,
-  Header,
-  IconButton,
-  Notice,
-  Sheet,
-  SheetOption,
-  ShimmerText,
-  StatusDot,
-  Tappable,
-} from "../ui/components.js";
-import { useCopy } from "../ui/copy.js";
+import { mono, radius, space, type, usePalette } from "../theme.js";
+import { Button, EmptyState, Header, IconButton, Notice, Sheet, SheetOption, StatusDot } from "../ui/components.js";
 import { Icon } from "../ui/Icon.js";
-import { Markdown } from "../ui/Markdown.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
 import { PullBadge, pullLabel, useWorktreePullRequest } from "../ui/PullBadge.js";
 import { useAgentTools } from "./agentTools.js";
+import { ChatLog } from "./ChatLog.js";
 import { Composer } from "./Composer.js";
 import { ConnectionBanner } from "./ConnectionBanner.js";
 import { HandChatSheet } from "./HandChatSheet.js";
 import { useListActions } from "./ListActions.js";
+import { PlanCard } from "./PlanCard.js";
 import { RequestCard } from "./RequestCard.js";
+import { SideChatScreen } from "./SideChatScreen.js";
+import { UpNext } from "./UpNext.js";
 import { UsageLimitNotice } from "./UsageLimitNotice.js";
-import { elapsedLabel, WorkBlock } from "./WorkBlock.js";
+import { useInterrupt } from "./useInterrupt.js";
+import { useTranscript } from "./useTranscript.js";
 
-/** Turns a chat shows before the older ones fold under "Show earlier messages". */
-const TURNS_SHOWN = 3;
-
+/** A chat. One that was opened beside another chat shows as that chat's side chat. */
 export function AgentScreen({ threadId }: { threadId: string }) {
+  const main = useLinkSnapshot().projection?.threads.find((thread) => thread.threadId === threadId)?.forkOf;
+  return main ? <SideChatScreen mainId={main} /> : <ChatScreen threadId={threadId} />;
+}
+
+function ChatScreen({ threadId }: { threadId: string }) {
   const navigation = useNavigation();
   const link = useLink();
   const snapshot = useLinkSnapshot();
@@ -62,34 +47,14 @@ export function AgentScreen({ threadId }: { threadId: string }) {
   const insets = useSafeAreaInsets();
   const projection = snapshot.projection;
   const thread = projection?.threads.find((candidate) => candidate.threadId === threadId);
-  const [busy, setBusy] = useState<"interrupt">();
   const [error, setError] = useState<string>();
-  const [everything, setEverything] = useState(false);
   const [pullsOpen, setPullsOpen] = useState(false);
   const [handing, setHanding] = useState(false);
   const tools = useAgentTools(threadId, setError);
   const actions = useListActions(setError);
-  const list = useRef<FlatList<TranscriptItem>>(null);
-  const [scrolledUp, setScrolledUp] = useState(false);
-  const { copied, copy } = useCopy();
-
-  const items = useMemo(
-    () =>
-      projection
-        ? transcript(
-            threadMessages(projection, threadId),
-            (projection.activities ?? []).filter((activity) => activity.threadId === threadId),
-          )
-        : [],
-    [projection, threadId],
-  );
-  const folded = useMemo(
-    () => (everything ? { shown: items, hidden: 0 } : lastTurns(items, TURNS_SHOWN)),
-    [items, everything],
-  );
-  const newestFirst = useMemo(() => [...folded.shown].reverse(), [folded]);
-  const ends = useMemo(() => turnEnds(items), [items]);
-  const starts = useMemo(() => turnStarts(items), [items]);
+  const { items, liveLabel, plan } = useTranscript(projection, thread);
+  const { interrupting, interrupt } = useInterrupt(thread, setError);
+  useEffect(() => link.viewThread(threadId), [link, threadId]);
   const links = useMemo(
     () => (projection ? pullRequestLinks(threadMessages(projection, threadId)) : []),
     [projection, threadId],
@@ -116,31 +81,12 @@ export function AgentScreen({ threadId }: { threadId: string }) {
   const name = agentTitle(thread, projection.providers);
   const worktree = projection.worktrees.find((candidate) => candidate.worktreeId === thread.worktreeId);
   const status = threadStatus(thread, requests.length);
-  const activity = currentActivity(projection, thread);
   const queued = queuedMessages(projection, threadId);
   const online = snapshot.state.kind === "online";
   const ended = thread.status === "stopped" || thread.status === "failed";
   const running = thread.status === "working";
-  // The running turn's step line carries the live status, so it is not said twice.
-  const lastWork = [...items].reverse().find((item) => item.kind === "work");
-  const liveKey = running && lastWork?.kind === "work" && lastWork.work.running ? lastWork.key : undefined;
-  const liveLabel = activity?.title ?? "Working";
-  // A reply still being written gets its Copy once the turn ends.
-  const writingKey = running ? [...items].reverse().find((item) => item.kind === "message")?.key : undefined;
   const otherLinks = links.filter((url) => url !== pullRequest?.url);
   const pullCount = (pullRequest ? 1 : 0) + otherLinks.length;
-
-  const interrupt = async () => {
-    setBusy("interrupt");
-    setError(undefined);
-    const outcome = await sendCommand(
-      link,
-      { type: "thread.interrupt", threadId, ...(thread.activeTurnId ? { turnId: thread.activeTurnId } : {}) },
-      "The agent could not be interrupted.",
-    );
-    setBusy(undefined);
-    if (!outcome.ok) setError(outcome.error);
-  };
 
   const openPulls = () => {
     if (pullCount > 1) setPullsOpen(true);
@@ -148,49 +94,8 @@ export function AgentScreen({ threadId }: { threadId: string }) {
     else if (otherLinks[0]) void Linking.openURL(otherLinks[0]).catch(() => {});
   };
 
-  const queuedLine =
-    queued.length === 1
-      ? "1 message waits for this turn to end"
-      : queued.length > 1
-        ? `${queued.length} messages wait for this turn to end`
-        : undefined;
-
-  const tail = (
-    <View style={local.tail}>
-      {requests.map(({ request }) => (
-        <RequestCard key={request.requestId} request={request} provider={thread.provider} />
-      ))}
-      {thread.usageLimit && !running ? (
-        <UsageLimitNotice thread={thread} limit={thread.usageLimit} online={online} onError={setError} />
-      ) : null}
-      {thread.errorMessage ? (
-        <Notice tone="error" title="The agent reported an error" message={thread.errorMessage} />
-      ) : null}
-      {running && !liveKey ? <WorkingStatus key={thread.activeTurnId ?? "turn"} label={liveLabel} /> : null}
-      {queuedLine ? (
-        <Text style={[local.queued, { color: palette.muted }]} accessibilityLiveRegion="polite">
-          {queuedLine}
-        </Text>
-      ) : null}
-    </View>
-  );
-
-  const earlier =
-    folded.hidden > 0 ? (
-      <Tappable
-        accessibilityRole="button"
-        accessibilityLabel="Show earlier messages"
-        onPress={() => setEverything(true)}
-        focusRadius={radius.round}
-        style={({ pressed }) => [
-          local.earlier,
-          { backgroundColor: pressed ? palette.overlay : palette.raised, borderColor: palette.border },
-        ]}
-      >
-        <Icon name="chevronUp" size={14} color={palette.muted} />
-        <Text style={[local.earlierText, { color: palette.muted }]}>Show earlier messages</Text>
-      </Tappable>
-    ) : undefined;
+  const said = items.some((item) => item.kind === "message");
+  const askAside = () => navigation.push({ name: "side", mainId: threadId });
 
   return (
     <KeyboardAvoidingView behavior="padding" style={[local.screen, { backgroundColor: palette.canvas }]}>
@@ -217,10 +122,22 @@ export function AgentScreen({ threadId }: { threadId: string }) {
             icon="more"
             label={`More for ${name}`}
             variant="plain"
-            accessibilityHint="Changes, terminal, rename, stop and remove"
+            accessibilityHint="Side chat, changes, terminal, rename, stop and remove"
             disabled={!online && tools.length === 0}
             onPress={() =>
               actions.openAgentMenu(thread, name, providerName(thread.provider, projection.providers), [
+                ...(said && !ended
+                  ? [
+                      {
+                        label: "Side chat",
+                        icon: "message" as const,
+                        description: sideChatOf(projection, threadId)
+                          ? "Open: ask more without adding to this chat"
+                          : "Ask about this chat without adding to it",
+                        onPress: askAside,
+                      },
+                    ]
+                  : []),
                 ...tools,
                 ...((projection.buddies ?? []).some((buddy) => !buddy.archived)
                   ? [
@@ -238,60 +155,41 @@ export function AgentScreen({ threadId }: { threadId: string }) {
         }
       />
       <ConnectionBanner />
-      {items.length === 0 ? (
-        <ScrollView contentContainerStyle={local.transcript} keyboardShouldPersistTaps="handled">
+      <ChatLog
+        threadId={threadId}
+        worktreeId={thread.worktreeId}
+        items={items}
+        running={running}
+        liveLabel={liveLabel}
+        turnId={thread.activeTurnId}
+        nameOf={(id) => {
+          const sender = projection.threads.find((candidate) => candidate.threadId === id);
+          return sender && agentTitle(sender, projection.providers);
+        }}
+        empty={
           <EmptyState
             icon="message"
             title={`Give ${name} a task`}
             message={ended ? "This conversation has no messages." : "Write below. The agent works on the desktop."}
           />
-          {tail}
-        </ScrollView>
-      ) : (
-        <View style={local.screen}>
-          <FlatList
-            ref={list}
-            inverted
-            data={newestFirst}
-            keyExtractor={(item) => item.key}
-            renderItem={({ item }) =>
-              item.kind === "work" ? (
-                <WorkBlock
-                  work={item.work}
-                  worktreeId={thread.worktreeId}
-                  threadId={threadId}
-                  live={item.key === liveKey ? liveLabel : undefined}
-                />
-              ) : (
-                <Message
-                  message={item.message}
-                  time={starts.get(item.key)}
-                  copyable={ends.has(item.key) && item.key !== writingKey}
-                  copied={copied === item.key}
-                  onCopy={() => copy(item.message.text, item.key)}
-                />
-              )
-            }
-            contentContainerStyle={local.transcript}
-            keyboardShouldPersistTaps="handled"
-            ListHeaderComponent={tail}
-            ListFooterComponent={earlier}
-            onScroll={(event) => setScrolledUp(event.nativeEvent.contentOffset.y > 480)}
-            scrollEventThrottle={100}
-          />
-          {scrolledUp ? (
-            <View style={local.jump} pointerEvents="box-none">
-              <IconButton
-                icon="chevronDown"
-                label="Jump to the latest message"
-                variant="raised"
-                onPress={() => list.current?.scrollToOffset({ offset: 0, animated: true })}
-              />
-            </View>
-          ) : null}
-        </View>
-      )}
+        }
+        tail={
+          <>
+            {requests.map(({ request }) => (
+              <RequestCard key={request.requestId} request={request} provider={thread.provider} />
+            ))}
+            {thread.usageLimit && !running ? (
+              <UsageLimitNotice thread={thread} limit={thread.usageLimit} online={online} onError={setError} />
+            ) : null}
+            {thread.errorMessage ? (
+              <Notice tone="error" title="The agent reported an error" message={thread.errorMessage} />
+            ) : null}
+            <UpNext queued={queued} online={online} onError={setError} />
+          </>
+        }
+      />
       <View style={[local.dock, { paddingBottom: insets.bottom + space.sm }]}>
+        {plan ? <PlanCard todos={plan} /> : null}
         {error ? <Notice tone="error" message={error} /> : null}
         {ended ? (
           <View style={[local.ended, { backgroundColor: palette.surface }]}>
@@ -314,11 +212,11 @@ export function AgentScreen({ threadId }: { threadId: string }) {
             thread={thread}
             name={name}
             provider={projection.providers?.find((entry) => entry.provider === thread.provider)}
-            hasMessages={items.some((item) => item.kind === "message")}
+            hasMessages={said}
             online={online}
             running={running}
-            interrupting={busy === "interrupt"}
-            onInterrupt={() => void interrupt()}
+            interrupting={interrupting}
+            onInterrupt={interrupt}
             onError={setError}
           />
         )}
@@ -362,190 +260,12 @@ export function AgentScreen({ threadId }: { threadId: string }) {
   );
 }
 
-/** Shown while a turn has no steps yet; the time counts from when the phone saw the turn start. */
-function WorkingStatus({ label }: { label: string }) {
-  const palette = usePalette();
-  const [startedAt] = useState(() => Date.now());
-  const [now, setNow] = useState(startedAt);
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1_000);
-    return () => clearInterval(timer);
-  }, []);
-  return (
-    <View style={local.working} accessibilityLiveRegion="polite">
-      <ShimmerText text={label} style={local.workingLabel} />
-      <Text style={[local.workingTime, { color: palette.dim }]} accessibilityElementsHidden>
-        {`· ${elapsedLabel(now - startedAt)}`}
-      </Text>
-    </View>
-  );
-}
-
-function Message({
-  message,
-  time,
-  copyable,
-  copied,
-  onCopy,
-}: {
-  message: ThreadMessageProjection;
-  time: string | undefined;
-  copyable: boolean;
-  copied: boolean;
-  onCopy: () => void;
-}) {
-  const palette = usePalette();
-  const chatText = useChatText();
-  const attachments = message.attachments ?? [];
-  const note =
-    attachments.length === 0 ? undefined : (
-      <View style={local.attachments}>
-        {attachments.map((attachment, index) => (
-          <View
-            // biome-ignore lint/suspicious/noArrayIndexKey: two attachments can share a name, and the list never reorders.
-            key={index}
-            style={[local.attachment, { backgroundColor: palette.overlay }]}
-          >
-            <Icon name={attachment.mimeType.startsWith("image/") ? "image" : "copy"} size={14} color={palette.muted} />
-            <Text style={[local.attachmentName, { color: palette.muted }]} numberOfLines={1}>
-              {attachment.name}
-            </Text>
-          </View>
-        ))}
-      </View>
-    );
-  const text = message.text.trim() ? message.text : undefined;
-
-  if (message.role === "user") {
-    const stamp = listTime(time);
-    return (
-      <View style={local.asked}>
-        {stamp ? (
-          <Text style={[local.stamp, { color: palette.dim }]} accessibilityElementsHidden>
-            {stamp}
-          </Text>
-        ) : null}
-        <View style={[local.bubble, { backgroundColor: palette.surface, borderColor: palette.border }]}>
-          {message.steered ? (
-            <View style={local.steered}>
-              <Icon name="steer" size={12} color={palette.muted} />
-              <Text style={[local.steeredText, { color: palette.muted }]}>Sent while it worked</Text>
-            </View>
-          ) : null}
-          {text ? (
-            <Text selectable style={[chatText, { color: palette.text }]}>
-              {text}
-            </Text>
-          ) : null}
-          {note}
-        </View>
-      </View>
-    );
-  }
-
-  if (message.role === "system") {
-    return (
-      <View style={local.system}>
-        <Icon name="alert" size={14} color={palette.muted} />
-        <Text selectable style={[local.meta, local.systemText, { color: palette.muted }]}>
-          {text ?? "Attached files."}
-        </Text>
-      </View>
-    );
-  }
-
-  return (
-    <View style={local.reply}>
-      {message.role === "agent" ? (
-        <Text style={[local.meta, local.from, { color: palette.muted }]}>From another agent</Text>
-      ) : null}
-      {text ? <Markdown text={text} size={chatText} /> : null}
-      {note}
-      {copyable && text ? (
-        <Tappable
-          accessibilityRole="button"
-          accessibilityLabel={copied ? "Copied" : "Copy this reply"}
-          onPress={onCopy}
-          hitSlop={8}
-          focusRadius={radius.sm}
-          style={({ pressed }) => [local.copy, pressed ? { backgroundColor: palette.raised } : null]}
-        >
-          <Icon name={copied ? "check" : "copy"} size={14} color={copied ? palette.tones.green.ink : palette.dim} />
-          <Text style={[local.copyText, { color: copied ? palette.tones.green.ink : palette.dim }]}>
-            {copied ? "Copied" : "Copy"}
-          </Text>
-        </Tappable>
-      ) : null}
-    </View>
-  );
-}
-
 const local = StyleSheet.create({
   screen: { flex: 1 },
   subtitle: { flexDirection: "row", alignItems: "center", gap: space.sm, minWidth: 0, alignSelf: "stretch" },
   where: { flexDirection: "row", alignItems: "center", gap: 5, flex: 1, minWidth: 0 },
   branch: { flexShrink: 1, fontFamily: mono, ...type.caption },
-
-  transcript: { paddingHorizontal: space.lg, paddingVertical: space.md, gap: space.lg, flexGrow: 1 },
-  tail: { gap: space.md },
-  working: { flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 24 },
-  workingLabel: { ...type.footnote },
-  workingTime: { ...type.footnote, fontVariant: ["tabular-nums"] },
-  queued: { ...type.footnote },
-  earlier: {
-    flexDirection: "row",
-    alignItems: "center",
-    alignSelf: "center",
-    gap: space.xs + 2,
-    minHeight: 36,
-    paddingHorizontal: space.md,
-    borderRadius: radius.round,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  earlierText: { ...type.footnote, fontWeight: "500" },
   dock: { paddingHorizontal: space.md, paddingTop: space.xs, gap: space.sm },
   ended: { borderRadius: radius.island, padding: space.lg, gap: space.md },
   endedText: { ...type.footnote },
-  asked: { gap: space.sm },
-  stamp: { ...type.caption, textAlign: "center", fontVariant: ["tabular-nums"] },
-  bubble: {
-    alignSelf: "flex-end",
-    maxWidth: "86%",
-    gap: space.xs,
-    paddingHorizontal: space.lg,
-    paddingVertical: space.md - 2,
-    borderRadius: 20,
-    borderBottomRightRadius: 6,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  reply: { alignSelf: "stretch", gap: space.xs },
-  copy: {
-    flexDirection: "row",
-    alignItems: "center",
-    alignSelf: "flex-start",
-    gap: 5,
-    minHeight: 30,
-    marginLeft: -space.xs,
-    paddingHorizontal: space.xs,
-    borderRadius: radius.sm,
-  },
-  copyText: { ...type.caption, fontWeight: "500" },
-  from: { fontWeight: "600" },
-  system: { flexDirection: "row", alignItems: "flex-start", gap: space.sm, paddingHorizontal: space.xs },
-  systemText: { flex: 1 },
-  meta: { ...type.meta },
-  steered: { flexDirection: "row", alignItems: "center", gap: space.xs },
-  steeredText: { ...type.caption },
-  jump: { position: "absolute", right: space.lg, bottom: space.md },
-  attachments: { flexDirection: "row", flexWrap: "wrap", gap: space.xs + 2 },
-  attachment: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: space.xs + 2,
-    maxWidth: "100%",
-    paddingHorizontal: space.sm + 2,
-    paddingVertical: space.xs + 2,
-    borderRadius: radius.sm,
-  },
-  attachmentName: { ...type.caption, flexShrink: 1 },
 });

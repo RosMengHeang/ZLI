@@ -1,5 +1,5 @@
-import { EnvironmentId } from "@zli-v2/contracts";
-import * as z from "zod";
+import { EnvironmentId, ThreadActivityProjection, ThreadId } from "@zli-v2/contracts";
+import { z } from "zod";
 
 export const REMOTE_PROTOCOL_VERSION = 1 as const;
 
@@ -19,6 +19,25 @@ export const RemoteHost = z
   .min(1)
   .max(253)
   .regex(/^[A-Za-z0-9.-]+$/u);
+
+/** Where a desktop can be reached through a relay. The URL comes from the pairing code, not from code. */
+export const RelayRoute = z.object({
+  url: z
+    .string()
+    .url()
+    .startsWith("wss://")
+    .refine((value) => {
+      // new URL throws on garbage that .url() already flagged, and zod still runs this refine.
+      try {
+        const parsed = new URL(value);
+        return parsed.search === "" && parsed.hash === "" && parsed.username === "" && parsed.password === "";
+      } catch {
+        return false;
+      }
+    }, "The relay URL can't carry a query, fragment, or credentials."),
+  room: Id16,
+});
+export type RelayRoute = z.infer<typeof RelayRoute>;
 
 export const ClientHello = z.discriminatedUnion("mode", [
   z.object({
@@ -58,6 +77,23 @@ export const PushToken = z
 
 export const PushPlatform = z.enum(["ios", "android"]);
 export type PushPlatform = z.infer<typeof PushPlatform>;
+export const NotificationContent = z.enum(["private", "detailed", "off"]);
+export type NotificationContent = z.infer<typeof NotificationContent>;
+export const PRIVATE_PREVIEW = { title: "ZLI", body: "Open ZLI to see the update." } as const;
+
+export function notificationPreview(
+  alert: { title: string; body: string; state?: string; threadId?: string },
+  content: NotificationContent = "private",
+) {
+  if (content === "off") return undefined;
+  if (content !== "detailed") return PRIVATE_PREVIEW;
+  return {
+    title: alert.title,
+    body: alert.body,
+    ...(alert.state ? { subtitle: alert.state } : {}),
+    ...(alert.threadId ? { data: { threadId: alert.threadId } } : {}),
+  };
+}
 
 /** Encrypted messages from the phone that the gateway answers itself instead of passing on. */
 export const ClientControl = z.discriminatedUnion("type", [
@@ -65,21 +101,58 @@ export const ClientControl = z.discriminatedUnion("type", [
   z.object({ type: z.literal("gateway.auth"), credential: Key32 }),
   /** The phone forgets this desktop and asks it to forget the phone too. */
   z.object({ type: z.literal("gateway.unpair") }),
-  /**
-   * Where the desktop sends push notifications while the phone is not connected. A null token means
-   * the phone turned notifications off, so the desktop forgets the one it had.
-   */
-  z.object({ type: z.literal("gateway.push"), token: PushToken.nullable(), platform: PushPlatform }),
+  z.object({
+    type: z.literal("gateway.push"),
+    token: PushToken.nullable(),
+    platform: PushPlatform,
+    content: NotificationContent.optional(),
+    // Older desktops ignore privateToken and clear their detailed registration on token: null.
+    privateToken: PushToken.optional(),
+  }),
   /**
    * The app left the screen and the system is about to suspend it, so this connection will not show
    * alerts even though it may look open for a while longer.
    */
   z.object({ type: z.literal("gateway.away"), away: z.boolean() }),
+  /**
+   * Sent now and then over the relay while the phone is online, so the relay sees the phone is still there. The gateway
+   * reads it and answers nothing. Only sent to a desktop whose gateway.ready says `keepalive`.
+   */
+  z.object({ type: z.literal("gateway.keepalive") }),
+  /**
+   * Asks for the light feed: large frames compressed, and tool steps only for `threads` and for steps still running.
+   * Sent before the runtime hello, and only to a desktop whose gateway.ready says `slim`.
+   */
+  z.object({ type: z.literal("gateway.slim"), threads: z.array(ThreadId).max(8) }),
+  /** The phone opened a chat and needs its steps. Answered with gateway.steps. Only on the light feed. */
+  z.object({ type: z.literal("gateway.steps"), threadId: ThreadId }),
 ]);
 export type ClientControl = z.infer<typeof ClientControl>;
 
+export function registeredPush(control: Extract<ClientControl, { type: "gateway.push" }>) {
+  const { token, platform, content, privateToken } = control;
+  if (content === "off") return undefined;
+  if (privateToken) return { token: privateToken, platform, content: "private" as const };
+  return token ? { token, platform, ...(content ? { content } : {}) } : undefined;
+}
+
 export const ServerControl = z.discriminatedUnion("type", [
   z.object({ type: z.literal("gateway.paired"), deviceId: Id16, credential: Key32 }),
+  /**
+   * The desktop holds a pairing that came through the relay until the person there allows it. Sent again now and then
+   * while it waits, so the relay does not close the quiet connection. Only phones that can use the relay ever see it.
+   */
+  z.object({
+    type: z.literal("gateway.waiting"),
+    reason: z.literal("approval"),
+    /** The phone may answer each of these with gateway.keepalive. Older desktops close the pairing on it. */
+    keepalive: z.boolean().optional(),
+  }),
+  /**
+   * The desktop did not allow that pairing: the person refused it, or nobody answered in time. Sent sealed just before
+   * the close, because a close code that crossed the relay is not authenticated and older relays replaced it with 1000.
+   */
+  z.object({ type: z.literal("gateway.denied"), reason: z.enum(["refused", "expired"]) }),
   z.object({
     type: z.literal("gateway.ready"),
     desktopName: z.string().min(1).max(80),
@@ -89,6 +162,23 @@ export const ServerControl = z.discriminatedUnion("type", [
     port: z.number().int().min(1).max(65_535),
     /** The gateway takes gateway.push and gateway.away. Older desktops close the connection on them. */
     push: z.boolean().optional(),
+    /** The gateway takes gateway.keepalive. Older desktops close the connection on it. */
+    keepalive: z.boolean().optional(),
+    /** The gateway takes gateway.slim and gateway.steps. Older desktops close the connection on them. */
+    slim: z.boolean().optional(),
+    /**
+     * Where the phone reaches this desktop through the relay, so a phone paired before the relay was on (or before its
+     * room changed) learns the route. Null means the relay is off. Older desktops leave it out, and the phone keeps what
+     * it has.
+     */
+    relay: RelayRoute.nullable().optional(),
+  }),
+  /** One chat's tool steps as they stood right after the event `sequence`. */
+  z.object({
+    type: z.literal("gateway.steps"),
+    threadId: ThreadId,
+    sequence: z.number().int().nonnegative(),
+    activities: z.array(ThreadActivityProjection),
   }),
 ]);
 export type ServerControl = z.infer<typeof ServerControl>;
@@ -107,8 +197,14 @@ export const RemoteCloseCode = {
   notPaired: 4003,
   /** The pairing code is unknown, expired, or already used. */
   pairingCode: 4004,
+  /** The person at the desktop did not allow a pairing that came through the relay, or did not answer in time. */
+  pairingDenied: 4005,
   /** Too many attempts from this address. */
   rateLimited: 4029,
+  /** The relay has no desktop for this room, or the desktop did not dial back in time. */
+  desktopOffline: 4404,
+  /** The relay closes a desktop's control socket with this when another desktop claims the room. */
+  replaced: 4409,
   /** The desktop runtime is not reachable yet. */
   tryAgain: 1013,
 } as const;

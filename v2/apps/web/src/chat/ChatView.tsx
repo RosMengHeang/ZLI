@@ -713,7 +713,7 @@ export function ChatView({
     return projection.threads.filter((candidate) => {
       if (candidate.threadId === thread.threadId || candidate.joins === thread.threadId) return false;
       if (candidate.status === "stopped" || candidate.status === "failed") return false;
-      if (candidate.sessionId && isSideChat(candidate.sessionId)) return false;
+      if (candidate.forkOf || (candidate.sessionId && isSideChat(candidate.sessionId))) return false;
       const peerWorktree = projection.worktrees.find((item) => item.worktreeId === candidate.worktreeId);
       return peerWorktree?.projectId === worktree.projectId;
     });

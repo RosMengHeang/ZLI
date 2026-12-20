@@ -3,7 +3,7 @@ import { type ReactNode, useMemo, useState } from "react";
 import { ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { useLink, useLinkSnapshot } from "../LinkContext.js";
+import { useLink, useLinkStatus, useQuietProjection } from "../LinkContext.js";
 import { describeRequest } from "../lib/alerts.js";
 import { limitedAgents, usageLimitCopy } from "../lib/usageLimit.js";
 import {
@@ -39,11 +39,11 @@ import { useMinuteClock } from "./UsageLimitNotice.js";
 export function HomeScreen() {
   const navigation = useNavigation();
   const link = useLink();
-  const snapshot = useLinkSnapshot();
+  const { state, pairing } = useLinkStatus();
+  const projection = useQuietProjection();
   const palette = usePalette();
   const insets = useSafeAreaInsets();
-  const { projection, state } = snapshot;
-  const desktopName = snapshot.pairing.desktopName;
+  const { desktopName } = pairing;
   const sections = useMemo(() => (projection ? projectSections(projection) : []), [projection]);
   const requests = useMemo(() => pendingRequests(projection), [projection]);
   const limited = useMemo(
@@ -172,7 +172,7 @@ function ProjectBlock({
 }) {
   const navigation = useNavigation();
   const palette = usePalette();
-  const snapshot = useLinkSnapshot();
+  const providers = useQuietProjection()?.providers;
   const { prefs, setPref } = usePrefs();
   const [all, setAll] = useState(false);
   const projectId = section.project.projectId;
@@ -224,7 +224,7 @@ function ProjectBlock({
       ) : (
         <Section>
           {shown.map(({ agent, worktree }) => {
-            const provider = providerName(agent.thread.provider, snapshot.projection?.providers);
+            const provider = providerName(agent.thread.provider, providers);
             return (
               <SwipeRow
                 key={agent.thread.threadId}
@@ -289,6 +289,8 @@ function AgentItem({
   const tools = useAgentTools(agent.thread.threadId, setError);
   const pullRequest = useWorktreePullRequest(worktree.worktreeId, online);
   const compact = usePrefs().prefs.compactList;
+  const helpers =
+    agent.helpers > 0 ? `${agent.helpers} ${agent.helpers === 1 ? "sub-agent" : "sub-agents"}` : undefined;
   const openMenu = () => actions.openAgentMenu(agent.thread, agent.name, provider, tools);
   // As in the sidebar, a ready agent shows no status: only the states that ask for a look do.
   const showStatus = agent.status.tone !== "green" && agent.status.tone !== "neutral";
@@ -298,6 +300,7 @@ function AgentItem({
       accessibilityLabel={[
         agent.name,
         agent.status.label,
+        helpers,
         worktree.branch,
         pullRequest ? `pull request ${pullRequest.number}` : undefined,
       ]
@@ -322,7 +325,17 @@ function AgentItem({
         {compact ? null : (
           <BranchLine
             branch={worktree.branch}
-            trailing={pullRequest ? <PullBadge pullRequest={pullRequest} /> : null}
+            trailing={
+              <>
+                {helpers ? (
+                  <View style={local.helpers}>
+                    <Icon name="users" size={13} color={palette.muted} />
+                    <Text style={[local.helperCount, { color: palette.muted }]}>{agent.helpers}</Text>
+                  </View>
+                ) : null}
+                {pullRequest ? <PullBadge pullRequest={pullRequest} /> : null}
+              </>
+            }
           />
         )}
       </View>
@@ -411,5 +424,7 @@ const local = StyleSheet.create({
   titleLine: { flexDirection: "row", alignItems: "center", gap: space.sm },
   title: { ...type.body, fontWeight: "500", flexShrink: 1 },
   branchLine: { flexDirection: "row", alignItems: "center", gap: 5, minHeight: 22 },
+  helpers: { flexDirection: "row", alignItems: "center", gap: 4 },
+  helperCount: { ...type.caption, fontVariant: ["tabular-nums"] },
   branch: { flex: 1, fontFamily: mono, ...type.caption },
 });

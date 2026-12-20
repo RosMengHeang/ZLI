@@ -88,10 +88,41 @@ function fakeFetch(
   return { fetch, calls };
 }
 
-const iphone = { token: "ExponentPushToken[iphone]", platform: "ios" } as const;
+const iphone = { token: "ExponentPushToken[iphone]", platform: "ios", content: "detailed" } as const;
 const pixel = { token: "ExponentPushToken[pixel]", platform: "android" } as const;
 
 describe("PhonePush", () => {
+  it("redacts legacy and private pushes before Expo, omits off and preserves explicit opt-in", async () => {
+    const store = fakeStore([
+      device("old", pixel),
+      device("private", { ...iphone, token: "ExponentPushToken[private]", content: "private" }),
+      device("off", { ...iphone, token: "ExponentPushToken[off]", content: "off" }),
+      device("detailed", iphone),
+    ]);
+    const { fetch, calls } = fakeFetch();
+    const push = new PhonePush({ store, attentive: () => new Set(), fetch });
+    push.update(projection());
+    push.update(projection({ status: "idle" }));
+    await push.settled();
+    const generic = { title: "ZLI", body: "Open ZLI to see the update.", channelId: "agents", priority: "high" };
+    expect(calls[0]?.messages).toEqual([
+      { ...generic, to: pixel.token },
+      { ...generic, to: "ExponentPushToken[private]" },
+      expect.objectContaining({ to: iphone.token, title: "Codex", data: { threadId } }),
+    ]);
+  });
+
+  it("drops a queued detailed push when consent changes", async () => {
+    const store = fakeStore([device("away", iphone)]);
+    const { fetch } = fakeFetch();
+    const push = new PhonePush({ store, attentive: () => new Set(), fetch });
+    push.update(projection());
+    push.update(projection({ status: "idle" }));
+    await store.setPush("away", { ...iphone, content: "private" });
+    await push.settled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it("pushes what the phone would show, only to phones that are not watching", async () => {
     const store = fakeStore([device("away", iphone), device("watching", pixel), device("no-token")]);
     const { fetch, calls } = fakeFetch();

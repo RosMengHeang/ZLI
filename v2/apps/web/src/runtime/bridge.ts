@@ -11,13 +11,6 @@ import type {
   HostKeyScan,
   MachineIdentity,
   MachineView,
-  PeerApproveInput,
-  PeerHostStatus,
-  PeerInvitePreview,
-  PeerJoinInput,
-  PeerUpdateGrantInput,
-  RemoteMachineId,
-  SshDiscoveredHost,
   MobileAccessStatus,
   MobileAvdCreateInput,
   MobileAvdList,
@@ -43,10 +36,17 @@ import type {
   MobileWifiQrPairInput,
   MobileWifiResult,
   OpenInApp,
+  PeerApproveInput,
+  PeerHostStatus,
+  PeerInvitePreview,
+  PeerJoinInput,
+  PeerUpdateGrantInput,
   RemoteFeature,
+  RemoteMachineId,
   RpcResponse,
   RuntimeEventEnvelope,
   RuntimeProjection,
+  SshDiscoveredHost,
   TerminalAttachSnapshot,
   TerminalStreamMessage,
   UpdateStatus,
@@ -180,6 +180,10 @@ export type ZliBridge = {
     startPairing(): Promise<MobileAccessStatus>;
     cancelPairing(): Promise<MobileAccessStatus>;
     revoke(deviceId: string): Promise<MobileAccessStatus>;
+    setRelayEnabled(enabled: boolean): Promise<MobileAccessStatus>;
+    setRemoteTerminalInput(enabled: boolean): Promise<MobileAccessStatus>;
+    retryRelay(): Promise<MobileAccessStatus>;
+    respondToPairing(id: string, allow: boolean): Promise<MobileAccessStatus>;
     onStatus(listener: (status: MobileAccessStatus) => void): () => void;
   };
   /** Present in the desktop app: which machine the window shows, and the remote host beside this computer. */

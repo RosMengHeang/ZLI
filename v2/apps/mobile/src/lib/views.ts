@@ -53,8 +53,8 @@ export type AgentRow = {
   name: string;
   status: StatusView;
   openRequests: number;
-  /** The newest line of the conversation, for the list preview. */
-  preview: string | undefined;
+  /** Agents it started that are still running. They show inside its chat, not in the list. */
+  helpers: number;
 };
 
 export type WorktreeSection = {
@@ -67,38 +67,53 @@ export type ProjectSection = { project: ProjectProjection; worktrees: WorktreeSe
 
 const statusOrder: Record<Tone, number> = { amber: 0, blue: 1, red: 2, green: 3, neutral: 4 };
 
-function lastLine(text: string): string | undefined {
-  const lines = text
-    .split("\n")
-    .map((line) => line.trim())
-    .filter(Boolean);
-  const line = lines.at(-1);
-  if (!line) return undefined;
-  return line.length > 140 ? `${line.slice(0, 140)}…` : line;
-}
-
 export function agentRow(projection: RuntimeProjection, thread: ThreadProjection): AgentRow {
   const openRequests = (projection.requests ?? []).filter((request) => request.threadId === thread.threadId).length;
-  const messages = projection.messages ?? [];
-  let preview: string | undefined;
-  for (let index = messages.length - 1; index >= 0 && preview === undefined; index -= 1) {
-    const message = messages[index];
-    if (message?.threadId === thread.threadId && message.role !== "system") preview = lastLine(message.text);
-  }
   return {
     thread,
     name: agentTitle(thread, projection.providers),
     status: threadStatus(thread, openRequests),
     openRequests,
-    preview,
+    helpers: 0,
   };
+}
+
+/** The chat one level up. An agent the person brought into a chat keeps its own row, since it answers only there. */
+function parentOf(thread: ThreadProjection): string | undefined {
+  return thread.joins ? undefined : (thread.forkOf ?? thread.startedBy);
+}
+
+/** The listed chat a thread belongs inside: the one whose agent started it, or the one a side chat was opened from. */
+function hostOf(live: ReadonlyMap<string, ThreadProjection>, thread: ThreadProjection): string | undefined {
+  let host: string | undefined;
+  const seen = new Set<string>([thread.threadId]);
+  let above = parentOf(thread);
+  while (above && live.has(above) && !seen.has(above)) {
+    host = above;
+    seen.add(above);
+    const next = live.get(above);
+    above = next && parentOf(next);
+  }
+  return host;
 }
 
 /**
  * Projects with their live worktrees, agents, and shells. Stopped agents are counted, not listed:
- * a long-running desktop collects many and the phone screen is small.
+ * a long-running desktop collects many and the phone screen is small. Sub-agents and side chats are
+ * reached from the chat they belong to, as long as that chat is listed.
  */
 export function projectSections(projection: RuntimeProjection): ProjectSection[] {
+  const live = new Map<string, ThreadProjection>(
+    projection.threads.filter((thread) => thread.status !== "stopped").map((thread) => [thread.threadId, thread]),
+  );
+  const hosted = new Set<string>();
+  const helpers = new Map<string, number>();
+  for (const thread of live.values()) {
+    const host = hostOf(live, thread);
+    if (!host) continue;
+    hosted.add(thread.threadId);
+    if (!thread.forkOf) helpers.set(host, (helpers.get(host) ?? 0) + 1);
+  }
   return workProjects(projection.projects)
     .map((project) => {
       let stoppedAgents = 0;
@@ -108,8 +123,8 @@ export function projectSections(projection: RuntimeProjection): ProjectSection[]
           const threads = projection.threads.filter((thread) => thread.worktreeId === worktree.worktreeId);
           stoppedAgents += threads.filter((thread) => thread.status === "stopped").length;
           const agents = threads
-            .filter((thread) => thread.status !== "stopped")
-            .map((thread) => agentRow(projection, thread))
+            .filter((thread) => live.has(thread.threadId) && !hosted.has(thread.threadId))
+            .map((thread) => ({ ...agentRow(projection, thread), helpers: helpers.get(thread.threadId) ?? 0 }))
             .sort((left, right) => statusOrder[left.status.tone] - statusOrder[right.status.tone]);
           const shells = projection.terminals.filter(
             (terminal) =>

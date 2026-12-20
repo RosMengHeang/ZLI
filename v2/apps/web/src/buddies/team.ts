@@ -1,3 +1,4 @@
+import { scheduleLabel } from "@zli-v2/client-runtime";
 import {
   type BuddyColor,
   type BuddyEngine,
@@ -262,7 +263,7 @@ export const SCHEDULES: readonly { cron: string; label: string }[] = [
 export function triggerLabel(trigger: RoutineProjection["trigger"]): string {
   switch (trigger.kind) {
     case "schedule":
-      return SCHEDULES.find((entry) => entry.cron === trigger.cron)?.label ?? `On schedule ${trigger.cron}`;
+      return scheduleLabel(trigger.cron);
     case "ci_failed":
       return `When CI fails on ${trigger.branch}`;
     case "review_requested":
