@@ -1751,21 +1751,25 @@ export const Sidebar = memo(function Sidebar({
           {scopeProject ? `No chats in ${scopeProject.name} yet.` : "No chats yet. Start one from New chat."}
         </p>
       );
-    // Working and settled chats live in their own rows at the foot of the sidebar, see renderWorking and renderSettled.
+    // Working chats sit under a row that folds, see renderWorking. Settled chats live at the foot, see renderSettled.
     return (
       <>
         {renderDrafts(drafts, !scopeProject)}
         {groups
-          .filter((group) => group.key !== "settled" && group.key !== "working")
-          .map((group) => (
-            <section key={group.key} className="activity-group" aria-label={group.label}>
-              {/* Each row shows its own time, so only chats waiting on the person and pinned ones get a heading. */}
-              {group.key === "pinned" || group.key === "waiting" ? (
-                <h3 className="activity-heading">{group.label}</h3>
-              ) : null}
-              <ul className="session-list">{group.chats.map(renderActivityRow)}</ul>
-            </section>
-          ))}
+          .filter((group) => group.key !== "settled")
+          .map((group) =>
+            group.key === "working" ? (
+              renderWorking(group.chats)
+            ) : (
+              <section key={group.key} className="activity-group" aria-label={group.label}>
+                {/* Each row shows its own time, so only chats waiting on the person and pinned ones get a heading. */}
+                {group.key === "pinned" || group.key === "waiting" ? (
+                  <h3 className="activity-heading">{group.label}</h3>
+                ) : null}
+                <ul className="session-list">{group.chats.map(renderActivityRow)}</ul>
+              </section>
+            ),
+          )}
       </>
     );
   };
@@ -1807,15 +1811,14 @@ export const Sidebar = memo(function Sidebar({
   };
 
   /**
-   * Running chats, in a row of their own just above Done. A chat joins it when it starts and leaves when it stops
-   * or asks the person something. Folding it keeps the open chat in view, so the row being read does not vanish.
+   * Running chats, under a row that folds, in the same style as Done, near the top of the list. A chat joins it when
+   * it starts and leaves when it stops or asks the person something. Folding it keeps the open chat in view, so the
+   * row being read does not vanish.
    */
-  const renderWorking = () => {
-    const working = activityChatGroups().find((group) => group.key === "working");
-    if (!working) return null;
-    const shown = workingOpen ? working.chats : working.chats.filter((chat) => chat.sessionId === activeSessionId);
+  const renderWorking = (chats: readonly AgentSession[]) => {
+    const shown = workingOpen ? chats : chats.filter((chat) => chat.sessionId === activeSessionId);
     return (
-      <section className="sidebar-settled is-working" aria-label="Working chats" onKeyDown={moveBetweenChats}>
+      <section key="working" className="activity-group is-working" aria-label="Working chats">
         <button
           className="sidebar-settled-toggle"
           type="button"
@@ -1824,11 +1827,11 @@ export const Sidebar = memo(function Sidebar({
           onClick={() => setWorkingOpen((value) => !value)}
         >
           <span>Working</span>
-          <span className="sidebar-settled-count">{working.chats.length}</span>
+          <span className="sidebar-settled-count">{chats.length}</span>
           <Icon name="chevronRight" size={12} className="sidebar-settled-chevron" />
         </button>
         {shown.length > 0 ? (
-          <ul id="sidebar-working-list" className="session-list sidebar-settled-list sidebar-working-list">
+          <ul id="sidebar-working-list" className="session-list">
             {shown.map(renderActivityRow)}
           </ul>
         ) : null}
@@ -2385,12 +2388,9 @@ export const Sidebar = memo(function Sidebar({
           )}
         </div>
       )}
-      {sidebarStyle !== "branches" && sidebarView !== "projects" && !searching && projects.length > 0 ? (
-        <>
-          {renderWorking()}
-          {renderSettled()}
-        </>
-      ) : null}
+      {sidebarStyle !== "branches" && sidebarView !== "projects" && !searching && projects.length > 0
+        ? renderSettled()
+        : null}
       <SidebarPlanLimits {...limitsProps}>
         {({ line, panel }) => (
           <div className="sidebar-bottom">

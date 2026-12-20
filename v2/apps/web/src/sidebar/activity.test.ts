@@ -51,9 +51,9 @@ describe("activityGroups", () => {
     const groups = activityGroups(chats, now, (id) => id.startsWith("pinned"));
     expect(groups.map((group) => [group.label, group.chats.map((chat) => chat.sessionId)])).toEqual([
       ["Needs input", ["asking"]],
+      ["Working", ["pinnedBusy", "busy"]],
       ["Pinned", ["pinned"]],
       ["Chats", ["just", "today", "yesterday", "week", "old"]],
-      ["Working", ["pinnedBusy", "busy"]],
     ]);
     expect(activityGroups([], now, () => false)).toEqual([]);
   });
@@ -108,7 +108,7 @@ describe("activityGroups", () => {
     const order = (groups: ReturnType<typeof activityGroups<(typeof chats)[number]>>) =>
       groups.flatMap((group) => group.chats.map((chat) => chat.sessionId));
     // A working chat sits in Working either way: only its place within a group is held.
-    expect(order(activityGroups(chats, now, () => false, held))).toEqual(["older", "other", "open"]);
+    expect(order(activityGroups(chats, now, () => false, held))).toEqual(["open", "older", "other"]);
     const ready = chats.map((chat) => ({ ...chat, status: "ready" }));
     expect(order(activityGroups(ready, now, () => false, held))).toEqual(["older", "open", "other"]);
     expect(order(activityGroups(ready, now, () => false))).toEqual(["open", "older", "other"]);

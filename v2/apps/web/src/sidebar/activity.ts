@@ -64,8 +64,8 @@ export function chatSettled({
 const RECENT_MS = 60 * 60_000;
 
 /**
- * Every chat from newest to oldest: those waiting on the person first, then pinned ones, then the rest in one list,
- * then the working ones and the settled ones at the bottom. A chat joins Needs input or Working by what it is doing
+ * Every chat from newest to oldest: those waiting on the person first, then the working ones, then pinned ones,
+ * then the rest in one list, and the settled ones at the bottom. A chat joins Needs input or Working by what it is doing
  * now, pinned or not, and drops back once it stops. Chats that moved in the last hour lead each group; each row
  * shows its own time, so the list needs no day headings. Empty groups are left out. `held` is the open chat as it
  * was when the person opened it: it keeps that place in its group while they read it, and takes its real place
@@ -81,9 +81,9 @@ export function activityGroups<T extends ActivityChat>(
 ): ActivityGroup<T>[] {
   const groups: ActivityGroup<T>[] = [
     { key: "waiting", label: "Needs input", chats: [] },
+    { key: "working", label: "Working", chats: [] },
     { key: "pinned", label: "Pinned", chats: [] },
     { key: "chats", label: "Chats", chats: [] },
-    { key: "working", label: "Working", chats: [] },
     { key: "settled", label: "Done", chats: [] },
   ];
   const asSorted = (chat: T): ActivityChat => (held && chat.sessionId === held.sessionId ? held : chat);
@@ -98,9 +98,9 @@ export function activityGroups<T extends ActivityChat>(
   const groupOf = (chat: T) => {
     const status = statusOf(chat);
     if (status === "waiting") return 0;
-    if (WORKING.has(status)) return 3;
-    if (pinned(chat.sessionId)) return 1;
-    return settled(chat) ? 4 : 2;
+    if (WORKING.has(status)) return 1;
+    if (pinned(chat.sessionId)) return 2;
+    return settled(chat) ? 4 : 3;
   };
   for (const chat of sorted) groups[groupOf(chat)]?.chats.push(chat);
   return groups.filter((group) => group.chats.length > 0);
