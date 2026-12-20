@@ -248,7 +248,7 @@ const UNDO_MS = 8_000;
 const RECENT_CHATS = 5;
 const noOlder: ReadonlySet<string> = new Set();
 
-/** Every chat row the keyboard walks, in the order they show: the list, then the Working and Done rows. */
+/** Every chat row the keyboard walks, in the order they show: the list, Working included, then the Done row. */
 const chatRows = ".sidebar-scroll .session-row, .sidebar-scroll .shelf-row, .sidebar-settled .session-row";
 
 export const Sidebar = memo(function Sidebar({
@@ -323,7 +323,7 @@ export const Sidebar = memo(function Sidebar({
   // Chats whose work is over sink to the Settled row at the foot of the sidebar. It starts folded.
   const settledChoices = useSettledChoices();
   const [settledOpen, setSettledOpen] = useState(false);
-  /** The Working row above Done starts open, so running chats are in view until the person folds them. */
+  /** The Working row under Needs input starts open, so running chats are in view until the person folds them. */
   const [workingOpen, setWorkingOpen] = useState(true);
   // The chat just settled from its row, offered back for a few seconds.
   const [justSettled, setJustSettled] = useState<{ session: AgentSession; title: string; byKeyboard: boolean }>();
@@ -452,7 +452,8 @@ export const Sidebar = memo(function Sidebar({
     // A chat that went on in a new thread was last written to in the newest one.
     const askedAt = session.thread ? askedAtByThread.get(session.thread.threadId) : undefined;
     return chatSettled({
-      status: session.status,
+      // What the row shows: a chat whose sub-agent still runs or waits is not done.
+      status: shownStatus(session),
       pullRequestState: pullRequest?.state,
       choice: settledChoices.choice(session.sessionId, settleKey(pullRequest), askedAt),
       unread: unread.has(session.sessionId),
