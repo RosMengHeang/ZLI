@@ -10,7 +10,7 @@ import {
   RoutineTrigger,
   type TaskProjection,
 } from "@zli-v2/contracts";
-import { z } from "zod";
+import * as z from "zod";
 
 /** What a buddy is for, with instructions that make it good at it. */
 export type BuddyTemplate = {

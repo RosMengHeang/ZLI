@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 
 import { toBase64Url } from "./bytes.js";
 import { hashSecret } from "./crypto.js";
