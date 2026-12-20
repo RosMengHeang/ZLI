@@ -250,12 +250,15 @@ jobs:
         with:
           path: .native-cache/ios
           key: ${{ steps.native-key.outputs.key }}
+      # A hung simulator capture used to run until the job timed out.
       - name: Capture the screens
         id: capture
         continue-on-error: ${{ steps.build.outputs.mode == 'fast' }}
+        timeout-minutes: 20
         run: bash v2/apps/mobile/preview/ios.sh capture "$RUNNER_TEMP/preview"
       - name: Build everything after a failed capture from the cached build
         if: steps.capture.outcome == 'failure' && steps.build.outputs.mode == 'fast'
+        timeout-minutes: 45
         env:
           PREVIEW_FORCE_FULL: "1"
           PREVIEW_NATIVE_CACHE: ""
