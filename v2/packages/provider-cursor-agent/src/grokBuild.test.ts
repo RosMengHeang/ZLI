@@ -32,7 +32,7 @@ it("isolates browser accounts, prefers an explicit key and rejects expired login
     const list = vi.spyOn(Cursor.models, "list").mockResolvedValue([{ id: "auto", displayName: "Auto" }]);
     expect(await grokBuildCatalog(dir)).toEqual({
       login: { status: "signed-in", method: "subscription" },
-      models: [{ id: "auto", label: "Auto" }],
+      models: [{ id: "auto", label: "Auto", isDefault: true }],
     });
     expect(list).toHaveBeenCalledWith({ apiKey: "test-browser" });
     await grokBuildCatalog(dir, "test-override");
@@ -53,6 +53,7 @@ it("isolates browser accounts, prefers an explicit key and rejects expired login
 });
 
 it("streams text and tools and resumes the same agent under tighter permissions", async () => {
+  vi.spyOn(Cursor.models, "list").mockResolvedValue([{ id: "auto", displayName: "Auto" }]);
   const run = {
     async *stream() {
       yield { type: "tool_call", name: "read", status: "completed", call_id: "one" };
@@ -95,7 +96,7 @@ it("does not start a run after interruption during session creation", async () =
   });
   const open = vi.fn(() => pending);
   const client = new GrokBuildClient({ dir: ".", cwd: ".", apiKey: "fixture", mcpServers: {} }, open);
-  await client.sendTurn({ text: "Read" });
+  await client.sendTurn({ text: "Read", model: "auto" });
   await vi.waitFor(() => expect(open).toHaveBeenCalled());
   await expect(client.sendTurn({ text: "Overlap" })).rejects.toThrow("busy");
   await client.interruptTurn();
@@ -103,4 +104,44 @@ it("does not start a run after interruption during session creation", async () =
   await vi.waitFor(() => expect(client.transcript()[0]?.status).toBe("interrupted"));
   expect(send).not.toHaveBeenCalled();
   expect(close).toHaveBeenCalledOnce();
+});
+
+it("runs a chat that names no model on Auto and keeps it after a new permission mode", async () => {
+  const list = vi.spyOn(Cursor.models, "list").mockResolvedValue([
+    { id: "gpt-5", displayName: "GPT-5" },
+    { id: "auto", displayName: "Auto" },
+  ]);
+  const run = { async *stream() {}, wait: async () => ({ status: "finished", result: "Done" }) } as unknown as Run;
+  const send = vi.fn(async () => run);
+  const open = vi.fn(async () => ({ agentId: "session", send, close: vi.fn() }));
+  const client = new GrokBuildClient({ dir: ".", cwd: ".", apiKey: "fixture", mcpServers: {} }, open);
+  await client.sendTurn({ text: "Hi" });
+  await vi.waitFor(() => expect(client.transcript()).toHaveLength(1));
+  expect(client.transcript()[0]?.status).toBe("completed");
+  expect(list).toHaveBeenCalledWith({ apiKey: "fixture" });
+  expect(open).toHaveBeenLastCalledWith(expect.objectContaining({ model: { id: "auto" } }), undefined);
+  await client.sendTurn({ text: "Again", permissionMode: "read-only" });
+  await vi.waitFor(() => expect(client.transcript()).toHaveLength(2));
+  expect(open).toHaveBeenLastCalledWith(expect.objectContaining({ model: { id: "auto" } }), "session");
+  expect(list).toHaveBeenCalledOnce();
+  await client.close();
+});
+
+it("falls back to Auto when the model list fails, and goes back to Auto when the person picks Default", async () => {
+  vi.spyOn(Cursor.models, "list").mockRejectedValue(new Error("offline"));
+  const run = { async *stream() {}, wait: async () => ({ status: "finished", result: "Done" }) } as unknown as Run;
+  const send = vi.fn(async () => run);
+  const open = vi.fn(async () => ({ agentId: "session", send, close: vi.fn() }));
+  const client = new GrokBuildClient({ dir: ".", cwd: ".", apiKey: "fixture", mcpServers: {} }, open);
+  await client.sendTurn({ text: "Hi" });
+  await vi.waitFor(() => expect(client.transcript()).toHaveLength(1));
+  expect(client.transcript()[0]?.status).toBe("completed");
+  expect(open).toHaveBeenLastCalledWith(expect.objectContaining({ model: { id: "auto" } }), undefined);
+  await client.sendTurn({ text: "Named", model: "gpt-5" });
+  await vi.waitFor(() => expect(client.transcript()).toHaveLength(2));
+  expect(send).toHaveBeenLastCalledWith("Named", { model: { id: "gpt-5" } });
+  await client.sendTurn({ text: "Default" });
+  await vi.waitFor(() => expect(client.transcript()).toHaveLength(3));
+  expect(send).toHaveBeenLastCalledWith("Default", { model: { id: "auto" } });
+  await client.close();
 });

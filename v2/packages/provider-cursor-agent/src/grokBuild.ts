@@ -7,6 +7,7 @@ import type { CursorProviderEvent, CursorTranscriptTurn } from "./client.js";
 import type { CursorPermissionMode } from "./protocol.js";
 
 export const SDK_SESSION_PREFIX = "grok-build:";
+const AUTO_MODEL = "auto";
 
 async function store(dir: string) {
   const { FileCredentialStore } = await import("@cursor/sdk");
@@ -58,10 +59,42 @@ export async function grokBuildCatalog(dir: string, key?: string) {
         timer = setTimeout(() => resolve(undefined), 6000);
       }),
     ]);
-    return { login, models: models?.map(({ id, displayName }) => ({ id, label: displayName || id })) };
+    return {
+      login,
+      models: models?.map(({ id, displayName }) => ({
+        id,
+        label: displayName || id,
+        // Auto is what a chat runs when no model is picked, so the picker shows it once, as the default.
+        ...(id === AUTO_MODEL ? { isDefault: true } : {}),
+      })),
+    };
   } catch (error) {
     if (error instanceof AuthenticationError) return { login: { status: "signed-out" as const } };
     return { login };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * The SDK refuses a local agent without a model, so a chat that names none runs on Auto, or on the first model
+ * offered when the list has no Auto. A list that fails, hangs or comes back empty still gets Auto, so a turn
+ * never waits on it for long.
+ */
+async function defaultModel(apiKey: string) {
+  const { Cursor } = await import("@cursor/sdk");
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const models = await Promise.race([
+      Cursor.models.list({ apiKey }),
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), 6000);
+      }),
+    ]);
+    const auto = models?.find(({ id, aliases }) => id === AUTO_MODEL || aliases?.includes(AUTO_MODEL));
+    return (auto ?? models?.[0])?.id ?? AUTO_MODEL;
+  } catch {
+    return AUTO_MODEL;
   } finally {
     clearTimeout(timer);
   }
@@ -91,6 +124,8 @@ export class GrokBuildClient {
   private agent: AgentHandle | undefined;
   private sessionId: string | undefined;
   private permission: CursorPermissionMode;
+  /** The model a turn that names none runs on, looked up once per chat. */
+  private fallbackModel: string | undefined;
   private active: { id: string; run?: Run; cancelled: boolean } | undefined;
   private closed = false;
 
@@ -125,7 +160,7 @@ export class GrokBuildClient {
     const turn = { id: randomUUID(), cancelled: false };
     this.active = turn;
     this.emit({ type: "turn.started", providerTurnId: turn.id });
-    void this.execute(turn, input.text, input.model || this.options.model);
+    void this.execute(turn, input.text, input.model?.trim() || undefined);
     return { providerTurnId: turn.id };
   }
 
@@ -135,10 +170,11 @@ export class GrokBuildClient {
     let status = "completed";
     let failure: string | undefined;
     try {
+      const account = !this.agent || !model ? await grokBuildAccount(this.options.dir, this.options.apiKey) : undefined;
+      if (account) model ||= this.fallbackModel ??= await defaultModel(account.apiKey);
+      if (turn.cancelled) return;
       if (!this.agent) {
-        const account = await grokBuildAccount(this.options.dir, this.options.apiKey);
-        if (!account) throw new Error("Not signed in to Grok Build. Sign in under Settings > Providers.");
-        if (turn.cancelled) return;
+        if (!account || !model) throw new Error("Not signed in to Grok Build. Sign in under Settings > Providers.");
         const readOnly = this.permission === "read-only";
         const agent = await this.open(
           {
@@ -156,7 +192,7 @@ export class GrokBuildClient {
             ...(readOnly
               ? { tools: ["read", "grep", "glob", "ls", "readLints"] }
               : { mcpServers: this.options.mcpServers }),
-            ...(model ? { model: { id: model } } : {}),
+            model: { id: model },
           },
           this.sessionId,
         );
@@ -168,7 +204,8 @@ export class GrokBuildClient {
         this.sessionId = agent.agentId;
         this.emit({ type: "session.identified", sessionId: SDK_SESSION_PREFIX + agent.agentId });
       }
-      const run = await this.agent.send(prompt, model ? { model: { id: model } } : {});
+      if (!model) throw new Error("Not signed in to Grok Build. Sign in under Settings > Providers.");
+      const run = await this.agent.send(prompt, { model: { id: model } });
       turn.run = run;
       if (turn.cancelled) {
         await run.cancel();
