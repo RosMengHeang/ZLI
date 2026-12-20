@@ -10,7 +10,7 @@ import {
   USUAL_LOGIN_ACCOUNT_ID,
   WEEKLY_WINDOW,
 } from "@zli-v2/contracts";
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 
 import { makeCommandId } from "../runtime/commandId.js";
 import { useRuntime } from "../runtime/RuntimeProvider.js";
@@ -251,7 +251,9 @@ async function load(dispatch: Dispatch, refresh = false, explicit = false): Prom
   const run = (async (): Promise<LoadOutcome> => {
     try {
       const { readings, pending } = await readPlanLimitsResult(dispatch, refresh, true);
-      publish({ status: "ready", readings });
+      if (!(shared.status === "loading" && pending && readings.length === 0)) {
+        publish({ status: "ready", readings });
+      }
       return { ok: true, pending, readings };
     } catch (error) {
       const readings = shared.status === "loading" ? [] : shared.readings;
@@ -303,8 +305,137 @@ export async function reloadPlanLimits(dispatch: Dispatch): Promise<void> {
   }
 }
 
+type RuntimeBridge = ReturnType<typeof useRuntime>["bridge"];
+type Consumer = { bridge: RuntimeBridge; dispatch: Dispatch };
+type SharedScheduler = { bridge: RuntimeBridge; dispatch: Dispatch; stop: () => void };
+
+const activeConsumers = new Set<Consumer>();
+let activeScheduler: SharedScheduler | undefined;
+
+function startScheduler(bridge: RuntimeBridge, dispatch: Dispatch): SharedScheduler {
+  let active = true;
+  let pollTimer: ReturnType<typeof setTimeout> | undefined;
+  let pollDueAt = 0;
+  let settleTimer: ReturnType<typeof setTimeout> | undefined;
+  let errorStreak = 0;
+
+  const clearPoll = () => {
+    if (pollTimer !== undefined) {
+      clearTimeout(pollTimer);
+      pollTimer = undefined;
+    }
+  };
+
+  const scheduleNext = (outcome: LoadOutcome) => {
+    if (!active) return;
+    if (!outcome.pending) {
+      const failed = !outcome.ok || outcome.readings.some((reading) => reading.state === "error");
+      errorStreak = failed ? errorStreak + 1 : 0;
+    }
+    const now = Date.now();
+    const delay = nextPollDelay(outcome, errorStreak, now);
+    const dueAt = now + delay;
+    // A read the scheduler did not start itself (a focus event) must not push an already
+    // scheduled poll further out, unless that timer's wall-clock deadline has already passed
+    // (for example, while timers were suspended during system sleep).
+    if (pollTimer !== undefined && pollDueAt > now && dueAt >= pollDueAt) return;
+    clearPoll();
+    pollDueAt = dueAt;
+    pollTimer = setTimeout(() => {
+      pollTimer = undefined;
+      if (active) void load(dispatch, false);
+    }, delay);
+  };
+
+  clearHeadlessPoll();
+  outcomeListeners.add(scheduleNext);
+
+  const scheduleRefresh = (delayMs: number) => {
+    if (!active) return;
+    if (settleTimer !== undefined) clearTimeout(settleTimer);
+    settleTimer = setTimeout(() => {
+      settleTimer = undefined;
+      if (active) void load(dispatch, true);
+    }, delayMs);
+  };
+
+  const onFocus = () => {
+    if (active) void load(dispatch, hasStaleReading(shared));
+  };
+  const onVisibility = () => {
+    if (active && document.visibilityState === "visible") void load(dispatch, hasStaleReading(shared));
+  };
+  const onOnline = () => scheduleRefresh(ONLINE_SETTLE_MS);
+
+  // Start from the real state, so a runtime that was already down when this mounted still
+  // refreshes when it comes back. An event heard while the first reading was on its way is newer.
+  let wasConnected = true;
+  let heardState = false;
+  const offConnection = bridge?.runtime.onConnection?.((connected) => {
+    heardState = true;
+    if (connected && !wasConnected) scheduleRefresh(500);
+    wasConnected = connected;
+  });
+  void bridge?.runtime.connected?.().then(
+    (value) => {
+      if (!heardState) wasConnected = value;
+    },
+    () => undefined,
+  );
+
+  let lastTick = Date.now();
+  const wakeTimer = setInterval(() => {
+    const now = Date.now();
+    const elapsed = now - lastTick;
+    lastTick = now;
+    if (elapsed > WAKE_JUMP_MS) {
+      clearPoll();
+      scheduleRefresh(WAKE_SETTLE_MS);
+    }
+  }, WAKE_CHECK_MS);
+
+  window.addEventListener("focus", onFocus);
+  document.addEventListener("visibilitychange", onVisibility);
+  window.addEventListener("online", onOnline);
+
+  return {
+    bridge,
+    dispatch,
+    stop: () => {
+      active = false;
+      outcomeListeners.delete(scheduleNext);
+      clearPoll();
+      if (settleTimer !== undefined) clearTimeout(settleTimer);
+      clearInterval(wakeTimer);
+      offConnection?.();
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("online", onOnline);
+    },
+  };
+}
+
+function syncScheduler(): boolean {
+  const latest = [...activeConsumers].at(-1);
+  if (!latest) {
+    activeScheduler?.stop();
+    activeScheduler = undefined;
+    if (explicitPendingDispatch && !inFlight) scheduleHeadlessPoll(explicitPendingDispatch);
+    return false;
+  }
+  if (activeScheduler && activeScheduler.bridge === latest.bridge && activeScheduler.dispatch === latest.dispatch) {
+    return false;
+  }
+  activeScheduler?.stop();
+  activeScheduler = startScheduler(latest.bridge, latest.dispatch);
+  return true;
+}
+
 /** Forgets the shared readings, for tests that start a new runtime. */
 export function resetPlanLimitsStore(): void {
+  activeScheduler?.stop();
+  activeScheduler = undefined;
+  activeConsumers.clear();
   inFlight = undefined;
   inFlightRefresh = false;
   queuedRefresh = undefined;
@@ -365,109 +496,24 @@ export function nextPollDelay(outcome: LoadOutcome, errorStreak: number, now: nu
 export function usePlanLimits(reloadKey?: string): PlanLimitsState {
   const { bridge, dispatch } = useRuntime();
   const state = useSyncExternalStore(subscribe, () => shared);
+  const lastReloadKey = useRef(reloadKey);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: reloadKey only triggers a fresh read.
   useEffect(() => {
-    let active = true;
-    let pollTimer: ReturnType<typeof setTimeout> | undefined;
-    let pollDueAt = 0;
-    let settleTimer: ReturnType<typeof setTimeout> | undefined;
-    let errorStreak = 0;
-
-    const clearPoll = () => {
-      if (pollTimer !== undefined) {
-        clearTimeout(pollTimer);
-        pollTimer = undefined;
-      }
-    };
-
-    const scheduleNext = (outcome: LoadOutcome) => {
-      if (!active) return;
-      const failed = !outcome.ok || outcome.readings.some((reading) => reading.state === "error");
-      errorStreak = failed ? errorStreak + 1 : 0;
-      const now = Date.now();
-      const delay = nextPollDelay(outcome, errorStreak, now);
-      const dueAt = now + delay;
-      // A read the scheduler did not start itself (a focus event) must not push an already
-      // scheduled poll further out, unless that timer's wall-clock deadline has already passed
-      // (for example, while timers were suspended during system sleep).
-      if (pollTimer !== undefined && pollDueAt > now && dueAt >= pollDueAt) return;
-      clearPoll();
-      pollDueAt = dueAt;
-      pollTimer = setTimeout(() => {
-        pollTimer = undefined;
-        if (active) void load(dispatch, false);
-      }, delay);
-    };
-
-    clearHeadlessPoll();
-    outcomeListeners.add(scheduleNext);
-
-    const scheduleRefresh = (delayMs: number) => {
-      if (!active) return;
-      if (settleTimer !== undefined) clearTimeout(settleTimer);
-      settleTimer = setTimeout(() => {
-        settleTimer = undefined;
-        if (active) void load(dispatch, true);
-      }, delayMs);
-    };
-
-    void load(dispatch, false);
-
-    const onFocus = () => {
-      if (active) void load(dispatch, hasStaleReading(shared));
-    };
-    const onVisibility = () => {
-      if (active && document.visibilityState === "visible") void load(dispatch, hasStaleReading(shared));
-    };
-    const onOnline = () => scheduleRefresh(ONLINE_SETTLE_MS);
-
-    // Start from the real state, so a runtime that was already down when this mounted still
-    // refreshes when it comes back. An event heard while the first reading was on its way is newer.
-    let wasConnected = true;
-    let heardState = false;
-    const offConnection = bridge?.runtime.onConnection?.((connected) => {
-      heardState = true;
-      if (connected && !wasConnected) scheduleRefresh(500);
-      wasConnected = connected;
-    });
-    void bridge?.runtime.connected?.().then(
-      (value) => {
-        if (!heardState) wasConnected = value;
-      },
-      () => undefined,
-    );
-
-    let lastTick = Date.now();
-    const wakeTimer = setInterval(() => {
-      const now = Date.now();
-      const elapsed = now - lastTick;
-      lastTick = now;
-      if (elapsed > WAKE_JUMP_MS) {
-        clearPoll();
-        scheduleRefresh(WAKE_SETTLE_MS);
-      }
-    }, WAKE_CHECK_MS);
-
-    window.addEventListener("focus", onFocus);
-    document.addEventListener("visibilitychange", onVisibility);
-    window.addEventListener("online", onOnline);
-
+    const consumer: Consumer = { bridge, dispatch };
+    activeConsumers.add(consumer);
+    const started = syncScheduler();
+    if (started || shared.status === "loading") void load(dispatch, false);
     return () => {
-      active = false;
-      outcomeListeners.delete(scheduleNext);
-      clearPoll();
-      if (settleTimer !== undefined) clearTimeout(settleTimer);
-      clearInterval(wakeTimer);
-      offConnection?.();
-      window.removeEventListener("focus", onFocus);
-      document.removeEventListener("visibilitychange", onVisibility);
-      window.removeEventListener("online", onOnline);
-      if (outcomeListeners.size === 0 && explicitPendingDispatch && !inFlight) {
-        scheduleHeadlessPoll(explicitPendingDispatch);
-      }
+      activeConsumers.delete(consumer);
+      syncScheduler();
     };
-  }, [bridge, dispatch, reloadKey]);
+  }, [bridge, dispatch]);
+
+  useEffect(() => {
+    if (lastReloadKey.current === reloadKey) return;
+    lastReloadKey.current = reloadKey;
+    void load(dispatch, false);
+  }, [dispatch, reloadKey]);
 
   return state;
 }

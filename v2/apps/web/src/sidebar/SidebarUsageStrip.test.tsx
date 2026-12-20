@@ -5,7 +5,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { reloadPlanLimits, resetPlanLimitsStore } from "../limits/limits.js";
+import { reloadPlanLimits, resetPlanLimitsStore, usePlanLimits } from "../limits/limits.js";
 import type { ZliBridge } from "../runtime/bridge.js";
 import { RuntimeProvider } from "../runtime/RuntimeProvider.js";
 import { DEFAULT_SETTINGS, updateAppSettings } from "../settings/appSettings.js";
@@ -983,6 +983,121 @@ describe("SidebarPlanLimits", () => {
       });
       expect(calls).toBe(3);
       expect(rings(container)).toEqual(["claude-code", "codex"]);
+      act(() => root.unmount());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shares one scheduler across multiple mounts and keeps loading on empty pending results", async () => {
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      const states: string[] = [];
+      const dispatch = vi.fn(async (request: { commandId: string }) => {
+        calls += 1;
+        if (calls === 1) {
+          return { commandId: request.commandId, accepted: true, result: { readings: [], pending: true } };
+        }
+        return {
+          commandId: request.commandId,
+          accepted: true,
+          result: {
+            readings: [
+              reading("claude-code", [fiveHour(10, { resetsAt: new Date(Date.now() + 60 * 60_000).toISOString() })]),
+            ],
+          },
+        };
+      });
+      const bridge = {
+        runtime: { getProjection: async () => undefined, onProjection: () => () => undefined, dispatch },
+      } as unknown as ZliBridge;
+      const Probe = () => {
+        const state = usePlanLimits();
+        states.push(state.status);
+        return null;
+      };
+      const container = document.createElement("div");
+      document.body.append(container);
+      const root = createRoot(container);
+      await act(async () => {
+        root.render(
+          <RuntimeProvider bridge={bridge}>
+            <Probe />
+            <Probe />
+          </RuntimeProvider>,
+        );
+      });
+      // Two mounts must trigger only one initial read, and empty pending must remain loading.
+      expect(calls).toBe(1);
+      expect(states.at(-1)).toBe("loading");
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000);
+      });
+      // One shared 2 s poll runs (not two), and now transitions to ready.
+      expect(calls).toBe(2);
+      expect(states.at(-1)).toBe("ready");
+
+      // Advance 5 minutes: only one shared poll fires.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5 * 60_000);
+      });
+      expect(calls).toBe(3);
+      act(() => root.unmount());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not inflate error backoff during repeated pending snapshots", async () => {
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      const dispatch = vi.fn(async (request: { commandId: string }) => {
+        calls += 1;
+        if (calls <= 3) {
+          return {
+            commandId: request.commandId,
+            accepted: true,
+            result: { readings: [reading("codex", [], { state: "error", message: "Offline" })], pending: true },
+          };
+        }
+        return {
+          commandId: request.commandId,
+          accepted: true,
+          result: { readings: [reading("codex", [], { state: "error", message: "Offline" })] },
+        };
+      });
+      const bridge = {
+        runtime: { getProjection: async () => undefined, onProjection: () => () => undefined, dispatch },
+      } as unknown as ZliBridge;
+      const container = document.createElement("div");
+      document.body.append(container);
+      const root = createRoot(container);
+      await act(async () => {
+        root.render(
+          <RuntimeProvider bridge={bridge}>
+            <SidebarPlanLimits
+              providers={undefined}
+              accounts={[]}
+              now={now}
+              timeZone="UTC"
+              onOpenSettings={() => undefined}
+            />
+          </RuntimeProvider>,
+        );
+      });
+      // Three pending snapshots (at 0s, 2s, 4s), then settled error at 6s.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6_000);
+      });
+      expect(calls).toBe(4);
+      // First real error retry must happen at 15 s (not backed off to 60 s).
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000);
+      });
+      expect(calls).toBe(5);
       act(() => root.unmount());
     } finally {
       vi.useRealTimers();

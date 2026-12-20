@@ -64,6 +64,7 @@ export class PlanLimits {
   private targetsInFlight: { seq: number; promise: Promise<LimitTarget[]>; stash: boolean } | undefined;
   private targetsSeq = 0;
   private unconsumedTargets: LimitTarget[] | undefined;
+  private activeTargetKeys: Set<string> | undefined;
   private pendingRefresh = false;
 
   constructor(
@@ -101,7 +102,15 @@ export class PlanLimits {
     const effectiveRefresh = refresh || this.pendingRefresh;
     this.pendingRefresh = false;
     const keys = new Set(targets.map(targetKey));
-    for (const key of this.cache.keys()) if (!keys.has(key)) this.cache.delete(key);
+    this.activeTargetKeys = keys;
+    let pruned = false;
+    for (const key of this.cache.keys()) {
+      if (!keys.has(key)) {
+        this.cache.delete(key);
+        pruned = true;
+      }
+    }
+    if (pruned) this.scheduleDiskSave();
 
     const promises = targets.map((target) => this.readOne(target, effectiveRefresh));
     if (waitMs === undefined || targets.every((target) => !this.pending.has(targetKey(target)))) {
@@ -117,14 +126,19 @@ export class PlanLimits {
       });
     });
 
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([
-      Promise.all(tracked),
-      new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, waitMs);
-      }),
-    ]);
-    if (timer !== undefined) clearTimeout(timer);
+    const remainingMs = Math.max(0, waitMs - (this.now() - startedAt));
+    if (remainingMs > 0) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        Promise.all(tracked),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, remainingMs);
+        }),
+      ]);
+      if (timer !== undefined) clearTimeout(timer);
+    } else {
+      await Promise.resolve();
+    }
 
     const readings: PlanLimitReading[] = [];
     let hasPending = false;
@@ -252,7 +266,9 @@ export class PlanLimits {
         : read.state === "expired"
           ? now + LIMITS_MIN_REFRESH_MS
           : nextReadAt(reading, now);
-    this.cache.set(targetKey(target), {
+    const key = targetKey(target);
+    if (this.activeTargetKeys && !this.activeTargetKeys.has(key)) return reading;
+    this.cache.set(key, {
       reading,
       readAt: now,
       nextAt,

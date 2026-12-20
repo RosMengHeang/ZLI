@@ -143,7 +143,7 @@ async function savedLogin(deps: DroidLimitDeps): Promise<Saved> {
     if (!sealed) continue;
     const key = await store.key(false).catch(() => undefined);
     let token = key ? accessToken(sealed, key) : undefined;
-    if (!token && store.retryFresh) {
+    if (!token && key && store.retryFresh && deps.platform === "win32") {
       // Cached Windows Credential Manager keys can go stale if Droid rotates its encryption key.
       const freshKey = await store.key(true).catch(() => undefined);
       if (freshKey && freshKey !== key) token = accessToken(sealed, freshKey);

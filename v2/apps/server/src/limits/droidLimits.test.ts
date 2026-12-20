@@ -108,13 +108,14 @@ describe("readDroidLimits", () => {
     expect(calls[0]?.token).toBe(token);
   });
 
-  it("refreshes a stale cached keyring secret when decryption fails after key rotation", async () => {
+  it("refreshes a stale cached Windows keyring secret when decryption fails after key rotation", async () => {
     const token = jwt(NOW + 3_600_000);
     const staleKey = randomBytes(32).toString("base64");
     const freshKey = key.toString("base64");
     const { deps, calls } = fakeDeps({
       files: { "/home/me/.factory/auth.v2.keyring": seal({ access_token: token, refresh_token: "r" }, key) },
     });
+    deps.platform = "win32";
     const refreshFlags: boolean[] = [];
     deps.secretStore = async (_service, _account, options) => {
       refreshFlags.push(options?.refresh === true);
@@ -123,6 +124,32 @@ describe("readDroidLimits", () => {
     expect((await readDroidLimits(deps)).state).toBe("ok");
     expect(refreshFlags).toEqual([false, true]);
     expect(calls[0]?.token).toBe(token);
+  });
+
+  it("does not repeat keyring lookups on uncached platforms or when no key exists", async () => {
+    const sealed = seal({ access_token: jwt(NOW + 3_600_000), refresh_token: "r" }, key);
+    const wrongKey = randomBytes(32).toString("base64");
+
+    // Non-Windows platform with wrong key: no refresh retry.
+    const linux = fakeDeps({ files: { "/home/me/.factory/auth.v2.keyring": sealed } });
+    const linuxFlags: boolean[] = [];
+    linux.deps.secretStore = async (_service, _account, options) => {
+      linuxFlags.push(options?.refresh === true);
+      return wrongKey;
+    };
+    expect((await readDroidLimits(linux.deps)).state).toBe("unavailable");
+    expect(linuxFlags).toEqual([false]);
+
+    // Windows platform with missing key: no refresh retry.
+    const win = fakeDeps({ files: { "/home/me/.factory/auth.v2.keyring": sealed } });
+    win.deps.platform = "win32";
+    const winFlags: boolean[] = [];
+    win.deps.secretStore = async (_service, _account, options) => {
+      winFlags.push(options?.refresh === true);
+      return undefined;
+    };
+    expect((await readDroidLimits(win.deps)).state).toBe("unavailable");
+    expect(winFlags).toEqual([false]);
   });
 
   it("uses FACTORY_API_KEY over the saved login, as Droid does", async () => {

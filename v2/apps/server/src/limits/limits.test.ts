@@ -709,4 +709,76 @@ describe("PlanLimits", () => {
     await limits.read();
     expect(calls).toBe(2);
   });
+
+  it("persists cache pruning and stops removed in-flight targets from repopulating the cache", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "zli-limits-prune-"));
+    try {
+      const cachePath = join(dir, "plan-limits-cache.json");
+      const claude: LimitTarget = { provider: "claude-code", accountId: "usual" };
+      const codex: LimitTarget = { provider: "codex", accountId: "usual" };
+      const clock = 1_000_000;
+      let active: LimitTarget[] = [claude, codex];
+      let finishRemovedCodex: ((read: LimitRead) => void) | undefined;
+      let codexCalls = 0;
+
+      const limits = new PlanLimits({
+        targets: async () => active,
+        now: () => clock,
+        cachePath,
+        waitMs: 10,
+        read: async (target) => {
+          if (target.provider === "codex") {
+            codexCalls += 1;
+            if (codexCalls === 2) {
+              return new Promise((resolve) => {
+                finishRemovedCodex = resolve;
+              });
+            }
+          }
+          return ok(target.provider === "claude-code" ? 15 : 40);
+        },
+      });
+      await limits.read();
+      await new Promise((resolve) => setTimeout(resolve, 600));
+
+      // Start a refresh for codex, then remove codex from targets while that fetch is still in flight.
+      await limits.read(true, { partial: true });
+      active = [claude];
+      const pruned = await limits.read();
+      expect(pruned.readings.map((r) => r.provider)).toEqual(["claude-code"]);
+      // Let the removed codex fetch resolve; it must not repopulate the cache.
+      finishRemovedCodex?.(ok(55));
+      await new Promise((resolve) => setTimeout(resolve, 600));
+
+      const restarted = new PlanLimits({
+        targets: async () => [claude],
+        now: () => clock,
+        cachePath,
+        waitMs: 10,
+        read: () => new Promise(() => undefined),
+      });
+      const seeded = await restarted.read(false, { partial: true });
+      expect(seeded.readings.map((r) => r.provider)).toEqual(["claude-code"]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("subtracts discovery time from the partial reader wait budget", async () => {
+    let clock = 1_000_000;
+    const limits = new PlanLimits({
+      targets: async () => {
+        clock += 200;
+        return [usual];
+      },
+      now: () => clock,
+      waitMs: 100,
+      read: () => new Promise(() => undefined),
+    });
+    const start = Date.now();
+    const result = await limits.read(false, { partial: true });
+    expect(result).toEqual({ readings: [], pending: true });
+    // Because discovery already exceeded waitMs according to the clock, the reader race returns immediately.
+    expect(Date.now() - start).toBeLessThan(80);
+  });
 });
