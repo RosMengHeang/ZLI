@@ -275,7 +275,18 @@ export function TerminalView({
     };
     const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(scheduleResize);
     observer?.observe(host);
-    loadWebglRenderer(terminal, scheduleResize);
+    // A restored terminal can receive output long before its tab is first shown.
+    const visibility =
+      typeof IntersectionObserver === "undefined"
+        ? undefined
+        : new IntersectionObserver((entries, observer) => {
+            if (!active || !entries.some((entry) => entry.isIntersecting)) return;
+            observer.disconnect();
+            loadWebglRenderer(terminal, scheduleResize);
+            scheduleResize();
+          });
+    if (visibility) visibility.observe(host);
+    else loadWebglRenderer(terminal, scheduleResize);
     try {
       fit.fit();
     } catch {
@@ -304,6 +315,7 @@ export function TerminalView({
       }
       if (resizeTimer !== undefined) clearTimeout(resizeTimer);
       observer?.disconnect();
+      visibility?.disconnect();
       dataSubscription.dispose();
       linkProvider.dispose();
       backgroundExtension.dispose();

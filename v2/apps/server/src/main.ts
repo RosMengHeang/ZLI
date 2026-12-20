@@ -175,11 +175,7 @@ export async function startRuntime(options: {
           { log: (message, detail) => logger.record("warn", message, {}, detail ?? {}) },
         )
       : undefined;
-  if (browserTool && toolHost) {
-    // Not awaited, so startup never waits on it; an agent that starts first gets its own servers.
-    void toolHost.start().catch(() => undefined);
-    browserTool.toolHost = toolHost;
-  }
+  if (browserTool && toolHost) browserTool.toolHost = toolHost;
   const userHome = options.userHome ?? homedir();
   const cleanUpUserSettings = options.cleanUpUserSettings !== false;
   const log = (level: "info" | "warn", message: string, context: Record<string, unknown>) =>
@@ -235,7 +231,6 @@ export async function startRuntime(options: {
     plugins.load(),
     signInBroker.start().catch(() => undefined),
     signIns.load(),
-    appsProxy.start().catch(() => undefined),
     connectedApps.load(),
     agentSettings.load(),
     reasoningMemory.load(),
@@ -396,7 +391,17 @@ export async function startRuntime(options: {
     resolveAgentCli,
     resolveAccount,
     writeWorktreeFile,
-    ...(browserTool ? { browserTool } : {}),
+    ...(browserTool
+      ? {
+          browserTool: {
+            ...browserTool,
+            mcpConfigDir: join(browserTool.mcpConfigDir, "terminal"),
+            ...(toolHost
+              ? { toolHost: { endpoint: () => daemonSupervisor.terminalToolHost().catch(() => undefined) } }
+              : {}),
+          },
+        }
+      : {}),
     ...mcpOptions,
   });
   const checkpoints = new TurnCheckpoints(engine, new GitProcess({ maxOutputBytes: 4 * 1024 * 1024 }));
@@ -420,22 +425,25 @@ export async function startRuntime(options: {
   const resolveAntigravity = async () => findAntigravityCli(createDefaultCliProbe());
   const readLimits = planLimitReader({
     home: userHome,
+    grokBuildDir,
     resolveCli: resolveAgentCli,
     resolveAntigravity,
     connectCodex: (command, codexHome) =>
       CodexAppServerClient.connect({ command, ...(codexHome ? { env: { CODEX_HOME: codexHome } } : {}) }),
   });
   const planLimits = new PlanLimits({
-    // The usual login shows only when its CLI is installed; the harness has no real CLIs, so it shows all.
+    // The usual login shows only when its provider is available; the harness has no real CLIs, so it shows all.
     targets: async (): Promise<LimitTarget[]> => {
-      const usual = await Promise.all(
-        PLAN_LIMIT_PROVIDERS.map(async (provider) =>
-          mockLimits || (await resolveAgentCli(provider)) ? [{ provider, accountId: USUAL_LOGIN_ACCOUNT_ID }] : [],
-        ),
+      const discovered = mockLimits ? undefined : await providerService.discoverProviders();
+      const usual = PLAN_LIMIT_PROVIDERS.flatMap((provider) =>
+        mockLimits || discovered?.some((entry) => entry.provider === provider && entry.status === "found")
+          ? [{ provider, accountId: USUAL_LOGIN_ACCOUNT_ID }]
+          : [],
       );
-      return [...usual.flat(), ...accounts.limitTargets().filter((target) => target.provider !== "cursor-agent")];
+      return [...usual, ...accounts.limitTargets()];
     },
     read: (target) => (mockLimits ? Promise.resolve(mockLimitRead(target)) : readLimits(target)),
+    ...(mockLimits ? {} : { cachePath: join(dirname(databasePath), "plan-limits-cache.json"), waitMs: 1_500 }),
   });
   // Token use comes from each agent's session logs: the person's own homes and every saved account's.
   const usageSettings = new UsageSettingsStore(join(dirname(databasePath), "usage-settings.json"));

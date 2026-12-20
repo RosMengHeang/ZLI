@@ -15,7 +15,7 @@ import {
   type SshDiscoveredHost,
   SshHostAlias,
 } from "@zli-v2/contracts";
-import { z } from "zod";
+import * as z from "zod";
 
 import type { CloudMachineManager } from "./cloud/CloudMachineManager.js";
 import type { HostKeyTrust } from "./hostKeys.js";

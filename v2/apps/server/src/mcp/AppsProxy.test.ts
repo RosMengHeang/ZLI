@@ -159,9 +159,10 @@ describe("AppsProxy", () => {
     let apps: ConnectedApps | undefined;
     const proxy = new AppsProxy({ upstream: () => apps?.upstream() });
     proxies.push(proxy);
-    await proxy.start();
+    expect(proxy.endpoint("wt-1")).toBeUndefined();
     apps = new ConnectedApps({ path, proxy });
     await apps.load();
+    expect(proxy.endpoint("wt-1")).toBeDefined();
     const server = apps.server("wt-1");
     expect(server).toMatchObject({ url: proxy.endpoint("wt-1")?.url, headers: proxy.endpoint("wt-1")?.headers });
     expect(JSON.stringify(server)).not.toContain("ck_secret_key");
@@ -173,8 +174,12 @@ describe("AppsProxy", () => {
     folders.push(folder);
     const path = join(folder, "connected-apps.json");
     writeFileSync(path, JSON.stringify({ via: "connect", apiKey: "ck_secret_key" }));
-    // Never started: no port, so no local address to hand out.
-    const proxy = new AppsProxy({ upstream: () => undefined });
+    const proxy = {
+      start: async () => {
+        throw new Error("listen failed");
+      },
+      endpoint: () => undefined,
+    };
     const apps = new ConnectedApps({ path, proxy });
     await apps.load();
     expect(apps.server("wt-1")).toBeUndefined();

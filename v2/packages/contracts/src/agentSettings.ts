@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 
 /** Claude Code accepts an auto-compact window from 100k to 1M tokens. */
 export const CLAUDE_AUTO_COMPACT_MIN = 100_000;

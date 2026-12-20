@@ -120,6 +120,8 @@ const toolNames = (container: HTMLElement) =>
   [...container.querySelectorAll<HTMLElement>(".sidebar-nav :is(button, input)")].map(
     (node) => node.getAttribute("aria-label") ?? node.querySelector(".sidebar-nav-label")?.textContent,
   );
+/** Bravo's row. Alpha waits on the person, so it leads the list under Needs input. */
+const bravo = (container: HTMLElement) => container.querySelectorAll(".session-row.is-activity")[1];
 const titles = (container: HTMLElement) =>
   [...container.querySelectorAll(".sidebar-scroll .session-title")].map((node) => node.textContent);
 describe("the sidebar nobody has changed", () => {
@@ -133,7 +135,7 @@ describe("the sidebar nobody has changed", () => {
     expect(container.querySelectorAll(".session-row.is-activity")).toHaveLength(3);
     expect(container.querySelector(".session-row.is-short")).toBeNull();
     expect(container.querySelectorAll(".activity-mark")).toHaveLength(3);
-    expect(titles(container)).toEqual(["Bravo", "Alpha", "Charlie"]);
+    expect(titles(container)).toEqual(["Alpha", "Bravo", "Charlie"]);
   });
 
   it("shows New chat with its name, then Add project, before the first project, whatever is hidden", async () => {
@@ -185,7 +187,7 @@ describe("what each chat shows", () => {
   it("hides and adds details in ZLI's own rows", async () => {
     custom({ chat: [["title", "changes"], ["branch"]] });
     const { container } = await mount();
-    const row = container.querySelector(".session-row.is-activity");
+    const row = bravo(container);
     expect(row?.querySelector(".chat-changes")?.textContent).toBe("+7−2");
     expect(row?.querySelector(".activity-branch")?.textContent).toBe("fix/flicker");
     expect(row?.querySelector(".activity-project")).toBeNull();
@@ -196,7 +198,7 @@ describe("what each chat shows", () => {
   it("always shows the title and the state, on one line when the rest is hidden", async () => {
     custom({ chat: [["title"]] });
     const { container } = await mount();
-    expect(titles(container)).toEqual(["Bravo", "Alpha", "Charlie"]);
+    expect(titles(container)).toEqual(["Alpha", "Bravo", "Charlie"]);
     expect([...container.querySelectorAll(".activity-state")].map((node) => node.textContent)).toEqual([
       "Needs input",
       "Failed",
@@ -216,16 +218,16 @@ describe("what each chat shows", () => {
     const rows = [...container.querySelectorAll(".session-row.is-activity")];
     const top = (row?: Element) =>
       [...(row?.querySelector(".activity-title")?.children ?? [])].map((n) => n.textContent);
-    expect(top(rows[0])).toEqual(["Bravo", "5m", "fix/flicker"]);
-    expect(top(rows[1])).toEqual(["Alpha", "20m", "Needs input", "fix/flicker"]);
-    expect(rows[0]?.querySelector(".activity-mark")).toBeNull();
-    expect(rows[0]?.querySelector(".activity-meta")?.firstElementChild?.className).toBe("session-agents");
+    expect(top(rows[0])).toEqual(["Alpha", "20m", "Needs input", "fix/flicker"]);
+    expect(top(rows[1])).toEqual(["Bravo", "5m", "fix/flicker"]);
+    expect(rows[1]?.querySelector(".activity-mark")).toBeNull();
+    expect(rows[1]?.querySelector(".activity-meta")?.firstElementChild?.className).toBe("session-agents");
   });
 
   it("stacks as many lines as the person makes", async () => {
     custom({ chat: [["title"], ["project"], ["branch"], ["time"]] });
     const { container } = await mount();
-    const row = container.querySelector(".session-row.is-activity");
+    const row = bravo(container);
     expect([...(row?.querySelectorAll(".activity-meta") ?? [])].map((node) => node.textContent)).toEqual([
       "repo",
       "fix/flicker",

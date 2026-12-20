@@ -35,7 +35,7 @@ export type PopOutWindowLike = BrowserWindowLike & {
 export type PopOutWindowsOptions = {
   /** Makes the window. Electron's BrowserWindow in the app, a fake in tests. */
   readonly create: (options: Record<string, unknown>) => PopOutWindowLike;
-  /** The main window's preload, so the pop-out gets the same bridge with the same checks. */
+  /** The device preload omits workspace and chat APIs. */
   readonly preloadPath: string;
   readonly appOrigin: string;
   /** The renderer page; the pop-out loads it with ?view=mobile-device&deviceId=... */

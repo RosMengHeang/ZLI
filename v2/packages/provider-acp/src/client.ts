@@ -130,8 +130,8 @@ export type AcpClientOptions = {
   sessionModes?: AcpSessionModes;
   /** Model selected at session start and kept for turns that do not name one. */
   model?: string;
-  /** MCP servers the agent connects to for this session only. */
-  mcpServers?: readonly AcpMcpServer[];
+  /** Select the transport after initialize when a server has both HTTP and stdio endpoints. */
+  mcpServers?: readonly AcpMcpServer[] | ((supportsHttp: boolean) => Promise<readonly AcpMcpServer[]>);
   /** An ACP session id from an earlier process to continue through session/load instead of opening a new one. */
   resumeSessionId?: string;
   /** An ACP session to copy into a new one through session/fork. Agents that cannot fork refuse to start. */
@@ -386,7 +386,7 @@ export class AcpClient {
 
   private async handshake(
     model: string | undefined,
-    mcpServers: readonly AcpMcpServer[],
+    servers: NonNullable<AcpClientOptions["mcpServers"]>,
     resumeSessionId: string | undefined,
     forkSessionId?: string,
   ): Promise<void> {
@@ -406,6 +406,7 @@ export class AcpClient {
     this.authDescription = init.data.authMethods?.find((method) => method.description?.trim())?.description?.trim();
     // Agents must accept stdio servers; HTTP ones only when they say so, or session/new may fail outright.
     const http = init.data.agentCapabilities?.mcpCapabilities?.http === true;
+    const mcpServers = typeof servers === "function" ? await servers(http) : servers;
     const offered = http ? mcpServers : mcpServers.filter((server) => !("type" in server && server.type === "http"));
     const canFork = init.data.agentCapabilities?.sessionCapabilities?.fork != null;
     const state = forkSessionId

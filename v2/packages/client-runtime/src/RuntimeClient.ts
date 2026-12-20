@@ -205,7 +205,7 @@ export class RuntimeClient {
           }, timeoutMs)
         : undefined;
     this.#pending.set(request.commandId, { resolve: pending.resolve, reject: pending.reject, timer });
-    transport.send(ClientWireMessage.parse({ type: "command", request }));
+    transport.send({ type: "command", request });
     return pending.promise;
   }
 

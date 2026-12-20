@@ -4,6 +4,7 @@ import { join } from "node:path";
 
 import { contextCarry, ThreadId } from "@zli-v2/contracts";
 import { AcpClient } from "@zli-v2/provider-acp";
+import { CodexAppServerClient } from "@zli-v2/provider-codex";
 import { CursorAgentClient } from "@zli-v2/provider-cursor-agent";
 import { DroidClient } from "@zli-v2/provider-droid";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -225,6 +226,53 @@ describe("Cursor and Droid chats", () => {
       expect(writes[0]).toContain("${ZLI_MCP_HEADER_0}");
       expect(droidStart).toHaveBeenLastCalledWith(
         expect.objectContaining({ env: expect.objectContaining({ ZLI_MCP_HEADER_0: "Bearer secret-token" }) }),
+      );
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "shares tools per chat without writing bearer tokens into projects or argv",
+    async () => {
+      const cwd = await fakeClis(["cursor-agent", "codex"]);
+      let projectFile = "";
+      const registry = createProviderRegistry(
+        {},
+        {
+          browserTool: {
+            command: "/zli",
+            script: "/browser.js",
+            agentScript: "/agent.js",
+            mobileScript: "/mobile.js",
+            controlFile: "/control",
+            shimDir: "/bin",
+            mcpConfigDir: "/configs",
+            toolHost: { endpoint: async () => ({ url: "http://127.0.0.1:1234", token: "private-token" }) },
+          },
+          writeWorktreeFile: async (_, __, contents) => {
+            projectFile = contents ?? "";
+            return true;
+          },
+        },
+      );
+      const cursor = vi.spyOn(CursorAgentClient, "start").mockResolvedValue(client as never);
+      const startSession = vi.fn(async () => ({ providerThreadId: "thread" }));
+      const codex = vi.spyOn(CodexAppServerClient, "connect").mockResolvedValue({ ...client, startSession } as never);
+      const threadId = ThreadId.parse("44444444-4444-4444-8444-444444444444");
+      await registry.get("cursor-agent")?.startSession({ threadId, cwd, worktreeId: "wt-1" });
+      expect(projectFile).not.toContain("private-token");
+      expect(JSON.parse(projectFile).mcpServers.zli.headers.Authorization).toBe(`\${env:ZLI_MCP_HEADER_0}`);
+      expect(cursor.mock.lastCall?.[0].env).toMatchObject({ ZLI_MCP_HEADER_0: "Bearer private-token" });
+      await registry.get("codex")?.startSession({ threadId, cwd, worktreeId: "wt-2" });
+      expect(codex.mock.lastCall?.[0]?.args).toBeUndefined();
+      expect(startSession).toHaveBeenCalledWith(
+        expect.objectContaining({
+          config: expect.objectContaining({
+            "mcp_servers.zli": {
+              url: expect.stringContaining("/mcp/zli/"),
+              http_headers: { Authorization: "Bearer private-token" },
+            },
+          }),
+        }),
       );
     },
   );

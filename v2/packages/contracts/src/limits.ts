@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 
 import { ListedProviderKind } from "./provider.js";
 
@@ -68,10 +68,13 @@ export type PlanLimitReading = z.infer<typeof PlanLimitReading>;
 /** Handled directly by the runtime server; never stored in the event log. */
 export const LimitsCommand = z.discriminatedUnion("type", [
   /** Without refresh, readings younger than a few minutes come from the runtime's cache. */
-  z.object({ type: z.literal("limits.read"), refresh: z.boolean().optional() }),
+  z.object({ type: z.literal("limits.read"), refresh: z.boolean().optional(), partial: z.boolean().optional() }),
 ]);
 export type LimitsCommand = z.infer<typeof LimitsCommand>;
 export const LIMITS_COMMAND_TYPES = ["limits.read"] as const;
 
-export const PlanLimitsResult = z.object({ readings: z.array(PlanLimitReading) });
+export const PlanLimitsResult = z.object({
+  readings: z.array(PlanLimitReading),
+  pending: z.boolean().optional(),
+});
 export type PlanLimitsResult = z.infer<typeof PlanLimitsResult>;

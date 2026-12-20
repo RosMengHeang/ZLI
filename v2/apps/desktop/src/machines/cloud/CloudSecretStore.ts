@@ -3,7 +3,7 @@ import { mkdir, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
 import { CloudProviderId } from "@zli-v2/contracts";
-import { z } from "zod";
+import * as z from "zod";
 
 import type { KeychainCodec } from "../../security/secretsKey.js";
 import { safeKeyHint } from "./redact.js";

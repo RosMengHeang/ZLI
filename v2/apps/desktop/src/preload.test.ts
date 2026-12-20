@@ -110,6 +110,35 @@ describe("preload API", () => {
     expect(listeners.has("zli:runtime:projection-event")).toBe(false);
   });
 
+  it("forwards validated changes without keeping or refetching a second projection", async () => {
+    const listeners = new Map<string, (event: unknown, value: unknown) => void>();
+    const invoke = vi.fn(async () => null);
+    const api = createPreloadApi({
+      invoke,
+      on: (channel, listener) => {
+        listeners.set(channel, listener);
+        return () => listeners.delete(channel);
+      },
+    });
+    const seen = vi.fn();
+    const stop = api.runtime.onProjectionChange(seen);
+    const envelope = {
+      protocolVersion: 1,
+      sequence: 12,
+      eventId: "00000000-0000-4000-8000-000000000912",
+      occurredAt: "2026-09-21T00:00:00.000Z",
+      event: { type: "browser.closed", browserTabId: "00000000-0000-4000-8000-000000000010" },
+    };
+    listeners.get("zli:runtime:projection-event")?.({}, {});
+    listeners.get("zli:runtime:projection")?.({}, {});
+    listeners.get("zli:runtime:projection-event")?.({}, envelope);
+    expect(seen).toHaveBeenCalledTimes(1);
+    expect(seen).toHaveBeenCalledWith({ kind: "event", envelope });
+    expect(invoke).not.toHaveBeenCalled();
+    stop();
+    expect(listeners.size).toBe(0);
+  });
+
   it("folds events onto the projection the renderer fetched first", async () => {
     const environmentId = "00000000-0000-4000-8000-000000000001";
     const projectionAt = (lastSequence: number) => ({

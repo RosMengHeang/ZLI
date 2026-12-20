@@ -16,6 +16,7 @@ import {
 import {
   acpMcpServer,
   agentEnv,
+  agentZliMcpServerSpecs,
   type BrowserToolConfig,
   type McpServerSource,
   zliMcpServerSpecs,
@@ -136,10 +137,7 @@ export class AcpProviderAdapter implements ProviderAdapter {
           ...trust?.env,
           ...account?.env,
         };
-        const specs = [
-          ...(browserTool ? zliMcpServerSpecs(browserTool, worktreeId) : []),
-          ...((await config.mcpServers?.(worktreeId ? { worktreeId } : {})) ?? []),
-        ];
+        const added = (await config.mcpServers?.(worktreeId ? { worktreeId } : {})) ?? [];
         return AcpClient.start({
           ...input,
           command: acpCommand(config, await config.resolveCommand()),
@@ -156,7 +154,13 @@ export class AcpProviderAdapter implements ProviderAdapter {
           ...(config.privateDir ? { privateDir: config.privateDir } : {}),
           ...(config.sessionModes ? { sessionModes: config.sessionModes } : {}),
           ...(Object.keys(env).length > 0 ? { env } : {}),
-          ...(specs.length > 0 ? { mcpServers: specs.map(acpMcpServer) } : {}),
+          mcpServers: async (supportsHttp) => {
+            if (!browserTool) return added.map(acpMcpServer);
+            const builtIn = supportsHttp
+              ? await agentZliMcpServerSpecs(browserTool, worktreeId, input.cwd)
+              : zliMcpServerSpecs(browserTool, worktreeId);
+            return [...builtIn, ...added].map(acpMcpServer);
+          },
         });
       });
   }

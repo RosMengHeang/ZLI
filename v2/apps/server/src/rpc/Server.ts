@@ -163,7 +163,7 @@ type RpcServerOptions = {
     cancel(accountId: string): AccountSignIn | undefined;
   };
   /** Plan limits per login. Without it, limits commands are answered as unavailable. */
-  limits?: { read(refresh?: boolean): Promise<PlanLimitsResult> };
+  limits?: { read(refresh?: boolean, options?: { partial?: boolean }): Promise<PlanLimitsResult> };
   /** Tokens and cost from the agents' session logs. Without it, usage commands are answered as unavailable. */
   usage?: {
     read(range: UsageRange, timeZone?: string): Promise<UsageReport>;
@@ -857,7 +857,7 @@ export class RpcServer {
       return true;
     }
     try {
-      const result = await this.limits.read(command.refresh === true);
+      const result = await this.limits.read(command.refresh === true, { partial: command.partial === true });
       send(client, { type: "response", response: { commandId: request.commandId, accepted: true, result } });
     } catch {
       reject({ code: "internal", message: "Plan limits could not be read.", retryable: true });

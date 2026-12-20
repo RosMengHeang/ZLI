@@ -103,6 +103,8 @@ export function FileIndexProvider({
             loadedAt: Date.now(),
           };
           setIndexes((current) => {
+            // The worktree went away while its list loaded: do not bring its entries back.
+            if (!rootsRef.current.has(worktreeId)) return current;
             const previous = current.get(worktreeId);
             // Keep the same object when nothing changed so consumers skip re-rendering.
             if (previous && sameEntries(previous.entries, index.entries) && previous.root === root) {
@@ -121,6 +123,23 @@ export function FileIndexProvider({
     },
     [dispatch],
   );
+
+  // Drops the lists of worktrees the projection no longer has. A list is cheap to load again, so a worktree
+  // that comes back (another machine shown and then this one again) loads its list on next use. Sessions stay:
+  // they can hold unsaved text.
+  useEffect(() => {
+    if (!worktrees) return;
+    const live = new Set<string>(worktrees.map((worktree) => worktree.worktreeId));
+    setIndexes((current) => {
+      let next: Map<string, FileIndex> | undefined;
+      for (const id of current.keys()) {
+        if (live.has(id)) continue;
+        next ??= new Map(current);
+        next.delete(id);
+      }
+      return next ?? current;
+    });
+  }, [worktrees]);
 
   const openFile = useCallback((request: OpenFileRequest) => onOpenFileRef.current(request), []);
   const sessions = useRef(new Map<string, FilesSession>());

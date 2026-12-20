@@ -159,6 +159,20 @@ describe("createRuntimeStore folding events", () => {
     expect(after?.projects).toBe(before?.projects);
   });
 
+  it("catches up when an event overtakes the initial fetch", async () => {
+    const fake = foldingBridge(projection(1));
+    const fetch = vi
+      .spyOn(fake.bridge.runtime, "getProjection")
+      .mockResolvedValueOnce(projection(1))
+      .mockResolvedValue(projection(2, { messages: [message("Later")] }));
+    const store = createRuntimeStore(fake.bridge);
+    const stop = store.start();
+    fake.send({ kind: "event", envelope: appended(2, "Later") });
+    await vi.waitFor(() => expect(store.getSnapshot()?.lastSequence).toBe(2));
+    expect(fetch).toHaveBeenCalledTimes(2);
+    stop();
+  });
+
   it("fetches the whole projection again when an event was missed", async () => {
     const fake = foldingBridge(projection(1));
     const store = createRuntimeStore(fake.bridge);
@@ -257,6 +271,15 @@ describe("sameShellProjection", () => {
 });
 
 describe("shareUnchanged", () => {
+  it("drops removed keys and rows without replacing the surviving history", () => {
+    const first = { text: "one" };
+    const before: { pending?: boolean; rows: { text: string }[] } = { pending: true, rows: [first, { text: "two" }] };
+    const after = shareUnchanged(before, { rows: [{ text: "one" }] });
+    expect(after).toEqual({ rows: [first] });
+    expect(after.rows[0]).toBe(first);
+    expect(before.rows).toHaveLength(2);
+  });
+
   it("reuses unchanged parts of a fresh copy and replaces the parts that changed", () => {
     const before = projection(1, { messages: [message("One")] });
     const after = shareUnchanged(before, projection(2, { messages: [message("One"), message("Two")] }));

@@ -473,6 +473,11 @@ svg.permission-icon.is-full-access, .composer-footer .picker-trigger > svg.permi
 .chat-switch { display: flex; align-items: center; gap: var(--zli-space-3); margin: var(--zli-space-2) 0; color: var(--zli-dim); font-size: var(--zli-text-xs); }
 .chat-switch-line { flex: 1 1 0; height: 1px; background: var(--zli-border); }
 .chat-switch-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-switch-pair { display: inline-flex; align-items: center; gap: var(--zli-space-2); }
+.chat-switch-end { display: inline-flex; min-width: 0; align-items: center; gap: 6px; }
+.chat-switch-end .provider-mark { flex: 0 0 auto; }
+.chat-switch-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.chat-switch-arrow { flex: 0 0 auto; }
 /* Where the chat was compacted: the same quiet rule, with the agent's summary folded under it. */
 .chat-compaction .chat-switch-text.is-live { color: var(--zli-muted); }
 .chat-compaction-toggle { flex: 0 0 auto; padding: 0 var(--zli-space-1); border: 0; border-radius: var(--zli-radius-sm); background: transparent; color: var(--zli-muted); font: inherit; cursor: pointer; }
@@ -605,12 +610,12 @@ span.room-person-chip { color: var(--zli-muted); }
 .review-card-head { display: flex; align-items: center; gap: var(--zli-space-2); padding: var(--zli-space-2) var(--zli-space-2) var(--zli-space-2) var(--zli-space-3); border-bottom: 1px solid var(--zli-border); color: var(--zli-text); }
 .review-card-head > svg { color: var(--zli-dim); }
 .review-card-title { flex: 1; font-size: var(--zli-text-sm); font-weight: 500; }
-.review-file { padding: var(--zli-space-1-5) var(--zli-space-2) var(--zli-space-2); }
-.review-file + .review-file { border-top: 1px solid var(--zli-border); }
-.review-file-name { display: inline-flex; align-items: center; gap: 6px; padding: 2px 6px; border: 0; border-radius: var(--zli-radius-sm); background: transparent; color: var(--zli-text); font-family: var(--zli-mono); font-size: var(--zli-text-xs); cursor: default; }
-.review-file-name:hover:not(:disabled) { background: var(--zli-hover); }
-.review-file-name:disabled { cursor: default; }
-.review-file > ul { display: flex; flex-direction: column; margin: 2px 0 0; padding: 0; list-style: none; }
+.review-card-file { padding: var(--zli-space-1-5) var(--zli-space-2) var(--zli-space-2); }
+.review-card-file + .review-card-file { border-top: 1px solid var(--zli-border); }
+.review-card-file-name { display: inline-flex; align-items: center; gap: 6px; padding: 2px 6px; border: 0; border-radius: var(--zli-radius-sm); background: transparent; color: var(--zli-text); font-family: var(--zli-mono); font-size: var(--zli-text-xs); cursor: default; }
+.review-card-file-name:hover:not(:disabled) { background: var(--zli-hover); }
+.review-card-file-name:disabled { cursor: default; }
+.review-card-file > ul { display: flex; flex-direction: column; margin: 2px 0 0; padding: 0; list-style: none; }
 .review-finding { display: flex; align-items: flex-start; gap: var(--zli-space-2); padding: 4px 6px; border-radius: var(--zli-radius-sm); color: var(--zli-muted); font-size: var(--zli-text-sm); line-height: 18px; }
 .review-finding:hover { background: var(--zli-hover); color: var(--zli-text); }
 .review-finding-line { min-width: 28px; flex: 0 0 auto; color: var(--zli-dim); font-family: var(--zli-mono); font-size: var(--zli-text-xs); line-height: 18px; text-align: right; }
@@ -1434,8 +1439,8 @@ button.chat-context-tag:hover, button.chat-context-tag[aria-expanded="true"] { b
 .review-card { padding: 4px; }
 .review-card-head { padding: 4px 6px 6px 10px; border-bottom: 0; }
 .review-card-title { font-size: 12.5px; }
-.review-file { border-radius: 10px; background: var(--zli-card); box-shadow: var(--zli-shadow-block); }
-.review-file + .review-file { margin-top: 4px; border-top: 0; }
+.review-card-file { border-radius: 10px; background: var(--zli-card); box-shadow: var(--zli-shadow-block); }
+.review-card-file + .review-card-file { margin-top: 4px; border-top: 0; }
 /* The plan in the tray: its progress as ticks, the count in mono. */
 .plan-card-steps { width: 56px; }
 .plan-step-mark { width: 15px; height: 15px; margin-top: 2.5px; }

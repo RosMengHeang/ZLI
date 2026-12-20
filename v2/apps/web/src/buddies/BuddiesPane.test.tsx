@@ -6,8 +6,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { readDraft } from "../chat/drafts.js";
 import { cleanupRuntimeRenders, renderWithRuntime, typeInto } from "../review/testRuntime.js";
 import { DEFAULT_SETTINGS, readAppSettings, updateAppSettings } from "../settings/appSettings.js";
-import { BuddiesPane, useTeammatesToBuddies } from "./BuddiesPane.js";
+import { BuddiesPane } from "./BuddiesPane.js";
 import { buddyTranscript } from "./BuddyChat.js";
+import { useTeammatesToBuddies } from "./buddyStartup.js";
 import { SidebarBuddies } from "./SidebarBuddies.js";
 import { buttonNamed, typeInput } from "./testDom.js";
 

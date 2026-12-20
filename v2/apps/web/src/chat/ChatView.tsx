@@ -17,8 +17,10 @@ import {
 } from "@zli-v2/contracts";
 import {
   Fragment,
+  lazy,
   memo,
   type ReactNode,
+  Suspense,
   useCallback,
   useContext,
   useEffect,
@@ -32,7 +34,7 @@ import { useAccounts, useSavedAccounts } from "../accounts/accounts.js";
 import { agentUsable, chatAgentStatus } from "../agent/agentStatus.js";
 import { pickableDiscoveries, useOffList } from "../agent/agentsOff.js";
 import { listedDiscoveries, providerDisplayName } from "../agent/providers.js";
-import { TeamView, teamStatus } from "../buddies/TeamView.js";
+import { teamStatus } from "../buddies/teamStatus.js";
 import { useRun } from "../buddies/useRun.js";
 import { type FileLinks, useFileIndexContext, useFileLinks } from "../files/FileIndex.js";
 import { useKnownPlanLimits } from "../limits/limits.js";
@@ -54,6 +56,7 @@ import { Button, IconButton } from "../ui/Button.js";
 import { Collapse } from "../ui/Collapse.js";
 import { Dialog } from "../ui/Dialog.js";
 import { Icon } from "../ui/Icon.js";
+import { LoadingState } from "../ui/Pane.js";
 import { Picker } from "../ui/Picker.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
 import { latestContext } from "../usage/usage.js";
@@ -152,11 +155,12 @@ import {
 import { type Source, turnSources } from "./Sources.js";
 import { ErrorText } from "./StackTrace.js";
 import { buildSubAgents, NativeTaskView, type SubAgentItem, SubAgentsCard } from "./SubAgents.js";
+import { SwitchDivider } from "./SwitchDivider.js";
 import { ScratchPlaceContext } from "./scratchPlace.js";
 import { flushScroll, readScroll, rememberScroll } from "./scrollMemory.js";
 import { isSideChat } from "./sideChats.js";
 import { groupSubAgents } from "./subAgentGroups.js";
-import { isSwitchNotice, modelName, switchNotice } from "./switchNotice.js";
+import { isSwitchNotice, modelName, switchNotice, switchSides } from "./switchNotice.js";
 import { durationLabel } from "./Thought.js";
 import { TurnChanges } from "./TurnChanges.js";
 import { scrollToTurn, TurnRail } from "./TurnRail.js";
@@ -166,6 +170,8 @@ import { useDockHeight } from "./useDockHeight.js";
 import { ChangedFiles, groupDuration, WorkSteps } from "./WorkLog.js";
 import { WorkspaceBar } from "./WorkspaceBar.js";
 import "./chat.css";
+
+const TeamView = lazy(() => import("../buddies/TeamView.js").then((module) => ({ default: module.TeamView })));
 
 export function ChatView({
   projection,
@@ -397,8 +403,9 @@ export function ChatView({
     shallowArrayEqual,
   );
   const previousTimeline = useRef<readonly TimelineItem[]>([]);
-  const ownTimeline = useMemo(() => {
+  const ownBuilt = useMemo(() => {
     const items: TimelineItem[] = [];
+    const switches = new Map<string, { from: ThreadProjection; to: ThreadProjection }>();
     let before: (typeof chain)[number] | undefined;
     let beforeCompacted = false;
     for (const entry of chain) {
@@ -408,11 +415,11 @@ export function ChatView({
       // A thread nobody wrote in adds nothing to read, so the notice spans it.
       if (!own && written.length === 0 && done.length === 0) continue;
       // A thread that ended on its compaction summary already has its divider; a switch notice would repeat it.
-      if (before && !beforeCompacted)
-        items.push({
-          kind: "message",
-          message: switchNotice(before, entry, projection.providers, projection.worktrees),
-        });
+      if (before && !beforeCompacted) {
+        const notice = switchNotice(before, entry, projection.providers, projection.worktrees);
+        switches.set(notice.messageId, { from: before, to: entry });
+        items.push({ kind: "message", message: notice });
+      }
       if (own) items.push(...olderTimeline);
       items.push(
         ...buildTimeline(
@@ -424,7 +431,7 @@ export function ChatView({
       before = entry;
       beforeCompacted = endsWithCompaction(written) && latestSummary(written) !== undefined;
     }
-    return items;
+    return { items, switches };
   }, [
     chain,
     threadId,
@@ -436,6 +443,7 @@ export function ChatView({
     projection.providers,
     projection.worktrees,
   ]);
+  const ownTimeline = ownBuilt.items;
   useEffect(() => {
     previousTimeline.current = ownTimeline;
   }, [ownTimeline]);
@@ -1027,11 +1035,6 @@ export function ChatView({
   // show then, to browse, with the switch held until the reply ends.
   const canSwitchAgent = onSwitchAgent !== undefined;
   const [switching, setSwitching] = useState(false);
-  const [switchTarget, setSwitchTarget] = useState<{
-    provider: string;
-    model: string | undefined;
-    accountId: string | undefined;
-  }>();
   const nativeRunning = activities.some((step) => step.subAgent && step.status === "running");
   const switchable = canSwitchAgent && !switching && !nativeRunning && !working && queued.length === 0;
   const agentSwitchBlocked =
@@ -1084,7 +1087,6 @@ export function ChatView({
 
   const applySwitch = async (provider: string, next: string | undefined, accountId?: string) => {
     if (!switchable) return;
-    setSwitchTarget(undefined);
     setSwitching(true);
     setError(undefined);
     try {
@@ -1098,9 +1100,7 @@ export function ChatView({
   };
   const switchAgent = (provider: string, next: string | undefined, accountId?: string) => {
     const targetAccount = provider === thread.provider ? (accountId ?? thread.accountId) : accountId;
-    if (!fresh && (provider !== thread.provider || targetAccount !== thread.accountId)) {
-      setSwitchTarget({ provider, model: next, accountId: targetAccount });
-    } else void applySwitch(provider, next, targetAccount);
+    void applySwitch(provider, next, targetAccount);
   };
 
   // The room: who is in this chat, the buddy each one wears, and how the person calls them.
@@ -2139,11 +2139,15 @@ export function ChatView({
             ) : null;
           })()
         ) : isSwitchNotice(item.message) ? (
-          <div className="chat-switch" role="note">
-            <span className="chat-switch-line" aria-hidden="true" />
-            <span className="chat-switch-text">{item.message.text}</span>
-            <span className="chat-switch-line" aria-hidden="true" />
-          </div>
+          (() => {
+            const pair = ownBuilt.switches.get(item.message.messageId);
+            return (
+              <SwitchDivider
+                text={item.message.text}
+                sides={pair ? switchSides(pair.from, pair.to, projection.providers, accountLabels) : undefined}
+              />
+            );
+          })()
         ) : (
           <>
             {speakerAt.has(index) ? <RoomSpeaker person={personFor(item.message.threadId)} /> : null}
@@ -2302,35 +2306,6 @@ export function ChatView({
 
   return (
     <div className={`chat-view${sideChat && !sideChatPanel ? " has-side-chat" : ""}`} ref={viewRef}>
-      {switchTarget ? (
-        <Dialog label="Switch agent" title="Switch agent?" size="sm" stacked onClose={() => setSwitchTarget(undefined)}>
-          <div className="dialog-body">
-            <p>
-              {providerDisplayName(switchTarget.provider, projection.providers)} ·{" "}
-              {switchTarget.model ?? "Default model"} ·{" "}
-              {switchTarget.accountId
-                ? (accountLabels.get(switchTarget.accountId) ?? "Usual login")
-                : "Default account"}
-            </p>
-            <p>
-              The new agent can read this conversation, task reports and workspace context. Continuing uses the selected
-              account’s credits. Other agents keep their own accounts.
-            </p>
-            {agentSwitchBlocked ? <p>{agentSwitchBlocked}</p> : null}
-          </div>
-          <div className="dialog-actions">
-            <Button variant="ghost" onClick={() => setSwitchTarget(undefined)}>
-              Cancel
-            </Button>
-            <Button
-              disabled={!switchable}
-              onClick={() => void applySwitch(switchTarget.provider, switchTarget.model, switchTarget.accountId)}
-            >
-              Switch agent
-            </Button>
-          </div>
-        </Dialog>
-      ) : null}
       {teamPage && teamChats.some((goal) => goal.goalId === teamPage) ? (
         <Dialog
           key={`${teamPage}:${teamChats.find((goal) => goal.goalId === teamPage)?.team?.phase}`}
@@ -2345,15 +2320,17 @@ export function ChatView({
         >
           {teamError ? <p role="alert">{teamError}</p> : null}
           <div className="dialog-body">
-            <TeamView
-              projection={projection}
-              goalId={teamPage}
-              run={runTeam}
-              onOpenThread={(id) => {
-                setTeamPage(undefined);
-                onOpenAgent?.(id);
-              }}
-            />
+            <Suspense fallback={<LoadingState label="Loading team" />}>
+              <TeamView
+                projection={projection}
+                goalId={teamPage}
+                run={runTeam}
+                onOpenThread={(id) => {
+                  setTeamPage(undefined);
+                  onOpenAgent?.(id);
+                }}
+              />
+            </Suspense>
           </div>
         </Dialog>
       ) : null}

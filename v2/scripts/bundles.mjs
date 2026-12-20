@@ -26,13 +26,14 @@ export const bundles = [
     define: { __ZLI_MAC_SIGNED__: JSON.stringify(process.env.ZLI_MAC_SIGNED === "1") },
   },
 
-  {
+  ...["preload.js", "device-preload.js"].map((name) => ({
     ...shared,
     entryPoints: [resolve(root, "apps/desktop/src/preload.ts")],
-    outfile: resolve(desktopDist, "preload.js"),
+    outfile: resolve(desktopDist, name),
+    define: { __ZLI_DEVICE_WINDOW__: String(name === "device-preload.js") },
     format: "cjs",
     external: ["electron"],
-  },
+  })),
 
   // Agents run this under ELECTRON_RUN_AS_NODE, so it must not import electron.
   {

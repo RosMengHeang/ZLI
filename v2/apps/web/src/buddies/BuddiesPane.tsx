@@ -13,13 +13,12 @@ import {
   taskLine,
   workProjects,
 } from "@zli-v2/contracts";
-import { type CSSProperties, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { useSavedAccounts } from "../accounts/accounts.js";
 import { pickableDiscoveries, useOffList } from "../agent/agentsOff.js";
 import { listedDiscoveries, providerDisplayName } from "../agent/providers.js";
 import { makeCommandId } from "../runtime/commandId.js";
-import { updateAppSettings, useAppSettings } from "../settings/appSettings.js";
 import { type AvatarMood, BuddyAvatar } from "../teammates/BuddyAvatar.js";
 import { BUDDY_COLOR_NAMES, buddyHex } from "../teammates/buddies.js";
 import { lookOf } from "../teammates/pixelBuddies.js";
@@ -34,6 +33,7 @@ import { BuddyList } from "./BuddyList.js";
 import { BuddyLookEditor } from "./BuddyLookEditor.js";
 import { BuddyModelPicker, QUALITY_LEVELS } from "./BuddyModelPicker.js";
 import { LibraryTab, SettingsTab } from "./BuddyTabs.js";
+import { startTeam } from "./buddyStartup.js";
 import { isWebTask } from "./Goals.js";
 import { GroupDialog, GroupPage, groupFromPageId, groupPageId } from "./Groups.js";
 import { TeamView, teamFromPageId } from "./TeamView.js";
@@ -44,7 +44,6 @@ import {
   money,
   parseBuddyFile,
   SCHEDULES,
-  starterTeam,
   triggerLabel,
   triggerParts,
 } from "./team.js";
@@ -200,85 +199,6 @@ export function BuddiesPane(props: BuddiesPaneProps) {
 }
 
 /* ---------- First run ---------- */
-
-/**
- * Primary, Builder and Tester, Builder's work checked by Tester. Nothing is scheduled: routines start when the
- * person asks a buddy for one or adds one on its page. A name already taken (a buddy moved over from Settings, or
- * one the person made) is left as it is, so only the missing ones are made.
- */
-async function startTeam(run: Run, taken: ReadonlySet<string> = new Set()): Promise<void> {
-  const { buddies, handoff } = starterTeam(makeCommandId);
-  const made = new Set<string>();
-  for (const buddy of buddies) {
-    if (taken.has(buddy.name.toLowerCase())) continue;
-    if (await run({ type: "buddy.create", buddy })) made.add(buddy.buddyId);
-  }
-  if (!made.has(handoff.from) || !made.has(handoff.to)) return;
-  await run({
-    type: "buddy.handoff.set",
-    buddyId: handoff.from,
-    rule: { ruleId: handoff.ruleId, when: "finished", to: handoff.to, action: "check", maxRounds: 2, enabled: true },
-  });
-}
-
-/**
- * The team is there from the first run, for a new install and for someone updating from a version before buddies:
- * while there has never been a Primary, this makes the starter three (any not already there by name). A Primary
- * someone removed stays removed, since removed buddies stay in the projection as archived.
- */
-export function useStarterTeam(projection: RuntimeProjection | undefined): void {
-  const run = useRun(() => undefined);
-  const started = useRef(false);
-  const missing = projection !== undefined && !(projection.buddies ?? []).some((buddy) => buddy.role === "primary");
-  useEffect(() => {
-    if (!missing || !projection || started.current) return;
-    started.current = true;
-    void startTeam(run, new Set((projection.buddies ?? []).map((buddy) => buddy.name.toLowerCase())));
-  }, [missing, projection, run]);
-}
-
-/**
- * Teammates saved in Settings before buddies replaced them become buddies once, with their name, color, agent,
- * model and instructions. A buddy that already has the name, even a removed one, is left as it is.
- */
-export function useTeammatesToBuddies(projection: RuntimeProjection | undefined): void {
-  const { teammates } = useAppSettings();
-  const run = useRun(() => undefined);
-  const moving = useRef(false);
-  const ready = projection !== undefined;
-  useEffect(() => {
-    if (!ready || !projection || teammates.length === 0 || moving.current) return;
-    moving.current = true;
-    void (async () => {
-      const known = new Set((projection.buddies ?? []).map((buddy) => buddy.name.toLowerCase()));
-      let moved = true;
-      for (const teammate of teammates) {
-        const name = teammate.name.slice(0, 24).trim();
-        if (!name || known.has(name.toLowerCase())) continue;
-        known.add(name.toLowerCase());
-        const created = await run({
-          type: "buddy.create",
-          buddy: {
-            buddyId: makeCommandId(),
-            name,
-            color: teammate.buddy,
-            role: "buddy",
-            engine: teammate.model
-              ? { mode: "locked", provider: teammate.provider, model: teammate.model }
-              : { mode: "prefer", provider: teammate.provider },
-            ...(teammate.instructions ? { instructions: teammate.instructions } : {}),
-            permissionMode: teammate.permissionMode ?? "supervised",
-            maxActiveJobs: 2,
-            handoffs: [],
-          },
-        });
-        moved = moved && created;
-      }
-      if (moved) updateAppSettings((current) => ({ ...current, teammates: [] }));
-      else moving.current = false;
-    })();
-  }, [ready, projection, teammates, run]);
-}
 
 function Welcome({ run, projection }: { run: Run; projection: RuntimeProjection }) {
   const [busy, setBusy] = useState(false);
