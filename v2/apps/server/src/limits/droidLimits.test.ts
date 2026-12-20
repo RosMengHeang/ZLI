@@ -108,6 +108,23 @@ describe("readDroidLimits", () => {
     expect(calls[0]?.token).toBe(token);
   });
 
+  it("refreshes a stale cached keyring secret when decryption fails after key rotation", async () => {
+    const token = jwt(NOW + 3_600_000);
+    const staleKey = randomBytes(32).toString("base64");
+    const freshKey = key.toString("base64");
+    const { deps, calls } = fakeDeps({
+      files: { "/home/me/.factory/auth.v2.keyring": seal({ access_token: token, refresh_token: "r" }, key) },
+    });
+    const refreshFlags: boolean[] = [];
+    deps.secretStore = async (_service, _account, options) => {
+      refreshFlags.push(options?.refresh === true);
+      return options?.refresh ? freshKey : staleKey;
+    };
+    expect((await readDroidLimits(deps)).state).toBe("ok");
+    expect(refreshFlags).toEqual([false, true]);
+    expect(calls[0]?.token).toBe(token);
+  });
+
   it("uses FACTORY_API_KEY over the saved login, as Droid does", async () => {
     const { deps, calls } = fakeDeps({
       files: keyFile(jwt(NOW + 3_600_000)),

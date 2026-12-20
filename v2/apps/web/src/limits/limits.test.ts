@@ -1,5 +1,5 @@
 import type { PlanLimitReading, PlanLimitWindow } from "@zli-v2/contracts";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   formatPercent,
@@ -7,7 +7,9 @@ import {
   formatResetIn,
   limitKey,
   limitProviders,
+  nextPollDelay,
   readPlanLimits,
+  reloadPlanLimits,
   resetText,
   showsReading,
   visibleWindows,
@@ -216,5 +218,108 @@ describe("readPlanLimits", () => {
     await expect(
       readPlanLimits(async () => ({ commandId: "c", accepted: true, result: { nope: 1 } }) as never),
     ).rejects.toThrow("unexpected");
+  });
+});
+
+describe("nextPollDelay", () => {
+  it("polls expired readings at 60 s and aligns near-term resets with the server 60 s floor", () => {
+    expect(
+      nextPollDelay(
+        {
+          ok: true,
+          pending: false,
+          readings: [{ provider: "codex", accountId: "usual", state: "expired", windows: [] }],
+        },
+        0,
+        now,
+      ),
+    ).toBe(60_000);
+
+    // Window resets in 10 s while checked just now: wait for the 60 s server floor instead of polling at 25 s.
+    expect(
+      nextPollDelay(
+        {
+          ok: true,
+          pending: false,
+          readings: [
+            {
+              provider: "codex",
+              accountId: "usual",
+              state: "ok",
+              checkedAt: new Date(now).toISOString(),
+              windows: [usage(300, 90, { resetsAt: new Date(now + 10_000).toISOString() })],
+            },
+          ],
+        },
+        0,
+        now,
+      ),
+    ).toBe(60_000);
+
+    // A window whose reset passed beyond the 15 s grace waits out the server's 60 s floor
+    // instead of pinning the client at the 15 s error retry.
+    expect(
+      nextPollDelay(
+        {
+          ok: true,
+          pending: false,
+          readings: [
+            {
+              provider: "codex",
+              accountId: "usual",
+              state: "ok",
+              checkedAt: new Date(now - 90_000).toISOString(),
+              windows: [usage(300, 90, { resetsAt: new Date(now - 20_000).toISOString() })],
+            },
+          ],
+        },
+        0,
+        now,
+      ),
+    ).toBe(60_000);
+
+    // Within the grace, one poll at the 15 s error retry catches the fresh reading the server
+    // schedules just after a reset.
+    expect(
+      nextPollDelay(
+        {
+          ok: true,
+          pending: false,
+          readings: [
+            {
+              provider: "codex",
+              accountId: "usual",
+              state: "ok",
+              checkedAt: new Date(now - 90_000).toISOString(),
+              windows: [usage(300, 90, { resetsAt: new Date(now - 5_000).toISOString() })],
+            },
+          ],
+        },
+        0,
+        now,
+      ),
+    ).toBe(15_000);
+  });
+});
+
+describe("reloadPlanLimits", () => {
+  it("follows up on pending results itself when no scheduler is mounted", async () => {
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      const readings: PlanLimitReading[] = [{ provider: "codex", accountId: "usual", state: "ok", windows: [] }];
+      const dispatch = vi.fn(async (request: { commandId: string; command: { refresh?: boolean } }) => {
+        calls += 1;
+        return calls === 1
+          ? { commandId: request.commandId, accepted: true, result: { readings, pending: true } }
+          : { commandId: request.commandId, accepted: true, result: { readings } };
+      });
+      const reload = reloadPlanLimits(dispatch as never);
+      await vi.advanceTimersByTimeAsync(2_000);
+      await reload;
+      expect(calls).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

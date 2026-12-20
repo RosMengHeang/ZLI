@@ -436,6 +436,7 @@ export async function startRuntime(options: {
       return [...usual.flat(), ...accounts.limitTargets().filter((target) => target.provider !== "cursor-agent")];
     },
     read: (target) => (mockLimits ? Promise.resolve(mockLimitRead(target)) : readLimits(target)),
+    ...(mockLimits ? {} : { cachePath: join(dirname(databasePath), "plan-limits-cache.json"), waitMs: 1_500 }),
   });
   // Token use comes from each agent's session logs: the person's own homes and every saved account's.
   const usageSettings = new UsageSettingsStore(join(dirname(databasePath), "usage-settings.json"));

@@ -55,7 +55,7 @@ export function planLimitReader(options: {
         return readDroidLimits({
           ...deps,
           home,
-          secretStore: (service, account) => keyringSecret(deps, service, account),
+          secretStore: (service, account, options) => keyringSecret(deps, service, account, undefined, options),
           // Droid's own auth check renews an expired sign-in through Droid, which saves the new tokens.
           refreshLogin: async () => {
             const command = await options.resolveCli("droid");

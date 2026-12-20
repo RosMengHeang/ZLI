@@ -35,9 +35,10 @@ export async function keyringSecret(
   service: string,
   account: string,
   run: SecretRunner = runSecretCommand,
+  options?: { refresh?: boolean },
 ): Promise<string | undefined> {
   if (deps.platform === "darwin") return deps.keychain(service, account);
-  if (deps.platform === "win32") return windowsCredential(`${service}/${account}`);
+  if (deps.platform === "win32") return windowsCredential(`${service}/${account}`, options?.refresh === true);
   if (deps.platform !== "linux") return undefined;
   const found = await run("secret-tool", ["lookup", "service", service, "account", account]);
   if (found !== undefined) return found.trim() || undefined;
@@ -106,18 +107,41 @@ public static class ZliCredRead {
 [Console]::Out.Write([ZliCredRead]::Read($env:ZLI_CREDENTIAL_TARGET))
 `;
 
-async function windowsCredential(target: string): Promise<string | undefined> {
-  try {
-    const { stdout } = await execFileAsync(
-      "powershell.exe",
-      ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", CRED_READ_SCRIPT],
-      { timeout: 10_000, windowsHide: true, env: { ...process.env, ZLI_CREDENTIAL_TARGET: target } },
-    );
-    const blob = stdout.trim();
-    return blob ? Buffer.from(blob, "base64").toString("utf8") || undefined : undefined;
-  } catch {
-    return undefined;
+const windowsCredentialCache = new Map<string, string>();
+const windowsCredentialInFlight = new Map<string, Promise<string | undefined>>();
+
+async function windowsCredential(target: string, refresh = false): Promise<string | undefined> {
+  if (refresh) {
+    windowsCredentialCache.delete(target);
+  } else {
+    const cached = windowsCredentialCache.get(target);
+    if (cached !== undefined) return cached;
   }
+  // Cached and refreshed lookups are deduped separately, so a refresh never joins a lookup that
+  // may already hold a stale answer, and concurrent refreshes run one Credential Manager read.
+  const key = `${refresh ? "+" : ""}${target}`;
+  const running = windowsCredentialInFlight.get(key);
+  if (running) return running;
+  const lookup = (async (): Promise<string | undefined> => {
+    try {
+      const { stdout } = await execFileAsync(
+        "powershell.exe",
+        ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", CRED_READ_SCRIPT],
+        { timeout: 10_000, windowsHide: true, env: { ...process.env, ZLI_CREDENTIAL_TARGET: target } },
+      );
+      const blob = stdout.trim();
+      const value = blob ? Buffer.from(blob, "base64").toString("utf8") || undefined : undefined;
+      if (value !== undefined) windowsCredentialCache.set(target, value);
+      return value;
+    } catch {
+      return undefined;
+    }
+  })();
+  windowsCredentialInFlight.set(key, lookup);
+  void lookup.finally(() => {
+    if (windowsCredentialInFlight.get(key) === lookup) windowsCredentialInFlight.delete(key);
+  });
+  return lookup;
 }
 
 /** Runs an agent CLI and waits for it, ignoring its output and exit code. */
