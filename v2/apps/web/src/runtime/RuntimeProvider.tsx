@@ -1,5 +1,13 @@
 import type { RpcResponse, RuntimeProjection } from "@zli-v2/contracts";
-import { createContext, type PropsWithChildren, useContext, useEffect, useMemo, useSyncExternalStore } from "react";
+import {
+  createContext,
+  type PropsWithChildren,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 import { getBridge, type ZliBridge } from "./bridge.js";
 import { createRuntimeStore, createSelection, type RuntimeStore, sameShellProjection } from "./runtimeStore.js";
@@ -49,6 +57,36 @@ export function useRuntimeSelector<T>(
   const select = useMemo(() => createSelection<T>(store.getSnapshot, isEqual), [store, isEqual]);
   const getSnapshot = () => select(selector);
   return useSyncExternalStore(store.subscribe, getSnapshot, getSnapshot);
+}
+
+/**
+ * Whether ZLI's background service can be reached now. True on a shell that cannot tell, and until it says
+ * otherwise, so a page never claims a lost connection it has no evidence of.
+ */
+export function useRuntimeConnected(): boolean {
+  const { bridge } = useRuntimeContext();
+  const [connected, setConnected] = useState(true);
+  useEffect(() => {
+    const runtime = bridge?.runtime;
+    if (!runtime?.onConnection) return;
+    let heard = false;
+    const off = runtime.onConnection((value) => {
+      heard = true;
+      setConnected(value);
+    });
+    // A change heard while the first reading was on its way is newer than that reading.
+    void runtime.connected?.().then(
+      (value) => {
+        if (!heard) setConnected(value);
+      },
+      () => undefined,
+    );
+    return () => {
+      heard = true;
+      off();
+    };
+  }, [bridge]);
+  return connected;
 }
 
 const whole = (projection: RuntimeProjection | undefined) => projection;

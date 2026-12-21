@@ -1,6 +1,7 @@
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 
 import {
+  AccountListResult,
   AgentControlAction,
   AgentControlConnectInput,
   AgentControlListInput,
@@ -16,10 +17,14 @@ import {
   agentNameTaken,
   agentTerminalInput,
   catalogEntryServer,
+  conversationHeadThread,
   GitBranchesResult,
+  isBuddyHome,
   isHttpServer,
   isListedTerminalStatus,
   isListedThreadStatus,
+  isOpenTask,
+  ListedProviderKind,
   MCP_CATALOG,
   McpListResult,
   McpToolsCallResult,
@@ -31,7 +36,10 @@ import {
   type RuntimeProjection,
   SERVICE_TOOL_ACTIONS,
   TerminalReadResult,
+  teamDefaults,
+  USUAL_LOGIN_ACCOUNT_ID,
   type WorktreeProjection,
+  worktreeFolderName,
 } from "@zli-v2/contracts";
 
 import {
@@ -49,6 +57,7 @@ const DEFAULT_READ_LIMIT = 20;
 const SETTINGS_PLACE = "ZLI Settings, under Agents";
 
 export type AgentControlHost = {
+  callerKey?: string;
   projection(): RuntimeProjection | undefined;
   /** Calls the listener after every projection change. Returns the unsubscribe function. */
   subscribe(listener: () => void): () => void;
@@ -97,6 +106,7 @@ export type AgentSummary = {
 };
 
 type Agent = AgentSummary & { createdAt: string };
+type WorkerStart = AgentControlStartInput & { provider: ListedProviderKind; verifiedId?: string };
 
 type AgentSettings = { access: AgentToolAccess; scope: AgentToolScope };
 
@@ -152,11 +162,35 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
     return { worktree: full, project };
   };
 
-  /**
-   * The caller is known only by its worktree, so a started agent gets the strictest mode of the agents
-   * working there. Agents from before permission modes existed ran with full access.
-   */
-  const callerPermission = (state: RuntimeProjection, worktreeId: string): PermissionMode => {
+  const verifiedCaller = (raw: unknown, state: RuntimeProjection, worktreeId: string) => {
+    const proof = (raw as { callerProof?: unknown } | null)?.callerProof;
+    if (proof === undefined) return undefined;
+    const key = host.callerKey;
+    if (key && typeof proof === "string" && /^[\w-]{43}$/u.test(proof)) {
+      const actual = Buffer.from(proof);
+      for (const thread of state.threads) {
+        if (thread.worktreeId !== worktreeId || !LIVE_THREAD.includes(thread.status)) continue;
+        const expected = createHmac("sha256", key)
+          .update(JSON.stringify([worktreeId, thread.threadId]))
+          .digest("base64url");
+        if (timingSafeEqual(actual, Buffer.from(expected))) return thread.threadId;
+      }
+    }
+    throw new BrowserControlError(
+      "ZLI could not verify this chat in that worktree. Restart the chat and try again.",
+      403,
+    );
+  };
+
+  // An unsigned `as` names a sender but cannot authorize a more permissive mode.
+  const callerPermission = (state: RuntimeProjection, worktreeId: string, verifiedId?: string): PermissionMode => {
+    if (verifiedId) {
+      const thread = state.threads.find(
+        (t) => t.threadId === verifiedId && t.worktreeId === worktreeId && LIVE_THREAD.includes(t.status),
+      );
+      if (!thread) throw new BrowserControlError("The parent chat is no longer active in this worktree.", 409);
+      return thread.permissionMode ?? "full-access";
+    }
     const modes = [
       ...state.threads
         .filter((thread) => thread.worktreeId === worktreeId && LIVE_THREAD.includes(thread.status))
@@ -190,8 +224,9 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
     ]);
     const parent = (startedBy: string | undefined) => {
       if (startedBy === undefined) return {};
-      const name = names.get(startedBy);
-      return { startedBy: { id: startedBy, ...(name ? { name } : {}) } };
+      const id = conversationHeadThread(state.threads, startedBy)?.threadId ?? startedBy;
+      const name = names.get(id);
+      return { startedBy: { id, ...(name ? { name } : {}) } };
     };
     const placed = (worktree: WorktreeProjection) => ({
       branch: worktree.branch,
@@ -204,6 +239,11 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
     for (const thread of state.threads) {
       const worktree = worktrees.get(thread.worktreeId);
       if (!worktree || !isListedThreadStatus(thread.status)) continue;
+      if (
+        thread.status === "failed" &&
+        conversationHeadThread(state.threads, thread.threadId)?.threadId !== thread.threadId
+      )
+        continue;
       agents.push({
         id: thread.threadId,
         ...(thread.name ? { name: thread.name } : {}),
@@ -241,11 +281,7 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
 
   const summary = ({ createdAt: _createdAt, ...agent }: Agent): AgentSummary => agent;
 
-  /**
-   * The agent making the call. Tools know only the caller's worktree, so without `as` this is the one
-   * listed agent there, and undefined when agents share it. `as` picks among the agents in that
-   * worktree only, so an agent cannot sign as one working elsewhere.
-   */
+  /** Without a verified id or an explicit name, only a worktree with one agent identifies its sender. */
   const callerAgent = (
     state: RuntimeProjection,
     project: ProjectProjection,
@@ -283,6 +319,13 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
     as?: string,
   ) => {
     if (settings.scope === "all") return;
+    // A buddy's own chat works from its home, outside every project, and looks after the person's chats in all of
+    // them when asked, so it is not kept to one project. A job running in that home, such as a web job, still is.
+    if (
+      isBuddyHome(from.project) &&
+      !(state.tasks ?? []).some((task) => task.worktreeId === from.worktree.worktreeId && isOpenTask(task))
+    )
+      return;
     if (!host.askToReach) throw keptToProject();
     // A wrong `as` fails here, before the person is asked anything.
     const self = callerAgent(state, from.project, from.worktree.worktreeId, as).agent;
@@ -418,6 +461,10 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
       return { ...from, ...stillRunning(agent, from.worktree.worktreeId), crossProject };
     }
     const local = projectAgents(state, from.project.projectId, from.worktree.worktreeId);
+    if (options.refuse && !local.some((agent) => agent.id === agentRef || agent.name === agentRef)) {
+      const replacement = conversationHeadThread(state.threads, agentRef);
+      if (replacement && local.some((agent) => agent.id === replacement.threadId)) agentRef = replacement.threadId;
+    }
     try {
       const agent = findAgent(local, agentRef, from.project.name);
       options.refuse?.(agent);
@@ -492,7 +539,12 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
     const input = AgentControlListInput.parse(raw);
     const state = projection();
     const { worktree, project } = caller(input, state);
-    const self = callerAgent(state, project, worktree.worktreeId).agent;
+    const self = callerAgent(
+      state,
+      project,
+      worktree.worktreeId,
+      verifiedCaller(raw, state, worktree.worktreeId),
+    ).agent;
     const shown = (agent: Agent): AgentSummary =>
       agent.id === self?.id ? { ...summary(agent), you: true } : summary(agent);
     const heading = {
@@ -546,12 +598,31 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
 
   const send = async (raw: unknown, settings: AgentSettings) => {
     const input = AgentControlSendInput.parse(raw);
-    const { worktree, project, agent, crossProject, state } = await target(projection(), input, settings, {
+    const snapshot = projection();
+    const local = caller(input, snapshot);
+    const localProject = local.project.projectId;
+    const verifiedId = verifiedCaller(raw, snapshot, local.worktree.worktreeId);
+    if (verifiedId) input.as = verifiedId;
+    const checkSend = (current: RuntimeProjection) => {
+      if (callerPermission(current, local.worktree.worktreeId, verifiedId) === "read-only")
+        throw new BrowserControlError(
+          "You may only read here, so you cannot message other agents. Tell the person what you would send.",
+          403,
+        );
+    };
+    checkSend(snapshot);
+    const { worktree, project, agent, crossProject, state } = await target(snapshot, input, settings, {
       as: input.as,
       refuse: (found) => {
-        if (found.status === "failed") throw failedAgent();
+        if (
+          found.status === "failed" &&
+          (found.projectId !== localProject ||
+            !snapshot.threads.some((thread) => thread.threadId === found.id && thread.usageLimit))
+        )
+          throw failedAgent();
       },
     });
+    checkSend(projection());
     const { agent: sender, shared } = callerAgent(state, project, worktree.worktreeId, input.as);
     if (sender && agent.id === sender.id)
       throw new BrowserControlError("That agent is you. Pick another agent from list_agents.");
@@ -583,7 +654,16 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
       await typeIntoTerminal(agent.id, text);
       return { delivered: true, agent: summary(agent), ...(note ? { note } : {}) };
     }
-    if (agent.status === "failed") throw failedAgent();
+    if (agent.status === "failed") {
+      if (crossProject || relation !== "sub-agent" || sender?.kind !== "chat") throw failedAgent();
+      await run({ type: "thread.queue", queueId: newId(), threadId: agent.id, fromThreadId: sender.id, text });
+      return {
+        delivered: false,
+        saved: true,
+        agent: summary(agent),
+        note: "Report saved in the parent chat. Its usage limit is still active.",
+      };
+    }
     if (agent.status === "starting")
       await waitFor((next) => {
         const thread = next.threads.find((candidate) => candidate.threadId === agent.id);
@@ -592,7 +672,14 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
         return thread?.status === "idle" ? true : undefined;
       }, "Waiting for that agent to start");
     const busy = agent.status === "working" || agent.status === "waiting";
-    await run({ type: "thread.queue", queueId: newId(), threadId: agent.id, text });
+    await run({
+      type: "thread.queue",
+      queueId: newId(),
+      threadId: agent.id,
+      text,
+      // The chat shows it as the sender's message, not as the person's.
+      ...(sender?.kind === "chat" ? { fromThreadId: sender.id } : {}),
+    });
     return {
       ...(busy ? { delivered: false, queued: true } : { delivered: true }),
       agent: summary(agent),
@@ -628,7 +715,7 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
   };
 
   /** Starts an agent and waits until it can take its first message. */
-  const launch = async (input: Omit<AgentControlStartInput, "prompt">) => {
+  const launch = async (input: Omit<WorkerStart, "prompt">) => {
     const state = projection();
     const { worktree: callerWorktree, project } = caller(input, state);
     const discovery = state.providers?.find((entry) => entry.provider === input.provider);
@@ -648,13 +735,85 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
         `${project.name} is a folder without Git, so it has no worktrees or branches. Leave out worktree and branch, and the agent starts in the folder itself.`,
       );
     const { agent: parent, shared } = callerAgent(state, project, callerWorktree.worktreeId, input.as);
+    const policy = teamDefaults(state.buddySettings);
+    if (policy.mode === "solo")
+      throw new BrowserControlError(
+        "Solo mode is on. Change delegation in Settings > Agents to start another agent.",
+        409,
+      );
+    if ((parent || shared) && (plainFolder || input.worktree === "same"))
+      throw new BrowserControlError(
+        plainFolder
+          ? "Sub-agents need Git. Initialize this folder as a Git repository first."
+          : "Sub-agents need separate worktrees. Start again without --same-worktree.",
+        409,
+      );
+    if (parent) {
+      const owners = new Map<string, string>();
+      for (const entry of state.threads) if (entry.startedBy) owners.set(entry.threadId, entry.startedBy);
+      for (const entry of state.terminals) if (entry.startedBy) owners.set(entry.terminalId, entry.startedBy);
+      let ancestor = parent.id;
+      let depth = 1;
+      while (owners.has(ancestor)) {
+        if (++depth > (policy.maxDepth ?? 2))
+          throw new BrowserControlError(
+            "This agent reached the delegation depth limit. Return the task to its parent.",
+            409,
+          );
+        ancestor = owners.get(ancestor) as string;
+      }
+    }
     const note =
       !parent && shared
         ? "Other agents share your worktree, so ZLI could not tell which one you are and did not record the new agent as your sub-agent. Pass as with your own name or id to link it."
         : undefined;
 
-    // Checked before a worktree is made, like the name, so a wrong model leaves nothing behind.
+    // Checked before a worktree is made, like the name, so a wrong model or account leaves nothing behind.
     const model = workerModel(state, input, parent);
+    let accountId: string | undefined;
+    if ((!shared || input.verifiedId) && parent?.provider === input.provider && input.account === undefined) {
+      accountId =
+        parent.kind === "chat"
+          ? state.threads.find((t) => t.threadId === parent.id)?.accountId
+          : state.terminals.find((t) => t.terminalId === parent.id)?.agent?.accountId;
+    }
+    if (input.account !== undefined) {
+      const requested = input.account.trim();
+      if (requested.toLowerCase() === USUAL_LOGIN_ACCOUNT_ID) {
+        accountId = USUAL_LOGIN_ACCOUNT_ID;
+      } else {
+        const { accounts, problem } = AccountListResult.parse(await run({ type: "accounts.list" }));
+        if (problem) throw new BrowserControlError(`ZLI could not read saved accounts: ${problem}`);
+        const forProvider = accounts.filter((account) => account.provider === input.provider);
+        const key = requested.toLowerCase();
+        let match = forProvider.find((account) => account.id === requested || account.label.toLowerCase() === key);
+        if (!match) {
+          const partials = forProvider.filter((account) => account.label.toLowerCase().includes(key));
+          const [only] = partials;
+          if (partials.length === 1 && only) {
+            match = only;
+          } else {
+            const name = providerName(state, input.provider);
+            if (forProvider.length === 0) {
+              throw new BrowserControlError(
+                `${name} has no saved accounts in ZLI. Leave out account or pass "${USUAL_LOGIN_ACCOUNT_ID}" to use the default login.`,
+              );
+            }
+            if (partials.length > 1) {
+              const labels = partials.map((account) => account.label).join(", ");
+              throw new BrowserControlError(
+                `Multiple ${name} accounts match "${requested}": ${labels}. Name one more specifically.`,
+              );
+            }
+            const labels = forProvider.map((account) => account.label).join(", ");
+            throw new BrowserControlError(
+              `No ${name} account named "${requested}". Available accounts: ${labels} (or "${USUAL_LOGIN_ACCOUNT_ID}" for the default login).`,
+            );
+          }
+        }
+        accountId = match.id;
+      }
+    }
 
     let target: WorktreeProjection;
     if (input.worktree === "same" || plainFolder) target = callerWorktree;
@@ -668,11 +827,13 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
         type: "worktree.create",
         worktreeId,
         projectId: project.projectId,
-        path: `${workspaceRoot}/${branch.replace(/[\\/]/gu, "-")}`,
+        path: `${workspaceRoot}/${worktreeFolderName(branch, worktreeId)}`,
         workspaceRoot,
         branch,
         // A branch that already exists is checked out as it is; `-b` would refuse it.
-        ...(existing === "existing" ? { checkoutExistingBranch: true } : { baseRef: callerWorktree.branch }),
+        ...(existing === "existing"
+          ? { checkoutExistingBranch: true }
+          : { baseRef: callerWorktree.branch, snapshotOf: callerWorktree.worktreeId }),
       });
       target = await waitFor((next) => {
         const created = next.worktrees.find((candidate) => candidate.worktreeId === worktreeId);
@@ -685,7 +846,7 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
     const sessionId = newId();
     const mode = input.mode ?? "chat";
     const agentId = newId();
-    const permissionMode = callerPermission(state, callerWorktree.worktreeId);
+    const permissionMode = callerPermission(projection(), callerWorktree.worktreeId, input.verifiedId);
     if (mode === "chat") {
       const occupied = state.threads.some(
         (thread) =>
@@ -700,6 +861,7 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
         sessionId,
         permissionMode,
         ...(model ? { model } : {}),
+        ...(accountId ? { accountId } : {}),
         ...(input.name !== undefined ? { name: input.name } : {}),
         ...(parent ? { startedBy: parent.id } : {}),
         ...(occupied ? { shareWorktree: true } : {}),
@@ -727,6 +889,7 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
           provider: input.provider,
           permissionMode,
           ...(model ? { model } : {}),
+          ...(accountId ? { accountId } : {}),
         },
       });
       await waitFor((next) => {
@@ -740,8 +903,42 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
     return { agentId, mode, target, project, callerWorktree, parent, note };
   };
 
+  const pendingStarts = new Map<string, number>();
   const start = async (raw: unknown) => {
-    const input = AgentControlStartInput.parse(raw);
+    const request = AgentControlStartInput.parse(raw);
+    const state = projection();
+    const { worktree, project } = caller(request, state);
+    const verifiedId = verifiedCaller(raw, state, worktree.worktreeId);
+    if (verifiedId) request.as = verifiedId;
+    const { agent } = callerAgent(state, project, worktree.worktreeId, request.as);
+    const input = {
+      ...request,
+      ...(verifiedId ? { verifiedId } : {}),
+      provider: request.provider ?? workerProvider(state, request.model, agent),
+    };
+    if (!agent) return startAndSend(input);
+    const limit = teamDefaults(state.buddySettings).maxParallel;
+    const running = projectAgents(state, project.projectId, worktree.worktreeId).filter(
+      (child) =>
+        child.startedBy?.id === agent.id && ["starting", "working", "waiting", "running"].includes(child.status),
+    );
+    const reserved = pendingStarts.get(agent.id) ?? 0;
+    if (running.length + reserved >= limit)
+      throw new BrowserControlError(
+        `This agent already has ${limit} jobs starting or running. Wait for a job to finish before starting another.`,
+        409,
+      );
+    pendingStarts.set(agent.id, reserved + 1);
+    try {
+      return await startAndSend(input);
+    } finally {
+      const remaining = (pendingStarts.get(agent.id) ?? 1) - 1;
+      if (remaining) pendingStarts.set(agent.id, remaining);
+      else pendingStarts.delete(agent.id);
+    }
+  };
+
+  const startAndSend = async (input: WorkerStart) => {
     const { agentId, mode, target, project, callerWorktree, parent, note } = await launch(input);
     const task = parent
       ? [
@@ -755,8 +952,15 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
           input.prompt,
         ].join("\n")
       : input.prompt;
-    if (mode === "chat") await run({ type: "thread.send", threadId: agentId, text: task });
-    else await typeIntoTerminal(agentId, task);
+    if (mode === "chat") {
+      await run({
+        type: "thread.send",
+        threadId: agentId,
+        text: task,
+        ...(input.reasoning ? { reasoningEffort: input.reasoning } : {}),
+        ...(parent?.kind === "chat" ? { fromThreadId: parent.id } : {}),
+      });
+    } else await typeIntoTerminal(agentId, task);
     const started = projectAgents(projection(), project.projectId, callerWorktree.worktreeId).find(
       (agent) => agent.id === agentId,
     );
@@ -992,6 +1196,45 @@ export function safeBranchName(branch: string): string {
     .replace(/^[-/]+|[-/]+$/gu, "");
 }
 
+function modelKey(name: string) {
+  return name
+    .toLowerCase()
+    .replace(/^gpt[\s-]*(?=\d)/, "")
+    .replace(/^gemini[\s_-]+(?=\d+(?:\.\d+)?[\s_-]+neon$)/, "")
+    .split(/[\s_-]+/)
+    .sort()
+    .join(" ");
+}
+
+function matchingModel(models: readonly { id: string; label: string }[], asked: string) {
+  const exact = models.find((m) => [m.id, m.label].some((value) => value.toLowerCase() === asked.toLowerCase()));
+  if (exact) return exact;
+  const matches = models.filter((m) => [m.id, m.label].some((value) => modelKey(value) === modelKey(asked)));
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+function workerProvider(
+  state: RuntimeProjection,
+  model: string | undefined,
+  parent: Agent | undefined,
+): ListedProviderKind {
+  const inherited = ListedProviderKind.safeParse(parent?.provider).data;
+  if (!model) {
+    if (inherited) return inherited;
+    throw new BrowserControlError("Specify a provider or identify the calling agent with as.", 400);
+  }
+  const matches = state.providers?.filter((p) => p.status === "found" && matchingModel(p.models ?? [], model)) ?? [];
+  if (inherited && matches.some((p) => p.provider === inherited)) return inherited;
+  if (matches.length === 1 && matches[0]) return matches[0].provider;
+  if (!matches.length && inherited && parent?.model && modelKey(parent.model) === modelKey(model)) return inherited;
+  throw new BrowserControlError(
+    matches.length
+      ? `Choose a provider for ${model}: ${matches.map((p) => p.provider).join(", ")}.`
+      : `No installed provider lists ${model}. Specify the provider and model id.`,
+    400,
+  );
+}
+
 /**
  * The model a started agent runs. A model the caller names is checked against what that agent offers, by id
  * or by its shown name, so a typo fails with the choices instead of starting an agent that cannot run. With
@@ -1008,8 +1251,7 @@ export function workerModel(
   const models = options?.status === "found" ? (options.models ?? []) : [];
   if (asked) {
     if (models.length === 0) return asked;
-    const wanted = asked.toLowerCase();
-    const match = models.find((option) => option.id.toLowerCase() === wanted || option.label.toLowerCase() === wanted);
+    const match = matchingModel(models, asked);
     if (match) return match.id;
     const choices = models.map((option) => (option.label === option.id ? option.id : `${option.id} (${option.label})`));
     throw new BrowserControlError(

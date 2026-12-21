@@ -205,70 +205,91 @@ describe("ProviderReactor idle stop", () => {
   });
 });
 
+/** Three chats each take one turn and go idle; resolves which still have their process. */
+async function threeIdleAgents(options: ConstructorParameters<typeof ProviderReactor>[3], settleMs = 0) {
+  const database = new Database({ path: ":memory:" });
+  databases.push(database);
+  const engine = new Engine({ database, environment });
+  const adapters = new Map<string, boolean>();
+  const adapter = new (class extends ProcessAdapter {
+    override async startSession(input: ProviderSessionStart): Promise<ProviderSession> {
+      adapters.set(input.threadId, true);
+      return super.startSession(input);
+    }
+    override async stopSession(input?: { threadId: ThreadIdValue }): Promise<void> {
+      if (input) adapters.set(input.threadId, false);
+      this.stops += 1;
+    }
+    override hasSession(input?: { threadId: ThreadIdValue }): boolean {
+      return input ? adapters.get(input.threadId) === true : false;
+    }
+  })();
+  const service = new ProviderService(new ProviderRegistry([adapter]));
+  const reactor = new ProviderReactor(engine, service, undefined, options);
+  let sequence = 0;
+  const dispatch = (command: Parameters<Engine["dispatchPromise"]>[0]["command"]) => {
+    sequence += 1;
+    return engine.dispatchPromise({
+      protocolVersion: 1,
+      commandId: CommandId.parse(`40000000-0000-4000-8000-0000000a${String(sequence).padStart(4, "0")}`),
+      command,
+    });
+  };
+  await dispatch({ type: "project.register", path: "C:workspacewarm" });
+  const project = (await engine.projection()).projects[0];
+  if (!project) throw new Error("Expected the registered project.");
+  await dispatch({
+    type: "worktree.create",
+    worktreeId,
+    projectId: ProjectId.parse(project.projectId),
+    path: "C:workspacewarm-tree",
+    workspaceRoot: "C:workspace",
+    branch: "feature/warm",
+  });
+  const ids = [1, 2, 3].map((index) => ThreadId.parse(`00000000-0000-4000-8000-000000000b1${index}`));
+  for (const [index, id] of ids.entries()) {
+    await dispatch({
+      type: "thread.start",
+      threadId: id,
+      worktreeId,
+      provider: "codex",
+      cwd: "C:workspacewarm-tree",
+      name: `Warm${index + 1}`,
+      shareWorktree: true,
+    });
+    await reactor.waitForIdle();
+    await dispatch({ type: "thread.send", threadId: id, text: "hi" });
+    await reactor.waitForIdle();
+    adapter.emit({ type: "turn.completed", threadId: id, turnId: `turn-${adapter.turns}`, status: "completed" });
+    await reactor.waitForIdle();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  await new Promise((resolve) => setTimeout(resolve, settleMs));
+  await reactor.waitForIdle();
+  const running = ids.map((id) => adapters.get(id));
+  const statuses = (await engine.projection()).threads.map((thread) => thread.status);
+  reactor.stop();
+  service.dispose();
+  return { running, statuses };
+}
+
 describe("ProviderReactor warm limit", () => {
   it("gives back the process of the agent idle longest once more agents are idle than the limit", async () => {
-    const database = new Database({ path: ":memory:" });
-    databases.push(database);
-    const engine = new Engine({ database, environment });
-    const adapters = new Map<string, boolean>();
-    const adapter = new (class extends ProcessAdapter {
-      override async startSession(input: ProviderSessionStart): Promise<ProviderSession> {
-        adapters.set(input.threadId, true);
-        return super.startSession(input);
-      }
-      override async stopSession(input?: { threadId: ThreadIdValue }): Promise<void> {
-        if (input) adapters.set(input.threadId, false);
-        this.stops += 1;
-      }
-      override hasSession(input?: { threadId: ThreadIdValue }): boolean {
-        return input ? adapters.get(input.threadId) === true : false;
-      }
-    })();
-    const service = new ProviderService(new ProviderRegistry([adapter]));
-    const reactor = new ProviderReactor(engine, service, undefined, { idleStopMs: 0, maxWarmAgents: 2 });
-    let sequence = 0;
-    const dispatch = (command: Parameters<Engine["dispatchPromise"]>[0]["command"]) => {
-      sequence += 1;
-      return engine.dispatchPromise({
-        protocolVersion: 1,
-        commandId: CommandId.parse(`40000000-0000-4000-8000-0000000a${String(sequence).padStart(4, "0")}`),
-        command,
-      });
-    };
-    await dispatch({ type: "project.register", path: "C:workspacewarm" });
-    const project = (await engine.projection()).projects[0];
-    if (!project) throw new Error("Expected the registered project.");
-    await dispatch({
-      type: "worktree.create",
-      worktreeId,
-      projectId: ProjectId.parse(project.projectId),
-      path: "C:workspacewarm-tree",
-      workspaceRoot: "C:workspace",
-      branch: "feature/warm",
-    });
-    const ids = [1, 2, 3].map((index) => ThreadId.parse(`00000000-0000-4000-8000-000000000b1${index}`));
-    for (const [index, id] of ids.entries()) {
-      await dispatch({
-        type: "thread.start",
-        threadId: id,
-        worktreeId,
-        provider: "codex",
-        cwd: "C:workspacewarm-tree",
-        name: `Warm${index + 1}`,
-        shareWorktree: true,
-      });
-      await reactor.waitForIdle();
-      await dispatch({ type: "thread.send", threadId: id, text: "hi" });
-      await reactor.waitForIdle();
-      adapter.emit({ type: "turn.completed", threadId: id, turnId: `turn-${adapter.turns}`, status: "completed" });
-      await reactor.waitForIdle();
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    }
-    await reactor.waitForIdle();
-    expect(ids.map((id) => adapters.get(id))).toEqual([false, true, true]);
-    const statuses = (await engine.projection()).threads.map((thread) => thread.status);
+    const { running, statuses } = await threeIdleAgents({ idleStopMs: 0, maxWarmAgents: 2 });
+    expect(running).toEqual([false, true, true]);
     expect(statuses).toEqual(["idle", "idle", "idle"]);
-    reactor.stop();
-    service.dispose();
+  });
+
+  it("keeps only the agent used last running while the machine is short of memory", async () => {
+    const options = { idleStopMs: 60_000, maxWarmAgents: 0, memoryLow: () => true, memorySweepMs: 5 };
+    const { running, statuses } = await threeIdleAgents(options, 40);
+    expect(running).toEqual([false, false, true]);
+    expect(statuses).toEqual(["idle", "idle", "idle"]);
+  });
+
+  it("leaves idle agents running while memory is plentiful", async () => {
+    const options = { idleStopMs: 60_000, maxWarmAgents: 0, memoryLow: () => false, memorySweepMs: 5 };
+    const { running } = await threeIdleAgents(options, 40);
+    expect(running).toEqual([true, true, true]);
   });
 });

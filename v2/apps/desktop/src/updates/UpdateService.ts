@@ -67,6 +67,8 @@ export type UpdateServiceDependencies = {
    * `reopen` is true for Restart to update, and false when the person is quitting.
    */
   installUnsignedMac?(zipPath: string, options: { reopen: boolean }): void;
+  /** False when the installed bundle was moved or deleted after launch and can no longer be replaced. */
+  isBundleAvailable?: () => boolean;
   /** Ends this process without quit hooks, so the unsigned macOS helper can move the bundle. */
   exit?(): void;
   settings: UpdateSettingsHost;
@@ -131,6 +133,9 @@ export function updateErrorMessage(error: unknown): string {
       .find((part) => part.trim())
       ?.trim() ?? "";
   if (!line) return "Something went wrong while updating.";
+  if (/ENOENT/u.test(line) && /app-update\.yml/u.test(line)) {
+    return "Update configuration is missing from this copy of ZLI. Download the latest release from GitHub.";
+  }
   return line.length > MAX_ERROR ? `${line.slice(0, MAX_ERROR - 1)}…` : line;
 }
 
@@ -230,6 +235,7 @@ export class UpdateService {
   /** Replaces ZLI.app when this quit is allowed to install a downloaded unsigned macOS update. */
   installDownloadedOnQuit(): void {
     if (!this.bundleReplaceEnabled || this.bundleInstallStarted) return;
+    if (this.deps.isBundleAvailable && !this.deps.isBundleAvailable()) return;
     if (this.state.status !== "ready" || !this.deps.settings.current().autoInstall) return;
     const zip = this.downloadedZip;
     const install = this.deps.installUnsignedMac;
@@ -276,6 +282,13 @@ export class UpdateService {
     if (!zip || !install) {
       // Nothing has been stopped yet, so report the miss without starting the current version again.
       this.setState({ status: "error", message: "The update download is missing." });
+      return false;
+    }
+    if (this.deps.isBundleAvailable && !this.deps.isBundleAvailable()) {
+      this.setState({
+        status: "error",
+        message: "ZLI was moved or removed while running. Download the latest release from GitHub.",
+      });
       return false;
     }
     this.deps.log?.("info", `replacing ZLI.app with ZLI ${version}`);
@@ -486,9 +499,11 @@ export class UpdateService {
     }
   }
 
-  /** False where this copy cannot replace itself, such as a translocated or read-only macOS app. */
+  /** False where this copy cannot replace itself, such as a translocated, read-only, or moved macOS app. */
   private get canAutoInstall(): boolean {
-    return this.deps.platform !== "darwin" || this.deps.macCanAutoInstall || this.bundleReplaceEnabled;
+    if (this.deps.platform !== "darwin" || this.deps.macCanAutoInstall) return true;
+    if (!this.bundleReplaceEnabled) return false;
+    return this.deps.isBundleAvailable ? this.deps.isBundleAvailable() : true;
   }
 
   /** Squirrel.Mac installs on quit only for signed macOS and the other platforms that replace themselves. */

@@ -46,12 +46,18 @@ export function AgentUpdates() {
   return (
     <SettingsGroup
       title="Agents"
-      description="The agent CLIs ZLI runs. Each one updates through the tool that installed it."
+      description="Updating an agent covers all its accounts. New sessions use the updated version."
       bare
       actions={
         <>
           {behind.length > 1 ? (
-            <Button size="sm" variant="primary" icon="download" disabled={running.size > 0} onClick={updateAll}>
+            <Button
+              size="sm"
+              variant="primary"
+              icon="download"
+              disabled={checking || running.size > 0}
+              onClick={updateAll}
+            >
               Update all
             </Button>
           ) : null}
@@ -75,6 +81,7 @@ export function AgentUpdates() {
               key={entry.provider}
               entry={entry}
               busy={running.has(entry.provider)}
+              disabled={checking || running.size > 0}
               note={notes[entry.provider]}
               onUpdate={() => void update(entry.provider)}
             />
@@ -88,11 +95,13 @@ export function AgentUpdates() {
 function AgentRow({
   entry,
   busy,
+  disabled,
   note,
   onUpdate,
 }: {
   entry: ProviderUpdateInfo;
   busy: boolean;
+  disabled: boolean;
   note: Note | undefined;
   onUpdate(): void;
 }) {
@@ -125,6 +134,7 @@ function AgentRow({
             size="sm"
             variant={entry.status === "behind" ? "primary" : "secondary"}
             loading={busy}
+            disabled={disabled}
             tooltip={entry.command}
             onClick={onUpdate}
           >

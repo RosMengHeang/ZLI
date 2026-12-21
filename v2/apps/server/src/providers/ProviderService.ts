@@ -11,7 +11,7 @@ import {
   type TurnUsage,
 } from "@zli-v2/contracts";
 
-import { RunProblems, withSignInHint } from "../accounts/runProblems.js";
+import { RunProblems, withRefusalHint, withSignInHint } from "../accounts/runProblems.js";
 import {
   type CliProbe,
   createDefaultCliProbe,
@@ -32,6 +32,8 @@ export type ProviderSession = {
   reasoningEfforts?: readonly string[];
   /** The agent CLI's own id for the conversation, when it is known as the session starts. */
   providerSessionId?: string;
+  /** The session started from a copy of `forkSessionId`'s conversation. Absent: it started empty. */
+  forked?: true;
 };
 
 export type ProviderEvent =
@@ -51,7 +53,7 @@ export type ProviderEvent =
   | { type: "reasoning.completed"; threadId: ThreadId; turnId: string; reasoningId: string; text?: string }
   /** Usage so far for one turn. A later report for the same turn replaces it. */
   | { type: "usage"; threadId: ThreadId; turnId: string; usage: TurnUsage }
-  | { type: "session.closed"; threadId: ThreadId; reason: string }
+  | { type: "session.closed"; threadId: ThreadId; reason: string; intentional?: boolean }
   /** The agent CLI named its conversation after the session started, for CLIs that only report it on the first turn. */
   | { type: "session.identified"; threadId: ThreadId; providerSessionId: string }
   /**
@@ -76,6 +78,11 @@ export type ProviderSessionStart = {
   account?: ProviderAccount;
   /** The agent CLI's id from an earlier process. Adapters that can resume continue that conversation. */
   resumeSessionId?: string;
+  /**
+   * Another conversation's CLI id. Adapters that can fork start from a copy of it and report `forked`; the rest
+   * start empty, and the caller hands the conversation over as text instead.
+   */
+  forkSessionId?: string;
   /** Set when the person let agents work in this project, so the CLI's own folder trust question is answered. */
   trustedProjectPath?: string;
   /** The name the person gave the agent. Claude uses it as the session name instead of asking the model for one. */
@@ -165,6 +172,12 @@ export class ProviderRegistry {
     this.adapters.set(adapter.provider, adapter);
   }
 
+  unregister(provider: ProviderKind): ProviderAdapter | undefined {
+    const existing = this.adapters.get(provider);
+    if (existing) this.adapters.delete(provider);
+    return existing;
+  }
+
   get(provider: ProviderKind): ProviderAdapter | undefined {
     return this.adapters.get(provider);
   }
@@ -176,15 +189,18 @@ export class ProviderRegistry {
 
 const DISCOVERY_TTL_MS = 20_000;
 
+const GROK_CLI_SESSION = "grok-cli:";
+
 export class ProviderService {
   private readonly sessions = new Map<string, ProviderAdapter>();
   private readonly listeners = new Set<(event: ProviderEvent) => void>();
-  private readonly unsubscribers: Array<() => void> = [];
+  private readonly adapterUnsubscribers = new Map<ProviderKind, () => void>();
   private discoveryCache: { at: number; value: readonly ProviderDiscovery[] } | undefined;
   /** Discovery spawns every installed CLI, so concurrent callers share one run. */
   private discoveryInFlight: Promise<readonly ProviderDiscovery[]> | undefined;
   /** Threads running on the agent's usual login. Only their failures say something about that login. */
   private readonly usualLogin = new Set<string>();
+  private readonly grokBuildAccounts = new Map<ThreadId, string | undefined>();
   /** Account failures from runs, shown with each agent until a run succeeds or the login changes. */
   readonly runProblems = new RunProblems();
 
@@ -195,7 +211,66 @@ export class ProviderService {
     private readonly reasoningMemory: ReasoningMemory = new ReasoningMemory(),
   ) {
     for (const adapter of registry.list()) {
-      this.unsubscribers.push(adapter.subscribe((event) => this.onAdapterEvent(adapter, event)));
+      this.attachAdapter(adapter);
+    }
+  }
+
+  private attachAdapter(adapter: ProviderAdapter): void {
+    this.adapterUnsubscribers.get(adapter.provider)?.();
+    this.adapterUnsubscribers.set(
+      adapter.provider,
+      adapter.subscribe((event) => this.onAdapterEvent(adapter, event)),
+    );
+  }
+
+  registerAdapter(adapter: ProviderAdapter): void {
+    const previous = this.registry.get(adapter.provider);
+    if (previous && previous !== adapter) {
+      this.closeAdapterSessions(previous, `${adapter.provider} configuration was updated.`);
+    }
+    this.registry.register(adapter);
+    this.attachAdapter(adapter);
+    this.discoveryCache = undefined;
+  }
+
+  async unregisterAdapter(provider: ProviderKind): Promise<void> {
+    this.adapterUnsubscribers.get(provider)?.();
+    this.adapterUnsubscribers.delete(provider);
+    const removed = this.registry.unregister(provider);
+    if (removed) {
+      await this.closeAdapterSessionsAsync(removed, `${provider} was removed.`);
+    }
+    this.discoveryCache = undefined;
+  }
+
+  private closeAdapterSessions(adapter: ProviderAdapter, reason: string): void {
+    const closedThreads: ThreadId[] = [];
+    for (const [threadId, active] of this.sessions) {
+      if (active === adapter) {
+        this.sessions.delete(threadId);
+        this.grokBuildAccounts.delete(threadId as ThreadId);
+        closedThreads.push(threadId as ThreadId);
+      }
+    }
+    this.adapterUnsubscribers.get(adapter.provider)?.();
+    void adapter.stopAll().catch(() => undefined);
+    for (const threadId of closedThreads) {
+      this.emit({ type: "session.closed", threadId, intentional: true, reason });
+    }
+  }
+
+  private async closeAdapterSessionsAsync(adapter: ProviderAdapter, reason: string): Promise<void> {
+    const closedThreads: ThreadId[] = [];
+    for (const [threadId, active] of this.sessions) {
+      if (active === adapter) {
+        this.sessions.delete(threadId);
+        this.grokBuildAccounts.delete(threadId as ThreadId);
+        closedThreads.push(threadId as ThreadId);
+      }
+    }
+    await adapter.stopAll().catch(() => undefined);
+    for (const threadId of closedThreads) {
+      this.emit({ type: "session.closed", threadId, intentional: true, reason });
     }
   }
 
@@ -227,8 +302,9 @@ export class ProviderService {
     const adapter = this.sessions.get(threadId);
     const state = adapter?.reasoningState?.({ threadId: ThreadId.parse(threadId) });
     if (!adapter || !state) return undefined;
-    this.reasoningMemory.learn(adapter.provider, state);
-    return { provider: adapter.provider, state };
+    const provider = this.sessionProvider(adapter, ThreadId.parse(threadId));
+    this.reasoningMemory.learn(provider, state);
+    return { provider, state };
   }
 
   /** Called when an agent's recorded run problem appears or goes away, so clients can be told. */
@@ -251,20 +327,52 @@ export class ProviderService {
     );
   }
 
+  private sessionProvider(adapter: ProviderAdapter, id?: ThreadId): ProviderKind {
+    return adapter.provider === "grok" && id && this.grokBuildAccounts.has(id) ? "cursor-agent" : adapter.provider;
+  }
+
+  private publicSession(session: ProviderSession): ProviderSession {
+    if (session.provider !== "grok" || !this.grokBuildAccounts.has(session.threadId)) return session;
+    return {
+      ...session,
+      provider: "cursor-agent",
+      ...(session.providerSessionId ? { providerSessionId: GROK_CLI_SESSION + session.providerSessionId } : {}),
+    };
+  }
+
   async startSession(input: ProviderSessionStart & { provider: ProviderKind }): Promise<ProviderSession> {
     const current = this.sessions.get(input.threadId);
     if (current?.hasSession({ threadId: input.threadId }))
       throw new ProviderServiceError("session_exists", `Session already exists: ${input.threadId}`);
     this.sessions.delete(input.threadId);
-    const adapter = this.registry.get(input.provider);
+    this.grokBuildAccounts.delete(input.threadId);
+    // Resuming must use the original backend even if a different login now takes priority.
+    let useCli = false;
+    if (input.provider === "cursor-agent" && !input.account && this.cliProbe.grokBuild) {
+      if (input.resumeSessionId) useCli = input.resumeSessionId.startsWith(GROK_CLI_SESSION);
+      else {
+        const entry = (await this.discoverProviders()).find((item) => item.provider === "cursor-agent");
+        useCli = entry?.status === "found" && entry.grokCli === true;
+      }
+    }
+    const adapter = this.registry.get(useCli ? "grok" : input.provider);
     if (!adapter) throw new ProviderServiceError("provider_missing", `Provider is not available: ${input.provider}`);
     if (input.account) this.usualLogin.delete(input.threadId);
     else this.usualLogin.add(input.threadId);
     try {
-      const session = await adapter.startSession(input);
+      const session = await adapter.startSession(
+        useCli && input.resumeSessionId
+          ? { ...input, resumeSessionId: input.resumeSessionId.slice(GROK_CLI_SESSION.length) }
+          : input,
+      );
+      if (this.registry.get(useCli ? "grok" : input.provider) !== adapter) {
+        await adapter.stopSession({ threadId: input.threadId }).catch(() => undefined);
+        throw new ProviderServiceError("provider_missing", `Provider changed while starting: ${input.provider}`);
+      }
       this.sessions.set(input.threadId, adapter);
+      if (input.provider === "cursor-agent") this.grokBuildAccounts.set(input.threadId, input.account?.accountId);
       this.liveReasoning(input.threadId);
-      return session;
+      return this.publicSession(session);
     } catch (error) {
       this.recordProblem(input.provider, input.threadId, error instanceof Error ? error.message : undefined);
       const missing = missingCliError(error);
@@ -282,7 +390,11 @@ export class ProviderService {
     try {
       return await adapter.sendTurn(input);
     } catch (error) {
-      this.recordProblem(adapter.provider, input.threadId, error instanceof Error ? error.message : undefined);
+      this.recordProblem(
+        this.sessionProvider(adapter, input.threadId),
+        input.threadId,
+        error instanceof Error ? error.message : undefined,
+      );
       throw error;
     }
   }
@@ -316,19 +428,31 @@ export class ProviderService {
       await adapter.stopSession(input);
     } finally {
       this.sessions.delete(input.threadId);
+      this.grokBuildAccounts.delete(input.threadId);
+    }
+  }
+
+  async stopGrokBuildAccount(accountId: string | undefined): Promise<void> {
+    for (const [threadId, id] of this.grokBuildAccounts) {
+      if (accountId === id && this.sessions.get(threadId)?.provider === "cursor-agent") {
+        await this.stopSession({ threadId });
+        this.emit({ type: "session.closed", threadId, intentional: true, reason: "The Grok Build account changed." });
+      }
     }
   }
 
   listSessions(): ReadonlyArray<ProviderSession> {
-    return this.registry.list().flatMap((adapter) => adapter.listSessions());
+    return this.registry
+      .list()
+      .flatMap((adapter) => adapter.listSessions().map((session) => this.publicSession(session)));
   }
 
   hasSession(threadId: ThreadId): boolean {
     return this.sessions.has(threadId) || this.registry.list().some((adapter) => adapter.hasSession({ threadId }));
   }
 
-  getCapabilities(provider: ProviderKind): ProviderCapabilities {
-    const adapter = this.registry.get(provider);
+  getCapabilities(provider: ProviderKind, threadId?: string): ProviderCapabilities {
+    const adapter = (threadId ? this.sessions.get(threadId) : undefined) ?? this.registry.get(provider);
     if (!adapter) throw new ProviderServiceError("provider_missing", `Provider is not available: ${provider}`);
     return adapter.capabilities;
   }
@@ -354,6 +478,7 @@ export class ProviderService {
   async stopAll(): Promise<void> {
     await Promise.all(this.registry.list().map((adapter) => adapter.stopAll()));
     this.sessions.clear();
+    this.grokBuildAccounts.clear();
   }
 
   subscribe(listener: (event: ProviderEvent) => void): () => void {
@@ -362,7 +487,8 @@ export class ProviderService {
   }
 
   dispose(): void {
-    for (const unsubscribe of this.unsubscribers.splice(0)) unsubscribe();
+    for (const unsubscribe of this.adapterUnsubscribers.values()) unsubscribe();
+    this.adapterUnsubscribers.clear();
     this.listeners.clear();
   }
 
@@ -374,6 +500,7 @@ export class ProviderService {
   }
 
   private onAdapterEvent(adapter: ProviderAdapter, event: ProviderEvent): void {
+    const provider = this.sessionProvider(adapter, event.threadId);
     // Adapters forget a session whose process ended before they report it. A close that arrives after a
     // new session already started for the thread belongs to the old process and leaves the new one alone.
     if (
@@ -382,14 +509,15 @@ export class ProviderService {
       !adapter.hasSession({ threadId: event.threadId })
     ) {
       this.sessions.delete(event.threadId);
+      this.grokBuildAccounts.delete(event.threadId);
     }
-    if (event.type === "provider.error") this.recordProblem(adapter.provider, event.threadId, event.message);
-    else if (event.type === "session.closed") this.recordProblem(adapter.provider, event.threadId, event.reason);
+    if (event.type === "provider.error") this.recordProblem(provider, event.threadId, event.message);
+    else if (event.type === "session.closed") this.recordProblem(provider, event.threadId, event.reason);
     else if (event.type === "turn.completed" && event.errorMessage)
-      this.recordProblem(adapter.provider, event.threadId, event.errorMessage);
+      this.recordProblem(provider, event.threadId, event.errorMessage);
     else if (event.type === "turn.completed" && event.status === "completed" && this.usualLogin.has(event.threadId)) {
       // A turn that went through shows the login works, whatever an earlier run said.
-      this.runProblems.clear(adapter.provider as ListedProviderKind);
+      this.runProblems.clear(provider as ListedProviderKind);
     }
     this.emit(withSignInStep(adapter.provider, event));
   }
@@ -399,11 +527,12 @@ export class ProviderService {
   }
 }
 
-/** A signed-out error in the chat ends with how to sign in again. */
+/** A signed-out error in the chat ends with how to sign in again, and a content-filter refusal with what to try. */
 function withSignInStep(provider: ProviderKind, event: ProviderEvent): ProviderEvent {
-  if (event.type === "provider.error") return { ...event, message: withSignInHint(provider, event.message) };
+  const hinted = (message: string) => withRefusalHint(withSignInHint(provider, message));
+  if (event.type === "provider.error") return { ...event, message: hinted(event.message) };
   if (event.type === "turn.completed" && event.errorMessage)
-    return { ...event, errorMessage: withSignInHint(provider, event.errorMessage) };
+    return { ...event, errorMessage: hinted(event.errorMessage) };
   return event;
 }
 

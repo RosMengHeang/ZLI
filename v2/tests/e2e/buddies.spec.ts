@@ -84,7 +84,11 @@ test("starts a team, gives Builder a job, and gets a result card that Tester che
     await pane.getByRole("button", { name: "Settings", exact: true }).click();
     await expect(pane.locator(".bset-here-text")).toContainText("Read the diff");
     await shot("nova-settings");
-    await pane.getByRole("button", { name: "Model: Balanced" }).click();
+    // The same picker also floats over the chat; this one is the settings row.
+    await pane
+      .getByRole("complementary", { name: "About Nova" })
+      .getByRole("button", { name: "Model: Balanced" })
+      .click();
     await shot("nova-settings-model");
     await page.keyboard.press("Escape");
     await pane.getByRole("button", { name: /^Rules/u }).click();

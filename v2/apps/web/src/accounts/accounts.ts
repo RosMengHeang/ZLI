@@ -6,6 +6,7 @@ import {
   AccountListResult,
   type AccountSignIn,
   AccountSignInResult,
+  isBuiltInProvider,
   type ListedProviderKind,
   type RpcResponse,
   USUAL_LOGIN_ACCOUNT_ID,
@@ -62,6 +63,10 @@ export function listAccounts(dispatch: Dispatch): Promise<AccountListResult> {
   return request(dispatch, { type: "accounts.list" });
 }
 
+export function signOutAccount(dispatch: Dispatch, accountId: string): Promise<AccountListResult> {
+  return request(dispatch, { type: "accounts.signOut", accountId });
+}
+
 export function saveAccount(dispatch: Dispatch, account: AccountDraft): Promise<AccountListResult> {
   return request(dispatch, { type: "accounts.save", account });
 }
@@ -83,6 +88,7 @@ export function setDefaultAccount(
 }
 
 export function supportsAccounts(provider: ListedProviderKind): boolean {
+  if (!isBuiltInProvider(provider)) return false;
   const support = ACCOUNT_SUPPORT[provider];
   return support.signIn || support.apiKey;
 }

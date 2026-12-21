@@ -1,23 +1,26 @@
-import { BUDDY_TOOL_NAMES, isBuddyToolCall } from "@zli-v2/contracts";
+import { BUDDY_TOOL_NAMES, isBuddyToolCall, type SavedAcpAgent } from "@zli-v2/contracts";
 import { AcpProviderError } from "@zli-v2/provider-acp";
 import { ClaudeCodeClient, ClaudeProviderError } from "@zli-v2/provider-claude-code";
 import { CodexAppServerClient, CodexProviderError } from "@zli-v2/provider-codex";
-import { CursorAgentClient, CursorProviderError } from "@zli-v2/provider-cursor-agent";
+import {
+  CursorAgentClient,
+  CursorProviderError,
+  GrokBuildClient,
+  SDK_SESSION_PREFIX,
+} from "@zli-v2/provider-cursor-agent";
 import { DroidClient, DroidProviderError } from "@zli-v2/provider-droid";
 import {
   AGENT_MCP_SERVER,
   agentEnv,
   agentZliMcpServerSpecs,
   type BrowserToolConfig,
-  codexMcpArgs,
+  bindAgentCaller,
   codexServerConfig,
-  codexThreadConfig,
   type McpServerSource,
   type McpServerSpec,
   writeAgentMcpConfig,
-  zliMcpServerSpecs,
 } from "../browser-tool/browserTool.js";
-import { liftSecretEnv } from "../mcp/McpServerStore.js";
+import { liftHeaderEnv, liftSecretEnv } from "../mcp/McpServerStore.js";
 import { type WorktreeFileWriter, writeProjectMcpFile } from "../terminal/agentLaunch.js";
 import { agentFolderTrust } from "../terminal/agentTrust.js";
 import {
@@ -30,7 +33,14 @@ import { ClaudeCodeProviderAdapter } from "./ClaudeCodeProviderAdapter.js";
 import { CodexProviderAdapter } from "./CodexProviderAdapter.js";
 import { CursorAgentProviderAdapter } from "./CursorAgentProviderAdapter.js";
 import { DroidProviderAdapter } from "./DroidProviderAdapter.js";
-import { type CliProbe, createDefaultCliProbe, discoverCliProviders, missingReason } from "./discoverCliProviders.js";
+import {
+  type CliProbe,
+  createDefaultCliProbe,
+  discoverCliProviders,
+  missingReason,
+  resolveBareCommand,
+  vibeAcpCommand,
+} from "./discoverCliProviders.js";
 import { MockProviderAdapter } from "./MockProviderAdapter.js";
 import { type ProviderAccount, ProviderRegistry } from "./ProviderService.js";
 import { writeZliInstructions } from "./zliInstructions.js";
@@ -64,7 +74,7 @@ export async function resolveCursorCommand(probe: CliProbe = createDefaultCliPro
   if (cursor?.status === "found") return cursor.path;
   throw new CursorProviderError(
     "cli_missing",
-    cursor?.status === "missing" ? cursor.reason : missingReason("cursor-agent", "Cursor", probe.platform),
+    cursor?.status === "missing" ? cursor.reason : missingReason("cursor-agent", "Grok Build", probe.platform),
   );
 }
 
@@ -88,10 +98,11 @@ export async function resolveDroidCommand(probe: CliProbe = createDefaultCliProb
  *   agent                    command     focus text   way
  *   claude-code              /compact    yes          native (its own adapter)
  *   codex                    /compact    no           native, as thread/compact/start (its own adapter)
- *   copilot, kimi            /compact    yes          native
+ *   copilot, kimi, vibe      /compact    yes          native
  *   qwen                     /compress   yes          native
  *   grok, goose, opencode,   /compact    no           native
  *   devin
+ *   antigravity              /compact    yes          native
  *   gemini, cursor-agent,    none        yes (ZLI's)  summary: ZLI asks for a summary, then starts a
  *   droid                                             fresh session seeded with it
  *
@@ -157,6 +168,27 @@ export const ACP_PROVIDERS: ReadonlyArray<Omit<AcpProviderConfig, "resolveComman
     // makes no changes; full access stays in accept-edits so ZLI still answers commands rather than Devin's bypass.
     sessionModes: { "read-only": "plan", supervised: "accept-edits", "full-access": "accept-edits" },
   },
+  {
+    provider: "antigravity",
+    displayName: "Antigravity",
+    acpArgs: ["acp"],
+    authHint: "Sign in to Antigravity in a terminal first (run `agy` and choose a login method).",
+    compaction: { command: "/compact", instructions: true },
+    // agy acp starts in default mode, which asks before edits. Plan mode makes no changes; full access stays in
+    // accept-edits so ZLI still answers commands rather than Antigravity's own auto mode.
+    sessionModes: { "read-only": "plan", supervised: "accept-edits", "full-access": "accept-edits" },
+  },
+  {
+    provider: "vibe",
+    displayName: "Mistral Vibe",
+    acpArgs: [],
+    acpCommand: vibeAcpCommand,
+    authHint: "Sign in to Mistral Vibe in a terminal first (run `vibe --setup`).",
+    compaction: { command: "/compact", instructions: true },
+    // Vibe's modes are its approval policies, and its config can make auto-approve the default. Ask sends every
+    // tool call to ZLI, which answers it for the permission mode.
+    sessionModes: { "read-only": "ask", supervised: "ask", "full-access": "ask" },
+  },
 ];
 
 export async function resolveAcpCommand(
@@ -174,6 +206,7 @@ export async function resolveAcpCommand(
 }
 
 export type ProviderRegistryOptions = {
+  grokBuildDir?: string;
   /** When set, every chat agent gets the zli-browser MCP server and shell command. */
   browserTool?: BrowserToolConfig;
   /** MCP servers added in Settings, read when each chat starts. */
@@ -196,9 +229,45 @@ export type ProviderRegistryOptions = {
   instructionsDir?: string;
   /** Read at each Claude chat start: the token count at which Claude summarizes older context, or undefined for Claude's own setting. */
   claudeAutoCompactTokens?: () => number | undefined;
+  /** Saved dynamic ACP agents (from the ACP Registry or custom configs) to register on startup. */
+  acpAgents?: readonly SavedAcpAgent[];
 };
 
 export type { MetroEnvSource };
+
+/** Builds an AcpProviderAdapter for a saved ACP Registry or custom ACP agent. */
+export function createDynamicAcpAdapter(
+  agent: SavedAcpAgent,
+  options: ProviderRegistryOptions = {},
+): AcpProviderAdapter {
+  const addedServers = async (worktreeId: string | undefined): Promise<readonly McpServerSpec[]> => {
+    try {
+      return (await options.mcpServers?.(worktreeId ? { worktreeId } : {})) ?? [];
+    } catch {
+      return [];
+    }
+  };
+  const metroEnv = async (worktreeId: string | undefined) => {
+    try {
+      return (await options.metroEnv?.(worktreeId)) ?? {};
+    } catch {
+      return {};
+    }
+  };
+  return new AcpProviderAdapter({
+    provider: agent.id,
+    displayName: agent.name,
+    acpArgs: agent.args,
+    resolveCommand: async () => resolveBareCommand(agent.command, { ...process.env, ...agent.env }),
+    authHint: `Check that ${agent.name} is installed and signed in, then try again.`,
+    approveTool: isBuddyToolCall,
+    ...(agent.env ? { extraEnv: agent.env } : {}),
+    ...(options.privateDir ? { privateDir: options.privateDir } : {}),
+    ...(options.browserTool ? { browserTool: options.browserTool } : {}),
+    ...(options.mcpServers ? { mcpServers: (context) => addedServers(context.worktreeId) } : {}),
+    ...(options.metroEnv ? { metroEnv } : {}),
+  });
+}
 
 export function createProviderRegistry(
   env: NodeJS.ProcessEnv = process.env,
@@ -215,13 +284,10 @@ export function createProviderRegistry(
       return [];
     }
   };
-  // `shared` gives ZLI's own servers as URLs on the shared tool host, for agents whose config stays private.
-  const allServers = async (worktreeId: string | undefined, shared?: { cwd: string }) => [
-    ...(browserTool
-      ? shared
-        ? agentZliMcpServerSpecs(browserTool, worktreeId, shared.cwd)
-        : zliMcpServerSpecs(browserTool, worktreeId)
-      : []),
+  const proofFor = (worktreeId?: string, threadId?: string) =>
+    worktreeId && threadId ? browserTool?.callerProof?.(worktreeId, threadId) : undefined;
+  const allServers = async (worktreeId: string | undefined, cwd: string, proof?: string) => [
+    ...(browserTool ? bindAgentCaller(await agentZliMcpServerSpecs(browserTool, worktreeId, cwd), proof) : []),
     ...(await addedServers(worktreeId)),
   ];
   // Claude Code, Codex, and Droid take folder trust only from their settings files, so nothing is added to the launch.
@@ -244,8 +310,23 @@ export function createProviderRegistry(
     }
   };
   // Servers for an agent that reads them from a file: the relay token moves to the agent's own environment.
-  const fileServers = async (worktreeId: string | undefined, shared?: { cwd: string }) =>
-    liftSecretEnv(await allServers(worktreeId, shared));
+  const fileServers = async (worktreeId: string | undefined, cwd: string, threadId?: string) => {
+    const proof = proofFor(worktreeId, threadId);
+    // Agents sharing a config file resolve their own credential in the launching process.
+    const servers = liftSecretEnv(await allServers(worktreeId, cwd, proof ? `\${ZLI_AGENT_PROOF}` : undefined));
+    if (proof) servers.env.ZLI_AGENT_PROOF = proof;
+    return servers;
+  };
+  const projectServers = async (
+    provider: "cursor-agent" | "droid",
+    worktreeId: string | undefined,
+    cwd: string,
+    threadId?: string,
+  ) => {
+    const secrets = liftSecretEnv(await allServers(worktreeId, cwd, proofFor(worktreeId, threadId)));
+    const headers = liftHeaderEnv(secrets.specs, provider);
+    return { specs: headers.specs, env: { ...secrets.env, ...headers.env } };
+  };
   const chatEnv = async (
     worktreeId: string | undefined,
     account?: ProviderAccount,
@@ -290,11 +371,10 @@ export function createProviderRegistry(
     options.writeWorktreeFile ? writeProjectMcpFile(provider, specs, cwd, options.writeWorktreeFile) : false;
   // One app server serves every Codex thread, so servers from Settings join per thread and edits
   // reach the next thread without restarting it.
-  const codexThreadOverrides = async (worktreeId: string | undefined) => {
+  const codexThreadOverrides = async (worktreeId: string | undefined, cwd: string, threadId: string) => {
     const config = Object.assign(
       {},
-      ...(browserTool ? zliMcpServerSpecs(browserTool, worktreeId).map(codexThreadConfig) : []),
-      ...(await addedServers(worktreeId)).map(codexServerConfig),
+      ...(await allServers(worktreeId, cwd, proofFor(worktreeId, threadId))).map(codexServerConfig),
     );
     return Object.keys(config).length > 0 ? config : undefined;
   };
@@ -304,24 +384,23 @@ export function createProviderRegistry(
       createClient: async ({ account }) =>
         CodexAppServerClient.connect({
           command: await resolveCodexCommand(),
-          ...(browserTool ? { args: zliMcpServerSpecs(browserTool).flatMap(codexMcpArgs) } : {}),
           approveTool: (server, tool) => server === AGENT_MCP_SERVER && BUDDY_TOOL_NAMES.has(tool),
           ...browserEnv(undefined, account),
         }),
       threadConfig: async (input) => {
         await trustFolder("codex", input);
-        const servers = browserTool || options.mcpServers ? await codexThreadOverrides(input.worktreeId) : undefined;
+        const servers = await codexThreadOverrides(input.worktreeId, input.cwd, input.threadId);
         if (!input.unattended) return servers;
         // A buddy works on its own brief: the person's plugins, and the skills that come with them, stay out.
         return { ...(servers ?? {}), "features.plugins": false };
       },
     }),
     new ClaudeCodeProviderAdapter({
-      createClient: async ({ worktreeId, account, trustedProjectPath, title, ...input }) => {
+      createClient: async ({ worktreeId, callerThreadId, account, trustedProjectPath, title, ...input }) => {
         await trustFolder("claude-code", { cwd: input.cwd, account, trustedProjectPath });
         const autoCompactTokens = options.claudeAutoCompactTokens?.();
         // Claude's config file sits in ZLI's own folder, so the tool host's token stays out of the project.
-        const servers = await fileServers(worktreeId, { cwd: input.cwd });
+        const servers = await fileServers(worktreeId, input.cwd, callerThreadId);
         return ClaudeCodeClient.start({
           ...input,
           approveTool: isBuddyToolCall,
@@ -337,8 +416,18 @@ export function createProviderRegistry(
     }),
     new CursorAgentProviderAdapter({
       createClient: async ({ worktreeId, account, ...input }) => {
+        // Existing CLI chats must resume with the executable which owns their session IDs.
+        if (options.grokBuildDir && (!input.resumeSessionId || input.resumeSessionId.startsWith(SDK_SESSION_PREFIX))) {
+          const servers = await allServers(worktreeId, input.cwd);
+          return new GrokBuildClient({
+            ...input,
+            dir: account?.env.CURSOR_CONFIG_DIR ?? options.grokBuildDir,
+            apiKey: account ? account.env.CURSOR_API_KEY : env.CURSOR_API_KEY,
+            mcpServers: Object.fromEntries(servers.map(({ name, transport: _transport, ...config }) => [name, config])),
+          });
+        }
         // Approval only for ZLI's own file, so servers a repository brings in .cursor/mcp.json are never approved for the person.
-        const servers = await fileServers(worktreeId);
+        const servers = await projectServers("cursor-agent", worktreeId, input.cwd);
         const approveMcps = await worktreeMcpFile("cursor-agent", input.cwd, servers.specs);
         return CursorAgentClient.start({
           ...input,
@@ -349,9 +438,9 @@ export function createProviderRegistry(
       },
     }),
     new DroidProviderAdapter({
-      createClient: async ({ worktreeId, account, trustedProjectPath, ...input }) => {
+      createClient: async ({ worktreeId, callerThreadId, account, trustedProjectPath, ...input }) => {
         await trustFolder("droid", { cwd: input.cwd, account, trustedProjectPath });
-        const servers = await fileServers(worktreeId);
+        const servers = await projectServers("droid", worktreeId, input.cwd, callerThreadId);
         await worktreeMcpFile("droid", input.cwd, servers.specs);
         return DroidClient.start({
           ...input,
@@ -374,5 +463,6 @@ export function createProviderRegistry(
           ...(options.metroEnv ? { metroEnv } : {}),
         }),
     ),
+    ...(options.acpAgents ?? []).map((agent) => createDynamicAcpAdapter(agent, options)),
   ]);
 }

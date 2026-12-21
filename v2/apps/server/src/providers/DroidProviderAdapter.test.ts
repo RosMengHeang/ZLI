@@ -50,6 +50,21 @@ class FakeClient {
 }
 
 describe("DroidProviderAdapter", () => {
+  it("distinguishes a plan limit from login errors and temporary rate limits", async () => {
+    const client = new FakeClient();
+    const adapter = new DroidProviderAdapter({ createClient: async () => client });
+    const events: ProviderEvent[] = [];
+    adapter.subscribe((event) => events.push(event));
+    await adapter.startSession({ threadId, cwd: "/work/tree" });
+    for (const message of ["Monthly limit reached", "Not logged in", "Rate limit exceeded"]) {
+      client.emit({ type: "turn.failed", providerTurnId: "00000000-0000-4000-8000-000000000922", message });
+    }
+    expect(events.filter((e) => e.type === "provider.error").map((e) => e.usageLimit)).toEqual([
+      {},
+      undefined,
+      undefined,
+    ]);
+  });
   it("keeps capability flags honest and maps a live turn, including turn.started", async () => {
     const client = new FakeClient();
     const adapter = new DroidProviderAdapter({ createClient: async () => client });

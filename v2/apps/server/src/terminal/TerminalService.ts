@@ -84,8 +84,8 @@ export type TerminalAttachment = {
 };
 
 type HistoryEntry = {
-  chunk: TerminalChunk;
-  bytes: number;
+  sequence: number;
+  bytes: Buffer;
   lines: number;
 };
 
@@ -349,13 +349,13 @@ export class TerminalService {
   /** The newest output still in memory, decoded, up to about `maxBytes` characters. */
   recentOutput(terminalId: TerminalId, maxBytes: number): { data: string; truncated: boolean } {
     const session = this.session(terminalId);
-    const oldest = session.history[0]?.chunk.sequence ?? session.projection.lastSequence + 1;
+    const oldest = session.history[0]?.sequence ?? session.projection.lastSequence + 1;
     const parts: string[] = [];
     let size = 0;
     for (let index = session.history.length - 1; index >= 0 && size < maxBytes; index -= 1) {
       const entry = session.history[index];
       if (!entry) continue;
-      const text = Buffer.from(entry.chunk.bytesBase64, "base64").toString("utf8");
+      const text = entry.bytes.toString("utf8");
       parts.unshift(text);
       size += text.length;
     }
@@ -369,9 +369,12 @@ export class TerminalService {
 
   attach(terminalId: TerminalId, afterSequence = 0): TerminalAttachment {
     const session = this.session(terminalId);
-    const oldestSequence = session.history[0]?.chunk.sequence ?? session.projection.lastSequence + 1;
+    const oldestSequence = session.history[0]?.sequence ?? session.projection.lastSequence + 1;
     const truncated = afterSequence < oldestSequence - 1;
-    const chunks = session.history.filter((entry) => entry.chunk.sequence > afterSequence).map((entry) => entry.chunk);
+    const chunks: TerminalChunk[] = [];
+    for (const entry of session.history) {
+      if (entry.sequence > afterSequence) chunks.push(wireChunk(terminalId, entry));
+    }
     const subscriber = new Subscriber(
       terminalId,
       this.maxPendingChunks,
@@ -436,16 +439,13 @@ export class TerminalService {
   private onData(session: TerminalSession, data: string): void {
     if (session.projection.status !== "running") return;
     const sequence = session.projection.lastSequence + 1;
-    const bytes = trimUtf8Tail(Buffer.from(data, "utf8"), this.maxBytes);
-    const chunk = TerminalChunk.parse({
-      terminalId: session.projection.terminalId,
-      sequence,
-      bytesBase64: bytes.toString("base64"),
-    });
-    const entry = { chunk, bytes: bytes.length, lines: countLines(bytes) };
+    const output = Buffer.alloc(Buffer.byteLength(data, "utf8"));
+    output.write(data, "utf8");
+    const bytes = trimUtf8Tail(output, this.maxBytes);
+    const entry = { sequence, bytes, lines: countLines(bytes) };
     session.projection = { ...session.projection, lastSequence: sequence };
     session.history.push(entry);
-    session.historyBytes += entry.bytes;
+    session.historyBytes += bytes.length;
     session.historyLines += entry.lines;
     while (
       session.history.length > this.maxChunks ||
@@ -454,10 +454,13 @@ export class TerminalService {
     ) {
       const removed = session.history.shift();
       if (!removed) break;
-      session.historyBytes -= removed.bytes;
+      session.historyBytes -= removed.bytes.length;
       session.historyLines -= removed.lines;
     }
-    for (const subscriber of session.subscribers) subscriber.push({ kind: "chunk", chunk });
+    if (session.subscribers.size) {
+      const chunk = wireChunk(session.projection.terminalId, entry);
+      for (const subscriber of session.subscribers) subscriber.push({ kind: "chunk", chunk });
+    }
     for (const listener of this.outputListeners) listener(session.projection.terminalId, data);
   }
 
@@ -500,6 +503,10 @@ function countLines(bytes: Buffer): number {
   return lines || 1;
 }
 
+function wireChunk(terminalId: TerminalId, entry: HistoryEntry): TerminalChunk {
+  return TerminalChunk.parse({ terminalId, sequence: entry.sequence, bytesBase64: entry.bytes.toString("base64") });
+}
+
 function trimUtf8Tail(bytes: Buffer, maxBytes: number): Buffer {
   if (bytes.length <= maxBytes) return bytes;
   let candidate = bytes.subarray(bytes.length - maxBytes);
@@ -507,7 +514,7 @@ function trimUtf8Tail(bytes: Buffer, maxBytes: number): Buffer {
   while (candidate.length > 0) {
     try {
       decoder.decode(candidate);
-      return candidate;
+      return Buffer.from(candidate);
     } catch {
       candidate = candidate.subarray(1);
     }

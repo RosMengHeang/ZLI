@@ -9,6 +9,7 @@ import {
   matchesMimeType,
   readThreadAttachment,
   storeThreadAttachments,
+  withAttachedPaths,
 } from "./attachments.js";
 
 const threadId = "00000000-0000-4000-8000-000000000701";
@@ -172,5 +173,14 @@ describe("matchesMimeType", () => {
       true,
     );
     expect(matchesMimeType(Buffer.from("<html><body></body></html>"), "image/svg+xml")).toBe(false);
+  });
+});
+
+describe("withAttachedPaths", () => {
+  it("lists stored files after the message the way the desktop's buddy chat does", () => {
+    expect(withAttachedPaths(["/a/b.jpg", "/a/c.png"], "Look")).toBe(
+      "Look\n\nAttached files:\n- `/a/b.jpg`\n- `/a/c.png`",
+    );
+    expect(withAttachedPaths([], "Look")).toBe("Look");
   });
 });

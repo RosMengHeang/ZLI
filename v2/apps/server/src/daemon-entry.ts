@@ -1,13 +1,15 @@
 import { timingSafeEqual } from "node:crypto";
 import { chmod, mkdir, writeFile } from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
-import { basename, delimiter, dirname, isAbsolute, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { basename, delimiter, dirname, isAbsolute } from "node:path";
 
 import { AccountId, TERMINAL_DAEMON_VERSION, TerminalId, WorktreeId } from "@zli-v2/contracts";
 import { API_KEY_ENV, CONFIG_DIR_ENV } from "./accounts/accountEnv.js";
+import { browserToolConfigFromEnv } from "./browser-tool/browserTool.js";
+import { ToolHostProcess } from "./browser-tool/toolHostProcess.js";
 
 import { DaemonLifecycle } from "./daemon/DaemonLifecycle.js";
+import { isMainModule } from "./remote/hostBundle.js";
 import { NodePtyFactory } from "./terminal/NodePtyFactory.js";
 import { TerminalService, type TerminalStreamMessage } from "./terminal/TerminalService.js";
 import { TerminalCwdError } from "./terminal/terminalCwd.js";
@@ -23,6 +25,7 @@ delete process.env.ZLI_DAEMON_ENDPOINT_PATH;
 const HELLO_TIMEOUT_MS = 5_000;
 const MAX_UNAUTHENTICATED_BYTES = 64 * 1024;
 const MAX_LINE_BYTES = 16 * 1024 * 1024;
+let terminalHost: ToolHostProcess | undefined;
 
 type Client = {
   socket: Socket;
@@ -39,10 +42,19 @@ function secureEqual(left: string, right: string): boolean {
 
 async function main(): Promise<void> {
   if (!token || !endpointPath) throw new Error("Terminal daemon environment is incomplete.");
+  const tools = browserToolConfigFromEnv();
+  delete process.env.ZLI_BROWSER_CONTROL_FILE;
+  if (tools?.toolHostScript && process.env.ZLI_TOOL_HOST !== "0") {
+    terminalHost = new ToolHostProcess(
+      { ...tools, toolHostScript: tools.toolHostScript },
+      `${endpointPath}.tools.json`,
+    );
+  }
   const terminals = new TerminalService(new NodePtyFactory());
   const lifecycle = new DaemonLifecycle({
     terminals,
     exit: () => {
+      terminalHost?.stop();
       server.close();
       // Gives the shutdown reply time to reach the app before the process ends.
       setTimeout(() => process.exit(0), 100);
@@ -156,6 +168,9 @@ async function handle(
   }
   try {
     switch (request.type) {
+      case "tools.endpoint":
+        send(client.socket, { type: "result", ...(await terminalHost?.endpoint()) });
+        return;
       case "shutdown":
         if (!lifecycle) {
           send(client.socket, { type: "error", message: "unsupported-request" });
@@ -262,6 +277,7 @@ const ENV_OVERRIDE_RULES: Record<string, (value: string, worktreeId: unknown) =>
   TERM: (value) => value.length <= 100,
   COLORTERM: (value) => value.length <= 100,
   ZLI_WORKTREE_ID: (value, worktreeId) => value === worktreeId,
+  ZLI_TOOL_HOST_BEARER: (value) => /^[\w-]{43}$/u.test(value),
   ZLI_BROWSER_CONTROL_FILE: (value) => value.length <= MAX_PATH_LENGTH && isAbsolute(value),
   OPENCODE_CONFIG_CONTENT: (value) => value.length <= 16_000 && isJsonObject(value),
   ZLI_METRO_PORT: isPortValue,
@@ -351,7 +367,7 @@ function send(socket: Socket, message: unknown): void {
   if (!socket.destroyed) socket.write(`${JSON.stringify(message)}\n`);
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
+if (isMainModule(import.meta.url)) {
   void main().catch((error) => {
     process.stderr.write(`${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`);
     process.exitCode = 1;

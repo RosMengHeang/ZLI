@@ -56,7 +56,7 @@ export type MobileControlHost = {
   settings(): Promise<MobileSettings>;
   status(): Promise<MobileSetupStatus>;
   /** Shows the Mobile panel with this device. */
-  reveal(event: { deviceId: string }): void;
+  reveal(event: { deviceId: string; worktreeId?: string }): void;
   readonly platform?: NodeJS.Platform;
   /** How long mobile_boot waits before answering that the device is still booting. Agent requests time out near three minutes. */
   readonly bootWaitMs?: number;
@@ -217,7 +217,7 @@ export function createMobileControlActions(host: MobileControlHost): BrowserCont
           ...(parsed.platform ? { platform: parsed.platform } : {}),
         });
         lease(device, owner);
-        host.reveal({ deviceId: device.deviceId });
+        host.reveal({ deviceId: device.deviceId, worktreeId: worktreeFor(parsed).worktreeId });
         const preferredPort = emulatorPortFor(worktreeFor(parsed).worktreeId, host.worktrees());
         const boot = manager().boot(device.deviceId, {
           ...(parsed.window !== undefined ? { window: parsed.window } : {}),
@@ -255,7 +255,7 @@ export function createMobileControlActions(host: MobileControlHost): BrowserCont
         const parsed = MobileControlLaunchInput.parse(input);
         const { device, driver } = await online(parsed);
         await driver.launch(device, parsed.appId, parsed.stop ? { stop: true } : {});
-        host.reveal({ deviceId: device.deviceId });
+        host.reveal({ deviceId: device.deviceId, worktreeId: worktreeFor(parsed).worktreeId });
         return { deviceId: device.deviceId, launched: parsed.appId };
       }
       case "mobileopenurl": {
@@ -264,7 +264,7 @@ export function createMobileControlActions(host: MobileControlHost): BrowserCont
         const metroPort = metroPortFor(worktreeFor(parsed).worktreeId, host.worktrees());
         const mapped8081To = await manager().mapMetro(device, parsed.url, metroPort);
         const result = await driver.openUrl(device, parsed.url);
-        host.reveal({ deviceId: device.deviceId });
+        host.reveal({ deviceId: device.deviceId, worktreeId: worktreeFor(parsed).worktreeId });
         return { deviceId: device.deviceId, opened: parsed.url, ...result, ...(mapped8081To ? { mapped8081To } : {}) };
       }
       case "mobilesnapshot": {

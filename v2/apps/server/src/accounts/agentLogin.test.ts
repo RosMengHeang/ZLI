@@ -176,6 +176,29 @@ describe("readAgentLogin", () => {
     await writeFile(join(home, ".local", "share", "devin", "credentials.toml"), "");
     expect(await readAgentLogin("devin", { home, env: {} })).toEqual({ status: "signed-in", method: "subscription" });
 
+    // Mistral Vibe: a key in the keyring leaves no file, so nothing on disk means ZLI cannot tell.
+    expect(await readAgentLogin("vibe", { home, env: {} })).toBeUndefined();
+    expect(await readAgentLogin("vibe", { home, env: { MISTRAL_API_KEY: "k" } })).toEqual({
+      status: "signed-in",
+      method: "api-key",
+    });
+    await mkdir(join(home, ".vibe"), { recursive: true });
+    await writeFile(join(home, ".vibe", ".env"), "# set by vibe --setup\nMISTRAL_API_KEY='abc'\n");
+    expect(await readAgentLogin("vibe", { home, env: {} })).toEqual({ status: "signed-in", method: "api-key" });
+    const vibeHome = join(home, "vibe-account");
+    await mkdir(vibeHome, { recursive: true });
+    // Current Vibe keeps the key in the keyring and only records how it signs in.
+    await writeFile(join(vibeHome, "auth_mechanism.json"), '{"version":1,"mechanism":"api_key","source":"explicit"}');
+    expect(await readAgentLogin("vibe", { home, env: { VIBE_HOME: vibeHome } })).toEqual({
+      status: "signed-in",
+      method: "api-key",
+    });
+    await writeFile(join(vibeHome, "auth_mechanism.json"), '{"version":1,"mechanism":"oidc","source":"explicit"}');
+    expect(await readAgentLogin("vibe", { home, env: { VIBE_HOME: vibeHome } })).toEqual({
+      status: "signed-in",
+      method: "subscription",
+    });
+
     // Encrypted storage moves Gemini's token to the keychain; the chosen sign-in stays in settings.json.
     await mkdir(join(home, ".gemini"), { recursive: true });
     expect(await readAgentLogin("gemini", { home, env: {} })).toBeUndefined();
@@ -184,6 +207,19 @@ describe("readAgentLogin", () => {
       JSON.stringify({ security: { auth: { selectedType: "oauth-personal" } } }),
     );
     expect(await readAgentLogin("gemini", { home, env: {} })).toEqual({ status: "signed-in" });
+  });
+
+  it("reads structured Cursor status without trusting a saved but unusable login", () => {
+    expect(parseCursorStatus('{"isAuthenticated":true,"email":"kim@example.com"}')).toEqual({
+      status: "signed-in",
+      method: "subscription",
+      email: "kim@example.com",
+    });
+    expect(parseCursorStatus('{"isAuthenticated":false}')).toEqual({ status: "signed-out" });
+    expect(
+      parseCursorStatus('{"isAuthenticated":true,"message":"Logged in (unable to fetch user details)"}'),
+    ).toBeUndefined();
+    expect(parseCursorStatus('{"message":"Logged in"')).toBeUndefined();
   });
 
   it("reads what cursor-agent status prints", () => {

@@ -57,6 +57,10 @@ export function createZliBrowserClient(options: ZliBrowserClientOptions = {}): Z
     }
     if (!alive(endpoint.pid)) throw new ZliBrowserUnavailableError(notRunning);
     const body: Record<string, unknown> = { ...withoutUndefined(input) };
+    delete body.callerProof;
+    if (env.ZLI_AGENT_PROOF && (action === "agentstart" || action === "agentsend" || action === "agentlist")) {
+      body.callerProof = env.ZLI_AGENT_PROOF;
+    }
     if (body.cwd === undefined) body.cwd = cwd();
     if (env.ZLI_WORKTREE_ID && body.defaultWorktreeId === undefined) body.defaultWorktreeId = env.ZLI_WORKTREE_ID;
     let response: { status: number; body: string };

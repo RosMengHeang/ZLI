@@ -11,8 +11,10 @@ import {
 import type { AccountResolver } from "../accounts/AccountStore.js";
 import { accountLoginArgs } from "../accounts/accountEnv.js";
 import {
+  agentZliMcpServerSpecs,
   type BrowserToolConfig,
   browserToolEnv,
+  codexMcpArgs,
   type McpServerSource,
   type McpServerSpec,
   type writeAgentMcpConfig,
@@ -252,14 +254,33 @@ export class TerminalReactor {
     if (!file) throw new AgentLaunchError(agentCliMissingMessage(agent.provider));
     if (login) return { file, args, env: {} };
     const modeEnv = agentModeEnv(agent);
-    const specs = this.mcpSpecs(worktreeId, this.options.mcpServers ? await this.addedMcpServers(worktreeId) : []);
-    const mcp = await this.mcpLaunch(specs, agent, worktreeId, worktreePath);
+    const provider = agent.provider;
+    const tools = this.options.browserTool;
+    const shared =
+      provider === "claude-code" || provider === "copilot" || provider === "opencode" || provider === "codex";
+    const builtins = !tools
+      ? []
+      : shared && tools.toolHost
+        ? await agentZliMcpServerSpecs(tools, worktreeId, worktreePath)
+        : zliMcpServerSpecs(tools, worktreeId);
+    const added = this.options.mcpServers ? await this.addedMcpServers(worktreeId) : [];
+    if (provider === "codex" && builtins[0]?.transport === "http") {
+      const bearer = builtins[0].headers.Authorization?.slice("Bearer ".length);
+      if (bearer) {
+        modeEnv.ZLI_TOOL_HOST_BEARER = bearer;
+        for (const spec of builtins) {
+          if (spec.transport !== "http") continue;
+          args.push(
+            ...codexMcpArgs({ ...spec, headers: {} }),
+            "-c",
+            `mcp_servers.${spec.name}.bearer_token_env_var='ZLI_TOOL_HOST_BEARER'`,
+          );
+        }
+        builtins.length = 0;
+      }
+    }
+    const mcp = await this.mcpLaunch([...builtins, ...added], agent, worktreeId, worktreePath);
     return { file, args: [...args, ...mcp.args], env: { ...modeEnv, ...mcp.env } };
-  }
-
-  private mcpSpecs(worktreeId: string, added: readonly McpServerSpec[]): McpServerSpec[] {
-    const browserTool = this.options.browserTool;
-    return [...(browserTool ? zliMcpServerSpecs(browserTool, worktreeId) : []), ...added];
   }
 
   private async addedMcpServers(worktreeId: string): Promise<readonly McpServerSpec[]> {

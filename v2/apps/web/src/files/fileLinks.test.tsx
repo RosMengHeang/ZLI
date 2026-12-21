@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { Markdown } from "../chat/Markdown.js";
+import { cleanupRuntimeRenders, renderWithRuntime } from "../review/testRuntime.js";
 import type { FileLinks } from "./FileIndex.js";
 import { findFileReferences, indexBasenames, parseFileReference } from "./filePaths.js";
 import { parseQuickOpenQuery } from "./QuickOpen.js";
@@ -12,9 +13,10 @@ import { parseQuickOpenQuery } from "./QuickOpen.js";
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 let root: Root | undefined;
-afterEach(() => {
+afterEach(async () => {
   act(() => root?.unmount());
   root = undefined;
+  await cleanupRuntimeRenders();
   document.body.replaceChildren();
 });
 
@@ -68,6 +70,49 @@ describe("Markdown file links", () => {
     expect(open).toHaveBeenCalledWith({ path: "src/app.ts", line: 12 });
     act(() => buttons[1]?.click());
     expect(open).toHaveBeenLastCalledWith({ path: "package.json" });
+  });
+
+  it("opens file:// markdown links at the target line", async () => {
+    const open = vi.fn();
+    const posixFiles = new Set(["src/Sidebar.tsx", "src/my file.ts"]);
+    const posixBasenames = indexBasenames(posixFiles);
+    const posixLinks: FileLinks = {
+      find: (text) => findFileReferences(text, "/home/user/my repo", posixFiles, posixBasenames),
+      resolve: (text) => parseFileReference(text, "/home/user/my repo", posixFiles, posixBasenames),
+      open,
+      touch: () => undefined,
+    };
+    await renderWithRuntime(
+      <Markdown
+        text={
+          "See [Sidebar.tsx:1911-1925](file:///home/user/my%20repo/src/Sidebar.tsx#L1911-L1925), " +
+          "[my file](file:///home/user/my%20repo/src/my%20file.ts#L42), and " +
+          "[outside](file:///etc/hosts)."
+        }
+        links={posixLinks}
+      />,
+    );
+    const buttons = [...document.querySelectorAll<HTMLButtonElement>("button.md-file-link.is-plain")];
+    expect(buttons.map((button) => button.textContent)).toEqual(["Sidebar.tsx:1911-1925", "my file"]);
+    expect(document.querySelector(".md-link.is-inert")?.textContent).toBe("outside");
+    act(() => buttons[0]?.click());
+    expect(open).toHaveBeenCalledWith({ path: "src/Sidebar.tsx", line: 1911 });
+    act(() => buttons[1]?.click());
+    expect(open).toHaveBeenLastCalledWith({ path: "src/my file.ts", line: 42 });
+  });
+
+  it("opens Windows file:///C:/ markdown links at the target line", async () => {
+    const open = vi.fn();
+    const container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => {
+      root?.render(<Markdown text="See [app.ts:12](file:///C:/repo/src/app.ts#L12-L20)." links={links(open)} />);
+    });
+    const button = container.querySelector<HTMLButtonElement>("button.md-file-link.is-plain");
+    expect(button?.textContent).toBe("app.ts:12");
+    act(() => button?.click());
+    expect(open).toHaveBeenCalledWith({ path: "src/app.ts", line: 12 });
   });
 
   it("leaves text alone without links", async () => {

@@ -257,8 +257,8 @@ function rowStatus(entries: readonly Activity[]): Activity["status"] {
 }
 
 /**
- * The round mark at the start of a step: a green check once done, a turning orange ring while it runs,
- * a red cross when it failed, and a hollow ring when it was refused.
+ * The round mark at the start of a step: a green check once done, a plain red dot while it runs,
+ * a red dot with a white cross when it failed, and a hollow ring when it was refused.
  */
 function StepMark({ status }: { status: Activity["status"] | "denied" }) {
   return (

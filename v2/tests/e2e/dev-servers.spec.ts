@@ -12,6 +12,7 @@ import {
   openCreateWorktree,
   startTerminal,
   waitForWorktreeReady,
+  worktreeFolderOf,
 } from "./desktop-fixtures.js";
 
 test("finds a dev server in terminal output and opens it in the browser panel", async () => {
@@ -31,7 +32,7 @@ test("finds a dev server in terminal output and opens it in the browser panel", 
 
     const port = await freePort();
     await writeFile(
-      join(`${repo}-worktrees`, "preview", "serve.mjs"),
+      join(await worktreeFolderOf(page, "preview"), "serve.mjs"),
       [
         "import { createServer } from 'node:http';",
         "createServer((_request, response) => {",

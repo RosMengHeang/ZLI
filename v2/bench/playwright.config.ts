@@ -9,7 +9,9 @@ export default defineConfig({
       ? "reliability.bench.ts"
       : process.env.ZLI_BENCH_LATENCY === "1"
         ? "latency.bench.ts"
-        : "ademark.bench.ts",
+        : process.env.ZLI_BENCH_LOCAL === "1"
+          ? "localChat.bench.ts"
+          : "ademark.bench.ts",
   globalSetup: "../tests/e2e/global-setup.ts",
   timeout: 60 * 60_000,
   expect: { timeout: 30_000 },

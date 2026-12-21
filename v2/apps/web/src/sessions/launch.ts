@@ -5,11 +5,13 @@ import {
   type RpcResponse,
   type RuntimeProjection,
   type WorktreeProjection,
+  worktreeFolderName,
   worktreeHasLiveThread,
 } from "@zli-v2/contracts";
 
 import { providerDisplayName } from "../agent/providers.js";
 import { makeCommandId } from "../runtime/commandId.js";
+import { isRemoteMachine, runtimeOnWindows } from "../runtime/machine.js";
 import { readAppSettings, type WorktreePrefs } from "../settings/appSettings.js";
 import type { SessionMode } from "./sessions.js";
 
@@ -30,6 +32,8 @@ export type ChatPlace =
       branch: string;
       /** The folder that has this branch checked out already, when Git says one does. */
       path?: string;
+      /** Start a new branch from this one, from origin's copy, instead of opening the branch itself. */
+      startNew?: true;
     };
 
 export type LaunchOptions = {
@@ -46,10 +50,13 @@ export type LaunchOptions = {
   joins?: string;
   /** The agent that started this one, which lists it under that agent. */
   startedBy?: string;
+  /** The chat this one starts from a copy of, as a side chat does. */
+  forkOf?: string;
 };
 
 export function shellForPlatform(): string {
-  return typeof navigator !== "undefined" && navigator.userAgent.includes("Windows") ? "powershell.exe" : "/bin/bash";
+  // The shell of the machine the runtime runs on: a remote host is Linux even from a Windows desktop.
+  return runtimeOnWindows() ? "powershell.exe" : "/bin/bash";
 }
 
 export function safeBranchName(branch: string): string {
@@ -64,6 +71,16 @@ export function samePath(left: string, right: string): boolean {
   return normalize(left) === normalize(right);
 }
 
+/** Whether a worktree is the project's shared main checkout rather than an isolated worktree. */
+export function isCheckoutWorktree(
+  worktree: Pick<WorktreeProjection, "kind" | "path">,
+  project?: Pick<ProjectProjection, "path">,
+): boolean {
+  if (worktree.kind === "checkout") return true;
+  if (worktree.kind === "worktree") return false;
+  return project !== undefined && samePath(worktree.path, project.path);
+}
+
 /** The project's own working copy, if it is already in the workspace. */
 export function checkoutWorktree(
   projection: Pick<RuntimeProjection, "worktrees">,
@@ -73,7 +90,7 @@ export function checkoutWorktree(
     (worktree) =>
       worktree.projectId === project.projectId &&
       worktree.status !== "cancelled" &&
-      (worktree.kind === "checkout" || samePath(worktree.path, project.path)),
+      isCheckoutWorktree(worktree, project),
   );
 }
 
@@ -99,12 +116,15 @@ export async function createWorktree(
   baseRef: string,
   /** Check out a branch that already exists instead of making a new one from baseRef. */
   existing = false,
+  /** `fromRemote` starts from origin's copy of baseRef even when the worktree setting is off. */
+  options: { fromRemote?: boolean } = {},
 ): Promise<{ worktreeId: string } | { error: string }> {
   const safeBranch = safeBranchName(branch);
   if (!safeBranch) return { error: "Choose a branch name before creating a worktree." };
   const worktreeId = makeCommandId();
   const prefs = readAppSettings().worktrees;
-  const workspaceRoot = worktreeFolder(project, prefs);
+  // The worktree folder setting is a path on this computer; on a host, worktrees sit next to the project.
+  const workspaceRoot = worktreeFolder(project, isRemoteMachine() ? {} : prefs);
   const response = await dispatch({
     protocolVersion: 1,
     commandId: makeCommandId(),
@@ -112,11 +132,11 @@ export async function createWorktree(
       type: "worktree.create",
       worktreeId,
       projectId: project.projectId,
-      path: `${workspaceRoot}/${safeBranch.replace(/[\\/]/gu, "-")}`,
+      path: `${workspaceRoot}/${worktreeFolderName(safeBranch, worktreeId)}`,
       workspaceRoot,
       branch: safeBranch,
       ...(existing ? { checkoutExistingBranch: true } : baseRef.trim() ? { baseRef: baseRef.trim() } : {}),
-      ...(!existing && prefs.fromRemote ? { fromRemote: true } : {}),
+      ...(!existing && (prefs.fromRemote || options.fromRemote) ? { fromRemote: true } : {}),
     },
   });
   if (response?.accepted === false) return { error: response.error.message };
@@ -213,6 +233,7 @@ export async function startSessionAgent(
           ...(input.continues ? { continues: input.continues } : {}),
           ...(input.joins ? { joins: input.joins } : {}),
           ...(input.startedBy ? { startedBy: input.startedBy } : {}),
+          ...(input.forkOf ? { forkOf: input.forkOf } : {}),
           // The person picked this placement, so a second agent in the same checkout is intended.
           ...(worktreeHasLiveThread(projection.threads, input.worktreeId) ? { shareWorktree: true } : {}),
         }
@@ -227,6 +248,8 @@ export async function startSessionAgent(
           rows: 32,
           sessionId: input.sessionId,
           ...(input.name ? { name: input.name } : {}),
+          // A sub-agent run as a terminal keeps its parent link, the way a chat one does.
+          ...(input.startedBy ? { startedBy: input.startedBy } : {}),
           agent: {
             provider: input.provider,
             permissionMode: input.permissionMode,

@@ -5,6 +5,7 @@ import { useRuntime } from "../runtime/RuntimeProvider.js";
 import { Button } from "../ui/Button.js";
 import { Icon } from "../ui/Icon.js";
 import { applyServer, scanMcpImports, serverSummary } from "./mcpServers.js";
+import { SettingsSkeleton } from "./SettingsLayout.js";
 
 type Scan = { status: "loading" } | { status: "error"; message: string } | { status: "ready"; result: McpImportResult };
 
@@ -93,12 +94,7 @@ export function McpImportPanel({
   return (
     <section className="mcp-editor mcp-import" aria-label="Import from other apps">
       <h3 className="mcp-import-title">Import from other apps</h3>
-      {scan.status === "loading" ? (
-        <p className="loading-line">
-          <span className="spinner" aria-hidden="true" />
-          Looking for servers
-        </p>
-      ) : null}
+      {scan.status === "loading" ? <SettingsSkeleton label="Looking for servers" variant="lines" count={3} /> : null}
       {scan.status === "error" ? (
         <p className="inline-error" role="alert">
           <Icon name="alert" size={13} />

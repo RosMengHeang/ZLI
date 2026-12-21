@@ -220,6 +220,14 @@ describe("AcpClient handshake", () => {
     expect(capable.received[1]?.params).toEqual({ cwd: "/work/tree", mcpServers: [stdio, http] });
   });
 
+  it.each([true, false])("selects the MCP transport after initialize (HTTP: %s)", async (http) => {
+    const agent = new FakeAgent({ protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http } } });
+    const local = { name: "zli", command: "zli", args: ["mcp"], env: [] };
+    const shared = { name: "zli", type: "http" as const, url: "http://127.0.0.1:1234/mcp", headers: [] };
+    await harness(agent, { mcpServers: async (supported) => [supported ? shared : local] });
+    expect(agent.received[1]?.params).toEqual({ cwd: "/work/tree", mcpServers: [http ? shared : local] });
+  });
+
   it("turns an auth failure on session/new into a sign-in hint and stops the agent", async () => {
     const agent = new FakeAgent();
     agent.handlers.set("session/new", () => new RpcFailure(-32000, "Authentication required"));
@@ -435,6 +443,23 @@ describe("AcpClient handshake", () => {
   });
 });
 
+describe("AcpClient fork", () => {
+  it("forks an earlier session through session/fork when the agent offers it", async () => {
+    const agent = new FakeAgent({ protocolVersion: 1, agentCapabilities: { sessionCapabilities: { fork: {} } } });
+    agent.handlers.set("session/fork", () => ({ sessionId: "forked-1" }));
+    const { client, events } = await harness(agent, { forkSessionId: "main-1" });
+    expect(agent.received.map((message) => message.method)).toEqual(["initialize", "session/fork"]);
+    expect(agent.received[1]?.params).toEqual({ sessionId: "main-1", cwd: "/work/tree", mcpServers: [] });
+    expect(client.agentSessionId).toBe("forked-1");
+    expect(events).toEqual([]);
+  });
+
+  it("refuses to start when the agent cannot fork, so the caller can hand the conversation over as text", async () => {
+    const agent = new FakeAgent({ protocolVersion: 1, agentCapabilities: { loadSession: true } });
+    await expect(harness(agent, { forkSessionId: "main-1" })).rejects.toMatchObject({ code: "unsupported" });
+  });
+});
+
 describe("AcpClient resume", () => {
   const resumable = () => new FakeAgent({ protocolVersion: 1, agentCapabilities: { loadSession: true } });
 
@@ -514,6 +539,54 @@ describe("AcpClient resume", () => {
 });
 
 describe("AcpClient turns", () => {
+  it("keeps Copilot and Devin children on the launching turn after a tool acknowledgement", async () => {
+    const { client, agent, events } = await harness();
+    const turn = await client.sendTurn({ text: "Delegate" });
+    const copilot = (type: string) =>
+      agent.send({
+        jsonrpc: "2.0",
+        method: "_github.com/copilot/sessionEvent",
+        params: { sessionId: "s1", type, agentId: "worker", data: { toolCallId: "a" } },
+      });
+    agent.update({
+      sessionUpdate: "tool_call",
+      toolCallId: "a",
+      title: "Review",
+      status: "pending",
+      rawInput: { mode: "background", agent_type: "explore" },
+    });
+    copilot("subagent.started");
+    agent.update({ sessionUpdate: "tool_call_update", toolCallId: "a", status: "completed" });
+    agent.update({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "b",
+      _meta: { "cognition.ai/subagent_started": { agentId: "b", title: "Build" } },
+    });
+    agent.finishPrompt();
+    await tick();
+    agent.update({
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "Report" },
+      _meta: { "github.com/copilot": { agentId: "worker" } },
+    });
+    copilot("subagent.completed");
+    await client.sendTurn({ text: "Next" });
+    agent.update({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "b",
+      status: "completed",
+      _meta: { "cognition.ai/subagent_completed": { agentId: "b", success: false, summary: "Build failed" } },
+    });
+    agent.update({ sessionUpdate: "tool_call_update", toolCallId: "a", status: "completed" });
+    expect(events.filter((e) => e.type === "tool.updated").slice(1)).toMatchObject([
+      { tool: { name: "Agent", callId: "a", status: "running" } },
+      { tool: { name: "Agent", callId: "b", status: "running" } },
+      { providerTurnId: turn.providerTurnId, tool: { callId: "a", status: "completed", output: "Report" } },
+      { providerTurnId: turn.providerTurnId, tool: { callId: "b", status: "failed", output: "Build failed" } },
+    ]);
+    await client.close();
+  });
+
   it("streams text and tool calls, then completes on end_turn", async () => {
     const { client, agent, events } = await harness();
     const turn = await client.sendTurn({ text: "Create hello.txt" });

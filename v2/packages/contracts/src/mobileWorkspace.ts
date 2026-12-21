@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 
 /** Metro's own port. The project's own checkout keeps it; worktrees get one from METRO_BAND. */
 export const METRO_DEFAULT_PORT = 8081;

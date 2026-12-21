@@ -1,5 +1,6 @@
 import { type AgentAlert, agentAlerts, isUrgentAlert } from "@zli-v2/client-runtime";
 import type { RuntimeProjection } from "@zli-v2/contracts";
+import { type NotificationContent, notificationPreview } from "@zli-v2/remote-protocol";
 
 import type { DevicePush, MobileAccessStore } from "./MobileAccessStore.js";
 
@@ -19,9 +20,9 @@ export type PushFetch = (
 export type ExpoPushMessage = {
   to: string;
   title: string;
-  subtitle: string;
+  subtitle?: string;
   body: string;
-  data: { threadId: string };
+  data?: { threadId: string };
   channelId: string;
   priority: "high";
   sound?: "default";
@@ -39,13 +40,16 @@ export interface PhonePushOptions {
 }
 
 /** The phone's own local alert as an Expo push message, so both look the same. */
-export function pushMessage(alert: AgentAlert, token: string): ExpoPushMessage {
+export function pushMessage(
+  alert: AgentAlert,
+  token: string,
+  content?: NotificationContent,
+): ExpoPushMessage | undefined {
+  const preview = notificationPreview(alert, content);
+  if (!preview) return undefined;
   return {
     to: token,
-    title: alert.title,
-    subtitle: alert.state,
-    body: alert.body,
-    data: { threadId: alert.threadId },
+    ...preview,
     channelId: ANDROID_CHANNEL,
     priority: "high",
     ...(isUrgentAlert(alert) ? { sound: "default" as const } : {}),
@@ -78,7 +82,10 @@ export class PhonePush {
     const outgoing: Outgoing[] = store.devices().flatMap((device) => {
       const push = device.push;
       if (!push || attentive.has(device.deviceId)) return [];
-      return alerts.map((alert) => ({ deviceId: device.deviceId, push, message: pushMessage(alert, push.token) }));
+      return alerts.flatMap((alert) => {
+        const message = pushMessage(alert, push.token, push.content);
+        return message ? [{ deviceId: device.deviceId, push, message }] : [];
+      });
     });
     if (outgoing.length === 0) return;
     // One batch at a time keeps alerts in the order they happened.
@@ -92,7 +99,14 @@ export class PhonePush {
 
   async #send(outgoing: Outgoing[]): Promise<void> {
     for (let start = 0; start < outgoing.length; start += BATCH_SIZE) {
-      await this.#sendBatch(outgoing.slice(start, start + BATCH_SIZE));
+      const { store } = this.#options;
+      if (!store.enabled) return;
+      // Consent may have changed while a preceding batch was in flight.
+      const batch = outgoing.slice(start, start + BATCH_SIZE).filter(({ deviceId, push }) => {
+        const current = store.device(deviceId)?.push;
+        return current?.token === push.token && current.content === push.content;
+      });
+      if (batch.length) await this.#sendBatch(batch);
     }
   }
 

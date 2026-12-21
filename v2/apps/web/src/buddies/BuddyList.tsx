@@ -9,10 +9,9 @@ import {
   teamsOf,
 } from "@zli-v2/contracts";
 import { type MouseEvent, useState } from "react";
-
 import { ConfirmDialog } from "../review/ConfirmDialog.js";
-
 import { relativeTime } from "../sessions/sessions.js";
+
 import { BuddyAvatar } from "../teammates/BuddyAvatar.js";
 import { lookOf } from "../teammates/pixelBuddies.js";
 import { IconButton } from "../ui/Button.js";
@@ -108,6 +107,8 @@ export function BuddyList({
   const shown = needle
     ? team.filter((buddy) => `${buddy.name} ${buddy.title ?? ""}`.toLowerCase().includes(needle))
     : team;
+  const primary = !needle ? shown.find((buddy) => buddy.role === "primary") : undefined;
+  const mates = primary ? shown.filter((buddy) => buddy.buddyId !== primary.buddyId) : shown;
   const groups = groupsOf(projection);
   // Teams started before groups, or outside one, stay reachable while they run and for a while after.
   const loose = teamsOf(projection).filter((entry) => !entry.groupId);
@@ -159,6 +160,121 @@ export function BuddyList({
         </label>
       ) : null}
       <div className="buddy-list-scroll">
+        {primary
+          ? (() => {
+              const status = buddyStatus(primary, projection);
+              const mood = statusMood(status);
+              const active = selectedId === primary.buddyId;
+              const asks = waiting.filter((task) => task.buddyId === primary.buddyId);
+              const ask = asks.find((task) => task.status === "needs_you");
+              return (
+                <div className="buddy-primary-wrap">
+                  <button
+                    type="button"
+                    className={`buddy-list-row buddy-primary-card buddies-row-main is-${mood}${active ? " is-active" : ""}`}
+                    style={buddyStyle(primary)}
+                    aria-current={active ? "page" : undefined}
+                    title={ask ? askLine(ask) : primary.name}
+                    onClick={() => onSelect(primary.buddyId)}
+                    onContextMenu={(event) => openMenu(event, primary)}
+                  >
+                    {status.tone ? (
+                      <span className={`buddy-tile-dot ${status.tone}`} title={status.label} aria-hidden="true" />
+                    ) : null}
+                    <span className="buddy-primary-avatar">
+                      <BuddyAvatar
+                        buddy={primary.color}
+                        look={lookOf(primary)}
+                        image={primary.image}
+                        size={56}
+                        mood={mood}
+                        name={primary.name}
+                      />
+                      <span className="buddy-primary-star" aria-hidden="true">
+                        <Icon name="sparkle" size={10} />
+                      </span>
+                    </span>
+                    <span className="buddy-primary-name buddies-row-name">
+                      <span className="buddy-list-person">{primary.name}</span>
+                    </span>
+                    {primary.lastLine?.text ? <span className="sr-only">{primary.lastLine.text}</span> : null}
+                    {status.tone === "is-warn" ? (
+                      <span className="sr-only">Needs you{asks.length > 1 ? ` · ${asks.length}` : ""}</span>
+                    ) : null}
+                  </button>
+                </div>
+              );
+            })()
+          : null}
+
+        <section className="buddy-list-section" aria-label="Everyone">
+          <h3 className="buddy-list-heading buddy-label">
+            Buddies {mates.length > 0 ? <span>· {mates.length}</span> : null}
+          </h3>
+          {mates.length > 0 ? (
+            <ul className="buddy-list-items">
+              {mates.map((buddy) => {
+                const status = buddyStatus(buddy, projection);
+                const mood = statusMood(status);
+                const role = buddy.title && buddy.title !== buddy.name ? buddy.title : undefined;
+                const active = selectedId === buddy.buddyId;
+                const asks = waiting.filter((task) => task.buddyId === buddy.buddyId);
+                const ask = asks.find((task) => task.status === "needs_you");
+                const line = buddy.lastLine?.text ?? "Ready for a job";
+                const at = buddy.lastLine?.at;
+                return (
+                  <li
+                    key={buddy.buddyId}
+                    className={`buddies-row${dragged === buddy.buddyId ? " is-dragging" : ""}`}
+                    draggable={buddy.role !== "primary" && !needle}
+                    onDragStart={() => setDragged(buddy.buddyId)}
+                    onDragEnd={() => setDragged(undefined)}
+                    onDragOver={(event) => {
+                      if (dragged && buddy.role !== "primary") event.preventDefault();
+                    }}
+                    onDrop={() => drop(buddy.buddyId)}
+                  >
+                    <button
+                      type="button"
+                      className={`buddy-list-row buddies-row-main is-${mood}${active ? " is-active" : ""}`}
+                      style={buddyStyle(buddy)}
+                      aria-current={active ? "page" : undefined}
+                      onClick={() => onSelect(buddy.buddyId)}
+                      onContextMenu={(event) => openMenu(event, buddy)}
+                    >
+                      <span className="buddy-list-tile">
+                        <BuddyAvatar
+                          buddy={buddy.color}
+                          look={lookOf(buddy)}
+                          image={buddy.image}
+                          size={34}
+                          mood={mood}
+                          name={buddy.name}
+                        />
+                      </span>
+                      <span className="buddy-list-text">
+                        <span className="buddy-list-name buddies-row-name">
+                          <span className="buddy-list-person">{buddy.name}</span>
+                          {role ? <span className="buddy-list-role">{role}</span> : null}
+                          {status.tone === "is-warn" ? (
+                            <span className="buddy-needs">Needs you{asks.length > 1 ? ` · ${asks.length}` : ""}</span>
+                          ) : null}
+                        </span>
+                        <span className="buddy-list-line">
+                          <span className="buddy-list-line-text">{line}</span>
+                          {at ? <span className="buddy-list-time">{relativeTime(at)}</span> : null}
+                        </span>
+                        {ask ? <span className="buddy-list-line is-ask">{askLine(ask)}</span> : null}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : null}
+          {shown.length === 0 ? <p className="buddy-list-empty">No buddy by that name.</p> : null}
+        </section>
+
         {!needle ? (
           <section className="buddy-list-section" aria-label="Groups">
             <h3 className="buddy-list-heading buddy-label">
@@ -174,105 +290,27 @@ export function BuddyList({
                   <li key={group.groupId}>
                     <button
                       type="button"
-                      className={`buddy-list-row is-group${active ? " is-active" : ""}`}
+                      className={`buddy-list-row buddy-group-row is-group${active ? " is-active" : ""}`}
                       aria-current={active ? "page" : undefined}
+                      title={memberLine(members)}
                       onClick={() => onSelect(page)}
                     >
-                      <span className="buddy-list-tile is-group">
-                        <GroupFaces members={members} projection={projection} size={18} />
-                      </span>
-                      <span className="buddy-list-text">
-                        <span className="buddy-list-name">
-                          <span className="buddy-list-group-name">{group.name}</span>
-                          {status.tone === "is-warn" ? <span className="buddy-needs">Needs you</span> : null}
-                        </span>
-                        <span className="buddy-list-line">
-                          <span className="buddy-list-line-text">{memberLine(members)}</span>
-                        </span>
-                      </span>
+                      <GroupFaces members={members} projection={projection} size={20} />
+                      <span className="buddy-list-group-name">{group.name}</span>
+                      {status.tone === "is-warn" ? (
+                        <span className="buddy-tile-dot is-inline is-warn" title="Needs you" />
+                      ) : null}
                     </button>
                   </li>
                 );
               })}
             </ul>
-            <button type="button" className="buddy-list-row is-team is-new" onClick={() => setGrouping(true)}>
-              <span className="buddy-list-board" aria-hidden="true">
-                <Icon name="plus" size={16} />
-              </span>
-              <span className="buddy-list-text">
-                <span className="buddy-list-name">New group</span>
-              </span>
+            <button type="button" className="buddy-group-row is-new" onClick={() => setGrouping(true)}>
+              <Icon name="plus" size={13} />
+              <span>New group</span>
             </button>
           </section>
         ) : null}
-
-        <section className="buddy-list-section" aria-label="Everyone">
-          <h3 className="buddy-list-heading buddy-label">
-            Buddies <span>· {team.length}</span>
-          </h3>
-          <ul className="buddy-list-items">
-            {shown.map((buddy) => {
-              const status = buddyStatus(buddy, projection);
-              const mood = statusMood(status);
-              const role = buddy.role === "primary" ? "Primary" : buddy.title;
-              const roleShown = role && role !== buddy.name ? role : undefined;
-              const active = selectedId === buddy.buddyId;
-              // What it is asking shows under its last line, so the row keeps both.
-              const asks = waiting.filter((task) => task.buddyId === buddy.buddyId);
-              const ask = asks.find((task) => task.status === "needs_you");
-              const line = buddy.lastLine?.text ?? "Ready for a job";
-              const at = buddy.lastLine?.at;
-              return (
-                <li
-                  key={buddy.buddyId}
-                  className={`buddies-row${dragged === buddy.buddyId ? " is-dragging" : ""}`}
-                  draggable={buddy.role !== "primary" && !needle}
-                  onDragStart={() => setDragged(buddy.buddyId)}
-                  onDragEnd={() => setDragged(undefined)}
-                  onDragOver={(event) => {
-                    if (dragged && buddy.role !== "primary") event.preventDefault();
-                  }}
-                  onDrop={() => drop(buddy.buddyId)}
-                >
-                  <button
-                    type="button"
-                    className={`buddy-list-row buddies-row-main is-${mood}${active ? " is-active" : ""}`}
-                    style={buddyStyle(buddy)}
-                    aria-current={active ? "page" : undefined}
-                    onClick={() => onSelect(buddy.buddyId)}
-                    onContextMenu={(event) => openMenu(event, buddy)}
-                  >
-                    <span className="buddy-list-tile">
-                      <BuddyAvatar
-                        buddy={buddy.color}
-                        look={lookOf(buddy)}
-                        image={buddy.image}
-                        size={26}
-                        mood={mood}
-                        name={buddy.name}
-                      />
-                    </span>
-                    <span className="buddy-list-text">
-                      <span className="buddy-list-name buddies-row-name">
-                        <span className="buddy-list-person">{buddy.name}</span>
-                        {roleShown ? <span className="buddy-list-role">{roleShown}</span> : null}
-                        {status.tone === "is-warn" ? (
-                          <span className="buddy-needs">Needs you{asks.length > 1 ? ` · ${asks.length}` : ""}</span>
-                        ) : null}
-                      </span>
-                      <span className="buddy-list-line">
-                        <span className="buddy-list-line-text">{line}</span>
-                        {at ? <span className="buddy-list-time">{relativeTime(at)}</span> : null}
-                      </span>
-                      {ask ? <span className="buddy-list-line is-ask">{askLine(ask)}</span> : null}
-                    </span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-          {shown.length === 0 ? <p className="buddy-list-empty">No buddy by that name.</p> : null}
-        </section>
 
         {!needle && teams.length > 0 ? (
           <section className="buddy-list-section" aria-label="Other work">

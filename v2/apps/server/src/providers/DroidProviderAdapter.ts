@@ -17,7 +17,7 @@ type DroidSessionClient = Pick<DroidClient, "sendTurn" | "interruptTurn" | "tran
 type ClientStart = Pick<
   ProviderSessionStart,
   "cwd" | "permissionMode" | "model" | "worktreeId" | "account" | "resumeSessionId" | "trustedProjectPath"
->;
+> & { callerThreadId?: string };
 
 export class DroidProviderAdapter implements ProviderAdapter {
   readonly provider = "droid" as const;
@@ -43,7 +43,7 @@ export class DroidProviderAdapter implements ProviderAdapter {
       cwd: input.cwd,
       ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
       ...(input.model ? { model: input.model } : {}),
-      ...(input.worktreeId ? { worktreeId: input.worktreeId } : {}),
+      ...(input.worktreeId ? { worktreeId: input.worktreeId, callerThreadId: input.threadId } : {}),
       ...(input.account ? { account: input.account } : {}),
       ...(input.resumeSessionId ? { resumeSessionId: input.resumeSessionId } : {}),
       ...(input.trustedProjectPath ? { trustedProjectPath: input.trustedProjectPath } : {}),
@@ -163,9 +163,14 @@ export class DroidProviderAdapter implements ProviderAdapter {
       case "turn.completed":
         this.emit({ type: "turn.completed", threadId, turnId: event.providerTurnId, status: event.status });
         return;
-      case "turn.failed":
-        this.emit({ type: "provider.error", threadId, message: event.message });
+      case "turn.failed": {
+        const limited =
+          /\b(?:(?:usage|plan|monthly|weekly|daily|token|credit) limit (?:has been )?(?:exceeded|reached)|(?:hit|reached|exceeded) (?:your |the )?(?:usage|plan|monthly|weekly|daily|token|credit) limit|out of (?:credits|tokens)|insufficient credits|quota exceeded)\b/iu.test(
+            event.message,
+          );
+        this.emit({ type: "provider.error", threadId, message: event.message, ...(limited ? { usageLimit: {} } : {}) });
         return;
+      }
       case "usage.updated":
         this.emit({ type: "usage", threadId, turnId: event.providerTurnId, usage: event.usage });
         return;

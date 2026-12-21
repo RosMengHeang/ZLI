@@ -1,0 +1,273 @@
+import { randomUUID } from "node:crypto";
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
+import { clearTimeout, setTimeout } from "node:timers";
+import type { AgentOptions, Run, SDKAgent } from "@cursor/sdk";
+import type { CursorProviderEvent, CursorTranscriptTurn } from "./client.js";
+import type { CursorPermissionMode } from "./protocol.js";
+
+export const SDK_SESSION_PREFIX = "grok-build:";
+const AUTO_MODEL = "auto";
+
+async function store(dir: string) {
+  const { FileCredentialStore } = await import("@cursor/sdk");
+  return new FileCredentialStore(join(dir, "grok-build.json"));
+}
+
+export async function grokBuildSignIn(dir: string, signal: AbortSignal, show: (url: string) => void) {
+  const { Cursor } = await import("@cursor/sdk");
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const credentials = await store(dir);
+  signal.throwIfAborted();
+  await Cursor.auth.login({
+    apiKeyName: "ZLI",
+    signal,
+    openBrowser: false,
+    onLoginUrl: show,
+    store: credentials,
+  });
+}
+
+export async function grokBuildSignOut(dir: string) {
+  const { Cursor } = await import("@cursor/sdk");
+  await Cursor.auth.logout({ store: await store(dir) });
+}
+
+export async function grokBuildAccount(dir: string, key?: string) {
+  if (key?.trim()) return { apiKey: key.trim(), method: "api-key" as const };
+  const credentials = await (await store(dir)).load();
+  if (!credentials || (credentials.apiKeyExpiresAtMs !== undefined && credentials.apiKeyExpiresAtMs <= Date.now())) {
+    return undefined;
+  }
+  return { apiKey: credentials.apiKey, method: "subscription" as const, email: credentials.email };
+}
+
+export async function grokBuildCatalog(dir: string, key?: string) {
+  const account = await grokBuildAccount(dir, key);
+  if (!account) return { login: { status: "signed-out" as const } };
+  const { Cursor, AuthenticationError } = await import("@cursor/sdk");
+  const login = {
+    status: "signed-in" as const,
+    method: account.method,
+    ...(account.email ? { email: account.email } : {}),
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const models = await Promise.race([
+      Cursor.models.list({ apiKey: account.apiKey }),
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), 6000);
+      }),
+    ]);
+    return {
+      login,
+      models: models?.map(({ id, displayName }) => ({
+        id,
+        label: displayName || id,
+        // Auto is what a chat runs when no model is picked, so the picker shows it once, as the default.
+        ...(id === AUTO_MODEL ? { isDefault: true } : {}),
+      })),
+    };
+  } catch (error) {
+    if (error instanceof AuthenticationError) return { login: { status: "signed-out" as const } };
+    return { login };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * The SDK refuses a local agent without a model, so a chat that names none runs on Auto, or on the first model
+ * offered when the list has no Auto. A list that fails, hangs or comes back empty still gets Auto, so a turn
+ * never waits on it for long.
+ */
+async function defaultModel(apiKey: string) {
+  const { Cursor } = await import("@cursor/sdk");
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const models = await Promise.race([
+      Cursor.models.list({ apiKey }),
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), 6000);
+      }),
+    ]);
+    const auto = models?.find(({ id, aliases }) => id === AUTO_MODEL || aliases?.includes(AUTO_MODEL));
+    return (auto ?? models?.[0])?.id ?? AUTO_MODEL;
+  } catch {
+    return AUTO_MODEL;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+type Options = {
+  cwd: string;
+  dir: string;
+  apiKey?: string | undefined;
+  model?: string;
+  permissionMode?: CursorPermissionMode;
+  resumeSessionId?: string;
+  mcpServers: NonNullable<AgentOptions["mcpServers"]>;
+};
+
+type AgentHandle = Pick<SDKAgent, "agentId" | "send" | "close">;
+type Connect = (options: AgentOptions, id?: string) => Promise<AgentHandle>;
+
+async function connect(options: AgentOptions, id?: string) {
+  const { Agent } = await import("@cursor/sdk");
+  return id ? Agent.resume(id, options) : Agent.create(options);
+}
+
+export class GrokBuildClient {
+  private readonly listeners = new Set<(event: CursorProviderEvent) => void>();
+  private readonly turns: CursorTranscriptTurn[] = [];
+  private agent: AgentHandle | undefined;
+  private sessionId: string | undefined;
+  private permission: CursorPermissionMode;
+  /** The model a turn that names none runs on, looked up once per chat. */
+  private fallbackModel: string | undefined;
+  private active: { id: string; run?: Run; cancelled: boolean } | undefined;
+  private closed = false;
+
+  constructor(
+    private readonly options: Options,
+    private readonly open: Connect = connect,
+  ) {
+    this.permission = options.permissionMode ?? "supervised";
+    this.sessionId = options.resumeSessionId?.slice(SDK_SESSION_PREFIX.length);
+  }
+
+  subscribe(listener: (event: CursorProviderEvent) => void) {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  transcript() {
+    return this.turns;
+  }
+
+  private emit(event: CursorProviderEvent) {
+    for (const listener of this.listeners) listener(event);
+  }
+
+  async sendTurn(input: { text: string; model?: string; permissionMode?: CursorPermissionMode }) {
+    if (this.closed || this.active) throw new Error("This Grok Build chat is closed or busy.");
+    if (input.permissionMode && input.permissionMode !== this.permission) {
+      this.agent?.close();
+      this.agent = undefined;
+      this.permission = input.permissionMode;
+    }
+    const turn = { id: randomUUID(), cancelled: false };
+    this.active = turn;
+    this.emit({ type: "turn.started", providerTurnId: turn.id });
+    void this.execute(turn, input.text, input.model?.trim() || undefined);
+    return { providerTurnId: turn.id };
+  }
+
+  private async execute(turn: { id: string; run?: Run; cancelled: boolean }, prompt: string, model?: string) {
+    const providerTurnId = turn.id;
+    let text = "";
+    let status = "completed";
+    let failure: string | undefined;
+    try {
+      const account = !this.agent || !model ? await grokBuildAccount(this.options.dir, this.options.apiKey) : undefined;
+      if (account) model ||= this.fallbackModel ??= await defaultModel(account.apiKey);
+      if (turn.cancelled) return;
+      if (!this.agent) {
+        if (!account || !model) throw new Error("Not signed in to Grok Build. Sign in under Settings > Providers.");
+        const readOnly = this.permission === "read-only";
+        const agent = await this.open(
+          {
+            apiKey: account.apiKey,
+            local: {
+              cwd: this.options.cwd,
+              autoReview: this.permission === "supervised",
+              sandboxOptions: { enabled: this.permission !== "full-access" && process.platform !== "win32" },
+              ...(this.permission !== "full-access"
+                ? {
+                    onToolApproval: async () => ({ kind: "rejected" as const, reason: "This action needs approval." }),
+                  }
+                : {}),
+            },
+            ...(readOnly
+              ? { tools: ["read", "grep", "glob", "ls", "readLints"] }
+              : { mcpServers: this.options.mcpServers }),
+            model: { id: model },
+          },
+          this.sessionId,
+        );
+        if (turn.cancelled) {
+          agent.close();
+          return;
+        }
+        this.agent = agent;
+        this.sessionId = agent.agentId;
+        this.emit({ type: "session.identified", sessionId: SDK_SESSION_PREFIX + agent.agentId });
+      }
+      if (!model) throw new Error("Not signed in to Grok Build. Sign in under Settings > Providers.");
+      const run = await this.agent.send(prompt, { model: { id: model } });
+      turn.run = run;
+      if (turn.cancelled) {
+        await run.cancel();
+        return;
+      }
+      for await (const event of run.stream()) {
+        if (turn.cancelled) break;
+        if (event.type === "assistant") {
+          for (const block of event.message.content) {
+            if (block.type !== "text") continue;
+            text += block.text;
+            this.emit({ type: "assistant.delta", providerTurnId, text: block.text });
+          }
+        } else if (event.type === "tool_call") {
+          this.emit({
+            type: "tool.updated",
+            providerTurnId,
+            tool: {
+              callId: event.call_id,
+              name: event.name,
+              status: event.status === "error" ? "failed" : event.status,
+              ...(event.args && typeof event.args === "object" ? { input: { ...event.args } } : {}),
+            },
+          });
+        }
+      }
+      const result = await run.wait();
+      if (result.status === "error")
+        throw new Error(result.error?.message || "Grok Build could not complete the turn.");
+      if (result.status === "cancelled") status = "interrupted";
+      if (!text && result.result && !turn.cancelled) {
+        text = result.result;
+        this.emit({ type: "assistant.delta", providerTurnId, text });
+      }
+    } catch (error) {
+      failure = error instanceof Error ? error.message : "Grok Build could not start the turn.";
+    } finally {
+      this.active = undefined;
+      if (!this.closed) {
+        if (turn.cancelled) status = "interrupted";
+        else if (failure) status = "error";
+        this.turns.push({ providerTurnId, text, status });
+        if (failure && !turn.cancelled) this.emit({ type: "turn.failed", providerTurnId, message: failure });
+        else this.emit({ type: "turn.completed", providerTurnId, status });
+      }
+    }
+  }
+
+  async interruptTurn(id?: string) {
+    const turn = this.active;
+    if (!turn || (id && turn.id !== id) || turn.cancelled) return;
+    turn.cancelled = true;
+    await turn.run?.cancel();
+  }
+
+  async close() {
+    this.closed = true;
+    try {
+      await this.interruptTurn();
+    } finally {
+      this.agent?.close();
+      this.listeners.clear();
+    }
+  }
+}

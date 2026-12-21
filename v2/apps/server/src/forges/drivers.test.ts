@@ -56,6 +56,31 @@ describe("GitLabDriver", () => {
     expect(parseMergeRequest("<html>")).toBeUndefined();
   });
 
+  it("lists merge requests in a state, marking ones from forks", async () => {
+    const fork = { ...JSON.parse(MR_JSON), iid: 8, source_project_id: 2, target_project_id: 1 };
+    const own = { ...JSON.parse(MR_JSON), source_project_id: 1, target_project_id: 1 };
+    const { runner, calls } = recording((_c, args) =>
+      args[0] === "mr" && args[1] === "list" ? ok(JSON.stringify([own, fork])) : undefined,
+    );
+    const listed = await new GitLabDriver(runner).list("/repo", "merged", "login");
+    expect(listed.map((entry) => [entry.number, entry.fromFork])).toEqual([
+      [7, false],
+      [8, true],
+    ]);
+    expect(calls.find((call) => call[1] === "mr")).toEqual([
+      "glab",
+      "mr",
+      "list",
+      "--output",
+      "json",
+      "--per-page",
+      "50",
+      "--merged",
+      "--search",
+      "login",
+    ]);
+  });
+
   it("has no merge request when glab finds none, and says why when glab fails", async () => {
     const none = recording((_c, args) =>
       args[0] === "mr" ? fail('no open merge request available for "feature"') : undefined,
@@ -160,6 +185,26 @@ describe("GiteaDriver", () => {
       author: { login: "octo" },
     });
     expect(parseTeaPull({ title: "no link" })).toBeUndefined();
+  });
+
+  it("lists pull requests, sorting merged from closed and matching a search against titles", async () => {
+    const pulls = JSON.stringify([
+      {
+        index: "9",
+        title: "Add login",
+        state: "merged",
+        url: "https://git.example.org/acme/app/pulls/9",
+        head: "login",
+      },
+      { index: "8", title: "Drop login", state: "closed", url: "https://git.example.org/acme/app/pulls/8", head: "x" },
+    ]);
+    const { runner, calls } = recording((_c, args) => (args[0] === "pulls" ? ok(pulls) : undefined));
+    const driver = new GiteaDriver(runner, async () => ["git.example.org"]);
+    expect((await driver.list("/repo", "merged")).map((pull) => pull.number)).toEqual([9]);
+    expect((await driver.list("/repo", "closed")).map((pull) => pull.number)).toEqual([8]);
+    expect((await driver.list("/repo", "all", "drop LOGIN")).map((pull) => pull.number)).toEqual([8]);
+    // tea has no merged state; merged ones are read from closed.
+    expect(calls.filter((call) => call[1] === "pulls").map((call) => call[4])).toEqual(["closed", "closed", "all"]);
   });
 
   it("finds the open pull request from the branch", async () => {

@@ -1,7 +1,7 @@
 import type { ProviderDiscovery } from "@zli-v2/contracts";
 import { describe, expect, it, vi } from "vitest";
 
-import { classifyRunError, cleanRunMessage, RunProblems, withSignInHint } from "./runProblems.js";
+import { classifyRunError, cleanRunMessage, RunProblems, withRefusalHint, withSignInHint } from "./runProblems.js";
 
 const at = new Date("2026-11-12T10:00:00.000Z");
 
@@ -121,10 +121,10 @@ describe("withSignInHint", () => {
     );
     expect(withSignInHint("codex", "401 Unauthorized: token_expired")).toContain("run `codex login`");
     expect(withSignInHint("cursor-agent", "Not logged in. Run cursor-agent login.")).toContain(
-      "run `cursor-agent login`",
+      "Sign in to Grok Build in Settings > Providers",
     );
     expect(withSignInHint("droid", "Authentication failed")).toContain("or set FACTORY_API_KEY");
-    expect(withSignInHint("cursor-agent", "Error: Not authenticated")).toContain("run `cursor-agent login`");
+    expect(withSignInHint("cursor-agent", "Error: Not authenticated")).toContain("Settings > Providers");
     expect(withSignInHint("claude-code", "Authentication required · Sign in again to continue")).toContain("`/login`");
   });
 
@@ -135,5 +135,16 @@ describe("withSignInHint", () => {
     expect(withSignInHint("grok", "Not logged in")).toBe("Not logged in");
     const once = withSignInHint("codex", "Not logged in");
     expect(withSignInHint("codex", once)).toBe(once);
+  });
+});
+
+describe("withRefusalHint", () => {
+  it("points a content-filter refusal at the chat so far, once, and leaves other errors alone", () => {
+    const refused =
+      "Request failed due to triggering the model provider's content moderation policy. Please modify your message and try again.";
+    const hinted = withRefusalHint(refused);
+    expect(hinted).toContain("Pick another model, or start a new chat.");
+    expect(withRefusalHint(hinted)).toBe(hinted);
+    expect(withRefusalHint("Network error")).toBe("Network error");
   });
 });

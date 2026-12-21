@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 
 import { AgentName, StartedBy } from "./agentName.js";
 import { AccountId, SessionId, TerminalId, WorktreeId } from "./ids.js";
@@ -44,6 +44,7 @@ export const TerminalProjection = z.object({
   /** The name the person gave this terminal's agent. Only agent terminals have one. */
   name: AgentName.optional(),
   startedBy: StartedBy.optional(),
+  originPromptId: z.string().min(1).optional(),
   sessionId: SessionId.optional(),
   /** Agent terminals only, and only while the process runs. Absent means nothing has been seen yet. */
   activity: TerminalActivity.optional(),

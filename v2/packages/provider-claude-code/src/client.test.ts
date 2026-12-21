@@ -107,6 +107,70 @@ async function startedClient(): Promise<{ client: ClaudeCodeClient; peer: FakePe
 }
 
 describe("ClaudeCodeClient", () => {
+  it("associates late launch receipts with the original call and ignores duplicates", async () => {
+    const { client, peer, events } = await startedClient();
+    const turn = await client.sendTurn({ text: "Delegate" });
+    peer.emit({
+      type: "assistant",
+      message: { content: [{ type: "tool_use", id: "a", name: "Agent", input: { description: "Review" } }] },
+    });
+    peer.emit({ type: "result", subtype: "success", result: "Launched" });
+    const ack = {
+      type: "user",
+      message: {
+        content: [
+          { type: "tool_result", tool_use_id: "a", content: "Async agent launched successfully.\nagentId: child" },
+        ],
+      },
+    };
+    peer.emit(ack);
+    await client.sendTurn({ text: "Next" });
+    peer.emit({
+      type: "system",
+      subtype: "task_notification",
+      task_id: "child",
+      tool_use_id: "other",
+      status: "completed",
+      summary: "Report",
+    });
+    peer.emit(ack);
+    expect(events.filter((e) => e.type === "tool.updated")).toMatchObject([
+      { tool: { status: "running" } },
+      { providerTurnId: turn.providerTurnId, tool: { name: "Agent", status: "completed", output: "Report" } },
+    ]);
+    await client.close();
+  });
+
+  it.each(["completed", "failed"])("waits for a background Agent's %s notification across turns", async (status) => {
+    const { client, peer, events } = await startedClient();
+    const turn = await client.sendTurn({ text: "Delegate" });
+    peer.emit({
+      type: "assistant",
+      message: { content: [{ type: "tool_use", name: "Agent", id: "a", input: { description: "Audit" } }] },
+    });
+    peer.emit({ type: "system", subtype: "task_started", task_id: "child", tool_use_id: "a" });
+    peer.emit({
+      type: "user",
+      message: {
+        content: [
+          { type: "tool_result", tool_use_id: "a", content: "Async agent launched successfully.\nagentId: child" },
+        ],
+      },
+    });
+    peer.emit({ type: "result", subtype: "success", result: "Started" });
+    await client.sendTurn({ text: "Next" });
+    peer.emit({ type: "system", subtype: "task_progress", task_id: "child", description: "Reading" });
+    const done = { type: "system", subtype: "task_notification", task_id: "child", status, summary: "Report" };
+    peer.emit(done);
+    peer.emit(done);
+    expect(events.filter((e) => e.type === "tool.updated")).toMatchObject([
+      { tool: { status: "running" } },
+      { tool: { status: "running", output: "Reading" } },
+      { providerTurnId: turn.providerTurnId, tool: { callId: "a", status, output: "Report" } },
+    ]);
+    await client.close();
+  });
+
   it("starts a session from CLI init, sends a turn, and normalizes stream events", async () => {
     const { client, peer, events } = await startedClient();
     const turn = await client.sendTurn({ text: "Fix the bug" });
@@ -1153,6 +1217,31 @@ describe("ClaudeCodeClient usage", () => {
 });
 
 describe("ClaudeCodeClient resume", () => {
+  it("forks an earlier conversation into a new one with its own id, leaving the earlier one as it was", async () => {
+    const child = new FakeProcess();
+    let args: readonly string[] = [];
+    const pending = ClaudeCodeClient.start({
+      command: "/usr/bin/claude",
+      cwd: "/work/tree",
+      forkSessionId: " sess-main ",
+      spawnProcess: (_command, spawnedArgs) => {
+        args = spawnedArgs;
+        return child;
+      },
+    });
+    child.stdout.emit("data", initializeReply(child.written));
+    const client = await pending;
+    const at = args.indexOf("--resume");
+    expect(args.slice(at, at + 5)).toEqual([
+      "--resume",
+      "sess-main",
+      "--fork-session",
+      "--session-id",
+      client.sessionId,
+    ]);
+    expect(client.sessionId).not.toBe("sess-main");
+  });
+
   it("resumes an earlier conversation with --resume placed before the variadic --mcp-config", async () => {
     const child = new FakeProcess();
     let args: readonly string[] = [];

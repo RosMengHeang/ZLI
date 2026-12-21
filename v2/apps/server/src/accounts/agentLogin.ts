@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 import type { AgentLogin, ListedProviderKind } from "@zli-v2/contracts";
 
-import { CONFIG_DIR_ENV, grokAuthEntries, hasDroidLogin } from "./accountEnv.js";
+import { CONFIG_DIR_ENV, grokAuthEntries, hasDroidLogin, vibeLoginMethod } from "./accountEnv.js";
 
 export type LoginContext = { home: string; env: NodeJS.ProcessEnv };
 
@@ -39,6 +39,8 @@ export async function readAgentLogin(
         return await copilotLogin(context);
       case "devin":
         return await devinLogin(context);
+      case "vibe":
+        return await vibeLogin(context);
       default:
         return undefined;
     }
@@ -157,6 +159,18 @@ async function openCodeLogin(context: LoginContext): Promise<AgentLogin | undefi
 }
 
 /**
+ * Mistral Vibe's sign-in method from its home, or MISTRAL_API_KEY in the environment, which Vibe reads first.
+ * With neither, ZLI cannot tell, since a key in the keyring alone leaves no file.
+ */
+async function vibeLogin(context: LoginContext): Promise<AgentLogin | undefined> {
+  if (context.env.MISTRAL_API_KEY?.trim()) return { status: "signed-in", method: "api-key" };
+  const method = await vibeLoginMethod(configDir("vibe", context, join(context.home, ".vibe")));
+  if (method === "oidc") return { status: "signed-in", method: "subscription" };
+  if (method === "api_key") return { status: "signed-in", method: "api-key" };
+  return undefined;
+}
+
+/**
  * Kimi Code saves its OAuth token as a JSON file in the credentials folder of its home, and signing in fills
  * config.toml with the account's provider and models. A token with an empty config.toml is a sign-in that never
  * finished setting the account up: it lists no models and cannot run, so it reads as signed out. A Moonshot
@@ -241,6 +255,20 @@ async function grokLogin(context: LoginContext): Promise<AgentLogin> {
  */
 export function parseCursorStatus(output: string | undefined): AgentLogin | undefined {
   if (!output) return undefined;
+  if (output.trimStart().startsWith("{")) {
+    let result: Record<string, unknown> | undefined;
+    try {
+      result = record(JSON.parse(output));
+    } catch {
+      return undefined;
+    }
+    if (result?.isAuthenticated === false) return { status: "signed-out" };
+    if (result?.isAuthenticated !== true) return undefined;
+    const message = text(result.message);
+    if (message && /unable to fetch user details|not logged in/iu.test(message)) return undefined;
+    const email = text(result.email) ?? text(result.userEmail) ?? message?.match(/\blogged in as (\S+)/iu)?.[1];
+    return { status: "signed-in", method: "subscription", ...withEmail(email) };
+  }
   // Colour codes sit around whole lines, so the words still match without stripping them.
   if (/\bnot logged in\b/iu.test(output)) return { status: "signed-out" };
   // Seen with a session the CLI could not use: its models and about commands both said it was not logged in.

@@ -1,3 +1,4 @@
+import { ProjectionStore } from "@zli-v2/client-runtime";
 import { isBuddyHome, type RuntimeProjection } from "@zli-v2/contracts";
 
 import type { ZliBridge } from "./bridge.js";
@@ -22,6 +23,22 @@ export function createRuntimeStore(bridge: ZliBridge | undefined): RuntimeStore 
     projection = next;
     for (const listener of listeners) listener();
   };
+  // Folded updates are published at most once per frame; a streaming reply can fold many events in one.
+  let frame: number | undefined;
+  let pending: RuntimeProjection | undefined;
+  const setFolded = (next: RuntimeProjection) => {
+    pending = next;
+    if (typeof requestAnimationFrame !== "function") return flushFolded();
+    frame ??= requestAnimationFrame(flushFolded);
+  };
+  const flushFolded = () => {
+    frame = undefined;
+    const next = pending;
+    pending = undefined;
+    if (!next) return;
+    projection = withoutBuddyHomes(next);
+    for (const listener of listeners) listener();
+  };
   return {
     getSnapshot: () => projection,
     subscribe(listener) {
@@ -30,6 +47,15 @@ export function createRuntimeStore(bridge: ZliBridge | undefined): RuntimeStore 
     },
     start() {
       if (!bridge) return () => undefined;
+      if (bridge.runtime.onProjectionChange) {
+        const stopFolding = startFolding(bridge, (next) => setFolded(next));
+        return () => {
+          stopFolding();
+          if (frame !== undefined) cancelAnimationFrame(frame);
+          frame = undefined;
+          pending = undefined;
+        };
+      }
       let active = true;
       const unsubscribe = bridge.runtime.onProjection((next) => {
         if (active) publish(next);
@@ -51,6 +77,59 @@ export function createRuntimeStore(bridge: ZliBridge | undefined): RuntimeStore 
 }
 
 /**
+ * Keeps the page's own copy of the projection by folding each event the shell forwards. Entries an event
+ * did not touch keep their objects, so nothing has to be compared to find what changed.
+ */
+function startFolding(bridge: ZliBridge, publish: (projection: RuntimeProjection) => void): () => void {
+  const store = new ProjectionStore();
+  let active = true;
+  let fetching = false;
+  let missedThrough = 0;
+  const fetch = async () => {
+    if (fetching) return;
+    fetching = true;
+    try {
+      // A gap can arrive while the initial snapshot is crossing the bridge.
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        missedThrough = 0;
+        const fetched = await bridge.runtime.getProjection();
+        if (!active || !fetched) return;
+        const current = store.current();
+        if (!current) store.replaceValidated(fetched);
+        else if (fetched.lastSequence > current.lastSequence) store.replaceValidated(shareUnchanged(current, fetched));
+        if ((store.current()?.lastSequence ?? 0) >= missedThrough) return;
+      }
+    } catch {
+      // A later gap requests another snapshot.
+    } finally {
+      fetching = false;
+    }
+  };
+  const unsubscribeStore = store.subscribe((projection) => {
+    if (active) publish(projection);
+  });
+  const unsubscribe = bridge.runtime.onProjectionChange?.((change) => {
+    if (!active) return;
+    if (change.kind === "replace") {
+      // A replaced projection is a fresh copy; parts equal to the page's copy keep their objects.
+      const current = store.current();
+      store.replaceValidated(current ? shareUnchanged(current, change.projection) : change.projection);
+    }
+    // An event that does not follow the page's copy means one was missed: fetch the whole projection again.
+    else if (store.applyValidated(change.envelope) === "gap") {
+      missedThrough = Math.max(missedThrough, change.envelope.sequence);
+      void fetch();
+    }
+  });
+  void fetch();
+  return () => {
+    active = false;
+    unsubscribeStore();
+    unsubscribe?.();
+  };
+}
+
+/**
  * The projection without the buddies' homes project, so no project list, picker or sidebar shows it. Its
  * worktrees and chats stay: a buddy's page shows its home's browser, and its web jobs open like any job.
  */
@@ -68,25 +147,34 @@ export function withoutBuddyHomes(projection: RuntimeProjection): RuntimeProject
 export function shareUnchanged<T>(previous: T, next: T): T {
   if (Object.is(previous, next)) return previous;
   if (Array.isArray(previous) && Array.isArray(next)) {
-    let same = previous.length === next.length;
-    const shared = next.map((item, index) => {
-      const value = index < previous.length ? shareUnchanged(previous[index], item) : item;
-      if (value !== previous[index]) same = false;
-      return value;
-    });
-    return (same ? previous : shared) as T;
+    let shared: unknown[] | undefined;
+    const common = Math.min(previous.length, next.length);
+    for (let index = 0; index < common; index++) {
+      const value = shareUnchanged(previous[index], next[index]);
+      if (!Object.is(value, previous[index])) shared ??= previous.slice(0, index);
+      shared?.push(value);
+    }
+    if (!shared && previous.length === next.length) return previous;
+    shared ??= previous.slice(0, common);
+    for (let index = common; index < next.length; index++) shared.push(next[index]);
+    return shared as T;
   }
   if (!isPlainObject(previous) || !isPlainObject(next)) return next;
   const previousKeys = Object.keys(previous);
   const nextKeys = Object.keys(next);
-  let same = previousKeys.length === nextKeys.length;
-  const shared: Record<string, unknown> = {};
+  let shared: Record<string, unknown> | undefined;
   for (const key of nextKeys) {
-    const value = Object.hasOwn(previous, key) ? shareUnchanged(previous[key], next[key]) : next[key];
-    if (value !== previous[key] || !Object.hasOwn(previous, key)) same = false;
-    shared[key] = value;
+    const known = Object.hasOwn(previous, key);
+    const value = known ? shareUnchanged(previous[key], next[key]) : next[key];
+    if (known && Object.is(value, previous[key])) continue;
+    shared ??= { ...previous };
+    Object.defineProperty(shared, key, { value, writable: true, enumerable: true, configurable: true });
   }
-  return (same ? previous : shared) as T;
+  if (shared || previousKeys.length !== nextKeys.length) {
+    shared ??= { ...previous };
+    for (const key of previousKeys) if (!Object.hasOwn(next, key)) delete shared[key];
+  }
+  return (shared ?? previous) as T;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -127,8 +215,16 @@ export function shallowArrayEqual<T>(left: readonly T[] | undefined, right: read
   return true;
 }
 
-const byThreadCache = new WeakMap<readonly { threadId: string }[], ReadonlyMap<string, readonly unknown[]>>();
+type ThreadIndex = ReadonlyMap<string, readonly unknown[]>;
+type Keyed = { threadId: string };
+
+const byThreadCache = new WeakMap<readonly Keyed[], ThreadIndex>();
 const EMPTY: readonly never[] = [];
+/** Lists indexed most recently, so the next version of one can reuse its index. */
+const recentlyIndexed: WeakRef<readonly Keyed[]>[] = [];
+const RECENT_LISTS = 4;
+/** Past this many changed threads, indexing the whole list again is as cheap as patching it. */
+const MAX_PATCHED_THREADS = 4;
 
 /**
  * The entries of one thread, from a list indexed once per projection update and shared by every chat.
@@ -139,18 +235,55 @@ export function entriesForThread<T extends { threadId: string }>(
   threadId: string,
 ): readonly T[] {
   if (!entries || entries.length === 0) return EMPTY;
-  let index = byThreadCache.get(entries) as ReadonlyMap<string, readonly T[]> | undefined;
+  let index = byThreadCache.get(entries);
   if (!index) {
-    const grouped = new Map<string, T[]>();
-    for (const entry of entries) {
-      const list = grouped.get(entry.threadId);
-      if (list) list.push(entry);
-      else grouped.set(entry.threadId, [entry]);
-    }
-    index = grouped;
-    byThreadCache.set(entries, grouped);
+    index = patchedIndex(entries) ?? groupByThread(entries);
+    byThreadCache.set(entries, index);
+    recentlyIndexed.unshift(new WeakRef(entries));
+    recentlyIndexed.length = Math.min(recentlyIndexed.length, RECENT_LISTS);
   }
-  return index.get(threadId) ?? EMPTY;
+  return (index.get(threadId) as readonly T[] | undefined) ?? EMPTY;
+}
+
+function groupByThread(entries: readonly Keyed[]): ThreadIndex {
+  const grouped = new Map<string, Keyed[]>();
+  for (const entry of entries) {
+    const list = grouped.get(entry.threadId);
+    if (list) list.push(entry);
+    else grouped.set(entry.threadId, [entry]);
+  }
+  return grouped;
+}
+
+/**
+ * A streamed update changes one thread's entries and leaves the rest of the list as it was. When `entries`
+ * is such a change of a recently indexed list, only the threads it touched are indexed again; every other
+ * thread keeps its array, so chats showing those threads do not re-render.
+ */
+function patchedIndex(entries: readonly Keyed[]): ThreadIndex | undefined {
+  for (const previous of recentlyIndexed) {
+    const before = previous.deref();
+    if (!before) continue;
+    let start = 0;
+    const shorter = Math.min(before.length, entries.length);
+    while (start < shorter && before[start] === entries[start]) start += 1;
+    // A different list (messages next to activities) shares nothing at its start.
+    if (start === 0 && shorter > 0) continue;
+    let end = 0;
+    while (end < shorter - start && before[before.length - 1 - end] === entries[entries.length - 1 - end]) end += 1;
+    const touched = new Set<string>();
+    for (let at = start; at < before.length - end; at += 1) touched.add((before[at] as Keyed).threadId);
+    for (let at = start; at < entries.length - end; at += 1) touched.add((entries[at] as Keyed).threadId);
+    if (touched.size > MAX_PATCHED_THREADS) return undefined;
+    const index = new Map(byThreadCache.get(before));
+    for (const threadId of touched) {
+      const list = entries.filter((entry) => entry.threadId === threadId);
+      if (list.length > 0) index.set(threadId, list);
+      else index.delete(threadId);
+    }
+    return index;
+  }
+  return undefined;
 }
 
 /** The entries of several threads, in the order the space-separated ids give. Compare with shallowArrayEqual. */
@@ -209,9 +342,39 @@ export function sameShellProjection(
   const keys = new Set([...Object.keys(left), ...Object.keys(right)] as (keyof RuntimeProjection)[]);
   for (const key of keys) {
     if (SHELL_IGNORED.has(key)) continue;
-    if (left[key] !== right[key]) return false;
+    if (key === "threads" ? !sameShellThreads(left.threads, right.threads) : left[key] !== right[key]) return false;
   }
   return sameTitles(left.messages, right.messages);
+}
+
+/**
+ * Every streamed reply moves its thread's updatedAt. The shell shows that time to the minute and sorts by
+ * it, so a change inside the same minute does not re-render the shell.
+ */
+function sameShellThreads(left: RuntimeProjection["threads"], right: RuntimeProjection["threads"]): boolean {
+  if (left === right) return true;
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    const a = left[index];
+    const b = right[index];
+    if (a === b) continue;
+    if (!a || !b || !sameExceptUpdatedMinute(a, b)) return false;
+  }
+  return true;
+}
+
+function sameExceptUpdatedMinute(left: object, right: object): boolean {
+  const a = left as Record<string, unknown>;
+  const b = right as Record<string, unknown>;
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  for (const key of keys) {
+    if (key === "updatedAt") {
+      if (typeof a[key] !== "string" || typeof b[key] !== "string") return false;
+      if ((a[key] as string).slice(0, 16) !== (b[key] as string).slice(0, 16)) return false;
+    } else if (a[key] !== b[key]) return false;
+  }
+  return true;
 }
 
 const titlesCache = new WeakMap<NonNullable<RuntimeProjection["messages"]>, ReadonlyMap<string, string>>();
@@ -221,7 +384,8 @@ function firstUserMessages(messages: RuntimeProjection["messages"]): ReadonlyMap
   if (cached) return cached;
   const titles = new Map<string, string>();
   for (const message of messages ?? []) {
-    if (message.role !== "user" || titles.has(message.threadId) || !message.text.trim()) continue;
+    if ((message.role !== "user" && message.role !== "agent") || titles.has(message.threadId) || !message.text.trim())
+      continue;
     titles.set(message.threadId, message.text);
   }
   if (messages) titlesCache.set(messages, titles);

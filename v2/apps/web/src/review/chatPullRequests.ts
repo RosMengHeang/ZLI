@@ -17,11 +17,29 @@ export function chatPullRequestLinks(
   messages: readonly ThreadMessageProjection[] | undefined,
   threadIds: ReadonlySet<string>,
 ): string[] {
-  const links: string[] = [];
+  return chatLinksIn(linksByThread(messages), threadIds);
+}
+
+/** Every thread's pull request links in the order its agents wrote them, read once for many chats. */
+export function linksByThread(
+  messages: readonly ThreadMessageProjection[] | undefined,
+): ReadonlyMap<string, readonly string[]> {
+  const byThread = new Map<string, string[]>();
   for (const message of messages ?? []) {
-    if (!threadIds.has(message.threadId) || (message.role !== "assistant" && message.role !== "agent")) continue;
-    for (const match of message.text.matchAll(PULL_REQUEST_LINK)) links.push(match[0]);
+    if (message.role !== "assistant" && message.role !== "agent") continue;
+    for (const match of message.text.matchAll(PULL_REQUEST_LINK)) {
+      const links = byThread.get(message.threadId);
+      if (links) links.push(match[0]);
+      else byThread.set(message.threadId, [match[0]]);
+    }
   }
+  return byThread;
+}
+
+/** A chat's links, newest first and each once, from its threads oldest first. */
+export function chatLinksIn(byThread: ReadonlyMap<string, readonly string[]>, threadIds: Iterable<string>): string[] {
+  const links: string[] = [];
+  for (const threadId of threadIds) links.push(...(byThread.get(threadId) ?? []));
   const seen = new Set<string>();
   const newest: string[] = [];
   for (const link of links.reverse()) {
@@ -38,9 +56,32 @@ type Entry = { pullRequests: readonly PullRequestInfo[]; checkedAt: number; chec
 const entries = new Map<string, Entry>();
 const listeners = new Set<() => void>();
 const EMPTY: readonly PullRequestInfo[] = [];
+let version = 0;
 
 function notify(): void {
+  version += 1;
   for (const listener of listeners) listener();
+}
+
+const keyOf = (worktreeId: string | undefined, links: readonly string[]) =>
+  worktreeId && links.length > 0 ? `${worktreeId}\n${links.join("\n")}` : "";
+
+/** The linked pull requests last read for a chat, without reading them again; empty until a view has read them. */
+export function cachedChatPullRequests(
+  worktreeId: string | undefined,
+  links: readonly string[],
+): readonly PullRequestInfo[] {
+  const key = keyOf(worktreeId, links);
+  return key ? (entries.get(key)?.pullRequests ?? EMPTY) : EMPTY;
+}
+
+/** Changes whenever any chat's linked pull requests were read, so a list built from the cache can follow. */
+export function useChatPullRequestsVersion(): number {
+  return useSyncExternalStore(
+    subscribe,
+    () => version,
+    () => version,
+  );
 }
 
 function subscribe(listener: () => void): () => void {
@@ -72,7 +113,7 @@ export function useChatPullRequests(
   worktreeId: string | undefined,
   links: readonly string[],
 ): readonly PullRequestInfo[] {
-  const key = worktreeId && links.length > 0 ? `${worktreeId}\n${links.join("\n")}` : "";
+  const key = keyOf(worktreeId, links);
   const pullRequests = useSyncExternalStore(
     subscribe,
     () => (key ? (entries.get(key)?.pullRequests ?? EMPTY) : EMPTY),
@@ -103,4 +144,5 @@ export function stackState(pullRequests: readonly PullRequestInfo[]): "failed" |
 
 export function resetChatPullRequestsForTests(): void {
   entries.clear();
+  version = 0;
 }

@@ -111,7 +111,7 @@ export function ProviderOptions({
               disabled={entry.status === "missing"}
               onChange={() => onChange(entry.provider)}
             />
-            <ProviderMark provider={entry.provider} size={18} />
+            <ProviderMark provider={entry.provider} size={18} iconUrl={found ? entry.iconUrl : undefined} />
             <span className="provider-option-copy">
               <span className="provider-option-name">{entry.displayName}</span>
               <span className="provider-option-meta">{found ? (entry.version ?? "Installed") : "Not installed"}</span>

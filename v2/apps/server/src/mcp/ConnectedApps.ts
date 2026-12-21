@@ -7,7 +7,7 @@ import {
   type ConnectedAppsStatus,
   type McpServerConfig,
 } from "@zli-v2/contracts";
-import { z } from "zod";
+import * as z from "zod";
 
 import { writeFileAtomic } from "../browser-tool/browserTool.js";
 import { SecretBox } from "../secrets/SecretBox.js";
@@ -117,7 +117,10 @@ export class ConnectedApps {
       /** Called after the key changes, so agents started from then on get the server, or lose it. */
       onChange?: () => void;
       /** The local stand-in agents reach instead of Composio, so they never hold the key. */
-      proxy?: { endpoint(worktreeId?: string): { url: string; headers: Record<string, string> } | undefined };
+      proxy?: {
+        start?(): Promise<void>;
+        endpoint(worktreeId?: string): { url: string; headers: Record<string, string> } | undefined;
+      };
       /** Seals the key on disk with the OS keychain's key. Without it the file holds the key as before. */
       box?: SecretBox;
       /** The keychain was there but did not answer at start: no key is saved until a restart, never unsealed. */
@@ -151,6 +154,7 @@ export class ConnectedApps {
     }
     const parsed = Saved.safeParse({ ...(raw as object), apiKey });
     this.saved = parsed.success ? parsed.data : undefined;
+    if (this.saved) await this.options.proxy?.start?.().catch(() => undefined);
     // A key saved before keys were sealed is sealed now, so the file stops holding it in the clear.
     if (this.saved && !sealed && box) await this.write().catch(() => undefined);
   }
@@ -221,6 +225,7 @@ export class ConnectedApps {
       );
     this.unreadable = false;
     await this.write();
+    await this.options.proxy?.start?.().catch(() => undefined);
     this.options.onChange?.();
     return this.status();
   }

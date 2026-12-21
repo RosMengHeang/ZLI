@@ -27,11 +27,9 @@ export type BrowserToolConfig = {
   mcpConfigDir: string;
   /** The bundled zli-tool-host.js, run the same way, which serves all three tool servers over HTTP. */
   toolHostScript?: string;
-  /**
-   * The running tool host, once the runtime started it. While it answers, agents reach ZLI's tool servers
-   * by URL instead of each starting three processes.
-   */
-  toolHost?: { endpoint(): ToolHostEndpoint | undefined };
+  /** Resolves the shared host on demand. If unavailable, use the agent's own stdio processes. */
+  toolHost?: { endpoint(): Promise<ToolHostEndpoint | undefined> };
+  callerProof?: (worktreeId: string, threadId: string) => string;
 };
 
 /** Where the shared tool host listens, and the token agents send it. */
@@ -111,6 +109,15 @@ export function mcpServerSpec(config: BrowserToolConfig, worktreeId?: string): M
   };
 }
 
+export function bindAgentCaller(specs: readonly McpServerSpec[], proof: string | undefined): McpServerSpec[] {
+  return specs.map((spec) => {
+    if (!proof || spec.name !== AGENT_MCP_SERVER) return spec;
+    return spec.transport === "http"
+      ? { ...spec, headers: { ...spec.headers, "X-Zli-Caller": proof } }
+      : { ...spec, env: { ...spec.env, ZLI_AGENT_PROOF: proof } };
+  });
+}
+
 export function agentMcpServerSpec(config: BrowserToolConfig, worktreeId?: string): McpStdioServerSpec | undefined {
   if (!config.agentScript) return undefined;
   return { ...mcpServerSpec(config, worktreeId), name: AGENT_MCP_SERVER, args: [config.agentScript, "mcp"] };
@@ -133,13 +140,13 @@ export function zliMcpServerSpecs(config: BrowserToolConfig, worktreeId?: string
  * that host, so the agent starts no process for them. Otherwise, as with no worktree (the servers then
  * find it from their working folder), they are the stdio processes from zliMcpServerSpecs.
  */
-export function agentZliMcpServerSpecs(
+export async function agentZliMcpServerSpecs(
   config: BrowserToolConfig,
   worktreeId: string | undefined,
   cwd?: string,
-): McpServerSpec[] {
+): Promise<McpServerSpec[]> {
   const stdio = zliMcpServerSpecs(config, worktreeId);
-  const endpoint = worktreeId ? config.toolHost?.endpoint() : undefined;
+  const endpoint = worktreeId ? await config.toolHost?.endpoint() : undefined;
   if (!worktreeId || !endpoint) return stdio;
   const caller = toolCallerKey({ worktreeId, ...(cwd ? { cwd } : {}) });
   return stdio.map(
@@ -298,11 +305,6 @@ export function codexMcpArgs(spec: McpServerSpec): string[] {
     "-c",
     `${prefix}.env=${tomlInlineTable(spec.env)}`,
   ];
-}
-
-/** Per-thread Codex config override that gives one app-server thread its worktree id. */
-export function codexThreadConfig(spec: McpStdioServerSpec): Record<string, unknown> {
-  return { [`mcp_servers.${spec.name}.env`]: { ...spec.env } };
 }
 
 /** Per-thread Codex config override that adds a whole server, so edits apply to the next thread. */

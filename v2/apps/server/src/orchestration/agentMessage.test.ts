@@ -105,6 +105,7 @@ describe("agent-to-agent project messages", () => {
         role: "agent",
         text: "look at the failing test",
         sourceThreadId: threadA,
+        createdAt: "2026-09-23T12:00:00.000Z",
       },
     ]);
     expect(next.messages?.some((message) => message.threadId === threadA)).toBe(false);

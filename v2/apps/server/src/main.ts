@@ -1,17 +1,18 @@
-import { randomBytes } from "node:crypto";
-import { mkdir, stat } from "node:fs/promises";
+import { createHmac, randomBytes } from "node:crypto";
+import { mkdir, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 
 import {
   BUDDY_HOMES_FOLDER,
   EnvironmentId,
+  GROK_BUILD_LOGIN_ID,
   type McpServerConfig,
   PLAN_LIMIT_PROVIDERS,
   USUAL_LOGIN_ACCOUNT_ID,
 } from "@zli-v2/contracts";
 import { CodexAppServerClient } from "@zli-v2/provider-codex";
+import { grokBuildCatalog } from "@zli-v2/provider-cursor-agent";
 import { AccountSignIns } from "./accounts/AccountSignIns.js";
 import { AccountStore } from "./accounts/AccountStore.js";
 import {
@@ -25,6 +26,7 @@ import { removeZliFromUserSettings, syncAccountMcpServers } from "./browser-tool
 import { ToolHostProcess } from "./browser-tool/toolHostProcess.js";
 import { BuddyChatReactor } from "./buddies/BuddyChatReactor.js";
 import { GoalReactor } from "./buddies/GoalReactor.js";
+import { GroupReactor } from "./buddies/GroupReactor.js";
 import { BuddyHomes } from "./buddies/homes.js";
 import { RoutineReactor } from "./buddies/RoutineReactor.js";
 import { TaskReactor } from "./buddies/TaskReactor.js";
@@ -33,6 +35,7 @@ import { TeamGit } from "./buddies/teamGit.js";
 import { TurnCheckpoints } from "./checkpoints/TurnCheckpoints.js";
 import { DaemonSupervisor } from "./daemon/DaemonSupervisor.js";
 import { Database } from "./db/Database.js";
+import { EventCompaction } from "./db/EventCompaction.js";
 import { HistoryRetention } from "./db/HistoryRetention.js";
 import { DevServerReactor } from "./devservers/DevServerReactor.js";
 import { DiagnosticsReactor } from "./diagnostics/DiagnosticsReactor.js";
@@ -63,8 +66,11 @@ import { createDefaultCliProbe, findAntigravityCli } from "./providers/discoverC
 import { ProviderReactor } from "./providers/ProviderReactor.js";
 import { ProviderService } from "./providers/ProviderService.js";
 import { ReasoningMemory } from "./providers/ReasoningMemory.js";
-import { createProviderRegistry } from "./providers/registerProviders.js";
+import { AcpAgentStore } from "./providers/AcpAgentStore.js";
+import { AcpRegistryClient } from "./providers/AcpRegistryClient.js";
+import { createDynamicAcpAdapter, createProviderRegistry } from "./providers/registerProviders.js";
 import { UsageLimitResumer } from "./providers/UsageLimitResumer.js";
+import { IN_HOST_BUNDLE, isMainModule } from "./remote/hostBundle.js";
 import { ReviewReactor } from "./review/ReviewReactor.js";
 import { ReviewService } from "./review/ReviewService.js";
 import { RpcServer } from "./rpc/Server.js";
@@ -76,7 +82,9 @@ import { RemotePtyFactory } from "./terminal/RemotePtyFactory.js";
 import { TerminalActivityReactor } from "./terminal/TerminalActivityReactor.js";
 import { TerminalReactor } from "./terminal/TerminalReactor.js";
 import { TerminalService } from "./terminal/TerminalService.js";
+import { LivePrices } from "./usage/LivePrices.js";
 import { UsageLog, type UsageSource } from "./usage/UsageLog.js";
+import { UsageSettingsStore } from "./usage/UsageSettingsStore.js";
 import { WorktreeAgentFiles } from "./worktrees/WorktreeAgentFiles.js";
 import { WorktreeReactor } from "./worktrees/WorktreeReactor.js";
 import { WorktreeService } from "./worktrees/WorktreeService.js";
@@ -169,11 +177,7 @@ export async function startRuntime(options: {
           { log: (message, detail) => logger.record("warn", message, {}, detail ?? {}) },
         )
       : undefined;
-  if (browserTool && toolHost) {
-    // Not awaited, so startup never waits on it; an agent that starts first gets its own servers.
-    void toolHost.start().catch(() => undefined);
-    browserTool.toolHost = toolHost;
-  }
+  if (browserTool && toolHost) browserTool.toolHost = toolHost;
   const userHome = options.userHome ?? homedir();
   const cleanUpUserSettings = options.cleanUpUserSettings !== false;
   const log = (level: "info" | "warn", message: string, context: Record<string, unknown>) =>
@@ -229,7 +233,6 @@ export async function startRuntime(options: {
     plugins.load(),
     signInBroker.start().catch(() => undefined),
     signIns.load(),
-    appsProxy.start().catch(() => undefined),
     connectedApps.load(),
     agentSettings.load(),
     reasoningMemory.load(),
@@ -330,35 +333,86 @@ export async function startRuntime(options: {
     (message, detail) => logger.record("info", message, {}, detail),
   );
   historyRetention.start();
+  const eventCompaction = new EventCompaction(engine, (message, detail) => logger.record("info", message, {}, detail));
+  eventCompaction.start();
+  const grokBuildDir = join(dirname(databasePath), "grok-build");
+  const cliProbe = createDefaultCliProbe();
+  if (!IN_HOST_BUNDLE && process.env.ZLI_TEST_PROVIDER !== "mock") {
+    cliProbe.legacyGrok = process.env.ZLI_LEGACY_GROK_CLI === "1";
+    if (process.env.CURSOR_API_KEY?.trim()) delete cliProbe.grokModelOutput;
+    cliProbe.grokBuild = async () => {
+      const entry = {
+        provider: "cursor-agent",
+        displayName: "Grok Build",
+        status: "found",
+        bundled: true,
+        path: "Bundled SDK",
+      } as const;
+      try {
+        const { login, models } = await grokBuildCatalog(grokBuildDir, process.env.CURSOR_API_KEY);
+        return { ...entry, login, ...(models?.length ? { models: models.slice(0, 400) } : {}) };
+      } catch {
+        return entry;
+      }
+    };
+  }
+  const acpAgentStore = new AcpAgentStore(join(dirname(databasePath), "acp-agents.json"));
+  const savedAcpAgents = await acpAgentStore.load();
+  const acpRegistryClient = new AcpRegistryClient({
+    cachePath: join(dirname(databasePath), "acp-registry-cache.json"),
+    binsDir: join(dirname(databasePath), "acp-bins"),
+  });
+  cliProbe.savedAcpAgents = () => acpAgentStore.listSync();
+  const providerRegistryOptions = {
+    ...(cliProbe.grokBuild ? { grokBuildDir } : {}),
+    ...(browserTool ? { browserTool } : {}),
+    ...mcpOptions,
+    writeWorktreeFile,
+    metroEnv: (worktreeId: string | undefined) => projectionMetroEnv(engine, worktreeId),
+    instructionsDir: join(dirname(databasePath), "instructions"),
+    privateDir: dirname(databasePath),
+    claudeAutoCompactTokens: () => agentSettings.read().claudeAutoCompactTokens,
+    acpAgents: savedAcpAgents,
+  };
   const providerService = new ProviderService(
-    createProviderRegistry(process.env, {
-      ...(browserTool ? { browserTool } : {}),
-      ...mcpOptions,
-      writeWorktreeFile,
-      metroEnv: (worktreeId) => projectionMetroEnv(engine, worktreeId),
-      instructionsDir: join(dirname(databasePath), "instructions"),
-      privateDir: dirname(databasePath),
-      claudeAutoCompactTokens: () => agentSettings.read().claudeAutoCompactTokens,
-    }),
-    undefined,
+    createProviderRegistry(process.env, providerRegistryOptions),
+    cliProbe,
     reasoningMemory,
   );
   // Started now so it overlaps server start and terminal restore; the first projection shares this run.
   void providerService.discoverProviders().catch(() => undefined);
   const resolveAgentCli = async (provider: string): Promise<string | undefined> => {
     const discovery = (await providerService.discoverProviders()).find((entry) => entry.provider === provider);
-    return discovery?.status === "found" ? discovery.path : undefined;
+    return discovery?.status === "found" && !discovery.bundled && !discovery.chatOnly ? discovery.path : undefined;
   };
   const accountSignIns = new AccountSignIns({
     resolveCli: resolveAgentCli,
-    resolveAccount: (accountId) => accounts.signInTarget(accountId),
+    resolveAccount: async (accountId) =>
+      accountId === GROK_BUILD_LOGIN_ID
+        ? { provider: "cursor-agent", dir: grokBuildDir, env: {} }
+        : accounts.signInTarget(accountId),
+    onGrokBuildChange: async (id) => {
+      await providerService.stopGrokBuildAccount(id === GROK_BUILD_LOGIN_ID ? undefined : id);
+      providerService.runProblems.clear("cursor-agent");
+      await providerService.discoverProviders(true);
+    },
     pty: new NodePtyFactory(),
   });
   const terminalReactor = new TerminalReactor(engine, terminalService, {
     resolveAgentCli,
     resolveAccount,
     writeWorktreeFile,
-    ...(browserTool ? { browserTool } : {}),
+    ...(browserTool
+      ? {
+          browserTool: {
+            ...browserTool,
+            mcpConfigDir: join(browserTool.mcpConfigDir, "terminal"),
+            ...(toolHost
+              ? { toolHost: { endpoint: () => daemonSupervisor.terminalToolHost().catch(() => undefined) } }
+              : {}),
+          },
+        }
+      : {}),
     ...mcpOptions,
   });
   const checkpoints = new TurnCheckpoints(engine, new GitProcess({ maxOutputBytes: 4 * 1024 * 1024 }));
@@ -382,70 +436,93 @@ export async function startRuntime(options: {
   const resolveAntigravity = async () => findAntigravityCli(createDefaultCliProbe());
   const readLimits = planLimitReader({
     home: userHome,
+    grokBuildDir,
     resolveCli: resolveAgentCli,
     resolveAntigravity,
     connectCodex: (command, codexHome) =>
       CodexAppServerClient.connect({ command, ...(codexHome ? { env: { CODEX_HOME: codexHome } } : {}) }),
   });
   const planLimits = new PlanLimits({
-    // The usual login shows only when its CLI is installed; the harness has no real CLIs, so it shows all.
+    // The usual login shows only when its provider is available; the harness has no real CLIs, so it shows all.
     targets: async (): Promise<LimitTarget[]> => {
-      const usual = await Promise.all(
-        PLAN_LIMIT_PROVIDERS.map(async (provider) =>
-          mockLimits || (await resolveAgentCli(provider)) || (provider === "gemini" && (await resolveAntigravity()))
-            ? [{ provider, accountId: USUAL_LOGIN_ACCOUNT_ID }]
-            : [],
-        ),
+      const discovered = mockLimits ? undefined : await providerService.discoverProviders();
+      const usual = PLAN_LIMIT_PROVIDERS.flatMap((provider) =>
+        mockLimits || discovered?.some((entry) => entry.provider === provider && entry.status === "found")
+          ? [{ provider, accountId: USUAL_LOGIN_ACCOUNT_ID }]
+          : [],
       );
-      return [...usual.flat(), ...accounts.limitTargets()];
+      return [...usual, ...accounts.limitTargets()];
     },
     read: (target) => (mockLimits ? Promise.resolve(mockLimitRead(target)) : readLimits(target)),
+    ...(mockLimits ? {} : { cachePath: join(dirname(databasePath), "plan-limits-cache.json"), waitMs: 1_500 }),
   });
   // Token use comes from each agent's session logs: the person's own homes and every saved account's.
+  const usageSettings = new UsageSettingsStore(join(dirname(databasePath), "usage-settings.json"));
+  const livePrices = new LivePrices({
+    path: join(dirname(databasePath), "usage-prices.json"),
+    enabled: process.env.ZLI_USAGE_LIVE_PRICES !== "0",
+  });
   const usageLog = new UsageLog({
+    historyPath: join(dirname(databasePath), "usage-history.json"),
+    settings: () => usageSettings.read(),
+    prices: () => livePrices.read(),
+    home: userHome,
     sources: () => {
       const claudeHome = process.env.CLAUDE_CONFIG_DIR?.trim() || join(userHome, ".claude");
       const codexHome = process.env.CODEX_HOME?.trim() || join(userHome, ".codex");
+      const vibeHome = process.env.VIBE_HOME?.trim() || join(userHome, ".vibe");
+      // Droid reads FACTORY_HOME_OVERRIDE in place of the home folder, so its sessions sit under <home>/.factory.
+      const droidSessions = (home: string) => join(home, ".factory", "sessions");
+      const vibeSessions = (home: string) => join(home, "logs", "session", "unified");
       const saved = accounts.usageHomes().flatMap((target): UsageSource[] =>
         target.provider === "claude-code"
-          ? [{ provider: "claude-code", dir: join(target.configDir, "projects") }]
+          ? [{ provider: "claude-code", dir: join(target.configDir, "projects"), origin: "account" }]
           : target.provider === "codex"
             ? [
-                { provider: "codex", dir: join(target.configDir, "sessions") },
-                { provider: "codex", dir: join(target.configDir, "archived_sessions") },
+                { provider: "codex", dir: join(target.configDir, "sessions"), origin: "account" },
+                { provider: "codex", dir: join(target.configDir, "archived_sessions"), origin: "account" },
               ]
-            : [],
+            : target.provider === "vibe"
+              ? [{ provider: "vibe", dir: vibeSessions(target.configDir), origin: "account" }]
+              : target.provider === "droid"
+                ? [{ provider: "droid", dir: droidSessions(target.configDir), origin: "account" }]
+                : [],
       );
       return [
         { provider: "claude-code", dir: join(claudeHome, "projects") },
         { provider: "codex", dir: join(codexHome, "sessions") },
         { provider: "codex", dir: join(codexHome, "archived_sessions") },
         { provider: "devin", dir: join(devinDataDir(process.platform, process.env, userHome), "cli", "transcripts") },
+        { provider: "droid", dir: droidSessions(process.env.FACTORY_HOME_OVERRIDE?.trim() || userHome) },
+        { provider: "vibe", dir: vibeSessions(vibeHome) },
         ...saved,
       ];
     },
   });
   const buddyHomes = new BuddyHomes(engine, join(dirname(databasePath), BUDDY_HOMES_FOLDER));
+  // Auto steers away from logins near their plan limit, from readings ZLI already keeps.
+  const providerUsage = async () => {
+    const used = new Map<string, number>();
+    const { readings } = await planLimits.read();
+    for (const reading of readings) {
+      if (reading.accountId !== USUAL_LOGIN_ACCOUNT_ID) continue;
+      const most = Math.max(0, ...reading.windows.map((window) => window.usedPercent));
+      used.set(reading.provider, Math.max(used.get(reading.provider) ?? 0, most));
+    }
+    return used;
+  };
   const taskReactor = new TaskReactor(engine, {
+    git: new TeamGit(new GitProcess()),
     homes: buddyHomes,
     providers: () => providerService.discoverProviders(),
-    // Auto steers away from logins near their plan limit, from readings ZLI already keeps.
-    usage: async () => {
-      const used = new Map<string, number>();
-      const { readings } = await planLimits.read();
-      for (const reading of readings) {
-        if (reading.accountId !== USUAL_LOGIN_ACCOUNT_ID) continue;
-        const most = Math.max(0, ...reading.windows.map((window) => window.usedPercent));
-        used.set(reading.provider, Math.max(used.get(reading.provider) ?? 0, most));
-      }
-      return used;
-    },
+    usage: providerUsage,
     onError: (error) =>
       log("warn", "buddies.task", { message: error instanceof Error ? error.message : String(error) }),
   });
   const buddyChatReactor = new BuddyChatReactor(engine, {
     homes: buddyHomes,
     providers: () => providerService.discoverProviders(),
+    usage: providerUsage,
     onError: (error) =>
       log("warn", "buddies.chat", { message: error instanceof Error ? error.message : String(error) }),
   });
@@ -469,12 +546,45 @@ export async function startRuntime(options: {
     onError: (error) =>
       log("warn", "buddies.routine", { message: error instanceof Error ? error.message : String(error) }),
   });
+  const groupReactor = new GroupReactor(engine, {
+    onError: (error) =>
+      log("warn", "buddies.group", { message: error instanceof Error ? error.message : String(error) }),
+  });
   const server = new RpcServer({
     engine,
     environment,
     token,
     terminalService,
     discoverProviders: () => providerService.discoverProviders(),
+    acpAgents: {
+      listRegistry: (refresh) => acpRegistryClient.list(refresh),
+      list: () => acpAgentStore.list(),
+      addRegistry: async (registryId) => {
+        const { agent, launch } = await acpRegistryClient.resolveAndInstall(registryId);
+        const saved = await acpAgentStore.saveRegistryAgent({
+          registryId: agent.id,
+          name: agent.name,
+          ...(agent.description ? { description: agent.description } : {}),
+          ...(agent.version ? { version: agent.version } : {}),
+          ...(agent.icon ? { iconUrl: agent.icon } : {}),
+          command: launch.command,
+          args: launch.args,
+          ...(launch.env ? { env: launch.env } : {}),
+        });
+        providerService.registerAdapter(createDynamicAcpAdapter(saved, providerRegistryOptions));
+        return saved;
+      },
+      saveCustom: async (input) => {
+        const saved = await acpAgentStore.saveCustomAgent(input);
+        providerService.registerAdapter(createDynamicAcpAdapter(saved, providerRegistryOptions));
+        return saved;
+      },
+      remove: async (id) => {
+        const removed = await acpAgentStore.remove(id);
+        await providerService.unregisterAdapter(id);
+        return removed;
+      },
+    },
     attachmentsDir: join(dirname(databasePath), "attachments"),
     checkpoints,
     mcpServers,
@@ -484,7 +594,11 @@ export async function startRuntime(options: {
     accounts,
     accountSignIns,
     limits: planLimits,
-    usage: usageLog,
+    usage: {
+      read: (range, timeZone) => usageLog.read(range, timeZone),
+      readSettings: () => usageSettings.read(),
+      saveSettings: (settings) => usageSettings.save(settings),
+    },
     agentSettings,
     history: new AgentHistoryScanner({ home: userHome, env: process.env }),
     refreshProviders: () => providerService.discoverProviders(true),
@@ -492,7 +606,14 @@ export async function startRuntime(options: {
     onProvidersChanged: (listener) => providerService.onProvidersChanged(listener),
   });
   // Before the server accepts commands, so a setup started by a new request is never mistaken for a stale one.
-  await worktreeSetup.reconcile();
+  await worktreeSetup.reconcile(async (terminalId) => {
+    const connection = await daemonSupervisor.connect();
+    try {
+      await connection.request({ type: "terminal.stop", terminalId, force: true });
+    } finally {
+      connection.close();
+    }
+  });
   await server.start();
   await terminalReactor.restore();
   await providerReactor.reconcileOrphanedThreads();
@@ -549,12 +670,15 @@ export async function startRuntime(options: {
     userSettingsCleanup,
     token,
     close: async () => {
+      worktreeSetup.stop();
       historyRetention.stop();
+      eventCompaction.stop();
       toolHost?.stop();
       signIns.close();
       accountSignIns.dispose();
       unsubscribeWorktrees();
       await server.stop();
+      await usageLog.flush();
       await userSettingsCleanup;
       await mcpServers.waitForIdle();
       await mcpServers.closeGateway();
@@ -571,19 +695,21 @@ export async function startRuntime(options: {
       await diagnosticsReactor.waitForIdle();
       await legacyImportReactor.waitForIdle();
       routineReactor.stop();
+      groupReactor.stop();
       goalReactor.stop();
       teamReactor.stop();
+      taskReactor.stop();
+      buddyChatReactor.stop();
       await routineReactor.waitForIdle();
+      await groupReactor.waitForIdle();
       await goalReactor.waitForIdle();
       await teamReactor.waitForIdle();
       await taskReactor.waitForIdle();
+      await buddyChatReactor.waitForIdle();
       // After the terminals and chats settle, so no launch writes a file once these are gone.
       await skills.removeCopies().catch(() => undefined);
       await agentFiles.removeAll().catch(() => undefined);
-      taskReactor.stop();
-      buddyChatReactor.stop();
       worktreeReactor.stop();
-      worktreeSetup.stop();
       terminalReactor.stop();
       reviewReactor.stop();
       await appsProxy.stop();
@@ -620,9 +746,23 @@ export function takeLaunchOptions(env: NodeJS.ProcessEnv): Parameters<typeof sta
   const keychainSlow = SecretBox.keychainSlow(env);
   const noKeychain = SecretBox.noKeychain(env);
   const browserTool = browserToolConfigFromEnv(env);
+  const callerKey = env.ZLI_CALLER_KEY;
+  delete env.ZLI_CALLER_KEY;
+  if (browserTool && callerKey) {
+    browserTool.callerProof = (worktreeId, threadId) =>
+      createHmac("sha256", callerKey)
+        .update(JSON.stringify([worktreeId, threadId]))
+        .digest("base64url");
+  }
+  // A remote host's launcher keeps one environment id per host, so the desktop app tells that runtime apart
+  // from this computer's and notices when the host's runtime was replaced.
+  const environmentId = env.ZLI_ENVIRONMENT_ID?.trim();
+  const label = env.ZLI_ENVIRONMENT_LABEL?.trim();
   return {
     databasePath: env.ZLI_DATABASE_PATH ?? "./.zli/runtime.sqlite",
     ...(token ? { token } : {}),
+    ...(environmentId ? { environmentId } : {}),
+    ...(label ? { label } : {}),
     ...(secrets ? { secrets } : {}),
     ...(keychainSlow ? { keychainSlow } : {}),
     ...(noKeychain ? { noKeychain } : {}),
@@ -632,8 +772,13 @@ export function takeLaunchOptions(env: NodeJS.ProcessEnv): Parameters<typeof sta
 }
 
 async function main(): Promise<void> {
+  const descriptorPath = process.env.ZLI_RUNTIME_DESCRIPTOR_PATH;
+  delete process.env.ZLI_RUNTIME_DESCRIPTOR_PATH;
   const runtime = await startRuntime(takeLaunchOptions(process.env));
-  process.stdout.write(`${JSON.stringify({ url: runtime.server.url(), token: runtime.token })}\n`);
+  const descriptor = JSON.stringify({ url: runtime.server.url(), token: runtime.token });
+  // A runtime started detached on a remote host has nobody reading its stdout, so its launcher reads this file.
+  if (descriptorPath) await writeFile(descriptorPath, `${descriptor}\n`, { encoding: "utf8", mode: 0o600 });
+  else process.stdout.write(`${descriptor}\n`);
   let closing = false;
   const shutdown = () => {
     if (closing) return;
@@ -658,7 +803,7 @@ async function isDirectory(path: string): Promise<boolean> {
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
+if (isMainModule(import.meta.url)) {
   void main();
 }
 

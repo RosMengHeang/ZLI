@@ -15,6 +15,8 @@ import { agyRunner, defaultLimitReaderDeps, keyringSecret, runCli } from "./read
 /** Reads each provider's limits the way its own CLI stores the login. */
 export function planLimitReader(options: {
   home: string;
+  /** Folder holding ZLI's bundled Grok Build SDK login, when used. */
+  grokBuildDir?: string;
   /** The installed CLI's path, or undefined when it is not installed. */
   resolveCli(provider: PlanLimitProvider): Promise<string | undefined>;
   connectCodex(command: string, codexHome: string | undefined): Promise<CodexLimitClient>;
@@ -47,7 +49,7 @@ export function planLimitReader(options: {
         return readGoogleLogin(() => readAntigravityLimits(agyRunner(agy)), readGeminiCli);
       }
       case "cursor-agent":
-        return readCursorLimits(target.configDir, deps);
+        return readCursorLimits(target.configDir, deps, options.grokBuildDir);
       case "droid": {
         // A saved account's folder stands in for the home folder Droid keeps .factory in.
         const home = target.configDir ?? deps.home;
@@ -55,7 +57,7 @@ export function planLimitReader(options: {
         return readDroidLimits({
           ...deps,
           home,
-          secretStore: (service, account) => keyringSecret(deps, service, account),
+          secretStore: (service, account, options) => keyringSecret(deps, service, account, undefined, options),
           // Droid's own auth check renews an expired sign-in through Droid, which saves the new tokens.
           refreshLogin: async () => {
             const command = await options.resolveCli("droid");
@@ -69,6 +71,11 @@ export function planLimitReader(options: {
         return readOpenCodeLimits({ ...deps, credentials: openCodeCredentials });
       case "devin":
         return readDevinLimits(deps);
+      case "antigravity": {
+        const agy = await options.resolveAntigravity();
+        if (!agy) return { state: "unavailable", message: "Antigravity is not installed.", windows: [] };
+        return readAntigravityLimits(agyRunner(agy));
+      }
     }
   };
 }

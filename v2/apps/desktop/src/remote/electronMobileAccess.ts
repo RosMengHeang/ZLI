@@ -2,26 +2,39 @@ import { randomBytes } from "node:crypto";
 import { hostname, networkInterfaces } from "node:os";
 
 import { MobileAccessStatus, type RuntimeProjection } from "@zli-v2/contracts";
-import { encodePairingCode, fromBase64Url, toBase64Url } from "@zli-v2/remote-protocol";
+import { fromBase64Url, type RelayRoute, toBase64Url } from "@zli-v2/remote-protocol";
 import { type BrowserWindow, ipcMain, safeStorage } from "electron";
+import { WebSocket } from "ws";
 
 import { lanAddresses } from "./lanAddresses.js";
 import { MobileAccessStore, type SecretCodec } from "./MobileAccessStore.js";
 import { DEFAULT_MOBILE_PORT, MobileGateway, type UpstreamTarget } from "./MobileGateway.js";
+import { PairingApprovals } from "./PairingApprovals.js";
 import { PairingWindow } from "./PairingWindow.js";
 import { PhonePush, type PushFetch } from "./PhonePush.js";
+import { shrinkForPhone } from "./phoneImage.js";
+import { RelayHost } from "./RelayHost.js";
+import { desktopPairingCode, RelayLink, relayUrlFrom } from "./relayAccess.js";
 
 const random = (length: number) => new Uint8Array(randomBytes(length));
 
-/** Seals the desktop key with the OS keychain where Electron can reach one. */
+const keychainError = "Unlock the system keychain and restart ZLI to use phone access.";
+
+function canProtectSettings(): boolean {
+  return (
+    safeStorage.isEncryptionAvailable() &&
+    (process.platform !== "linux" || safeStorage.getSelectedStorageBackend() !== "basic_text")
+  );
+}
+
 const keychainCodec: SecretCodec = {
+  protectSettings: true,
   seal(secret) {
-    if (safeStorage.isEncryptionAvailable()) {
-      return `safe:${safeStorage.encryptString(toBase64Url(secret)).toString("base64")}`;
-    }
-    return `plain:${toBase64Url(secret)}`;
+    if (!canProtectSettings()) throw new Error(keychainError);
+    return `safe:${safeStorage.encryptString(toBase64Url(secret)).toString("base64")}`;
   },
   open(sealed) {
+    if (!canProtectSettings()) throw new Error(keychainError);
     if (sealed.startsWith("safe:")) {
       return fromBase64Url(safeStorage.decryptString(Buffer.from(sealed.slice(5), "base64")));
     }
@@ -62,6 +75,12 @@ export async function registerMobileAccess(options: {
   const pairing = new PairingWindow(random);
   let state: MobileAccessStatus["state"] = "off";
   let errorMessage: string | undefined;
+  // The keychain is probed only when phone access is used (seal/open and the enable switch) because
+  // safeStorage is synchronous: a keychain waiting on a prompt would block app startup otherwise.
+  if (store.locked) {
+    state = "failed";
+    errorMessage = keychainError;
+  }
   let port: number | undefined;
   let expiryTimer: NodeJS.Timeout | undefined;
 
@@ -69,18 +88,18 @@ export async function registerMobileAccess(options: {
     const connected = gateway.connectedDeviceIds();
     const hosts = state === "listening" ? reachableHosts() : [];
     const pending = pairing.current();
+    const request = approvals.current();
     let pairingStatus: MobileAccessStatus["pairing"];
     if (pending && state === "listening" && port && hosts.length > 0) {
+      const route = relay.route();
       pairingStatus = {
-        code: encodePairingCode({
-          v: 1,
+        code: desktopPairingCode({
           name: desktopName(),
           hosts,
           port,
           key: toBase64Url((await store.keyPair()).publicKey),
-          pairingId: pending.pairingId,
-          secret: toBase64Url(pending.secret),
-          expiresAt: pending.expiresAt,
+          pending,
+          ...(route ? { relay: route } : {}),
         }),
         expiresAt: new Date(pending.expiresAt).toISOString(),
       };
@@ -92,14 +111,32 @@ export async function registerMobileAccess(options: {
       hosts,
       ...(port ? { port } : {}),
       ...(pairingStatus ? { pairing: pairingStatus } : {}),
+      ...(request
+        ? {
+            pairingRequest: {
+              id: request.id,
+              deviceName: request.deviceName,
+              code: request.code,
+              expiresAt: new Date(request.expiresAt).toISOString(),
+            },
+          }
+        : {}),
       devices: store.devices().map((device) => ({
         deviceId: device.deviceId,
         name: device.name,
+        lastRoute: device.lastRoute,
         pairedAt: device.pairedAt,
         ...(device.lastSeenAt ? { lastSeenAt: device.lastSeenAt } : {}),
         connected: connected.has(device.deviceId),
         push: device.push !== undefined,
       })),
+      relay: {
+        available: relay.available,
+        enabled: store.relay.enabled,
+        state: relay.state,
+        remoteTerminalInput: store.relay.remoteTerminalInput,
+        ...(relay.errorMessage ? { errorMessage: relay.errorMessage } : {}),
+      },
     });
   };
 
@@ -111,16 +148,39 @@ export async function registerMobileAccess(options: {
       .catch(() => undefined);
   };
 
+  // The person is already in Settings, looking at the code, so the request shows there and needs no notification.
+  const approvals = new PairingApprovals({ random, onChange: () => publish() });
+
   const gateway = new MobileGateway({
     store,
     pairing,
+    approvePairing: (request) => approvals.ask(request),
     random,
     upstream: options.upstream,
     projection: options.projection,
     desktopName,
     hosts: reachableHosts,
     onChange: publish,
+    // Read when a phone connects, so a phone paired before the relay was on, or before its room changed, learns it.
+    relayRoute: (): RelayRoute | undefined => relay.route(),
+    shrinkAttachment: shrinkForPhone,
     log: (message, detail) => options.log?.("info", message, detail),
+  });
+
+  // Nothing connects to the relay until the person turns on Connect from anywhere.
+  const relay = new RelayLink({
+    url: relayUrlFrom(process.env.ZLI_RELAY_URL),
+    store,
+    gateway,
+    createHost: ({ route, secret, onState }) =>
+      new RelayHost({
+        route,
+        secret,
+        gateway,
+        createSocket: (url, socketOptions) => new WebSocket(url, socketOptions),
+        onState,
+      }),
+    onChange: publish,
   });
 
   const push = new PhonePush({
@@ -149,12 +209,16 @@ export async function registerMobileAccess(options: {
       errorMessage = `Phone access could not start: ${error instanceof Error ? error.message : String(error)}`;
       options.log?.("error", "phone gateway failed to start", { error: String(error) });
     }
+    // Outside the try: a relay that fails reports its own error and leaves the gateway as it is.
+    relay.sync();
     publish();
   };
 
   const stop = async () => {
     pairing.close();
+    approvals.deny();
     if (expiryTimer) clearTimeout(expiryTimer);
+    relay.stop();
     await gateway.stop();
     state = "off";
     port = undefined;
@@ -167,9 +231,27 @@ export async function registerMobileAccess(options: {
   ipcMain.handle("zli:remote:get-status", () => status());
   ipcMain.handle("zli:remote:set-enabled", async (_event, input: unknown) => {
     const enabled = (input as { enabled?: unknown } | null)?.enabled === true;
+    if (enabled && (store.locked || !canProtectSettings())) throw new Error(keychainError);
     await store.setEnabled(enabled);
     if (enabled) await start();
     else await stop();
+    return status();
+  });
+  ipcMain.handle("zli:remote:set-relay-enabled", async (_event, input: unknown) => {
+    const enabled = (input as { enabled?: unknown } | null)?.enabled === true;
+    if (enabled && !relay.available) throw new Error("The relay is turned off for this PC.");
+    await store.setRelayEnabled(enabled);
+    relay.sync();
+    return status();
+  });
+  ipcMain.handle("zli:remote:set-remote-terminal-input", async (_event, input: unknown) => {
+    const enabled = (input as { enabled?: unknown } | null)?.enabled === true;
+    if (enabled && !store.relay.enabled) throw new Error("Turn on Connect from anywhere first.");
+    await store.setRemoteTerminalInput(enabled);
+    return status();
+  });
+  ipcMain.handle("zli:remote:retry-relay", () => {
+    relay.retry();
     return status();
   });
   ipcMain.handle("zli:remote:start-pairing", async () => {
@@ -190,7 +272,15 @@ export async function registerMobileAccess(options: {
   });
   ipcMain.handle("zli:remote:cancel-pairing", () => {
     pairing.close();
+    approvals.deny();
     if (expiryTimer) clearTimeout(expiryTimer);
+    return status();
+  });
+  ipcMain.handle("zli:remote:respond-to-pairing", (_event, input: unknown) => {
+    const { id, allow } = (input ?? {}) as { id?: unknown; allow?: unknown };
+    if (typeof id !== "string" || id.length === 0 || id.length > 100) throw new Error("Choose a pairing request.");
+    // An answer for a request that already ended is ignored; the status shows what is waiting now.
+    approvals.respond(id, allow === true);
     return status();
   });
   ipcMain.handle("zli:remote:revoke", async (_event, input: unknown) => {

@@ -1,8 +1,8 @@
-import { z } from "zod";
+import * as z from "zod";
 
 import { AgentName } from "./agentName.js";
 import { BrowserControlTarget } from "./browser.js";
-import { ListedProviderKind } from "./provider.js";
+import { ListedProviderKind, ReasoningEffort } from "./provider.js";
 
 /**
  * What agents may do with the `zli` tool: nothing, see and read other agents, or also start agents and
@@ -135,7 +135,7 @@ export const AgentControlSendInput = AgentControlTarget.extend({
 export type AgentControlSendInput = z.infer<typeof AgentControlSendInput>;
 
 export const AgentControlStartInput = AgentControlTarget.extend({
-  provider: ListedProviderKind,
+  provider: ListedProviderKind.optional(),
   prompt: z.string().trim().min(1, "Write the task for the new agent.").max(8_000),
   /** chat runs the agent in a ZLI chat; terminal runs its CLI in a terminal tile. */
   mode: z.enum(["chat", "terminal"]).optional(),
@@ -143,6 +143,8 @@ export const AgentControlStartInput = AgentControlTarget.extend({
   worktree: z.enum(["new", "same"]).optional(),
   branch: z.string().trim().min(1).max(200).optional(),
   model: z.string().trim().min(1).max(200).optional(),
+  reasoning: ReasoningEffort.optional(),
+  account: z.string().trim().min(1).max(200).optional(),
   name: AgentName.optional(),
   as: CallerRef.optional(),
 });

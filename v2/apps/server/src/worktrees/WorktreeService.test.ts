@@ -33,6 +33,39 @@ afterEach(async () => {
 });
 
 describe("worktree lifecycle", () => {
+  it("isolates five children at the parent's pending snapshot without changing its index", async () => {
+    const { repoPath, worktreesPath } = await createRepository();
+    const service = new WorktreeService(new GitProcess());
+    await writeFile(join(repoPath, "README.md"), "staged\n");
+    await execFileAsync("git", ["add", "README.md"], { cwd: repoPath });
+    await writeFile(join(repoPath, "README.md"), "pending\n");
+    await writeFile(join(repoPath, "new.txt"), "new");
+    await writeFile(join(repoPath, ".gitignore"), "ignored.txt\n");
+    await writeFile(join(repoPath, "ignored.txt"), "private");
+    const children = Array.from({ length: 5 }, (_, i) => `child-${i}`);
+    await Promise.all(
+      children.map(async (branch) => {
+        const worktreePath = join(worktreesPath, branch);
+        await service.create({
+          repoPath,
+          workspaceRoot: worktreesPath,
+          worktreePath,
+          jobId: branch,
+          branch,
+          snapshotPath: repoPath,
+        }).promise;
+        expect((await readFile(join(worktreePath, "README.md"), "utf8")).trim()).toBe("pending");
+        expect(await readFile(join(worktreePath, "new.txt"), "utf8")).toBe("new");
+        await expect(readFile(join(worktreePath, "ignored.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+        await writeFile(join(worktreePath, "README.md"), branch);
+      }),
+    );
+    for (const branch of children)
+      expect(await readFile(join(worktreesPath, branch, "README.md"), "utf8")).toBe(branch);
+    expect(await readFile(join(repoPath, "README.md"), "utf8")).toBe("pending\n");
+    expect((await execFileAsync("git", ["show", ":README.md"], { cwd: repoPath })).stdout.trim()).toBe("staged");
+  }, 30000);
+
   it("creates a worktree through argument-safe git and reports lifecycle states", async () => {
     const { repoPath, worktreesPath } = await createRepository();
     const states: string[] = [];

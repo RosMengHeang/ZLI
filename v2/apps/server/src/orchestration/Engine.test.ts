@@ -1,9 +1,16 @@
-import { CommandId, type EnvironmentDescriptor, EnvironmentId } from "@zli-v2/contracts";
+import {
+  CommandId,
+  type EnvironmentDescriptor,
+  EnvironmentId,
+  RuntimeEventEnvelope,
+  type RuntimeProjection,
+} from "@zli-v2/contracts";
 import * as Effect from "effect/Effect";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { Database } from "../db/Database.js";
-import { Engine, type EngineOptions, StoredEventCompatibilityError } from "./Engine.js";
+import { Engine, type EngineOptions, type ProjectEvent, StoredEventCompatibilityError } from "./Engine.js";
+import { projectEvent } from "./projector.js";
 
 const environment: EnvironmentDescriptor = {
   environmentId: EnvironmentId.parse("00000000-0000-4000-8000-000000000001"),
@@ -180,6 +187,171 @@ describe("durable environment engine", () => {
     expect(await new Engine({ database: engine.database, environment }).projection()).toEqual(replayed);
   });
 
+  it("compresses long log entries written as text and reads them back unchanged", async () => {
+    const engine = makeEngine({ recentPlainEvents: 0 });
+    await engine.dispatchPromise(registerRequest("00000000-0000-4000-8000-000000000041", "C:workspacelong"));
+    const [stored] = await engine.eventsAfter(0);
+    // An unknown field pads the entry past the length that is compressed; parsing drops it again.
+    const event = { ...stored, padding: "x".repeat(2000) };
+    engine.database.execute("UPDATE events SET event_json = ? WHERE sequence = 1", [JSON.stringify(event)]);
+    await engine.flushProjection();
+
+    const first = await engine.compressStoredEvents(10);
+    const second = await engine.compressStoredEvents(10);
+
+    expect(first.rewritten).toBe(1);
+    expect(first.savedBytes).toBeGreaterThan(0);
+    expect(second.rewritten).toBe(0);
+    expect(await new Engine({ database: engine.database, environment }).eventsAfter(0)).toEqual([stored]);
+  });
+
+  it("stores messages and activities as rows instead of inside the snapshot", async () => {
+    const engine = makeEngine();
+    await engine.dispatchPromise(registerRequest("00000000-0000-4000-8000-000000000042", "C:workspace\rows"));
+    await engine.flushProjection();
+    const stored = JSON.parse(
+      (
+        engine.database.raw.prepare("SELECT snapshot_json FROM projection_snapshot WHERE snapshot_id = 1").get() as {
+          snapshot_json: string;
+        }
+      ).snapshot_json,
+    );
+    const current = await engine.projection();
+    expect(stored.storedEntryLists).toEqual(
+      ["messages", "activities", "usage", "checkpoints"].filter((name) => name in current),
+    );
+    for (const name of stored.storedEntryLists) expect(stored[name]).toBeUndefined();
+    expect(await new Engine({ database: engine.database, environment }).projection()).toEqual(current);
+  });
+
+  describe("a database an earlier version opens", () => {
+    // Each registered project adds a chat message and a long tool step, like a real chat does.
+    const withChat: ProjectEvent = (projection, envelope) => {
+      const next = projectEvent(projection, envelope);
+      if (envelope.event.type !== "project.registered") return next;
+      const id = `${envelope.sequence}`;
+      return {
+        ...next,
+        messages: [
+          ...(next.messages ?? []),
+          { messageId: `m${id}`, threadId: "t", role: "user", text: `message ${id}` } as never,
+        ],
+        activities: [
+          ...(next.activities ?? []),
+          {
+            activityId: `a${id}`,
+            threadId: "t",
+            kind: "command",
+            title: "npm test",
+            status: "completed",
+            detail: `output ${id} `.repeat(100),
+          } as never,
+        ],
+      };
+    };
+
+    /** How a version before entry rows reads the database: the whole snapshot, then the events after it. */
+    function readAsEarlierVersion(database: Database): RuntimeProjection {
+      const row = database.raw
+        .prepare("SELECT projection_json FROM projection_state WHERE projection_id = 1")
+        .get() as {
+        projection_json: string;
+      };
+      let projection = JSON.parse(row.projection_json) as RuntimeProjection;
+      const events = database.raw
+        .prepare("SELECT event_json FROM events WHERE sequence > ? ORDER BY sequence ASC")
+        .all(projection.lastSequence) as Array<{ event_json: unknown }>;
+      for (const { event_json } of events) {
+        expect(typeof event_json).toBe("string");
+        projection = withChat(projection, RuntimeEventEnvelope.parse(JSON.parse(event_json as string)));
+      }
+      return projection;
+    }
+
+    async function register(engine: Engine, count: number, from: number) {
+      for (let index = 0; index < count; index += 1) {
+        const n = String(from + index).padStart(12, "0");
+        await engine.dispatchPromise(registerRequest(`00000000-0000-4000-8000-${n}`, `C:workspacep${from + index}`));
+      }
+    }
+
+    it("shows every chat, with the snapshot it reads behind the newest events", async () => {
+      const engine = makeEngine({ projectEvent: withChat, recentPlainEvents: 0 });
+      await register(engine, 3, 1);
+      await engine.flushProjection();
+      // More than a snapshot's worth of events after the full snapshot, saved only as entry rows.
+      await register(engine, 120, 100);
+      // Long entries, so compression has something to do on both sides of the full snapshot.
+      const rows = engine.database.raw.prepare("SELECT sequence, event_json FROM events").all() as Array<{
+        sequence: number;
+        event_json: string;
+      }>;
+      for (const row of rows) {
+        const padded = { ...JSON.parse(row.event_json), padding: "x".repeat(1_000) };
+        engine.database.execute("UPDATE events SET event_json = ? WHERE sequence = ?", [
+          JSON.stringify(padded),
+          row.sequence,
+        ]);
+      }
+      const compressed = await engine.compressStoredEvents(1_000);
+
+      const current = await engine.projection();
+      const full = engine.database.raw.prepare("SELECT revision FROM projection_state").get() as { revision: number };
+      expect(full.revision).toBeLessThan(current.lastSequence - 100);
+      expect(compressed.rewritten).toBeGreaterThan(0);
+      const earlier = readAsEarlierVersion(engine.database);
+      expect(earlier.messages).toHaveLength(123);
+      expect(earlier.messages).toEqual(current.messages);
+      expect(earlier.activities).toEqual(current.activities);
+      expect(earlier.projects).toEqual(current.projects);
+    });
+
+    it("needs no replay after the runtime stopped", async () => {
+      const engine = makeEngine({ projectEvent: withChat });
+      await register(engine, 5, 1);
+      await engine.flushProjection();
+      const row = engine.database.raw.prepare("SELECT revision FROM projection_state").get() as { revision: number };
+      expect(row.revision).toBe((await engine.projection()).lastSequence);
+      expect(readAsEarlierVersion(engine.database).messages).toHaveLength(5);
+    });
+
+    it("picks up what the earlier version added when this version opens it again", async () => {
+      const engine = makeEngine({ projectEvent: withChat });
+      await register(engine, 3, 1);
+      await engine.flushProjection();
+      // The earlier version runs: it adds an event and writes its whole snapshot, leaving the entry rows behind.
+      const earlier = await new Engine({ database: engine.database, environment, projectEvent: withChat }).projection();
+      const added = {
+        protocolVersion: 1 as const,
+        sequence: earlier.lastSequence + 1,
+        eventId: "00000000-0000-4000-8000-0000000000ee",
+        occurredAt: new Date().toISOString(),
+        event: {
+          type: "project.registered" as const,
+          project: { projectId: "00000000-0000-4000-8000-0000000000ef", path: "C:workspaceold", name: "old" },
+        },
+      };
+      engine.database.execute(
+        "INSERT INTO events (sequence, event_id, command_id, event_type, event_version, event_json, occurred_at) VALUES (?, ?, NULL, ?, 1, ?, ?)",
+        [added.sequence, added.eventId, added.event.type, JSON.stringify(added), added.occurredAt],
+      );
+      const afterEarlier = withChat(earlier, RuntimeEventEnvelope.parse(added));
+      engine.database.execute("UPDATE projection_state SET revision = ?, projection_json = ?", [
+        afterEarlier.lastSequence,
+        JSON.stringify(afterEarlier),
+      ]);
+
+      const reopened = new Engine({ database: engine.database, environment, projectEvent: withChat });
+      const projection = await reopened.projection();
+      expect(projection.messages).toHaveLength(4);
+      expect(projection.projects.map((project) => project.name)).toContain("old");
+      await reopened.flushProjection();
+      expect(await new Engine({ database: engine.database, environment, projectEvent: withChat }).projection()).toEqual(
+        projection,
+      );
+    });
+  });
+
   it("replays the whole log once when a migration asks for a rebuild", async () => {
     const engine = makeEngine();
     await engine.dispatchPromise(registerRequest("00000000-0000-4000-8000-000000000031", "C:\\workspace\\one"));
@@ -230,7 +402,7 @@ describe("durable environment engine", () => {
       await engine.dispatchPromise(registerRequest(`00000000-0000-4000-8000-${suffix}`, `C:\\workspace\\p${index}`));
     }
 
-    const row = engine.database.raw.prepare("SELECT revision FROM projection_state WHERE projection_id = 1").get() as
+    const row = engine.database.raw.prepare("SELECT revision FROM projection_snapshot WHERE snapshot_id = 1").get() as
       | { revision: number }
       | undefined;
     expect(row?.revision).toBe(100);

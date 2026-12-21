@@ -14,6 +14,17 @@ describe("toWorktreePath", () => {
     expect(toWorktreePath("d:/WORK/repo/src/app.ts", root)).toBe("src/app.ts");
     expect(toWorktreePath("./src/app.ts", root)).toBe("src/app.ts");
   });
+
+  it("handles file:// URLs on POSIX, Windows, UNC, and percent-encoded paths", () => {
+    expect(toWorktreePath("file:///home/user/repo/src/app.ts", "/home/user/repo")).toBe("src/app.ts");
+    expect(toWorktreePath("file://localhost/home/user/repo/src/app.ts", "/home/user/repo")).toBe("src/app.ts");
+    expect(toWorktreePath("file:///D:/work/repo/src/app.ts", root)).toBe("src/app.ts");
+    expect(toWorktreePath("file:///D%3A/work/repo/src/app.ts", root)).toBe("src/app.ts");
+    expect(toWorktreePath("file://D:/work/repo/src/app.ts", root)).toBe("src/app.ts");
+    expect(toWorktreePath("file:///home/user/my%20repo/src/my%20file.ts", "/home/user/my repo")).toBe("src/my file.ts");
+    expect(toWorktreePath("file:///home/user/repo/src/100%.ts", "/home/user/repo")).toBe("src/100%.ts");
+    expect(toWorktreePath("file://server/share/repo/src/app.ts", "\\\\server\\share\\repo")).toBe("src/app.ts");
+  });
 });
 
 describe("parseFileReference", () => {
@@ -35,6 +46,29 @@ describe("parseFileReference", () => {
     });
   });
 
+  it("resolves file:// URLs with line ranges, columns, and encoded characters", () => {
+    const posixRoot = "/home/user/my repo";
+    const posixFiles = new Set(["src/Sidebar.tsx", "src/my file.ts"]);
+    expect(
+      parseFileReference("file:///home/user/my%20repo/src/Sidebar.tsx#L1911-L1925", posixRoot, posixFiles),
+    ).toEqual({
+      path: "src/Sidebar.tsx",
+      line: 1911,
+    });
+    expect(
+      parseFileReference("file:///home/user/my%20repo/src/my%20file.ts#L10C3-L20C8", posixRoot, posixFiles),
+    ).toEqual({
+      path: "src/my file.ts",
+      line: 10,
+      column: 3,
+    });
+    expect(parseFileReference("file:///D:/work/repo/src/app.ts#L7-L9", root, files, basenames)).toEqual({
+      path: "src/app.ts",
+      line: 7,
+    });
+    expect(parseFileReference("file:///home/user/other/src/Sidebar.tsx#L10", posixRoot, posixFiles)).toBeUndefined();
+  });
+
   it("resolves a bare file name only when one file has it", () => {
     expect(parseFileReference("strings.ts", root, files, basenames)).toEqual({ path: "src/util/strings.ts" });
     expect(parseFileReference("README.md", root, files, basenames)).toEqual({ path: "README.md" });
@@ -45,14 +79,17 @@ describe("parseFileReference", () => {
 
 describe("findFileReferences", () => {
   it("finds paths in terminal and chat text with their exact spans", () => {
-    const line = "Edited src/app.ts:4 and D:\\work\\repo\\src\\util\\strings.ts, see (Dockerfile).";
+    const line =
+      "Edited src/app.ts:4, file:///D:/work/repo/src/app.ts#L10-L12 and D:\\work\\repo\\src\\util\\strings.ts, see (Dockerfile).";
     const references = findFileReferences(line, root, files, basenames);
     expect(references.map((reference) => line.slice(reference.start, reference.end))).toEqual([
       "src/app.ts:4",
+      "file:///D:/work/repo/src/app.ts#L10-L12",
       "D:\\work\\repo\\src\\util\\strings.ts",
       "Dockerfile",
     ]);
     expect(references[0]?.location).toEqual({ path: "src/app.ts", line: 4 });
+    expect(references[1]?.location).toEqual({ path: "src/app.ts", line: 10 });
   });
 
   it("ignores words that only look like files", () => {

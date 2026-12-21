@@ -26,26 +26,51 @@ const CLI_TIMEOUT_MS = 30_000;
 
 /**
  * A password keytar saved: from the Keychain on macOS, from the Credential Manager on Windows,
- * and from the Secret Service through secret-tool on Linux.
+ * and from the Secret Service on Linux. secret-tool ships in a package many desktops leave out
+ * (libsecret-tools on Debian and Ubuntu), so without it the same lookup runs through libsecret's
+ * Python bindings, which GNOME desktops ship.
  */
 export async function keyringSecret(
   deps: Pick<LimitReaderDeps, "platform" | "keychain">,
   service: string,
   account: string,
+  run: SecretRunner = runSecretCommand,
+  options?: { refresh?: boolean },
 ): Promise<string | undefined> {
   if (deps.platform === "darwin") return deps.keychain(service, account);
-  if (deps.platform === "win32") return windowsCredential(`${service}/${account}`);
+  if (deps.platform === "win32") return windowsCredential(`${service}/${account}`, options?.refresh === true);
   if (deps.platform !== "linux") return undefined;
+  const found = await run("secret-tool", ["lookup", "service", service, "account", account]);
+  if (found !== undefined) return found.trim() || undefined;
+  return (await run("python3", ["-c", LIBSECRET_LOOKUP_SCRIPT, service, account]))?.trim() || undefined;
+}
+
+/** Runs a lookup command; its output, or undefined when it is missing, fails, or times out. */
+export type SecretRunner = (command: string, args: readonly string[]) => Promise<string | undefined>;
+
+async function runSecretCommand(command: string, args: readonly string[]): Promise<string | undefined> {
   try {
-    const { stdout } = await execFileAsync("secret-tool", ["lookup", "service", service, "account", account], {
-      timeout: 5_000,
-      windowsHide: true,
-    });
-    return stdout.trim() || undefined;
+    const { stdout } = await execFileAsync(command, [...args], { timeout: 5_000, windowsHide: true });
+    return stdout;
   } catch {
     return undefined;
   }
 }
+
+/** keytar's own lookup: the generic schema, matched on service and account only. */
+const LIBSECRET_LOOKUP_SCRIPT = `
+import sys
+import gi
+gi.require_version("Secret", "1")
+from gi.repository import Secret
+schema = Secret.Schema.new(
+    "org.freedesktop.Secret.Generic",
+    Secret.SchemaFlags.DONT_MATCH_NAME,
+    {"service": Secret.SchemaAttributeType.STRING, "account": Secret.SchemaAttributeType.STRING},
+)
+value = Secret.password_lookup_sync(schema, {"service": sys.argv[1], "account": sys.argv[2]}, None)
+sys.stdout.write(value or "")
+`;
 
 /**
  * Reads a generic credential through CredReadW. PowerShell prints the blob as base64 so no console
@@ -82,18 +107,41 @@ public static class ZliCredRead {
 [Console]::Out.Write([ZliCredRead]::Read($env:ZLI_CREDENTIAL_TARGET))
 `;
 
-async function windowsCredential(target: string): Promise<string | undefined> {
-  try {
-    const { stdout } = await execFileAsync(
-      "powershell.exe",
-      ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", CRED_READ_SCRIPT],
-      { timeout: 10_000, windowsHide: true, env: { ...process.env, ZLI_CREDENTIAL_TARGET: target } },
-    );
-    const blob = stdout.trim();
-    return blob ? Buffer.from(blob, "base64").toString("utf8") || undefined : undefined;
-  } catch {
-    return undefined;
+const windowsCredentialCache = new Map<string, string>();
+const windowsCredentialInFlight = new Map<string, Promise<string | undefined>>();
+
+async function windowsCredential(target: string, refresh = false): Promise<string | undefined> {
+  if (refresh) {
+    windowsCredentialCache.delete(target);
+  } else {
+    const cached = windowsCredentialCache.get(target);
+    if (cached !== undefined) return cached;
   }
+  // Cached and refreshed lookups are deduped separately, so a refresh never joins a lookup that
+  // may already hold a stale answer, and concurrent refreshes run one Credential Manager read.
+  const key = `${refresh ? "+" : ""}${target}`;
+  const running = windowsCredentialInFlight.get(key);
+  if (running) return running;
+  const lookup = (async (): Promise<string | undefined> => {
+    try {
+      const { stdout } = await execFileAsync(
+        "powershell.exe",
+        ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", CRED_READ_SCRIPT],
+        { timeout: 10_000, windowsHide: true, env: { ...process.env, ZLI_CREDENTIAL_TARGET: target } },
+      );
+      const blob = stdout.trim();
+      const value = blob ? Buffer.from(blob, "base64").toString("utf8") || undefined : undefined;
+      if (value !== undefined) windowsCredentialCache.set(target, value);
+      return value;
+    } catch {
+      return undefined;
+    }
+  })();
+  windowsCredentialInFlight.set(key, lookup);
+  void lookup.finally(() => {
+    if (windowsCredentialInFlight.get(key) === lookup) windowsCredentialInFlight.delete(key);
+  });
+  return lookup;
 }
 
 /** Runs an agent CLI and waits for it, ignoring its output and exit code. */

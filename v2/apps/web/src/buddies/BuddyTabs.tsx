@@ -32,7 +32,7 @@ import type { Run } from "./useRun.js";
  * A dialog for writing one thing: a note, what the buddy is for, a voice. The tabs themselves never hold a text
  * box; writing happens here, and nothing is kept until Save.
  */
-function WriteDialog({
+export function WriteDialog({
   title,
   subtitle,
   label,
@@ -137,7 +137,7 @@ function WriteDialog({
 }
 
 /** One setting: its name on the left, its value on the right, opened by a click. */
-function SettingRow({ label, children }: { label: string; children: ReactNode }) {
+export function SettingRow({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="bset-row">
       <span className="bset-label">{label}</span>
@@ -147,7 +147,7 @@ function SettingRow({ label, children }: { label: string; children: ReactNode })
 }
 
 /** A quiet picker for a settings row: it shows the current choice and a chevron, like the chat's pickers. */
-function ValuePicker<T extends string>({
+export function ValuePicker<T extends string>({
   label,
   value,
   options,

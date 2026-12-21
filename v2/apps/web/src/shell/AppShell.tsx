@@ -1,6 +1,7 @@
 import {
   type Account,
   isBuddyHome,
+  isWorktreeSetupBlocking,
   type ListedProviderKind,
   MCP_CATALOG,
   type PluginAction,
@@ -8,6 +9,7 @@ import {
   type ProjectProjection,
   ProjectRegisterResult,
   type ProviderDiscovery,
+  type PullRequestInfo,
   primaryBuddy,
   type RuntimeProjection,
   type SetupDecision,
@@ -18,7 +20,9 @@ import {
   worktreeDevServers,
 } from "@zli-v2/contracts";
 import {
+  type ComponentProps,
   type CSSProperties,
+  type ReactNode,
   type SetStateAction,
   Suspense,
   useCallback,
@@ -33,9 +37,9 @@ import { offListOf, pickableDiscoveries } from "../agent/agentsOff.js";
 import { AgentInstallContext, installTerminalCommand, type RunInstall } from "../agent/InstallAgent.js";
 import { isSelectableProvider, listedDiscoveries, preferredProvider, providerDisplayName } from "../agent/providers.js";
 import type { BrowserOpenRequest, BrowserReveal } from "../browser/BrowserPane.js";
-import { BuddiesPane, useStarterTeam, useTeammatesToBuddies } from "../buddies/BuddiesPane.js";
+import { useStarterTeam, useTeammatesToBuddies } from "../buddies/buddyStartup.js";
 import { type ChatBranch, saveChatBranch, takeChatBranch } from "../chat/branches.js";
-import type { GuestRequest, StartRunsRequest } from "../chat/ChatView.js";
+import type { GuestRequest, SideStart, StartRunsRequest } from "../chat/ChatView.js";
 import { seedComposerDraft } from "../chat/Composer.js";
 import { forkWorktree } from "../chat/checkpointClient.js";
 import { addCodeReference } from "../chat/codeReferences.js";
@@ -43,19 +47,18 @@ import type { DraftChange, DraftMessage } from "../chat/DraftChat.js";
 import { guestBranchName, guestDiscardCommand, guestPermission } from "../chat/guestWork.js";
 import { textBase64 } from "../chat/pastedText.js";
 import { requestSideQuestion } from "../chat/SideChat.js";
+import { type ScratchPlace, ScratchPlaceContext } from "../chat/scratchPlace.js";
 import { forgetSideChat, markSideChat, useSideChatIds } from "../chat/sideChats.js";
 import { devServerCommands } from "../devservers/DevServers.js";
 import { FileIndexProvider, type OpenFileRequest } from "../files/FileIndex.js";
 import type { AskAgentTarget, FilesFocus } from "../files/FilesPane.js";
 import { filesWorktreeFor } from "../files/filesWorktree.js";
 import { QuickOpen } from "../files/QuickOpen.js";
-
 import { type IssueRequest, onIssueRequest } from "../issues/issueRequest.js";
 import { type IssueLink, issuePrompt, rememberIssueLink } from "../issues/issueStart.js";
+import { MachineFolderPrompt } from "../machines/MachineSwitcher.js";
 import type { MobileReveal } from "../mobile/MobilePane.js";
 import { useAgentNotifications } from "../notifications/useAgentNotifications.js";
-
-import { PluginActionDialog } from "../plugins/PluginActionDialog.js";
 import {
   actionApprovalKey,
   actionTerminalCommand,
@@ -64,22 +67,21 @@ import {
   rememberActionApproval,
   usePluginContributions,
 } from "../plugins/plugins.js";
-
 import { type ManagerRequest, onPromptManagerRequest } from "../prompts/prompts.js";
-
-import { copyFilesFrom } from "../review/pullRequestClient.js";
+import { copyFilesFrom, pullRequestBranch } from "../review/pullRequestClient.js";
 import { usePullRequestEntries, usePullRequestPolling, usePullRequestTriggers } from "../review/pullRequestStore.js";
 import { ReviewNotesPill } from "../review/ReviewNotesPill.js";
 import type { ReviewFocus } from "../review/ReviewPane.js";
 import type { SentNotice } from "../review/SendToAgentButton.js";
+import { recordShippedPullRequest, shippedPullRequestOf } from "../review/shippedPullRequests.js";
 import { getBridge, type ZliBridge } from "../runtime/bridge.js";
 import { makeCommandId } from "../runtime/commandId.js";
+import { isRemoteMachine } from "../runtime/machine.js";
 import { RuntimeProvider, useRuntime, useShellProjection } from "../runtime/RuntimeProvider.js";
 import { AgentTile } from "../sessions/AgentTile.js";
 import { keepRunCleanup, planRuns, type RunGroup, runPosition, withoutRun } from "../sessions/bestOf.js";
-import { branchTarget, chatBranchName, folderBusy } from "../sessions/branchMove.js";
+import { branchTarget, chatBranchName, folderBusy, freshBranchName } from "../sessions/branchMove.js";
 import type { KeepParts } from "../sessions/CompareRunsDialog.js";
-import { archiveChatOnce, useArchivedChats } from "../sessions/chatArchive.js";
 import { firstMessageStep, TERMINAL_FIRST_MESSAGE_DELAY_MS, terminalFirstMessage } from "../sessions/firstMessage.js";
 import type { HandoffRequest } from "../sessions/HandoffDialog.js";
 import { canHandOff, inlineFirstMessage, recentContextMessage } from "../sessions/handoff.js";
@@ -87,15 +89,18 @@ import {
   type ChatPlace,
   createWorktree,
   ensureCheckout,
+  isCheckoutWorktree,
   samePath,
   startAccountSignIn,
   startSessionAgent,
+  worktreeOnBranch,
 } from "../sessions/launch.js";
-import { NewAgentDialog, type NewAgentPrefill, type NewAgentRequest } from "../sessions/NewAgentDialog.js";
+import type { NewAgentPrefill, NewAgentRequest } from "../sessions/NewAgentDialog.js";
 import {
   type AgentSession,
   agentNameProblem,
   conversationThreads,
+  deletableWorktree,
   deriveSessions,
   gridLayout,
   isUnsentDraft,
@@ -104,6 +109,7 @@ import {
   sessionAgentName,
   sessionParents,
   sessionRenameCommand,
+  sessionStartedBy,
   sessionStopCommands,
   sessionTitle,
 } from "../sessions/sessions.js";
@@ -132,55 +138,53 @@ import {
 } from "../settings/appSettings.js";
 import { ExpiredSignInNotice } from "../settings/ExpiredSignInNotice.js";
 import type { IntegrationsView } from "../settings/IntegrationsSection.js";
-
 import { onSettingsRequest } from "../settings/openSettings.js";
 import type { SettingsSection } from "../settings/SettingsDialog.js";
-
 import { useAgentReach } from "../setup/agentReach.js";
 import { AGENTS_NOT_TRUSTED, useAgentTrust } from "../setup/agentTrust.js";
-
-import { nextSetupApproval, setupDeferKey } from "../setup/setup.js";
+import { nextSetupApproval, setupDeferKey, worktreeSetup } from "../setup/setup.js";
+import { chatPullRequest } from "../sidebar/chatPullRequest.js";
 import { chatAfterDelete } from "../sidebar/nextChat.js";
 import { isBuddySession, type ProjectAgentActions, Sidebar, type WorktreeAction } from "../sidebar/Sidebar.js";
 import { SidebarResizer, useSidebarWidth } from "../sidebar/SidebarResizer.js";
 import { usePanelTerminals } from "../terminal/panelTerminals.js";
 import { TerminalDrawer } from "../terminal/TerminalDrawer.js";
 import { SYSTEM_THEME, themeChoices } from "../theme/customThemes.js";
-
 import { useThemeEditor } from "../theme/themeEditorStore.js";
 import { Button, IconButton } from "../ui/Button.js";
 import { ErrorBoundary } from "../ui/ErrorBoundary.js";
 import { Icon } from "../ui/Icon.js";
 import { LoadingState } from "../ui/Pane.js";
 import { TooltipLayer } from "../ui/Tooltip.js";
-
+import { useAgentUpdateChecks } from "../updates/agentUpdatesStore.js";
 import { RestartToUpdateDialog } from "../updates/RestartToUpdateDialog.js";
 import { SidebarUpdateCard } from "../updates/SidebarUpdateCard.js";
 import { UpdatePill } from "../updates/UpdatePill.js";
 import { busyAgentCount } from "../updates/updateCopy.js";
 import { useUpdates } from "../updates/useUpdates.js";
-
 import { defaultAgent, shouldWelcome } from "../welcome/welcome.js";
 import { discoverProviders } from "../welcome/welcomeClient.js";
 import { MIN_PANEL_WIDTH, usePanelWidth } from "../workspace/PanelResizer.js";
-import { deletableWorktree } from "./AgentDialogs.js";
 import { stepAfterAddingProject } from "./addedProject.js";
 import { CommandPalette, type PaletteCommand } from "./CommandPalette.js";
 import { HelpDialog } from "./HelpDialog.js";
 import { useShortcuts } from "./keybindings.js";
 import { launcherItems as buildLauncherItems } from "./launcherItems.js";
-import { type ChatFolder, NoProjectChat } from "./NoProjectChat.js";
 import {
   AgentReachDialog,
   AgentTrustDialog,
+  BuddiesPane,
   CloneDialog,
   CloseAgentDialog,
   CompareRunsDialog,
   DeleteAgentDialog,
+  HandChatDialog,
   HandoffDialog,
   IssuesDialog,
   KeepRunDialog,
   LegacyImportDialog,
+  NewAgentDialog,
+  PluginActionDialog,
   PromptsDialog,
   PullRequestsPage,
   RenameAgentDialog,
@@ -191,6 +195,7 @@ import {
   WhatsNewDialog,
   WorktreeDialog,
 } from "./lazyPanes.js";
+import { type ChatFolder, NoProjectChat } from "./NoProjectChat.js";
 import {
   DisconnectedState,
   GridEmptyState,
@@ -206,13 +211,30 @@ import {
   useNarrowWindow,
   useWorkspaceSpace,
 } from "./shellLayout.js";
-import { type SidePane, Topbar } from "./Topbar.js";
+import { type SidePane, sidePaneLabel, Topbar } from "./Topbar.js";
 import { useGlobalShortcuts } from "./useGlobalShortcuts.js";
 import { WorkspaceSidePane } from "./WorkspaceSidePane.js";
 
 import "./AppShell.css";
 import "./shell.css";
 import "../files/files.css";
+
+/** What every part of the shell reads without props: how to install an agent, and the No project folder. */
+function ShellContexts({
+  installAgent,
+  scratch,
+  children,
+}: {
+  installAgent: ComponentProps<typeof AgentInstallContext.Provider>["value"];
+  scratch: ScratchPlace | undefined;
+  children: ReactNode;
+}) {
+  return (
+    <AgentInstallContext.Provider value={installAgent}>
+      <ScratchPlaceContext.Provider value={scratch}>{children}</ScratchPlaceContext.Provider>
+    </AgentInstallContext.Provider>
+  );
+}
 
 export function AppShell({ bridge = getBridge() }: { bridge?: ZliBridge } = {}) {
   return (
@@ -286,6 +308,8 @@ function WorkspaceApp() {
     action?: { label: string; run(): void };
   }>();
   const showError = useCallback((message: string) => setNotice({ message, tone: "danger" }), []);
+  /** Bumped to open the host's folder dialog, which stands in for the folder picker while a host is shown. */
+  const [remoteFolderRequest, setRemoteFolderRequest] = useState(0);
   const showSent = useCallback((sent: SentNotice) => setNotice({ ...sent, tone: "info" }), []);
   const [legacyImportBatchId, setLegacyImportBatchId] = useState<string>();
   const [helpOpen, setHelpOpen] = useState(false);
@@ -296,6 +320,7 @@ function WorkspaceApp() {
   const [closeRequest, setCloseRequest] = useState<AgentSession>();
   const [deleteRequest, setDeleteRequest] = useState<AgentSession>();
   const [renameRequestId, setRenameRequestId] = useState<string>();
+  const [handRequestId, setHandRequestId] = useState<string>();
   const [actionRequest, setActionRequest] = useState<{
     action: PluginAction;
     pluginName: string;
@@ -315,6 +340,7 @@ function WorkspaceApp() {
   const [quickOpen, setQuickOpen] = useState(false);
   /** Setup approvals the person closed without answering; they stay reachable from the sidebar. */
   const [deferredSetups, setDeferredSetups] = useState<string[]>([]);
+  const setupBusyRef = useRef<Set<string>>(new Set());
   const [promptManager, setPromptManager] = useState<ManagerRequest>();
   const [restartConfirm, setRestartConfirm] = useState(false);
   const setupApprovalRef = useRef<WorktreeSetupProjection>(undefined);
@@ -400,7 +426,10 @@ function WorkspaceApp() {
       projection
         ? deriveSessions(projection, workbench.pending, workbench.chats).filter(
             (session) =>
-              !sideChatIds.has(session.sessionId) && !(session.thread && buddyChatIds.has(session.thread.threadId)),
+              !sideChatIds.has(session.sessionId) &&
+              // A side chat the person opened on their phone.
+              !session.thread?.forkOf &&
+              !(session.thread && buddyChatIds.has(session.thread.threadId)),
           )
         : [],
     [projection, workbench.pending, workbench.chats, sideChatIds, buddyChatIds],
@@ -419,22 +448,35 @@ function WorkspaceApp() {
   usePullRequestPolling(dispatch, readyWorktreeIds);
   // An agent that opens a pull request or pushes shows it at once, not on the next poll.
   usePullRequestTriggers(dispatch);
-  // A chat whose pull request merged or closed is done; it moves to Archived, once, unless that is turned off.
+  // A chat on a branch of its own whose pull request merged or closed is done. Its pull request is kept with the
+  // chat, so it stays Settled after the folder moves to another branch. The project's shared checkout stays
+  // untouched, since its branch moves on.
   const pullRequests = usePullRequestEntries();
   useEffect(() => {
-    if (!settings.archiveMergedChats) return;
+    if (!projection) return;
+    const worktrees = new Map<string, WorktreeProjection>(
+      projection.worktrees.map((worktree) => [worktree.worktreeId, worktree]),
+    );
+    const projects = new Map<string, ProjectProjection>(
+      projection.projects.map((project) => [project.projectId, project]),
+    );
     for (const session of sessions) {
-      if (session.mode !== "chat" || session.status === "working" || session.status === "waiting") continue;
-      const state = pullRequests.get(session.worktreeId)?.status?.pullRequest?.state;
-      if (state === "MERGED" || state === "CLOSED") archiveChatOnce(session.sessionId);
+      if (session.mode !== "chat") continue;
+      const worktree = worktrees.get(session.worktreeId);
+      const project = worktree ? projects.get(worktree.projectId) : undefined;
+      if (!worktree || isCheckoutWorktree(worktree, project)) continue;
+      const pullRequest = pullRequests.get(session.worktreeId)?.status?.pullRequest;
+      if (pullRequest?.state !== "MERGED" && pullRequest?.state !== "CLOSED") continue;
+      // Only the chat's own: not one that closed before it started, nor another chat's in the same folder.
+      const own = chatPullRequest(session, pullRequest, shippedPullRequestOf(session.sessionId));
+      if (own?.number === pullRequest.number) recordShippedPullRequest(session.sessionId, pullRequest);
     }
-  }, [settings.archiveMergedChats, sessions, pullRequests]);
-  const archivedIds = useArchivedChats();
+  }, [projection, sessions, pullRequests]);
   const buddyChatNames = useMemo(
     () => new Set((projection?.buddies ?? []).map((buddy) => `${buddy.name} chat`)),
     [projection?.buddies],
   );
-  // The board holds what the sidebar lists as chats. Archived chats, buddies' jobs, agents brought into a
+  // The board holds what the sidebar lists as chats. Buddies' jobs, agents brought into a
   // chat, and sub-agent chats stay off it unless the person opens one. Sub-agents in a terminal stay.
   const tiles = useMemo(() => {
     const parents = sessionParents(sessions);
@@ -443,13 +485,12 @@ function WorkspaceApp() {
         !workbench.closed.includes(session.sessionId) &&
         (session.sessionId === workbench.activeSessionId ||
           !(
-            archivedIds.has(session.sessionId) ||
             isBuddySession(session, buddyChatNames) ||
             session.thread?.joins ||
             (session.mode === "chat" && parents.has(session.sessionId))
           )),
     );
-  }, [sessions, workbench.closed, workbench.activeSessionId, archivedIds, buddyChatNames]);
+  }, [sessions, workbench.closed, workbench.activeSessionId, buddyChatNames]);
   const projectOf = useMemo(
     () => sessionProjects(sessions, projection?.worktrees ?? []),
     [sessions, projection?.worktrees],
@@ -544,8 +585,10 @@ function WorkspaceApp() {
   const parentChip = (session: AgentSession) => {
     const parent = parents.get(session.sessionId);
     if (!parent || !projection) return undefined;
+    const chatTitle = sessionTitle(parent, projection.messages, projection.providers);
     return {
-      label: sessionAgentName(parent) ?? sessionTitle(parent, projection.messages, projection.providers),
+      label: sessionAgentName(parent) ?? chatTitle,
+      chatTitle,
       onOpen: () => focusSession(parent),
     };
   };
@@ -566,6 +609,7 @@ function WorkspaceApp() {
   );
 
   const updates = useUpdates(bridge);
+  useAgentUpdateChecks(dispatch, projection !== undefined);
   const busyAgents = busyAgentCount(sessions);
   const readyUpdate = updates.status?.state.status === "ready" ? updates.status.state : undefined;
   /** Restarts into the downloaded update, asking first when that would cut an agent off mid-turn. */
@@ -637,6 +681,8 @@ function WorkspaceApp() {
     },
     [updateWorkbench],
   );
+  const contextWorktreeRef = useRef(contextWorktree);
+  contextWorktreeRef.current = contextWorktree;
   useEffect(() => {
     if (!bridge) return;
     let key = 0;
@@ -644,17 +690,20 @@ function WorkspaceApp() {
       // A buddy's browser is its own: it shows on the buddy's screen, never in this panel.
       if (projectionRef.current?.buddies?.some((buddy) => buddy.home?.worktreeId === worktreeId)) return;
       key += 1;
+      // An agent in another worktree never pulls the person away from the chat they are in: the reveal
+      // waits in BrowserPane until that worktree is on screen.
       setBrowserReveal({ browserTabId, worktreeId, key });
-      setSidePane("browser");
-      focusWorktree(worktreeId);
+      if (contextWorktreeRef.current?.worktreeId === worktreeId) setSidePane("browser");
     });
-  }, [bridge, focusWorktree, setSidePane]);
+  }, [bridge, setSidePane]);
   const mobileAvailable = Boolean(bridge?.mobile);
   const mobilePopOutAvailable = Boolean(bridge?.mobile?.popOut);
   useEffect(() => {
     if (!bridge?.mobile) return;
     let key = 0;
-    return bridge.mobile.onReveal(({ deviceId }) => {
+    return bridge.mobile.onReveal(({ deviceId, worktreeId }) => {
+      // The Mobile panel shows one device for every chat, so an agent out of view must not take it over.
+      if (worktreeId && contextWorktreeRef.current?.worktreeId !== worktreeId) return;
       key += 1;
       setMobileReveal({ deviceId, key });
       setSidePane("mobile");
@@ -688,8 +737,6 @@ function WorkspaceApp() {
     },
     [focusWorktree, setSidePane],
   );
-  const contextWorktreeRef = useRef(contextWorktree);
-  contextWorktreeRef.current = contextWorktree;
   const openQuickOpen = useCallback(() => {
     if (contextWorktreeRef.current?.status !== "ready") return;
     setPaletteOpen(false);
@@ -782,6 +829,8 @@ function WorkspaceApp() {
   /** Where Files and the panel's terminal put their own tabs: a slot in the strip right after each one's tab. */
   const [filesTabsHost, setFilesTabsHost] = useState<HTMLSpanElement | null>(null);
   const [terminalTabsHost, setTerminalTabsHost] = useState<HTMLSpanElement | null>(null);
+  /** Where the chat in focus shows its side question while the Side question tab is open. */
+  const [sideChatHost, setSideChatHost] = useState<HTMLDivElement | null>(null);
   /** Counts up each time the plus asks the panel's terminal for one more shell. */
   const [terminalRequest, setTerminalRequest] = useState(0);
   /** The panel's plus menu is open; the browser's native page would cover it, so it steps aside meanwhile. */
@@ -863,6 +912,15 @@ function WorkspaceApp() {
       openDevServer: (url) => openDevServer(url),
     },
   );
+  // A chat in focus can ask a side question from the plus too: the tab opens with the question box ready.
+  if (activeSession?.thread)
+    launcherItems.push({
+      id: "sideChat",
+      label: sidePaneLabel.sideChat,
+      detail: "Ask about this chat without adding to it",
+      icon: "message",
+      run: () => setSidePane("sideChat"),
+    });
   const toggleDrawer = () => {
     setDrawerAutoStart(true);
     updateWorkbench((state) => ({ ...state, drawerOpen: !state.drawerOpen }));
@@ -1009,6 +1067,7 @@ function WorkspaceApp() {
         continue;
       }
       if (worktree.status !== "ready") continue;
+      if (isWorktreeSetupBlocking(worktreeSetup(projection, worktree.worktreeId))) continue;
       const provider = launch.provider;
       if (!isSelectableProvider(provider)) {
         fail("This agent is not supported.");
@@ -1036,6 +1095,8 @@ function WorkspaceApp() {
               ...(launch.model ? { model: launch.model } : {}),
               ...(launch.accountId ? { accountId: launch.accountId } : {}),
               ...(launch.name ? { name: launch.name } : {}),
+              ...(launch.continues ? { continues: launch.continues } : {}),
+              ...(launch.startedBy ? { startedBy: launch.startedBy } : {}),
               sessionId: launch.sessionId,
               worktreeId: worktree.worktreeId,
               cwd: worktree.path,
@@ -1166,6 +1227,11 @@ function WorkspaceApp() {
       showError("The desktop bridge is unavailable. Start ZLI from Electron.");
       return;
     }
+    // A folder picked on this computer means nothing on a host: ask for a path on the host instead.
+    if (isRemoteMachine(bridge)) {
+      setRemoteFolderRequest((count) => count + 1);
+      return;
+    }
     const path = await bridge.dialog.openProject();
     if (!path) return;
     const added = await registerProjectPath(path);
@@ -1240,6 +1306,44 @@ function WorkspaceApp() {
   };
 
   const startingScratch = useRef(false);
+  // The scratch folder, asked for only once a project named Scratch is listed: the sidebar shows that one as
+  // No project and keeps it first, and a person's own folder called Scratch stays an ordinary project.
+  const [scratchPath, setScratchPath] = useState<string>();
+  const maybeScratch = projection?.projects.some((project) => /[\\/]Scratch[\\/]*$/u.test(project.path)) ?? false;
+  useEffect(() => {
+    if (!maybeScratch || scratchPath || !bridge?.scratch) return;
+    let live = true;
+    bridge.scratch.folder().then(
+      (path) => {
+        if (live && path) setScratchPath(path);
+      },
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [maybeScratch, scratchPath, bridge]);
+  const scratchProjectId = scratchPath
+    ? projection?.projects.find((project) => samePath(project.path, scratchPath))?.projectId
+    : undefined;
+  /** Adds the scratch folder as a project, for a new chat's No project choice. Its id, or undefined. */
+  const addScratchProject = async (): Promise<string | undefined> => {
+    const path = await bridge?.scratch?.folder().catch(() => undefined);
+    if (!path) return undefined;
+    setScratchPath(path);
+    const added = await registerProjectPath(path);
+    if ("error" in added) {
+      if (!added.late) showError(added.error);
+      return undefined;
+    }
+    return added.project.projectId;
+  };
+  const addScratchRef = useRef(addScratchProject);
+  addScratchRef.current = addScratchProject;
+  const scratchPlace = useMemo<ScratchPlace | undefined>(
+    () => (bridge?.scratch ? { projectId: scratchProjectId, add: () => addScratchRef.current() } : undefined),
+    [bridge, scratchProjectId],
+  );
   /** A chat outside any project, in a folder of its own that ZLI keeps for quick questions. */
   const startScratchChat = async () => {
     setPaletteOpen(false);
@@ -1253,6 +1357,7 @@ function WorkspaceApp() {
     try {
       const path = await bridge.scratch.folder();
       if (!path) throw new Error("The scratch folder could not be created.");
+      setScratchPath(path);
       const findProject = (current: RuntimeProjection) =>
         current.projects.find((candidate) => samePath(candidate.path, path));
       let project = projectionRef.current ? findProject(projectionRef.current) : undefined;
@@ -1370,7 +1475,9 @@ function WorkspaceApp() {
   const hasProjection = projection !== undefined;
   useEffect(() => {
     if (!hasProjection) return;
-    const problems = (worktreeSetups ?? []).filter((setup) => setup.status === "invalid" || setup.status === "failed");
+    const problems = (worktreeSetups ?? []).filter(
+      (setup) => setup.status === "invalid" || (setup.status === "failed" && !setup.continued),
+    );
     const key = (setup: WorktreeSetupProjection) => `${setup.worktreeId}:${setup.status}:${setup.errorMessage ?? ""}`;
     if (!announcedSetups.current) {
       announcedSetups.current = new Set(problems.map(key));
@@ -1556,10 +1663,78 @@ function WorkspaceApp() {
     });
   };
 
+  /**
+   * Work on a pull request from the Pull requests page: its head becomes a local branch, a worktree checks it out
+   * (or the one that has it already is used), and a chat opens there. The page steps aside for the chat.
+   */
+  const workOnPullRequest = async (projectId: string, pullRequest: PullRequestInfo): Promise<string | undefined> => {
+    const current = projectionRef.current;
+    const project = current?.projects.find((entry) => entry.projectId === projectId);
+    if (!current || !project) return "This pull request's project is not open.";
+    let prepared: { branch: string; worktreePath?: string | undefined };
+    try {
+      prepared = await pullRequestBranch(
+        dispatch,
+        projectId,
+        pullRequest.number,
+        pullRequest.fromFork ? undefined : pullRequest.headRefName,
+      );
+    } catch (cause) {
+      return cause instanceof Error ? cause.message : `#${pullRequest.number} could not be fetched.`;
+    }
+    const latest = projectionRef.current ?? current;
+    const existing = worktreeOnBranch(latest, projectId, prepared.branch);
+    if (!existing && prepared.worktreePath) {
+      return `${prepared.branch} is checked out in ${prepared.worktreePath}, a folder ZLI does not have open. Switch that folder to another branch, then try again.`;
+    }
+    if (existing) {
+      const session = sessionsRef.current.find((entry) => entry.worktreeId === existing.worktreeId);
+      if (session) {
+        setPullView(undefined);
+        showAgent(session.sessionId);
+        return undefined;
+      }
+    }
+    let worktreeId: string;
+    if (existing) {
+      worktreeId = existing.worktreeId;
+    } else {
+      const created = await createWorktree(dispatch, project, prepared.branch, "", true);
+      if ("error" in created) return created.error;
+      worktreeId = created.worktreeId;
+    }
+    const defaults = resolveLaunchDefaults(readAppSettings(), projectId);
+    const agent = defaultAgent(pickableProviders(latest.providers) ?? [], defaults.provider);
+    if (!agent) {
+      // With no agent to chat with, the worktree is still the work: it opens selected in the sidebar.
+      setSelectedWorktreeId(worktreeId);
+      setPullView(undefined);
+      return undefined;
+    }
+    const accountId = launchAccountId(accounts, agent.provider, undefined, readAppSettings().accountsOff);
+    const failure = await submitNewAgent({
+      project,
+      draft: true,
+      placement: { kind: "existing", worktreeId },
+      provider: agent.provider,
+      mode: "chat",
+      permissionMode: defaults.permissionMode ?? "supervised",
+      ...(defaults.provider === agent.provider && defaults.model ? { model: defaults.model } : {}),
+      ...(accountId ? { accountId } : {}),
+    });
+    if (failure) return failure;
+    setPullView(undefined);
+    return undefined;
+  };
+
   /** The system folder picker, for the first chat's folder tab. */
   const pickChatFolder = async (): Promise<ChatFolder | undefined> => {
     if (!bridge) {
       showError("The desktop bridge is unavailable. Start ZLI from Electron.");
+      return undefined;
+    }
+    if (isRemoteMachine(bridge)) {
+      setRemoteFolderRequest((count) => count + 1);
       return undefined;
     }
     const path = await bridge.dialog.openProject();
@@ -1625,7 +1800,18 @@ function WorkspaceApp() {
   const submitHandoff = async (from: AgentSession, request: HandoffRequest): Promise<string | undefined> => {
     const worktree = findWorktree(from.worktreeId);
     if (worktree?.status !== "ready") return "The worktree for this agent is gone.";
-    if (request.stopCurrent) await stopSession(from);
+    const thread = from.thread;
+    const continues = request.stopCurrent && request.mode === "chat" ? thread?.threadId : undefined;
+    const startedBy = sessionStartedBy(from);
+    const name = thread?.name;
+    if (request.stopCurrent) {
+      await stopSession(from);
+      // The stopped agent lets go of its name first, so the one that carries the work on can keep it:
+      // its parent and the person still reach it by that name.
+      if (thread && name !== undefined && thread.status !== "stopped") {
+        await send({ type: "thread.rename", threadId: thread.threadId, name: null });
+      }
+    }
     // The same agent keeps the same login; another agent gets its own default.
     const accountId = launchAccountId(
       accounts,
@@ -1638,8 +1824,11 @@ function WorkspaceApp() {
       worktreeId: worktree.worktreeId,
       provider: request.provider,
       mode: request.mode,
-      permissionMode: from.thread?.permissionMode ?? "full-access",
+      permissionMode: from.thread?.permissionMode ?? from.terminal?.agent?.permissionMode ?? "supervised",
       ...(accountId ? { accountId } : {}),
+      ...(request.stopCurrent && name !== undefined ? { name } : {}),
+      ...(continues ? { continues } : {}),
+      ...(startedBy ? { startedBy } : {}),
       prompt: request.message.text,
       promptFile: request.message.transcript,
       createdAt: new Date().toISOString(),
@@ -1957,13 +2146,18 @@ function WorkspaceApp() {
   }, [projection, dispatch]);
 
   /** Runs an install command in a tile, in the worktree in focus, so the person sees it and can stop it. */
-  const installAgent: RunInstall = async (provider, command) => {
+  const installAgent: RunInstall = async (provider, command, purpose = "install") => {
     const worktree = contextWorktree?.status === "ready" ? contextWorktree : undefined;
-    if (!projection || !worktree) return "Add a project first. The install runs in a terminal in one of its folders.";
+    if (!projection || !worktree) {
+      return purpose === "sign-in"
+        ? "Open a project first. The sign-in runs in a terminal in one of its folders."
+        : "Add a project first. The install runs in a terminal in one of its folders.";
+    }
     const sessionId = makeCommandId();
+    const name = providerDisplayName(provider, projection.providers);
     const terminal = installTerminalCommand({
       command,
-      title: `Install ${providerDisplayName(provider, projection.providers)}`,
+      title: purpose === "sign-in" ? `Sign in to ${name}` : `Install ${name}`,
       worktreeId: worktree.worktreeId,
       cwd: worktree.path,
       sessionId,
@@ -1990,6 +2184,10 @@ function WorkspaceApp() {
     const model = session.thread?.model ?? session.terminal?.agent?.model;
     const accountId = sessionAccountId(session);
     const provider = session.provider;
+    // Restarting a session that ended carries its conversation and its parent link on, so a sub-agent
+    // that comes back still reports to the agent that started it.
+    const continues = session.threads?.at(-1)?.threadId;
+    const startedBy = sessionStartedBy(session);
     const started = ensureTrusted(worktree.projectId).then((trusted) =>
       trusted
         ? startSessionAgent(dispatch, projection, {
@@ -1998,6 +2196,8 @@ function WorkspaceApp() {
             permissionMode: session.thread?.permissionMode ?? session.terminal?.agent?.permissionMode ?? "full-access",
             ...(model ? { model } : {}),
             ...(accountId ? { accountId } : {}),
+            ...(continues ? { continues } : {}),
+            ...(startedBy ? { startedBy } : {}),
             sessionId: session.sessionId,
             worktreeId: worktree.worktreeId,
             cwd: worktree.path,
@@ -2091,20 +2291,44 @@ function WorkspaceApp() {
     if (worktree.status !== "ready") return "The worktree is not ready yet.";
     if (!isSelectableProvider(provider)) return "This agent is not supported.";
     const thread = session.thread;
-    const said = thread ? canHandOff({ thread }, current.messages) : false;
+    const said = thread
+      ? Boolean(thread.startedBy || thread.usageLimit || canHandOff({ thread }, current.messages))
+      : false;
+    const accountId =
+      provider === thread?.provider && !pickedAccount
+        ? thread.accountId
+        : launchAccountId(accounts, provider, pickedAccount, readAppSettings().accountsOff);
+    if (pickedAccount && accountId !== pickedAccount)
+      return "That account is no longer available. Choose another account.";
+    if (
+      thread &&
+      current.activities?.some(
+        (step) => step.threadId === thread.threadId && step.subAgent && step.status === "running",
+      )
+    )
+      return "Wait for native tasks to finish before switching.";
     const continues = thread ? (said ? thread.threadId : thread.continues) : undefined;
     if (thread && thread.status !== "stopped" && thread.status !== "failed") {
       if (!(await send({ type: "thread.stop", threadId: thread.threadId })))
         return "The current chat could not be stopped.";
     }
-    const accountId = launchAccountId(accounts, provider, pickedAccount, readAppSettings().accountsOff);
+    // The chat keeps the name the person gave it. The old agent is only asked to stop, so it still holds the
+    // name until it has; it lets go first, or the new agent would be refused for taking a name in use.
+    const name = thread?.name;
+    if (thread && name !== undefined && thread.status !== "stopped") {
+      await send({ type: "thread.rename", threadId: thread.threadId, name: null });
+    }
+    // A sub-agent switched to another model, account, or provider stays its parent's sub-agent.
+    const startedBy = sessionStartedBy(session);
     const failure = await startSessionAgent(dispatch, current, {
       provider,
       mode: "chat",
-      permissionMode: thread?.permissionMode ?? "full-access",
+      permissionMode: thread?.permissionMode ?? "supervised",
+      ...(name !== undefined ? { name } : {}),
       ...(model ? { model } : {}),
       ...(accountId ? { accountId } : {}),
       ...(continues ? { continues } : {}),
+      ...(startedBy ? { startedBy } : {}),
       sessionId: session.sessionId,
       worktreeId: worktree.worktreeId,
       cwd: worktree.path,
@@ -2235,6 +2459,34 @@ function WorkspaceApp() {
     await send(guestDiscardCommand(guest.worktreeId));
   };
 
+  /**
+   * Takes an agent the person brought in out of its chat: deletes its session, which stops it, and for an
+   * agent that worked on a copy removes that worktree and branch too. The chat's own folder is never touched.
+   */
+  const removeGuest = async (threadId: string): Promise<void> => {
+    const current = projectionRef.current;
+    if (!current) return;
+    const guest = current.threads.find((entry) => entry.threadId === threadId);
+    if (!guest) {
+      // A sub-agent in a terminal: its session goes, and its folder stays.
+      const terminal = deriveSessions(current).find((candidate) => candidate.terminal?.terminalId === threadId);
+      if (terminal) await deleteSession(terminal, false, false);
+      return;
+    }
+    const host = current.threads.find((entry) => entry.threadId === guest.joins);
+    const ownCopy = host !== undefined && host.worktreeId !== guest.worktreeId;
+    const owner = deriveSessions(current).find(
+      (candidate) =>
+        candidate.thread?.threadId === threadId || candidate.threads?.some((entry) => entry.threadId === threadId),
+    );
+    if (owner) {
+      await deleteSession(owner, ownCopy, ownCopy);
+      return;
+    }
+    await send({ type: "thread.stop", threadId });
+    if (ownCopy) await send(guestDiscardCommand(guest.worktreeId));
+  };
+
   /** A new chat in the same folder that carries this conversation up to the reply it branched at. */
   const branchChat = (session: AgentSession, branch: ChatBranch) => {
     const worktree = findWorktree(session.worktreeId);
@@ -2282,10 +2534,14 @@ function WorkspaceApp() {
    * A side question: a short read-only chat in the same folder that reads the conversation it is asked about.
    * It stays off the board and the sidebar; the chat that asked shows it in its side panel.
    */
+  /**
+   * Starts a side chat: a fork of the session's chat on the same worktree. The server copies the chat's own agent
+   * session where the agent can fork one; otherwise the first question carries the conversation as text.
+   */
   const askAside = async (
     session: AgentSession,
     question: string,
-    context: string | undefined,
+    start: SideStart,
   ): Promise<{ threadId: string } | { error: string }> => {
     const current = projectionRef.current;
     const worktree = findWorktree(session.worktreeId);
@@ -2293,19 +2549,21 @@ function WorkspaceApp() {
       return { error: "The folder for this chat is not ready." };
     if (!isSelectableProvider(session.provider)) return { error: "This agent cannot answer side questions." };
     const sessionId = makeCommandId();
-    const threadId = makeCommandId();
+    const { threadId } = start;
     markSideChat(sessionId);
-    // The same account as the chat it is asked about; a chat without one runs on the usual login.
+    // The same account as the chat it forks; a chat without one runs on the usual login.
     const chatAccountId = session.thread?.provider === session.provider ? session.thread.accountId : undefined;
     const accountId = chatAccountId
       ? launchAccountId(accounts, session.provider, chatAccountId, readAppSettings().accountsOff)
       : undefined;
+    const sideModel = start.model ?? session.thread?.model;
     const failure = await startSessionAgent(dispatch, current, {
       provider: session.provider,
       mode: "chat",
-      permissionMode: "read-only",
-      ...(session.thread?.model ? { model: session.thread.model } : {}),
+      permissionMode: start.permissionMode ?? "read-only",
+      ...(sideModel ? { model: sideModel } : {}),
       ...(accountId ? { accountId } : {}),
+      ...(session.thread ? { forkOf: session.thread.threadId } : {}),
       sessionId,
       threadId,
       worktreeId: worktree.worktreeId,
@@ -2323,10 +2581,24 @@ function WorkspaceApp() {
         queueId: makeCommandId(),
         threadId,
         text: question,
-        ...(context ? { context } : {}),
+        ...(start.reasoningEffort ? { reasoningEffort: start.reasoningEffort } : {}),
+        ...(start.attachments && start.attachments.length > 0 ? { attachments: start.attachments } : {}),
+        context: start.context,
+        forkContext: start.forkContext,
       },
-    });
-    if (response?.accepted === false) return { error: response.error.message };
+    }).catch((cause: unknown) => ({
+      accepted: false as const,
+      error: { message: cause instanceof Error ? cause.message : "The question could not be sent." },
+    }));
+    if (response?.accepted === false) {
+      // The agent already started; without the question nothing would use it or close it.
+      void (async () => {
+        await send({ type: "thread.stop", threadId });
+        await send({ type: "session.delete", sessionId });
+        forgetSideChat(sessionId);
+      })();
+      return { error: response.error.message };
+    }
     return { threadId };
   };
 
@@ -2352,7 +2624,10 @@ function WorkspaceApp() {
   useEffect(() => {
     if (sideSweepDone.current || !projection) return;
     sideSweepDone.current = true;
-    for (const sessionId of sideChatIds) {
+    const fromPhone = projection.threads.flatMap((thread) =>
+      thread.forkOf && thread.sessionId ? [thread.sessionId] : [],
+    );
+    for (const sessionId of new Set([...sideChatIds, ...fromPhone])) {
       const threads = projection.threads.filter((thread) => thread.sessionId === sessionId);
       if (threads.some((thread) => thread.status !== "stopped" && thread.status !== "failed")) continue;
       if (threads.length === 0) forgetSideChat(sessionId);
@@ -2485,6 +2760,9 @@ function WorkspaceApp() {
     if (target.kind === "error") return { error: target.message };
     if (target.kind === "use") return { worktreeId: target.worktree.worktreeId };
     if (target.kind === "project") return ensureCheckout(dispatch, current, project);
+    if (target.kind === "fresh") {
+      return createWorktree(dispatch, project, freshBranchName(current), target.base, false, { fromRemote: true });
+    }
     return createWorktree(dispatch, project, target.branch, "", true);
   };
 
@@ -2543,6 +2821,8 @@ function WorkspaceApp() {
     }
     const accountId =
       thread.accountId ?? launchAccountId(accounts, session.provider, undefined, readAppSettings().accountsOff);
+    // The chat keeps its parent link across the move, the way it keeps its conversation.
+    const startedBy = sessionStartedBy(session);
     const failure = await startSessionAgent(dispatch, projectionRef.current ?? latest, {
       provider: session.provider,
       mode: "chat",
@@ -2550,6 +2830,7 @@ function WorkspaceApp() {
       ...(thread.model ? { model: thread.model } : {}),
       ...(accountId ? { accountId } : {}),
       ...(continues ? { continues } : {}),
+      ...(startedBy ? { startedBy } : {}),
       sessionId: session.sessionId,
       worktreeId: target.worktreeId,
       cwd: target.path,
@@ -2800,6 +3081,42 @@ function WorkspaceApp() {
     setDrawerAutoStart(false);
     updateWorkbench((state) => ({ ...state, drawerOpen: true }));
   };
+  const retrySetup = async (worktreeId: string) => {
+    if (setupBusyRef.current.has(worktreeId)) return;
+    setupBusyRef.current.add(worktreeId);
+    try {
+      const response = await dispatch({
+        protocolVersion: 1,
+        commandId: makeCommandId(),
+        command: { type: "worktree.setup.retry", worktreeId },
+      });
+      if (response?.accepted === false) {
+        showError(response.error.message);
+      }
+    } catch (cause) {
+      showError(cause instanceof Error ? cause.message : "Could not retry setup.");
+    } finally {
+      setupBusyRef.current.delete(worktreeId);
+    }
+  };
+  const continueSetup = async (worktreeId: string) => {
+    if (setupBusyRef.current.has(worktreeId)) return;
+    setupBusyRef.current.add(worktreeId);
+    try {
+      const response = await dispatch({
+        protocolVersion: 1,
+        commandId: makeCommandId(),
+        command: { type: "worktree.setup.continue", worktreeId },
+      });
+      if (response?.accepted === false) {
+        showError(response.error.message);
+      }
+    } catch (cause) {
+      showError(cause instanceof Error ? cause.message : "Could not continue without setup.");
+    } finally {
+      setupBusyRef.current.delete(worktreeId);
+    }
+  };
   const trustAgents = async (projectId: string): Promise<string | undefined> => {
     try {
       const response = await dispatch({
@@ -3028,6 +3345,12 @@ function WorkspaceApp() {
       action: () => openBuddies(),
     },
     {
+      label: "Pull requests",
+      icon: "pullRequest",
+      group: "View",
+      action: openPullRequests,
+    },
+    {
       label: "New group",
       icon: "users",
       group: "View",
@@ -3139,6 +3462,8 @@ function WorkspaceApp() {
   ];
   // Looked up by id so the dialog follows the agent as it changes, and closes if it is deleted.
   const renaming = renameRequestId ? sessions.find((session) => session.sessionId === renameRequestId) : undefined;
+  const handing = handRequestId ? sessions.find((session) => session.sessionId === handRequestId) : undefined;
+  const handingId = handing?.thread?.threadId ?? handing?.terminal?.terminalId;
   const otherOverlayOpen =
     paletteOpen ||
     quickOpen ||
@@ -3150,6 +3475,7 @@ function WorkspaceApp() {
     closeRequest !== undefined ||
     deleteRequest !== undefined ||
     renaming !== undefined ||
+    handing !== undefined ||
     actionRequest !== undefined ||
     handoffRequest !== undefined ||
     workbench.groups.some((group) => group.groupId === compareGroupId) ||
@@ -3185,6 +3511,7 @@ function WorkspaceApp() {
 
   // A new chat stays off the sidebar until its first message is sent: until then it is only a draft.
   const listedSessions = sessions.filter((session) => !isUnsentDraft(session));
+  const unsentSessions = sessions.filter(isUnsentDraft);
   const columnsLayout = settings.layout === "columns";
   // The top bar floats over the panel headers in both layouts, so the panels reach the top of the window. It comes
   // last in the page: the window takes its later drag areas over earlier ones, and the bar's buttons must win.
@@ -3208,6 +3535,16 @@ function WorkspaceApp() {
       onOpenDevServer={openDevServer}
       updateNotice={
         <>
+          <MachineFolderPrompt
+            machine={bridge?.machine}
+            folderRequest={remoteFolderRequest}
+            onOpenFolder={async (path) => {
+              const added = await registerProjectPath(path);
+              if ("error" in added) {
+                if (!added.late) showError(added.error);
+              } else showAddedProject(added.project, { startAgent: true, existing: added.existing });
+            }}
+          />
           {/* Changes lists the same notes with its own send button, and the strip under the bar needs the room. */}
           {sidePane === "review" ? null : <ReviewNotesPill worktree={contextWorktree} onShowAgent={showAgent} />}
           {sidebarOpen ? null : (
@@ -3224,7 +3561,7 @@ function WorkspaceApp() {
   );
 
   return (
-    <AgentInstallContext.Provider value={installAgent}>
+    <ShellContexts installAgent={installAgent} scratch={scratchPlace}>
       <FileIndexProvider onOpenFile={openFile}>
         <div
           className={`app-shell${sidebarOpen ? "" : " is-sidebar-hidden"}${columnsLayout ? " is-columns" : ""}${sidePane ? " has-panel" : ""}`}
@@ -3233,7 +3570,9 @@ function WorkspaceApp() {
           {sidebarOpen ? (
             <Sidebar
               projection={projection}
+              scratchProjectId={scratchProjectId}
               sessions={listedSessions}
+              draftSessions={unsentSessions}
               accounts={loadedAccounts}
               activeSessionId={activeSession?.sessionId}
               backgroundSessionIds={backgroundSessionIds}
@@ -3246,6 +3585,7 @@ function WorkspaceApp() {
               }}
               onDeleteSession={setDeleteRequest}
               onRenameSession={(session) => setRenameRequestId(session.sessionId)}
+              onHandToBuddy={(session) => setHandRequestId(session.sessionId)}
               onSelectWorktree={(worktree) => {
                 setNotice(undefined);
                 if (worktree.projectId !== selectedProjectId) setSelectedProjectId(undefined);
@@ -3267,12 +3607,13 @@ function WorkspaceApp() {
               onWorktreeAction={(worktree, action) => void worktreeAction(worktree, action)}
               onReviewSetup={(worktree) => reviewSetup(worktree.worktreeId)}
               onShowSetupOutput={(worktree) => showSetupOutput(worktree.worktreeId)}
+              onRetrySetup={(worktree) => void retrySetup(worktree.worktreeId)}
+              onContinueSetup={(worktree) => void continueSetup(worktree.worktreeId)}
               onOpenSettings={openSettings}
               onOpenUsage={openUsage}
               updateCard={
                 <SidebarUpdateCard
                   status={updates.status}
-                  connected={projection !== undefined}
                   onRestart={restartToUpdate}
                   onOpenRelease={() => void updates.openReleasePage()}
                   onDownload={() => void updates.download()}
@@ -3292,26 +3633,28 @@ function WorkspaceApp() {
           ) : null}
           {sidebarOpen ? <SidebarResizer width={sidebarWidth} onChange={setSidebarWidth} /> : null}
           <main className="main-workspace">
-            {notice ? (
-              <div className={`banner banner-${notice.tone}`} role={notice.tone === "danger" ? "alert" : "status"}>
-                <Icon name={notice.tone === "danger" ? "alert" : "check"} size={14} />
-                <span className="banner-message">{notice.message}</span>
-                {notice.action ? (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => {
-                      notice.action?.run();
-                      setNotice(undefined);
-                    }}
-                  >
-                    {notice.action.label}
-                  </Button>
-                ) : null}
-                <IconButton label="Dismiss message" icon="x" size="sm" onClick={() => setNotice(undefined)} />
-              </div>
-            ) : null}
-            {bridge ? <ExpiredSignInNotice onSignInAgain={openConnectors} /> : null}
+            <div className="notice-stack">
+              {notice ? (
+                <div className={`banner banner-${notice.tone}`} role={notice.tone === "danger" ? "alert" : "status"}>
+                  <Icon name={notice.tone === "danger" ? "alert" : "check"} size={14} />
+                  <span className="banner-message">{notice.message}</span>
+                  {notice.action ? (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => {
+                        notice.action?.run();
+                        setNotice(undefined);
+                      }}
+                    >
+                      {notice.action.label}
+                    </Button>
+                  ) : null}
+                  <IconButton label="Dismiss message" icon="x" size="sm" onClick={() => setNotice(undefined)} />
+                </div>
+              ) : null}
+              {bridge ? <ExpiredSignInNotice onSignInAgain={openConnectors} /> : null}
+            </div>
             {!bridge ? (
               <DisconnectedState />
             ) : !projection ? (
@@ -3328,6 +3671,7 @@ function WorkspaceApp() {
                             selectedId={pullView === "all" ? undefined : pullView}
                             onSelect={setPullView}
                             onShowAgent={showAgent}
+                            onWorkOn={workOnPullRequest}
                             onOpenChanges={(worktreeId) => {
                               const session = sessions.find((entry) => entry.worktreeId === worktreeId);
                               if (session) showAgent(session.sessionId);
@@ -3337,21 +3681,26 @@ function WorkspaceApp() {
                         </Suspense>
                       </ErrorBoundary>
                     ) : buddyView ? (
-                      <BuddiesPane
-                        projection={projection}
-                        selectedId={shownBuddy === "team" ? undefined : shownBuddy}
-                        onSelect={(next) => setBuddyView(next ?? "team")}
-                        projectId={contextProject?.projectId}
-                        onOpenThread={(threadId) => {
-                          const thread = projection.threads.find((entry) => entry.threadId === threadId);
-                          if (thread) showAgent(thread.sessionId ?? thread.threadId);
-                        }}
-                        onOpenPullRequest={(threadId) => {
-                          const thread = projection.threads.find((entry) => entry.threadId === threadId);
-                          if (thread) showAgent(thread.sessionId ?? thread.threadId);
-                          setSidePane("pullRequest");
-                        }}
-                      />
+                      <ErrorBoundary label="Buddies">
+                        <Suspense fallback={<LoadingState label="Loading buddies" />}>
+                          <BuddiesPane
+                            projection={projection}
+                            selectedId={shownBuddy === "team" ? undefined : shownBuddy}
+                            onSelect={(next) => setBuddyView(next ?? "team")}
+                            projectId={contextProject?.projectId}
+                            onOpenThread={(threadId) => {
+                              const thread = projection.threads.find((entry) => entry.threadId === threadId);
+                              if (thread) showAgent(thread.sessionId ?? thread.threadId);
+                            }}
+                            onOpenPullRequest={(threadId) => {
+                              const thread = projection.threads.find((entry) => entry.threadId === threadId);
+                              if (thread) showAgent(thread.sessionId ?? thread.threadId);
+                              setSidePane("pullRequest");
+                            }}
+                            onOpenChanges={() => setSidePane("review")}
+                          />
+                        </Suspense>
+                      </ErrorBoundary>
                     ) : visibleTiles.length === 0 &&
                       projection.projects.length === 0 &&
                       workStyleOf(settings.defaults) !== "terminal" ? (
@@ -3438,6 +3787,8 @@ function WorkspaceApp() {
                               onDismissPending={() => closeTileNow(session)}
                               onReviewSetup={() => reviewSetup(session.worktreeId)}
                               onShowSetupOutput={() => showSetupOutput(session.worktreeId)}
+                              onRetrySetup={() => void retrySetup(session.worktreeId)}
+                              onContinueSetup={() => void continueSetup(session.worktreeId)}
                               onSwitchAgent={
                                 newChatTarget(session)
                                   ? (provider, model, accountId) => switchChatAgent(session, provider, model, accountId)
@@ -3472,11 +3823,19 @@ function WorkspaceApp() {
                               }
                               onBringIn={session.thread ? (request) => bringIntoChat(session, request) : undefined}
                               onDiscardGuest={discardGuest}
+                              onRemoveGuest={removeGuest}
                               onOpenAgent={openAgent}
                               onBranch={(branch) => branchChat(session, branch)}
                               onNewChatWithPrompt={(text) => newChatWithPrompt(session, text)}
-                              onAskAside={(question, context) => askAside(session, question, context)}
+                              onAskAside={(question, start) => askAside(session, question, start)}
                               onCloseAside={closeAside}
+                              sideChatPanel={{
+                                host: sideChatHost,
+                                // Only once the panel holds this chat's tabs, not the chat focus just left.
+                                tabOpen: panelOwner.current === session.sessionId && panelTabs.includes("sideChat"),
+                                onShow: () => setSidePane("sideChat"),
+                                onHide: () => closePanelTab("sideChat"),
+                              }}
                             />
                           ))}
                         </div>
@@ -3510,6 +3869,7 @@ function WorkspaceApp() {
                     terminalTabsHost={terminalTabsHost}
                     setTerminalTabsHost={setTerminalTabsHost}
                     terminalRequest={terminalRequest}
+                    setSideChatHost={setSideChatHost}
                     setSidePane={setSidePane}
                     closePanelTab={closePanelTab}
                     setPanelMenuOpen={setPanelMenuOpen}
@@ -3676,6 +4036,26 @@ function WorkspaceApp() {
                   onRename={(name) => renameSession(renaming, name)}
                   onCancel={() => setRenameRequestId(undefined)}
                 />
+              ) : null}
+              {handing && handingId && projection ? (
+                <Suspense fallback={null}>
+                  <HandChatDialog
+                    projection={projection}
+                    chat={{
+                      id: handingId,
+                      title:
+                        sessionAgentName(handing) ?? sessionTitle(handing, projection.messages, projection.providers),
+                      project: projection.projects.find(
+                        (entry) => entry.projectId === findWorktree(handing.worktreeId)?.projectId,
+                      )?.name,
+                    }}
+                    onClose={() => setHandRequestId(undefined)}
+                    onSent={(pageId) => {
+                      setHandRequestId(undefined);
+                      openBuddies(pageId);
+                    }}
+                  />
+                </Suspense>
               ) : null}
               {actionRequest ? (
                 <PluginActionDialog
@@ -3925,6 +4305,6 @@ function WorkspaceApp() {
           <TooltipLayer />
         </div>
       </FileIndexProvider>
-    </AgentInstallContext.Provider>
+    </ShellContexts>
   );
 }

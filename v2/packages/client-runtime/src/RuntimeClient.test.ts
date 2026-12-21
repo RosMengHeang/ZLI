@@ -185,6 +185,37 @@ describe("RuntimeClient", () => {
     expect(client.projection()?.lastSequence).toBe(7);
   });
 
+  it("says when the background service is lost and when it is reached again", async () => {
+    const first = new FakeTransport();
+    const second = new FakeTransport();
+    const transports = [first, second];
+    const clientPromise = RuntimeClient.connect({
+      token: "test-token",
+      environmentId,
+      connectTransport: async () => {
+        const next = transports.shift();
+        if (!next) throw new Error("No fake transport left for reconnect.");
+        return next;
+      },
+      sleep: async () => {},
+    });
+    await vi.waitFor(() => expect(first.sent).toHaveLength(1));
+    first.receive({ type: "hello", protocolVersion: 1, environment: projection().environment });
+    const client = await clientPromise;
+    expect(client.connected()).toBe(true);
+    const heard: boolean[] = [];
+    client.subscribeConnection((connected) => heard.push(connected));
+
+    first.disconnect();
+    expect(client.connected()).toBe(false);
+    await vi.waitFor(() => expect(second.sent).toHaveLength(1));
+    // Reached, but not until the new connection has shaken hands.
+    expect(heard).toEqual([false]);
+    second.receive({ type: "hello", protocolVersion: 1, environment: projection().environment });
+    await vi.waitFor(() => expect(heard).toEqual([false, true]));
+    expect(client.connected()).toBe(true);
+  });
+
   it("rejects malformed handshake messages", async () => {
     const transport = new FakeTransport();
     const connecting = RuntimeClient.connect({

@@ -275,7 +275,18 @@ export function TerminalView({
     };
     const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(scheduleResize);
     observer?.observe(host);
-    loadWebglRenderer(terminal, scheduleResize);
+    // A restored terminal can receive output long before its tab is first shown.
+    const visibility =
+      typeof IntersectionObserver === "undefined"
+        ? undefined
+        : new IntersectionObserver((entries, observer) => {
+            if (!active || !entries.some((entry) => entry.isIntersecting)) return;
+            observer.disconnect();
+            loadWebglRenderer(terminal, scheduleResize);
+            scheduleResize();
+          });
+    if (visibility) visibility.observe(host);
+    else loadWebglRenderer(terminal, scheduleResize);
     try {
       fit.fit();
     } catch {
@@ -304,6 +315,7 @@ export function TerminalView({
       }
       if (resizeTimer !== undefined) clearTimeout(resizeTimer);
       observer?.disconnect();
+      visibility?.disconnect();
       dataSubscription.dispose();
       linkProvider.dispose();
       backgroundExtension.dispose();
@@ -312,7 +324,7 @@ export function TerminalView({
       unsubscribe();
       terminalRef.current = undefined;
       refitRef.current = undefined;
-      terminal.dispose();
+      disposeAfterPendingSync(terminal);
     };
   }, [bridge, terminalId]);
 
@@ -389,6 +401,21 @@ function loadWebglRenderer(terminal: Terminal, onFallback: () => void): void {
   } catch {
     switchToDomRenderer();
   }
+}
+
+/**
+ * xterm's viewport syncs its scroll area on a timer after open() and on the next frame after reset(),
+ * and that sync throws once the terminal is disposed. A pane closed right after opening (the drawer
+ * toggling, or React mounting effects twice in development) would hit it, so the terminal leaves the
+ * page now and is disposed after those callbacks have run.
+ */
+function disposeAfterPendingSync(terminal: Terminal): void {
+  terminal.element?.remove();
+  if (typeof requestAnimationFrame !== "function") {
+    setTimeout(() => terminal.dispose());
+    return;
+  }
+  requestAnimationFrame(() => setTimeout(() => terminal.dispose()));
 }
 
 /**

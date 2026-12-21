@@ -2,8 +2,10 @@ import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { ThreadId } from "@zli-v2/contracts";
+import { contextCarry, ThreadId } from "@zli-v2/contracts";
 import { AcpClient } from "@zli-v2/provider-acp";
+import { ClaudeCodeClient } from "@zli-v2/provider-claude-code";
+import { CodexAppServerClient } from "@zli-v2/provider-codex";
 import { CursorAgentClient } from "@zli-v2/provider-cursor-agent";
 import { DroidClient } from "@zli-v2/provider-droid";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -37,6 +39,8 @@ describe("createProviderRegistry", () => {
       "goose",
       "grok",
       "devin",
+      "antigravity",
+      "vibe",
     ]);
     const acp = {
       exactResume: false,
@@ -51,7 +55,7 @@ describe("createProviderRegistry", () => {
     for (const provider of ["opencode", "goose", "grok", "devin"] as const) {
       expect(registry.get(provider)?.capabilities).toEqual({ ...acp, compaction: "native" });
     }
-    for (const provider of ["copilot", "kimi", "qwen"] as const) {
+    for (const provider of ["copilot", "kimi", "qwen", "antigravity", "vibe"] as const) {
       expect(registry.get(provider)?.capabilities).toEqual({
         ...acp,
         compaction: "native",
@@ -95,6 +99,32 @@ describe("createProviderRegistry", () => {
     });
   });
 
+  it("gives every registered agent a way to compact, and says whether focus text reaches it", () => {
+    const registry = createProviderRegistry({});
+    const carry = Object.fromEntries(
+      registry.list().map((adapter) => [adapter.provider, contextCarry(adapter.capabilities)]),
+    );
+    const native = { compaction: "native", compactionFocus: true };
+    const nativeNoFocus = { compaction: "native", compactionFocus: false };
+    const summary = { compaction: "summary", compactionFocus: true };
+    expect(carry).toEqual({
+      codex: nativeNoFocus,
+      "claude-code": native,
+      "cursor-agent": summary,
+      droid: summary,
+      opencode: nativeNoFocus,
+      gemini: summary,
+      copilot: native,
+      kimi: native,
+      qwen: native,
+      goose: nativeNoFocus,
+      grok: nativeNoFocus,
+      devin: nativeNoFocus,
+      antigravity: native,
+      vibe: native,
+    });
+  });
+
   it("keeps the integration harness on the mock provider", () => {
     const registry = createProviderRegistry({ ZLI_TEST_PROVIDER: "mock" });
     expect(registry.list().map((adapter) => adapter.provider)).toEqual(["codex"]);
@@ -124,12 +154,56 @@ describe("Cursor and Droid chats", () => {
     const dir = await mkdtemp(join(tmpdir(), "zli-fake-cli-"));
     temps.push(dir);
     for (const name of names) {
-      await writeFile(join(dir, name), "#!/bin/sh\nexit 0\n");
-      await chmod(join(dir, name), 0o755);
+      const file = join(dir, process.platform === "win32" ? `${name}.exe` : name);
+      await writeFile(file, "#!/bin/sh\nexit 0\n");
+      await chmod(file, 0o755);
     }
     process.env.PATH = dir;
     return dir;
   }
+
+  it("binds shared project files to each launching Droid and Claude process without writing the proof", async () => {
+    const cwd = await fakeClis(["droid", "claude"]);
+    const writes: string[] = [];
+    const registry = createProviderRegistry(
+      {},
+      {
+        browserTool: {
+          command: "/zli",
+          script: "/browser.js",
+          agentScript: "/agent.js",
+          controlFile: "/control",
+          shimDir: "/bin",
+          mcpConfigDir: cwd,
+          toolHost: { endpoint: async () => ({ url: "http://127.0.0.1:1234", token: "test-token" }) },
+          callerProof: (wt, id) => `proof-${wt}-${id}`,
+        },
+        writeWorktreeFile: async (_path, _rel, contents) => {
+          writes.push(contents ?? "");
+          return true;
+        },
+        writeMcpConfig: async (_dir, _kind, _wt, specs) => {
+          writes.push(JSON.stringify(specs));
+          return join(cwd, "test.json");
+        },
+      },
+    );
+    const droid = vi.spyOn(DroidClient, "start").mockResolvedValue(client as never);
+    const claude = vi.spyOn(ClaudeCodeClient, "start").mockResolvedValue(client as never);
+    for (const suffix of ["1", "2"]) {
+      const threadId = ThreadId.parse(`33333333-3333-4333-8333-33333333333${suffix}`);
+      for (const provider of ["droid", "claude-code"] as const)
+        await registry.get(provider)?.startSession({ threadId, cwd, worktreeId: "wt" });
+      expect(droid.mock.lastCall?.[0]?.env?.ZLI_MCP_HEADER_1).toBe(`proof-wt-${threadId}`);
+      expect(claude.mock.lastCall?.[0]?.env?.ZLI_AGENT_PROOF).toBe(`proof-wt-${threadId}`);
+    }
+    expect(writes).toHaveLength(4);
+    expect(writes[0]).toEqual(writes[2]);
+    expect(writes[1]).toEqual(writes[3]);
+    expect(writes.join("")).not.toContain("proof-wt-");
+    expect(writes[0]).toContain("X-Zli-Caller");
+    expect(writes[1]).toContain("ZLI_AGENT_PROOF");
+  });
 
   it.skipIf(process.platform === "win32")(
     "write ZLI's project MCP file in the worktree before the chat starts, and approve only that file",
@@ -164,6 +238,87 @@ describe("Cursor and Droid chats", () => {
       ours = false;
       await registry.get("cursor-agent")?.startSession({ threadId, cwd: worktree, worktreeId: "wt-1" });
       expect(cursorStart.mock.lastCall?.[0]).not.toHaveProperty("approveMcps");
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "keep HTTP header tokens out of Droid's project file and hand them over in its environment",
+    async () => {
+      const worktree = await fakeClis(["droid"]);
+      const writes: Array<string | undefined> = [];
+      const http: McpServerSpec = {
+        transport: "http",
+        name: "remote",
+        url: "https://mcp.example.com/mcp",
+        headers: { Authorization: "Bearer secret-token" },
+      };
+      const registry = createProviderRegistry(
+        {},
+        {
+          mcpServers: async () => [http],
+          writeWorktreeFile: async (_path, _rel, contents) => {
+            writes.push(contents);
+            return true;
+          },
+        },
+      );
+      const droidStart = vi.spyOn(DroidClient, "start").mockResolvedValue(client as never);
+      const threadId = ThreadId.parse("33333333-3333-4333-8333-333333333334");
+
+      await registry.get("droid")?.startSession({ threadId, cwd: worktree, worktreeId: "wt-1" });
+      expect(writes[0]).not.toContain("secret-token");
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: Droid expands this reference itself, so the file holds it literally.
+      expect(writes[0]).toContain("${ZLI_MCP_HEADER_0}");
+      expect(droidStart).toHaveBeenLastCalledWith(
+        expect.objectContaining({ env: expect.objectContaining({ ZLI_MCP_HEADER_0: "Bearer secret-token" }) }),
+      );
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "shares tools per chat without writing bearer tokens into projects or argv",
+    async () => {
+      const cwd = await fakeClis(["cursor-agent", "codex"]);
+      let projectFile = "";
+      const registry = createProviderRegistry(
+        {},
+        {
+          browserTool: {
+            command: "/zli",
+            script: "/browser.js",
+            agentScript: "/agent.js",
+            mobileScript: "/mobile.js",
+            controlFile: "/control",
+            shimDir: "/bin",
+            mcpConfigDir: "/configs",
+            toolHost: { endpoint: async () => ({ url: "http://127.0.0.1:1234", token: "private-token" }) },
+          },
+          writeWorktreeFile: async (_, __, contents) => {
+            projectFile = contents ?? "";
+            return true;
+          },
+        },
+      );
+      const cursor = vi.spyOn(CursorAgentClient, "start").mockResolvedValue(client as never);
+      const startSession = vi.fn(async () => ({ providerThreadId: "thread" }));
+      const codex = vi.spyOn(CodexAppServerClient, "connect").mockResolvedValue({ ...client, startSession } as never);
+      const threadId = ThreadId.parse("44444444-4444-4444-8444-444444444444");
+      await registry.get("cursor-agent")?.startSession({ threadId, cwd, worktreeId: "wt-1" });
+      expect(projectFile).not.toContain("private-token");
+      expect(JSON.parse(projectFile).mcpServers.zli.headers.Authorization).toBe(`\${env:ZLI_MCP_HEADER_0}`);
+      expect(cursor.mock.lastCall?.[0].env).toMatchObject({ ZLI_MCP_HEADER_0: "Bearer private-token" });
+      await registry.get("codex")?.startSession({ threadId, cwd, worktreeId: "wt-2" });
+      expect(codex.mock.lastCall?.[0]?.args).toBeUndefined();
+      expect(startSession).toHaveBeenCalledWith(
+        expect.objectContaining({
+          config: expect.objectContaining({
+            "mcp_servers.zli": {
+              url: expect.stringContaining("/mcp/zli/"),
+              http_headers: { Authorization: "Bearer private-token" },
+            },
+          }),
+        }),
+      );
     },
   );
 
@@ -249,7 +404,7 @@ describe("resolveCursorCommand", () => {
     await expect(resolveCursorCommand(found)).resolves.toBe("/tools/cursor-agent");
     await expect(resolveCursorCommand(missing)).rejects.toMatchObject({
       code: "cli_missing",
-      message: expect.stringContaining("Cursor CLI was not found on PATH or in known install locations."),
+      message: expect.stringContaining("Grok Build CLI was not found on PATH or in known install locations."),
     });
   });
 });

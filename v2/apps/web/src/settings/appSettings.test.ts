@@ -10,6 +10,7 @@ import {
   parseAppSettings,
   resolveLaunchDefaults,
 } from "./appSettings.js";
+import { DEFAULT_SIDEBAR_CUSTOM } from "./sidebarCustom.js";
 
 const settings = (patch: Partial<AppSettings>): AppSettings => ({ ...structuredClone(DEFAULT_SETTINGS), ...patch });
 
@@ -45,13 +46,13 @@ describe("app settings", () => {
       animateTeammates: true,
       tintProjects: true,
       chatTint: "card",
-      archiveMergedChats: true,
       busySend: "steer",
       severalChats: false,
       layout: "classic",
       compactChats: true,
       sidebarView: "activity",
       sidebarLook: DEFAULT_SIDEBAR_LOOK,
+      sidebarCustom: DEFAULT_SIDEBAR_CUSTOM,
       typography: DEFAULT_TYPOGRAPHY,
       chatBackdrop: { style: "off", intensity: 60, imageEffect: "photo", animate: true },
       pinnedAgents: [],
@@ -104,6 +105,10 @@ describe("app settings", () => {
     expect(
       parseAppSettings(JSON.stringify({ sidebarLimits: { enabled: true, pinned: "cursor-agent" } })).sidebarLimits,
     ).toEqual({ enabled: true, hidden: [], pinned: "cursor-agent" });
+    expect(
+      parseAppSettings(JSON.stringify({ sidebarLimits: { enabled: true, combined: ["droid", "goose", 4] } }))
+        .sidebarLimits,
+    ).toEqual({ enabled: true, hidden: [], combined: ["droid"] });
   });
 
   it("compacts chats by itself at 85% unless the person changed it", () => {

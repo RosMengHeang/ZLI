@@ -270,10 +270,10 @@ export function ReviewCard({
         </Button>
       </header>
       {files.map((file) => (
-        <div className="review-file" key={file}>
+        <div className="review-card-file" key={file}>
           <button
             type="button"
-            className="review-file-name"
+            className="review-card-file-name"
             disabled={!onOpenFile}
             onClick={() => onOpenFile?.(file)}
             title={onOpenFile ? `Open ${file}` : file}

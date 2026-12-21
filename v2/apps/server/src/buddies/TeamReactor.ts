@@ -7,14 +7,17 @@ import {
   isBusyTask,
   isOpenTask,
   isTeam,
+  isWorktreeSetupBlocking,
   MAX_OPEN_JOBS,
   type RuntimeCommand,
   type RuntimeEventEnvelope,
   type RuntimeProjection,
   type TaskProjection,
+  type TeamDiff,
   type TeamState,
   teamReviewer,
   teamTaskState,
+  worktreeFolderName,
 } from "@zli-v2/contracts";
 
 import type { CommandReceipt, Engine } from "../orchestration/Engine.js";
@@ -116,8 +119,9 @@ export class TeamReactor {
         const state = await this.engine.projection();
         for (const goal of state.goals ?? []) {
           if (!isTeam(goal) || goal.status !== "working") continue;
+          if (state.buddySettings?.paused) continue;
           if (goal.team.phase === "working") {
-            if (!state.buddySettings?.paused) await this.review(state, goal);
+            await this.review(state, goal);
             await this.startCombining(state, goal);
           } else if (goal.team.phase === "combining") await this.combine(state, goal);
         }
@@ -149,7 +153,30 @@ export class TeamReactor {
       const last = task.reviews.at(-1);
       if (last?.verdict === "ok" || task.reviews.length >= rounds) continue;
       const round = task.reviews.length + 1;
-      const reviewId = teamReviewId(task.taskId, round);
+      const attempts = (state.tasks ?? []).filter(
+        (entry) => entry.kind === "review" && entry.parentTaskId === task.taskId && entry.round === round,
+      );
+      if (attempts.some((entry) => isOpenTask(entry))) continue;
+      // If a review job failed, stopped, or was cancelled before attaching a verdict, retry once under a fresh
+      // id; if the retry also fails, alert the user instead of deadlocking the team in "in_review".
+      const dead = attempts.filter(
+        (entry) => entry.status === "failed" || entry.status === "stopped" || entry.status === "cancelled",
+      );
+      if (dead.length >= 2) {
+        await this.dispatch(
+          {
+            type: "goal.needs",
+            goalId: goal.goalId,
+            text: `Review for "${firstSentence(item.title, 80)}" failed twice. Retry or accept the task to continue.`,
+          },
+          `team:${goal.goalId}:review-failed:${task.taskId}:${round}:${goal.resumes}`,
+        );
+        continue;
+      }
+      const reviewId =
+        dead.length === 0
+          ? teamReviewId(task.taskId, round)
+          : stableId(`team-review:${task.taskId}:${round}:retry-${dead.length}`);
       if (state.tasks?.some((entry) => entry.taskId === reviewId)) continue;
       // Notes came back: wait until the buddy was asked to fix every round's notes. Being ready again after that
       // ask means it finished; the reviewer's own end time is not compared, since it can land after the ask.
@@ -225,7 +252,7 @@ export class TeamReactor {
           type: "worktree.create",
           worktreeId,
           projectId: project.projectId,
-          path: `${workspaceRoot}/${branch.replace(/[\\/]/gu, "-")}`,
+          path: `${workspaceRoot}/${worktreeFolderName(branch, worktreeId)}`,
           workspaceRoot,
           branch,
           ...(goal.team.baseRef ? { baseRef: goal.team.baseRef } : {}),
@@ -256,7 +283,8 @@ export class TeamReactor {
       await this.needs(goal, "The team branch could not be made");
       return;
     }
-    if (worktree.status !== "ready") return;
+    const setup = state.worktreeSetups?.find((entry) => entry.worktreeId === worktree.worktreeId);
+    if (worktree.status !== "ready" || isWorktreeSetupBlocking(setup)) return;
     const tasks = state.tasks ?? [];
     const taskOf = (taskId: string | undefined) => tasks.find((entry) => entry.taskId === taskId);
 
@@ -283,6 +311,22 @@ export class TeamReactor {
       }
       const outcome = await this.mergeBranch(state, resolve, combine.worktreeId, `Merge ${original?.branch ?? title}`);
       if (outcome.kind === "merged") {
+        // The fix job is trusted only as far as git shows: the task's own work has to be on the team branch now.
+        // A fix that ended without merging it would otherwise mark the task merged and lose its changes.
+        const ref = original?.result?.commit ?? original?.branch;
+        let landed = true;
+        try {
+          landed = ref ? await this.options.git.contains(worktree.path, ref) : true;
+        } catch {
+          landed = false;
+        }
+        if (!landed) {
+          await this.needs(
+            goal,
+            `The fix for “${firstSentence(title, 60)}” ended without its work on ${combine.branch}. Merge it there by hand, or Keep going to try again`,
+          );
+          return;
+        }
         await this.dispatch(
           { type: "goal.merge", goalId: goal.goalId, taskId: conflict.taskId },
           `team:${goal.goalId}:merge:${conflict.taskId}`,
@@ -305,7 +349,16 @@ export class TeamReactor {
       const base =
         goal.team.baseRef ??
         state.worktrees.find((entry) => entry.projectId === goal.projectId && entry.kind === "checkout")?.branch;
-      const diff = await this.options.git.diff(worktree.path, base);
+      let diff: TeamDiff;
+      try {
+        diff = await this.options.git.diff(worktree.path, base);
+      } catch {
+        await this.needs(
+          goal,
+          `Git could not validate ${combine.branch}. Check the base branch and run git diff --check against it before continuing`,
+        );
+        return;
+      }
       await this.dispatch(
         { type: "goal.combine.done", goalId: goal.goalId, diff },
         `team:${goal.goalId}:combined:${goal.resumes}`,
@@ -361,6 +414,7 @@ export class TeamReactor {
   private async mergeBranch(state: RuntimeProjection, task: TaskProjection, teamWorktree: string, message: string) {
     const team = state.worktrees.find((entry) => entry.worktreeId === teamWorktree);
     if (!team) return { kind: "failed", message: "The team branch's worktree is gone" } as const;
+    if (task.result?.commit) return this.options.git.merge(team.path, task.result.commit, message);
     const own = state.worktrees.find((entry) => entry.worktreeId === task.worktreeId);
     if (own && own.worktreeId !== teamWorktree && own.kind !== "checkout")
       try {
