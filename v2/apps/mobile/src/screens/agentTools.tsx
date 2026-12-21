@@ -21,6 +21,11 @@ export type QuickTools = {
         onPress: () => void;
       }
     | undefined;
+  browser?:
+    | {
+        onPress: () => void;
+      }
+    | undefined;
 };
 
 /**
@@ -80,6 +85,13 @@ export function useAgentQuickTools(threadId: string, onError: (message: string |
           },
         }
       : {}),
+    ...(online
+      ? {
+          browser: {
+            onPress: () => navigation.push({ name: "browser", worktreeId: worktree.worktreeId, threadId }),
+          },
+        }
+      : {}),
   };
 }
 
@@ -123,13 +135,13 @@ export function useAgentTools(threadId: string, onError: (message: string | unde
           },
         ]
       : []),
-    ...(online
+    ...(quick.browser
       ? [
           {
             label: "Browser",
             icon: "monitor" as const,
             description: "View desktop browser tabs or open localhost on this device",
-            onPress: () => navigation.push({ name: "browser", worktreeId: worktree.worktreeId, threadId }),
+            onPress: quick.browser.onPress,
           },
         ]
       : []),
