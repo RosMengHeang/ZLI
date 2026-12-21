@@ -562,24 +562,26 @@ export function ChoiceRow({
   );
 }
 
-/** Two or three options side by side. The picked one gets a neutral raised fill, as on the desktop. */
+/** Two or three options side by side. The picked one gets a neutral surface fill, as on the desktop. */
 export function Segmented<T extends string>({
   options,
   value,
   onChange,
   label,
+  compact = false,
 }: {
   options: readonly { value: T; label: string; disabled?: boolean }[];
   value: T;
   onChange: (value: T) => void;
   label: string;
+  compact?: boolean;
 }) {
   const palette = usePalette();
   return (
     <View
       accessibilityRole="radiogroup"
       accessibilityLabel={label}
-      style={[styles.segmented, { backgroundColor: palette.well }]}
+      style={[styles.segmented, compact ? styles.segmentedCompact : null, { backgroundColor: palette.well }]}
     >
       {options.map((option) => {
         const selected = option.value === value;
@@ -591,9 +593,12 @@ export function Segmented<T extends string>({
             accessibilityLabel={option.label}
             disabled={option.disabled}
             onPress={() => onChange(option.value)}
-            focusRadius={(TAP - 2) / 2}
+            hitSlop={compact ? { top: 4, bottom: 4 } : undefined}
+            focusRadius={compact ? 9 : (TAP - 2) / 2}
             style={[
               styles.segment,
+              compact ? styles.segmentCompact : null,
+              selected ? styles.segmentSelected : null,
               {
                 backgroundColor: selected ? palette.surface : "transparent",
                 borderColor: selected ? palette.border : "transparent",
@@ -601,7 +606,14 @@ export function Segmented<T extends string>({
               },
             ]}
           >
-            <Text style={[styles.segmentLabel, { color: selected ? palette.text : palette.muted }]} numberOfLines={1}>
+            <Text
+              style={[
+                styles.segmentLabel,
+                compact ? styles.segmentLabelCompact : null,
+                { color: selected ? palette.text : palette.muted },
+              ]}
+              numberOfLines={1}
+            >
               {option.label}
             </Text>
           </Tappable>
@@ -828,12 +840,14 @@ export function Sheet({
   visible,
   title,
   subtitle,
+  headerRight,
   onClose,
   children,
 }: {
   visible: boolean;
   title?: string | undefined;
   subtitle?: string | undefined;
+  headerRight?: ReactNode;
   onClose: () => void;
   children: ReactNode;
 }) {
@@ -874,7 +888,7 @@ export function Sheet({
           style={[
             styles.sheet,
             {
-              backgroundColor: palette.raised,
+              backgroundColor: palette.surface,
               borderColor: palette.border,
               paddingBottom: insets.bottom + space.md,
               opacity: rise,
@@ -883,16 +897,25 @@ export function Sheet({
           ]}
         >
           <View style={[styles.sheetHandle, { backgroundColor: palette.borderStrong }]} />
-          {title ? (
-            <View style={styles.sheetHead}>
-              <Text accessibilityRole="header" style={[styles.sheetTitle, { color: palette.text }]} numberOfLines={1}>
-                {title}
-              </Text>
-              {subtitle ? (
-                <Text style={[styles.meta, { color: palette.muted }]} numberOfLines={2}>
-                  {subtitle}
-                </Text>
-              ) : null}
+          {title || headerRight ? (
+            <View style={styles.sheetHeadRow}>
+              <View style={styles.sheetHeadText}>
+                {title ? (
+                  <Text
+                    accessibilityRole="header"
+                    style={[styles.sheetTitle, { color: palette.text }]}
+                    numberOfLines={1}
+                  >
+                    {title}
+                  </Text>
+                ) : null}
+                {subtitle ? (
+                  <Text style={[styles.meta, { color: palette.muted }]} numberOfLines={2}>
+                    {subtitle}
+                  </Text>
+                ) : null}
+              </View>
+              {headerRight}
             </View>
           ) : null}
           <View style={styles.sheetBody}>{children}</View>
@@ -1173,10 +1196,10 @@ export const styles = StyleSheet.create({
   },
   largeHeader: {
     flexDirection: "row",
-    alignItems: "flex-start",
+    alignItems: "center",
     gap: space.md,
     paddingHorizontal: space.lg,
-    paddingBottom: space.md,
+    paddingBottom: space.sm,
   },
   headerLeading: { paddingLeft: space.xs, paddingRight: space.xxs },
   headerText: { flex: 1, minHeight: TAP, justifyContent: "center", gap: 1, paddingHorizontal: space.xs },
@@ -1252,16 +1275,26 @@ export const styles = StyleSheet.create({
   rowTitle: { ...type.body, fontWeight: "500" },
   check: { width: 24, alignItems: "center" },
   segmented: { flexDirection: "row", padding: 3, borderRadius: radius.round, gap: 3 },
+  segmentedCompact: { padding: 3, borderRadius: 11, gap: 2 },
   segment: {
     flex: 1,
-    minHeight: TAP - 2,
+    minHeight: TAP - 4,
     borderRadius: radius.round,
     borderWidth: StyleSheet.hairlineWidth,
     alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: space.sm,
   },
+  segmentCompact: { minHeight: 34, borderRadius: 8 },
+  segmentSelected: {
+    shadowColor: "#000",
+    shadowOpacity: 0.06,
+    shadowRadius: 3,
+    shadowOffset: { width: 0, height: 1 },
+    elevation: 1,
+  },
   segmentLabel: { ...type.footnote, fontWeight: "600" },
+  segmentLabelCompact: { ...type.meta, fontWeight: "600" },
   empty: { alignItems: "center", justifyContent: "center", gap: space.sm, padding: space.xl, flexGrow: 1 },
   emptyTitle: { ...type.headline, fontWeight: "600", textAlign: "center", marginTop: space.xs },
   emptyMessage: { ...type.footnote, textAlign: "center", maxWidth: 320 },
@@ -1271,14 +1304,22 @@ export const styles = StyleSheet.create({
   sheetRoot: { flex: 1, justifyContent: "flex-end" },
   scrim: { ...StyleSheet.absoluteFill, backgroundColor: "rgba(0, 0, 0, 0.55)" },
   sheet: {
-    borderTopLeftRadius: radius.island + 4,
-    borderTopRightRadius: radius.island + 4,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
     borderTopWidth: StyleSheet.hairlineWidth,
     paddingTop: space.sm,
     gap: space.xs,
   },
   sheetHandle: { alignSelf: "center", width: 36, height: 4, borderRadius: 2, marginBottom: space.xs },
-  sheetHead: { paddingHorizontal: space.xl, paddingTop: space.xs, paddingBottom: space.sm, gap: 2 },
+  sheetHeadRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.md,
+    paddingHorizontal: space.lg,
+    paddingTop: space.xs,
+    paddingBottom: space.sm,
+  },
+  sheetHeadText: { flex: 1, minWidth: 0, gap: 2 },
   sheetTitle: { ...type.headline, fontWeight: "600" },
   sheetBody: { paddingHorizontal: space.sm },
   sheetOption: {

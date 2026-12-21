@@ -23,9 +23,8 @@ import { ConnectionBanner } from "./ConnectionBanner.js";
 const PHOTOS_ONLY = "Look at these photos.";
 
 /**
- * A group's chat, laid out like a buddy's: the members' bodies in the middle of the top with the group's name under
- * them, the person's message once with who it reached, then each buddy's answer under its own body and name. A
- * message that names nobody goes to the lead; @Name reaches one buddy. Photos go with a message as in a buddy chat.
+ * A group's chat: floating circular top bar with horizontal overlapping member avatars in the center capsule,
+ * an active pulse strip when members are working or need you (never "Free"), and a floating rounded composer.
  */
 export function GroupChatScreen({ groupId }: { groupId: string }) {
   const navigation = useNavigation();
@@ -39,6 +38,8 @@ export function GroupChatScreen({ groupId }: { groupId: string }) {
   const [focused, setFocused] = useState(false);
   const [menu, setMenu] = useState(false);
   const [error, setError] = useState<string>();
+  const [topHeight, setTopHeight] = useState(0);
+  const [dockHeight, setDockHeight] = useState(0);
   const drafts = usePhotoDrafts(setError);
   const clipboardImage = useClipboardImage(focused);
   const projection = snapshot.projection;
@@ -110,37 +111,23 @@ export function GroupChatScreen({ groupId }: { groupId: string }) {
       },
     ]);
 
+  const topPad = Math.max(topHeight, insets.top + 56) + space.sm;
+  const bottomPad = Math.max(dockHeight, insets.bottom + 76) + space.sm;
+  const shownMembers = members.slice(0, 3);
+
   return (
     <KeyboardAvoidingView behavior="padding" style={[local.screen, { backgroundColor: palette.canvas }]}>
-      <View style={[local.top, { paddingTop: insets.top + space.xs }]}>
-        <IconButton icon="arrowLeft" label="Back" variant="plain" onPress={navigation.back} />
-        <Tappable
-          accessibilityRole="button"
-          accessibilityLabel={`${group.name}, ${members.map((buddy) => buddy.name).join(", ")}`}
-          accessibilityHint="Shows its members"
-          onPress={() => setMenu(true)}
-          focusRadius={radius.md}
-          style={({ pressed }) => [local.tag, pressed ? { opacity: 0.7 } : null]}
-        >
-          <FaceRow members={members.slice(0, 3)} />
-          <View style={[local.chip, { backgroundColor: palette.surface, borderColor: palette.border }]}>
-            <Text style={[local.tagName, { color: palette.text }]} numberOfLines={1}>
-              {group.name}
-            </Text>
-            <Text style={[local.tagCount, { color: palette.dim }]}>{members.length}</Text>
-            <Icon name="chevronRight" size={12} color={palette.dim} />
-          </View>
-        </Tappable>
-        <IconButton icon="more" label={`More for ${group.name}`} variant="plain" onPress={() => setMenu(true)} />
-      </View>
-      <ConnectionBanner />
-      <Pulse
-        projection={projection}
-        members={members}
-        onOpen={(buddyId) => navigation.push({ name: "buddy", buddyId })}
-      />
       {lines.length === 0 ? (
-        <ScrollView contentContainerStyle={local.empty} keyboardShouldPersistTaps="handled">
+        <ScrollView
+          contentContainerStyle={[local.empty, { paddingTop: topPad, paddingBottom: bottomPad }]}
+          keyboardShouldPersistTaps="handled"
+        >
+          <View style={local.emptyFaces}>
+            {shownMembers.map((buddy) => (
+              <BuddyFace key={buddy.buddyId} buddy={buddy} size={46} body />
+            ))}
+          </View>
+          <Text style={[local.emptyName, { color: palette.text }]}>{group.name}</Text>
           <Text style={[local.emptyText, { color: palette.muted }]}>
             {lead
               ? `Write to the group. ${lead.name} leads and answers when you name nobody; @Name reaches one buddy, @all reaches everyone.`
@@ -153,7 +140,7 @@ export function GroupChatScreen({ groupId }: { groupId: string }) {
           data={newestFirst}
           keyExtractor={(line) => line.key}
           renderItem={({ item, index }) => <Line line={item} older={newestFirst[index + 1]} />}
-          contentContainerStyle={local.transcript}
+          contentContainerStyle={[local.transcript, { paddingTop: bottomPad, paddingBottom: topPad }]}
           keyboardShouldPersistTaps="handled"
           ListHeaderComponent={
             waiting.length > 0 ? (
@@ -170,7 +157,107 @@ export function GroupChatScreen({ groupId }: { groupId: string }) {
           }
         />
       )}
-      <View style={[local.dock, { paddingBottom: insets.bottom + space.sm }]}>
+
+      {/* Floating top bar */}
+      <View
+        pointerEvents="box-none"
+        style={[local.topBar, { paddingTop: insets.top + space.xs }]}
+        onLayout={(event) => {
+          const next = Math.round(event.nativeEvent.layout.height);
+          if (next > 0 && next !== topHeight) setTopHeight(next);
+        }}
+      >
+        <View pointerEvents="box-none" style={local.topRow}>
+          <Tappable
+            accessibilityRole="button"
+            accessibilityLabel="Back"
+            onPress={navigation.back}
+            focusRadius={radius.round}
+            style={({ pressed }) => [
+              local.circleBtn,
+              {
+                backgroundColor: pressed ? palette.raised : palette.surface,
+                borderColor: palette.border,
+              },
+            ]}
+          >
+            <Icon name="arrowLeft" size={20} color={palette.text} />
+          </Tappable>
+
+          <View pointerEvents="box-none" style={local.centerWrap}>
+            <Tappable
+              accessibilityRole="button"
+              accessibilityLabel={`${group.name}, ${members.map((buddy) => buddy.name).join(", ")}`}
+              accessibilityHint="Shows group members and settings"
+              onPress={() => setMenu(true)}
+              focusRadius={radius.round}
+              style={({ pressed }) => [
+                local.centerPill,
+                {
+                  backgroundColor: pressed ? palette.raised : palette.surface,
+                  borderColor: palette.border,
+                },
+              ]}
+            >
+              <View style={local.pillFaces}>
+                {shownMembers.map((buddy, index) => (
+                  <View
+                    key={buddy.buddyId}
+                    style={[
+                      local.pillFaceRing,
+                      {
+                        backgroundColor: palette.surface,
+                        borderColor: palette.surface,
+                        marginLeft: index === 0 ? 0 : -8,
+                        zIndex: shownMembers.length - index,
+                      },
+                    ]}
+                  >
+                    <BuddyFace buddy={buddy} size={22} body />
+                  </View>
+                ))}
+              </View>
+              <Text style={[local.pillName, { color: palette.text }]} numberOfLines={1}>
+                {group.name}
+              </Text>
+              <Text style={[local.pillCount, { color: palette.dim }]}>{members.length}</Text>
+              <Icon name="chevronRight" size={13} color={palette.dim} />
+            </Tappable>
+          </View>
+
+          <Tappable
+            accessibilityRole="button"
+            accessibilityLabel={`More for ${group.name}`}
+            onPress={() => setMenu(true)}
+            focusRadius={radius.round}
+            style={({ pressed }) => [
+              local.circleBtn,
+              {
+                backgroundColor: pressed ? palette.raised : palette.surface,
+                borderColor: palette.border,
+              },
+            ]}
+          >
+            <Icon name="more" size={20} color={palette.text} />
+          </Tappable>
+        </View>
+        <ConnectionBanner />
+        <Pulse
+          projection={projection}
+          members={members}
+          onOpen={(buddyId) => navigation.push({ name: "buddy", buddyId })}
+        />
+      </View>
+
+      {/* Floating bottom dock */}
+      <View
+        pointerEvents="box-none"
+        style={[local.dock, { paddingBottom: Math.max(insets.bottom, space.sm) + space.xs }]}
+        onLayout={(event) => {
+          const next = Math.round(event.nativeEvent.layout.height);
+          if (next > 0 && next !== dockHeight) setDockHeight(next);
+        }}
+      >
         {error ? <Notice tone="error" message={error} /> : null}
         {paused ? (
           <Notice
@@ -184,7 +271,7 @@ export function GroupChatScreen({ groupId }: { groupId: string }) {
         <View
           style={[
             local.composer,
-            { backgroundColor: palette.raised, borderColor: focused ? palette.borderStrong : palette.border },
+            { backgroundColor: palette.surface, borderColor: focused ? palette.borderStrong : palette.border },
           ]}
         >
           <PhotoStrip photos={drafts.photos} attaching={drafts.attaching} onRemove={drafts.remove} />
@@ -231,6 +318,7 @@ export function GroupChatScreen({ groupId }: { groupId: string }) {
           </View>
         </View>
       </View>
+
       <Sheet visible={menu} title={group.name} subtitle={`${members.length} members`} onClose={() => setMenu(false)}>
         {members.map((buddy) => (
           <SheetOption
@@ -268,20 +356,7 @@ export function GroupChatScreen({ groupId }: { groupId: string }) {
   );
 }
 
-/** The members stacked top to bottom in the middle of the top, each body tucked half under the one above. */
-function FaceRow({ members }: { members: readonly BuddyProjection[] }) {
-  return (
-    <View style={local.faces}>
-      {members.map((buddy, index) => (
-        <View key={buddy.buddyId} style={[index > 0 ? local.faceTucked : null, { zIndex: members.length - index }]}>
-          <BuddyFace buddy={buddy} size={FACE} body />
-        </View>
-      ))}
-    </View>
-  );
-}
-
-/** One line per member under the top: who is on what right now. A tap opens that member's chat. */
+/** Shows only active members (working, waiting, or queued) under the top bar; idle members stay quiet (no "Free"). */
 function Pulse({
   projection,
   members,
@@ -292,12 +367,14 @@ function Pulse({
   onOpen: (buddyId: string) => void;
 }) {
   const palette = usePalette();
-  if (members.length === 0) return null;
+  const active = members
+    .map((buddy) => ({ buddy, now: memberNow(projection, buddy) }))
+    .filter(({ now }) => now.tone !== "green");
+  if (active.length === 0) return null;
   return (
-    <View style={[local.pulse, { borderColor: palette.border }]}>
-      {members.map((buddy) => {
-        const now = memberNow(projection, buddy);
-        const ink = now.tone === "amber" ? palette.tones.amber.ink : now.tone === "green" ? palette.dim : palette.muted;
+    <View style={[local.pulse, { backgroundColor: palette.surface, borderColor: palette.border }]}>
+      {active.map(({ buddy, now }) => {
+        const ink = now.tone === "amber" ? palette.tones.amber.ink : palette.muted;
         return (
           <Tappable
             key={buddy.buddyId}
@@ -324,9 +401,6 @@ function Pulse({
     </View>
   );
 }
-
-/** How big each member's body is in the top. */
-const FACE = 44;
 
 /** Lines further apart than this get their time above them. */
 const TIME_GAP = 15 * 60_000;
@@ -391,24 +465,60 @@ function Line({ line, older }: { line: GroupChatLine; older: GroupChatLine | und
 
 const local = StyleSheet.create({
   screen: { flex: 1 },
-  top: { flexDirection: "row", alignItems: "flex-start", paddingHorizontal: space.xs, paddingBottom: space.sm },
-  tag: { flex: 1, alignItems: "center", gap: space.xs + 2 },
-  faces: { alignItems: "center" },
-  faceTucked: { marginTop: -FACE / 2 },
-  chip: {
+  topBar: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    zIndex: 10,
+  },
+  topRow: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 5,
-    maxWidth: "90%",
-    paddingLeft: space.md,
-    paddingRight: space.sm,
-    paddingVertical: 4,
+    gap: space.sm,
+    paddingHorizontal: space.md,
+    paddingBottom: space.xs,
+  },
+  circleBtn: {
+    width: 44,
+    height: 44,
     borderRadius: radius.round,
     borderWidth: StyleSheet.hairlineWidth,
+    alignItems: "center",
+    justifyContent: "center",
+    shadowColor: "#000",
+    shadowOpacity: 0.08,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 2,
   },
-  tagName: { ...type.footnote, fontWeight: "700", flexShrink: 1 },
-  tagCount: { ...type.caption, fontVariant: ["tabular-nums"] },
-  transcript: { paddingHorizontal: space.lg + 2, paddingVertical: space.md, gap: space.lg, flexGrow: 1 },
+  centerWrap: { flex: 1, minWidth: 0, alignItems: "center" },
+  centerPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 7,
+    minHeight: 44,
+    maxWidth: "100%",
+    paddingLeft: 10,
+    paddingRight: 12,
+    borderRadius: radius.round,
+    borderWidth: StyleSheet.hairlineWidth,
+    shadowColor: "#000",
+    shadowOpacity: 0.08,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 2,
+  },
+  pillFaces: { flexDirection: "row", alignItems: "center" },
+  pillFaceRing: {
+    borderRadius: 11,
+    borderWidth: 1.5,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  pillName: { ...type.body, fontWeight: "600", flexShrink: 1 },
+  pillCount: { ...type.caption, fontVariant: ["tabular-nums"] },
+  transcript: { paddingHorizontal: space.lg + 2, gap: space.lg, flexGrow: 1 },
   entry: { gap: space.sm },
   stamp: { ...type.caption, textAlign: "center", fontVariant: ["tabular-nums"] },
   you: { alignSelf: "flex-end", maxWidth: "82%", alignItems: "flex-end", gap: 4 },
@@ -433,20 +543,43 @@ const local = StyleSheet.create({
   sayTitle: { ...type.caption },
   quiet: { ...type.footnote },
   pulse: {
-    marginHorizontal: space.lg,
+    marginHorizontal: space.md,
+    marginTop: 4,
+    paddingHorizontal: space.md,
     paddingVertical: space.xs,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   pulseRow: { flexDirection: "row", alignItems: "center", gap: space.sm, paddingVertical: 3 },
   pulseName: { ...type.footnote, fontWeight: "600", maxWidth: 96 },
   pulseLine: { ...type.footnote, flex: 1 },
   typing: { flexDirection: "row", alignItems: "center", gap: space.xs + 2 },
   typingText: { ...type.footnote },
-  empty: { flexGrow: 1, alignItems: "center", justifyContent: "center", padding: space.xl },
+  empty: { flexGrow: 1, alignItems: "center", justifyContent: "center", gap: space.sm, paddingHorizontal: space.xl },
+  emptyFaces: { flexDirection: "row", alignItems: "center", gap: space.md },
+  emptyName: { ...type.headline, fontWeight: "700" },
   emptyText: { ...type.footnote, textAlign: "center", maxWidth: 300 },
-  dock: { paddingHorizontal: space.md, paddingTop: space.xs, gap: space.sm },
-  composer: { borderWidth: 1, borderRadius: 24, padding: space.xs, gap: 2 },
+  dock: {
+    position: "absolute",
+    left: 0,
+    right: 0,
+    bottom: 0,
+    zIndex: 10,
+    paddingHorizontal: space.md,
+    paddingTop: space.xs,
+    gap: space.sm,
+  },
+  composer: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 22,
+    padding: space.xs,
+    gap: 2,
+    shadowColor: "#000",
+    shadowOpacity: 0.1,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 4,
+  },
   row: { flexDirection: "row", alignItems: "flex-end", gap: 2 },
   input: { flex: 1, minHeight: TAP, maxHeight: 160, paddingVertical: space.sm + 2, paddingHorizontal: space.xs },
 });

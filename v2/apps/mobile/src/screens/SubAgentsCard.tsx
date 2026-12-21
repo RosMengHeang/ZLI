@@ -1,38 +1,47 @@
 import { memo, useState } from "react";
-import { ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
+import { StyleSheet, Text, View } from "react-native";
 
 import { type SubAgent, subAgentsLabel } from "../lib/subAgents.js";
 import { useNavigation } from "../navigation.js";
-import { radius, space, TAP, type, useChatText, usePalette } from "../theme.js";
-import { Sheet, StatusText, Tappable } from "../ui/components.js";
+import { radius, space, TAP, type, usePalette } from "../theme.js";
+import { StatusText, Tappable } from "../ui/components.js";
 import { Icon } from "../ui/Icon.js";
-import { Markdown } from "../ui/Markdown.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
 
 /** Rows shown before the rest fold. Ones that need the person or still work are never folded. */
 const SHOWN = 3;
 
 /**
- * The agents one prompt led to, after its reply. Each row says what that agent is doing and opens it: its own chat, its
- * terminal, or what a task was asked and answered.
+ * The agents one prompt led to, after its reply. Each row says what that agent is doing and opens it on its own
+ * screen: its own chat, its terminal, or its task transcript.
  */
-export const SubAgentsCard = memo(function SubAgentsCard({ agents }: { agents: readonly SubAgent[] }) {
+export const SubAgentsCard = memo(function SubAgentsCard({
+  agents,
+  worktreeId,
+}: {
+  agents: readonly SubAgent[];
+  worktreeId?: string | undefined;
+}) {
   const palette = usePalette();
   const navigation = useNavigation();
   const [all, setAll] = useState(false);
-  const [task, setTask] = useState<string>();
   const open = (agent: SubAgent) => {
     if (agent.kind === "chat") navigation.push({ name: "agent", threadId: agent.id });
     else if (agent.kind === "terminal") navigation.push({ name: "terminal", terminalId: agent.id });
-    else setTask(agent.id);
+    else
+      navigation.push({
+        name: "subAgent",
+        threadId: agent.parentId,
+        activityId: agent.id,
+        ...(worktreeId ? { worktreeId } : {}),
+      });
   };
   const shown = all ? agents : agents.filter((agent, index) => agent.active || index < SHOWN);
   const hidden = agents.length - shown.length;
-  const picked = agents.find((agent) => agent.id === task);
   return (
     <View style={[local.card, { backgroundColor: palette.surface, borderColor: palette.border }]}>
       <View style={local.head}>
-        <Icon name="users" size={15} color={palette.muted} />
+        <Icon name="bot" size={15} color={palette.muted} />
         <Text style={[local.headText, { color: palette.muted }]} accessibilityLiveRegion="polite">
           {subAgentsLabel(agents)}
         </Text>
@@ -42,7 +51,7 @@ export const SubAgentsCard = memo(function SubAgentsCard({ agents }: { agents: r
           key={agent.id}
           accessibilityRole="button"
           accessibilityLabel={[agent.name, agent.status.label, agent.detail].filter(Boolean).join(", ")}
-          accessibilityHint={agent.kind === "task" ? "Shows what it was asked and what it found" : "Opens it"}
+          accessibilityHint="Opens it"
           onPress={() => open(agent)}
           focusRadius={radius.sm}
           style={({ pressed }) => [
@@ -65,7 +74,7 @@ export const SubAgentsCard = memo(function SubAgentsCard({ agents }: { agents: r
               </Text>
             ) : null}
           </View>
-          <StatusText label={agent.status.label} tone={agent.status.tone} />
+          {agent.status.label !== "Done" ? <StatusText label={agent.status.label} tone={agent.status.tone} /> : null}
           <Icon name="chevronRight" size={15} color={palette.dim} />
         </Tappable>
       ))}
@@ -82,47 +91,9 @@ export const SubAgentsCard = memo(function SubAgentsCard({ agents }: { agents: r
           <Text style={[local.headText, { color: palette.muted }]}>{all ? "Show fewer" : `Show ${hidden} more`}</Text>
         </Tappable>
       ) : null}
-      <TaskSheet agent={picked} onClose={() => setTask(undefined)} />
     </View>
   );
 });
-
-function TaskSheet({ agent, onClose }: { agent: SubAgent | undefined; onClose: () => void }) {
-  const palette = usePalette();
-  const chatText = useChatText();
-  const { height } = useWindowDimensions();
-  return (
-    <Sheet
-      visible={agent !== undefined}
-      title={agent?.name}
-      subtitle={agent ? [agent.agent, agent.status.label].filter(Boolean).join(", ") : undefined}
-      onClose={onClose}
-    >
-      <ScrollView style={{ maxHeight: height * 0.6 }} contentContainerStyle={local.sheet}>
-        {agent?.prompt ? (
-          <View style={local.part}>
-            <Text style={[local.partName, { color: palette.muted }]}>Asked</Text>
-            <Text selectable style={[chatText, { color: palette.text }]}>
-              {agent.prompt}
-            </Text>
-          </View>
-        ) : null}
-        <View style={local.part}>
-          <Text style={[local.partName, { color: palette.muted }]}>Answer</Text>
-          {agent?.report ? (
-            <Markdown text={agent.report} size={chatText} />
-          ) : (
-            <Text style={[chatText, { color: palette.muted }]}>
-              {agent?.active
-                ? (agent.detail ?? "Still working. Its answer shows here.")
-                : "It ended without an answer."}
-            </Text>
-          )}
-        </View>
-      </ScrollView>
-    </Sheet>
-  );
-}
 
 const local = StyleSheet.create({
   card: { borderRadius: radius.island, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
@@ -152,7 +123,4 @@ const local = StyleSheet.create({
     justifyContent: "center",
     borderTopWidth: StyleSheet.hairlineWidth,
   },
-  sheet: { gap: space.lg, paddingHorizontal: space.lg, paddingBottom: space.md },
-  part: { gap: space.xs },
-  partName: { ...type.meta, fontWeight: "600" },
 });

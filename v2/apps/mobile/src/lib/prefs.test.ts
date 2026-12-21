@@ -26,8 +26,12 @@ describe("parsePrefs", () => {
           whileWorking: "steer",
           chatText: "large",
           steps: "open",
+          homeView: "recent",
           compactList: true,
-          collapsedProjects: ["p1", 7],
+          collapsedProjects: ["p1", 7, "p1"],
+          pinnedProjects: ["p2", "", "p2"],
+          projectOrder: ["p2", "p1", 9],
+          doneThreads: ["t1", "t2", "t1"],
         }),
       ),
     ).toEqual({
@@ -37,8 +41,12 @@ describe("parsePrefs", () => {
       whileWorking: "steer",
       chatText: "large",
       steps: "open",
+      homeView: "recent",
       compactList: true,
       collapsedProjects: ["p1"],
+      pinnedProjects: ["p2"],
+      projectOrder: ["p2", "p1"],
+      doneThreads: ["t1", "t2"],
     });
     expect(
       parsePrefs(JSON.stringify({ theme: "neon", whileWorking: 3, chatText: "huge", darkTheme: "light" })),

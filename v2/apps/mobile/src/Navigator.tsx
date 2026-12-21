@@ -22,6 +22,7 @@ import { PullRequestsScreen } from "./screens/PullRequestsScreen.js";
 import { SettingsPageScreen } from "./screens/SettingsPages.js";
 import { SettingsScreen } from "./screens/SettingsScreen.js";
 import { SideChatScreen } from "./screens/SideChatScreen.js";
+import { SubAgentTaskScreen } from "./screens/SubAgentTaskScreen.js";
 import { TabLayout } from "./screens/TabBar.js";
 import { TerminalScreen } from "./screens/TerminalScreen.js";
 import { UsageScreen } from "./screens/UsageScreen.js";
@@ -179,6 +180,15 @@ function Screen({ route, onForget }: { route: Route; onForget: () => Promise<voi
       return <HomeScreen />;
     case "agent":
       return <AgentScreen key={route.threadId} threadId={route.threadId} />;
+    case "subAgent":
+      return (
+        <SubAgentTaskScreen
+          key={`${route.threadId}:${route.activityId}`}
+          threadId={route.threadId}
+          activityId={route.activityId}
+          {...(route.worktreeId ? { worktreeId: route.worktreeId } : {})}
+        />
+      );
     case "side":
       return <SideChatScreen key={route.mainId} mainId={route.mainId} />;
     case "start":

@@ -5,6 +5,7 @@ import { Alert, Platform, StyleSheet, View } from "react-native";
 
 import { useLink } from "../LinkContext.js";
 import { sendCommand } from "../lib/launch.js";
+import { usePrefs } from "../PrefsContext.js";
 import { space } from "../theme.js";
 import { Button, Field, Sheet, SheetOption, type SwipeAction } from "../ui/components.js";
 
@@ -25,6 +26,7 @@ function shellName(terminal: TerminalProjection): string {
  */
 export function useListActions(onError: (message: string | undefined) => void) {
   const link = useLink();
+  const { prefs, setPref } = usePrefs();
   const [menu, setMenu] = useState<Target>();
   const [renaming, setRenaming] = useState<Extract<Target, { kind: "agent" }>>();
   const [draft, setDraft] = useState("");
@@ -112,10 +114,27 @@ export function useListActions(onError: (message: string | undefined) => void) {
     ]);
   };
 
+  const setThreadDone = (threadId: string, done: boolean) => {
+    setMenu(undefined);
+    const next = done
+      ? prefs.doneThreads.includes(threadId)
+        ? prefs.doneThreads
+        : [...prefs.doneThreads, threadId]
+      : prefs.doneThreads.filter((id) => id !== threadId);
+    setPref("doneThreads", next);
+  };
+
   const agentActions = (thread: ThreadProjection, name: string, providerName: string): SwipeAction[] => {
     const target = { kind: "agent", thread, name, providerName } as const;
     const live = thread.status !== "stopped" && thread.status !== "failed";
+    const busy = thread.status === "working" || thread.status === "starting" || thread.status === "waiting";
+    const markedDone = prefs.doneThreads.includes(thread.threadId);
     return [
+      ...(!busy && markedDone
+        ? [{ label: "Active", icon: "check" as const, onPress: () => setThreadDone(thread.threadId, false) }]
+        : !busy && thread.status !== "stopped"
+          ? [{ label: "Done", icon: "check" as const, onPress: () => setThreadDone(thread.threadId, true) }]
+          : []),
       { label: "Rename", icon: "pencil", onPress: () => startRename(target) },
       ...(live ? [{ label: "Stop", icon: "stop" as const, onPress: () => stopAgent(target) }] : []),
       { label: "Remove", icon: "trash", tone: "danger", onPress: () => removeAgent(target) },
@@ -159,7 +178,11 @@ export function useListActions(onError: (message: string | undefined) => void) {
             label={
               action.label === "Rename"
                 ? "Rename chat"
-                : `${action.label} ${menu?.kind === "shell" ? "shell" : "agent"}`
+                : action.label === "Done"
+                  ? "Mark as done"
+                  : action.label === "Active"
+                    ? "Move back to active"
+                    : `${action.label} ${menu?.kind === "shell" ? "shell" : "agent"}`
             }
             tone={action.tone ?? "default"}
             onPress={() => {

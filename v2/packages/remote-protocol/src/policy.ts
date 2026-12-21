@@ -1,4 +1,10 @@
-import { ClientWireMessage, type RpcRequest, type RuntimeCommand, type RuntimeProjection } from "@zli-v2/contracts";
+import {
+  ClientWireMessage,
+  previewMimeType,
+  type RpcRequest,
+  type RuntimeCommand,
+  type RuntimeProjection,
+} from "@zli-v2/contracts";
 
 /**
  * Commands a paired phone may send. This is an allowlist: a command type added to the runtime stays
@@ -38,6 +44,8 @@ export const PHONE_COMMANDS = [
   "review.pr.comments",
   "review.pr.checkLog",
   "files.diff",
+  "files.readData",
+  "files.readImage",
   "buddy.chat.send",
   "buddy.create",
   "buddy.update",
@@ -206,7 +214,11 @@ function commandRejection(request: RpcRequest, projection: PolicyProjection): st
     case "review.pr.create":
     case "review.pr.comments":
     case "review.pr.checkLog":
+    case "files.readImage":
       return hasWorktree(projection, command.worktreeId) ? undefined : "That worktree does not exist.";
+    case "files.readData":
+      if (!hasWorktree(projection, command.worktreeId)) return "That worktree does not exist.";
+      return previewMimeType(command.path)?.startsWith("image/") ? undefined : "Phones read image files only.";
     case "files.diff": {
       if (!hasWorktree(projection, command.worktreeId)) return "That worktree does not exist.";
       // In a folder without Git history the diff of any file is its whole contents, so phones only

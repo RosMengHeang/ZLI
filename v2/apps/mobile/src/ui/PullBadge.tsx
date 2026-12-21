@@ -10,7 +10,30 @@ import { Icon } from "./Icon.js";
 
 /** Pull requests read per worktree, kept a minute so a list and the chat it opens share one read. */
 const cache = new Map<string, { at: number; pullRequest: PullRequestInfo | undefined }>();
+const listeners = new Set<() => void>();
 const FRESH = 60_000;
+
+function readCachedStates(): Readonly<Record<string, PullRequestInfo["state"] | undefined>> {
+  const out: Record<string, PullRequestInfo["state"] | undefined> = {};
+  for (const [worktreeId, entry] of cache.entries()) {
+    if (entry.pullRequest) out[worktreeId] = entry.pullRequest.state;
+  }
+  return out;
+}
+
+/** Reactive map of cached pull request states by worktree id, updated whenever any row loads a PR. */
+export function useCachedPullRequestStates(): Readonly<Record<string, PullRequestInfo["state"] | undefined>> {
+  const [states, setStates] = useState(readCachedStates);
+  useEffect(() => {
+    const sync = () => setStates(readCachedStates());
+    listeners.add(sync);
+    sync();
+    return () => {
+      listeners.delete(sync);
+    };
+  }, []);
+  return states;
+}
 
 /** A worktree's pull request, from the cache when it is fresh and read from the desktop when it is not. */
 export function useWorktreePullRequest(worktreeId: string | undefined, online: boolean): PullRequestInfo | undefined {
@@ -29,6 +52,7 @@ export function useWorktreePullRequest(worktreeId: string | undefined, online: b
     void readPullRequest(link, worktreeId).then((read) => {
       if (read.kind !== "loaded") return;
       cache.set(worktreeId, { at: Date.now(), pullRequest: read.status.pullRequest });
+      for (const listener of listeners) listener();
       if (live) setPullRequest(read.status.pullRequest);
     });
     return () => {

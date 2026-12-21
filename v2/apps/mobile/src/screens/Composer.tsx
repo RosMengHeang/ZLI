@@ -1,18 +1,20 @@
 import { reasoningLevels, startingReasoningLevel } from "@zli-v2/client-runtime";
 import type { PermissionMode, ProviderDiscovery, ThreadProjection } from "@zli-v2/contracts";
-import { useEffect, useState } from "react";
-import { StyleSheet, TextInput, View } from "react-native";
+import { useEffect, useMemo, useState } from "react";
+import { ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 
 import { useLink } from "../LinkContext.js";
 import { attachmentUploads, MAX_ATTACHMENTS } from "../lib/attachments.js";
 import { useDraft } from "../lib/drafts.js";
 import { type CommandOutcome, sendCommand } from "../lib/launch.js";
+import { type FoundProvider, type ProviderAccountOption, providerAccountsFromReadings } from "../lib/models.js";
 import type { SideQuestion } from "../lib/sideChat.js";
 import { usePrefs } from "../PrefsContext.js";
 import { newId } from "../platform.js";
 import { radius, space, TAP, type, usePalette } from "../theme.js";
 import { PasteImageButton, PhotoStrip, useClipboardImage, usePhotoDrafts } from "../ui/AttachPhotos.js";
-import { IconButton } from "../ui/components.js";
+import { IconButton, Tappable } from "../ui/components.js";
+import { Icon } from "../ui/Icon.js";
 import { ModelChip, ModelPicker } from "../ui/ModelPicker.js";
 
 /**
@@ -25,11 +27,13 @@ export function Composer({
   draftKey = thread.threadId,
   placeholder = `Message ${name}`,
   provider,
+  allProviders,
   hasMessages,
   online,
   running,
   interrupting,
   onInterrupt,
+  onSwitchAgent,
   onError,
   submit,
 }: {
@@ -39,11 +43,15 @@ export function Composer({
   draftKey?: string;
   placeholder?: string;
   provider: ProviderDiscovery | undefined;
+  allProviders?: readonly ProviderDiscovery[] | undefined;
   hasMessages: boolean;
   online: boolean;
   running: boolean;
   interrupting: boolean;
   onInterrupt: () => void;
+  onSwitchAgent?:
+    | ((provider: string, model: string | undefined, accountId?: string) => Promise<void> | void)
+    | undefined;
   onError: (message: string | undefined) => void;
   /** Sends the message some other way than to this chat. */
   submit?: (question: SideQuestion) => Promise<CommandOutcome>;
@@ -55,7 +63,29 @@ export function Composer({
   const [sending, setSending] = useState<"queue" | "steer">();
   const [focused, setFocused] = useState(false);
   const [picking, setPicking] = useState(false);
+  const [accounts, setAccounts] = useState<ProviderAccountOption[]>([]);
   const [model, setModel] = useState<string | undefined>(thread.model);
+  const availableProviders = useMemo<FoundProvider[]>(() => {
+    const found = (allProviders ?? []).filter((entry): entry is FoundProvider => entry.status === "found");
+    if (found.length > 0) return found;
+    return provider?.status === "found" ? [provider] : [];
+  }, [allProviders, provider]);
+  useEffect(() => {
+    if (!picking || !online) return;
+    let active = true;
+    void link
+      .command({ type: "limits.read" })
+      .then((res) => {
+        if (!active || !res.accepted || !res.result || typeof res.result !== "object") return;
+        const readings = (res.result as { readings?: { provider: string; accountId: string; plan?: string }[] })
+          .readings;
+        setAccounts(providerAccountsFromReadings(readings));
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [picking, online, link]);
   const threadMode: PermissionMode = thread.permissionMode ?? "full-access";
   const [permissionMode, setPermissionMode] = useState<PermissionMode>(threadMode);
   useEffect(() => setPermissionMode(threadMode), [threadMode]);
@@ -131,7 +161,7 @@ export function Composer({
       <View
         style={[
           local.composer,
-          { backgroundColor: palette.surface, borderColor: focused ? palette.borderStrong : palette.border },
+          { backgroundColor: palette.surface, borderColor: focused ? palette.accent : palette.border },
         ]}
       >
         <PhotoStrip photos={photos} attaching={drafts.attaching} onRemove={drafts.remove} />
@@ -143,11 +173,11 @@ export function Composer({
           onBlur={() => setFocused(false)}
           placeholder={
             photos.length > 0
-              ? "Say what to do with the photos"
+              ? "Add a note for the photos…"
               : running
                 ? steerFirst
-                  ? "Steer now, or queue for after this turn"
-                  : "Queue for after this turn, or steer now"
+                  ? "Steer now, or queue…"
+                  : "Queue or steer a message…"
                 : placeholder
           }
           placeholderTextColor={palette.dim}
@@ -157,17 +187,22 @@ export function Composer({
           style={[local.input, { color: palette.text }]}
         />
         <View style={local.footer}>
-          <IconButton
-            icon="plus"
-            label="Attach photos"
-            variant="plain"
-            busy={drafts.attaching}
-            disabled={!online || drafts.room === 0}
-            {...(drafts.room === 0 ? { accessibilityHint: `A message takes up to ${MAX_ATTACHMENTS} photos` } : {})}
-            onPress={drafts.openSheet}
-          />
-          <View style={[local.rule, { backgroundColor: palette.borderStrong }]} />
-          <View style={local.chips}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+            style={local.chipsScroll}
+            contentContainerStyle={local.chips}
+          >
+            <IconButton
+              icon="plus"
+              label="Attach photos"
+              variant="plain"
+              busy={drafts.attaching}
+              disabled={!online || drafts.room === 0}
+              {...(drafts.room === 0 ? { accessibilityHint: `A message takes up to ${MAX_ATTACHMENTS} photos` } : {})}
+              onPress={drafts.openSheet}
+            />
             <ModelChip
               model={model}
               label={modelLabel}
@@ -176,37 +211,49 @@ export function Composer({
               permission={permissionMode}
               onPress={() => setPicking(true)}
             />
+          </ScrollView>
+          <View style={local.sendGroup}>
+            {running && typed ? (
+              <Tappable
+                accessibilityRole="button"
+                accessibilityLabel={steerFirst ? "Queue for after this turn" : "Steer: stop this turn and send now"}
+                disabled={!canSend}
+                onPress={() => void send(!steerFirst)}
+                focusRadius={radius.round}
+                style={({ pressed }) => [
+                  local.altSend,
+                  {
+                    backgroundColor: pressed ? palette.overlay : palette.well,
+                    borderColor: palette.border,
+                    opacity: canSend ? 1 : 0.45,
+                  },
+                ]}
+              >
+                <Icon name={steerFirst ? "queue" : "steer"} size={14} color={palette.text} />
+                <Text style={[local.altSendText, { color: palette.text }]}>{steerFirst ? "Queue" : "Steer"}</Text>
+              </Tappable>
+            ) : null}
+            {running && !typed ? (
+              // While the agent works and nothing is typed, the send button's place holds one red Stop.
+              <IconButton
+                icon="stop"
+                label="Stop this turn"
+                variant="danger"
+                busy={interrupting}
+                disabled={!online}
+                onPress={onInterrupt}
+              />
+            ) : (
+              <IconButton
+                icon={running && steerFirst ? "steer" : "arrowUp"}
+                label={running ? (steerFirst ? "Steer: send now" : "Queue message") : "Send"}
+                variant="primary"
+                busy={sending === (running && steerFirst ? "steer" : "queue")}
+                disabled={!canSend}
+                onPress={() => void send(running && steerFirst)}
+              />
+            )}
           </View>
-          {running && typed ? (
-            <IconButton
-              icon={steerFirst ? "queue" : "steer"}
-              label={steerFirst ? "Queue for after this turn" : "Steer: stop this turn and send the message now"}
-              variant="plain"
-              busy={sending === (steerFirst ? "queue" : "steer")}
-              disabled={!canSend}
-              onPress={() => void send(!steerFirst)}
-            />
-          ) : null}
-          {running && !typed ? (
-            // While the agent works and nothing is typed, the send button's place holds one red Stop.
-            <IconButton
-              icon="stop"
-              label="Stop this turn"
-              variant="danger"
-              busy={interrupting}
-              disabled={!online}
-              onPress={onInterrupt}
-            />
-          ) : (
-            <IconButton
-              icon={running && steerFirst ? "steer" : "arrowUp"}
-              label={running ? (steerFirst ? "Steer: send now" : "Queue message") : "Send"}
-              variant="primary"
-              busy={sending === (running && steerFirst ? "steer" : "queue")}
-              disabled={!canSend}
-              onPress={() => void send(running && steerFirst)}
-            />
-          )}
         </View>
       </View>
 
@@ -214,13 +261,32 @@ export function Composer({
       <ModelPicker
         visible={picking}
         onClose={() => setPicking(false)}
-        providers={provider?.status === "found" ? [provider] : []}
-        value={{ provider: thread.provider, model }}
-        onModel={modelLocked ? undefined : (next) => setModel(next.model)}
+        providers={availableProviders}
+        accounts={accounts}
+        value={{ provider: thread.provider, model, ...(thread.accountId ? { accountId: thread.accountId } : {}) }}
+        agentSwitchBlocked={
+          onSwitchAgent
+            ? running
+              ? "Finish this turn to switch provider or account."
+              : undefined
+            : "Start a new chat to switch provider."
+        }
+        onModel={
+          modelLocked && !onSwitchAgent
+            ? undefined
+            : (next) => {
+                const sameProvider = next.provider === thread.provider;
+                const sameAccount = (next.accountId ?? "usual") === (thread.accountId ?? "usual");
+                if (sameProvider && sameAccount) {
+                  if (!modelLocked) setModel(next.model);
+                } else if (onSwitchAgent && !running) {
+                  setPicking(false);
+                  void onSwitchAgent(next.provider, next.model, next.accountId);
+                }
+              }
+        }
         modelNote={
-          modelLocked
-            ? `${name} keeps its model for the whole chat. Start a new chat for another one.`
-            : "Used from your next message on."
+          modelLocked ? `${name} keeps its model for the whole chat. Switch provider or start a new chat.` : undefined
         }
         levels={reasoning.levels}
         defaultLevel={reasoning.defaultLevel}
@@ -239,24 +305,35 @@ const local = StyleSheet.create({
   composer: {
     paddingHorizontal: space.xs + 2,
     paddingTop: space.xs,
-    paddingBottom: space.xs,
-    borderRadius: radius.composer,
+    paddingBottom: space.xs + 1,
+    borderRadius: 22,
     borderWidth: StyleSheet.hairlineWidth,
     shadowColor: "#000",
-    shadowOpacity: 0.25,
-    shadowRadius: 16,
-    shadowOffset: { width: 0, height: 6 },
-    elevation: 6,
+    shadowOpacity: 0.08,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 3 },
+    elevation: 3,
   },
   input: {
     minHeight: TAP,
     maxHeight: 160,
-    paddingHorizontal: space.md,
-    paddingTop: 11,
+    paddingHorizontal: space.md + 2,
+    paddingTop: 12,
     paddingBottom: 6,
     ...type.body,
   },
-  footer: { flexDirection: "row", alignItems: "center", gap: 2 },
-  rule: { width: StyleSheet.hairlineWidth, height: 18, marginHorizontal: space.xs },
-  chips: { flex: 1, minWidth: 0, flexDirection: "row", overflow: "hidden" },
+  footer: { flexDirection: "row", alignItems: "center", gap: space.xs },
+  chipsScroll: { flex: 1, minWidth: 0 },
+  chips: { flexDirection: "row", alignItems: "center", gap: space.xs, paddingRight: space.sm },
+  sendGroup: { flexDirection: "row", alignItems: "center", gap: space.xs },
+  altSend: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    minHeight: 34,
+    paddingHorizontal: space.sm + 2,
+    borderRadius: radius.round,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  altSendText: { ...type.caption, fontWeight: "600" },
 });

@@ -621,7 +621,12 @@ export class MobileGateway {
       if (decision.kind === "reject") return refuse(decision.commandId, decision.reason);
       if (!deviceId || !options.store.device(deviceId)) return close(RemoteCloseCode.notPaired);
       if (upstream?.readyState !== WebSocket.OPEN) return;
-      if (decision.message.type === "command" && decision.message.request.command.type === "thread.attachment.read") {
+      if (
+        decision.message.type === "command" &&
+        (decision.message.request.command.type === "thread.attachment.read" ||
+          decision.message.request.command.type === "files.readData" ||
+          decision.message.request.command.type === "files.readImage")
+      ) {
         imageReads.add(decision.message.request.commandId);
       }
       upstream.send(JSON.stringify(decision.message));

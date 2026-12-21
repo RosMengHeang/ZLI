@@ -3,10 +3,12 @@ import { KeyboardAvoidingView, Linking, StyleSheet, Text, View } from "react-nat
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useLink, useLinkSnapshot } from "../LinkContext.js";
+import { sendCommand } from "../lib/launch.js";
 import { sideChatOf } from "../lib/sideChat.js";
 import { pullRequestLinks } from "../lib/transcript.js";
 import {
   agentTitle,
+  chatProviders,
   pendingRequests,
   providerName,
   queuedMessages,
@@ -14,10 +16,11 @@ import {
   threadStatus,
 } from "../lib/views.js";
 import { useNavigation } from "../navigation.js";
+import { newId } from "../platform.js";
 import { mono, radius, space, type, usePalette } from "../theme.js";
-import { Button, EmptyState, Header, IconButton, Notice, Sheet, SheetOption, StatusDot } from "../ui/components.js";
+import { Button, EmptyState, Header, Notice, Sheet, SheetOption, StatusDot, Tappable } from "../ui/components.js";
 import { Icon } from "../ui/Icon.js";
-import { ProviderMark } from "../ui/ProviderMark.js";
+import { AgentStack } from "../ui/ProviderMark.js";
 import { PullBadge, pullLabel, useWorktreePullRequest } from "../ui/PullBadge.js";
 import { useAgentTools } from "./agentTools.js";
 import { ChatLog } from "./ChatLog.js";
@@ -50,6 +53,8 @@ function ChatScreen({ threadId }: { threadId: string }) {
   const [error, setError] = useState<string>();
   const [pullsOpen, setPullsOpen] = useState(false);
   const [handing, setHanding] = useState(false);
+  const [topBarHeight, setTopBarHeight] = useState(insets.top + 62);
+  const [dockHeight, setDockHeight] = useState(insets.bottom + 124);
   const tools = useAgentTools(threadId, setError);
   const actions = useListActions(setError);
   const { items, liveLabel, plan } = useTranscript(projection, thread);
@@ -95,67 +100,133 @@ function ChatScreen({ threadId }: { threadId: string }) {
   };
 
   const said = items.some((item) => item.kind === "message");
+  const hasSide = sideChatOf(projection, threadId) !== undefined;
   const askAside = () => navigation.push({ name: "side", mainId: threadId });
+  const canSide = said && !ended;
+  const switchAgent = async (nextProvider: string, nextModel: string | undefined, nextAccountId?: string) => {
+    if (!worktree) return;
+    setError(undefined);
+    const nextThreadId = newId();
+    const outcome = await sendCommand(
+      link,
+      {
+        type: "thread.start",
+        threadId: nextThreadId,
+        worktreeId: worktree.worktreeId,
+        provider: nextProvider,
+        cwd: worktree.path,
+        sessionId: thread.sessionId ?? newId(),
+        permissionMode: thread.permissionMode ?? "full-access",
+        shareWorktree: true,
+        ...(nextModel ? { model: nextModel } : {}),
+        ...(nextAccountId && nextAccountId !== "usual" ? { accountId: nextAccountId } : {}),
+      },
+      "Could not switch agent on the desktop.",
+    );
+    if (outcome.ok) {
+      navigation.replace({ name: "agent", threadId: nextThreadId });
+    } else {
+      setError(outcome.error);
+    }
+  };
 
   return (
     <KeyboardAvoidingView behavior="padding" style={[local.screen, { backgroundColor: palette.canvas }]}>
-      <Header
-        title={name}
-        leading={<ProviderMark provider={thread.provider} size={22} color={palette.text} />}
-        subtitle={
-          <View style={local.subtitle}>
-            <View style={local.where} accessible accessibilityLabel={`${status.label}, ${worktree?.branch ?? ""}`}>
-              <StatusDot tone={status.tone} />
-              <Icon name="branch" size={13} color={palette.muted} />
-              <Text style={[local.branch, { color: palette.muted }]} numberOfLines={1}>
-                {worktree?.branch ?? "No branch"}
+      <View
+        pointerEvents="box-none"
+        onLayout={(event) => setTopBarHeight(event.nativeEvent.layout.height)}
+        style={[local.topBar, { paddingTop: insets.top + 8 }]}
+      >
+        <Tappable
+          accessibilityRole="button"
+          accessibilityLabel="Back"
+          onPress={navigation.back}
+          focusRadius={radius.round}
+          style={({ pressed }) => [
+            local.topBtn,
+            {
+              backgroundColor: pressed ? palette.overlay : palette.surface,
+              borderColor: palette.border,
+            },
+          ]}
+        >
+          <Icon name="arrowLeft" size={18} color={palette.text} />
+        </Tappable>
+        <View style={local.topCenterWrap}>
+          <View style={[local.topCenter, { backgroundColor: palette.surface, borderColor: palette.border }]}>
+            <View style={local.topTitleRow}>
+              <AgentStack
+                providers={chatProviders(projection, thread)}
+                size={14}
+                color={palette.text}
+                ringColor={palette.surface}
+              />
+              <Text accessibilityRole="header" style={[local.topTitle, { color: palette.text }]} numberOfLines={1}>
+                {name}
               </Text>
             </View>
-            {pullCount > 0 ? (
-              <PullBadge pullRequest={pullRequest} firstLink={otherLinks[0]} more={pullCount - 1} onPress={openPulls} />
-            ) : null}
+            <View style={local.where}>
+              <StatusDot tone={status.tone} />
+              <Text style={[local.branch, { color: palette.dim }]} numberOfLines={1}>
+                {worktree?.branch ?? "No branch"}
+              </Text>
+              {pullCount > 0 ? (
+                <PullBadge
+                  pullRequest={pullRequest}
+                  firstLink={otherLinks[0]}
+                  more={pullCount - 1}
+                  onPress={openPulls}
+                />
+              ) : null}
+            </View>
           </View>
-        }
-        onBack={navigation.back}
-        actions={
-          <IconButton
-            icon="more"
-            label={`More for ${name}`}
-            variant="plain"
-            accessibilityHint="Side chat, changes, terminal, rename, stop and remove"
-            disabled={!online && tools.length === 0}
-            onPress={() =>
-              actions.openAgentMenu(thread, name, providerName(thread.provider, projection.providers), [
-                ...(said && !ended
-                  ? [
-                      {
-                        label: "Side chat",
-                        icon: "message" as const,
-                        description: sideChatOf(projection, threadId)
-                          ? "Open: ask more without adding to this chat"
-                          : "Ask about this chat without adding to it",
-                        onPress: askAside,
-                      },
-                    ]
-                  : []),
-                ...tools,
-                ...((projection.buddies ?? []).some((buddy) => !buddy.archived)
-                  ? [
-                      {
-                        label: "Hand to a buddy",
-                        icon: "users" as const,
-                        description: "A buddy or group reads this chat and carries on",
-                        onPress: () => setHanding(true),
-                      },
-                    ]
-                  : []),
-              ])
-            }
-          />
-        }
-      />
-      <ConnectionBanner />
+        </View>
+        <Tappable
+          accessibilityRole="button"
+          accessibilityLabel={`More for ${name}`}
+          accessibilityHint="Changes, terminal, side chat, rename, stop and remove"
+          disabled={!online && tools.length === 0}
+          onPress={() =>
+            actions.openAgentMenu(thread, name, providerName(thread.provider, projection.providers), [
+              ...tools,
+              ...(canSide
+                ? [
+                    {
+                      label: "Side chat",
+                      icon: "message" as const,
+                      description: hasSide ? "Return to the side chat" : "Ask an aside without interrupting",
+                      onPress: askAside,
+                    },
+                  ]
+                : []),
+              ...((projection.buddies ?? []).some((buddy) => !buddy.archived)
+                ? [
+                    {
+                      label: "Hand to a buddy",
+                      icon: "users" as const,
+                      description: "A buddy or group reads this chat and carries on",
+                      onPress: () => setHanding(true),
+                    },
+                  ]
+                : []),
+            ])
+          }
+          focusRadius={radius.round}
+          style={({ pressed }) => [
+            local.topBtn,
+            {
+              backgroundColor: pressed ? palette.overlay : palette.surface,
+              borderColor: palette.border,
+              opacity: !online && tools.length === 0 ? 0.4 : 1,
+            },
+          ]}
+        >
+          <Icon name="more" size={18} color={palette.text} />
+        </Tappable>
+      </View>
       <ChatLog
+        topInset={topBarHeight}
+        bottomInset={dockHeight}
         threadId={threadId}
         worktreeId={thread.worktreeId}
         items={items}
@@ -188,11 +259,16 @@ function ChatScreen({ threadId }: { threadId: string }) {
           </>
         }
       />
-      <View style={[local.dock, { paddingBottom: insets.bottom + space.sm }]}>
+      <View
+        pointerEvents="box-none"
+        onLayout={(event) => setDockHeight(event.nativeEvent.layout.height)}
+        style={[local.dock, { paddingBottom: insets.bottom + space.sm }]}
+      >
+        <ConnectionBanner />
         {plan ? <PlanCard todos={plan} /> : null}
         {error ? <Notice tone="error" message={error} /> : null}
         {ended ? (
-          <View style={[local.ended, { backgroundColor: palette.surface }]}>
+          <View style={[local.ended, { backgroundColor: palette.surface, borderColor: palette.border }]}>
             <Text style={[local.endedText, { color: palette.muted }]}>
               {thread.status === "failed" ? "This agent failed." : "This agent stopped."} Start a new chat to keep
               working.
@@ -212,11 +288,13 @@ function ChatScreen({ threadId }: { threadId: string }) {
             thread={thread}
             name={name}
             provider={projection.providers?.find((entry) => entry.provider === thread.provider)}
+            allProviders={projection.providers}
             hasMessages={said}
             online={online}
             running={running}
             interrupting={interrupting}
             onInterrupt={interrupt}
+            onSwitchAgent={online && worktree ? switchAgent : undefined}
             onError={setError}
           />
         )}
@@ -262,10 +340,66 @@ function ChatScreen({ threadId }: { threadId: string }) {
 
 const local = StyleSheet.create({
   screen: { flex: 1 },
-  subtitle: { flexDirection: "row", alignItems: "center", gap: space.sm, minWidth: 0, alignSelf: "stretch" },
-  where: { flexDirection: "row", alignItems: "center", gap: 5, flex: 1, minWidth: 0 },
+  topBar: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    zIndex: 10,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.sm,
+    paddingHorizontal: space.md,
+    paddingBottom: 10,
+  },
+  topBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: radius.round,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: "center",
+    justifyContent: "center",
+    shadowColor: "#000",
+    shadowOpacity: 0.06,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 2,
+  },
+  topCenterWrap: {
+    flex: 1,
+    minWidth: 0,
+    alignItems: "center",
+  },
+  topCenter: {
+    minHeight: 44,
+    maxWidth: "100%",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 1,
+    paddingHorizontal: 16,
+    paddingVertical: 5,
+    borderRadius: radius.round,
+    borderWidth: StyleSheet.hairlineWidth,
+    shadowColor: "#000",
+    shadowOpacity: 0.06,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 2,
+  },
+  topTitleRow: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, maxWidth: "100%" },
+  topTitle: { fontSize: 14.5, lineHeight: 18, fontWeight: "600", letterSpacing: -0.2, flexShrink: 1 },
+  where: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, maxWidth: "100%" },
   branch: { flexShrink: 1, fontFamily: mono, ...type.caption },
-  dock: { paddingHorizontal: space.md, paddingTop: space.xs, gap: space.sm },
-  ended: { borderRadius: radius.island, padding: space.lg, gap: space.md },
+  dock: {
+    position: "absolute",
+    bottom: 0,
+    left: 0,
+    right: 0,
+    zIndex: 10,
+    paddingHorizontal: space.md,
+    paddingTop: space.xs,
+    gap: space.sm,
+  },
+  ended: { borderRadius: radius.island, borderWidth: StyleSheet.hairlineWidth, padding: space.lg, gap: space.md },
   endedText: { ...type.footnote },
 });
