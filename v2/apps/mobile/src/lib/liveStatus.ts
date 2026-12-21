@@ -2,7 +2,7 @@ import { describeApproval, type RequestChoice } from "@zli-v2/client-runtime";
 import type { RuntimeProjection, ThreadProjection, ThreadRequestProjection } from "@zli-v2/contracts";
 
 import { branchLine, describeRequest, lastReply } from "./alerts.js";
-import { agentTitle, currentActivity } from "./views.js";
+import { agentTitle } from "./views.js";
 
 /**
  * A button on the lock screen, in the Dynamic Island, or on the Android notification. The system hands
@@ -69,22 +69,10 @@ function stopAction(thread: ThreadProjection): LiveAction {
   return { target: `stop/${encodeURIComponent(thread.threadId)}`, label: "Stop", kind: "stop" };
 }
 
-function plural(count: number, one: string, many: string): string {
-  return `${count} ${count === 1 ? one : many}`;
-}
-
-function othersLine(needYou: number, working: number): string | undefined {
-  const parts = [
-    needYou > 0 ? plural(needYou, "needs you", "need you") : undefined,
-    working > 0 ? `${working} working` : undefined,
-  ].filter(Boolean);
-  return parts.length > 0 ? `Also ${parts.join(", ")}` : undefined;
-}
-
 /**
- * What the lock screen, the Dynamic Island, and the Android notification show while agents are busy:
- * the agent that needs you first, approvals before questions, else the busy agent that changed last.
- * Nothing when no agent needs you or is working.
+ * What the lock screen, the Dynamic Island, and the Android notification show while an agent is busy:
+ * one quiet status for the active agent (needs-you first, approvals before questions, else a single
+ * "Working" status without per-step command updates or 1-second timers).
  */
 export function liveStatus(projection: RuntimeProjection | undefined): LiveStatus | undefined {
   if (!projection) return undefined;
@@ -93,7 +81,6 @@ export function liveStatus(projection: RuntimeProjection | undefined): LiveStatu
   const live = projection.threads.filter((thread) => thread.status !== "stopped" && thread.status !== "failed");
   const needYou = live.filter((thread) => asking.has(thread.threadId) || thread.status === "waiting");
   const working = live.filter((thread) => !needYou.includes(thread) && busyStatuses.has(thread.status));
-  const count = needYou.length + working.length;
 
   const byThread = (request: ThreadRequestProjection) => needYou.find((thread) => thread.threadId === request.threadId);
   const request =
@@ -118,8 +105,8 @@ export function liveStatus(projection: RuntimeProjection | undefined): LiveStatu
       state: described.state,
       detail: described.body,
       badge: "Needs you",
-      others: othersLine(needYou.length - 1, working.length),
-      count,
+      others: undefined,
+      count: 1,
       actions,
     };
   }
@@ -134,25 +121,24 @@ export function liveStatus(projection: RuntimeProjection | undefined): LiveStatu
       state: "Needs you",
       detail: lastReply(projection, waiting) ?? branchLine(projection, waiting),
       badge: "Needs you",
-      others: othersLine(needYou.length - 1, working.length),
-      count,
+      others: undefined,
+      count: 1,
       actions: [stopAction(waiting)],
     };
   }
 
   const busy = [...working].sort(newestFirst)[0];
   if (!busy) return undefined;
-  const starting = busy.status === "starting";
   const agent = agentTitle(busy, projection.providers);
   return {
     threadId: busy.threadId,
     needsYou: false,
     agent,
-    state: starting ? "Starting" : "Working",
-    detail: currentActivity(projection, busy)?.title ?? lastReply(projection, busy) ?? branchLine(projection, busy),
-    badge: count > 1 ? `${count} working` : starting ? "Starting" : "Working",
-    others: othersLine(0, working.length - 1),
-    count,
+    state: "Working",
+    detail: "Working",
+    badge: "Working",
+    others: undefined,
+    count: 1,
     actions: [stopAction(busy)],
   };
 }

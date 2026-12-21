@@ -1,22 +1,27 @@
-import type { RuntimeProjection, TerminalProjection, WorktreeProjection } from "@zli-v2/contracts";
+import type { TerminalProjection, WorktreeProjection } from "@zli-v2/contracts";
 import { type ReactNode, useMemo, useState } from "react";
 import { ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useLink, useLinkStatus, useQuietProjection } from "../LinkContext.js";
-import { describeRequest } from "../lib/alerts.js";
-import { limitedAgents, usageLimitCopy } from "../lib/usageLimit.js";
+import { listTime } from "../lib/buddies.js";
+import type { HomeView } from "../lib/prefs.js";
+import { usageLimitCopy } from "../lib/usageLimit.js";
 import {
+  type ActivityCardRow,
   type AgentRow,
+  activityGroups,
+  type FolderMoveDirection,
+  moveProjectOrder,
+  orderProjectSections,
   type ProjectSection,
-  pendingRequests,
   projectSections,
   providerName,
   terminalStatus,
 } from "../lib/views.js";
 import { useNavigation } from "../navigation.js";
 import { usePrefs } from "../PrefsContext.js";
-import { mono, space, TAP, type, usePalette } from "../theme.js";
+import { mono, radius, space, TAP, type, usePalette } from "../theme.js";
 import {
   EmptyState,
   Header,
@@ -24,13 +29,17 @@ import {
   Notice,
   Row,
   Section,
+  Segmented,
+  Sheet,
+  SheetOption,
+  StatusDot,
   StatusText,
   SwipeRow,
   Tappable,
 } from "../ui/components.js";
 import { Icon } from "../ui/Icon.js";
-import { ProviderMark } from "../ui/ProviderMark.js";
-import { PullBadge, useWorktreePullRequest } from "../ui/PullBadge.js";
+import { AgentStack } from "../ui/ProviderMark.js";
+import { PullBadge, useCachedPullRequestStates, useWorktreePullRequest } from "../ui/PullBadge.js";
 import { useAgentTools } from "./agentTools.js";
 import { ConnectionBanner } from "./ConnectionBanner.js";
 import { useListActions } from "./ListActions.js";
@@ -43,29 +52,64 @@ export function HomeScreen() {
   const projection = useQuietProjection();
   const palette = usePalette();
   const insets = useSafeAreaInsets();
+  const { prefs, setPref } = usePrefs();
   const { desktopName } = pairing;
-  const sections = useMemo(() => (projection ? projectSections(projection) : []), [projection]);
-  const requests = useMemo(() => pendingRequests(projection), [projection]);
-  const limited = useMemo(
-    () =>
-      limitedAgents(projection).filter(
-        (agent) => !requests.some((pending) => pending.thread.threadId === agent.thread.threadId),
-      ),
-    [projection, requests],
+  const view = prefs.homeView;
+  const pullRequestStates = useCachedPullRequestStates();
+  const sections = useMemo(
+    () => (projection ? projectSections(projection, { doneThreadIds: prefs.doneThreads, pullRequestStates }) : []),
+    [projection, prefs.doneThreads, pullRequestStates],
   );
-  const now = useMinuteClock(limited.length > 0);
-  const waiting = requests.length + limited.length;
+  const orderedSections = useMemo(
+    () => orderProjectSections(sections, prefs.pinnedProjects, prefs.projectOrder),
+    [sections, prefs.pinnedProjects, prefs.projectOrder],
+  );
+  const groups = useMemo(() => (projection ? activityGroups(projection) : []), [projection]);
+  const hasUsageLimit = useMemo(
+    () => groups.some((group) => group.items.some((item) => item.agent.thread.usageLimit !== undefined)),
+    [groups],
+  );
+  const now = useMinuteClock(hasUsageLimit);
   const online = state.kind === "online";
   const [error, setError] = useState<string>();
+  const [doneFolded, setDoneFolded] = useState(false);
+  const [arranging, setArranging] = useState(false);
+  const [folderMenuId, setFolderMenuId] = useState<string>();
   const actions = useListActions(setError);
 
   const canStart = online && (projection?.projects.length ?? 0) > 0;
+  const pinnedSet = useMemo(() => new Set(prefs.pinnedProjects), [prefs.pinnedProjects]);
+
+  const togglePin = (projectId: string) => {
+    const next = pinnedSet.has(projectId)
+      ? prefs.pinnedProjects.filter((id) => id !== projectId)
+      : [...prefs.pinnedProjects, projectId];
+    setPref("pinnedProjects", next);
+  };
+
+  const moveFolder = (projectId: string, direction: FolderMoveDirection) => {
+    const nextOrder = moveProjectOrder(sections, projectId, direction, prefs.pinnedProjects, prefs.projectOrder);
+    setPref("projectOrder", nextOrder);
+  };
+
+  const folderMenu = folderMenuId
+    ? orderedSections.find((section) => section.project.projectId === folderMenuId)
+    : undefined;
+
+  const folderMenuBounds = useMemo(() => {
+    if (!folderMenu) return { canUp: false, canDown: false };
+    const id = folderMenu.project.projectId;
+    const isPinned = pinnedSet.has(id);
+    const group = orderedSections.filter((section) => pinnedSet.has(section.project.projectId) === isPinned);
+    const idx = group.findIndex((section) => section.project.projectId === id);
+    return { canUp: idx > 0, canDown: idx >= 0 && idx < group.length - 1 };
+  }, [folderMenu, orderedSections, pinnedSet]);
 
   return (
     <View style={[local.screen, { backgroundColor: palette.canvas }]}>
       <Header
         large
-        title="ZLI"
+        title="Chats"
         actions={
           <IconButton
             icon="squarePen"
@@ -94,55 +138,304 @@ export function HomeScreen() {
             <Notice tone="error" message={error} action={{ label: "Dismiss", onPress: () => setError(undefined) }} />
           ) : null}
 
-          {waiting > 0 ? (
-            <Section title={waiting === 1 ? "Needs you" : `Needs you (${waiting})`}>
-              {requests.map(({ request, thread, name }) => (
-                <Row
-                  key={request.requestId}
-                  leading={<ProviderMark provider={thread.provider} size={20} color={palette.text} />}
-                  title={name}
-                  subtitle={branchOf(projection, thread.worktreeId)}
-                  subtitleMono
-                  detail={describeRequest(thread, request).body}
-                  trailing={<StatusText label="Answer" tone="amber" />}
-                  chevron
-                  accessibilityHint="Opens the agent to answer"
-                  onPress={() => navigation.push({ name: "agent", threadId: thread.threadId })}
+          {orderedSections.length > 0 ? (
+            <View style={local.toolbar}>
+              <View style={local.segmentWrap}>
+                <Segmented<HomeView>
+                  label="Arrange chats"
+                  value={view}
+                  onChange={(next) => {
+                    if (next !== "folders") setArranging(false);
+                    setPref("homeView", next);
+                  }}
+                  options={[
+                    { value: "recent", label: "Recent" },
+                    { value: "folders", label: "Folders" },
+                  ]}
                 />
-              ))}
-              {limited.map(({ thread, limit, name }) => {
-                const copy = usageLimitCopy(limit, now);
-                return (
-                  <Row
-                    key={thread.threadId}
-                    leading={<ProviderMark provider={thread.provider} size={20} color={palette.text} />}
-                    title={name}
-                    subtitle={branchOf(projection, thread.worktreeId)}
-                    subtitleMono
-                    detail="Usage limit reached"
-                    trailing={<StatusText label={copy.short} tone="amber" />}
-                    chevron
-                    accessibilityHint="Opens the agent to resume it"
-                    onPress={() => navigation.push({ name: "agent", threadId: thread.threadId })}
-                  />
-                );
-              })}
-            </Section>
+              </View>
+              {view === "folders" && orderedSections.length > 1 ? (
+                <Tappable
+                  accessibilityRole="button"
+                  accessibilityLabel={arranging ? "Done arranging folders" : "Arrange folders"}
+                  onPress={() => setArranging((value) => !value)}
+                  focusRadius={radius.round}
+                  style={({ pressed }) => [
+                    local.arrangeBtn,
+                    {
+                      backgroundColor: arranging ? palette.primary : palette.surface,
+                      borderColor: arranging ? palette.primary : palette.border,
+                      opacity: pressed ? 0.72 : 1,
+                    },
+                  ]}
+                >
+                  <Text style={[local.arrangeLabel, { color: arranging ? palette.primaryInk : palette.text }]}>
+                    {arranging ? "Done" : "Arrange"}
+                  </Text>
+                </Tappable>
+              ) : null}
+            </View>
           ) : null}
 
-          {sections.length === 0 ? (
+          {orderedSections.length === 0 ? (
             <EmptyState
               icon="folder"
               title="No projects yet"
               message={`Add a project in ZLI on ${desktopName} and it shows up here.`}
             />
+          ) : view === "recent" ? (
+            groups.length === 0 ? (
+              <EmptyState
+                icon="message"
+                title="No active chats"
+                message="Start a chat to give an agent a task on your desktop."
+                action={
+                  canStart
+                    ? { label: "New chat", variant: "primary", onPress: () => navigation.push({ name: "start" }) }
+                    : undefined
+                }
+              />
+            ) : (
+              <View style={local.groups}>
+                {groups.map((group) => {
+                  const isDone = group.bucket === "done";
+                  const folded = isDone && doneFolded;
+                  return (
+                    <View key={group.bucket} style={local.group}>
+                      {isDone ? (
+                        <Tappable
+                          accessibilityRole="button"
+                          accessibilityState={{ expanded: !folded }}
+                          accessibilityLabel={`Done, ${group.items.length}`}
+                          onPress={() => setDoneFolded((value) => !value)}
+                          focusRadius={radius.sm}
+                          style={({ pressed }) => [local.doneHead, pressed ? { opacity: 0.6 } : null]}
+                        >
+                          <Icon name={folded ? "chevronRight" : "chevronDown"} size={14} color={palette.dim} />
+                          <Text accessibilityRole="header" style={[local.groupTitle, { color: palette.muted }]}>
+                            {group.title}
+                          </Text>
+                          <Text style={[local.groupCount, { color: palette.dim }]}>{group.items.length}</Text>
+                        </Tappable>
+                      ) : (
+                        <View style={local.groupHead}>
+                          <StatusDot tone={group.tone} />
+                          <Text accessibilityRole="header" style={[local.groupTitle, { color: palette.muted }]}>
+                            {group.title}
+                          </Text>
+                          <Text style={[local.groupCount, { color: palette.dim }]}>{group.items.length}</Text>
+                        </View>
+                      )}
+                      {folded ? null : (
+                        <View style={local.cards}>
+                          {group.items.map((item) => {
+                            const provider = providerName(item.agent.thread.provider, projection.providers);
+                            return (
+                              <View
+                                key={item.agent.thread.threadId}
+                                style={[
+                                  local.cardShell,
+                                  {
+                                    backgroundColor: palette.surface,
+                                    borderColor: palette.border,
+                                  },
+                                ]}
+                              >
+                                <SwipeRow
+                                  actions={
+                                    online ? actions.agentActions(item.agent.thread, item.agent.name, provider) : []
+                                  }
+                                >
+                                  <ActivityCard
+                                    item={item}
+                                    online={online}
+                                    provider={provider}
+                                    now={now}
+                                    actions={actions}
+                                  />
+                                </SwipeRow>
+                              </View>
+                            );
+                          })}
+                        </View>
+                      )}
+                    </View>
+                  );
+                })}
+              </View>
+            )
+          ) : arranging ? (
+            <View style={local.arrangeList}>
+              <Text style={[local.arrangeHint, { color: palette.dim }]}>
+                Pin folders to keep them at the top, or move them up and down.
+              </Text>
+              <Section>
+                {orderedSections.map((section) => {
+                  const id = section.project.projectId;
+                  const pinned = pinnedSet.has(id);
+                  const group = orderedSections.filter((s) => pinnedSet.has(s.project.projectId) === pinned);
+                  const idx = group.findIndex((s) => s.project.projectId === id);
+                  const canUp = idx > 0;
+                  const canDown = idx >= 0 && idx < group.length - 1;
+                  return (
+                    <View key={id} style={local.arrangeRow}>
+                      <View style={local.arrangeLeft}>
+                        <Icon name="folder" size={18} color={pinned ? palette.accent : palette.muted} />
+                        <View style={local.arrangeText}>
+                          <Text style={[local.arrangeName, { color: palette.text }]} numberOfLines={1}>
+                            {section.project.name}
+                          </Text>
+                          {pinned ? (
+                            <Text style={[local.arrangePinNote, { color: palette.accent }]}>Pinned</Text>
+                          ) : null}
+                        </View>
+                      </View>
+                      <View style={local.arrangeControls}>
+                        <Tappable
+                          accessibilityRole="button"
+                          accessibilityLabel={pinned ? `Unpin ${section.project.name}` : `Pin ${section.project.name}`}
+                          onPress={() => togglePin(id)}
+                          focusRadius={18}
+                          style={({ pressed }) => [
+                            local.arrangeIconBtn,
+                            {
+                              backgroundColor: pinned ? palette.tones.blue.soft : "transparent",
+                              opacity: pressed ? 0.65 : 1,
+                            },
+                          ]}
+                        >
+                          <Icon name="pin" size={16} color={pinned ? palette.accent : palette.dim} />
+                        </Tappable>
+                        <Tappable
+                          accessibilityRole="button"
+                          accessibilityLabel={`Move ${section.project.name} up`}
+                          disabled={!canUp}
+                          onPress={() => moveFolder(id, "up")}
+                          focusRadius={18}
+                          style={({ pressed }) => [
+                            local.arrangeIconBtn,
+                            { opacity: !canUp ? 0.28 : pressed ? 0.65 : 1 },
+                          ]}
+                        >
+                          <Icon name="arrowUp" size={16} color={palette.text} />
+                        </Tappable>
+                        <Tappable
+                          accessibilityRole="button"
+                          accessibilityLabel={`Move ${section.project.name} down`}
+                          disabled={!canDown}
+                          onPress={() => moveFolder(id, "down")}
+                          focusRadius={18}
+                          style={({ pressed }) => [
+                            local.arrangeIconBtn,
+                            { opacity: !canDown ? 0.28 : pressed ? 0.65 : 1 },
+                          ]}
+                        >
+                          <Icon name="arrowDown" size={16} color={palette.text} />
+                        </Tappable>
+                      </View>
+                    </View>
+                  );
+                })}
+              </Section>
+            </View>
           ) : (
-            sections.map((section) => (
-              <ProjectBlock key={section.project.projectId} section={section} online={online} actions={actions} />
+            orderedSections.map((section) => (
+              <ProjectBlock
+                key={section.project.projectId}
+                section={section}
+                pinned={pinnedSet.has(section.project.projectId)}
+                online={online}
+                actions={actions}
+                onOpenMenu={() => setFolderMenuId(section.project.projectId)}
+              />
             ))
           )}
         </ScrollView>
       )}
+      <Sheet
+        visible={folderMenu !== undefined}
+        title={folderMenu?.project.name}
+        onClose={() => setFolderMenuId(undefined)}
+      >
+        {folderMenu ? (
+          <>
+            <SheetOption
+              icon="pin"
+              label={pinnedSet.has(folderMenu.project.projectId) ? "Unpin folder" : "Pin folder to top"}
+              onPress={() => {
+                const id = folderMenu.project.projectId;
+                setFolderMenuId(undefined);
+                togglePin(id);
+              }}
+            />
+            {folderMenuBounds.canUp ? (
+              <>
+                <SheetOption
+                  icon="arrowUp"
+                  label="Move to top"
+                  onPress={() => {
+                    const id = folderMenu.project.projectId;
+                    setFolderMenuId(undefined);
+                    moveFolder(id, "top");
+                  }}
+                />
+                <SheetOption
+                  icon="chevronUp"
+                  label="Move up"
+                  onPress={() => {
+                    const id = folderMenu.project.projectId;
+                    setFolderMenuId(undefined);
+                    moveFolder(id, "up");
+                  }}
+                />
+              </>
+            ) : null}
+            {folderMenuBounds.canDown ? (
+              <>
+                <SheetOption
+                  icon="chevronDown"
+                  label="Move down"
+                  onPress={() => {
+                    const id = folderMenu.project.projectId;
+                    setFolderMenuId(undefined);
+                    moveFolder(id, "down");
+                  }}
+                />
+                <SheetOption
+                  icon="arrowDown"
+                  label="Move to bottom"
+                  onPress={() => {
+                    const id = folderMenu.project.projectId;
+                    setFolderMenuId(undefined);
+                    moveFolder(id, "bottom");
+                  }}
+                />
+              </>
+            ) : null}
+            {orderedSections.length > 1 ? (
+              <SheetOption
+                icon="folder"
+                label="Arrange folders"
+                onPress={() => {
+                  setFolderMenuId(undefined);
+                  setArranging(true);
+                }}
+              />
+            ) : null}
+            {online ? (
+              <SheetOption
+                icon="squarePen"
+                label="New chat in folder"
+                onPress={() => {
+                  const id = folderMenu.project.projectId;
+                  setFolderMenuId(undefined);
+                  navigation.push({ name: "start", projectId: id });
+                }}
+              />
+            ) : null}
+          </>
+        ) : null}
+      </Sheet>
       {actions.sheets}
     </View>
   );
@@ -153,22 +446,109 @@ type ListActions = ReturnType<typeof useListActions>;
 /** Chats a project lists before the rest fold under "Show more". */
 const AGENTS_SHOWN = 5;
 
-function branchOf(projection: RuntimeProjection, worktreeId: string): string | undefined {
-  return projection.worktrees.find((worktree) => worktree.worktreeId === worktreeId)?.branch;
+/** One chat as its own clean activity card: bare provider mark, title, time, preview, and quiet project/branch line. */
+function ActivityCard({
+  item,
+  online,
+  provider,
+  now,
+  actions,
+}: {
+  item: ActivityCardRow;
+  online: boolean;
+  provider: string;
+  now: number;
+  actions: ListActions;
+}) {
+  const navigation = useNavigation();
+  const palette = usePalette();
+  const [, setError] = useState<string>();
+  const { agent, project, worktree, bucket, lastAt } = item;
+  const tools = useAgentTools(agent.thread.threadId, setError);
+  const pullRequest = useWorktreePullRequest(worktree.worktreeId, online);
+  const time = listTime(lastAt);
+  const openMenu = () => actions.openAgentMenu(agent.thread, agent.name, provider, tools);
+
+  // Only surface inline status text when it adds information beyond the section heading itself.
+  const signal = (() => {
+    if (agent.thread.usageLimit && agent.thread.status !== "working") {
+      return { label: usageLimitCopy(agent.thread.usageLimit, now).short, tone: "amber" as const };
+    }
+    if (bucket === "waiting") return { label: item.request ? "Answer" : "Waiting", tone: "amber" as const };
+    if (agent.thread.status === "starting") return { label: "Starting", tone: "blue" as const };
+    if (agent.thread.status === "failed") return { label: "Failed", tone: "red" as const };
+    return undefined;
+  })();
+
+  return (
+    <Tappable
+      accessibilityRole="button"
+      accessibilityLabel={[agent.name, signal?.label ?? bucket, project.name, worktree.branch]
+        .filter(Boolean)
+        .join(", ")}
+      accessibilityHint="Opens the chat. Hold for more."
+      onPress={() => navigation.push({ name: "agent", threadId: agent.thread.threadId })}
+      {...(online ? { onLongPress: openMenu, delayLongPress: 400 } : {})}
+      focusRadius={16}
+      style={({ pressed }) => [local.cardBody, pressed ? { backgroundColor: palette.raised } : null]}
+    >
+      <View style={local.cardTop}>
+        <AgentStack providers={agent.providers} size={18} color={palette.text} ringColor={palette.surface} />
+        <Text style={[local.cardTitle, { color: palette.text }]} numberOfLines={1}>
+          {agent.name}
+        </Text>
+        {time ? <Text style={[local.cardTime, { color: palette.dim }]}>{time}</Text> : null}
+        {online || tools.length > 0 ? (
+          <Tappable
+            accessibilityRole="button"
+            accessibilityLabel={`More for ${agent.name}`}
+            onPress={openMenu}
+            hitSlop={10}
+            focusRadius={14}
+            style={({ pressed }) => [local.moreBtn, pressed ? { backgroundColor: palette.well } : null]}
+          >
+            <Icon name="more" size={16} color={palette.dim} />
+          </Tappable>
+        ) : null}
+      </View>
+
+      <View style={local.cardFoot}>
+        <Text style={[local.cardWhere, { color: palette.dim }]} numberOfLines={1}>
+          {`${project.name} · ${worktree.branch}`}
+        </Text>
+        {signal ? (
+          <Text style={[local.cardSignal, { color: palette.tones[signal.tone].ink }]} numberOfLines={1}>
+            {signal.label}
+          </Text>
+        ) : null}
+        {agent.helpers > 0 ? (
+          <View style={local.helpers}>
+            <Icon name="users" size={12} color={palette.dim} />
+            <Text style={[local.helperCount, { color: palette.dim }]}>{agent.helpers}</Text>
+          </View>
+        ) : null}
+        {pullRequest ? <PullBadge pullRequest={pullRequest} /> : null}
+      </View>
+    </Tappable>
+  );
 }
 
 /**
- * A project as one island: a heading that folds it, then each chat and shell as a row that reads like the chat's
- * own header, its name on top and its branch (and pull request) under it.
+ * A project folder as one island: a folder-icon header that folds, pins, and reorders it, a quick "+" button
+ * to start a chat in it, then each active (not done) chat and shell as a row.
  */
 function ProjectBlock({
   section,
+  pinned,
   online,
   actions,
+  onOpenMenu,
 }: {
   section: ProjectSection;
+  pinned: boolean;
   online: boolean;
   actions: ListActions;
+  onOpenMenu: () => void;
 }) {
   const navigation = useNavigation();
   const palette = usePalette();
@@ -194,28 +574,56 @@ function ProjectBlock({
   const start = () => navigation.push({ name: "start", projectId });
   return (
     <View style={local.project}>
-      <Tappable
-        accessibilityRole="button"
-        accessibilityState={{ expanded: !collapsed }}
-        accessibilityLabel={`${section.project.name}${waiting > 0 ? `, ${waiting} waiting on you` : ""}`}
-        accessibilityHint={collapsed ? "Shows its chats" : "Hides its chats"}
-        onPress={toggle}
-        focusRadius={TAP / 2}
-        style={({ pressed }) => [local.projectHead, pressed ? { opacity: 0.6 } : null]}
-      >
-        <Icon name={collapsed ? "chevronRight" : "chevronDown"} size={16} color={palette.muted} />
-        <Icon name="folder" size={16} color={palette.muted} />
-        <Text accessibilityRole="header" style={[local.projectName, { color: palette.muted }]} numberOfLines={1}>
-          {section.project.name}
-        </Text>
-        {waiting > 0 ? <View style={[local.waitDot, { backgroundColor: palette.tones.amber.ink }]} /> : null}
-      </Tappable>
+      <View style={local.projectBar}>
+        <Tappable
+          accessibilityRole="button"
+          accessibilityState={{ expanded: !collapsed }}
+          accessibilityLabel={[
+            section.project.name,
+            pinned ? "pinned" : undefined,
+            agents.length > 0 ? `${agents.length} active` : undefined,
+            waiting > 0 ? `${waiting} waiting on you` : undefined,
+          ]
+            .filter(Boolean)
+            .join(", ")}
+          accessibilityHint={
+            collapsed ? "Shows its chats. Hold for folder options." : "Hides its chats. Hold for folder options."
+          }
+          onPress={toggle}
+          onLongPress={onOpenMenu}
+          delayLongPress={400}
+          focusRadius={TAP / 2}
+          style={({ pressed }) => [local.projectHead, pressed ? { opacity: 0.6 } : null]}
+        >
+          <Icon name={collapsed ? "folder" : "folderOpen"} size={17} color={pinned ? palette.accent : palette.muted} />
+          <Text accessibilityRole="header" style={[local.projectName, { color: palette.text }]} numberOfLines={1}>
+            {section.project.name}
+          </Text>
+          {pinned ? <Icon name="pin" size={13} color={palette.accent} /> : null}
+          {agents.length > 0 ? <Text style={[local.projectCount, { color: palette.dim }]}>{agents.length}</Text> : null}
+          {waiting > 0 ? <View style={[local.waitDot, { backgroundColor: palette.tones.amber.ink }]} /> : null}
+          <Icon name={collapsed ? "chevronRight" : "chevronDown"} size={14} color={palette.dim} />
+        </Tappable>
+        <IconButton
+          icon="plus"
+          label={`New chat in ${section.project.name}`}
+          variant="plain"
+          disabled={!online}
+          onPress={start}
+        />
+        <IconButton
+          icon="more"
+          label={`Folder options for ${section.project.name}`}
+          variant="plain"
+          onPress={onOpenMenu}
+        />
+      </View>
       {collapsed ? null : agents.length === 0 && shells.length === 0 ? (
         <Section>
           <Row
             leading={<Icon name="squarePen" size={20} color={palette.muted} />}
-            title="Nothing running"
-            subtitle="Start a chat to work in this project"
+            title="No active chats"
+            subtitle="Start a chat to work in this folder"
             chevron
             disabled={!online}
             onPress={start}
@@ -257,8 +665,7 @@ function BranchLine({ branch, trailing }: { branch: string; trailing?: ReactNode
   const palette = usePalette();
   return (
     <View style={local.branchLine}>
-      <Icon name="branch" size={13} color={palette.dim} />
-      <Text style={[local.branch, { color: palette.muted }]} numberOfLines={1}>
+      <Text style={[local.branch, { color: palette.dim }]} numberOfLines={1}>
         {branch}
       </Text>
       {trailing}
@@ -266,10 +673,6 @@ function BranchLine({ branch, trailing }: { branch: string; trailing?: ReactNode
   );
 }
 
-/**
- * A chat as its own header reads: the agent's mark and the chat's name, the status while it starts, works, waits or
- * failed, and one "..." menu; under the name, the branch and its pull request.
- */
 function AgentItem({
   agent,
   worktree,
@@ -292,7 +695,6 @@ function AgentItem({
   const helpers =
     agent.helpers > 0 ? `${agent.helpers} ${agent.helpers === 1 ? "sub-agent" : "sub-agents"}` : undefined;
   const openMenu = () => actions.openAgentMenu(agent.thread, agent.name, provider, tools);
-  // As in the sidebar, a ready agent shows no status: only the states that ask for a look do.
   const showStatus = agent.status.tone !== "green" && agent.status.tone !== "neutral";
   return (
     <Tappable
@@ -313,7 +715,7 @@ function AgentItem({
       style={({ pressed }) => [local.row, { backgroundColor: pressed ? palette.raised : "transparent" }]}
     >
       <View style={local.mark}>
-        <ProviderMark provider={agent.thread.provider} size={20} color={palette.text} />
+        <AgentStack providers={agent.providers} size={19} color={palette.text} ringColor={palette.surface} />
       </View>
       <View style={local.text}>
         <View style={local.titleLine}>
@@ -329,8 +731,8 @@ function AgentItem({
               <>
                 {helpers ? (
                   <View style={local.helpers}>
-                    <Icon name="users" size={13} color={palette.muted} />
-                    <Text style={[local.helperCount, { color: palette.muted }]}>{agent.helpers}</Text>
+                    <Icon name="users" size={12} color={palette.dim} />
+                    <Text style={[local.helperCount, { color: palette.dim }]}>{agent.helpers}</Text>
                   </View>
                 ) : null}
                 {pullRequest ? <PullBadge pullRequest={pullRequest} /> : null}
@@ -346,7 +748,6 @@ function AgentItem({
   );
 }
 
-/** A shell row: its name and state, the branch it runs in, and a "..." menu so Stop is in reach without a swipe. */
 function ShellItem({
   shell,
   worktree,
@@ -373,7 +774,7 @@ function ShellItem({
       style={({ pressed }) => [local.row, { backgroundColor: pressed ? palette.raised : "transparent" }]}
     >
       <View style={local.mark}>
-        <Icon name="terminal" size={20} color={palette.text} />
+        <Icon name="terminal" size={19} color={palette.text} />
       </View>
       <View style={local.text}>
         <View style={local.titleLine}>
@@ -399,32 +800,97 @@ function ShellItem({
 
 const local = StyleSheet.create({
   screen: { flex: 1 },
-  content: { paddingHorizontal: space.lg, paddingTop: space.sm, gap: space.xl },
-  project: { gap: space.sm },
+  content: { paddingHorizontal: space.lg, paddingTop: space.xs, gap: space.lg },
+  toolbar: { flexDirection: "row", alignItems: "center", gap: space.sm },
+  segmentWrap: { flex: 1 },
+  arrangeBtn: {
+    height: 36,
+    paddingHorizontal: space.md,
+    borderRadius: radius.round,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  arrangeLabel: { ...type.meta, fontWeight: "600" },
+  arrangeList: { gap: space.sm },
+  arrangeHint: { ...type.caption, paddingHorizontal: 4 },
+  arrangeRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.sm,
+    minHeight: 54,
+    paddingLeft: space.lg,
+    paddingRight: space.sm,
+    paddingVertical: space.xs,
+  },
+  arrangeLeft: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: space.md },
+  arrangeText: { flex: 1, minWidth: 0, gap: 1 },
+  arrangeName: { ...type.body, fontWeight: "600" },
+  arrangePinNote: { ...type.caption, fontWeight: "600" },
+  arrangeControls: { flexDirection: "row", alignItems: "center", gap: 2 },
+  arrangeIconBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  groups: { gap: space.lg + 4 },
+  group: { gap: space.sm },
+  groupHead: { flexDirection: "row", alignItems: "center", gap: 7, paddingHorizontal: 4 },
+  doneHead: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 2, minHeight: 28 },
+  groupTitle: { ...type.meta, fontWeight: "600" },
+  groupCount: { ...type.caption, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  cards: { gap: space.sm + 2 },
+  cardShell: { borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
+  cardBody: {
+    paddingHorizontal: space.lg,
+    paddingVertical: space.md + 1,
+    gap: 6,
+  },
+  cardTop: { flexDirection: "row", alignItems: "center", gap: space.sm + 1 },
+  cardTitle: { ...type.body, fontWeight: "600", flex: 1, minWidth: 0 },
+  cardTime: { ...type.caption, fontVariant: ["tabular-nums"] },
+  moreBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    alignItems: "center",
+    justifyContent: "center",
+    marginRight: -6,
+  },
+  cardFoot: { flexDirection: "row", alignItems: "center", gap: space.sm, paddingTop: 2 },
+  cardWhere: { flex: 1, fontFamily: mono, ...type.caption },
+  cardSignal: { ...type.caption, fontWeight: "600" },
+  project: { gap: space.xs + 2 },
+  projectBar: { flexDirection: "row", alignItems: "center" },
   projectHead: {
+    flex: 1,
     flexDirection: "row",
     alignItems: "center",
     gap: space.sm,
     minHeight: TAP,
     paddingHorizontal: space.xs,
   },
-  projectName: { flex: 1, ...type.footnote, fontWeight: "600" },
-  waitDot: { width: 8, height: 8, borderRadius: 4 },
+  projectName: { ...type.meta, fontWeight: "600", flexShrink: 1 },
+  projectCount: { ...type.caption, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  waitDot: { width: 7, height: 7, borderRadius: 3.5 },
   row: {
     flexDirection: "row",
     alignItems: "center",
     gap: space.md,
-    minHeight: 64,
+    minHeight: 62,
     paddingLeft: space.lg,
     paddingRight: space.xs,
     paddingVertical: space.sm,
   },
-  mark: { width: 24, alignItems: "center" },
+  mark: { minWidth: 22, alignItems: "center" },
   text: { flex: 1, minWidth: 0, gap: 3 },
   titleLine: { flexDirection: "row", alignItems: "center", gap: space.sm },
   title: { ...type.body, fontWeight: "500", flexShrink: 1 },
-  branchLine: { flexDirection: "row", alignItems: "center", gap: 5, minHeight: 22 },
-  helpers: { flexDirection: "row", alignItems: "center", gap: 4 },
+  branchLine: { flexDirection: "row", alignItems: "center", gap: 6, minHeight: 20 },
+  helpers: { flexDirection: "row", alignItems: "center", gap: 3 },
   helperCount: { ...type.caption, fontVariant: ["tabular-nums"] },
   branch: { flex: 1, fontFamily: mono, ...type.caption },
 });

@@ -346,6 +346,14 @@ describe("phone message policy", () => {
     );
   });
 
+  it("allows files.readData for worktree images only and files.readImage for known worktrees", () => {
+    expect(decide({ type: "files.readData", worktreeId, path: "assets/logo.png" })).toBe("forward");
+    expect(decide({ type: "files.readData", worktreeId, path: "docs/spec.pdf" })).toBe("reject");
+    expect(decide({ type: "files.readData", worktreeId: projectId, path: "assets/logo.png" })).toBe("reject");
+    expect(decide({ type: "files.readImage", worktreeId, path: "/tmp/shot.png" })).toBe("forward");
+    expect(decide({ type: "files.readImage", worktreeId: projectId, path: "/tmp/shot.png" })).toBe("reject");
+  });
+
   it("keeps other Git and file commands blocked", () => {
     const blocked = [
       { type: "files.read", worktreeId, path: "src/app.ts" },
