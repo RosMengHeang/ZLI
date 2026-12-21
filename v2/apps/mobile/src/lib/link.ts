@@ -14,6 +14,7 @@ import {
   type RemoteFailure,
   type RemoteSession,
   type RemoteTransport,
+  type ServerControl,
 } from "@zli-v2/remote-protocol";
 
 import { hostsToTry, type StoredPairing, samePairing, withReady } from "./pairingRecord.js";
@@ -66,6 +67,8 @@ export type LinkSnapshot = {
   readonly pairing: StoredPairing;
   /** How the current connection was made, so screens can say "away from home". */
   readonly route: RouteKind | undefined;
+  /** Features the connected desktop advertised in gateway.ready. */
+  readonly capabilities: { readonly browser: boolean; readonly previewTunnel: boolean };
 };
 
 export type LinkOptions = {
@@ -109,9 +112,11 @@ export class RemoteLink {
   readonly #options: LinkOptions;
   readonly #listeners = new Set<() => void>();
   readonly #terminalListeners = new Set<(message: TerminalClientMessage) => void>();
+  readonly #controlListeners = new Set<(message: ServerControl) => void>();
   readonly #now: () => number;
   #snapshot: LinkSnapshot;
   #client: RuntimeClient | undefined;
+  #transport: RemoteTransport | undefined;
   /** The current connection, when its desktop takes push and away messages. */
   #controls: RemoteTransport | undefined;
   #away = false;
@@ -140,6 +145,7 @@ export class RemoteLink {
       generation: 0,
       pairing: options.pairing,
       route: undefined,
+      capabilities: { browser: false, previewTunnel: false },
     };
   }
 
@@ -153,6 +159,22 @@ export class RemoteLink {
   subscribeTerminal(listener: (message: TerminalClientMessage) => void): () => void {
     this.#terminalListeners.add(listener);
     return () => this.#terminalListeners.delete(listener);
+  }
+
+  subscribeControl(listener: (message: ServerControl) => void): () => void {
+    this.#controlListeners.add(listener);
+    return () => this.#controlListeners.delete(listener);
+  }
+
+  sendControl(message: ClientControl): boolean {
+    const transport = this.#transport;
+    if (!transport || this.#snapshot.state.kind !== "online") return false;
+    try {
+      transport.send(message);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   start(): void {
@@ -486,6 +508,7 @@ export class RemoteLink {
     }
 
     this.#client = client;
+    this.#transport = session.transport;
     this.#endConnection = end;
     const current = client.projection();
     if (current) this.#update({ projection: current });
@@ -497,6 +520,7 @@ export class RemoteLink {
       if (message.type === "gateway.steps") {
         client.replaceThreadActivities(message.threadId, message.sequence, message.activities);
       }
+      for (const listener of this.#controlListeners) listener(message);
     });
     this.#slim = slim ? session.transport : undefined;
     this.#loaded = loaded;
@@ -512,6 +536,10 @@ export class RemoteLink {
       generation: this.#snapshot.generation + 1,
       pairing,
       route,
+      capabilities: {
+        browser: session.ready.browser === true,
+        previewTunnel: session.ready.previewTunnel === true,
+      },
     });
     if (pairingChanged) this.#options.onPairingChange?.(pairing);
     // The connection this one replaces is closing; controls go to the new one or nowhere.
@@ -540,6 +568,7 @@ export class RemoteLink {
         stopTerminal();
         client.close();
         if (this.#client === client) this.#client = undefined;
+        if (this.#transport === session.transport) this.#transport = undefined;
         if (this.#controls === session.transport) this.#controls = undefined;
         if (this.#slim === session.transport) this.#slim = undefined;
         if (this.#endConnection === end) this.#endConnection = undefined;

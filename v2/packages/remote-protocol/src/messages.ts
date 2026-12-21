@@ -1,4 +1,12 @@
-import { EnvironmentId, ThreadActivityProjection, ThreadId } from "@zli-v2/contracts";
+import {
+  BrowserProfileId,
+  BrowserTabId,
+  BrowserTabProjection,
+  EnvironmentId,
+  ThreadActivityProjection,
+  ThreadId,
+  WorktreeId,
+} from "@zli-v2/contracts";
 import * as z from "zod";
 
 export const REMOTE_PROTOCOL_VERSION = 1 as const;
@@ -95,6 +103,43 @@ export function notificationPreview(
   };
 }
 
+/** Pointer, scroll, and keyboard events forwarded from a phone to a streamed desktop browser tab. */
+export const BrowserInputEvent = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.enum(["mouseDown", "mouseMove", "mouseUp"]),
+    x: z.number().min(0).max(16_384),
+    y: z.number().min(0).max(16_384),
+    button: z.enum(["left", "right", "middle"]).default("left"),
+    clickCount: z.number().int().min(0).max(4).default(1),
+  }),
+  z.object({
+    kind: z.literal("wheel"),
+    x: z.number().min(0).max(16_384),
+    y: z.number().min(0).max(16_384),
+    deltaX: z.number().min(-10_000).max(10_000),
+    deltaY: z.number().min(-10_000).max(10_000),
+  }),
+  z.object({
+    kind: z.literal("text"),
+    text: z.string().min(1).max(4_096),
+  }),
+  z.object({
+    kind: z.enum(["keyDown", "keyUp"]),
+    key: z.string().min(1).max(64),
+    code: z.string().max(64).optional(),
+  }),
+]);
+export type BrowserInputEvent = z.infer<typeof BrowserInputEvent>;
+
+/** Why a loopback preview tunnel stream closed. */
+export const TunnelCloseReason = z.enum(["eof", "port-refused", "disabled", "limit", "error"]);
+export type TunnelCloseReason = z.infer<typeof TunnelCloseReason>;
+
+/** Identifier for one tunneled TCP stream inside a mobile session. */
+export const TunnelStreamId = z.string().min(1).max(64);
+/** Base64-encoded TCP payload chunk (up to ~64 KiB raw). */
+export const TunnelChunk = z.string().max(90_000);
+
 /** Encrypted messages from the phone that the gateway answers itself instead of passing on. */
 export const ClientControl = z.discriminatedUnion("type", [
   z.object({ type: z.literal("gateway.pair"), deviceName: DeviceName }),
@@ -126,6 +171,51 @@ export const ClientControl = z.discriminatedUnion("type", [
   z.object({ type: z.literal("gateway.slim"), threads: z.array(ThreadId).max(8) }),
   /** The phone opened a chat and needs its steps. Answered with gateway.steps. Only on the light feed. */
   z.object({ type: z.literal("gateway.steps"), threadId: ThreadId }),
+  /** Lists desktop browser tabs (all or for one worktree) and subscribes to tab updates. */
+  z.object({ type: z.literal("gateway.browser.list"), worktreeId: WorktreeId.optional() }),
+  /** Opens a new browser tab on the desktop for a worktree. */
+  z.object({
+    type: z.literal("gateway.browser.open"),
+    worktreeId: WorktreeId,
+    url: z.string().url().max(4_096).optional(),
+    profileId: BrowserProfileId.optional(),
+  }),
+  /** Closes a desktop browser tab. */
+  z.object({ type: z.literal("gateway.browser.close"), browserTabId: BrowserTabId }),
+  /** Navigates a desktop browser tab to a URL. */
+  z.object({
+    type: z.literal("gateway.browser.navigate"),
+    browserTabId: BrowserTabId,
+    url: z.string().url().max(4_096),
+  }),
+  /** Runs a history or reload action on a desktop browser tab. */
+  z.object({
+    type: z.literal("gateway.browser.nav"),
+    browserTabId: BrowserTabId,
+    action: z.enum(["back", "forward", "reload", "stop"]),
+  }),
+  /** Starts streaming screencast JPEG frames for one desktop browser tab. */
+  z.object({
+    type: z.literal("gateway.browser.subscribe"),
+    browserTabId: BrowserTabId,
+    maxWidth: z.number().int().min(200).max(1920).optional(),
+    maxHeight: z.number().int().min(200).max(1920).optional(),
+    quality: z.number().int().min(20).max(95).optional(),
+  }),
+  /** Stops streaming frames for a desktop browser tab. */
+  z.object({ type: z.literal("gateway.browser.unsubscribe"), browserTabId: BrowserTabId }),
+  /** Forwards a pointer, scroll, or keyboard event to a desktop browser tab. */
+  z.object({ type: z.literal("gateway.browser.input"), browserTabId: BrowserTabId, event: BrowserInputEvent }),
+  /** Opens a raw TCP tunnel to 127.0.0.1:<port> (fallback ::1) on the desktop. */
+  z.object({
+    type: z.literal("gateway.tunnel.open"),
+    streamId: TunnelStreamId,
+    port: z.number().int().min(1).max(65_535),
+  }),
+  /** Sends raw TCP bytes (base64) into an open loopback preview tunnel stream. */
+  z.object({ type: z.literal("gateway.tunnel.data"), streamId: TunnelStreamId, data: TunnelChunk }),
+  /** Closes an open loopback preview tunnel stream. */
+  z.object({ type: z.literal("gateway.tunnel.close"), streamId: TunnelStreamId }),
 ]);
 export type ClientControl = z.infer<typeof ClientControl>;
 
@@ -166,6 +256,10 @@ export const ServerControl = z.discriminatedUnion("type", [
     keepalive: z.boolean().optional(),
     /** The gateway takes gateway.slim and gateway.steps. Older desktops close the connection on them. */
     slim: z.boolean().optional(),
+    /** The gateway supports gateway.browser.* tab listing, control, and CDP screencast streaming. */
+    browser: z.boolean().optional(),
+    /** The gateway supports gateway.tunnel.* and loopback preview tunneling is enabled on this host. */
+    previewTunnel: z.boolean().optional(),
     /**
      * Where the phone reaches this desktop through the relay, so a phone paired before the relay was on (or before its
      * room changed) learns the route. Null means the relay is off. Older desktops leave it out, and the phone keeps what
@@ -179,6 +273,38 @@ export const ServerControl = z.discriminatedUnion("type", [
     threadId: ThreadId,
     sequence: z.number().int().nonnegative(),
     activities: z.array(ThreadActivityProjection),
+  }),
+  /** Current desktop browser tabs. */
+  z.object({
+    type: z.literal("gateway.browser.tabs"),
+    tabs: z.array(BrowserTabProjection),
+  }),
+  /** One JPEG frame from a streamed desktop browser tab. */
+  z.object({
+    type: z.literal("gateway.browser.frame"),
+    browserTabId: BrowserTabId,
+    data: z.string(),
+    mimeType: z.literal("image/jpeg"),
+    width: z.number().int().positive(),
+    height: z.number().int().positive(),
+    seq: z.number().int().nonnegative(),
+  }),
+  /** A browser control or stream error on the desktop. */
+  z.object({
+    type: z.literal("gateway.browser.error"),
+    browserTabId: BrowserTabId.optional(),
+    message: z.string().min(1).max(500),
+  }),
+  /** The desktop established the loopback TCP tunnel stream. */
+  z.object({ type: z.literal("gateway.tunnel.opened"), streamId: TunnelStreamId }),
+  /** Raw TCP bytes (base64) read from the desktop loopback service. */
+  z.object({ type: z.literal("gateway.tunnel.data"), streamId: TunnelStreamId, data: TunnelChunk }),
+  /** The desktop loopback TCP tunnel stream closed or was refused. */
+  z.object({
+    type: z.literal("gateway.tunnel.closed"),
+    streamId: TunnelStreamId,
+    reason: TunnelCloseReason.optional(),
+    message: z.string().max(300).optional(),
   }),
 ]);
 export type ServerControl = z.infer<typeof ServerControl>;

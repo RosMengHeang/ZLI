@@ -65,5 +65,15 @@ export function useAgentTools(threadId: string, onError: (message: string | unde
           },
         ]
       : []),
+    ...(online
+      ? [
+          {
+            label: "Browser",
+            icon: "monitor" as const,
+            description: "View desktop browser tabs or open localhost on this device",
+            onPress: () => navigation.push({ name: "browser", worktreeId: worktree.worktreeId, threadId }),
+          },
+        ]
+      : []),
   ];
 }
