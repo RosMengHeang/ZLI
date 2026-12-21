@@ -7,7 +7,7 @@ import {
   type RpcResponse,
   SavedAcpAgent,
 } from "@zli-v2/contracts";
-import { z } from "zod";
+import * as z from "zod";
 
 import { makeCommandId } from "../runtime/commandId.js";
 

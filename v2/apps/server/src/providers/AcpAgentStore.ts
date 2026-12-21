@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 
 import { type CustomAcpAgentDraft, DynamicAcpProviderId, SavedAcpAgent } from "@zli-v2/contracts";
-import { z } from "zod";
+import * as z from "zod";
 
 import { writeFileAtomic } from "../browser-tool/browserTool.js";
 
