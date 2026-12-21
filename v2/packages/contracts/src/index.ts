@@ -1,4 +1,5 @@
 export * from "./accounts.js";
+export * from "./acpAgents.js";
 export * from "./agentControl.js";
 export * from "./agentName.js";
 export * from "./agentSettings.js";

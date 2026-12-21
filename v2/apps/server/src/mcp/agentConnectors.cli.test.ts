@@ -351,6 +351,8 @@ async function readBack(
     }
     case "vibe":
       throw new Error("Mistral Vibe gets MCP servers only in chats, not in terminals.");
+    default:
+      throw new Error(`Unsupported provider: ${provider}`);
   }
 }
 

@@ -17,7 +17,7 @@ type DroidSessionClient = Pick<DroidClient, "sendTurn" | "interruptTurn" | "tran
 type ClientStart = Pick<
   ProviderSessionStart,
   "cwd" | "permissionMode" | "model" | "worktreeId" | "account" | "resumeSessionId" | "trustedProjectPath"
->;
+> & { callerThreadId?: string };
 
 export class DroidProviderAdapter implements ProviderAdapter {
   readonly provider = "droid" as const;
@@ -43,7 +43,7 @@ export class DroidProviderAdapter implements ProviderAdapter {
       cwd: input.cwd,
       ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
       ...(input.model ? { model: input.model } : {}),
-      ...(input.worktreeId ? { worktreeId: input.worktreeId } : {}),
+      ...(input.worktreeId ? { worktreeId: input.worktreeId, callerThreadId: input.threadId } : {}),
       ...(input.account ? { account: input.account } : {}),
       ...(input.resumeSessionId ? { resumeSessionId: input.resumeSessionId } : {}),
       ...(input.trustedProjectPath ? { trustedProjectPath: input.trustedProjectPath } : {}),

@@ -17,8 +17,8 @@ describe("liveStatus", () => {
       state: "Asks to continue",
       detail: "Run a command: rm -rf build",
       badge: "Needs you",
-      others: "Also 1 working",
-      count: 2,
+      others: undefined,
+      count: 1,
       actions: [
         { target: "respond/r1/approve", label: "Approve", kind: "approve" },
         { target: "respond/r1/reject", label: "Reject", kind: "reject" },
@@ -26,13 +26,13 @@ describe("liveStatus", () => {
     });
   });
 
-  it("shows what a working agent is doing when nobody needs you", () => {
+  it("shows a quiet Working status without per-step command details when nobody needs you", () => {
     expect(liveStatus({ ...sampleProjection(), requests: [] })).toEqual({
       threadId: ids.working,
       needsYou: false,
       agent: "Codex",
       state: "Working",
-      detail: "npm test",
+      detail: "Working",
       badge: "Working",
       others: undefined,
       count: 1,
@@ -47,8 +47,8 @@ describe("liveStatus", () => {
     ]);
     const status = liveStatus(projection);
     expect(status?.threadId).toBe(ids.waiting);
-    expect(status?.others).toBe("Also 1 needs you");
-    expect(status?.count).toBe(2);
+    expect(status?.others).toBeUndefined();
+    expect(status?.count).toBe(1);
   });
 
   it("offers Stop for a question, which needs typing on the phone", () => {
@@ -108,11 +108,12 @@ describe("liveStatus", () => {
       needsYou: true,
       state: "Needs you",
       detail: "On feature/login",
-      others: "Also 1 working",
+      others: undefined,
+      count: 1,
     });
   });
 
-  it("features the busy agent that changed last and counts the rest", () => {
+  it("focuses on one working agent with plain Working text and no ticking timer", () => {
     const base = { ...sampleProjection(), requests: [] };
     const projection = {
       ...base,
@@ -124,10 +125,11 @@ describe("liveStatus", () => {
     };
     expect(liveStatus(projection)).toMatchObject({
       threadId: ids.waiting,
-      state: "Starting",
-      badge: "2 working",
-      others: "Also 1 working",
-      count: 2,
+      state: "Working",
+      detail: "Working",
+      badge: "Working",
+      others: undefined,
+      count: 1,
     });
   });
 

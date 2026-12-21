@@ -26,7 +26,7 @@ type ClientStart = Pick<
   | "forkSessionId"
   | "trustedProjectPath"
   | "title"
->;
+> & { callerThreadId?: string };
 
 export class ClaudeCodeProviderAdapter implements ProviderAdapter {
   readonly provider = "claude-code" as const;
@@ -61,7 +61,7 @@ export class ClaudeCodeProviderAdapter implements ProviderAdapter {
       ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
       ...(input.unattended ? { unattended: true } : {}),
       ...(input.model ? { model: input.model } : {}),
-      ...(input.worktreeId ? { worktreeId: input.worktreeId } : {}),
+      ...(input.worktreeId ? { worktreeId: input.worktreeId, callerThreadId: input.threadId } : {}),
       ...(input.account ? { account: input.account } : {}),
       ...(input.forkSessionId
         ? { forkSessionId: input.forkSessionId }

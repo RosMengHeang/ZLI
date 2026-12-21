@@ -66,6 +66,28 @@ afterEach(() => {
 });
 
 describe("buildSubAgents & summarizeSubAgents", () => {
+  it("shows the native worker's model and stays active when the parent is idle", () => {
+    const items = buildSubAgents({
+      helpers: [],
+      activities: [],
+      providers: [],
+      worktrees,
+      hostWorktreeId: worktreeId,
+      seenAt: new Map(),
+      threads: [{ threadId: "lead", provider: "claude-code", status: "idle", model: "opus" }] as ThreadProjection[],
+      nativeActivities: [
+        {
+          activityId: "call",
+          threadId: "lead",
+          subAgent: "Audit",
+          status: "running",
+          input: [{ key: "model", value: "sonnet" }],
+        },
+      ] as ThreadActivityProjection[],
+    });
+    expect(items[0]).toMatchObject({ status: "working", model: "sonnet" });
+  });
+
   it("retains a task across accounts, counting active turn time instead of the recovery delay", () => {
     const first = chatHelper({
       threadId: "old",

@@ -4,6 +4,7 @@ import { join } from "node:path";
 
 import { contextCarry, ThreadId } from "@zli-v2/contracts";
 import { AcpClient } from "@zli-v2/provider-acp";
+import { ClaudeCodeClient } from "@zli-v2/provider-claude-code";
 import { CodexAppServerClient } from "@zli-v2/provider-codex";
 import { CursorAgentClient } from "@zli-v2/provider-cursor-agent";
 import { DroidClient } from "@zli-v2/provider-droid";
@@ -153,12 +154,56 @@ describe("Cursor and Droid chats", () => {
     const dir = await mkdtemp(join(tmpdir(), "zli-fake-cli-"));
     temps.push(dir);
     for (const name of names) {
-      await writeFile(join(dir, name), "#!/bin/sh\nexit 0\n");
-      await chmod(join(dir, name), 0o755);
+      const file = join(dir, process.platform === "win32" ? `${name}.exe` : name);
+      await writeFile(file, "#!/bin/sh\nexit 0\n");
+      await chmod(file, 0o755);
     }
     process.env.PATH = dir;
     return dir;
   }
+
+  it("binds shared project files to each launching Droid and Claude process without writing the proof", async () => {
+    const cwd = await fakeClis(["droid", "claude"]);
+    const writes: string[] = [];
+    const registry = createProviderRegistry(
+      {},
+      {
+        browserTool: {
+          command: "/zli",
+          script: "/browser.js",
+          agentScript: "/agent.js",
+          controlFile: "/control",
+          shimDir: "/bin",
+          mcpConfigDir: cwd,
+          toolHost: { endpoint: async () => ({ url: "http://127.0.0.1:1234", token: "test-token" }) },
+          callerProof: (wt, id) => `proof-${wt}-${id}`,
+        },
+        writeWorktreeFile: async (_path, _rel, contents) => {
+          writes.push(contents ?? "");
+          return true;
+        },
+        writeMcpConfig: async (_dir, _kind, _wt, specs) => {
+          writes.push(JSON.stringify(specs));
+          return join(cwd, "test.json");
+        },
+      },
+    );
+    const droid = vi.spyOn(DroidClient, "start").mockResolvedValue(client as never);
+    const claude = vi.spyOn(ClaudeCodeClient, "start").mockResolvedValue(client as never);
+    for (const suffix of ["1", "2"]) {
+      const threadId = ThreadId.parse(`33333333-3333-4333-8333-33333333333${suffix}`);
+      for (const provider of ["droid", "claude-code"] as const)
+        await registry.get(provider)?.startSession({ threadId, cwd, worktreeId: "wt" });
+      expect(droid.mock.lastCall?.[0]?.env?.ZLI_MCP_HEADER_1).toBe(`proof-wt-${threadId}`);
+      expect(claude.mock.lastCall?.[0]?.env?.ZLI_AGENT_PROOF).toBe(`proof-wt-${threadId}`);
+    }
+    expect(writes).toHaveLength(4);
+    expect(writes[0]).toEqual(writes[2]);
+    expect(writes[1]).toEqual(writes[3]);
+    expect(writes.join("")).not.toContain("proof-wt-");
+    expect(writes[0]).toContain("X-Zli-Caller");
+    expect(writes[1]).toContain("ZLI_AGENT_PROOF");
+  });
 
   it.skipIf(process.platform === "win32")(
     "write ZLI's project MCP file in the worktree before the chat starts, and approve only that file",

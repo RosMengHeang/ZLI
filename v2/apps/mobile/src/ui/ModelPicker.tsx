@@ -1,31 +1,53 @@
 import { reasoningHint, reasoningLabel } from "@zli-v2/client-runtime";
-import type { PermissionMode, ProviderDiscovery } from "@zli-v2/contracts";
-import { useEffect, useState } from "react";
-import { ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
+import type { PermissionMode } from "@zli-v2/contracts";
+import { useEffect, useMemo, useState } from "react";
+import { FlatList, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from "react-native";
 
+import { accountTag, type FoundProvider, filterModelOptions, type ProviderAccountOption } from "../lib/models.js";
 import { PERMISSIONS, permissionColor, permissionOption } from "../lib/permissions.js";
 import { radius, space, TAP, type, usePalette } from "../theme.js";
-import { Button, Segmented, Sheet, Tappable } from "./components.js";
+import { Button, Sheet, Tappable } from "./components.js";
 import { Icon } from "./Icon.js";
 import { ModelMark, ProviderMark } from "./ProviderMark.js";
 import { meterLevel, ReasoningMeter } from "./ReasoningMeter.js";
 
-export type FoundProvider = Extract<ProviderDiscovery, { status: "found" }>;
-/** A model of one agent. `model` undefined is the agent's own default. */
-export type ModelChoice = { provider: string; model: string | undefined };
+export type { FoundProvider, ProviderAccountOption };
+/** A model of one agent (and optionally a specific saved account). `model` undefined is the agent's own default. */
+export type ModelChoice = { provider: string; model: string | undefined; accountId?: string | undefined };
 
 /**
- * One sheet for everything about who answers: the agent (as tabs, only when there is more than one), its models as
- * a plain list with a check, then reasoning as a row of pills and permissions as a three-way switch. Each pick takes
- * effect at once and the sheet stays open, so the person sees the whole setup before choosing Done.
+ * Provider -> Account -> Model picker with instant cross-provider search, plus Reasoning and Permissions.
+ * Matches desktop's AgentModelPicker flow on a phone sheet.
+ */
+type AccountTile = {
+  key: string;
+  provider: string;
+  displayName: string;
+  accountId: string | undefined;
+  accountLabel: string | undefined;
+  /** Two-letter badge tucked on the bottom-right corner of the provider logo when a provider has 2+ accounts. */
+  tag: string | undefined;
+  plan: string | undefined;
+  models: FoundProvider["models"];
+};
+
+type SubView = "models" | "reasoning" | "permissions";
+
+/**
+ * Minimalist, high-scale Agent & Model picker built for 10+ accounts and 80+ models per provider:
+ * - One calm horizontal row of squircle logo tiles with desktop-style bottom-right 2-letter badges.
+ * - Instant search bar right above a virtualized FlatList so 80+ models filter and scroll at 60fps.
+ * - Clean 1-line footer for Reasoning and Permissions that opens dedicated labeled controls on demand.
  */
 export function ModelPicker({
   visible,
   onClose,
   providers,
+  accounts = [],
   value,
   onModel,
   modelNote,
+  agentSwitchBlocked,
   levels,
   defaultLevel,
   effort,
@@ -37,10 +59,14 @@ export function ModelPicker({
   visible: boolean;
   onClose: () => void;
   providers: readonly FoundProvider[];
+  /** Saved accounts per provider (from plan limits / accounts). */
+  accounts?: readonly ProviderAccountOption[] | undefined;
   value: ModelChoice;
   /** Absent when the model cannot change, with `modelNote` saying why. */
   onModel?: ((choice: ModelChoice) => void) | undefined;
   modelNote?: string | undefined;
+  /** When set, lets the user browse other providers/accounts but holds switching until the turn finishes. */
+  agentSwitchBlocked?: string | undefined;
   levels: readonly string[];
   defaultLevel?: string | undefined;
   effort: string | undefined;
@@ -53,203 +79,567 @@ export function ModelPicker({
 }) {
   const palette = usePalette();
   const { height } = useWindowDimensions();
-  const [tab, setTab] = useState(value.provider);
-  useEffect(() => {
-    if (visible) setTab(value.provider);
-  }, [visible, value.provider]);
 
-  const agent = providers.find((candidate) => candidate.provider === tab) ?? providers[0];
-  const models = agent?.models ?? [];
-  const listsDefault = models.some((model) => model.isDefault);
-  const rows: { id: string | undefined; label: string; isDefault: boolean }[] = [
-    ...(listsDefault ? [] : [{ id: undefined, label: "Default model", isDefault: true }]),
-    ...models.map((model) => ({ id: model.id, label: model.label, isDefault: model.isDefault === true })),
-  ];
-  const picked = (id: string | undefined) => value.provider === agent?.provider && value.model === id;
+  const tiles = useMemo<AccountTile[]>(() => {
+    const list: AccountTile[] = [];
+    for (const candidate of providers) {
+      const provAccounts = accounts.filter((entry) => entry.provider === candidate.provider);
+      if (provAccounts.length > 1) {
+        for (const acc of provAccounts) {
+          list.push({
+            key: `${candidate.provider}:${acc.accountId}`,
+            provider: candidate.provider,
+            displayName: candidate.displayName,
+            accountId: acc.accountId,
+            accountLabel: acc.label,
+            tag: accountTag(acc.label),
+            plan: acc.plan,
+            models: candidate.models,
+          });
+        }
+      } else {
+        const only = provAccounts[0];
+        list.push({
+          key: `${candidate.provider}:${only?.accountId ?? "usual"}`,
+          provider: candidate.provider,
+          displayName: candidate.displayName,
+          accountId: only?.accountId,
+          accountLabel: only && only.label !== "Default" ? only.label : undefined,
+          tag: only && only.label !== "Default" ? accountTag(only.label) : undefined,
+          plan: only?.plan,
+          models: candidate.models,
+        });
+      }
+    }
+    return list;
+  }, [providers, accounts]);
+
+  const ownKey = useMemo(() => {
+    const exact = tiles.find(
+      (entry) => entry.provider === value.provider && (entry.accountId ?? "usual") === (value.accountId ?? "usual"),
+    );
+    return exact?.key ?? tiles.find((entry) => entry.provider === value.provider)?.key ?? tiles[0]?.key ?? "";
+  }, [tiles, value.provider, value.accountId]);
+
+  const [selectedKey, setSelectedKey] = useState(ownKey);
+  const [subView, setSubView] = useState<SubView>("models");
+  const [query, setQuery] = useState("");
+  const [searchFocused, setSearchFocused] = useState(false);
+
+  useEffect(() => {
+    if (visible) {
+      setSelectedKey(ownKey);
+      setSubView("models");
+      setQuery("");
+    }
+  }, [visible, ownKey]);
+
+  const active = tiles.find((entry) => entry.key === selectedKey) ?? tiles[0];
+  const searching = query.trim().length > 0;
+  const rows = useMemo(
+    () => filterModelOptions(providers, active?.provider ?? value.provider, query),
+    [providers, active?.provider, value.provider, query],
+  );
+  const activeModelCount = active?.models?.length ?? rows.length;
+  const totalModels = useMemo(
+    () => providers.reduce((sum, entry) => sum + (entry.models?.length ?? 0), 0),
+    [providers],
+  );
+  const showSearch = Boolean(onModel) && (totalModels > 4 || providers.length > 1);
+  const isDifferentAgent = (providerId: string, accountId: string | undefined) => {
+    if (providerId !== value.provider) return true;
+    const currentAcc = value.accountId ?? "usual";
+    const nextAcc = accountId ?? "usual";
+    return currentAcc !== nextAcc;
+  };
+  const picked = (providerId: string, accountId: string | undefined, id: string | undefined) =>
+    !isDifferentAgent(providerId, accountId) && value.model === id;
+  const viewingOtherAgent = active ? isDifferentAgent(active.provider, active.accountId) : false;
   const chosen = permissionOption(permission);
-  const hint = effort ? reasoningHint(effort) : undefined;
+  const effortLabel = effort ? reasoningLabel(effort) : defaultLevel ? reasoningLabel(defaultLevel) : "Default";
+
+  const sheetTitle = subView === "reasoning" ? "Reasoning" : subView === "permissions" ? "Permissions" : "Model";
+
+  const headerRight =
+    subView !== "models" ? (
+      <Tappable
+        accessibilityRole="button"
+        accessibilityLabel="Back to models"
+        onPress={() => setSubView("models")}
+        hitSlop={8}
+        focusRadius={radius.round}
+        style={({ pressed }) => [
+          local.backPill,
+          { backgroundColor: pressed ? palette.overlay : palette.well, borderColor: palette.border },
+        ]}
+      >
+        <Text style={[local.doneText, { color: palette.text }]}>Back</Text>
+      </Tappable>
+    ) : (
+      <Tappable
+        accessibilityRole="button"
+        accessibilityLabel="Done"
+        onPress={onClose}
+        hitSlop={8}
+        focusRadius={radius.round}
+        style={({ pressed }) => [
+          local.doneBtn,
+          { backgroundColor: pressed ? palette.primaryPressed : palette.primary },
+        ]}
+      >
+        <Text style={[local.doneText, { color: palette.primaryInk }]}>Done</Text>
+      </Tappable>
+    );
 
   return (
-    <Sheet visible={visible} title="Model" onClose={onClose}>
-      {providers.length > 1 && onModel ? (
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={local.tabs}
-          accessibilityRole="tablist"
-        >
-          {providers.map((candidate) => {
-            const on = candidate.provider === agent?.provider;
+    <Sheet visible={visible} title={sheetTitle} onClose={onClose} headerRight={headerRight}>
+      {subView === "reasoning" ? (
+        <View style={local.subBody}>
+          {[undefined, ...levels].map((level) => {
+            const on = effort === level;
+            const label = level ? reasoningLabel(level) : "Default";
+            const hint = level
+              ? reasoningHint(level)
+              : defaultLevel
+                ? `Model default (${reasoningLabel(defaultLevel)})`
+                : "Let the model decide";
             return (
               <Tappable
-                key={candidate.provider}
-                accessibilityRole="tab"
-                accessibilityState={{ selected: on }}
-                accessibilityLabel={candidate.displayName}
-                onPress={() => setTab(candidate.provider)}
-                focusRadius={radius.round}
-                style={[
-                  local.tab,
+                key={level ?? "default"}
+                accessibilityRole="radio"
+                accessibilityState={{ checked: on }}
+                accessibilityLabel={label}
+                onPress={() => {
+                  onEffort(level ?? null);
+                  setSubView("models");
+                }}
+                focusRadius={14}
+                style={({ pressed }) => [
+                  local.optionRow,
                   {
-                    backgroundColor: on ? palette.surface : "transparent",
+                    backgroundColor: on ? palette.well : pressed ? palette.raised : "transparent",
                     borderColor: on ? palette.borderStrong : palette.border,
                   },
                 ]}
               >
-                <ProviderMark provider={candidate.provider} size={16} color={on ? palette.text : palette.muted} />
-                <Text style={[local.tabText, { color: on ? palette.text : palette.muted }]}>
-                  {candidate.displayName}
-                </Text>
+                <ReasoningMeter
+                  filled={meterLevel(level, levels)}
+                  color={on ? palette.text : palette.muted}
+                  dim={palette.borderStrong}
+                  size={16}
+                />
+                <View style={local.optionText}>
+                  <Text style={[local.optionTitle, { color: palette.text, fontWeight: on ? "600" : "500" }]}>
+                    {label}
+                  </Text>
+                  {hint ? <Text style={[local.optionSub, { color: palette.dim }]}>{hint}</Text> : null}
+                </View>
+                <View style={local.check}>
+                  {on ? <Icon name="check" size={17} color={palette.accent} strokeWidth={2.5} /> : null}
+                </View>
               </Tappable>
             );
           })}
-        </ScrollView>
-      ) : null}
+        </View>
+      ) : subView === "permissions" ? (
+        <View style={local.subBody}>
+          {PERMISSIONS.map((option) => {
+            const on = option.mode === permission;
+            return (
+              <Tappable
+                key={option.mode}
+                accessibilityRole="radio"
+                accessibilityState={{ checked: on, disabled: !onPermission }}
+                accessibilityLabel={option.label}
+                disabled={!onPermission}
+                onPress={() => {
+                  onPermission?.(option.mode);
+                  setSubView("models");
+                }}
+                focusRadius={14}
+                style={({ pressed }) => [
+                  local.optionRow,
+                  {
+                    backgroundColor: on ? palette.well : pressed ? palette.raised : "transparent",
+                    borderColor: on ? palette.borderStrong : palette.border,
+                    opacity: onPermission ? 1 : 0.5,
+                  },
+                ]}
+              >
+                <Icon name={option.icon} size={17} color={permissionColor(option.mode, palette)} />
+                <View style={local.optionText}>
+                  <Text style={[local.optionTitle, { color: palette.text, fontWeight: on ? "600" : "500" }]}>
+                    {option.label}
+                  </Text>
+                  <Text style={[local.optionSub, { color: palette.dim }]}>{option.description}</Text>
+                </View>
+                <View style={local.check}>
+                  {on ? <Icon name="check" size={17} color={palette.accent} strokeWidth={2.5} /> : null}
+                </View>
+              </Tappable>
+            );
+          })}
+          {!onPermission && permissionNote ? (
+            <Text style={[local.note, { color: palette.dim }]}>{permissionNote}</Text>
+          ) : null}
+        </View>
+      ) : (
+        <>
+          {tiles.length > 1 ? (
+            <View style={local.stripWrap}>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                keyboardShouldPersistTaps="handled"
+                contentContainerStyle={local.strip}
+                accessibilityRole="tablist"
+              >
+                {tiles.map((tile) => {
+                  const on = tile.key === active?.key;
+                  const isCurrent = tile.key === ownKey;
+                  return (
+                    <Tappable
+                      key={tile.key}
+                      accessibilityRole="tab"
+                      accessibilityState={{ selected: on }}
+                      accessibilityLabel={
+                        tile.accountLabel ? `${tile.displayName}, ${tile.accountLabel}` : tile.displayName
+                      }
+                      onPress={() => {
+                        setSelectedKey(tile.key);
+                        if (searching) setQuery("");
+                      }}
+                      focusRadius={14}
+                      style={({ pressed }) => [
+                        local.logoTile,
+                        {
+                          backgroundColor: on ? palette.surface : pressed ? palette.overlay : palette.well,
+                          borderColor: on ? palette.accent : isCurrent ? palette.borderStrong : "transparent",
+                          borderWidth: on ? 1.5 : 1,
+                        },
+                      ]}
+                    >
+                      <ProviderMark provider={tile.provider} size={20} color={palette.text} />
+                      {tile.tag ? (
+                        <View
+                          style={[
+                            local.cornerTag,
+                            {
+                              backgroundColor: on ? palette.primary : palette.surface,
+                              borderColor: on ? palette.surface : palette.border,
+                            },
+                          ]}
+                        >
+                          <Text style={[local.cornerTagText, { color: on ? palette.primaryInk : palette.text }]}>
+                            {tile.tag}
+                          </Text>
+                        </View>
+                      ) : null}
+                    </Tappable>
+                  );
+                })}
+              </ScrollView>
 
-      <ScrollView style={{ maxHeight: height * 0.34 }} contentContainerStyle={local.list}>
-        {rows.map((row) => {
-          const on = picked(row.id);
-          return (
-            <Tappable
-              key={row.id ?? "default"}
-              accessibilityRole="radio"
-              accessibilityState={{ checked: on, disabled: !onModel }}
-              accessibilityLabel={`${row.label}${row.isDefault ? ", default" : ""}`}
-              disabled={!onModel}
-              onPress={() => agent && onModel?.({ provider: agent.provider, model: row.id })}
-              focusRadius={radius.md}
-              style={({ pressed }) => [
-                local.model,
-                { backgroundColor: on ? palette.surface : pressed ? palette.overlay : "transparent" },
-                on ? { borderColor: palette.border } : null,
-              ]}
-            >
-              <ModelMark id={row.id} label={row.label} size={22} color={on ? palette.text : palette.muted} />
-              <Text style={[local.modelName, { color: palette.text }]} numberOfLines={1}>
-                {row.label}
-              </Text>
-              {row.isDefault && row.id !== undefined ? (
-                <View style={[local.tag, { backgroundColor: palette.well }]}>
-                  <Text style={[local.tagText, { color: palette.muted }]}>Default</Text>
+              {active && !searching ? (
+                <View style={local.activeLine}>
+                  <Text style={[local.activeName, { color: palette.muted }]} numberOfLines={1}>
+                    {active.accountLabel ? `${active.displayName} · ${active.accountLabel}` : active.displayName}
+                  </Text>
+                  {active.plan ? <Text style={[local.activePlan, { color: palette.dim }]}>{active.plan}</Text> : null}
                 </View>
               ) : null}
-              <View style={local.check}>
-                {on ? <Icon name="check" size={18} color={palette.accent} strokeWidth={2.5} /> : null}
-              </View>
-            </Tappable>
-          );
-        })}
-      </ScrollView>
-      {modelNote ? <Text style={[local.note, { color: palette.muted }]}>{modelNote}</Text> : null}
+            </View>
+          ) : null}
 
-      {levels.length > 0 ? (
-        <View style={local.section}>
-          <View style={local.sectionHead}>
-            <ReasoningMeter
-              filled={meterLevel(effort, levels)}
-              color={palette.text}
-              dim={palette.borderStrong}
-              size={16}
-            />
-            <Text style={[local.sectionTitle, { color: palette.text }]}>Reasoning</Text>
-            <Text style={[local.sectionHint, { color: palette.muted }]} numberOfLines={1}>
-              {hint ?? (defaultLevel ? `Model default, ${reasoningLabel(defaultLevel)}` : "Model default")}
-            </Text>
-          </View>
-          <View style={local.pills} accessibilityRole="radiogroup" accessibilityLabel="Reasoning">
-            {[undefined, ...levels].map((level) => {
-              const on = effort === level;
-              const label = level ? reasoningLabel(level) : "Default";
+          {showSearch ? (
+            <View style={local.searchWrap}>
+              <View
+                style={[
+                  local.searchBar,
+                  {
+                    backgroundColor: palette.well,
+                    borderColor: searchFocused ? palette.accent : "transparent",
+                  },
+                ]}
+              >
+                <Icon name="search" size={14} color={palette.dim} />
+                <TextInput
+                  accessibilityLabel="Search models"
+                  value={query}
+                  onChangeText={setQuery}
+                  onFocus={() => setSearchFocused(true)}
+                  onBlur={() => setSearchFocused(false)}
+                  placeholder={activeModelCount > 8 ? `Search ${activeModelCount} models…` : "Search models…"}
+                  placeholderTextColor={palette.dim}
+                  selectionColor={palette.accent}
+                  cursorColor={palette.accent}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  returnKeyType="search"
+                  style={[local.searchInput, { color: palette.text }]}
+                />
+                {searching ? (
+                  <Tappable
+                    accessibilityRole="button"
+                    accessibilityLabel="Clear search"
+                    onPress={() => setQuery("")}
+                    hitSlop={8}
+                    focusRadius={radius.round}
+                    style={({ pressed }) => [local.clearBtn, pressed ? { backgroundColor: palette.overlay } : null]}
+                  >
+                    <Icon name="x" size={13} color={palette.muted} />
+                  </Tappable>
+                ) : null}
+              </View>
+            </View>
+          ) : null}
+
+          {viewingOtherAgent && agentSwitchBlocked ? (
+            <Text style={[local.blockedNote, { color: palette.tones.amber.ink }]}>{agentSwitchBlocked}</Text>
+          ) : null}
+
+          <FlatList
+            data={rows}
+            keyExtractor={(row) => `${row.provider}:${row.id ?? "default"}`}
+            style={{ maxHeight: height * 0.44 }}
+            contentContainerStyle={local.list}
+            keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator={false}
+            initialNumToRender={14}
+            maxToRenderPerBatch={16}
+            windowSize={7}
+            ListEmptyComponent={
+              <View style={local.noMatch}>
+                <Text
+                  style={[local.noMatchText, { color: palette.muted }]}
+                >{`No models match "${query.trim()}".`}</Text>
+                <Button label="Clear search" variant="secondary" onPress={() => setQuery("")} />
+              </View>
+            }
+            renderItem={({ item: row }) => {
+              const rowAccount =
+                !searching && active && row.provider === active.provider ? active.accountId : undefined;
+              const on = picked(row.provider, rowAccount, row.id);
+              const blocked = Boolean(agentSwitchBlocked) && isDifferentAgent(row.provider, rowAccount);
+              const disabled = !onModel || blocked;
               return (
                 <Tappable
-                  key={level ?? "default"}
                   accessibilityRole="radio"
-                  accessibilityState={{ checked: on }}
-                  accessibilityLabel={label}
-                  onPress={() => onEffort(level ?? null)}
-                  focusRadius={radius.round}
-                  style={[local.pill, { backgroundColor: on ? palette.primary : palette.well }]}
+                  accessibilityState={{ checked: on, disabled }}
+                  accessibilityLabel={`${row.label}${row.isDefault ? ", default" : ""}${searching && providers.length > 1 ? `, ${row.providerName}` : ""}`}
+                  disabled={disabled}
+                  onPress={() => {
+                    onModel?.({
+                      provider: row.provider,
+                      model: row.id,
+                      ...(rowAccount ? { accountId: rowAccount } : {}),
+                    });
+                  }}
+                  focusRadius={12}
+                  style={({ pressed }) => [
+                    local.model,
+                    {
+                      backgroundColor: on ? palette.well : pressed ? palette.raised : "transparent",
+                      opacity: disabled ? 0.45 : 1,
+                    },
+                  ]}
                 >
-                  <Text style={[local.pillText, { color: on ? palette.primaryInk : palette.text }]}>{label}</Text>
+                  <ModelMark id={row.id} label={row.label} size={18} color={on ? palette.text : palette.muted} />
+                  <View style={local.modelText}>
+                    <View style={local.modelNameRow}>
+                      <Text
+                        style={[local.modelName, { color: palette.text, fontWeight: on ? "600" : "400" }]}
+                        numberOfLines={1}
+                      >
+                        {row.label}
+                      </Text>
+                      {row.isDefault && row.id !== undefined ? (
+                        <Text style={[local.tagText, { color: palette.dim }]}>Default</Text>
+                      ) : null}
+                    </View>
+                    {searching && providers.length > 1 ? (
+                      <Text style={[local.providerSub, { color: palette.dim }]} numberOfLines={1}>
+                        {row.providerName}
+                      </Text>
+                    ) : null}
+                  </View>
+                  <View style={local.check}>
+                    {on ? <Icon name="check" size={16} color={palette.accent} strokeWidth={2.5} /> : null}
+                  </View>
                 </Tappable>
               );
-            })}
-          </View>
-        </View>
-      ) : null}
-
-      <View style={local.section}>
-        <View style={local.sectionHead}>
-          {chosen ? <Icon name={chosen.icon} size={16} color={permissionColor(chosen.mode, palette)} /> : null}
-          <Text style={[local.sectionTitle, { color: palette.text }]}>Permissions</Text>
-        </View>
-        <View style={onPermission ? null : local.locked}>
-          <Segmented<PermissionMode>
-            label="Permissions"
-            value={permission}
-            onChange={(mode) => onPermission?.(mode)}
-            options={PERMISSIONS.map((option) => ({
-              value: option.mode,
-              label: option.label,
-              disabled: !onPermission,
-            }))}
+            }}
           />
-        </View>
-        <Text style={[local.note, local.flush, { color: palette.muted }]}>
-          {onPermission ? chosen?.description : (permissionNote ?? chosen?.description)}
-        </Text>
-      </View>
 
-      <View style={local.done}>
-        <Button label="Done" variant="primary" onPress={onClose} />
-      </View>
+          {modelNote ? <Text style={[local.note, { color: palette.dim }]}>{modelNote}</Text> : null}
+
+          <View style={[local.footerBar, { borderTopColor: palette.separator }]}>
+            {levels.length > 0 ? (
+              <Tappable
+                accessibilityRole="button"
+                accessibilityLabel={`Reasoning: ${effortLabel}`}
+                onPress={() => setSubView("reasoning")}
+                focusRadius={radius.round}
+                style={({ pressed }) => [
+                  local.footerChip,
+                  { backgroundColor: pressed ? palette.overlay : palette.well },
+                ]}
+              >
+                <ReasoningMeter
+                  filled={meterLevel(effort, levels)}
+                  color={palette.text}
+                  dim={palette.borderStrong}
+                  size={14}
+                />
+                <Text style={[local.footerChipText, { color: palette.text }]} numberOfLines={1}>
+                  {effortLabel}
+                </Text>
+                <Icon name="chevronRight" size={13} color={palette.dim} />
+              </Tappable>
+            ) : null}
+            <Tappable
+              accessibilityRole="button"
+              accessibilityLabel={`Permissions: ${chosen?.label ?? permission}`}
+              onPress={() => setSubView("permissions")}
+              focusRadius={radius.round}
+              style={({ pressed }) => [local.footerChip, { backgroundColor: pressed ? palette.overlay : palette.well }]}
+            >
+              {chosen ? <Icon name={chosen.icon} size={14} color={permissionColor(chosen.mode, palette)} /> : null}
+              <Text style={[local.footerChipText, { color: palette.text }]} numberOfLines={1}>
+                {chosen?.label ?? permission}
+              </Text>
+              <Icon name="chevronRight" size={13} color={palette.dim} />
+            </Tappable>
+          </View>
+        </>
+      )}
     </Sheet>
   );
 }
 
 const local = StyleSheet.create({
-  tabs: { gap: space.sm, paddingHorizontal: space.md, paddingBottom: space.sm },
-  tab: {
-    flexDirection: "row",
+  doneBtn: {
+    minHeight: 32,
+    paddingHorizontal: 14,
+    borderRadius: radius.round,
     alignItems: "center",
-    gap: space.xs + 2,
-    minHeight: 36,
-    paddingHorizontal: space.md,
+    justifyContent: "center",
+  },
+  backPill: {
+    minHeight: 32,
+    paddingHorizontal: 14,
     borderRadius: radius.round,
     borderWidth: StyleSheet.hairlineWidth,
+    alignItems: "center",
+    justifyContent: "center",
   },
-  tabText: { ...type.footnote, fontWeight: "600" },
-  list: { paddingHorizontal: space.sm, gap: 2 },
+  doneText: { ...type.meta, fontWeight: "600" },
+  stripWrap: { paddingBottom: space.xs + 2, gap: 6 },
+  strip: { paddingHorizontal: space.md, paddingTop: 2, paddingBottom: 4, gap: 10 },
+  logoTile: {
+    position: "relative",
+    width: 44,
+    height: 44,
+    borderRadius: 14,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  cornerTag: {
+    position: "absolute",
+    right: -4,
+    bottom: -4,
+    minWidth: 20,
+    height: 15,
+    paddingHorizontal: 3.5,
+    borderRadius: 7.5,
+    borderWidth: 1.5,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  cornerTagText: {
+    fontSize: 8.5,
+    lineHeight: 10,
+    fontWeight: "800",
+    letterSpacing: 0.2,
+  },
+  activeLine: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: space.md + 2,
+  },
+  activeName: { ...type.caption, fontWeight: "600", flexShrink: 1 },
+  activePlan: { ...type.caption },
+  searchWrap: { paddingHorizontal: space.md, paddingBottom: space.sm },
+  searchBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.sm,
+    minHeight: 38,
+    paddingHorizontal: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  searchInput: { flex: 1, ...type.footnote, paddingVertical: 6 },
+  clearBtn: { width: 22, height: 22, borderRadius: 11, alignItems: "center", justifyContent: "center" },
+  blockedNote: { ...type.caption, fontWeight: "500", paddingHorizontal: space.lg, paddingBottom: space.xs },
+  list: { paddingHorizontal: space.md, paddingBottom: space.sm, gap: 2 },
+  noMatch: { alignItems: "center", paddingVertical: space.lg, gap: space.xs },
+  noMatchText: { ...type.footnote },
   model: {
     flexDirection: "row",
     alignItems: "center",
     gap: space.md,
-    minHeight: TAP + 4,
+    minHeight: TAP,
     paddingHorizontal: space.md,
-    borderRadius: radius.md,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: "transparent",
+    paddingVertical: 6,
+    borderRadius: 12,
   },
-  modelName: { ...type.body, fontWeight: "500", flexShrink: 1 },
-  tag: { paddingHorizontal: 7, paddingVertical: 1, borderRadius: radius.round },
-  tagText: { ...type.caption },
-  check: { width: 20, marginLeft: "auto", alignItems: "flex-end" },
-  note: { ...type.meta, paddingHorizontal: space.lg, paddingTop: space.xs },
-  flush: { paddingHorizontal: space.xs },
-  section: { gap: space.sm, paddingHorizontal: space.md, paddingTop: space.lg },
-  sectionHead: { flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.xs },
-  sectionTitle: { ...type.footnote, fontWeight: "600" },
-  sectionHint: { ...type.meta, flex: 1, textAlign: "right" },
-  pills: { flexDirection: "row", flexWrap: "wrap", gap: space.sm },
-  pill: { minHeight: 36, paddingHorizontal: space.md + 2, borderRadius: radius.round, justifyContent: "center" },
-  pillText: { ...type.footnote, fontWeight: "600" },
-  locked: { opacity: 0.6 },
-  done: { paddingHorizontal: space.md, paddingTop: space.lg },
+  modelText: { flex: 1, minWidth: 0, gap: 1 },
+  modelNameRow: { flexDirection: "row", alignItems: "center", gap: space.sm },
+  modelName: { ...type.body, flexShrink: 1 },
+  providerSub: { ...type.caption },
+  tagText: { ...type.caption, fontWeight: "500" },
+  check: { width: 18, marginLeft: "auto", alignItems: "flex-end" },
+  note: { ...type.caption, paddingHorizontal: space.lg, paddingTop: space.xs },
+  footerBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.sm,
+    paddingHorizontal: space.md,
+    paddingTop: space.sm + 2,
+    paddingBottom: space.xs,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  footerChip: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    minHeight: 36,
+    paddingHorizontal: 12,
+    borderRadius: radius.round,
+  },
+  footerChipText: { ...type.meta, fontWeight: "600", flexShrink: 1 },
+  subBody: { paddingHorizontal: space.md, paddingBottom: space.md, gap: 6 },
+  optionRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.md,
+    minHeight: TAP + 8,
+    paddingHorizontal: space.md,
+    paddingVertical: 10,
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  optionText: { flex: 1, minWidth: 0, gap: 2 },
+  optionTitle: { ...type.body },
+  optionSub: { ...type.caption },
 });
 
 /**
- * Model, reasoning and permissions in one chip: the maker's mark and the model, then the reasoning meter and the
- * permission's icon. It opens the ModelPicker, where all three are set together.
+ * Model, reasoning and permissions in one clean rounded pill chip. Opens the Agent & Model picker.
  */
 export function ModelChip({
   model,
@@ -280,30 +670,33 @@ export function ModelChip({
       ]
         .filter(Boolean)
         .join(", ")}
-      accessibilityHint="Picks the model, reasoning and permissions"
+      accessibilityHint="Picks the provider, account, model, reasoning and permissions"
       accessibilityState={{ disabled }}
       disabled={disabled}
       onPress={onPress}
-      focusRadius={radius.sm}
+      focusRadius={radius.round}
       style={({ pressed }) => [
         chipStyles.chip,
-        { backgroundColor: pressed ? palette.overlay : "transparent", opacity: disabled ? 0.45 : 1 },
+        {
+          backgroundColor: pressed ? palette.overlay : palette.well,
+          opacity: disabled ? 0.45 : 1,
+        },
       ]}
     >
-      <ModelMark id={model} label={label} size={16} color={palette.text} />
+      <ModelMark id={model} label={label} size={15} color={palette.text} />
       <Text style={[chipStyles.label, { color: palette.text }]} numberOfLines={1}>
         {label}
       </Text>
       {levels.length > 0 ? (
         <ReasoningMeter
           filled={meterLevel(effort, levels)}
-          color={palette.muted}
+          color={effort ? palette.text : palette.muted}
           dim={palette.borderStrong}
           size={13}
         />
       ) : null}
-      {chosen ? <Icon name={chosen.icon} size={14} color={permissionColor(chosen.mode, palette)} /> : null}
-      <Icon name="chevronDown" size={14} color={palette.dim} />
+      {chosen ? <Icon name={chosen.icon} size={13} color={permissionColor(chosen.mode, palette)} /> : null}
+      <Icon name="chevronDown" size={12} color={palette.dim} />
     </Tappable>
   );
 }
@@ -313,11 +706,10 @@ const chipStyles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 6,
-    minHeight: TAP,
-    maxWidth: 240,
-    flexShrink: 1,
-    paddingHorizontal: space.sm,
-    borderRadius: radius.sm,
+    minHeight: 34,
+    maxWidth: "100%",
+    paddingHorizontal: space.sm + 2,
+    borderRadius: radius.round,
   },
-  label: { ...type.meta, fontWeight: "500", flexShrink: 1 },
+  label: { ...type.meta, fontWeight: "600", flexShrink: 1 },
 });

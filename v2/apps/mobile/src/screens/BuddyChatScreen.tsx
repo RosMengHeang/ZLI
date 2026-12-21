@@ -23,9 +23,8 @@ import { ConnectionBanner } from "./ConnectionBanner.js";
 const PHOTOS_ONLY = "Look at these photos.";
 
 /**
- * Your one-to-one chat with a buddy, laid out as the desktop's buddy chat: your messages as soft pills on the right
- * with their files under them, the buddy's replies as plain text, the time between gaps, and a round message box
- * with a paperclip for photos.
+ * Your one-to-one chat with a buddy: floating circular top bar with a centered buddy capsule,
+ * your messages as soft pills on the right, the buddy's replies as Markdown, and a floating rounded composer.
  */
 export function BuddyChatScreen({ buddyId }: { buddyId: string }) {
   const navigation = useNavigation();
@@ -38,6 +37,8 @@ export function BuddyChatScreen({ buddyId }: { buddyId: string }) {
   const [sending, setSending] = useState(false);
   const [focused, setFocused] = useState(false);
   const [error, setError] = useState<string>();
+  const [topHeight, setTopHeight] = useState(0);
+  const [dockHeight, setDockHeight] = useState(0);
   const drafts = usePhotoDrafts(setError);
   const clipboardImage = useClipboardImage(focused);
   const row = buddyRows(snapshot.projection).find((candidate) => candidate.buddy.buddyId === buddyId);
@@ -92,41 +93,42 @@ export function BuddyChatScreen({ buddyId }: { buddyId: string }) {
     }
   };
 
+  const waitingTasks = (snapshot.projection?.tasks ?? []).filter(
+    (task) => task.buddyId === buddy.buddyId && task.status === "needs_you",
+  );
+  const waitingTask = waitingTasks[0];
+  const waitingQuestion = waitingTask?.questions.find((entry) => !entry.answer);
+  const answerQuestion = async (answer: string) => {
+    if (!waitingTask || !waitingQuestion) return;
+    const outcome = await sendCommand(
+      link,
+      {
+        type: "task.question.answer",
+        taskId: waitingTask.taskId,
+        questionId: waitingQuestion.questionId,
+        answer,
+      },
+      "The answer did not reach the desktop.",
+    );
+    if (!outcome.ok) setError(outcome.error);
+  };
+
+  const topPad = Math.max(topHeight, insets.top + 56) + space.sm;
+  const bottomPad = Math.max(dockHeight, insets.bottom + 76) + space.sm;
+  const activeDot =
+    row.status.tone === "amber" || row.status.tone === "blue" ? palette.tones[row.status.tone].ink : undefined;
+  const openProfile = () => navigation.push({ name: "buddyProfile", buddyId: buddy.buddyId });
+
   return (
     <KeyboardAvoidingView behavior="padding" style={[local.screen, { backgroundColor: palette.canvas }]}>
-      <View style={[local.top, { paddingTop: insets.top + space.xs }]}>
-        <IconButton icon="arrowLeft" label="Back" variant="plain" onPress={navigation.back} />
-        <Tappable
-          accessibilityRole="button"
-          accessibilityLabel={`${buddy.name}, ${row.status.label}`}
-          accessibilityHint="Shows its details"
-          onPress={() => navigation.push({ name: "buddyProfile", buddyId: buddy.buddyId })}
-          focusRadius={radius.md}
-          style={({ pressed }) => [local.tag, pressed ? { opacity: 0.7 } : null]}
-        >
-          <BuddyFace buddy={buddy} size={52} mood={moodFor(row.status.tone)} />
-          <View style={[local.chip, { backgroundColor: palette.surface, borderColor: palette.border }]}>
-            <Text style={[local.tagName, { color: palette.text }]} numberOfLines={1}>
-              {buddy.name}
-            </Text>
-            {row.status.tone === "amber" || row.status.tone === "blue" ? (
-              <View style={[local.tagDot, { backgroundColor: palette.tones[row.status.tone].ink }]} />
-            ) : null}
-            <Icon name="chevronRight" size={12} color={palette.dim} />
-          </View>
-        </Tappable>
-        <IconButton
-          icon="info"
-          label={`About ${buddy.name}`}
-          variant="plain"
-          onPress={() => navigation.push({ name: "buddyProfile", buddyId: buddy.buddyId })}
-        />
-      </View>
-      <ConnectionBanner />
       {messages.length === 0 ? (
-        <ScrollView contentContainerStyle={local.empty} keyboardShouldPersistTaps="handled">
-          <BuddyFace buddy={buddy} size={72} mood={moodFor(row.status.tone)} />
+        <ScrollView
+          contentContainerStyle={[local.empty, { paddingTop: topPad, paddingBottom: bottomPad }]}
+          keyboardShouldPersistTaps="handled"
+        >
+          <BuddyFace buddy={buddy} size={76} mood={moodFor(row.status.tone)} />
           <Text style={[local.emptyName, { color: palette.text }]}>{buddy.name}</Text>
+          {buddy.title ? <Text style={[local.emptyRole, { color: palette.dim }]}>{buddy.title}</Text> : null}
           <Text style={[local.emptyText, { color: palette.muted }]}>
             {buddy.role === "primary"
               ? "Ask me anything, or give me a goal. I'll plan it and hand the parts to the team."
@@ -139,7 +141,7 @@ export function BuddyChatScreen({ buddyId }: { buddyId: string }) {
           data={newestFirst}
           keyExtractor={(message) => message.messageId}
           renderItem={({ item, index }) => <Entry message={item} older={newestFirst[index + 1]} buddy={buddy} />}
-          contentContainerStyle={local.transcript}
+          contentContainerStyle={[local.transcript, { paddingTop: bottomPad, paddingBottom: topPad }]}
           keyboardShouldPersistTaps="handled"
           ListHeaderComponent={
             buddyIsAnswering(messages) ? (
@@ -151,76 +153,127 @@ export function BuddyChatScreen({ buddyId }: { buddyId: string }) {
           }
         />
       )}
-      {(() => {
-        const waitingTasks = (snapshot.projection?.tasks ?? []).filter(
-          (task) => task.buddyId === buddy.buddyId && task.status === "needs_you",
-        );
-        const task = waitingTasks[0];
-        if (!task) return null;
-        const question = task.questions.find((entry) => !entry.answer);
-        const answerQuestion = async (answer: string) => {
-          if (!question) return;
-          const outcome = await sendCommand(
-            link,
-            { type: "task.question.answer", taskId: task.taskId, questionId: question.questionId, answer },
-            "The answer did not reach the desktop.",
-          );
-          if (!outcome.ok) setError(outcome.error);
-        };
-        return (
-          <View style={[local.dock, { paddingBottom: 0 }]}>
-            <View
-              style={[
-                local.composer,
+
+      {/* Floating top bar matching AgentScreen / SubAgentTaskScreen */}
+      <View
+        pointerEvents="box-none"
+        style={[local.topBar, { paddingTop: insets.top + space.xs }]}
+        onLayout={(event) => {
+          const next = Math.round(event.nativeEvent.layout.height);
+          if (next > 0 && next !== topHeight) setTopHeight(next);
+        }}
+      >
+        <View pointerEvents="box-none" style={local.topRow}>
+          <Tappable
+            accessibilityRole="button"
+            accessibilityLabel="Back"
+            onPress={navigation.back}
+            focusRadius={radius.round}
+            style={({ pressed }) => [
+              local.circleBtn,
+              {
+                backgroundColor: pressed ? palette.raised : palette.surface,
+                borderColor: palette.border,
+              },
+            ]}
+          >
+            <Icon name="arrowLeft" size={20} color={palette.text} />
+          </Tappable>
+
+          <View pointerEvents="box-none" style={local.centerWrap}>
+            <Tappable
+              accessibilityRole="button"
+              accessibilityLabel={[buddy.name, row.status.tone !== "green" ? row.status.label : undefined]
+                .filter(Boolean)
+                .join(", ")}
+              accessibilityHint="Shows buddy details"
+              onPress={openProfile}
+              focusRadius={radius.round}
+              style={({ pressed }) => [
+                local.centerPill,
                 {
-                  backgroundColor: palette.tones.amber.soft,
+                  backgroundColor: pressed ? palette.raised : palette.surface,
                   borderColor: palette.border,
-                  padding: space.md,
-                  gap: space.sm,
                 },
               ]}
             >
-              <Text style={[type.meta, { color: palette.tones.amber.ink, fontWeight: "600" }]}>
-                Needs you · {task.goal.slice(0, 60)}
+              <BuddyFace buddy={buddy} size={26} mood={moodFor(row.status.tone)} />
+              <Text style={[local.pillName, { color: palette.text }]} numberOfLines={1}>
+                {buddy.name}
               </Text>
-              <Text style={[type.body, { color: palette.text }]}>
-                {question ? question.text : (task.needs?.text ?? "Waiting for your input.")}
-              </Text>
-              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>
-                {question?.options?.map((option) => (
-                  <Button
-                    key={option}
-                    label={option}
-                    variant="secondary"
-                    disabled={!online}
-                    onPress={() => void answerQuestion(option)}
-                  />
-                ))}
-                {question && draft.trim() ? (
-                  <Button
-                    label="Send typed reply as answer"
-                    variant="primary"
-                    disabled={!online}
-                    onPress={() => {
-                      const reply = draft.trim();
-                      setDraft("");
-                      void answerQuestion(reply);
-                    }}
-                  />
-                ) : null}
-                {task.threadId ? (
-                  <Button
-                    label="Open job chat"
-                    variant="secondary"
-                    onPress={() => navigation.push({ name: "agent", threadId: task.threadId as string })}
-                  />
-                ) : null}
-              </View>
+              {activeDot ? <View style={[local.pillDot, { backgroundColor: activeDot }]} /> : null}
+              <Icon name="chevronRight" size={13} color={palette.dim} />
+            </Tappable>
+          </View>
+
+          <Tappable
+            accessibilityRole="button"
+            accessibilityLabel={`About ${buddy.name}`}
+            onPress={openProfile}
+            focusRadius={radius.round}
+            style={({ pressed }) => [
+              local.circleBtn,
+              {
+                backgroundColor: pressed ? palette.raised : palette.surface,
+                borderColor: palette.border,
+              },
+            ]}
+          >
+            <Icon name="info" size={20} color={palette.text} />
+          </Tappable>
+        </View>
+        <ConnectionBanner />
+      </View>
+
+      {/* Floating bottom dock */}
+      <View
+        pointerEvents="box-none"
+        style={[local.dock, { paddingBottom: Math.max(insets.bottom, space.sm) + space.xs }]}
+        onLayout={(event) => {
+          const next = Math.round(event.nativeEvent.layout.height);
+          if (next > 0 && next !== dockHeight) setDockHeight(next);
+        }}
+      >
+        {waitingTask ? (
+          <View style={[local.waitingCard, { backgroundColor: palette.tones.amber.soft, borderColor: palette.border }]}>
+            <Text style={[type.meta, { color: palette.tones.amber.ink, fontWeight: "600" }]}>
+              Needs you · {waitingTask.goal.slice(0, 60)}
+            </Text>
+            <Text style={[type.body, { color: palette.text }]}>
+              {waitingQuestion ? waitingQuestion.text : (waitingTask.needs?.text ?? "Waiting for your input.")}
+            </Text>
+            <View style={local.waitingActions}>
+              {waitingQuestion?.options?.map((option) => (
+                <Button
+                  key={option}
+                  label={option}
+                  variant="secondary"
+                  disabled={!online}
+                  onPress={() => void answerQuestion(option)}
+                />
+              ))}
+              {waitingQuestion && draft.trim() ? (
+                <Button
+                  label="Send typed reply as answer"
+                  variant="primary"
+                  disabled={!online}
+                  onPress={() => {
+                    const reply = draft.trim();
+                    setDraft("");
+                    void answerQuestion(reply);
+                  }}
+                />
+              ) : null}
+              {waitingTask.threadId ? (
+                <Button
+                  label="Open job chat"
+                  variant="secondary"
+                  onPress={() => navigation.push({ name: "agent", threadId: waitingTask.threadId as string })}
+                />
+              ) : null}
             </View>
           </View>
-        );
-      })()}
-      <View style={[local.dock, { paddingBottom: insets.bottom + space.sm }]}>
+        ) : null}
         {error ? <Notice tone="error" message={error} /> : null}
         {clipboardImage && drafts.room > 0 ? (
           <PasteImageButton onPress={drafts.paste} disabled={!online || drafts.attaching} />
@@ -228,7 +281,7 @@ export function BuddyChatScreen({ buddyId }: { buddyId: string }) {
         <View
           style={[
             local.composer,
-            { backgroundColor: palette.raised, borderColor: focused ? palette.borderStrong : palette.border },
+            { backgroundColor: palette.surface, borderColor: focused ? palette.borderStrong : palette.border },
           ]}
         >
           <PhotoStrip photos={drafts.photos} attaching={drafts.attaching} onRemove={drafts.remove} />
@@ -353,23 +406,54 @@ function BuddySay({ message }: { message: BuddyMessage; buddy: BuddyProjection }
 }
 
 const local = StyleSheet.create({
-  top: { flexDirection: "row", alignItems: "flex-start", paddingHorizontal: space.xs, paddingBottom: space.xs },
-  tag: { flex: 1, alignItems: "center", gap: space.xs },
-  chip: {
+  screen: { flex: 1 },
+  topBar: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    zIndex: 10,
+  },
+  topRow: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 5,
-    maxWidth: "90%",
-    paddingLeft: space.md,
-    paddingRight: space.sm,
-    paddingVertical: 4,
+    gap: space.sm,
+    paddingHorizontal: space.md,
+    paddingBottom: space.xs,
+  },
+  circleBtn: {
+    width: 44,
+    height: 44,
     borderRadius: radius.round,
     borderWidth: StyleSheet.hairlineWidth,
+    alignItems: "center",
+    justifyContent: "center",
+    shadowColor: "#000",
+    shadowOpacity: 0.08,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 2,
   },
-  tagName: { ...type.footnote, fontWeight: "700", flexShrink: 1 },
-  tagDot: { width: 7, height: 7, borderRadius: 4 },
-  screen: { flex: 1 },
-  transcript: { paddingHorizontal: space.lg + 2, paddingVertical: space.md, gap: space.md, flexGrow: 1 },
+  centerWrap: { flex: 1, minWidth: 0, alignItems: "center" },
+  centerPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    minHeight: 44,
+    maxWidth: "100%",
+    paddingLeft: 10,
+    paddingRight: 12,
+    borderRadius: radius.round,
+    borderWidth: StyleSheet.hairlineWidth,
+    shadowColor: "#000",
+    shadowOpacity: 0.08,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 2,
+  },
+  pillName: { ...type.body, fontWeight: "600", flexShrink: 1 },
+  pillDot: { width: 7, height: 7, borderRadius: 4 },
+  transcript: { paddingHorizontal: space.lg + 2, gap: space.md, flexGrow: 1 },
   entry: { gap: space.sm },
   turn: { marginTop: space.sm },
   stamp: { ...type.caption, textAlign: "center", fontVariant: ["tabular-nums"], marginVertical: space.xs },
@@ -392,11 +476,44 @@ const local = StyleSheet.create({
   quiet: { ...type.footnote, paddingHorizontal: 2 },
   typing: { flexDirection: "row", alignItems: "center", gap: space.sm },
   typingText: { ...type.footnote },
-  empty: { flexGrow: 1, alignItems: "center", justifyContent: "center", gap: space.sm, padding: space.xl },
-  emptyName: { ...type.headline, fontWeight: "600", marginTop: space.xs },
-  emptyText: { ...type.footnote, textAlign: "center", maxWidth: 300 },
-  dock: { paddingHorizontal: space.md, paddingTop: space.xs, gap: space.sm },
-  composer: { borderWidth: 1, borderRadius: 24, padding: space.xs, gap: 2 },
+  empty: {
+    flexGrow: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: space.xs + 2,
+    paddingHorizontal: space.xl,
+  },
+  emptyName: { ...type.headline, fontWeight: "700", marginTop: space.xs },
+  emptyRole: { ...type.caption },
+  emptyText: { ...type.footnote, textAlign: "center", maxWidth: 300, marginTop: 2 },
+  dock: {
+    position: "absolute",
+    left: 0,
+    right: 0,
+    bottom: 0,
+    zIndex: 10,
+    paddingHorizontal: space.md,
+    paddingTop: space.xs,
+    gap: space.sm,
+  },
+  waitingCard: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 18,
+    padding: space.md,
+    gap: space.sm,
+  },
+  waitingActions: { flexDirection: "row", flexWrap: "wrap", gap: space.xs },
+  composer: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 22,
+    padding: space.xs,
+    gap: 2,
+    shadowColor: "#000",
+    shadowOpacity: 0.1,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 4,
+  },
   row: { flexDirection: "row", alignItems: "flex-end", gap: 2 },
   input: { flex: 1, minHeight: TAP, maxHeight: 160, paddingVertical: space.sm + 2, paddingHorizontal: space.xs },
 });

@@ -18,6 +18,7 @@ import {
   agentEnv,
   agentZliMcpServerSpecs,
   type BrowserToolConfig,
+  bindAgentCaller,
   type McpServerSource,
   zliMcpServerSpecs,
 } from "../browser-tool/browserTool.js";
@@ -61,6 +62,8 @@ export type AcpProviderConfig = {
   compaction?: AcpCompaction;
   /** The agent's own session mode for each permission mode, for agents whose default mode edits without asking. */
   sessionModes?: AcpSessionModes;
+  /** Extra environment variables configured for a registry or custom ACP agent. */
+  extraEnv?: Readonly<Record<string, string>>;
 };
 
 /**
@@ -84,7 +87,7 @@ type ClientStart = Pick<
   | "resumeSessionId"
   | "forkSessionId"
   | "trustedProjectPath"
->;
+> & { callerThreadId?: string };
 
 const MAX_TITLE = 500;
 
@@ -122,7 +125,7 @@ export class AcpProviderAdapter implements ProviderAdapter {
     };
     this.createClient =
       options.createClient ??
-      (async ({ worktreeId, account, trustedProjectPath, ...input }) => {
+      (async ({ worktreeId, callerThreadId, account, trustedProjectPath, ...input }) => {
         const browserTool = config.browserTool;
         const trust = trustedProjectPath
           ? await agentFolderTrust(config.provider, {
@@ -131,8 +134,16 @@ export class AcpProviderAdapter implements ProviderAdapter {
               env: { ...process.env, ...account?.env },
             })
           : undefined;
+        const browserEnv = browserTool ? agentEnv(browserTool, worktreeId) : undefined;
+        const extraPath = config.extraEnv?.PATH ?? config.extraEnv?.Path;
+        const mergedPath =
+          browserEnv?.PATH && extraPath
+            ? `${browserEnv.PATH}${process.platform === "win32" ? ";" : ":"}${extraPath}`
+            : undefined;
         const env = {
-          ...(browserTool ? agentEnv(browserTool, worktreeId) : {}),
+          ...config.extraEnv,
+          ...browserEnv,
+          ...(mergedPath ? { PATH: mergedPath } : {}),
           ...(await config.metroEnv?.(worktreeId)),
           ...trust?.env,
           ...account?.env,
@@ -159,7 +170,9 @@ export class AcpProviderAdapter implements ProviderAdapter {
             const builtIn = supportsHttp
               ? await agentZliMcpServerSpecs(browserTool, worktreeId, input.cwd)
               : zliMcpServerSpecs(browserTool, worktreeId);
-            return [...builtIn, ...added].map(acpMcpServer);
+            const proof =
+              worktreeId && callerThreadId ? browserTool.callerProof?.(worktreeId, callerThreadId) : undefined;
+            return [...bindAgentCaller(builtIn, proof), ...added].map(acpMcpServer);
           },
         });
       });
@@ -170,7 +183,7 @@ export class AcpProviderAdapter implements ProviderAdapter {
       cwd: input.cwd,
       ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
       ...(input.model ? { model: input.model } : {}),
-      ...(input.worktreeId ? { worktreeId: input.worktreeId } : {}),
+      ...(input.worktreeId ? { worktreeId: input.worktreeId, callerThreadId: input.threadId } : {}),
       ...(input.account ? { account: input.account } : {}),
       ...(input.forkSessionId
         ? { forkSessionId: input.forkSessionId }

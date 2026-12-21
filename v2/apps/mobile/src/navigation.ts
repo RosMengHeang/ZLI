@@ -3,6 +3,7 @@ import { createContext, useContext } from "react";
 export type Route =
   | { name: "home" }
   | { name: "agent"; threadId: string }
+  | { name: "subAgent"; threadId: string; activityId: string; worktreeId?: string }
   /** The side chat beside the chat `mainId`. */
   | { name: "side"; mainId: string }
   | { name: "start"; projectId?: string }

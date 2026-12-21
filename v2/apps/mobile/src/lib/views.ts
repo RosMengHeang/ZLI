@@ -1,4 +1,4 @@
-import { agentTitle } from "@zli-v2/client-runtime";
+import { agentTitle, threadMessages } from "@zli-v2/client-runtime";
 import type {
   PermissionMode,
   ProjectProjection,
@@ -13,6 +13,10 @@ import type {
 } from "@zli-v2/contracts";
 import { workProjects, worktreeFolderName, worktreeHasLiveThread } from "@zli-v2/contracts";
 import { worktreeRoot } from "@zli-v2/remote-protocol";
+import { describeRequest } from "./alerts.js";
+import { splitAttachedContext } from "./attachedContext.js";
+import { splitAttachedFiles } from "./attachedFiles.js";
+import { previewText } from "./markdown.js";
 
 export { agentTitle, providerName, threadMessages } from "@zli-v2/client-runtime";
 
@@ -55,6 +59,8 @@ export type AgentRow = {
   openRequests: number;
   /** Agents it started that are still running. They show inside its chat, not in the list. */
   helpers: number;
+  /** Every unique provider in this chat (active first, then same-session, brought-in teammates, and sub-agents). */
+  providers: string[];
 };
 
 export type WorktreeSection = {
@@ -64,6 +70,31 @@ export type WorktreeSection = {
 };
 
 export type ProjectSection = { project: ProjectProjection; worktrees: WorktreeSection[]; stoppedAgents: number };
+
+export type ActivityBucket = "waiting" | "working" | "done";
+
+export type ActivityCardRow = {
+  agent: AgentRow;
+  project: ProjectProjection;
+  worktree: WorktreeProjection;
+  bucket: ActivityBucket;
+  preview: string;
+  lastAt: string | undefined;
+  request: ThreadRequestProjection | undefined;
+};
+
+export type ActivityGroup = {
+  bucket: ActivityBucket;
+  title: string;
+  tone: Tone;
+  items: ActivityCardRow[];
+};
+
+export type ShellRow = {
+  shell: TerminalProjection;
+  project: ProjectProjection;
+  worktree: WorktreeProjection;
+};
 
 const statusOrder: Record<Tone, number> = { amber: 0, blue: 1, red: 2, green: 3, neutral: 4 };
 
@@ -75,7 +106,24 @@ export function agentRow(projection: RuntimeProjection, thread: ThreadProjection
     status: threadStatus(thread, openRequests),
     openRequests,
     helpers: 0,
+    providers: [thread.provider],
   };
+}
+
+/** Collect every unique provider associated with a chat (newest/active first, matching desktop's chatAgents). */
+export function chatProviders(projection: RuntimeProjection, thread: ThreadProjection): string[] {
+  const byId = new Map<string, ThreadProjection>(projection.threads.map((t) => [t.threadId, t]));
+  const providers: string[] = [thread.provider];
+  for (const other of projection.threads) {
+    if (other.threadId === thread.threadId) continue;
+    const sameSession = Boolean(thread.sessionId && other.sessionId === thread.sessionId);
+    const joined = other.joins === thread.threadId;
+    const hostedHelper = !other.forkOf && hostOf(byId, other) === thread.threadId;
+    if (sameSession || joined || hostedHelper) {
+      providers.push(other.provider);
+    }
+  }
+  return [...new Set(providers)];
 }
 
 /** The chat one level up. An agent the person brought into a chat keeps its own row, since it answers only there. */
@@ -97,12 +145,44 @@ function hostOf(live: ReadonlyMap<string, ThreadProjection>, thread: ThreadProje
   return host;
 }
 
+export type PullRequestState = "OPEN" | "CLOSED" | "MERGED";
+
+/** A chat that is actively running or waiting on the person is never treated as done. */
+export function isThreadBusy(thread: Pick<ThreadProjection, "status" | "usageLimit">, openRequests: number): boolean {
+  return (
+    openRequests > 0 ||
+    thread.status === "working" ||
+    thread.status === "starting" ||
+    thread.status === "waiting" ||
+    Boolean(thread.usageLimit)
+  );
+}
+
+/** Whether a chat is done (stopped, marked done by the person, or its branch PR merged/closed while not busy). */
+export function isAgentDone(
+  agent: Pick<AgentRow, "thread" | "openRequests">,
+  doneThreadIds: ReadonlySet<string>,
+  pullRequestState?: PullRequestState,
+): boolean {
+  if (isThreadBusy(agent.thread, agent.openRequests)) return false;
+  if (agent.thread.status === "stopped") return true;
+  if (doneThreadIds.has(agent.thread.threadId)) return true;
+  return pullRequestState === "MERGED" || pullRequestState === "CLOSED";
+}
+
+export type ProjectSectionsOptions = {
+  doneThreadIds?: readonly string[];
+  pullRequestStates?: Readonly<Record<string, PullRequestState | undefined>>;
+};
+
 /**
- * Projects with their live worktrees, agents, and shells. Stopped agents are counted, not listed:
- * a long-running desktop collects many and the phone screen is small. Sub-agents and side chats are
- * reached from the chat they belong to, as long as that chat is listed.
+ * Projects with their live worktrees, active (not done) agents, and shells. Stopped and done agents are
+ * hidden so folders stay focused on ongoing work. Sub-agents and side chats are reached from the chat
+ * they belong to, as long as that chat is listed.
  */
-export function projectSections(projection: RuntimeProjection): ProjectSection[] {
+export function projectSections(projection: RuntimeProjection, options: ProjectSectionsOptions = {}): ProjectSection[] {
+  const doneSet = new Set(options.doneThreadIds ?? []);
+  const prStates = options.pullRequestStates;
   const live = new Map<string, ThreadProjection>(
     projection.threads.filter((thread) => thread.status !== "stopped").map((thread) => [thread.threadId, thread]),
   );
@@ -122,9 +202,15 @@ export function projectSections(projection: RuntimeProjection): ProjectSection[]
         .map((worktree) => {
           const threads = projection.threads.filter((thread) => thread.worktreeId === worktree.worktreeId);
           stoppedAgents += threads.filter((thread) => thread.status === "stopped").length;
+          const prState = prStates?.[worktree.worktreeId];
           const agents = threads
             .filter((thread) => live.has(thread.threadId) && !hosted.has(thread.threadId))
-            .map((thread) => ({ ...agentRow(projection, thread), helpers: helpers.get(thread.threadId) ?? 0 }))
+            .map((thread) => ({
+              ...agentRow(projection, thread),
+              helpers: helpers.get(thread.threadId) ?? 0,
+              providers: chatProviders(projection, thread),
+            }))
+            .filter((agent) => !isAgentDone(agent, doneSet, prState))
             .sort((left, right) => statusOrder[left.status.tone] - statusOrder[right.status.tone]);
           const shells = projection.terminals.filter(
             (terminal) =>
@@ -138,6 +224,173 @@ export function projectSections(projection: RuntimeProjection): ProjectSection[]
       return { project, worktrees, stoppedAgents };
     })
     .sort((left, right) => left.project.name.localeCompare(right.project.name));
+}
+
+export type FolderMoveDirection = "top" | "up" | "down" | "bottom";
+
+/** Orders project folders: pinned first, then unpinned; within each group by saved order, then alphabetically. */
+export function orderProjectSections(
+  sections: readonly ProjectSection[],
+  pinnedIds: readonly string[],
+  orderIds: readonly string[],
+): ProjectSection[] {
+  const pinned = new Set(pinnedIds);
+  const rank = new Map<string, number>();
+  orderIds.forEach((id, index) => {
+    if (!rank.has(id)) rank.set(id, index);
+  });
+  return [...sections].sort((left, right) => {
+    const leftPinned = pinned.has(left.project.projectId) ? 0 : 1;
+    const rightPinned = pinned.has(right.project.projectId) ? 0 : 1;
+    if (leftPinned !== rightPinned) return leftPinned - rightPinned;
+    const leftRank = rank.get(left.project.projectId);
+    const rightRank = rank.get(right.project.projectId);
+    if (leftRank !== undefined && rightRank !== undefined) return leftRank - rightRank;
+    if (leftRank !== undefined) return -1;
+    if (rightRank !== undefined) return 1;
+    return left.project.name.localeCompare(right.project.name);
+  });
+}
+
+/** Moves a project folder within its group (pinned or unpinned) and returns the new full projectOrder array. */
+export function moveProjectOrder(
+  sections: readonly ProjectSection[],
+  projectId: string,
+  direction: FolderMoveDirection,
+  pinnedIds: readonly string[],
+  orderIds: readonly string[],
+): string[] {
+  const ordered = orderProjectSections(sections, pinnedIds, orderIds);
+  const pinned = new Set(pinnedIds);
+  const pinnedGroup: string[] = ordered.filter((s) => pinned.has(s.project.projectId)).map((s) => s.project.projectId);
+  const regularGroup: string[] = ordered
+    .filter((s) => !pinned.has(s.project.projectId))
+    .map((s) => s.project.projectId);
+  const group = pinned.has(projectId) ? pinnedGroup : regularGroup;
+  const index = group.indexOf(projectId);
+  if (index === -1) return [...pinnedGroup, ...regularGroup];
+  const nextIndex =
+    direction === "top"
+      ? 0
+      : direction === "bottom"
+        ? group.length - 1
+        : direction === "up"
+          ? Math.max(0, index - 1)
+          : Math.min(group.length - 1, index + 1);
+  if (nextIndex !== index) {
+    group.splice(index, 1);
+    group.splice(nextIndex, 0, projectId);
+  }
+  return [...pinnedGroup, ...regularGroup];
+}
+
+function threadBucket(row: AgentRow): ActivityBucket {
+  if (row.openRequests > 0 || row.thread.status === "waiting" || row.thread.usageLimit) return "waiting";
+  if (row.thread.status === "working" || row.thread.status === "starting") return "working";
+  return "done";
+}
+
+function lastTimestampOf(projection: RuntimeProjection, thread: ThreadProjection): string | undefined {
+  const messages = threadMessages(projection, thread.threadId);
+  return messages[messages.length - 1]?.createdAt;
+}
+
+function activityPreview(
+  projection: RuntimeProjection,
+  thread: ThreadProjection,
+  request: ThreadRequestProjection | undefined,
+): string {
+  if (request) return describeRequest(thread, request).body;
+  if (thread.usageLimit && thread.status !== "working") return "Usage limit reached";
+  if (thread.status === "failed" && thread.errorMessage) return thread.errorMessage;
+  if (thread.status === "working") {
+    const running = currentActivity(projection, thread);
+    if (running) return running.command ?? running.title;
+  }
+  const messages = threadMessages(projection, thread.threadId);
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (!message) continue;
+    const raw =
+      message.role === "user" ? splitAttachedContext(splitAttachedFiles(message.text).text).body : message.text;
+    const clean = previewText(raw);
+    if (clean) return message.role === "user" ? `You: ${clean}` : clean;
+  }
+  return thread.status === "starting" ? "Starting up…" : "Ready for a task";
+}
+
+const BUCKET_META: readonly { bucket: ActivityBucket; title: string; tone: Tone }[] = [
+  { bucket: "waiting", title: "Waiting for you", tone: "amber" },
+  { bucket: "working", title: "Working", tone: "blue" },
+  { bucket: "done", title: "Done", tone: "green" },
+];
+
+/**
+ * All top-level chats arranged as an activity feed: Waiting for you, Working, and Done at the bottom (finished
+ * idle/failed chats plus stopped chats), newest activity first inside each group. Hosted sub-agents and side chats
+ * stay inside their parent chat.
+ */
+export function activityGroups(projection: RuntimeProjection): ActivityGroup[] {
+  const sections = projectSections(projection);
+  const allById = new Map<string, ThreadProjection>(projection.threads.map((t) => [t.threadId, t]));
+  const byBucket: Record<ActivityBucket, ActivityCardRow[]> = { waiting: [], working: [], done: [] };
+  const seen = new Set<string>();
+  for (const section of sections) {
+    for (const entry of section.worktrees) {
+      for (const agent of entry.agents) {
+        seen.add(agent.thread.threadId);
+        const request = (projection.requests ?? []).find((candidate) => candidate.threadId === agent.thread.threadId);
+        const bucket = threadBucket(agent);
+        byBucket[bucket].push({
+          agent,
+          project: section.project,
+          worktree: entry.worktree,
+          bucket,
+          preview: activityPreview(projection, agent.thread, request),
+          lastAt: lastTimestampOf(projection, agent.thread),
+          request,
+        });
+      }
+      // Include stopped top-level chats in Done at the bottom, matching desktop's Done section.
+      for (const thread of projection.threads) {
+        if (thread.worktreeId !== entry.worktree.worktreeId || thread.status !== "stopped") continue;
+        if (seen.has(thread.threadId) || hostOf(allById, thread) !== undefined) continue;
+        seen.add(thread.threadId);
+        const agent: AgentRow = {
+          ...agentRow(projection, thread),
+          providers: chatProviders(projection, thread),
+        };
+        byBucket.done.push({
+          agent,
+          project: section.project,
+          worktree: entry.worktree,
+          bucket: "done",
+          preview: activityPreview(projection, thread, undefined),
+          lastAt: lastTimestampOf(projection, thread),
+          request: undefined,
+        });
+      }
+    }
+  }
+  const byRecent = (left: ActivityCardRow, right: ActivityCardRow) => {
+    const rightMs = right.lastAt ? Date.parse(right.lastAt) : -1;
+    const leftMs = left.lastAt ? Date.parse(left.lastAt) : -1;
+    if (rightMs !== leftMs) return rightMs - leftMs;
+    return left.agent.name.localeCompare(right.agent.name);
+  };
+  return BUCKET_META.flatMap(({ bucket, title, tone }) => {
+    const items = byBucket[bucket].sort(byRecent);
+    return items.length > 0 ? [{ bucket, title, tone, items }] : [];
+  });
+}
+
+/** Running shells across all work projects, for the Recent view. */
+export function runningShells(projection: RuntimeProjection): ShellRow[] {
+  return projectSections(projection).flatMap((section) =>
+    section.worktrees.flatMap((entry) =>
+      entry.shells.map((shell) => ({ shell, project: section.project, worktree: entry.worktree })),
+    ),
+  );
 }
 
 export type PendingRequest = { request: ThreadRequestProjection; thread: ThreadProjection; name: string };

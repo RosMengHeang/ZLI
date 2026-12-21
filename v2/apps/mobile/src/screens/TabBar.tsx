@@ -3,6 +3,7 @@ import { GlassView, isLiquidGlassAvailable } from "expo-glass-effect";
 import { Activity, type ReactNode, useEffect, useRef, useState } from "react";
 import { Animated, Easing, Platform, StyleSheet, Text, View } from "react-native";
 import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area-context";
+import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
 
 import { useQuietProjection } from "../LinkContext.js";
 import { buddyRows } from "../lib/buddies.js";
@@ -226,47 +227,59 @@ function TabBar({ current, glass = false }: { current: TabName; glass?: boolean 
       </View>
     );
   }
+  const bottomOffset = Math.max(insets.bottom, space.sm) + GLASS_GAP / 2;
+  const fadeAbove = 28;
+  const fadeHeight = bottomOffset + GLASS_HEIGHT + fadeAbove;
+  const solidAt = fadeAbove / fadeHeight;
   return (
-    <View
-      pointerEvents="box-none"
-      style={[local.floatWrap, { bottom: Math.max(insets.bottom, space.sm) + GLASS_GAP / 2 }]}
-    >
-      <View style={[local.shadow, { shadowOpacity: dark ? 0.45 : 0.16 }]}>
-        {nativeGlass ? (
-          <GlassView style={local.float} glassEffectStyle="regular" isInteractive>
-            <View accessibilityRole="tabbar" style={local.floatRow}>
-              {capsuleView}
-              {tabs}
-            </View>
-          </GlassView>
-        ) : (
-          <View
-            style={[local.float, { borderColor: dark ? "rgba(255, 255, 255, 0.16)" : "rgba(255, 255, 255, 0.85)" }]}
-          >
-            {Platform.OS === "ios" ? (
-              <BlurView intensity={dark ? 60 : 80} tint={dark ? "dark" : "light"} style={StyleSheet.absoluteFill} />
-            ) : null}
-            {/* Over the blur a thin wash keeps the labels readable. Alone, it hides what passes under. */}
+    <View pointerEvents="box-none" style={local.glassRoot}>
+      <View pointerEvents="none" style={[local.fadeWrap, { height: fadeHeight }]}>
+        <Svg width="100%" height="100%" preserveAspectRatio="none">
+          <Defs>
+            <LinearGradient id="tabBarFade" x1="0" y1="0" x2="0" y2="1">
+              <Stop offset="0" stopColor={palette.canvas} stopOpacity={0} />
+              <Stop offset={Math.max(0.05, solidAt * 0.65)} stopColor={palette.canvas} stopOpacity={0.85} />
+              <Stop offset={solidAt} stopColor={palette.canvas} stopOpacity={1} />
+              <Stop offset="1" stopColor={palette.canvas} stopOpacity={1} />
+            </LinearGradient>
+          </Defs>
+          <Rect x="0" y="0" width="100%" height="100%" fill="url(#tabBarFade)" />
+        </Svg>
+      </View>
+      <View pointerEvents="box-none" style={[local.floatWrap, { bottom: bottomOffset }]}>
+        <View style={[local.shadow, { shadowOpacity: dark ? 0.45 : 0.16, elevation: dark ? 0 : 10 }]}>
+          {nativeGlass ? (
+            <GlassView style={local.float} glassEffectStyle="regular" isInteractive>
+              <View accessibilityRole="tabbar" style={local.floatRow}>
+                {capsuleView}
+                {tabs}
+              </View>
+            </GlassView>
+          ) : (
             <View
-              style={[
-                StyleSheet.absoluteFill,
-                {
-                  backgroundColor: dark
-                    ? `rgba(30, 30, 35, ${Platform.OS === "ios" ? 0.32 : 1})`
-                    : `rgba(255, 255, 255, ${Platform.OS === "ios" ? 0.28 : 1})`,
-                },
-              ]}
-            />
-            {/* The bright rim along the top that reads as the edge of a pane of glass. */}
-            <View
-              style={[local.rim, { backgroundColor: dark ? "rgba(255, 255, 255, 0.18)" : "rgba(255, 255, 255, 0.95)" }]}
-            />
-            <View accessibilityRole="tabbar" style={local.floatRow}>
-              {capsuleView}
-              {tabs}
+              style={[local.float, { borderColor: dark ? "rgba(255, 255, 255, 0.16)" : "rgba(255, 255, 255, 0.85)" }]}
+            >
+              {Platform.OS === "ios" ? (
+                <BlurView intensity={dark ? 60 : 80} tint={dark ? "dark" : "light"} style={StyleSheet.absoluteFill} />
+              ) : null}
+              {/* Over the blur a thin wash keeps the labels readable. Alone, it hides what passes under. */}
+              <View
+                style={[
+                  StyleSheet.absoluteFill,
+                  {
+                    backgroundColor: dark
+                      ? `rgba(30, 30, 35, ${Platform.OS === "ios" ? 0.32 : 1})`
+                      : `rgba(255, 255, 255, ${Platform.OS === "ios" ? 0.28 : 1})`,
+                  },
+                ]}
+              />
+              <View accessibilityRole="tabbar" style={local.floatRow}>
+                {capsuleView}
+                {tabs}
+              </View>
             </View>
-          </View>
-        )}
+          )}
+        </View>
       </View>
     </View>
   );
@@ -305,13 +318,14 @@ const local = StyleSheet.create({
   },
   icon: { height: 26, justifyContent: "center", alignItems: "center" },
   glassLayer: { position: "absolute", left: 0, right: 0, bottom: 0, top: 0 },
+  glassRoot: { position: "absolute", left: 0, right: 0, bottom: 0, top: 0 },
+  fadeWrap: { position: "absolute", left: 0, right: 0, bottom: 0 },
   floatWrap: { position: "absolute", left: space.lg, right: space.lg },
   shadow: {
     borderRadius: GLASS_HEIGHT / 2,
     shadowColor: "#000",
     shadowRadius: 22,
     shadowOffset: { width: 0, height: 10 },
-    elevation: 12,
   },
   float: {
     height: GLASS_HEIGHT,
@@ -319,7 +333,6 @@ const local = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     overflow: "hidden",
   },
-  rim: { position: "absolute", top: 0, left: GLASS_HEIGHT / 2, right: GLASS_HEIGHT / 2, height: 1 },
   floatRow: { flex: 1, flexDirection: "row", alignItems: "center", paddingHorizontal: 6, gap: 2 },
   badge: {
     position: "absolute",

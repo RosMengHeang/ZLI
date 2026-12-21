@@ -151,6 +151,7 @@ export class DroidClient {
   private readonly completed: DroidTranscriptTurn[] = [];
   private readonly pendingTasks = new Map<string, { turnId: string; tool: DroidToolUse }>();
   private readonly settledTasks = new Set<string>();
+  private readonly backgroundCalls = new Map<string, string>();
   private readonly requests = new Map<string, PendingRequest>();
   private readonly approvals = new Map<string, { toolNames: string[]; options: string[] }>();
   private readonly userInputs = new Map<string, DroidQuestion[]>();
@@ -574,6 +575,13 @@ export class DroidClient {
   private handleNotification(notification: DroidNotification): void {
     const turn = this.active;
     switch (notification.type) {
+      case "task_finished": {
+        for (const result of notification.results) {
+          const callId = this.backgroundCalls.get(result.taskId);
+          if (callId) this.finishPendingTask({ ...result, callId });
+        }
+        return;
+      }
       case "settings":
         this.reported = { ...this.reported, ...notification.settings };
         return;
@@ -617,6 +625,27 @@ export class DroidClient {
       return;
     }
     // A task may return after its parent completed, even during a different turn.
+    if (notification.type === "tool_result" && !notification.isError) {
+      const taskId = /^Task launched in background\.\r?\ntask_id: ([\w-]+)\b/i.exec(notification.output ?? "")?.[1];
+      const callId = notification.callId;
+      const running = turn?.running.get(callId);
+      if (taskId && turn && running?.name === "Task") {
+        this.pendingTasks.set(callId, { turnId: turn.id, tool: { id: callId, ...running } });
+        turn.running.delete(callId);
+        turn.finishedTools.add(callId);
+      }
+      if (taskId && this.pendingTasks.has(callId)) {
+        this.backgroundCalls.set(taskId, callId);
+        return;
+      }
+      const poll = turn?.calls.get(callId) ?? turn?.running.get(callId);
+      if (poll?.name === "TaskOutput" && typeof poll.input?.task_id === "string") {
+        const original = this.backgroundCalls.get(poll.input.task_id);
+        const status = /^Status: ([^\r\n]+)/im.exec(notification.output ?? "")?.[1]?.trim();
+        if (original && status && /^(completed|failed|cancelled|canceled|killed|stopped|timed out)$/i.test(status))
+          this.finishPendingTask({ ...notification, callId: original, isError: status.toLowerCase() !== "completed" });
+      }
+    }
     if (notification.type === "tool_result" && this.pendingTasks.has(notification.callId)) {
       this.finishPendingTask(notification);
       return;
@@ -697,6 +726,7 @@ export class DroidClient {
     const pending = this.pendingTasks.get(result.callId);
     if (!pending) return;
     this.pendingTasks.delete(result.callId);
+    for (const [id, call] of this.backgroundCalls) if (call === result.callId) this.backgroundCalls.delete(id);
     this.rememberTask(result.callId);
     this.emit({
       type: "tool.updated",

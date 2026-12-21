@@ -156,7 +156,7 @@ export function mcpLaunchSpec(server: McpServerConfig, options: McpLaunchOptions
 export const CONNECT_HEADERS_ENV = "ZLI_CONNECT_HEADERS";
 
 function isSecretEnv(name: string): boolean {
-  return name === CONNECT_HEADERS_ENV || name.startsWith(SIGN_IN_ENV_PREFIX);
+  return name === CONNECT_HEADERS_ENV || name === "ZLI_AGENT_PROOF" || name.startsWith(SIGN_IN_ENV_PREFIX);
 }
 
 /**

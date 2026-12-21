@@ -196,6 +196,7 @@ trimCodeCaches(app.getPath("sessionData"), appBuildId());
 
 let environment: EnvironmentProcess | undefined;
 let runtime: RuntimeClient | undefined;
+const agentCallerKey = randomBytes(32).toString("base64url");
 let runtimeReady: Promise<RuntimeClient> | undefined;
 let sealingState: SealingResult = {};
 const runtimeListeners = new Set<(projection: RuntimeProjection, change: ProjectionChange) => void>();
@@ -464,6 +465,7 @@ async function main(): Promise<void> {
         const keyFile = sealing.key ? handOffKeyOrNothing(handoffDir, sealing.key) : undefined;
         return {
           ...browserToolEnvironment(browserToolPaths),
+          ZLI_CALLER_KEY: agentCallerKey,
           ...(keyFile ? { [SECRETS_KEY_FILE_ENV]: keyFile } : {}),
           // A cancelled Hello prompt is handled like a slow keychain: the runtime refuses to save secrets unsealed.
           // So is a handoff file that could not be written (a full disk): the server still starts.
@@ -723,6 +725,7 @@ async function startBrowserControl(databasePath: string): Promise<BrowserToolPat
   });
   reachRequests = reach;
   const agentActions = createAgentControlActions({
+    callerKey: agentCallerKey,
     projection: () => runtime?.projection(),
     subscribe: (listener) => runtime?.subscribe(() => listener()) ?? (() => undefined),
     command: runtimeCommand,

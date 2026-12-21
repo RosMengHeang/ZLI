@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { loadChatFile, textFromBase64 } from "./chatFiles.js";
+import { loadChatFile, loadWorktreeImage, normalizeImagePath, textFromBase64 } from "./chatFiles.js";
 import { ids } from "./fixtures.js";
 
 function desktop(answers: unknown[]) {
@@ -39,5 +39,28 @@ describe("chat files", () => {
 
   it("reads base64 text with accents", () => {
     expect(textFromBase64("Y2Fmw6kg4pyT")).toBe("café ✓");
+  });
+
+  it("uses files.readData for relative paths and files.readImage for absolute paths", async () => {
+    const sent: unknown[] = [];
+    const link = {
+      command: async (cmd: unknown) => {
+        sent.push(cmd);
+        return {
+          commandId: "c",
+          accepted: true,
+          result: { path: "a.png", version: "v1", mimeType: "image/png", size: 3, dataBase64: "AAAA" },
+        } as never;
+      },
+    };
+    expect(normalizeImagePath(".\\assets\\my%20logo.png?v=1#top")).toBe("assets/my logo.png");
+    const rel = await loadWorktreeImage(link, ids.feature, ".\\assets\\logo.png?v=2");
+    const abs = await loadWorktreeImage(link, ids.feature, "D:/Side-Proj/out.png#hash");
+    expect(rel.ok).toBe(true);
+    expect(abs.ok).toBe(true);
+    expect(sent).toEqual([
+      { type: "files.readData", worktreeId: ids.feature, path: "assets/logo.png" },
+      { type: "files.readImage", worktreeId: ids.feature, path: "D:/Side-Proj/out.png" },
+    ]);
   });
 });

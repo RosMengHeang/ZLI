@@ -13,9 +13,9 @@ import { Icon } from "../ui/Icon.js";
 const MAX_LISTED = 40;
 
 /**
- * One turn's tool steps as a single quiet line between messages, as the desktop's chat folds them: a tick when
- * every step worked, the count, and the lines the edits changed. While the turn runs, the same line says what the
- * agent is doing and for how long, so the chat has one place for its status. Tapping it lists the steps.
+ * One turn's tool steps as a single quiet, borderless inline line between messages: a tick when every step worked,
+ * the count, and the lines the edits changed. While the turn runs, the same line says what the agent is doing and
+ * for how long. Tapping expands the steps along a hairline rail.
  */
 export const WorkBlock = memo(function WorkBlock({
   work,
@@ -33,7 +33,7 @@ export const WorkBlock = memo(function WorkBlock({
   const navigation = useNavigation();
   const [open, setOpen] = useState(usePrefs().prefs.steps === "open");
   const label = workLabel(work);
-  const tone = work.failed > 0 ? palette.tones.red.ink : palette.dim;
+  const tone = work.failed > 0 ? palette.tones.red.ink : palette.tones.green.ink;
   const listed = work.steps.slice(-MAX_LISTED);
   return (
     <View style={local.block}>
@@ -43,13 +43,14 @@ export const WorkBlock = memo(function WorkBlock({
         accessibilityLabel={`${live ? `Working, ${live}` : "Work done"}, ${label}`}
         accessibilityHint={open ? "Hides the steps" : "Lists the steps"}
         onPress={() => setOpen((value) => !value)}
+        hitSlop={{ top: 4, bottom: 4 }}
         focusRadius={radius.sm}
-        style={({ pressed }) => [local.head, pressed ? { backgroundColor: palette.raised } : null]}
+        style={({ pressed }) => [local.head, pressed ? { opacity: 0.65 } : null]}
       >
         {live || work.running ? (
           <ActivityIndicator size="small" color={palette.accent} style={local.spinner} />
         ) : (
-          <Icon name={work.failed > 0 ? "alert" : "check"} size={15} color={tone} strokeWidth={2.25} />
+          <Icon name={work.failed > 0 ? "alert" : "check"} size={14} color={tone} strokeWidth={2.25} />
         )}
         {live ? (
           <View style={local.liveLine}>
@@ -61,7 +62,7 @@ export const WorkBlock = memo(function WorkBlock({
             {label}
           </Text>
         )}
-        <Icon name={open ? "chevronUp" : "chevronDown"} size={14} color={palette.dim} />
+        <Icon name={open ? "chevronUp" : "chevronDown"} size={13} color={palette.dim} />
       </Tappable>
       {open ? (
         <View style={[local.steps, { borderColor: palette.border }]}>
@@ -86,7 +87,7 @@ export const WorkBlock = memo(function WorkBlock({
                   },
                 ]}
               />
-              <Text style={[local.stepText, { color: palette.text }]} numberOfLines={2}>
+              <Text style={[local.stepText, { color: palette.muted }]} numberOfLines={2}>
                 {step.command ??
                   (step.kind === "reasoning" ? (latestThoughtLine(step.text) ?? "Thinking") : step.title)}
               </Text>
@@ -104,13 +105,13 @@ export const WorkBlock = memo(function WorkBlock({
               accessibilityLabel={`Review changes, ${work.files.length} ${work.files.length === 1 ? "file" : "files"}`}
               onPress={() => navigation.push({ name: "changes", worktreeId, ...(threadId ? { threadId } : {}) })}
               focusRadius={radius.sm}
-              style={({ pressed }) => [local.review, { backgroundColor: pressed ? palette.raised : palette.well }]}
+              style={({ pressed }) => [local.review, { backgroundColor: pressed ? palette.overlay : palette.surface }]}
             >
-              <Icon name="diff" size={16} color={palette.text} />
+              <Icon name="diff" size={14} color={palette.text} />
               <Text style={[local.reviewText, { color: palette.text }]} numberOfLines={1}>
                 {work.files.map((file) => file.split(/[\\/]/u).at(-1)).join(", ")}
               </Text>
-              <Icon name="chevronRight" size={16} color={palette.dim} />
+              <Icon name="chevronRight" size={14} color={palette.dim} />
             </Tappable>
           ) : null}
         </View>
@@ -144,24 +145,28 @@ export function elapsedLabel(milliseconds: number): string {
 }
 
 const local = StyleSheet.create({
-  block: {},
+  block: { gap: space.xs },
   head: {
     flexDirection: "row",
     alignItems: "center",
     gap: space.sm,
-    minHeight: 34,
-    marginHorizontal: -space.xs,
-    paddingHorizontal: space.xs,
-    borderRadius: radius.sm,
+    minHeight: 32,
+    paddingVertical: 2,
   },
-  spinner: { transform: [{ scale: 0.8 }] },
-  label: { ...type.meta, flex: 1, fontFamily: mono },
+  spinner: { transform: [{ scale: 0.78 }] },
+  label: { ...type.meta, flexShrink: 1, fontFamily: mono },
   liveLine: { flex: 1, flexDirection: "row", alignItems: "center", gap: space.xs + 2, minWidth: 0 },
-  liveText: { ...type.footnote, flexShrink: 1 },
-  elapsed: { ...type.footnote, fontVariant: ["tabular-nums"] },
-  steps: { borderLeftWidth: 1, marginLeft: 7, paddingLeft: space.md, paddingVertical: space.xs, gap: 6 },
+  liveText: { ...type.footnote, fontWeight: "500", flexShrink: 1 },
+  elapsed: { ...type.meta, fontVariant: ["tabular-nums"] },
+  steps: {
+    borderLeftWidth: 1.5,
+    marginLeft: 6,
+    paddingLeft: space.md,
+    paddingVertical: space.xs,
+    gap: 6,
+  },
   step: { flexDirection: "row", alignItems: "flex-start", gap: space.sm },
-  dot: { width: 6, height: 6, borderRadius: 3, marginTop: 7 },
+  dot: { width: 5, height: 5, borderRadius: 2.5, marginTop: 7 },
   stepText: { ...type.meta, fontFamily: mono, flex: 1 },
   lines: { ...type.caption, fontFamily: mono },
   more: { ...type.caption },
@@ -169,7 +174,7 @@ const local = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: space.sm,
-    minHeight: 40,
+    minHeight: 36,
     marginTop: space.xs,
     paddingHorizontal: space.sm + 2,
     borderRadius: radius.sm,
