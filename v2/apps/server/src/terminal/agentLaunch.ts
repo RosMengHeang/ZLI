@@ -1,4 +1,9 @@
-import type { ListedProviderKind, TerminalAgentLaunch } from "@zli-v2/contracts";
+import {
+  type BuiltInProviderKind,
+  isBuiltInProvider,
+  type ListedProviderKind,
+  type TerminalAgentLaunch,
+} from "@zli-v2/contracts";
 
 import {
   codexMcpArgs,
@@ -17,7 +22,7 @@ import { liftSecretEnv } from "../mcp/McpServerStore.js";
  */
 const MODEL_ID = /^[A-Za-z0-9._:/[\]=,-]+$/u;
 
-const DISPLAY_NAMES: Record<ListedProviderKind, string> = {
+const DISPLAY_NAMES: Record<BuiltInProviderKind, string> = {
   codex: "Codex",
   "claude-code": "Claude Code",
   "cursor-agent": "Grok Build",
@@ -48,7 +53,8 @@ export class AgentLaunchError extends Error {
 }
 
 export function agentDisplayName(provider: ListedProviderKind): string {
-  return DISPLAY_NAMES[provider];
+  if (isBuiltInProvider(provider)) return DISPLAY_NAMES[provider];
+  return provider.startsWith("acp:") ? provider.slice("acp:".length) : provider;
 }
 
 export function agentCliMissingMessage(provider: ListedProviderKind): string {
@@ -148,6 +154,8 @@ export function buildAgentArgs(agent: TerminalAgentLaunch): string[] {
             : ["--approval-policy", "accept-edits"]),
         ...(model ? ["--model", model] : []),
       ];
+    default:
+      return [];
   }
 }
 
@@ -194,15 +202,7 @@ export function mcpLaunchArgs(
       return tool.worktreeFile ? ["--approve-mcps"] : [];
     case "goose":
       return tool.specs.flatMap((spec) => gooseMcpArgs(spec, platform));
-    case "droid":
-    case "opencode":
-    case "gemini":
-    case "kimi":
-    case "qwen":
-    case "grok":
-    case "devin":
-    case "antigravity":
-    case "vibe":
+    default:
       return [];
   }
 }

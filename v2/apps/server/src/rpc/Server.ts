@@ -7,6 +7,9 @@ import {
   type AccountCommand,
   type AccountDraft,
   type AccountListResult,
+  type AcpRegistryListResult,
+  type DynamicAcpProviderId,
+  type SavedAcpAgent,
   type AccountSignIn,
   type AccountSignInResult,
   AGENT_SETTINGS_COMMAND_TYPES,
@@ -180,6 +183,21 @@ type RpcServerOptions = {
   clearProviderProblem?: (provider: ListedProviderKind) => void;
   /** Called when what discovery reports changes without a new scan, such as a run failing for want of a plan. */
   onProvidersChanged?: (listener: () => void) => () => void;
+  /** Official ACP Registry + user-defined custom ACP agents. */
+  acpAgents?: {
+    listRegistry(refresh?: boolean): Promise<AcpRegistryListResult>;
+    list(): Promise<readonly SavedAcpAgent[]>;
+    addRegistry(registryId: string): Promise<SavedAcpAgent>;
+    saveCustom(input: {
+      id?: DynamicAcpProviderId;
+      name: string;
+      command: string;
+      args: string[];
+      env?: Record<string, string>;
+      description?: string;
+    }): Promise<SavedAcpAgent>;
+    remove(id: DynamicAcpProviderId): Promise<boolean>;
+  };
   host?: string;
   port?: number;
 };
@@ -207,6 +225,7 @@ export class RpcServer {
   private readonly refreshProviders: RpcServerOptions["refreshProviders"];
   private readonly clearProviderProblem: RpcServerOptions["clearProviderProblem"];
   private readonly stopProvidersWatch: (() => void) | undefined;
+  private readonly acpAgents: RpcServerOptions["acpAgents"];
   private readonly limits: RpcServerOptions["limits"];
   private readonly usage: RpcServerOptions["usage"];
   private readonly agentSettings: RpcServerOptions["agentSettings"];
@@ -237,6 +256,7 @@ export class RpcServer {
     this.refreshProviders = options.refreshProviders;
     this.clearProviderProblem = options.clearProviderProblem;
     this.stopProvidersWatch = options.onProvidersChanged?.(() => void this.broadcastProviders());
+    this.acpAgents = options.acpAgents;
     this.attachmentsDir = options.attachmentsDir;
     this.pullRequestService = options.pullRequestService ?? new PullRequestService();
     this.gitChangesService = options.gitChangesService ?? new GitChangesService();
@@ -734,6 +754,68 @@ export class RpcServer {
    * Setup asks for agents again and for the folders past agent sessions ran in; neither writes anything.
    * Settings checks agent CLIs for new versions and updates one when the person asks.
    */
+  private async handleAcpCommand(client: WebSocket, request: RpcRequest): Promise<boolean> {
+    const command = request.command;
+    if (
+      command.type !== "acp.registry.list" &&
+      command.type !== "acp.agents.list" &&
+      command.type !== "acp.agents.addRegistry" &&
+      command.type !== "acp.agents.saveCustom" &&
+      command.type !== "acp.agents.remove"
+    ) {
+      return false;
+    }
+    const respond = (result: unknown) =>
+      send(client, { type: "response", response: { commandId: request.commandId, accepted: true, result } });
+    const reject = (error: RuntimeError) =>
+      send(client, { type: "response", response: { commandId: request.commandId, accepted: false, error } });
+    if (!this.acpAgents) {
+      reject({ code: "unavailable", message: "ACP agents are not available here.", retryable: false });
+      return true;
+    }
+    const discover = this.refreshProviders ?? this.discoverProviders;
+    const refreshAndBroadcast = async () => {
+      const providers = discover ? [...(await discover())] : [];
+      this.lastProviders = providers;
+      for (const other of this.clients) void this.sendWithProviders(other, providers);
+      return providers;
+    };
+    try {
+      if (command.type === "acp.registry.list") {
+        respond(await this.acpAgents.listRegistry(command.refresh));
+      } else if (command.type === "acp.agents.list") {
+        respond({ agents: await this.acpAgents.list() });
+      } else if (command.type === "acp.agents.addRegistry") {
+        const agent = await this.acpAgents.addRegistry(command.registryId);
+        const providers = await refreshAndBroadcast();
+        respond({ agent, providers });
+      } else if (command.type === "acp.agents.saveCustom") {
+        const draft = command.agent;
+        const agent = await this.acpAgents.saveCustom({
+          ...(draft.id ? { id: draft.id } : {}),
+          name: draft.name,
+          command: draft.command,
+          args: draft.args ?? [],
+          ...(draft.env ? { env: draft.env } : {}),
+          ...(draft.description ? { description: draft.description } : {}),
+        });
+        const providers = await refreshAndBroadcast();
+        respond({ agent, providers });
+      } else {
+        const removed = await this.acpAgents.remove(command.id);
+        const providers = await refreshAndBroadcast();
+        respond({ removed, providers });
+      }
+    } catch (error) {
+      reject({
+        code: "invalid_request",
+        message: error instanceof Error ? error.message : "ACP agent request failed.",
+        retryable: false,
+      });
+    }
+    return true;
+  }
+
   private async handleHistoryCommand(client: WebSocket, request: RpcRequest): Promise<boolean> {
     const command = request.command;
     if (!isHistoryCommand(command)) return false;
@@ -758,6 +840,7 @@ export class RpcServer {
       }
       return true;
     }
+
     if (command.type === "providers.checkUpdates" || command.type === "providers.update") {
       const discover = this.refreshProviders ?? this.discoverProviders;
       if (!discover) {
@@ -1331,6 +1414,7 @@ export class RpcServer {
         if (await this.handleLimitsCommand(client, message.data.request)) return;
         if (await this.handleUsageCommand(client, message.data.request)) return;
         if (await this.handleAgentSettingsCommand(client, message.data.request)) return;
+        if (await this.handleAcpCommand(client, message.data.request)) return;
         if (await this.handleHistoryCommand(client, message.data.request)) return;
         try {
           let request: RpcRequest;

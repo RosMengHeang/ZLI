@@ -1,4 +1,4 @@
-import { type ReactNode, type SVGProps, useId } from "react";
+import { type ReactNode, type SVGProps, useId, useState } from "react";
 
 type Logo = { viewBox: string; body(id: string): ReactNode };
 
@@ -182,13 +182,104 @@ const logos: Record<string, Logo> = {
   ),
 };
 
+function sanitizeProviderClass(provider: string): string {
+  return provider.replace(/[^a-zA-Z0-9_-]/gu, "-");
+}
+
+function FallbackMark() {
+  return (
+    <g fill="none" stroke="currentColor" strokeWidth={1.7} strokeLinecap="round" strokeLinejoin="round">
+      <path d="M9 3v4M15 3v4" />
+      <path d="M6.5 7h11v4a5.5 5.5 0 0 1-11 0V7z" />
+      <path d="M12 16.5V21" />
+    </g>
+  );
+}
+
+function isSvgUrl(url: string): boolean {
+  try {
+    return new URL(url).pathname.toLowerCase().endsWith(".svg");
+  } catch {
+    return url.toLowerCase().split("?")[0]?.endsWith(".svg") ?? false;
+  }
+}
+
 export function ProviderMark({
   provider,
   size = 16,
+  iconUrl,
+  className,
+  style,
   ...rest
-}: { provider: string; size?: number } & SVGProps<SVGSVGElement>) {
+}: { provider: string; size?: number; iconUrl?: string | undefined } & SVGProps<SVGSVGElement>) {
   const id = useId().replace(/:/gu, "");
-  const logo = logos[provider];
+  const [failedUrl, setFailedUrl] = useState<string>();
+  const logo = Object.hasOwn(logos, provider) ? logos[provider] : undefined;
+  const markClass = `provider-mark provider-mark-${sanitizeProviderClass(provider)}${className ? ` ${className}` : ""}`;
+
+  if (!logo && iconUrl && failedUrl !== iconUrl) {
+    // ACP Registry icons are monochrome SVGs using currentColor; inside <img>, currentColor is isolated
+    // and defaults to black. Masking with backgroundColor: currentColor lets them follow the active theme.
+    if (isSvgUrl(iconUrl)) {
+      const safeUrl = iconUrl.replace(/"/gu, "%22");
+      return (
+        <span
+          aria-hidden="true"
+          className={`${markClass} provider-mark-mask`}
+          style={{
+            position: "relative",
+            display: "inline-block",
+            width: size,
+            height: size,
+            flex: "0 0 auto",
+            backgroundColor: "currentColor",
+            maskImage: `url("${safeUrl}")`,
+            maskRepeat: "no-repeat",
+            maskPosition: "center",
+            maskSize: "contain",
+            WebkitMaskImage: `url("${safeUrl}")`,
+            WebkitMaskRepeat: "no-repeat",
+            WebkitMaskPosition: "center",
+            WebkitMaskSize: "contain",
+            ...style,
+          }}
+        >
+          <img
+            alt=""
+            src={iconUrl}
+            width={1}
+            height={1}
+            decoding="async"
+            referrerPolicy="no-referrer"
+            style={{ position: "absolute", opacity: 0, pointerEvents: "none", width: 1, height: 1 }}
+            onError={() => setFailedUrl(iconUrl)}
+          />
+        </span>
+      );
+    }
+    return (
+      <img
+        aria-hidden="true"
+        alt=""
+        src={iconUrl}
+        width={size}
+        height={size}
+        decoding="async"
+        referrerPolicy="no-referrer"
+        className={`${markClass} provider-mark-img`}
+        style={{
+          width: size,
+          height: size,
+          objectFit: "contain",
+          borderRadius: "var(--zli-radius-xs)",
+          flex: "0 0 auto",
+          ...style,
+        }}
+        onError={() => setFailedUrl(iconUrl)}
+      />
+    );
+  }
+
   return (
     <svg
       aria-hidden="true"
@@ -196,14 +287,11 @@ export function ProviderMark({
       height={size}
       viewBox={logo?.viewBox ?? "0 0 24 24"}
       focusable={false}
-      className={`provider-mark provider-mark-${provider}`}
+      className={markClass}
+      style={style}
       {...rest}
     >
-      {logo ? (
-        logo.body(`zli-mark-${id}`)
-      ) : (
-        <circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" strokeWidth={1.7} />
-      )}
+      {logo ? logo.body(`zli-mark-${id}`) : <FallbackMark />}
     </svg>
   );
 }

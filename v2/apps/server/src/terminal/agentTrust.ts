@@ -3,7 +3,7 @@ import { access, readFile, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-import type { ListedProviderKind } from "@zli-v2/contracts";
+import { isBuiltInProvider, type ListedProviderKind } from "@zli-v2/contracts";
 
 import { isPlainObject, writeFileAtomic } from "../browser-tool/browserTool.js";
 import type { Engine } from "../orchestration/Engine.js";
@@ -47,6 +47,7 @@ export async function agentFolderTrust(
   options: AgentFolderTrustOptions,
 ): Promise<AgentFolderTrustLaunch> {
   const none = { args: [], env: {} };
+  if (!isBuiltInProvider(provider)) return none;
   const env = options.env ?? process.env;
   const home = options.home ?? homedir();
   try {

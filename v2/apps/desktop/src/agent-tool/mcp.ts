@@ -1,4 +1,4 @@
-import { ListedProviderKind, READ_AGENT_CONTROL_ACTIONS, SERVICE_TOOL_ACTIONS } from "@zli-v2/contracts";
+import { BUILT_IN_PROVIDERS, READ_AGENT_CONTROL_ACTIONS, SERVICE_TOOL_ACTIONS } from "@zli-v2/contracts";
 
 import type { ZliBrowserCall } from "../browser-tool/client.js";
 import { createToolServer, type McpServer, type McpTool, type ToolResult } from "../browser-tool/mcp.js";
@@ -284,9 +284,7 @@ export const AGENT_MCP_TOOLS: readonly McpTool[] = [
     properties: {
       provider: {
         type: "string",
-        enum: [...ListedProviderKind.options],
-        description:
-          "Omit unless the person names a provider. ZLI uses your provider by default or finds the installed provider offering the requested model.",
+        description: `Omit unless the person names a provider. ZLI uses your provider by default or finds one offering the requested model. Built-in: ${BUILT_IN_PROVIDERS.join(", ")}; or a dynamic ACP agent id (acp:<slug>).`,
       },
       prompt: { type: "string", description: "The task, written as the first message the agent gets." },
       mode: {
