@@ -1,7 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { KeyboardAvoidingView, Linking, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-
 import { useLink, useLinkSnapshot } from "../LinkContext.js";
 import { sendCommand } from "../lib/launch.js";
 import { sideChatOf } from "../lib/sideChat.js";
@@ -26,6 +25,7 @@ import { useAgentTools } from "./agentTools.js";
 import { ChatLog } from "./ChatLog.js";
 import { Composer } from "./Composer.js";
 import { ConnectionBanner } from "./ConnectionBanner.js";
+import { Devices } from "./Devices.js";
 import { HandChatSheet } from "./HandChatSheet.js";
 import { useListActions } from "./ListActions.js";
 import { PlanCard } from "./PlanCard.js";
@@ -52,6 +52,8 @@ function ChatScreen({ threadId }: { threadId: string }) {
   const thread = projection?.threads.find((candidate) => candidate.threadId === threadId);
   const [error, setError] = useState<string>();
   const [pullsOpen, setPullsOpen] = useState(false);
+  const [devicesOpen, setDevicesOpen] = useState(false);
+  const closeDevices = useCallback(() => setDevicesOpen(false), []);
   const [handing, setHanding] = useState(false);
   const [topBarHeight, setTopBarHeight] = useState(insets.top + 62);
   const [dockHeight, setDockHeight] = useState(insets.bottom + 124);
@@ -184,11 +186,14 @@ function ChatScreen({ threadId }: { threadId: string }) {
         <Tappable
           accessibilityRole="button"
           accessibilityLabel={`More for ${name}`}
-          accessibilityHint="Changes, terminal, side chat, rename, stop and remove"
+          accessibilityHint="Changes, terminal, devices, side chat, rename, stop and remove"
           disabled={!online && tools.length === 0}
           onPress={() =>
             actions.openAgentMenu(thread, name, providerName(thread.provider, projection.providers), [
               ...tools,
+              ...(online
+                ? [{ label: "Devices", icon: "smartphone" as const, onPress: () => setDevicesOpen(true) }]
+                : []),
               ...(canSide
                 ? [
                     {
@@ -299,6 +304,7 @@ function ChatScreen({ threadId }: { threadId: string }) {
           />
         )}
       </View>
+      {devicesOpen && <Devices close={closeDevices} />}
       <Sheet visible={pullsOpen} title="Pull requests" subtitle={name} onClose={() => setPullsOpen(false)}>
         {pullRequest && worktree ? (
           <SheetOption

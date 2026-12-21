@@ -1,12 +1,5 @@
 import type { Duplex } from "node:stream";
-
-import {
-  ClientWireMessage,
-  EnvironmentId,
-  type RuntimeCommand,
-  type RuntimeProjection,
-  type ThreadId,
-} from "@zli-v2/contracts";
+import { ClientWireMessage, EnvironmentId, type RuntimeProjection, type ThreadId } from "@zli-v2/contracts";
 import {
   acceptClientHello,
   ClientControl,
@@ -28,10 +21,10 @@ import {
   toBase64Url,
 } from "@zli-v2/remote-protocol";
 import { type RawData, WebSocket, WebSocketServer } from "ws";
-
 import { AttemptLimiter } from "./AttemptLimiter.js";
 import type { MobileAccessStore } from "./MobileAccessStore.js";
 import type { PairingWindow } from "./PairingWindow.js";
+import { type PhoneDeviceHost, PhoneDevices } from "./PhoneDevices.js";
 import { packJson, slimProjection } from "./slimFeed.js";
 
 export type UpstreamTarget = { url: string; token: string; environmentId: string };
@@ -52,6 +45,7 @@ export type GatewayProjection = Pick<RuntimeProjection, "projects" | "worktrees"
   Partial<Pick<RuntimeProjection, "activities" | "lastSequence">>;
 
 export interface MobileGatewayOptions {
+  devices?: () => PhoneDeviceHost | undefined;
   store: MobileAccessStore;
   pairing: PairingWindow;
   random: RandomBytes;
@@ -268,6 +262,7 @@ export class MobileGateway {
     let channel: SecureChannel | undefined;
     let hello: ClientHello | undefined;
     let deviceId: string | undefined;
+    let viewer: PhoneDevices | undefined;
     let upstream: WebSocket | undefined;
     let upstreamHello: unknown;
     /** The chats whose steps this phone gets, once it asked for the light feed. */
@@ -292,6 +287,7 @@ export class MobileGateway {
     const close = (code: number) => {
       if (phase === "closed") return;
       phase = "closed";
+      viewer?.close();
       clearTimeout(timer);
       clearInterval(approvalRepeat);
       approval?.abort();
@@ -543,6 +539,7 @@ export class MobileGateway {
                 push: true,
                 keepalive: true,
                 slim: true,
+                ...(options.devices?.() ? { devices: true } : {}),
                 relay: options.relayRoute?.() ?? null,
               };
               sendSealed(ready);
@@ -574,6 +571,19 @@ export class MobileGateway {
         if (!control.success || !deviceId) return close(RemoteCloseCode.protocol);
         const id = deviceId;
         switch (control.data.type) {
+          case "gateway.devices": {
+            const host = options.devices?.();
+            const phone = options.store.device(id);
+            if (!host || !phone) return close(RemoteCloseCode.protocol);
+            viewer ??= new PhoneDevices(
+              host,
+              phone.name,
+              id,
+              (event) => sendSealed({ type: "gateway.devices", event }),
+              () => socket.bufferedAmount > 512 * 1024,
+            );
+            return viewer.receive(control.data.request);
+          }
           case "gateway.unpair":
             await options.store.removeDevice(id).catch(() => undefined);
             this.disconnect(id);

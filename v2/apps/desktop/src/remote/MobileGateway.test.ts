@@ -1,7 +1,8 @@
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-
+import type { MobileStreamEvent } from "@zli-v2/contracts";
+import type { DeviceEvent, DeviceRequest } from "@zli-v2/remote-protocol";
 import {
   type CreateWebSocket,
   fromBase64Url,
@@ -17,7 +18,8 @@ import {
 } from "@zli-v2/remote-protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type ClientOptions, type RawData, WebSocketServer, WebSocket as WsSocket } from "ws";
-
+import { DeviceManager } from "../mobile/DeviceManager.js";
+import { FakeDriver } from "../mobile/FakeDriver.js";
 import { MobileAccessStore, type SecretCodec } from "./MobileAccessStore.js";
 import {
   MobileGateway,
@@ -300,6 +302,103 @@ describe("MobileGateway", () => {
       createSocket,
     });
   }
+
+  it.each(["lan", "relay"])(
+    "limits %s device access to approved virtual devices and releases control on disconnect",
+    async (route) => {
+      const deviceId = "ios:test";
+      const ios = new FakeDriver("ios", [
+        { deviceId, name: "Test", kind: "simulator", state: "online", platform: "ios" },
+      ]);
+      const android = new FakeDriver("android", [
+        { deviceId: "android:phone", name: "Phone", kind: "physical", platform: "android", state: "online" },
+      ]);
+      let publish: ((event: MobileStreamEvent) => void) | undefined;
+      const manager = new DeviceManager({
+        android: android as never,
+        ios,
+        scrcpyServer: async () => "",
+        events: { stream: (event) => publish?.(event) },
+        sleep: () => new Promise(() => {}),
+      });
+      const approve = vi.fn(async () => false);
+      await restartGateway({
+        devices: () => ({
+          manager,
+          approve,
+          subscribe: (listener) => {
+            publish = listener;
+            return () => {
+              publish = undefined;
+            };
+          },
+          jpeg: () => "screen",
+        }),
+      });
+      const { session, phone } = await pairPhone();
+      const { deviceId: id = "", credential = "" } = session.paired ?? {};
+      const connect = () => resume(phone, id, credential, route === "relay" ? relay.phoneUrl("mobile") : undefined);
+      const events: DeviceEvent[] = [];
+      const open = async () => {
+        const viewer = await connect();
+        expect(viewer.ready.devices).toBe(true);
+        viewer.transport.onControl?.((message) => {
+          if (message.type === "gateway.devices") events.push(message.event);
+        });
+        const send = (request: DeviceRequest) => viewer.transport.send({ type: "gateway.devices", request });
+        send({ op: "list" });
+        return { viewer, send };
+      };
+      const denied = await open();
+      await until(() => events[0]?.kind === "error");
+      denied.viewer.transport.close();
+      approve.mockResolvedValue(true);
+      events.length = 0;
+      const { viewer, send } = await open();
+      await until(() => events[0]?.kind === "list");
+      expect(events[0]).toMatchObject({ devices: [{ deviceId }] });
+      send({ op: "watch", deviceId: "android:phone" });
+      await until(() => events[1]?.kind === "error");
+      manager.acquireForAgent(deviceId, { kind: "agent", ownerId: "agent", ownerLabel: "Agent" });
+      send({ op: "watch", deviceId });
+      await until(() => events.some((e) => e.kind === "still"));
+      const input = { type: "text", deviceId, text: "test" } as const;
+      const type = vi.spyOn(ios, "type");
+      send({ op: "input", input });
+      await until(() => events.filter((e) => e.kind === "error").length === 2);
+      expect(type).not.toHaveBeenCalled();
+      send({ op: "take", deviceId });
+      send({ op: "input", input });
+      await until(() => type.mock.calls.length === 1);
+      expect(manager.leases.get(deviceId)?.kind).toBe("person");
+      publish?.({ type: "config", deviceId, codec: "avc1.42001f", width: 320, height: 480 });
+      publish?.({ type: "frame", deviceId, key: false, timestamp: 1, data: new Uint8Array([1]) });
+      publish?.({ type: "frame", deviceId, key: true, timestamp: 2, data: new Uint8Array([2]) });
+      await until(() => events.some((event) => event.kind === "frame"));
+      expect(events.filter((event) => event.kind === "frame")).toEqual([
+        { kind: "frame", deviceId, key: true, timestamp: 2, data: "Ag==" },
+      ]);
+      for (const action of ["down", "move", "up"] as const)
+        send({ op: "input", input: { deviceId, type: "touch", action, x: action === "down" ? 10 : 100, y: 30 } });
+      await until(() => ios.actions.some((action) => action.startsWith("swipe ")));
+      send({ op: "release", deviceId });
+      await until(() => manager.leases.get(deviceId) === null);
+      send({ op: "take", deviceId });
+      send({ op: "shutdown", deviceId });
+      await until(() => events.some((e) => e.kind === "list" && e.devices[0]?.state === "shutdown"));
+      send({ op: "boot", deviceId });
+      await until(() => ios.actions.includes(`boot ${deviceId}`));
+      send({ op: "watch", deviceId });
+      send({ op: "take", deviceId });
+      await until(() => manager.leases.get(deviceId)?.kind === "person");
+      viewer.transport.close();
+      await until(() => manager.viewerCount(deviceId) === 0);
+      expect(manager.leases.get(deviceId)).toBeNull();
+      expect(publish).toBeUndefined();
+      session.transport.close();
+      await manager.dispose();
+    },
+  );
 
   function failure(promise: Promise<unknown>) {
     return promise.then(

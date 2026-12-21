@@ -1,4 +1,4 @@
-import { EnvironmentId, ThreadActivityProjection, ThreadId } from "@zli-v2/contracts";
+import { EnvironmentId, MobileDevice, MobilePanelInput, ThreadActivityProjection, ThreadId } from "@zli-v2/contracts";
 import * as z from "zod";
 
 export const REMOTE_PROTOCOL_VERSION = 1 as const;
@@ -126,6 +126,18 @@ export const ClientControl = z.discriminatedUnion("type", [
   z.object({ type: z.literal("gateway.slim"), threads: z.array(ThreadId).max(8) }),
   /** The phone opened a chat and needs its steps. Answered with gateway.steps. Only on the light feed. */
   z.object({ type: z.literal("gateway.steps"), threadId: ThreadId }),
+  z.object({
+    type: z.literal("gateway.devices"),
+    request: z.discriminatedUnion("op", [
+      z.object({ op: z.literal("list") }),
+      z.object({ op: z.literal("stop") }),
+      z.object({
+        op: z.enum(["boot", "shutdown", "watch", "take", "release", "stills"]),
+        deviceId: MobileDevice.shape.deviceId,
+      }),
+      z.object({ op: z.literal("input"), input: MobilePanelInput }),
+    ]),
+  }),
 ]);
 export type ClientControl = z.infer<typeof ClientControl>;
 
@@ -137,6 +149,35 @@ export function registeredPush(control: Extract<ClientControl, { type: "gateway.
 }
 
 export const ServerControl = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("gateway.devices"),
+    event: z.discriminatedUnion("kind", [
+      z.object({ kind: z.literal("list"), devices: z.array(MobileDevice) }),
+      z.object({ kind: z.literal("error"), message: z.string() }),
+      z.object({
+        kind: z.literal("video"),
+        deviceId: z.string(),
+        codec: z.string(),
+        width: z.number(),
+        height: z.number(),
+      }),
+      z.object({
+        kind: z.literal("frame"),
+        deviceId: z.string(),
+        data: z.string(),
+        key: z.boolean(),
+        timestamp: z.number(),
+      }),
+      z.object({
+        kind: z.literal("still"),
+        deviceId: z.string(),
+        data: z.string(),
+        width: z.number(),
+        height: z.number(),
+      }),
+      z.object({ kind: z.literal("ended"), deviceId: z.string(), reason: z.string() }),
+    ]),
+  }),
   z.object({ type: z.literal("gateway.paired"), deviceId: Id16, credential: Key32 }),
   /**
    * The desktop holds a pairing that came through the relay until the person there allows it. Sent again now and then
@@ -166,6 +207,7 @@ export const ServerControl = z.discriminatedUnion("type", [
     keepalive: z.boolean().optional(),
     /** The gateway takes gateway.slim and gateway.steps. Older desktops close the connection on them. */
     slim: z.boolean().optional(),
+    devices: z.boolean().optional(),
     /**
      * Where the phone reaches this desktop through the relay, so a phone paired before the relay was on (or before its
      * room changed) learns the route. Null means the relay is off. Older desktops leave it out, and the phone keeps what
@@ -182,6 +224,8 @@ export const ServerControl = z.discriminatedUnion("type", [
   }),
 ]);
 export type ServerControl = z.infer<typeof ServerControl>;
+export type DeviceRequest = Extract<ClientControl, { type: "gateway.devices" }>["request"];
+export type DeviceEvent = Extract<ServerControl, { type: "gateway.devices" }>["event"];
 
 export function isControlType(type: unknown): boolean {
   return typeof type === "string" && type.startsWith("gateway.");

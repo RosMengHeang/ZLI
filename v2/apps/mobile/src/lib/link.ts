@@ -197,6 +197,24 @@ export class RemoteLink {
     return explainRefusal(response);
   }
 
+  async openDevices(signal: AbortSignal): Promise<RemoteTransport> {
+    const pairing = this.#snapshot.pairing;
+    const { session } = await raceRoutes({
+      lanHosts: hostsToTry(pairing),
+      port: pairing.port,
+      relay: pairing.relay,
+      lastRoute: pairing.lastRoute,
+      signal,
+      open: this.#opener(pairing),
+    });
+    if (signal.aborted || !session.ready.devices) {
+      session.transport.close();
+      throw new Error("Update ZLI Desktop to use Devices.");
+    }
+    signal.addEventListener("abort", () => session.transport.close(), { once: true });
+    return session.transport;
+  }
+
   attachTerminal(terminalId: string, afterSequence = 0): void {
     this.#client?.attachTerminal(terminalId, afterSequence);
   }
