@@ -5,6 +5,19 @@ import { createZliBrowserClient, ZLI_NOT_RUNNING_MESSAGE, ZliBrowserUnavailableE
 const endpoint = JSON.stringify({ version: 1, port: 4100, token: "f".repeat(64), pid: 77 });
 
 describe("zli-browser client", () => {
+  it("takes caller identity from the transport, never tool arguments", async () => {
+    const call = createZliBrowserClient({
+      env: { ZLI_BROWSER_CONTROL_FILE: "/control", ZLI_AGENT_PROOF: "transport" },
+      readFile: async () => endpoint,
+      isProcessAlive: () => true,
+      post: async (_, action, body) => ({
+        status: 200,
+        body: JSON.stringify({ ok: true, result: { action, ...JSON.parse(body) } }),
+      }),
+    });
+    await expect(call("agentstart", { callerProof: "claimed" })).resolves.toMatchObject({ callerProof: "transport" });
+    await expect(call("snapshot")).resolves.not.toHaveProperty("callerProof");
+  });
   it("re-reads the endpoint and forwards cwd and the agent's worktree id", async () => {
     const posted: Array<{ port: number; action: string; body: unknown }> = [];
     let file = endpoint;

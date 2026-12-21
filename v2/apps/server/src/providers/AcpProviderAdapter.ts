@@ -18,6 +18,7 @@ import {
   agentEnv,
   agentZliMcpServerSpecs,
   type BrowserToolConfig,
+  bindAgentCaller,
   type McpServerSource,
   zliMcpServerSpecs,
 } from "../browser-tool/browserTool.js";
@@ -86,7 +87,7 @@ type ClientStart = Pick<
   | "resumeSessionId"
   | "forkSessionId"
   | "trustedProjectPath"
->;
+> & { callerThreadId?: string };
 
 const MAX_TITLE = 500;
 
@@ -124,7 +125,7 @@ export class AcpProviderAdapter implements ProviderAdapter {
     };
     this.createClient =
       options.createClient ??
-      (async ({ worktreeId, account, trustedProjectPath, ...input }) => {
+      (async ({ worktreeId, callerThreadId, account, trustedProjectPath, ...input }) => {
         const browserTool = config.browserTool;
         const trust = trustedProjectPath
           ? await agentFolderTrust(config.provider, {
@@ -169,7 +170,9 @@ export class AcpProviderAdapter implements ProviderAdapter {
             const builtIn = supportsHttp
               ? await agentZliMcpServerSpecs(browserTool, worktreeId, input.cwd)
               : zliMcpServerSpecs(browserTool, worktreeId);
-            return [...builtIn, ...added].map(acpMcpServer);
+            const proof =
+              worktreeId && callerThreadId ? browserTool.callerProof?.(worktreeId, callerThreadId) : undefined;
+            return [...bindAgentCaller(builtIn, proof), ...added].map(acpMcpServer);
           },
         });
       });
@@ -180,7 +183,7 @@ export class AcpProviderAdapter implements ProviderAdapter {
       cwd: input.cwd,
       ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
       ...(input.model ? { model: input.model } : {}),
-      ...(input.worktreeId ? { worktreeId: input.worktreeId } : {}),
+      ...(input.worktreeId ? { worktreeId: input.worktreeId, callerThreadId: input.threadId } : {}),
       ...(input.account ? { account: input.account } : {}),
       ...(input.forkSessionId
         ? { forkSessionId: input.forkSessionId }

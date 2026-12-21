@@ -284,7 +284,7 @@ export const AGENT_MCP_TOOLS: readonly McpTool[] = [
     properties: {
       provider: {
         type: "string",
-        description: `Which agent to start. Built-in: ${BUILT_IN_PROVIDERS.join(", ")}; or a dynamic ACP agent id (acp:<slug>).`,
+        description: `Omit unless the person names a provider. ZLI uses your provider by default or finds one offering the requested model. Built-in: ${BUILT_IN_PROVIDERS.join(", ")}; or a dynamic ACP agent id (acp:<slug>).`,
       },
       prompt: { type: "string", description: "The task, written as the first message the agent gets." },
       mode: {
@@ -306,7 +306,7 @@ export const AGENT_MCP_TOOLS: readonly McpTool[] = [
       model: {
         type: "string",
         description:
-          "The model it runs, by id or name. Pick one per worker to match the task. Left out, an agent of the same kind as you runs your model. A name the agent does not offer returns the list to pick from.",
+          "Pass the requested model by id or name. Otherwise omit it to inherit your model on the same provider.",
       },
       reasoning: {
         type: "string",
@@ -325,7 +325,7 @@ export const AGENT_MCP_TOOLS: readonly McpTool[] = [
       },
       as: AS_CALLER,
     },
-    required: ["provider", "prompt"],
+    required: ["prompt"],
   },
   {
     name: "find_tools",

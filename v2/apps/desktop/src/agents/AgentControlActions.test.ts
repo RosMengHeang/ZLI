@@ -1,7 +1,13 @@
+import { createHmac } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { RpcResponse, RuntimeProjection } from "@zli-v2/contracts";
 import { describe, expect, it } from "vitest";
 
 import { BrowserControlError } from "../browser/BrowserControlActions.js";
+import { BrowserControlServer } from "../browser/BrowserControlServer.js";
+import { encodeCaller, startToolHost } from "../tool-host/toolHost.js";
 import { createAgentControlActions } from "./AgentControlActions.js";
 
 const PROJECT = "00000000-0000-4000-8000-0000000000a1";
@@ -86,6 +92,7 @@ function harness(
     for (const listener of [...listeners]) listener();
   };
   const dispatch = createAgentControlActions({
+    callerKey: "test-key",
     projection: () => state,
     subscribe: (listener) => {
       listeners.add(listener);
@@ -1088,6 +1095,126 @@ describe("sub-agents", () => {
     return h;
   };
 
+  const proof = (worktree: string, id: string) =>
+    createHmac("sha256", "test-key")
+      .update(JSON.stringify([worktree, id]))
+      .digest("base64url");
+
+  it("routes Neon 4 through the HTTP tool host with its verified parent's permissions", async () => {
+    const h = starting();
+    h.update({
+      ...h.state(),
+      threads: h.state().threads.map((t) => (t.threadId === PEER ? { ...t, permissionMode: "supervised" } : t)),
+      terminals: h
+        .state()
+        .terminals.map((t) => ({ ...t, agent: { provider: "claude-code", permissionMode: "read-only" } })),
+      providers: [
+        {
+          provider: "droid",
+          displayName: "Droid",
+          status: "found",
+          path: "/bin/droid",
+          models: [{ id: "gemini-4-neon", label: "Gemini 4 Neon" }],
+        },
+      ],
+    });
+    const dir = await mkdtemp(join(tmpdir(), "zli-worker-"));
+    const controlFile = join(dir, "control.json");
+    const control = new BrowserControlServer({ endpointPath: controlFile, dispatch: h.dispatch });
+    try {
+      await control.start();
+      const host = await startToolHost({ controlFile });
+      try {
+        const key = encodeCaller({ worktreeId: FEATURE, cwd: "/work/app-worktrees/ui" });
+        const response = await fetch(`http://127.0.0.1:${host.port}/mcp/zli/${key}`, {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${host.token}`,
+            "X-Zli-Caller": proof(FEATURE, PEER),
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: { name: "start_agent", arguments: { model: "Neon 4", prompt: "Check the checkout" } },
+          }),
+        });
+        const reply = await response.json();
+        expect(reply.result?.isError, JSON.stringify(reply)).not.toBe(true);
+        expect(h.sent.find((c) => c.type === "thread.start")).toMatchObject({
+          provider: "droid",
+          model: "gemini-4-neon",
+          startedBy: PEER,
+          permissionMode: "supervised",
+        });
+      } finally {
+        await host.close();
+      }
+    } finally {
+      control.stop();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["full-access", "supervised", "read-only"] as const)(
+    "uses the verified parent's %s mode even alongside another agent",
+    async (permissionMode) => {
+      const h = starting();
+      h.update({
+        ...h.state(),
+        threads: h
+          .state()
+          .threads.map((t) =>
+            t.threadId === PEER ? { ...t, permissionMode, accountId: "acct-parent", model: "lead" } : t,
+          ),
+        terminals: h.state().terminals.map((t) => ({
+          ...t,
+          agent: { ...t.agent, permissionMode: permissionMode === "read-only" ? "full-access" : "read-only" },
+        })),
+      } as RuntimeProjection);
+      const input = { cwd: "/work/app-worktrees/ui", callerProof: proof(FEATURE, PEER), as: TERMINAL };
+      await expect(h.dispatch("agentlist", input)).resolves.toMatchObject({ you: { id: PEER } });
+      await h.dispatch("agentstart", { ...input, prompt: "Build" });
+      expect(h.sent.find((c) => c.type === "thread.start")).toMatchObject({
+        startedBy: PEER,
+        provider: "codex",
+        model: "lead",
+        accountId: "acct-parent",
+        permissionMode,
+      });
+      const send = h.dispatch("agentsend", { ...input, agent: ME, text: "Report" });
+      if (permissionMode === "read-only") await expect(send).rejects.toThrow(/only read/);
+      else await expect(send).resolves.toMatchObject({ delivered: true });
+    },
+  );
+
+  it("rejects invalid, stopped and cross-worktree credentials before creating a checkout", async () => {
+    const h = starting();
+    for (const callerProof of ["x".repeat(43), proof(FEATURE, STOPPED), proof(MAIN, ME)]) {
+      await expect(
+        h.dispatch("agentstart", { cwd: "/work/app-worktrees/ui", callerProof, provider: "codex", prompt: "Build" }),
+      ).rejects.toThrow(/verify/);
+    }
+    expect(h.sent).toHaveLength(0);
+  });
+
+  it("does not trust an unsigned as or verifiedId to bypass read-only", async () => {
+    const h = starting();
+    h.update({
+      ...h.state(),
+      threads: h.state().threads.map((t) => (t.threadId === PEER ? { ...t, permissionMode: "read-only" } : t)),
+    });
+    await h.dispatch("agentstart", {
+      cwd: "/work/app-worktrees/ui",
+      as: TERMINAL,
+      verifiedId: TERMINAL,
+      provider: "codex",
+      prompt: "Review",
+    });
+    expect(h.sent.find((c) => c.type === "thread.start")).toMatchObject({ permissionMode: "read-only" });
+  });
+
   it("reserves a slot before two concurrent starts can claim it", async () => {
     const h = starting();
     h.update({
@@ -1103,6 +1230,37 @@ describe("sub-agents", () => {
     expect(outcomes.map((entry) => entry.status)).toEqual(["fulfilled", "rejected"]);
     expect(h.sent.filter((command) => command.type === "worktree.create")).toHaveLength(1);
     await expect(start()).resolves.toMatchObject({ started: true });
+  });
+
+  it("inherits a sole caller's provider, account, model and permission without launch hints", async () => {
+    const h = starting();
+    h.update({
+      ...h.state(),
+      threads: h
+        .state()
+        .threads.map((t) =>
+          t.threadId === ME ? { ...t, model: "lead-model", accountId: "acct-work", permissionMode: "supervised" } : t,
+        ),
+    } as RuntimeProjection);
+    await h.dispatch("agentstart", { cwd: "/work/app", prompt: "Review" });
+    expect(h.sent.find((c) => c.type === "thread.start")).toMatchObject({
+      provider: "codex",
+      model: "lead-model",
+      accountId: "acct-work",
+      permissionMode: "supervised",
+    });
+  });
+
+  it("resolves Astra by catalog rather than assuming Codex, and refuses ambiguous providers", async () => {
+    const h = starting();
+    const models = [{ id: "gpt-6.3-astra", label: "GPT-6.3 Astra" }];
+    const droid = { provider: "droid", displayName: "Droid", status: "found", path: "/bin/droid", models } as const;
+    h.update({ ...h.state(), providers: [...(h.state().providers ?? []), droid] });
+    const input = { cwd: "/work/app", model: "Astra 6.3", prompt: "Review" };
+    await h.dispatch("agentstart", input);
+    expect(h.sent.find((c) => c.type === "thread.start")).toMatchObject({ provider: "droid", model: "gpt-6.3-astra" });
+    h.update({ ...h.state(), providers: [droid, { ...droid, provider: "claude-code" }] });
+    await expect(h.dispatch("agentstart", input)).rejects.toThrow("Choose a provider");
   });
 
   it("links the new agent to the caller and tells it who to report back to", async () => {

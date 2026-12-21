@@ -16,7 +16,7 @@ export const TOOL_SERVER_NAMES = ["zli", "zli-browser", "zli-mobile"] as const;
 export type ToolServerName = (typeof TOOL_SERVER_NAMES)[number];
 
 /** Who is calling: the agent's worktree and working folder, as the stdio servers would know them. */
-export type ToolCaller = { worktreeId?: string; cwd?: string };
+export type ToolCaller = { worktreeId?: string; cwd?: string; proof?: string };
 
 /** The part of the URL after the server name. base64url JSON keeps paths with any characters intact. */
 export function encodeCaller(caller: ToolCaller): string {
@@ -98,7 +98,13 @@ export async function startToolHost(options: ToolHostOptions): Promise<ToolHost>
     } catch {
       return reply(response, 400, { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error." } });
     }
-    const server = serverFor(name, match?.[2] ?? "", caller);
+    const proof = request.headers["x-zli-caller"];
+    if (name === "zli" && proof !== undefined) {
+      if (typeof proof !== "string" || !/^[\w-]{43}$/u.test(proof))
+        return reply(response, 403, { error: "Invalid caller" });
+      caller.proof = proof;
+    }
+    const server = serverFor(name, `${match?.[2] ?? ""}/${caller.proof ?? ""}`, caller);
     if (Array.isArray(message)) {
       const answers = (await Promise.all(message.map((item) => server.handleMessage(item)))).filter(
         (answer) => answer !== undefined,
@@ -134,6 +140,7 @@ export async function startToolHost(options: ToolHostOptions): Promise<ToolHost>
 function defaultServer(name: ToolServerName, caller: ToolCaller, controlFile: string): McpServer {
   const env = {
     ZLI_BROWSER_CONTROL_FILE: controlFile,
+    ...(caller.proof ? { ZLI_AGENT_PROOF: caller.proof } : {}),
     ...(caller.worktreeId ? { ZLI_WORKTREE_ID: caller.worktreeId } : {}),
   };
   // Without a folder the call carries none, and ZLI goes by the worktree id alone.

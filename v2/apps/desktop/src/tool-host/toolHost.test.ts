@@ -34,6 +34,20 @@ async function host() {
 }
 
 describe("tool host", () => {
+  it("isolates simultaneous chats at the same tool URL", async () => {
+    const { port, built } = await host();
+    const url = `http://127.0.0.1:${port}/mcp/zli/${encodeCaller({ worktreeId: "wt" })}`;
+    const call = async (proof: string) => {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { authorization: "Bearer secret", "X-Zli-Caller": proof },
+        body: JSON.stringify({ id: 1, method: "tools/list" }),
+      });
+      expect(await response.json()).toMatchObject({ result: { caller: { proof } } });
+    };
+    await Promise.all(["a", "b", "a"].map((s) => call(s.repeat(43))));
+    expect(built).toHaveLength(2);
+  });
   it("round-trips the caller through the URL", () => {
     const caller = { worktreeId: "w-1", cwd: "C:\\Users\\me\\repo with spaces\\ünï" };
     expect(decodeCaller(encodeCaller(caller))).toEqual(caller);
