@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { parseMarkdown, tableCells, trimUrl } from "./Markdown.js";
+import { parseMarkdown, renderInline, tableCells, trimUrl } from "./Markdown.js";
 
 describe("parseMarkdown", () => {
   it("reads a table with its column alignment", () => {
@@ -105,5 +105,19 @@ describe("trimUrl", () => {
     expect(trimUrl("https://en.wikipedia.org/wiki/Rust_(language)")).toBe(
       "https://en.wikipedia.org/wiki/Rust_(language)",
     );
+  });
+});
+
+describe("renderInline", () => {
+  it("keeps bold intact when inline code inside it contains asterisks", () => {
+    const nodes = renderInline("**Streamed desktop browser tabs (`gateway.browser.*`)**");
+    expect(nodes).toHaveLength(1);
+    const strong = nodes[0] as { type: string; props: { children: unknown[] } };
+    expect(strong.type).toBe("strong");
+    const children = strong.props.children;
+    expect(children[0]).toBe("Streamed desktop browser tabs (");
+    expect((children[1] as { type: string; props: { children: string } }).type).toBe("code");
+    expect((children[1] as { type: string; props: { children: string } }).props.children).toBe("gateway.browser.*");
+    expect(children[2]).toBe(")");
   });
 });
