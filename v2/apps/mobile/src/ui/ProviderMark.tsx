@@ -1,7 +1,7 @@
 import { modelMaker } from "@zli-v2/client-runtime";
 import { type ReactNode, useId } from "react";
 import { StyleSheet, Text, View } from "react-native";
-import Svg, { Circle, Defs, LinearGradient, Path, Stop } from "react-native-svg";
+import Svg, { Defs, G, LinearGradient, Path, Stop } from "react-native-svg";
 
 import { type, usePalette } from "../theme.js";
 import { Icon } from "./Icon.js";
@@ -188,10 +188,11 @@ const logos: Record<string, Logo> = {
   ),
 };
 
-/** An agent CLI's mark. Unknown providers get a plain ring, as on the desktop. */
+/** An agent CLI's mark. Unknown or dynamic ACP providers get a monochrome plug glyph, as on the desktop. */
 export function ProviderMark({ provider, size = 18, color }: { provider: string; size?: number; color?: string }) {
   const id = `zli-mark-${useId().replace(/[^a-zA-Z0-9]/gu, "")}`;
-  const logo = logos[provider];
+  const logo = typeof provider === "string" && Object.hasOwn(logos, provider) ? logos[provider] : undefined;
+  const strokeColor = color ?? "currentColor";
   return (
     <Svg
       width={size}
@@ -200,7 +201,15 @@ export function ProviderMark({ provider, size = 18, color }: { provider: string;
       {...(color ? { color } : {})}
       pointerEvents="none"
     >
-      {logo ? logo.body(id) : <Circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" strokeWidth={1.7} />}
+      {logo ? (
+        logo.body(id)
+      ) : (
+        <G fill="none" stroke={strokeColor} strokeWidth={1.7} strokeLinecap="round" strokeLinejoin="round">
+          <Path d="M9 3v4M15 3v4" />
+          <Path d="M6.5 7h11v4a5.5 5.5 0 0 1-11 0V7z" />
+          <Path d="M12 16.5V21" />
+        </G>
+      )}
     </Svg>
   );
 }

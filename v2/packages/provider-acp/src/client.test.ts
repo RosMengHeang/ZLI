@@ -539,6 +539,54 @@ describe("AcpClient resume", () => {
 });
 
 describe("AcpClient turns", () => {
+  it("keeps Copilot and Devin children on the launching turn after a tool acknowledgement", async () => {
+    const { client, agent, events } = await harness();
+    const turn = await client.sendTurn({ text: "Delegate" });
+    const copilot = (type: string) =>
+      agent.send({
+        jsonrpc: "2.0",
+        method: "_github.com/copilot/sessionEvent",
+        params: { sessionId: "s1", type, agentId: "worker", data: { toolCallId: "a" } },
+      });
+    agent.update({
+      sessionUpdate: "tool_call",
+      toolCallId: "a",
+      title: "Review",
+      status: "pending",
+      rawInput: { mode: "background", agent_type: "explore" },
+    });
+    copilot("subagent.started");
+    agent.update({ sessionUpdate: "tool_call_update", toolCallId: "a", status: "completed" });
+    agent.update({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "b",
+      _meta: { "cognition.ai/subagent_started": { agentId: "b", title: "Build" } },
+    });
+    agent.finishPrompt();
+    await tick();
+    agent.update({
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "Report" },
+      _meta: { "github.com/copilot": { agentId: "worker" } },
+    });
+    copilot("subagent.completed");
+    await client.sendTurn({ text: "Next" });
+    agent.update({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "b",
+      status: "completed",
+      _meta: { "cognition.ai/subagent_completed": { agentId: "b", success: false, summary: "Build failed" } },
+    });
+    agent.update({ sessionUpdate: "tool_call_update", toolCallId: "a", status: "completed" });
+    expect(events.filter((e) => e.type === "tool.updated").slice(1)).toMatchObject([
+      { tool: { name: "Agent", callId: "a", status: "running" } },
+      { tool: { name: "Agent", callId: "b", status: "running" } },
+      { providerTurnId: turn.providerTurnId, tool: { callId: "a", status: "completed", output: "Report" } },
+      { providerTurnId: turn.providerTurnId, tool: { callId: "b", status: "failed", output: "Build failed" } },
+    ]);
+    await client.close();
+  });
+
   it("streams text and tool calls, then completes on end_turn", async () => {
     const { client, agent, events } = await harness();
     const turn = await client.sendTurn({ text: "Create hello.txt" });

@@ -1,12 +1,12 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import { type ListedProviderKind, RESERVED_MCP_SERVER_NAMES } from "@zli-v2/contracts";
+import { type BuiltInProviderKind, type ListedProviderKind, RESERVED_MCP_SERVER_NAMES } from "@zli-v2/contracts";
 
 import { isHttpSpec, isPlainObject, type McpServerSpec, writeFileAtomic } from "./browserTool.js";
 
 /** Agents that read MCP servers from a JSON settings file rather than a launch flag. */
-export type SettingsFileProvider = Extract<ListedProviderKind, "cursor-agent" | "droid" | "kimi" | "gemini" | "qwen">;
+export type SettingsFileProvider = Extract<BuiltInProviderKind, "cursor-agent" | "droid" | "kimi" | "gemini" | "qwen">;
 
 /** Agents that read MCP servers from a project file ZLI can write in the worktree. */
 export type ProjectFileProvider = SettingsFileProvider | "grok" | "devin" | "antigravity";

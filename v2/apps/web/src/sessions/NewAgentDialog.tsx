@@ -113,7 +113,9 @@ export function NewAgentDialog({
   // Chat only, set in Settings, means every new agent is a chat and the dialog does not ask.
   const chatOnly =
     workStyleOf(settings.defaults) === "chat" ||
-    listed.some((entry) => entry.provider === provider && entry.status === "found" && entry.bundled);
+    listed.some(
+      (entry) => entry.provider === provider && entry.status === "found" && (entry.bundled || entry.chatOnly),
+    );
   const [chosenMode, setMode] = useState<SessionMode>(initial.mode ?? "terminal");
   const mode = chatOnly ? "chat" : chosenMode;
   const [permissionMode, setPermissionMode] = useState<PermissionMode>(initial.permissionMode ?? "supervised");

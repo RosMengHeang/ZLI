@@ -5,11 +5,14 @@ import { posix, win32 } from "node:path";
 
 import {
   type AgentLogin,
+  type BuiltInProviderKind,
   installHint,
+  isBuiltInProvider,
   type ListedProviderKind,
   type ProviderDiscovery,
   type ProviderModelOption,
   ReasoningEffort,
+  type SavedAcpAgent,
 } from "@zli-v2/contracts";
 import { spawnCli } from "@zli-v2/shared";
 
@@ -30,10 +33,10 @@ const LISTED = [
   { provider: "devin", displayName: "Devin", binary: "devin" },
   { provider: "antigravity", displayName: "Antigravity", binary: "agy" },
   { provider: "vibe", displayName: "Mistral Vibe", binary: "vibe" },
-] as const satisfies ReadonlyArray<{ provider: ListedProviderKind; displayName: string; binary: string }>;
+] as const satisfies ReadonlyArray<{ provider: BuiltInProviderKind; displayName: string; binary: string }>;
 
 /** CLIs distributed through npm or bun, whose global shims land outside PATH on some machines. */
-const PACKAGE_MANAGER_CLIS: ReadonlySet<ListedProviderKind> = new Set(["opencode", "gemini", "copilot", "qwen"]);
+const PACKAGE_MANAGER_CLIS: ReadonlySet<BuiltInProviderKind> = new Set(["opencode", "gemini", "copilot", "qwen"]);
 
 /** Model ids a terminal launch accepts; OpenRouter aliases such as "openrouter/~x/y" are left out. */
 const LAUNCHABLE_MODEL_ID = /^[A-Za-z0-9._:/[\]=,-]+$/u;
@@ -56,6 +59,8 @@ export type CliProbe = {
   readModels?(provider: ListedProviderKind, command: string): Promise<readonly ProviderModelOption[] | undefined>;
   /** Who the CLI is signed in as. Most agents say so in their files; Cursor only through its own command. */
   readLogin?(provider: ListedProviderKind, command: string): Promise<AgentLogin | undefined>;
+  /** Dynamic ACP agents saved by the person from the ACP Registry or custom configuration. */
+  savedAcpAgents?: () => readonly SavedAcpAgent[];
 };
 
 const VERSION_TIMEOUT_MS = 5_000;
@@ -108,6 +113,7 @@ export function createDefaultCliProbe(
     ...(homeDir
       ? {
           readLogin: async (provider: ListedProviderKind, command: string) => {
+            if (!isBuiltInProvider(provider)) return undefined;
             const options = { timeoutMs: MODEL_TIMEOUT_MS, maxChars: MAX_MODEL_OUTPUT_CHARS };
             if (provider === "cursor-agent") {
               const status = await readCliOutput(command, ["status", "--format", "json"], options);
@@ -191,11 +197,58 @@ export async function discoverCliProviders(
   // agent's Fable models go, OpenCode's and Copilot's routes to it too, so none is offered and then refused.
   const claude = found.find((entry) => entry.provider === "claude-code");
   const claudePlan = claude?.status === "found" && claude.login?.status === "signed-in" ? claude.login.plan : undefined;
-  return found.map((entry) => {
+  const builtIn = found.map((entry) => {
     if (entry.status !== "found" || !entry.models) return entry;
     const models = modelsForPlan(entry.models, claudePlan);
     return models === entry.models ? entry : { ...entry, models: [...models] };
   });
+  const savedAcp = (probe.savedAcpAgents?.() ?? [])
+    .filter((agent) => !options.only || options.only === agent.id)
+    .map(
+      (agent): ProviderDiscovery => ({
+        provider: agent.id,
+        displayName: agent.name,
+        status: "found",
+        path: [agent.command, ...agent.args].join(" "),
+        ...(agent.version ? { version: agent.version } : {}),
+        acpSource: agent.source,
+        ...(isHttpUrl(agent.iconUrl) ? { iconUrl: agent.iconUrl } : {}),
+        ...(agent.description ? { description: agent.description } : {}),
+        chatOnly: true,
+      }),
+    );
+  return [...builtIn, ...savedAcp];
+}
+
+/** Resolves a bare executable name against PATH (including Windows .cmd/.exe/.bat/.ps1 shims). */
+export function resolveBareCommand(
+  command: string,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  if (/[\\/]/u.test(command)) return command;
+  const api = platform === "win32" ? win32 : posix;
+  const rawPath = env.PATH ?? env.Path ?? "";
+  const entries = rawPath.split(api.delimiter).filter((entry) => entry.length > 0);
+  const hasExt = platform === "win32" && /\.[a-z0-9]+$/iu.test(command);
+  const suffixes = platform === "win32" ? (hasExt ? [""] : [".exe", ".cmd", ".bat", ".ps1", ""]) : [""];
+  for (const dir of entries) {
+    for (const suffix of suffixes) {
+      const candidate = api.join(dir, `${command}${suffix}`);
+      if (fileLooksExecutable(candidate, platform)) return candidate;
+    }
+  }
+  return command;
+}
+
+function isHttpUrl(raw: string | undefined): raw is string {
+  if (!raw) return false;
+  try {
+    const protocol = new URL(raw).protocol;
+    return protocol === "http:" || protocol === "https:";
+  } catch {
+    return false;
+  }
 }
 
 /** Bounded `--version` read. This does not start an agent session. */
@@ -262,7 +315,7 @@ export const ACP_MODEL_ARGS = {
   devin: ["acp"],
   antigravity: ["acp"],
   vibe: [],
-} as const satisfies Partial<Record<ListedProviderKind, readonly string[]>>;
+} as const satisfies Partial<Record<BuiltInProviderKind, readonly string[]>>;
 
 const modelCache = new Map<string, { expiresAt: number; value: Promise<readonly ProviderModelOption[] | undefined> }>();
 
@@ -284,6 +337,7 @@ export function readCachedCliModels(
   command: string,
   now: () => number = Date.now,
 ): Promise<readonly ProviderModelOption[] | undefined> {
+  if (!isBuiltInProvider(provider)) return Promise.resolve(undefined);
   const key = `${provider}\u0000${command}`;
   const cached = modelCache.get(key);
   if (cached && cached.expiresAt > now()) return cached.value;

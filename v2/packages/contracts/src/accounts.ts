@@ -1,7 +1,7 @@
 import * as z from "zod";
 
 import { AccountId } from "./ids.js";
-import { ListedProviderKind } from "./provider.js";
+import { type BuiltInProviderKind, ListedProviderKind } from "./provider.js";
 
 export const AccountKind = z.enum(["sign-in", "api-key"]);
 export type AccountKind = z.infer<typeof AccountKind>;
@@ -16,7 +16,7 @@ export const MAX_ACCOUNT_LABEL = 60;
  * Which kinds of account each agent CLI can run under. Sign in needs a documented config directory
  * variable, and API key needs a documented key variable or key file.
  */
-export const ACCOUNT_SUPPORT: Readonly<Record<ListedProviderKind, { signIn: boolean; apiKey: boolean }>> = {
+export const ACCOUNT_SUPPORT: Readonly<Record<BuiltInProviderKind, { signIn: boolean; apiKey: boolean }>> = {
   codex: { signIn: true, apiKey: true },
   "claude-code": { signIn: true, apiKey: true },
   "cursor-agent": { signIn: true, apiKey: true },
@@ -34,7 +34,10 @@ export const ACCOUNT_SUPPORT: Readonly<Record<ListedProviderKind, { signIn: bool
 };
 
 export function accountKinds(provider: ListedProviderKind): AccountKind[] {
-  const support = ACCOUNT_SUPPORT[provider];
+  const support = (ACCOUNT_SUPPORT as Partial<Record<ListedProviderKind, { signIn: boolean; apiKey: boolean }>>)[
+    provider
+  ];
+  if (!support) return [];
   return [...(support.signIn ? (["sign-in"] as const) : []), ...(support.apiKey ? (["api-key"] as const) : [])];
 }
 

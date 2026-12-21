@@ -1,4 +1,7 @@
 import {
+  type BuiltInProviderKind,
+  isBuiltInProvider,
+  isDynamicAcpProvider,
   type ListedProviderKind,
   type ProviderDiscovery,
   type ThreadProjection,
@@ -69,7 +72,7 @@ export function planLabel(plan: string): string {
 }
 
 export function isSelectableProvider(provider: string): provider is ListedProviderKind {
-  return (SELECTABLE_PROVIDERS as readonly string[]).includes(provider);
+  return (SELECTABLE_PROVIDERS as readonly string[]).includes(provider) || isDynamicAcpProvider(provider);
 }
 
 export function listedDiscoveries(providers: readonly ProviderDiscovery[] | undefined): ProviderDiscovery[] {
@@ -79,7 +82,8 @@ export function listedDiscoveries(providers: readonly ProviderDiscovery[] | unde
 export function providerDisplayName(provider: string, providers: readonly ProviderDiscovery[] | undefined): string {
   const match = providers?.find((entry) => entry.provider === provider);
   if (match) return match.displayName;
-  if (isSelectableProvider(provider)) return FALLBACK_NAMES[provider];
+  if (isBuiltInProvider(provider)) return FALLBACK_NAMES[provider as BuiltInProviderKind];
+  if (provider.startsWith("acp:")) return provider.slice(4);
   return provider;
 }
 

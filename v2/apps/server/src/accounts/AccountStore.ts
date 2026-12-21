@@ -9,6 +9,7 @@ import {
   AccountId,
   type AccountKind,
   type AccountListResult,
+  isBuiltInProvider,
   ListedProviderKind,
   MAX_ACCOUNTS,
   PLAN_LIMIT_PROVIDERS,
@@ -117,8 +118,8 @@ export class AccountStore {
   save(input: AccountDraft): Promise<AccountListResult> {
     return this.serialize(async () => {
       const draft = AccountDraft.parse(input);
-      const support = ACCOUNT_SUPPORT[draft.provider];
-      if (draft.kind === "sign-in" ? !support.signIn : !support.apiKey) {
+      const support = isBuiltInProvider(draft.provider) ? ACCOUNT_SUPPORT[draft.provider] : undefined;
+      if (!support || (draft.kind === "sign-in" ? !support.signIn : !support.apiKey)) {
         throw new AccountError(
           `This agent does not support ${draft.kind === "sign-in" ? "sign-in" : "API key"} accounts.`,
         );

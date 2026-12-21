@@ -122,7 +122,7 @@ describe("AccountsSection", () => {
     expect(commands).toContainEqual({ type: "accounts.signInCancel", accountId: "grok-build-usual" });
   });
 
-  it("lists every agent, ready ones first, and opens on the first one ready to run", async () => {
+  it("lists installed agents only, ready ones first, and offers Add agent for uninstalled and ACP agents", async () => {
     const { container, commands } = await render(() => ({ providers: PROVIDERS }));
     expect(commands.filter((command) => command.type === "providers.discover")).toHaveLength(1);
     expect(agentTabs(container)).toEqual([
@@ -131,9 +131,9 @@ describe("AccountsSection", () => {
       { name: "OpenCode", status: "Sign-in unknown", selected: false },
       { name: "Claude Code", status: "Not signed in", selected: false },
       { name: "Cursor", status: "No active plan", selected: false },
-      { name: "Gemini", status: "Not installed", selected: false },
-      { name: "Goose", status: "Not installed", selected: false },
     ]);
+    // Uninstalled agents are hidden behind the + Add agent button instead of cluttering the list.
+    expect(container.querySelector(".providers-add-btn")?.textContent).toContain("Add agent");
     // Only the open agent's detail is on the page, labelled by its tab.
     const panel = container.querySelector('[role="tabpanel"].providers-detail');
     expect(panel?.getAttribute("aria-labelledby")).toBe(agentTab(container, "Codex")?.id);
@@ -142,7 +142,7 @@ describe("AccountsSection", () => {
     expect(container.querySelectorAll('[aria-label$=" accounts"]')).toHaveLength(1);
   });
 
-  it("says what each agent is signed in as, in its own detail", async () => {
+  it("says what each agent is signed in as, in its own detail, and shows uninstalled CLIs in Add agent", async () => {
     const { container } = await render(() => ({ providers: PROVIDERS }));
     // The usual login's block: its state on a pill, how it signs in, and the email and plan in the line under it.
     const usual = async (name: string) => {
@@ -181,12 +181,15 @@ describe("AccountsSection", () => {
     expect((await detailOf(container, "Cursor"))?.textContent).toContain("“Upgrade required to use this model”");
     expect((await detailOf(container, "Droid"))?.textContent).toContain("does not read or show the key");
 
-    // An agent that is not installed shows how to install it, with the command when there is one.
-    const gemini = await detailOf(container, "Gemini");
-    expect(gemini?.querySelector(".zli-pill")?.textContent).toBe("Not installed");
-    expect(gemini?.textContent).toContain("npm install -g @google/gemini-cli");
-    expect(gemini?.querySelector('[aria-label="Copy the install command for Gemini"]')).not.toBeNull();
-    expect((await detailOf(container, "Goose"))?.textContent).toContain("Goose CLI was not found.");
+    // Uninstalled agents live inside the + Add agent dialog under Built-in CLIs.
+    await act(async () => container.querySelector<HTMLButtonElement>(".providers-add-btn")?.click());
+    const builtInTab = [...document.querySelectorAll<HTMLButtonElement>('[role="radio"], button')].find(
+      (btn) => btn.textContent?.trim() === "Built-in CLIs",
+    );
+    await act(async () => builtInTab?.click());
+    expect(document.body.textContent).toContain("Gemini");
+    expect(document.body.textContent).toContain("npm install -g @google/gemini-cli");
+    expect(document.body.textContent).toContain("Goose");
   });
 
   it("moves through the list with the arrow keys, Home, and End", async () => {
@@ -207,11 +210,11 @@ describe("AccountsSection", () => {
     expect(container.querySelector(".providers-head-name")?.textContent).toBe("Droid");
     await press("ArrowUp");
     await press("ArrowUp");
-    expect(selected()).toBe("Goose");
+    expect(selected()).toBe("Cursor");
     await press("Home");
     expect(selected()).toBe("Codex");
     await press("End");
-    expect(selected()).toBe("Goose");
+    expect(selected()).toBe("Cursor");
     await press("ArrowDown");
     expect(selected()).toBe("Codex");
   });
@@ -220,8 +223,8 @@ describe("AccountsSection", () => {
     const onSelect = vi.fn();
     const { container } = await render(() => ({ providers: PROVIDERS }), { selected: "cursor-agent", onSelect });
     expect(agentTabs(container).find((tab) => tab.selected)?.name).toBe("Cursor");
-    await act(async () => agentTab(container, "Gemini")?.click());
-    expect(onSelect).toHaveBeenCalledWith("gemini");
+    await act(async () => agentTab(container, "OpenCode")?.click());
+    expect(onSelect).toHaveBeenCalledWith("opencode");
   });
 
   it("clears the recorded failure when the person tries an agent with no plan again", async () => {
@@ -438,6 +441,88 @@ describe("AccountsSection", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+  it("displays dynamic ACP agents with configuration details, allows adding a custom ACP agent, and supports removing it", async () => {
+    const savedAcp: import("@zli-v2/contracts").SavedAcpAgent = {
+      id: "acp:my-agent",
+      name: "My ACP Agent",
+      source: "custom",
+      command: "my-acp-cli",
+      args: ["--stdio"],
+      description: "Custom test agent",
+      addedAt: at,
+    };
+    const dynamicDiscovery: ProviderDiscovery = {
+      provider: "acp:my-agent",
+      displayName: "My ACP Agent",
+      status: "found",
+      path: "my-acp-cli --stdio",
+      acpSource: "custom",
+      description: "Custom test agent",
+      chatOnly: true,
+    };
+    const registryAgent: import("@zli-v2/contracts").AcpRegistryAgent = {
+      id: "remote-acp",
+      name: "Remote ACP",
+      version: "1.0.0",
+      description: "An official registry ACP agent",
+      distribution: { npx: { package: "remote-acp" } },
+    };
+
+    const { container, commands } = await render((command) => {
+      if (command.type === "acp.agents.list") return { agents: [savedAcp] };
+      if (command.type === "acp.registry.list") return { agents: [registryAgent], fromCache: false };
+      if (command.type === "acp.agents.saveCustom") {
+        return { agent: savedAcp, providers: [...PROVIDERS, dynamicDiscovery] };
+      }
+      if (command.type === "acp.agents.remove") return { removed: true, providers: PROVIDERS };
+      return { providers: [...PROVIDERS, dynamicDiscovery] };
+    });
+
+    // Dynamic ACP agent appears in the left list and renders its ACP Configuration detail view.
+    const detail = await detailOf(container, "My ACP Agent");
+    expect(detail?.textContent).toContain("ACP Configuration");
+    expect(detail?.textContent).toContain("Custom test agent");
+    expect(detail?.textContent).toContain("my-acp-cli --stdio");
+
+    // Clicking Remove sends acp.agents.remove.
+    const removeBtn = [...(detail?.querySelectorAll("button") ?? [])].find((btn) =>
+      btn.textContent?.includes("Remove"),
+    );
+    await act(async () => removeBtn?.click());
+    expect(commands).toContainEqual({ type: "acp.agents.remove", id: "acp:my-agent" });
+
+    // Open + Add agent dialog, verify ACP Registry loads, and switch to Custom ACP to submit a new agent.
+    await act(async () => container.querySelector<HTMLButtonElement>(".providers-add-btn")?.click());
+    expect(document.body.textContent).toContain("Remote ACP");
+
+    const customTab = [...document.querySelectorAll<HTMLButtonElement>('[role="radio"], button')].find(
+      (btn) => btn.textContent?.trim() === "Custom ACP",
+    );
+    await act(async () => customTab?.click());
+
+    const form = document.querySelector<HTMLFormElement>("form.add-agent-form");
+    const inputs = [...(form?.querySelectorAll<HTMLInputElement>("input") ?? [])];
+    expect(inputs.length).toBeGreaterThanOrEqual(3);
+    await act(async () => {
+      typeInto(inputs[0] as HTMLInputElement, "Local Agent");
+      typeInto(inputs[1] as HTMLInputElement, "local-acp");
+      typeInto(inputs[2] as HTMLInputElement, "--acp");
+    });
+    const submit = form?.querySelector<HTMLButtonElement>('button[type="submit"]');
+    await act(async () => submit?.click());
+    expect(commands).toContainEqual(
+      expect.objectContaining({
+        type: "acp.agents.saveCustom",
+        agent: expect.objectContaining({
+          name: "Local Agent",
+          command: "local-acp",
+          args: ["--acp"],
+        }),
+      }),
+    );
+    // Dialog closes cleanly after saving a custom ACP agent.
+    expect(document.querySelector("form.add-agent-form")).toBeNull();
   });
 });
 

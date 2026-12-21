@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import { mkdir, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -66,7 +66,9 @@ import { createDefaultCliProbe, findAntigravityCli } from "./providers/discoverC
 import { ProviderReactor } from "./providers/ProviderReactor.js";
 import { ProviderService } from "./providers/ProviderService.js";
 import { ReasoningMemory } from "./providers/ReasoningMemory.js";
-import { createProviderRegistry } from "./providers/registerProviders.js";
+import { AcpAgentStore } from "./providers/AcpAgentStore.js";
+import { AcpRegistryClient } from "./providers/AcpRegistryClient.js";
+import { createDynamicAcpAdapter, createProviderRegistry } from "./providers/registerProviders.js";
 import { UsageLimitResumer } from "./providers/UsageLimitResumer.js";
 import { IN_HOST_BUNDLE, isMainModule } from "./remote/hostBundle.js";
 import { ReviewReactor } from "./review/ReviewReactor.js";
@@ -354,17 +356,26 @@ export async function startRuntime(options: {
       }
     };
   }
+  const acpAgentStore = new AcpAgentStore(join(dirname(databasePath), "acp-agents.json"));
+  const savedAcpAgents = await acpAgentStore.load();
+  const acpRegistryClient = new AcpRegistryClient({
+    cachePath: join(dirname(databasePath), "acp-registry-cache.json"),
+    binsDir: join(dirname(databasePath), "acp-bins"),
+  });
+  cliProbe.savedAcpAgents = () => acpAgentStore.listSync();
+  const providerRegistryOptions = {
+    ...(cliProbe.grokBuild ? { grokBuildDir } : {}),
+    ...(browserTool ? { browserTool } : {}),
+    ...mcpOptions,
+    writeWorktreeFile,
+    metroEnv: (worktreeId: string | undefined) => projectionMetroEnv(engine, worktreeId),
+    instructionsDir: join(dirname(databasePath), "instructions"),
+    privateDir: dirname(databasePath),
+    claudeAutoCompactTokens: () => agentSettings.read().claudeAutoCompactTokens,
+    acpAgents: savedAcpAgents,
+  };
   const providerService = new ProviderService(
-    createProviderRegistry(process.env, {
-      ...(cliProbe.grokBuild ? { grokBuildDir } : {}),
-      ...(browserTool ? { browserTool } : {}),
-      ...mcpOptions,
-      writeWorktreeFile,
-      metroEnv: (worktreeId) => projectionMetroEnv(engine, worktreeId),
-      instructionsDir: join(dirname(databasePath), "instructions"),
-      privateDir: dirname(databasePath),
-      claudeAutoCompactTokens: () => agentSettings.read().claudeAutoCompactTokens,
-    }),
+    createProviderRegistry(process.env, providerRegistryOptions),
     cliProbe,
     reasoningMemory,
   );
@@ -372,7 +383,7 @@ export async function startRuntime(options: {
   void providerService.discoverProviders().catch(() => undefined);
   const resolveAgentCli = async (provider: string): Promise<string | undefined> => {
     const discovery = (await providerService.discoverProviders()).find((entry) => entry.provider === provider);
-    return discovery?.status === "found" && !discovery.bundled ? discovery.path : undefined;
+    return discovery?.status === "found" && !discovery.bundled && !discovery.chatOnly ? discovery.path : undefined;
   };
   const accountSignIns = new AccountSignIns({
     resolveCli: resolveAgentCli,
@@ -545,6 +556,35 @@ export async function startRuntime(options: {
     token,
     terminalService,
     discoverProviders: () => providerService.discoverProviders(),
+    acpAgents: {
+      listRegistry: (refresh) => acpRegistryClient.list(refresh),
+      list: () => acpAgentStore.list(),
+      addRegistry: async (registryId) => {
+        const { agent, launch } = await acpRegistryClient.resolveAndInstall(registryId);
+        const saved = await acpAgentStore.saveRegistryAgent({
+          registryId: agent.id,
+          name: agent.name,
+          ...(agent.description ? { description: agent.description } : {}),
+          ...(agent.version ? { version: agent.version } : {}),
+          ...(agent.icon ? { iconUrl: agent.icon } : {}),
+          command: launch.command,
+          args: launch.args,
+          ...(launch.env ? { env: launch.env } : {}),
+        });
+        providerService.registerAdapter(createDynamicAcpAdapter(saved, providerRegistryOptions));
+        return saved;
+      },
+      saveCustom: async (input) => {
+        const saved = await acpAgentStore.saveCustomAgent(input);
+        providerService.registerAdapter(createDynamicAcpAdapter(saved, providerRegistryOptions));
+        return saved;
+      },
+      remove: async (id) => {
+        const removed = await acpAgentStore.remove(id);
+        await providerService.unregisterAdapter(id);
+        return removed;
+      },
+    },
     attachmentsDir: join(dirname(databasePath), "attachments"),
     checkpoints,
     mcpServers,
@@ -706,6 +746,14 @@ export function takeLaunchOptions(env: NodeJS.ProcessEnv): Parameters<typeof sta
   const keychainSlow = SecretBox.keychainSlow(env);
   const noKeychain = SecretBox.noKeychain(env);
   const browserTool = browserToolConfigFromEnv(env);
+  const callerKey = env.ZLI_CALLER_KEY;
+  delete env.ZLI_CALLER_KEY;
+  if (browserTool && callerKey) {
+    browserTool.callerProof = (worktreeId, threadId) =>
+      createHmac("sha256", callerKey)
+        .update(JSON.stringify([worktreeId, threadId]))
+        .digest("base64url");
+  }
   // A remote host's launcher keeps one environment id per host, so the desktop app tells that runtime apart
   // from this computer's and notices when the host's runtime was replaced.
   const environmentId = env.ZLI_ENVIRONMENT_ID?.trim();
