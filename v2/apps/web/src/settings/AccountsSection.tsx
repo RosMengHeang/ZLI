@@ -4,12 +4,15 @@ import {
   type AccountSignIn,
   accountKinds,
   BACKGROUND_SIGN_IN,
+  BuiltInProviderKind,
   GROK_BUILD_LOGIN_ID,
-  ListedProviderKind,
+  isDynamicAcpProvider,
+  type ListedProviderKind,
   type PlanLimitReading,
   type PlanLimitWindow,
   type ProviderDiscovery,
   type RuntimeProjection,
+  type SavedAcpAgent,
   USUAL_LOGIN_ACCOUNT_ID,
 } from "@zli-v2/contracts";
 import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
@@ -28,8 +31,10 @@ import {
 } from "../accounts/accounts.js";
 import { type AgentStatus, agentStatus, agentUsable, statusLine } from "../agent/agentStatus.js";
 import { agentOff, loginOff, useOffList } from "../agent/agentsOff.js";
+import { listSavedAcpAgents, removeAcpAgent } from "../agent/acpAgentsClient.js";
 import { InstallAgentButton } from "../agent/InstallAgent.js";
 import { listedDiscoveries, planLabel, providerDisplayName, signInCommand } from "../agent/providers.js";
+import { AddAgentDialog } from "./AddAgentDialog.js";
 import { accountTag, OWN_LOGIN_LABEL } from "../chat/agentModels.js";
 import {
   formatPercent,
@@ -113,19 +118,22 @@ function shownProviders(
   providers: readonly ProviderDiscovery[] | undefined,
   accounts: readonly Account[],
 ): ListedProviderKind[] {
-  const found = new Set(
-    listedDiscoveries(providers).flatMap((entry) => (entry.status === "found" ? [entry.provider] : [])),
-  );
-  return ListedProviderKind.options.filter(
+  const listed = listedDiscoveries(providers);
+  const found = new Set(listed.flatMap((entry) => (entry.status === "found" ? [entry.provider] : [])));
+  const builtIns: ListedProviderKind[] = BuiltInProviderKind.options.filter(
     (provider) =>
       found.has(provider) ||
       (supportsAccounts(provider) &&
         accountsFor(accounts, provider).length > 0 &&
         (provider !== "grok" || !providers?.some((entry) => entry.status === "found" && entry.bundled))),
   );
+  const dynamicAcp: ListedProviderKind[] = listed
+    .filter((entry) => entry.status === "found" && isDynamicAcpProvider(entry.provider))
+    .map((entry) => entry.provider);
+  return [...builtIns, ...dynamicAcp];
 }
 
-/** One agent in the list on the left. `full` agents get accounts and limits; the rest only how to install them. */
+/** One agent in the list on the left. Only installed agents (and added ACP agents) appear here. */
 export type ProviderRow = {
   provider: ListedProviderKind;
   name: string;
@@ -140,7 +148,7 @@ function rankOf(status: AgentStatus): number {
   return status.kind === "checking" || !agentUsable(status) ? 1 : 0;
 }
 
-/** Every agent the page lists, in the order the list shows them. Within a rank the New agent dialog's order holds. */
+/** Installed built-in agents and added ACP agents, sorted by readiness. Uninstalled agents live in Add agent. */
 export function providerRows(
   discovered: readonly ProviderDiscovery[] | undefined,
   accounts: readonly Account[],
@@ -151,18 +159,7 @@ export function providerRows(
   });
   // Array sort is stable, so agents of the same rank keep their order.
   shown.sort((a, b) => rankOf(a.status) - rankOf(b.status));
-  const missing = listedDiscoveries(discovered)
-    .filter((entry) => entry.status === "missing" && !shown.some((row) => row.provider === entry.provider))
-    .map(
-      (entry): ProviderRow => ({
-        provider: entry.provider,
-        name: entry.displayName,
-        entry,
-        status: { kind: "missing" },
-        full: false,
-      }),
-    );
-  return [...shown, ...missing];
+  return shown;
 }
 
 type Tone = "ok" | "warn" | "working" | "off";
@@ -200,6 +197,7 @@ function ProviderList({
   panelId,
   isOff,
   onSelect,
+  onAdd,
 }: {
   rows: readonly ProviderRow[];
   selected: ListedProviderKind;
@@ -208,6 +206,7 @@ function ProviderList({
   /** Switched off in this page, or every login of it is: the row dims and says Off. */
   isOff(provider: ListedProviderKind): boolean;
   onSelect(provider: ListedProviderKind): void;
+  onAdd(): void;
 }) {
   const refs = useRef<Partial<Record<ListedProviderKind, HTMLButtonElement | null>>>({});
   const onKey = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -255,15 +254,29 @@ function ProviderList({
             onClick={() => onSelect(row.provider)}
           >
             <span className="providers-tab-mark" aria-hidden="true">
-              <ProviderMark provider={row.provider} size={18} />
+              <ProviderMark
+                provider={row.provider}
+                iconUrl={row.entry?.status === "found" ? row.entry.iconUrl : undefined}
+                size={18}
+              />
             </span>
             <span className="providers-tab-copy">
               <span className="providers-tab-name">{row.name}</span>
-              <span className={`providers-tab-status is-${line.tone}`}>{line.text}</span>
+              <span className={`providers-tab-status is-${line.tone}`}>
+                {!off && row.entry?.status === "found" && row.entry.acpSource
+                  ? row.entry.acpSource === "registry"
+                    ? "ACP Registry"
+                    : "Custom ACP"
+                  : line.text}
+              </span>
             </span>
           </button>
         );
       })}
+      <button type="button" className="providers-add-btn" onClick={onAdd} onKeyDown={(e) => e.stopPropagation()}>
+        <Icon name="plus" size={14} />
+        <span>Add agent</span>
+      </button>
     </div>
   );
 }
@@ -276,7 +289,11 @@ function ProviderHeader({ row, off = false, actions }: { row: ProviderRow; off?:
   return (
     <header className="providers-head">
       <span className="providers-head-mark" aria-hidden="true">
-        <ProviderMark provider={row.provider} size={24} />
+        <ProviderMark
+          provider={row.provider}
+          iconUrl={row.entry?.status === "found" ? row.entry.iconUrl : undefined}
+          size={24}
+        />
       </span>
       <span className="providers-head-copy">
         <span className="providers-head-title">
@@ -337,8 +354,29 @@ export function AccountsSection({
   const [error, setError] = useState<string>();
   const [saving, setSaving] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<string>();
+  const [addOpen, setAddOpen] = useState(false);
+  const [editingCustomAcp, setEditingCustomAcp] = useState<SavedAcpAgent>();
+  const [savedAcpAgents, setSavedAcpAgents] = useState<SavedAcpAgent[]>([]);
   const labelRef = useRef<HTMLInputElement>(null);
   const terminalWatchers = useRef(new Set<() => void>());
+  const loadSavedAcp = useCallback(async () => {
+    try {
+      setSavedAcpAgents(await listSavedAcpAgents(dispatch));
+    } catch {
+      // Optional when older runtime does not expose acp.agents.list
+    }
+  }, [dispatch]);
+  const dynamicProviderSignature = useMemo(
+    () =>
+      (discovered ?? [])
+        .filter((entry) => entry.status === "found" && entry.acpSource)
+        .map((entry) => `${entry.provider}:${entry.displayName}:${entry.status === "found" ? entry.path : ""}`)
+        .join("|"),
+    [discovered],
+  );
+  useEffect(() => {
+    if (dynamicProviderSignature !== undefined) void loadSavedAcp();
+  }, [loadSavedAcp, dynamicProviderSignature]);
   useEffect(() => {
     const watchers = terminalWatchers.current;
     return () => {
@@ -348,7 +386,7 @@ export function AccountsSection({
   }, []);
   const rows = useMemo(() => providerRows(discovered, accounts), [discovered, accounts]);
   const installedCount = rows.filter((row) => row.full).length;
-  const unsupported = ListedProviderKind.options
+  const unsupported = BuiltInProviderKind.options
     .filter((provider) => !supportsAccounts(provider))
     .map((provider) => providerDisplayName(provider, discovered));
   const platform = runtimeOnWindows() ? "windows" : "posix";
@@ -939,9 +977,23 @@ export function AccountsSection({
         </p>
       ) : null}
       {installedCount === 0 ? (
-        <p className="settings-empty">
-          No coding agent is installed on this computer yet. Pick one in the list to install it, then choose Re-check.
-        </p>
+        <div className="providers-empty zli-well">
+          <p className="settings-empty">
+            No coding agent is installed on this computer yet. Add one from the ACP Registry, install a built-in CLI, or
+            configure a custom ACP agent.
+          </p>
+          <Button
+            size="sm"
+            variant="primary"
+            icon="plus"
+            onClick={() => {
+              setEditingCustomAcp(undefined);
+              setAddOpen(true);
+            }}
+          >
+            Add agent
+          </Button>
+        </div>
       ) : null}
       {current ? (
         <div className="providers">
@@ -953,6 +1005,10 @@ export function AccountsSection({
               panelId={panelId}
               isOff={(provider) => agentOff(off, provider, accounts)}
               onSelect={select}
+              onAdd={() => {
+                setEditingCustomAcp(undefined);
+                setAddOpen(true);
+              }}
             />
             <div
               ref={detailRef}
@@ -961,10 +1017,116 @@ export function AccountsSection({
               id={panelId}
               aria-labelledby={`${idPrefix}-${current.provider}`}
             >
-              {current.full ? fullDetail(current) : missingDetail(current)}
+              {isDynamicAcpProvider(current.provider)
+                ? (() => {
+                    const savedAcp = savedAcpAgents.find((agent) => agent.id === current.provider);
+                    const agentSwitchedOff = off.agents.includes(current.provider);
+                    return (
+                      <>
+                        <ProviderHeader
+                          row={current}
+                          off={agentOff(off, current.provider, accounts)}
+                          actions={
+                            <>
+                              {savedAcp?.source === "custom" ? (
+                                <Button
+                                  size="xs"
+                                  disabled={saving}
+                                  onClick={() => {
+                                    setEditingCustomAcp(savedAcp);
+                                    setAddOpen(true);
+                                  }}
+                                >
+                                  Edit
+                                </Button>
+                              ) : null}
+                              <Button
+                                size="xs"
+                                variant="ghost"
+                                className="is-danger"
+                                disabled={saving}
+                                onClick={() =>
+                                  void run(async () => {
+                                    if (!isDynamicAcpProvider(current.provider)) return;
+                                    await removeAcpAgent(dispatch, current.provider);
+                                    await loadSavedAcp();
+                                    await recheck();
+                                  })
+                                }
+                              >
+                                Remove
+                              </Button>
+                              <Switch
+                                className="providers-head-switch"
+                                label={`Use ${current.name}`}
+                                ariaLabel={`Use ${current.name} in ZLI`}
+                                checked={!agentSwitchedOff}
+                                onChange={(on) => setAgentOn(current.provider, on)}
+                              />
+                            </>
+                          }
+                        />
+                        <SettingsGroup title="ACP Configuration" label={`${current.name} configuration`} bare>
+                          <ul className="mcp-rows">
+                            {savedAcp?.description ? (
+                              <li className="mcp-row">
+                                <span className="mcp-row-copy">
+                                  <strong>About</strong>
+                                  <span className="mcp-row-detail">{savedAcp.description}</span>
+                                </span>
+                              </li>
+                            ) : null}
+                            <li className="mcp-row">
+                              <span className="mcp-row-copy">
+                                <strong>Command</strong>
+                                <span className="mcp-row-detail">
+                                  <code>
+                                    {savedAcp
+                                      ? [savedAcp.command, ...savedAcp.args].join(" ")
+                                      : current.entry?.status === "found"
+                                        ? current.entry.path
+                                        : ""}
+                                  </code>
+                                </span>
+                              </span>
+                            </li>
+                            {savedAcp?.env && Object.keys(savedAcp.env).length > 0 ? (
+                              <li className="mcp-row">
+                                <span className="mcp-row-copy">
+                                  <strong>Environment variables</strong>
+                                  <span className="mcp-row-detail">
+                                    <code>{Object.keys(savedAcp.env).join(", ")}</code>
+                                  </span>
+                                </span>
+                              </li>
+                            ) : null}
+                          </ul>
+                        </SettingsGroup>
+                      </>
+                    );
+                  })()
+                : current.full
+                  ? fullDetail(current)
+                  : missingDetail(current)}
             </div>
           </div>
         </div>
+      ) : null}
+      {addOpen ? (
+        <AddAgentDialog
+          discovered={discovered}
+          savedAcpAgents={savedAcpAgents}
+          editingCustom={editingCustomAcp}
+          onClose={() => {
+            setAddOpen(false);
+            setEditingCustomAcp(undefined);
+          }}
+          onChanged={(selectedProvider) => {
+            void loadSavedAcp();
+            void recheck();
+            if (selectedProvider) choose(selectedProvider);
+          }}
+        />
       ) : null}
       {error && !editing ? (
         <p className="inline-error" role="alert">

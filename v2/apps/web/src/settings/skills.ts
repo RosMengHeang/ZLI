@@ -1,9 +1,9 @@
 import {
   AGENT_SKILL_DIRS,
   type FoundSkill,
+  BuiltInProviderKind,
   type ListedProviderKind,
   PROJECT_SKILLS_DIR,
-  ProviderKind,
   type RpcResponse,
   SkillDocument,
   SkillDraft,
@@ -124,12 +124,14 @@ export function foundLabel(skill: Pick<FoundSkill, "agents" | "dir">): string {
  */
 export function skillReaders(scope: "user" | "project"): ListedProviderKind[] {
   const dirs = scope === "user" ? [PROJECT_SKILLS_DIR, ".claude/skills"] : [PROJECT_SKILLS_DIR];
-  return ProviderKind.options.filter((agent) => dirs.some((dir) => AGENT_SKILL_DIRS[agent].project.includes(dir)));
+  return BuiltInProviderKind.options.filter((agent) =>
+    dirs.some((dir) => AGENT_SKILL_DIRS[agent].project.includes(dir)),
+  );
 }
 
-/** A short chip for a list of agents: "All agents" when every agent ZLI runs is in it, else "3 agents". */
+/** A short chip for a list of agents: "All agents" when every built-in agent ZLI runs is in it, else "3 agents". */
 export function readersLabel(agents: readonly ListedProviderKind[]): string {
-  if (agents.length === ProviderKind.options.length) return "All agents";
+  if (agents.length === BuiltInProviderKind.options.length) return "All agents";
   return agents.length === 1 ? "1 agent" : `${agents.length} agents`;
 }
 
@@ -142,7 +144,7 @@ export function skillMatches(skill: { name: string; description: string }, query
 
 /** Agents that do not read the project's `.agents/skills`, so its skills do not reach them. */
 export function projectSkillGaps(): Array<{ agent: ListedProviderKind; dirs: readonly string[] }> {
-  return ProviderKind.options
+  return BuiltInProviderKind.options
     .filter((agent) => !AGENT_SKILL_DIRS[agent].project.includes(PROJECT_SKILLS_DIR))
     .map((agent) => ({ agent, dirs: AGENT_SKILL_DIRS[agent].project }));
 }

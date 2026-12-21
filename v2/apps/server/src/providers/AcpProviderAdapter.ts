@@ -61,6 +61,8 @@ export type AcpProviderConfig = {
   compaction?: AcpCompaction;
   /** The agent's own session mode for each permission mode, for agents whose default mode edits without asking. */
   sessionModes?: AcpSessionModes;
+  /** Extra environment variables configured for a registry or custom ACP agent. */
+  extraEnv?: Readonly<Record<string, string>>;
 };
 
 /**
@@ -131,8 +133,16 @@ export class AcpProviderAdapter implements ProviderAdapter {
               env: { ...process.env, ...account?.env },
             })
           : undefined;
+        const browserEnv = browserTool ? agentEnv(browserTool, worktreeId) : undefined;
+        const extraPath = config.extraEnv?.PATH ?? config.extraEnv?.Path;
+        const mergedPath =
+          browserEnv?.PATH && extraPath
+            ? `${browserEnv.PATH}${process.platform === "win32" ? ";" : ":"}${extraPath}`
+            : undefined;
         const env = {
-          ...(browserTool ? agentEnv(browserTool, worktreeId) : {}),
+          ...config.extraEnv,
+          ...browserEnv,
+          ...(mergedPath ? { PATH: mergedPath } : {}),
           ...(await config.metroEnv?.(worktreeId)),
           ...trust?.env,
           ...account?.env,

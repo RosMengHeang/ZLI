@@ -6,8 +6,8 @@ import {
   agentsReading,
   type FoundSkill,
   PROJECT_SKILLS_DIR,
+  BuiltInProviderKind,
   type ProjectId,
-  ProviderKind,
   SKILL_FILE,
   type SkillDocument,
   SkillDraft,
@@ -335,10 +335,10 @@ export class SkillStore {
   private async found(project: ProjectRef | undefined): Promise<FoundSkill[]> {
     const home = this.options.home;
     const env = this.options.env ?? process.env;
-    const userDirs = unique(ProviderKind.options.flatMap((provider) => AGENT_SKILL_DIRS[provider].user));
-    const projectDirs = unique(ProviderKind.options.flatMap((provider) => AGENT_SKILL_DIRS[provider].project)).filter(
-      (dir) => dir !== PROJECT_SKILLS_DIR,
-    );
+    const userDirs = unique(BuiltInProviderKind.options.flatMap((provider) => AGENT_SKILL_DIRS[provider].user));
+    const projectDirs = unique(
+      BuiltInProviderKind.options.flatMap((provider) => AGENT_SKILL_DIRS[provider].project),
+    ).filter((dir) => dir !== PROJECT_SKILLS_DIR);
     const scans = [
       ...userDirs.map((dir) => ({ scope: "user" as const, dir, path: userSkillsPath(dir, home, env) })),
       ...(project

@@ -1,4 +1,4 @@
-import { ListedProviderKind, READ_AGENT_CONTROL_ACTIONS, SERVICE_TOOL_ACTIONS } from "@zli-v2/contracts";
+import { BUILT_IN_PROVIDERS, READ_AGENT_CONTROL_ACTIONS, SERVICE_TOOL_ACTIONS } from "@zli-v2/contracts";
 
 import type { ZliBrowserCall } from "../browser-tool/client.js";
 import { createToolServer, type McpServer, type McpTool, type ToolResult } from "../browser-tool/mcp.js";
@@ -282,7 +282,10 @@ export const AGENT_MCP_TOOLS: readonly McpTool[] = [
     action: "agentstart",
     description: `${ROOM} Start another coding agent on a task so it runs in parallel with you. By default it gets its own worktree on a new branch that starts from your branch's last commit, so your uncommitted changes are not in it. In a folder without Git it works in the same folder. The new agent is your sub-agent: its task says you started it and how to reply to you. Follow its progress with read_agent. Not for switching your own branch: when the person asks you to switch branches, do it yourself in your worktree.`,
     properties: {
-      provider: { type: "string", enum: [...ListedProviderKind.options], description: "Which agent to start." },
+      provider: {
+        type: "string",
+        description: `Which agent to start. Built-in: ${BUILT_IN_PROVIDERS.join(", ")}; or a dynamic ACP agent id (acp:<slug>).`,
+      },
       prompt: { type: "string", description: "The task, written as the first message the agent gets." },
       mode: {
         type: "string",
