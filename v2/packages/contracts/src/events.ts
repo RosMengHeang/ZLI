@@ -176,6 +176,11 @@ export const RuntimeEvent = z.discriminatedUnion("type", [
     threadId: ThreadId,
     providerSessionId: ThreadProjection.shape.providerSessionId.unwrap(),
   }),
+  z.object({
+    type: z.literal("thread.served-model.recorded"),
+    threadId: ThreadId,
+    servedModel: ThreadProjection.shape.servedModel,
+  }),
   z.object({ type: z.literal("thread.request.requested"), request: ThreadRequestProjection }),
   z.object({ type: z.literal("thread.activity.updated"), activity: ThreadActivityProjection }),
   z.object({ type: z.literal("thread.request.resolved"), threadId: ThreadId, requestId: z.string().min(1) }),

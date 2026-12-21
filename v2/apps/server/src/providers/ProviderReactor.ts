@@ -663,6 +663,22 @@ export class ProviderReactor {
       .then(() => undefined);
   }
 
+  private recordServedModel(threadId: string, model: string | undefined): Promise<void> {
+    if (this.deleted.has(threadId)) return Promise.resolve();
+    const servedModel = model?.trim().slice(0, 200) || undefined;
+    return this.engine
+      .dispatchPromise({
+        protocolVersion: 1,
+        commandId: CommandId.parse(randomUUID()),
+        command: {
+          type: "thread.served-model",
+          threadId: ThreadId.parse(threadId),
+          ...(servedModel ? { servedModel } : {}),
+        },
+      })
+      .then(() => undefined);
+  }
+
   private async send(intent: SendIntent, options: { record?: boolean } = {}): Promise<void> {
     if (intent.steer) {
       await this.steer(intent);
@@ -932,6 +948,10 @@ ${prompt}`
     }
     if (event.type === "session.identified") {
       this.track(this.recordProviderSession(event.threadId, event.providerSessionId));
+      return;
+    }
+    if (event.type === "model.served") {
+      this.track(this.recordServedModel(event.threadId, event.model));
       return;
     }
     if (event.type === "turn.completed") {

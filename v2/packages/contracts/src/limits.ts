@@ -29,8 +29,10 @@ export const PlanLimitWindow = z.object({
   /**
    * "usage" is a share of the plan's included use. "spend" is a share of a paid monthly cap, such as
    * Claude's extra usage, which only matters when the plan has no usage windows of its own.
+   * "fallback" is a second pool the agent moves to on its own once the plan's windows are used up,
+   * such as Droid Core, which runs its own models.
    */
-  kind: z.enum(["usage", "spend"]).optional(),
+  kind: z.enum(["usage", "spend", "fallback"]).optional(),
   /**
    * The model or pool a window is limited to, such as "Fable", "2.5 Pro", or Cursor's "API models". Missing
    * for the whole plan.

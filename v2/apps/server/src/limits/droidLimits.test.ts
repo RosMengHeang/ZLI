@@ -42,6 +42,17 @@ const standardWindows = [
   { durationMinutes: 43200, usedPercent: 70, resetsAt: "2026-01-15T00:00:00.000Z" },
 ];
 
+const coreWindows = [
+  { durationMinutes: 300, usedPercent: 0, kind: "fallback", scope: "Droid Core" },
+  {
+    durationMinutes: 43200,
+    usedPercent: 10,
+    resetsAt: "2026-02-01T00:00:00.000Z",
+    kind: "fallback",
+    scope: "Droid Core",
+  },
+];
+
 type Reply = { status?: number; body?: unknown; headers?: Record<string, string> };
 
 function fakeDeps(options: {
@@ -90,10 +101,10 @@ const keyFile = (token: string) => ({
 });
 
 describe("readDroidLimits", () => {
-  it("reads the standard pool with the login Droid saved in auth.v2.file", async () => {
+  it("reads the standard and Droid Core pools with the login Droid saved in auth.v2.file", async () => {
     const token = jwt(NOW + 3_600_000);
     const { deps, calls, refreshes } = fakeDeps({ files: keyFile(token) });
-    expect(await readDroidLimits(deps)).toEqual({ state: "ok", windows: standardWindows });
+    expect(await readDroidLimits(deps)).toEqual({ state: "ok", windows: [...standardWindows, ...coreWindows] });
     expect(calls).toEqual([{ url: URL, token }]);
     expect(refreshes()).toBe(0);
   });
@@ -234,6 +245,13 @@ describe("droidLimitRead", () => {
     expect(droidLimitRead({ limits: { standard: { weekly: { usedPercent: 130, windowEnd: null } } } })).toEqual({
       state: "ok",
       windows: [{ durationMinutes: 10080, usedPercent: 100 }],
+    });
+  });
+
+  it("reads Droid Core alone when Factory reports no standard pool", () => {
+    expect(droidLimitRead({ limits: { core: { monthly: { usedPercent: 40, windowEnd: null } } } })).toEqual({
+      state: "ok",
+      windows: [{ durationMinutes: 43200, usedPercent: 40, kind: "fallback", scope: "Droid Core" }],
     });
   });
 });
