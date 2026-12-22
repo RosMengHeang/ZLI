@@ -348,7 +348,10 @@ describe("UpdateService downloads", () => {
     expect(installUnsignedMac).toHaveBeenCalledWith("/tmp/ZLI-0.2.0-mac-arm64.zip", { reopen: true });
   });
 
-  it("opens the release page when the macOS release has no zip for this Mac", async () => {
+  it.each([
+    ["No files provided", "ERR_UPDATER_NO_FILES_PROVIDED"],
+    ["ZIP file not provided: []", "ERR_UPDATER_ZIP_FILE_NOT_FOUND"],
+  ])("opens the release page when the macOS release has no zip for this Mac (%s)", async (message, code) => {
     const { service, updater, opened } = createService({
       platform: "darwin",
       installUnsignedMac: () => {
@@ -357,7 +360,7 @@ describe("UpdateService downloads", () => {
     });
     updater.available = { version: "0.2.0", releaseNotes: "Notes" };
     updater.downloadUpdate = async () => {
-      throw Object.assign(new Error("ZIP file not provided: []"), { code: "ERR_UPDATER_ZIP_FILE_NOT_FOUND" });
+      throw Object.assign(new Error(message), { code });
     };
 
     await service.check();

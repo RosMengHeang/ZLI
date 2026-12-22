@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { clearTimeout, setTimeout } from "node:timers";
@@ -113,7 +114,25 @@ type Options = {
 type AgentHandle = Pick<SDKAgent, "agentId" | "send" | "close">;
 type Connect = (options: AgentOptions, id?: string) => Promise<AgentHandle>;
 
+/**
+ * The ripgrep a packaged ZLI carries. Left alone, the SDK finds the path inside app.asar, which looks like a file but
+ * cannot be run, or finds none on Windows on ARM. Cursor publishes no package for that, so it runs the x64 ripgrep.
+ */
+export function packagedRipgrep(
+  resources: string,
+  { platform, arch }: Pick<NodeJS.Process, "platform" | "arch"> = process,
+): string | undefined {
+  const binary = platform === "win32" ? "sdk-win32-x64/bin/rg.exe" : `sdk-${platform}-${arch}/bin/rg`;
+  const path = join(resources, "app.asar.unpacked/node_modules/@cursor", binary);
+  return existsSync(path) ? path : undefined;
+}
+
 async function connect(options: AgentOptions, id?: string) {
+  // Electron sets resourcesPath. A runtime on a remote host has none, and keeps the SDK's own lookup.
+  if (!process.env.CURSOR_RIPGREP_PATH && "resourcesPath" in process && typeof process.resourcesPath === "string") {
+    const ripgrep = packagedRipgrep(process.resourcesPath);
+    if (ripgrep) process.env.CURSOR_RIPGREP_PATH = ripgrep;
+  }
   const { Agent } = await import("@cursor/sdk");
   return id ? Agent.resume(id, options) : Agent.create(options);
 }
