@@ -221,6 +221,8 @@ export class GrokBuildClient {
     let status = "completed";
     let failure: string | undefined;
     try {
+      // A turn that ends before sendTurn has returned is marked as running afterwards, and never ends.
+      await new Promise((resolve) => setImmediate(resolve));
       // The SDK runs commands without asking, and outside its sandbox when Cursor's server marks them approved.
       if (this.permission === "supervised") {
         throw new Error("Grok Build can't ask before it runs commands. Choose Read only or Full access.");

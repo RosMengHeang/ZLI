@@ -16,7 +16,9 @@ describe("buildAgentArgs", () => {
   it("defaults every provider to full access", () => {
     expect(buildAgentArgs({ provider: "codex" })).toEqual(["--dangerously-bypass-approvals-and-sandbox"]);
     expect(buildAgentArgs({ provider: "claude-code" })).toEqual(["--dangerously-skip-permissions"]);
-    expect(buildAgentArgs({ provider: "cursor-agent" })).toEqual(["--force", "--trust"]);
+    // A Cursor agent saved without a level asks, as its chats do.
+    expect(buildAgentArgs({ provider: "cursor-agent" })).toEqual(["--trust"]);
+    expect(buildAgentArgs({ provider: "cursor-agent", permissionMode: "full-access" })).toEqual(["--force", "--trust"]);
     expect(buildAgentArgs({ provider: "droid" })).toEqual(["--auto", "high"]);
     expect(buildAgentArgs({ provider: "opencode" })).toEqual(["--auto"]);
     expect(buildAgentArgs({ provider: "gemini" })).toEqual(["--approval-mode", "yolo"]);
@@ -97,7 +99,6 @@ describe("buildAgentArgs", () => {
       buildAgentArgs({ provider: "claude-code", model: "claude-sonnet-4-5", permissionMode: "supervised" }),
     ).toEqual(["--permission-mode", "acceptEdits", "--model", "claude-sonnet-4-5"]);
     expect(buildAgentArgs({ provider: "cursor-agent", model: "claude-opus-4-8[context=1m,effort=high]" })).toEqual([
-      "--force",
       "--trust",
       "--model",
       "claude-opus-4-8[context=1m,effort=high]",
