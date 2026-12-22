@@ -1,7 +1,14 @@
-import type { PullRequestInfo, PullRequestStatusResult, RuntimeProjection } from "@zli-v2/contracts";
+import type {
+  PullRequestInfo,
+  PullRequestStatusResult,
+  RuntimeProjection,
+  ThreadActivityProjection,
+  ThreadMessageProjection,
+} from "@zli-v2/contracts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 
 import { useRuntimeSelector } from "../runtime/RuntimeProvider.js";
+import { entriesForThread, shareUnchanged } from "../runtime/runtimeStore.js";
 import { type Dispatch, pullRequestStatus } from "./pullRequestClient.js";
 
 export type PullRequestEntry = {
@@ -40,16 +47,26 @@ function writeSaved(): void {
 
 // Shared by the sidebar and the Changes panel so both show the same answer from one GitHub lookup.
 let entries: ReadonlyMap<string, PullRequestEntry> = readSaved();
+/**
+ * The entries as lists read them. It keeps its identity while a lookup only starts, or ends with the answer already
+ * known, so the shell and the sidebar do not render twice for every worktree on every poll.
+ */
+let listed = entries;
 const listeners = new Set<() => void>();
 const inFlight = new Map<string, Promise<void>>();
 const latestRequest = new Map<string, number>();
 let requestCount = 0;
 
 function setEntry(worktreeId: string, entry: PullRequestEntry): void {
+  const previous = entries.get(worktreeId);
+  const status = previous?.status && entry.status ? shareUnchanged(previous.status, entry.status) : entry.status;
   const next = new Map(entries);
-  next.set(worktreeId, entry);
+  next.set(worktreeId, status ? { ...entry, status } : entry);
   entries = next;
-  if (entry.status && !entry.checking) writeSaved();
+  if (status === undefined || status !== previous?.status || entry.error !== previous.error) {
+    listed = entries;
+    if (status && !entry.checking) writeSaved();
+  }
   for (const listener of listeners) listener();
 }
 
@@ -62,9 +79,16 @@ export function usePullRequestEntry(worktreeId: string | undefined): PullRequest
   return useSyncExternalStore(subscribe, () => (worktreeId ? entries.get(worktreeId) : undefined));
 }
 
-/** Every known entry, for lists like the sidebar that read many worktrees at once. */
+/**
+ * Every known entry, for lists like the sidebar that read many worktrees at once. `checking` and `checkedAt` are only
+ * current for a worktree without an answer yet; read one worktree with usePullRequestEntry for those.
+ */
 export function usePullRequestEntries(): ReadonlyMap<string, PullRequestEntry> {
-  return useSyncExternalStore(subscribe, () => entries);
+  return useSyncExternalStore(subscribe, pullRequestList);
+}
+
+export function pullRequestList(): ReadonlyMap<string, PullRequestEntry> {
+  return listed;
 }
 
 export function pullRequestEntry(worktreeId: string): PullRequestEntry | undefined {
@@ -156,40 +180,66 @@ const PULL_REQUEST_LINK = /https:\/\/[^\s/]+\/[^\s/]+\/[^\s/]+\/pull\/\d+/u;
 /** A second look after a push or a new pull request, once CI has had time to register its checks. */
 const FOLLOW_UP_MS = 15_000;
 
+const triggersInThread = new WeakMap<readonly object[], readonly string[]>();
+
+/** The ids of one thread's entries that are triggers, kept while the thread's list is the same array. */
+function triggerIds<T extends object>(entries: readonly T[], idOf: (entry: T) => string | undefined) {
+  let ids = triggersInThread.get(entries);
+  if (!ids) {
+    ids = entries.flatMap((entry) => idOf(entry) ?? []);
+    triggersInThread.set(entries, ids);
+  }
+  return ids;
+}
+
+/**
+ * Old chats' steps can load long after the first snapshot, and what they pushed was checked back then. The hour leaves
+ * room for steps that finished while the page was starting, and for a remote machine's clock.
+ */
+const OLDEST_TRIGGER = Date.now() - 60 * 60_000;
+
+function activityTrigger(activity: ThreadActivityProjection): string | undefined {
+  if (activity.kind !== "command" || activity.status !== "completed") return undefined;
+  if (activity.completedAt && Date.parse(activity.completedAt) < OLDEST_TRIGGER) return undefined;
+  return PULL_REQUEST_COMMAND.test(activity.command ?? activity.title) ? activity.activityId : undefined;
+}
+
+function messageTrigger(message: ThreadMessageProjection): string | undefined {
+  if (message.role !== "assistant" || !message.text.includes("/pull/")) return undefined;
+  return PULL_REQUEST_LINK.test(message.text) ? message.messageId : undefined;
+}
+
 /**
  * One line per agent step that should refresh a worktree's pull request: a finished `gh pr create`, `gh pr merge`,
- * or `git push`, or a reply that links a pull request. Each line is "worktreeId id".
+ * or `git push`, or a reply that links a pull request. Each line is "worktreeId id". Runs on every runtime update,
+ * so it reads each thread's steps again only when that thread changed.
  */
 export function pullRequestTriggers(
   projection: Pick<RuntimeProjection, "threads" | "activities" | "messages"> | undefined,
 ): string {
   if (!projection) return "";
-  const worktreeOf = new Map(projection.threads.map((thread) => [thread.threadId, thread.worktreeId]));
   const lines: string[] = [];
-  for (const activity of projection.activities ?? []) {
-    if (activity.kind !== "command" || activity.status !== "completed") continue;
-    if (!PULL_REQUEST_COMMAND.test(activity.command ?? activity.title)) continue;
-    const worktreeId = worktreeOf.get(activity.threadId);
-    if (worktreeId) lines.push(`${worktreeId} ${activity.activityId}`);
-  }
-  for (const message of projection.messages ?? []) {
-    if (message.role !== "assistant" || !message.text.includes("/pull/") || !PULL_REQUEST_LINK.test(message.text)) {
-      continue;
-    }
-    const worktreeId = worktreeOf.get(message.threadId);
-    if (worktreeId) lines.push(`${worktreeId} ${message.messageId}`);
+  for (const { threadId, worktreeId } of projection.threads) {
+    const steps = triggerIds(entriesForThread(projection.activities, threadId), activityTrigger);
+    const replies = triggerIds(entriesForThread(projection.messages, threadId), messageTrigger);
+    for (const id of steps) lines.push(`${worktreeId} ${id}`);
+    for (const id of replies) lines.push(`${worktreeId} ${id}`);
   }
   return lines.join("\n");
 }
 
+/** Undefined until the first snapshot, which is what tells steps from before this window opened from new ones. */
+const loadedTriggers = (projection: RuntimeProjection | undefined) => projection && pullRequestTriggers(projection);
+
 /**
  * Re-checks a worktree's pull request as soon as one of its agents opens, merges, or pushes to it, so a pull
- * request an agent opened shows at once instead of on the next poll. Steps already there on mount do nothing.
+ * request an agent opened shows at once instead of on the next poll. Steps in the first snapshot do nothing.
  */
 export function usePullRequestTriggers(dispatch: Dispatch): void {
-  const key = useRuntimeSelector(pullRequestTriggers);
+  const key = useRuntimeSelector(loadedTriggers);
   const seen = useRef<Set<string> | undefined>(undefined);
   useEffect(() => {
+    if (key === undefined) return;
     const lines = key ? key.split("\n") : [];
     if (!seen.current) {
       seen.current = new Set(lines);
@@ -237,6 +287,7 @@ export function usePullRequestPolling(dispatch: Dispatch, worktreeIds: readonly 
 
 export function resetPullRequestStoreForTests(): void {
   entries = new Map();
+  listed = entries;
   try {
     window.localStorage.removeItem(SAVED_KEY);
   } catch {

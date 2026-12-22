@@ -8,10 +8,13 @@ import { Button } from "../ui/Button.js";
 import { Dialog } from "../ui/Dialog.js";
 import { Field } from "../ui/Field.js";
 import { Icon } from "../ui/Icon.js";
+import { lazyPane } from "../ui/lazyPane.js";
 import { MenuButton, type MenuItem } from "../ui/Menu.js";
-import { AddMachineDialog, type AddMachineMode } from "./AddMachineDialog.js";
+import type { AddMachineMode } from "./AddMachineDialog.js";
 import { canShow, machineStatus } from "./machineStatus.js";
 import "./machines.css";
+
+const AddMachineDialog = lazyPane(() => import("./AddMachineDialog.js").then((module) => module.AddMachineDialog));
 
 /** The machines and their states, kept current by the main process. */
 export function useMachineView(machine: MachineBridge | undefined): MachineView | undefined {

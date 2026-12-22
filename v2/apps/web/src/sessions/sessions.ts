@@ -501,14 +501,13 @@ export function buildTimeline(
     }
   });
   const promptsHaveTime =
-    promptIndexes.length > 0 &&
-    promptIndexes.every((index) => Number.isFinite(timestampOf(messages[index]?.createdAt)));
+    promptIndexes.length > 0 && promptIndexes.every((index) => Number.isFinite(sentAt(messages[index])));
   const nextPromptTime = new Array<number>(messages.length).fill(Number.NaN);
   let upcomingPrompt = Number.NaN;
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     nextPromptTime[index] = upcomingPrompt;
     const message = messages[index];
-    if (message && isPromptMessage(message)) upcomingPrompt = timestampOf(message.createdAt);
+    if (message && isPromptMessage(message)) upcomingPrompt = sentAt(message);
   }
   const unanchoredBefore = placeUnanchoredTurns(byTurn, firstReply, promptIndexes, promptsHaveTime, messages.length);
   const filesByTurn = new Map<string, string[]>();
@@ -542,7 +541,7 @@ export function buildTimeline(
     }
     const group: ThreadActivityProjection[] = [];
     while (queue.length > 0) {
-      const started = timestampOf(queue[0]?.startedAt);
+      const started = startOf(queue[0]);
       if (Number.isFinite(started) && started > cutoff) break;
       group.push(queue.shift() as ThreadActivityProjection);
     }
@@ -556,16 +555,17 @@ export function buildTimeline(
       if (pending && pending.length > 0) pushWork(unanchored, pending.splice(0));
     }
     if (isPromptMessage(message)) {
-      const promptTime = timestampOf(message.createdAt);
+      const promptTime = sentAt(message);
       if (Number.isFinite(promptTime)) {
         for (const [turnId, queue] of byTurn) {
-          const firstStarted = timestampOf(queue[0]?.startedAt);
+          if (queue.length === 0) continue;
+          const firstStarted = startOf(queue[0]);
           if (!Number.isFinite(firstStarted) || firstStarted > promptTime) continue;
           const anchored = lastReply.has(turnId);
           const base = consumed.get(turnId) ?? 0;
           const group: ThreadActivityProjection[] = [];
           while (queue.length > 0) {
-            const started = timestampOf(queue[0]?.startedAt);
+            const started = startOf(queue[0]);
             if (Number.isFinite(started) && started > promptTime) break;
             if (anchored && placeOf(queue[0]) > base) break;
             group.push(queue.shift() as ThreadActivityProjection);
@@ -626,9 +626,24 @@ function isPromptMessage(message: ThreadMessageProjection): boolean {
   return message.role === "user" || (message.role === "agent" && message.prompted === true);
 }
 
-function timestampOf(iso: string | undefined): number {
-  return iso ? Date.parse(iso) : Number.NaN;
+const times = new WeakMap<object, number>();
+
+/**
+ * An entry's time in milliseconds, NaN without one, parsed once per entry. The timeline is built again on every
+ * streamed update and compares each prompt with each turn, so parsing there cost more than everything else.
+ */
+function timeOf(entry: object | undefined, iso: string | undefined): number {
+  if (!entry || !iso) return Number.NaN;
+  let time = times.get(entry);
+  if (time === undefined) {
+    time = Date.parse(iso);
+    times.set(entry, time);
+  }
+  return time;
 }
+
+const startOf = (activity: ThreadActivityProjection | undefined) => timeOf(activity, activity?.startedAt);
+const sentAt = (message: ThreadMessageProjection | undefined) => timeOf(message, message?.createdAt);
 
 function placeUnanchoredTurns(
   byTurn: ReadonlyMap<string, ThreadActivityProjection[]>,
@@ -667,7 +682,7 @@ function placeUnanchoredTurns(
     const availEnd = nextSlot - 1;
     run.forEach((id, offset) => {
       const list = byTurn.get(id);
-      if (promptsHaveTime && Number.isFinite(timestampOf(list?.[0]?.startedAt))) return;
+      if (promptsHaveTime && Number.isFinite(startOf(list?.[0]))) return;
       const targetSlot = availEnd < availStart ? prevSlot : Math.max(availStart, availEnd - (run.length - 1 - offset));
       const boundary = targetSlot + 1 < promptIndexes.length ? (promptIndexes[targetSlot + 1] as number) : messageCount;
       const bucket = before.get(boundary) ?? [];
@@ -684,7 +699,7 @@ function placeOf(activity: ThreadActivityProjection | undefined): number {
 
 /** Steps from before start times were kept count as earlier. */
 function startedBy(activity: ThreadActivityProjection | undefined, at: number): boolean {
-  const started = activity?.startedAt ? Date.parse(activity.startedAt) : Number.NaN;
+  const started = startOf(activity);
   return !Number.isFinite(started) || !Number.isFinite(at) || started <= at;
 }
 export function changedFiles(activities: readonly ThreadActivityProjection[]): string[] {

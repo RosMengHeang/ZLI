@@ -1,25 +1,34 @@
 import type { PullRequestInfo, RuntimeProjection } from "@zli-v2/contracts";
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 
 import { checksSummary } from "../chat/ChatExtras.js";
 import { useRuntime, useRuntimeSelector } from "../runtime/RuntimeProvider.js";
+import { entriesForThread, shallowArrayEqual } from "../runtime/runtimeStore.js";
 import { type AgentSession, conversationThreads } from "../sessions/sessions.js";
 import { Icon } from "../ui/Icon.js";
-import { chatPullRequestLinks, stackState, useChatPullRequests } from "./chatPullRequests.js";
+import { chatLinksIn, stackState, threadLinks, useChatPullRequests } from "./chatPullRequests.js";
 import { openExternalLink } from "./links.js";
 import "./review.css";
 
-const selectMessages = (projection: RuntimeProjection | undefined) => projection?.messages;
-
-/** The pull requests a chat's agents linked, read for their state and checks. */
+/**
+ * The pull requests a chat's agents linked, read for their state and checks. Every sidebar row asks for its own,
+ * so this follows the links alone: text streaming into a chat renders nothing until it links a pull request.
+ */
 function useSessionPullRequests(session: AgentSession | undefined): readonly PullRequestInfo[] {
   const { dispatch } = useRuntime();
-  const messages = useRuntimeSelector(selectMessages);
-  const links = useMemo(() => {
-    if (!session?.thread) return [];
-    const chain = new Set(conversationThreads(session.thread, session.threads).map((thread) => thread.threadId));
-    return chatPullRequestLinks(messages, chain);
-  }, [messages, session?.thread, session?.threads]);
+  const threadIds = useMemo(
+    () =>
+      session?.thread ? conversationThreads(session.thread, session.threads).map((thread) => thread.threadId) : [],
+    [session?.thread, session?.threads],
+  );
+  const links = useRuntimeSelector(
+    useCallback(
+      (projection: RuntimeProjection | undefined) =>
+        chatLinksIn((threadId) => threadLinks(entriesForThread(projection?.messages, threadId)), threadIds),
+      [threadIds],
+    ),
+    shallowArrayEqual,
+  );
   return useChatPullRequests(dispatch, session?.worktreeId, links);
 }
 

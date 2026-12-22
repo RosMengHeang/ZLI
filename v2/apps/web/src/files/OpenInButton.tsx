@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useRuntime } from "../runtime/RuntimeProvider.js";
 import { Icon, type IconName } from "../ui/Icon.js";
 import { Menu, type MenuItem, type MenuRequest } from "../ui/Menu.js";
-import { APP_LOGOS } from "./openInLogos.js";
+import type { AppLogo } from "./openInLogos.js";
 
 const STORAGE_KEY = "zli.openIn.v1";
 const GAP = 4;
@@ -59,6 +59,13 @@ function errorText(cause: unknown, app: OpenInApp): string {
   return plain || `${app.name} could not open this folder.`;
 }
 
+let appLogos: Readonly<Record<string, AppLogo>> = {};
+
+/** The bundled logos, loaded only where some app has no icon from the system: they are large, and macOS has them all. */
+export async function loadAppLogos(apps: readonly OpenInApp[]): Promise<void> {
+  if (apps.some((app) => !app.icon)) appLogos = (await import("./openInLogos.js")).APP_LOGOS;
+}
+
 const logoUrls = new Map<string, string>();
 
 function logoUrl(appId: string, svg: string): string {
@@ -78,7 +85,7 @@ export function AppMark({ app }: { app: OpenInApp }) {
   if (app.icon) {
     return <img className="app-mark" src={app.icon} alt="" width={16} height={16} draggable={false} />;
   }
-  const logo = APP_LOGOS[app.id];
+  const logo = appLogos[app.id];
   if (!logo) return <Icon name={KIND_ICONS[app.kind]} size={13} />;
   const url = logoUrl(app.id, logo.svg);
   return logo.mono ? (
@@ -114,7 +121,10 @@ export function OpenInButton({
     if (!openIn) return;
     void openIn
       .apps()
-      .then(setApps)
+      .then(async (found) => {
+        await loadAppLogos(found);
+        setApps(found);
+      })
       .catch(() => setApps((current) => current ?? []));
   }, [openIn]);
   useEffect(refresh, [refresh]);
