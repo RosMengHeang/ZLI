@@ -323,3 +323,16 @@ describe("reloadPlanLimits", () => {
     }
   });
 });
+
+describe("formatResetClock formatters", () => {
+  it("does not make new formatters for every update", () => {
+    const now = Date.parse("2026-03-02T10:00:00.000Z");
+    const resets = ["2026-03-02T12:00:00.000Z", "2026-03-05T12:00:00.000Z", "2026-03-20T12:00:00.000Z"];
+    const read = () => resets.map((at) => formatResetClock(at, now, "UTC"));
+    const first = read();
+    const made = vi.spyOn(Intl, "DateTimeFormat");
+    for (let update = 0; update < 50; update += 1) expect(read()).toEqual(first);
+    expect(made).not.toHaveBeenCalled();
+    made.mockRestore();
+  });
+});
