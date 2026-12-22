@@ -7,6 +7,7 @@ import {
   BuddyProjection as BuddyProjectionSchema,
   type BuddyState,
   buddiesInOrder,
+  buddyChatRule,
   firstSentence,
   guessProject,
   isBuddyHome,
@@ -197,6 +198,21 @@ describe("isBuddyToolCall", () => {
       "task_done (zli-mobile MCP Server)",
     ])
       expect(isBuddyToolCall(name), name).toBe(false);
+  });
+});
+
+describe("buddyChatRule", () => {
+  it("tells a buddy's earlier chats from a chat of the same name that a person started", () => {
+    const isBuddyChat = buddyChatRule([{ name: "Nova", chatThreadId: "now" as never }]);
+    const thread = (threadId: string, extra: object = {}) => ({ threadId, name: "Nova chat", ...extra }) as never;
+    const chats = {
+      current: isBuddyChat(thread("now", { name: undefined, unattended: true })),
+      retired: isBuddyChat(thread("retired", { unattended: true })),
+      // Started before buddies' chats were marked unattended.
+      oldest: isBuddyChat(thread("oldest")),
+      ordinary: isBuddyChat(thread("mine", { sessionId: "session" })),
+    };
+    expect(chats).toEqual({ current: true, retired: true, oldest: true, ordinary: false });
   });
 });
 
