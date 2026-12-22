@@ -212,6 +212,7 @@ const runtimeFeed: Pick<RuntimeClient, "projection" | "subscribe"> = {
 let browserManager: BrowserManager | undefined;
 let browserControl: BrowserControlServer | undefined;
 let mobile: MobileService | undefined;
+const phoneStreams = new Set<(event: import("@zli-v2/contracts").MobileStreamEvent) => void>();
 let mobileSettings: MobileSettingsStore | undefined;
 let mobileDev: MobileDev | undefined;
 /** What zli:test:mobile can call. Empty unless a mock test launch asked for the fake mobile service. */
@@ -571,6 +572,14 @@ async function main(): Promise<void> {
       log: (level, message) => desktopDiagnostics.record(level, message, { component: "updates" }),
     }).catch((error: unknown) => console.error("Update checks could not start", error)),
     registerMobileAccess({
+      devices: () =>
+        mobile && {
+          manager: mobile.manager,
+          subscribe: (listener) => {
+            phoneStreams.add(listener);
+            return () => phoneStreams.delete(listener);
+          },
+        },
       window: electronWindow,
       settingsPath: process.env.ZLI_DATABASE_PATH
         ? `${databasePath}.mobile-access.json`
@@ -647,7 +656,10 @@ async function startBrowserControl(databasePath: string): Promise<BrowserToolPat
   const mobileEnv = withoutPrivateEnv(process.env);
   const mobileEvents: NonNullable<MobileServiceOptions["events"]> = {
     devices: (devices) => sendToMobileWindows("zli:mobile:devices", devices),
-    stream: (message) => sendToMobileWindows("zli:mobile:stream", message),
+    stream: (message) => {
+      sendToMobileWindows("zli:mobile:stream", message);
+      for (const listener of phoneStreams) listener(message);
+    },
     setup: (progress) => sendToMobileWindows("zli:mobile:setup", progress),
   };
   // End-to-end tests drive a fake emulator, so they need no Android SDK, adb, or network.
