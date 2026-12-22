@@ -11,6 +11,8 @@ export type Route =
   | { name: "terminal"; terminalId: string; threadId?: string }
   | { name: "changes"; worktreeId: string; threadId?: string }
   | { name: "diff"; worktreeId: string; path: string }
+  | { name: "browser"; worktreeId: string; threadId?: string; browserTabId?: string; initialUrl?: string }
+  | { name: "localPreview"; url: string; worktreeId?: string; threadId?: string }
   | { name: "settings" }
   | { name: "settingsPage"; page: SettingsPage }
   | { name: "buddies" }

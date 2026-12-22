@@ -305,6 +305,16 @@ function applyProjectionEvent(projection: RuntimeProjection, envelope: RuntimeEv
         ),
         lastSequence: envelope.sequence,
       };
+    case "thread.served-model.recorded":
+      return {
+        ...projection,
+        threads: projection.threads.map((thread) => {
+          if (thread.threadId !== event.threadId) return thread;
+          const { servedModel: _, ...rest } = thread;
+          return event.servedModel ? { ...rest, servedModel: event.servedModel } : rest;
+        }),
+        lastSequence: envelope.sequence,
+      };
     case "thread.message.appended":
       return {
         ...projection,

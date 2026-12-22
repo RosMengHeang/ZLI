@@ -1,12 +1,5 @@
 import type { Duplex } from "node:stream";
-
-import {
-  ClientWireMessage,
-  EnvironmentId,
-  type RuntimeCommand,
-  type RuntimeProjection,
-  type ThreadId,
-} from "@zli-v2/contracts";
+import { ClientWireMessage, EnvironmentId, type RuntimeProjection, type ThreadId } from "@zli-v2/contracts";
 import {
   acceptClientHello,
   ClientControl,
@@ -28,10 +21,12 @@ import {
   toBase64Url,
 } from "@zli-v2/remote-protocol";
 import { type RawData, WebSocket, WebSocketServer } from "ws";
-
 import { AttemptLimiter } from "./AttemptLimiter.js";
+import type { BrowserStreamHost, BrowserStreamSession } from "./BrowserStreamHost.js";
 import type { MobileAccessStore } from "./MobileAccessStore.js";
 import type { PairingWindow } from "./PairingWindow.js";
+import { type PhoneDeviceHost, PhoneDevices } from "./PhoneDevices.js";
+import { type DialLoopback, PreviewTunnelSession } from "./PreviewTunnelHost.js";
 import { packJson, slimProjection } from "./slimFeed.js";
 
 export type UpstreamTarget = { url: string; token: string; environmentId: string };
@@ -52,6 +47,7 @@ export type GatewayProjection = Pick<RuntimeProjection, "projects" | "worktrees"
   Partial<Pick<RuntimeProjection, "activities" | "lastSequence">>;
 
 export interface MobileGatewayOptions {
+  devices?: () => PhoneDeviceHost | undefined;
   store: MobileAccessStore;
   pairing: PairingWindow;
   random: RandomBytes;
@@ -72,6 +68,10 @@ export interface MobileGatewayOptions {
   relayRoute?: () => RelayRoute | undefined;
   /** Makes a chat picture smaller before it goes to a phone. Without it, pictures go as they are. */
   shrinkAttachment?: (result: unknown) => unknown;
+  /** Desktop browser tab streaming and control host. */
+  browser?: BrowserStreamHost;
+  /** Custom loopback dialer for tests. */
+  dialLoopback?: DialLoopback;
   now?: () => number;
   log?: (message: string, detail?: Record<string, unknown>) => void;
   createUpstreamSocket?: (url: string) => WebSocket;
@@ -122,6 +122,7 @@ export class MobileGateway {
   readonly #away = new Set<(code: number) => void>();
   /** Sockets the desktop dialed out to the relay. The server does not list them, so the heartbeat and stop use this. */
   readonly #relaySockets = new Set<WebSocket>();
+  readonly #tunnels = new Set<PreviewTunnelSession>();
   #server: WebSocketServer | undefined;
   #heartbeat: NodeJS.Timeout | undefined;
   #unauthenticated = 0;
@@ -202,6 +203,11 @@ export class MobileGateway {
     for (const close of [...(this.#byDevice.get(deviceId) ?? [])]) close(RemoteCloseCode.notPaired);
   }
 
+  /** Closes all active loopback preview tunnels across connected phones. */
+  disablePreviewTunnels(): void {
+    for (const tunnel of this.#tunnels) tunnel.disableAll();
+  }
+
   /**
    * Takes a phone connection that did not come through the LAN server, such as one the relay handed over. Create the
    * socket with PHONE_SOCKET_OPTIONS: the gateway can only check a frame once it has arrived whole, so the frame cap has
@@ -268,6 +274,7 @@ export class MobileGateway {
     let channel: SecureChannel | undefined;
     let hello: ClientHello | undefined;
     let deviceId: string | undefined;
+    let viewer: PhoneDevices | undefined;
     let upstream: WebSocket | undefined;
     let upstreamHello: unknown;
     /** The chats whose steps this phone gets, once it asked for the light feed. */
@@ -278,6 +285,8 @@ export class MobileGateway {
     const imageReads = new Set<string>();
     let environmentId: string | undefined;
     let approval: AbortController | undefined;
+    let browserSession: BrowserStreamSession | undefined;
+    let tunnelSession!: PreviewTunnelSession;
     let approvalRepeat: NodeJS.Timeout | undefined;
     let counted = true;
     this.#unauthenticated += 1;
@@ -292,6 +301,7 @@ export class MobileGateway {
     const close = (code: number) => {
       if (phase === "closed") return;
       phase = "closed";
+      viewer?.close();
       clearTimeout(timer);
       clearInterval(approvalRepeat);
       approval?.abort();
@@ -308,6 +318,10 @@ export class MobileGateway {
           .catch(() => undefined)
           .finally(options.onChange);
       }
+      browserSession?.dispose();
+      browserSession = undefined;
+      this.#tunnels.delete(tunnelSession);
+      tunnelSession?.dispose();
       upstream?.close();
       upstream = undefined;
       if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) socket.close(code);
@@ -324,6 +338,13 @@ export class MobileGateway {
       }
       socket.send(slimThreads ? channel.seal(packJson(message)) : channel.sealJson(message));
     };
+    browserSession = options.browser?.createSession((msg) => sendSealed(msg));
+    tunnelSession = new PreviewTunnelSession({
+      send: (msg) => sendSealed(msg),
+      isEnabled: () => options.store.previewTunnel,
+      ...(options.dialLoopback ? { dial: options.dialLoopback } : {}),
+    });
+    this.#tunnels.add(tunnelSession);
 
     /** Passes on a runtime message, cut down for a phone on the light feed. */
     const forward = (message: unknown) => {
@@ -543,6 +564,9 @@ export class MobileGateway {
                 push: true,
                 keepalive: true,
                 slim: true,
+                ...(options.devices?.() ? { devices: true } : {}),
+                browser: options.browser !== undefined,
+                previewTunnel: options.store.previewTunnel,
                 relay: options.relayRoute?.() ?? null,
               };
               sendSealed(ready);
@@ -574,6 +598,19 @@ export class MobileGateway {
         if (!control.success || !deviceId) return close(RemoteCloseCode.protocol);
         const id = deviceId;
         switch (control.data.type) {
+          case "gateway.devices": {
+            const host = options.devices?.();
+            const phone = options.store.device(id);
+            if (!host || !phone) return close(RemoteCloseCode.protocol);
+            viewer ??= new PhoneDevices(
+              host,
+              phone.name,
+              id,
+              (event) => sendSealed({ type: "gateway.devices", event }),
+              () => socket.bufferedAmount > 512 * 1024,
+            );
+            return viewer.receive(control.data.request);
+          }
           case "gateway.unpair":
             await options.store.removeDevice(id).catch(() => undefined);
             this.disconnect(id);
@@ -598,6 +635,47 @@ export class MobileGateway {
             if (!slimThreads) return close(RemoteCloseCode.protocol);
             slimThreads.add(control.data.threadId);
             return sendSteps(control.data.threadId);
+          case "gateway.browser.list":
+            browserSession?.list(control.data.worktreeId);
+            return;
+          case "gateway.browser.open":
+            void browserSession?.open({
+              worktreeId: control.data.worktreeId,
+              ...(control.data.url ? { url: control.data.url } : {}),
+              ...(control.data.profileId ? { profileId: control.data.profileId } : {}),
+            });
+            return;
+          case "gateway.browser.close":
+            void browserSession?.closeTab(control.data.browserTabId);
+            return;
+          case "gateway.browser.navigate":
+            void browserSession?.navigate(control.data.browserTabId, control.data.url);
+            return;
+          case "gateway.browser.nav":
+            void browserSession?.nav(control.data.browserTabId, control.data.action);
+            return;
+          case "gateway.browser.subscribe":
+            void browserSession?.subscribe(control.data.browserTabId, {
+              ...(control.data.maxWidth !== undefined ? { maxWidth: control.data.maxWidth } : {}),
+              ...(control.data.maxHeight !== undefined ? { maxHeight: control.data.maxHeight } : {}),
+              ...(control.data.quality !== undefined ? { quality: control.data.quality } : {}),
+            });
+            return;
+          case "gateway.browser.unsubscribe":
+            browserSession?.unsubscribe(control.data.browserTabId);
+            return;
+          case "gateway.browser.input":
+            void browserSession?.input(control.data.browserTabId, control.data.event);
+            return;
+          case "gateway.tunnel.open":
+            tunnelSession.open(control.data.streamId, control.data.port);
+            return;
+          case "gateway.tunnel.data":
+            tunnelSession.write(control.data.streamId, control.data.data);
+            return;
+          case "gateway.tunnel.close":
+            tunnelSession.close(control.data.streamId);
+            return;
           default:
             return close(RemoteCloseCode.protocol);
         }
