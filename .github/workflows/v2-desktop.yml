@@ -28,69 +28,131 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Decides what a pull request needs, from its changed files. Pushes to main come through the release gate
-  # (workflow_call) and always run everything, macOS included, so nothing skipped here can ship untested.
-  #   run:   false when only Markdown or the phone app changed, or for a label other than ci:mac
-  #   build: false when only unit test files changed, so packaging and the Electron journey are skipped
-  #   mac:   macOS jobs run with the ci:mac label or when files that change the macOS build change
+  # Decides what a pull request needs, from its changed files (v2/scripts/ci/changes.mjs says how). Pushes to main
+  # come through the release gate (workflow_call) and always run everything, macOS included, so nothing skipped here
+  # can ship untested. A label other than ci:mac changes nothing, so it runs nothing.
   changes:
+    if: github.event.action != 'labeled' || github.event.label.name == 'ci:mac'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       run: ${{ steps.detect.outputs.run }}
       build: ${{ steps.detect.outputs.build }}
       mac: ${{ steps.detect.outputs.mac }}
+      unit_paths: ${{ steps.detect.outputs.unit_paths }}
       unit_matrix: ${{ steps.detect.outputs.unit_matrix }}
+      host_addons: ${{ steps.addon-x64.outputs.cache-hit == 'true' && steps.addon-arm64.outputs.cache-hit == 'true' }}
     steps:
       # A pull request checks out its merge commit, whose first parent is the base branch, so depth 2 is
-      # enough to list exactly the files the pull request changes. Only .github is written to disk.
+      # enough to list exactly the files the pull request changes. Only what this job reads is written to disk.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        if: github.event_name == 'pull_request'
         with:
           fetch-depth: 2
-          sparse-checkout: .github
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /v2/scripts/ci/
+            /v2/scripts/host/build-pty.sh
+            /v2/apps/*/package.json
+            /v2/packages/*/package.json
       - id: detect
         env:
           EVENT: ${{ github.event_name }}
-          ACTION: ${{ github.event.action }}
-          LABEL: ${{ github.event.label.name }}
           HAS_MAC_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:mac') }}
         run: |
           set -euo pipefail
-          run=true build=true mac=true
-          if [ "$EVENT" = pull_request ]; then
-            files="$(git diff --name-only HEAD^1 HEAD)"
-            printf 'Changed files:\n%s\n' "$files"
-            # Files this workflow is triggered by, minus Markdown and the phone app, which nothing here builds.
-            relevant="$(printf '%s\n' "$files" \
-              | grep -E '^(v2/|package\.json$|\.github/workflows/v2-desktop\.yml$)' \
-              | grep -vE '\.md$|^v2/apps/mobile/' || true)"
-            if [ -z "$relevant" ]; then run=false; fi
-            if [ "$ACTION" = labeled ] && [ "$LABEL" != ci:mac ]; then run=false; fi
-            # Unit test files outside the Electron journey need only the checks and unit tests.
-            # (Each match goes into a variable: `grep -q` at the end of a pipe can fail it with SIGPIPE.)
-            not_tests="$(printf '%s\n' "$relevant" | grep -vE '\.test\.(ts|tsx|mts)$' || true)"
-            journey="$(printf '%s\n' "$relevant" | grep '^v2/tests/e2e/' || true)"
-            if [ -z "$not_tests" ] && [ -z "$journey" ]; then build=false; fi
-            mac=false
-            if [ "$HAS_MAC_LABEL" = true ]; then mac=true; fi
-            # Dependencies, patches, packaging config, and this workflow change what the macOS app is made of.
-            mac_inputs="$(printf '%s\n' "$relevant" \
-              | grep -E '^(v2/pnpm-lock\.yaml|v2/package\.json|package\.json|v2/patches/|v2/scripts/host/|v2/apps/desktop/(package\.json|electron-builder|build/|scripts/)|\.github/workflows/v2-desktop\.yml)' \
-              || true)"
-            if [ -n "$mac_inputs" ]; then mac=true; fi
-          fi
-          unit='[{"os":"ubuntu-24.04","shard":1,"total":1},{"os":"windows-latest","shard":1,"total":2},{"os":"windows-latest","shard":2,"total":2}'
-          if [ "$mac" = true ]; then unit="$unit"',{"os":"macos-latest","shard":1,"total":1}'; fi
-          unit="$unit]"
-          {
-            echo "run=$run"
-            echo "build=$build"
-            echo "mac=$mac"
-            echo "unit_matrix=$unit"
-          } >> "$GITHUB_OUTPUT"
-          echo "run=$run build=$build mac=$mac"
+          # Without --no-renames a file moved to another package would show only where it went.
+          if [ "$EVENT" = pull_request ]; then git diff --name-only --no-renames -z HEAD^1 HEAD; fi > "$RUNNER_TEMP/changed"
+          node v2/scripts/ci/changes.mjs < "$RUNNER_TEMP/changed"
+      # The compiled Linux host add-ons change about once in months. When both are cached, this job passes them on, and
+      # the builds do not wait for two more runners. The release gate always runs the host-addon jobs.
+      - name: Read node-pty version
+        id: pty
+        run: echo "version=$(node -p "require('./v2/apps/server/package.json').dependencies['node-pty']")" >> "$GITHUB_OUTPUT"
+      - name: Look for the x64 host add-on
+        id: addon-x64
+        if: github.event_name == 'pull_request' && steps.detect.outputs.build == 'true'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: v2/apps/desktop/host-native/linux-x64/pty.node
+          key: host-addon-linux-x64-${{ steps.pty.outputs.version }}-${{ hashFiles('v2/scripts/host/build-pty.sh') }}
+      - name: Look for the arm64 host add-on
+        id: addon-arm64
+        if: github.event_name == 'pull_request' && steps.detect.outputs.build == 'true'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: v2/apps/desktop/host-native/linux-arm64/pty.node
+          key: host-addon-linux-arm64-${{ steps.pty.outputs.version }}-${{ hashFiles('v2/scripts/host/build-pty.sh') }}
+      - name: Pass on the x64 host add-on
+        if: steps.addon-x64.outputs.cache-hit == 'true' && steps.addon-arm64.outputs.cache-hit == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: host-addon-linux-x64
+          path: v2/apps/desktop/host-native/linux-x64/pty.node
+          if-no-files-found: error
+      - name: Pass on the arm64 host add-on
+        if: steps.addon-x64.outputs.cache-hit == 'true' && steps.addon-arm64.outputs.cache-hit == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: host-addon-linux-arm64
+          path: v2/apps/desktop/host-native/linux-arm64/pty.node
+          if-no-files-found: error
 
+  # One result for the whole workflow. It fails unless every job passed or was one that `changes` or the kind of run
+  # says is not needed, so a branch rule can require this name alone, whatever the other jobs are called or split into.
+  check:
+    name: Check
+    needs:
+      - changes
+      - checks
+      - host-addon
+      - unit-test
+      - build-linux
+      - e2e-linux
+      - build-windows
+      - e2e-windows
+      - build-macos
+      - e2e-macos
+    if: always() && needs.changes.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every job passed or was not needed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          RELEASE: ${{ inputs.release_version != '' }}
+        run: |
+          set -euo pipefail
+          bad="$(jq -r --argjson release "$RELEASE" '
+            .changes.outputs as $needed
+            | ($needed.run != "true") as $nothing
+            | ($nothing or $needed.build != "true") as $no_build
+            | ($no_build or $needed.mac != "true") as $no_mac
+            | {
+                "checks": $nothing,
+                "unit-test": $nothing,
+                "host-addon": ($no_build or $needed.host_addons == "true"),
+                "build-linux": $no_build,
+                "build-windows": $no_build,
+                "build-macos": $no_mac,
+                "e2e-linux": ($release | not),
+                "e2e-windows": ($release | not),
+                "e2e-macos": ($release | not)
+              } as $may_skip
+            | to_entries[]
+            | select(.value.result != "success" and (.value.result != "skipped" or $may_skip[.key] != true))
+            | "\(.key): \(.value.result)"
+          ' <<< "$NEEDS")"
+          if [ -n "$bad" ]; then
+            echo "::error::Not every needed job passed."
+            echo "$bad"
+            exit 1
+          fi
+          echo "Every needed job passed."
+
+  # No job caches pnpm's downloads. Unpacking that cache took as long as downloading the packages again (on Windows a
+  # cached install took 43 to 61 seconds, an uncached one 46), and each pull request spent up to 44 seconds saving a
+  # copy of its own, which pushed the useful caches out of the 10 GB the repository gets.
+  #
   # Boundaries, formatting, lint, types, and the audit give the same answer on every OS, so they run once here
   # beside the matrix instead of in each of its jobs.
   checks:
@@ -113,15 +175,16 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: v2/.nvmrc
-          cache: pnpm
-          cache-dependency-path: v2/pnpm-lock.yaml
       - name: Restore TypeScript incremental build info
         id: tsc-cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: v2/**/*.tsbuildinfo
           key: tsc-${{ hashFiles('v2/pnpm-lock.yaml') }}-${{ github.sha }}
-          restore-keys: tsc-${{ hashFiles('v2/pnpm-lock.yaml') }}-
+          # tsc checks every file it reads against the saved info, so older info is safe and still saves most of the work.
+          restore-keys: |
+            tsc-${{ hashFiles('v2/pnpm-lock.yaml') }}-
+            tsc-
       - run: pnpm install --frozen-lockfile
       - run: pnpm audit --audit-level high
       - run: pnpm run boundaries
@@ -142,7 +205,7 @@ jobs:
   # Compiled binaries are cached by node-pty version and build script so unchanged runs skip Docker entirely.
   host-addon:
     needs: changes
-    if: needs.changes.outputs.run == 'true' && needs.changes.outputs.build == 'true'
+    if: needs.changes.outputs.run == 'true' && needs.changes.outputs.build == 'true' && needs.changes.outputs.host_addons != 'true'
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -182,7 +245,7 @@ jobs:
           if-no-files-found: error
 
   # Unit tests do not start Electron, so they run in parallel with packaging and E2E instead of delaying them.
-  # Windows is sharded 2x because its git-heavy tests are slowest.
+  # Windows gets two runners when both the server's and the web app's tests run, because it is slowest at them.
   unit-test:
     name: unit-test (${{ matrix.os }}${{ matrix.total > 1 && format(', {0}/{1}', matrix.shard, matrix.total) || '' }})
     needs: changes
@@ -214,23 +277,35 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: v2/.nvmrc
-          cache: pnpm
-          cache-dependency-path: v2/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile --config.side-effects-cache=false
       - name: Run unit tests
-        run: ${{ matrix.total > 1 && format('pnpm run test --shard={0}/{1}', matrix.shard, matrix.total) || 'pnpm run test' }}
+        shell: bash
+        env:
+          # The folders the pull request can affect, separated by spaces. Empty runs all of them.
+          UNIT_PATHS: ${{ needs.changes.outputs.unit_paths }}
+        run: |
+          # shellcheck disable=SC2086 # Each folder is its own argument.
+          pnpm run test --shard=${{ matrix.shard }}/${{ matrix.total }} $UNIT_PATHS
 
+  # On a pull request each of these jobs builds the app and then runs its part of the Electron journey on it. Building
+  # takes a runner about half a minute; handing the app to other runners took them a second checkout and install, and a
+  # second wait for free ones. A release builds each app once instead (part 0), and the e2e jobs below run the whole
+  # journey on that build, so the files that pass are the files that ship.
+  #
   # Each OS has its own build -> e2e chain so macOS and Linux E2E shards start as soon as their own build finishes
   # instead of waiting on slower OS builds.
   build-linux:
-    name: build (ubuntu-24.04)
+    name: ${{ matrix.part && format('e2e (ubuntu-24.04, {0}/{1})', matrix.part, strategy.job-total) || 'build (ubuntu-24.04)' }}
     needs: [changes, host-addon]
-    if: needs.changes.outputs.run == 'true' && needs.changes.outputs.build == 'true'
+    if: >-
+      !cancelled() && needs.changes.outputs.run == 'true' && needs.changes.outputs.build == 'true'
+      && (needs.host-addon.result == 'success' || needs.host-addon.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    permissions:
-      contents: read
-      actions: write
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(inputs.release_version != '' && '[0]' || '[1, 2]') }}
     defaults:
       run:
         working-directory: v2
@@ -245,17 +320,16 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: v2/.nvmrc
-          cache: pnpm
-          cache-dependency-path: v2/pnpm-lock.yaml
-      - name: Cache Electron and electron-builder downloads
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - name: Restore Electron and electron-builder downloads
+        id: electron-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.cache/electron
             ~/.cache/electron-builder
           key: electron-Linux-${{ hashFiles('v2/pnpm-lock.yaml') }}
           restore-keys: electron-Linux-
-      - run: pnpm install --frozen-lockfile --config.side-effects-cache=false
+      - run: pnpm install --frozen-lockfile --config.side-effects-cache=false --filter '!@zli-v2/mobile' --filter '!@zli-v2/relay'
       - name: Set the release version for this build
         if: env.RELEASE_VERSION != ''
         run: node scripts/release-version.mjs apply "$RELEASE_VERSION"
@@ -303,10 +377,12 @@ jobs:
             exit 1
           fi
       - name: Archive unpacked app and CLI bundle for E2E shards
+        if: env.RELEASE_VERSION != ''
         run: |
           mkdir -p "$RUNNER_TEMP/unpacked-artifact"
           tar -cf "$RUNNER_TEMP/unpacked-artifact/unpacked.tar" -C apps/desktop release/linux-unpacked dist
       - name: Upload unpacked app for E2E shards
+        if: env.RELEASE_VERSION != ''
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: unpacked-ubuntu-24.04
@@ -327,10 +403,38 @@ jobs:
             v2/apps/desktop/release/*.rpm
             v2/apps/desktop/release/*.blockmap
             v2/apps/desktop/release/latest*.yml
+      - name: Electron integration journey (part ${{ matrix.part }}/${{ strategy.job-total }})
+        if: env.RELEASE_VERSION == ''
+        env:
+          ZLI_RUN_E2E: "1"
+          ZLI_E2E_PACKAGED: "1"
+          ZLI_E2E_SHARD: ${{ matrix.part }}/${{ strategy.job-total }}
+        run: xvfb-run -a pnpm run e2e
+      - name: Inspect remaining Linux runtime processes
+        if: always()
+        run: ps -eo pid,ppid,stat,args | grep -Ei '[e]lectron|[c]hromium|dev-server\.mjs|[z]li|[d]aemon-entry|[s]erver-entry' || true
+      - name: Upload Electron diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: zli-v2-ubuntu-24.04-part-${{ matrix.part }}-diagnostics
+          if-no-files-found: ignore
+          path: |
+            v2/test-results/**
+      # Pull requests only read this cache, so none of them spends time or quota on a copy of its own.
+      - name: Save Electron and electron-builder downloads (main only)
+        if: github.ref == 'refs/heads/main' && steps.electron-cache.outputs.cache-hit != 'true' && matrix.part <= 1
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cache/electron
+            ~/.cache/electron-builder
+          key: electron-Linux-${{ hashFiles('v2/pnpm-lock.yaml') }}
 
   e2e-linux:
     name: e2e (ubuntu-24.04, ${{ matrix.shard }}/2)
     needs: build-linux
+    if: ${{ !cancelled() && inputs.release_version != '' && needs.build-linux.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -351,9 +455,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: v2/.nvmrc
-          cache: pnpm
-          cache-dependency-path: v2/pnpm-lock.yaml
-      - run: pnpm install --frozen-lockfile --config.side-effects-cache=false
+      - run: pnpm install --frozen-lockfile --config.side-effects-cache=false --filter '!@zli-v2/mobile' --filter '!@zli-v2/relay'
       - name: Download unpacked app
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -365,7 +467,8 @@ jobs:
         env:
           ZLI_RUN_E2E: "1"
           ZLI_E2E_PACKAGED: "1"
-        run: xvfb-run -a pnpm run e2e --shard=${{ matrix.shard }}/2
+          ZLI_E2E_SHARD: ${{ matrix.shard }}/2
+        run: xvfb-run -a pnpm run e2e
       - name: Inspect remaining Linux runtime processes
         if: always()
         run: ps -eo pid,ppid,stat,args | grep -Ei '[e]lectron|[c]hromium|dev-server\.mjs|[z]li|[d]aemon-entry|[s]erver-entry' || true
@@ -379,14 +482,17 @@ jobs:
             v2/test-results/**
 
   build-windows:
-    name: build (windows-latest)
+    name: ${{ matrix.part && format('e2e (windows-latest, {0}/{1})', matrix.part, strategy.job-total) || 'build (windows-latest)' }}
     needs: [changes, host-addon]
-    if: needs.changes.outputs.run == 'true' && needs.changes.outputs.build == 'true'
+    if: >-
+      !cancelled() && needs.changes.outputs.run == 'true' && needs.changes.outputs.build == 'true'
+      && (needs.host-addon.result == 'success' || needs.host-addon.result == 'skipped')
     runs-on: windows-latest
     timeout-minutes: 30
-    permissions:
-      contents: read
-      actions: write
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(inputs.release_version != '' && '[0]' || '[1, 2, 3]') }}
     defaults:
       run:
         working-directory: v2
@@ -407,17 +513,16 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: v2/.nvmrc
-          cache: pnpm
-          cache-dependency-path: v2/pnpm-lock.yaml
-      - name: Cache Electron and electron-builder downloads
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - name: Restore Electron and electron-builder downloads
+        id: electron-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/AppData/Local/electron/Cache
             ~/AppData/Local/electron-builder/Cache
           key: electron-Windows-${{ hashFiles('v2/pnpm-lock.yaml') }}
           restore-keys: electron-Windows-
-      - run: pnpm install --frozen-lockfile --config.side-effects-cache=false
+      - run: pnpm install --frozen-lockfile --config.side-effects-cache=false --filter '!@zli-v2/mobile' --filter '!@zli-v2/relay'
       - name: Set the release version for this build
         if: env.RELEASE_VERSION != ''
         shell: bash
@@ -449,6 +554,7 @@ jobs:
         if: env.RELEASE_VERSION != ''
         run: pnpm run desktop:pack:prebuilt
       - name: Archive unpacked app and CLI bundle for E2E shards
+        if: env.RELEASE_VERSION != ''
         shell: bash
         run: |
           set -euo pipefail
@@ -457,6 +563,7 @@ jobs:
           mkdir -p "$tmp/unpacked-artifact"
           tar -cf "$tmp/unpacked-artifact/unpacked.tar" -C apps/desktop release/win-unpacked dist
       - name: Upload unpacked app for E2E shards
+        if: env.RELEASE_VERSION != ''
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: unpacked-windows-latest
@@ -475,10 +582,36 @@ jobs:
             v2/apps/desktop/release/*.exe
             v2/apps/desktop/release/*.blockmap
             v2/apps/desktop/release/latest*.yml
+      - name: Electron integration journey (part ${{ matrix.part }}/${{ strategy.job-total }})
+        if: env.RELEASE_VERSION == ''
+        shell: bash
+        env:
+          ZLI_RUN_E2E: "1"
+          ZLI_E2E_PACKAGED: "1"
+          ZLI_E2E_SHARD: ${{ matrix.part }}/${{ strategy.job-total }}
+        run: pnpm run e2e
+      - name: Upload Electron diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: zli-v2-windows-latest-part-${{ matrix.part }}-diagnostics
+          if-no-files-found: ignore
+          path: |
+            v2/test-results/**
+      # Pull requests only read this cache, so none of them spends time or quota on a copy of its own.
+      - name: Save Electron and electron-builder downloads (main only)
+        if: github.ref == 'refs/heads/main' && steps.electron-cache.outputs.cache-hit != 'true' && matrix.part <= 1
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/AppData/Local/electron/Cache
+            ~/AppData/Local/electron-builder/Cache
+          key: electron-Windows-${{ hashFiles('v2/pnpm-lock.yaml') }}
 
   e2e-windows:
     name: e2e (windows-latest, ${{ matrix.shard }}/2)
     needs: build-windows
+    if: ${{ !cancelled() && inputs.release_version != '' && needs.build-windows.result == 'success' }}
     runs-on: windows-latest
     timeout-minutes: 30
     strategy:
@@ -505,9 +638,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: v2/.nvmrc
-          cache: pnpm
-          cache-dependency-path: v2/pnpm-lock.yaml
-      - run: pnpm install --frozen-lockfile --config.side-effects-cache=false
+      - run: pnpm install --frozen-lockfile --config.side-effects-cache=false --filter '!@zli-v2/mobile' --filter '!@zli-v2/relay'
       - name: Download unpacked app
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -524,7 +655,8 @@ jobs:
         env:
           ZLI_RUN_E2E: "1"
           ZLI_E2E_PACKAGED: "1"
-        run: pnpm run e2e --shard=${{ matrix.shard }}/2
+          ZLI_E2E_SHARD: ${{ matrix.shard }}/2
+        run: pnpm run e2e
       - name: Upload Electron diagnostics on failure
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -537,14 +669,17 @@ jobs:
   # macOS runners are the scarcest (5 at a time) and slowest to get, so pull requests build here only with the
   # ci:mac label or when the macOS build inputs change. The release gate always does.
   build-macos:
-    name: build (macos-latest)
+    name: ${{ matrix.part && format('e2e (macos-latest, {0}/{1})', matrix.part, strategy.job-total) || 'build (macos-latest)' }}
     needs: [changes, host-addon]
-    if: needs.changes.outputs.run == 'true' && needs.changes.outputs.build == 'true' && needs.changes.outputs.mac == 'true'
+    if: >-
+      !cancelled() && needs.changes.outputs.run == 'true' && needs.changes.outputs.build == 'true' && needs.changes.outputs.mac == 'true'
+      && (needs.host-addon.result == 'success' || needs.host-addon.result == 'skipped')
     runs-on: macos-latest
     timeout-minutes: 30
-    permissions:
-      contents: read
-      actions: write
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(inputs.release_version != '' && '[0]' || '[1, 2, 3, 4]') }}
     defaults:
       run:
         working-directory: v2
@@ -571,17 +706,16 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: v2/.nvmrc
-          cache: pnpm
-          cache-dependency-path: v2/pnpm-lock.yaml
-      - name: Cache Electron and electron-builder downloads
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - name: Restore Electron and electron-builder downloads
+        id: electron-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/Library/Caches/electron
             ~/Library/Caches/electron-builder
           key: electron-macOS-${{ hashFiles('v2/pnpm-lock.yaml') }}
           restore-keys: electron-macOS-
-      - run: pnpm install --frozen-lockfile --config.side-effects-cache=false
+      - run: pnpm install --frozen-lockfile --config.side-effects-cache=false --filter '!@zli-v2/mobile' --filter '!@zli-v2/relay'
       - name: Set the release version for this build
         if: env.RELEASE_VERSION != ''
         run: node scripts/release-version.mjs apply "$RELEASE_VERSION"
@@ -634,6 +768,7 @@ jobs:
           test -s "$config"
           cat "$config"
       - name: Archive unpacked app and CLI bundle for E2E shards
+        if: env.RELEASE_VERSION != ''
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/unpacked-artifact"
@@ -645,6 +780,7 @@ jobs:
           rel_dir="release/$(basename "$(dirname "${apps[0]}")")"
           tar -cf "$RUNNER_TEMP/unpacked-artifact/unpacked.tar" -C apps/desktop "$rel_dir" dist
       - name: Upload unpacked app for E2E shards
+        if: env.RELEASE_VERSION != ''
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: unpacked-macos-latest
@@ -664,10 +800,35 @@ jobs:
             v2/apps/desktop/release/*.zip
             v2/apps/desktop/release/*.blockmap
             v2/apps/desktop/release/latest*.yml
+      - name: Electron integration journey (part ${{ matrix.part }}/${{ strategy.job-total }})
+        if: env.RELEASE_VERSION == ''
+        env:
+          ZLI_RUN_E2E: "1"
+          ZLI_E2E_PACKAGED: "1"
+          ZLI_E2E_SHARD: ${{ matrix.part }}/${{ strategy.job-total }}
+        run: pnpm run e2e
+      - name: Upload Electron diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: zli-v2-macos-latest-part-${{ matrix.part }}-diagnostics
+          if-no-files-found: ignore
+          path: |
+            v2/test-results/**
+      # Pull requests only read this cache, so none of them spends time or quota on a copy of its own.
+      - name: Save Electron and electron-builder downloads (main only)
+        if: github.ref == 'refs/heads/main' && steps.electron-cache.outputs.cache-hit != 'true' && matrix.part <= 1
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/Library/Caches/electron
+            ~/Library/Caches/electron-builder
+          key: electron-macOS-${{ hashFiles('v2/pnpm-lock.yaml') }}
 
   e2e-macos:
     name: e2e (macos-latest, ${{ matrix.shard }}/3)
     needs: build-macos
+    if: ${{ !cancelled() && inputs.release_version != '' && needs.build-macos.result == 'success' }}
     runs-on: macos-latest
     timeout-minutes: 30
     strategy:
@@ -688,9 +849,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: v2/.nvmrc
-          cache: pnpm
-          cache-dependency-path: v2/pnpm-lock.yaml
-      - run: pnpm install --frozen-lockfile --config.side-effects-cache=false
+      - run: pnpm install --frozen-lockfile --config.side-effects-cache=false --filter '!@zli-v2/mobile' --filter '!@zli-v2/relay'
       - name: Download unpacked app
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -702,7 +861,8 @@ jobs:
         env:
           ZLI_RUN_E2E: "1"
           ZLI_E2E_PACKAGED: "1"
-        run: pnpm run e2e --shard=${{ matrix.shard }}/3
+          ZLI_E2E_SHARD: ${{ matrix.shard }}/3
+        run: pnpm run e2e
       - name: Upload Electron diagnostics on failure
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
