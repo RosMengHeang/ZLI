@@ -10,7 +10,7 @@ import {
 } from "@zli-v2/contracts";
 
 import { type GitProcess, GitProcessError, type GitResult, QUIET_DIFF } from "../git/GitProcess.js";
-import { mergeBlocker } from "../git/markedFiles.js";
+import { keepingEdits, recoverKeptEdits } from "../git/keptEdits.js";
 import { isConflict, parseStatusZ, type StatusEntry } from "./gitStatus.js";
 import { type DiffPart, partDiffArgs, splitPatch } from "./hunkPatch.js";
 
@@ -128,16 +128,22 @@ export class ReviewService {
     if (targetBranch.stdout.trim() !== input.targetRef) {
       throw new Error(`Target repository must be checked out at ${input.targetRef}.`);
     }
-    const blocker = await mergeBlocker(this.git, input.repositoryPath, input.branch);
-    if (blocker) throw new Error(blocker);
+    const args = ["merge", "--no-edit", "--no-ff", "--", input.branch];
     try {
-      await this.git.run(["merge", "--no-edit", "--no-ff", "--", input.branch], { cwd: input.repositoryPath });
+      await keepingEdits(this.git, input.repositoryPath, () => this.git.run(args, { cwd: input.repositoryPath }));
     } catch (error) {
       const conflict = await this.targetConflictProjection(input);
       if (!conflict) throw error;
-      return conflict;
+      // Not git's own word on the conflict, but ZLI's that the person's edits in a marked file are elsewhere now.
+      if (error instanceof GitProcessError || !(error instanceof Error)) return conflict;
+      return { ...conflict, errorMessage: error.message };
     }
     return this.refresh(input);
+  }
+
+  /** Puts back the person's edits in marked files when ZLI was closed in the middle of a merge in `path`. */
+  recover(path: string): Promise<void> {
+    return recoverKeptEdits(this.git, path);
   }
 
   /** Whether a merge is stopped part way in `path`, waiting to be finished or aborted. */
@@ -151,7 +157,8 @@ export class ReviewService {
   }
 
   async abortMerge(input: ReviewServiceInput): Promise<ReviewProjectionValue> {
-    await this.git.run(["merge", "--abort"], { cwd: input.repositoryPath });
+    const abort = () => this.git.run(["merge", "--abort"], { cwd: input.repositoryPath });
+    await keepingEdits(this.git, input.repositoryPath, abort);
     return this.refresh(input);
   }
 

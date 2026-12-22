@@ -18,6 +18,8 @@ export type GitRunOptions = {
   maxOutputBytes?: number;
   /** Added to the inherited environment, for example GIT_INDEX_FILE. */
   env?: Readonly<Record<string, string>>;
+  /** Written to git's stdin, for lists too long for a command line. */
+  input?: string;
 };
 
 export type GitExecutor = (args: readonly string[], options: GitRunOptions) => Promise<GitResult>;
@@ -123,7 +125,6 @@ async function executeGit(args: readonly string[], options: GitRunOptions): Prom
       cwd: options.cwd,
       windowsHide: true,
       shell: false,
-      stdio: ["ignore", "pipe", "pipe"],
       env: {
         ...withoutPrivateEnv(process.env),
         ...GIT_BASE_ENV,
@@ -158,6 +159,9 @@ async function executeGit(args: readonly string[], options: GitRunOptions): Prom
         finish(() => reject(new GitProcessError("git command timed out.", -1, args, readStdout(), readStderr())));
       }, timeoutMs);
     }
+    // A git that exits before reading everything closes the pipe; its exit code tells what happened.
+    child.stdin.on("error", () => undefined);
+    child.stdin.end(options.input);
     child.stdout.on("data", (chunk: Buffer) => {
       if (stdoutBytes >= maxBytes) return;
       const remaining = maxBytes - stdoutBytes;

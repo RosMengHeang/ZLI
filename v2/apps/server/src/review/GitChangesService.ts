@@ -14,7 +14,15 @@ import {
   type RuntimeProjection,
 } from "@zli-v2/contracts";
 
-import { editedMarkedFiles, indexTags, isAssumed } from "../git/markedFiles.js";
+import {
+  editedMarkedFiles,
+  type Git,
+  indexTags,
+  isAssumed,
+  isMarked,
+  keepingMarks,
+  markedEntries,
+} from "../git/markedFiles.js";
 import { isConflict, parseStatusZ } from "./gitStatus.js";
 import { hunkPatch, partDiffArgs } from "./hunkPatch.js";
 import { type ProcessResult, type ProcessRunner, redactSecrets, runProcess } from "./PullRequestService.js";
@@ -51,9 +59,8 @@ export function assertChangePath(value: string): void {
 
 export class GitChangesService {
   /** Git for the shared helpers; a failure there stops the change rather than letting it go on unchecked. */
-  private readonly reader = {
-    run: (args: readonly string[], options: { cwd: string; maxOutputBytes?: number }) =>
-      this.mustRun(args, options.cwd, "could not check for marked files", options),
+  private readonly reader: Git = {
+    run: (args, options) => this.mustRun(args, options.cwd, "could not check for marked files", options),
   };
 
   constructor(private readonly runner: ProcessRunner = runProcess) {}
@@ -70,14 +77,32 @@ export class GitChangesService {
   /** `git reset` rather than `git restore --staged`, because it also works before the first commit. */
   async unstage(cwd: string, paths?: readonly string[]): Promise<GitChangeResult> {
     for (const path of paths ?? []) assertChangePath(path);
-    for (const batch of pathBatches(paths ?? ["."])) {
-      await this.mustRun(
-        ["--literal-pathspecs", "reset", "--quiet", "--", ...batch],
-        cwd,
-        "could not unstage the changes",
+    await this.assertTrackedOnceUnstaged(cwd, paths);
+    await keepingMarks(this.reader, cwd, async () => {
+      for (const batch of pathBatches(paths ?? ["."])) {
+        await this.mustRun(
+          ["--literal-pathspecs", "reset", "--quiet", "--", ...batch],
+          cwd,
+          "could not unstage the changes",
+        );
+      }
+    });
+    return OK;
+  }
+
+  /** A marked file with no committed version has nowhere left to keep its mark, so git would list it as new. */
+  private async assertTrackedOnceUnstaged(cwd: string, paths: readonly string[] | undefined): Promise<void> {
+    const marked = await markedEntries(this.reader, cwd);
+    if (marked.size === 0) return;
+    const args = ["diff", "--cached", "--name-only", "--no-renames", "--diff-filter=A", "-z"];
+    const added = await this.reader.run(args, { cwd, maxOutputBytes: MAX_STATUS_BYTES });
+    const within = (path: string) => !paths || paths.some((from) => path === from || path.startsWith(`${from}/`));
+    const lost = added.stdout.split("\0").find((path) => marked.has(path) && within(path));
+    if (lost) {
+      throw new GitChangesError(
+        `${lost} is marked for git to ignore and was never committed. Unstaging it would drop the mark, and the next commit could take your local version in, so ZLI leaves it staged.`,
       );
     }
-    return OK;
   }
 
   async discard(cwd: string, path: string): Promise<GitChangeResult> {
@@ -94,10 +119,10 @@ export class GitChangesService {
     if (entry.xy !== "??") {
       // Listed for its staged half only; git says nothing of the edits on disk, which would go too.
       const tags = await indexTags(this.reader, cwd);
-      const marked = [path, entry.oldPath ?? path].find((name) => isAssumed(tags.get(name) ?? ""));
+      const marked = [path, entry.oldPath ?? path].find((name) => isMarked(tags.get(name) ?? ""));
       if (marked) {
         throw new GitChangesError(
-          `${marked} is marked assume-unchanged, so ZLI leaves your local version alone. Unmark it to discard its changes.`,
+          `${marked} is marked for git to ignore, so ZLI leaves your local version alone. Unmark it to discard its changes.`,
         );
       }
     }
@@ -156,7 +181,10 @@ export class GitChangesService {
         : request.action === "unstage"
           ? ["apply", "--cached", "--reverse", "--whitespace=nowarn", "-"]
           : ["apply", "--reverse", "--whitespace=nowarn", "-"];
-    const result = await this.runner("git", args, { cwd, timeoutMs: GIT_TIMEOUT_MS, input: patch });
+    if (request.action === "unstage") await this.assertTrackedOnceUnstaged(cwd, [request.path]);
+    const result = await keepingMarks(this.reader, cwd, () =>
+      this.runner("git", args, { cwd, timeoutMs: GIT_TIMEOUT_MS, input: patch }),
+    );
     if (result.code !== 0) throw new GitChangesError(gitFailure(`could not ${request.action} the hunk`, result));
     return OK;
   }
@@ -170,7 +198,7 @@ export class GitChangesService {
    * committed text here without saving the edits in the stash, so those have to be out of the way first.
    */
   async stash(cwd: string, message?: string): Promise<GitStashResult> {
-    const [marked] = await editedMarkedFiles(this.reader, cwd, isAssumed);
+    const [marked] = (await editedMarkedFiles(this.reader, cwd, isAssumed)).keys();
     if (marked) {
       throw new GitChangesError(
         `Stashing would lose your local version of ${marked}, which is marked assume-unchanged. Move your changes out of the file, or mark it skip-worktree instead, which git keeps.`,
@@ -178,10 +206,9 @@ export class GitChangesService {
     }
     const text = (message ?? "").replace(/\s+/gu, " ").trim().slice(0, MAX_STASH_MESSAGE);
     const before = await this.stashTop(cwd);
-    const result = await this.runner(
-      "git",
-      ["stash", "push", "--include-untracked", ...(text ? ["--message", text] : [])],
-      { cwd, timeoutMs: STASH_TIMEOUT_MS },
+    const args = ["stash", "push", "--include-untracked", ...(text ? ["--message", text] : [])];
+    const result = await keepingMarks(this.reader, cwd, () =>
+      this.runner("git", args, { cwd, timeoutMs: STASH_TIMEOUT_MS }),
     );
     if (result.code !== 0) throw new GitChangesError(gitFailure("could not stash the changes", result));
     const stashes = await this.stashes(cwd);
@@ -196,10 +223,10 @@ export class GitChangesService {
     const ref = `stash@{${request.index}}`;
     const resolved = await this.git(["rev-parse", "--verify", "--quiet", ref], cwd);
     if (resolved.code !== 0 || resolved.stdout.trim() !== request.commit) throw new GitChangesError(STASH_MOVED);
-    const result = await this.runner("git", ["stash", request.action, "--quiet", ref], {
-      cwd,
-      timeoutMs: STASH_TIMEOUT_MS,
-    });
+    const args = ["stash", request.action, "--quiet", ref];
+    const result = await keepingMarks(this.reader, cwd, () =>
+      this.runner("git", args, { cwd, timeoutMs: STASH_TIMEOUT_MS }),
+    );
     if (result.code !== 0) {
       // Applying can stop halfway with conflicts in the working tree; Git then keeps a popped stash.
       if (request.action !== "drop" && (await this.hasConflicts(cwd))) {
@@ -225,14 +252,15 @@ export class GitChangesService {
   }
 
   private async hasConflicts(cwd: string): Promise<boolean> {
-    const status = await this.git(["status", "--porcelain=v1", "-z"], cwd, MAX_STATUS_BYTES);
+    const status = await this.git(["status", "--porcelain=v1", "-z"], cwd, { maxOutputBytes: MAX_STATUS_BYTES });
     return status.code === 0 && parseStatusZ(status.stdout).some((entry) => isConflict(entry.xy));
   }
 
   /**
    * Makes each path in `cwd` match the same path in `fromCwd` as it is on disk, so changes that are not committed
    * come along too. A path missing in `fromCwd` is deleted in `cwd`. Links and folders are refused rather than
-   * followed, so nothing outside either worktree is read or written.
+   * followed, so nothing outside either worktree is read or written. Files marked for git to ignore are refused when
+   * either side has local edits: those would be replaced, or land where nothing keeps them out of a commit.
    */
   async copyFrom(fromCwd: string, cwd: string, paths: readonly string[]): Promise<GitCopyFromResult> {
     for (const path of paths) assertChangePath(path);
@@ -245,6 +273,21 @@ export class GitChangesService {
       }
       if (source === "missing" && target === "missing") continue;
       plan.push({ path, copy: source === "file" });
+    }
+    const local = await Promise.all(
+      [fromCwd, cwd].map((folder) =>
+        editedMarkedFiles(this.reader, folder).catch((error: unknown) => {
+          // A plain folder has no marks.
+          if (error instanceof GitChangesError && /not a git repository/iu.test(error.message)) return new Map();
+          throw error;
+        }),
+      ),
+    );
+    const marked = plan.find(({ path }) => local.some((edited) => edited.has(path)));
+    if (marked) {
+      throw new GitChangesError(
+        `${marked.path} has local edits and is marked for git to ignore, so ZLI does not copy it. Copy it by hand.`,
+      );
     }
     let copied = 0;
     let deleted = 0;
@@ -281,17 +324,26 @@ export class GitChangesService {
     return commit ? { git: true, detachedAt: commit, commit } : { git: true };
   }
 
-  private git(args: readonly string[], cwd: string, maxOutputBytes?: number): Promise<ProcessResult> {
-    return this.runner("git", args, { cwd, timeoutMs: GIT_TIMEOUT_MS, ...(maxOutputBytes ? { maxOutputBytes } : {}) });
+  private git(
+    args: readonly string[],
+    cwd: string,
+    { maxOutputBytes, input }: { maxOutputBytes?: number; input?: string } = {},
+  ): Promise<ProcessResult> {
+    return this.runner("git", args, {
+      cwd,
+      timeoutMs: GIT_TIMEOUT_MS,
+      ...(maxOutputBytes ? { maxOutputBytes } : {}),
+      ...(input === undefined ? {} : { input }),
+    });
   }
 
   private async mustRun(
     args: readonly string[],
     cwd: string,
     action: string,
-    options: { maxOutputBytes?: number } = {},
+    options: { maxOutputBytes?: number; input?: string } = {},
   ): Promise<ProcessResult> {
-    const result = await this.git(args, cwd, options.maxOutputBytes);
+    const result = await this.git(args, cwd, options);
     if (result.code !== 0) throw new GitChangesError(gitFailure(action, result));
     return result;
   }

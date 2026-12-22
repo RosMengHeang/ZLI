@@ -1,5 +1,5 @@
 import { type ReviewProjection, type RuntimeEventEnvelope, WorktreeId } from "@zli-v2/contracts";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { Engine } from "../orchestration/Engine.js";
 import { ReviewReactor } from "./ReviewReactor.js";
@@ -54,7 +54,13 @@ describe("ReviewReactor", () => {
         updatedAt,
       };
     };
-    const reactor = new ReviewReactor(engine, { refresh, diff } as unknown as ReviewService);
+    const recovered: string[] = [];
+    const recover = async (path: string) => {
+      recovered.push(path);
+    };
+    const reactor = new ReviewReactor(engine, { refresh, diff, recover } as unknown as ReviewService);
+    // Edits a merge was holding when ZLI last closed go back before anything else.
+    await vi.waitFor(() => expect(recovered).toEqual(["/repo"]));
     const ask = (baseRef: string) =>
       notify({
         event: { type: "review.refresh.requested", worktreeId: WORKTREE_ID, baseRef },

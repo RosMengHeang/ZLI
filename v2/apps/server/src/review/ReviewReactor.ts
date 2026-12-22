@@ -18,6 +18,17 @@ export class ReviewReactor {
     private readonly service: ReviewService,
   ) {
     this.unsubscribe = engine.subscribe((envelope) => this.onEvent(envelope));
+    this.track(this.recover().catch(() => undefined));
+  }
+
+  private async recover(): Promise<void> {
+    const { projects, worktrees } = await this.engine.projection();
+    // A merge can run in a project's folder that is not open as a worktree.
+    const folders = new Map(projects.map((project) => [project.path, ""]));
+    for (const worktree of worktrees) if (worktree.status === "ready") folders.set(worktree.path, worktree.worktreeId);
+    for (const [path, worktreeId] of folders) {
+      await this.service.recover(path).catch((error) => this.dispatchError(worktreeId, error));
+    }
   }
 
   stop(): void {

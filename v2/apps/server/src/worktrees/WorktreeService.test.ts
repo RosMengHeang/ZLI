@@ -156,6 +156,37 @@ describe("worktree lifecycle", () => {
     }
   }, 30_000);
 
+  it("creates a child whose sparse checkout leaves a marked file out", async () => {
+    const { repoPath, worktreesPath } = await createRepository();
+    const run = (...args: string[]) => execFileAsync("git", args, { cwd: repoPath });
+    for (const folder of ["in", "out"]) {
+      await mkdir(join(repoPath, folder));
+      await writeFile(join(repoPath, folder, "a.env"), "base\n");
+    }
+    await run("add", "--all");
+    await run("commit", "-m", "folders");
+    await run("sparse-checkout", "set", "in");
+    // Back on disk by hand, with local text, and marked.
+    await mkdir(join(repoPath, "out"), { recursive: true });
+    await writeFile(join(repoPath, "out", "a.env"), "secret\n");
+    await run("update-index", "--no-skip-worktree", "out/a.env");
+    await run("update-index", "--assume-unchanged", "out/a.env", "in/a.env");
+    await writeFile(join(repoPath, "in", "a.env"), "secret\n");
+    const child = join(worktreesPath, "child");
+    const { includeReport } = await new WorktreeService(new GitProcess()).create({
+      repoPath,
+      workspaceRoot: worktreesPath,
+      worktreePath: child,
+      jobId: "child",
+      branch: "child",
+      snapshotPath: repoPath,
+    }).promise;
+    expect(await readFile(join(child, "in", "a.env"), "utf8")).toBe("secret\n");
+    await expect(readFile(join(child, "out", "a.env"))).rejects.toMatchObject({ code: "ENOENT" });
+    expect(includeReport?.skipped).toEqual([]);
+    expect((await execFileAsync("git", ["status", "--porcelain"], { cwd: child })).stdout).toBe("");
+  }, 30_000);
+
   it("leaves a marked file as committed in a child where the mark cannot be set", async () => {
     const { repoPath, worktreesPath } = await createRepository();
     await execFileAsync("git", ["update-index", "--assume-unchanged", "README.md"], { cwd: repoPath });

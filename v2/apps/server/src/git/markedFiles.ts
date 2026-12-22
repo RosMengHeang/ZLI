@@ -1,10 +1,13 @@
-import { lstat, readFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { lstat, readlink } from "node:fs/promises";
 import { join } from "node:path";
 
-import { parseStatusZ } from "../review/gitStatus.js";
-import type { GitProcess } from "./GitProcess.js";
+import type { GitRunOptions } from "./GitProcess.js";
 
-type Git = Pick<GitProcess, "run">;
+/** The part of GitProcess these need, so Changes can pass its own runner. */
+export type Git = {
+  run(args: readonly string[], options: GitRunOptions): Promise<{ stdout: string }>;
+};
 
 const MAX_LIST_BYTES = 64 * 1024 * 1024;
 
@@ -35,83 +38,150 @@ export function isAssumed(tag: string): boolean {
   return /[a-z]/u.test(tag);
 }
 
-const HASH_BATCH = 50;
+/** A file's entry in the index: its tag, file mode, and the id of its text there. */
+export type IndexEntry = { tag: string; mode: string; oid: string };
 
-/**
- * The files whose tag passes `wanted` and whose text on disk differs from the index, by their path from the top of the
- * repository. Git itself reports none of these as changed.
- */
-export async function editedMarkedFiles(git: Git, cwd: string, wanted: (tag: string) => boolean): Promise<string[]> {
-  const listed = await git.run(["ls-files", "-v", "-s", "--full-name", "-z", "--", ":/"], {
+/** The marked files `wanted` picks, by path from the top of the repository. Files in a conflict have no one entry. */
+export async function markedEntries(
+  git: Git,
+  cwd: string,
+  wanted: (tag: string) => boolean = isMarked,
+): Promise<Map<string, IndexEntry>> {
+  const { stdout } = await git.run(["ls-files", "-v", "-s", "--full-name", "-z", "--", ":/"], {
     cwd,
     maxOutputBytes: MAX_LIST_BYTES,
   });
-  const marked = listed.stdout.split("\0").flatMap((line) => {
-    const [, tag = "", mode, oid = "", path = ""] = /^(.) (\d+) ([\da-f]+) \d\t(.+)$/su.exec(line) ?? [];
-    // Mode 160000 is a repository inside this one, which has no text of its own here.
-    return path && mode !== "160000" && wanted(tag) ? [{ oid, path }] : [];
-  });
-  if (marked.length === 0) return [];
-  const top = await topOf(git, cwd);
-  const edited: string[] = [];
-  for (let start = 0; start < marked.length; start += HASH_BATCH) {
-    const batch: typeof marked = [];
-    for (const file of marked.slice(start, start + HASH_BATCH)) {
-      if (await lstat(join(top, file.path)).catch(() => undefined)) batch.push(file);
-    }
-    if (batch.length === 0) continue;
-    // Hashed the way git would add them, so a file that differs only in its line endings counts as the same.
-    const hashed = await git.run(["hash-object", "--", ...batch.map((file) => file.path)], { cwd: top });
-    const oids = hashed.stdout.trim().split(/\r?\n/u);
-    edited.push(...batch.filter((file, index) => file.oid !== oids[index]).map((file) => file.path));
+  const entries = new Map<string, IndexEntry>();
+  for (const line of stdout.split("\0")) {
+    const [, tag = "", mode = "", oid = "", stage, path] = /^(.) (\d+) ([\da-f]+) (\d)\t(.+)$/su.exec(line) ?? [];
+    if (path && stage === "0" && wanted(tag)) entries.set(path, { tag, mode, oid });
+  }
+  return entries;
+}
+
+export type OnDisk = { kind: "file" | "link"; oid: string; mode: number } | { kind: "folder" | "missing" | "other" };
+
+/**
+ * What is on disk at `paths` below `top`, with the ids git would give the text. A file is hashed the way git would add
+ * it, so one that differs only in its line endings counts as the same. Links are never followed.
+ */
+export async function readOnDisk(git: Git, top: string, paths: Iterable<string>, oidLength: number) {
+  const found = new Map<string, OnDisk>();
+  const files: { path: string; mode: number }[] = [];
+  for (const path of paths) {
+    const info = await lstat(join(top, path)).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT" || error.code === "ENOTDIR") return undefined;
+      throw error;
+    });
+    if (!info) found.set(path, { kind: "missing" });
+    else if (info.isFile()) files.push({ path, mode: info.mode });
+    else if (info.isSymbolicLink()) {
+      const target = await readlink(join(top, path), { encoding: "buffer" });
+      const hash = createHash(oidLength === 64 ? "sha256" : "sha1")
+        .update(`blob ${target.length}\0`)
+        .update(target);
+      found.set(path, { kind: "link", oid: hash.digest("hex"), mode: info.mode });
+    } else found.set(path, { kind: info.isDirectory() ? "folder" : "other" });
+  }
+  if (files.length > 0) {
+    const input = files.map((file) => `${quoted(file.path)}\n`).join("");
+    const options = { cwd: top, input, maxOutputBytes: MAX_LIST_BYTES };
+    const oids = (await git.run(["hash-object", "--stdin-paths"], options)).stdout.trim().split(/\r?\n/u);
+    if (oids.length !== files.length) throw new Error("Git could not read the marked files.");
+    files.forEach((file, index) => {
+      found.set(file.path, { kind: "file", oid: oids[index] ?? "", mode: file.mode });
+    });
+  }
+  return found;
+}
+
+/** A path as git reads it from a list with one on each line. */
+function quoted(path: string): string {
+  if (!path.startsWith('"') && !path.includes("\n")) return path;
+  return `"${path.replace(/[\\"]/gu, "\\$&").replaceAll("\n", "\\n")}"`;
+}
+
+/** Whether git tracks who may run a file here. Windows has no such bit, and some drives turn it off. */
+export async function tracksModes(git: Git, cwd: string): Promise<boolean> {
+  if (process.platform === "win32") return false;
+  const set = await git.run(["config", "--type=bool", "--default=true", "core.fileMode"], { cwd });
+  return set.stdout.trim() !== "false";
+}
+
+/** Whether what is on disk is the text git has for the file, with the same kind and, when tracked, run bit. */
+export function isGitsVersion(entry: Pick<IndexEntry, "mode" | "oid">, disk: OnDisk, modes: boolean): boolean {
+  if (disk.kind !== "file" && disk.kind !== "link") return false;
+  if (disk.oid !== entry.oid) return false;
+  // Without links on the drive, git keeps one as a plain file that holds its target.
+  if (disk.kind === "link") return entry.mode === "120000";
+  return entry.mode === "120000" || !modes || ((disk.mode & 0o100) !== 0) === (entry.mode === "100755");
+}
+
+/**
+ * The files whose tag passes `wanted` and that differ on disk from the index, by their path from the top of the
+ * repository, with what is there. Git itself reports none of these as changed. One deleted from disk has no text to
+ * lose and is left out, as is a repository inside this one.
+ */
+export async function editedMarkedFiles(
+  git: Git,
+  cwd: string,
+  wanted: (tag: string) => boolean = isMarked,
+): Promise<Map<string, { entry: IndexEntry; disk: OnDisk }>> {
+  const edited = new Map<string, { entry: IndexEntry; disk: OnDisk }>();
+  const marked = [...(await markedEntries(git, cwd, wanted))].filter(([, entry]) => entry.mode !== "160000");
+  const [first] = marked;
+  if (!first) return edited;
+  const modes = await tracksModes(git, cwd);
+  const paths = marked.map(([path]) => path);
+  const disk = await readOnDisk(git, await topOf(git, cwd), paths, first[1].oid.length);
+  for (const [path, entry] of marked) {
+    const found = disk.get(path);
+    if (found && found.kind !== "missing" && !isGitsVersion(entry, found, modes))
+      edited.set(path, { entry, disk: found });
   }
   return edited;
 }
 
-/** Whether two worktrees of a repository hold the same bytes in `path`, given from their top. */
+/** Whether two worktrees of a repository hold the same version of `path`, given from their top. */
 export async function sameFile(git: Git, cwd: string, other: string, path: string): Promise<boolean> {
   try {
-    const [left, right] = await Promise.all([topOf(git, cwd), topOf(git, other)]);
-    return (await readFile(join(left, path))).equals(await readFile(join(right, path)));
+    const versions = await Promise.all(
+      [cwd, other].map(async (folder) => (await readOnDisk(git, await topOf(git, folder), [path], 40)).get(path)),
+    );
+    const [left, right] = versions;
+    return !!left && "oid" in left && !!right && "oid" in right && left.kind === right.kind && left.oid === right.oid;
   } catch {
     return false;
   }
 }
 
-async function topOf(git: Git, cwd: string): Promise<string> {
+export async function topOf(git: Git, cwd: string): Promise<string> {
   return (await git.run(["rev-parse", "--show-toplevel"], { cwd })).stdout.replace(/\r?\n$/u, "");
 }
 
 /**
- * Why merging `ref` into the checkout at `cwd` must not be tried, when that would lose the person's edits. A merge
- * that git refuses to start puts files marked assume-unchanged back to their committed text, so with such files
- * around, what git would refuse is found before asking it.
+ * Runs `work`, which may put files into the index anew, and marks again those that lost their mark. Git drops marks
+ * when it unstages, stashes or merges a file, and the next commit of everything would then take in what they hide.
  */
-export async function mergeBlocker(git: Git, cwd: string, ref: string): Promise<string | undefined> {
-  const assumed = [...(await indexTags(git, cwd))].filter(([, tag]) => isAssumed(tag)).map(([path]) => path);
-  if (assumed.length === 0) return undefined;
-  const options = { cwd, maxOutputBytes: MAX_LIST_BYTES };
-  const [incoming, status] = await Promise.all([
-    git.run(["diff", "--name-only", "--no-renames", "-z", `HEAD...${ref}`], options),
-    git.run(["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"], options),
-  ]);
-  const changes = incoming.stdout.split("\0").filter(Boolean);
-  const inTheWay = (paths: readonly string[]) => {
-    const exact = new Set(paths);
-    const folders = new Set(paths.flatMap(foldersOf));
-    // A file can also stand where the branch has a folder, or the other way round.
-    return changes.find((path) => exact.has(path) || folders.has(path) || foldersOf(path).some((at) => exact.has(at)));
-  };
-  const marked = inTheWay(assumed);
-  if (marked) {
-    return `Merging would replace your local version of ${marked}, which is marked assume-unchanged. Move your changes out of the file and unmark it, then merge again.`;
+export async function keepingMarks<T>(git: Git, cwd: string, work: () => Promise<T>): Promise<T> {
+  const before = await markedEntries(git, cwd);
+  if (before.size === 0) return work();
+  try {
+    return await work();
+  } finally {
+    const now = await indexTags(git, cwd);
+    // A file in a conflict (M) cannot be marked, and the person has to see it.
+    const lost = [...before].filter(([path, { tag }]) => ![undefined, tag, "M"].includes(now.get(path)));
+    const top = lost.length > 0 ? await topOf(git, cwd) : cwd;
+    for (const [flag, mark] of MARK_FLAGS) {
+      const paths = lost.filter(([, { tag }]) => mark.test(tag)).map(([path]) => `${path}\0`);
+      if (paths.length === 0) continue;
+      await git.run(["update-index", flag, "-z", "--stdin"], { cwd: top, input: paths.join("") });
+    }
   }
-  const changed = inTheWay(parseStatusZ(status.stdout).map((entry) => entry.path));
-  return changed ? `Local changes to ${changed} are in the way of this merge. Commit or move them first.` : undefined;
 }
 
-/** "a/b/c" is in "a" and "a/b". */
-function foldersOf(path: string): string[] {
-  const parts = path.split("/").slice(0, -1);
-  return parts.map((_, index) => parts.slice(0, index + 1).join("/"));
-}
+export const MARK_FLAGS = [
+  ["--assume-unchanged", /[a-z]/u],
+  ["--skip-worktree", /s/iu],
+] as const;

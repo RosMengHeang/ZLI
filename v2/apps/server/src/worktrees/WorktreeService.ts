@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { type GitProcess, GitProcessError } from "../git/GitProcess.js";
-import { editedMarkedFiles, indexTags, isMarked, sameFile } from "../git/markedFiles.js";
+import { editedMarkedFiles, indexTags, isMarked, MARK_FLAGS, sameFile, topOf } from "../git/markedFiles.js";
 import { pathBatches } from "../review/GitChangesService.js";
 import { applyWorktreeInclude, type WorktreeIncludeReport } from "./WorktreeInclude.js";
 
@@ -156,10 +156,10 @@ export class WorktreeService {
    * only a copy of the project folder's, as in a child, can go.
    */
   private async assertNoMarkedEdits(repoPath: string, worktreePath: string): Promise<void> {
-    let edited: string[];
+    let edited: Iterable<string>;
     try {
       if (!(await pathExists(worktreePath))) return;
-      edited = await editedMarkedFiles(this.git, worktreePath, isMarked);
+      edited = (await editedMarkedFiles(this.git, worktreePath)).keys();
     } catch (error) {
       // Not a worktree any more; removing it only drops the record.
       if (isNotGitRepository(error)) return;
@@ -338,7 +338,7 @@ export class WorktreeService {
   private async markedFiles(cwd: string, signal: AbortSignal): Promise<MarkedFile[]> {
     const marked = [...(await indexTags(this.git, cwd, signal))].filter(([, tag]) => isMarked(tag));
     if (marked.length === 0) return [];
-    const top = (await this.git.run(["rev-parse", "--show-toplevel"], { cwd, signal })).stdout.replace(/\r?\n$/u, "");
+    const top = await topOf(this.git, cwd);
     const files: MarkedFile[] = [];
     for (const [path, tag] of marked) files.push({ path, tag, onDisk: await pathExists(join(top, path)) });
     return files;
@@ -354,16 +354,17 @@ export class WorktreeService {
     const tags = await indexTags(this.git, cwd, signal);
     const wanted: MarkedFile[] = [];
     for (const file of marked) {
-      if (tags.get(file.path) === file.tag) continue;
+      const tag = tags.get(file.path) ?? "";
+      if (tag === file.tag) continue;
+      const here = await pathExists(join(cwd, file.path));
       // A sparse checkout left the file out of the parent only, so the child has the committed one.
-      if (!file.onDisk && (await pathExists(join(cwd, file.path)))) continue;
+      if (!file.onDisk && here) continue;
+      // Or out of the child, which then has nothing to hide.
+      if (!here && /s/iu.test(tag)) continue;
       wanted.push(file);
     }
     const tracked = wanted.filter((file) => tags.has(file.path));
-    for (const [flag, mark] of [
-      ["--assume-unchanged", /[a-z]/u],
-      ["--skip-worktree", /s/iu],
-    ] as const) {
+    for (const [flag, mark] of MARK_FLAGS) {
       const paths = tracked.filter((file) => mark.test(file.tag)).map((file) => file.path);
       for (const batch of pathBatches(paths)) {
         // Whether it worked is read back below.

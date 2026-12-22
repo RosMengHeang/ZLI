@@ -4,7 +4,8 @@ import { join } from "node:path";
 
 import type { GitChangesCommand, RuntimeProjection } from "@zli-v2/contracts";
 import { describe, expect, it } from "vitest";
-
+import { GitProcess } from "../git/GitProcess.js";
+import { editedMarkedFiles } from "../git/markedFiles.js";
 import {
   assertChangePath,
   GitChangesError,
@@ -87,7 +88,7 @@ describe("GitChangesService with a fake runner", () => {
     await service.stage("/repo");
     await service.unstage("/repo", ["a.ts"]);
     await service.unstage("/repo");
-    expect(calls.map((call) => call.args)).toEqual([
+    expect(calls.map((call) => call.args).filter((args) => args.includes("--literal-pathspecs"))).toEqual([
       ["--literal-pathspecs", "add", "--all", "--", "src/*.ts", ":(top)x"],
       ["--literal-pathspecs", "add", "--all", "--", "."],
       ["--literal-pathspecs", "reset", "--quiet", "--", "a.ts"],
@@ -503,4 +504,90 @@ describe("files marked assume-unchanged", () => {
       await rm(cwd, { recursive: true, force: true });
     }
   }, 30_000);
+
+  it.each(["assume-unchanged", "skip-worktree"])(
+    "keeps a file marked %s hidden when its staged half is unstaged, and its local text from a discard",
+    async (flag) => {
+      const cwd = await repository();
+      try {
+        const service = new GitChangesService();
+        const tag = async (name = "list.txt") => (await git(cwd, "ls-files", "-v", name)).charAt(0);
+        const stageHalf = async () => {
+          await git(cwd, "update-index", `--no-${flag}`, "list.txt");
+          await writeFile(join(cwd, "list.txt"), numbered({ 2: "staged" }), "utf8");
+          await git(cwd, "add", "list.txt");
+          await git(cwd, "update-index", `--${flag}`, "list.txt");
+          await writeFile(join(cwd, "list.txt"), TWO_EDITS, "utf8");
+        };
+        const letter = flag === "skip-worktree" ? "S" : "h";
+        await stageHalf();
+        await expect(service.discard(cwd, "list.txt")).rejects.toThrow("leaves your local version alone");
+        const [hunk = ""] = await hunksOf(cwd, true);
+        await service.hunk(cwd, { path: "list.txt", action: "unstage", index: 0, hunk });
+        expect(await tag()).toBe(letter);
+        await stageHalf();
+        await service.unstage(cwd);
+        expect(await tag()).toBe(letter);
+        // "Commit all" stages everything first.
+        await writeFile(join(cwd, "work.txt"), "work\n", "utf8");
+        await service.stage(cwd);
+        expect(await git(cwd, "diff", "--cached", "--name-only")).toBe("work.txt\n");
+
+        // Never committed, so unstaging would leave nothing to hold the mark.
+        await writeFile(join(cwd, "new.env"), "secret\n", "utf8");
+        await git(cwd, "add", "new.env");
+        await git(cwd, "update-index", `--${flag}`, "new.env");
+        await expect(service.unstage(cwd)).rejects.toThrow("new.env is marked");
+        expect(await tag("new.env")).toBe(letter);
+        expect(await readFile(join(cwd, "list.txt"), "utf8")).toBe(TWO_EDITS);
+      } finally {
+        await rm(cwd, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
+
+  it("are never copied over, or out of, while they have local edits", async () => {
+    const [from, to] = await Promise.all([repository(), repository()]);
+    try {
+      const service = new GitChangesService();
+      const write = (root: string, text: string) => writeFile(join(root, "list.txt"), text, "utf8");
+      const read = () => readFile(join(to, "list.txt"), "utf8");
+      await write(from, numbered({ 2: "work" }));
+      await git(to, "update-index", "--skip-worktree", "list.txt");
+      await write(to, "local\n");
+      await expect(service.copyFrom(from, to, ["list.txt"])).rejects.toThrow("list.txt has local edits");
+      expect(await read()).toBe("local\n");
+      await write(to, numbered());
+      expect(await service.copyFrom(from, to, ["list.txt"])).toEqual({ copied: 1, deleted: 0 });
+      await git(from, "update-index", "--assume-unchanged", "list.txt");
+      await expect(service.copyFrom(from, to, ["list.txt"])).rejects.toThrow("list.txt has local edits");
+    } finally {
+      for (const root of [from, to]) await rm(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it.skipIf(process.platform === "win32")(
+    "count as edited by a link's own target or a folder in their place, never by what a link leads to",
+    async () => {
+      const cwd = await repository();
+      try {
+        const edited = async () => [...(await editedMarkedFiles(new GitProcess(), cwd)).keys()];
+        await symlink("missing.txt", join(cwd, "dangling"));
+        await symlink("list.txt", join(cwd, "link"));
+        await writeFile(join(cwd, '"b\\\n".txt'), "text\n", "utf8");
+        await git(cwd, "add", "--all");
+        await git(cwd, "update-index", "--assume-unchanged", "dangling", "link", "list.txt", '"b\\\n".txt');
+        expect(await edited()).toEqual([]);
+        await rm(join(cwd, "link"));
+        await symlink("elsewhere", join(cwd, "link"));
+        await rm(join(cwd, "list.txt"));
+        await mkdir(join(cwd, "list.txt"));
+        expect(await edited()).toEqual(["link", "list.txt"]);
+      } finally {
+        await rm(cwd, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
 });

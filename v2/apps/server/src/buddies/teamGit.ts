@@ -1,7 +1,7 @@
 import type { TeamDiff } from "@zli-v2/contracts";
 
 import { type GitProcess, GitProcessError } from "../git/GitProcess.js";
-import { mergeBlocker } from "../git/markedFiles.js";
+import { keepingEdits } from "../git/keptEdits.js";
 
 /** Used for a commit only when the repository has no name or email set, so the merge can still go through. */
 const FALLBACK_IDENTITY = ["-c", "user.name=ZLI", "-c", "user.email=zli@localhost"] as const;
@@ -45,8 +45,17 @@ export class TeamGit {
    */
   async merge(cwd: string, branch: string, message: string): Promise<MergeOutcome> {
     try {
-      const blocker = await mergeBlocker(this.git, cwd, branch);
-      if (blocker) return { kind: "failed", message: blocker };
+      return await keepingEdits(this.git, cwd, () => this.tryMerge(cwd, branch, message));
+    } catch (error) {
+      // Says where a copy of the person's edits is, so none of it is cut off.
+      if (error instanceof Error && !(error instanceof GitProcessError))
+        return { kind: "failed", message: error.message };
+      return { kind: "failed", message: messageOf(error) };
+    }
+  }
+
+  private async tryMerge(cwd: string, branch: string, message: string): Promise<MergeOutcome> {
+    try {
       await this.withIdentity(["merge", "--no-ff", "--no-edit", "-m", message, branch], cwd);
       return { kind: "merged" };
     } catch (error) {
