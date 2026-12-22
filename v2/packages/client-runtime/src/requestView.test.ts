@@ -267,7 +267,9 @@ describe("describeApproval", () => {
     expect(silent({ kind: "edit", locations: [{ path: "a.ts" }] })).toBe(true);
     expect(silent({ kind: "edit", input: { path: "a.ts" }, locations: [{ path: "b.ts" }] })).toBe(true);
     expect(silent({ kind: "edit", input: { path: "a.ts", content: "x" } })).toBe(false);
-    expect(silent({ kind: "delete", locations: [{ path: "a.ts" }] })).toBe(false);
+    expect(
+      describeApproval("gemini", { toolName: "a.ts", options: [], kind: "delete", locations: [{ path: "a.ts" }] }),
+    ).toMatchObject({ silent: false, fields: [{ label: "Action", value: "Delete" }, { label: "Location" }] });
   });
 
   it("numbers thousands of repeated labels without slowing down", () => {

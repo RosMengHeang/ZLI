@@ -166,6 +166,8 @@ function acpApproval(payload: Record<string, unknown>): RawView {
   const title = prose(payload.toolName) ?? "Use a tool";
   const input = record(payload.input) ?? {};
   const rows = inputRows(input);
+  // The agent's own title may name only the file.
+  if (payload.kind === "delete") rows.push("Action", "Delete", false);
   const paths = addContent(rows, input, payload.content);
   for (const location of Array.isArray(payload.locations) ? payload.locations : []) {
     const path = text(record(location)?.path);
@@ -191,7 +193,7 @@ function acpApproval(payload: Record<string, unknown>): RawView {
     };
   });
   // Where an edit happens is not what it changes. Only these say everything with a place.
-  const place = typeof payload.kind === "string" && ["read", "search", "delete"].includes(payload.kind);
+  const place = typeof payload.kind === "string" && ["read", "search"].includes(payload.kind);
   const silent = !place && rows.fields.every(({ label }) => PLACES.test(label));
   return {
     title,

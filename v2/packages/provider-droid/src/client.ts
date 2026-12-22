@@ -515,7 +515,9 @@ export class DroidClient {
     const allowed =
       this.permissionMode === "full-access" ||
       (toolNames.length > 0 &&
-        toolNames.every((name) => this.sessionAllowedTools.has(name) || this.approveTool?.(name) === true));
+        toolNames.every(
+          (name) => name !== "" && (this.sessionAllowedTools.has(name) || this.approveTool?.(name) === true),
+        ));
     if (allowed) {
       this.respond(id, { selectedOption: approveOption(request.options) });
       return;
