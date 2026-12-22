@@ -90,7 +90,7 @@ test("buddies hold up in real use on Haiku", async () => {
     for (const name of ["Builder", "Tester", "Primary"]) await removeBuddy(page, name);
 
     await page.locator(".buddy-list").getByRole("button", { name: /Mini/u }).click();
-    const pane = page.getByRole("region", { name: "Buddies" }).last();
+    const pane = page.getByRole("region", { name: "Buddies", exact: true }).last();
     const message = pane.getByLabel("Message Mini");
     const says = pane.locator(".buddy-chat-say");
     const ask = async (text: string) => {
