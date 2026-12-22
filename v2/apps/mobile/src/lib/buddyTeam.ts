@@ -16,6 +16,7 @@ import {
   taskGroup,
 } from "@zli-v2/contracts";
 
+import { helperAsks } from "./buddies.js";
 import type { Tone } from "./views.js";
 
 /** How much a buddy may do on its own, in the desktop's words. */
@@ -220,15 +221,25 @@ export function groupWaiting(
   });
 }
 
-/** The jobs waiting on the person in one conversation: where each was started, as the desktop shows them. */
+/**
+ * The jobs waiting on the person in one conversation: where each was started, as the desktop shows them. A job with an
+ * agent inside it that asks is on its buddy's page wherever it was started, only to open its chat.
+ */
 export function waitingJobs(
-  projection: Pick<RuntimeProjection, "tasks" | "goals" | "buddyGroups"> | undefined,
+  projection: RuntimeProjection | undefined,
   where: { buddyId: string } | { groupId: string },
 ): TaskProjection[] {
-  return (projection?.tasks ?? []).filter((task) => {
-    if (task.status !== "needs_you") return false;
-    const group = jobGroup(projection ?? {}, task);
-    return "groupId" in where ? group === where.groupId : group === undefined && task.buddyId === where.buddyId;
+  if (!projection) return [];
+  const asksInside = helperAsks(projection);
+  return (projection.tasks ?? []).flatMap((task) => {
+    const group = jobGroup(projection, task);
+    const waits = task.status === "needs_you";
+    if ("groupId" in where) return waits && group === where.groupId ? [task] : [];
+    if (task.buddyId !== where.buddyId) return [];
+    if (waits && group === undefined) return [task];
+    return asksInside(task)
+      ? [{ ...task, questions: [], needs: { kind: "approval", text: "An agent in this job is waiting for you." } }]
+      : [];
   });
 }
 

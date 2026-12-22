@@ -2,6 +2,7 @@ import type { RuntimeProjection } from "@zli-v2/contracts";
 import { describe, expect, it } from "vitest";
 
 import { buddyRows } from "./buddies.js";
+import { waitingJobs } from "./buddyTeam.js";
 import { ids, sampleProjection } from "./fixtures.js";
 import { liveStatus } from "./liveStatus.js";
 import { limitedAgents } from "./usageLimit.js";
@@ -93,6 +94,120 @@ describe("projectSections", () => {
       agent: "Nova",
       page: "nova",
     });
+  });
+
+  it("shows everything that asks the person in exactly one place", () => {
+    const base = sampleProjection();
+    const [first] = base.threads;
+    const work = { unattended: true };
+    const chat = (threadId: string, extra: object = {}) => ({ ...first, threadId, status: "waiting", ...extra });
+    const job = (threadId: string, extra: object = {}) => ({
+      taskId: `task ${threadId}`,
+      buddyId: "nova",
+      threadId,
+      status: "working",
+      goal: threadId,
+      questions: [],
+      origin: { kind: "buddy", groupId: "g" },
+      ...extra,
+    });
+    const inside = (startedBy: string) => chat("inside", { startedBy });
+    // The first thread of each case is the one that asks. `opens` is a job card on Nova's page.
+    const cases: { name: string; threads: object[]; tasks?: object[]; chats: boolean; nova: string; opens?: true }[] = [
+      { name: "a buddy's own chat", threads: [chat("own", work)], chats: false, nova: "Needs you" },
+      {
+        name: "a group's job",
+        threads: [chat("job", work)],
+        tasks: [job("job")],
+        chats: false,
+        nova: "Needs you in Launch",
+      },
+      {
+        name: "an agent inside a group's job",
+        threads: [inside("job"), chat("job", { ...work, status: "idle" })],
+        tasks: [job("job")],
+        chats: false,
+        nova: "Needs you",
+        opens: true,
+      },
+      {
+        name: "a removed buddy's job",
+        threads: [chat("job", work)],
+        tasks: [job("job", { buddyId: "gone" })],
+        chats: true,
+        nova: "Free",
+      },
+      {
+        name: "a removed buddy's own chat, stopped in its home",
+        threads: [chat("gone's", { ...work, status: "stopped", worktreeId: "home" })],
+        chats: true,
+        nova: "Free",
+      },
+      {
+        name: "a removed buddy's own chat, still running",
+        threads: [chat("gone's", { ...work, worktreeId: "home" })],
+        chats: true,
+        nova: "Free",
+      },
+      {
+        name: "an ordinary chat named like a buddy's",
+        threads: [chat("mine", { name: "Nova chat" })],
+        chats: true,
+        nova: "Free",
+      },
+      {
+        name: "an agent whose job went on with another model",
+        threads: [inside("old"), chat("old", { ...work, status: "stopped" }), chat("new", work)],
+        tasks: [job("new")],
+        chats: true,
+        nova: "Working",
+      },
+      {
+        name: "an agent whose job failed",
+        threads: [inside("job"), chat("job", { ...work, status: "failed" })],
+        tasks: [job("job", { status: "failed" })],
+        chats: true,
+        nova: "Free",
+      },
+    ];
+    for (const { name, threads, tasks = [], chats, nova, opens } of cases) {
+      const { threadId } = threads[0] as { threadId: string };
+      const projection = {
+        ...base,
+        projects: [...base.projects, { projectId: "homes", name: "homes", path: "/data/zli-buddy-homes" }],
+        worktrees: [...base.worktrees, { ...base.worktrees[0], worktreeId: "home", projectId: "homes" }],
+        threads,
+        tasks,
+        requests: [{ requestId: "r", threadId, kind: "approval", payload: {} }],
+        buddyGroups: [{ groupId: "g", name: "Launch" }],
+        buddies: [
+          { buddyId: "nova", name: "Nova", role: "primary", order: 0, chatThreadId: "own" },
+          { buddyId: "gone", name: "Gone", role: "buddy", order: 1, chatThreadId: "gone's", archived: true },
+        ],
+      } as unknown as RuntimeProjection;
+      const agents = projectSections(projection).flatMap((section) =>
+        section.worktrees.flatMap((entry) => entry.agents),
+      );
+      const waiting = activityGroups(projection).find((group) => group.bucket === "waiting")?.items ?? [];
+      expect(
+        {
+          folders: agents.some((agent) => agent.thread.threadId === threadId),
+          recent: waiting.some((item) => item.agent.thread.threadId === threadId),
+          badge: pendingRequests(projection).length,
+          nova: buddyRows(projection).map((row) => row.status.label),
+          opens: waitingJobs(projection, { buddyId: "nova" }).length,
+          page: liveStatus(projection)?.page,
+        },
+        name,
+      ).toEqual({
+        folders: chats,
+        recent: chats,
+        badge: chats ? 1 : 0,
+        nova: [nova],
+        opens: opens ? 1 : 0,
+        page: threadId === "own" ? "nova" : undefined,
+      });
+    }
   });
 
   it("hides chats marked done or with merged/closed PRs unless they are busy", () => {

@@ -78,7 +78,8 @@ function buddyPlace(
   thread: ThreadProjection,
   messageOf: (buddy: BuddyProjection) => BuddyMessage | undefined,
 ): { sessionId: string; group: string | undefined; asked: string | undefined } | undefined {
-  const buddy = projection.buddies?.find((entry) => entry.chatThreadId === thread.threadId);
+  // A removed buddy has no page, so its alert opens the chat itself.
+  const buddy = projection.buddies?.find((entry) => entry.chatThreadId === thread.threadId && !entry.archived);
   if (!buddy) return undefined;
   const message = messageOf(buddy);
   const groupId = messageGroups(projection)(message);

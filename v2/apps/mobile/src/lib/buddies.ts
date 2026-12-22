@@ -1,15 +1,15 @@
 import {
   type BuddyMessage,
   type BuddyProjection,
+  isOpenTask,
   jobGroup,
   type RuntimeProjection,
   requestGroup,
   type TaskProjection,
-  type ThreadProjection,
 } from "@zli-v2/contracts";
 
 import { previewText } from "./markdown.js";
-import { hostOf, type StatusView } from "./views.js";
+import { chatRoots, type StatusView } from "./views.js";
 
 /** The desktop's buddy colors (apps/web/src/teammates/buddies.ts), so a buddy wears the same face on both. */
 export const BUDDY_HEX: Record<BuddyProjection["color"], string> = {
@@ -49,6 +49,20 @@ export function buddyStatus(tasks: readonly Pick<TaskProjection, "status">[], as
   return { label: "Free", tone: "green" };
 }
 
+/** Tells the open jobs that have an agent inside them asking the person something. */
+export function helperAsks(
+  projection: Pick<RuntimeProjection, "threads" | "buddies" | "requests">,
+): (task: TaskProjection) => boolean {
+  const rootOf = chatRoots(projection);
+  const jobs = new Set<string>();
+  for (const { threadId } of projection.requests ?? []) {
+    const thread = projection.threads.find((entry) => entry.threadId === threadId);
+    const root = thread && rootOf(thread).threadId;
+    if (root && root !== threadId) jobs.add(root);
+  }
+  return (task) => isOpenTask(task) && task.threadId !== undefined && jobs.has(task.threadId);
+}
+
 /**
  * "Needs you" when a buddy's chat or a job of it asks the person, with the group to answer in when nothing waits in the
  * buddy's own chat.
@@ -60,15 +74,13 @@ function needsYou(
 ): string | undefined {
   const groups = tasks.filter((task) => task.status === "needs_you").map((task) => jobGroup(projection, task));
   if (projection.requests?.length) {
-    const byId = new Map<string, ThreadProjection>(projection.threads.map((thread) => [thread.threadId, thread]));
     for (const request of projection.requests) {
       if (request.threadId === buddy.chatThreadId) groups.push(requestGroup(projection, buddy, request));
-      const asking = byId.get(request.threadId);
-      // An agent inside a job asks for that job.
-      const job = asking && (hostOf(byId, asking) ?? asking.threadId);
-      const task = tasks.find((entry) => job !== undefined && entry.threadId === job);
+      const task = tasks.find((entry) => entry.threadId === request.threadId);
       if (task) groups.push(jobGroup(projection, task));
     }
+    // The group shows only what the job itself asks. An agent inside it is reached from the buddy's page.
+    if (tasks.some(helperAsks(projection))) groups.push(undefined);
   }
   if (groups.length === 0) return undefined;
   const group = groups.includes(undefined)
@@ -85,9 +97,7 @@ export function buddyRows(projection: RuntimeProjection | undefined): BuddyRow[]
     .sort((left, right) => (left.role === right.role ? left.order - right.order : left.role === "primary" ? -1 : 1))
     .map((buddy) => {
       const tasks = tasksOf(projection, buddy.buddyId);
-      const open = tasks.filter((task) =>
-        ["queued", "preparing", "working", "needs_you", "ready"].includes(task.status),
-      );
+      const open = tasks.filter(isOpenTask);
       const active = open.find((task) => task.status !== "queued" && task.status !== "ready");
       return {
         buddy,

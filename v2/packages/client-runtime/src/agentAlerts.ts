@@ -54,7 +54,8 @@ export function buddyPlace(
   /** What it asks. Without one, the place is that of the turn it is on. */
   request?: ThreadRequestProjection,
 ): { page: string; title: string } | undefined {
-  const buddy = projection.buddies?.find((entry) => entry.chatThreadId === thread.threadId);
+  // A removed buddy has no page, so its alert opens the chat itself.
+  const buddy = projection.buddies?.find((entry) => entry.chatThreadId === thread.threadId && !entry.archived);
   if (!buddy) return undefined;
   const message = request ? requestMessage(projection, buddy, request) : buddyTurns(projection, buddy).at(-1)?.message;
   const groupId = messageGroups(projection)(message);

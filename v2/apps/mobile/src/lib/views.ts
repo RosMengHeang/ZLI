@@ -14,7 +14,8 @@ import type {
 import {
   buddyChatRule,
   buddyWorkRule,
-  workProjects,
+  isBuddyHome,
+  isOpenTask,
   worktreeFolderName,
   worktreeHasLiveThread,
 } from "@zli-v2/contracts";
@@ -137,21 +138,44 @@ function parentOf(thread: ThreadProjection): string | undefined {
   return thread.joins ? undefined : (thread.forkOf ?? thread.startedBy);
 }
 
-/**
- * Tells what lives under Buddies instead of Chats: buddies' own chats, their jobs, and the agents working inside a job.
- * A chat a buddy started for the person from its own chat is an ordinary one.
- */
-export function buddySide(
+/** Finds the chat a thread works in, itself when none. What a buddy starts from its own chat is on its own. */
+export function chatRoots(
   projection: Pick<RuntimeProjection, "threads" | "buddies">,
-): (thread: ThreadProjection) => boolean {
+): (thread: ThreadProjection) => ThreadProjection {
   const isBuddyChat = buddyChatRule(projection.buddies);
-  const isBuddyWork = buddyWorkRule(projection.buddies);
   const byId = new Map<string, ThreadProjection>(
     projection.threads.filter((thread) => !isBuddyChat(thread)).map((thread) => [thread.threadId, thread]),
   );
+  return (thread) => byId.get(hostOf(byId, thread) ?? "") ?? thread;
+}
+
+function askingThreads(projection: Pick<RuntimeProjection, "requests">): ReadonlySet<string> {
+  return new Set((projection.requests ?? []).map((request) => request.threadId));
+}
+
+/**
+ * Tells what lives under Buddies instead of Chats: buddies' own chats, their jobs, and the agents working inside a job.
+ * One that asks the person something stays in Chats unless a buddy's row counts it, see buddyRows, so a removed
+ * buddy's job, or an agent whose job has ended, can always be answered.
+ */
+export function buddySide(
+  projection: Pick<RuntimeProjection, "threads" | "buddies" | "tasks" | "requests">,
+): (thread: ThreadProjection) => boolean {
+  const isBuddyWork = buddyWorkRule(projection.buddies);
+  const rootOf = chatRoots(projection);
+  const asking = askingThreads(projection);
+  const present = (projection.buddies ?? []).filter((buddy) => !buddy.archived);
+  const presentIds = new Set(present.map((buddy) => buddy.buddyId));
+  const shown = new Set([
+    ...present.map((buddy) => buddy.chatThreadId),
+    ...(projection.tasks ?? [])
+      .filter((task) => presentIds.has(task.buddyId) && isOpenTask(task))
+      .map((task) => task.threadId),
+  ]);
   return (thread) => {
-    const host = byId.get(hostOf(byId, thread) ?? "");
-    return isBuddyWork(thread) || (host !== undefined && isBuddyWork(host));
+    const root = rootOf(thread);
+    if (!isBuddyWork(thread) && !isBuddyWork(root)) return false;
+    return !asking.has(thread.threadId) || shown.has(root.threadId);
   };
 }
 
@@ -202,15 +226,19 @@ export type ProjectSectionsOptions = {
 /**
  * Projects with their live worktrees, active (not done) agents, and shells. Stopped and done agents are
  * hidden so folders stay focused on ongoing work. Sub-agents and side chats are reached from the chat
- * they belong to, as long as that chat is listed.
+ * they belong to, as long as that chat is listed. A chat that asks the person something is always listed, even a
+ * stopped one or one in the buddies' homes.
  */
 export function projectSections(projection: RuntimeProjection, options: ProjectSectionsOptions = {}): ProjectSection[] {
   const doneSet = new Set(options.doneThreadIds ?? []);
   const prStates = options.pullRequestStates;
   const isBuddys = buddySide(projection);
   const chats = projection.threads.filter((thread) => !isBuddys(thread));
+  const asking = askingThreads(projection);
   const live = new Map<string, ThreadProjection>(
-    chats.filter((thread) => thread.status !== "stopped").map((thread) => [thread.threadId, thread]),
+    chats
+      .filter((thread) => thread.status !== "stopped" || asking.has(thread.threadId))
+      .map((thread) => [thread.threadId, thread]),
   );
   const hosted = new Set<string>();
   const helpers = new Map<string, number>();
@@ -220,17 +248,19 @@ export function projectSections(projection: RuntimeProjection, options: ProjectS
     hosted.add(thread.threadId);
     if (!thread.forkOf) helpers.set(host, (helpers.get(host) ?? 0) + 1);
   }
-  return workProjects(projection.projects)
+  return projection.projects
     .map((project) => {
+      const home = isBuddyHome(project);
       let stoppedAgents = 0;
       const worktrees = projection.worktrees
         .filter((worktree) => worktree.projectId === project.projectId && worktree.status !== "cancelled")
         .map((worktree) => {
           const threads = chats.filter((thread) => thread.worktreeId === worktree.worktreeId);
-          stoppedAgents += threads.filter((thread) => thread.status === "stopped").length;
+          stoppedAgents += threads.filter((thread) => !live.has(thread.threadId)).length;
           const prState = prStates?.[worktree.worktreeId];
           const agents = threads
             .filter((thread) => live.has(thread.threadId) && !hosted.has(thread.threadId))
+            .filter((thread) => !home || asking.has(thread.threadId))
             .map((thread) => ({
               ...agentRow(projection, thread),
               helpers: helpers.get(thread.threadId) ?? 0,
@@ -247,8 +277,9 @@ export function projectSections(projection: RuntimeProjection, options: ProjectS
           return { worktree, agents, shells };
         })
         .sort((left, right) => right.agents.length - left.agents.length);
-      return { project, worktrees, stoppedAgents };
+      return { project: home ? { ...project, name: "Buddies" } : project, worktrees, stoppedAgents };
     })
+    .filter((section) => !isBuddyHome(section.project) || section.worktrees.some((entry) => entry.agents.length > 0))
     .sort((left, right) => left.project.name.localeCompare(right.project.name));
 }
 
@@ -379,6 +410,7 @@ export function activityGroups(projection: RuntimeProjection): ActivityGroup[] {
           request,
         });
       }
+      if (isBuddyHome(section.project)) continue;
       // Include stopped top-level chats in Done at the bottom, matching desktop's Done section.
       for (const thread of chats) {
         if (thread.worktreeId !== entry.worktree.worktreeId || thread.status !== "stopped") continue;
