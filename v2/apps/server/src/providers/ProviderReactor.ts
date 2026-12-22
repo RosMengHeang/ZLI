@@ -187,6 +187,13 @@ export class ProviderReactor {
    * so the turn is interrupted as soon as its id arrives instead of being left running.
    */
   private readonly stoppedSends = new Set<object>();
+  /** Sub-agents still running, per thread. Claude can end its turn while one works on. */
+  private readonly helpers = new Map<string, Set<string>>();
+  /** The files as a thread's turn left them, kept while its sub-agents work on after it, to save their edits too. */
+  private readonly afterTurns = new Map<string, { turnId: string; start: Promise<TurnStart | undefined> }>();
+  /** How many of each thread's ended turns are still having their files saved. */
+  private readonly saving = new Map<string, number>();
+  private readonly savedListeners = new Set<(threadId: string) => void>();
   /** Idle and failed threads with no agent process behind them. The projection keeps their status. */
   private readonly parked = new Map<string, Parked>();
   /** Threads starting their parked process again, so two sends at once start it once. */
@@ -368,6 +375,8 @@ export class ProviderReactor {
     const event = envelope.event as { type: string; threadId?: unknown; status?: unknown };
     if (typeof event.threadId === "string") {
       if (event.type === "thread.status.changed") {
+        // The chat shows its sub-agents as ended with it, whatever became of them.
+        if (event.status === "stopped") this.helpers.delete(event.threadId);
         if (event.status === "idle") this.armIdleStop(event.threadId);
         else if (event.status === "failed") this.armFailedStop(event.threadId);
         else this.clearIdleStop(event.threadId);
@@ -801,13 +810,14 @@ export class ProviderReactor {
     }
     const resuming = this.resuming.get(threadId);
     if (resuming && !resuming.retry) resuming.retry = intent;
+    // The next turn's own snapshot starts now, so what a sub-agent changed until here is not told apart.
+    this.afterTurns.delete(threadId);
     const sendToken = {};
     this.sending.set(threadId, sendToken);
     try {
       await this.sendTurn(intent, attachments, sendToken);
     } finally {
-      if (this.sending.get(threadId) === sendToken) this.sending.delete(threadId);
-      this.stoppedSends.delete(sendToken);
+      this.endSend(threadId, sendToken);
     }
   }
 
@@ -1004,6 +1014,8 @@ ${prompt}`
     await this.unpark(threadId);
     this.activeTurns.delete(threadId);
     this.endedTurns.delete(threadId);
+    this.helpers.delete(threadId);
+    this.afterTurns.delete(threadId);
     for (const key of this.turnStarts.keys()) if (key.startsWith(`${threadId}\u0000`)) this.turnStarts.delete(key);
     for (const key of this.replyLengths.keys()) if (key.startsWith(`${threadId}\u0000`)) this.replyLengths.delete(key);
     for (const [key, pending] of this.pendingDeltas) {
@@ -1047,6 +1059,7 @@ ${prompt}`
     if (event.type === "activity") {
       // Text streamed before the tool call has to land first so the work log keeps the provider's order.
       this.flushThreadDeltas(event.threadId);
+      this.noteHelper(event);
       this.track(this.activity(event));
       return;
     }
@@ -1188,8 +1201,7 @@ ${prompt}`
     try {
       await this.sendTurn(retry, intent.attachments ?? [], sendToken);
     } finally {
-      if (this.sending.get(threadId) === sendToken) this.sending.delete(threadId);
-      this.stoppedSends.delete(sendToken);
+      this.endSend(threadId, sendToken);
     }
     return true;
   }
@@ -1211,7 +1223,72 @@ ${prompt}`
     const start = this.turnStarts.get(key);
     if (!start || !this.checkpoints || this.deleted.has(threadId)) return;
     this.turnStarts.delete(key);
-    this.track(this.checkpoints.record(threadId, turnId, start));
+    const { checkpoints } = this;
+    const saved = this.save(threadId, checkpoints.record(threadId, turnId, start));
+    if (this.helpers.has(threadId))
+      this.afterTurns.set(threadId, { turnId, start: saved.then(() => checkpoints.capture(threadId)) });
+  }
+
+  /**
+   * Keeps count of a thread's running sub-agents. When the last one ends after the turn did, what they changed since is
+   * saved as well. That starts here, before the chat shows the step as done, so nobody takes the files as saved.
+   */
+  private noteHelper({ threadId, activity }: ActivityEvent): void {
+    if (!activity.subAgent) return;
+    const running = this.helpers.get(threadId) ?? new Set<string>();
+    if (activity.status === "running") running.add(activity.activityId);
+    else running.delete(activity.activityId);
+    if (running.size > 0) {
+      this.helpers.set(threadId, running);
+      return;
+    }
+    this.helpers.delete(threadId);
+    const after = this.afterTurns.get(threadId);
+    this.afterTurns.delete(threadId);
+    if (!after || this.deleted.has(threadId)) return;
+    void this.save(
+      threadId,
+      after.start.then((start) => (start ? this.checkpoints?.record(threadId, after.turnId, start) : undefined)),
+    );
+  }
+
+  private save(threadId: string, work: Promise<void>): Promise<void> {
+    this.saving.set(threadId, (this.saving.get(threadId) ?? 0) + 1);
+    const saved = () => {
+      const left = (this.saving.get(threadId) ?? 1) - 1;
+      if (left > 0) this.saving.set(threadId, left);
+      else this.saving.delete(threadId);
+      this.noteSaved(threadId);
+    };
+    const done = work.finally(saved);
+    this.track(done);
+    return done;
+  }
+
+  /**
+   * Whether an idle chat's last turn may still have files to save. The save starts before the chat goes idle,
+   * except for a turn that ends before its agent has answered the send with the turn's id: the files are saved
+   * once that id is in, so an open send counts too.
+   */
+  savingChanges(threadId: string): boolean {
+    return this.saving.has(threadId) || this.sending.has(threadId);
+  }
+
+  /** Calls the listener when a chat has nothing left to save, whether or not its turn changed any file. */
+  onChangesSaved(listener: (threadId: string) => void): () => void {
+    this.savedListeners.add(listener);
+    return () => this.savedListeners.delete(listener);
+  }
+
+  private endSend(threadId: string, sendToken: object): void {
+    if (this.sending.get(threadId) === sendToken) this.sending.delete(threadId);
+    this.stoppedSends.delete(sendToken);
+    this.noteSaved(threadId);
+  }
+
+  private noteSaved(threadId: string): void {
+    if (this.savingChanges(threadId)) return;
+    for (const listener of this.savedListeners) listener(threadId);
   }
 
   /** The decider sends the next queued message only if the thread is still idle with nothing open. */

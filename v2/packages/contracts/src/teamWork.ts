@@ -191,6 +191,18 @@ export function taskSpend(
   return { usd: reported, unmetered: spend.unmetered };
 }
 
+/**
+ * What a job counts for in a weekly budget: the cost on its result or, when higher, what its own chat reported, which
+ * can come in just after the result. Only its own chat: a web job runs in its buddy's home, where the buddy also talks
+ * with the person.
+ */
+export function jobSpend(
+  state: Pick<WorkState, "usage" | "turns">,
+  task: Pick<TaskProjection, "threadId"> & { result?: Pick<TaskResult, "costUsd"> | undefined },
+): number {
+  return Math.max(task.result?.costUsd ?? 0, threadSpend(state, task.threadId ? [task.threadId] : []).usd);
+}
+
 /** What a team has cost so far: every job it ran, reviews and merge fixes included, and the lead's turns. */
 export function teamSpend(state: WorkState, goalId: string): Spend {
   const total: Spend = { usd: 0, unmetered: 0 };

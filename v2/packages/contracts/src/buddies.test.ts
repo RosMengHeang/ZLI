@@ -22,6 +22,7 @@ import {
   rulesText,
   spentThisWeek,
   type TaskProjection,
+  type ThreadUsageRecord,
   workProjects,
 } from "./index.js";
 
@@ -289,6 +290,18 @@ describe("buddy homes, rules and budgets", () => {
     const spender = { buddyId: "b1", budgetUsd: 2 } as BuddyProjection;
     expect(overBudget({ tasks }, spender, now)).toBe(true);
     expect(overBudget({ tasks }, { ...spender, budgetUsd: 5 }, now)).toBe(false);
+    // An agent can report a turn's cost just after its job's result was written without it.
+    const late = { ...task("late", "2026-11-17T00:00:00Z", 0), threadId: "t-late", result: {} } as TaskProjection;
+    // What the buddy spent talking with the person, in the same home a web job runs in, is not the job's.
+    Object.assign(late, { worktreeId: "home" });
+    const usage = [
+      { threadId: "t-late", turnId: "1", usage: { costUsd: 4 } },
+      { threadId: "t-chat", turnId: "1", usage: { costUsd: 10 } },
+    ] as unknown as ThreadUsageRecord[];
+    const threads = ["t-late", "t-chat"].map((threadId) => ({ threadId, worktreeId: "home", unattended: true }));
+    const state = { tasks: [...tasks, late], usage, threads };
+    expect(spentThisWeek(state, "b1", now)).toBe(7);
+    expect(overBudget(state, { ...spender, budgetUsd: 5 }, now)).toBe(true);
     expect(rulesText(rulesOf({})).join("\n")).toContain("Pay or buy anything");
   });
 });

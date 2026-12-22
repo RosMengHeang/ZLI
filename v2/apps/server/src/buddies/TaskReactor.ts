@@ -14,6 +14,7 @@ import {
   isTeam,
   isWorktreeSetupBlocking,
   jobAccess,
+  jobSpend,
   MAX_ACTIVE_JOBS,
   MAX_GOAL_ROUNDS,
   overBudget,
@@ -38,6 +39,7 @@ import {
 } from "@zli-v2/contracts";
 
 import type { CommandReceipt, Engine } from "../orchestration/Engine.js";
+import type { ProviderReactor } from "../providers/ProviderReactor.js";
 import { BuddyApprovals, buddyAccess } from "./approvals.js";
 import {
   candidatesFor,
@@ -79,12 +81,21 @@ export type TaskReactorOptions = {
   checkEveryMs?: number;
   /** Where web jobs run: each buddy's home. Without it, web jobs fail. */
   homes?: BuddyHomes;
+  /** Whether a chat's ended turn is still having its files saved, and when that is over. */
+  changes?: Pick<ProviderReactor, "savingChanges" | "onChangesSaved">;
 };
 
-/** How long a finished job waits for its last turn's snapshot before recording its result without it. */
-const SNAPSHOT_GRACE_MS = 15_000;
+/** Saving a turn's files ends by itself, as git is stopped when it hangs. Past this a job goes on without it. */
+const SAVE_LIMIT_MS = 5 * 60_000;
 /** One turn of a job's agent past this is stuck or looping, not working. */
 const TURN_LIMIT_MS = 90 * 60_000;
+
+/** A chat in these states has no turn going. */
+const ENDED_TURN: ReadonlySet<string> = new Set(["idle", "failed", "stopped"]);
+
+function isRunning(task: TaskProjection): boolean {
+  return task.status === "working" || task.status === "needs_you";
+}
 
 export { stableId };
 
@@ -105,9 +116,11 @@ function turnOver(event: RuntimeEvent): boolean {
   return event.type === "thread.status.changed" && ["idle", "stopped", "failed"].includes(event.status);
 }
 
-/** Events that need a one-time reaction, beyond keeping jobs in step with their chats. */
+/** Starts the note on a job that waits because Stop kept its last message from the agent. */
+const STOPPED_UNSENT = "You stopped it before it got its last message.";
 const BUDGET_RAISED = "The person raised your spending limit for this task to";
 
+/** Events that need a one-time reaction, beyond keeping jobs in step with their chats. */
 const REACTIONS = new Set([
   "task.question.answered",
   "task.revised",
@@ -132,9 +145,13 @@ const REACTIONS = new Set([
  */
 export class TaskReactor {
   private readonly unsubscribe: () => void;
+  private readonly unsubscribeSaved: (() => void) | undefined;
+  /** Chats whose job waits for a save of its files, and since when. */
+  private readonly unsaved = new Map<string, number>();
   private running: Promise<void> | undefined;
   private dirty = false;
-  private reactions: RuntimeEventEnvelope[] = [];
+  /** Events still to react to, oldest first. One stays here until its reaction is done. */
+  private readonly reactions: RuntimeEventEnvelope[] = [];
   /** Each buddy's jobs in order, the buddies side by side: one slow start holds up nobody else. */
   private readonly lanes: Lanes;
   /** Chats with a turn going. */
@@ -153,6 +170,9 @@ export class TaskReactor {
       (error) => this.options.onError?.(error),
     );
     this.unsubscribe = engine.subscribe((envelope) => this.observe(envelope));
+    this.unsubscribeSaved = options.changes?.onChangesSaved((threadId) => {
+      if (this.unsaved.delete(threadId)) this.schedule();
+    });
     this.timer = setInterval(() => this.schedule(), options.checkEveryMs ?? 15_000);
     this.timer.unref?.();
     this.schedule();
@@ -160,6 +180,7 @@ export class TaskReactor {
 
   stop(): void {
     this.unsubscribe();
+    this.unsubscribeSaved?.();
     clearInterval(this.timer);
   }
 
@@ -221,8 +242,12 @@ export class TaskReactor {
   private readonly approvals: BuddyApprovals;
 
   private async runOnce(): Promise<void> {
-    const reactions = this.reactions.splice(0);
-    for (const envelope of reactions) await this.react(envelope);
+    for (let next = this.reactions[0]; next; next = this.reactions[0])
+      try {
+        await this.react(next);
+      } finally {
+        this.reactions.shift();
+      }
     const state = await this.engine.projection();
     await this.approvals.answer(state);
     const tasks = state.tasks ?? [];
@@ -238,10 +263,24 @@ export class TaskReactor {
     for (const { taskId } of (await this.engine.projection()).tasks?.filter((task) => task.buddyId === buddyId) ?? []) {
       // Read again for each job, so two that start together do not pick the same name for their chats.
       const state = await this.engine.projection();
-      const task = state.tasks?.find((entry) => entry.taskId === taskId);
+      const task = this.unheld(state, taskId);
       if (task?.status === "preparing") await this.prepare(state, task);
-      else if (task?.status === "working" || task?.status === "needs_you") await this.sync(state, task);
+      else if (task && isRunning(task)) {
+        const saved = await this.savedState(state, task);
+        const current = saved && this.unheld(saved, taskId);
+        if (current && isRunning(current)) await this.sync(saved, current);
+      }
     }
+  }
+
+  /**
+   * The job, unless an event about it is still to be reacted to. A job the person answered, sent back or gave more
+   * to spend is working again before its chat has the message saying so: that chat is idle, but the job is not over.
+   * The pass that reacts starts the buddy's jobs again afterwards.
+   */
+  private unheld(state: RuntimeProjection, taskId: string): TaskProjection | undefined {
+    if (this.reactions.some(({ event }) => "taskId" in event && event.taskId === taskId)) return undefined;
+    return state.tasks?.find((entry) => entry.taskId === taskId);
   }
 
   /** Starts the oldest queued jobs that fit within each buddy's limit and the overall limit. */
@@ -645,7 +684,12 @@ export class TaskReactor {
       await this.setStatus(task, "working");
       return;
     }
-    if (task.status === "needs_you") return;
+    if (task.status === "needs_you") {
+      // The person sent the change in the job's own chat instead. A turn can be over before this looks at it.
+      const goesOn = thread.status === "idle" ? !stoppedUnsent(state, thread.threadId) : thread.status !== "stopped";
+      if (goesOn && task.needs?.text?.startsWith(STOPPED_UNSENT)) await this.setStatus(task, "working");
+      return;
+    }
     if (await this.overLimit(state, task, thread)) return;
     if (thread.status === "working" || thread.status === "starting" || thread.status === "waiting") {
       const turn = (state.turns ?? []).findLast((entry) => entry.threadId === thread.threadId && !entry.completedAt);
@@ -690,9 +734,22 @@ export class TaskReactor {
       (message) => message.threadId === thread.threadId && message.role === "assistant",
     );
     const waiting = (state.queuedMessages ?? []).some((message) => message.threadId === thread.threadId);
-    if (!answered || waiting) return;
-    // The last turn's changes are snapshotted just after it ends; the result counts its files from that snapshot.
-    if (this.snapshotPending(state, thread.threadId)) return;
+    if (waiting) return;
+    if (stoppedUnsent(state, thread.threadId)) {
+      if (answered)
+        await this.setStatus(task, "needs_you", {
+          kind: "stuck",
+          // Each offers what its row has buttons for.
+          text: `${STOPPED_UNSENT} ${
+            teamOf(state, task)
+              ? "Send it again in its chat, use the work as is, or drop it"
+              : "Steer it to send the change again, or drop it"
+          }`,
+        });
+      else await this.setStatus(task, "stopped");
+      return;
+    }
+    if (!answered || this.helping(state, thread.threadId)) return;
     if (task.finished) {
       const failedCheck = task.finished.checks?.find((check) => !check.passed);
       if (failedCheck && teamOf(state, task)) {
@@ -767,20 +824,42 @@ export class TaskReactor {
   }
 
   /**
-   * Whether the thread's last finished turn is still being snapshotted. The result waits for it, up to a short
-   * grace in case no snapshot comes, as when the worktree could not be read.
+   * The state to take a job on from. A turn's files are saved just after it ends, and the result counts them, so a
+   * chat that ended its turn gives none while that goes on, nor does another agent start in its folder. The end of the
+   * save starts another pass, also when no file changed.
    */
-  private snapshotPending(state: RuntimeProjection, threadId: string): boolean {
-    const turn = (state.turns ?? []).findLast((entry) => entry.threadId === threadId && entry.completedAt);
-    if (!turn?.completedAt) return false;
-    const ended = Date.parse(turn.completedAt);
-    if (this.now().getTime() - ended > SNAPSHOT_GRACE_MS) return false;
-    return !(state.checkpoints ?? []).some(
-      (checkpoint) =>
-        checkpoint.threadId === threadId &&
-        checkpoint.recordedAt !== undefined &&
-        Date.parse(checkpoint.recordedAt) >= ended,
+  private async savedState(state: RuntimeProjection, task: TaskProjection): Promise<RuntimeProjection | undefined> {
+    const ended = (current: RuntimeProjection) =>
+      current.threads.find((entry) => entry.threadId === task.threadId && ENDED_TURN.has(entry.status));
+    if (!this.options.changes || !ended(state)) return state;
+    if (this.saving(ended(state))) return undefined;
+    // The save may have ended after the state was read. What it recorded is in this one.
+    const saved = await this.engine.projection();
+    return this.saving(ended(saved)) ? undefined : saved;
+  }
+
+  /**
+   * Whether a sub-agent of the chat still works. Claude can end its turn while one does, and the job is not done
+   * without it. One that has run longer than a whole turn may is stuck, and holds the job no more.
+   */
+  private helping(state: RuntimeProjection, threadId: string): boolean {
+    const since = this.now().getTime() - (this.options.turnLimitMs ?? TURN_LIMIT_MS);
+    return (state.activities ?? []).some(
+      (step) =>
+        step.threadId === threadId &&
+        step.subAgent !== undefined &&
+        step.status === "running" &&
+        step.startedAt !== undefined &&
+        Date.parse(step.startedAt) > since,
     );
+  }
+
+  private saving(thread: RuntimeProjection["threads"][number] | undefined): boolean {
+    if (!thread || !this.options.changes?.savingChanges(thread.threadId)) return false;
+    const now = this.now().getTime();
+    const since = this.unsaved.get(thread.threadId) ?? now;
+    this.unsaved.set(thread.threadId, since);
+    return now - since <= SAVE_LIMIT_MS;
   }
 
   /** The check commands the job's chats ran, as ZLI recorded them, with how the last run of each ended. */
@@ -1286,16 +1365,22 @@ function attemptKey(task: TaskProjection): string {
   return `${task.taskId}:${task.updatedAt}`;
 }
 
+/** Whether an idle chat's last message never started a turn, as when Stop is pressed while it is being sent. */
+function stoppedUnsent(state: RuntimeProjection, threadId: string): boolean {
+  const own = (state.messages ?? []).filter((message) => message.threadId === threadId);
+  const asked = own.findLastIndex((message) => message.role === "user");
+  const at = own[asked]?.createdAt;
+  if (!at || own.slice(asked).some((message) => message.role === "assistant")) return false;
+  return !(state.turns ?? []).some((turn) => turn.threadId === threadId && turn.completedAt && turn.completedAt >= at);
+}
+
 /**
- * What a job cost: the cost on its result, or for a failed job without one, what its chat reported spending.
- * Undefined when it reported nothing.
+ * What a job cost: the cost on its result or, when higher, what its chat reported, since a cost can come in just
+ * after the result. A failed job without a result counts what it reported. Undefined when nothing was reported.
  */
 function jobCost(state: RuntimeProjection, task: TaskProjection): number | undefined {
-  if (task.result?.costUsd !== undefined) return task.result.costUsd;
-  if (task.status !== "failed" || !task.threadId) return undefined;
-  const cost = (state.usage ?? [])
-    .filter((record) => record.threadId === task.threadId)
-    .reduce((sum, record) => sum + (record.usage.costUsd ?? 0), 0);
+  if (!task.result && task.status !== "failed") return undefined;
+  const cost = jobSpend(state, task);
   return cost > 0 ? cost : undefined;
 }
 
