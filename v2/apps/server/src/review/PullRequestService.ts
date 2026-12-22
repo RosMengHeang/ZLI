@@ -393,7 +393,7 @@ export class PullRequestService {
    * pull requests run. The link comes from the caller, and gh would read any repository the person can open.
    */
   private async isProjectRepository(cwd: string, repo: string): Promise<boolean> {
-    const wanted = githubRepo(`https://${repo.split("/").length === 2 ? `github.com/${repo}` : repo}`);
+    const wanted = githubRepo(`https://${repo}`);
     const remotes = await this.git(["remote", "-v"], cwd);
     const urls = remotes.stdout.split(/\r?\n/u).flatMap((line) => line.split(/\s+/u)[1] ?? []);
     if (!wanted || remotes.code !== 0) return false;
@@ -1376,7 +1376,8 @@ function graphqlArgs(
   return [
     "api",
     "graphql",
-    ...(host === "github.com" ? [] : ["--hostname", host]),
+    "--hostname",
+    host,
     "-f",
     `query=${query}`,
     ...variables.flatMap(([flag, name, value]) => [flag, `${name}=${value}`]),
@@ -1506,7 +1507,10 @@ function httpUrl(value: string | undefined): string | undefined {
 
 const REPO_PART = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/u;
 
-/** The repository and job of a GitHub Actions job link, or undefined for any other link. */
+/**
+ * The repository and job of a GitHub Actions job link, or undefined for any other link. The repository always has its
+ * host: gh looks a bare owner/repo up on GH_HOST or the Enterprise server it is signed in to.
+ */
 export function actionsJob(value: string): { repo: string; jobId: string } | undefined {
   let url: URL;
   try {
@@ -1520,7 +1524,7 @@ export function actionsJob(value: string): { repo: string; jobId: string } | und
   if (!owner || !repo || !jobId || !REPO_PART.test(owner) || !REPO_PART.test(repo)) return undefined;
   const host = url.hostname.toLowerCase();
   if (!/^[a-z0-9.-]+$/u.test(host)) return undefined;
-  return { repo: host === "github.com" ? `${owner}/${repo}` : `${host}/${owner}/${repo}`, jobId };
+  return { repo: `${host}/${owner}/${repo}`, jobId };
 }
 
 // `gh run view --log` lines are "job<TAB>step<TAB>timestamp text".

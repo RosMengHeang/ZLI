@@ -90,7 +90,7 @@ async function setup() {
   const mergeInBuilder = () => run(paths.builder, "merge", "main").catch(() => undefined);
   const error = async (worktreeId: string) =>
     (await engine.projection()).reviews?.find((review) => review.worktreeId === worktreeId)?.errorMessage;
-  return { send, merging, mergeInBuilder, error };
+  return { paths, run, change, send, merging, mergeInBuilder, error };
 }
 
 describe("ReviewReactor abort", () => {
@@ -111,6 +111,20 @@ describe("ReviewReactor abort", () => {
 
     await send({ type: "review.abortMerge", worktreeId: BUILDER });
     expect(await merging()).toEqual({ main: false, builder: false });
+  });
+
+  it("still aborts once the source branch has moved on, but not a pull of the same branch", async () => {
+    const { paths, run, change, send, merging } = await setup();
+    await send({ type: "review.merge", worktreeId: FEATURE, targetRef: "main" });
+    await change(paths.feature, "work goes on");
+    await send({ type: "review.abortMerge", worktreeId: FEATURE });
+    expect(await merging()).toEqual({ main: false, builder: false });
+
+    // Git calls this one "Merge branch 'feature' of <repository>": someone's own pull, not ZLI's merge.
+    await run(paths.main, "pull", "--no-rebase", paths.main, "feature").catch(() => undefined);
+    expect(await merging()).toEqual({ main: true, builder: false });
+    await send({ type: "review.abortMerge", worktreeId: FEATURE });
+    expect(await merging()).toEqual({ main: true, builder: false });
   });
 
   it("does not take a merge in the target for its own because it once merged there", async () => {
