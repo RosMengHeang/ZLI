@@ -118,6 +118,9 @@ async function connect(options: AgentOptions, id?: string) {
   return id ? Agent.resume(id, options) : Agent.create(options);
 }
 
+/** Finished turns a session keeps. ZLI stores every message itself, so a long chat need not be held twice. */
+const MAX_TRANSCRIPT_TURNS = 20;
+
 export class GrokBuildClient {
   private readonly listeners = new Set<(event: CursorProviderEvent) => void>();
   private readonly turns: CursorTranscriptTurn[] = [];
@@ -247,6 +250,7 @@ export class GrokBuildClient {
       if (!this.closed) {
         if (turn.cancelled) status = "interrupted";
         else if (failure) status = "error";
+        if (this.turns.length >= MAX_TRANSCRIPT_TURNS) this.turns.shift();
         this.turns.push({ providerTurnId, text, status });
         if (failure && !turn.cancelled) this.emit({ type: "turn.failed", providerTurnId, message: failure });
         else this.emit({ type: "turn.completed", providerTurnId, status });

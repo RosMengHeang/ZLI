@@ -7,6 +7,7 @@ import { resolve } from "node:path";
 import { TERMINAL_DAEMON_VERSION, withoutPrivateEnv, ZLI_AGENT_CONTROL_ENV } from "@zli-v2/contracts";
 
 import type { ToolHostEndpoint } from "../browser-tool/browserTool.js";
+import { applyLoginShellPath } from "../providers/loginShellPath.js";
 import { entryCommand } from "../remote/hostBundle.js";
 
 export type DaemonEndpoint = {
@@ -193,6 +194,8 @@ export class DaemonConnection {
 
   private onData(chunk: string): void {
     this.buffer += chunk;
+    // A terminal's whole scrollback comes as one line, so the buffer is searched only once a line has ended.
+    if (!chunk.includes("\n")) return;
     let newline = this.buffer.indexOf("\n");
     while (newline >= 0) {
       const line = this.buffer.slice(0, newline);
@@ -249,6 +252,8 @@ async function connectDaemon(endpoint: DaemonEndpoint, protocolVersion: number):
 
 async function defaultLaunch(input: LaunchInput): Promise<{ pid: number }> {
   const entry = entryCommand("daemon", "daemon-entry.js");
+  // Every terminal inherits the daemon's environment.
+  await applyLoginShellPath();
   const environment = {
     ...withoutPrivateEnv(process.env, { keep: [ZLI_AGENT_CONTROL_ENV] }),
     ZLI_DAEMON_ENDPOINT_PATH: input.endpointPath,

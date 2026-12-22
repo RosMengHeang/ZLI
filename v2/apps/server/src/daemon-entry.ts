@@ -11,7 +11,7 @@ import { ToolHostProcess } from "./browser-tool/toolHostProcess.js";
 import { DaemonLifecycle } from "./daemon/DaemonLifecycle.js";
 import { isMainModule } from "./remote/hostBundle.js";
 import { NodePtyFactory } from "./terminal/NodePtyFactory.js";
-import { TerminalService, type TerminalStreamMessage } from "./terminal/TerminalService.js";
+import { type TerminalAttachment, TerminalService } from "./terminal/TerminalService.js";
 import { TerminalCwdError } from "./terminal/terminalCwd.js";
 
 const daemonEndpointFileMode = 0o600;
@@ -25,6 +25,8 @@ delete process.env.ZLI_DAEMON_ENDPOINT_PATH;
 const HELLO_TIMEOUT_MS = 5_000;
 const MAX_UNAUTHENTICATED_BYTES = 64 * 1024;
 const MAX_LINE_BYTES = 16 * 1024 * 1024;
+/** Output waiting for an app that has stopped reading. Past this the daemon sends it later, from the history. */
+const MAX_UNSENT_BYTES = 4 * 1024 * 1024;
 let terminalHost: ToolHostProcess | undefined;
 
 type Client = {
@@ -235,7 +237,7 @@ async function handle(
         client.subscriptions.set(terminalId, attachment.subscription);
         send(client.socket, { type: "snapshot", snapshot: attachment.snapshot });
         // The app keeps its own copy of the output, so once it hears of the exit the daemon's copy can go.
-        void streamSubscription(client.socket, attachment.subscription, () => terminals.release(terminalId));
+        void streamTerminal(client, terminals, terminalId, attachment);
         return;
       }
       default:
@@ -249,25 +251,75 @@ async function handle(
   }
 }
 
-async function streamSubscription(
-  socket: Socket,
-  subscription: { next(): Promise<TerminalStreamMessage | undefined> },
-  onExitSent: () => void,
+async function streamTerminal(
+  client: Client,
+  terminals: TerminalService,
+  terminalId: TerminalId,
+  attachment: TerminalAttachment,
 ): Promise<void> {
+  const { socket } = client;
+  let { subscription } = attachment;
+  let sent = attachment.snapshot.nextSequence;
   while (!socket.destroyed) {
-    const message = await subscription.next();
+    if (socket.writableLength > MAX_UNSENT_BYTES) await drained(socket);
+    let message = await subscription.next();
+    if (message?.kind === "snapshot_required") {
+      // The app fell behind and its queue was cut short. The history still holds all it can scroll back to.
+      const missed = attachAgain(terminals, terminalId, sent);
+      for (const chunk of missed?.snapshot.chunks ?? []) {
+        send(socket, { type: "terminal", message: { kind: "chunk", chunk } });
+        sent = chunk.sequence;
+      }
+      if (missed && terminals.get(terminalId).status === "running") {
+        subscription.close();
+        subscription = missed.subscription;
+        client.subscriptions.set(terminalId, subscription);
+        continue;
+      }
+      // Only the exit is left, and it went to the first subscription.
+      missed?.subscription.close();
+      message = await subscription.next();
+    }
     if (!message) return;
     send(socket, { type: "terminal", message });
+    if (message.kind === "chunk") sent = message.chunk.sequence;
     if (message.kind === "exit") {
-      if (!socket.destroyed) onExitSent();
+      if (!socket.destroyed) terminals.release(terminalId);
       return;
     }
   }
 }
 
+/** Undefined once the terminal has ended and another app's connection already released it. */
+function attachAgain(
+  terminals: TerminalService,
+  terminalId: TerminalId,
+  afterSequence: number,
+): TerminalAttachment | undefined {
+  try {
+    return terminals.attach(terminalId, afterSequence);
+  } catch {
+    return undefined;
+  }
+}
+
+function drained(socket: Socket): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      socket.off("drain", done);
+      socket.off("close", done);
+      resolve();
+    };
+    socket.on("drain", done);
+    socket.on("close", done);
+  });
+}
+
 const MAX_LAUNCH_ARGS = 32;
 const MAX_LAUNCH_ARG_LENGTH = 4_000;
 const MAX_PATH_LENGTH = 1_000;
+/** Windows holds at most 32,767 characters in one variable. */
+const MAX_MCP_ENV_LENGTH = 32_000;
 
 /**
  * Terminal capability hints, the browser tool's variables, and the worktree's Metro port. Each value is checked narrowly:
@@ -290,6 +342,21 @@ const ENV_OVERRIDE_RULES: Record<string, (value: string, worktreeId: unknown) =>
   GOOSE_MODE: (value) => value === "auto" || value === "smart_approve" || value === "chat",
   KIMI_CODE_TRUST_WORKSPACE: (value) => value === "1",
 };
+
+/**
+ * What ZLI's own MCP bridge and Codex read for one launch: where to ask for a sign-in, the connected apps' headers, a
+ * local server's settings, or a header value. Only names ZLI makes up are taken, so a server's settings cannot set
+ * a variable such as NODE_OPTIONS on the agent.
+ */
+function mcpEnvRule(name: string): ((value: string) => boolean) | undefined {
+  if (name === "ZLI_CONNECT_HEADERS" || /^ZLI_(?:CONNECT_SIGN_IN_\w{1,200}|MCP_SPEC_\d{1,3})$/u.test(name)) {
+    return (value) => value.length <= MAX_MCP_ENV_LENGTH && isJsonObject(value);
+  }
+  if (/^ZLI_MCP_HEADER_\d{1,3}$/u.test(name)) {
+    return (value) => value.length <= MAX_MCP_ENV_LENGTH && !/[\r\n]/u.test(value);
+  }
+  return undefined;
+}
 
 /** A saved account's folder: an absolute path whose parent is ZLI's accounts folder, named by the account id. */
 function isAccountDir(value: string): boolean {
@@ -330,7 +397,7 @@ export function readEnvOverrides(value: unknown, worktreeId: unknown): Record<st
   }
   const overrides: Record<string, string> = {};
   for (const [key, entry] of Object.entries(value)) {
-    const rule = Object.hasOwn(ENV_OVERRIDE_RULES, key) ? ENV_OVERRIDE_RULES[key] : undefined;
+    const rule = Object.hasOwn(ENV_OVERRIDE_RULES, key) ? ENV_OVERRIDE_RULES[key] : mcpEnvRule(key);
     if (!rule || typeof entry !== "string" || entry.includes("\0") || !rule(entry, worktreeId)) {
       throw new Error(`Terminal environment override is not allowed: ${key}`);
     }
