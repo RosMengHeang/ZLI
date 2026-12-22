@@ -5,7 +5,7 @@ import { AppState, Linking } from "react-native";
 import { useLink } from "./LinkContext.js";
 import { sendCommand } from "./lib/launch.js";
 import type { RemoteLink } from "./lib/link.js";
-import { agentFromLink, liveCommand, liveStatus } from "./lib/liveStatus.js";
+import { agentFromLink, liveCommand, liveStatus, liveThread } from "./lib/liveStatus.js";
 import { liveDisplay } from "./liveDisplay.js";
 import { showNotice } from "./notifications.js";
 
@@ -35,17 +35,22 @@ function onlineProjection(link: RemoteLink): Promise<RuntimeProjection | undefin
 }
 
 async function press(link: RemoteLink, target: string): Promise<void> {
+  const threadId = liveThread(target);
+  if (!threadId) return;
   const desktop = link.getSnapshot().pairing.desktopName;
   const projection = await onlineProjection(link);
   if (!projection) {
-    await showNotice(`Could not reach ${desktop}`, "Open ZLI Remote to try again.");
+    await showNotice(`Could not reach ${desktop}`, "Open ZLI Remote to try again.", threadId);
     return;
   }
-  // Already answered or stopped, on the desktop or in the app.
   const command = liveCommand(projection, target, liveDisplay.room);
-  if (!command) return;
+  if (!command) {
+    // A background press cannot open the app itself, so the notice says so, and a tap on it does.
+    await showNotice("Nothing was sent", "It was already answered or has changed. Open it to check.", threadId);
+    return;
+  }
   const outcome = await sendCommand(link, command, `The answer did not reach ${desktop}.`);
-  if (!outcome.ok) await showNotice("That did not go through", outcome.error);
+  if (!outcome.ok) await showNotice("That did not go through", outcome.error, threadId);
 }
 
 /**

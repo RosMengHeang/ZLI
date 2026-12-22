@@ -2,7 +2,7 @@ import { RuntimeProjection } from "@zli-v2/contracts";
 import { describe, expect, it } from "vitest";
 
 import { ids, sampleProjection } from "./fixtures.js";
-import { agentFromLink, agentLink, liveCommand, liveStatus } from "./liveStatus.js";
+import { agentFromLink, agentLink, liveCommand, liveStatus, liveThread } from "./liveStatus.js";
 
 function withRequests(projection: RuntimeProjection, requests: unknown[]): RuntimeProjection {
   return RuntimeProjection.parse({ ...projection, requests });
@@ -33,8 +33,12 @@ describe("liveStatus", () => {
       others: undefined,
       count: 1,
       actions: [
-        { target: "respond/r1/approve", label: "Approve", kind: "approve" },
-        { target: "respond/r1/reject", label: "Reject", kind: "reject" },
+        {
+          target: `respond/${ids.waiting}/r1/approve/Run%20a%20command%3A%20rm%20-rf%20build`,
+          label: "Approve",
+          kind: "approve",
+        },
+        { target: `respond/${ids.waiting}/r1/reject`, label: "Reject", kind: "reject" },
       ],
     });
   });
@@ -80,9 +84,9 @@ describe("liveStatus", () => {
     const projection = withRequests(sampleProjection(), [
       { requestId: "c1", threadId: ids.working, kind: "approval", payload: { command: ["npm", "publish"] } },
     ]);
-    expect(liveStatus(projection, ROOM)?.actions).toEqual([
-      { target: "respond/c1/accept", label: "Approve", kind: "approve" },
-      { target: "respond/c1/decline", label: "Decline", kind: "reject" },
+    expect(liveStatus(projection, ROOM)?.actions).toMatchObject([
+      { target: expect.stringContaining("/c1/accept/"), label: "Approve", kind: "approve" },
+      { target: `respond/${ids.working}/c1/decline`, label: "Reject", kind: "reject" },
     ]);
   });
 
@@ -103,9 +107,10 @@ describe("liveStatus", () => {
         },
       },
     ]);
-    expect(liveStatus(projection, ROOM)?.actions).toEqual([
-      { target: "respond/a1/once", label: "Allow once", kind: "approve" },
-      { target: "respond/a1/no", label: "Reject", kind: "reject" },
+    // The agent's own words for them stay in the app.
+    expect(liveStatus(projection, ROOM)?.actions).toMatchObject([
+      { target: expect.stringContaining("/a1/once/"), label: "Approve", kind: "approve" },
+      { target: `respond/${ids.waiting}/a1/no`, label: "Reject", kind: "reject" },
     ]);
   });
 
@@ -131,7 +136,12 @@ describe("liveStatus", () => {
       "Reject",
       "Open",
     ]);
-    expect(asking("codex", { reason: "Tidy up" }).actions).toEqual(["Decline", "Open"]);
+    expect(asking("codex", { reason: "Tidy up" }).actions).toEqual(["Reject", "Open"]);
+    // Write access to a folder lasts, even beside a named change; without one the request says nothing.
+    const fileChanges = [{ path: "/w/a", kind: { type: "delete" }, diff: "" }];
+    expect(asking("codex", { itemId: "f", fileChanges }).actions).toEqual(["Approve", "Reject"]);
+    expect(asking("codex", { itemId: "f", fileChanges, grantRoot: "/w" }).actions).toEqual(["Reject", "Open"]);
+    expect(asking("codex", { itemId: "f", grantRoot: "/w" }).actions).toEqual(["Reject", "Open"]);
     const options = [{ optionId: "once", name: "Allow", kind: "allow_once" }];
     expect(asking("gemini", { toolName: "ls", input: {}, options }).actions).toEqual(["Open"]);
   });
@@ -139,10 +149,21 @@ describe("liveStatus", () => {
   it("shows every part of a request it lets the person approve, hidden characters too", () => {
     expect(asking("codex", { command: "npm publish", cwd: "/work/app" })).toMatchObject({
       detail: "Run a command: npm publish · In /work/app",
-      actions: ["Approve", "Decline"],
+      actions: ["Approve", "Reject"],
     });
     expect(asking("codex", { command: "ls \u202Ecod", cwd: "/w" }).detail).toBe(
       "Run a command: ls \\u{202e}cod · In /w",
+    );
+  });
+
+  it("never offers Approve for text that is not plain ASCII, whose width and order cannot be counted on", () => {
+    for (const name of ["\u05D0", "\u{1242B}", "caf\u00E9"])
+      expect(asking("codex", { command: `cp ${name} b` }).actions).toEqual(["Reject", "Open"]);
+  });
+
+  it("keeps the label of a server's own command input", () => {
+    expect(asking("claude-code", { toolName: "mcp__box__run", input: { command: "ls" } }).detail).toBe(
+      "Use run (box): Command ls",
     );
   });
 
@@ -157,7 +178,7 @@ describe("liveStatus", () => {
     ]);
     expect(asking("codex", { command: "ls", availableDecisions: ["accept", "cancel"] }).actions).toEqual([
       "Approve",
-      "Decline and stop",
+      "Reject and stop",
     ]);
   });
 
@@ -214,7 +235,7 @@ describe("liveStatus", () => {
 
 describe("liveCommand", () => {
   it("answers a request that is still open", () => {
-    expect(liveCommand(sampleProjection(), "respond/r1/reject")).toEqual({
+    expect(liveCommand(sampleProjection(), `respond/${ids.waiting}/r1/reject`)).toEqual({
       type: "thread.respond",
       threadId: ids.waiting,
       requestId: "r1",
@@ -223,21 +244,31 @@ describe("liveCommand", () => {
   });
 
   it("drops an answer to a request that is already gone", () => {
-    expect(liveCommand({ ...sampleProjection(), requests: [] }, "respond/r1/approve")).toBeUndefined();
-    expect(liveCommand(sampleProjection(), "respond/r1/missing")).toBeUndefined();
+    expect(liveCommand({ ...sampleProjection(), requests: [] }, `respond/${ids.waiting}/r1/reject`)).toBeUndefined();
+    expect(liveCommand(sampleProjection(), `respond/${ids.waiting}/r1/missing`)).toBeUndefined();
   });
 
-  it("sends an approval only for a request the status shows whole", () => {
-    const approved = (command: string, key: string) =>
-      liveCommand(
-        asking("claude-code", { toolName: "Bash", input: { command } }).projection,
-        `respond/a1/${key}`,
-        ROOM,
-      );
-    expect(approved("pnpm test", "approve")).toMatchObject({ decision: { approved: true } });
-    expect(approved("pnpm test\nrm -rf ~", "approve")).toBeUndefined();
-    expect(approved("pnpm test\nrm -rf ~", "reject")).toMatchObject({ decision: { approved: false } });
-    expect(approved("pnpm test", "session")).toBeUndefined();
+  it("sends an answer only to the agent it was for, and an approval only for the text that was read", () => {
+    const now = asking("claude-code", { toolName: "Bash", input: { command: "pnpm test" } }).projection;
+    const [approve, reject] = liveStatus(now, ROOM)?.actions ?? [];
+    expect(liveCommand(now, approve?.target ?? "", ROOM)).toMatchObject({ decision: { approved: true } });
+    expect(liveCommand(now, `respond/${ids.waiting}/a1/session`, ROOM)).toBeUndefined();
+
+    // The same request id now stands for another command, one that fits just as well.
+    const changed = asking("claude-code", { toolName: "Bash", input: { command: "rm -rf ~" } }).projection;
+    expect(liveCommand(changed, approve?.target ?? "", ROOM)).toBeUndefined();
+    expect(liveCommand(changed, reject?.target ?? "", ROOM)).toMatchObject({ decision: { approved: false } });
+
+    // Or belongs to another agent.
+    const moved = withRequests(now, [{ ...now.requests?.[0], threadId: ids.working }]);
+    expect(liveCommand(moved, approve?.target ?? "", ROOM)).toBeUndefined();
+    expect(liveCommand(moved, reject?.target ?? "", ROOM)).toBeUndefined();
+  });
+
+  it("names the agent of a button, to open it when the press is refused", () => {
+    expect(liveThread(`respond/${ids.waiting}/r1/reject`)).toBe(ids.waiting);
+    expect(liveThread(`stop/${ids.working}`)).toBe(ids.working);
+    expect(liveThread("__expo_widgets_target_0")).toBeUndefined();
   });
 
   it("stops an agent that is still running", () => {

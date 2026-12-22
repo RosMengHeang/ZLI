@@ -61,11 +61,11 @@ async function show(alert: AgentAlert): Promise<void> {
   });
 }
 
-/** A one-off message, such as a lock screen answer that did not reach the desktop. */
-export async function showNotice(title: string, body: string): Promise<void> {
+/** A one-off message, such as a lock screen answer that did not reach the desktop. A tap opens `threadId`. */
+export async function showNotice(title: string, body: string, threadId?: string): Promise<void> {
   if ((await notificationContent()) === "off") return;
   await ensureChannel();
-  const content = notificationPreview({ title, body }, await notificationContent());
+  const content = notificationPreview({ title, body, ...(threadId ? { threadId } : {}) }, await notificationContent());
   if (!content) return;
   await Notifications.scheduleNotificationAsync({
     content,

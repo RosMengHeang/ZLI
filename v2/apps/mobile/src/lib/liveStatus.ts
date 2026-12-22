@@ -53,7 +53,7 @@ function newestFirst(left: ThreadProjection, right: ThreadProjection): number {
   return (right.updatedAt ?? "").localeCompare(left.updatedAt ?? "");
 }
 
-/** Letters that take about two places in a proportional font, and everything outside plain ASCII. */
+/** Letters that take about two places in a proportional font. The dot between parts is not ASCII and counts so too. */
 const WIDE = /[A-Z@%&mw]|[^ -~]/gu;
 
 function textRoom(text: string): number {
@@ -61,14 +61,17 @@ function textRoom(text: string): number {
 }
 
 /**
- * All a request asks for, on one line, or nothing when a line cannot hold it as it is: with a line break in it, or
- * when the agent did not say what it would do.
+ * All a request asks for, on one line, or nothing when the status cannot be trusted to show it as it is. Anything but
+ * plain ASCII can be wider than counted, reorder the text or break the line. A request that does not say what it would
+ * do has nothing to show, and one for a folder lasts for the whole session, which takes the full card.
  */
-function wholeRequest(view: ApprovalView): string | undefined {
-  if (!view.fields.some((field) => field.mono)) return undefined;
-  const parts = view.fields.map((field) => (field.label === "Command" ? field.value : `${field.label} ${field.value}`));
-  const text = `${view.title}: ${parts.join(" · ")}`;
-  return /[^\S ]/u.test(text) ? undefined : text;
+function wholeRequest(view: ApprovalView, payload: Record<string, unknown>): string | undefined {
+  if (view.silent || payload.grantRoot) return undefined;
+  // Only ZLI's own "Run a command" says what a command is; a tool's input of that name keeps its label.
+  const labelled = view.title.startsWith("Use ");
+  const parts = view.fields.map(({ label, value }) => (label === "Command" && !labelled ? value : `${label} ${value}`));
+  if ([view.title, ...parts].some((part) => /[^ -~]/u.test(part))) return undefined;
+  return parts.length > 0 ? `${view.title}: ${parts.join(" · ")}` : undefined;
 }
 
 /**
@@ -85,7 +88,7 @@ function liveAnswer(
   const refuse =
     view.choices.find((choice) => !choice.allows && !choice.wider) ??
     view.choices.find((choice) => choice.tone === "danger");
-  const whole = wholeRequest(view);
+  const whole = wholeRequest(view, request.payload);
   const shown = allow && whole !== undefined && textRoom(whole) <= room ? whole : undefined;
   return {
     shown,
@@ -93,8 +96,15 @@ function liveAnswer(
   };
 }
 
-function respondTarget(request: ThreadRequestProjection, choice: RequestChoice): string {
-  return `respond/${encodeURIComponent(request.requestId)}/${encodeURIComponent(choice.key)}`;
+/** Fixed words, since an agent writes its own labels and one could say the opposite of what it does. */
+function answerAction(request: ThreadRequestProjection, choice: RequestChoice, shown: string | undefined): LiveAction {
+  // The thread and, to approve, the text the person read: the request may have changed by the time of the press.
+  const parts = [request.threadId, request.requestId, choice.key, ...(choice.allows ? [shown ?? ""] : [])];
+  return {
+    target: `respond/${parts.map(encodeURIComponent).join("/")}`,
+    label: choice.allows ? "Approve" : choice.tone === "danger" ? "Reject and stop" : "Reject",
+    kind: choice.allows ? "approve" : "reject",
+  };
 }
 
 function stopAction(thread: ThreadProjection): LiveAction {
@@ -124,11 +134,7 @@ export function liveStatus(projection: RuntimeProjection | undefined, room = 0):
     const agent = agentTitle(asked, projection.providers);
     const described = describeRequest(asked, request);
     const answer = described.kind === "approval" ? liveAnswer(asked, request, room) : undefined;
-    const actions = answer?.choices.map<LiveAction>((choice) => ({
-      target: respondTarget(request, choice),
-      label: choice.label,
-      kind: choice.allows ? "approve" : "reject",
-    })) ?? [stopAction(asked)];
+    const actions = answer?.choices.map((choice) => answerAction(request, choice, answer.shown)) ?? [stopAction(asked)];
     if (answer && answer.shown === undefined)
       actions.push({ target: agentLink(asked.threadId), label: "Open", kind: "open" });
     return {
@@ -176,9 +182,21 @@ export function liveStatus(projection: RuntimeProjection | undefined, room = 0):
   };
 }
 
+/** The agent a pressed button is about, or nothing for a target the live status did not make. */
+export function liveThread(target: string): string | undefined {
+  const [verb, thread] = target.split("/");
+  if (!thread || (verb !== "stop" && verb !== "respond")) return undefined;
+  try {
+    return decodeURIComponent(thread);
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * The command a pressed live status button stands for, if what it answers is still open. A button can be older than
- * this version of the app, so an answer the status would not offer now is not sent.
+ * the request, or than this version of the app, so nothing is sent unless the status would offer the same answer to
+ * the same agent now, and an approval only for the very text the person read.
  */
 export function liveCommand(
   projection: RuntimeProjection | undefined,
@@ -199,11 +217,16 @@ export function liveCommand(
     if (!thread || thread.status === "stopped" || thread.status === "failed") return undefined;
     return { type: "thread.stop", threadId: thread.threadId };
   }
-  if (verb === "respond" && parts.length === 2) {
-    const request = (projection.requests ?? []).find((candidate) => candidate.requestId === parts[0]);
-    const thread = projection.threads.find((candidate) => candidate.threadId === request?.threadId);
+  if (verb === "respond" && parts.length >= 3) {
+    const [threadId, requestId, key, read] = parts;
+    const request = (projection.requests ?? []).find(
+      (candidate) => candidate.requestId === requestId && candidate.threadId === threadId,
+    );
+    const thread = projection.threads.find((candidate) => candidate.threadId === threadId);
     if (!request || !thread || request.kind !== "approval") return undefined;
-    const choice = liveAnswer(thread, request, room).choices.find((candidate) => candidate.key === parts[1]);
+    const { shown, choices } = liveAnswer(thread, request, room);
+    const choice = choices.find((candidate) => candidate.key === key);
+    if (choice?.allows && read !== shown) return undefined;
     if (!choice) return undefined;
     return {
       type: "thread.respond",

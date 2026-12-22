@@ -40,10 +40,15 @@ const AgentsActivity = (props: ActivityProps, environment: LiveActivityEnvironme
   const symbol = props.needsYou ? "exclamationmark.bubble.fill" : "ellipsis.bubble.fill";
   const detail = environment.isStale ? "Open ZLI Remote to see the latest." : props.detail;
 
-  // Once the text gives way to that line, there is nothing left on screen to approve.
-  const actions = environment.isStale ? props.actions.filter((action) => action.kind !== "approve") : props.actions;
+  // Once the text gives way to that line, there is nothing left on screen to approve, only the app to open.
+  const actions: LiveAction[] = environment.isStale
+    ? [
+        ...props.actions.filter((action) => action.kind === "reject" || action.kind === "stop"),
+        { target: props.url, label: "Open", kind: "open" },
+      ]
+    : props.actions;
 
-  const details = (color: string, stop: string) => {
+  const details = (color: string, stop: string, actions: LiveAction[]) => {
     const lines = [
       <Text
         key="detail"
@@ -92,20 +97,24 @@ const AgentsActivity = (props: ActivityProps, environment: LiveActivityEnvironme
     return lines;
   };
 
+  const banner = (actions: LiveAction[]) => (
+    <VStack alignment="leading" spacing={6} modifiers={[padding({ all: 14 }), widgetURL(props.url)]}>
+      <HStack spacing={8}>
+        <Image systemName={symbol} color={accent} />
+        <Text modifiers={[font({ size: 15, weight: "semibold" }), lineLimit(1)]}>{props.agent}</Text>
+        <Spacer />
+        <Text modifiers={[font({ size: 13, weight: "medium" }), foregroundStyle(accent), lineLimit(1), fixedSize()]}>
+          {props.badge}
+        </Text>
+      </HStack>
+      {details(accent, dark ? "#ef7b7b" : "#b3261e", actions)}
+    </VStack>
+  );
+
   return {
-    banner: (
-      <VStack alignment="leading" spacing={6} modifiers={[padding({ all: 14 }), widgetURL(props.url)]}>
-        <HStack spacing={8}>
-          <Image systemName={symbol} color={accent} />
-          <Text modifiers={[font({ size: 15, weight: "semibold" }), lineLimit(1)]}>{props.agent}</Text>
-          <Spacer />
-          <Text modifiers={[font({ size: 13, weight: "medium" }), foregroundStyle(accent), lineLimit(1), fixedSize()]}>
-            {props.badge}
-          </Text>
-        </HStack>
-        {details(accent, dark ? "#ef7b7b" : "#b3261e")}
-      </VStack>
-    ),
+    banner: banner(actions),
+    // Apple Watch and CarPlay cut the text to their own size, so nothing can be approved there.
+    bannerSmall: banner(actions.filter((action) => action.kind !== "approve")),
     compactLeading: <Image systemName={symbol} color={islandAccent} />,
     compactTrailing: (
       <Text modifiers={[font({ size: 13, weight: "semibold" }), foregroundStyle(islandAccent), lineLimit(1)]}>
@@ -142,7 +151,7 @@ const AgentsActivity = (props: ActivityProps, environment: LiveActivityEnvironme
         ]}
       >
         <Text modifiers={[font({ size: 15, weight: "semibold" }), lineLimit(1)]}>{props.agent}</Text>
-        {details(islandAccent, "#ef7b7b")}
+        {details(islandAccent, "#ef7b7b", actions)}
       </VStack>
     ),
   };
@@ -193,7 +202,6 @@ export async function hideActivity(): Promise<void> {
 }
 
 export function onActivityAction(listener: (target: string) => void): { remove(): void } {
-  return addUserInteractionListener((event) => {
-    if (event.source === NAME) listener(event.target);
-  });
+  // The source of a Live Activity's button is the activity's id, not its name, and this is the app's only widget.
+  return addUserInteractionListener((event) => listener(event.target));
 }

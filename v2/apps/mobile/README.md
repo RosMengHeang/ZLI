@@ -180,13 +180,15 @@ needs you first, else the one that changed last, with a count of the others.
 - On Android it is an ongoing notification with the same buttons, posted by a foreground service in
   `modules/zli-live-status`. Android 16 promotes it to a Live Update, a chip in the status bar.
 
-Approve is there only for a request short enough to read whole in the status, on one line, on the narrowest
-screen and at the largest text size. For anything else, and for a Live Activity that has gone out of date, the
+Approve is there only for a request short enough to read whole in the status, with no line breaks and in plain
+ASCII, on the narrowest screen and at the largest text size. It is never on Apple Watch, or for write access to a
+folder, which lasts. For anything else, and for a Live Activity that has gone out of date, the
 status offers Reject and, on iPhone, Open; on Android a tap on the notification opens it. Choices that last past
-one request are only in the app.
+one request are only in the app, so Reject is missing when the agent offers no other way to say no.
 
 Tapping the status opens that agent. A button checks the newest update from the desktop before it
-sends anything, so it does nothing if the request was already answered or the agent already stopped.
+sends anything. If the request was already answered or has changed, or the agent already stopped, nothing is sent
+and a notification says so.
 Swiping the Live Activity away hides it until no agent is busy.
 
 ## What it stores
