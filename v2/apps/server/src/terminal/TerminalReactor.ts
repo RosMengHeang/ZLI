@@ -167,7 +167,7 @@ export class TerminalReactor {
         ...trust?.env,
         ...account?.env,
       };
-      await this.service.create({
+      const created = await this.service.create({
         terminalId: intent.terminal.terminalId,
         worktreeId,
         worktreePath,
@@ -185,7 +185,8 @@ export class TerminalReactor {
         this.release(intent.terminal.terminalId);
         return;
       }
-      await this.dispatchStatus(intent.terminal.terminalId, "running");
+      // One the daemon kept that ended while ZLI was closed has already reported its exit.
+      if (created.status === "running") await this.dispatchStatus(intent.terminal.terminalId, "running");
     } catch (error) {
       if (this.deleted.has(intent.terminal.terminalId)) return;
       await this.dispatchStatus(

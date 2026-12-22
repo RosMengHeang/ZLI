@@ -491,6 +491,7 @@ async function main(): Promise<void> {
         if (quitController.exiting) throw new Error("ZLI is shutting down.");
         return connectWebSocket(((await environment?.start()) ?? descriptor).url);
       },
+      parkedSteps: true,
     });
     if (quitController.exiting) {
       client.close();

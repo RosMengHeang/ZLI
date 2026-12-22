@@ -185,6 +185,8 @@ export function TerminalView({
     });
 
     let replaying = false;
+    // Attaching to a terminal that ended reports the exit each time, and an attach can be asked for twice.
+    let exitShown = false;
     const attach = () => {
       synced = false;
       if (replaying) return;
@@ -216,6 +218,7 @@ export function TerminalView({
           }
           terminal.reset();
           lastSequence = 0;
+          exitShown = false;
           attach();
           return;
         }
@@ -246,7 +249,8 @@ export function TerminalView({
         lastSequence = stream.chunk.sequence;
       } else if (stream.kind === "snapshot_required") {
         attach();
-      } else {
+      } else if (!exitShown) {
+        exitShown = true;
         flushWrites();
         terminal.write(`\r\n\x1b[90m[process exited with code ${stream.code}]\x1b[0m\r\n`);
       }
