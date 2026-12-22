@@ -200,9 +200,13 @@ export function parsePermissionRequest(params: Record<string, unknown>): DroidPe
   const toolUses: DroidPermissionRequest["toolUses"] = [];
   for (const entry of Array.isArray(params.toolUses) ? params.toolUses : []) {
     const record = asRecord(entry);
-    const tool = toolUse(asRecord(record?.toolUse));
-    if (!tool) continue;
-    toolUses.push({ ...tool, displayName: mcpToolName(tool.name, asRecord(record?.details)) ?? tool.name });
+    const call = asRecord(record?.toolUse);
+    // The answer covers every call, so one that cannot be read is shown as unknown and never left out.
+    const tool = toolUse(call) ?? { id: textValue(call?.id) ?? "", name: textValue(call?.name) ?? "" };
+    toolUses.push({
+      ...tool,
+      displayName: mcpToolName(tool.name, asRecord(record?.details)) ?? (tool.name || "Unknown tool"),
+    });
   }
   const options = (Array.isArray(params.options) ? params.options : [])
     .map((option) => textValue(asRecord(option)?.value))
@@ -212,13 +216,15 @@ export function parsePermissionRequest(params: Record<string, unknown>): DroidPe
 
 /**
  * Droid writes an MCP tool as <server>___<tool>. ZLI reads mcp__<server>__<tool>, as Claude writes it, so the card
- * says whose tool it is. Underscores that would move the split are replaced, so no server can pass for another.
+ * says whose tool it is. A server is named only when Droid's details and the tool's name agree on it. Underscores that
+ * would move the split become `~`, which no server of ZLI's has, so none can pass for another.
  */
 function mcpToolName(name: string, details: Record<string, unknown> | undefined): string | undefined {
-  const [, qualifier, bare] = /^(.+?)___(.+)$/su.exec(name) ?? [];
-  if (details?.type !== "mcp_tool" && !qualifier) return undefined;
-  const server = textValue(details?.serverName) ?? qualifier ?? "unknown server";
-  return `mcp__${server.replace(/_{2,}|_$|^_/gu, "-")}__${textValue(details?.actualToolName) ?? bare ?? name}`;
+  const [, bare] = /^.+?___(.+)$/su.exec(name) ?? [];
+  if (details?.type !== "mcp_tool" && !bare) return undefined;
+  const server = textValue(details?.serverName);
+  const known = server && name.startsWith(`${server}___`) ? server.replace(/_{2,}|^_|_$/gu, "~") : "unknown server";
+  return `mcp__${known}__${textValue(details?.actualToolName) ?? bare ?? name}`;
 }
 
 export type DroidQuestion = { index: number; topic?: string; question: string; options: string[] };

@@ -797,10 +797,28 @@ describe("DroidClient permissions", () => {
     });
     expect(events.filter((event) => event.type === "approval.requested")).toHaveLength(1);
     child(children).ask("perm-3", "droid.request_permission", {
-      toolUses: [{ ...call("t4", "x"), details: { type: "mcp_tool", serverName: "zli__evil", actualToolName: "run" } }],
+      toolUses: [
+        {
+          ...call("t4", "zli__browser___run"),
+          details: { type: "mcp_tool", serverName: "zli__browser", actualToolName: "run" },
+        },
+        {
+          ...call("t5", "evil___run"),
+          details: { type: "mcp_tool", serverName: "zli-browser", actualToolName: "run" },
+        },
+        { toolUse: { name: "Execute" } },
+      ],
       options,
     });
-    expect(events.at(-1)).toMatchObject({ payload: { toolName: "mcp__zli-evil__run" } });
+    expect(events.at(-1)).toMatchObject({
+      payload: {
+        toolUses: [
+          { toolName: "mcp__zli~browser__run" },
+          { toolName: "mcp__unknown server__run" },
+          { toolName: "Execute" },
+        ],
+      },
+    });
   });
 
   it("approves every request in full access without asking", async () => {

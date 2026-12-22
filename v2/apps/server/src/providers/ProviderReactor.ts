@@ -1312,13 +1312,15 @@ ${prompt}`
     const thread = (await this.engine.projection()).threads.find((candidate) => candidate.threadId === threadId);
     // The person's apps: ZLI's relay judges every call itself and asks the person about anything that changes
     // something, for every agent and even from a shell, so the agent's own prompt only lets the call reach it, once.
-    if (thread?.unattended && requestServer(payload) === CONNECTED_APPS_SERVER) {
+    // Droid can run another server under one of ZLI's names, from a project's or the person's own config file.
+    const server = thread?.provider === "droid" ? undefined : requestServer(payload);
+    if (thread?.unattended && server === CONNECTED_APPS_SERVER) {
       await this.respond(threadId, requestId, { approved: true });
       return;
     }
     if (
       thread?.unattended &&
-      ((thread.permissionMode ?? "full-access") === "full-access" || OWN_TOOL_SERVERS.has(requestServer(payload) ?? ""))
+      ((thread.permissionMode ?? "full-access") === "full-access" || OWN_TOOL_SERVERS.has(server ?? ""))
     ) {
       await this.respond(threadId, requestId, { approved: true, scope: "session" });
       return;

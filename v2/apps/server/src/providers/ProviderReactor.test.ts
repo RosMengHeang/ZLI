@@ -457,11 +457,12 @@ describe("ProviderReactor", () => {
       permissionMode: "full-access" | "supervised" | undefined,
       unattended: boolean,
       payload: Record<string, unknown> = { serverName: "zli-browser" },
+      provider = "codex",
     ) => {
       const database = new Database({ path: ":memory:" });
       databases.push(database);
       const engine = new Engine({ database, environment });
-      const adapter = new FakeAdapter();
+      const adapter = Object.assign(new FakeAdapter(), { provider });
       const service = new ProviderService(new ProviderRegistry([adapter]));
       const reactor = new ProviderReactor(engine, service);
       let n = 0;
@@ -494,7 +495,7 @@ describe("ProviderReactor", () => {
           type: "thread.start",
           threadId,
           worktreeId,
-          provider: "codex",
+          provider,
           cwd: "/workspace/auto-tree",
           ...(permissionMode ? { permissionMode } : {}),
           ...(unattended ? { unattended: true } : {}),
@@ -555,6 +556,10 @@ describe("ProviderReactor", () => {
     expect(command.decisions).toEqual([]);
     expect(command.requests).toEqual([expect.objectContaining({ requestId: "ask-1" })]);
     expect(command.status).toBe("waiting");
+    // Droid can run someone else's server under ZLI's name, so its word is not enough.
+    const droid = await run("supervised", true, { toolName: "mcp__zli-browser__browser_open" }, "droid");
+    expect(droid.decisions).toEqual([]);
+    expect(droid.status).toBe("waiting");
     // The person's own chat: they answer it.
     const own = await run("full-access", false);
     expect(own.decisions).toEqual([]);
