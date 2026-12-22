@@ -8,8 +8,8 @@ import {
 } from "@zli-v2/contracts";
 import { killProcessTree } from "@zli-v2/shared";
 
-/** `pgid` is the process group, which Windows does not have. */
-export type ProcessInfo = { pid: number; ppid: number; pgid?: number; commandLine: string };
+/** `pgid` is the process group, which Windows does not have. `started` is in milliseconds, exact to a second. */
+export type ProcessInfo = { pid: number; ppid: number; pgid?: number; started?: number; commandLine: string };
 export type ProcessLister = () => Promise<ProcessInfo[]>;
 
 /** How much of a command has to appear in a process's command line to count as that command. */
@@ -28,18 +28,21 @@ export function listProcesses(platform: NodeJS.Platform = process.platform): Pro
       "-NoProfile",
       "-NonInteractive",
       "-Command",
-      "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,CommandLine | ConvertTo-Json -Compress",
+      "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,CommandLine,CreationDate | ConvertTo-Json -Compress",
     ]).then(parseCim);
   }
-  return run("ps", ["-A", "-o", "pid=", "-o", "ppid=", "-o", "pgid=", "-o", "args="]).then(parsePs);
+  // An app opened from the Dock has no locale, and ps then spells out every accented letter.
+  const env = { ...process.env, LC_ALL: platform === "darwin" ? "en_US.UTF-8" : "C.UTF-8" };
+  const columns = ["pid=", "ppid=", "pgid=", "lstart=", "args="].flatMap((column) => ["-o", column]);
+  return run("ps", ["-A", ...columns], env).then(parsePs);
 }
 
-function run(file: string, args: string[]): Promise<string> {
+function run(file: string, args: string[], env: NodeJS.ProcessEnv = process.env): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile(
       file,
       args,
-      { windowsHide: true, timeout: LIST_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 },
+      { env, windowsHide: true, timeout: LIST_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 },
       (error, stdout) => (error ? reject(error) : resolve(stdout)),
     );
   });
@@ -50,28 +53,48 @@ export function parseCim(output: string): ProcessInfo[] {
   const rows = Array.isArray(parsed) ? parsed : [parsed];
   return rows.flatMap((row) => {
     if (!row || typeof row !== "object") return [];
-    const { ProcessId, ParentProcessId, CommandLine } = row as Record<string, unknown>;
+    const { ProcessId, ParentProcessId, CommandLine, CreationDate } = row as Record<string, unknown>;
     if (typeof ProcessId !== "number" || typeof ParentProcessId !== "number") return [];
-    return [{ pid: ProcessId, ppid: ParentProcessId, commandLine: typeof CommandLine === "string" ? CommandLine : "" }];
+    // Windows PowerShell writes a date as /Date(milliseconds)/.
+    const started = typeof CreationDate === "string" ? Number(/\((\d+)/u.exec(CreationDate)?.[1]) : Number.NaN;
+    return [
+      {
+        pid: ProcessId,
+        ppid: ParentProcessId,
+        ...(started ? { started } : {}),
+        commandLine: typeof CommandLine === "string" ? CommandLine : "",
+      },
+    ];
   });
 }
 
 export function parsePs(output: string): ProcessInfo[] {
   return output.split("\n").flatMap((line) => {
-    const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s?(.*)$/u.exec(line);
+    const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+\s+\S+\s+\d+\s+[\d:]+\s+\d{4})\s*(.*)$/u.exec(line);
     if (!match) return [];
-    return [{ pid: Number(match[1]), ppid: Number(match[2]), pgid: Number(match[3]), commandLine: match[4] ?? "" }];
+    const started = Date.parse(match[4] ?? "");
+    return [
+      {
+        pid: Number(match[1]),
+        ppid: Number(match[2]),
+        pgid: Number(match[3]),
+        ...(started ? { started } : {}),
+        commandLine: match[5] ?? "",
+      },
+    ];
   });
 }
 
 /**
  * Shells quote and escape a command on its way into a command line, so both sides drop quotes and
- * backslashes and fold spaces before they are compared.
+ * backslashes and fold spaces before they are compared. ps shows a line break or tab as `\012` or `\011` on macOS
+ * and as `?` on Linux, so those count as spaces.
  */
 export function normalizeCommand(text: string): string {
   return text
+    .replace(/\\[0-7]{3}/gu, " ")
     .replace(/["'`\\^]/gu, "")
-    .replace(/\s+/gu, " ")
+    .replace(/[\s?]+/gu, " ")
     .trim();
 }
 

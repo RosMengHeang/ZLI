@@ -614,8 +614,9 @@ export class ProviderReactor {
     // Messages queued behind a failure wait for the chat to resume, which starts a new process.
     if (!failed && (projection.queuedMessages ?? []).some((queued) => queued.threadId === threadId)) return;
     // Ending the agent ends what it started, and the person may be using the dev server it left running.
-    const pid = await this.service.processId(id).catch(() => undefined);
-    const inUse = pid !== undefined && (await this.leftRunning.check(projection, threadId, pid).catch(() => "unknown"));
+    const agent = await this.service.agentProcess(id).catch(() => undefined);
+    const inUse =
+      agent !== undefined && (await this.leftRunning.check(projection, threadId, agent).catch(() => "unknown"));
     // Checked again after the reads: a send or a stop that arrived meanwhile decides.
     if (this.sending.has(threadId) || this.idleTimers.has(threadId) || !this.service.hasSession(id)) return;
     if (failed ? !this.failedStops.has(threadId) : this.activeTurns.has(threadId)) return;

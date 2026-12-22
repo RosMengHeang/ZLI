@@ -1,29 +1,16 @@
 import { spawn } from "node:child_process";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import type { ThreadActivityProjection } from "@zli-v2/contracts";
 import { describe, expect, it, onTestFinished } from "vitest";
 
-import { LeftRunning, parseLsof, parseNetstat, parseSs } from "./leftRunning.js";
+import { LeftRunning, parseLsof, parseNetstat, readProcListeners } from "./leftRunning.js";
 
-describe("listening ports", () => {
-  const expected = new Map([
-    [5173, new Set([42, 43])],
-    [3000, new Set([44])],
-  ]);
-
+describe("processes that listen", () => {
   it("reads lsof on macOS", () => {
-    expect(parseLsof("p42\nf11\nn*:5173\nf12\nn[::1]:5173\np43\nf9\nn127.0.0.1:5173\np44\nf3\nn*:3000\n")).toEqual(
-      expected,
-    );
-  });
-
-  it("reads ss on Linux, where another user's process has no id", () => {
-    const output = [
-      'LISTEN 0 511 *:5173 *:* users:(("node",pid=42,fd=20),("node",pid=43,fd=20))',
-      'LISTEN 0 128 127.0.0.1:3000 0.0.0.0:* users:(("next",pid=44,fd=7))',
-      "LISTEN 0 128 0.0.0.0:22 0.0.0.0:*",
-    ];
-    expect(parseSs(output.join("\n"))).toEqual(expected);
+    expect(parseLsof("p42\nf11\nf12\np43\nf9\n")).toEqual(new Set([42, 43]));
   });
 
   it("reads netstat on Windows in any language, without connections or UDP", () => {
@@ -31,38 +18,95 @@ describe("listening ports", () => {
       "  Proto  Lokale Adresse         Remoteadresse          Status           PID",
       "  TCP    0.0.0.0:5173           0.0.0.0:0              ABHÖREN          42",
       "  TCP    [::]:5173              [::]:0                 ABHÖREN          43",
-      "  TCP    127.0.0.1:3000         0.0.0.0:0              LISTENING        44",
       "  TCP    127.0.0.1:3000         127.0.0.1:52100        HERGESTELLT      44",
       "  UDP    0.0.0.0:5353           *:*                                     45",
     ];
-    expect(parseNetstat(output.join("\r\n"))).toEqual(expected);
+    expect(parseNetstat(output.join("\r\n"))).toEqual(new Set([42, 43]));
+  });
+
+  it.skipIf(process.platform === "win32")("reads /proc on Linux, without connections", async () => {
+    const proc = await mkdtemp(join(tmpdir(), "zli-proc-"));
+    onTestFinished(() => rm(proc, { recursive: true, force: true }));
+    const row = (address: string, state: string, inode: number) =>
+      `   0: ${address} 00000000:0000 ${state} 00000000:00000000 00:00000000 00000000  1000        0 ${inode} 1 0000 100 0`;
+    const header = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode";
+    await mkdir(join(proc, "net"));
+    await writeFile(
+      join(proc, "net", "tcp"),
+      [header, row("0100007F:1435", "0A", 700), row("0100007F:C350", "01", 701)].join("\n"),
+    );
+    await writeFile(
+      join(proc, "net", "tcp6"),
+      [header, row("00000000000000000000000000000000:0BB8", "0A", 702)].join("\n"),
+    );
+    for (const [pid, inode] of [
+      [42, 700],
+      [43, 702],
+      [44, 701],
+    ] as const) {
+      await mkdir(join(proc, String(pid), "fd"), { recursive: true });
+      await symlink("/dev/null", join(proc, String(pid), "fd", "0"));
+      await symlink(`socket:[${inode}]`, join(proc, String(pid), "fd", "3"));
+    }
+    await mkdir(join(proc, "45"));
+    await expect(readProcListeners(proc)).resolves.toEqual(new Set([42, 43]));
   });
 });
 
-it.skipIf(process.platform === "win32")(
-  "tells an agent's own server started with & from the same port seen elsewhere",
-  async () => {
-    const start = (script: string) => {
-      const child = spawn(process.execPath, ["-e", script], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
-      onTestFinished(() => void process.kill(-(child.pid ?? Number.NaN), "SIGKILL"));
-      const line = new Promise<string>((resolve) => child.stdout.once("data", (chunk) => resolve(String(chunk))));
-      return { pid: child.pid ?? 0, line };
-    };
-    const server = `require("net").createServer().listen(0, "127.0.0.1", function () { console.log(this.address().port) })`;
-    const shell = `require("child_process").spawn("/bin/sh", ["-c", '"$0" -e "$1" &', process.execPath, ${JSON.stringify(server)}], { stdio: "inherit" }); setInterval(() => {}, 1000)`;
-    const owner = start(shell);
-    const other = start(`console.log("up"); setInterval(() => {}, 1000)`);
-    const port = Number(await owner.line);
-    await other.line;
-    const step = { activityId: "s1", kind: "command", title: "Run", status: "completed" };
-    const activities = ["owner", "other"].map((threadId) => ({
-      ...step,
-      threadId,
-      detail: `Local: http://127.0.0.1:${port}/`,
-    })) as ThreadActivityProjection[];
+/** Real agents, as ZLI starts them: `mcp` listens from the start, and `command` runs on the first line of input. */
+describe.skipIf(process.platform === "win32")(
+  "LeftRunning",
+  () => {
+    const listen = `require("net").createServer().listen(0, "127.0.0.1")`;
+    const node = `'${process.execPath}'`;
 
-    const leftRunning = new LeftRunning();
-    await expect(leftRunning.check({ activities }, "owner", owner.pid)).resolves.toBe(true);
-    await expect(leftRunning.check({ activities }, "other", other.pid)).resolves.toBe(false);
+    async function agent(options: { mcp?: boolean; command?: string }) {
+      const run = (args: string) => `require("child_process").spawn(${args}, { stdio: "ignore" });`;
+      const script = `${options.mcp ? run(`process.execPath, ["-e", ${JSON.stringify(listen)}]`) : ""}
+      process.stdin.once("data", () => { ${options.command ? run(`"/bin/bash", ["-c", ${JSON.stringify(options.command)}]`) : ""} console.log("ran"); });
+      setInterval(() => {}, 1000); console.log("up");`;
+      const child = spawn(process.execPath, ["-e", script], { detached: true, stdio: ["pipe", "pipe", "ignore"] });
+      onTestFinished(() => void process.kill(-(child.pid ?? Number.NaN), "SIGKILL"));
+      const line = () => new Promise((resolve) => child.stdout.once("data", resolve));
+      await line();
+      // Past the slack allowed for start times, as the model's first answer usually is.
+      if (options.mcp) await new Promise((resolve) => setTimeout(resolve, 3_200));
+      const firstCommandAt = Date.now();
+      child.stdin.write("go\n");
+      await line();
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      return { pid: child.pid ?? 0, firstCommandAt };
+    }
+
+    const step = (command: string, background?: true) =>
+      ({
+        activityId: "s1",
+        threadId: "chat",
+        kind: "command",
+        title: "Run",
+        command,
+        status: "completed",
+        background,
+      }) as ThreadActivityProjection;
+
+    it.each([
+      ["a silent server started with &", `${node} -e '${listen}' > /dev/null 2>&1 &`],
+      ["a server whose shell it replaced", `PORT=3000 exec ${node} -e '${listen}'`],
+    ])("counts %s", async (_name, command) => {
+      const found = await agent({ command });
+      await expect(new LeftRunning().check({ activities: [step(command)] }, "chat", found)).resolves.toBe(true);
+    });
+
+    it("counts a background command of several lines that listens on nothing", async () => {
+      const command = "cd /tmp\n\tsleep 30 # café\n:";
+      const found = await agent({ command });
+      await expect(new LeftRunning().check({ activities: [step(command, true)] }, "chat", found)).resolves.toBe(true);
+    });
+
+    it("does not count an MCP server that listens since the agent started", async () => {
+      const found = await agent({ mcp: true, command: "echo done" });
+      await expect(new LeftRunning().check({ activities: [step("echo done")] }, "chat", found)).resolves.toBe(false);
+    });
   },
+  20_000,
 );

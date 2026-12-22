@@ -1,26 +1,32 @@
 import { execFile } from "node:child_process";
+import { readdir, readFile, readlink } from "node:fs/promises";
 
 import type { RuntimeProjection } from "@zli-v2/contracts";
 
-import { announcedServers } from "./agentServers.js";
 import { agentTree, listProcesses, matchBackgroundCommands, type ProcessLister } from "./backgroundCommands.js";
 
-/** The processes listening on each local TCP port. */
-export type PortListeners = ReadonlyMap<number, ReadonlySet<number>>;
-export type LeftRunningHost = { processes: ProcessLister; listeners: () => Promise<PortListeners> };
+/** An agent's process, and when it ran its first command, if it ran any. */
+export type AgentProcess = { pid: number; firstCommandAt?: number | undefined };
+export type LeftRunningHost = {
+  processes: ProcessLister;
+  /** The processes that listen on a TCP port. */
+  listeners: () => Promise<ReadonlySet<number>>;
+};
 
 const LOOKUP_TIMEOUT_MS = 10_000;
 /** Chats checked together, as in one low-memory sweep, share a lookup this long after it finished. */
 const SHARE_MS = 2_000;
+/** Start times are exact to a second, and Linux can be one off. */
+const START_SLACK_MS = 2_000;
 
 /**
- * Tells whether ending an agent would end something it left running: a background command, or a server whose address
- * one of its commands printed. Only the agent's own processes count. A server outside them survives the agent, and
- * another chat's, or the person's own, says nothing about this one.
+ * Tells whether ending an agent would end something it left running: a background command, or anything that listens on
+ * a port. Only the agent's own processes count, since others survive it, and only those started after its first
+ * command: the agent itself and its MCP servers can listen too, and are older.
  */
 export class LeftRunning {
   private readonly processes: ProcessLister;
-  private readonly listeners: () => Promise<PortListeners>;
+  private readonly listeners: LeftRunningHost["listeners"];
 
   constructor(host: LeftRunningHost = { processes: () => listProcesses(), listeners: () => listListeners() }) {
     this.processes = shared(host.processes);
@@ -28,15 +34,19 @@ export class LeftRunning {
   }
 
   /** Rejects when the processes or ports cannot be read. */
-  async check(projection: Pick<RuntimeProjection, "activities">, threadId: string, agentPid: number): Promise<boolean> {
-    const steps = (projection.activities ?? []).filter((step) => step.threadId === threadId);
-    const ports = announcedServers(steps, [threadId]).map((server) => server.port);
-    if (ports.length === 0 && !steps.some((step) => step.background)) return false;
-    const tree = agentTree(await this.processes(), agentPid);
-    if (matchBackgroundCommands(steps, [threadId], tree, agentPid).length > 0) return true;
-    if (ports.length === 0) return false;
+  async check(
+    projection: Pick<RuntimeProjection, "activities">,
+    threadId: string,
+    { pid, firstCommandAt }: AgentProcess,
+  ): Promise<boolean> {
+    if (firstCommandAt === undefined) return false;
+    const tree = agentTree(await this.processes(), pid);
+    if (matchBackgroundCommands(projection.activities ?? [], [threadId], tree, pid).length > 0) return true;
+    const since = firstCommandAt - START_SLACK_MS;
+    const recent = tree.filter((info) => info.pid !== pid && (info.started ?? since) >= since);
+    if (recent.length === 0) return false;
     const listeners = await this.listeners();
-    return ports.some((port) => tree.some((info) => listeners.get(port)?.has(info.pid)));
+    return recent.some((info) => listeners.has(info.pid));
   }
 }
 
@@ -52,10 +62,10 @@ function shared<T>(read: () => Promise<T>): () => Promise<T> {
   };
 }
 
-export async function listListeners(platform: NodeJS.Platform = process.platform): Promise<PortListeners> {
+export async function listListeners(platform: NodeJS.Platform = process.platform): Promise<ReadonlySet<number>> {
   if (platform === "win32") return parseNetstat(await run("netstat", ["-ano"]));
-  if (platform === "darwin") return parseLsof(await run("/usr/sbin/lsof", ["-nP", "-iTCP", "-sTCP:LISTEN", "-Fpn"]));
-  return parseSs(await run("ss", ["-Hltnp"]));
+  if (platform === "darwin") return parseLsof(await run("/usr/sbin/lsof", ["-nP", "-iTCP", "-sTCP:LISTEN", "-Fp"]));
+  return readProcListeners();
 }
 
 function run(file: string, args: string[]): Promise<string> {
@@ -69,40 +79,42 @@ function run(file: string, args: string[]): Promise<string> {
   });
 }
 
-function collect(pairs: Iterable<readonly [port: number, pid: number]>): PortListeners {
-  const listeners = new Map<number, Set<number>>();
-  for (const [port, pid] of pairs) listeners.set(port, (listeners.get(port) ?? new Set()).add(pid));
-  return listeners;
-}
-
-/** `-F` output: a `p<pid>` line, then an `n<address>:<port>` line for each socket of that process. */
-export function parseLsof(output: string): PortListeners {
-  let pid = 0;
-  return collect(
-    output.split("\n").flatMap((line) => {
-      if (line.startsWith("p")) pid = Number(line.slice(1));
-      const port = /^n.*:(\d+)$/u.exec(line)?.[1];
-      return port ? [[Number(port), pid] as const] : [];
-    }),
-  );
-}
-
-/** `LISTEN 0 511 *:5173 *:* users:(("node",pid=42,fd=20))` */
-export function parseSs(output: string): PortListeners {
-  return collect(
-    output.split("\n").flatMap((line) => {
-      const port = /:(\d+)\s/u.exec(line)?.[1];
-      return port ? [...line.matchAll(/\bpid=(\d+)/gu)].map((match) => [Number(port), Number(match[1])] as const) : [];
-    }),
-  );
+/** `-Fp` output: a `p<pid>` line for each process, with lines for its sockets after it. */
+export function parseLsof(output: string): ReadonlySet<number> {
+  return new Set([...output.matchAll(/^p(\d+)$/gmu)].map((match) => Number(match[1])));
 }
 
 /** `TCP [::1]:5173 [::]:0 LISTENING 42`. The state is in the system's language, so a listener is told by its peer port 0. */
-export function parseNetstat(output: string): PortListeners {
-  return collect(
+export function parseNetstat(output: string): ReadonlySet<number> {
+  return new Set(
     output.split(/\r?\n/u).flatMap((line) => {
-      const match = /^\s*TCP\s+\S+:(\d+)\s+\S+:0\s.*?(\d+)\s*$/u.exec(line);
-      return match ? [[Number(match[1]), Number(match[2])] as const] : [];
+      const pid = /^\s*TCP\s+\S+:\d+\s+\S+:0\s.*?(\d+)\s*$/u.exec(line)?.[1];
+      return pid ? [Number(pid)] : [];
     }),
   );
+}
+
+/** Linux lists sockets by inode, and each process's open files name theirs. No tool is needed, as `ss` can be missing. */
+export async function readProcListeners(proc = "/proc"): Promise<ReadonlySet<number>> {
+  const [tcp, tcp6] = await Promise.all([
+    readFile(`${proc}/net/tcp`, "utf8"),
+    // Missing when IPv6 is off.
+    readFile(`${proc}/net/tcp6`, "utf8").catch(() => ""),
+  ]);
+  const sockets = new Set(
+    `${tcp}\n${tcp6}`.split("\n").flatMap((line) => {
+      const fields = line.trim().split(/\s+/u);
+      return fields[3] === "0A" ? [`socket:[${fields[9]}]`] : [];
+    }),
+  );
+  const pids = new Set<number>();
+  // One process at a time: a busy machine has more open files than may be read at once.
+  for (const pid of await readdir(proc)) {
+    if (!/^\d+$/u.test(pid)) continue;
+    // Another user's process cannot be read, and any can end meanwhile.
+    const files = await readdir(`${proc}/${pid}/fd`).catch(() => []);
+    const targets = await Promise.all(files.map((file) => readlink(`${proc}/${pid}/fd/${file}`).catch(() => "")));
+    if (targets.some((target) => sockets.has(target))) pids.add(Number(pid));
+  }
+  return pids;
 }

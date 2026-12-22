@@ -176,7 +176,7 @@ describe("ProviderReactor idle stop", () => {
     const agent = { pid: AGENT_PID, ppid: 1, pgid: AGENT_PID, commandLine: "codex app-server" };
     const devServer = { pid: 9002, ppid: AGENT_PID, pgid: 9002, commandLine: "sh -c 'npm run dev'" };
     let list = [agent, devServer];
-    const leftRunning = { processes: async () => list, listeners: async () => new Map() };
+    const leftRunning = { processes: async () => list, listeners: async () => new Set<number>() };
     const start = async () => {
       const context = await setup(IDLE_STOP_MS, undefined, { leftRunning });
       await context.dispatch({ type: "thread.send", threadId, text: "start the dev server" });
@@ -214,7 +214,7 @@ describe("ProviderReactor idle stop", () => {
       throw new Error("ps failed");
     };
     const context = await setup(IDLE_STOP_MS, undefined, {
-      leftRunning: { processes, listeners: async () => new Map() },
+      leftRunning: { processes, listeners: async () => new Set<number>() },
     });
     await context.dispatch({ type: "thread.send", threadId, text: "hi" });
     await context.reactor.waitForIdle();
@@ -369,7 +369,7 @@ describe("ProviderReactor warm limit", () => {
     expect(statuses).toEqual(["idle", "idle", "idle"]);
   });
 
-  it("keeps only the agent whose own server listens on a port that every chat printed", async () => {
+  it("keeps only the agent whose own server listens, when every chat printed the port", async () => {
     let lookups = 0;
     const leftRunning = {
       processes: async () => [
@@ -379,7 +379,7 @@ describe("ProviderReactor warm limit", () => {
       ],
       listeners: async () => {
         lookups += 1;
-        return new Map([[5173, new Set([9100])]]);
+        return new Set([9100]);
       },
     };
     const options = { idleStopMs: 60_000, maxWarmAgents: 0, memoryLow: () => true, memorySweepMs: 40, leftRunning };

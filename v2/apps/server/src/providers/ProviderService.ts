@@ -12,6 +12,7 @@ import {
 } from "@zli-v2/contracts";
 
 import { RunProblems, withRefusalHint, withSignInHint } from "../accounts/runProblems.js";
+import type { AgentProcess } from "../devservers/leftRunning.js";
 import {
   type CliProbe,
   createDefaultCliProbe,
@@ -203,6 +204,8 @@ export class ProviderService {
   /** Threads running on the agent's usual login. Only their failures say something about that login. */
   private readonly usualLogin = new Set<string>();
   private readonly grokBuildAccounts = new Map<ThreadId, string | undefined>();
+  /** When each session's agent ran its first command. */
+  private readonly firstCommands = new Map<ThreadId, number>();
   /** Account failures from runs, shown with each agent until a run succeeds or the login changes. */
   readonly runProblems = new RunProblems();
 
@@ -348,6 +351,7 @@ export class ProviderService {
       throw new ProviderServiceError("session_exists", `Session already exists: ${input.threadId}`);
     this.sessions.delete(input.threadId);
     this.grokBuildAccounts.delete(input.threadId);
+    this.firstCommands.delete(input.threadId);
     // Resuming must use the original backend even if a different login now takes priority.
     let useCli = false;
     if (input.provider === "cursor-agent" && !input.account && this.cliProbe.grokBuild) {
@@ -431,6 +435,7 @@ export class ProviderService {
     } finally {
       this.sessions.delete(input.threadId);
       this.grokBuildAccounts.delete(input.threadId);
+      this.firstCommands.delete(input.threadId);
     }
   }
 
@@ -453,8 +458,10 @@ export class ProviderService {
     return this.sessions.has(threadId) || this.registry.list().some((adapter) => adapter.hasSession({ threadId }));
   }
 
-  async processId(threadId: ThreadId): Promise<number | undefined> {
-    return this.sessions.get(threadId)?.processId?.({ threadId });
+  /** The process that stopping this chat would end. */
+  async agentProcess(threadId: ThreadId): Promise<AgentProcess | undefined> {
+    const pid = await this.sessions.get(threadId)?.processId?.({ threadId });
+    return pid === undefined ? undefined : { pid, firstCommandAt: this.firstCommands.get(threadId) };
   }
 
   getCapabilities(provider: ProviderKind, threadId?: string): ProviderCapabilities {
@@ -516,6 +523,10 @@ export class ProviderService {
     ) {
       this.sessions.delete(event.threadId);
       this.grokBuildAccounts.delete(event.threadId);
+    }
+    if (event.type === "activity" && event.activity.kind === "command" && !this.firstCommands.has(event.threadId)) {
+      // An agent that reports a command only once it is done does not say when it began.
+      this.firstCommands.set(event.threadId, event.activity.status === "running" ? Date.now() : 0);
     }
     if (event.type === "provider.error") this.recordProblem(provider, event.threadId, event.message);
     else if (event.type === "session.closed") this.recordProblem(provider, event.threadId, event.reason);
