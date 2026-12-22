@@ -10,7 +10,7 @@ import {
   WorktreeId,
 } from "@zli-v2/contracts";
 import { act } from "react";
-import { createRoot } from "react-dom/client";
+import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { refreshPullRequest, resetPullRequestStoreForTests } from "./review/pullRequestStore.js";
 import { resetShippedPullRequestsForTests } from "./review/shippedPullRequests.js";
@@ -174,11 +174,15 @@ function makeBridge(current: RuntimeProjection, dispatched: unknown[] = []): Zli
   };
 }
 
+const roots: Root[] = [];
+
 async function render(bridge: ZliBridge) {
   const container = document.createElement("div");
   document.body.append(container);
+  const root = createRoot(container);
+  roots.push(root);
   await act(async () => {
-    createRoot(container).render(<AppShell bridge={bridge} />);
+    root.render(<AppShell bridge={bridge} />);
   });
   return container;
 }
@@ -209,7 +213,11 @@ function button(container: HTMLElement, name: string): HTMLButtonElement | undef
 // These read the sidebar's project tree; the activity list has tests of its own.
 beforeEach(() => updateAppSettings((current) => ({ ...current, sidebarView: "projects" })));
 
-afterEach(() => {
+afterEach(async () => {
+  // An app left mounted redraws in every later test, which made the last ones time out on slow runners.
+  await act(async () => {
+    for (const root of roots.splice(0)) root.unmount();
+  });
   document.body.replaceChildren();
   window.localStorage.clear();
 });
