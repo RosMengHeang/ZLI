@@ -61,10 +61,16 @@ export function stopTree(
   }
   // As a group, 0 means ZLI's own and 1 every process the person has.
   if (pid <= 1) return false;
-  const signalGroup = groupSignals(host, pid);
-  if (options.force) return signalGroup("SIGKILL");
-  if (!signalGroup(0)) return false;
-  track(pid, { done: endGroup(host, pid, signalGroup), endNow: () => void signalGroup("SIGKILL") });
+  const tree: Tree = { group: signaller(host, -pid), outside: [] };
+  if (options.force) return tree.group("SIGKILL");
+  if (!tree.group(0)) return false;
+  track(pid, {
+    done: endTree(host, pid, tree),
+    endNow: () => {
+      tree.group("SIGKILL");
+      for (const entry of tree.outside) entry.signal("SIGKILL");
+    },
+  });
   return true;
 }
 
@@ -81,19 +87,28 @@ export async function windowsTreesStopped(platform: NodeJS.Platform = process.pl
   if (platform === "win32") await processTreesStopped();
 }
 
+type Tree = { group: Signaller; outside: Array<RunningProcess & { signal: Signaller }> };
+
 /** Signals the group and the commands an agent moved out of it: SIGTERM, then SIGKILL for what ignored that. */
-async function endGroup(host: ProcessHost, group: number, signalGroup: GroupSignals): Promise<void> {
+async function endTree(host: ProcessHost, pid: number, tree: Tree): Promise<void> {
   // Listed before anything is asked to stop: once an agent ends, nothing leads to the commands it moved out.
-  const outside = treeOf(await host.list().catch(() => []), group).filter((entry) => entry.group !== group);
+  // The group is watched meanwhile, since it can end by itself and leave its id to another.
+  const watch = setInterval(() => tree.group(0), POLL_MS);
+  const listed = await host.list().catch(() => []);
+  clearInterval(watch);
+  tree.outside = treeOf(listed, pid)
+    .filter((entry) => entry.group !== pid)
+    .map((entry) => ({ ...entry, signal: signaller(host, entry.pid) }));
   const deadline = Date.now() + host.graceMs;
-  signalGroup("SIGTERM");
+  tree.group("SIGTERM");
   // The list was read just now, so these ids are still the processes in it.
-  for (const { pid } of outside) send(host, pid, "SIGTERM");
-  while (signalGroup(0) || outside.some((entry) => send(host, entry.pid, 0))) {
+  for (const entry of tree.outside) entry.signal("SIGTERM");
+  // Every one is asked each time, so that each is noticed as soon as it is gone.
+  while ([tree.group, ...tree.outside.map((entry) => entry.signal)].filter((signal) => signal(0)).length > 0) {
     if (Date.now() >= deadline) {
-      signalGroup("SIGKILL");
+      tree.group("SIGKILL");
       const now = new Map((await host.list().catch(() => [])).map((entry) => [entry.pid, entry.started]));
-      for (const { pid, started } of outside) if (now.get(pid) === started) send(host, pid, "SIGKILL");
+      for (const { pid, started, signal } of tree.outside) if (now.get(pid) === started) signal("SIGKILL");
       return;
     }
     await new Promise((resolve) => setTimeout(resolve, POLL_MS));
@@ -120,13 +135,13 @@ function treeOf(processes: readonly RunningProcess[], group: number): RunningPro
   return [...found];
 }
 
-type GroupSignals = (signal: NodeJS.Signals | 0) => boolean;
+type Signaller = (signal: NodeJS.Signals | 0) => boolean;
 
-/** Signals a group until it is first found gone, and never again: from then on its id can be another group's. */
-function groupSignals(host: ProcessHost, group: number): GroupSignals {
+/** Signals a process, or a group as a negative id, until it is first found gone: from then on another can have the id. */
+function signaller(host: ProcessHost, target: number): Signaller {
   let gone = false;
   return (signal) => {
-    gone ||= !send(host, -group, signal);
+    gone ||= !send(host, target, signal);
     return !gone;
   };
 }

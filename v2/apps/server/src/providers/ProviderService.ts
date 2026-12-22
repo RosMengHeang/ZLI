@@ -130,6 +130,8 @@ export interface ProviderAdapter {
   stopSession(input: { threadId: ThreadId }): Promise<void>;
   listSessions(): ReadonlyArray<ProviderSession>;
   hasSession(input: { threadId: ThreadId }): boolean;
+  /** The process stopSession would end now. Undefined when it would end none, such as a server other chats share. */
+  processId?(input: { threadId: ThreadId }): Promise<number | undefined>;
   readThread(input: { threadId: ThreadId }): Promise<{ threadId: ThreadId; turns: ReadonlyArray<unknown> }>;
   rollbackThread(input: {
     threadId: ThreadId;
@@ -449,6 +451,10 @@ export class ProviderService {
 
   hasSession(threadId: ThreadId): boolean {
     return this.sessions.has(threadId) || this.registry.list().some((adapter) => adapter.hasSession({ threadId }));
+  }
+
+  async processId(threadId: ThreadId): Promise<number | undefined> {
+    return this.sessions.get(threadId)?.processId?.({ threadId });
   }
 
   getCapabilities(provider: ProviderKind, threadId?: string): ProviderCapabilities {

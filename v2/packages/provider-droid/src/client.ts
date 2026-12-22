@@ -59,6 +59,8 @@ export type DroidTurnResult = { providerTurnId: string };
 export type DroidTranscriptTurn = { providerTurnId: string; text: string; status: string; sessionId?: string };
 
 export type DroidPeer = {
+  /** Undefined for a peer that is not a process. */
+  readonly pid?: number | undefined;
   write(data: string): void;
   onMessage(listener: (message: unknown) => void): () => void;
   onClose(listener: (error?: Error) => void): () => void;
@@ -66,6 +68,7 @@ export type DroidPeer = {
 };
 
 export type DroidChild = {
+  readonly pid?: number | undefined;
   stdin: {
     write(data: string): boolean;
     end?(): void;
@@ -299,6 +302,11 @@ export class DroidClient {
         answer: answers[String(question.index)] ?? "",
       })),
     });
+  }
+
+  /** The process that close() ends. */
+  get processId(): number | undefined {
+    return this.peer?.pid;
   }
 
   async close(): Promise<void> {
@@ -1028,6 +1036,10 @@ class JsonlDroidPeer implements DroidPeer {
   private stderr = "";
   private failError: Error | undefined;
   private isClosed = false;
+
+  get pid(): number | undefined {
+    return this.child.pid;
+  }
 
   constructor(private readonly child: DroidChild) {
     child.stdout.setEncoding("utf8");

@@ -21,8 +21,7 @@ import {
 import { isContentRefusal } from "../accounts/runProblems.js";
 import { AGENT_MCP_SERVER, BROWSER_MCP_SERVER, MOBILE_MCP_SERVER } from "../browser-tool/browserTool.js";
 import type { TurnCheckpoints, TurnStart } from "../checkpoints/TurnCheckpoints.js";
-import { findAgentServers } from "../devservers/agentServers.js";
-import { findBackgroundCommands } from "../devservers/backgroundCommands.js";
+import { LeftRunning, type LeftRunningHost } from "../devservers/leftRunning.js";
 import type { AppsCall, AppsRunResult, AppsVerdict } from "../mcp/AppsProxy.js";
 import { appsCallEmail, describeAppsCall, withEmailEdits } from "../mcp/appsPolicy.js";
 import { CONNECTED_APPS_SERVER } from "../mcp/ConnectedApps.js";
@@ -117,6 +116,9 @@ export function systemMemoryLow(): boolean {
  */
 export const FAILED_STOP_MS = 60_000;
 
+/** Failed tries to see what an idle agent left running before it is parked anyway, so none is kept for good. */
+const MAX_LOOKUPS = 3;
+
 /** What ZLI sends for the person when it starts an agent again after its turn was cut off. */
 export const CONTINUE_PROMPT = "Your last turn was cut off before it finished. Continue where you left off.";
 const CRASH_RESUME_NOTE =
@@ -184,6 +186,9 @@ export class ProviderReactor {
   /** When each idle agent that still has its process went idle, oldest first to give back. */
   private readonly idleSince = new Map<string, number>();
   private readonly maxWarmAgents: number;
+  private readonly leftRunning: LeftRunning;
+  /** Times in a row that what a thread's agent left running could not be read. */
+  private readonly lookupFailures = new Map<string, number>();
   /** Threads ZLI already started again after a cut-off turn, until one of their turns finishes. */
   private readonly autoContinued = new Set<string>();
   private readonly autoResume: boolean;
@@ -213,8 +218,8 @@ export class ProviderReactor {
       memoryLow?: () => boolean;
       /** How often memory is checked. Tests set it. */
       memorySweepMs?: number;
-      /** The commands a chat's agent left running. Tests set it. */
-      backgroundCommands?: typeof findBackgroundCommands;
+      /** Where to read what an agent left running. Tests set it. */
+      leftRunning?: LeftRunningHost;
       /** Off leaves a turn cut off by a crash or restart for the person to pick up. On unless set. */
       autoResume?: boolean;
       /** Where chat attachments are kept, for images the mock agent shows. */
@@ -223,6 +228,7 @@ export class ProviderReactor {
   ) {
     this.idleStopMs = options.idleStopMs ?? DEFAULT_IDLE_STOP_MS;
     this.maxWarmAgents = options.maxWarmAgents ?? DEFAULT_MAX_WARM_AGENTS;
+    this.leftRunning = new LeftRunning(options.leftRunning);
     this.autoResume = options.autoResume ?? true;
     this.unsubscribe = engine.subscribe((envelope) => this.onEvent(envelope));
     // App cards nobody answered within a day go away, so an old one is never sent by a late click.
@@ -608,20 +614,19 @@ export class ProviderReactor {
     // Messages queued behind a failure wait for the chat to resume, which starts a new process.
     if (!failed && (projection.queuedMessages ?? []).some((queued) => queued.threadId === threadId)) return;
     // Ending the agent ends what it started, and the person may be using the dev server it left running.
-    // One started with `&` is not marked as a background command, so the addresses its commands printed count too.
-    // Another program can answer there by now: keeping the agent longer is better than ending a server in use.
-    const find = this.options.backgroundCommands ?? findBackgroundCommands;
-    const inUse = await Promise.all([find(projection, [threadId]), findAgentServers(projection, [threadId])]).then(
-      (found) => found.some((running) => running.length > 0),
-      () => true,
-    );
+    const pid = await this.service.processId(id).catch(() => undefined);
+    const inUse = pid !== undefined && (await this.leftRunning.check(projection, threadId, pid).catch(() => "unknown"));
     // Checked again after the reads: a send or a stop that arrived meanwhile decides.
     if (this.sending.has(threadId) || this.idleTimers.has(threadId) || !this.service.hasSession(id)) return;
     if (failed ? !this.failedStops.has(threadId) : this.activeTurns.has(threadId)) return;
-    if (inUse) {
+    const failures = inUse === "unknown" ? (this.lookupFailures.get(threadId) ?? 0) + 1 : 0;
+    if (inUse === true || (failures > 0 && failures < MAX_LOOKUPS && this.idleStopMs > 0)) {
+      if (failures > 0) this.lookupFailures.set(threadId, failures);
+      else this.lookupFailures.delete(threadId);
       this.parkLater(threadId, failed);
       return;
     }
+    this.lookupFailures.delete(threadId);
     if (failed) {
       const when = this.failedStops.get(threadId);
       if (!when) return;

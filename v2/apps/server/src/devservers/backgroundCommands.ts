@@ -8,7 +8,8 @@ import {
 } from "@zli-v2/contracts";
 import { killProcessTree } from "@zli-v2/shared";
 
-export type ProcessInfo = { pid: number; ppid: number; commandLine: string };
+/** `pgid` is the process group, which Windows does not have. */
+export type ProcessInfo = { pid: number; ppid: number; pgid?: number; commandLine: string };
 export type ProcessLister = () => Promise<ProcessInfo[]>;
 
 /** How much of a command has to appear in a process's command line to count as that command. */
@@ -30,7 +31,7 @@ export function listProcesses(platform: NodeJS.Platform = process.platform): Pro
       "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,CommandLine | ConvertTo-Json -Compress",
     ]).then(parseCim);
   }
-  return run("ps", ["-A", "-o", "pid=", "-o", "ppid=", "-o", "args="]).then(parsePs);
+  return run("ps", ["-A", "-o", "pid=", "-o", "ppid=", "-o", "pgid=", "-o", "args="]).then(parsePs);
 }
 
 function run(file: string, args: string[]): Promise<string> {
@@ -57,9 +58,9 @@ export function parseCim(output: string): ProcessInfo[] {
 
 export function parsePs(output: string): ProcessInfo[] {
   return output.split("\n").flatMap((line) => {
-    const match = /^\s*(\d+)\s+(\d+)\s?(.*)$/u.exec(line);
+    const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s?(.*)$/u.exec(line);
     if (!match) return [];
-    return [{ pid: Number(match[1]), ppid: Number(match[2]), commandLine: match[3] ?? "" }];
+    return [{ pid: Number(match[1]), ppid: Number(match[2]), pgid: Number(match[3]), commandLine: match[4] ?? "" }];
   });
 }
 
@@ -94,6 +95,18 @@ function descendants(processes: readonly ProcessInfo[], root: number): ProcessIn
     queue.push(...(children.get(next.pid) ?? []));
   }
   return found;
+}
+
+/**
+ * The processes that end with the agent `pid`: those below it and, off Windows, those in the group ZLI gave it. A
+ * command started with `&` stays in that group after its shell ends, and is listed as the agent's own child.
+ */
+export function agentTree(processes: readonly ProcessInfo[], pid: number): ProcessInfo[] {
+  const group = new Set(processes.filter((info) => info.pgid === pid).map((info) => info.pid));
+  const adopted = processes.map((info) =>
+    group.has(info.pid) && info.pid !== pid && !group.has(info.ppid) ? { ...info, ppid: pid } : info,
+  );
+  return [...adopted.filter((info) => info.pid === pid), ...descendants(adopted, pid)];
 }
 
 type Match = { command: BackgroundCommand; pid: number };

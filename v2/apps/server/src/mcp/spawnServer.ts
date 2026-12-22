@@ -90,7 +90,10 @@ export function spawnMcpServer(
   });
 }
 
-/** Ends the server and anything it started, such as the node process behind npx. */
+/**
+ * Ends the server and anything it started, such as the node process behind npx. One kept in this process's group
+ * (`detached: false`) ends alone off Windows; what it started ends with the agent.
+ */
 export function stopMcpServer(child: ChildProcess): void {
   child.stdin?.end();
   if (child.exitCode !== null || child.signalCode !== null) return;

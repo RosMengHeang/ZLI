@@ -14,7 +14,7 @@ import type {
 import { toolActivity } from "./toolActivity.js";
 
 type ClaudeClient = Pick<ClaudeCodeClient, "sendTurn" | "interruptTurn" | "transcript" | "subscribe" | "close"> &
-  Partial<Pick<ClaudeCodeClient, "respondToApproval" | "respondToQuestions" | "sessionId" | "steerTurn">>;
+  Partial<Pick<ClaudeCodeClient, "processId" | "respondToApproval" | "respondToQuestions" | "sessionId" | "steerTurn">>;
 type ClientStart = Pick<
   ProviderSessionStart,
   | "cwd"
@@ -149,6 +149,10 @@ export class ClaudeCodeProviderAdapter implements ProviderAdapter {
 
   hasSession(input: { threadId: ThreadId }): boolean {
     return this.sessions.has(input.threadId);
+  }
+
+  async processId(input: { threadId: ThreadId }): Promise<number | undefined> {
+    return this.sessions.get(input.threadId)?.client.processId;
   }
 
   async readThread(input: { threadId: ThreadId }): Promise<{ threadId: ThreadId; turns: ReadonlyArray<unknown> }> {

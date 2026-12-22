@@ -384,6 +384,11 @@ export class AcpClient {
     this.connection.respond(pending.rpcId, permissionOutcome(option));
   }
 
+  /** The process that close() ends. */
+  get processId(): number | undefined {
+    return this.connection.pid;
+  }
+
   async close(): Promise<void> {
     if (this.closed) return;
     this.failChildren("Session closed.");
@@ -1166,6 +1171,10 @@ class AcpConnection {
   private buffer = "";
   private stderr = "";
   private failure: Error | undefined;
+
+  get pid(): number | undefined {
+    return this.child.pid;
+  }
 
   constructor(
     private readonly child: AcpChild,

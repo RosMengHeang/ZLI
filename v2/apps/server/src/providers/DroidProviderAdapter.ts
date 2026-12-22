@@ -14,7 +14,7 @@ import type {
 import { toolActivity } from "./toolActivity.js";
 
 type DroidSessionClient = Pick<DroidClient, "sendTurn" | "interruptTurn" | "transcript" | "subscribe" | "close"> &
-  Partial<Pick<DroidClient, "respondToApproval" | "respondToUserInput">>;
+  Partial<Pick<DroidClient, "respondToApproval" | "respondToUserInput" | "processId">>;
 type ClientStart = Pick<
   ProviderSessionStart,
   "cwd" | "permissionMode" | "model" | "worktreeId" | "account" | "resumeSessionId" | "trustedProjectPath"
@@ -113,6 +113,10 @@ export class DroidProviderAdapter implements ProviderAdapter {
 
   hasSession(input: { threadId: ThreadId }): boolean {
     return this.sessions.has(input.threadId);
+  }
+
+  async processId(input: { threadId: ThreadId }): Promise<number | undefined> {
+    return this.sessions.get(input.threadId)?.client.processId;
   }
 
   async readThread(input: { threadId: ThreadId }): Promise<{ threadId: ThreadId; turns: ReadonlyArray<unknown> }> {

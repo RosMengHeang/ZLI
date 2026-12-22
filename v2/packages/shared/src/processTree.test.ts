@@ -95,6 +95,39 @@ describe("stopTree", () => {
     ]);
   });
 
+  it("does not signal a group that ended while the tree was listed, once its id is another's", async () => {
+    let listed = (_processes: RunningProcess[]): void => undefined;
+    const { host, calls, alive } = machine({ 550: 550 }, [], {
+      list: () =>
+        new Promise((resolve) => {
+          listed = resolve;
+        }),
+    });
+    stopTree(running(550), unused, {}, host);
+    alive.clear();
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    alive.set(777, 550);
+    listed([]);
+    await processTreesStopped();
+    expect(calls).toEqual([]);
+  });
+
+  it("kills commands it already knows moved out too, when there is no time left to wait", async () => {
+    const { host, calls, setList } = machine({ 560: 560, 561: 561 }, [560, 561]);
+    setList([
+      { pid: 560, parent: 1, group: 560, started: "a" },
+      { pid: 561, parent: 560, group: 561, started: "b" },
+    ]);
+    stopTree(running(560), unused, {}, host);
+    await vi.waitFor(() => expect(calls).toHaveLength(2));
+    stopTree(running(560), unused, { force: true }, host);
+    expect(calls.slice(2)).toEqual([
+      [-560, "SIGKILL"],
+      [561, "SIGKILL"],
+    ]);
+    await processTreesStopped();
+  });
+
   it("signals nothing for a leader that ended, never started, or has an id that means more than one tree", () => {
     const { host, calls } = machine({ 530: 530, 0: 0, 1: 1 });
     expect(stopTree({ pid: 530, exitCode: 0, signalCode: null }, unused, {}, host)).toBe(false);

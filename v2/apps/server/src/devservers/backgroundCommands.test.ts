@@ -118,9 +118,9 @@ describe("process lists", () => {
   });
 
   it("reads ps output", () => {
-    expect(parsePs("    1     0 /sbin/init splash\n  42     1 sleep 3600\n")).toEqual([
-      { pid: 1, ppid: 0, commandLine: "/sbin/init splash" },
-      { pid: 42, ppid: 1, commandLine: "sleep 3600" },
+    expect(parsePs("    1     0     1 /sbin/init splash\n  42     1    40 sleep 3600\n")).toEqual([
+      { pid: 1, ppid: 0, pgid: 1, commandLine: "/sbin/init splash" },
+      { pid: 42, ppid: 1, pgid: 40, commandLine: "sleep 3600" },
     ]);
   });
 });

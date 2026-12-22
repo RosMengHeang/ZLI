@@ -64,6 +64,8 @@ export type ClaudeTurnResult = { providerTurnId: string };
 export type ClaudeTranscriptTurn = { providerTurnId: string; text: string; status: string };
 
 export type ClaudePeer = {
+  /** Undefined for a peer that is not a process. */
+  readonly pid?: number | undefined;
   write(line: string): void;
   onMessage(listener: (message: unknown) => void): () => void;
   onClose(listener: (error?: Error) => void): () => void;
@@ -71,6 +73,7 @@ export type ClaudePeer = {
 };
 
 export type ClaudeChild = {
+  readonly pid?: number | undefined;
   stdin: {
     write(data: string): boolean;
     readonly destroyed?: boolean;
@@ -356,6 +359,11 @@ export class ClaudeCodeClient {
       if (answer) byText[question] = answer;
     }
     this.write(allowToolRequest(requestId, { ...pending.input, answers: byText }));
+  }
+
+  /** The process that close() ends. */
+  get processId(): number | undefined {
+    return this.peer.pid;
   }
 
   async close(): Promise<void> {
@@ -979,6 +987,10 @@ class JsonlClaudePeer implements ClaudePeer {
   private stderr = "";
   private failError: Error | undefined;
   private isClosed = false;
+
+  get pid(): number | undefined {
+    return this.child.pid;
+  }
 
   constructor(private readonly child: ClaudeChild) {
     child.stdout.setEncoding("utf8");
