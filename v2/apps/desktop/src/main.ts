@@ -212,6 +212,7 @@ const runtimeFeed: Pick<RuntimeClient, "projection" | "subscribe"> = {
 let browserManager: BrowserManager | undefined;
 let browserControl: BrowserControlServer | undefined;
 let mobile: MobileService | undefined;
+const phoneStreams = new Set<(event: import("@zli-v2/contracts").MobileStreamEvent) => void>();
 let mobileSettings: MobileSettingsStore | undefined;
 let mobileDev: MobileDev | undefined;
 /** What zli:test:mobile can call. Empty unless a mock test launch asked for the fake mobile service. */
@@ -571,6 +572,14 @@ async function main(): Promise<void> {
       log: (level, message) => desktopDiagnostics.record(level, message, { component: "updates" }),
     }).catch((error: unknown) => console.error("Update checks could not start", error)),
     registerMobileAccess({
+      devices: () =>
+        mobile && {
+          manager: mobile.manager,
+          subscribe: (listener) => {
+            phoneStreams.add(listener);
+            return () => phoneStreams.delete(listener);
+          },
+        },
       window: electronWindow,
       settingsPath: process.env.ZLI_DATABASE_PATH
         ? `${databasePath}.mobile-access.json`
@@ -584,6 +593,7 @@ async function main(): Promise<void> {
       projection: () => runtime?.projection(),
       subscribe: (listener) => runtimeFeed.subscribe((projection) => listener(projection)),
       fetch: (url, init) => net.fetch(url, init),
+      browser: () => browserManager,
       log: (level, message, detail) => desktopDiagnostics.record(level, message, { component: "mobile", ...detail }),
     }).catch((error: unknown) => {
       console.error("Phone access could not start", error);
@@ -650,6 +660,8 @@ async function startBrowserControl(databasePath: string): Promise<BrowserToolPat
       for (const window of BrowserWindow.getAllWindows())
         if (!window.webContents.isDestroyed() && viewers.has(streamViewer(window.webContents.id)))
           window.webContents.send("zli:mobile:stream", message);
+      // Phones pick out the device they watch themselves.
+      for (const listener of phoneStreams) listener(message);
     },
     setup: (progress) => sendToMobileWindows("zli:mobile:setup", progress),
   };

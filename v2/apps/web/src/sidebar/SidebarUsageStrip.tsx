@@ -1,19 +1,32 @@
 import type { Account, PlanLimitReading, PlanLimitWindow, ProviderDiscovery } from "@zli-v2/contracts";
 import { FIVE_HOUR_WINDOW, USUAL_LOGIN_ACCOUNT_ID, WEEKLY_WINDOW } from "@zli-v2/contracts";
-import { type CSSProperties, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  Fragment,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { accountLabel, USUAL_LOGIN_LABEL } from "../accounts/accounts.js";
 import { providerDisplayName } from "../agent/providers.js";
 import {
   formatPercent,
   formatResetIn,
+  detailWindows,
   LIMIT_WARN_PERCENT,
   limitKey,
   resetText,
   showsReading,
   usePlanLimits,
   visibleWindows,
+  windowGroups,
   windowLabel,
+  windowLengthLabel,
   windowName,
 } from "../limits/limits.js";
 import { useAppSettings } from "../settings/appSettings.js";
@@ -73,7 +86,10 @@ type Row = {
   reading: PlanLimitReading;
   name: string;
   account: string | undefined;
+  /** The circles the sidebar ring shows. */
   windows: PlanLimitWindow[];
+  /** What the open card lists, which adds every window of a fallback pool such as Droid Core. */
+  details: PlanLimitWindow[];
   current: boolean;
 };
 
@@ -154,6 +170,7 @@ export function SidebarUsageStrip({
             : undefined
           : accountLabel(accounts, reading.accountId),
       windows: visibleWindows(reading),
+      details: detailWindows(reading),
       current: key === currentKey,
     };
   });
@@ -575,6 +592,7 @@ export function TickBar({ percent, stale = false }: { percent: number; stale?: b
 function LoginRow({ row, now, timeZone }: { row: Row; now: number; timeZone: string | undefined }) {
   const { reading } = row;
   const stale = reading.state !== "ok";
+  const groups = windowGroups(row.details);
   return (
     <div
       className={`usage-strip-row${row.current ? " is-current" : ""}${stale ? " is-stale" : ""}`}
@@ -587,10 +605,24 @@ function LoginRow({ row, now, timeZone }: { row: Row; now: number; timeZone: str
         {row.account ? <span className="usage-strip-account">{row.account}</span> : null}
         {reading.state === "ok" ? null : <span className="usage-strip-state">{stateText[reading.state]}</span>}
       </span>
-      {row.windows.length > 0 ? (
+      {row.details.length > 0 ? (
         <span className="usage-strip-windows">
-          {row.windows.map((window) => (
+          {groups.own.map((window) => (
             <WindowLine key={windowKey(window)} window={window} now={now} timeZone={timeZone} />
+          ))}
+          {groups.pools.map((pool) => (
+            <Fragment key={pool.scope}>
+              <span className="usage-strip-pool">{pool.scope}</span>
+              {pool.windows.map((window) => (
+                <WindowLine
+                  key={windowKey(window)}
+                  window={window}
+                  label={windowLengthLabel(window)}
+                  now={now}
+                  timeZone={timeZone}
+                />
+              ))}
+            </Fragment>
           ))}
         </span>
       ) : null}
@@ -601,10 +633,13 @@ function LoginRow({ row, now, timeZone }: { row: Row; now: number; timeZone: str
 /** One limit: its circle, name, share used, and when it resets. Settings → Providers shows these too. */
 export function WindowLine({
   window,
+  label = windowLabel(window),
   now,
   timeZone,
 }: {
   window: PlanLimitWindow;
+  /** Shorter than the window's own name when the list already names its pool. */
+  label?: string;
   now: number;
   timeZone: string | undefined;
 }) {
@@ -617,7 +652,7 @@ export function WindowLine({
         className="usage-strip-window-label"
         data-tooltip={sentence([windowName(window), "limit"].filter(Boolean).join(" "))}
       >
-        {windowLabel(window)}
+        {label}
       </span>
       <span className="usage-strip-window-percent">{reset.passed ? "–" : formatPercent(used)}</span>
       {/* In full when the card has room; just the countdown, "2h 10m", when it is narrow. */}

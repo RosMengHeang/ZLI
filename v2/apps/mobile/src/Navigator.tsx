@@ -6,6 +6,7 @@ import { sideChatOf } from "./lib/sideChat.js";
 import { isTab, type Navigation, NavigationContext, type Route, type TabName } from "./navigation.js";
 import { askForNotificationsOnce, useAgentAlerts, useNotificationTaps } from "./notifications.js";
 import { AgentScreen } from "./screens/AgentScreen.js";
+import { BrowserScreen } from "./screens/BrowserScreen.js";
 import { BuddiesScreen } from "./screens/BuddiesScreen.js";
 import { BuddyChatScreen } from "./screens/BuddyChatScreen.js";
 import { BuddyProfileScreen } from "./screens/BuddyProfileScreen.js";
@@ -14,6 +15,7 @@ import { DiffScreen } from "./screens/DiffScreen.js";
 import { GroupChatScreen } from "./screens/GroupChatScreen.js";
 import { GroupSettingsScreen } from "./screens/GroupSettingsScreen.js";
 import { HomeScreen } from "./screens/HomeScreen.js";
+import { LocalPreviewScreen } from "./screens/LocalPreviewScreen.js";
 import { NewBuddyScreen } from "./screens/NewBuddyScreen.js";
 import { NewChatScreen } from "./screens/NewChatScreen.js";
 import { NewGroupScreen } from "./screens/NewGroupScreen.js";
@@ -206,6 +208,25 @@ function Screen({ route, onForget }: { route: Route; onForget: () => Promise<voi
         <ChangesScreen
           key={route.worktreeId}
           worktreeId={route.worktreeId}
+          {...(route.threadId ? { threadId: route.threadId } : {})}
+        />
+      );
+    case "browser":
+      return (
+        <BrowserScreen
+          key={route.worktreeId}
+          worktreeId={route.worktreeId}
+          {...(route.threadId ? { threadId: route.threadId } : {})}
+          {...(route.browserTabId ? { browserTabId: route.browserTabId } : {})}
+          {...(route.initialUrl ? { initialUrl: route.initialUrl } : {})}
+        />
+      );
+    case "localPreview":
+      return (
+        <LocalPreviewScreen
+          key={route.url}
+          url={route.url}
+          {...(route.worktreeId ? { worktreeId: route.worktreeId } : {})}
           {...(route.threadId ? { threadId: route.threadId } : {})}
         />
       );
