@@ -70,6 +70,7 @@ import {
   type WakeableWebContents,
 } from "./browser/HiddenRendering.js";
 import { createProjectCheckout } from "./browser/projectCheckout.js";
+import { worktreeBusy } from "./browser/TabParking.js";
 import { createWindowCapture, hasSystemPicker, parseSourceId } from "./capture/WindowCapture.js";
 import { DesktopDiagnostics } from "./diagnostics/DesktopDiagnostics.js";
 import { BoatProvider } from "./machines/cloud/BoatProvider.js";
@@ -447,6 +448,7 @@ async function main(): Promise<void> {
     },
     {
       sessionModule: session,
+      parking: { inUse: (worktreeId) => worktreeBusy(runtime?.projection(), worktreeId) },
       zoomFactor: () => (electronWindow.webContents.isDestroyed() ? 1 : electronWindow.webContents.getZoomFactor()),
       onProjection: (tab) => {
         void runtime
