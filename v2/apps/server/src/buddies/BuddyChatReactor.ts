@@ -74,8 +74,8 @@ const CUT_OFF = "(Cut off: I stopped before finishing. Send your message again f
 
 /** The lane that looks at every buddy, by giving each one its own. */
 const EVERYONE = "*";
-/** Plan usage only steers the pick, so the first answer waits this long at most for a first reading. */
-const USAGE_WAIT_MS = 1_500;
+/** Plan usage only steers the pick, so the first answer waits this long at most for a first reading of every login. */
+const USAGE_WAIT_MS = 6_000;
 
 /** Messages a fresh chat gets from before, so a restarted chat still knows the conversation. */
 const HISTORY = 16;

@@ -314,6 +314,8 @@ export class ProviderReactor {
       !thread.providerSessionId ||
       thread.stopRequested === true ||
       thread.usageLimit !== undefined ||
+      // The buddy's message goes to a new chat; carrying on here too would put two agents on it in one folder.
+      projection.buddies?.some((buddy) => buddy.chatThreadId === threadId) ||
       projection.activities?.some(
         (step) =>
           step.threadId === threadId &&

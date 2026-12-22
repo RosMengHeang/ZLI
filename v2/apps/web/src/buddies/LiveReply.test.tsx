@@ -8,9 +8,12 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { ZliBridge } from "../runtime/bridge.js";
 import { RuntimeProvider } from "../runtime/RuntimeProvider.js";
 import { BuddyChat } from "./BuddyChat.js";
-import { LiveReply, liveReply, wordsSoFar } from "./LiveReply.js";
+import { LiveReply, liveReader, wordsSoFar } from "./LiveReply.js";
 
-const at = (second: number) => new Date(Date.parse("2026-11-15T09:00:00.000Z") + second * 1_000).toISOString();
+const liveReply: ReturnType<typeof liveReader> = (...asked) => liveReader()(...asked);
+
+const start = Date.now() - 60_000;
+const at = (second: number) => new Date(start + second * 1_000).toISOString();
 
 const builder = {
   buddyId: "b1",
@@ -60,6 +63,26 @@ function chat(messages: unknown[], extra: Record<string, unknown> = {}): Runtime
     ...extra,
   } as unknown as RuntimeProjection;
 }
+
+it("looks a turn up again only when a turn or a buddy's message changed", () => {
+  const read = liveReader();
+  // Counts each look at what the buddies said, which is what finding the turn's message takes.
+  let looks = 0;
+  const said = new Proxy([you], {
+    get: (target, key) => {
+      if (key === "filter") looks += 1;
+      return Reflect.get(target, key);
+    },
+  });
+  const state = (messages: unknown[]) => chat(messages, { buddyMessages: said });
+  expect(read(state([ask, words("One")]), builder).text).toBe("One");
+  const first = looks;
+  expect(first).toBeGreaterThan(0);
+  expect(read(state([ask, words("One two")]), builder).text).toBe("One two");
+  expect(looks).toBe(first);
+  expect(read(state([ask, words("One two"), { ...ask, messageId: "u2", text: "And now?" }]), builder).text).toBe("");
+  expect(looks).toBeGreaterThan(first);
+});
 
 let root: Root | undefined;
 afterEach(() => {

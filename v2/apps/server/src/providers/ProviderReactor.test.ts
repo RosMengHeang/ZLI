@@ -1652,6 +1652,37 @@ describe("ProviderReactor resume", () => {
     await cleanup();
   });
 
+  it("leaves a buddy's chat that died mid-turn, whose message goes to a new chat", async () => {
+    const adapter = new (class extends IdentifiedAdapter {
+      override async sendTurn(input: ProviderTurnInput): Promise<{ turnId: string }> {
+        this.turnInputs.push(input);
+        return { turnId: `turn-${this.turnInputs.length}` };
+      }
+    })();
+    const { reactor, dispatch, thread, cleanup } = await setup(adapter);
+    await dispatch({
+      type: "buddy.create",
+      buddy: {
+        buddyId: "pip",
+        name: "Pip",
+        color: "sky",
+        role: "buddy",
+        engine: { mode: "auto" },
+        permissionMode: "supervised",
+        maxActiveJobs: 1,
+        handoffs: [],
+      },
+    });
+    await dispatch({ type: "buddy.chat.thread", buddyId: "pip", threadId });
+    await dispatch({ type: "thread.queue", queueId: "b1", threadId, text: "long answer" });
+    await reactor.waitForIdle();
+    adapter.emit({ type: "session.closed", threadId, reason: "Codex exited (1)." });
+    await reactor.waitForIdle();
+    expect(adapter.turnInputs.map((input) => input.text)).toEqual(["long answer"]);
+    expect(await thread()).toMatchObject({ status: "stopped" });
+    await cleanup();
+  });
+
   it("picks up a cut-off turn before follow-ups that were queued behind it", async () => {
     const adapter = new (class extends IdentifiedAdapter {
       override async sendTurn(input: ProviderTurnInput): Promise<{ turnId: string }> {
