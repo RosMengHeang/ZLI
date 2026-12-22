@@ -1163,7 +1163,7 @@ describe("ChatView", () => {
       false,
       { app: { openExternal } } as unknown as Partial<ZliBridge>,
     );
-    expect([...container.querySelectorAll(".turn-rail-text")].map((item) => item.textContent)).toEqual([
+    expect([...container.querySelectorAll(".turn-rail-tick")].map((item) => item.getAttribute("aria-label"))).toEqual([
       "First question",
       "Second question",
       "Third question",

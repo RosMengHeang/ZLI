@@ -2,7 +2,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { type ITheme, Terminal } from "@xterm/xterm";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import "@xterm/xterm/css/xterm.css";
 
 import type { RpcResponse } from "@zli-v2/contracts";
@@ -29,6 +29,16 @@ type Props = {
 
 const RESIZE_DEBOUNCE_MS = 80;
 const ATTACH_ATTEMPTS = 30;
+/** Hidden this long, a terminal gives its graphics memory back; flipping between tabs sooner keeps it. */
+const RELEASE_WEBGL_MS = 10_000;
+/**
+ * A quiet shell hidden this long lets its scrollback go. The runtime keeps as many lines, so they are drawn again
+ * when the tab shows or the shell prints something.
+ */
+const PARK_MS = 5 * 60_000;
+/** What xterm answers by itself when output asks about the terminal: its type, the cursor's place, its colors. */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: terminal replies start with ESC.
+const TERMINAL_REPLY = /^\x1b(?:\[[?>]?[\d;$]*[cnRy]|\]\d+;|P)/u;
 
 export function TerminalView({
   bridge,
@@ -59,6 +69,11 @@ export function TerminalView({
   const onFocusRef = useRef(onFocus);
   onFocusRef.current = onFocus;
   const hostRef = useRef<HTMLDivElement>(null);
+  const [parked, setParked] = useState(false);
+  /** The last output drawn before the terminal was parked, and the size it was drawn at. */
+  const parkedAt = useRef<{ sequence: number; cols: number; rows: number }>(undefined);
+  /** How the shell ended, until the output before it is drawn. It is only said once. */
+  const exitCode = useRef<number>(undefined);
   const terminalRef = useRef<Terminal | undefined>(undefined);
   const sendRef = useRef(send);
   const runningRef = useRef(running);
@@ -68,6 +83,24 @@ export function TerminalView({
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
+    if (parked) {
+      const shown = new IntersectionObserver((entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) setParked(false);
+      });
+      shown.observe(host);
+      // A program may ask the terminal something and wait for the answer, so new output wakes it.
+      const stopListening = bridge.runtime.onTerminal((message) => {
+        if (message.kind !== "stream") return;
+        const stream = message.message;
+        if ((stream.kind === "chunk" ? stream.chunk.terminalId : stream.terminalId) !== terminalId) return;
+        if (stream.kind === "exit") exitCode.current = stream.code;
+        setParked(false);
+      });
+      return () => {
+        shown.disconnect();
+        stopListening();
+      };
+    }
     const terminal = new Terminal({
       fontFamily: fontRef.current.font,
       fontSize: fontRef.current.fontSize,
@@ -77,6 +110,8 @@ export function TerminalView({
       theme: themeRef.current,
       // The Unicode 11 width tables need the proposed unicode API.
       allowProposedApi: true,
+      // A hidden tab cannot be measured, and the shell still writes for the size it had.
+      ...(parkedAt.current ? { cols: parkedAt.current.cols, rows: parkedAt.current.rows } : {}),
     });
     const fit = new FitAddon();
     terminal.loadAddon(fit);
@@ -123,6 +158,7 @@ export function TerminalView({
     // attach, so output is only drawn when it continues exactly from the last drawn sequence.
     let synced = false;
     let lastSequence = 0;
+    let lastOutputAt = 0;
     // Leading-edge + frame-batched writes: interactive keystrokes paint with zero delay, while
     // bursty PTY output arriving within the same frame coalesces into a single xterm write.
     // While hidden (e.g. minimized to tray) or past 256 KB, flush immediately so memory stays bounded.
@@ -185,6 +221,14 @@ export function TerminalView({
     });
 
     let replaying = false;
+    /** Output from before the terminal was parked that is still being drawn again. */
+    let redrawing = 0;
+    const sayExit = () => {
+      if (exitCode.current === undefined) return;
+      flushWrites();
+      terminal.write(`\r\n\x1b[90m[process exited with code ${exitCode.current}]\x1b[0m\r\n`);
+      exitCode.current = undefined;
+    };
     const attach = () => {
       synced = false;
       if (replaying) return;
@@ -200,6 +244,7 @@ export function TerminalView({
           await new Promise<void>((resolve) => setTimeout(resolve, Math.min(1_000, 100 * 2 ** attempt)));
         }
         replaying = false;
+        if (active) sayExit();
       })();
     };
     const unsubscribe = bridge.runtime.onTerminal((message) => {
@@ -225,12 +270,23 @@ export function TerminalView({
           attach();
           return;
         }
+        // A restarted runtime numbers its history from scratch, so none of it is known to be drawn before.
+        if (parkedAt.current && snapshot.nextSequence < parkedAt.current.sequence) parkedAt.current.sequence = 0;
         if (fresh.length > 0) {
           flushWrites();
-          terminal.write(concatBytes(fresh.map((chunk) => decodeBase64(chunk.bytesBase64))));
+          const drawnBefore = fresh.filter((chunk) => chunk.sequence <= (parkedAt.current?.sequence ?? 0));
+          if (drawnBefore.length > 0) {
+            redrawing += 1;
+            terminal.write(concatBytes(drawnBefore.map((chunk) => decodeBase64(chunk.bytesBase64))), () => {
+              redrawing -= 1;
+            });
+          }
+          const unseen = fresh.slice(drawnBefore.length);
+          if (unseen.length > 0) terminal.write(concatBytes(unseen.map((chunk) => decodeBase64(chunk.bytesBase64))));
         }
         lastSequence = Math.max(lastSequence, snapshot.nextSequence);
         synced = true;
+        sayExit();
         return;
       }
       const stream = message.message;
@@ -242,24 +298,28 @@ export function TerminalView({
           attach();
           return;
         }
+        lastOutputAt = Date.now();
         queueWrite(decodeBase64(stream.chunk.bytesBase64));
         lastSequence = stream.chunk.sequence;
       } else if (stream.kind === "snapshot_required") {
         attach();
       } else {
-        flushWrites();
-        terminal.write(`\r\n\x1b[90m[process exited with code ${stream.code}]\x1b[0m\r\n`);
+        exitCode.current = stream.code;
+        if (synced) sayExit();
       }
     });
 
     const dataSubscription = terminal.onData((data) => {
       if (!runningRef.current) return;
+      // A question in that output was answered when it was first drawn; again, the answer would be typed text.
+      if (redrawing > 0 && TERMINAL_REPLY.test(data)) return;
       void sendRef.current({ type: "terminal.write", terminalId, data });
     });
 
     let resizeTimer: ReturnType<typeof setTimeout> | undefined;
     const syncSize = () => {
-      if (!active) return;
+      // A hidden tab has no size to report; it is measured again when it shows.
+      if (!active || host.closest("[hidden]")) return;
       try {
         fit.fit();
       } catch {
@@ -275,18 +335,40 @@ export function TerminalView({
     };
     const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(scheduleResize);
     observer?.observe(host);
+    const webgl = webglRenderer(terminal, scheduleResize);
+    let releaseTimer: ReturnType<typeof setTimeout> | undefined;
+    let parkTimer: ReturnType<typeof setTimeout> | undefined;
+    const park = () => {
+      const quietFor = Date.now() - lastOutputAt;
+      if (quietFor < PARK_MS) {
+        parkTimer = setTimeout(park, PARK_MS - quietFor);
+        return;
+      }
+      const { viewportY, baseY, type } = terminal.buffer.active;
+      // Only what looks the same drawn again: not a full-screen program, picked text, or a place read further up.
+      const plain = type === "normal" && viewportY === baseY && !terminal.hasSelection();
+      if (!synced || !runningRef.current || !plain || !host.closest("[hidden]")) return;
+      parkedAt.current = { sequence: lastSequence, cols: terminal.cols, rows: terminal.rows };
+      setParked(true);
+    };
     // A restored terminal can receive output long before its tab is first shown.
     const visibility =
       typeof IntersectionObserver === "undefined"
         ? undefined
-        : new IntersectionObserver((entries, observer) => {
-            if (!active || !entries.some((entry) => entry.isIntersecting)) return;
-            observer.disconnect();
-            loadWebglRenderer(terminal, scheduleResize);
-            scheduleResize();
+        : new IntersectionObserver((entries) => {
+            if (!active) return;
+            clearTimeout(releaseTimer);
+            clearTimeout(parkTimer);
+            if (entries.at(-1)?.isIntersecting) {
+              webgl.use();
+              scheduleResize();
+              return;
+            }
+            releaseTimer = setTimeout(webgl.release, RELEASE_WEBGL_MS);
+            parkTimer = setTimeout(park, PARK_MS);
           });
     if (visibility) visibility.observe(host);
-    else loadWebglRenderer(terminal, scheduleResize);
+    else webgl.use();
     try {
       fit.fit();
     } catch {
@@ -294,7 +376,8 @@ export function TerminalView({
     }
     remeasureWhenFontLoads(terminal, fontRef.current, () => (active ? fontRef.current : undefined), scheduleResize);
     refitRef.current = scheduleResize;
-    if (autoFocusRef.current) terminal.focus();
+    // Coming back from parked is not opening: the person's focus stays where it is.
+    if (autoFocusRef.current && parkedAt.current === undefined) terminal.focus();
     const focusSubscription = terminal.textarea
       ? (() => {
           const textarea = terminal.textarea;
@@ -316,6 +399,9 @@ export function TerminalView({
       if (resizeTimer !== undefined) clearTimeout(resizeTimer);
       observer?.disconnect();
       visibility?.disconnect();
+      clearTimeout(releaseTimer);
+      clearTimeout(parkTimer);
+      webgl.release();
       dataSubscription.dispose();
       linkProvider.dispose();
       backgroundExtension.dispose();
@@ -326,7 +412,7 @@ export function TerminalView({
       refitRef.current = undefined;
       disposeAfterPendingSync(terminal);
     };
-  }, [bridge, terminalId]);
+  }, [bridge, terminalId, parked]);
 
   useEffect(() => {
     const terminal = terminalRef.current;
@@ -379,28 +465,57 @@ export function TerminalView({
   );
 }
 
+type WebglRendererSwitch = {
+  /** Draws with WebGL, unless this terminal already had to fall back to the DOM renderer. */
+  use(): void;
+  /** Gives the graphics memory back while nobody sees the terminal. */
+  release(): void;
+};
+
 /**
  * The WebGL renderer draws box-drawing, block, and Powerline characters as shapes that fill the cell,
  * so agent logos and borders join up even with the extra line height. The DOM renderer draws them
  * with the font, which leaves seams between rows, so the line height drops to 1 when it is in use.
- * WebGL is unavailable on some machines, and the browser drops the oldest contexts when too many
- * panes are open; both cases fall back to the DOM renderer.
+ * WebGL is unavailable on some machines, and the browser drops the oldest contexts, the one on screen among
+ * them, when more than 16 are open; both cases fall back to the DOM renderer.
  */
-function loadWebglRenderer(terminal: Terminal, onFallback: () => void): void {
+function webglRenderer(terminal: Terminal, onFallback: () => void): WebglRendererSwitch {
+  let webgl: WebglAddon | undefined;
+  let fellBack = false;
   const switchToDomRenderer = () => {
+    fellBack = true;
     terminal.options.lineHeight = 1;
     onFallback();
   };
-  try {
-    const webgl = new WebglAddon();
-    webgl.onContextLoss(() => {
-      webgl.dispose();
-      switchToDomRenderer();
-    });
-    terminal.loadAddon(webgl);
-  } catch {
-    switchToDomRenderer();
-  }
+  return {
+    use() {
+      if (webgl || fellBack) return;
+      try {
+        const addon = new WebglAddon();
+        addon.onContextLoss(() => {
+          if (webgl !== addon) return;
+          webgl = undefined;
+          addon.dispose();
+          switchToDomRenderer();
+        });
+        terminal.loadAddon(addon);
+        webgl = addon;
+      } catch {
+        switchToDomRenderer();
+      }
+    },
+    release() {
+      const addon = webgl;
+      if (!addon) return;
+      webgl = undefined;
+      // Disposing only drops the canvas; its context would count until the page collects garbage.
+      const contexts = [...(terminal.element?.querySelectorAll("canvas") ?? [])].map((canvas) =>
+        canvas.getContext("webgl2"),
+      );
+      addon.dispose();
+      for (const context of contexts) context?.getExtension("WEBGL_lose_context")?.loseContext();
+    },
+  };
 }
 
 /**

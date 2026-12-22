@@ -71,11 +71,14 @@ export function useOlderHistory(
   const [state, setState] = useState<State>(() => fresh(threadId));
   const current = state.threadId === threadId ? state : fresh(threadId);
   const keptRef = useRef(kept);
+  const askedForOlder = useRef(false);
 
   useEffect(() => {
     const before = keptRef.current;
     keptRef.current = kept;
-    if (before === kept) return;
+    // Until older messages are asked for there are none to join, and setting state would draw the chat twice
+    // for every streamed word.
+    if (before === kept || !askedForOlder.current) return;
     setState((value) => {
       if (value.threadId !== threadId || value.older.length === 0) return value;
       const present = new Set(kept.map((message) => message.messageId));
@@ -94,6 +97,7 @@ export function useOlderHistory(
 
   const loadOlder = useCallback(async () => {
     if (!dispatch) return;
+    askedForOlder.current = true;
     const oldest = (current.older[0] ?? keptRef.current[0])?.messageId;
     setState({ ...current, status: "loading" });
     const page = await readHistory(dispatch, { threadIds: [threadId], before: oldest, limit: HISTORY_PAGE });

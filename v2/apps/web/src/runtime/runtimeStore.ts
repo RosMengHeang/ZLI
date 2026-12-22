@@ -223,8 +223,6 @@ const EMPTY: readonly never[] = [];
 /** Lists indexed most recently, so the next version of one can reuse its index. */
 const recentlyIndexed: WeakRef<readonly Keyed[]>[] = [];
 const RECENT_LISTS = 4;
-/** Past this many changed threads, indexing the whole list again is as cheap as patching it. */
-const MAX_PATCHED_THREADS = 4;
 
 /**
  * The entries of one thread, from a list indexed once per projection update and shared by every chat.
@@ -271,13 +269,23 @@ function patchedIndex(entries: readonly Keyed[]): ThreadIndex | undefined {
     if (start === 0 && shorter > 0) continue;
     let end = 0;
     while (end < shorter - start && before[before.length - 1 - end] === entries[entries.length - 1 - end]) end += 1;
-    const touched = new Set<string>();
-    for (let at = start; at < before.length - end; at += 1) touched.add((before[at] as Keyed).threadId);
-    for (let at = start; at < entries.length - end; at += 1) touched.add((entries[at] as Keyed).threadId);
-    if (touched.size > MAX_PATCHED_THREADS) return undefined;
+    const removed = groupByThread(before.slice(start, before.length - end));
+    const added = groupByThread(entries.slice(start, entries.length - end));
+    // Each touched thread keeps its entries around the changed stretch, so only the kept end has to be counted.
+    const kept = new Map<string, number>();
+    for (let at = entries.length - end; at < entries.length; at += 1) {
+      const { threadId } = entries[at] as Keyed;
+      kept.set(threadId, (kept.get(threadId) ?? 0) + 1);
+    }
     const index = new Map(byThreadCache.get(before));
-    for (const threadId of touched) {
-      const list = entries.filter((entry) => entry.threadId === threadId);
+    for (const threadId of new Set([...removed.keys(), ...added.keys()])) {
+      const old = index.get(threadId) ?? [];
+      const gone = removed.get(threadId) ?? EMPTY;
+      const fresh = added.get(threadId) ?? EMPTY;
+      // Entries that only sat between the changed ones leave their thread as it was.
+      if (shallowArrayEqual(gone, fresh)) continue;
+      const tail = old.length - (kept.get(threadId) ?? 0);
+      const list = [...old.slice(0, tail - gone.length), ...fresh, ...old.slice(tail)];
       if (list.length > 0) index.set(threadId, list);
       else index.delete(threadId);
     }
@@ -292,6 +300,7 @@ export function entriesForThreads<T extends { threadId: string }>(
   threadIds: string,
 ): readonly T[] {
   if (!threadIds) return EMPTY;
+  if (!threadIds.includes(" ")) return entriesForThread(entries, threadIds);
   return threadIds.split(" ").flatMap((threadId) => entriesForThread(entries, threadId));
 }
 
@@ -306,6 +315,7 @@ export function entriesInOrder<T extends { threadId: string }>(
   threadIds: string,
 ): readonly T[] {
   if (!entries || entries.length === 0 || !threadIds) return EMPTY;
+  if (!threadIds.includes(" ")) return entriesForThread(entries, threadIds);
   let byKey = orderedCache.get(entries);
   if (!byKey) {
     byKey = new Map();
