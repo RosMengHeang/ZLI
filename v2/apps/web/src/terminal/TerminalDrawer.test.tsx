@@ -398,6 +398,20 @@ describe("TerminalDrawer", () => {
     expect(attaches.at(-1)).toEqual([firstId, 0]);
   });
 
+  it("shows the exit once when two attaches to an ended terminal each report it", async () => {
+    const { bridge, emit } = makeBridge();
+    await render(bridge, [
+      { terminalId: firstId, worktreeId, title: "Terminal 1", status: "running", lastSequence: 0 },
+    ]);
+    await act(async () => {
+      for (let answer = 0; answer < 2; answer += 1) {
+        emit({ kind: "snapshot", snapshot: { terminalId: firstId, chunks: [], nextSequence: 0, truncated: false } });
+        emit({ kind: "stream", message: { kind: "exit", terminalId: firstId, code: 3, signal: null } });
+      }
+    });
+    expect(xterm.FakeTerminal.instances[0]?.text().match(/exited with code 3/gu)).toHaveLength(1);
+  });
+
   it("ignores a snapshot answering another attach and asks again from its own position", async () => {
     const { bridge, attaches, emit } = makeBridge();
     await render(bridge, [

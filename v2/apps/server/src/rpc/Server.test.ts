@@ -62,6 +62,58 @@ async function connected(server: RpcServer) {
   return socket;
 }
 
+type TerminalWire = {
+  type: string;
+  snapshot?: { chunks: Array<{ sequence: number }>; truncated: boolean };
+  message?: { kind: string; chunk?: { sequence: number }; code?: number };
+};
+
+/** A window connected to a server with one running terminal, which the test prints to and ends. */
+async function terminalWindow() {
+  const terminalId = TerminalId.parse("00000000-0000-4000-8000-000000000190");
+  let print: (data: string) => void = () => undefined;
+  let end: (event: { code: number; signal: number | null }) => void = () => undefined;
+  const pty: PtyProcess = {
+    pid: 1,
+    write: () => undefined,
+    resize: () => undefined,
+    kill: () => undefined,
+    onData: (listener) => {
+      print = listener;
+      return () => undefined;
+    },
+    onExit: (listener) => {
+      end = listener;
+      return () => undefined;
+    },
+  };
+  const terminalService = new TerminalService({ spawn: async () => pty });
+  await terminalService.create({
+    terminalId,
+    worktreeId: WorktreeId.parse("00000000-0000-4000-8000-000000000191"),
+    worktreePath: "/tmp",
+    cwd: "/tmp",
+    shell: "sh",
+    cols: 80,
+    rows: 24,
+    title: "sh",
+  });
+  const database = new Database({ path: ":memory:" });
+  const engine = new Engine({ database, environment });
+  const server = new RpcServer({ engine, environment, token: "test-token", terminalService });
+  await server.start();
+  resources.push({ database, server });
+  const socket = await connected(server);
+  return {
+    terminalId,
+    terminalService,
+    server,
+    socket,
+    print: (data: string) => print(data),
+    end: (event: { code: number; signal: number | null }) => end(event),
+  };
+}
+
 afterEach(async () => {
   for (const resource of resources.splice(0)) {
     await resource.server.stop();
@@ -190,45 +242,11 @@ describe("authenticated local RPC server", () => {
   });
 
   it("holds little for a window that stops reading a terminal, and loses none of its scrollback", async () => {
-    const terminalId = TerminalId.parse("00000000-0000-4000-8000-000000000190");
-    let print: (data: string) => void = () => undefined;
-    const pty: PtyProcess = {
-      pid: 1,
-      write: () => undefined,
-      resize: () => undefined,
-      kill: () => undefined,
-      onData: (listener) => {
-        print = listener;
-        return () => undefined;
-      },
-      onExit: () => () => undefined,
-    };
-    const terminalService = new TerminalService({ spawn: async () => pty });
-    await terminalService.create({
-      terminalId,
-      worktreeId: WorktreeId.parse("00000000-0000-4000-8000-000000000191"),
-      worktreePath: "/tmp",
-      cwd: "/tmp",
-      shell: "sh",
-      cols: 80,
-      rows: 24,
-      title: "sh",
-    });
-    const database = new Database({ path: ":memory:" });
-    const engine = new Engine({ database, environment });
-    const server = new RpcServer({ engine, environment, token: "test-token", terminalService });
-    await server.start();
-    resources.push({ database, server });
-    const socket = await connected(server);
+    const { terminalId, terminalService, server, socket, print } = await terminalWindow();
     const seen: number[] = [];
     let required = false;
-    type Terminal = {
-      type: string;
-      snapshot?: { chunks: Array<{ sequence: number }>; truncated: boolean };
-      message?: { kind: string; chunk?: { sequence: number } };
-    };
     socket.on("message", (data) => {
-      const wire = JSON.parse(data.toString()) as Terminal;
+      const wire = JSON.parse(data.toString()) as TerminalWire;
       expect(wire.snapshot?.truncated ?? false).toBe(false);
       for (const chunk of wire.snapshot?.chunks ?? []) seen.push(chunk.sequence);
       if (wire.message?.kind === "chunk") seen.push(wire.message.chunk?.sequence as number);
@@ -256,6 +274,60 @@ describe("authenticated local RPC server", () => {
     await vi.waitFor(() => expect(seen.at(-1)).toBe(96), { timeout: 4_000 });
     expect(seen).toEqual(Array.from({ length: 96 }, (_, index) => index + 1));
     expect(required).toBe(true);
+    socket.close();
+  });
+
+  it("queues one snapshot for a slow window, however often it asks before that arrives", async () => {
+    const { terminalId, server, socket, print } = await terminalWindow();
+    for (let index = 0; index < 96; index += 1) print("x".repeat(64 * 1024));
+    const [client] = (server as unknown as { clients: Set<WebSocket> }).clients;
+    const attach = () => socket.send(JSON.stringify({ type: "terminal.attach", terminalId, afterSequence: 0 }));
+    const snapshots: number[] = [];
+    socket.on("message", (data) => {
+      const wire = JSON.parse(data.toString()) as TerminalWire;
+      if (wire.snapshot) snapshots.push(wire.snapshot.chunks.length);
+    });
+    socket.pause();
+    attach();
+    await vi.waitFor(() => expect(client?.bufferedAmount).toBeGreaterThan(1024 * 1024));
+    const one = client?.bufferedAmount ?? 0;
+    for (let index = 0; index < 5; index += 1) attach();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(client?.bufferedAmount).toBeLessThan(one * 1.5);
+
+    socket.resume();
+    await vi.waitFor(() => expect(snapshots).toEqual([96]), { timeout: 4_000 });
+    // Once it has left, asking again is answered as before.
+    attach();
+    await vi.waitFor(() => expect(snapshots).toEqual([96, 96]), { timeout: 4_000 });
+    socket.close();
+  });
+
+  it("tells a window that fell behind about the exit only after the terminal's last output", async () => {
+    const { terminalId, socket, print, end } = await terminalWindow();
+    const seen: Array<number | string> = [];
+    socket.on("message", (data) => {
+      const wire = JSON.parse(data.toString()) as TerminalWire;
+      for (const chunk of wire.snapshot?.chunks ?? []) seen.push(chunk.sequence);
+      if (wire.message?.kind === "chunk") seen.push(wire.message.chunk?.sequence as number);
+      if (wire.message?.kind === "exit") seen.push(`exit ${wire.message.code}`);
+      if (wire.message?.kind === "snapshot_required") {
+        const last = seen.findLast((entry) => typeof entry === "number") ?? 0;
+        socket.send(JSON.stringify({ type: "terminal.attach", terminalId, afterSequence: last }));
+      }
+    });
+    socket.send(JSON.stringify({ type: "terminal.attach", terminalId, afterSequence: 0 }));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    socket.pause();
+    for (let index = 0; index < 96; index += 1) {
+      print("x".repeat(64 * 1024));
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    end({ code: 3, signal: null });
+    socket.resume();
+    await vi.waitFor(() => expect(seen).toContain("exit 3"), { timeout: 4_000 });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(seen).toEqual([...Array.from({ length: 96 }, (_, index) => index + 1), "exit 3"]);
     socket.close();
   });
 

@@ -131,7 +131,8 @@ export class Database {
 
   /**
    * The compiled statement for `sql`, kept for the next call. For fixed SQL that runs per event, where compiling
-   * costs more than running; SQL built from a variable number of values goes through `raw.prepare`.
+   * costs more than running. It keeps the values it last ran with, so SQL that writes a large one, and SQL built
+   * from a variable number of values, goes through `raw.prepare`.
    */
   prepare(sql: string): StatementSync {
     let statement = this.#statements.get(sql);

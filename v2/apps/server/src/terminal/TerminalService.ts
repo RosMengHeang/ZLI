@@ -100,7 +100,8 @@ type TerminalSession = {
   stopRequested: boolean;
   forceTimer: ReturnType<typeof setTimeout> | undefined;
   releaseOnExit: boolean;
-  exitDelivered: boolean;
+  /** How it ended, once it has. */
+  exit: { code: number; signal: number | null } | undefined;
 };
 
 class Subscriber {
@@ -251,7 +252,7 @@ export class TerminalService {
         stopRequested: false,
         forceTimer: undefined,
         releaseOnExit: false,
-        exitDelivered: false,
+        exit: undefined,
       };
       this.sessions.set(key, session);
       pty.onData((data) => this.onData(session, data));
@@ -382,6 +383,8 @@ export class TerminalService {
       () => session.projection.lastSequence,
     );
     session.subscribers.add(subscriber);
+    // It ended before this attach, so its last output is in the snapshot and the exit follows.
+    if (session.exit) subscriber.push(exitMessage(terminalId, session.exit));
     return {
       snapshot: {
         terminalId,
@@ -465,17 +468,11 @@ export class TerminalService {
   }
 
   private onExit(session: TerminalSession, event: { code: number; signal: number | null }): void {
-    if (session.exitDelivered) return;
-    session.exitDelivered = true;
+    if (session.exit) return;
+    session.exit = event;
     this.clearForceTimer(session);
     session.projection = { ...session.projection, status: "exited" };
-    const message: TerminalStreamMessage = {
-      kind: "exit",
-      terminalId: session.projection.terminalId,
-      code: event.code,
-      signal: event.signal,
-    };
-    for (const subscriber of session.subscribers) subscriber.push(message);
+    for (const subscriber of session.subscribers) subscriber.push(exitMessage(session.projection.terminalId, event));
     for (const listener of this.exitListeners) listener(session.projection.terminalId, event);
     if (session.releaseOnExit) this.forget(session);
   }
@@ -501,6 +498,13 @@ function countLines(bytes: Buffer): number {
   let lines = 0;
   for (const byte of bytes) if (byte === 10) lines += 1;
   return lines || 1;
+}
+
+function exitMessage(
+  terminalId: TerminalId,
+  { code, signal }: { code: number; signal: number | null },
+): TerminalStreamMessage {
+  return { kind: "exit", terminalId, code, signal };
 }
 
 function wireChunk(terminalId: TerminalId, entry: HistoryEntry): TerminalChunk {

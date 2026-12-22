@@ -1,7 +1,11 @@
-import { randomBytes } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { randomBytes, randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type RpcRequest, TerminalId, WorktreeId } from "@zli-v2/contracts";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 
-import { takeLaunchOptions } from "./main.js";
+import { startRuntime, takeLaunchOptions } from "./main.js";
 import { SecretBox } from "./secrets/SecretBox.js";
 
 describe("takeLaunchOptions", () => {
@@ -66,5 +70,61 @@ describe("takeLaunchOptions", () => {
 
   it("leaves the token out when the server was started without one", () => {
     expect(takeLaunchOptions({})).not.toHaveProperty("token");
+  });
+});
+
+describe("startRuntime", () => {
+  it("is ready only once restored terminals have settled, so none can be stopped before it exists", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "zli-restore-"));
+    onTestFinished(() => rm(directory, { recursive: true, force: true }));
+    // Finds no agent CLIs on this machine, so the restored agent below settles without a terminal daemon.
+    vi.stubEnv("ZLI_TEST_PROVIDER", "mock");
+    onTestFinished(() => void vi.unstubAllEnvs());
+    const start = () =>
+      startRuntime({
+        databasePath: join(directory, "runtime.sqlite"),
+        userHome: directory,
+        cleanUpUserSettings: false,
+      });
+    const terminalId = TerminalId.parse("00000000-0000-4000-8000-0000000000f1");
+    const worktreeId = WorktreeId.parse("00000000-0000-4000-8000-0000000000f2");
+
+    const first = await start();
+    const send = (command: unknown) =>
+      first.engine.dispatchPromise({
+        protocolVersion: 1,
+        commandId: randomUUID(),
+        command,
+      } as unknown as RpcRequest);
+    first.terminalReactor.stop();
+    const { result } = await send({ type: "project.register", path: directory });
+    await send({
+      type: "worktree.import",
+      worktreeId,
+      projectId: result?.projectId,
+      path: directory,
+      branch: "main",
+      kind: "checkout",
+    });
+    const created = await send({
+      type: "terminal.create",
+      terminalId,
+      worktreeId,
+      cwd: directory,
+      shell: "claude",
+      title: "Claude Code",
+      agent: { provider: "claude-code" },
+      cols: 80,
+      rows: 24,
+    });
+    expect(created.error).toBeUndefined();
+    await send({ type: "terminal.status", terminalId, status: "running" });
+    expect((await first.engine.projection()).terminals).toMatchObject([{ terminalId, status: "running" }]);
+    await first.close();
+
+    const second = await start();
+    onTestFinished(() => second.close());
+    const [terminal] = (await second.engine.projection()).terminals;
+    expect(terminal).toMatchObject({ terminalId, status: "failed" });
   });
 });
