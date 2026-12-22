@@ -1,4 +1,4 @@
-import type { ProviderModelOption } from "@zli-v2/contracts";
+import { type PermissionMode, type ProviderModelOption, permissionProblem } from "@zli-v2/contracts";
 import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 
 import { DEFAULT_RUNS, MAX_RUNS, MIN_RUNS, type RunAgent, resizeRuns } from "../sessions/bestOf.js";
@@ -25,6 +25,7 @@ const RUN_COUNTS = Array.from({ length: MAX_RUNS - MIN_RUNS + 1 }, (_, index) =>
 export function BestOfPopover({
   agents,
   current,
+  permissionMode,
   starting,
   error,
   onStart,
@@ -33,6 +34,8 @@ export function BestOfPopover({
   agents: readonly BestOfAgentOption[];
   /** The chat's own agent and model, used for every run until the person changes one. */
   current: RunAgent;
+  /** What every run may do. An agent that lacks this level cannot be picked. */
+  permissionMode: PermissionMode;
   starting: boolean;
   error?: string | undefined;
   onStart(runs: RunAgent[]): void;
@@ -60,12 +63,18 @@ export function BestOfPopover({
     const listed = agents.some((agent) => agent.provider === current.provider)
       ? agents
       : [{ provider: current.provider, name: current.provider }, ...agents];
-    return listed.map((agent) => ({
-      value: agent.provider,
-      label: agent.name,
-      icon: <ProviderMark provider={agent.provider} size={15} />,
-    }));
-  }, [agents, current.provider]);
+    return listed.map((agent) => {
+      const problem = permissionProblem(agent.provider, permissionMode);
+      return {
+        value: agent.provider,
+        label: agent.name,
+        icon: <ProviderMark provider={agent.provider} size={15} />,
+        ...(problem ? { description: problem, disabled: true } : {}),
+      };
+    });
+  }, [agents, current.provider, permissionMode]);
+  // The chat's own agent is every run's first choice, and an older chat can hold a level its agent lacks.
+  const blocked = runs.map((run) => permissionProblem(run.provider, permissionMode)).find(Boolean);
 
   const update = (index: number, change: Partial<RunAgent>) =>
     setRuns((list) => list.map((run, position) => (position === index ? { ...run, ...change } : run)));
@@ -133,15 +142,21 @@ export function BestOfPopover({
           );
         })}
       </ol>
-      {error ? (
+      {blocked || error ? (
         <p className="best-of-error" role="alert">
           <Icon name="alert" size={12} />
-          {error}
+          {blocked ? `${blocked} Choose Read only or Full access.` : error}
         </p>
       ) : null}
       <div className="best-of-footer">
         <span>Creates {count} worktrees from the current state</span>
-        <Button ref={startRef} variant="primary" size="sm" disabled={starting} onClick={() => onStart(runs)}>
+        <Button
+          ref={startRef}
+          variant="primary"
+          size="sm"
+          disabled={starting || blocked !== undefined}
+          onClick={() => onStart(runs)}
+        >
           {starting ? "Starting" : "Start runs"}
         </Button>
       </div>

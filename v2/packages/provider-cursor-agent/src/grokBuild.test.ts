@@ -28,6 +28,8 @@ function projectFiles(contents: Record<string, string>, hidden: string[] = []): 
     read: async (_root, path) => ({ content: contents[path], binary: false }),
     readData: async () => ({ dataBase64: "" }),
     cursorIgnored: async () => hidden,
+    cursorVisible: async (_root, paths) =>
+      paths.map((path) => (path in contents && !hidden.includes(path) ? path : undefined)),
   };
 }
 
@@ -120,7 +122,10 @@ it("does not start a run after interruption during session creation", async () =
     resolve = done;
   });
   const open = vi.fn(() => pending);
-  const client = new GrokBuildClient({ dir: ".", cwd: ".", apiKey: "fixture", mcpServers: {} }, open);
+  const client = new GrokBuildClient(
+    { dir: ".", cwd: ".", apiKey: "fixture", mcpServers: {}, permissionMode: "full-access" },
+    open,
+  );
   await client.sendTurn({ text: "Read", model: "auto" });
   await vi.waitFor(() => expect(open).toHaveBeenCalled());
   await expect(client.sendTurn({ text: "Overlap" })).rejects.toThrow("busy");
@@ -139,7 +144,10 @@ it("runs a chat that names no model on Auto and keeps it after a new permission 
   const run = { async *stream() {}, wait: async () => ({ status: "finished", result: "Done" }) } as unknown as Run;
   const send = vi.fn(async () => run);
   const open = vi.fn(async () => ({ agentId: "session", send, close: vi.fn() }));
-  const client = new GrokBuildClient({ dir: ".", cwd: ".", apiKey: "fixture", mcpServers: {} }, open);
+  const client = new GrokBuildClient(
+    { dir: ".", cwd: ".", apiKey: "fixture", mcpServers: {}, permissionMode: "full-access" },
+    open,
+  );
   await client.sendTurn({ text: "Hi" });
   await vi.waitFor(() => expect(client.transcript()).toHaveLength(1));
   expect(client.transcript()[0]?.status).toBe("completed");
@@ -157,7 +165,10 @@ it("falls back to Auto when the model list fails, and goes back to Auto when the
   const run = { async *stream() {}, wait: async () => ({ status: "finished", result: "Done" }) } as unknown as Run;
   const send = vi.fn(async () => run);
   const open = vi.fn(async () => ({ agentId: "session", send, close: vi.fn() }));
-  const client = new GrokBuildClient({ dir: ".", cwd: ".", apiKey: "fixture", mcpServers: {} }, open);
+  const client = new GrokBuildClient(
+    { dir: ".", cwd: ".", apiKey: "fixture", mcpServers: {}, permissionMode: "full-access" },
+    open,
+  );
   await client.sendTurn({ text: "Hi" });
   await vi.waitFor(() => expect(client.transcript()).toHaveLength(1));
   expect(client.transcript()[0]?.status).toBe("completed");
@@ -232,7 +243,7 @@ it.skipIf(process.platform === "win32")("sandboxes with the packaged helper, and
       return failed.mock.calls[0]?.[0];
     };
 
-    for (const mode of ["supervised", "read-only"] as const) expect(await start(mode)).toContain("sandbox is missing");
+    expect(await start("read-only")).toContain("sandbox is missing");
     expect(open).not.toHaveBeenCalled();
 
     const helper = join(
@@ -241,7 +252,7 @@ it.skipIf(process.platform === "win32")("sandboxes with the packaged helper, and
     );
     await mkdir(join(helper, ".."), { recursive: true });
     await writeFile(helper, "");
-    for (const mode of ["supervised", "read-only", "full-access"] as const) {
+    for (const mode of ["read-only", "full-access"] as const) {
       await start(mode);
       expect(open.mock.lastCall?.[0].local?.sandboxOptions).toEqual({
         enabled: mode !== "full-access",
@@ -276,13 +287,13 @@ it("gives every read-only message a project it can read and search but not chang
   ];
   for (const change of await Promise.all(changes)) expect(change.result?.status).toBe("error");
   expect((await tools.Read.execute({ path: "src/a.ts" })).result?.status).toBe("success");
-  expect((await tools.Read.execute({ path: "Secret.env" })).result?.status).toBe("error");
+  expect((await tools.Read.execute({ path: "secret.env" })).result?.status).toBe("error");
   const found: string[] = [];
   for await (const match of tree.grep({ pattern: "needle" })) found.push(match.path);
   expect(found).toEqual(["/work/app/src/a.ts"]);
 
   // The approved plan goes on in the same chat, on the real folder.
-  await client.sendTurn({ text: "Build it", model: "auto", permissionMode: "supervised" });
+  await client.sendTurn({ text: "Build it", model: "auto", permissionMode: "full-access" });
   await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
   expect(send.mock.lastCall?.[1].local).toBeUndefined();
 
@@ -290,4 +301,27 @@ it("gives every read-only message a project it can read and search but not chang
   await unguarded.sendTurn({ text: "Plan", model: "auto" });
   await vi.waitFor(() => expect(unguarded.transcript()[0]?.status).toBe("error"));
   expect(send).toHaveBeenCalledTimes(2);
+});
+
+it("refuses a supervised message until the person picks another level", async () => {
+  const run = { async *stream() {}, wait: async () => ({ status: "finished", result: "Done" }) } as unknown as Run;
+  const open = vi.fn(async () => ({ agentId: "session", send: vi.fn(async () => run), close: vi.fn() }));
+  const events = vi.fn();
+  const client = new GrokBuildClient(
+    { dir: ".", cwd: ".", apiKey: "fixture", mcpServers: {}, permissionMode: "supervised" },
+    open,
+  );
+  client.subscribe(events);
+  await client.sendTurn({ text: "Hi", model: "auto" });
+  await vi.waitFor(() => expect(client.transcript()).toHaveLength(1));
+  expect(events).toHaveBeenCalledWith(
+    expect.objectContaining({
+      type: "turn.failed",
+      message: "Grok Build can't ask before it runs commands. Choose Read only or Full access.",
+    }),
+  );
+  expect(open).not.toHaveBeenCalled();
+
+  await client.sendTurn({ text: "Hi", model: "auto", permissionMode: "full-access" });
+  await vi.waitFor(() => expect(client.transcript()[1]?.status).toBe("completed"));
 });

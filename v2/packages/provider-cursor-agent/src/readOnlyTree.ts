@@ -5,8 +5,10 @@ export type ProjectFiles = {
   list(root: string): Promise<{ files: readonly { path: string; status?: string | undefined }[] }>;
   read(root: string, path: string): Promise<{ content?: string | undefined; binary: boolean }>;
   readData(root: string, path: string): Promise<{ dataBase64: string }>;
-  /** Files `.cursorignore` hides from Cursor's agents. */
+  /** Listed names `.cursorignore` hides from Cursor's agents. */
   cursorIgnored(root: string): Promise<readonly string[]>;
+  /** The file each path really opens, or undefined when an agent may not read it. Asked before every read. */
+  cursorVisible(root: string, paths: readonly string[]): Promise<readonly (string | undefined)[]>;
 };
 
 const GREP_BATCH = 100;
@@ -19,9 +21,9 @@ function projectPath(root: string): string {
 }
 
 /**
- * What makes a read-only chat read-only. Given a tree, the SDK runs its file tools on it, and replaces every tool that
+ * What keeps a read-only chat from changing anything. Given a tree, the SDK runs its file tools on it, and replaces every tool that
  * would reach the computer, such as the shells, with one that refuses. This tree has the project's files and refuses
- * every change. The chat's tool list is not enough: it only asks Cursor's server, and the SDK runs what the server sends.
+ * every change. The SDK's fetch tool stays, so onlyCursorNetwork holds that. The chat's tool list is not enough: it only asks Cursor's server, and the SDK runs what the server sends.
  */
 export function readOnlyTree(
   files: ProjectFiles,
@@ -35,19 +37,24 @@ export function readOnlyTree(
     fs: async () => {
       const { FileNotFoundError, readOnlyFs, tempFs } = await import("@cursor/sdk");
       const [listed, ignored] = await Promise.all([files.list(root), files.cursorIgnored(root)]);
-      // Lower case, because macOS and Windows open a file by any casing of its name.
-      const hidden = new Set(ignored.map((path) => path.toLowerCase()));
-      const shown = listed.files.filter(({ path, status }) => status !== "deleted" && !hidden.has(path.toLowerCase()));
+      const hidden = new Set(ignored);
+      const shown = listed.files.filter(({ path, status }) => status !== "deleted" && !hidden.has(path));
       // A tree of the names alone, so the SDK's own listing and glob rules apply.
       const names = tempFs(Object.fromEntries(shown.map(({ path }) => [base + path, ""])));
 
+      const visible = (paths: readonly string[]) =>
+        files.cursorVisible(
+          root,
+          // A path outside the project becomes one that is refused.
+          paths.map((path) => (path.startsWith(base) ? path.slice(base.length) : "")),
+        );
       const read = async (path: string): Promise<string | Uint8Array> => {
-        const inside = path.startsWith(base) ? path.slice(base.length) : "";
-        if (!inside || hidden.has(inside.toLowerCase())) throw new FileNotFoundError(path);
-        const file = await files.read(root, inside);
+        const [real] = await visible([path]);
+        if (!real) throw new FileNotFoundError(path);
+        const file = await files.read(root, real);
         if (file.content !== undefined) return file.content;
         if (!file.binary) throw new Error(`${path} is too large to read.`);
-        return Buffer.from((await files.readData(root, inside)).dataBase64, "base64");
+        return Buffer.from((await files.readData(root, real)).dataBase64, "base64");
       };
       // Files Git ignores are not listed or searched, but can be read by name.
       const stat: FileSystem["stat"] = async (path) => {
@@ -64,13 +71,16 @@ export function readOnlyTree(
         if (paths.length === 0 && query.path) paths.push(query.path);
         let left = query.maxResults ?? Number.POSITIVE_INFINITY;
         for (let start = 0; start < paths.length && left > 0; start += GREP_BATCH) {
-          const batch = await Promise.all(
-            paths.slice(start, start + GREP_BATCH).map(async (path) => {
-              const content = await read(path).catch(() => "");
-              return [path, typeof content === "string" ? content : ""] as const;
+          const batch = paths.slice(start, start + GREP_BATCH);
+          const real = await visible(batch);
+          const contents = await Promise.all(
+            batch.map(async (path, index) => {
+              const file = real[index];
+              const text = file ? (await files.read(root, file).catch(() => undefined))?.content : undefined;
+              return [path, text ?? ""] as const;
             }),
           );
-          for await (const match of tempFs(Object.fromEntries(batch)).grep(query)) {
+          for await (const match of tempFs(Object.fromEntries(contents)).grep(query)) {
             yield match;
             left -= 1;
             if (left <= 0) return;

@@ -423,7 +423,7 @@ export function createProviderRegistry(
           return new GrokBuildClient({
             ...input,
             dir: account?.env.CURSOR_CONFIG_DIR ?? options.grokBuildDir,
-            files: new FileService(),
+            files: new FileService(options.privateDir ? { privateDir: options.privateDir } : {}),
             apiKey: account ? account.env.CURSOR_API_KEY : env.CURSOR_API_KEY,
             mcpServers: Object.fromEntries(servers.map(({ name, transport: _transport, ...config }) => [name, config])),
           });

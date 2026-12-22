@@ -84,6 +84,38 @@ describe("NewAgentDialog workspace", () => {
   });
 });
 
+describe("NewAgentDialog permissions", () => {
+  it("starts Grok Build in Read only when the default is Edit files, and says why", async () => {
+    const projection: RuntimeProjection = {
+      ...projectionFor(false),
+      providers: [
+        { provider: "cursor-agent", displayName: "Grok Build", status: "found", path: "Bundled SDK", bundled: true },
+      ],
+    };
+    const onSubmit = vi.fn(async (_request: NewAgentRequest) => undefined);
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () => {
+      root.render(
+        <NewAgentDialog
+          projection={projection}
+          initialProject={projection.projects[0]}
+          initialWorktreeId={undefined}
+          onClose={() => undefined}
+          onSubmit={onSubmit}
+        />,
+      );
+    });
+    expect(document.body.textContent).toContain("because Grok Build can't ask before it runs commands");
+    await act(async () => {
+      document.querySelector("form")?.requestSubmit();
+    });
+    expect(onSubmit.mock.calls[0]?.[0]).toMatchObject({ mode: "chat", permissionMode: "read-only" });
+  });
+});
+
 describe("NewAgentDialog branch", () => {
   it("reads the branch of a folder that has no checkout yet and shows it", async () => {
     const dispatch = vi.fn(

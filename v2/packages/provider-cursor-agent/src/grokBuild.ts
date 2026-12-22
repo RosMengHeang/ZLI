@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { clearTimeout, setTimeout } from "node:timers";
 import type { AgentOptions, Run, SDKAgent } from "@cursor/sdk";
 import type { CursorProviderEvent, CursorTranscriptTurn } from "./client.js";
+import { onlyCursorNetwork } from "./cursorNetwork.js";
 import type { CursorPermissionMode } from "./protocol.js";
 import { type ProjectFiles, readOnlyTree } from "./readOnlyTree.js";
 
@@ -206,7 +207,8 @@ export class GrokBuildClient {
     const turn = { id: randomUUID(), cancelled: false };
     this.active = turn;
     this.emit({ type: "turn.started", providerTurnId: turn.id });
-    void this.execute(turn, input.text, input.model?.trim() || undefined);
+    const execute = () => this.execute(turn, input.text, input.model?.trim() || undefined);
+    void (this.permission === "read-only" ? onlyCursorNetwork(execute) : execute());
     return { providerTurnId: turn.id };
   }
 
@@ -216,6 +218,10 @@ export class GrokBuildClient {
     let status = "completed";
     let failure: string | undefined;
     try {
+      // The SDK runs commands without asking, and outside its sandbox when Cursor's server marks them approved.
+      if (this.permission === "supervised") {
+        throw new Error("Grok Build can't ask before it runs commands. Choose Read only or Full access.");
+      }
       const account = !this.agent || !model ? await grokBuildAccount(this.options.dir, this.options.apiKey) : undefined;
       if (account) model ||= this.fallbackModel ??= await defaultModel(account.apiKey);
       if (turn.cancelled) return;
@@ -227,7 +233,6 @@ export class GrokBuildClient {
             apiKey: account.apiKey,
             local: {
               cwd: this.options.cwd,
-              autoReview: this.permission === "supervised",
               sandboxOptions: sandboxOptions(this.permission),
               ...(this.permission !== "full-access"
                 ? {
