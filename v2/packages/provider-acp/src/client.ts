@@ -196,6 +196,11 @@ export class AcpClient {
   /** The reasoning level a turn without one runs at: Medium when the agent offers it, else the session's own. */
   private defaultThoughtLevel: string | undefined;
   private active: ActiveTurn | undefined;
+  private readonly children = new Map<
+    string,
+    { turnId: string; fields: AcpToolFields; agentId?: string; output: string }
+  >();
+  private readonly finishedChildren = new Set<string>();
   /** Usage arrives in pieces and can land just after the prompt settles, so it stays with its turn. */
   private usageTurn: { id: string; costBefore?: number; usage: ProviderUsage } | undefined;
   private sessionCostUsd: number | undefined;
@@ -378,6 +383,7 @@ export class AcpClient {
 
   async close(): Promise<void> {
     if (this.closed) return;
+    this.failChildren("Session closed.");
     this.closed = true;
     this.active = undefined;
     this.permissions.clear();
@@ -659,8 +665,59 @@ export class AcpClient {
     this.finishTurn("error", message);
   }
 
+  private finishChild(callId: string, failed: boolean, summary?: string): void {
+    const child = this.children.get(callId);
+    if (!child) return;
+    this.children.delete(callId);
+    this.finishedChildren.add(callId);
+    const oldest = this.finishedChildren.values().next().value;
+    if (oldest !== undefined && this.finishedChildren.size > 2000) this.finishedChildren.delete(oldest);
+    this.emit({
+      type: "tool.updated",
+      providerTurnId: child.turnId,
+      tool: acpToolUpdate(callId, {
+        ...child.fields,
+        status: failed ? "failed" : "completed",
+        output: summary || child.output,
+      }),
+    });
+  }
+
+  private failChildren(reason: string): void {
+    for (const id of this.children.keys()) this.finishChild(id, true, reason);
+  }
+
   private onNotification(method: string, params: unknown): void {
-    if (this.closed || method !== "session/update") return;
+    if (this.closed) return;
+    if (method === "_github.com/copilot/sessionEvent" || method === "github.com/copilot/sessionEvent") {
+      const event = asRecord(params);
+      if (this.loading || !event || event.sessionId !== this.sessionId) return;
+      const data = asRecord(event.data);
+      const id = data?.toolCallId;
+      if (typeof id !== "string" || this.finishedChildren.has(id)) return;
+      if (event.type === "subagent.started" && typeof event.agentId === "string") {
+        const active = this.active;
+        const launch = active?.tools.get(id);
+        if (active && launch && !this.children.has(id)) {
+          const fields: AcpToolFields = {
+            title: "Agent",
+            status: "running",
+            rawInput: { description: launch.title, ...launch.rawInput },
+          };
+          this.children.set(id, { turnId: active.id, fields, agentId: event.agentId, output: "" });
+          this.emit({ type: "tool.updated", providerTurnId: active.id, tool: acpToolUpdate(id, fields) });
+        }
+      }
+      if (event.type === "subagent.completed" || event.type === "subagent.failed") {
+        this.finishChild(
+          id,
+          event.type === "subagent.failed",
+          typeof data?.summary === "string" ? data.summary : undefined,
+        );
+      }
+      return;
+    }
+    if (method !== "session/update") return;
     const notification = parseSessionNotification(params);
     if (!notification) {
       if (!this.loading)
@@ -675,6 +732,15 @@ export class AcpClient {
     // usage only sets the cost baseline the next turn is measured against.
     if (this.loading && update.kind !== "config" && update.kind !== "usage") return;
     const active = this.active?.prompted ? this.active : undefined;
+    const meta = asRecord(asRecord(asRecord(params)?.update)?._meta);
+    const agentId = asRecord(meta?.["github.com/copilot"])?.agentId;
+    if (update.kind === "text" && typeof agentId === "string") {
+      const child = [...this.children.values()].find((c) => c.agentId === agentId);
+      if (child) {
+        child.output = (child.output + update.text).slice(-20_000);
+        return;
+      }
+    }
     switch (update.kind) {
       case "text": {
         if (!active) return;
@@ -683,6 +749,29 @@ export class AcpClient {
         return;
       }
       case "tool": {
+        const id = update.toolCallId;
+        const started = asRecord(meta?.["cognition.ai/subagent_started"]);
+        const completed = asRecord(meta?.["cognition.ai/subagent_completed"]);
+        if (this.finishedChildren.has(id)) return;
+        if (active && started && !this.children.has(id)) {
+          const fields: AcpToolFields = {
+            title: "Agent",
+            status: "running",
+            rawInput: { description: started.title, prompt: started.task },
+          };
+          this.children.set(id, { turnId: active.id, fields, output: "" });
+          this.emit({ type: "tool.updated", providerTurnId: active.id, tool: acpToolUpdate(id, fields) });
+        }
+        if (this.children.has(id)) {
+          if (completed || update.fields.status === "failed") {
+            this.finishChild(
+              id,
+              completed?.success === false || update.fields.status === "failed",
+              typeof completed?.summary === "string" ? completed.summary : update.fields.output,
+            );
+          }
+          return;
+        }
         if (!active) return;
         const fields = mergeToolFields(active.tools.get(update.toolCallId), update.fields);
         active.tools.set(update.toolCallId, fields);
@@ -814,6 +903,7 @@ export class AcpClient {
 
   private onConnectionClose(error: Error): void {
     if (this.closed) return;
+    this.failChildren(error.message);
     this.closed = true;
     this.permissions.clear();
     if (this.active) this.finishTurn("error", error.message);

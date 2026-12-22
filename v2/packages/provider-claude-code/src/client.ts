@@ -180,6 +180,7 @@ export class ClaudeCodeClient {
   private readonly sessionAllowedTools = new Set<string>();
   private approveTool?: (name: string) => boolean;
   private staleResult = false;
+  private readonly agents = new Map<string, { turnId: string; tool: ClaudeToolUpdate; taskId?: string }>();
   /** Claude reports cost as a running session total, so each turn's cost is the change since the last result. */
   private sessionCostUsd: number | undefined;
   /** Undefined is the model's own default, which is how every session starts. */
@@ -356,6 +357,7 @@ export class ClaudeCodeClient {
 
   async close(): Promise<void> {
     if (this.closed) return;
+    this.failAgents("Claude Code session closed.");
     this.closed = true;
     this.unsubscribeMessage();
     this.unsubscribeClose();
@@ -392,6 +394,7 @@ export class ClaudeCodeClient {
       this.emit({ type: "protocol.error", message: "Malformed Claude Code message." });
       return;
     }
+    this.handleAgentEvent(raw as Record<string, unknown>);
     this.handleToolBlocks(raw);
     this.handleThinking(raw);
     const contextTokens = claudeContextTokens(raw);
@@ -550,6 +553,17 @@ export class ClaudeCodeClient {
       this.emit({ type: "reasoning.completed", providerTurnId: active.id, reasoningId });
     }
     active.thinking.clear();
+    if (status !== "completed") {
+      for (const [id, agent] of this.agents) {
+        if (agent.turnId !== active.id || !active.tools.has(id)) continue;
+        this.agents.delete(id);
+        this.emit({
+          type: "tool.updated",
+          providerTurnId: active.id,
+          tool: { ...agent.tool, status: "failed", output: errorMessage ?? "Stopped" },
+        });
+      }
+    }
     this.active = undefined;
     this.pendingApprovals.clear();
     this.pendingQuestions.clear();
@@ -605,13 +619,48 @@ export class ClaudeCodeClient {
     }
   }
 
+  private failAgents(output: string): void {
+    for (const { turnId, tool } of this.agents.values()) {
+      this.emit({ type: "tool.updated", providerTurnId: turnId, tool: { ...tool, status: "failed", output } });
+    }
+    this.agents.clear();
+  }
+
+  private handleAgentEvent(frame: Record<string, unknown>): void {
+    if (frame.type !== "system" || typeof frame.task_id !== "string") return;
+    const agent =
+      (typeof frame.tool_use_id === "string" ? this.agents.get(frame.tool_use_id) : undefined) ??
+      [...this.agents.values()].find((entry) => entry.taskId === frame.task_id);
+    if (!agent) return;
+    if (frame.subtype === "task_started") {
+      agent.taskId = frame.task_id;
+      return;
+    }
+    const finished = frame.subtype === "task_notification";
+    if (!finished && frame.subtype !== "task_progress") return;
+    const output = finished ? frame.summary : frame.description;
+    if (finished) this.agents.delete(agent.tool.callId);
+    this.emit({
+      type: "tool.updated",
+      providerTurnId: agent.turnId,
+      tool: {
+        ...agent.tool,
+        status: !finished ? "running" : frame.status === "completed" ? "completed" : "failed",
+        ...(typeof output === "string" ? { output } : {}),
+      },
+    });
+  }
+
   private handleToolBlocks(raw: unknown): void {
     const active = this.active;
-    if (!active) return;
     for (const block of claudeToolBlocks(raw)) {
       if (block.kind === "use") {
+        if (!active || this.agents.has(block.id)) continue;
         const tool = { name: block.name, ...(block.input ? { input: block.input } : {}) };
         active.tools.set(block.id, tool);
+        if (block.name === "Agent" || block.name === "Task") {
+          this.agents.set(block.id, { turnId: active.id, tool: { callId: block.id, ...tool, status: "running" } });
+        }
         this.emit({
           type: "tool.updated",
           providerTurnId: active.id,
@@ -619,11 +668,29 @@ export class ClaudeCodeClient {
         });
         continue;
       }
-      const started = active.tools.get(block.toolUseId);
-      active.tools.delete(block.toolUseId);
+      const pending = this.agents.get(block.toolUseId);
+      const started = pending?.tool ?? active?.tools.get(block.toolUseId);
+      const providerTurnId = pending?.turnId ?? active?.id;
+      if (!providerTurnId) continue;
+      if (!started && /^Async agent launched\b/i.test(block.output ?? "")) continue;
+      active?.tools.delete(block.toolUseId);
+      if (started?.name === "Agent" || started?.name === "Task") {
+        const agent = pending;
+        if (!agent) continue;
+        const result = (raw as { tool_use_result?: { status?: unknown; agentId?: unknown } }).tool_use_result;
+        if (
+          !block.isError &&
+          (result?.status === "async_launched" || /^Async agent launched\b/i.test(block.output ?? ""))
+        ) {
+          const id = result?.agentId ?? /agentId:\s*([\w-]+)/i.exec(block.output ?? "")?.[1];
+          if (typeof id === "string") agent.taskId ??= id;
+          continue;
+        }
+        this.agents.delete(block.toolUseId);
+      }
       this.emit({
         type: "tool.updated",
-        providerTurnId: active.id,
+        providerTurnId,
         tool: {
           callId: block.toolUseId,
           name: started?.name ?? "Tool",
@@ -724,6 +791,7 @@ export class ClaudeCodeClient {
     }
     if (this.closed) return;
     const reason = error?.message ?? "Claude Code process closed.";
+    this.failAgents(reason);
     if (this.active) this.finishTurn("error", reason);
     this.closed = true;
     this.unsubscribeMessage();

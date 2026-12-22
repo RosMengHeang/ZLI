@@ -2,16 +2,20 @@ import { describe, expect, it } from "vitest";
 
 import { ids, sampleProjection } from "./fixtures.js";
 import {
+  activityGroups,
   agentTitle,
   checkoutWorktree,
   currentActivity,
   importCheckoutCommand,
   installedProviders,
+  moveProjectOrder,
   newShellCommand,
   newWorktreeCommand,
+  orderProjectSections,
   pendingRequests,
   projectSections,
   readyWorktrees,
+  runningShells,
   safeBranchName,
   shellForPath,
   startAgentCommand,
@@ -32,6 +36,76 @@ describe("projectSections", () => {
     expect(feature?.agents.map((agent) => agent.helpers)).toEqual([0, 0]);
     expect(feature?.shells.map((shell) => shell.terminalId)).toEqual([ids.shell]);
     expect(section?.worktrees[1]?.agents).toEqual([]);
+  });
+
+  it("groups chats into Waiting for you, Working, and Done at the bottom", () => {
+    const groups = activityGroups(sampleProjection());
+    expect(groups.map((group) => [group.bucket, group.title, group.items.map((item) => item.agent.name)])).toEqual([
+      ["waiting", "Waiting for you", ["Claude Code"]],
+      ["working", "Working", ["Codex"]],
+      ["done", "Done", ["Codex"]],
+    ]);
+    expect(groups[0]?.items[0]?.preview).toContain("rm -rf build");
+    expect(groups[1]?.items[0]?.preview).toBe("npm test");
+    expect(runningShells(sampleProjection()).map((entry) => entry.shell.terminalId)).toEqual([ids.shell]);
+  });
+
+  it("hides chats marked done or with merged/closed PRs unless they are busy", () => {
+    const projection = sampleProjection();
+    const baseThread = projection.threads[0];
+    if (!baseThread) throw new Error("fixture has a thread");
+    const idleId = "8b000000-0000-4000-8000-000000000001" as typeof baseThread.threadId;
+    const mainWt = projection.worktrees[0];
+    if (!mainWt) throw new Error("fixture has a worktree");
+    projection.threads.push({
+      threadId: idleId,
+      worktreeId: mainWt.worktreeId,
+      provider: "codex",
+      status: "idle",
+      capabilities: {},
+    });
+
+    const filteredByDone = projectSections(projection, { doneThreadIds: [idleId, ids.working, ids.waiting] });
+    const mainDone = filteredByDone[0]?.worktrees.find((w) => w.worktree.worktreeId === ids.main);
+    const featDone = filteredByDone[0]?.worktrees.find((w) => w.worktree.worktreeId === ids.feature);
+    expect(mainDone?.agents).toEqual([]);
+    // Working and waiting chats stay visible even if their id is in doneThreadIds.
+    expect(featDone?.agents.map((a) => a.thread.threadId)).toEqual([ids.waiting, ids.working]);
+
+    const filteredByPr = projectSections(projection, {
+      pullRequestStates: { [ids.main]: "MERGED", [ids.feature]: "CLOSED" },
+    });
+    const mainPr = filteredByPr[0]?.worktrees.find((w) => w.worktree.worktreeId === ids.main);
+    const featPr = filteredByPr[0]?.worktrees.find((w) => w.worktree.worktreeId === ids.feature);
+    expect(mainPr?.agents).toEqual([]);
+    expect(featPr?.agents.map((a) => a.thread.threadId)).toEqual([ids.waiting, ids.working]);
+  });
+
+  it("orders folders with pinned first, custom order next, and moves folders top to bottom", () => {
+    const baseProject = sampleProjection().projects[0];
+    if (!baseProject) throw new Error("fixture has a project");
+    const makeSection = (projectId: string, name: string) => ({
+      project: { ...baseProject, projectId: projectId as typeof baseProject.projectId, name, path: `/dev/${name}` },
+      worktrees: [],
+      stoppedAgents: 0,
+    });
+    const sections = [makeSection("a", "Alpha"), makeSection("b", "Beta"), makeSection("c", "Gamma")];
+
+    expect(orderProjectSections(sections, ["c"], []).map((s) => s.project.projectId)).toEqual(["c", "a", "b"]);
+    expect(orderProjectSections(sections, [], ["b", "c", "a"]).map((s) => s.project.projectId)).toEqual([
+      "b",
+      "c",
+      "a",
+    ]);
+
+    const movedTop = moveProjectOrder(sections, "c", "top", [], []);
+    expect(movedTop).toEqual(["c", "a", "b"]);
+    const movedDown = moveProjectOrder(sections, "c", "down", [], movedTop);
+    expect(movedDown).toEqual(["a", "c", "b"]);
+    const movedBottom = moveProjectOrder(sections, "a", "bottom", [], movedDown);
+    expect(movedBottom).toEqual(["c", "b", "a"]);
+    const movedUp = moveProjectOrder(sections, "a", "up", [], movedBottom);
+    expect(movedUp).toEqual(["c", "a", "b"]);
   });
 });
 

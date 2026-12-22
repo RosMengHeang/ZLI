@@ -1,10 +1,12 @@
 import type { ThreadMessageProjection } from "@zli-v2/contracts";
 import { memo, type ReactElement, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import { FlatList, ScrollView, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, FlatList, ScrollView, StyleSheet, Text, View } from "react-native";
 
+import { type AttachedContext, attachedText, splitAttachedContext } from "../lib/attachedContext.js";
+import { fileName, splitAttachedFiles } from "../lib/attachedFiles.js";
 import { listTime } from "../lib/buddies.js";
 import { lastTurns, type TranscriptItem, turnEnds, turnStarts } from "../lib/transcript.js";
-import { radius, space, type, useChatText, usePalette } from "../theme.js";
+import { mono, radius, space, type, useChatText, usePalette } from "../theme.js";
 import { ChatFiles } from "../ui/ChatFiles.js";
 import { IconButton, ShimmerText, Tappable } from "../ui/components.js";
 import { useCopy } from "../ui/copy.js";
@@ -15,6 +17,9 @@ import { elapsedLabel, WorkBlock } from "./WorkBlock.js";
 
 /** Turns a chat shows before the older ones fold under "Show earlier messages". */
 const TURNS_SHOWN = 3;
+/** Past this, a user message clamps with "Show all" so a pasted log does not flood the chat. */
+const LONG_MESSAGE_LINES = 14;
+const LONG_MESSAGE_CHARS = 1_400;
 
 /** A conversation, newest at the bottom: messages, folded work, sub-agents, and whatever `tail` puts after them. */
 export function ChatLog({
@@ -28,6 +33,8 @@ export function ChatLog({
   empty,
   nameOf,
   useReply,
+  topInset = 0,
+  bottomInset = 0,
 }: {
   threadId: string;
   worktreeId: string;
@@ -42,6 +49,10 @@ export function ChatLog({
   nameOf: (threadId: string) => string | undefined;
   /** Another thing to do with a reply, beside Copy. */
   useReply?: { label: string; onPress: (text: string) => void } | undefined;
+  /** Extra top padding so messages start clear of a floating header. */
+  topInset?: number;
+  /** Extra bottom padding so the latest message rests clear of a floating composer. */
+  bottomInset?: number;
 }) {
   const palette = usePalette();
   const [everything, setEverything] = useState(false);
@@ -70,7 +81,14 @@ export function ChatLog({
 
   if (items.length === 0) {
     return (
-      <ScrollView style={local.screen} contentContainerStyle={local.transcript} keyboardShouldPersistTaps="handled">
+      <ScrollView
+        style={local.screen}
+        contentContainerStyle={[
+          local.transcript,
+          { paddingTop: space.md + topInset, paddingBottom: space.xl + bottomInset },
+        ]}
+        keyboardShouldPersistTaps="handled"
+      >
         {empty}
         {foot}
       </ScrollView>
@@ -107,13 +125,14 @@ export function ChatLog({
           />
         );
       case "agents":
-        return <SubAgentsCard agents={item.agents} />;
+        return <SubAgentsCard agents={item.agents} worktreeId={worktreeId} />;
       case "compacted":
         return <Compacted summary={item.summary} />;
       case "message":
         return (
           <Message
             message={item.message}
+            worktreeId={worktreeId}
             from={item.message.sourceThreadId ? nameOf(item.message.sourceThreadId) : undefined}
             time={starts.get(item.key) ?? item.message.createdAt}
             finished={ends.has(item.key) && item.key !== writingKey}
@@ -134,7 +153,10 @@ export function ChatLog({
         data={newestFirst}
         keyExtractor={(item) => item.key}
         renderItem={({ item }) => row(item)}
-        contentContainerStyle={local.transcript}
+        contentContainerStyle={[
+          local.transcript,
+          { paddingTop: space.md + bottomInset, paddingBottom: space.xl + topInset },
+        ]}
         keyboardShouldPersistTaps="handled"
         initialNumToRender={8}
         maxToRenderPerBatch={6}
@@ -145,11 +167,17 @@ export function ChatLog({
         scrollEventThrottle={100}
       />
       {scrolledUp ? (
-        <View style={local.jump} pointerEvents="box-none">
+        <View
+          style={[
+            local.jump,
+            { bottom: space.md + bottomInset, borderColor: palette.border, backgroundColor: palette.surface },
+          ]}
+          pointerEvents="box-none"
+        >
           <IconButton
             icon="chevronDown"
             label="Jump to the latest message"
-            variant="raised"
+            variant="plain"
             onPress={() => list.current?.scrollToOffset({ offset: 0, animated: true })}
           />
         </View>
@@ -169,6 +197,7 @@ function WorkingStatus({ label }: { label: string }) {
   }, []);
   return (
     <View style={local.working} accessibilityLiveRegion="polite">
+      <ActivityIndicator size="small" color={palette.accent} style={local.workingSpinner} />
       <ShimmerText text={label} style={local.workingLabel} />
       <Text style={[local.workingTime, { color: palette.dim }]} accessibilityElementsHidden>
         {`· ${elapsedLabel(now - startedAt)}`}
@@ -204,8 +233,142 @@ const Compacted = memo(function Compacted({ summary }: { summary: string | undef
   );
 });
 
+function ContextTag({ section }: { section: AttachedContext }) {
+  const palette = usePalette();
+  const [open, setOpen] = useState(false);
+  const label = section.label || section.kind;
+  const preview = attachedText(section).trim();
+  return (
+    <View style={local.contextWrap}>
+      <Tappable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        accessibilityLabel={`${label} context`}
+        onPress={() => setOpen((value) => !value)}
+        focusRadius={radius.sm}
+        style={({ pressed }) => [
+          local.contextChip,
+          {
+            backgroundColor: pressed ? palette.overlay : palette.surface,
+            borderColor: palette.border,
+          },
+        ]}
+      >
+        <Icon name={section.kind === "quote" ? "message" : "file"} size={12} color={palette.muted} />
+        <Text style={[local.contextLabel, { color: palette.text }]} numberOfLines={1}>
+          {label}
+        </Text>
+        <Icon name={open ? "chevronUp" : "chevronDown"} size={12} color={palette.dim} />
+      </Tappable>
+      {open && preview ? (
+        <ScrollView
+          nestedScrollEnabled
+          style={[local.contextPreview, { backgroundColor: palette.surface, borderColor: palette.border }]}
+        >
+          <Text selectable style={[local.contextPreviewText, { color: palette.muted }]}>
+            {preview}
+          </Text>
+        </ScrollView>
+      ) : null}
+    </View>
+  );
+}
+
+const UserBubble = memo(function UserBubble({
+  message,
+  worktreeId,
+  time,
+}: {
+  message: ThreadMessageProjection;
+  worktreeId: string;
+  time: string | undefined;
+}) {
+  const palette = usePalette();
+  const chatText = useChatText();
+  const [expanded, setExpanded] = useState(false);
+  const stamp = listTime(time);
+  const typed = useMemo(() => splitAttachedFiles(message.text), [message.text]);
+  const attached = useMemo(() => splitAttachedContext(typed.text), [typed.text]);
+  const said = attached.body.trim();
+  const long = said.length > LONG_MESSAGE_CHARS || said.split("\n").length > LONG_MESSAGE_LINES;
+  const extraFiles = useMemo(() => [...new Set([...typed.paths, ...attached.files])], [typed.paths, attached.files]);
+  const files =
+    message.attachments && message.attachments.length > 0 ? (
+      <ChatFiles threadId={message.threadId} files={message.attachments} />
+    ) : null;
+
+  return (
+    <View style={local.asked}>
+      {stamp ? (
+        <Text style={[local.stamp, { color: palette.dim }]} accessibilityElementsHidden>
+          {stamp}
+        </Text>
+      ) : null}
+      <View style={[local.bubble, { backgroundColor: palette.well, borderColor: palette.border }]}>
+        {message.steered ? (
+          <View style={local.steered}>
+            <Icon name="steer" size={12} color={palette.muted} />
+            <Text style={[local.steeredText, { color: palette.muted }]}>Sent while it worked</Text>
+          </View>
+        ) : null}
+        {files}
+        {extraFiles.length > 0 || attached.skills.length > 0 ? (
+          <View style={local.tagRow}>
+            {extraFiles.map((path) => (
+              <View
+                key={path}
+                style={[local.smallChip, { backgroundColor: palette.surface, borderColor: palette.border }]}
+              >
+                <Icon name="file" size={12} color={palette.muted} />
+                <Text style={[local.smallChipText, { color: palette.text }]} numberOfLines={1}>
+                  {fileName(path)}
+                </Text>
+              </View>
+            ))}
+            {attached.skills.map((skill) => (
+              <View
+                key={skill}
+                style={[local.smallChip, { backgroundColor: palette.surface, borderColor: palette.border }]}
+              >
+                <Text style={[local.smallChipText, { color: palette.muted }]} numberOfLines={1}>
+                  {`$${skill}`}
+                </Text>
+              </View>
+            ))}
+          </View>
+        ) : null}
+        {said ? (
+          <View style={long && !expanded ? local.clamped : null}>
+            <Markdown text={said} size={chatText} threadId={message.threadId} worktreeId={worktreeId} compactImages />
+          </View>
+        ) : null}
+        {long ? (
+          <Tappable
+            accessibilityRole="button"
+            accessibilityLabel={expanded ? "Show less" : "Show all"}
+            onPress={() => setExpanded((value) => !value)}
+            focusRadius={radius.sm}
+            style={local.moreBtn}
+          >
+            <Text style={[local.moreText, { color: palette.link }]}>{expanded ? "Show less" : "Show all"}</Text>
+          </Tappable>
+        ) : null}
+        {attached.attachments.length > 0 ? (
+          <View style={local.contextList}>
+            {attached.attachments.map((section, index) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: attached sections never reorder.
+              <ContextTag key={`${section.kind}-${index}`} section={section} />
+            ))}
+          </View>
+        ) : null}
+      </View>
+    </View>
+  );
+});
+
 const Message = memo(function Message({
   message,
+  worktreeId,
   from,
   time,
   finished,
@@ -215,6 +378,7 @@ const Message = memo(function Message({
   onUse,
 }: {
   message: ThreadMessageProjection;
+  worktreeId: string;
   from: string | undefined;
   time: string | undefined;
   /** The last reply of a turn that has ended, which is the one worth copying. */
@@ -234,35 +398,12 @@ const Message = memo(function Message({
   const text = message.text.trim() ? message.text : undefined;
 
   if (message.role === "user") {
-    const stamp = listTime(time);
-    return (
-      <View style={local.asked}>
-        {stamp ? (
-          <Text style={[local.stamp, { color: palette.muted }]} accessibilityElementsHidden>
-            {stamp}
-          </Text>
-        ) : null}
-        <View style={[local.bubble, { backgroundColor: palette.surface, borderColor: palette.border }]}>
-          {message.steered ? (
-            <View style={local.steered}>
-              <Icon name="steer" size={12} color={palette.muted} />
-              <Text style={[local.steeredText, { color: palette.muted }]}>Sent while it worked</Text>
-            </View>
-          ) : null}
-          {text ? (
-            <Text selectable style={[chatText, { color: palette.text }]}>
-              {text}
-            </Text>
-          ) : null}
-          {files}
-        </View>
-      </View>
-    );
+    return <UserBubble message={message} worktreeId={worktreeId} time={time} />;
   }
 
   if (message.role === "system") {
     return (
-      <View style={local.system}>
+      <View style={[local.system, { backgroundColor: palette.well, borderColor: palette.border }]}>
         <Icon name="alert" size={14} color={palette.muted} />
         <Text selectable style={[local.meta, local.systemText, { color: palette.muted }]}>
           {text ?? "Attached files."}
@@ -271,12 +412,16 @@ const Message = memo(function Message({
     );
   }
 
+  const fromAgent = message.role === "agent";
+
   return (
-    <View style={local.reply}>
-      {message.role === "agent" ? (
+    <View style={[local.reply, fromAgent ? [local.agentQuote, { borderLeftColor: palette.borderStrong }] : null]}>
+      {fromAgent ? (
         <Text style={[local.meta, local.from, { color: palette.muted }]}>{`From ${from ?? "another agent"}`}</Text>
       ) : null}
-      {text ? <Markdown text={text} size={chatText} /> : null}
+      {text ? (
+        <Markdown text={text} size={chatText} threadId={message.threadId} worktreeId={worktreeId} showImages />
+      ) : null}
       {files}
       {visual?.kind === "image" && visual.caption ? (
         <Text style={[local.meta, { color: palette.muted }]}>{visual.caption}</Text>
@@ -345,11 +490,18 @@ function ReplyAction({
 
 const local = StyleSheet.create({
   screen: { flex: 1 },
-  transcript: { paddingHorizontal: space.lg, paddingVertical: space.md, gap: space.lg, flexGrow: 1 },
+  transcript: { paddingHorizontal: space.lg + 2, paddingVertical: space.md, gap: 18, flexGrow: 1 },
   tail: { gap: space.md },
-  working: { flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 24 },
-  workingLabel: { ...type.footnote },
-  workingTime: { ...type.footnote, fontVariant: ["tabular-nums"] },
+  working: {
+    flexDirection: "row",
+    alignItems: "center",
+    alignSelf: "flex-start",
+    gap: space.sm,
+    minHeight: 32,
+  },
+  workingSpinner: { transform: [{ scale: 0.78 }] },
+  workingLabel: { ...type.footnote, fontWeight: "500" },
+  workingTime: { ...type.meta, fontVariant: ["tabular-nums"] },
   earlier: {
     flexDirection: "row",
     alignItems: "center",
@@ -361,7 +513,18 @@ const local = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
   },
   earlierText: { ...type.footnote, fontWeight: "500" },
-  jump: { position: "absolute", right: space.lg, bottom: space.md },
+  jump: {
+    position: "absolute",
+    right: space.lg,
+    bottom: space.md,
+    borderRadius: radius.round,
+    borderWidth: StyleSheet.hairlineWidth,
+    shadowColor: "#000",
+    shadowOpacity: 0.16,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 6,
+  },
   compacted: { gap: space.sm },
   divider: { flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 44 },
   line: { flex: 1, height: StyleSheet.hairlineWidth },
@@ -369,15 +532,55 @@ const local = StyleSheet.create({
   stamp: { ...type.caption, textAlign: "center", fontVariant: ["tabular-nums"] },
   bubble: {
     alignSelf: "flex-end",
-    maxWidth: "86%",
+    maxWidth: "85%",
     gap: space.sm,
-    paddingHorizontal: space.lg,
-    paddingVertical: space.md - 2,
-    borderRadius: 20,
-    borderBottomRightRadius: 6,
+    paddingHorizontal: space.md + 2,
+    paddingVertical: space.sm + 2,
+    borderRadius: 18,
     borderWidth: StyleSheet.hairlineWidth,
   },
+  tagRow: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
+  smallChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    maxWidth: "100%",
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: radius.sm,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  smallChipText: { ...type.caption, fontFamily: mono, flexShrink: 1 },
+  moreBtn: { alignSelf: "flex-start", paddingVertical: 2 },
+  moreText: { ...type.caption, fontWeight: "600" },
+  contextList: { gap: 6 },
+  contextWrap: { gap: 6 },
+  contextChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    alignSelf: "flex-start",
+    gap: 6,
+    maxWidth: "100%",
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: radius.sm,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  contextLabel: { ...type.caption, fontWeight: "500", flexShrink: 1 },
+  clamped: { maxHeight: 280, overflow: "hidden" },
+  contextPreview: {
+    maxHeight: 240,
+    paddingHorizontal: space.sm + 2,
+    paddingVertical: space.sm,
+    borderRadius: radius.sm,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  contextPreviewText: { ...type.caption, fontFamily: mono },
   reply: { alignSelf: "stretch", gap: space.sm },
+  agentQuote: {
+    borderLeftWidth: 2.5,
+    paddingLeft: space.md,
+  },
   actions: { flexDirection: "row", gap: space.md },
   action: {
     flexDirection: "row",
@@ -390,7 +593,15 @@ const local = StyleSheet.create({
   },
   actionText: { ...type.caption, fontWeight: "500" },
   from: { fontWeight: "600" },
-  system: { flexDirection: "row", alignItems: "flex-start", gap: space.sm, paddingHorizontal: space.xs },
+  system: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: space.sm,
+    paddingHorizontal: space.md,
+    paddingVertical: space.sm + 2,
+    borderRadius: radius.md,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
   systemText: { flex: 1 },
   meta: { ...type.meta },
   steered: { flexDirection: "row", alignItems: "center", gap: space.xs },

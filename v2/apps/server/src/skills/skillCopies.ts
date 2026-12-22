@@ -1,7 +1,12 @@
 import { rm } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
 
-import { AGENT_SKILL_DIRS, type ListedProviderKind, ProviderKind, type SkillSyncOutcome } from "@zli-v2/contracts";
+import {
+  AGENT_SKILL_DIRS,
+  BuiltInProviderKind,
+  type ListedProviderKind,
+  type SkillSyncOutcome,
+} from "@zli-v2/contracts";
 
 import { GitProcess } from "../git/GitProcess.js";
 import { isConfined } from "../worktrees/confinedPath.js";
@@ -47,7 +52,7 @@ export function userSkillsPath(dir: string, home: string, env: NodeJS.ProcessEnv
  */
 export function worktreeSkillDirs(): Array<{ dir: string; agents: ListedProviderKind[] }> {
   const targets = new Map<string, ListedProviderKind[]>();
-  for (const provider of ProviderKind.options) {
+  for (const provider of BuiltInProviderKind.options) {
     const dirs = AGENT_SKILL_DIRS[provider].project;
     const dir = dirs.includes(SHARED_SKILLS_DIR) ? SHARED_SKILLS_DIR : dirs[0];
     if (!dir) continue;

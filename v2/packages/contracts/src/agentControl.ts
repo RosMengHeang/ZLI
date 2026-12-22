@@ -135,7 +135,7 @@ export const AgentControlSendInput = AgentControlTarget.extend({
 export type AgentControlSendInput = z.infer<typeof AgentControlSendInput>;
 
 export const AgentControlStartInput = AgentControlTarget.extend({
-  provider: ListedProviderKind,
+  provider: ListedProviderKind.optional(),
   prompt: z.string().trim().min(1, "Write the task for the new agent.").max(8_000),
   /** chat runs the agent in a ZLI chat; terminal runs its CLI in a terminal tile. */
   mode: z.enum(["chat", "terminal"]).optional(),

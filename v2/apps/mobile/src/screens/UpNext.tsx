@@ -3,6 +3,8 @@ import { useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 
 import { useLink } from "../LinkContext.js";
+import { splitAttachedContext } from "../lib/attachedContext.js";
+import { splitAttachedFiles } from "../lib/attachedFiles.js";
 import { sendCommand } from "../lib/launch.js";
 import { radius, space, TAP, type, usePalette } from "../theme.js";
 import { IconButton } from "../ui/components.js";
@@ -40,7 +42,7 @@ export function UpNext({
       {queued.map((entry) => (
         <View key={entry.queueId} style={[local.row, { borderTopColor: palette.separator }]}>
           <Text style={[local.text, { color: palette.text }]} numberOfLines={2}>
-            {entry.text}
+            {splitAttachedContext(splitAttachedFiles(entry.text).text).body.trim() || entry.text}
           </Text>
           <IconButton
             icon="steer"

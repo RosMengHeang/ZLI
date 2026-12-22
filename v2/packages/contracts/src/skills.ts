@@ -1,7 +1,7 @@
 import * as z from "zod";
 
 import { ProjectId } from "./ids.js";
-import { type ListedProviderKind, ProviderKind } from "./provider.js";
+import { BuiltInProviderKind, type ListedProviderKind, ProviderKind } from "./provider.js";
 
 /** Where a project's shared skills live, relative to the repository root. Committed so the team gets them. */
 export const PROJECT_SKILLS_DIR = ".agents/skills";
@@ -28,7 +28,7 @@ export const MAX_SKILL_INSTRUCTIONS = 200_000;
  * - Antigravity: https://antigravity.google/docs/cli/gcli-migration/ (updated skills paths)
  * - Mistral Vibe: vibe/core/paths/_local_config_files.py in the mistral-vibe package (`.vibe` moves with VIBE_HOME)
  */
-export const AGENT_SKILL_DIRS: Record<ListedProviderKind, { user: readonly string[]; project: readonly string[] }> = {
+export const AGENT_SKILL_DIRS: Record<BuiltInProviderKind, { user: readonly string[]; project: readonly string[] }> = {
   "claude-code": { user: [".claude/skills"], project: [".claude/skills"] },
   codex: { user: [".agents/skills"], project: [".agents/skills"] },
   "cursor-agent": {
@@ -72,7 +72,7 @@ export const AGENT_SKILL_DIRS: Record<ListedProviderKind, { user: readonly strin
 
 /** Agents that read a folder, in the order of the table. */
 export function agentsReading(scope: "user" | "project", dir: string): ListedProviderKind[] {
-  return ProviderKind.options.filter((provider) => AGENT_SKILL_DIRS[provider][scope].includes(dir));
+  return BuiltInProviderKind.options.filter((provider) => AGENT_SKILL_DIRS[provider][scope].includes(dir));
 }
 
 /** Why a name breaks the Agent Skills rule (https://agentskills.io/specification), or undefined. */

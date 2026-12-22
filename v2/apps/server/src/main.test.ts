@@ -5,6 +5,21 @@ import { takeLaunchOptions } from "./main.js";
 import { SecretBox } from "./secrets/SecretBox.js";
 
 describe("takeLaunchOptions", () => {
+  it("keeps the caller signing key in the runtime and scopes each proof to one worktree and thread", () => {
+    const env: NodeJS.ProcessEnv = {
+      ZLI_CALLER_KEY: "test-key",
+      ZLI_BROWSER_TOOL_COMMAND: "/zli",
+      ZLI_BROWSER_TOOL_SCRIPT: "/browser.js",
+      ZLI_BROWSER_CONTROL_FILE: "/control",
+      ZLI_BROWSER_SHIM_DIR: "/bin",
+    };
+    const { browserTool } = takeLaunchOptions(env);
+    expect(env).not.toHaveProperty("ZLI_CALLER_KEY");
+    const sign = browserTool?.callerProof;
+    expect(sign?.("w", "a")).toHaveLength(43);
+    expect(sign?.("w", "a")).not.toBe(sign?.("w", "b"));
+    expect(sign?.("w", "a")).not.toBe(sign?.("x", "a"));
+  });
   it("passes the runtime token to the server and deletes it from the environment children inherit", () => {
     const env: NodeJS.ProcessEnv = {
       ZLI_DATABASE_PATH: "/tmp/zli/runtime.sqlite",

@@ -1,4 +1,5 @@
 import {
+  BuiltInProviderKind,
   ListedProviderKind,
   type PermissionMode,
   PLAN_LIMIT_PROVIDERS,
@@ -379,10 +380,16 @@ export function parseAppSettings(raw: string | null): AppSettings {
   };
 }
 
-/** Only agents ZLI knows, each once, in the order the list shows them. */
+/** Only agents ZLI knows, built-ins first in their canonical order, then dynamic ACP IDs, each once. */
 function parseAgentsOff(value: unknown): ListedProviderKind[] {
   if (!Array.isArray(value)) return [];
-  return ListedProviderKind.options.filter((provider) => value.includes(provider));
+  const valid = new Set(
+    value.filter((entry): entry is ListedProviderKind => ListedProviderKind.safeParse(entry).success),
+  );
+  const builtInSet = new Set<string>(BuiltInProviderKind.options);
+  const builtIn = BuiltInProviderKind.options.filter((provider) => valid.has(provider));
+  const dynamic = [...valid].filter((provider) => !builtInSet.has(provider));
+  return [...builtIn, ...dynamic].slice(0, 100);
 }
 
 /** Login keys look like "codex:usual" or "codex:<account id>", and only a known agent's count. */

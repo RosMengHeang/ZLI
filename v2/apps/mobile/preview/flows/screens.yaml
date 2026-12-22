@@ -10,13 +10,13 @@ appId: dev.zli.remote
       notifications: allow
 # iOS asks for notifications once the desktop is paired, which can cover the home screen.
 - extendedWaitUntil:
-    visible: "Needs you|Allow"
+    visible: "Clean the build output.*|Allow"
     timeout: 90000
 - tapOn:
     text: "Allow"
     optional: true
 - extendedWaitUntil:
-    visible: "Needs you"
+    visible: "Clean the build output.*"
     timeout: 30000
 - waitForAnimationToEnd:
     timeout: 3000
@@ -26,7 +26,7 @@ appId: dev.zli.remote
     maxRetries: 2
     commands:
       - tapOn:
-          text: "Clean the build output.*rm -rf build.*"
+          text: "Clean the build output.*"
           optional: true
       - extendedWaitUntil:
           visible: "Approve"
@@ -38,7 +38,7 @@ appId: dev.zli.remote
 - launchApp:
     stopApp: true
 - extendedWaitUntil:
-    visible: "Needs you"
+    visible: "Clean the build output.*"
     timeout: 30000
 - retry:
     maxRetries: 2
@@ -57,7 +57,7 @@ appId: dev.zli.remote
 - launchApp:
     stopApp: true
 - extendedWaitUntil:
-    visible: "Needs you"
+    visible: "Clean the build output.*"
     timeout: 30000
 # Changes and Terminal are in the chat's "..." menu.
 - retry:
@@ -106,7 +106,7 @@ appId: dev.zli.remote
 - launchApp:
     stopApp: true
 - extendedWaitUntil:
-    visible: "Needs you"
+    visible: "Clean the build output.*"
     timeout: 30000
 - retry:
     maxRetries: 2
@@ -124,7 +124,7 @@ appId: dev.zli.remote
 - launchApp:
     stopApp: true
 - extendedWaitUntil:
-    visible: "Needs you"
+    visible: "Clean the build output.*"
     timeout: 30000
 # iOS reads the output as one element by its label, so its text is not visible to Maestro there.
 - retry:
@@ -143,7 +143,7 @@ appId: dev.zli.remote
 - launchApp:
     stopApp: true
 - extendedWaitUntil:
-    visible: "Needs you"
+    visible: "Clean the build output.*"
     timeout: 30000
 # iOS reads a tappable row as one element named by its whole label, so these match its start.
 - retry:

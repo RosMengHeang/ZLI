@@ -1,6 +1,7 @@
 import { liveStepLabel, runningStep } from "@zli-v2/client-runtime";
 import type { RuntimeProjection, ThreadActivityProjection, ThreadProjection } from "@zli-v2/contracts";
 
+import { previewText } from "./markdown.js";
 import type { TranscriptItem } from "./transcript.js";
 import { agentTitle, providerName, type Tone } from "./views.js";
 
@@ -43,7 +44,8 @@ function firstLine(text: string | undefined): string | undefined {
 
 /** A line of Markdown as it reads in a one-line row. */
 function plain(line: string | undefined): string | undefined {
-  return line?.replaceAll(/\*\*|__|`|^#+\s*/gu, "");
+  if (!line) return undefined;
+  return previewText(line) || undefined;
 }
 
 /** The thread and the ones it carries on from, when the chat moved between agents. */

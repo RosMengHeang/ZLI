@@ -1,7 +1,9 @@
 import { modelMaker } from "@zli-v2/client-runtime";
 import { type ReactNode, useId } from "react";
-import Svg, { Circle, Defs, LinearGradient, Path, Stop } from "react-native-svg";
+import { StyleSheet, Text, View } from "react-native";
+import Svg, { Defs, G, LinearGradient, Path, Stop } from "react-native-svg";
 
+import { type, usePalette } from "../theme.js";
 import { Icon } from "./Icon.js";
 
 type Logo = { viewBox: string; body(id: string): ReactNode };
@@ -186,10 +188,11 @@ const logos: Record<string, Logo> = {
   ),
 };
 
-/** An agent CLI's mark. Unknown providers get a plain ring, as on the desktop. */
+/** An agent CLI's mark. Unknown or dynamic ACP providers get a monochrome plug glyph, as on the desktop. */
 export function ProviderMark({ provider, size = 18, color }: { provider: string; size?: number; color?: string }) {
   const id = `zli-mark-${useId().replace(/[^a-zA-Z0-9]/gu, "")}`;
-  const logo = logos[provider];
+  const logo = typeof provider === "string" && Object.hasOwn(logos, provider) ? logos[provider] : undefined;
+  const strokeColor = color ?? "currentColor";
   return (
     <Svg
       width={size}
@@ -198,10 +201,84 @@ export function ProviderMark({ provider, size = 18, color }: { provider: string;
       {...(color ? { color } : {})}
       pointerEvents="none"
     >
-      {logo ? logo.body(id) : <Circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" strokeWidth={1.7} />}
+      {logo ? (
+        logo.body(id)
+      ) : (
+        <G fill="none" stroke={strokeColor} strokeWidth={1.7} strokeLinecap="round" strokeLinejoin="round">
+          <Path d="M9 3v4M15 3v4" />
+          <Path d="M6.5 7h11v4a5.5 5.5 0 0 1-11 0V7z" />
+          <Path d="M12 16.5V21" />
+        </G>
+      )}
     </Svg>
   );
 }
+
+/** Most logos a row shows; the rest become "+n", matching the desktop sidebar's AgentStack. */
+const MAX_STACK_SHOWN = 3;
+
+/** A chat's providers as overlapping circular marks (newest/primary in front) plus "+n" when more than 3. */
+export function AgentStack({
+  providers,
+  size = 18,
+  color,
+  ringColor,
+}: {
+  providers: readonly string[];
+  size?: number;
+  color?: string;
+  ringColor?: string;
+}) {
+  const palette = usePalette();
+  const unique = [...new Set(providers.filter(Boolean))];
+  if (unique.length <= 1) {
+    return <ProviderMark provider={unique[0] ?? "unknown"} size={size} {...(color ? { color } : {})} />;
+  }
+  const shown = unique.slice(0, MAX_STACK_SHOWN);
+  const more = unique.length - shown.length;
+  const badgeSize = size + 4;
+  const overlap = Math.round(badgeSize * 0.42);
+  const ring = ringColor ?? palette.surface;
+  return (
+    <View style={stackStyles.row} pointerEvents="none">
+      {shown.map((provider, index) => (
+        <View
+          key={provider}
+          style={[
+            stackStyles.item,
+            {
+              width: badgeSize,
+              height: badgeSize,
+              borderRadius: badgeSize / 2,
+              backgroundColor: ring,
+              borderColor: ring,
+              marginLeft: index === 0 ? 0 : -overlap,
+              zIndex: MAX_STACK_SHOWN - index,
+            },
+          ]}
+        >
+          <ProviderMark provider={provider} size={size} {...(color ? { color } : {})} />
+        </View>
+      ))}
+      {more > 0 ? <Text style={[stackStyles.more, { color: palette.dim }]}>{`+${more}`}</Text> : null}
+    </View>
+  );
+}
+
+const stackStyles = StyleSheet.create({
+  row: { flexDirection: "row", alignItems: "center" },
+  item: {
+    alignItems: "center",
+    justifyContent: "center",
+    borderWidth: 1.5,
+  },
+  more: {
+    marginLeft: 3,
+    ...type.caption,
+    fontWeight: "600",
+    fontVariant: ["tabular-nums"],
+  },
+});
 
 /** The maker's logo for a model, or a neutral chip glyph for the default or an unknown model. */
 export function ModelMark({

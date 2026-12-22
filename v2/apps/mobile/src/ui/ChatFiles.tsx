@@ -14,10 +14,10 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { SvgXml } from "react-native-svg";
+import { SvgUri, SvgXml } from "react-native-svg";
 
 import { useLink } from "../LinkContext.js";
-import { loadChatFile, textFromBase64 } from "../lib/chatFiles.js";
+import { loadChatFile, loadWorktreeImage, textFromBase64 } from "../lib/chatFiles.js";
 import { mono, radius, space, TAP, type, usePalette } from "../theme.js";
 import { IconButton, Tappable } from "./components.js";
 import { Icon } from "./Icon.js";
@@ -25,6 +25,7 @@ import { Icon } from "./Icon.js";
 type Shown =
   | { kind: "picture"; uri: string; width: number; height: number }
   | { kind: "drawing"; svg: string }
+  | { kind: "svgUri"; uri: string }
   | { kind: "text"; text: string };
 type State = { kind: "loading" } | { kind: "failed"; error: string } | { kind: "ready"; shown: Shown };
 
@@ -39,12 +40,19 @@ function pictureSize(uri: string): Promise<{ width: number; height: number }> {
   });
 }
 
-/** Reads the file once it shows. `retry` reads it again after a failure. */
-function useChatFile(threadId: string, file: ThreadAttachment, wanted: boolean): [State, () => void] {
+/** Reads an attachment or worktree image once it shows. `retry` reads it again after a failure. */
+function useLoadedFile(
+  source:
+    | { kind: "attachment"; threadId: string; path: string }
+    | { kind: "worktree"; worktreeId: string; path: string },
+  wanted: boolean,
+): [State, () => void] {
   const link = useLink();
   const [state, setState] = useState<State>({ kind: "loading" });
   const [attempt, setAttempt] = useState(0);
-  const { path } = file;
+  const kind = source.kind;
+  const scopeId = source.kind === "attachment" ? source.threadId : source.worktreeId;
+  const { path } = source;
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new attempt reads the file again.
   useEffect(() => {
     if (!wanted) return undefined;
@@ -53,7 +61,8 @@ function useChatFile(threadId: string, file: ThreadAttachment, wanted: boolean):
       if (live) setState(next);
     };
     void (async () => {
-      const loaded = await loadChatFile(link, threadId, path);
+      const loaded =
+        kind === "attachment" ? await loadChatFile(link, scopeId, path) : await loadWorktreeImage(link, scopeId, path);
       if (!loaded.ok) return show({ kind: "failed", error: loaded.error });
       const { mimeType, dataBase64 } = loaded.file;
       if (mimeType === "text/plain")
@@ -61,17 +70,21 @@ function useChatFile(threadId: string, file: ThreadAttachment, wanted: boolean):
       if (mimeType === "image/svg+xml") {
         return show({ kind: "ready", shown: { kind: "drawing", svg: textFromBase64(dataBase64) } });
       }
+      if (!mimeType.startsWith("image/")) {
+        return show({ kind: "failed", error: "This phone previews images only." });
+      }
       const uri = `data:${mimeType};base64,${dataBase64}`;
       try {
         show({ kind: "ready", shown: { kind: "picture", uri, ...(await pictureSize(uri)) } });
       } catch {
-        show({ kind: "failed", error: "This phone cannot open the picture." });
+        // Android Fresco can reject Image.getSize on data URIs even when <Image> renders them; fall back to 4:3.
+        show({ kind: "ready", shown: { kind: "picture", uri, width: 4, height: 3 } });
       }
     })();
     return () => {
       live = false;
     };
-  }, [link, threadId, path, wanted, attempt]);
+  }, [link, kind, scopeId, path, wanted, attempt]);
   const retry = useCallback(() => {
     setState({ kind: "loading" });
     setAttempt((value) => value + 1);
@@ -99,23 +112,146 @@ export function ChatFiles({
         file.mimeType === "text/plain" ? (
           <TextChip key={file.path} threadId={threadId} file={file} />
         ) : (
-          <Picture key={file.path} threadId={threadId} file={file} large={large} />
+          <Picture
+            key={file.path}
+            source={{ kind: "attachment", threadId, path: file.path }}
+            name={file.name}
+            large={large}
+          />
         ),
       )}
     </View>
   );
 }
 
-function Picture({ threadId, file, large }: { threadId: string; file: ThreadAttachment; large: boolean }) {
+/** An image read from the chat's worktree or temp folder via `files.readData` / `files.readImage`. */
+export function WorktreeImage({
+  worktreeId,
+  path,
+  name,
+  large = true,
+  silentOnError = false,
+}: {
+  worktreeId: string;
+  path: string;
+  name: string;
+  large?: boolean;
+  /** When true (mentioned inline-code images), hide silently if the file does not exist. */
+  silentOnError?: boolean;
+}) {
+  return (
+    <Picture source={{ kind: "worktree", worktreeId, path }} name={name} large={large} silentOnError={silentOnError} />
+  );
+}
+
+const DATA_SVG_BASE64 = /^data:image\/svg\+xml;base64,([a-z0-9+/=]+)$/iu;
+const REMOTE_SVG = /^https?:\/\/[^?#]+\.svg(?:[?#]|$)/iu;
+
+/** A remote http(s) or inline `data:image/...` image with real aspect ratio and fullscreen pinch-to-zoom. */
+export function UrlImage({ uri, name, large = true }: { uri: string; name: string; large?: boolean }) {
   const palette = usePalette();
-  const [state, retry] = useChatFile(threadId, file, true);
+  const [state, setState] = useState<State>({ kind: "loading" });
+  const [attempt, setAttempt] = useState(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new attempt reloads the URL.
+  useEffect(() => {
+    let live = true;
+    const svgMatch = DATA_SVG_BASE64.exec(uri);
+    if (svgMatch?.[1]) {
+      try {
+        setState({ kind: "ready", shown: { kind: "drawing", svg: textFromBase64(svgMatch[1]) } });
+      } catch {
+        setState({ kind: "failed", error: "The SVG image could not be read." });
+      }
+      return undefined;
+    }
+    if (REMOTE_SVG.test(uri)) {
+      setState({ kind: "ready", shown: { kind: "svgUri", uri } });
+      return undefined;
+    }
+    setState({ kind: "loading" });
+    void pictureSize(uri)
+      .then((dims) => {
+        if (live) setState({ kind: "ready", shown: { kind: "picture", uri, ...dims } });
+      })
+      .catch(() => {
+        if (live) setState({ kind: "ready", shown: { kind: "picture", uri, width: 4, height: 3 } });
+      });
+    return () => {
+      live = false;
+    };
+  }, [uri, attempt]);
+  const retry = useCallback(() => setAttempt((value) => value + 1), []);
+  return (
+    <PictureView
+      state={state}
+      retry={retry}
+      onDecodeError={() => setState({ kind: "failed", error: "The image could not be loaded." })}
+      name={name}
+      large={large}
+      palette={palette}
+    />
+  );
+}
+
+function Picture({
+  source,
+  name,
+  large,
+  silentOnError = false,
+}: {
+  source:
+    | { kind: "attachment"; threadId: string; path: string }
+    | { kind: "worktree"; worktreeId: string; path: string };
+  name: string;
+  large: boolean;
+  silentOnError?: boolean;
+}) {
+  const palette = usePalette();
+  const [state, retry] = useLoadedFile(source, true);
+  const [decodeFailed, setDecodeFailed] = useState(false);
+  const effective: State = decodeFailed ? { kind: "failed", error: "This phone cannot open the picture." } : state;
+  const handleRetry = useCallback(() => {
+    setDecodeFailed(false);
+    retry();
+  }, [retry]);
+  return (
+    <PictureView
+      state={effective}
+      retry={handleRetry}
+      onDecodeError={() => setDecodeFailed(true)}
+      name={name}
+      large={large}
+      silentOnError={silentOnError}
+      palette={palette}
+    />
+  );
+}
+
+function PictureView({
+  state,
+  retry,
+  onDecodeError,
+  name,
+  large,
+  silentOnError = false,
+  palette,
+}: {
+  state: State;
+  retry: () => void;
+  onDecodeError?: () => void;
+  name: string;
+  large: boolean;
+  silentOnError?: boolean;
+  palette: ReturnType<typeof usePalette>;
+}) {
   const [open, setOpen] = useState(false);
   const [room, setRoom] = useState(0);
   if (state.kind === "failed") {
+    if (silentOnError) return null;
     return (
       <Tappable
         accessibilityRole="button"
-        accessibilityLabel={`${file.name} could not be shown. ${state.error} Try again`}
+        accessibilityLabel={`${name} could not be shown. ${state.error} Try again`}
         onPress={retry}
         focusRadius={radius.md}
         style={({ pressed }) => [local.failed, { backgroundColor: pressed ? palette.overlay : palette.well }]}
@@ -123,7 +259,7 @@ function Picture({ threadId, file, large }: { threadId: string; file: ThreadAtta
         <Icon name="reload" size={16} color={palette.muted} />
         <View style={local.failedText}>
           <Text style={[local.name, { color: palette.text }]} numberOfLines={1}>
-            {file.name}
+            {name}
           </Text>
           <Text style={[local.reason, { color: palette.muted }]}>{`${state.error} Tap to try again.`}</Text>
         </View>
@@ -134,7 +270,11 @@ function Picture({ threadId, file, large }: { threadId: string; file: ThreadAtta
   const ratio = shown?.kind === "picture" && shown.height > 0 ? shown.width / shown.height : 4 / 3;
   // A very tall or wide picture is cropped to a shape that still reads as a picture; the full one is a tap away.
   const size = large
-    ? { width: "100%" as const, height: room > 0 ? Math.min(360, room / Math.max(0.6, ratio)) : THUMB }
+    ? {
+        width: "100%" as const,
+        minWidth: room > 0 ? undefined : 200,
+        height: room > 0 ? Math.min(360, room / Math.max(0.6, ratio)) : THUMB,
+      }
     : { width: Math.round(THUMB * Math.min(1.5, Math.max(0.7, ratio))), height: THUMB };
   return (
     <View
@@ -143,7 +283,7 @@ function Picture({ threadId, file, large }: { threadId: string; file: ThreadAtta
     >
       <Tappable
         accessibilityRole="imagebutton"
-        accessibilityLabel={shown ? `Open ${file.name}` : `Loading ${file.name}`}
+        accessibilityLabel={shown ? `Open ${name}` : `Loading ${name}`}
         disabled={!shown}
         onPress={() => setOpen(true)}
         focusRadius={radius.md}
@@ -154,14 +294,21 @@ function Picture({ threadId, file, large }: { threadId: string; file: ThreadAtta
         ]}
       >
         {shown?.kind === "picture" ? (
-          <Image source={{ uri: shown.uri }} style={StyleSheet.absoluteFill} resizeMode="cover" />
+          <Image
+            source={{ uri: shown.uri }}
+            style={StyleSheet.absoluteFill}
+            resizeMode="cover"
+            onError={onDecodeError}
+          />
         ) : shown?.kind === "drawing" ? (
           <Drawing svg={shown.svg} />
+        ) : shown?.kind === "svgUri" ? (
+          <RemoteDrawing uri={shown.uri} />
         ) : (
           <ActivityIndicator size="small" color={palette.muted} />
         )}
       </Tappable>
-      {open && shown ? <Viewer name={file.name} shown={shown} onClose={() => setOpen(false)} /> : null}
+      {open && shown ? <Viewer name={name} shown={shown} onClose={() => setOpen(false)} /> : null}
     </View>
   );
 }
@@ -173,10 +320,17 @@ function Drawing({ svg }: { svg: string }) {
   return <SvgXml xml={svg} width="100%" height="100%" onError={() => setBroken(true)} />;
 }
 
+function RemoteDrawing({ uri }: { uri: string }) {
+  const palette = usePalette();
+  const [broken, setBroken] = useState(false);
+  if (broken) return <Icon name="image" size={22} color={palette.muted} />;
+  return <SvgUri uri={uri} width="100%" height="100%" onError={() => setBroken(true)} />;
+}
+
 function TextChip({ threadId, file }: { threadId: string; file: ThreadAttachment }) {
   const palette = usePalette();
   const [open, setOpen] = useState(false);
-  const [state, retry] = useChatFile(threadId, file, open);
+  const [state, retry] = useLoadedFile({ kind: "attachment", threadId, path: file.path }, open);
   return (
     <>
       <Tappable
@@ -238,6 +392,10 @@ function Viewer({ name, shown, onClose }: { name: string; shown: Shown; onClose:
                 style={StyleSheet.absoluteFill}
                 resizeMode="contain"
               />
+            ) : shown.kind === "svgUri" ? (
+              <View style={[StyleSheet.absoluteFill, local.sheet]}>
+                <RemoteDrawing uri={shown.uri} />
+              </View>
             ) : (
               <View style={[StyleSheet.absoluteFill, local.sheet]}>
                 <Drawing svg={shown.svg} />

@@ -383,13 +383,73 @@ function demoLimits() {
   return {
     readings: [
       {
+        provider: "droid",
+        accountId: "work",
+        label: "Work",
+        state: "ok",
+        plan: "Team",
+        windows: [{ durationMinutes: 300, usedPercent: 28, resetsAt: inHours(3) }],
+      },
+      {
+        provider: "droid",
+        accountId: "personal",
+        label: "Personal",
+        state: "ok",
+        plan: "Pro",
+        windows: [{ durationMinutes: 300, usedPercent: 14, resetsAt: inHours(4) }],
+      },
+      {
+        provider: "droid",
+        accountId: "studio",
+        label: "Studio",
+        state: "ok",
+        plan: "Pro",
+        windows: [{ durationMinutes: 300, usedPercent: 61, resetsAt: inHours(1.5) }],
+      },
+      {
+        provider: "droid",
+        accountId: "client-a",
+        label: "Client A",
+        state: "ok",
+        plan: "Team",
+        windows: [{ durationMinutes: 300, usedPercent: 9, resetsAt: inHours(4.5) }],
+      },
+      {
+        provider: "droid",
+        accountId: "client-b",
+        label: "Client B",
+        state: "ok",
+        plan: "Pro",
+        windows: [{ durationMinutes: 300, usedPercent: 45, resetsAt: inHours(2) }],
+      },
+      {
+        provider: "droid",
+        accountId: "sandbox",
+        label: "Sandbox",
+        state: "ok",
+        plan: "Free",
+        windows: [{ durationMinutes: 300, usedPercent: 5, resetsAt: inHours(5) }],
+      },
+      {
         provider: "claude-code",
         accountId: "usual",
+        label: "Personal",
         state: "ok",
         plan: "Max",
         windows: [
           { durationMinutes: 300, usedPercent: 42, resetsAt: inHours(2.2) },
           { durationMinutes: 10_080, usedPercent: 76, resetsAt: inHours(70) },
+        ],
+      },
+      {
+        provider: "claude-code",
+        accountId: "work",
+        label: "Work",
+        state: "ok",
+        plan: "Pro",
+        windows: [
+          { durationMinutes: 300, usedPercent: 18, resetsAt: inHours(3.5) },
+          { durationMinutes: 10_080, usedPercent: 34, resetsAt: inHours(96) },
         ],
       },
       {
@@ -527,7 +587,33 @@ const DEMO_PROVIDERS = [
       { id: "claude-haiku-5-5", label: "Haiku 5.5", reasoningEfforts: [] },
     ],
   },
-  { provider: "droid", displayName: "Droid", status: "missing", reason: "Not installed" },
+  {
+    provider: "droid",
+    displayName: "Droid",
+    status: "found",
+    path: "/usr/local/bin/droid",
+    models: [
+      {
+        id: "claude-opus-4-6",
+        label: "Claude Opus 4.6",
+        isDefault: true,
+        reasoningEfforts: ["low", "medium", "high"],
+        defaultReasoningEffort: "medium",
+      },
+      { id: "gpt-5.4", label: "GPT-5.4", reasoningEfforts: ["low", "medium", "high"] },
+      { id: "gemini-3.1-pro", label: "Gemini 3.1 Pro", reasoningEfforts: ["low", "medium", "high"] },
+    ],
+  },
+  {
+    provider: "gemini",
+    displayName: "Gemini",
+    status: "found",
+    path: "/usr/local/bin/gemini",
+    models: [
+      { id: "gemini-3.1-pro", label: "Gemini 3.1 Pro", isDefault: true, reasoningEfforts: ["low", "medium", "high"] },
+      { id: "gemini-3.1-flash", label: "Gemini 3.1 Flash", reasoningEfforts: ["low", "medium"] },
+    ],
+  },
 ];
 
 export function demoProjection(): RuntimeProjection {
@@ -951,6 +1037,19 @@ function apply(
       return {
         result: file && {
           name: command.path?.split("/").at(-1),
+          mimeType: file.mimeType,
+          size: Math.floor((file.dataBase64.length * 3) / 4),
+          dataBase64: file.dataBase64,
+        },
+      };
+    }
+    case "files.readData":
+    case "files.readImage": {
+      const file = demoFiles.get(command.path ?? "") ?? { mimeType: "image/png", dataBase64: DEMO_PICTURE };
+      return {
+        result: {
+          path: command.path ?? "preview.png",
+          version: "demo",
           mimeType: file.mimeType,
           size: Math.floor((file.dataBase64.length * 3) / 4),
           dataBase64: file.dataBase64,

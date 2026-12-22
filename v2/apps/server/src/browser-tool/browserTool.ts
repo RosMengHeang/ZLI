@@ -29,6 +29,7 @@ export type BrowserToolConfig = {
   toolHostScript?: string;
   /** Resolves the shared host on demand. If unavailable, use the agent's own stdio processes. */
   toolHost?: { endpoint(): Promise<ToolHostEndpoint | undefined> };
+  callerProof?: (worktreeId: string, threadId: string) => string;
 };
 
 /** Where the shared tool host listens, and the token agents send it. */
@@ -106,6 +107,15 @@ export function mcpServerSpec(config: BrowserToolConfig, worktreeId?: string): M
       ...(worktreeId ? { ZLI_WORKTREE_ID: worktreeId } : {}),
     },
   };
+}
+
+export function bindAgentCaller(specs: readonly McpServerSpec[], proof: string | undefined): McpServerSpec[] {
+  return specs.map((spec) => {
+    if (!proof || spec.name !== AGENT_MCP_SERVER) return spec;
+    return spec.transport === "http"
+      ? { ...spec, headers: { ...spec.headers, "X-Zli-Caller": proof } }
+      : { ...spec, env: { ...spec.env, ZLI_AGENT_PROOF: proof } };
+  });
 }
 
 export function agentMcpServerSpec(config: BrowserToolConfig, worktreeId?: string): McpStdioServerSpec | undefined {

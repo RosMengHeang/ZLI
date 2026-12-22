@@ -293,7 +293,7 @@ export function buildSubAgents(input: {
       originPromptId: activity.originPromptId,
       turnId: activity.turnId,
       accountId: owner.accountId,
-      model: owner.model,
+      model: activity.input?.find((field) => field.key === "model" && field.value !== "inherit")?.value ?? owner.model,
       accountLabel: owner.accountId ? accountLabels?.get(owner.accountId) : undefined,
       parentId: activity.threadId,
       native: true,

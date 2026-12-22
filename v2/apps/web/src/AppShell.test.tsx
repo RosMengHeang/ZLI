@@ -214,12 +214,10 @@ function button(container: HTMLElement, name: string): HTMLButtonElement | undef
 beforeEach(() => updateAppSettings((current) => ({ ...current, sidebarView: "projects" })));
 
 afterEach(async () => {
-  while (roots.length > 0) {
-    const root = roots.pop();
-    await act(async () => {
-      root?.unmount();
-    });
-  }
+  // An app left mounted redraws in every later test, which made the last ones time out on slow runners.
+  await act(async () => {
+    for (const root of roots.splice(0)) root.unmount();
+  });
   document.body.replaceChildren();
   window.localStorage.clear();
 });

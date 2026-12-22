@@ -3,7 +3,8 @@ const HEADING = "Attached files:";
 const ITEM = /^- (?:`([^`\n]+)`|(.+))$/u;
 
 /** Splits a message into what the person typed and the file paths listed after it. */
-export function splitAttachedFiles(text: string): { text: string; paths: string[] } {
+export function splitAttachedFiles(raw: string): { text: string; paths: string[] } {
+  const text = raw.replace(/\r\n?/gu, "\n");
   const marker = `\n\n${HEADING}\n`;
   const at = text.lastIndexOf(marker);
   const [body, list] =

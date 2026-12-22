@@ -1,7 +1,8 @@
 /**
- * The Markdown agents write, read into blocks the phone can draw: headings, paragraphs, lists, quotes,
- * fenced code, tables and rules, with bold, italic, strike, inline code and links inside them. Anything
- * else stays as the text it was, so nothing an agent wrote is lost.
+ * The Markdown agents write, read into blocks the phone can draw: headings, paragraphs, nested lists,
+ * quotes, fenced code, aligned tables, images, and rules, with bold, italic, strike, inline code,
+ * inline images, and links inside them. Anything else stays as the text it was, so nothing an agent
+ * wrote is lost.
  */
 
 export type Inline =
@@ -10,29 +11,159 @@ export type Inline =
   | { kind: "em"; children: Inline[] }
   | { kind: "strike"; children: Inline[] }
   | { kind: "code"; text: string }
-  | { kind: "link"; url: string; children: Inline[] };
+  | { kind: "link"; url: string; children: Inline[] }
+  | { kind: "image"; alt: string; src: string };
 
-export type ListItem = { inline: Inline[]; checked?: boolean };
+export type TableAlign = "left" | "center" | "right" | undefined;
+
+export type ListBlock = { kind: "list"; ordered: boolean; start: number; items: ListItem[] };
+export type ListItem = { inline: Inline[]; checked?: boolean; children?: ListBlock[] };
 
 export type Block =
   | { kind: "heading"; level: number; inline: Inline[] }
   | { kind: "paragraph"; inline: Inline[] }
+  | { kind: "image"; alt: string; src: string }
   | { kind: "code"; language: string | undefined; text: string }
-  | { kind: "list"; ordered: boolean; start: number; items: ListItem[] }
+  | ListBlock
   | { kind: "quote"; blocks: Block[] }
-  | { kind: "table"; header: Inline[][]; rows: Inline[][][] }
+  | { kind: "table"; header: Inline[][]; align: TableAlign[]; rows: Inline[][][] }
   | { kind: "rule" };
 
-const FENCE = /^\s{0,3}(`{3,}|~{3,})\s*([\w+#.-]*)/u;
-const HEADING = /^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/u;
-const BULLET = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/u;
+const FENCE = /^\s{0,3}(`{3,}|~{3,})(.*)$/u;
+const FENCE_CLOSE = /^\s*(`{3,}|~{3,})\s*$/u;
+const HEADING = /^\s{0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/u;
+const IMAGE = /^\s*!\[([^\]]*)\]\(((?:[^()\n]+|\([^()\n]*\))+)\)\s*$/u;
+const ITEM = /^(\s*)(?:([-*+])|(\d{1,9})[.)])\s+(.*)$/u;
+const TASK = /^\[([ xX])\]\s+(.*)$/su;
 const RULE = /^\s{0,3}([-*_])(\s*\1){2,}\s*$/u;
 const QUOTE = /^\s{0,3}>\s?(.*)$/u;
-const TABLE_DIVIDER = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/u;
+const TABLE_DIVIDER = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/u;
 
-function cells(line: string): string[] {
-  const trimmed = line.trim().replace(/^\|/u, "").replace(/\|$/u, "");
-  return trimmed.split(/(?<!\\)\|/u).map((cell) => cell.trim().replaceAll("\\|", "|"));
+/** Strips `<...>` wrappers and optional Markdown title (`"title"` or `'title'`) from a link/image target. */
+function cleanTarget(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("<")) {
+    const close = trimmed.indexOf(">");
+    if (close > 1) return trimmed.slice(1, close).trim();
+  }
+  const withoutTitle = trimmed.replace(/\s+(?:"[^"]*"|'[^']*')\s*$/u, "");
+  return withoutTitle.trim();
+}
+
+function openFence(line: string): { marker: string; language: string | undefined } | undefined {
+  const match = FENCE.exec(line);
+  const marker = match?.[1];
+  const info = match?.[2] ?? "";
+  if (!marker || (marker.startsWith("`") && info.includes("`"))) return undefined;
+  const language = info.trim().split(/\s+/u)[0];
+  return { marker, language: language || undefined };
+}
+
+function closesFence(line: string, marker: string): boolean {
+  const close = FENCE_CLOSE.exec(line)?.[1];
+  return close !== undefined && close[0] === marker[0] && close.length >= marker.length;
+}
+
+function indentWidth(whitespace: string): number {
+  return whitespace.replaceAll("\t", "    ").length;
+}
+
+/** The cells of one table row. A pipe inside inline code or after a backslash stays in its cell. */
+export function tableCells(line: string): string[] {
+  const cells: string[] = [];
+  let cell = "";
+  let inCode = false;
+  const text = line.trim();
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index] ?? "";
+    if (char === "\\" && text[index + 1] === "|") {
+      cell += "|";
+      index += 1;
+    } else if (char === "`") {
+      inCode = !inCode;
+      cell += char;
+    } else if (char === "|" && !inCode) {
+      cells.push(cell.trim());
+      cell = "";
+    } else {
+      cell += char;
+    }
+  }
+  cells.push(cell.trim());
+  if (text.startsWith("|")) cells.shift();
+  if (text.endsWith("|") && !text.endsWith("\\|")) cells.pop();
+  return cells;
+}
+
+/** A bare web address without the sentence punctuation that follows it, preserving balanced parens. */
+export function trimUrl(raw: string): string {
+  let url = raw.replace(/[.,;:!?'"*]+$/u, "");
+  while (url.endsWith(")") && url.split("(").length <= url.split(")").length - 1) url = url.slice(0, -1);
+  return url.replace(/[.,;:!?'"*]+$/u, "");
+}
+
+/**
+ * A list starting at `index`. Items indented two or more spaces past their parent nest under it,
+ * and a blank line between two items keeps them in one list, so "1." and "2." do not split apart.
+ */
+function parseList(lines: readonly string[], index: number, indent: number): { block: ListBlock; next: number } {
+  const first = ITEM.exec(lines[index] ?? "");
+  const ordered = first?.[3] !== undefined;
+  const start = ordered && first?.[3] !== undefined ? Number.parseInt(first[3], 10) : 1;
+  const rawItems: { text: string; checked?: boolean; children: ListBlock[] }[] = [];
+  let cursor = index;
+
+  while (cursor < lines.length) {
+    const line = lines[cursor] ?? "";
+    const match = ITEM.exec(line);
+    const last = rawItems.at(-1);
+    if (match) {
+      const width = indentWidth(match[1] ?? "");
+      if (width < indent) break;
+      if (width >= indent + 2 && last) {
+        const nested = parseList(lines, cursor, width);
+        last.children.push(nested.block);
+        cursor = nested.next;
+        continue;
+      }
+      if ((match[3] !== undefined) !== ordered) break;
+      const body = match[4] ?? "";
+      const task = TASK.exec(body);
+      rawItems.push(
+        task ? { text: task[2] ?? "", checked: task[1] !== " ", children: [] } : { text: body, children: [] },
+      );
+      cursor += 1;
+      continue;
+    }
+    if (line.trim() === "") {
+      const next = ITEM.exec(lines[cursor + 1] ?? "");
+      if (next && indentWidth(next[1] ?? "") >= indent) {
+        cursor += 1;
+        continue;
+      }
+      break;
+    }
+    if (last && /^\s{2,}\S/u.test(line) && !openFence(line)) {
+      last.text += `\n${line.trim()}`;
+      cursor += 1;
+      continue;
+    }
+    break;
+  }
+
+  return {
+    block: {
+      kind: "list",
+      ordered,
+      start,
+      items: rawItems.map((item) => ({
+        inline: parseInline(item.text),
+        ...(item.checked !== undefined ? { checked: item.checked } : {}),
+        ...(item.children.length > 0 ? { children: item.children } : {}),
+      })),
+    },
+    next: cursor,
+  };
 }
 
 export function parseMarkdown(source: string): Block[] {
@@ -48,18 +179,17 @@ export function parseMarkdown(source: string): Block[] {
   while (index < lines.length) {
     const line = lines[index] ?? "";
 
-    const fence = FENCE.exec(line);
+    const fence = openFence(line);
     if (fence) {
       flush();
-      const marker = fence[1] ?? "```";
       const body: string[] = [];
       index += 1;
-      while (index < lines.length && !(lines[index] ?? "").trim().startsWith(marker)) {
+      while (index < lines.length && !closesFence(lines[index] ?? "", fence.marker)) {
         body.push(lines[index] ?? "");
         index += 1;
       }
       index += 1;
-      blocks.push({ kind: "code", language: fence[2] || undefined, text: body.join("\n") });
+      blocks.push({ kind: "code", language: fence.language, text: body.join("\n") });
       continue;
     }
 
@@ -77,6 +207,15 @@ export function parseMarkdown(source: string): Block[] {
       continue;
     }
 
+    const image = IMAGE.exec(line);
+    if (image) {
+      flush();
+      const rawSrc = cleanTarget(image[2] ?? "");
+      if (rawSrc) blocks.push({ kind: "image", alt: (image[1] ?? "").trim(), src: rawSrc });
+      index += 1;
+      continue;
+    }
+
     if (RULE.test(line)) {
       flush();
       blocks.push({ kind: "rule" });
@@ -84,17 +223,27 @@ export function parseMarkdown(source: string): Block[] {
       continue;
     }
 
-    if (line.includes("|") && TABLE_DIVIDER.test(lines[index + 1] ?? "")) {
-      flush();
-      const header = cells(line).map(parseInline);
-      const rows: Inline[][][] = [];
-      index += 2;
-      while (index < lines.length && (lines[index] ?? "").includes("|") && (lines[index] ?? "").trim()) {
-        rows.push(cells(lines[index] ?? "").map(parseInline));
-        index += 1;
+    if (line.includes("|") && TABLE_DIVIDER.test(lines[index + 1] ?? "") && (lines[index + 1] ?? "").includes("-")) {
+      const rawHeader = tableCells(line);
+      const rawRule = tableCells(lines[index + 1] ?? "");
+      if (rawHeader.length > 0 && rawRule.length === rawHeader.length) {
+        flush();
+        const align = rawRule.map((cell): TableAlign => {
+          const left = cell.startsWith(":");
+          const right = cell.endsWith(":");
+          return left && right ? "center" : right ? "right" : left ? "left" : undefined;
+        });
+        const header = rawHeader.map(parseInline);
+        const rows: Inline[][][] = [];
+        index += 2;
+        while (index < lines.length && (lines[index] ?? "").includes("|") && (lines[index] ?? "").trim()) {
+          const rowCells = tableCells(lines[index] ?? "");
+          rows.push(rawHeader.map((_, column) => parseInline(rowCells[column] ?? "")));
+          index += 1;
+        }
+        blocks.push({ kind: "table", header, align, rows });
+        continue;
       }
-      blocks.push({ kind: "table", header, rows });
-      continue;
     }
 
     if (QUOTE.test(line)) {
@@ -108,38 +257,12 @@ export function parseMarkdown(source: string): Block[] {
       continue;
     }
 
-    const bullet = BULLET.exec(line);
-    if (bullet) {
+    const item = ITEM.exec(line);
+    if (item) {
       flush();
-      const ordered = /\d/u.test(bullet[2] ?? "");
-      const start = ordered ? Number.parseInt(bullet[2] ?? "1", 10) : 1;
-      const items: string[] = [];
-      while (index < lines.length) {
-        const current = lines[index] ?? "";
-        const match = BULLET.exec(current);
-        if (match && /\d/u.test(match[2] ?? "") === ordered) {
-          items.push(match[3] ?? "");
-        } else if (match) {
-          // A nested list of the other kind reads as part of the item above it.
-          items.push(`${items.pop() ?? ""}\n${match[2]} ${match[3]}`);
-        } else if (current.trim() && /^\s+/u.test(current) && items.length > 0) {
-          items.push(`${items.pop() ?? ""}\n${current.trim()}`);
-        } else {
-          break;
-        }
-        index += 1;
-      }
-      blocks.push({
-        kind: "list",
-        ordered,
-        start,
-        items: items.map((item) => {
-          const task = /^\[([ xX])\]\s+(.*)$/su.exec(item);
-          return task
-            ? { inline: parseInline(task[2] ?? ""), checked: task[1] !== " " }
-            : { inline: parseInline(item) };
-        }),
-      });
+      const list = parseList(lines, index, indentWidth(item[1] ?? ""));
+      blocks.push(list.block);
+      index = list.next;
       continue;
     }
 
@@ -150,31 +273,75 @@ export function parseMarkdown(source: string): Block[] {
   return blocks;
 }
 
-type Rule = { pattern: RegExp; make: (match: RegExpExecArray) => Inline };
+type Rule = { pattern: RegExp; make: (match: RegExpExecArray) => { node: Inline; consumed: number } };
 
 const INLINE_RULES: Rule[] = [
-  { pattern: /`([^`\n]+)`/u, make: (match) => ({ kind: "code", text: match[1] ?? "" }) },
   {
-    pattern: /\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/u,
-    make: (match) => ({ kind: "link", url: match[2] ?? "", children: parseInline(match[1] ?? "") }),
+    pattern: /``([^`\n]+(?:`[^`\n]+)*)``/u,
+    make: (match) => ({ node: { kind: "code", text: (match[1] ?? "").trim() }, consumed: match[0].length }),
+  },
+  {
+    pattern: /`([^`\n]+)`/u,
+    make: (match) => ({ node: { kind: "code", text: match[1] ?? "" }, consumed: match[0].length }),
+  },
+  {
+    pattern: /\[!\[([^\]]*)\]\(((?:[^()\n]+|\([^()\n]*\))+)\)\]\(((?:[^()\s]+|\([^()\s]*\))+)\)/u,
+    make: (match) => ({
+      node: {
+        kind: "link",
+        url: cleanTarget(match[3] ?? ""),
+        children: [{ kind: "image", alt: (match[1] ?? "").trim(), src: cleanTarget(match[2] ?? "") }],
+      },
+      consumed: match[0].length,
+    }),
+  },
+  {
+    pattern: /!\[([^\]]*)\]\(((?:[^()\n]+|\([^()\n]*\))+)\)/u,
+    make: (match) => ({
+      node: {
+        kind: "image",
+        alt: (match[1] ?? "").trim(),
+        src: cleanTarget(match[2] ?? ""),
+      },
+      consumed: match[0].length,
+    }),
+  },
+  {
+    pattern: /\[([^\]\n]+)\]\(((?:[^()\s]+|\([^()\s]*\))+)\)/u,
+    make: (match) => ({
+      node: { kind: "link", url: cleanTarget(match[2] ?? ""), children: parseInline(match[1] ?? "") },
+      consumed: match[0].length,
+    }),
   },
   {
     pattern: /\*\*(?=\S)([\s\S]*?\S)\*\*/u,
-    make: (match) => ({ kind: "strong", children: parseInline(match[1] ?? "") }),
+    make: (match) => ({ node: { kind: "strong", children: parseInline(match[1] ?? "") }, consumed: match[0].length }),
   },
-  { pattern: /__(?=\S)([\s\S]*?\S)__/u, make: (match) => ({ kind: "strong", children: parseInline(match[1] ?? "") }) },
-  { pattern: /~~(?=\S)([\s\S]*?\S)~~/u, make: (match) => ({ kind: "strike", children: parseInline(match[1] ?? "") }) },
+  {
+    pattern: /__(?=\S)([\s\S]*?\S)__/u,
+    make: (match) => ({ node: { kind: "strong", children: parseInline(match[1] ?? "") }, consumed: match[0].length }),
+  },
+  {
+    pattern: /~~(?=\S)([\s\S]*?\S)~~/u,
+    make: (match) => ({ node: { kind: "strike", children: parseInline(match[1] ?? "") }, consumed: match[0].length }),
+  },
   {
     pattern: /\*(?=[^\s*])([^*\n]*?[^\s*])\*/u,
-    make: (match) => ({ kind: "em", children: parseInline(match[1] ?? "") }),
+    make: (match) => ({ node: { kind: "em", children: parseInline(match[1] ?? "") }, consumed: match[0].length }),
   },
   {
     pattern: /(?<![\w])_(?=[^\s_])([^_\n]*?[^\s_])_(?![\w])/u,
-    make: (match) => ({ kind: "em", children: parseInline(match[1] ?? "") }),
+    make: (match) => ({ node: { kind: "em", children: parseInline(match[1] ?? "") }, consumed: match[0].length }),
   },
   {
-    pattern: /https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"]/u,
-    make: (match) => ({ kind: "link", url: match[0], children: [{ kind: "text", text: match[0] }] }),
+    pattern: /https?:\/\/[^\s<>`]+/u,
+    make: (match) => {
+      const url = trimUrl(match[0]);
+      return {
+        node: { kind: "link", url, children: [{ kind: "text", text: url }] },
+        consumed: url.length,
+      };
+    },
   },
 ];
 
@@ -192,15 +359,102 @@ export function parseInline(text: string): Inline[] {
       break;
     }
     if (best.index > 0) out.push({ kind: "text", text: rest.slice(0, best.index) });
-    out.push(best.rule.make(best.match));
-    rest = rest.slice(best.index + best.match[0].length);
+    const { node, consumed } = best.rule.make(best.match);
+    out.push(node);
+    rest = rest.slice(best.index + Math.max(1, consumed));
   }
   return out;
 }
 
+const IMAGE_EXT = /\.(?:png|jpe?g|gif|webp|avif|bmp|svg|ico)$/iu;
+
+function canonicalImageKey(raw: string): string {
+  const stripped = raw.trim().split(/[?#]/u)[0] ?? "";
+  return stripped
+    .replaceAll("\\", "/")
+    .replace(/^(?:\.\/)+/u, "")
+    .replace(/\/+/gu, "/");
+}
+
+function isMentionableImagePath(candidate: string): boolean {
+  if (!candidate || /[*?{}<>|"\n]/u.test(candidate) || /^https?:\/\//iu.test(candidate)) return false;
+  if (!IMAGE_EXT.test(candidate)) return false;
+  const base = candidate.replaceAll("\\", "/").split("/").at(-1) ?? "";
+  const dot = base.lastIndexOf(".");
+  return dot > 0;
+}
+
+function walkInline(inline: readonly Inline[], visit: (part: Inline) => void): void {
+  for (const part of inline) {
+    visit(part);
+    if ("children" in part) walkInline(part.children, visit);
+  }
+}
+
+function listInlines(block: ListBlock): Inline[][] {
+  return block.items.flatMap((item) => [item.inline, ...(item.children ?? []).flatMap(listInlines)]);
+}
+
+/**
+ * Image paths an agent named in inline code without Markdown image syntax (e.g. ``Saved to `assets/out.png` ``),
+ * skipping code blocks and images already embedded via `![alt](path)`. Matches desktop's `mentionedImages`.
+ */
+export function mentionedImages(blocks: readonly Block[]): string[] {
+  const embedded = new Set<string>();
+  const found: string[] = [];
+  const seen = new Set<string>();
+  const inspect = (inline: readonly Inline[]) => {
+    walkInline(inline, (part) => {
+      if (part.kind === "image" && part.src) embedded.add(canonicalImageKey(part.src));
+      else if (part.kind === "code") {
+        const candidate = part.text.trim();
+        if (isMentionableImagePath(candidate)) {
+          const key = canonicalImageKey(candidate);
+          if (!seen.has(key)) {
+            seen.add(key);
+            found.push(candidate);
+          }
+        }
+      }
+    });
+  };
+  const walkBlock = (block: Block) => {
+    switch (block.kind) {
+      case "code":
+      case "rule":
+        return;
+      case "image":
+        if (block.src) embedded.add(canonicalImageKey(block.src));
+        return;
+      case "heading":
+      case "paragraph":
+        inspect(block.inline);
+        return;
+      case "list":
+        for (const inline of listInlines(block)) inspect(inline);
+        return;
+      case "table":
+        for (const cell of block.header) inspect(cell);
+        for (const row of block.rows) for (const cell of row) inspect(cell);
+        return;
+      case "quote":
+        for (const child of block.blocks) walkBlock(child);
+        return;
+    }
+  };
+  for (const block of blocks) walkBlock(block);
+  return found.filter((path) => !embedded.has(canonicalImageKey(path))).slice(0, 8);
+}
+
 /** The words of inline content, for screen readers and previews. */
 export function plainText(inline: readonly Inline[]): string {
-  return inline.map((part) => ("children" in part ? plainText(part.children) : part.text)).join("");
+  return inline
+    .map((part) => {
+      if ("children" in part) return plainText(part.children);
+      if (part.kind === "image") return part.alt;
+      return part.text;
+    })
+    .join("");
 }
 
 /** Markdown read down to one line of plain words, for a chat list's preview. */
@@ -211,9 +465,14 @@ export function previewText(source: string): string {
       case "paragraph":
         return [plainText(block.inline)];
       case "list":
-        return block.items.map((item) => plainText(item.inline));
+        return block.items.flatMap((item) => [
+          plainText(item.inline),
+          ...(item.children ?? []).flatMap((child) => words(child)),
+        ]);
       case "quote":
         return block.blocks.flatMap(words);
+      case "image":
+        return block.alt ? [block.alt] : [];
       case "code":
         return [block.text];
       case "table":
