@@ -26,6 +26,8 @@ export class GitChangesError extends Error {
 const GIT_TIMEOUT_MS = 30_000;
 const STASH_TIMEOUT_MS = 120_000;
 const MAX_DIFF_BYTES = 4 * 1024 * 1024;
+/** Room for the status of about 100,000 files; the default cuts it off after a few thousand. */
+const MAX_STATUS_BYTES = 16 * 1024 * 1024;
 const MAX_STASHES = 200;
 const MAX_STASH_MESSAGE = 500;
 const STASH_MOVED = "The stash list changed since it was shown. Look at the list again, then retry.";
@@ -52,29 +54,31 @@ export class GitChangesService {
   /** Stages files, deletions and new files included; without paths, every change in the worktree. */
   async stage(cwd: string, paths?: readonly string[]): Promise<GitChangeResult> {
     for (const path of paths ?? []) assertChangePath(path);
-    await this.mustRun(
-      ["--literal-pathspecs", "add", "--all", "--", ...(paths ?? ["."])],
-      cwd,
-      "could not stage the changes",
-    );
+    for (const batch of pathBatches(paths ?? ["."])) {
+      await this.mustRun(["--literal-pathspecs", "add", "--all", "--", ...batch], cwd, "could not stage the changes");
+    }
     return OK;
   }
 
   /** `git reset` rather than `git restore --staged`, because it also works before the first commit. */
   async unstage(cwd: string, paths?: readonly string[]): Promise<GitChangeResult> {
     for (const path of paths ?? []) assertChangePath(path);
-    await this.mustRun(
-      ["--literal-pathspecs", "reset", "--quiet", "--", ...(paths ?? ["."])],
-      cwd,
-      "could not unstage the changes",
-    );
+    for (const batch of pathBatches(paths ?? ["."])) {
+      await this.mustRun(
+        ["--literal-pathspecs", "reset", "--quiet", "--", ...batch],
+        cwd,
+        "could not unstage the changes",
+      );
+    }
     return OK;
   }
 
   async discard(cwd: string, path: string): Promise<GitChangeResult> {
     assertChangePath(path);
     // The whole status, not just this path, so a rename shows with both of its names.
-    const status = await this.mustRun(["status", "--porcelain=v1", "-z"], cwd, "could not read the worktree status");
+    const status = await this.mustRun(["status", "--porcelain=v1", "-z"], cwd, "could not read the worktree status", {
+      maxOutputBytes: MAX_STATUS_BYTES,
+    });
     const entry = parseStatusZ(status.stdout).find((candidate) => candidate.path === path);
     if (!entry) throw new GitChangesError(`${path} has no uncommitted changes to discard.`);
     if (isConflict(entry.xy)) {
@@ -154,8 +158,9 @@ export class GitChangesService {
       { cwd, timeoutMs: STASH_TIMEOUT_MS },
     );
     if (result.code !== 0) throw new GitChangesError(gitFailure("could not stash the changes", result));
-    const after = await this.stashTop(cwd);
-    return GitStashResult.parse({ stashes: await this.stashes(cwd), created: !!after && after !== before });
+    const stashes = await this.stashes(cwd);
+    const after = stashes[0]?.commit;
+    return GitStashResult.parse({ stashes, created: !!after && after !== before });
   }
 
   async stashAction(
@@ -194,7 +199,7 @@ export class GitChangesService {
   }
 
   private async hasConflicts(cwd: string): Promise<boolean> {
-    const status = await this.git(["status", "--porcelain=v1", "-z"], cwd);
+    const status = await this.git(["status", "--porcelain=v1", "-z"], cwd, MAX_STATUS_BYTES);
     return status.code === 0 && parseStatusZ(status.stdout).some((entry) => isConflict(entry.xy));
   }
 
@@ -233,16 +238,18 @@ export class GitChangesService {
 
   /** The branch checked out in a folder, or `git: false` when the folder is not a repository. Reads only. */
   async checkedOutBranch(cwd: string): Promise<ProjectBranchResult> {
-    const inside = await this.git(["rev-parse", "--is-inside-work-tree"], cwd);
+    const [inside, head, sha] = await Promise.all([
+      this.git(["rev-parse", "--is-inside-work-tree"], cwd),
+      // symbolic-ref also names the unborn branch of a repository without commits, and fails when HEAD is detached.
+      this.git(["symbolic-ref", "--quiet", "--short", "HEAD"], cwd),
+      // Fails on an unborn branch, which has no commit yet.
+      this.git(["rev-parse", "--short", "HEAD"], cwd),
+    ]);
     if (inside.code !== 0) {
       if (/not a git repository/iu.test(inside.stderr)) return { git: false };
       throw new GitChangesError(gitFailure("could not read the folder", inside));
     }
-    // symbolic-ref also names the unborn branch of a repository without commits, and fails when HEAD is detached.
-    const head = await this.git(["symbolic-ref", "--quiet", "--short", "HEAD"], cwd);
     const branch = head.code === 0 ? head.stdout.trim() : "";
-    // Fails on an unborn branch, which has no commit yet.
-    const sha = await this.git(["rev-parse", "--short", "HEAD"], cwd);
     const commit = sha.code === 0 ? sha.stdout.trim() : "";
     if (branch) return commit ? { git: true, branch, commit } : { git: true, branch };
     return commit ? { git: true, detachedAt: commit, commit } : { git: true };
@@ -262,6 +269,25 @@ export class GitChangesService {
     if (result.code !== 0) throw new GitChangesError(gitFailure(action, result));
     return result;
   }
+}
+
+/** Windows starts no program with a command line over 32,767 characters, which a few hundred long paths reach. */
+const MAX_PATH_CHARS = 24_000;
+
+export function pathBatches(paths: readonly string[]): string[][] {
+  const batches: string[][] = [];
+  let chars = Number.POSITIVE_INFINITY;
+  for (const path of paths) {
+    // Two quotes and a space per argument.
+    const length = path.length + 3;
+    if (chars + length > MAX_PATH_CHARS) {
+      batches.push([]);
+      chars = 0;
+    }
+    batches.at(-1)?.push(path);
+    chars += length;
+  }
+  return batches;
 }
 
 /** Runs one staging or stash command in the worktree it names. */

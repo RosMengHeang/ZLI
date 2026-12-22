@@ -102,7 +102,9 @@ export function runBridge(input: {
     let finished = false;
     let open = false;
     const queued: string[] = [];
-    let buffer = "";
+    // The unfinished line, in pieces: a pasted image is one line of many chunks, and joining at each would copy it.
+    let pieces: string[] = [];
+    let pieceBytes = 0;
     const socket = input.openSocket(state.url);
     const finish = (code: number) => {
       if (finished) return;
@@ -132,15 +134,13 @@ export function runBridge(input: {
     io.onInputEnd(() => finish(BRIDGE_EXIT.closed));
     io.onInput((chunk) => {
       if (finished) return;
-      buffer += chunk;
-      if (Buffer.byteLength(buffer, "utf8") > MAX_LINE_BYTES && !buffer.includes("\n")) {
-        finish(BRIDGE_EXIT.protocol);
-        return;
-      }
-      let newline = buffer.indexOf("\n");
+      let start = 0;
+      let newline = chunk.indexOf("\n");
       while (newline >= 0 && !finished) {
-        const line = buffer.slice(0, newline).trim();
-        buffer = buffer.slice(newline + 1);
+        const line = (pieces.join("") + chunk.slice(start, newline)).trim();
+        pieces = [];
+        pieceBytes = 0;
+        start = newline + 1;
         if (line) {
           const result = filterClientLine(line, state.token);
           if ("forward" in result) toRuntime(result.forward);
@@ -150,8 +150,12 @@ export function runBridge(input: {
             return;
           }
         }
-        newline = buffer.indexOf("\n");
+        newline = chunk.indexOf("\n", start);
       }
+      const rest = chunk.slice(start);
+      pieces.push(rest);
+      pieceBytes += Buffer.byteLength(rest, "utf8");
+      if (pieceBytes > MAX_LINE_BYTES) finish(BRIDGE_EXIT.protocol);
     });
   });
 }

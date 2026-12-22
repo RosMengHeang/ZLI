@@ -10,6 +10,7 @@ import {
   GitChangesError,
   GitChangesService,
   parseStashList,
+  pathBatches,
   runGitChangesCommand,
 } from "./GitChangesService.js";
 import { parseStatusZ } from "./gitStatus.js";
@@ -434,5 +435,33 @@ describe("copying files from another worktree", () => {
       await runGitChangesCommand(service, projection([worktree("to", to), worktree("from", from)]), command("from")),
     ).toEqual({ copied: 1, deleted: 0 });
     await Promise.all([rm(from, { recursive: true, force: true }), rm(to, { recursive: true, force: true })]);
+  });
+});
+
+describe("pathBatches", () => {
+  it("keeps every command line short enough for Windows, in order and complete", () => {
+    const paths = Array.from(
+      { length: 500 },
+      (_, index) => `packages/some-package/src/${"folder/".repeat(10)}${index}.ts`,
+    );
+    const batches = pathBatches(paths);
+    expect(batches.flat()).toEqual(paths);
+    expect(Math.max(...batches.map((batch) => batch.join('" "').length))).toBeLessThan(30_000);
+    expect(pathBatches(["a.ts", "b.ts"])).toEqual([["a.ts", "b.ts"]]);
+  });
+});
+
+describe("runProcess", () => {
+  it("keeps characters whole when they span two chunks of output", async () => {
+    const cwd = await repository();
+    try {
+      const text = "é文".repeat(60_000);
+      await writeFile(join(cwd, "text.txt"), text, "utf8");
+      await git(cwd, "add", "text.txt");
+      const shown = await runProcess("git", ["show", ":text.txt"], { cwd, timeoutMs: 30_000, maxOutputBytes: 1 << 20 });
+      expect(shown.stdout === text).toBe(true);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
   });
 });

@@ -51,14 +51,12 @@ export class GitProcess {
     if (options.signal?.aborted) {
       throw abortError();
     }
-    const result = await this.execute(args, {
-      ...options,
-      maxOutputBytes: options.maxOutputBytes ?? this.maxOutputBytes,
-    });
+    const maxOutputBytes = options.maxOutputBytes ?? this.maxOutputBytes;
+    const result = await this.execute(args, { ...options, maxOutputBytes });
     const bounded = {
       ...result,
-      stdout: limitOutput(result.stdout, this.maxOutputBytes),
-      stderr: limitOutput(result.stderr, this.maxOutputBytes),
+      stdout: limitOutput(result.stdout, maxOutputBytes),
+      stderr: limitOutput(result.stderr, maxOutputBytes),
     };
     if (bounded.code !== 0) {
       const diagnostic = bounded.stderr.trim();
@@ -73,6 +71,17 @@ export class GitProcess {
     return bounded;
   }
 }
+
+/**
+ * Set for every git ZLI starts. ZLI reads some of git's messages, and git translates them to the system language, so
+ * they are asked for in English; LC_ALL would do that too, but it also changes the text encoding hooks see. Without
+ * GIT_OPTIONAL_LOCKS=0, `git status` holds index.lock to save what it learned, and an agent's `git add` in that
+ * moment fails. `git diff` ignores that variable; see QUIET_DIFF.
+ */
+export const GIT_BASE_ENV = { LANGUAGE: "en", GIT_OPTIONAL_LOCKS: "0" } as const;
+
+/** Goes before `diff` when it reads the working tree, which otherwise takes index.lock once a file's time changed. */
+export const QUIET_DIFF = ["-c", "diff.autoRefreshIndex=false"] as const;
 
 /** Git subcommands that run user hooks, network transfers, or large checkouts and must not be killed at 60s. */
 const UNBOUNDED_GIT_SUBCOMMANDS = new Set([
@@ -114,8 +123,10 @@ async function executeGit(args: readonly string[], options: GitRunOptions): Prom
       cwd: options.cwd,
       windowsHide: true,
       shell: false,
+      stdio: ["ignore", "pipe", "pipe"],
       env: {
         ...withoutPrivateEnv(process.env),
+        ...GIT_BASE_ENV,
         GIT_TERMINAL_PROMPT: "0",
         GIT_SSH_COMMAND: process.env.GIT_SSH_COMMAND || "ssh -o BatchMode=yes",
         ...(options.env ?? {}),

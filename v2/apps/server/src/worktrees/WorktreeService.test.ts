@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -66,6 +66,83 @@ describe("worktree lifecycle", () => {
     expect((await execFileAsync("git", ["show", ":README.md"], { cwd: repoPath })).stdout.trim()).toBe("staged");
   }, 30000);
 
+  it("carries edits to files marked assume-unchanged or skip-worktree into a child", async () => {
+    const { repoPath, worktreesPath } = await createRepository();
+    const service = new WorktreeService(new GitProcess());
+    const mark = (...flags: string[]) =>
+      execFileAsync("git", ["update-index", ...flags, "README.md"], { cwd: repoPath });
+    for (const flag of ["assume-unchanged", "skip-worktree"]) {
+      await mark(`--${flag}`);
+      await writeFile(join(repoPath, "README.md"), `${flag} edit\n`);
+      const worktreePath = join(worktreesPath, flag);
+      await service.create({
+        repoPath,
+        workspaceRoot: worktreesPath,
+        worktreePath,
+        jobId: flag,
+        branch: flag,
+        snapshotPath: repoPath,
+      }).promise;
+      expect((await readFile(join(worktreePath, "README.md"), "utf8")).trim()).toBe(`${flag} edit`);
+      const { stdout } = await execFileAsync("git", ["ls-files", "-v"], { cwd: repoPath });
+      expect(stdout.trim()).toBe(flag === "assume-unchanged" ? "h README.md" : "S README.md");
+      await mark(`--no-${flag}`);
+    }
+  }, 30_000);
+
+  it("carries same-size edits that git itself cannot tell from the committed file into a child", async () => {
+    const { repoPath, worktreesPath } = await createRepository();
+    const service = new WorktreeService(new GitProcess());
+    const readme = join(repoPath, "README.md");
+    const child = async (branch: string) => {
+      const worktreePath = join(worktreesPath, branch);
+      await service.create({
+        repoPath,
+        workspaceRoot: worktreesPath,
+        worktreePath,
+        jobId: branch,
+        branch,
+        snapshotPath: repoPath,
+      }).promise;
+      return (await readFile(join(worktreePath, "README.md"), "utf8")).trim();
+    };
+    // Within the second of a commit.
+    await writeFile(readme, "aaaaaaa\n");
+    await execFileAsync("git", ["commit", "-am", "second"], { cwd: repoPath });
+    await writeFile(readme, "bbbbbbb\n");
+    expect(await child("same-second")).toBe("bbbbbbb");
+    // With the file's time put back, as archive tools do, where git does not look at the change time.
+    await execFileAsync("git", ["config", "core.trustctime", "false"], { cwd: repoPath });
+    await utimes(readme, 1_000, 1_000);
+    await execFileAsync("git", ["commit", "-am", "third"], { cwd: repoPath });
+    await writeFile(readme, "ccccccc\n");
+    await utimes(readme, 1_000, 1_000);
+    expect(await child("same-time")).toBe("ccccccc");
+  }, 30_000);
+
+  it("leaves files outside a sparse checkout as they are in a child", async () => {
+    const { repoPath, worktreesPath } = await createRepository();
+    for (const folder of ["in", "out"]) {
+      await mkdir(join(repoPath, folder));
+      await writeFile(join(repoPath, folder, "a.txt"), "base\n");
+    }
+    await execFileAsync("git", ["add", "."], { cwd: repoPath });
+    await execFileAsync("git", ["commit", "-m", "folders"], { cwd: repoPath });
+    await execFileAsync("git", ["sparse-checkout", "set", "in"], { cwd: repoPath });
+    await writeFile(join(repoPath, "in", "a.txt"), "edited\n");
+    const worktreePath = join(worktreesPath, "sparse");
+    await new WorktreeService(new GitProcess()).create({
+      repoPath,
+      workspaceRoot: worktreesPath,
+      worktreePath,
+      jobId: "sparse",
+      branch: "sparse",
+      snapshotPath: repoPath,
+    }).promise;
+    const { stdout } = await execFileAsync("git", ["status", "--porcelain"], { cwd: worktreePath });
+    expect(stdout).toBe(" M in/a.txt\n");
+  }, 30_000);
+
   it("creates a worktree through argument-safe git and reports lifecycle states", async () => {
     const { repoPath, worktreesPath } = await createRepository();
     const states: string[] = [];
@@ -112,6 +189,37 @@ describe("worktree lifecycle", () => {
     expect(states).toEqual(["queued", "fetching", "creating", "ready"]);
     expect((await readFile(join(target, "README.md"), "utf8")).trim()).toBe("newer");
   });
+
+  it("fetches once for agents started together, so each starts from the new remote commit", async () => {
+    const { root, repoPath: upstream } = await createRepository();
+    const local = join(root, "local");
+    await execFileAsync("git", ["clone", upstream, local]);
+    await writeFile(join(upstream, "README.md"), "newer\n");
+    await execFileAsync("git", ["commit", "-am", "newer"], { cwd: upstream });
+    const git = new GitProcess();
+    const run = vi.spyOn(git, "run");
+    const service = new WorktreeService(git);
+    const workspaceRoot = join(root, "local-worktrees");
+    const branches = ["one", "two", "three"];
+    await Promise.all(
+      branches.map(
+        (branch) =>
+          service.create({
+            jobId: branch,
+            repoPath: local,
+            workspaceRoot,
+            worktreePath: join(workspaceRoot, branch),
+            branch,
+            baseRef: "main",
+            fromRemote: true,
+          }).promise,
+      ),
+    );
+    for (const branch of branches) {
+      expect((await readFile(join(workspaceRoot, branch, "README.md"), "utf8")).trim()).toBe("newer");
+    }
+    expect(run.mock.calls.filter(([args]) => args[0] === "fetch")).toHaveLength(1);
+  }, 30_000);
 
   it("keeps the local branch when there is no remote to fetch from", async () => {
     const { repoPath, worktreesPath } = await createRepository();
@@ -204,6 +312,74 @@ describe("worktree lifecycle", () => {
     await expect(
       execFileAsync("git", ["show-ref", "--verify", "refs/heads/feature/preserve"], { cwd: repoPath }),
     ).resolves.toBeDefined();
+  });
+
+  // Root ignores folder permissions and Windows has none, so git deletes everything there and the test is trivial.
+  it("clears the folder on Windows when git stopped part way through deleting it", async () => {
+    const { repoPath, worktreesPath } = await createRepository();
+    const target = join(worktreesPath, "held-open");
+    await execFileAsync("git", ["worktree", "add", "-b", "held-open", target], { cwd: repoPath });
+    const held = join(target, "held");
+    await mkdir(held);
+    await writeFile(join(held, "open.txt"), "open");
+    const git = new GitProcess();
+    const commands: string[] = [];
+    const run: GitProcess["run"] = async (args, options) => {
+      commands.push(args.join(" "));
+      if (!args.includes("remove")) return git.run(args, options);
+      // Git's own failure, as when another process holds the file; it lets go before ZLI tries.
+      await chmod(held, 0o555);
+      try {
+        return await git.run(args, options);
+      } finally {
+        await chmod(held, 0o755).catch(() => undefined);
+      }
+    };
+    const service = new WorktreeService({ run }, "win32");
+
+    await expect(
+      service.remove({ repoPath, workspaceRoot: worktreesPath, worktreePath: target, force: true }),
+    ).resolves.toMatchObject({ removed: true });
+
+    expect(commands[0]).toBe(`-c core.longpaths=true worktree remove --force ${target}`);
+    await expect(readFile(join(held, "open.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("never deletes a dirty or locked worktree git refused to remove, whatever its path or lock reason says", async () => {
+    const { repoPath, worktreesPath } = await createRepository();
+    const target = join(worktreesPath, "failed to delete");
+    const service = new WorktreeService(new GitProcess(), "win32");
+    await execFileAsync("git", ["worktree", "add", "-b", "kept", target], { cwd: repoPath });
+    await writeFile(join(target, "notes.txt"), "unsaved");
+    const remove = (force: boolean) =>
+      service.remove({ repoPath, workspaceRoot: worktreesPath, worktreePath: target, force });
+
+    await expect(remove(false)).rejects.toThrow(/modified or untracked/u);
+    const reason = `backup\nerror: failed to delete '${target}': Directory not empty`;
+    await execFileAsync("git", ["worktree", "lock", "--reason", reason, target], { cwd: repoPath });
+    await expect(remove(true)).rejects.toThrow(/locked/u);
+
+    // The exact message alone is not enough while git still lists the worktree.
+    const git = new GitProcess();
+    const claims = new WorktreeService(
+      {
+        run: async (args, options) => {
+          if (!args.includes("remove")) return git.run(args, options);
+          throw new GitProcessError(
+            "failed",
+            255,
+            args,
+            "",
+            `error: failed to delete '${target}': Permission denied\n`,
+          );
+        },
+      },
+      "win32",
+    );
+    await expect(
+      claims.remove({ repoPath, workspaceRoot: worktreesPath, worktreePath: target, force: true }),
+    ).rejects.toThrow("failed");
+    await expect(readFile(join(target, "notes.txt"), "utf8")).resolves.toBe("unsaved");
   });
 
   it("treats a worktree git never created as removed, and keeps unknown folders on disk", async () => {

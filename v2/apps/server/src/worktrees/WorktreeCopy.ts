@@ -92,7 +92,8 @@ async function copyEntry(repoRoot: string, treeRoot: string, entry: string): Pro
   return undefined;
 }
 
-async function nearestExistingAncestor(path: string, stopAt: string): Promise<string> {
+/** The real location of the closest folder above `path` that exists, looking no higher than `stopAt`. */
+export async function nearestExistingAncestor(path: string, stopAt: string): Promise<string> {
   let current = dirname(path);
   while (current !== stopAt && isWithin(stopAt, current)) {
     if (await lstatOrUndefined(current)) return realpath(current);
@@ -101,7 +102,7 @@ async function nearestExistingAncestor(path: string, stopAt: string): Promise<st
   return stopAt;
 }
 
-function isWithin(root: string, target: string, allowRoot = false): boolean {
+export function isWithin(root: string, target: string, allowRoot = false): boolean {
   const child = relative(root, target);
   if (child === "") return allowRoot;
   return child !== ".." && !child.startsWith(`..${sep}`) && !isAbsolute(child);

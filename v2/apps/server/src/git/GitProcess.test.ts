@@ -42,4 +42,14 @@ describe("GitProcess", () => {
     await git.run(["status"], { cwd: "C:\\repo", signal: controller.signal });
     expect(execute).toHaveBeenCalledTimes(1);
   });
+
+  it("lets one call ask for more output than the default", async () => {
+    const git = new GitProcess({
+      execute: async () => ({ code: 0, stdout: "0123456789", stderr: "" }),
+      maxOutputBytes: 4,
+    });
+
+    expect((await git.run(["status"], { cwd: "C:\\repo" })).stdout).toBe("0123");
+    expect((await git.run(["status"], { cwd: "C:\\repo", maxOutputBytes: 100 })).stdout).toBe("0123456789");
+  });
 });
