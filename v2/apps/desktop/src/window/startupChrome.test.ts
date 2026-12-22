@@ -6,9 +6,12 @@ const daylight = { background: "#ececeb", symbols: "#55554f" };
 const onyx = { background: "#000000", symbols: "#a3a3a3" };
 
 describe("startupChrome", () => {
-  it("follows the system on a first start", () => {
-    expect(startupChrome(undefined, true)).toMatchObject({ chrome: { background: "#000000" }, certain: true });
-    expect(startupChrome(undefined, false)).toMatchObject({ chrome: { background: "#ececeb" }, certain: true });
+  it("starts from the system's color when none was saved, and waits for the page's theme", () => {
+    expect(startupChrome(undefined, true)).toMatchObject({ chrome: { background: "#000000" }, certain: false });
+    expect(startupChrome({ background: "blue" }, false)).toMatchObject({
+      chrome: { background: "#ececeb" },
+      certain: false,
+    });
   });
 
   it("opens in the saved theme, whatever the system uses", () => {

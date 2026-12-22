@@ -21,6 +21,8 @@ export async function linuxTrayShown(
   const answer = await ask().catch(() => "");
   if (!answer.includes("false")) return true;
   // X11 desktops other than GNOME also have the older tray, which Electron falls back to and no bus name reports.
+  // XDG_SESSION_TYPE does not say: a desktop begun with startx is still a "tty" session.
+  const isX11 = Boolean(env.DISPLAY) && !env.WAYLAND_DISPLAY;
   const desktop = env.XDG_CURRENT_DESKTOP ?? "";
-  return env.XDG_SESSION_TYPE === "x11" && (!/gnome/iu.test(desktop) || /budgie|flashback/iu.test(desktop));
+  return isX11 && (!/gnome/iu.test(desktop) || /budgie|flashback/iu.test(desktop));
 }

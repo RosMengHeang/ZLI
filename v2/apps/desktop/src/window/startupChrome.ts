@@ -14,12 +14,12 @@ const DARK = chromeOf(THEMES.onyx);
 
 /**
  * The colors the window opens in, from what the last launch saved. `certain` is false when the page may choose
- * another theme: the saved one is the system theme for the other mode, so "Match system" may have picked it before
- * the system changed between light and dark.
+ * another theme: nothing usable was saved, or the saved one is the system theme for the other mode, so "Match system"
+ * may have picked it before the system changed between light and dark.
  */
 export function startupChrome(saved: unknown, systemDark: boolean): { chrome: WindowChrome; certain: boolean } {
   const chrome = parseWindowChrome(saved);
-  if (!chrome) return { chrome: systemDark ? DARK : LIGHT, certain: true };
+  if (!chrome) return { chrome: systemDark ? DARK : LIGHT, certain: false };
   return { chrome, certain: chrome.background !== (systemDark ? LIGHT : DARK).background };
 }
 

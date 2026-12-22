@@ -151,8 +151,8 @@ import { windowsAppDetails, windowsAppId } from "./window/windowsTaskbar.js";
 const DEFAULT_ENVIRONMENT_ID = "00000000-0000-4000-8000-000000000001";
 const APP_ORIGIN = "zli-v2://app";
 const DESKTOP_DIST = dirname(fileURLToPath(import.meta.url));
-/** The longest the window waits for the page to say which theme it uses, when the saved one may be out of date. */
-const THEME_WAIT_MS = 3_000;
+/** The longest the window waits for its page to load, and then for the page to say which theme it uses. */
+const PAGE_WAIT_MS = 3_000;
 /** The tray and dock icons take up to 90 ms of the main thread, which the page needs while it loads. */
 const ICONS_DELAY_MS = 1_000;
 const STARTUP_EPOCH_MS = Date.now();
@@ -625,9 +625,11 @@ async function main(): Promise<void> {
   mobileAccess = registeredMobileAccess;
   markStartup("ipc-ready");
   openScripts();
-  await (pageLoaded ?? window.loadURL?.(rendererUrl));
+  const loaded = pageLoaded ?? window.loadURL?.(rendererUrl);
+  // One picture that never arrives must not keep the window shut.
+  await Promise.race([loaded, new Promise((done) => setTimeout(done, PAGE_WAIT_MS))]);
   markStartup("page-loaded");
-  if (!startup.certain) await Promise.race([themeApplied, new Promise((done) => setTimeout(done, THEME_WAIT_MS))]);
+  if (!startup.certain) await Promise.race([themeApplied, new Promise((done) => setTimeout(done, PAGE_WAIT_MS))]);
   if (electronWindow.isDestroyed()) return;
   // Chromium restores the last zoom for the app's origin, so the native controls are fitted to it first.
   fitTitleBar(window, process.platform, window.webContents.getZoomFactor?.() ?? 1);
@@ -1060,9 +1062,10 @@ function registerIpc(desktopDiagnostics: DesktopDiagnostics): void {
     const window = BrowserWindow.fromWebContents(event.sender);
     if (window && !window.isDestroyed()) applyWindowChrome(window, chrome, process.platform);
     // Only the main window's theme is remembered; pop-outs follow the same setting anyway.
-    if (chromePath && window === mainWindow) {
+    if (window === mainWindow) onThemeApplied();
+    const isDraft = (input as { draft?: unknown }).draft === true;
+    if (chromePath && window === mainWindow && !isDraft) {
       windowChrome = chrome;
-      onThemeApplied();
       await writeJsonFile(chromePath, chrome).catch(() => undefined);
     }
     return { accepted: true };
