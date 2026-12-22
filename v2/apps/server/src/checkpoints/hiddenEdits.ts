@@ -6,10 +6,17 @@ import type { GitProcess } from "../git/GitProcess.js";
 type Git = Pick<GitProcess, "run">;
 
 /**
- * For every git command on a snapshot's private index. A file monitor that missed a change, and a sparse checkout
- * for files outside it, both make `git add` pass over an edit.
+ * For every git command on a snapshot's private index. A file monitor that missed a change, a sparse checkout for
+ * files outside it, and core.ignoreStat, which marks every file unchanged, all make `git add` pass over an edit.
  */
-export const SEE_ALL = ["-c", "core.fsmonitor=false", "-c", "core.sparseCheckout=false"] as const;
+export const SEE_ALL = [
+  "-c",
+  "core.fsmonitor=false",
+  "-c",
+  "core.sparseCheckout=false",
+  "-c",
+  "core.ignoreStat=false",
+] as const;
 
 const LIST_TIMEOUT_MS = 60_000;
 const MAX_LIST_BYTES = 256 * 1024 * 1024;
@@ -29,7 +36,8 @@ const INDEX_ENTRY =
  * the file's old time back, where the change time cannot tell: on Windows, where git stores the creation time in its
  * place, and on drives that keep none, such as exFAT.
  *
- * `prefix` is where `cwd` sits inside its repository, such as "packages/app/".
+ * `prefix` is where `cwd` sits inside its repository, such as "packages/app/". Returns the marked files that are on
+ * disk, or were deleted from it, as paths from the top of the repository.
  */
 export async function exposeHiddenEdits(
   git: Git,
@@ -37,7 +45,7 @@ export async function exposeHiddenEdits(
   prefix: string,
   env: { GIT_INDEX_FILE: string },
   options: { platform: NodeJS.Platform; signal?: AbortSignal | undefined },
-): Promise<void> {
+): Promise<string[]> {
   const list = async (...format: string[]) => {
     const args = [...SEE_ALL, "ls-files", "-v", "-s", ...format, "-z"];
     const signal = options.signal ? { signal: options.signal } : {};
@@ -45,28 +53,31 @@ export async function exposeHiddenEdits(
       .stdout;
   };
   // Git may print --debug differently one day. Without the times every file counts as different, and is read.
-  const again =
+  const found =
     (await differing(await list("--debug"), true, cwd, prefix, options)) ??
     (await differing(await list(), false, cwd, prefix, options));
-  if (!again) throw new Error("Git listed its index in a form ZLI cannot read.");
-  if (again.length === 0) return;
+  if (!found) throw new Error("Git listed its index in a form ZLI cannot read.");
+  const { again, marked } = found;
+  if (again.length === 0) return marked;
   const { mtimeMs } = await stat(env.GIT_INDEX_FILE);
   await git.run([...SEE_ALL, "update-index", "-z", "--index-info"], { cwd, env, input: again.join("") });
   // Git also reads files as new as the index, so the rewritten one keeps the time of the original.
   await utimes(env.GIT_INDEX_FILE, mtimeMs / 1_000, mtimeMs / 1_000);
+  return marked;
 }
 
-/** The entries to put in again, as `update-index --index-info` reads them; undefined when `listed` is unreadable. */
+/** The entries to put in again, as `update-index --index-info` reads them, and the marked files among them. */
 async function differing(
   listed: string,
   timed: boolean,
   cwd: string,
   prefix: string,
   options: { platform: NodeJS.Platform; signal?: AbortSignal | undefined },
-): Promise<string[] | undefined> {
+): Promise<{ again: string[]; marked: string[] } | undefined> {
   // Some builds of git store whole seconds only. Their times prove nothing, and git's own check has to do.
-  const precise = !timed || /^ {2}mtime: \d+:[1-9]/mu.test(listed);
+  const precise = !timed || / {2}[cm]time: \d+:[1-9]/u.test(listed);
   const again: string[] = [];
+  const marked: string[] = [];
   const check = async (entry: RegExpMatchArray) => {
     const [, tag = "", mode = "", oid = "", stage = "", path = "", ctime, ctimeNs = "", mtime, mtimeNs = ""] = entry;
     // Git always takes in a conflicted file, and looks into a repository inside this one by itself.
@@ -74,6 +85,7 @@ async function differing(
     const info = await lstat(join(cwd, path), { bigint: true }).catch(() => undefined);
     // A skipped file that is not on disk is one a sparse checkout left out, not one the person deleted.
     if (!info && /s/iu.test(tag)) return;
+    if (tag !== "H") marked.push(`${prefix}${path}`);
     const same =
       info &&
       `${info.mtimeNs}` === `${mtime}${mtimeNs.padStart(9, "0")}` &&
@@ -91,12 +103,15 @@ async function differing(
     options.signal?.throwIfAborted();
   }
   await Promise.all(batch);
-  return end === listed.length ? again : undefined;
+  return end === listed.length ? { again, marked } : undefined;
 }
 
-/** Files marked assume-unchanged or skip-worktree, usually settings the person keeps to themselves. */
+/**
+ * Files marked assume-unchanged or skip-worktree, usually settings the person keeps to themselves, as paths from the
+ * top of the repository.
+ */
 export async function markedFiles(git: Git, cwd: string): Promise<string[]> {
-  const listed = await git.run([...SEE_ALL, "ls-files", "-v", "-z"], {
+  const listed = await git.run([...SEE_ALL, "ls-files", "-v", "--full-name", "-z"], {
     cwd,
     timeoutMs: LIST_TIMEOUT_MS,
     maxOutputBytes: MAX_LIST_BYTES,

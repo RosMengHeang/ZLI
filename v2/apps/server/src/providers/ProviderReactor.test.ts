@@ -1988,6 +1988,7 @@ describe("ProviderReactor usage", () => {
           worktreePath: "C:\\workspace\\checkpoint-tree",
           tree: `tree-${id.slice(-1)}-${turns + 1}`,
           skipped: [],
+          marked: [],
         };
       },
       record: async (id: string, turnId: string, start: { tree: string }) => {

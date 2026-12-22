@@ -10,6 +10,7 @@ import {
   CheckpointRestoreResult,
   CommandId,
   MAX_CHECKPOINT_FILES,
+  MAX_MARKED_PATHS,
   MAX_SKIPPED_PATHS,
   type RuntimeProjection,
   type ThreadCheckpoint,
@@ -39,10 +40,10 @@ export class CheckpointError extends Error {}
  * The worktree's files as a Git tree, taken before the agent saw the message, and the untracked paths too big
  * to include in it.
  */
-export type TurnStart = { worktreeId: string; worktreePath: string; tree: string; skipped: string[] };
+export type TurnStart = { worktreeId: string; worktreePath: string } & Snapshot;
 
-/** A snapshot's tree and the untracked paths it left out. */
-type Snapshot = { tree: string; skipped: string[] };
+/** A snapshot's tree, the untracked paths it left out, and the files in it the person marked for git to ignore. */
+type Snapshot = { tree: string; skipped: string[]; marked: string[] };
 
 type NameStatus = { status: string; path: string; oldPath?: string };
 
@@ -105,8 +106,8 @@ export class TurnCheckpoints {
       const thread = projection.threads.find((candidate) => candidate.threadId === threadId);
       const worktree = projection.worktrees.find((candidate) => candidate.worktreeId === thread?.worktreeId);
       if (worktree?.status !== "ready") return undefined;
-      const { tree, skipped } = await this.quickSnapshot(worktree.path);
-      return { worktreeId: worktree.worktreeId, worktreePath: worktree.path, tree, skipped };
+      const snapshot = await this.quickSnapshot(worktree.path);
+      return { worktreeId: worktree.worktreeId, worktreePath: worktree.path, ...snapshot };
     } catch (error) {
       if (tookTooLong(error)) await this.noteTooSlow(threadId);
       return undefined;
@@ -161,6 +162,8 @@ export class TurnCheckpoints {
       if (end === startTree) return;
       const { files, fileCount, additions, deletions } = await this.changes(cwd, startTree, end);
       if (fileCount === 0) return;
+      // With those marked during the turn, whose earlier text the start tree holds.
+      const marked = [...new Set([...start.marked, ...ended.marked])];
       const checkpointId = randomUUID();
       const refs = `${REF_ROOT}/${threadId}/${checkpointId}`;
       await this.git.run(["update-ref", `${refs}/start`, startTree], { cwd });
@@ -174,6 +177,7 @@ export class TurnCheckpoints {
         endTree: end,
         ...(ended.skipped.length > 0 ? { skippedPaths: ended.skipped.slice(0, MAX_SKIPPED_PATHS) } : {}),
         includesMarkedFiles: true,
+        ...(marked.length <= MAX_MARKED_PATHS ? { markedPaths: marked } : {}),
         files,
         fileCount,
         additions,
@@ -254,7 +258,7 @@ export class TurnCheckpoints {
       cwd,
       checkpoint.startTree,
       checkpoint.skippedPaths ?? [],
-      checkpoint.includesMarkedFiles,
+      checkpoint.includesMarkedFiles ? [] : await markedFiles(this.git, cwd),
     );
     if (current === target) return { changedFiles: 0 };
     await this.git.run(["update-ref", `${REF_ROOT}/${checkpoint.threadId}/${checkpointId}/before-restore`, current], {
@@ -271,7 +275,8 @@ export class TurnCheckpoints {
   /**
    * Copies files into a new worktree from another worktree as it is now (including changes that are
    * not committed) or from the start of a saved turn. Git worktrees of one project share their
-   * objects, so a tree saved in one can be written out in another.
+   * objects, so a tree saved in one can be written out in another. Files the person marked for git to ignore stay
+   * behind: the marks do not come along, so the next commit in the new worktree would take in what they hide.
    */
   async fork(command: Extract<CheckpointCommand, { type: "checkpoint.fork" }>): Promise<CheckpointForkResult> {
     const projection = await this.engine.projection();
@@ -283,22 +288,27 @@ export class TurnCheckpoints {
     }
     let tree: string;
     let skipped: readonly string[];
-    let withMarked: boolean | undefined = true;
+    let marked: readonly string[];
     if (command.from.kind === "checkpoint") {
       const { checkpointId } = command.from;
       const checkpoint = projection.checkpoints?.find((candidate) => candidate.checkpointId === checkpointId);
       if (!checkpoint) throw new CheckpointError("This turn's changes are no longer saved.");
       tree = checkpoint.startTree;
       skipped = checkpoint.skippedPaths ?? [];
-      withMarked = checkpoint.includesMarkedFiles;
+      if (checkpoint.includesMarkedFiles && !checkpoint.markedPaths) {
+        throw new CheckpointError(
+          "Too many files were marked assume-unchanged or skip-worktree in that turn, so ZLI can't leave them out of a copy.",
+        );
+      }
+      marked = checkpoint.markedPaths ?? (await markedFiles(this.git, target.path));
     } else {
       const { worktreeId } = command.from;
       const source = projection.worktrees.find((candidate) => candidate.worktreeId === worktreeId);
       if (!source) throw new CheckpointError("The worktree to copy from was removed.");
       if (source.status !== "ready") throw new CheckpointError("The worktree to copy from is not ready.");
-      ({ tree, skipped } = await this.snapshot(source.path));
+      ({ tree, skipped, marked } = await this.snapshot(source.path));
     }
-    const compared = await this.alike(target.path, tree, skipped, withMarked);
+    const compared = await this.alike(target.path, tree, skipped, marked);
     if (compared.current === compared.target) return { changedFiles: 0 };
     return CheckpointForkResult.parse({
       changedFiles: await this.writeTree(target.path, compared.current, compared.target),
@@ -307,32 +317,31 @@ export class TurnCheckpoints {
 
   /**
    * The files in `cwd` now, and `tree`, both leaving out the same untracked paths: the ones `tree` left out
-   * and the ones too big now. A path left out on either side is never written or deleted. Without `withMarked`,
-   * `tree` holds old text for the files the person marked for git to ignore, so those are left out as well.
+   * and the ones too big now. A path left out on either side is never written or deleted, and neither are
+   * the `marked` files, given from the top of the repository.
    */
   private async alike(
     cwd: string,
     tree: string,
     skipped: readonly string[],
-    withMarked: boolean | undefined,
+    marked: readonly string[],
   ): Promise<{ current: string; target: string }> {
     const now = await this.snapshot(cwd, skipped);
     const target = await this.withoutPaths(cwd, tree, newPaths(now.skipped, skipped));
-    if (withMarked) return { current: now.tree, target };
-    const marked = await markedFiles(this.git, cwd);
     return {
       current: await this.withoutFiles(cwd, now.tree, marked),
       target: await this.withoutFiles(cwd, target, marked),
     };
   }
 
-  /** `tree` without `files`, of which a sparse checkout can have more than fit a command line. */
+  /** `tree` without `files`, given from the top of the repository, of which a sparse checkout can have more than fit a command line. */
   private async withoutFiles(cwd: string, tree: string, files: readonly string[]): Promise<string> {
     if (files.length === 0) return tree;
     return this.withIndex(async (env) => {
       await this.readTrees(() => this.git.run(["read-tree", tree], { cwd, env }));
-      const input = files.map((file) => `${file}\0`).join("");
-      await this.git.run(["update-index", "--force-remove", "-z", "--stdin"], { cwd, env, input });
+      // Mode 0 removes an entry. Unlike --force-remove, this reads paths from the top wherever `cwd` is.
+      const input = files.map((file) => `0 ${"0".repeat(tree.length)}\t${file}\0`).join("");
+      await this.git.run(["update-index", "-z", "--index-info"], { cwd, env, input });
       return (await this.git.run(["write-tree"], { cwd, env })).stdout.trim();
     });
   }
@@ -411,9 +420,9 @@ export class TurnCheckpoints {
     }
     const skipped = [...new Set([...alsoSkip, ...found])].sort();
     return this.withIndex(async (env) => {
-      if (await copyIndex(resolve(cwd, indexPath), env.GIT_INDEX_FILE)) {
-        await exposeHiddenEdits(this.git, cwd, paths[2] ?? "", env, { platform: this.platform, signal });
-      }
+      const marked = (await copyIndex(resolve(cwd, indexPath), env.GIT_INDEX_FILE))
+        ? await exposeHiddenEdits(this.git, cwd, paths[2] ?? "", env, { platform: this.platform, signal })
+        : [];
       try {
         await this.git.run([...SEE_ALL, "add", "--all", "--", ".", ...excludePathspecs(skipped)], {
           cwd,
@@ -438,7 +447,7 @@ export class TurnCheckpoints {
         });
       }
       const tree = (await this.git.run([...SEE_ALL, "write-tree"], { cwd, env })).stdout.trim();
-      return { tree, skipped };
+      return { tree, skipped, marked };
     });
   }
 
