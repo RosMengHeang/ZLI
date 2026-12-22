@@ -32,6 +32,7 @@ import {
   type WorktreeFileWriter,
 } from "./agentLaunch.js";
 import { type AgentFolderTrustLaunch, agentFolderTrust, trustedProject } from "./agentTrust.js";
+import { interactiveShell } from "./defaultShell.js";
 import type { TerminalService } from "./TerminalService.js";
 
 type CreateIntent = Extract<RuntimeEventEnvelope["event"], { type: "terminal.create.requested" }>;
@@ -171,7 +172,8 @@ export class TerminalReactor {
         worktreeId,
         worktreePath,
         cwd: intent.cwd,
-        shell: agent?.file ?? intent.shell,
+        // With arguments the shell runs one command written for it, such as a setup step.
+        shell: agent?.file ?? (intent.args ? intent.shell : interactiveShell(intent.shell)),
         ...(agent ? { args: [...agent.args, ...(trust?.args ?? [])] } : intent.args ? { args: intent.args } : {}),
         ...(Object.keys(envOverrides).length > 0 ? { envOverrides } : {}),
         ...(browserTool ? { pathPrepend: browserTool.shimDir } : {}),
@@ -299,12 +301,14 @@ export class TerminalReactor {
     worktreePath: string,
   ): Promise<{ args: string[]; env: Record<string, string> }> {
     const configDir = this.options.browserTool?.mcpConfigDir ?? this.options.mcpConfigDir;
+    const tool = this.options.browserTool;
     return agentMcpLaunch(agent.provider, specs, {
       worktreeId,
       worktreePath,
       ...(configDir ? { configDir } : {}),
       ...(this.options.writeWorktreeFile ? { writeWorktreeFile: this.options.writeWorktreeFile } : {}),
       ...(this.options.env ? { env: this.options.env } : {}),
+      ...(tool?.connectScript ? { connectTool: { command: tool.command, script: tool.connectScript } } : {}),
       ...(this.options.writeMcpConfig ? { writeMcpConfig: this.options.writeMcpConfig } : {}),
     });
   }

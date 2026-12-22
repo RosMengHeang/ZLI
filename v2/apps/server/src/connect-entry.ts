@@ -5,10 +5,11 @@ import { parseStdioSpec, runStdioRelay, type StdioServerSpec } from "./mcp/bridg
 import { parseHiddenTools } from "./mcp/bridge/toolFilter.js";
 import { parseSignInGrant, reportRejectedToken, requestAccessToken } from "./mcp/signIn/SignInBroker.js";
 import { freshAccessToken, markSignInExpired } from "./mcp/signIn/tokenFile.js";
+import { MCP_CREDENTIAL_ENV } from "./terminal/mcpEnvNames.js";
 
 const USAGE = [
   "Usage: zli-connect mcp --url <url> --name <name> [--token-env <name>] [--header-file <path>] [--header-env <name>] [--hide-tools <path>]",
-  "       zli-connect stdio --name <name> --spec-file <path> [--hide-tools <path>]",
+  "       zli-connect stdio --name <name> (--spec-file <path> | --spec-env <name>) [--hide-tools <path>]",
 ].join("\n");
 
 class UsageError extends Error {}
@@ -26,12 +27,19 @@ type RemoteArgs = {
   headerEnv?: string;
   hideTools?: string;
 };
-type StdioArgs = { mode: "stdio"; name: string; specFile: string; hideTools?: string };
+type StdioArgs = {
+  mode: "stdio";
+  name: string;
+  specFile?: string;
+  /** Environment variable holding the same settings, for agents that take servers on their command line. */
+  specEnv?: string;
+  hideTools?: string;
+};
 type ConnectArgs = RemoteArgs | StdioArgs;
 
 const FLAGS = {
   mcp: ["--url", "--name", "--token-file", "--token-env", "--header-file", "--header-env", "--hide-tools"],
-  stdio: ["--name", "--spec-file", "--hide-tools"],
+  stdio: ["--name", "--spec-file", "--spec-env", "--hide-tools"],
 } as const;
 
 function parseConnectArgs(argv: readonly string[]): ConnectArgs {
@@ -53,8 +61,9 @@ function parseConnectArgs(argv: readonly string[]): ConnectArgs {
   const hidden = hideTools ? { hideTools } : {};
   if (command === "stdio") {
     const specFile = values.get("--spec-file");
-    if (!name || !specFile) throw new UsageError(USAGE);
-    return { mode: "stdio", name, specFile, ...hidden };
+    const specEnv = values.get("--spec-env");
+    if (!name || !specFile === !specEnv) throw new UsageError(USAGE);
+    return { mode: "stdio", name, ...(specFile ? { specFile } : {}), ...(specEnv ? { specEnv } : {}), ...hidden };
   }
   const url = values.get("--url");
   if (!url || !name) throw new UsageError(USAGE);
@@ -113,6 +122,17 @@ function headersFromEnv(variable: string, name: string): Record<string, string> 
   return headers;
 }
 
+function specFromEnv(variable: string, name: string): StdioServerSpec {
+  const raw = process.env[variable];
+  if (!raw) throw new SetupError(`The server settings for ${name} were not passed in ${variable}.`);
+  try {
+    return parseStdioSpec(raw);
+  } catch {
+    // The parser's message can quote the value.
+    throw new SetupError(`The server settings for ${name} in ${variable} are not valid.`);
+  }
+}
+
 async function readPrivateFile<T>(path: string, what: string, name: string, parse: (text: string) => T): Promise<T> {
   try {
     return parse(await readFile(path, "utf8"));
@@ -138,7 +158,13 @@ async function main(argv: readonly string[]): Promise<number> {
       ? await readPrivateFile(args.hideTools, "list of turned-off tools", name, parseHiddenTools)
       : [];
     if (args.mode === "stdio") {
-      const spec: StdioServerSpec = await readPrivateFile(args.specFile, "server settings", name, parseStdioSpec);
+      const spec: StdioServerSpec = args.specFile
+        ? await readPrivateFile(args.specFile, "server settings", name, parseStdioSpec)
+        : specFromEnv(args.specEnv ?? "", name);
+      // Goose hands every server its whole environment, so the other servers' credentials go before this one starts.
+      for (const variable of Object.keys(process.env)) {
+        if (MCP_CREDENTIAL_ENV.test(variable)) delete process.env[variable];
+      }
       const code = await runStdioRelay({ name, spec, hiddenTools, input: process.stdin, output: process.stdout, log });
       // The server may stop first; an open stdin would keep this process alive.
       process.stdin.destroy();
