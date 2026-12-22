@@ -146,6 +146,43 @@ export const PeerGrant = z.discriminatedUnion("mode", [
 ]);
 export type PeerGrant = z.infer<typeof PeerGrant>;
 
+/** Said to someone on a shared project who tries to steer a buddy, and shown in place of the message box. */
+export const BUDDY_CHAT =
+  "This chat belongs to one of the host's buddies. You can read it, but only the host can message or control it.";
+
+/**
+ * Whether a chat or terminal agent works for a buddy: the buddy's own chats and jobs, which run unattended, and any
+ * agent one of those started, however many steps down. A chat that carries on from one, as after a switch of model,
+ * still holds the buddy's conversation and permission, so it counts too.
+ */
+export function worksForBuddy(
+  state: {
+    threads: readonly {
+      threadId: string;
+      startedBy?: string | undefined;
+      continues?: string | undefined;
+      unattended?: true | undefined;
+      forBuddy?: true | undefined;
+    }[];
+    terminals: readonly { terminalId: string; startedBy?: string | undefined; forBuddy?: true | undefined }[];
+  },
+  agentId: string,
+): boolean {
+  const seen = new Set<string>();
+  const next = [agentId];
+  for (let id = next.pop(); id !== undefined; id = next.pop()) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const current = id;
+    const thread = state.threads.find((entry) => entry.threadId === current);
+    // Both are followed: a chat started under a terminal's id must not hide who started that terminal.
+    const terminal = state.terminals.find((entry) => entry.terminalId === current);
+    if (thread?.unattended || thread?.forBuddy || terminal?.forBuddy) return true;
+    for (const id of [thread?.startedBy, thread?.continues, terminal?.startedBy]) if (id) next.push(id);
+  }
+  return false;
+}
+
 export const PeerTransportKind = z.enum(["lan", "relay"]);
 export type PeerTransportKind = z.infer<typeof PeerTransportKind>;
 

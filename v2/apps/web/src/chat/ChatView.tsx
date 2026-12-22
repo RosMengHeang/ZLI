@@ -1,5 +1,6 @@
 import {
   agentNameKey,
+  BUDDY_CHAT,
   contextCarry,
   contextCarryText,
   conversationHeadThread,
@@ -14,6 +15,7 @@ import {
   type ThreadQueuedMessage,
   teamDefaults,
   type WorktreeProjection,
+  worksForBuddy,
 } from "@zli-v2/contracts";
 import {
   Fragment,
@@ -39,6 +41,7 @@ import { useRun } from "../buddies/useRun.js";
 import { type FileLinks, useFileIndexContext, useFileLinks } from "../files/FileIndex.js";
 import { useKnownPlanLimits } from "../limits/limits.js";
 import { makeCommandId } from "../runtime/commandId.js";
+import { currentPeerGrant } from "../runtime/machine.js";
 import { useRuntime, useRuntimeConnected, useRuntimeSelector } from "../runtime/RuntimeProvider.js";
 import { entriesForThread, entriesForThreads, entriesInOrder, shallowArrayEqual } from "../runtime/runtimeStore.js";
 import type { RunAgent, RunStart } from "../sessions/bestOf.js";
@@ -246,6 +249,8 @@ export function ChatView({
   active?: boolean;
 }) {
   const { bridge, dispatch } = useRuntime();
+  // Someone on a shared project reads a buddy's chat; the host refuses anything they would send it.
+  const hostsBuddy = currentPeerGrant(bridge)?.mode === "projects" && worksForBuddy(projection, thread.threadId);
   const connected = useRuntimeConnected();
   const [error, setError] = useState<string>();
   const [teamError, setTeamError] = useState<string>();
@@ -2545,6 +2550,7 @@ export function ChatView({
               the messages waiting their turn, then one quiet line about the chat. The next shows as each clears. */}
           <DockSlot
             item={firstDockItem([
+              hostsBuddy && { key: "hosts-buddy", node: <p className="chat-note">{BUDDY_CHAT}</p> },
               pendingRequests.length > 0 && {
                 key: "requests",
                 node: (
@@ -2715,7 +2721,7 @@ export function ChatView({
                 onAsk={canSend ? (text) => void send(text, []) : undefined}
               />
             </div>
-          ) : (
+          ) : hostsBuddy ? null : (
             <CompactActionContext.Provider value={compactAction}>
               <Composer
                 peopleItems={[
