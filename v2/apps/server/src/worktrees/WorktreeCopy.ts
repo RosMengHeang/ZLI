@@ -89,6 +89,7 @@ async function copyEntry(
   if (await lstatOrUndefined(target)) return "It already exists in the worktree.";
   const ancestor = await nearestExistingAncestor(target, treeRoot);
   if (!isWithin(treeRoot, ancestor, true)) return "Its folder in the worktree resolves outside the worktree.";
+  if (!(await lstat(ancestor)).isDirectory()) return "Its folder is a file in the worktree.";
   await mkdir(dirname(target), { recursive: true });
   await cp(source, target, {
     recursive: true,
@@ -119,7 +120,13 @@ async function lstatOrUndefined(path: string) {
   try {
     return await lstat(path);
   } catch (error) {
-    if (typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT") return undefined;
+    if (
+      typeof error === "object" &&
+      error !== null &&
+      "code" in error &&
+      (error.code === "ENOENT" || error.code === "ENOTDIR")
+    )
+      return undefined;
     throw error;
   }
 }

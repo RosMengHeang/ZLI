@@ -291,15 +291,16 @@ export class TurnCheckpoints {
   /**
    * Refuses a checkpoint that does not know the project where it is now. A repository can become part of a larger
    * one; the trees saved before that hold nothing below the project's new folder, and restoring one would delete
-   * every file there.
+   * every file there. One saved before folders were cannot tell: its `app/x` may be this project's, or an inner folder
+   * of a project called app.
    */
   private async assertSameProject(cwd: string, folder: string, checkpoint: ThreadCheckpoint): Promise<void> {
     const here = (path: string | undefined) => path?.startsWith(folder) === true;
-    if (
-      checkpoint.folder === undefined ? !checkpoint.files.some((file) => here(file.path)) : checkpoint.folder !== folder
-    ) {
+    if ((checkpoint.folder ?? "") !== folder) {
       throw new CheckpointError(
-        "This project has moved inside its repository since that turn, so its files can't be restored from it.",
+        checkpoint.folder === undefined
+          ? "This turn was saved before ZLI could restore a project inside a larger repository."
+          : "This project has moved inside its repository since that turn, so its files can't be restored from it.",
       );
     }
     const saved = await this.readTrees(() => this.git.run(["ls-tree", "--name-only", checkpoint.startTree], { cwd }));

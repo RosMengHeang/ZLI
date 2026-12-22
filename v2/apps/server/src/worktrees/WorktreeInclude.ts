@@ -76,6 +76,11 @@ export async function applyWorktreeInclude(options: {
       report.skipped.push({ entry, reason: "traversal" });
       continue;
     }
+    // Or a file.
+    if (!(await lstat(place)).isDirectory()) {
+      report.skipped.push({ entry, reason: "target_exists" });
+      continue;
+    }
     await mkdir(dirname(targetPath), { recursive: true });
     await cp(sourcePath, targetPath, { recursive: true, errorOnExist: true, force: false });
     report.copied.push(entry);
@@ -124,5 +129,10 @@ function isWithin(root: string, target: string): boolean {
 }
 
 function isNotFoundError(error: unknown): boolean {
-  return typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    (error.code === "ENOENT" || error.code === "ENOTDIR")
+  );
 }

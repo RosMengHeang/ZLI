@@ -379,7 +379,12 @@ describe("TurnCheckpoints", () => {
     const { recordedAt: _at, ...rest } = checkpoint;
     const { folder: _folder, ...older } = rest;
     const variants = [
-      { ...older, checkpointId: "00000000-0000-4000-8000-000000000b11" },
+      // An inner folder with the project's own name looks like the project's new place.
+      {
+        ...older,
+        checkpointId: "00000000-0000-4000-8000-000000000b11",
+        files: checkpoint.files.map((file) => ({ ...file, path: `repo/${file.path}` })),
+      },
       // Claims to know the folder, but its trees do not hold it.
       {
         ...rest,
@@ -390,7 +395,7 @@ describe("TurnCheckpoints", () => {
     ];
     for (const variant of variants) await dispatch({ type: "thread.checkpoint", checkpoint: variant });
     await expect(checkpoints.restore(checkpoint.checkpointId)).rejects.toThrow("has moved inside its repository");
-    await expect(checkpoints.restore(variants[0]?.checkpointId ?? "")).rejects.toThrow("has moved");
+    await expect(checkpoints.restore(variants[0]?.checkpointId ?? "")).rejects.toThrow("inside a larger");
     await expect(checkpoints.restore(variants[1]?.checkpointId ?? "")).rejects.toThrow("would delete them all");
     expect(await readFile(readme, "utf8")).toBe("agent\n");
     expect(await readFile(join(repo, "src", "old.txt"), "utf8")).toBe("old\n");

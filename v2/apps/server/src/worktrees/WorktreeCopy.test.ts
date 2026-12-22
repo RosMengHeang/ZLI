@@ -62,6 +62,12 @@ describe("copyIntoWorktree", () => {
     await symlink(outside, join(worktreePath, "linked"), "junction");
     expect((await copy("linked/")).copied).toEqual([]);
     await expect(readFile(join(outside, ".env"))).rejects.toThrow();
+
+    // The chosen branch can hold a file where the project's folder would be.
+    await writeFile(join(worktreePath, "taken"), "");
+    expect((await copy("taken/")).skipped).toEqual([
+      { entry: ".env", reason: "Its folder is a file in the worktree." },
+    ]);
   });
 
   it("copies literal paths and glob matches without overwriting", async () => {
