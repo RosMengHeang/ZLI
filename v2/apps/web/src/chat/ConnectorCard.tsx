@@ -22,7 +22,12 @@ const emptyTile = ({ size }: { size?: number }) => (
   <span className="connector-logo" style={{ width: size, height: size }} />
 );
 const LazyConnectorLogo = lazyPane(
-  () => import("../settings/connectorLogos.js").then((module) => module.ConnectorLogo),
+  // A picture that cannot load is no reason to lose the chat around it.
+  () =>
+    import("../settings/connectorLogos.js").then(
+      (module) => module.ConnectorLogo,
+      () => emptyTile,
+    ),
   emptyTile,
 );
 

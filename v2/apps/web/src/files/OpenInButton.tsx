@@ -122,7 +122,8 @@ export function OpenInButton({
     void openIn
       .apps()
       .then(async (found) => {
-        await loadAppLogos(found);
+        // An app without its logo still opens; it shows a plain icon.
+        await loadAppLogos(found).catch(() => undefined);
         setApps(found);
       })
       .catch(() => setApps((current) => current ?? []));

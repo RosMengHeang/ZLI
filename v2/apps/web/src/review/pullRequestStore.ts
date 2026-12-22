@@ -65,7 +65,7 @@ function setEntry(worktreeId: string, entry: PullRequestEntry): void {
   entries = next;
   if (status === undefined || status !== previous?.status || entry.error !== previous.error) {
     listed = entries;
-    if (status && !entry.checking) writeSaved();
+    if (status) writeSaved();
   }
   for (const listener of listeners) listener();
 }
