@@ -1,4 +1,4 @@
-import { describeApproval, type RequestChoice } from "@zli-v2/client-runtime";
+import { type ApprovalView, describeApproval, type RequestChoice } from "@zli-v2/client-runtime";
 import type { RuntimeProjection, ThreadProjection, ThreadRequestProjection } from "@zli-v2/contracts";
 
 import { branchLine, describeRequest, lastReply } from "./alerts.js";
@@ -7,9 +7,9 @@ import { agentTitle } from "./views.js";
 /**
  * A button on the lock screen, in the Dynamic Island, or on the Android notification. The system hands
  * `target` back when it is pressed, possibly much later, so `liveCommand` checks it against the newest
- * projection before anything is sent.
+ * projection before anything is sent. The target of "open" is the agent's link instead.
  */
-export type LiveAction = { target: string; label: string; kind: "approve" | "reject" | "stop" };
+export type LiveAction = { target: string; label: string; kind: "approve" | "reject" | "stop" | "open" };
 
 /** The one agent the live status features, and how many others are busy. */
 export type LiveStatus = {
@@ -40,6 +40,11 @@ export type LiveDisplay = {
   onAction(listener: (target: string) => void): { remove(): void };
   /** Whether showing the status keeps the app running, so the connection can stay open in the background. */
   readonly keepsAppRunning: boolean;
+  /**
+   * How much of `detail` always shows in full, on the narrowest screen and at the largest text size, in the units
+   * of `textRoom`. A request that needs more cannot be approved there.
+   */
+  readonly room: number;
 };
 
 const busyStatuses = new Set<ThreadProjection["status"]>(["starting", "working"]);
@@ -48,17 +53,44 @@ function newestFirst(left: ThreadProjection, right: ThreadProjection): number {
   return (right.updatedAt ?? "").localeCompare(left.updatedAt ?? "");
 }
 
-function refuses(choice: RequestChoice): boolean {
-  const decision = choice.decision as { approved?: unknown; decision?: unknown } | undefined;
-  return decision?.approved === false || decision?.decision === "decline";
+/** Letters that take about two places in a proportional font, and everything outside plain ASCII. */
+const WIDE = /[A-Z@%&mw]|[^ -~]/gu;
+
+function textRoom(text: string): number {
+  return text.replace(WIDE, "$&$&").length;
 }
 
-/** Approve with the provider's main choice and reject with its plain refusal, when it offers one. */
-function approvalChoices(thread: ThreadProjection, request: ThreadRequestProjection): RequestChoice[] {
-  const choices = describeApproval(thread.provider, request.payload).choices;
-  const approve = choices.find((choice) => choice.tone === "primary") ?? choices.find((choice) => !refuses(choice));
-  const reject = choices.find(refuses);
-  return [approve, reject].filter((choice): choice is RequestChoice => choice !== undefined);
+/**
+ * All a request asks for, on one line, or nothing when a line cannot hold it as it is: with a line break in it, or
+ * when the agent did not say what it would do.
+ */
+function wholeRequest(view: ApprovalView): string | undefined {
+  if (!view.fields.some((field) => field.mono)) return undefined;
+  const parts = view.fields.map((field) => (field.label === "Command" ? field.value : `${field.label} ${field.value}`));
+  const text = `${view.title}: ${parts.join(" · ")}`;
+  return /[^\S ]/u.test(text) ? undefined : text;
+}
+
+/**
+ * The answers offered outside the app, and the text they answer. Approving takes having seen all of the request, so
+ * it is offered only when `room` holds every word; saying no is always safe. Choices that last are left to the app.
+ */
+function liveAnswer(
+  thread: ThreadProjection,
+  request: ThreadRequestProjection,
+  room: number,
+): { shown: string | undefined; choices: RequestChoice[] } {
+  const view = describeApproval(thread.provider, request.payload);
+  const allow = view.choices.find((choice) => choice.allows && !choice.wider);
+  const refuse =
+    view.choices.find((choice) => !choice.allows && !choice.wider) ??
+    view.choices.find((choice) => choice.tone === "danger");
+  const whole = wholeRequest(view);
+  const shown = allow && whole !== undefined && textRoom(whole) <= room ? whole : undefined;
+  return {
+    shown,
+    choices: [shown === undefined ? undefined : allow, refuse].filter((choice) => choice !== undefined),
+  };
 }
 
 function respondTarget(request: ThreadRequestProjection, choice: RequestChoice): string {
@@ -72,9 +104,10 @@ function stopAction(thread: ThreadProjection): LiveAction {
 /**
  * What the lock screen, the Dynamic Island, and the Android notification show while an agent is busy:
  * one quiet status for the active agent (needs-you first, approvals before questions, else a single
- * "Working" status without per-step command updates or 1-second timers).
+ * "Working" status without per-step command updates or 1-second timers). `room` is the display's; without it
+ * nothing can be approved.
  */
-export function liveStatus(projection: RuntimeProjection | undefined): LiveStatus | undefined {
+export function liveStatus(projection: RuntimeProjection | undefined, room = 0): LiveStatus | undefined {
   if (!projection) return undefined;
   const requests = projection.requests ?? [];
   const asking = new Set(requests.map((request) => request.threadId));
@@ -90,20 +123,20 @@ export function liveStatus(projection: RuntimeProjection | undefined): LiveStatu
   if (request && asked) {
     const agent = agentTitle(asked, projection.providers);
     const described = describeRequest(asked, request);
-    const actions =
-      described.kind === "approval"
-        ? approvalChoices(asked, request).map<LiveAction>((choice) => ({
-            target: respondTarget(request, choice),
-            label: choice.label,
-            kind: refuses(choice) ? "reject" : "approve",
-          }))
-        : [stopAction(asked)];
+    const answer = described.kind === "approval" ? liveAnswer(asked, request, room) : undefined;
+    const actions = answer?.choices.map<LiveAction>((choice) => ({
+      target: respondTarget(request, choice),
+      label: choice.label,
+      kind: choice.allows ? "approve" : "reject",
+    })) ?? [stopAction(asked)];
+    if (answer && answer.shown === undefined)
+      actions.push({ target: agentLink(asked.threadId), label: "Open", kind: "open" });
     return {
       threadId: asked.threadId,
       needsYou: true,
       agent,
       state: described.state,
-      detail: described.body,
+      detail: answer ? (answer.shown ?? `Open to review. ${described.body}`) : described.body,
       badge: "Needs you",
       others: undefined,
       count: 1,
@@ -143,10 +176,14 @@ export function liveStatus(projection: RuntimeProjection | undefined): LiveStatu
   };
 }
 
-/** The command a pressed live status button stands for, if what it answers is still open. */
+/**
+ * The command a pressed live status button stands for, if what it answers is still open. A button can be older than
+ * this version of the app, so an answer the status would not offer now is not sent.
+ */
 export function liveCommand(
   projection: RuntimeProjection | undefined,
   target: string,
+  room = 0,
 ): (Record<string, unknown> & { type: string }) | undefined {
   if (!projection) return undefined;
   const [verb, ...rest] = target.split("/");
@@ -166,9 +203,7 @@ export function liveCommand(
     const request = (projection.requests ?? []).find((candidate) => candidate.requestId === parts[0]);
     const thread = projection.threads.find((candidate) => candidate.threadId === request?.threadId);
     if (!request || !thread || request.kind !== "approval") return undefined;
-    const choice = describeApproval(thread.provider, request.payload).choices.find(
-      (candidate) => candidate.key === parts[1],
-    );
+    const choice = liveAnswer(thread, request, room).choices.find((candidate) => candidate.key === parts[1]);
     if (!choice) return undefined;
     return {
       type: "thread.respond",

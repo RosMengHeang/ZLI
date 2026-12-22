@@ -27,6 +27,8 @@ const native = requireOptionalNativeModule<LiveStatusModule>("ZliLiveStatus");
  */
 export const liveDisplay: LiveDisplay = {
   keepsAppRunning: native !== null,
+  // Buttons show only on the expanded notification. This is four lines of it on a 320 dp wide screen, text at 200%.
+  room: 46,
   show: async (status) => {
     await native?.show({
       agent: status.agent,
@@ -36,7 +38,8 @@ export const liveDisplay: LiveDisplay = {
       ...(status.others ? { others: status.others } : {}),
       needsYou: status.needsYou,
       url: agentLink(status.threadId),
-      actions: status.actions,
+      // Android only lets a tap on the notification itself open the app, which it does.
+      actions: status.actions.filter((action) => action.kind !== "open"),
     });
   },
   hide: async () => {

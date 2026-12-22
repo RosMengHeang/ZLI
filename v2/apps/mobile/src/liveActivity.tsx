@@ -1,4 +1,4 @@
-import { Button, HStack, Image, Spacer, Text, VStack } from "@expo/ui/swift-ui";
+import { Button, HStack, Image, Link, Spacer, Text, VStack } from "@expo/ui/swift-ui";
 import {
   buttonStyle,
   controlSize,
@@ -40,6 +40,9 @@ const AgentsActivity = (props: ActivityProps, environment: LiveActivityEnvironme
   const symbol = props.needsYou ? "exclamationmark.bubble.fill" : "ellipsis.bubble.fill";
   const detail = environment.isStale ? "Open ZLI Remote to see the latest." : props.detail;
 
+  // Once the text gives way to that line, there is nothing left on screen to approve.
+  const actions = environment.isStale ? props.actions.filter((action) => action.kind !== "approve") : props.actions;
+
   const details = (color: string, stop: string) => {
     const lines = [
       <Text
@@ -59,21 +62,30 @@ const AgentsActivity = (props: ActivityProps, environment: LiveActivityEnvironme
         </Text>,
       );
     }
-    if (props.actions.length > 0) {
+    if (actions.length > 0) {
       lines.push(
         <HStack key="actions" spacing={8}>
-          {props.actions.map((action) => (
-            <Button
-              key={action.target}
-              target={action.target}
-              label={action.label}
-              modifiers={[
-                buttonStyle(action.kind === "approve" ? "borderedProminent" : "bordered"),
-                controlSize("small"),
-                tint(action.kind === "approve" ? color : action.kind === "stop" ? stop : "gray"),
-              ]}
-            />
-          ))}
+          {actions.map((action) =>
+            action.kind === "open" ? (
+              <Link
+                key={action.target}
+                destination={action.target}
+                label={action.label}
+                modifiers={[buttonStyle("bordered"), controlSize("small"), tint(color)]}
+              />
+            ) : (
+              <Button
+                key={action.target}
+                target={action.target}
+                label={action.label}
+                modifiers={[
+                  buttonStyle(action.kind === "approve" ? "borderedProminent" : "bordered"),
+                  controlSize("small"),
+                  tint(action.kind === "approve" ? color : action.kind === "stop" ? stop : "gray"),
+                ]}
+              />
+            ),
+          )}
         </HStack>,
       );
     }

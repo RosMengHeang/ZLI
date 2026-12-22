@@ -42,7 +42,7 @@ async function press(link: RemoteLink, target: string): Promise<void> {
     return;
   }
   // Already answered or stopped, on the desktop or in the app.
-  const command = liveCommand(projection, target);
+  const command = liveCommand(projection, target, liveDisplay.room);
   if (!command) return;
   const outcome = await sendCommand(link, command, `The answer did not reach ${desktop}.`);
   if (!outcome.ok) await showNotice("That did not go through", outcome.error);
@@ -64,7 +64,7 @@ export function useLiveStatus(onOpen: (threadId: string) => void): void {
       const snapshot = link.getSnapshot();
       if (!snapshot.projection && snapshot.state.kind !== "blocked") return;
       const background = AppState.currentState !== "active";
-      const status = snapshot.state.kind === "blocked" ? undefined : liveStatus(snapshot.projection);
+      const status = snapshot.state.kind === "blocked" ? undefined : liveStatus(snapshot.projection, liveDisplay.room);
       if (!status) {
         if (shown !== undefined) void liveDisplay.hide().catch(() => {});
         shown = undefined;
