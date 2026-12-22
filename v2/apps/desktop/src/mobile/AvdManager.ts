@@ -170,7 +170,6 @@ export class AvdManager {
   }
 
   #env(inspection: AndroidInspection): NodeJS.ProcessEnv {
-    const { env, os } = this.#deps.environment.deps;
-    return sdkToolEnv(env, os, inspection.layout.root, inspection.java);
+    return sdkToolEnv(this.#deps.environment.deps, inspection.layout.root, inspection.java);
   }
 }
