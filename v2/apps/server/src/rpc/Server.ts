@@ -245,6 +245,8 @@ export class RpcServer {
   private readonly parkedStepsClients = new WeakMap<WebSocket, Set<string>>();
   /** The agents each client was last sent, so discovering the same ones again does not resend its projection. */
   private readonly sentProviders = new WeakMap<WebSocket, string>();
+  /** Terminals whose snapshot is still in the client's socket. */
+  private readonly unsentSnapshots = new WeakMap<WebSocket, Set<string>>();
   private readonly clientCleanup = new Map<WebSocket, () => void>();
 
   constructor(options: RpcServerOptions) {
@@ -1586,11 +1588,19 @@ export class RpcServer {
           return;
         }
         const key = message.data.terminalId as string;
+        const unsent = this.unsentSnapshots.get(client) ?? new Set();
+        this.unsentSnapshots.set(client, unsent);
+        // A client that reads slowly asks again until the snapshot arrives. Each one can be the whole scrollback,
+        // so another is not queued behind the one on its way.
+        if (unsent.has(key)) return;
         terminalSubscriptions.get(key)?.close();
         try {
           const attachment = this.terminalService.attach(TerminalId.parse(key), message.data.afterSequence);
           terminalSubscriptions.set(key, attachment.subscription);
-          send(client, { type: "terminal.snapshot", snapshot: attachment.snapshot });
+          unsent.add(key);
+          void send(client, { type: "terminal.snapshot", snapshot: attachment.snapshot }).then(() =>
+            unsent.delete(key),
+          );
           void pumpTerminal(client, key, attachment.subscription, terminalSubscriptions);
         } catch (error) {
           sendError(client, {
@@ -1842,7 +1852,9 @@ async function pumpTerminal(
       // and has the client read the scrollback again when it overflows, instead of piling up in the socket.
       const behind = client.bufferedAmount > MAX_TERMINAL_BUFFERED_BYTES;
       const written = send(client, { type: "terminal.stream", message });
-      if (message.kind === "exit") return;
+      // After snapshot_required output is missing here, so nothing may follow it: the client attaches again and gets
+      // the rest from there, the exit last.
+      if (message.kind !== "chunk") return;
       if (behind) await written;
     }
   } finally {

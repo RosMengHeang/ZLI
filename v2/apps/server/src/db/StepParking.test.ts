@@ -185,12 +185,10 @@ describe("parked tool steps", () => {
 
   it("parks nothing when the write fails halfway, and loses no step", async () => {
     const { database, engine, reopen, before } = await start();
-    const execute = database.execute.bind(database);
-    let writes = 0;
-    database.execute = (sql, parameters) => {
-      if (sql.includes("INTO parked_steps ") && ++writes === 2) throw new Error("killed");
-      execute(sql, parameters);
-    };
+    // Gone with this connection, so the reopened database can park again.
+    database.raw.exec(
+      "CREATE TEMP TRIGGER killed BEFORE INSERT ON main.parked_steps WHEN (SELECT COUNT(*) FROM main.parked_steps) = 1 BEGIN SELECT RAISE(ABORT, 'killed'); END",
+    );
     await expect(parkAll(engine)).rejects.toThrow("killed");
     expect((await engine.projection()).activities).toHaveLength(30);
     database.close();

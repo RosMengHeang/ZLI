@@ -718,19 +718,22 @@ export class Engine {
    * this inside a transaction and keep `current` in step once it commits.
    */
   private saveProjection(projection: RuntimeProjection, full = false): void {
-    this.database.execute(
-      "INSERT INTO projection_snapshot (snapshot_id, revision, snapshot_json) VALUES (1, ?, ?) ON CONFLICT(snapshot_id) DO UPDATE SET revision = excluded.revision, snapshot_json = excluded.snapshot_json",
-      [projection.lastSequence, JSON.stringify(this.entries.save(projection))],
-    );
+    // Not `execute`: a kept statement holds on to its last values, here a second copy of the history.
+    this.database.raw
+      .prepare(
+        "INSERT INTO projection_snapshot (snapshot_id, revision, snapshot_json) VALUES (1, ?, ?) ON CONFLICT(snapshot_id) DO UPDATE SET revision = excluded.revision, snapshot_json = excluded.snapshot_json",
+      )
+      .run(projection.lastSequence, JSON.stringify(this.entries.save(projection)));
     this.parked.save(projection.lastSequence, threadIdsOf(projection));
     this.saving = projection;
     this.snapshotSequence = projection.lastSequence;
     this.snapshotAt = Date.now();
     if (!full && Date.now() - this.fullSnapshotAt < FULL_SNAPSHOT_EVERY_MS) return;
-    this.database.execute(
-      "INSERT INTO projection_state (projection_id, revision, projection_json) VALUES (1, ?, ?) ON CONFLICT(projection_id) DO UPDATE SET revision = excluded.revision, projection_json = excluded.projection_json",
-      [projection.lastSequence, this.wholeJson(projection)],
-    );
+    this.database.raw
+      .prepare(
+        "INSERT INTO projection_state (projection_id, revision, projection_json) VALUES (1, ?, ?) ON CONFLICT(projection_id) DO UPDATE SET revision = excluded.revision, projection_json = excluded.projection_json",
+      )
+      .run(projection.lastSequence, this.wholeJson(projection));
     this.fullSnapshotSequence = projection.lastSequence;
     this.fullSnapshotAt = Date.now();
   }

@@ -70,20 +70,14 @@ export class ParkedSteps {
   /** Records chats whose saved steps leave memory. Runs in the caller's transaction; `parked` follows once it commits. */
   storeParked(revision: number, threads: ReadonlyMap<string, StepRange[]>): void {
     if (this.#stale) this.database.execute("DELETE FROM parked_steps");
-    for (const [threadId, ranges] of threads)
-      this.database.execute(
-        "INSERT OR REPLACE INTO parked_steps (thread_id, ranges_json, steps_json) VALUES (?, ?, ?)",
-        [
-          threadId,
-          JSON.stringify(ranges),
-          packJson(
-            ranges
-              .flatMap((range) => this.#rows(range))
-              .map((step) => step.json)
-              .join(","),
-          ),
-        ],
-      );
+    // Not `execute`: a kept statement would hold on to the last chat's steps.
+    const insert = this.database.raw.prepare(
+      "INSERT OR REPLACE INTO parked_steps (thread_id, ranges_json, steps_json) VALUES (?, ?, ?)",
+    );
+    for (const [threadId, ranges] of threads) {
+      const steps = ranges.flatMap((range) => this.#rows(range)).map((step) => step.json);
+      insert.run(threadId, JSON.stringify(ranges), packJson(steps.join(",")));
+    }
     this.#storeRevision(revision);
   }
 

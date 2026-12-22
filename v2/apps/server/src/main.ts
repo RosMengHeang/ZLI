@@ -639,13 +639,7 @@ export async function startRuntime(options: {
     }
   });
   await server.start();
-  // Not waited for: an agent terminal needs the agents' CLIs found first, which can take seconds, and a window
-  // keeps trying to attach to a terminal that is still starting.
-  const terminalsRestored = terminalReactor
-    .restore()
-    .catch((error: unknown) =>
-      log("warn", "terminals.restore", { message: error instanceof Error ? error.message : String(error) }),
-    );
+  await terminalReactor.restore();
   await providerReactor.reconcileOrphanedThreads();
   const usageLimitResumer = new UsageLimitResumer(engine);
   const chatTitler = new ChatTitler(
@@ -718,7 +712,6 @@ export async function startRuntime(options: {
       await skills.waitForIdle();
       await accounts.waitForIdle();
       await worktreeReactor.waitForIdle();
-      await terminalsRestored;
       await terminalReactor.waitForIdle();
       await reviewReactor.waitForIdle();
       await providerReactor.waitForIdle();

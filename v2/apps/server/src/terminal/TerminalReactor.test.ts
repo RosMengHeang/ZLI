@@ -132,6 +132,30 @@ describe("TerminalReactor", () => {
     }
   });
 
+  it("records a terminal that had already ended as exited, not running", async () => {
+    const pty = new FakePty();
+    const ended: PtyProcess = Object.assign(pty, {
+      onExit: (listener: (event: { code: number; signal: number | null }) => void) => {
+        listener({ code: 2, signal: null });
+        return () => undefined;
+      },
+    });
+    const { engine, reactor, worktreeId } = await setup({ spawn: async () => ended });
+    await engine.dispatchPromise(
+      command("terminal.create", {
+        terminalId: TerminalId.parse("00000000-0000-4000-8000-000000000307"),
+        worktreeId,
+        cwd: "C:/workspace/project-tree",
+        shell: "powershell.exe",
+        title: "PowerShell",
+        cols: 120,
+        rows: 32,
+      }),
+    );
+    await reactor.waitForIdle();
+    expect((await engine.projection()).terminals[0]?.status).toBe("exited");
+  });
+
   it("materializes a terminal intent and forwards runtime commands to the PTY", async () => {
     const pty = new FakePty();
     const { engine, reactor, worktreeId } = await setup({ spawn: async () => pty });
