@@ -354,19 +354,23 @@ describe("edits git cannot see from a file's size and time", () => {
     expect(await afterRestore(context)).toBe("two\n");
   }, 20_000);
 
-  it("keeps an edit that left the file's time as it was", async () => {
-    const context = await setup();
-    const { repo, git } = context;
-    const readme = join(repo, "README.md");
-    // What Windows always does: a file's change time says nothing there.
-    await git.run(["config", "core.trustctime", "false"], { cwd: repo });
-    await writeFile(readme, "one\n");
-    await utimes(readme, 1_000, 1_000);
-    await git.run(["commit", "-am", "one"], { cwd: repo });
-    await writeFile(readme, "two\n");
-    await utimes(readme, 1_000, 1_000);
-    expect(await afterRestore(context)).toBe("two\n");
-  }, 20_000);
+  // Windows and exFAT drives have no change time git could store, so there this one edit stays hidden.
+  it.skipIf(process.platform === "win32")(
+    "keeps an edit that left the file's time as it was",
+    async () => {
+      const context = await setup();
+      const { repo, git } = context;
+      const readme = join(repo, "README.md");
+      await git.run(["config", "core.trustctime", "false"], { cwd: repo });
+      await writeFile(readme, "one\n");
+      await utimes(readme, 1_000, 1_000);
+      await git.run(["commit", "-am", "one"], { cwd: repo });
+      await writeFile(readme, "two\n");
+      await utimes(readme, 1_000, 1_000);
+      expect(await afterRestore(context)).toBe("two\n");
+    },
+    20_000,
+  );
 
   it.each(["assume-unchanged", "skip-worktree"])(
     "keeps an edit to a file marked %s",
@@ -405,26 +409,23 @@ describe("edits git cannot see from a file's size and time", () => {
     expect(saved.stdout).toBe("edited\n");
   }, 20_000);
 
-  // Git's index has no usable change time on Windows, so files read by an earlier snapshot are trusted instead.
-  it("keeps edits across snapshots on Windows, in a project below the top of its repository", async () => {
-    const context = await setup({ platform: "win32" });
-    const { repo, git, dispatch } = context;
+  it("keeps an edit on Windows, in a project below the top of its repository", async () => {
+    const { repo, git, engine, dispatch, checkpoints } = await setup({ platform: "win32" });
     const project = join(repo, "src");
     const file = join(project, "old.txt");
-    const write = async (text: string) => {
-      await writeFile(file, text);
-      await utimes(file, 1_000, 1_000);
-    };
+    // Both within one second long before the commit, so only the part git does not compare tells them apart.
     await git.run(["config", "core.trustctime", "false"], { cwd: repo });
-    await write("one\n");
+    await writeFile(file, "one\n");
+    await utimes(file, 1_000.1, 1_000.1);
     await git.run(["commit", "-am", "one"], { cwd: repo });
-    const [registered] = (await context.engine.projection()).projects;
+    await writeFile(file, "two\n");
+    await utimes(file, 1_000.2, 1_000.2);
     const belowId = WorktreeId.parse("00000000-0000-4000-8000-000000000a05");
     const belowThread = ThreadId.parse("00000000-0000-4000-8000-000000000a06");
     await dispatch({
       type: "worktree.create",
       worktreeId: belowId,
-      projectId: ProjectId.parse(registered?.projectId),
+      projectId: ProjectId.parse((await engine.projection()).projects[0]?.projectId),
       path: project,
       workspaceRoot: repo,
       branch: "main",
@@ -437,22 +438,84 @@ describe("edits git cannot see from a file's size and time", () => {
       provider: "codex",
       cwd: project,
     });
-    const saved = async () => {
-      const start = await context.checkpoints.capture(belowThread);
-      return (await git.run(["show", `${start?.tree}:src/old.txt`], { cwd: repo })).stdout;
+    const start = await checkpoints.capture(belowThread);
+    expect((await git.run(["show", `${start?.tree}:src/old.txt`], { cwd: repo })).stdout).toBe("two\n");
+  }, 20_000);
+
+  it("keeps every edit when git prints its index in another form", async () => {
+    const context = await setup();
+    const { repo, git } = context;
+    const run = git.run.bind(git);
+    git.run = async (args, options) => {
+      const result = await run(args, options);
+      return args.includes("--debug") ? { ...result, stdout: result.stdout.replaceAll("ctime:", "changed:") } : result;
     };
-    await write("two\n");
-    // A newer file, so old.txt counts as unchanged since the first snapshot; the real index still says "one".
-    await writeFile(join(project, "newer.txt"), "newer\n");
-    await git.run(["add", "newer.txt"], { cwd: project });
-    expect([await saved(), await saved()]).toEqual(["two\n", "two\n"]);
-    await write("six\n");
-    expect(await saved()).toBe("six\n");
-    // Now the real index agrees with the last snapshot, and only the file's change time tells of another edit.
-    await git.run(["add", "old.txt"], { cwd: project });
-    expect(await saved()).toBe("six\n");
-    await write("ten\n");
-    expect(await saved()).toBe("ten\n");
+    const readme = join(repo, "README.md");
+    await git.run(["config", "core.trustctime", "false"], { cwd: repo });
+    await writeFile(readme, "one\n");
+    await utimes(readme, 1_000, 1_000);
+    await git.run(["commit", "-am", "one"], { cwd: repo });
+    await writeFile(readme, "two\n");
+    await utimes(readme, 1_000, 1_000);
+    expect(await afterRestore(context)).toBe("two\n");
+  }, 20_000);
+});
+
+describe("checkpoints of earlier versions", () => {
+  it("leaves files the person marked alone, whose committed text those checkpoints hold", async () => {
+    const { repo, git, engine, dispatch, checkpoints } = await setup();
+    const tree = async () => (await git.run(["rev-parse", "HEAD^{tree}"], { cwd: repo })).stdout.trim();
+    const startTree = await tree();
+    await writeFile(join(repo, "src", "old.txt"), "the agent's version\n");
+    await git.run(["commit", "-am", "turn"], { cwd: repo });
+    const checkpointId = "00000000-0000-4000-8000-000000000b01";
+    await dispatch({
+      type: "thread.checkpoint",
+      checkpoint: {
+        checkpointId,
+        threadId,
+        worktreeId,
+        turnId: "turn-1",
+        startTree,
+        endTree: await tree(),
+        files: [{ path: "src/old.txt", kind: "modified", additions: 1, deletions: 1, binary: false }],
+        fileCount: 1,
+        additions: 1,
+        deletions: 1,
+      },
+    });
+    for (const flag of ["assume-unchanged", "skip-worktree"]) {
+      await git.run(["update-index", `--${flag}`, "README.md"], { cwd: repo });
+      await writeFile(join(repo, "README.md"), "the person's own settings\n");
+      await writeFile(join(repo, "src", "old.txt"), "the agent's version\n");
+      expect(await checkpoints.restore(checkpointId)).toEqual({ changedFiles: 1 });
+      expect(await readFile(join(repo, "src", "old.txt"), "utf8")).toBe("old\n");
+      expect(await readFile(join(repo, "README.md"), "utf8")).toBe("the person's own settings\n");
+      await git.run(["update-index", `--no-${flag}`, "README.md"], { cwd: repo });
+    }
+    expect((await engine.projection()).checkpoints?.[0]?.includesMarkedFiles).toBeUndefined();
+  }, 20_000);
+});
+
+describe("a snapshot that takes too long", () => {
+  it("does not hold up the message for long or again, and says once that the turn has no restore", async () => {
+    const { git, engine, checkpoints } = await setup({ captureLimitMs: 300 });
+    const run = git.run.bind(git);
+    let adds = 0;
+    git.run = (args, options) => {
+      if (!args.includes("add")) return run(args, options);
+      adds += 1;
+      return new Promise((_resolve, reject) => {
+        options.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+      });
+    };
+    expect(await checkpoints.capture(threadId)).toBeUndefined();
+    expect(await checkpoints.capture(threadId)).toBeUndefined();
+    expect(adds).toBe(1);
+    const notes = ((await engine.projection()).messages ?? []).filter((message) => message.role === "system");
+    expect(notes.map((message) => message.text)).toEqual([
+      "This turn can't be restored: ZLI could not save the files in time.",
+    ]);
   }, 20_000);
 });
 

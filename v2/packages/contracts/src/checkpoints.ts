@@ -34,6 +34,11 @@ export const ThreadCheckpoint = z.object({
    * Restores leave them alone. Missing on checkpoints saved before paths were left out.
    */
   skippedPaths: z.array(z.string().min(1).max(4096)).max(MAX_SKIPPED_PATHS).optional(),
+  /**
+   * The trees hold files marked assume-unchanged or skip-worktree as they were on disk. Missing on older checkpoints,
+   * which hold the committed text instead, so restoring those leaves marked files alone.
+   */
+  includesMarkedFiles: z.literal(true).optional(),
   /** The first MAX_CHECKPOINT_FILES changed files; fileCount has the full number. */
   files: z.array(TurnCheckpointFile).max(MAX_CHECKPOINT_FILES),
   fileCount: z.number().int().nonnegative(),
