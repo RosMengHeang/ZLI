@@ -551,26 +551,6 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
   .sidebar-more-toggle, .sidebar-more-chevron, .sidebar-more-project, .sidebar-more-start { transition: none; }
 }
 
-/* ---------- Waiting on you ---------- */
-/* Agents that asked for something, and chats that finished out of view, from every project. It is the one
-   boxed part of the sidebar, so it reads as apart from the project tree and is gone when nothing waits. */
-.shelf-head { display: flex; align-items: center; gap: var(--zli-space-1-5); }
-.shelf-heading { margin: 0; }
-.shelf-count { color: var(--zli-dim); font-size: var(--zli-text-xs); font-variant-numeric: tabular-nums; }
-.shelf-clear { margin-left: auto; color: var(--zli-dim); }
-.shelf-list { display: flex; flex-direction: column; gap: 1px; margin: 0; padding: 0; list-style: none; }
-.shelf-row { display: flex; width: 100%; border: 0; background: transparent; color: var(--zli-muted); cursor: default; font: inherit; text-align: left; transition: background-color var(--zli-duration-fast) var(--zli-ease); }
-.shelf-row.is-active { background: var(--zli-active); }
-.shelf-row:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: -2px; }
-.shelf-copy { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 1px; }
-.shelf-line { display: flex; min-width: 0; align-items: baseline; gap: var(--zli-space-2); }
-.shelf-title { min-width: 0; flex: 1; overflow: hidden; color: var(--zli-text); text-overflow: ellipsis; white-space: nowrap; }
-.shelf-project { max-width: 42%; flex: 0 1 auto; overflow: hidden; color: var(--zli-dim); font-size: var(--zli-text-xs); text-overflow: ellipsis; white-space: nowrap; }
-/* Two lines, so a finished reply or a question says enough to decide whether to open it now. */
-.shelf-reason { display: -webkit-box; overflow: hidden; color: var(--zli-muted); line-height: 16px; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-.shelf-row.is-waiting .shelf-reason { color: var(--zli-amber); }
-.shelf-row.is-failed .shelf-reason { color: var(--zli-red); }
-
 /* ---------- Chat rows ---------- */
 /* A live agent's row grows a line that says what it is doing, or what it asked. */
 .session-row.has-state { height: 44px; }
@@ -704,16 +684,6 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .session-row:is(.has-state, .has-branch) .session-agent { position: absolute; right: 10px; bottom: 8px; }
 .session-row:is(.has-state, .has-branch) .session-copy { padding-right: 16px; }
 .session-entry:is(:has(> .session-row:hover), :has(> .row-more [aria-expanded="true"])) > .session-row:not(.has-state, .has-branch) .session-agent { visibility: hidden; }
-
-/* Waiting on you: the one place with a tint, so news out of view is the first thing seen. */
-.sidebar-shelf { margin: 0 0 var(--zli-space-5); padding: 4px; border-radius: var(--zli-radius-lg); background: var(--zli-hover); box-shadow: none; }
-.shelf-head { height: 26px; padding: 0 4px 0 10px; }
-.shelf-heading { color: var(--zli-muted); font-size: var(--zli-text-sm); font-weight: 500; }
-.shelf-row { align-items: flex-start; gap: 10px; padding: 7px 8px; border-radius: 9px; }
-.shelf-row:hover { background: var(--zli-active); }
-.shelf-row > :is(.session-dot, .session-pixels) { flex: 0 0 auto; margin: 6px 4px 0 3px; }
-.shelf-title { font-size: var(--zli-text-base); font-weight: 500; }
-.shelf-reason { font-size: var(--zli-text-sm); }
 
 .sidebar-results-empty { margin: 0; padding: 0 10px; color: var(--zli-dim); font-size: var(--zli-text-sm); line-height: var(--zli-leading-normal); overflow-wrap: anywhere; }
 .sidebar-results .session-row:focus-visible, .sidebar-scroll .session-row:focus-visible, .sidebar-settled .session-row:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: -2px; }
@@ -873,13 +843,12 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .activity-meta .activity-branch { max-width: 55%; flex: 0 1 auto; margin-left: auto; }
 
 /* ---------- Projects, plainly ---------- */
-/* Each project is a quiet line (its icon, its name, a chevron), with its chats indented under it: no boxes, no
-   washes of color. The project's color still tints its name when that is on in Settings. */
-.sidebar .sidebar-project, .sidebar.chat-tint-card .sidebar-project { padding: 0; border-radius: 0; background: none; }
-.sidebar .sidebar-project + .sidebar-project, .sidebar.chat-tint-card .sidebar-project + .sidebar-project { margin-top: 10px; }
-.sidebar .sidebar-project:not(.is-collapsed) { margin-bottom: var(--zli-space-1); }
+/* Each project is one soft grey panel: its name on top, its chats under it. The grey is what tells projects apart,
+   so nothing inside needs a line or a box. */
+.sidebar .sidebar-project, .sidebar.chat-tint-card .sidebar-project { padding: 4px; border-radius: 12px; background: var(--zli-hover); }
+.sidebar .sidebar-project + .sidebar-project, .sidebar.chat-tint-card .sidebar-project + .sidebar-project { margin-top: 8px; }
 /* A project heads its chats as a small section label: its icon, its name in dim 11.5px, the fold chevron. */
-.sidebar .sidebar-project > .project-label, .sidebar.has-project-tint .sidebar-project > .project-label, .sidebar.chat-tint-card .sidebar-project > .project-label { height: 26px; margin: 0 0 2px; border-radius: 8px; background: transparent; }
+.sidebar .sidebar-project > .project-label, .sidebar.has-project-tint .sidebar-project > .project-label, .sidebar.chat-tint-card .sidebar-project > .project-label { height: 30px; margin: 0; border-radius: 8px; background: transparent; }
 .sidebar .sidebar-project > .project-label:hover, .sidebar.has-project-tint .sidebar-project > .project-label:hover { background: var(--zli-hover); }
 .sidebar .project-toggle { gap: 7px; padding-left: 8px; font-size: var(--zli-text-xs); font-weight: 500; }
 .sidebar .project-label .project-name { color: var(--zli-dim); font-size: var(--zli-text-xs); }
@@ -888,18 +857,16 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .sidebar .project-label .project-chevron, .sidebar.has-project-tint .project-label .project-chevron { color: var(--zli-dim); }
 .sidebar.chat-tint-card .sidebar-project > :not(.project-label) { margin-inline: 0; }
 /*
- * The hook: a dashed line runs down the left of a project's chats, and each chat's status dot sits on it. Running
- * is solid orange, needs input a hollow amber ring, done green, failed red, idle a hollow grey ring. The open chat's
- * connector, down the line to its dot and across to its chip, is drawn in orange.
+ * Chats line up under the project's name. The space before a title holds a dot only when there is news: running,
+ * needs you, failed, or finished unread. A chat at rest leaves it empty.
  */
-.sidebar .sidebar-project > .session-list { padding-left: 22px; }
-.sidebar .sidebar-project > .session-list > .session-entry::before { position: absolute; top: 0; bottom: -1px; left: -11px; border-left: 1px dashed var(--zli-border-hover); content: ""; pointer-events: none; }
-.sidebar .sidebar-project > .session-list > .session-entry > .session-row > .session-face { position: absolute; top: 11px; left: -15px; z-index: 1; display: block; width: 8px; height: 8px; margin: 0; }
-.sidebar .sidebar-project > .session-list > .session-entry > .session-row > .session-face > .session-pixels { background: var(--zli-sidebar); }
-.sidebar .sidebar-project > .session-list > .session-entry > .session-row > .session-face > .session-pixels:is(.is-working, .is-failed, .is-unread) { background: currentColor; }
-.sidebar .sidebar-project > .session-list > .session-entry > .session-row.is-active::before { position: absolute; top: -1px; left: -11px; height: 16px; border-left: 1px dashed var(--zli-working); content: ""; pointer-events: none; }
-.sidebar .sidebar-project > .session-list > .session-entry > .session-row.is-active::after { position: absolute; top: 15px; left: -10px; width: 10px; border-top: 1px dashed var(--zli-working); content: ""; pointer-events: none; }
-.sidebar .sidebar-project > .session-list > .session-entry > .session-row.is-active > .session-face > .session-pixels.is-idle { box-shadow: inset 0 0 0 1.5px var(--zli-working); }
+.sidebar .sidebar-project > .project-label .project-name { color: var(--zli-text); font-size: var(--zli-text-sm); }
+.sidebar .sidebar-project > .session-list .session-row { gap: 9px; padding-left: 8px; }
+.sidebar .sidebar-project > .session-list .session-face { flex-basis: 13px; }
+.sidebar .sidebar-project > .session-list .session-pixels.is-idle { visibility: hidden; }
+.sidebar .sidebar-project > .worktree-heading { padding-left: 9px; }
+.sidebar .sidebar-project .older-toggle { gap: 10px; }
+.sidebar-mark-read { flex: 0 0 auto; margin-left: auto; color: var(--zli-dim); }
 /* The same dot, in place, wherever else a chat is listed. */
 .session-row .session-face > .session-pixels { display: block; width: 8px; height: 8px; border-radius: 50%; background: transparent; box-shadow: inset 0 0 0 1.5px var(--zli-border-hover); color: var(--zli-border-hover); filter: none; animation: none; transition: background-color var(--zli-duration-base) var(--zli-ease), box-shadow var(--zli-duration-base) var(--zli-ease); }
 .session-row .session-face > .session-pixels > span { display: none; }
@@ -908,18 +875,6 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .session-row .session-face > .session-pixels.is-failed { background: currentColor; color: var(--zli-red); box-shadow: none; }
 .session-row .session-face > .session-pixels.is-unread { background: currentColor; color: var(--zli-green); box-shadow: none; }
 .session-row:is(:hover, .is-active) .session-face > .session-pixels.is-idle { box-shadow: inset 0 0 0 1.5px var(--zli-dim); }
-/* Sub-agents hang off their lead the way chats hang off the project: one 22px step in, on a dashed line of their
-   own that sits under the lead's title, each dot on it, so every level shares one left edge. */
-.sidebar .sub-agent-list { border-left-style: dashed; }
-.sidebar .sidebar-project .sub-agent-list { margin: 1px 0 var(--zli-space-1); padding-left: 22px; border-left: 0; }
-.sidebar .sidebar-project .sub-agent-list > .session-entry > .session-row { padding-left: 8px; }
-.sidebar .sidebar-project .sub-agent-list > .session-entry::before { position: absolute; top: 0; bottom: -1px; left: -11px; border-left: 1px dashed var(--zli-border-hover); content: ""; pointer-events: none; }
-.sidebar .sidebar-project .sub-agent-list > .session-entry > .session-row > .session-face { position: absolute; top: 11px; left: -15px; z-index: 1; display: block; width: 8px; height: 8px; margin: 0; }
-.sidebar .sidebar-project .sub-agent-list > .session-entry > .session-row > .session-face > .session-pixels { background: var(--zli-sidebar); }
-.sidebar .sidebar-project .sub-agent-list > .session-entry > .session-row > .session-face > .session-pixels:is(.is-working, .is-failed, .is-unread) { background: currentColor; }
-.sidebar .sidebar-project .sub-agent-list > .session-entry > .session-row.is-active::before { position: absolute; top: -1px; left: -11px; height: 16px; border-left: 1px dashed var(--zli-working); content: ""; pointer-events: none; }
-.sidebar .sidebar-project .sub-agent-list > .session-entry > .session-row.is-active::after { position: absolute; top: 15px; left: -10px; width: 10px; border-top: 1px dashed var(--zli-working); content: ""; pointer-events: none; }
-.sidebar .sidebar-project .sub-agent-list > .session-entry > .session-row.is-active > .session-face > .session-pixels.is-idle { box-shadow: inset 0 0 0 1.5px var(--zli-working); }
 .sidebar .session-sub .session-name, .sidebar .session-name:not(.is-inline) { padding: 0; background: none; color: var(--zli-muted); }
 .sidebar:is(.chat-tint-card, .chat-tint-selection) .sidebar-project .session-row.is-active,
 .sidebar:is(.chat-tint-card, .chat-tint-selection) .sidebar-project .session-row.is-active:hover { background: var(--row-open); }
@@ -949,7 +904,6 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .sidebar.is-dense .session-row.is-activity ~ .row-more { top: 20px; }
 .sidebar.is-dense .activity-copy { gap: 1px; }
 .sidebar.is-dense .sidebar-project > .project-label { height: 30px; }
-.sidebar.is-dense .sidebar-project:not(.is-collapsed) { margin-bottom: var(--zli-space-1); }
 .sidebar.is-dense .activity-group + .activity-group { margin-top: var(--zli-space-2); }
 
 /* Same as chats: the sidebar takes the chat's color and its background drawing, under everything else. */

@@ -20,7 +20,7 @@ export function WelcomeTour() {
       art: <TesterArt />,
     },
     {
-      caption: "Waiting on you collects what needs an answer. Merge right from the result.",
+      caption: "Buddies tell you when they need an answer. Merge right from the result.",
       art: <WaitingArt />,
     },
   ];
@@ -116,7 +116,7 @@ function TesterArt() {
 function WaitingArt() {
   return (
     <div className="art-card">
-      <span className="art-card-head">Waiting on you</span>
+      <span className="art-card-head">Needs you</span>
       <div className="art-row">
         <BuddyAvatar buddy="tangerine" look="bot" size={16} mood="waiting" />
         <span className="art-row-copy">

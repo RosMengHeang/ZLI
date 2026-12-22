@@ -176,11 +176,15 @@ test("lets agents list, start, read, and message each other with the zli command
     expect(started.stderr).toBe("");
     const helper = JSON.parse(started.stdout) as { agent: { id: string }; worktree: { branch: string; path: string } };
     expect(helper.worktree.branch).toBe("docs/changelog");
-    // The helper runs beside its starter, listed under it in the sidebar; opening it shows the task it was given,
-    // as its starter's message, not the person's.
-    const helperRow = page.locator(".sub-agent-list .session-row").first();
-    await expect(helperRow).toBeVisible({ timeout: 20_000 });
-    await helperRow.click();
+    // The helper runs beside its starter, in the menu of its starter's row; opening it shows the task it was
+    // given, as its starter's message, not the person's.
+    const starter = page.locator(".sidebar-project .session-entry").first();
+    await starter.hover();
+    await starter.getByRole("button", { name: "Agent actions" }).click();
+    await page
+      .getByRole("menuitem", { name: /^Open /u })
+      .first()
+      .click({ timeout: 20_000 });
     const task = page.locator(".agent-handoff", { hasText: "Write the changelog" });
     await expect(task.locator(".agent-handoff-sender")).toHaveText("Codex");
     await expect(task.locator(".agent-handoff-role")).toHaveText("Parent");
@@ -196,7 +200,7 @@ test("lets agents list, start, read, and message each other with the zli command
     const sent = await zli(["send", first?.id ?? "", "The changelog is done.", "--cwd", helper.worktree.path]);
     expect(sent.stderr).toBe("");
     // Back on the starter, the helper's message is in its chat, as the sub-agent's.
-    await page.locator(".session-entry:has(> .sub-agent-list) > .session-row").first().click();
+    await starter.locator(".session-row").click();
     const report = page.locator(".agent-handoff", { hasText: "The changelog is done." });
     await expect(report.locator(".agent-handoff-sender")).toHaveText("Codex");
     await expect(report.locator(".agent-handoff-role")).toHaveText("Sub-agent");
