@@ -1,6 +1,7 @@
 import type { ProviderCapabilities, ThreadId } from "@zli-v2/contracts";
 import type { DroidClient, DroidProviderEvent } from "@zli-v2/provider-droid";
 import { DroidProviderError } from "@zli-v2/provider-droid";
+import { windowsTreesStopped } from "@zli-v2/shared";
 
 import { approvalAllowed, approvalForSession } from "./ClaudeCodeProviderAdapter.js";
 import type {
@@ -103,6 +104,7 @@ export class DroidProviderAdapter implements ProviderAdapter {
     this.sessions.delete(input.threadId);
     context.unsubscribe();
     await context.client.close();
+    await windowsTreesStopped();
   }
 
   listSessions(): ReadonlyArray<ProviderSession> {

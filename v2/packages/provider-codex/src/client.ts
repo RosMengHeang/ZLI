@@ -620,7 +620,9 @@ class JsonlCodexPeer implements SpawnedPeer {
 
   private consume(chunk: string): void {
     this.buffer += chunk;
-    if (this.buffer.length > MAX_JSONL_LINE_CHARS && !this.buffer.includes("\n")) {
+    // Only the new part can end the line. Searching the whole buffer each time makes a long line's cost quadratic.
+    if (!chunk.includes("\n")) {
+      if (this.buffer.length <= MAX_JSONL_LINE_CHARS) return;
       this.buffer = "";
       this.child.kill();
       this.fail(new CodexProviderError("invalid_response", "Codex output line exceeded the maximum size."));

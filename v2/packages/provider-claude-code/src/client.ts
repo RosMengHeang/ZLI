@@ -128,6 +128,9 @@ export type ClaudeCodeClientOptions = {
   privateDir?: string;
 };
 
+/** Finished turns a session keeps. ZLI stores every message itself, so a long chat need not be held twice. */
+const MAX_TRANSCRIPT_TURNS = 20;
+
 export class ClaudeProviderError extends Error {
   constructor(
     readonly code: "cli_missing" | "invalid_response" | "request_failed" | "closed" | "unsupported",
@@ -567,6 +570,7 @@ export class ClaudeCodeClient {
     this.active = undefined;
     this.pendingApprovals.clear();
     this.pendingQuestions.clear();
+    if (this.completed.length >= MAX_TRANSCRIPT_TURNS) this.completed.shift();
     if (errorMessage) {
       this.completed.push({ providerTurnId: active.id, text: errorMessage, status });
       this.emit({
@@ -1021,8 +1025,11 @@ class JsonlClaudePeer implements ClaudePeer {
   }
 
   private consume(chunk: string | Buffer): void {
-    this.buffer += typeof chunk === "string" ? chunk : chunk.toString("utf8");
-    if (this.buffer.length > MAX_CLAUDE_LINE_CHARS && !this.buffer.includes("\n")) {
+    const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
+    this.buffer += text;
+    // Only the new part can end the line. Searching the whole buffer each time makes a long line's cost quadratic.
+    if (!text.includes("\n")) {
+      if (this.buffer.length <= MAX_CLAUDE_LINE_CHARS) return;
       this.buffer = "";
       this.deliver(undefined);
       return;

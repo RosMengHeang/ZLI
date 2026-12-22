@@ -1,5 +1,6 @@
 import { isImageMimeType, type PermissionMode, type ProviderCapabilities, type ThreadId } from "@zli-v2/contracts";
 import type { CodexAppServerClient, CodexProviderEvent } from "@zli-v2/provider-codex";
+import { processTreesStopped, windowsTreesStopped } from "@zli-v2/shared";
 
 import type {
   ProviderAccount,
@@ -240,6 +241,8 @@ export class CodexProviderAdapter implements ProviderAdapter {
   async stopAll(): Promise<void> {
     this.sessions.clear();
     await Promise.all([...this.connections.keys()].map((key) => this.closeClient(key)));
+    // ZLI may exit next, so the CLIs get their time to end here.
+    await processTreesStopped();
   }
 
   subscribe(listener: (event: ProviderEvent) => void): () => void {
@@ -275,6 +278,7 @@ export class CodexProviderAdapter implements ProviderAdapter {
     if (!opened) return;
     opened.unsubscribe();
     await opened.client.close();
+    await windowsTreesStopped();
   }
 
   private context(threadId: ThreadId): Context {

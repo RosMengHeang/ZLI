@@ -1,4 +1,6 @@
-import { type ChildProcess, type SpawnOptions, spawn, spawnSync } from "node:child_process";
+import { type ChildProcess, type SpawnOptions, spawn } from "node:child_process";
+
+import { stopTree } from "./processTree.js";
 
 export type SpawnPlan = {
   command: string;
@@ -64,36 +66,38 @@ export function quoteCmdArgument(value: string): string {
   return quoted.replace(CMD_META, "^$1");
 }
 
+const trees = new WeakSet<object>();
+
 /**
- * A wrapper shell does not forward signals, so stopping only cmd.exe would
- * orphan the real CLI. taskkill /T ends the whole tree on Windows.
+ * Stops a process with what it started. A child from spawnCli always stops that way. For any other, only Windows has a
+ * way to find the rest of the tree, so elsewhere it is the process alone. Does not wait: see processTreesStopped.
  */
 export function killProcessTree(
   child: { pid?: number | undefined; kill(signal?: NodeJS.Signals): boolean },
   platform: NodeJS.Platform = process.platform,
 ): boolean {
-  if (platform === "win32" && child.pid !== undefined) {
-    const result = spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
-      windowsHide: true,
-      stdio: "ignore",
-    });
-    if (result.status === 0) return true;
-  }
-  return child.kill();
+  if (platform !== "win32" || trees.has(child)) return child.kill();
+  return stopTree({ pid: child.pid, exitCode: null, signalCode: null }, () => child.kill());
 }
 
-/** Spawns a CLI without a shell, routing Windows shims through planSpawn and tree-killing wrapped processes. */
+/**
+ * Spawns a CLI without a shell, routing Windows shims through planSpawn. Its `kill` stops the whole tree: a shim or an
+ * agent starts processes of its own that would otherwise keep running. "SIGKILL" skips the grace period.
+ */
 export function spawnCli(command: string, args: readonly string[], options: SpawnOptions = {}): ChildProcess {
   const plan = planSpawn(command, args, process.platform, options.env ?? process.env);
   const child = spawn(plan.command, plan.args, {
     ...options,
     shell: false,
+    // Gives the CLI a process group of its own to stop. On Windows it would open a console window instead.
+    detached: process.platform !== "win32",
     windowsVerbatimArguments: plan.windowsVerbatimArguments,
   });
-  if (plan.wrapped) {
-    const original = child.kill.bind(child);
-    child.kill = (signal?: NodeJS.Signals | number) =>
-      killProcessTree({ pid: child.pid, kill: () => original(signal) });
-  }
+  const killChild = child.kill.bind(child);
+  child.kill = (signal: NodeJS.Signals | number = "SIGTERM") =>
+    signal === "SIGTERM" || signal === "SIGKILL"
+      ? stopTree(child, () => killChild(signal), { force: signal === "SIGKILL" })
+      : killChild(signal);
+  trees.add(child);
   return child;
 }

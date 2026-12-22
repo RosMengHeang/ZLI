@@ -10,6 +10,7 @@ import {
   type McpToolInfo,
 } from "@zli-v2/contracts";
 
+import { applyLoginShellPath } from "../providers/loginShellPath.js";
 import { runMcpBridge, SIGN_IN_CODE } from "./bridge/mcpBridge.js";
 import type { StdioServerSpec } from "./bridge/stdioRelay.js";
 import { spawnMcpServer, startProblem, stopMcpServer } from "./spawnServer.js";
@@ -64,8 +65,11 @@ class ProbeFailure extends Error {}
  * are stopped afterwards; remote ones go through the connect bridge in this process. Turned-off tools are
  * listed too, so the person sees everything the server offers.
  */
-export const probeMcpServer: McpProbe = (server, options = {}) =>
-  runProbe(server.name, serverConnect(server, options), options);
+export const probeMcpServer: McpProbe = async (server, options = {}) => {
+  // A test can come before ZLI has looked for agents, which is what normally reads the person's PATH.
+  if (!isHttpServer(server)) await applyLoginShellPath();
+  return runProbe(server.name, serverConnect(server, options), options);
+};
 
 /** How to reach one server: a local process, or the connect bridge for a remote one. */
 export function serverConnect(server: McpServerConfig, options: McpProbeOptions = {}): ProbeConnect {

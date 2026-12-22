@@ -1,6 +1,7 @@
 import type { ProviderCapabilities, ThreadId } from "@zli-v2/contracts";
 import type { ClaudeCodeClient, ClaudeProviderEvent } from "@zli-v2/provider-claude-code";
 import { ClaudeProviderError } from "@zli-v2/provider-claude-code";
+import { processTreesStopped, windowsTreesStopped } from "@zli-v2/shared";
 
 import type {
   ProviderAdapter,
@@ -139,6 +140,7 @@ export class ClaudeCodeProviderAdapter implements ProviderAdapter {
     this.sessions.delete(input.threadId);
     context.unsubscribe();
     await context.client.close();
+    await windowsTreesStopped();
   }
 
   listSessions(): ReadonlyArray<ProviderSession> {
@@ -171,6 +173,8 @@ export class ClaudeCodeProviderAdapter implements ProviderAdapter {
         await context.client.close();
       }),
     );
+    // ZLI may exit next, so the CLIs get their time to end here.
+    await processTreesStopped();
   }
 
   subscribe(listener: (event: ProviderEvent) => void): () => void {

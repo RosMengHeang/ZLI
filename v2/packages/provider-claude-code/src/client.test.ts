@@ -107,6 +107,15 @@ async function startedClient(): Promise<{ client: ClaudeCodeClient; peer: FakePe
 }
 
 describe("ClaudeCodeClient", () => {
+  it("keeps only the newest turns of a long chat", async () => {
+    const { client, peer } = await startedClient();
+    for (let turn = 1; turn <= 25; turn += 1) {
+      await client.sendTurn({ text: `question ${turn}` });
+      peer.emit({ type: "result", subtype: "success", session_id: "sess-1", is_error: false, result: "" });
+    }
+    expect(client.transcript()).toHaveLength(20);
+  });
+
   it("associates late launch receipts with the original call and ignores duplicates", async () => {
     const { client, peer, events } = await startedClient();
     const turn = await client.sendTurn({ text: "Delegate" });

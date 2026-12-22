@@ -85,7 +85,7 @@ export function spawnMcpServer(
   });
 }
 
-/** Ends the server and, on Windows, anything it started, such as the node process behind npx. */
+/** Ends the server and anything it started, such as the node process behind npx. */
 export function stopMcpServer(child: ChildProcess): void {
   child.stdin?.end();
   if (child.exitCode !== null || child.signalCode !== null) return;

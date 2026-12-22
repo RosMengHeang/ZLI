@@ -12,6 +12,7 @@ import {
   type AcpSessionModes,
   type AcpToolUpdate,
 } from "@zli-v2/provider-acp";
+import { processTreesStopped, windowsTreesStopped } from "@zli-v2/shared";
 
 import {
   acpMcpServer,
@@ -271,6 +272,7 @@ export class AcpProviderAdapter implements ProviderAdapter {
     this.sessions.delete(input.threadId);
     context.unsubscribe();
     await context.client.close();
+    await windowsTreesStopped();
   }
 
   listSessions(): ReadonlyArray<ProviderSession> {
@@ -306,6 +308,8 @@ export class AcpProviderAdapter implements ProviderAdapter {
         await context.client.close();
       }),
     );
+    // ZLI may exit next, so the CLIs get their time to end here.
+    await processTreesStopped();
   }
 
   subscribe(listener: (event: ProviderEvent) => void): () => void {
