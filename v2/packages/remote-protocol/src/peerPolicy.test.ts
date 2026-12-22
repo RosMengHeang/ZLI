@@ -449,6 +449,46 @@ describe("checkPeerMessage", () => {
       expect(send({ ...remove, worktreeId: WT_A }, shared, proj)).toBe("forward");
     });
 
+    it("leaves a chat that moved out of a folder that is gone to the peer", () => {
+      const OLD = ThreadId.parse("00000000-0000-4000-8000-00000000a016");
+      const removed = WorktreeId.parse("00000000-0000-4000-8000-00000000a017");
+      const past = { ...chat, threadId: OLD, worktreeId: removed, sessionId: SESSION };
+      const now = { ...chat, threadId: THREAD_NEW, sessionId: SESSION, continues: OLD };
+      const moved = { ...host, threads: [...host.threads, past, now] } as RuntimeProjection;
+      const NEXT = "00000000-0000-4000-8000-00000000a018";
+      for (const continues of [THREAD_NEW, OLD])
+        expect(send({ ...start, threadId: NEXT, sessionId: SESSION, continues }, shared, moved)).toBe("forward");
+      expect(send({ type: "session.delete", sessionId: SESSION }, shared, moved)).toBe("forward");
+      // With nothing left to show whose it was, the session stays closed.
+      const orphan = { ...host, threads: [...host.threads, past] } as RuntimeProjection;
+      expect(send({ ...start, sessionId: SESSION, continues: OLD }, shared, orphan)).toBe("reject");
+      expect(send({ type: "session.delete", sessionId: SESSION }, shared, orphan)).toBe("reject");
+    });
+
+    it("counts folders without a chat, and chats that carry on from a buddy's", () => {
+      const write = { type: "files.write", worktreeId: WT_BUDDY, path: "a.txt", content: "x", expectedVersion: "v1" };
+      const noChat = { ...host, threads: host.threads.filter((entry) => entry.threadId !== HELPER) };
+      const inTerminal = {
+        ...noChat,
+        threads: noChat.threads.map((entry) => (entry.threadId === BUDDY ? { ...entry, worktreeId: WT_A } : entry)),
+        terminals: host.terminals.map((entry) =>
+          entry.terminalId === HELPER_TERM ? { ...entry, worktreeId: WT_BUDDY } : entry,
+        ),
+      } as RuntimeProjection;
+      expect(send(write, shared, inTerminal)).toBe("reject");
+      const combining = {
+        ...proj,
+        worktrees: host.worktrees,
+        goals: [{ team: { combine: { worktreeId: WT_BUDDY } } }],
+      } as unknown as RuntimeProjection;
+      expect(send(write, shared, combining)).toBe("reject");
+      expect(send(write, shared, { ...combining, goals: [] })).toBe("forward");
+      const switched = { ...host, threads: [...host.threads, { ...chat, threadId: THREAD_NEW, continues: BUDDY }] };
+      expect(
+        send({ type: "thread.send", threadId: THREAD_NEW, text: "Hi" }, shared, switched as RuntimeProjection),
+      ).toBe("reject");
+    });
+
     it("is recognized even when chats name each other as the one that started them", () => {
       const loop = [
         { ...chat, startedBy: THREAD_NEW },

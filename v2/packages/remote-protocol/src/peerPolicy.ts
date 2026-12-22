@@ -350,6 +350,8 @@ function commandRejection(
     const wt = projection?.worktrees.find((candidate) => candidate.worktreeId === worktreeId);
     return wt && allowedProjects.has(wt.projectId) ? wt : undefined;
   };
+  const worktreeExists = (worktreeId: string) =>
+    projection?.worktrees.some((candidate) => candidate.worktreeId === worktreeId) ?? false;
   const threadById = (threadId: string) => {
     const th = projection?.threads.find((candidate) => candidate.threadId === threadId);
     return th && worktreeById(th.worktreeId) ? th : undefined;
@@ -357,7 +359,13 @@ function commandRejection(
   // Most buddies run with full access, so steering one, or an agent it started, runs commands on the host.
   const buddyChat = (agentId: string) => projection !== undefined && worksForBuddy(projection, agentId);
   const holdsBuddy = (worktreeId: string) =>
-    projection?.threads.some((thread) => thread.worktreeId === worktreeId && buddyChat(thread.threadId)) ?? false;
+    projection !== undefined &&
+    (projection.threads.some((thread) => thread.worktreeId === worktreeId && buddyChat(thread.threadId)) ||
+      projection.terminals.some(
+        (terminal) => terminal.worktreeId === worktreeId && terminal.kind === "agent" && buddyChat(terminal.terminalId),
+      ) ||
+      // Where a team's branches are merged. No chat runs there.
+      (projection.goals ?? []).some((goal) => goal.team?.combine?.worktreeId === worktreeId));
   /** A worktree made for a buddy's work. Everyone uses the project's own checkout, whoever else works there. */
   const buddyWorktree = (worktreeId: string) => worktreeById(worktreeId)?.kind !== "checkout" && holdsBuddy(worktreeId);
   /** Why the peer may not add to or delete a session. The runtime deletes every chat and terminal in it at once. */
@@ -367,7 +375,11 @@ function commandRejection(
     const terminals = (projection?.terminals ?? []).filter(
       (entry) => (entry.sessionId ?? (entry.kind === "agent" ? entry.terminalId : undefined)) === sessionId,
     );
-    if ([...threads, ...terminals].some((entry) => !worktreeById(entry.worktreeId)))
+    // A chat that moved to another folder keeps its session, and its old folder may be gone since. Such an entry
+    // says nothing about access, so another one has to.
+    const entries = [...threads, ...terminals].filter((entry) => worktreeExists(entry.worktreeId));
+    const gone = threads.length + terminals.length > entries.length;
+    if (entries.some((entry) => !worktreeById(entry.worktreeId)) || (gone && entries.length === 0))
       return "You do not have access to that session.";
     const agents = [...threads.map((entry) => entry.threadId), ...terminals.map((entry) => entry.terminalId)];
     return agents.some(buddyChat) ? BUDDY_CHAT : undefined;
@@ -482,7 +494,11 @@ function commandRejection(
         if (typeof id !== "string") continue;
         // Only startedBy can name a terminal agent; the decider refuses one anywhere else.
         const terminal = projection?.terminals.find((entry) => entry.terminalId === id);
-        if (!threadById(id) && !(terminal && worktreeById(terminal.worktreeId)))
+        // A chat can carry on from its own part in a folder that is gone. The session check below covers the rest.
+        const earlier = projection?.threads.find((entry) => entry.threadId === id && id === command.continues);
+        const ownPast =
+          earlier !== undefined && !worktreeExists(earlier.worktreeId) && earlier.sessionId === command.sessionId;
+        if (!threadById(id) && !(terminal && worktreeById(terminal.worktreeId)) && !(ownPast && earlier.sessionId))
           return "You do not have access to a chat this one refers to.";
         if (buddyChat(id)) return BUDDY_CHAT;
       }

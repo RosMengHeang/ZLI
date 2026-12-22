@@ -152,22 +152,32 @@ export const BUDDY_CHAT =
 
 /**
  * Whether a chat or terminal agent works for a buddy: the buddy's own chats and jobs, which run unattended, and any
- * agent one of those started, however many steps down.
+ * agent one of those started, however many steps down. A chat that carries on from one, as after a switch of model,
+ * still holds the buddy's conversation and permission, so it counts too.
  */
 export function worksForBuddy(
   state: {
-    threads: readonly { threadId: string; startedBy?: string | undefined; unattended?: true | undefined }[];
+    threads: readonly {
+      threadId: string;
+      startedBy?: string | undefined;
+      continues?: string | undefined;
+      unattended?: true | undefined;
+    }[];
     terminals: readonly { terminalId: string; startedBy?: string | undefined }[];
   },
   agentId: string,
 ): boolean {
   const seen = new Set<string>();
-  for (let id: string | undefined = agentId; id !== undefined && !seen.has(id); ) {
+  const next = [agentId];
+  for (let id = next.pop(); id !== undefined; id = next.pop()) {
+    if (seen.has(id)) continue;
     seen.add(id);
-    const current: string = id;
+    const current = id;
     const thread = state.threads.find((entry) => entry.threadId === current);
     if (thread?.unattended) return true;
-    id = (thread ?? state.terminals.find((entry) => entry.terminalId === current))?.startedBy;
+    const startedBy = (thread ?? state.terminals.find((entry) => entry.terminalId === current))?.startedBy;
+    if (startedBy) next.push(startedBy);
+    if (thread?.continues) next.push(thread.continues);
   }
   return false;
 }
