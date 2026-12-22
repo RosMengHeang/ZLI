@@ -110,7 +110,8 @@ describe("counting several homes", () => {
   it("counts a request once across copies, links, and backups, for the first home that has it", async () => {
     const first = await home(".claude", reply("a") + reply("b"));
     const second = await home(".claude-backup", reply("b") + reply("c"));
-    if (process.platform !== "win32") await symlink(first, join(root, ".linked"));
+    // Windows lets anyone make a junction; other systems ignore the type.
+    await symlink(first, join(root, ".linked"), "junction");
     const log = new UsageLog({
       now: () => NOW,
       sources: () => [claude(first), claude(second, { origin: "detected" }), claude(join(root, ".linked"))],
