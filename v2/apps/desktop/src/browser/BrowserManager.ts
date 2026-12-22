@@ -93,6 +93,7 @@ type ManagedTab = {
   bounds: BrowserBoundsValue;
   /** The scale last sent to Chromium, so layout passes only re-emulate when it changes. */
   emulatedScale?: number | undefined;
+  cdp?: CdpClientLike | undefined;
   automation?: BrowserAutomation | undefined;
   designMode?: DesignMode | undefined;
   recoveryAttempted?: boolean;
@@ -172,7 +173,9 @@ export class BrowserManager {
         view,
         projection,
         bounds,
-        ...(automation ? { automation: automation.automation, designMode: automation.designMode } : {}),
+        ...(automation
+          ? { cdp: automation.cdp, automation: automation.automation, designMode: automation.designMode }
+          : {}),
       };
       this.#tabs.set(browserTabId, tab);
       this.#installObservers(browserTabId, tab);
@@ -196,6 +199,10 @@ export class BrowserManager {
     return [...this.#tabs.values()]
       .map((tab) => tab.projection)
       .filter((tab) => worktreeId === undefined || tab.worktreeId === worktreeId);
+  }
+
+  cdpFor(browserTabId: string): CdpClientLike | undefined {
+    return this.#tabs.get(browserTabId)?.cdp;
   }
 
   subscribe(listener: (tab: BrowserTabProjectionValue) => void): () => void {
@@ -488,6 +495,7 @@ export class BrowserManager {
       tab.automation?.dispose();
       const automation = this.#automationFactory?.(replacement);
       tab.view = replacement;
+      tab.cdp = automation?.cdp;
       tab.automation = automation?.automation;
       tab.designMode = automation?.designMode;
       tab.emulatedScale = undefined;
