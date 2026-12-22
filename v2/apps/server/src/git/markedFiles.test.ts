@@ -51,7 +51,8 @@ async function setup() {
     settings,
     mark: async (text = LOCAL) => {
       await run(repo, "update-index", "--assume-unchanged", "settings.env");
-      await writeFile(join(repo, "settings.env"), text);
+      // Written again with the same text, git would take the new time for an edit.
+      if (text !== LINES) await writeFile(join(repo, "settings.env"), text);
     },
     merge: (using: GitProcess = git) => new TeamGit(using, { lockRetryMs: 1 }).merge(repo, "work", "merge"),
     tag: async () => (await run(repo, "ls-files", "-v", "settings.env")).charAt(0),

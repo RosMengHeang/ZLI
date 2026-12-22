@@ -22,6 +22,8 @@ async function createRepository() {
   await execFileAsync("git", ["init", "-b", "main"], { cwd: repoPath });
   await execFileAsync("git", ["config", "user.email", "zli-tests@example.invalid"], { cwd: repoPath });
   await execFileAsync("git", ["config", "user.name", "ZLI Tests"], { cwd: repoPath });
+  // Windows runners default to autocrlf, which would check files out with CRLF.
+  await execFileAsync("git", ["config", "core.autocrlf", "false"], { cwd: repoPath });
   await writeFile(join(repoPath, "README.md"), "initial\n");
   await execFileAsync("git", ["add", "README.md"], { cwd: repoPath });
   await execFileAsync("git", ["commit", "-m", "initial"], { cwd: repoPath });
