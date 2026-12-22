@@ -651,11 +651,19 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
     // A buddy's chat works with that buddy's access, so a message must not get an agent more than it has itself.
     // The report of an agent that buddy started is what it waits for.
     const receiver = state.threads.find((thread) => thread.threadId === agent.id);
-    const most = receiver?.unattended ? (receiver.permissionMode ?? "full-access") : "read-only";
-    if (
-      sender?.startedBy?.id !== agent.id &&
-      stricterAccess(callerPermission(state, worktree.worktreeId, verifiedId), most) !== most
-    )
+    // A buddy's own chat may be reading only for a teammate's message; the next message gets the buddy's access.
+    const chatOf = state.buddies?.find((buddy) => buddy.chatThreadId === agent.id);
+    const most =
+      chatOf?.permissionMode ?? (receiver?.unattended ? (receiver.permissionMode ?? "full-access") : "read-only");
+    const own = callerPermission(state, worktree.worktreeId, verifiedId);
+    // Any agent can leave its proof out, so a caller without one never counts as one with full access.
+    const access = verifiedId ? own : stricterAccess(own, "supervised");
+    // Without proof the name in `as` could be anyone's, so all who could be calling must be that buddy's helpers.
+    const callers = verifiedId
+      ? [sender]
+      : projectAgents(state, project.projectId, worktree.worktreeId).filter((entry) => entry.sameWorktree);
+    const reports = callers.length > 0 && callers.every((entry) => entry?.startedBy?.id === agent.id);
+    if (!reports && stricterAccess(access, most) !== most)
       throw new BrowserControlError(
         `${agent.name ?? "That buddy"} may do more than you may, so you cannot message it. Tell the person what you would send.`,
         403,

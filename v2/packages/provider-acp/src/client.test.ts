@@ -836,7 +836,7 @@ describe("AcpClient agent requests", () => {
     },
   });
 
-  it("auto-approves with allow_always in full access and refuses fs and terminal methods", async () => {
+  it("allows each request once in full access, so lowering it takes effect, and refuses fs and terminal methods", async () => {
     const { client, agent, events } = await harness();
     await client.sendTurn({ text: "go" });
     agent.send(permission(100));
@@ -845,7 +845,7 @@ describe("AcpClient agent requests", () => {
     expect(agent.responseTo(100)).toEqual({
       jsonrpc: "2.0",
       id: 100,
-      result: { outcome: { outcome: "selected", optionId: "always" } },
+      result: { outcome: { outcome: "selected", optionId: "once" } },
     });
     expect(agent.responseTo(101)).toMatchObject({ error: { code: -32601 } });
     expect(agent.responseTo("t1")).toMatchObject({ error: { code: -32601 } });
@@ -1012,7 +1012,7 @@ describe("AcpClient agent requests", () => {
 
     await client.sendTurn({ text: "go ahead", permissionMode: "full-access" });
     agent.send(permission(502));
-    expect(agent.responseTo(502)?.result).toEqual({ outcome: { outcome: "selected", optionId: "always" } });
+    expect(agent.responseTo(502)?.result).toEqual({ outcome: { outcome: "selected", optionId: "once" } });
   });
 
   it("allows reading tools and rejects everything else in read-only mode without asking", async () => {
@@ -1069,7 +1069,7 @@ describe("AcpClient agent requests", () => {
     agent.send(reading(600, "C:\\Users\\me\\ZLI\\secrets-key.bin"));
     agent.send(reading(601, "D:\\repo\\README.md"));
     expect(agent.responseTo(600)?.result).toEqual({ outcome: { outcome: "selected", optionId: "no" } });
-    expect(agent.responseTo(601)?.result).toEqual({ outcome: { outcome: "selected", optionId: "always" } });
+    expect(agent.responseTo(601)?.result).toEqual({ outcome: { outcome: "selected", optionId: "once" } });
     expect(events.some((event) => event.type === "approval.requested")).toBe(false);
   });
 

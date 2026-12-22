@@ -37,7 +37,7 @@ export type PendingRequest = {
   onRespond(decision: unknown): Promise<unknown>;
   onAnswer(answers: Record<string, string>): Promise<unknown>;
   /** Lets this agent act without asking from now on. The card offers it only when this is given. */
-  onFullAccess?: (() => Promise<void>) | undefined;
+  onFullAccess?: (() => Promise<unknown>) | undefined;
 };
 
 type RequestPosition = { index: number; total: number; onPrevious(): void; onNext(): void };

@@ -60,7 +60,7 @@ function host() {
   const actions = createBuddyActions({
     projection: () => state,
     caller: () => ({ worktreeId: "w1", project: state.projects[0] as RuntimeProjection["projects"][number] }),
-    askedBy: () => ({ access: undefined }),
+    askedBy: () => ({ threadId: "job-1", access: "full-access" }),
     run: async (command) => {
       sent.push(command);
       return {};
@@ -253,8 +253,33 @@ describe("buddy actions", () => {
       await expect(actions.buddyassign({ buddy: "Tess", goal: "Run it" })).rejects.toThrow("may do more than you may");
     });
 
+    it("starts no team led by a buddy that may do more, not even from another buddy's chat", async () => {
+      const buddies = state.buddies?.map((entry) =>
+        entry.buddyId === "b1" ? { ...entry, permissionMode: "supervised" as const, chatThreadId: "chat-1" } : entry,
+      );
+      for (const { actions, sent } of [limited("supervised"), limited("supervised", { buddies }, "chat-1")]) {
+        await expect(actions.buddystartteam({ goal: "Ship it" })).rejects.toThrow("Primary may do more than you may");
+        expect(sent).toEqual([]);
+      }
+    });
+
+    it("never takes a caller without proof for one with full access, wherever it calls from", async () => {
+      const home = { worktreeId: "w1" } as BuddyProjection["home"];
+      const buddies = state.buddies?.map((entry) =>
+        entry.buddyId === "b0" ? { ...entry, home, chatThreadId: "chat-0" } : entry,
+      );
+      for (const extra of [{}, { tasks: [job] }, { buddies }]) {
+        const { actions, sent } = limited(undefined, extra);
+        await expect(actions.buddyassign({ buddy: "Tess", goal: "Run it" })).rejects.toThrow("may do more than you");
+        expect(sent).toEqual([]);
+      }
+    });
+
     it("leaves a routine paused and a team's plan for the person to check", async () => {
-      const { actions, sent } = limited("supervised");
+      const buddies = state.buddies?.map((entry) =>
+        entry.role === "primary" ? { ...entry, permissionMode: "supervised" as const } : entry,
+      );
+      const { actions, sent } = limited("supervised", { buddies });
       await actions.buddyroutine({ buddy: "Tess", goal: "Run tests", schedule: "0 9 * * 1-5" });
       await actions.buddystartteam({ goal: "Ship it", autoStart: true });
       expect(sent).toMatchObject([{ routine: { paused: true } }, { goal: { team: { autoStart: false } } }]);

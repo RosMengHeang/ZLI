@@ -35,7 +35,7 @@ function harness(extra: Partial<RuntimeProjection> = {}) {
   const actions = createBuddyActions({
     projection: () => state,
     caller: () => ({ worktreeId: "w-lead", project: project as never }),
-    askedBy: () => ({ access: undefined }),
+    askedBy: () => ({ threadId: "chat-1", access: "full-access" }),
     run: async (command) => {
       sent.push(command);
       return {};

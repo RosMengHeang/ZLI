@@ -1327,8 +1327,9 @@ ${prompt}`
       // The person's apps: ZLI's relay judges every call itself and asks the person about anything that changes
       // something, for every agent and even from a shell, so the agent's own prompt only lets the call reach it, once.
       if (server === CONNECTED_APPS_SERVER) decision = { approved: true };
-      else if (mode === "full-access" || OWN_TOOL_SERVERS.has(server ?? ""))
-        decision = { approved: true, scope: "session" };
+      else if (OWN_TOOL_SERVERS.has(server ?? "")) decision = { approved: true, scope: "session" };
+      // Once, not for the session: the agent would keep that after the person lowers what the buddy may do.
+      else if (mode === "full-access") decision = { approved: true };
       else if (mode === "read-only") decision = { approved: false };
       // The person gave the buddy full access in the middle of this turn.
       else if (buddyAccess(projection, threadId) === "full-access") decision = { approved: true };
@@ -1533,11 +1534,21 @@ ${prompt}`
     await this.dropRequest(threadId, requestId);
     const text = askAnswerText(open.payload, answers);
     if (!text) return;
+    // The person answers a buddy, so its chat goes on with the buddy's own access, whatever the last turn had.
+    const thread = projection.threads.find((entry) => entry.threadId === threadId);
+    const buddy = projection.buddies?.find((entry) => entry.chatThreadId === threadId);
+    const permissionMode = thread?.capabilities.permissionSwitch === "in-session" ? buddy?.permissionMode : undefined;
     try {
       await this.engine.dispatchPromise({
         protocolVersion: 1,
         commandId: CommandId.parse(randomUUID()),
-        command: { type: "thread.queue", queueId: randomUUID(), threadId: ThreadId.parse(threadId), text },
+        command: {
+          type: "thread.queue",
+          queueId: randomUUID(),
+          threadId: ThreadId.parse(threadId),
+          text,
+          ...(permissionMode ? { permissionMode } : {}),
+        },
       });
     } catch (error) {
       await this.fail(threadId, error, "The answer could not be sent to the agent.");

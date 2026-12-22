@@ -24,7 +24,7 @@ import { type Run, useRun } from "./useRun.js";
 const ACCESS: readonly { value: PermissionMode; label: string; tooltip: string }[] = [
   { value: "read-only", label: "Read only", tooltip: "Looks at code and reports back; changes nothing" },
   { value: "supervised", label: "Ask first", tooltip: "Asks you before it edits files or runs commands" },
-  { value: "full-access", label: "Full access", tooltip: "Edits and runs commands in its own worktree" },
+  { value: "full-access", label: "Full access", tooltip: "Works without stopping to ask" },
 ];
 
 /** The first body nobody on the team has yet, so a new buddy stands apart. */

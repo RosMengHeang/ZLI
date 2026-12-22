@@ -1420,7 +1420,7 @@ export function findBuddy(state: Pick<BuddyState, "buddies">, buddyId: string): 
   return (state.buddies ?? []).find((buddy) => buddy.buddyId === buddyId);
 }
 
-/** What a new buddy may do unless the person picks something else, as in an ordinary chat. */
+/** What a buddy the person makes on this version may do unless they pick something else. Older ones keep theirs. */
 export const DEFAULT_BUDDY_ACCESS: PermissionMode = "full-access";
 
 /**
@@ -1442,14 +1442,15 @@ type AccessState = Pick<BuddyState, "buddies" | "tasks" | "goals"> & {
 type AccessTask = Pick<TaskProjection, "buddyId" | "origin" | "parentTaskId">;
 
 /**
- * The most a job may do: what its buddy may, and never more than the buddy that had it started, so a buddy on Ask
- * first gains nothing by handing work to one with full access. A job the person started themselves (an @mention, a
- * routine, Go on a plan) has only its own buddy's limit.
+ * The most a job may do: what its buddy may, except that a buddy with full access asks first in a job it got from
+ * one with less, so nobody gains full access by handing work on. It never drops to Read only for that, which would
+ * leave the job unable to do anything. A job the person started themselves (an @mention, a routine, Go on a plan)
+ * has only its own buddy's limit.
  */
 export function jobAccess(state: AccessState, task: AccessTask): PermissionMode {
   const own = findBuddy(state, task.buddyId)?.permissionMode ?? "read-only";
   const asker = askerAccess(state, task);
-  return asker ? stricterAccess(own, asker) : own;
+  return own === "full-access" && asker && asker !== own ? "supervised" : own;
 }
 
 /** What the buddy that started a job may do, or undefined when the person did. One that is gone counts as Ask first. */

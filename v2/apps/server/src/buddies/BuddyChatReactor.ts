@@ -155,6 +155,8 @@ export class BuddyChatReactor {
   private chats: Map<string, string> | undefined;
   /** Buddies' chats with a turn going, and where its newest step started in the reply. */
   private readonly turns = new Map<string, { offset: number; stepped: boolean }>();
+  /** When each buddy's chat last changed what it is doing: a turn began, or its last card was answered. */
+  private readonly changed = new Map<string, { status: string; at: number }>();
   private sorted: { from: RuntimeProjection["buddyMessages"]; own: Map<string, BuddyMessage[]> } | undefined;
   private readonly providers: RecentLookup<readonly ProviderDiscovery[]>;
   private readonly usage: RecentLookup<ReadonlyMap<string, number>>;
@@ -203,6 +205,8 @@ export class BuddyChatReactor {
       if (!threadId) return;
       // Until the first look, any chat could be a buddy's.
       const buddyId = this.chats ? this.chats.get(threadId) : EVERYONE;
+      if (buddyId && event.type === "thread.status.changed" && this.changed.get(threadId)?.status !== event.status)
+        this.changed.set(threadId, { status: event.status, at: Date.parse(envelope.occurredAt) });
       if (buddyId && !this.midReply(threadId, event)) this.lanes.run(buddyId);
     }
   }
@@ -543,9 +547,9 @@ export class BuddyChatReactor {
       if (thread.status === "waiting" && carded) return false;
       const stuck = thread.status === "waiting";
       const limit = stuck ? STUCK_MS : (this.options.stallMs ?? STALL_MS);
-      // Counted from the chat's last change of state: the time a card waited for the person is not the agent's.
-      const changed = Date.parse(thread.updatedAt ?? "");
-      if (Math.min(waited, Number.isNaN(changed) ? waited : now - changed) < limit) return false;
+      // The time a card waited for the person is not the agent's. Its steps do not count as a change, or a chat that
+      // goes round in circles would never be stopped.
+      if (Math.min(waited, now - (this.changed.get(threadId)?.at ?? 0)) < limit) return false;
       await this.stopChat(state, threadId, waiting, `stall:${asking}`);
       await this.giveUp(
         state,

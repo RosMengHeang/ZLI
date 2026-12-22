@@ -143,6 +143,7 @@ describe("a buddy's conversations", () => {
       buddyId: "pip",
       changes: { permissionMode: "full-access" },
     });
+    expect(document.querySelector('.chat-request [role="status"]')?.textContent).toContain("Answer sent");
   });
 
   it("says on the card whether the answer got through, in the buddy's chat and in a group", async () => {

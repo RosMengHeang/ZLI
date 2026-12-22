@@ -13,7 +13,7 @@ import {
   type RuntimeProjection,
   ThreadId,
 } from "@zli-v2/contracts";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { Database } from "../db/Database.js";
 import { Engine } from "../orchestration/Engine.js";
@@ -405,6 +405,38 @@ describe("BuddyChatReactor", () => {
       text: expect.stringContaining("30 minutes without an answer"),
     });
     expect((state.queuedMessages ?? []).filter((queued) => queued.threadId === threadId)).toEqual([]);
+  });
+
+  it("stops a chat that keeps taking steps too, and does not count the time a card waited", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const { engine, settle, deliver } = await setup({ checkEveryMs: 5 });
+      const minutes = async (value: number) => {
+        vi.setSystemTime(Date.now() + value * 60_000);
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        return (await settle()).buddyMessages?.at(-1);
+      };
+      await send(engine, { type: "buddy.chat.send", buddyId: "b1", messageId: "m-loop", text: "go" } as RuntimeCommand);
+      const threadId = ThreadId.parse(await deliver());
+      const status = (value: string) =>
+        send(engine, { type: "thread.status", threadId, status: value } as RuntimeCommand);
+      await status("working");
+      await minutes(20);
+      const request = { requestId: "r1", threadId, kind: "approval" as const, payload: {} };
+      await send(engine, { type: "thread.request", request });
+      await status("waiting");
+      expect(await minutes(60)).toMatchObject({ role: "you" });
+      await send(engine, { type: "thread.request.resolved", threadId, requestId: "r1" });
+      await status("working");
+      for (const step of [1, 2]) {
+        expect(await minutes(14)).toMatchObject({ role: "you" });
+        const activity = { activityId: `s${step}`, threadId, kind: "tool", title: "Look again", status: "running" };
+        await send(engine, { type: "thread.activity", activity } as RuntimeCommand);
+      }
+      expect(await minutes(3)).toMatchObject({ text: expect.stringContaining("30 minutes without an answer") });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("says so when the chat ends with nothing said, or at the plan's usage limit", async () => {

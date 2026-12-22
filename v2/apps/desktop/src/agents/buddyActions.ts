@@ -44,8 +44,8 @@ export type BuddyActionHost = {
   /** The caller's worktree and project, from its cwd. */
   caller(input: Record<string, unknown>, state: RuntimeProjection): { worktreeId: string; project: ProjectProjection };
   /**
-   * The chat the call came from, when ZLI could verify it, and what it may do. Unverified: the strictest agent in
-   * the caller's folder that is no buddy's, or nothing when only buddies or the person's own shell are there.
+   * The chat the call came from, when ZLI could verify it, and what it may do. Unverified, there is no chat: the
+   * access is that of the strictest agent in the caller's folder that is no buddy's, or nothing without one.
    */
   askedBy(
     raw: unknown,
@@ -293,31 +293,36 @@ export function createBuddyActions(host: BuddyActionHost): Record<BuddyAction, (
     const { worktreeId } = host.caller((raw ?? {}) as Record<string, unknown>, state);
     const { threadId, access } = host.askedBy(raw, state, worktreeId);
     const jobs = (state.tasks ?? []).filter((task) => isOpenTask(task));
-    const job = threadId
-      ? jobs.find((task) => task.threadId === threadId)
-      : jobs.find((task) => task.worktreeId === worktreeId);
-    if (job) {
-      const own = jobAccess(state, job);
-      // Unverified beside another agent, the call may be that agent's.
-      return threadId || access === undefined ? { access: own, job } : { access: stricterAccess(own, access) };
-    }
-    const chat = (state.buddies ?? []).find((buddy) =>
-      threadId ? buddy.chatThreadId === threadId : access === undefined && buddy.home?.worktreeId === worktreeId,
-    );
-    if (!chat) return { access: access ?? "full-access" };
     // A buddy with more than Read only reads only while it answers a teammate that may do less.
-    const answering = state.threads?.find((thread) => thread.threadId === chat.chatThreadId);
-    return answering?.permissionMode === "read-only" ? { access: "read-only" } : { access: chat.permissionMode, chat };
+    const chatAccess = (buddy: BuddyProjection): PermissionMode =>
+      state.threads?.find((thread) => thread.threadId === buddy.chatThreadId)?.permissionMode === "read-only"
+        ? "read-only"
+        : buddy.permissionMode;
+    if (!threadId) {
+      // Any agent can leave its proof out, so the call may come from whoever here may do least, and never counts as
+      // one with full access.
+      const here = [
+        ...jobs.filter((task) => task.worktreeId === worktreeId).map((task) => jobAccess(state, task)),
+        ...(state.buddies ?? []).filter((buddy) => buddy.home?.worktreeId === worktreeId).map(chatAccess),
+        ...(access ? [access] : []),
+      ];
+      return { access: here.reduce(stricterAccess, "supervised") };
+    }
+    const job = jobs.find((task) => task.threadId === threadId);
+    if (job) return { access: jobAccess(state, job), job };
+    const chat = (state.buddies ?? []).find((buddy) => buddy.chatThreadId === threadId);
+    if (!chat) return { access: access ?? "supervised" };
+    return chatAccess(chat) === "read-only" ? { access: "read-only" } : { access: chat.permissionMode, chat };
   };
 
   /**
    * Refuses work for a buddy that may do more than the caller. A job or a buddy's chat may still give it: the new job
-   * points back at it, and ZLI holds the job to what the asking buddy may do.
+   * points back at it, and ZLI holds the job to what the asking buddy may do. A team points back at nobody.
    */
-  const mayGive = (raw: unknown, state: RuntimeProjection, buddy: BuddyProjection) => {
+  const mayGive = (raw: unknown, state: RuntimeProjection, buddy: BuddyProjection, pointsBack = true) => {
     const asker = askerOf(raw, state);
     const within = stricterAccess(asker.access, buddy.permissionMode) === buddy.permissionMode;
-    if (!within && !asker.job && !asker.chat?.chatThreadId)
+    if (!within && !(pointsBack && (asker.job || asker.chat)))
       throw new BrowserControlError(
         `${buddy.name} may do more than you may, so you cannot give it work. Tell the person what you would ask; they can send it with @${buddy.name} in any chat.`,
         403,
@@ -628,6 +633,7 @@ export function createBuddyActions(host: BuddyActionHost): Record<BuddyAction, (
       const state = host.projection();
       const lead = primaryBuddy(state);
       if (!lead) throw new BrowserControlError("There is no Primary buddy to lead the team.", 404);
+      mayGive(raw, state, lead, false);
       const { project } = host.caller((raw ?? {}) as Record<string, unknown>, state);
       const where = projectFor(state, input.project, project);
       const buddyIds = (input.buddies ?? []).map((name) => buddyFor(state, name).buddyId);

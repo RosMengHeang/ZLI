@@ -91,6 +91,10 @@ describe("jobAccess", () => {
     // A chat that started over since still ran in the same buddy's home.
     const threads = [{ threadId: "chat-old", worktreeId: "h" }];
     expect(jobAccess({ ...state, threads }, job("full", { kind: "buddy", threadId: "chat-old" }))).toBe("supervised");
+    // Asked for by a buddy on Read only, it asks first; on Read only it could do nothing.
+    const reader = job("read", { kind: "chat" });
+    const handed = job("full", { kind: "agent" }, reader.taskId);
+    expect(jobAccess({ buddies: team, tasks: [reader, handed] }, handed)).toBe("supervised");
     // A plan that went without the person's Go is its lead's.
     expect(jobAccess(state, job("full", { kind: "primary", goalId: "g" }))).toBe("supervised");
   });

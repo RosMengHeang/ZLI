@@ -517,11 +517,15 @@ describe("ProviderReactor", () => {
       return { decisions: adapter.decisions, requests: state.requests ?? [], shown, status: state.threads[0]?.status };
     };
 
-    // A buddy with full access: the tool is allowed for the rest of the chat, and nothing waits.
+    // A buddy with full access: its own tools are allowed for the rest of the chat, and nothing waits.
     expect(await run("full-access", true)).toMatchObject({
       decisions: [{ approved: true, scope: "session" }],
       shown: 0,
     });
+    // Anything else goes ahead once, so lowering the buddy holds from the next call on.
+    const once = await run("full-access", true, { command: "rm -rf build" });
+    expect(once).toMatchObject({ decisions: [{ approved: true }], shown: 0 });
+    expect(once.decisions[0]).not.toHaveProperty("scope");
     // Read only: its own tools work, and anything else is refused, since nobody is there to answer.
     expect(await run("read-only", true)).toMatchObject({ decisions: [{ approved: true }], shown: 0 });
     expect(await run("read-only", true, { command: "rm -rf build" })).toMatchObject({
@@ -692,6 +696,62 @@ describe("ProviderReactor", () => {
     expect(stale?.payload).toMatchObject({ expiresAt: expect.any(String) });
     // The agent never hears about a card ZLI made.
     expect(adapter.decisions).toEqual([]);
+    reactor.stop();
+    await service.stopAll();
+    service.dispose();
+  });
+
+  it("sends the person's answer on with the buddy's own access, when its agent can switch", async () => {
+    const database = new Database({ path: ":memory:" });
+    databases.push(database);
+    const engine = new Engine({ database, environment });
+    const service = new ProviderService(new ProviderRegistry([new FakeAdapter()]));
+    const reactor = new ProviderReactor(engine, service);
+    let n = 0;
+    const dispatch = async (command: Record<string, unknown>) => {
+      n += 1;
+      const receipt = await engine.dispatchPromise({
+        protocolVersion: 1,
+        commandId: CommandId.parse(`10000000-0000-4000-8000-0000000007${String(n).padStart(2, "0")}`),
+        command: command as never,
+      });
+      expect(receipt.error).toBeUndefined();
+    };
+    await dispatch({ type: "project.register", path: "/workspace/answer" });
+    await dispatch({
+      type: "worktree.create",
+      worktreeId,
+      projectId: (await engine.projection()).projects[0]?.projectId,
+      path: "/workspace/answer-tree",
+      workspaceRoot: "/workspace",
+      branch: "feature/answer",
+    });
+    await dispatch({
+      type: "thread.start",
+      threadId,
+      worktreeId,
+      provider: "codex",
+      cwd: "/workspace/answer-tree",
+      permissionMode: "read-only",
+      unattended: true,
+    });
+    await reactor.waitForIdle();
+    const buddy = { buddyId: "pip", name: "Pip", color: "sky", role: "buddy", engine: { mode: "auto" }, handoffs: [] };
+    await dispatch({ type: "buddy.create", buddy: { ...buddy, permissionMode: "full-access", maxActiveJobs: 1 } });
+    await dispatch({ type: "buddy.chat.thread", buddyId: "pip", threadId });
+    const answered = async (requestId: string) => {
+      const questions = [{ id: "answer", question: "Go ahead?", options: [], isOther: true }];
+      const request = { requestId, threadId, kind: "user-input", payload: { questions } };
+      await dispatch({ type: "thread.request", request });
+      await dispatch({ type: "thread.user-input", threadId, requestId, answers: { answer: "Yes" } });
+      await reactor.waitForIdle();
+      return (await engine.projection()).queuedMessages?.at(-1);
+    };
+    await dispatch({ type: "thread.status", threadId, status: "working", capabilities: {} });
+    expect((await answered("zli-ask-1"))?.permissionMode).toBeUndefined();
+    const capabilities = { permissionSwitch: "in-session" };
+    await dispatch({ type: "thread.status", threadId, status: "working", capabilities });
+    expect(await answered("zli-ask-2")).toMatchObject({ permissionMode: "full-access" });
     reactor.stop();
     await service.stopAll();
     service.dispose();

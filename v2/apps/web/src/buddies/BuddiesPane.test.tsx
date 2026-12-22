@@ -11,11 +11,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { readDraft } from "../chat/drafts.js";
 import { cleanupRuntimeRenders, renderWithRuntime, typeInto } from "../review/testRuntime.js";
 import { DEFAULT_SETTINGS, readAppSettings, updateAppSettings } from "../settings/appSettings.js";
+import { noteStarterAccess } from "./AccessOffer.js";
 import { BuddiesPane } from "./BuddiesPane.js";
 import { buddyTranscript } from "./BuddyChat.js";
 import { useTeammatesToBuddies } from "./buddyStartup.js";
 import { NewBuddyDialog } from "./NewBuddyDialog.js";
 import { SidebarBuddies } from "./SidebarBuddies.js";
+import { exportBuddy } from "./team.js";
 import { buttonNamed, typeInput } from "./testDom.js";
 
 afterEach(async () => {
@@ -128,6 +130,35 @@ describe("BuddiesPane", () => {
     await cleanupRuntimeRenders();
     await render(state, "b2");
     expect(offer()).toBeNull();
+  });
+
+  it("imports a buddy at Ask first at most, and gives it the full access its file asks for only on a yes", async () => {
+    window.localStorage.clear();
+    const { commands } = await render(projection());
+    const input = document.querySelector<HTMLInputElement>(".buddies-file");
+    const file = {
+      text: async () => JSON.stringify(exportBuddy({ ...buddy("b9", "Nova", 0), permissionMode: "full-access" }, [])),
+    };
+    Object.defineProperty(input, "files", { value: [file] });
+    await act(async () => input?.dispatchEvent(new Event("change", { bubbles: true })));
+    const made = commands.find((command) => command.type === "buddy.create") as { buddy: BuddyProjection };
+    expect(made.buddy).toMatchObject({ name: "Nova", permissionMode: "supervised" });
+    expect(commands.some((command) => command.type === "buddy.update")).toBe(false);
+    await act(async () => buttonNamed("Give Nova full access").click());
+    const changes = { permissionMode: "full-access" };
+    expect(commands.at(-1)).toEqual({ type: "buddy.update", buddyId: made.buddy.buddyId, changes });
+  });
+
+  it("says once what the starter buddies may do", async () => {
+    window.localStorage.clear();
+    noteStarterAccess();
+    const state = projection({ buddies: [buddy("b1", "Primary", 0)] });
+    await render(state, "b1");
+    expect(document.body.textContent).toContain("Your buddies start with full access.");
+    await act(async () => buttonNamed("Close").click());
+    await cleanupRuntimeRenders();
+    await render(state, "b1");
+    expect(document.body.textContent).not.toContain("Your buddies start with full access.");
   });
 
   it("does not offer full access again after it was closed, and changes nothing", async () => {
@@ -417,7 +448,8 @@ describe("useTeammatesToBuddies", () => {
           color: "rose",
           engine: { mode: "locked", provider: "codex", model: "gpt-5" },
           instructions: "Be brief.",
-          permissionMode: "full-access",
+          // "Same as the chat" never said yes to full access.
+          permissionMode: "supervised",
         },
       },
       // What the person saved for a teammate stays.

@@ -1209,6 +1209,53 @@ describe("sub-agents", () => {
     await expect(h.dispatch("agentsend", input)).rejects.toThrow("may do more than you may");
     modes("full-access");
     await expect(h.dispatch("agentsend", input)).resolves.toMatchObject({ delivered: true });
+    // Without its proof it could be anyone.
+    await expect(h.dispatch("agentsend", { ...input, callerProof: undefined })).rejects.toThrow("may do more than you");
+  });
+
+  it("takes a report without proof only where every agent was started by the buddy it is for", async () => {
+    const h = starting();
+    const startedBy = (terminal: string | undefined) =>
+      h.update({
+        ...h.state(),
+        threads: h
+          .state()
+          .threads.map((t) =>
+            t.threadId === PEER
+              ? { ...t, startedBy: ME }
+              : t.threadId === ME
+                ? { ...t, unattended: true, permissionMode: "full-access" }
+                : t,
+          ),
+        terminals: h.state().terminals.map((t) => ({ ...t, startedBy: terminal })),
+      } as unknown as RuntimeProjection);
+    const input = { cwd: "/work/app-worktrees/ui", as: PEER, agent: ME, text: "Done" };
+    startedBy(undefined);
+    await expect(h.dispatch("agentsend", input)).rejects.toThrow("may do more than you may");
+    await expect(h.dispatch("agentsend", { ...input, callerProof: proof(FEATURE, PEER) })).resolves.toMatchObject({
+      delivered: true,
+    });
+    startedBy(ME);
+    await expect(h.dispatch("agentsend", input)).resolves.toMatchObject({ delivered: true });
+  });
+
+  it("goes by what a buddy may do, not by what its chat does for a teammate just now", async () => {
+    const h = starting();
+    h.update({
+      ...h.state(),
+      threads: h
+        .state()
+        .threads.map((t) =>
+          t.threadId === PEER
+            ? { ...t, permissionMode: "supervised" }
+            : t.threadId === ME
+              ? { ...t, unattended: true, permissionMode: "read-only" }
+              : t,
+        ),
+      buddies: [{ buddyId: "pip", name: "Pip", chatThreadId: ME, permissionMode: "full-access" }],
+    } as unknown as RuntimeProjection);
+    const input = { cwd: "/work/app-worktrees/ui", callerProof: proof(FEATURE, PEER), agent: ME, text: "Run it" };
+    await expect(h.dispatch("agentsend", input)).rejects.toThrow("may do more than you may");
   });
 
   it("rejects invalid, stopped and cross-worktree credentials before creating a checkout", async () => {

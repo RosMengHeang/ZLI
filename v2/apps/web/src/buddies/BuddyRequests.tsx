@@ -49,11 +49,8 @@ export function BuddyRequests({
         onAnswer: (answers: Record<string, string>) => reply(entry, { type: "thread.user-input", answers }),
         ...(request.kind === "approval" && buddy.permissionMode !== "full-access"
           ? {
-              onFullAccess: async () => {
-                const changes = { permissionMode: "full-access" };
-                if (!(await run({ type: "buddy.update", buddyId: buddy.buddyId, changes })))
-                  throw new Error(`${buddy.name} still asks first.`);
-              },
+              onFullAccess: () =>
+                run({ type: "buddy.update", buddyId: buddy.buddyId, changes: { permissionMode: "full-access" } }),
             }
           : {}),
       };
