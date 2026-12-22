@@ -1,8 +1,9 @@
 import { existsSync } from "node:fs";
 import { dirname } from "node:path";
 import { UpdateAutoInstallInput } from "@zli-v2/contracts";
-import { app, type BrowserWindow, ipcMain, Menu, MenuItem } from "electron";
+import { app, type BrowserWindow, ipcMain, Menu } from "electron";
 
+import { macAppMenu } from "../app/appMenu.js";
 import { ensureUpdateConfigPath } from "./fallbackUpdateConfig.js";
 import { type UpdaterLike, UpdateService } from "./UpdateService.js";
 import { UpdateSettingsStore } from "./UpdateSettingsStore.js";
@@ -13,7 +14,6 @@ import {
   startUnsignedMacInstall,
   unsignedMacInstallPaths,
 } from "./unsignedMacInstall.js";
-import { addUpdateMenuItem } from "./updateMenu.js";
 
 /**
  * scripts/build.mjs sets this to true when ZLI_MAC_SIGNED=1. Signed builds install through Squirrel.Mac.
@@ -120,7 +120,7 @@ export async function registerUpdates(options: {
     if (!window.isDestroyed()) window.webContents.send("zli:updates:show");
     void service.check();
   };
-  if (process.platform === "darwin") addUpdateMenuItem(Menu, MenuItem, showUpdates);
+  if (process.platform === "darwin") Menu.setApplicationMenu(Menu.buildFromTemplate(macAppMenu(showUpdates)));
 
   service.start();
   return showUpdates;

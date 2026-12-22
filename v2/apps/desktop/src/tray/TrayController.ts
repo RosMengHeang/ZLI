@@ -1,6 +1,6 @@
 import { needsYou, type RuntimeProjection } from "@zli-v2/contracts";
 
-import { CHECK_FOR_UPDATES } from "../updates/updateMenu.js";
+import { CHECK_FOR_UPDATES } from "../app/appMenu.js";
 
 export type TrayMenuItem = { label: string; enabled?: boolean; click?: () => void } | { type: "separator" };
 
