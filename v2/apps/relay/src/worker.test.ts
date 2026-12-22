@@ -36,6 +36,9 @@ beforeAll(async () => {
   });
   await worker.ready;
   base = (await worker.url).href;
+  // `ready` settles before the server has started, so the first connection waits for it here and not in a test.
+  address = "192.0.2.254";
+  await connect(`/v1/phone/${toBase64Url(new Uint8Array(16))}`).closed;
 }, 120_000);
 
 afterAll(async () => {
