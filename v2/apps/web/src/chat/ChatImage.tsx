@@ -16,8 +16,12 @@ export function isImagePath(path: string): boolean {
 
 const ImageWorktree = createContext<string | undefined>(undefined);
 
-/** The worktree that image paths in a chat are read from. */
+/** The worktree that image and video paths in a chat are read from. */
 export const ChatImageScope = ImageWorktree.Provider;
+
+export function useChatWorktree(): string | undefined {
+  return useContext(ImageWorktree);
+}
 
 type ImageState =
   | { status: "loading" }

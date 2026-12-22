@@ -70,9 +70,20 @@ export function useOpenWebLink(): (href: string) => void {
   );
 }
 
+/** A host only this computer or network knows. Its name is never sent to the icon service. */
+export function isPrivateHost(host: string): boolean {
+  return (
+    !host.includes(".") ||
+    host.includes(":") ||
+    /^[\d.]+$/u.test(host) ||
+    /\.(?:local|localhost|internal|intranet|corp|home|lan|test|arpa)$/iu.test(host)
+  );
+}
+
 /** The site's icon, or its first letter when the icon cannot load, as when the machine is offline. */
-function SiteIcon({ host }: { host: string }) {
+export function SiteIcon({ host }: { host: string }) {
   const [failed, setFailed] = useState(false);
+  if (isPrivateHost(host)) return <Icon name="globe" size={12} className="site-icon" />;
   if (failed) {
     return (
       <span className="site-icon is-letter" aria-hidden="true">

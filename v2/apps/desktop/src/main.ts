@@ -143,6 +143,7 @@ import {
   type WindowChrome,
   type Zoom,
 } from "./window/ElectronWindow.js";
+import { videoResponse } from "./window/videoResponse.js";
 import { windowsAppDetails, windowsAppId } from "./window/windowsTaskbar.js";
 
 const DEFAULT_ENVIRONMENT_ID = "00000000-0000-4000-8000-000000000001";
@@ -168,7 +169,7 @@ function appBuildId(): string {
 protocol.registerSchemesAsPrivileged([
   {
     scheme: "zli-v2",
-    privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
+    privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true },
   },
 ]);
 
@@ -271,6 +272,15 @@ async function main(): Promise<void> {
   protocol.handle("zli-v2", async (request) => {
     const frame = visualFrameResponse(request.url);
     if (frame) return frame;
+    // A remote machine's worktree paths mean nothing on this computer's disk.
+    const video = await videoResponse(request, (worktreeId) =>
+      machines?.isRemoteActive()
+        ? undefined
+        : runtime
+            ?.projection()
+            ?.worktrees.find((entry) => entry.worktreeId === worktreeId && entry.status !== "cancelled")?.path,
+    );
+    if (video) return video;
     const asset = resolveAppAsset(rendererRoot, request.url);
     if (!asset) return new Response("Not found", { status: 404 });
     return withRendererPolicy(await net.fetch(pathToFileURL(asset).toString()));

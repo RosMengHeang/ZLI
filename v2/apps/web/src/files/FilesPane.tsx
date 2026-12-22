@@ -6,6 +6,7 @@ import {
   type ProjectProjection,
   previewMimeType,
   type RuntimeProjection,
+  videoMimeType,
   type WorktreeProjection,
 } from "@zli-v2/contracts";
 import {
@@ -47,6 +48,7 @@ import { FILE_VIEW_MODES, type FileViewMode, previewKind } from "./fileViewModes
 import { ImagePreview } from "./ImagePreview.js";
 import type { PreviewHandle } from "./MarkdownPreview.js";
 import { OpenInButton } from "./OpenInButton.js";
+import { VideoPreview } from "./VideoPreview.js";
 
 const MarkdownPreview = lazy(() =>
   import("./MarkdownPreview.js").then((module) => ({ default: module.MarkdownPreview })),
@@ -1441,6 +1443,9 @@ function FileBody({
   const mimeType = previewMimeType(path);
   if (file.content === undefined && mimeType?.startsWith("image/") && file.size <= MAX_PREVIEW_FILE_BYTES) {
     return <ImagePreview key={file.version} worktreeId={view.worktreeId} path={path} version={file.version} />;
+  }
+  if (videoMimeType(path)) {
+    return <VideoPreview key={file.version} worktreeId={view.worktreeId} path={path} size={file.size} />;
   }
   if (file.content === undefined) {
     const megabytes = (file.size / (1024 * 1024)).toFixed(1);

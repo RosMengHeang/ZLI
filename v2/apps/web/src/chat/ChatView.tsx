@@ -158,9 +158,9 @@ import { buildSubAgents, NativeTaskView, type SubAgentItem, SubAgentsCard } from
 import { SwitchDivider } from "./SwitchDivider.js";
 import { ScratchPlaceContext } from "./scratchPlace.js";
 import { flushScroll, readScroll, rememberScroll } from "./scrollMemory.js";
+import { chipModel, servedModelNote } from "./servedModel.js";
 import { isSideChat } from "./sideChats.js";
 import { groupSubAgents } from "./subAgentGroups.js";
-import { chipModel, servedModelNote } from "./servedModel.js";
 import { isSwitchNotice, modelName, switchNotice, switchSides } from "./switchNotice.js";
 import { TurnChanges } from "./TurnChanges.js";
 import { scrollToTurn, TurnRail } from "./TurnRail.js";
