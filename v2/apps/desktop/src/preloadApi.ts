@@ -576,6 +576,8 @@ export function createPreloadApi(
         MobileAccessStatus.parse(
           await ipc.invoke("zli:remote:set-remote-terminal-input", { enabled: enabled === true }),
         ),
+      setPreviewTunnel: async (enabled: boolean) =>
+        MobileAccessStatus.parse(await ipc.invoke("zli:remote:set-preview-tunnel", { enabled: enabled === true })),
       /** Dials the relay again, for example after another PC took the room. */
       retryRelay: async () => MobileAccessStatus.parse(await ipc.invoke("zli:remote:retry-relay")),
       /** Answers a pairing that came through the relay. Only `true` allows it. */

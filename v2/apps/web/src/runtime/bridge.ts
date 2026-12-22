@@ -182,6 +182,7 @@ export type ZliBridge = {
     revoke(deviceId: string): Promise<MobileAccessStatus>;
     setRelayEnabled(enabled: boolean): Promise<MobileAccessStatus>;
     setRemoteTerminalInput(enabled: boolean): Promise<MobileAccessStatus>;
+    setPreviewTunnel?(enabled: boolean): Promise<MobileAccessStatus>;
     retryRelay(): Promise<MobileAccessStatus>;
     respondToPairing(id: string, allow: boolean): Promise<MobileAccessStatus>;
     onStatus(listener: (status: MobileAccessStatus) => void): () => void;

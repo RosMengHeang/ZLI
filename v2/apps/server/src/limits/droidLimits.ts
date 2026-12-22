@@ -79,25 +79,43 @@ function expired(): LimitRead {
   return { state: "expired", message: "The Droid sign-in needs a refresh. Open Droid once.", windows: [] };
 }
 
-/** Only the standard pool, the one every Droid model draws from by default. */
+/** The name Droid gives its second pool and the models that draw from it. */
+export const DROID_CORE_SCOPE = "Droid Core";
+
+/**
+ * The standard pool, which every Droid model draws from first, then the core pool. Once standard
+ * usage is used up, Droid moves the session to a Droid Core model and back when standard resets.
+ */
 export function droidLimitRead(body: unknown): LimitRead {
-  const standard = record(record(record(body)?.limits)?.standard);
+  const limits = record(record(body)?.limits);
+  const windows = [
+    ...poolWindows(record(limits?.standard)),
+    ...poolWindows(record(limits?.core)).map((window) => ({
+      ...window,
+      kind: "fallback" as const,
+      scope: DROID_CORE_SCOPE,
+    })),
+  ];
+  if (windows.length === 0) {
+    return { state: "unavailable", message: "This Factory plan reports no usage limits.", windows: [] };
+  }
+  return { state: "ok", windows };
+}
+
+function poolWindows(pool: Record<string, unknown> | undefined): PlanLimitWindow[] {
   const windows: PlanLimitWindow[] = [];
   for (const [key, durationMinutes] of [
     ["fiveHour", FIVE_HOUR_WINDOW],
     ["weekly", WEEKLY_WINDOW],
     ["monthly", MONTHLY_WINDOW],
   ] as const) {
-    const window = record(standard?.[key]);
+    const window = record(pool?.[key]);
     const used = number(window?.usedPercent);
     if (used === undefined) continue;
     const resetsAt = isoTime(window?.windowEnd);
     windows.push({ durationMinutes, usedPercent: clamp(used), ...(resetsAt ? { resetsAt } : {}) });
   }
-  if (windows.length === 0) {
-    return { state: "unavailable", message: "This Factory plan reports no usage limits.", windows: [] };
-  }
-  return { state: "ok", windows };
+  return windows;
 }
 
 /**

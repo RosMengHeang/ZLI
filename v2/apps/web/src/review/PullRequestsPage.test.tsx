@@ -11,7 +11,6 @@ import { buttonByLabel, cleanupRuntimeRenders, renderWithRuntime, worktree } fro
 afterEach(async () => {
   await cleanupRuntimeRenders();
   resetPullRequestStoreForTests();
-  // The sort the first test reverses is saved; each test starts from the default.
   window.localStorage.clear();
 });
 
@@ -60,7 +59,7 @@ const pullRequests: Record<string, Record<string, unknown>> = {
 };
 
 describe("PullRequestsPage", () => {
-  it("lists open pull requests first, newest on top, and opens the chosen one on the right", async () => {
+  it("lists open pull requests first, switches between Open, Merged and Closed tabs, and selects a card", async () => {
     const onSelect = vi.fn();
     await renderWithRuntime(
       <PullRequestsPage
@@ -77,42 +76,35 @@ describe("PullRequestsPage", () => {
             ? { result: { pullRequests: [] } }
             : { result: { threads: [], reviews: [] } },
     );
-    const filterButton = (label: string) =>
-      [...document.querySelectorAll<HTMLButtonElement>(".pr-filter > button")].find((button) =>
-        button.textContent?.startsWith(label),
-      );
-    // The page opens on the open ones; All shows the merged one too.
+    const filterButtons = () => [...document.querySelectorAll<HTMLButtonElement>(".pr-filter > button")];
+    const filterButton = (label: string) => filterButtons().find((button) => button.textContent?.startsWith(label));
+
+    // Only Open, Merged, Closed tabs exist (no "All" tab).
+    expect(filterButtons().map((b) => b.querySelector("span")?.textContent)).toEqual(["Open", "Merged", "Closed"]);
+
     await vi.waitFor(() => expect(document.querySelectorAll(".pr-list-row")).toHaveLength(2));
-    await act(async () => filterButton("All")?.click());
-    await vi.waitFor(() => expect(document.querySelectorAll(".pr-list-row")).toHaveLength(3));
     const names = () => [...document.querySelectorAll(".pr-list-name")].map((name) => name.textContent);
-    expect(
-      [...document.querySelectorAll(".pr-list-section")].map((section) => section.getAttribute("aria-label")),
-    ).toEqual(["Open", "Merged and closed"]);
-    expect(names()).toEqual(["Export to PDF", "Split invoice export by tax year", "Receipt OCR totals"]);
-    // With nothing picked, the newest open one is the one on the right.
-    expect(document.querySelector(".pr-list-row.is-active .pr-list-name")?.textContent).toBe("Export to PDF");
+    expect(names()).toEqual(["Export to PDF", "Split invoice export by tax year"]);
 
     // The direction button reverses the order inside each section.
     await act(async () => buttonByLabel("Newest first. Reverse the order")?.click());
-    expect(names()).toEqual(["Split invoice export by tax year", "Export to PDF", "Receipt OCR totals"]);
+    expect(names()).toEqual(["Split invoice export by tax year", "Export to PDF"]);
     expect(buttonByLabel("Oldest first. Reverse the order")).toBeDefined();
 
-    await act(async () => document.querySelectorAll<HTMLButtonElement>(".pr-list-row")[2]?.click());
-    expect(onSelect).toHaveBeenCalledWith(merged.worktreeId);
-
-    // The filter tabs narrow the list to one state; a state with none says so.
+    // Switching to Merged shows merged PRs and selecting one calls onSelect.
     await act(async () => filterButton("Merged")?.click());
     expect(names()).toEqual(["Receipt OCR totals"]);
+    await act(async () => document.querySelector<HTMLButtonElement>(".pr-list-row")?.click());
+    expect(onSelect).toHaveBeenCalledWith(merged.worktreeId);
+
+    // Closed tab shows the empty message when there are no closed PRs.
     await act(async () => filterButton("Closed")?.click());
     await vi.waitFor(() =>
       expect(document.querySelector(".pr-list-empty")?.textContent).toBe("No closed pull requests."),
     );
-    await act(async () => filterButton("All")?.click());
-    expect(document.querySelectorAll(".pr-list-row")).toHaveLength(3);
   });
 
-  it("says where pull requests come from when there are none", async () => {
+  it("shows the empty state in the single-surface inbox when there are no pull requests", async () => {
     await renderWithRuntime(
       <PullRequestsPage
         projection={projection}
@@ -132,14 +124,13 @@ describe("PullRequestsPage", () => {
       expect(document.querySelector(".pr-list-empty")?.textContent).toBe("No open pull requests."),
     );
     expect(document.querySelector(".pr-sort")).toBeNull();
-    expect(document.querySelector(".pr-page-empty")).not.toBeNull();
+    expect(document.querySelector(".pr-page.is-inbox")).not.toBeNull();
   });
 
-  it("lists the repository's other pull requests and works on one in a new worktree", async () => {
+  it("lists repository pull requests in the inbox and opens the selected one full-width with Work on it", async () => {
     const onWorkOn = vi.fn(async () => undefined);
     const onSelect = vi.fn();
     const listed = [
-      // The worktree's own pull request comes back from the list too; it shows once, as the live row.
       { ...pullRequests[worktree.worktreeId], url: "https://github.com/acme/app/pull/12/" },
       {
         number: 21,
@@ -158,7 +149,7 @@ describe("PullRequestsPage", () => {
     const commands = await renderWithRuntime(
       <PullRequestsPage
         projection={projection}
-        selectedId="https://github.com/acme/app/pull/21"
+        selectedId={undefined}
         onSelect={onSelect}
         onOpenChanges={() => undefined}
         onShowAgent={() => undefined}
@@ -175,29 +166,17 @@ describe("PullRequestsPage", () => {
     await vi.waitFor(() =>
       expect(names()).toEqual(["Fix rounding on VAT totals", "Export to PDF", "Split invoice export by tax year"]),
     );
-    // The list is read for the project, open ones first.
     expect(commands.find((command) => command.type === "review.pr.list")).toMatchObject({
       projectId: worktree.projectId,
       state: "open",
     });
     expect(document.querySelectorAll(".pr-list-local")).toHaveLength(2);
 
-    // A listed one opens on the right with its description and the one action that checks it out.
-    expect(document.querySelector(".pr-pane-title")?.textContent).toBe("Fix rounding on VAT totals");
-    expect(document.querySelector(".pr-pane-description")?.textContent).toContain("Rounds each line");
-    expect(document.querySelector(".pr-pane-fork")?.textContent).toBe("From a fork");
-    const workOn = [...document.querySelectorAll<HTMLButtonElement>(".pr-pane-actions button")].find(
-      (button) => button.textContent === "Work on it",
-    );
-    expect(workOn?.title).toBe("Checks out pr-21 in a new worktree and opens a chat there");
-    await act(async () => workOn?.click());
-    expect(onWorkOn).toHaveBeenCalledWith(worktree.projectId, expect.objectContaining({ number: 21 }));
-
     // Clicking a listed row selects it by its link.
     await act(async () => document.querySelector<HTMLButtonElement>(".pr-list-row")?.click());
     expect(onSelect).toHaveBeenCalledWith("https://github.com/acme/app/pull/21");
 
-    // The search narrows the rows at once and asks the forge once typing stops.
+    // Search narrows the rows at once and asks the forge once typing stops.
     const search = document.querySelector<HTMLInputElement>(".pr-search input");
     await act(async () => {
       if (!search) return;
@@ -208,9 +187,42 @@ describe("PullRequestsPage", () => {
     await vi.waitFor(() =>
       expect(commands.some((command) => command.type === "review.pr.list" && command.query === "pdf")).toBe(true),
     );
+
+    // Opening a listed PR renders the full-width detail view with Work on it and a Back button.
+    await cleanupRuntimeRenders();
+    await renderWithRuntime(
+      <PullRequestsPage
+        projection={projection}
+        selectedId="https://github.com/acme/app/pull/21"
+        onSelect={onSelect}
+        onOpenChanges={() => undefined}
+        onShowAgent={() => undefined}
+        onWorkOn={onWorkOn}
+      />,
+      (command) =>
+        command.type === "review.pr.status"
+          ? { result: status(pullRequests[command.worktreeId as string]) }
+          : command.type === "review.pr.list"
+            ? { result: { pullRequests: listed } }
+            : { result: { threads: [], reviews: [] } },
+    );
+    await vi.waitFor(() =>
+      expect(document.querySelector(".pr-pane-title")?.textContent).toBe("Fix rounding on VAT totals"),
+    );
+    expect(document.querySelector(".pr-pane-description")?.textContent).toContain("Rounds each line");
+    expect(document.querySelector(".pr-pane-fork")?.textContent).toBe("From a fork");
+    const workOn = [...document.querySelectorAll<HTMLButtonElement>(".pr-pane-actions button")].find(
+      (button) => button.textContent === "Work on it",
+    );
+    expect(workOn?.title).toBe("Checks out pr-21 in a new worktree and opens a chat there");
+    await act(async () => workOn?.click());
+    expect(onWorkOn).toHaveBeenCalledWith(worktree.projectId, expect.objectContaining({ number: 21 }));
+
+    await act(async () => document.querySelector<HTMLButtonElement>(".pr-back-btn")?.click());
+    expect(onSelect).toHaveBeenCalledWith("all");
   });
 
-  it("says why a project's pull requests could not be read", async () => {
+  it("says why a project's pull requests could not be read, while hiding non-forge repos", async () => {
     await renderWithRuntime(
       <PullRequestsPage
         projection={projection}
@@ -234,7 +246,6 @@ describe("PullRequestsPage", () => {
     await vi.waitFor(() =>
       expect(document.querySelector(".pr-list-problem")?.textContent).toBe("GitHub CLI is not signed in."),
     );
-    // With the only project unreadable, the list does not also claim it is empty.
     expect(document.querySelector(".pr-list-empty")).toBeNull();
   });
 
