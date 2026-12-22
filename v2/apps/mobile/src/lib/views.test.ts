@@ -210,6 +210,32 @@ describe("projectSections", () => {
     }
   });
 
+  it("lists the chat that leads to a question no buddy's page shows", () => {
+    const base = sampleProjection();
+    const chat = (threadId: string, extra: object) => ({ ...base.threads[0], threadId, status: "idle", ...extra });
+    const listed = (extra: object) =>
+      projectSections({
+        ...base,
+        projects: [...base.projects, { projectId: "homes", name: "homes", path: "/data/zli-buddy-homes" }],
+        worktrees: [...base.worktrees, { ...base.worktrees[0], worktreeId: "home", projectId: "homes" }],
+        requests: [],
+        ...extra,
+      } as unknown as RuntimeProjection).flatMap((section) =>
+        section.worktrees.flatMap((entry) => entry.agents.map((agent) => agent.thread.threadId)),
+      );
+    // A job keeps its own question, and a removed buddy has no page for it.
+    const task = { taskId: "t", buddyId: "gone", threadId: "job", status: "needs_you", questions: [] };
+    const removed = { buddyId: "gone", name: "Gone", role: "buddy", order: 0, archived: true };
+    expect(listed({ threads: [chat("job", { unattended: true })], tasks: [task], buddies: [removed] })).toEqual([
+      "job",
+    ]);
+    // An agent started in a buddy's home, whose own helper asks.
+    const threads = [chat("agent", { worktreeId: "home" }), chat("helper", { worktreeId: "home", startedBy: "agent" })];
+    const requests = [{ requestId: "r", threadId: "helper", kind: "approval", payload: {} }];
+    expect(listed({ threads, requests })).toEqual(["agent"]);
+    expect(listed({ threads })).toEqual([]);
+  });
+
   it("hides chats marked done or with merged/closed PRs unless they are busy", () => {
     const projection = sampleProjection();
     const baseThread = projection.threads[0];

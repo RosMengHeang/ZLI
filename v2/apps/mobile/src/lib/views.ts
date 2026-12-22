@@ -149,8 +149,17 @@ export function chatRoots(
   return (thread) => byId.get(hostOf(byId, thread) ?? "") ?? thread;
 }
 
-function askingThreads(projection: Pick<RuntimeProjection, "requests">): ReadonlySet<string> {
-  return new Set((projection.requests ?? []).map((request) => request.threadId));
+function askingThreads(
+  projection: Pick<RuntimeProjection, "requests" | "tasks" | "buddies">,
+): ReadonlySet<string | undefined> {
+  const removed = new Set((projection.buddies ?? []).filter((buddy) => buddy.archived).map((buddy) => buddy.buddyId));
+  return new Set([
+    ...(projection.requests ?? []).map((request) => request.threadId),
+    // A job's own question is kept with the job, which a removed buddy has no page to show.
+    ...(projection.tasks ?? [])
+      .filter((task) => task.status === "needs_you" && removed.has(task.buddyId))
+      .map((task) => task.threadId),
+  ]);
 }
 
 /**
@@ -241,11 +250,14 @@ export function projectSections(projection: RuntimeProjection, options: ProjectS
       .map((thread) => [thread.threadId, thread]),
   );
   const hosted = new Set<string>();
+  /** Chats an agent asks from inside of, which is only reached through them. */
+  const asked = new Set<string>();
   const helpers = new Map<string, number>();
   for (const thread of live.values()) {
     const host = hostOf(live, thread);
     if (!host) continue;
     hosted.add(thread.threadId);
+    if (asking.has(thread.threadId)) asked.add(host);
     if (!thread.forkOf) helpers.set(host, (helpers.get(host) ?? 0) + 1);
   }
   return projection.projects
@@ -260,7 +272,7 @@ export function projectSections(projection: RuntimeProjection, options: ProjectS
           const prState = prStates?.[worktree.worktreeId];
           const agents = threads
             .filter((thread) => live.has(thread.threadId) && !hosted.has(thread.threadId))
-            .filter((thread) => !home || asking.has(thread.threadId))
+            .filter((thread) => !home || asking.has(thread.threadId) || asked.has(thread.threadId))
             .map((thread) => ({
               ...agentRow(projection, thread),
               helpers: helpers.get(thread.threadId) ?? 0,
