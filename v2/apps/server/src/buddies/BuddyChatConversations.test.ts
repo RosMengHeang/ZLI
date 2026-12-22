@@ -4,6 +4,7 @@ import { join } from "node:path";
 
 import {
   type BuddyProjection,
+  buddyNoteId,
   CommandId,
   type EnvironmentDescriptor,
   EnvironmentId,
@@ -311,9 +312,54 @@ describe("answers stay in the conversation they came from", () => {
     const notes = (await chat.settle()).buddyMessages?.filter(
       (message) => message.buddyId === "b1" && (message.to || message.from),
     );
+    const asked = (await chat.engine.projection()).buddyMessages?.find((message) => message.from === "b1");
+    expect(notes?.[0]?.messageId).toBe(buddyNoteId(asked?.messageId ?? ""));
     expect(notes?.map((message) => [message.to ?? message.from, message.text, message.team])).toEqual([
       ["b2", "Is the build green?", "team-1"],
       ["b2", "It is.", "team-1"],
+    ]);
+  });
+
+  it("says once that a message too old to run was not answered, and starts nothing", async () => {
+    const chat = await setup({ now: () => new Date(Date.now() + 40 * 60_000) });
+    await chat.alone("m1", "Check the logs");
+    await chat.inGroup("team-1", "Name the release");
+    await chat.settle();
+    expect(await chat.said()).toEqual([
+      ["I didn't get to this. Send it again.", "own chat", "unanswered"],
+      ["I didn't get to this. Send it again.", "team-1", "unanswered"],
+    ]);
+    expect((await chat.settle()).threads).toEqual([]);
+  });
+
+  it("takes back an open question where it was asked when the buddy's next message starts a fresh chat", async () => {
+    const chat = await setup();
+    await chat.inGroup("team-1", "Name the release");
+    await chat.take("Name the release");
+    const threadId = await chat.threadId();
+    await chat.send({
+      type: "thread.request",
+      request: {
+        requestId: "zli-ask-1",
+        threadId,
+        kind: "user-input",
+        payload: { questions: [{ id: "answer", question: "Which name?" }] },
+      },
+    });
+    await chat.say("assistant", "I asked you which one.");
+    await chat.status("idle");
+    await chat.send({ type: "buddy.update", buddyId: "b1", changes: { permissionMode: "supervised" } });
+    expect((await chat.settle()).requests).toHaveLength(1);
+    await chat.alone("m1", "hello");
+    expect((await chat.settle()).requests ?? []).toEqual([]);
+    expect(await chat.threadId()).not.toBe(threadId);
+    expect(await chat.said()).toEqual([
+      ["I asked you which one.", "team-1", "answer"],
+      [
+        "I started a fresh chat, so I took back my question “Which name?”. Ask me again if you still need it.",
+        "team-1",
+        "answer",
+      ],
     ]);
   });
 

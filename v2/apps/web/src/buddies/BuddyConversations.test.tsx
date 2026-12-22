@@ -1,6 +1,13 @@
 // @vitest-environment jsdom
 
-import type { BuddyGroup, BuddyMessage, BuddyProjection, RuntimeProjection } from "@zli-v2/contracts";
+import {
+  type BuddyGroup,
+  type BuddyMessage,
+  type BuddyProjection,
+  buddyNoteId,
+  buddyQueueId,
+  type RuntimeProjection,
+} from "@zli-v2/contracts";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -259,6 +266,23 @@ describe("a buddy's conversations", () => {
       ["Rex", undefined, "It is."],
     ]);
     expect(buddyTranscript(pip, projection).map((item) => item.kind)).not.toContain("teammate");
+  });
+
+  it("says in the group that a teammate it asked waits for the person", async () => {
+    const rex = { ...buddy("rex", "Rex"), chatThreadId: "t-rex" };
+    const help = { messageId: "help", buddyId: "rex", role: "you", from: "pip", text: "Is it green?", at: at(4) };
+    const note = { ...said("Is it green?", 4, { to: "rex", team: "team-1" }), messageId: buddyNoteId("help") };
+    const projection = state([own, inGroup, note, help as never], {
+      buddies: [pip, rex],
+      messages: [{ messageId: "u", threadId: "t-rex", role: "user", text: "x", queueId: buddyQueueId("help") }],
+      requests: [{ requestId: "r2", threadId: "t-rex", kind: "approval", payload: { command: "npm test" } }],
+    } as unknown as Partial<RuntimeProjection>);
+    const text = async (place: Place) => {
+      await show(projection, place);
+      return document.querySelector('[role="log"]')?.textContent;
+    };
+    expect(await text("g1")).toContain("Rex is waiting for you");
+    expect(await text("g2")).not.toContain("Rex is waiting for you");
   });
 
   it("does not take the keyboard from where the person types when a request arrives", async () => {

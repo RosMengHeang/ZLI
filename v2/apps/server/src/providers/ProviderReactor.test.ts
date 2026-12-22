@@ -443,10 +443,19 @@ describe("ProviderReactor", () => {
     // The turn is over, but the card is ZLI's own and waits for the person.
     expect((await engine.projection()).requests?.map((request) => request.requestId)).toEqual([requestId]);
 
-    await dispatch({ type: "thread.user-input", threadId, requestId, answers: { answer: "During the work" } });
+    // Two devices answer it at once: the first answer counts, and the agent hears only that one.
+    const turns = adapter.turnInputs.length;
+    await Promise.all(
+      ["During the work", "After it"].map((answer) =>
+        dispatch({ type: "thread.user-input", threadId, requestId, answers: { answer } }),
+      ),
+    );
     await reactor.waitForIdle();
     expect((await engine.projection()).requests ?? []).toEqual([]);
-    expect(adapter.turnInputs.at(-1)?.text).toBe("Apply antislop now or after?\nDuring the work");
+    expect((await engine.projection()).queuedMessages ?? []).toEqual([]);
+    expect(adapter.turnInputs.slice(turns).map((input) => input.text)).toEqual([
+      "Apply antislop now or after?\nDuring the work",
+    ]);
     reactor.stop();
     await service.stopAll();
     service.dispose();
@@ -766,6 +775,21 @@ describe("ProviderReactor", () => {
     await draft();
     const from = (await engine.projection()).requests?.map((request) => request.payload.buddyMessageId);
     expect(from).toEqual(["own", "team-2:pip"]);
+
+    // A web job has a chat of its own in the buddy's home. Its revised draft replaces its older one there.
+    const jobThread = ThreadId.parse("33333333-3333-4333-8333-333333333399");
+    await dispatch({ type: "buddy.home", buddyId: "pip", worktreeId, path: "/workspace/cards-tree" });
+    const job = { threadId: jobThread, worktreeId, provider: "codex", cwd: "/workspace/cards-tree" };
+    await dispatch({ type: "thread.start", ...job, shareWorktree: true });
+    await reactor.waitForIdle();
+    await dispatch({ type: "thread.status", threadId, status: "idle" });
+    await dispatch({ type: "thread.status", threadId: jobThread, status: "working" });
+    await draft();
+    const [first] = (await engine.projection()).requests?.filter((request) => request.threadId === jobThread) ?? [];
+    await draft();
+    const left = (await engine.projection()).requests?.filter((request) => request.threadId === jobThread);
+    expect(left).toHaveLength(1);
+    expect(left?.[0]?.requestId).not.toBe(first?.requestId);
     reactor.stop();
     await service.stopAll();
     service.dispose();
