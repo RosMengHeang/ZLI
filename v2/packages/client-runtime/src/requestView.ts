@@ -190,8 +190,18 @@ function acpApproval(payload: Record<string, unknown>): RawView {
       decision: { optionId, approved: allow },
     };
   });
-  return { title, fields: rows.fields, choices: choices.length > 0 ? choices : approveReject() };
+  // Where an edit happens is not what it changes. Only these say everything with a place.
+  const place = typeof payload.kind === "string" && ["read", "search", "delete"].includes(payload.kind);
+  const silent = !place && rows.fields.every(({ label }) => PLACES.test(label));
+  return {
+    title,
+    ...(silent ? { silent } : {}),
+    fields: rows.fields,
+    choices: choices.length > 0 ? choices : approveReject(),
+  };
 }
+
+const PLACES = /^(?:File|Notebook|Path|Location)(?: \d+)?$/u;
 
 /**
  * What an ACP agent says its call does: file edits as text replaced and text written, and any notes. Returns the

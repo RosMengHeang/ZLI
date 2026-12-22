@@ -1749,9 +1749,14 @@ const OWN_TOOL_SERVERS = new Set<string>([
 
 /**
  * The tool server an approval is about: Codex names it, Claude and ACP agents name the tool as
- * mcp__<server>__<tool>.
+ * mcp__<server>__<tool>. One answer covers every call in a request, so a request for tools of different servers, or
+ * for a shell command beside a tool, is about none of them.
  */
 export function requestServer(payload: Record<string, unknown>): string | undefined {
+  if (Array.isArray(payload.toolUses) && payload.toolUses.length > 1) {
+    const servers = new Set(payload.toolUses.map((call) => requestServer({ toolName: call?.toolName })));
+    return servers.size === 1 ? [...servers][0] : undefined;
+  }
   if (typeof payload.serverName === "string") return payload.serverName;
   const tool = [payload.toolName, payload.tool_name, (payload.toolCall as { title?: unknown } | undefined)?.title].find(
     (value): value is string => typeof value === "string",
