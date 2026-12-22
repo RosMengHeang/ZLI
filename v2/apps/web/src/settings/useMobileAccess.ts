@@ -59,6 +59,7 @@ export function useMobileAccess() {
     revoke: (deviceId: string) => run(() => api?.revoke(deviceId)),
     setRelayEnabled: (enabled: boolean) => run(() => api?.setRelayEnabled(enabled)),
     setRemoteTerminalInput: (enabled: boolean) => run(() => api?.setRemoteTerminalInput(enabled)),
+    setPreviewTunnel: (enabled: boolean) => run(() => api?.setPreviewTunnel?.(enabled)),
     retryRelay: () => run(() => api?.retryRelay()),
     respondToPairing: (id: string, allow: boolean) => run(() => api?.respondToPairing(id, allow)),
   };
