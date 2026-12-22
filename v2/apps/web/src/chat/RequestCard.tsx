@@ -40,6 +40,9 @@ export type PendingRequest = {
   onFullAccess?: (() => Promise<unknown>) | undefined;
 };
 
+/** Request ids are each agent's own, so the thread is part of what tells two requests apart. */
+const requestKey = ({ threadId, requestId }: ThreadRequestProjection) => `${threadId}:${requestId}`;
+
 type RequestPosition = { index: number; total: number; onPrevious(): void; onNext(): void };
 
 /**
@@ -51,7 +54,7 @@ export function RequestPager({ requests }: { requests: readonly PendingRequest[]
   const cards = useRef(new Map<string, HTMLDivElement>());
   const paged = useRef<"previous" | "next">(undefined);
   // Follows the request by id, so answering one never jumps the card to another agent's mid-read.
-  const found = requests.findIndex((entry) => entry.request.requestId === chosen);
+  const found = requests.findIndex((entry) => requestKey(entry.request) === chosen);
   const index = found >= 0 ? found : 0;
   // The pressed arrow hides with its card, so focus moves to the same arrow on the card that took its place.
   useEffect(() => {
@@ -65,18 +68,18 @@ export function RequestPager({ requests }: { requests: readonly PendingRequest[]
     const next = requests[(index + step + requests.length) % requests.length];
     if (!next) return;
     paged.current = step < 0 ? "previous" : "next";
-    setChosen(next.request.requestId);
+    setChosen(requestKey(next.request));
   };
   // Every card stays mounted and only the current one shows, so answers typed into one survive paging away.
   return (
     <>
       {requests.map((entry, at) => (
         <div
-          key={entry.request.requestId}
+          key={requestKey(entry.request)}
           hidden={at !== index}
           ref={(element) => {
-            if (element) cards.current.set(entry.request.requestId, element);
-            else cards.current.delete(entry.request.requestId);
+            if (element) cards.current.set(requestKey(entry.request), element);
+            else cards.current.delete(requestKey(entry.request));
           }}
         >
           <RequestCard
@@ -100,9 +103,9 @@ type CardProps = PendingRequest & {
 
 export function RequestCard(props: CardProps) {
   return props.request.kind === "approval" ? (
-    <ApprovalCard key={props.request.requestId} {...props} />
+    <ApprovalCard key={requestKey(props.request)} {...props} />
   ) : (
-    <QuestionCard key={props.request.requestId} {...props} />
+    <QuestionCard key={requestKey(props.request)} {...props} />
   );
 }
 
@@ -440,7 +443,10 @@ function ApprovalCard({ request, provider, displayName, buddy, position, onRespo
   const onceLabel =
     once && others.length > 0 && /^(Approve|Allow)$/u.test(once.label) ? `${once.label} once` : once?.label;
 
-  const lead = view.fields.find((field) => TARGETS.has(field.label));
+  // A tool's own "command" input is not a command ZLI knows will run, so it keeps its label.
+  const lead = view.fields.find(
+    ({ label }) => TARGETS.has(label) && !(label === "Command" && view.title.startsWith("Use ")),
+  );
   const fields = view.fields.filter((field) => field !== lead);
   const command = lead?.label === "Command" ? lead.value : undefined;
   const { rest, heading } = approvalLine(name, view.title, command);
@@ -470,7 +476,7 @@ function ApprovalCard({ request, provider, displayName, buddy, position, onRespo
         asker={{ provider, buddy }}
         title={
           <>
-            <strong>{name}</strong> {rest}
+            <strong>{name}</strong> <span className="chat-request-does">{rest}</span>
           </>
         }
         position={position}
@@ -529,11 +535,11 @@ function ApprovalCard({ request, provider, displayName, buddy, position, onRespo
             ))}
           </dl>
         ) : null}
-        {view.fields.some((field) => field.mono) || view.fields.length > 1 ? null : (
+        {view.silent ? (
           <p className="chat-request-missing">
             {name} sent nothing more with this request. Check the last step in the chat before you answer.
           </p>
-        )}
+        ) : null}
       </RequestBody>
       {others.length > 0 || onFullAccess ? (
         <ul className="chat-request-wider" aria-label="Wider choices">
