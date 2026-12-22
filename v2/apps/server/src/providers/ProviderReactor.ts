@@ -4,17 +4,21 @@ import { freemem, totalmem } from "node:os";
 import {
   APP_DRAFT_PREFIX,
   APP_DRAFT_TTL_MS,
+  buddyAnswerQueueId,
+  buddyTurns,
   CommandId,
   isAppDraft,
   isAskCard,
   isZliCard,
   type ListedProviderKind,
   MAX_REASONING_TEXT,
+  messageGroups,
   ProviderKind,
   projectNotesContext,
   type RuntimeEventEnvelope,
   type RuntimeProjection,
   redactSecrets,
+  requestGroup,
   requestMessage,
   type ThreadAttachment,
   ThreadId,
@@ -728,7 +732,7 @@ export class ProviderReactor {
     const { threadId, text } = intent;
     const attachments = intent.attachments ?? [];
     if (options.record !== false)
-      await this.message(threadId, "user", text, undefined, attachments, intent.steered === true, intent.fromThreadId);
+      await this.message(threadId, "user", text, undefined, attachments, intent.steered === true, intent);
     if (this.parked.has(threadId)) {
       try {
         await this.wake(threadId);
@@ -773,7 +777,7 @@ ${prompt}`
           ...(attachments.length > 0 ? { attachments } : {}),
         });
         this.flushThreadDeltas(threadId);
-        await this.message(threadId, "user", text, undefined, attachments, true, intent.fromThreadId);
+        await this.message(threadId, "user", text, undefined, attachments, true, intent);
         return;
       } catch {
         // Queued below.
@@ -1335,7 +1339,8 @@ ${prompt}`
    * The relay holds a call that changes something in the person's apps: it becomes a card in the chat that made
    * it (the worktree's working chat, newest first), and the agent is told at once that it waits on the person.
    * The card stays until they send or discard it, after the agent's turn too; ZLI then runs the call itself. A new
-   * card from the same chat replaces an older one still open, so an agent that revises a draft leaves one card.
+   * card replaces an older one still open from the same chat, or from the same group for a buddy, so an agent that
+   * revises a draft leaves one card.
    */
   async askAppAction(call: AppsCall): Promise<AppsVerdict> {
     const projection = await this.engine.projection();
@@ -1350,8 +1355,14 @@ ${prompt}`
         entry.home?.worktreeId === call.worktreeId ||
         (projection.tasks ?? []).some((task) => task.buddyId === entry.buddyId && task.worktreeId === call.worktreeId),
     );
+    const groupOf = messageGroups(projection);
+    const group = buddy && groupOf(buddyTurns(projection, buddy).at(-1)?.message);
     for (const open of projection.requests ?? [])
-      if (open.threadId === thread.threadId && isAppDraft(open.requestId))
+      if (
+        open.threadId === thread.threadId &&
+        isAppDraft(open.requestId) &&
+        (!buddy || requestGroup(projection, buddy, open) === group)
+      )
         await this.dropRequest(thread.threadId, open.requestId);
     const what = describeAppsCall(call.tool, call.params);
     const email = appsCallEmail(call.tool, call.params);
@@ -1462,7 +1473,9 @@ ${prompt}`
     if (!buddy) return;
     const { buddyId } = buddy;
     const team = requestMessage(before, buddy, card)?.team;
-    const answering = waitingMessages(await this.engine.projection(), buddy).some((message) => message.team === team);
+    const answering = waitingMessages(await this.engine.projection(), buddy, { now: this.now() }).some(
+      (message) => message.team === team,
+    );
     await this.engine
       .dispatchPromise({
         protocolVersion: 1,
@@ -1517,11 +1530,14 @@ ${prompt}`
     await this.dropRequest(threadId, requestId);
     const text = askAnswerText(open.payload, answers);
     if (!text) return;
+    const buddy = projection.buddies?.find((entry) => entry.chatThreadId === threadId);
+    const asked = buddy && requestMessage(projection, buddy, open);
+    const queueId = asked ? buddyAnswerQueueId(asked.messageId, randomUUID()) : randomUUID();
     try {
       await this.engine.dispatchPromise({
         protocolVersion: 1,
         commandId: CommandId.parse(randomUUID()),
-        command: { type: "thread.queue", queueId: randomUUID(), threadId: ThreadId.parse(threadId), text },
+        command: { type: "thread.queue", queueId, threadId: ThreadId.parse(threadId), text },
       });
     } catch (error) {
       await this.fail(threadId, error, "The answer could not be sent to the agent.");
@@ -1672,8 +1688,8 @@ ${prompt}`
     turnId?: string,
     attachments: readonly ThreadAttachment[] = [],
     steered = false,
-    /** Another agent sent this message, so the chat shows it as that agent's, not the person's. */
-    fromThreadId?: ThreadId,
+    /** Who sent it: with a thread, another agent did, so the chat shows it as that agent's, not the person's. */
+    { fromThreadId, queueId }: Pick<SendIntent, "fromThreadId" | "queueId"> = {},
   ): Promise<void> {
     if (this.deleted.has(threadId)) return Promise.resolve();
     const fromAgent = role === "user" && fromThreadId !== undefined;
@@ -1692,6 +1708,7 @@ ${prompt}`
             ...(turnId ? { turnId } : {}),
             ...(attachments.length > 0 ? { attachments: [...attachments] } : {}),
             ...(steered ? { steered: true as const } : {}),
+            ...(queueId ? { queueId } : {}),
           },
         },
       })

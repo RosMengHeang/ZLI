@@ -1,4 +1,4 @@
-import { conversationRequests } from "@zli-v2/client-runtime";
+import { conversationRequests, jobGroup } from "@zli-v2/client-runtime";
 import {
   type BuddyProjection,
   type BuddyQuality,
@@ -73,11 +73,9 @@ export type BuddyStatus = { label: string; tone: "" | "is-working" | "is-warn" |
  */
 export function buddyStatus(buddy: BuddyProjection, projection: RuntimeProjection, now = Date.now()): BuddyStatus {
   const tasks = projection.tasks ?? [];
-  if (
-    needsYou(projection).some((task) => task.buddyId === buddy.buddyId) ||
-    conversationRequests(projection, { buddyId: buddy.buddyId }).length > 0
-  )
-    return { label: "Needs you", tone: "is-warn" };
+  const asks = needsYou(projection).filter((task) => task.buddyId === buddy.buddyId);
+  if (asks.length > 0 || conversationRequests(projection, { buddyId: buddy.buddyId }).length > 0)
+    return { label: needsYouLabel(projection, buddy, asks), tone: "is-warn" };
   const mood = buddyMood(buddy, tasks);
   const chatting = projection.threads.some(
     (thread) => thread.threadId === buddy.chatThreadId && (thread.status === "working" || thread.status === "starting"),
@@ -89,6 +87,15 @@ export function buddyStatus(buddy: BuddyProjection, projection: RuntimeProjectio
   if ((latest?.status === "shipped" || latest?.status === "closed") && !latest.undone && now - ended < DONE_FOR_MS)
     return { label: "Done", tone: "is-ok" };
   return { label: "Idle", tone: "" };
+}
+
+/** "Needs you", with the group to answer in when nothing waits in the buddy's own chat. */
+function needsYouLabel(projection: RuntimeProjection, buddy: BuddyProjection, asks: readonly TaskProjection[]): string {
+  const groups = asks.map((task) => jobGroup(projection, task));
+  if (groups.includes(undefined) || conversationRequests(projection, { buddyId: buddy.buddyId }).length > 0)
+    return "Needs you";
+  const group = projection.buddyGroups?.find((entry) => entry.groupId === groups[0]);
+  return `Needs you in ${group?.name}`;
 }
 
 /** How its face moves for a status: the animation says working or done; only Needs you also gets words. */
@@ -168,6 +175,16 @@ export function BuddiesPane(props: BuddiesPaneProps) {
             run={run}
             error={errorLine}
             onSelect={props.onSelect}
+            renderJob={(task) => (
+              <JobCard
+                task={task}
+                projection={projection}
+                run={run}
+                showBuddy
+                onOpenThread={props.onOpenThread}
+                onOpenPullRequest={props.onOpenPullRequest}
+              />
+            )}
           />
         ) : teamId ? (
           <div className="buddies-home">
@@ -560,7 +577,7 @@ function BuddyPage({
             <BuddyAvatar buddy={buddy.color} look={lookOf(buddy)} image={buddy.image} size={64} mood={faceMood} />
             <span className="buddy-view-chip">
               <h2 className="buddy-view-name">{buddy.name}</h2>
-              {status.tone === "is-warn" ? <span className="buddy-needs">Needs you</span> : null}
+              {status.tone === "is-warn" ? <span className="buddy-needs">{status.label}</span> : null}
             </span>
           </button>
         </header>

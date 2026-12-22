@@ -97,7 +97,7 @@ async function setup(options: Partial<BuddyChatReactorOptions> = {}) {
   const status = async (value: string, extra: Record<string, unknown> = {}) =>
     send({ type: "thread.status", threadId: await threadId(), status: value, ...extra });
   let turn = 0;
-  const say = async (role: "user" | "assistant", text: string) => {
+  const say = async (role: "user" | "assistant", text: string, queueId?: string) => {
     if (role === "user") turn += 1;
     await send({
       type: "thread.message",
@@ -107,6 +107,7 @@ async function setup(options: Partial<BuddyChatReactorOptions> = {}) {
         turnId: `t${turn}`,
         role,
         text,
+        ...(queueId ? { queueId } : {}),
       },
     });
   };
@@ -127,7 +128,8 @@ async function setup(options: Partial<BuddyChatReactorOptions> = {}) {
       const next = (await settle()).queuedMessages?.find((entry) => entry.threadId === id);
       if (next) await send({ type: "thread.queue.remove", threadId: id, queueId: next.queueId });
       expect(next?.text ?? text).toBe(text);
-      await say("user", text);
+      const sent = (await engine.eventsOfTypes(["thread.send.requested"])).at(-1)?.event as { queueId?: string };
+      await say("user", text, next?.queueId ?? sent.queueId);
       await status("working");
       return next;
     },
@@ -282,6 +284,58 @@ describe("answers stay in the conversation they came from", () => {
       ["Hi!", "own chat", "answer"],
       ["Aurora it is.", "team-1", "answer"],
     ]);
+  });
+
+  it("keeps a note to a teammate asked for in a group, and the answer to it, in that group", async () => {
+    const chat = await setup();
+    await chat.inGroup("team-1", "Ask Tester about the build");
+    await chat.take("Ask Tester about the build");
+    await chat.say("assistant", 'Asking.\n[[tell buddy="Tester"]]Is the build green?[[/tell]]');
+    await chat.status("idle");
+    const threadId = (await chat.settle()).buddies?.find((entry) => entry.buddyId === "b2")?.chatThreadId;
+    const ask = (await chat.engine.eventsOfTypes(["thread.send.requested", "thread.queued"])).at(-1)?.event as {
+      text?: string;
+      queueId?: string;
+      message?: { text: string; queueId: string };
+    };
+    const { text, queueId } = ask.message ?? ask;
+    const log = (role: string, words: string | undefined, extra: object = {}) =>
+      chat.send({
+        type: "thread.message",
+        message: { messageId: `tester-${role}`, threadId, role, text: words, ...extra },
+      });
+    if (ask.message) await chat.send({ type: "thread.queue.remove", threadId, queueId });
+    await log("user", text, { queueId });
+    await log("assistant", "It is.");
+    await chat.send({ type: "thread.status", threadId, status: "idle" });
+    const notes = (await chat.settle()).buddyMessages?.filter(
+      (message) => message.buddyId === "b1" && (message.to || message.from),
+    );
+    expect(notes?.map((message) => [message.to ?? message.from, message.text, message.team])).toEqual([
+      ["b2", "Is the build green?", "team-1"],
+      ["b2", "It is.", "team-1"],
+    ]);
+  });
+
+  it("names only a group's own jobs in its brief", async () => {
+    const chat = await setup();
+    const projectId = (await chat.settle()).projects[0]?.projectId;
+    for (const [taskId, goal, groupId] of [
+      ["t1", "Plan the surprise party", undefined],
+      ["t2", "Ship the checkout", "g1"],
+    ]) {
+      const origin = { kind: "buddy", threadId: "gone", ...(groupId ? { groupId } : {}) };
+      await chat.send({
+        type: "task.assign",
+        task: { taskId, buddyId: "b1", projectId, kind: "job", goal, origin },
+      });
+    }
+    await chat.alone("m0", "hi");
+    await chat.take("hi");
+    await chat.inGroup("team-1", "What are you on?");
+    const brief = (await chat.settle()).queuedMessages?.[0]?.context ?? "";
+    expect(brief).toContain("Ship the checkout");
+    expect(brief).not.toContain("surprise party");
   });
 
   it("briefs a group's message without the private chat, and says to keep it out", async () => {

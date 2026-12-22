@@ -335,6 +335,8 @@ export const ThreadMessageProjection = z.object({
   attachments: z.array(ThreadAttachment).max(8).optional(),
   /** The person sent it while the agent worked, to join its turn or cut it short. */
   steered: z.literal(true).optional(),
+  /** The id it was queued under, which says where a message to a buddy came from. Older messages have none. */
+  queueId: z.string().min(1).max(200).optional(),
   /** An assistant message with no text of its own: a page or image the agent showed. */
   visual: ThreadVisual.optional(),
   createdAt: z.string().datetime({ offset: true }).optional(),

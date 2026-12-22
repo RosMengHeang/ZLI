@@ -1,4 +1,4 @@
-import type { BuddyMessage, BuddyProjection } from "./buddies.js";
+import { type BuddyMessage, type BuddyProjection, type TaskProjection, taskGroup } from "./buddies.js";
 import { APP_DRAFT_TTL_MS, isAppDraft, isAskCard } from "./connectedAppsCatalog.js";
 import type { RuntimeProjection } from "./projections.js";
 import type { ThreadActivityProjection, ThreadMessageProjection, ThreadRequestProjection } from "./provider.js";
@@ -39,8 +39,26 @@ export function fenceTeammateText(text: string): string {
 
 /** How the reactor names a buddy message in the thread's queue. */
 export function buddyQueueId(messageId: string): string {
-  return `buddy-chat:${messageId}`;
+  return `${ASK_PREFIX}${messageId}`;
 }
+
+/** How the person's answer to a question card is named there: after the message that led to the question. */
+export function buddyAnswerQueueId(messageId: string, answerId: string): string {
+  return `${ANSWER_PREFIX}${answerId}:${messageId}`;
+}
+
+const ASK_PREFIX = "buddy-chat:";
+const ANSWER_PREFIX = "buddy-answer:";
+
+/** The buddy message a queue id was made for. */
+function queueOrigin(queueId: string | undefined): { messageId: string; followUp?: true } | undefined {
+  if (queueId?.startsWith(ASK_PREFIX)) return { messageId: queueId.slice(ASK_PREFIX.length) };
+  if (!queueId?.startsWith(ANSWER_PREFIX)) return undefined;
+  return { messageId: queueId.slice(queueId.indexOf(":", ANSWER_PREFIX.length) + 1), followUp: true };
+}
+
+/** How long a buddy may take over one answer before ZLI stops it and says so. */
+export const BUDDY_STALL_MS = 30 * 60_000;
 
 /** Tells the group each message belongs to, or undefined for the buddy's own chat. Deleted groups count as neither. */
 export function messageGroups(state: BuddyTalk): (message: BuddyMessage | undefined) => string | undefined {
@@ -101,8 +119,9 @@ function onlyConversation(
 }
 
 /**
- * The turns of the buddy's chat thread, oldest first, each with the message it answers. The queue sends messages in
- * the order they came, so turns are matched from the newest back: the same words sent to two groups stay apart.
+ * The turns of the buddy's chat thread, oldest first, each with the message it answers, by the id it was queued
+ * under. Turns from before ids were kept are matched by their words, from the newest back, since the queue sends
+ * messages in the order they came.
  */
 export function buddyTurns(state: BuddyTalk, buddy: BuddyChatOf): BuddyTurn[] {
   const threadId = buddy.chatThreadId;
@@ -115,10 +134,31 @@ export function buddyTurns(state: BuddyTalk, buddy: BuddyChatOf): BuddyTurn[] {
     else turns.at(-1)?.replies.push(message);
   }
   if (turns.length === 0) return turns;
+  const sentAs = new Map<string, BuddyMessage>();
+  for (const message of state.buddyMessages ?? [])
+    if (message.buddyId === buddy.buddyId && message.role === "you") sentAs.set(message.messageId, message);
+  for (const turn of turns) {
+    const origin = queueOrigin(turn.ask.queueId);
+    const message = origin && sentAs.get(origin.messageId);
+    if (message) Object.assign(turn, { message, ...(origin.followUp ? { followUp: true } : {}) });
+  }
+  // A message with an id is never matched by its words, not even when what it was sent for is no longer kept.
+  const unnamed = turns.filter((turn) => turn.ask.role === "user" && !turn.ask.queueId);
+  if (unnamed.length > 0) matchByWords(state, buddy, turns, unnamed);
+  const unknown = turns.some((turn) => !turn.message && turn.ask.role === "user" && !queueOrigin(turn.ask.queueId));
+  if (unknown) matchAnswers(state, turns);
+  return turns;
+}
+
+function matchByWords(state: BuddyTalk, buddy: BuddyChatOf, turns: readonly BuddyTurn[], unnamed: BuddyTurn[]): void {
+  const named = new Set(turns.flatMap((turn) => (turn.message ? [turn.message] : [])));
   const queued = new Set((state.queuedMessages ?? []).map((entry) => entry.queueId));
   const asked = (state.buddyMessages ?? []).filter(
     (message) =>
-      message.buddyId === buddy.buddyId && message.role === "you" && !queued.has(buddyQueueId(message.messageId)),
+      message.buddyId === buddy.buddyId &&
+      message.role === "you" &&
+      !named.has(message) &&
+      !queued.has(buddyQueueId(message.messageId)),
   );
   const places = new Map<string, number[]>();
   for (const [index, message] of asked.entries()) {
@@ -128,8 +168,7 @@ export function buddyTurns(state: BuddyTalk, buddy: BuddyChatOf): BuddyTurn[] {
     else places.set(key, [index]);
   }
   let before = asked.length;
-  for (const turn of [...turns].reverse()) {
-    if (turn.ask.role !== "user") continue;
+  for (const turn of [...unnamed].reverse()) {
     // A message sent after the turn began, but not queued yet, is not what the turn is about.
     const began = Date.parse(turn.ask.createdAt ?? "");
     const index = places
@@ -139,17 +178,28 @@ export function buddyTurns(state: BuddyTalk, buddy: BuddyChatOf): BuddyTurn[] {
     turn.message = asked[index] as BuddyMessage;
     before = index;
   }
-  if (turns.every((turn) => turn.message)) return turns;
+}
+
+/** The person's answers to question cards from before those were named after what led to the question. */
+function matchAnswers(state: BuddyTalk, turns: readonly BuddyTurn[]): void {
   const groupOf = messageGroups(state);
+  const threadId = turns[0]?.ask.threadId;
   const questions = (state.activities ?? []).filter((step) => step.threadId === threadId && questionOf(step));
   for (const [index, turn] of turns.entries()) {
-    if (turn.message || turn.ask.role !== "user") continue;
+    if (turn.message || turn.ask.role !== "user" || queueOrigin(turn.ask.queueId)) continue;
     const earlier = turns.slice(0, index);
     const steps = questions.filter((step) => turn.ask.text.startsWith(`${questionOf(step)}\n`));
     const message = askedIn(earlier, steps, groupOf) ?? onlyConversation(earlier, groupOf);
     if (message) Object.assign(turn, { message, followUp: true });
   }
-  return turns;
+}
+
+/** Keeps on a card that outlives its turn which message the buddy was on when it made it. */
+export function withBuddyOrigin(state: BuddyTalk, request: ThreadRequestProjection): ThreadRequestProjection {
+  if (!isAppDraft(request.requestId) && !isAskCard(request.requestId)) return request;
+  const buddy = state.buddies?.find((entry) => entry.chatThreadId === request.threadId);
+  const message = buddy && buddyTurns(state, buddy).at(-1)?.message;
+  return message ? { ...request, payload: { ...request.payload, buddyMessageId: message.messageId } } : request;
 }
 
 /**
@@ -162,6 +212,9 @@ export function requestMessage(
   request: ThreadRequestProjection,
 ): BuddyMessage | undefined {
   if (request.threadId !== buddy.chatThreadId) return undefined;
+  const { buddyMessageId } = request.payload;
+  if (typeof buddyMessageId === "string")
+    return state.buddyMessages?.find((message) => message.messageId === buddyMessageId);
   const turns = buddyTurns(state, buddy);
   const { requestId, payload } = request;
   if (!isAppDraft(requestId) && !isAskCard(requestId)) return turns.at(-1)?.message;
@@ -239,12 +292,13 @@ export function followUpOpen(state: BuddyTalk, turn: BuddyTurn): boolean {
 
 /**
  * The messages the buddy still has to answer, oldest first: the one its chat is on, those queued behind it, and those
- * not queued yet. One the chat has already moved past is over, answered or not.
+ * not queued yet. One the chat has already moved past is over, answered or not, and so is one that was never sent
+ * while nothing happened in the chat for as long as an answer may take: it is left from before, not waiting.
  */
 export function waitingMessages(
   state: BuddyTalk,
   buddy: BuddyChatOf,
-  turns: readonly BuddyTurn[] = buddyTurns(state, buddy),
+  { turns = buddyTurns(state, buddy), now = Date.now() }: { turns?: readonly BuddyTurn[]; now?: number } = {},
 ): BuddyMessage[] {
   const open = unansweredMessages(state, buddy);
   const current = turns.at(-1);
@@ -258,7 +312,10 @@ export function waitingMessages(
     (message) =>
       message.buddyId === buddy.buddyId && message.role === "you" && (sent.has(message) || isQueued(message)),
   );
-  const later = new Set(all.slice(reached + 1));
+  const lastSaid = all.findLast((message) => message.buddyId === buddy.buddyId && message.role === "buddy")?.at;
+  const latest = Math.max(0, ...[current?.ask.createdAt, lastSaid].map((at) => Date.parse(at ?? "") || 0));
+  const fresh = (message: BuddyMessage) => now - Math.max(latest, Date.parse(message.at)) < BUDDY_STALL_MS;
+  const later = new Set(all.slice(reached + 1).filter(fresh));
   const waiting = open.filter((message) => message === current?.message || isQueued(message) || later.has(message));
   return goingOn && !waiting.includes(goingOn) ? [goingOn, ...waiting] : waiting;
 }
@@ -267,5 +324,21 @@ export function waitingMessages(
 export function runningMessage(state: BuddyTalk, buddy: BuddyChatOf): BuddyMessage | undefined {
   const turns = buddyTurns(state, buddy);
   const current = turns.at(-1)?.message;
-  return current && waitingMessages(state, buddy, turns).includes(current) ? current : undefined;
+  return current && waitingMessages(state, buddy, { turns }).includes(current) ? current : undefined;
+}
+
+/** The group a job was started in, followed back through the jobs it was handed on from. */
+export function jobGroup(
+  state: Pick<RuntimeProjection, "buddyGroups" | "goals" | "tasks">,
+  task: TaskProjection,
+): string | undefined {
+  const seen = new Set<string>();
+  for (let at: TaskProjection | undefined = task; at && !seen.has(at.taskId); ) {
+    seen.add(at.taskId);
+    const group = taskGroup(state, at);
+    if (group) return group.groupId;
+    const { parentTaskId }: TaskProjection = at;
+    at = parentTaskId ? state.tasks?.find((entry) => entry.taskId === parentTaskId) : undefined;
+  }
+  return undefined;
 }

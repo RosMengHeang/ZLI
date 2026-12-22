@@ -122,6 +122,8 @@ export const RuntimeEvent = z.discriminatedUnion("type", [
     steered: z.literal(true).optional(),
     /** Another agent sent it, not the person: the chat records it as that agent's message. */
     fromThreadId: ThreadId.optional(),
+    /** The id it was queued under, kept on the message in the chat. */
+    queueId: z.string().min(1).max(200).optional(),
   }),
   z.object({ type: z.literal("thread.queued"), message: ThreadQueuedMessage }),
   z.object({ type: z.literal("thread.usage.recorded"), record: ThreadUsageRecord }),

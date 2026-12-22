@@ -1,5 +1,6 @@
 import {
   agentNameTaken,
+  BUDDY_STALL_MS,
   type BuddyMessage,
   type BuddyProjection,
   type BuddyTurn,
@@ -50,8 +51,6 @@ export type BuddyChatReactorOptions = {
 
 /** The most jobs one reply may start. */
 const MAX_JOBS_PER_REPLY = 3;
-/** A chat turn that takes this long is stuck. The chat does real work (its browser, its apps), so it gets time. */
-const STALL_MS = 30 * 60_000;
 /** An unattended chat waiting on a prompt has nobody to answer it. */
 const STUCK_MS = 60_000;
 /** A chat that went quiet with no answer is given this long for the answer to land before ZLI says so. */
@@ -161,7 +160,8 @@ export class BuddyChatReactor {
       said !== undefined &&
       messages.some((message) => message.messageId === stableId(`buddy-chat-reply:answer:${said.messageId}`));
     // One already answered with a line along the way is done, though a later message there keeps the wait open.
-    const waiting = waitingMessages(state, buddy, turns).filter(
+    const now = (this.options.now?.() ?? new Date()).getTime();
+    const waiting = waitingMessages(state, buddy, { turns, now }).filter(
       (message) => !delivered || message !== current?.message,
     );
     // A chat still working when this process starts was working before a restart: no agent is behind it now.
@@ -391,7 +391,7 @@ export class BuddyChatReactor {
         (request) => request.threadId === threadId && !isZliCard(request.requestId),
       );
       const stuck = thread.status === "waiting" && !carded;
-      const limit = stuck ? STUCK_MS : (this.options.stallMs ?? STALL_MS);
+      const limit = stuck ? STUCK_MS : (this.options.stallMs ?? BUDDY_STALL_MS);
       if (waited < limit) return false;
       await this.stopChat(state, threadId, waiting, `stall:${asking}`);
       await this.giveUp(
@@ -693,11 +693,12 @@ export class BuddyChatReactor {
           started.push(`There is no teammate called ${tell.buddy}.`);
           continue;
         }
+        const messageId = stableId(`buddy-chat-tell:${answer.messageId}:${index}`);
         const receipt = await this.dispatch(
           {
             type: "buddy.chat.send",
             buddyId: target.buddyId,
-            messageId: stableId(`buddy-chat-tell:${answer.messageId}:${index}`),
+            messageId,
             text: tell.text,
             from: buddy.buddyId,
           } as RuntimeCommand,
@@ -705,7 +706,8 @@ export class BuddyChatReactor {
         );
         if (receipt.status === "rejected")
           started.push(`I could not message ${target.name}: ${receipt.error?.message ?? "it was refused"}.`);
-        else sent.push({ to: target.buddyId, text: tell.text, key: `tell:${answer.messageId}:${index}` });
+        // Named after the message it stands for, so the answer finds which conversation asked.
+        else sent.push({ to: target.buddyId, text: tell.text, key: noteKey(messageId) });
       }
     // What it already said while working was sent as it came; the answer is the rest.
     const said = new Set((state.buddyMessages ?? []).map((message) => message.messageId));
@@ -724,15 +726,13 @@ export class BuddyChatReactor {
         ...(how.cut ? { unanswered: true as const } : {}),
         ...teamOf(answered),
       });
-    // Each message to a teammate shows in this chat as its own note, addressed to them.
-    for (const note of sent) await this.reply(buddy, note.key, note.text, { to: note.to });
+    // Each message to a teammate shows where it was asked for as its own note, addressed to them.
+    for (const note of sent) await this.reply(buddy, note.key, note.text, { to: note.to, ...teamOf(answered) });
     if (!words) return;
     // The answer goes back to each teammate who asked, as that teammate's own words. Notes meant for the
     // person stay here.
-    for (const senderId of new Set(answered.flatMap((message) => (message.from ? [message.from] : [])))) {
-      const sender = state.buddies?.find((entry) => entry.buddyId === senderId && !entry.archived);
-      if (sender) await this.reply(sender, `relay:${answer.messageId}:${senderId}`, words, { from: buddy.buddyId });
-    }
+    for (const { sender, team } of askers(state, answered))
+      await this.reply(sender, `relay:${answer.messageId}:${sender.buddyId}`, words, { from: buddy.buddyId, ...team });
   }
 
   /**
@@ -797,13 +797,11 @@ export class BuddyChatReactor {
         ...how,
         ...(team ? { team } : {}),
       });
-    for (const senderId of new Set(answered.flatMap((message) => (message.from ? [message.from] : [])))) {
-      const sender = state.buddies?.find((entry) => entry.buddyId === senderId && !entry.archived);
-      if (sender)
-        await this.reply(sender, `${key}:${senderId}`, `I could not answer this time. ${text}`, {
-          from: buddy.buddyId,
-        });
-    }
+    for (const { sender, team } of askers(state, answered))
+      await this.reply(sender, `${key}:${sender.buddyId}`, `I could not answer this time. ${text}`, {
+        from: buddy.buddyId,
+        ...team,
+      });
   }
 
   private reply(
@@ -845,6 +843,21 @@ export function teammateAsk(sender: string, text: string): string {
 export function teamOf(answered: readonly BuddyMessage[]): { team?: string } {
   const team = answered.findLast((message) => message.team)?.team;
   return team ? { team } : {};
+}
+
+function noteKey(messageId: string): string {
+  return `note:${messageId}`;
+}
+
+/** The teammates who asked, each once, with the team chat message that had them ask, so the answer shows there. */
+function askers(state: RuntimeProjection, answered: readonly BuddyMessage[]) {
+  const asked = new Map(answered.flatMap((message) => (message.from ? [[message.from, message] as const] : [])));
+  return [...asked].flatMap(([senderId, message]) => {
+    const sender = state.buddies?.find((entry) => entry.buddyId === senderId && !entry.archived);
+    const noteId = stableId(`buddy-chat-reply:${noteKey(message.messageId)}`);
+    const note = state.buddyMessages?.find((entry) => entry.messageId === noteId);
+    return sender ? [{ sender, team: teamOf(note ? [note] : []) }] : [];
+  });
 }
 
 /** The last words of a turn. */
