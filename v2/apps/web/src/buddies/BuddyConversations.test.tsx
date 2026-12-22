@@ -150,6 +150,7 @@ describe("a buddy's conversations", () => {
 
   it("offers full access for the buddy that asked", async () => {
     const { run } = await show(state([own, inGroup]), "g1");
+    await act(async () => buttonNamed("More ways to approve").click());
     await act(async () => buttonNamed("Give full access").click());
     expect(run).toHaveBeenCalledWith({
       type: "buddy.update",

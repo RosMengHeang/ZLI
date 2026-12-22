@@ -22,6 +22,7 @@ import { BuddyAvatar } from "../teammates/BuddyAvatar.js";
 import { lookOf } from "../teammates/pixelBuddies.js";
 import { Button, cx, IconButton } from "../ui/Button.js";
 import { Icon } from "../ui/Icon.js";
+import { MenuButton, type MenuEntry } from "../ui/Menu.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
 
 import "./requestCard.css";
@@ -161,28 +162,25 @@ type Answer = ReturnType<typeof useAnswer>;
 /** A choice in the card. While an answer is on its way it keeps focus, so the keyboard is never thrown out. */
 function Choice({
   answer,
-  id,
+  ids,
   label,
   variant = "secondary",
-  size,
   shortcut,
-  className,
-  describedBy,
-  children,
+  title,
   onChoose,
 }: {
   answer: Answer;
-  id: string;
+  /** The answers this button shows as on their way: its own, and those of a menu beside it. */
+  ids: readonly string[];
   label: string;
-  variant?: "primary" | "secondary" | "ghost";
-  size?: "sm";
+  variant?: "primary" | "secondary";
+  /** The key that does the same, shown in the button. */
   shortcut?: string;
-  className?: string;
-  describedBy?: string;
-  children?: ReactNode;
+  title?: string | undefined;
   onChoose(): void;
 }) {
-  const sending = answer.phase === "sending" && answer.key === id;
+  const chosen = answer.key !== undefined && ids.includes(answer.key);
+  const sending = chosen && answer.phase === "sending";
   // The second click of a double-click lands on whatever took the first one's place, so it never counts.
   const onClick = (event: MouseEvent) => {
     if (event.detail <= 1) onChoose();
@@ -190,21 +188,31 @@ function Choice({
   return (
     <Button
       variant={variant}
-      {...(size ? { size } : {})}
-      className={cx("chat-request-choice", className)}
+      className="chat-request-choice"
+      title={title}
       aria-disabled={answer.locked || undefined}
       aria-busy={sending || undefined}
-      aria-describedby={describedBy}
+      aria-label={label}
       aria-keyshortcuts={shortcut}
       onClick={onClick}
     >
-      {sending ? <span className="spinner" aria-hidden="true" /> : children}
-      {label}
+      {sending ? <span className="spinner" aria-hidden="true" /> : null}
+      {chosen && answer.phase === "sent" ? <Icon name="check" size={13} /> : null}
+      <span>{label}</span>
+      {shortcut ? <KeyCap>{shortcut}</KeyCap> : null}
     </Button>
   );
 }
 
-/** What became of the answer, when there is something to say. */
+function KeyCap({ children }: { children: string }) {
+  return (
+    <span className="chat-request-key" aria-hidden="true">
+      {children}
+    </span>
+  );
+}
+
+/** What went wrong with the answer. One that landed shows as a check in its button and is only read aloud. */
 function AnswerNote({ answer, name }: { answer: Answer; name: string }) {
   if (answer.error)
     return (
@@ -213,7 +221,7 @@ function AnswerNote({ answer, name }: { answer: Answer; name: string }) {
       </p>
     );
   return answer.phase === "sent" ? (
-    <p className="chat-request-note" role="status">
+    <p className="sr-only" role="status">
       Answer sent. Waiting for {name} to continue.
     </p>
   ) : null;
@@ -271,7 +279,7 @@ function RequestHead({
 }
 
 /** The height of the line under a scrolling middle, and the least of the middle worth scrolling on its own. */
-const EXTENT_HEIGHT = 34;
+const EXTENT_HEIGHT = 28;
 const LEAST_BODY = 100;
 /** The answers stay in reach only while at least two lines of what they answer show above them. */
 const LEAST_PINNED = 48;
@@ -290,7 +298,7 @@ function heightInChat(card: HTMLElement): number | undefined {
 
 /**
  * The middle of the card, what is being decided, and the answers under it. The middle is always whole: when it is
- * taller than its space it scrolls, and a line right above the answers says there is more until the end is reached.
+ * taller than its space it scrolls, and fades out above a chevron until the end is reached.
  * In a tile too short for that, the card scrolls as one piece, with the answers held at its foot when they fit there
  * without covering the request.
  */
@@ -376,18 +384,21 @@ function RequestBody({
         <div ref={content}>{children}</div>
       </div>
       {(cramped ? below : scrolls || open) ? (
-        <div ref={extent} className="chat-request-extent">
-          {cramped || !(grows || open) ? null : (
-            <Button variant="ghost" size="sm" aria-expanded={open} onClick={() => setOpen(!open)}>
-              {open ? "Show less" : lines && lines > 1 ? `Show all ${lines} lines` : "Show all"}
-            </Button>
+        <div ref={extent} className={cx("chat-request-extent", below && "is-below")}>
+          {cramped || !(grows || open) ? (
+            below ? (
+              <Icon name="chevronDown" size={14} />
+            ) : null
+          ) : (
+            <IconButton
+              label={open ? "Show less" : lines && lines > 1 ? `Show all ${lines} lines` : "Show all"}
+              icon={open ? "chevronUp" : "chevronDown"}
+              size="sm"
+              iconSize={14}
+              aria-expanded={open}
+              onClick={() => setOpen(!open)}
+            />
           )}
-          {below ? (
-            <span className="chat-request-below">
-              <Icon name="chevronDown" size={12} />
-              More below
-            </span>
-          ) : null}
         </div>
       ) : null}
       <div ref={foot} className="chat-request-answers">
@@ -426,6 +437,9 @@ function editClass(label: string): string | undefined {
   return side && (side === "Replace" ? "is-removed" : "is-added");
 }
 
+type WiderChoice = Exclude<MenuEntry, "separator">;
+const FULL_ACCESS = "zli:full-access";
+
 function ApprovalCard({ request, provider, displayName, buddy, position, onRespond, onFullAccess }: CardProps) {
   const view = useMemo(() => describeApproval(provider, request.payload), [provider, request.payload]);
   const name = buddy?.name ?? displayName;
@@ -439,9 +453,23 @@ function ApprovalCard({ request, provider, displayName, buddy, position, onRespo
   const decline =
     view.choices.find((choice) => !choice.allows && !choice.wider) ??
     view.choices.find((choice) => choice.tone === "danger");
-  const others = view.choices.filter((choice) => choice !== once && choice !== decline);
-  const onceLabel =
-    once && others.length > 0 && /^(Approve|Allow)$/u.test(once.label) ? `${once.label} once` : once?.label;
+  const wider: WiderChoice[] = view.choices
+    .filter((choice) => choice !== once && choice !== decline)
+    .map((choice) => ({
+      id: choice.key,
+      label: choice.label,
+      icon: choice.allows ? "message" : choice.tone === "danger" ? "stop" : "x",
+      title: choice.detail,
+      run: () => choose(choice),
+    }));
+  if (onFullAccess)
+    wider.push({
+      id: FULL_ACCESS,
+      label: "Give full access",
+      icon: "lockOpen",
+      title: `${name} will stop asking before it acts.`,
+      run: () => void answer.send(FULL_ACCESS, onFullAccess),
+    });
 
   // A tool's own "command" input is not a command ZLI knows will run, so it keeps its label.
   const lead = view.fields.find(
@@ -488,29 +516,54 @@ function ApprovalCard({ request, provider, displayName, buddy, position, onRespo
           <>
             <AnswerNote answer={answer} name={name} />
             <div className="chat-request-main">
-              {once && onceLabel ? (
-                <Choice
-                  answer={answer}
-                  id={once.key}
-                  label={onceLabel}
-                  variant="primary"
-                  shortcut="Y"
-                  onChoose={() => choose(once)}
-                />
-              ) : null}
               {decline ? (
                 <Choice
                   answer={answer}
-                  id={decline.key}
+                  ids={[decline.key]}
                   label={decline.label}
                   shortcut="N"
                   onChoose={() => choose(decline)}
                 />
               ) : null}
-              {/* A tooltip here would cover the command or the wider choices, so the keys show while they work. */}
-              <span className="chat-request-keys" aria-hidden="true">
-                {[once && "Y allows once", decline && "N declines"].filter(Boolean).join(", ")}
-              </span>
+              {once ? (
+                <span className={cx("chat-request-split", wider.length > 0 && "has-menu")}>
+                  <Choice
+                    answer={answer}
+                    ids={[once.key, ...wider.map((choice) => choice.id)]}
+                    label={once.label}
+                    variant="primary"
+                    shortcut="Y"
+                    onChoose={() => choose(once)}
+                  />
+                  {wider.length > 0 ? (
+                    <MenuButton
+                      label={`More ways to ${once.label.toLowerCase()}`}
+                      icon="chevronDown"
+                      className="chat-request-more"
+                      items={[
+                        {
+                          id: once.key,
+                          label: /^(Approve|Allow)$/u.test(once.label) ? `${once.label} once` : once.label,
+                          icon: "check" as const,
+                          run: () => choose(once),
+                        },
+                        ...wider,
+                      ].map((choice) => ({ ...choice, disabled: answer.locked }))}
+                    />
+                  ) : null}
+                </span>
+              ) : (
+                wider.map((choice) => (
+                  <Choice
+                    key={choice.id}
+                    answer={answer}
+                    ids={[choice.id]}
+                    label={choice.label}
+                    title={choice.title}
+                    onChoose={choice.run}
+                  />
+                ))
+              )}
             </div>
           </>
         }
@@ -541,39 +594,6 @@ function ApprovalCard({ request, provider, displayName, buddy, position, onRespo
           </p>
         ) : null}
       </RequestBody>
-      {others.length > 0 || onFullAccess ? (
-        <ul className="chat-request-wider" aria-label="Wider choices">
-          {others.map((choice) => (
-            <li key={choice.key}>
-              <Choice
-                answer={answer}
-                id={choice.key}
-                label={choice.label}
-                size="sm"
-                describedBy={`${id}-${choice.key}`}
-                onChoose={() => choose(choice)}
-              />
-              <span id={`${id}-${choice.key}`}>{choice.detail ?? "Only for this request."}</span>
-            </li>
-          ))}
-          {onFullAccess ? (
-            <li className="is-full-access">
-              <Choice
-                answer={answer}
-                id="zli:full-access"
-                label="Give full access"
-                variant="ghost"
-                size="sm"
-                describedBy={`${id}-full-access`}
-                onChoose={() => void answer.send("zli:full-access", onFullAccess)}
-              >
-                <Icon name="lockOpen" size={13} />
-              </Choice>
-              <span id={`${id}-full-access`}>{name} will stop asking before it acts.</span>
-            </li>
-          ) : null}
-        </ul>
-      ) : null}
     </section>
   );
 }
@@ -727,8 +747,20 @@ function QuestionCard({ request, provider, displayName, buddy, position, onAnswe
             <>
               <AnswerNote answer={answer} name={name} />
               <div className="chat-request-main">
+                {at === last && answered(current.id) && !complete ? (
+                  <span className="sr-only">
+                    {open.length === 1 ? `Question ${open[0]} still needs` : `Questions ${open.join(", ")} still need`}{" "}
+                    an answer.
+                  </span>
+                ) : null}
+                {at > 0 ? (
+                  <Button className="chat-request-choice" onClick={() => setStep(at - 1)}>
+                    Back
+                  </Button>
+                ) : null}
                 <Button
                   type="submit"
+                  aria-label={nextLabel}
                   variant="primary"
                   className="chat-request-choice"
                   disabled={at < last ? !answered(current.id) : !complete}
@@ -736,19 +768,10 @@ function QuestionCard({ request, provider, displayName, buddy, position, onAnswe
                   aria-busy={answer.phase === "sending" || undefined}
                 >
                   {answer.phase === "sending" ? <span className="spinner" aria-hidden="true" /> : null}
-                  {nextLabel}
+                  {answer.phase === "sent" ? <Icon name="check" size={13} /> : null}
+                  <span>{nextLabel}</span>
+                  <KeyCap>↵</KeyCap>
                 </Button>
-                {at > 0 ? (
-                  <Button className="chat-request-choice" onClick={() => setStep(at - 1)}>
-                    Back
-                  </Button>
-                ) : null}
-                {at === last && answered(current.id) && !complete ? (
-                  <span className="chat-request-left">
-                    {open.length === 1 ? `Question ${open[0]} still needs` : `Questions ${open.join(", ")} still need`}{" "}
-                    an answer.
-                  </span>
-                ) : null}
               </div>
             </>
           }
