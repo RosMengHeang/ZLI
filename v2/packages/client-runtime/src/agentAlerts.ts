@@ -1,11 +1,17 @@
-import type {
-  ProviderDiscovery,
-  RuntimeProjection,
-  ThreadMessageProjection,
-  ThreadProjection,
-  ThreadRequestProjection,
+import {
+  type BuddyMessage,
+  type BuddyProjection,
+  buddyTurns,
+  messageGroups,
+  type ProviderDiscovery,
+  type RuntimeProjection,
+  requestMessage,
+  type ThreadMessageProjection,
+  type ThreadProjection,
+  type ThreadRequestProjection,
 } from "@zli-v2/contracts";
 
+import { conversationPage } from "./buddyConversations.js";
 import { describeApproval, describeQuestions } from "./requestView.js";
 
 /**
@@ -20,7 +26,9 @@ export type AgentAlert = {
   key: string;
   kind: AgentAlertKind;
   threadId: string;
-  /** The agent's name. */
+  /** For a buddy, the page of its conversation: its id, or `group:` and a group's id. Its thread is hidden. */
+  page?: string;
+  /** The agent's name, and the group's for something a buddy says there. */
   title: string;
   /** What happened, in a few words, shown beside the name. */
   state: string;
@@ -39,6 +47,22 @@ export function agentTitle(
   providers: readonly ProviderDiscovery[] | undefined,
 ): string {
   return thread.name?.trim() || providerName(thread.provider, providers);
+}
+
+/** Where a buddy's hidden chat shows, and who to name: the buddy, or the buddy and its group. */
+function buddyPlace(
+  projection: RuntimeProjection,
+  thread: ThreadProjection,
+  messageOf: (buddy: BuddyProjection) => BuddyMessage | undefined,
+): { page: string; title: string } | undefined {
+  const buddy = projection.buddies?.find((entry) => entry.chatThreadId === thread.threadId);
+  if (!buddy) return undefined;
+  const groupId = messageGroups(projection)(messageOf(buddy));
+  const group = projection.buddyGroups?.find((entry) => entry.groupId === groupId);
+  return {
+    page: conversationPage(buddy.buddyId, groupId),
+    title: group ? `${buddy.name} in ${group.name}` : buddy.name,
+  };
 }
 
 export function threadMessages(projection: RuntimeProjection, threadId: string): ThreadMessageProjection[] {
@@ -110,6 +134,7 @@ function requestAlert(
     key: requestAlertKey(request.requestId),
     threadId: thread.threadId,
     title: agentTitle(thread, projection.providers),
+    ...buddyPlace(projection, thread, (buddy) => requestMessage(projection, buddy, request)),
     ...describeRequest(thread, request),
   };
 }
@@ -120,10 +145,13 @@ function statusAlert(
   thread: ThreadProjection,
 ): AgentAlert | undefined {
   if (before.status === thread.status) return undefined;
+  const place = buddyPlace(projection, thread, (buddy) => buddyTurns(projection, buddy).at(-1)?.message);
   const base = {
-    key: threadAlertKey(thread.threadId),
+    // One per conversation, so a buddy's news in a group does not replace its news in its own chat.
+    key: threadAlertKey(place ? `${thread.threadId}:${place.page}` : thread.threadId),
     threadId: thread.threadId,
     title: agentTitle(thread, projection.providers),
+    ...place,
   };
   if (thread.status === "failed") {
     return {

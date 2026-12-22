@@ -18,11 +18,14 @@ export type AlertContext = {
   active: boolean;
   /** The agent whose conversation is open, if any. */
   openThreadId: string | undefined;
+  /** The buddy or group whose chat is open, if any. */
+  openPage?: string | undefined;
 };
 
 export function shouldShowAlert(alert: AgentAlert, context: AlertContext): boolean {
   if (!context.active) return true;
   if (alert.threadId === context.openThreadId) return false;
+  if (alert.page && alert.page === context.openPage) return false;
   // On screen, a stop is most often the person's own tap, and the list already shows it.
   return alert.kind !== "stopped";
 }

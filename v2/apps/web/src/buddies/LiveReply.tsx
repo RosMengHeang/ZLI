@@ -1,9 +1,16 @@
 import { buddyTurns, messageGroups, waitingMessages } from "@zli-v2/client-runtime";
-import { type BuddyProjection, isGroupSumUp, type RuntimeProjection } from "@zli-v2/contracts";
-import { type RefObject, useCallback, useLayoutEffect, useRef } from "react";
+import {
+  type BuddyProjection,
+  isGroupSumUp,
+  type RuntimeProjection,
+  type ThreadActivityProjection,
+  type ThreadMessageProjection,
+} from "@zli-v2/contracts";
+import { type RefObject, useCallback, useLayoutEffect, useRef, useState } from "react";
 
 import { Markdown } from "../chat/Markdown.js";
 import { useRuntimeSelector } from "../runtime/RuntimeProvider.js";
+import { entriesForThread } from "../runtime/runtimeStore.js";
 import { BuddyAvatar } from "../teammates/BuddyAvatar.js";
 import { lookOf } from "../teammates/pixelBuddies.js";
 import { friendlySteps } from "./stepLabel.js";
@@ -38,33 +45,68 @@ export function wordsSoFar(text: string): string {
   return finishedWords(arriving ? open.slice(0, start.index) : open);
 }
 
-/**
- * What a buddy is saying right now in one conversation: a group's, or its own chat with the person. Its one hidden
- * thread serves them all, so words meant for another conversation, or for a teammate, show nothing here.
- */
-export function liveReply(state: RuntimeProjection, buddy: BuddyProjection, groupId?: string): Live {
+/** The turn a buddy is on in one conversation, and the lines it already sent from there. */
+type LiveTurn = { began: number; lines: ReadonlySet<string> };
+
+function liveTurn(state: RuntimeProjection, buddy: BuddyProjection, groupId?: string): LiveTurn | undefined {
   const turns = buddyTurns(state, buddy);
   const turn = turns.at(-1);
   const message = turn?.message;
-  if (!turn || !message || message.from) return NOTHING;
-  if (messageGroups(state)(message) !== groupId || (!groupId && isGroupSumUp(message))) return NOTHING;
-  if (!waitingMessages(state, buddy, turns).includes(message)) return NOTHING;
-  const began = Date.parse(turn.ask.createdAt ?? "");
-  const steps = (state.activities ?? []).filter(
-    (step) => step.threadId === buddy.chatThreadId && !(Date.parse(step.startedAt ?? "") < began),
+  if (!turn || !message || message.from) return undefined;
+  if (messageGroups(state)(message) !== groupId || (!groupId && isGroupSumUp(message))) return undefined;
+  if (!waitingMessages(state, buddy, { turns }).includes(message)) return undefined;
+  const lines = (state.buddyMessages ?? []).flatMap((said) =>
+    said.buddyId === buddy.buddyId && said.progress && said.team === message.team ? [said.text] : [],
   );
-  const answer = turn.replies.findLast((reply) => reply.role === "assistant" && reply.text.trim());
+  return { began: Date.parse(turn.ask.createdAt ?? ""), lines: new Set(lines) };
+}
+
+/** Whether a message in the thread starts a turn, as buddyTurns reads it. */
+const startsTurn = (message: ThreadMessageProjection) =>
+  message.role === "user" || (message.role === "agent" && message.prompted === true);
+
+/**
+ * Reads what a buddy is saying right now in one conversation: a group's, or its own chat with the person. Its one
+ * hidden thread serves them all, so words meant for another conversation, or for a teammate, show nothing here.
+ * Every word of every chat asks again, so which message the turn is for is worked out only when a turn or a buddy's
+ * message changed.
+ */
+export function liveReader(): (state: RuntimeProjection, buddy: BuddyProjection, groupId?: string) => Live {
+  let known: { from: readonly unknown[]; turn: LiveTurn | undefined } | undefined;
+  return (state, buddy, groupId) => {
+    const messages = entriesForThread(state.messages, buddy.chatThreadId ?? "");
+    const start = messages.findLastIndex(startsTurn);
+    const from = [
+      messages[start],
+      state.buddyMessages,
+      state.buddyGroups,
+      state.queuedMessages,
+      buddy.buddyId,
+      buddy.chatThreadId,
+      groupId,
+    ];
+    if (!known || from.some((part, index) => part !== known?.from[index]))
+      known = { from, turn: liveTurn(state, buddy, groupId) };
+    if (!known.turn) return NOTHING;
+    const steps = entriesForThread(state.activities, buddy.chatThreadId ?? "");
+    return wordsOf(known.turn, messages.slice(start + 1), steps);
+  };
+}
+
+function wordsOf(
+  { began, lines }: LiveTurn,
+  replies: readonly ThreadMessageProjection[],
+  all: readonly ThreadActivityProjection[],
+): Live {
+  // Steps come in order, so this looks back only as far as the turn goes.
+  const steps = all.slice(all.findLastIndex((step) => Date.parse(step.startedAt ?? "") < began) + 1);
+  const answer = replies.findLast((reply) => reply.role === "assistant" && reply.text.trim());
   const raw = answer?.text ?? "";
   // Cut where a step began, as the runtime cuts it: what came before a step was sent as its own line already.
   const offsets = steps.flatMap((step) =>
     answer?.turnId && step.turnId === answer.turnId && step.textOffset ? [step.textOffset] : [],
   );
   const bounds = [0, ...new Set(offsets.filter((offset) => offset < raw.length).sort((a, b) => a - b)), raw.length];
-  const lines = new Set(
-    (state.buddyMessages ?? []).flatMap((said) =>
-      said.buddyId === buddy.buddyId && said.progress && said.team === message.team ? [said.text] : [],
-    ),
-  );
   const unsent = bounds
     .slice(0, -1)
     .map((start, index) => raw.slice(start, bounds[index + 1]).trim())
@@ -114,9 +156,10 @@ export function LiveReply({
   /** It waits on the person, with its question shown under this. */
   asking?: boolean;
 }) {
+  const [read] = useState(liveReader);
   const select = useCallback(
-    (latest: RuntimeProjection | undefined) => liveReply(latest ?? projection, buddy, groupId),
-    [projection, buddy, groupId],
+    (latest: RuntimeProjection | undefined) => read(latest ?? projection, buddy, groupId),
+    [read, projection, buddy, groupId],
   );
   const live = useRuntimeSelector(select, sameLive);
   const own = useRef<HTMLDivElement>(null);

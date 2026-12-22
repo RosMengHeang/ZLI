@@ -1,4 +1,4 @@
-import { conversationRequests, messageGroups, runningMessage, waitingMessages } from "@zli-v2/client-runtime";
+import { conversationRequests, jobGroup, messageGroups, runningMessage, waitingMessages } from "@zli-v2/client-runtime";
 import {
   type BuddyGroup,
   type BuddyMessage,
@@ -8,11 +8,12 @@ import {
   groupMembers,
   groupTargets,
   isTeam,
+  needsYou,
   type RuntimeProjection,
   type TaskProjection,
   type TeamState,
 } from "@zli-v2/contracts";
-import { type CSSProperties, type FormEvent, useEffect, useRef, useState } from "react";
+import { type CSSProperties, type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { fileName, splitAttachedFiles, withAttachedFiles } from "../chat/attachedFiles.js";
 import { Markdown } from "../chat/Markdown.js";
 import { useDockHeight } from "../chat/useDockHeight.js";
@@ -34,7 +35,17 @@ type Work = GoalProjection & { team: TeamState };
 
 export type GroupChatLine =
   | { kind: "you"; key: string; text: string; at: string; to: BuddyProjection[] }
-  | { kind: "buddy"; key: string; text: string; at: string; buddy: BuddyProjection | undefined; unanswered: boolean }
+  | {
+      kind: "buddy";
+      key: string;
+      text: string;
+      at: string;
+      buddy: BuddyProjection | undefined;
+      /** The teammate it was sent to. */
+      to?: string | undefined;
+      unanswered: boolean;
+    }
+  | { kind: "job"; key: string; at: string; task: TaskProjection }
   | { kind: "work"; key: string; at: string; work: Work };
 
 /** Work started in the group, newest first. */
@@ -42,6 +53,14 @@ export function groupWork(projection: RuntimeProjection, groupId: string): Work[
   return (projection.goals ?? [])
     .filter((goal): goal is Work => isTeam(goal) && goal.groupId === groupId)
     .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+}
+
+/** The jobs a group shows itself: its own ones, and any of its teams' that waits on the person. */
+function groupJobs(projection: RuntimeProjection, groupId: string): TaskProjection[] {
+  const asking = new Set(needsYou(projection).map((task) => task.taskId));
+  return (projection.tasks ?? []).filter(
+    (task) => (!task.origin.goalId || asking.has(task.taskId)) && jobGroup(projection, task) === groupId,
+  );
 }
 
 /**
@@ -71,13 +90,15 @@ export function groupChatLines(projection: RuntimeProjection, groupId: string): 
       };
       asked.set(message.team, next);
       lines.push(next);
-    } else if (!message.to && asked.has(message.team)) {
+    } else if (asked.has(message.team)) {
       lines.push({
         kind: "buddy",
         key: message.messageId,
         text: message.text,
         at: message.at,
-        buddy,
+        // A teammate's answer brought back here is that teammate's.
+        buddy: message.from ? byId.get(message.from) : buddy,
+        ...(message.to ? { to: byId.get(message.to)?.name ?? "a teammate" } : {}),
         unanswered: message.unanswered === true,
       });
     }
@@ -85,9 +106,12 @@ export function groupChatLines(projection: RuntimeProjection, groupId: string): 
   const work = groupWork(projection, groupId).map(
     (entry): GroupChatLine => ({ kind: "work", key: `work:${entry.goalId}`, at: entry.createdAt, work: entry }),
   );
+  const jobs = groupJobs(projection, groupId).map(
+    (task): GroupChatLine => ({ kind: "job", key: `job:${task.taskId}`, at: task.createdAt, task }),
+  );
   // Messages keep the order they came in; each piece of work goes after the last line that came before it.
   const merged = [...lines];
-  for (const line of work.reverse()) {
+  for (const line of [...work, ...jobs].sort((left, right) => left.at.localeCompare(right.at))) {
     const after = merged.findLastIndex((entry) => entry.at <= line.at);
     merged.splice(after + 1, 0, line);
   }
@@ -110,10 +134,13 @@ export function GroupChat({
   group,
   run,
   onSelect,
+  renderJob,
 }: {
   projection: RuntimeProjection;
   group: BuddyGroup;
   run: Run;
+  /** The card of a job started here: how it goes, its question, its result. */
+  renderJob(task: TaskProjection): ReactNode;
   /** Opens a page of the Buddies view: a piece of work started here. */
   onSelect(pageId: string): void;
 }) {
@@ -189,7 +216,9 @@ export function GroupChat({
     <div className="buddy-chat team-chat" ref={view}>
       <div className="buddy-chat-log" role="log" aria-label={`${group.name} chat`} ref={log}>
         <div className="buddy-chat-column">
-          {members.length > 0 ? <GroupPulse projection={projection} members={members} onSelect={onSelect} /> : null}
+          {members.length > 0 ? (
+            <GroupPulse projection={projection} group={group} members={members} onSelect={onSelect} />
+          ) : null}
           {lines.length === 0 ? (
             <div className="buddy-chat-empty">
               <h3>{group.name}</h3>
@@ -229,6 +258,10 @@ export function GroupChat({
                 </span>
                 <Icon name="chevronRight" size={14} className="group-work-go" />
               </button>
+            ) : line.kind === "job" ? (
+              <div key={line.key} className="buddy-chat-card">
+                {renderJob(line.task)}
+              </div>
             ) : (
               <div key={line.key} className={`team-chat-line is-buddy${line.unanswered ? " is-unanswered" : ""}`}>
                 {line.buddy ? (
@@ -241,7 +274,10 @@ export function GroupChat({
                   />
                 ) : null}
                 <div className="team-chat-body">
-                  <span className="team-chat-name">{line.buddy?.name ?? "A removed buddy"}</span>
+                  <span className="team-chat-name">
+                    {line.buddy?.name ?? "A removed buddy"}
+                    {line.to ? ` to ${line.to}` : ""}
+                  </span>
                   <div className="team-chat-text">
                     <Markdown text={line.text} />
                   </div>
@@ -347,10 +383,14 @@ export function GroupChat({
                       const own = waitingHere(projection, member, group.groupId);
                       const threadId = member.chatThreadId;
                       if (threadId) {
-                        const ids = new Set(own.map((message) => buddyQueueId(message.messageId)));
-                        for (const queued of projection.queuedMessages ?? [])
-                          if (queued.threadId === threadId && ids.has(queued.queueId))
-                            await run({ type: "thread.queue.remove", threadId, queueId: queued.queueId });
+                        // Each by its own id: this page can be behind on what is queued, and one that is not queued
+                        // is ignored.
+                        for (const message of own)
+                          await run({
+                            type: "thread.queue.remove",
+                            threadId,
+                            queueId: buddyQueueId(message.messageId),
+                          });
                         // Busy with its own chat or another group, it goes on: only this group's turn is cut short.
                         const running = runningMessage(projection, member);
                         const thread =
@@ -397,11 +437,19 @@ export function GroupChat({
   );
 }
 
-/** What a member is on right now: the job waiting on the person first, then the one it works on, then the next. */
-function memberNow(projection: RuntimeProjection, buddy: BuddyProjection): { line: string; tone: string } {
+/**
+ * What a member is on right now: the job waiting on the person first, then the one it works on, then the next. Work
+ * started somewhere else is not named here.
+ */
+function memberNow(
+  projection: RuntimeProjection,
+  groupId: string,
+  buddy: BuddyProjection,
+): { line: string; tone: string } {
   const own = (projection.tasks ?? []).filter((task) => task.buddyId === buddy.buddyId);
   const latest = (...states: TaskProjection["status"][]) => own.filter((task) => states.includes(task.status)).at(-1);
-  const goal = (task: TaskProjection) => task.goal.split("\n")[0] ?? "";
+  const goal = (task: TaskProjection) =>
+    jobGroup(projection, task) === groupId ? (task.goal.split("\n")[0] ?? "") : "Other work";
   const waiting = latest("needs_you");
   if (waiting) return { line: goal(waiting), tone: "is-warn" };
   const busy = latest("working", "preparing");
@@ -417,17 +465,19 @@ function memberNow(projection: RuntimeProjection, buddy: BuddyProjection): { lin
 /** One row per member, pinned over the chat: who is on what right now. A click opens that member's chat. */
 function GroupPulse({
   projection,
+  group,
   members,
   onSelect,
 }: {
   projection: RuntimeProjection;
+  group: BuddyGroup;
   members: readonly BuddyProjection[];
   onSelect(pageId: string): void;
 }) {
   return (
     <ul className="group-pulse" aria-label="What each member is on">
       {members.map((buddy) => {
-        const now = memberNow(projection, buddy);
+        const now = memberNow(projection, group.groupId, buddy);
         return (
           <li key={buddy.buddyId}>
             <button

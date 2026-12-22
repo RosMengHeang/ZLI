@@ -4,7 +4,14 @@ import { useEffect, useRef, useState } from "react";
 import { AppState, Linking, Platform } from "react-native";
 
 import { useLink } from "./LinkContext.js";
-import { type AgentAlert, agentAlerts, answeredAlertKeys, isUrgentAlert, shouldShowAlert } from "./lib/alerts.js";
+import {
+  type AgentAlert,
+  type AlertContext,
+  agentAlerts,
+  answeredAlertKeys,
+  isUrgentAlert,
+  shouldShowAlert,
+} from "./lib/alerts.js";
 import { alertWanted } from "./lib/prefs.js";
 import { CHANNEL_ID, ensureChannel } from "./notificationChannel.js";
 import { notificationContent, usePrefs } from "./PrefsContext.js";
@@ -74,10 +81,10 @@ export async function showNotice(title: string, body: string): Promise<void> {
 }
 
 /** Turns changes in the desktop's projection into notifications for as long as it is mounted. */
-export function useAgentAlerts(openThread: () => string | undefined): void {
+export function useAgentAlerts(shown: () => Pick<AlertContext, "openThreadId" | "openPage">): void {
   const link = useLink();
-  const open = useRef(openThread);
-  open.current = openThread;
+  const open = useRef(shown);
+  open.current = shown;
   const { alerts, notificationContent: mode } = usePrefs().prefs;
   const previousMode = useRef(mode);
   useEffect(() => {
@@ -98,7 +105,7 @@ export function useAgentAlerts(openThread: () => string | undefined): void {
       for (const key of answeredAlertKeys(before, next)) {
         void Notifications.dismissNotificationAsync(key).catch(() => {});
       }
-      const context = { active: AppState.currentState === "active", openThreadId: open.current() };
+      const context = { active: AppState.currentState === "active", ...open.current() };
       for (const alert of agentAlerts(before, next)) {
         // A refused permission makes scheduling fail; the app works the same without alerts.
         if (shouldShowAlert(alert, context) && alertWanted(alert.kind, wanted.current)) {
@@ -109,25 +116,28 @@ export function useAgentAlerts(openThread: () => string | undefined): void {
   }, [link]);
 }
 
-function threadOf(response: Notifications.NotificationResponse | null): string | undefined {
-  const threadId = response?.notification.request.content.data?.threadId;
-  return typeof threadId === "string" ? threadId : undefined;
+/** What a tapped notification is about: an agent, and for a buddy the page of its conversation. */
+type Tapped = { threadId: string; page: string | undefined };
+
+function tappedOf(response: Notifications.NotificationResponse | null): Tapped | undefined {
+  const { threadId, page } = response?.notification.request.content.data ?? {};
+  return typeof threadId === "string" ? { threadId, page: typeof page === "string" ? page : undefined } : undefined;
 }
 
-/** Calls `onOpen` with the agent of a tapped notification, including the one that launched the app. */
-export function useNotificationTaps(onOpen: (threadId: string) => void): void {
+/** Calls `onOpen` with what a tapped notification is about, including the one that launched the app. */
+export function useNotificationTaps(onOpen: (tapped: Tapped) => void): void {
   const handler = useRef(onOpen);
   handler.current = onOpen;
 
   useEffect(() => {
-    const launched = threadOf(Notifications.getLastNotificationResponse());
+    const launched = tappedOf(Notifications.getLastNotificationResponse());
     if (launched) {
       Notifications.clearLastNotificationResponse();
       handler.current(launched);
     }
     const subscription = Notifications.addNotificationResponseReceivedListener((response) => {
-      const threadId = threadOf(response);
-      if (threadId) handler.current(threadId);
+      const tapped = tappedOf(response);
+      if (tapped) handler.current(tapped);
     });
     return () => subscription.remove();
   }, []);

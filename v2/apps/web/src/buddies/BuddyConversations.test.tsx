@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import "../review/testRuntime.js";
 import { RuntimeProvider } from "../runtime/RuntimeProvider.js";
 import { buddyStatus } from "./BuddiesPane.js";
-import { BuddyChat } from "./BuddyChat.js";
+import { BuddyChat, buddyTranscript } from "./BuddyChat.js";
 import { GroupChat, groupChatLines, groupChatWaiting } from "./GroupChat.js";
 import { groupStatus } from "./Groups.js";
 import { buttonNamed } from "./testDom.js";
@@ -94,7 +94,13 @@ const page = (
         renderReply={() => null}
       />
     ) : (
-      <GroupChat projection={projection} group={group(where)} run={run} onSelect={() => undefined} />
+      <GroupChat
+        projection={projection}
+        group={group(where)}
+        run={run}
+        onSelect={() => undefined}
+        renderJob={(task) => <p>{`Job card: ${task.goal}`}</p>}
+      />
     )}
   </RuntimeProvider>
 );
@@ -201,6 +207,59 @@ describe("a buddy's conversations", () => {
     await act(async () => buttonNamed("Stop g1").click());
     // Pip is on a private message, so its turn goes on.
     expect(run.mock.calls.map(([command]) => command.type)).toEqual(["thread.queue.remove", "buddy.chat.reply"]);
+  });
+
+  it("shows a job's question where the job was started, and only says elsewhere where that is", async () => {
+    const job = {
+      taskId: "j1",
+      buddyId: "pip",
+      projectId: "p1",
+      kind: "job",
+      goal: "Name the release",
+      status: "needs_you",
+      questions: [{ questionId: "q1", text: "Which name?", askedAt: at(5) }],
+      revisions: [],
+      reviews: [],
+      createdAt: at(4),
+      updatedAt: at(5),
+    };
+    const started = (groupId?: string) =>
+      state([], {
+        requests: [],
+        tasks: [{ ...job, origin: { kind: "buddy", threadId: "t-pip", ...(groupId ? { groupId } : {}) } }],
+      } as unknown as Partial<RuntimeProjection>);
+    const text = async (projection: RuntimeProjection, place: Place) => {
+      await show(projection, place);
+      return document.querySelector('[role="log"]')?.textContent ?? "";
+    };
+    expect(await text(started("g1"), "g1")).toContain("Job card: Name the release");
+    expect(await text(started("g1"), "g2")).not.toContain("Name the release");
+    expect(await text(started("g1"), "own")).toContain("Waiting for you in g1: Name the release");
+    expect(await text(started(), "g1")).not.toContain("Name the release");
+    const marks = (projection: RuntimeProjection) => [
+      buddyStatus(pip, projection).label,
+      groupStatus(projection, group("g1")).label,
+      groupStatus(projection, group("g2")).label,
+    ];
+    expect(marks(started("g1"))).toEqual(["Needs you in g1", "Needs you", "Idle"]);
+    expect(marks(started())).toEqual(["Needs you", "Idle", "Idle"]);
+  });
+
+  it("shows a note to a teammate asked for in a group, and the answer to it, in that group only", () => {
+    const rex = buddy("rex", "Rex");
+    const note = said("Is the build green?", 4, { to: "rex", team: "team-1" });
+    const projection = state([own, inGroup, note, said("It is.", 5, { from: "rex", team: "team-1" })], {
+      buddies: [pip, rex],
+      requests: [],
+    });
+    const lines = groupChatLines(projection, "g1").flatMap((line) =>
+      line.kind === "buddy" ? [[line.buddy?.name, line.to, line.text]] : [],
+    );
+    expect(lines).toEqual([
+      ["Pip", "Rex", "Is the build green?"],
+      ["Rex", undefined, "It is."],
+    ]);
+    expect(buddyTranscript(pip, projection).map((item) => item.kind)).not.toContain("teammate");
   });
 
   it("does not take the keyboard from where the person types when a request arrives", async () => {

@@ -60,14 +60,14 @@ import { projectionMetroEnv } from "./mobile/metroEnv.js";
 import { AgentMessageReactor } from "./orchestration/AgentMessageReactor.js";
 import { Engine } from "./orchestration/Engine.js";
 import { PluginStore } from "./plugins/PluginStore.js";
+import { AcpAgentStore } from "./providers/AcpAgentStore.js";
+import { AcpRegistryClient } from "./providers/AcpRegistryClient.js";
 import { AgentSettingsStore } from "./providers/AgentSettingsStore.js";
 import { ChatTitler, claudeTitleWriter } from "./providers/ChatTitler.js";
 import { createDefaultCliProbe, findAntigravityCli } from "./providers/discoverCliProviders.js";
 import { ProviderReactor } from "./providers/ProviderReactor.js";
 import { ProviderService } from "./providers/ProviderService.js";
 import { ReasoningMemory } from "./providers/ReasoningMemory.js";
-import { AcpAgentStore } from "./providers/AcpAgentStore.js";
-import { AcpRegistryClient } from "./providers/AcpRegistryClient.js";
 import { createDynamicAcpAdapter, createProviderRegistry } from "./providers/registerProviders.js";
 import { UsageLimitResumer } from "./providers/UsageLimitResumer.js";
 import { IN_HOST_BUNDLE, isMainModule } from "./remote/hostBundle.js";
@@ -503,8 +503,7 @@ export async function startRuntime(options: {
   // Auto steers away from logins near their plan limit, from readings ZLI already keeps.
   const providerUsage = async () => {
     const used = new Map<string, number>();
-    // A login whose reader takes longer than a moment counts as unknown for now, so it cannot hold up a buddy.
-    const { readings } = await planLimits.read(false, { partial: true });
+    const { readings } = await planLimits.readKnown();
     for (const reading of readings) {
       if (reading.accountId !== USUAL_LOGIN_ACCOUNT_ID) continue;
       const most = Math.max(0, ...reading.windows.map((window) => window.usedPercent));

@@ -2,12 +2,14 @@ import { describe, expect, it } from "vitest";
 
 import {
   type BuddyTalk,
+  buddyAnswerQueueId,
   buddyQueueId,
   buddyTurns,
   conversationRequests,
   fenceTeammateText,
   unansweredMessages,
   waitingMessages,
+  withBuddyOrigin,
 } from "./buddyConversations.js";
 
 const minute = (value: number) => new Date(Date.parse("2026-12-20T09:00:00.000Z") + value * 60_000).toISOString();
@@ -95,6 +97,35 @@ describe("where a buddy's request belongs", () => {
     expect(everywhere(next)).toEqual({ pip: [], g1: ["r1"], g2: [] });
   });
 
+  it("goes by the id a message was queued under, however alike the words are", () => {
+    // The group's "go on" was stopped before the chat got to it; the words alone would point at it.
+    const state = talk({
+      buddyMessages: [
+        you({ id: "a", at: 1, text: "go on" }),
+        inGroup("g1", "b", 2, "go on"),
+        answer("b", 3, { team: "team-b" }),
+      ],
+      messages: [ask(4, "go on", { queueId: buddyQueueId("a") })],
+      requests: [request("r1")],
+    });
+    expect(everywhere(state)).toEqual({ pip: ["r1"], g1: [], g2: [] });
+    expect(waitingMessages(state, pip).map((message) => message.messageId)).toEqual(["a"]);
+  });
+
+  it("keeps on a card which message led to it, for the card and for the answer to it", () => {
+    const before = talk({
+      buddyMessages: [inGroup("g1", "a", 1), answer("a", 3, { team: "team-a" }), you({ id: "b", at: 10 })],
+      messages: [ask(1, "a")],
+    });
+    // The agent sent nothing about the question it asked.
+    const card = withBuddyOrigin(before, request("zli-ask-1", { questions: [{ question: "Which?" }] }) as never);
+    const later = { ...before, messages: [ask(1, "a"), ask(10, "b")], requests: [card] } as unknown as BuddyTalk;
+    expect(everywhere(later)).toEqual({ pip: [], g1: ["zli-ask-1"], g2: [] });
+    const answered = ask(12, "Which?\nAurora", { queueId: buddyAnswerQueueId("a", "answer-1") });
+    const turns = buddyTurns({ ...later, messages: [...(later.messages ?? []), answered] } as BuddyTalk, pip);
+    expect(turns.at(-1)).toMatchObject({ message: { messageId: "a" }, followUp: true });
+  });
+
   it("falls back to the buddy's own chat when the origin cannot be told", () => {
     const state = talk({
       buddyMessages: [inGroup("g1", "a", 1), inGroup("g2", "b", 2)],
@@ -159,7 +190,17 @@ describe("what a buddy still has to answer", () => {
       buddyMessages: [you({ id: "a", at: 1 }), inGroup("g1", "b", 2), you({ id: "c", at: 9 })],
       messages: [ask(1, "a"), ask(3, "b")],
     });
-    expect(waitingMessages(state, pip).map((message) => message.messageId)).toEqual(["b", "c"]);
+    const waiting = waitingMessages(state, pip, { now: Date.parse(minute(10)) });
+    expect(waiting.map((message) => message.messageId)).toEqual(["b", "c"]);
+  });
+
+  it("leaves alone what was never sent before an update, but not what waits its turn", () => {
+    const buddyMessages = [you({ id: "a", at: 1 }), inGroup("g1", "b", 2)];
+    const waiting = (after: number, extra: Partial<BuddyTalk> = {}) =>
+      waitingMessages({ ...talk({ buddyMessages }), ...extra }, pip, { now: Date.parse(minute(after)) }).length;
+    expect([waiting(20), waiting(40)]).toEqual([2, 0]);
+    const queuedMessages = [{ queueId: buddyQueueId("b"), threadId: "t-pip" }] as BuddyTalk["queuedMessages"];
+    expect(waiting(40, { queuedMessages })).toBe(1);
   });
 
   it("never takes the person's words for a teammate's", () => {

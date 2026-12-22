@@ -824,6 +824,16 @@ describe("ProviderReactor", () => {
     await dispatch({ type: "buddy.chat.send", buddyId: "pip", messageId: "own", text: "Mail my mother" });
     await asks("log-2", "Mail my mother");
     expect((await discardCard())?.team).toBeUndefined();
+
+    // A draft for the group replaces the group's older one, not the one in the buddy's own chat.
+    const draft = () => reactor.askAppAction({ worktreeId, tool: "COMPOSIO_MULTI_EXECUTE_TOOL", params: {} });
+    await draft();
+    await dispatch({ type: "buddies.team.send", messageId: "team-2", text: "Mail the team", groupId: "g1" });
+    await asks("log-3", "Mail the team");
+    await draft();
+    await draft();
+    const from = (await engine.projection()).requests?.map((request) => request.payload.buddyMessageId);
+    expect(from).toEqual(["own", "team-2:pip"]);
     reactor.stop();
     await service.stopAll();
     service.dispose();
@@ -1707,6 +1717,37 @@ describe("ProviderReactor resume", () => {
     adapter.emit({ type: "session.closed", threadId, reason: "Codex exited (1)." });
     await reactor.waitForIdle();
     expect(adapter.turnInputs.map((input) => input.text).at(-1)).toBe(CONTINUE_PROMPT);
+    await cleanup();
+  });
+
+  it("leaves a buddy's chat that died mid-turn, whose message goes to a new chat", async () => {
+    const adapter = new (class extends IdentifiedAdapter {
+      override async sendTurn(input: ProviderTurnInput): Promise<{ turnId: string }> {
+        this.turnInputs.push(input);
+        return { turnId: `turn-${this.turnInputs.length}` };
+      }
+    })();
+    const { reactor, dispatch, thread, cleanup } = await setup(adapter);
+    await dispatch({
+      type: "buddy.create",
+      buddy: {
+        buddyId: "pip",
+        name: "Pip",
+        color: "sky",
+        role: "buddy",
+        engine: { mode: "auto" },
+        permissionMode: "supervised",
+        maxActiveJobs: 1,
+        handoffs: [],
+      },
+    });
+    await dispatch({ type: "buddy.chat.thread", buddyId: "pip", threadId });
+    await dispatch({ type: "thread.queue", queueId: "b1", threadId, text: "long answer" });
+    await reactor.waitForIdle();
+    adapter.emit({ type: "session.closed", threadId, reason: "Codex exited (1)." });
+    await reactor.waitForIdle();
+    expect(adapter.turnInputs.map((input) => input.text)).toEqual(["long answer"]);
+    expect(await thread()).toMatchObject({ status: "stopped" });
     await cleanup();
   });
 

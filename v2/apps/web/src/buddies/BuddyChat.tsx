@@ -1,4 +1,4 @@
-import { conversationRequests, messageGroups, runningMessage, waitingMessages } from "@zli-v2/client-runtime";
+import { conversationRequests, jobGroup, messageGroups, runningMessage, waitingMessages } from "@zli-v2/client-runtime";
 import {
   type BuddyLook,
   type BuddyProjection,
@@ -148,6 +148,19 @@ export function buddyTranscript(buddy: BuddyProjection, state: RuntimeProjection
       });
   for (const task of tasks) {
     if (task.buddyId !== buddy.buddyId) continue;
+    // A job started in a group is followed, answered and looked at there. Here is only where it went.
+    const group = state.buddyGroups?.find((entry) => entry.groupId === jobGroup(state, task));
+    if (group) {
+      const waits = task.status === "needs_you" || (task.status === "ready" && !task.quiet);
+      items.push({
+        kind: "event",
+        key: `${task.taskId}-start`,
+        at: task.createdAt,
+        icon: "zap",
+        text: `${waits ? "Waiting for you" : "Job"} in ${group.name}: ${firstSentence(task.goal, 100)}`,
+      });
+      continue;
+    }
     const origin = task.origin;
     if (origin.kind === "routine") {
       const routine = state.routines?.find((entry) => entry.routineId === origin.routineId);
@@ -803,12 +816,10 @@ function Composer({
       const threadId = buddy.chatThreadId;
       if (threadId) {
         const groupOf = messageGroups(projection);
-        const inGroups = new Set(
-          (projection.buddyMessages ?? []).filter(groupOf).map((message) => buddyQueueId(message.messageId)),
-        );
-        for (const queued of projection.queuedMessages ?? [])
-          if (queued.threadId === threadId && !inGroups.has(queued.queueId))
-            await run({ type: "thread.queue.remove", threadId, queueId: queued.queueId });
+        // Each by its own id: this page can be behind on what is queued, and one that is not queued is ignored.
+        for (const message of waitingMessages(projection, buddy))
+          if (!groupOf(message))
+            await run({ type: "thread.queue.remove", threadId, queueId: buddyQueueId(message.messageId) });
         const thread = groupOf(runningMessage(projection, buddy))
           ? undefined
           : projection.threads.find((entry) => entry.threadId === threadId);
