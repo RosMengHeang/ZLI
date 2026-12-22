@@ -230,6 +230,9 @@ capture() {
   local failed=0
   adb wait-for-device
   settle
+  # A busy emulator can say "System UI isn't responding" over the app, and that box stays until someone answers it.
+  # Without it Android restarts what hung. If that is ZLI, its screen is gone and the flow still fails.
+  adb shell settings put global hide_error_dialogs 1
   log "Installing $APK"
   # The package service can still drop installs for a while after the emulator reports it has booted.
   local attempt
