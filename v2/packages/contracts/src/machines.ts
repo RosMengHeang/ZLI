@@ -175,9 +175,9 @@ export function worksForBuddy(
     const current = id;
     const thread = state.threads.find((entry) => entry.threadId === current);
     if (thread?.unattended) return true;
-    const startedBy = (thread ?? state.terminals.find((entry) => entry.terminalId === current))?.startedBy;
-    if (startedBy) next.push(startedBy);
-    if (thread?.continues) next.push(thread.continues);
+    // Both are followed: a chat started under a terminal's id must not hide who started that terminal.
+    const terminal = state.terminals.find((entry) => entry.terminalId === current);
+    for (const id of [thread?.startedBy, thread?.continues, terminal?.startedBy]) if (id) next.push(id);
   }
   return false;
 }

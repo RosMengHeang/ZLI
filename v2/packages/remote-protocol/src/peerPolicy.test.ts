@@ -489,6 +489,13 @@ describe("checkPeerMessage", () => {
       ).toBe("reject");
     });
 
+    it("stays closed when a chat takes the id of the buddy's terminal", () => {
+      const threads = [{ ...chat, threadId: HELPER_TERM as unknown as ThreadId }, ...host.threads];
+      const hidden = { ...host, threads } as RuntimeProjection;
+      expect(send({ type: "thread.send", threadId: HELPER, text: "Hi" }, shared, hidden)).toBe("reject");
+      expect(send({ type: "thread.stop", threadId: HELPER }, shared, hidden)).toBe("reject");
+    });
+
     it("is recognized even when chats name each other as the one that started them", () => {
       const loop = [
         { ...chat, startedBy: THREAD_NEW },
