@@ -49,7 +49,7 @@ export function describeApproval(provider: string, payload: Record<string, unkno
   }
   const command = text(payload.command);
   return {
-    title: text(payload.title) ?? (command ? "Run a command" : "Approve this action"),
+    title: prose(payload.title) ?? (command ? "Run a command" : "Approve this action"),
     fields: command ? [{ label: "Command", value: exact(command), mono: true }] : [],
     choices: approveReject(),
   };
@@ -57,10 +57,10 @@ export function describeApproval(provider: string, payload: Record<string, unkno
 
 function codexApproval(payload: Record<string, unknown>): ApprovalView {
   const command = commandText(payload.command);
-  const server = text(payload.serverName);
+  const server = prose(payload.serverName);
   const fields: RequestField[] = [];
   if (server) fields.push({ label: "Server", value: server, mono: true });
-  const message = text(payload.message);
+  const message = prose(payload.message);
   if (message) fields.push({ label: "Request", value: message });
   if (command) fields.push({ label: "Command", value: exact(command), mono: true });
   const cwd = text(payload.cwd);
@@ -70,10 +70,13 @@ function codexApproval(payload: Record<string, unknown>): ApprovalView {
   const root = text(payload.grantRoot);
   if (root) fields.push({ label: "Write access to", value: exact(root), mono: true });
   // What an MCP tool is called with, and the access a request asks for, are part of what is being approved.
-  addField(fields, "Input", record(payload._meta)?.tool_params);
-  addField(fields, "Access", payload.permissions);
-  addField(fields, "Extra access", payload.additionalPermissions);
-  const reason = text(payload.reason);
+  addField(fields, "Input", record(payload._meta)?.tool_params ?? undefined);
+  addField(fields, "Access", payload.permissions ?? undefined);
+  addField(fields, "Extra access", payload.additionalPermissions ?? undefined);
+  // Approving an MCP server's form answers it with these values; the person has not typed any.
+  const formValues = record(payload.formValues) ?? {};
+  if (Object.keys(formValues).length > 0) addField(fields, "Approve sends", formValues);
+  const reason = prose(payload.reason);
   if (reason) fields.push({ label: "Reason", value: reason });
   const offered = Array.isArray(payload.availableDecisions)
     ? payload.availableDecisions.filter(
@@ -114,8 +117,13 @@ function codexTitle(payload: Record<string, unknown>, command: string | undefine
 }
 
 function acpApproval(payload: Record<string, unknown>): ApprovalView {
-  const title = text(payload.toolName) ?? "Use a tool";
+  const title = prose(payload.toolName) ?? "Use a tool";
   const fields = inputFields(record(payload.input) ?? {});
+  addContent(fields, payload.content);
+  for (const location of Array.isArray(payload.locations) ? payload.locations : []) {
+    const path = text(record(location)?.path);
+    if (path && !fields.some((field) => field.value === exact(path))) addField(fields, "Location", path);
+  }
   const options = (payload.options as unknown[]).map(record).filter((option) => text(option?.optionId));
   const choices: RequestChoice[] = options.map((option) => {
     const optionId = text(option?.optionId) ?? "";
@@ -123,7 +131,7 @@ function acpApproval(payload: Record<string, unknown>): ApprovalView {
     const allow = kind.startsWith("allow");
     return {
       key: optionId,
-      label: text(option?.name) ?? ACP_KIND_LABELS[kind] ?? optionId,
+      label: prose(option?.name) ?? ACP_KIND_LABELS[kind] ?? exact(optionId),
       tone: kind === "allow_once" ? "primary" : "secondary",
       allows: allow,
       wider: kind !== "allow_once" && kind !== "reject_once",
@@ -134,6 +142,39 @@ function acpApproval(payload: Record<string, unknown>): ApprovalView {
     };
   });
   return { title, fields, choices: choices.length > 0 ? choices : approveReject() };
+}
+
+/** What an ACP agent says its call does: file edits as text replaced and text written, and any notes. */
+function addContent(fields: RequestField[], content: unknown): void {
+  if (!Array.isArray(content)) return;
+  const input = [...fields];
+  const inInput = (label: string, value: string) =>
+    input.some((field) => field.label === label && field.value === value);
+  const diffs = content.filter((entry) => record(entry)?.type === "diff");
+  for (const entry of content) {
+    const item = record(entry);
+    const block = record(item?.content);
+    if (item?.type === "diff" && typeof item.newText === "string") {
+      const path = text(item.path);
+      // The input often names the same single file and holds the same edit.
+      if (path && !(diffs.length === 1 && input.some((field) => field.value === exact(path))))
+        addField(fields, "File", path);
+      const before = typeof item.oldText === "string" ? visible(item.oldText, "(nothing)") : undefined;
+      const after = visible(item.newText, before === undefined ? "(empty file)" : "(nothing)");
+      if (before === undefined) {
+        if (!inInput("Content", after)) push(fields, "Content", after);
+      } else if (!(inInput("Replace", before) && inInput("With", after))) {
+        push(fields, "Replace", before);
+        push(fields, "With", after);
+      }
+    } else if (block?.type === "text" && typeof block.text === "string") {
+      addField(fields, "Details", block.text);
+    } else {
+      // An image or a sound is named by its size, since its bytes say nothing to a reader.
+      const data = typeof block?.data === "string" ? { data: `${block.data.length} characters` } : undefined;
+      addField(fields, "Details", data ? { ...block, ...data } : entry);
+    }
+  }
 }
 
 const ACP_KIND_LABELS: Record<string, string> = {
@@ -199,7 +240,7 @@ function toolApproval(
 /** "mcp__github__create_issue" reads "create_issue (github)": the tool, then the server it comes from. */
 function toolLabel(toolName: string): string {
   const mcp = /^mcp__(.+?)__(.+)$/u.exec(toolName);
-  return mcp ? `${mcp[2]} (${mcp[1]})` : toolName;
+  return exact(mcp ? `${mcp[2]} (${mcp[1]})` : toolName);
 }
 
 /** Droid can ask about several tool calls at once. */
@@ -234,25 +275,18 @@ function inputFields(input: Record<string, unknown>): RequestField[] {
     const value = key === "command" ? commandText(input[key]) : text(input[key]);
     if (!value) continue;
     shown.add(key);
-    fields.push({ label, value: mono ? exact(value) : value, mono });
+    push(fields, label, exact(value), mono);
   }
-  const oldText = text(input.old_string);
-  const newText = typeof input.new_string === "string" ? input.new_string : undefined;
-  if (oldText !== undefined && newText !== undefined) {
+  if (typeof input.old_string === "string" && typeof input.new_string === "string") {
     shown.add("old_string").add("new_string");
-    fields.push({ label: "Replace", value: exact(oldText), mono: true });
-    fields.push({ label: "With", value: exact(newText) || "(nothing)", mono: true });
+    push(fields, "Replace", visible(input.old_string, "(nothing)"));
+    push(fields, "With", visible(input.new_string, "(nothing)"));
   }
   if (typeof input.content === "string") {
     shown.add("content");
-    fields.push({ label: "Content", value: exact(input.content) || "(empty file)", mono: true });
+    push(fields, "Content", visible(input.content, "(empty file)"));
   }
-  for (const [key, value] of Object.entries(input)) {
-    if (shown.has(key)) continue;
-    const label = inputLabel(key);
-    // Labels stay unique, since they tell the rows apart.
-    addField(fields, fields.some((field) => field.label === label) ? key : label, value);
-  }
+  for (const [key, value] of Object.entries(input)) if (!shown.has(key)) addField(fields, inputLabel(key), value);
   return fields;
 }
 
@@ -263,16 +297,31 @@ function inputLabel(key: string): string {
     .replace(/[_-]+/gu, " ")
     .trim()
     .toLowerCase();
-  return words ? words.charAt(0).toUpperCase() + words.slice(1) : key;
+  return exact(words ? words.charAt(0).toUpperCase() + words.slice(1) : key);
 }
 
-/** Adds any value in full, structures as JSON; one that says nothing is left out. */
+/** Adds any value in full, structures as JSON. An empty one shows too: clearing a field can be the whole point. */
 function addField(fields: RequestField[], label: string, value: unknown): void {
-  if (value === undefined || value === null || value === "") return;
-  if (typeof value === "object" && Object.keys(value).length === 0) return;
+  if (value === undefined) return;
   const line = JSON.stringify(value);
-  const written = typeof value === "string" ? value : line.length <= 60 ? line : JSON.stringify(value, null, 2);
-  fields.push({ label, value: exact(written), mono: true });
+  push(
+    fields,
+    label,
+    visible(typeof value === "string" ? value : line.length <= 60 ? line : JSON.stringify(value, null, 2)),
+  );
+}
+
+/** Labels tell the rows apart, so a repeated one is numbered. */
+function push(fields: RequestField[], label: string, value: string, mono = true): void {
+  let unique = label;
+  for (let count = 2; fields.some((field) => field.label === unique); count += 1) unique = `${label} ${count}`;
+  fields.push({ label: unique, value, mono });
+}
+
+/** Text as it is, except that nothing and bare whitespace are written out. */
+function visible(value: string, empty = '""'): string {
+  if (value === "") return empty;
+  return exact(value.trim() ? value : JSON.stringify(value));
 }
 
 /**
@@ -281,14 +330,14 @@ function addField(fields: RequestField[], label: string, value: unknown): void {
  */
 function appActionApproval(payload: Record<string, unknown>): ApprovalView {
   const fields: RequestField[] = [];
-  const apps = text(payload.apps);
+  const apps = prose(payload.apps);
   if (apps) fields.push({ label: "In", value: apps });
   const actions = text(payload.actions);
   if (actions) fields.push({ label: "Action", value: exact(actions), mono: true });
   const details = text(payload.details);
   if (details) fields.push({ label: "Details", value: exact(details), mono: true });
   return {
-    title: text(payload.title) ?? "Act in your apps",
+    title: prose(payload.title) ?? "Act in your apps",
     fields,
     choices: [
       {
@@ -375,18 +424,26 @@ function text(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value : undefined;
 }
 
+/** Words an agent wrote, for a title or a label. */
+function prose(value: unknown): string | undefined {
+  const written = text(value);
+  return written === undefined ? undefined : exact(written);
+}
+
 function record(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
 }
 
 /**
- * The person approves what they read, so nothing is shortened, and a character that draws nothing or reorders the
- * text around it shows as its code.
+ * The person approves what they read, so nothing is shortened, and a character that draws nothing, passes for a plain
+ * space or reorders the text around it shows as its code.
  */
 function exact(value: string): string {
   return value
     .replaceAll("\r\n", "\n")
-    .replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, (character) =>
-      character === "\n" || character === "\t" ? character : `\\u{${(character.codePointAt(0) ?? 0).toString(16)}}`,
+    .replace(/[\p{Cc}\p{Cf}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]/gu, (character) =>
+      character === " " || character === "\n" || character === "\t"
+        ? character
+        : `\\u{${(character.codePointAt(0) ?? 0).toString(16)}}`,
     );
 }

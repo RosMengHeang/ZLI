@@ -311,6 +311,33 @@ describe("CodexAppServerClient", () => {
     expect(peer.responses).toEqual([{ requestId: 5, result: { action: "decline", content: null, _meta: null } }]);
   });
 
+  it("hands over the values that accepting an MCP form sends", async () => {
+    const peer = new FakePeer();
+    const client = await CodexAppServerClient.connect({ peer });
+    const events: CodexProviderEvent[] = [];
+    client.subscribe((event) => events.push(event));
+    peer.emit({
+      jsonrpc: "2.0",
+      id: 6,
+      method: "mcpServer/elicitation/request",
+      params: {
+        threadId: "provider-thread-1",
+        turnId: null,
+        serverName: "deploy",
+        mode: "form",
+        _meta: null,
+        message: "Continue?",
+        formValues: { wipe: false },
+        requestedSchema: { type: "object", properties: { wipe: { type: "boolean", default: true } } },
+      },
+    });
+    await client.respondToRequest("6", { decision: "accept" });
+    expect(events[0]).toMatchObject({ payload: { formValues: { wipe: true } } });
+    expect(peer.responses).toEqual([
+      { requestId: 6, result: { action: "accept", content: { wipe: true }, _meta: null } },
+    ]);
+  });
+
   it("grants the permissions Codex asked for, for the turn or the session", async () => {
     const peer = new FakePeer();
     const client = await CodexAppServerClient.connect({ peer });

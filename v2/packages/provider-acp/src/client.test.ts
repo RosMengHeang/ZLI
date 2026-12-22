@@ -900,6 +900,8 @@ describe("AcpClient agent requests", () => {
           kind: "execute",
           status: "pending",
           rawInput: { command: "ls -la" },
+          content: [{ type: "diff", path: "/w/a.ts", oldText: "one", newText: "two" }],
+          locations: [{ path: "/w/b.ts" }],
         },
       },
     });
@@ -919,6 +921,8 @@ describe("AcpClient agent requests", () => {
       payload: {
         toolName: "Run ls",
         input: { command: "ls -la" },
+        content: [{ type: "diff", path: "/w/a.ts", oldText: "one", newText: "two" }],
+        locations: [{ path: "/w/b.ts" }, { path: "/w/a.ts" }],
         toolCallId: "call-ls",
         kind: "execute",
         options,

@@ -276,9 +276,13 @@ const LEAST_PINNED = 48;
 /** The height a chat tile leaves above its message box, where the card grows upward and could lose its own top. */
 function heightInChat(card: HTMLElement): number | undefined {
   const slot = card.closest<HTMLElement>(".chat-slot");
+  const inner = card.closest<HTMLElement>(".chat-slot-inner");
   const dock = slot?.closest<HTMLElement>(".chat-dock");
   const chat = dock?.closest<HTMLElement>(".chat-view");
-  return slot && dock && chat ? chat.clientHeight - (dock.offsetHeight - slot.offsetHeight) - 16 : undefined;
+  if (!slot || !inner || !dock || !chat) return undefined;
+  // The message box and whatever shares the slot, such as an error under the card, keep their height.
+  const taken = dock.offsetHeight - slot.offsetHeight + inner.offsetHeight - card.offsetHeight;
+  return chat.clientHeight - taken - 8;
 }
 
 /**
@@ -351,7 +355,7 @@ function RequestBody({
       fit();
       measure();
     });
-    for (const element of [content.current, foot.current, card.closest(".chat-view")])
+    for (const element of [content.current, foot.current, card.closest(".chat-dock"), card.closest(".chat-view")])
       if (element) observer.observe(element);
     return () => {
       card.removeEventListener("scroll", measure);
@@ -395,6 +399,8 @@ function RequestBody({
  * such as a tool's own name, is quoted in full under a plain "asks to continue".
  */
 function approvalLine(name: string, title: string, command: string | undefined): { rest: string; heading?: string } {
+  // A line break would read as a space in the header, and it can split one command into two.
+  if (title.includes("\n")) return { rest: command ? "wants to run a command" : "asks to continue", heading: title };
   const allow = /^Allow (.+)$/u.exec(title);
   if (allow) return { rest: `wants ${allow[1]}` };
   // ZLI's own requests already name who asks.
@@ -411,7 +417,11 @@ function approvalLine(name: string, title: string, command: string | undefined):
 
 /** Fields that are the target itself: the first one leads, large and without a label. */
 const TARGETS = new Set(["Command", "File", "Notebook", "Path", "URL"]);
-const EDIT_CLASS: Record<string, string> = { Replace: "is-removed", With: "is-added", Content: "is-added" };
+/** Several edits in one request are numbered: "Replace 2", "With 2". */
+function editClass(label: string): string | undefined {
+  const side = /^(Replace|With|Content)(?: \d+)?$/u.exec(label)?.[1];
+  return side && (side === "Replace" ? "is-removed" : "is-added");
+}
 
 function ApprovalCard({ request, provider, displayName, buddy, position, onRespond, onFullAccess }: CardProps) {
   const view = useMemo(() => describeApproval(provider, request.payload), [provider, request.payload]);
@@ -422,7 +432,10 @@ function ApprovalCard({ request, provider, displayName, buddy, position, onRespo
 
   // Only an answer to this one request takes the main spot; a provider that offers no such choice gets none.
   const once = view.choices.find((choice) => choice.allows && !choice.wider);
-  const decline = view.choices.find((choice) => !choice.allows && !choice.wider);
+  // Codex often offers no plain decline, only one that also stops the turn; that is then the way to say no.
+  const decline =
+    view.choices.find((choice) => !choice.allows && !choice.wider) ??
+    view.choices.find((choice) => choice.tone === "danger");
   const others = view.choices.filter((choice) => choice !== once && choice !== decline);
   const onceLabel =
     once && others.length > 0 && /^(Approve|Allow)$/u.test(once.label) ? `${once.label} once` : once?.label;
@@ -431,7 +444,9 @@ function ApprovalCard({ request, provider, displayName, buddy, position, onRespo
   const fields = view.fields.filter((field) => field !== lead);
   const command = lead?.label === "Command" ? lead.value : undefined;
   const { rest, heading } = approvalLine(name, view.title, command);
-  const lines = view.fields.reduce((count, field) => count + field.value.split("\n").length, 0);
+  const lines = [heading ?? "", ...view.fields.map((field) => field.value)]
+    .filter(Boolean)
+    .reduce((count, value) => count + value.split("\n").length, 0);
 
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (ignoresShortcuts(event)) return;
@@ -494,7 +509,11 @@ function ApprovalCard({ request, provider, displayName, buddy, position, onRespo
           </>
         }
       >
-        {heading ? <p className="chat-request-heading">{heading}</p> : null}
+        {heading ? (
+          <p className="chat-request-heading">
+            <Lines text={heading} />
+          </p>
+        ) : null}
         {view.fields.length > 0 ? (
           <dl className="chat-request-fields">
             {lead ? (
@@ -512,7 +531,7 @@ function ApprovalCard({ request, provider, displayName, buddy, position, onRespo
         ) : null}
         {view.fields.some((field) => field.mono) || view.fields.length > 1 ? null : (
           <p className="chat-request-missing">
-            {name} didn't send the details with this request. Check the last step in the chat before you answer.
+            {name} sent nothing more with this request. Check the last step in the chat before you answer.
           </p>
         )}
       </RequestBody>
@@ -557,7 +576,7 @@ function FieldRow({ field }: { field: RequestField }) {
   return (
     <div className={cx("chat-request-field", field.value.includes("\n") && "is-block")}>
       <dt>{field.label}</dt>
-      <dd className={cx(field.mono && "is-mono", EDIT_CLASS[field.label])}>
+      <dd className={cx(field.mono && "is-mono", editClass(field.label))}>
         {field.mono ? <Lines text={field.value} /> : field.value}
       </dd>
     </div>
@@ -647,6 +666,7 @@ function QuestionCard({ request, provider, displayName, buddy, position, onAnswe
       onKeyDownCapture={(event) => {
         arrowed.current = event.key.startsWith("Arrow");
       }}
+      onClickCapture={ignoreRepeatClick}
       onPointerDownCapture={() => {
         arrowed.current = false;
       }}
@@ -743,6 +763,11 @@ function QuestionCard({ request, provider, displayName, buddy, position, onAnswe
       </form>
     </section>
   );
+}
+
+/** A pick and Next both move on, so the second click of a double-click would answer the question after it. */
+function ignoreRepeatClick(event: MouseEvent) {
+  if (event.detail > 1) event.preventDefault();
 }
 
 function Question({

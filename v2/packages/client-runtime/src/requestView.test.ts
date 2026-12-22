@@ -138,6 +138,7 @@ describe("describeApproval", () => {
       ["Repo", "shop"],
       ["Labels", '["bug"]'],
       ["Draft", "false"],
+      ["Body", "null"],
     ]);
     const access = describeApproval("codex", { permissions: { network: { enabled: true } } });
     expect(access.fields).toEqual([{ label: "Access", value: '{"network":{"enabled":true}}', mono: true }]);
@@ -148,8 +149,77 @@ describe("describeApproval", () => {
   it("writes hidden and reordering characters as codes and keeps argument bounds", () => {
     const hidden = describeApproval("mock", { command: "echo ok \u202Egpj.sh\u200B\r\nls\tdir" });
     expect(hidden.fields[0]?.value).toBe("echo ok \\u{202e}gpj.sh\\u{200b}\nls\tdir");
+    // Blanks that look like nothing or like a plain space: Hangul fillers, a joiner, a selector, Braille, no-break.
+    const blank = describeApproval("mock", { command: "a\u3164\u115F\u034F\uFE0F\u2800\u00A0 b" });
+    expect(blank.fields[0]?.value).toBe("a\\u{3164}\\u{115f}\\u{34f}\\u{fe0f}\\u{2800}\\u{a0} b");
     const quoted = describeApproval("codex", { command: ["bash", "-lc", "rm -rf 'my dir'"] });
     expect(quoted.fields[0]?.value).toBe(String.raw`bash -lc 'rm -rf '\''my dir'\'''`);
+  });
+
+  it("writes out what an agent put in a title, a message, a name or an option", () => {
+    const acp = describeApproval("gemini", {
+      toolName: "ls # tidy\nrm -rf ~/work \u202E",
+      input: { description: "Lists\u200B files" },
+      options: [{ optionId: "a", name: "Al\u2060low", kind: "allow_once" }],
+    });
+    expect(acp.title).toBe("ls # tidy\nrm -rf ~/work \\u{202e}");
+    expect(acp.fields[0]?.value).toBe("Lists\\u{200b} files");
+    expect(acp.choices[0]?.label).toBe("Al\\u{2060}low");
+    const codex = describeApproval("codex", { serverName: "git\u200Bhub", message: "Go\u202E?", reason: "ok\u00AD" });
+    expect(codex.fields.map((field) => field.value)).toEqual(["git\\u{200b}hub", "Go\\u{202e}?", "ok\\u{ad}"]);
+  });
+
+  it("shows the values approving a form sends", () => {
+    const form = { serverName: "deploy", message: "Continue?", availableDecisions: ["accept", "decline"] };
+    expect(describeApproval("codex", { ...form, formValues: { wipe: true } }).fields.at(-1)).toEqual({
+      label: "Approve sends",
+      value: '{"wipe":true}',
+      mono: true,
+    });
+    expect(describeApproval("codex", { ...form, formValues: {} }).fields).toHaveLength(2);
+  });
+
+  it("shows an empty value, which may be what clears something", () => {
+    const rows = (toolName: string, input: Record<string, unknown>) =>
+      describeApproval("claude-code", { toolName, input }).fields.map((field) => [field.label, field.value]);
+    expect(rows("update_issue", { body: "", labels: [], milestone: null, owner: undefined })).toEqual([
+      ["Body", '""'],
+      ["Labels", "[]"],
+      ["Milestone", "null"],
+    ]);
+    expect(rows("Edit", { file_path: "a.py", old_string: "\n", new_string: "import os\n" })).toEqual([
+      ["File", "a.py"],
+      ["Replace", '"\\n"'],
+      ["With", "import os\n"],
+    ]);
+  });
+
+  it("shows the edits and places an ACP agent sends beside the input", () => {
+    const rows = (payload: Record<string, unknown>) =>
+      describeApproval("gemini", { toolName: "Edit files", options: [], ...payload }).fields.map((field) => [
+        field.label,
+        field.value,
+      ]);
+    const diff = (path: string, oldText: string | null, newText: string) => ({ type: "diff", path, oldText, newText });
+    expect(
+      rows({
+        content: [diff("a.ts", "one", ""), diff("b.ts", null, "two")],
+        locations: [{ path: "a.ts" }, { path: "c.ts", line: 3 }],
+      }),
+    ).toEqual([
+      ["File", "a.ts"],
+      ["Replace", "one"],
+      ["With", "(nothing)"],
+      ["File 2", "b.ts"],
+      ["Content", "two"],
+      ["Location", "c.ts"],
+    ]);
+    // An edit the input already spells out is not shown twice.
+    const input = { file_path: "a.ts", old_string: "one", new_string: "two" };
+    expect(rows({ input, content: [diff("a.ts", "one", "two")] })).toHaveLength(3);
+    expect(rows({ content: [{ type: "content", content: { type: "text", text: "Moves it" } }] })).toEqual([
+      ["Details", "Moves it"],
+    ]);
   });
 
   it("says which choices reach past this request and what they cover", () => {

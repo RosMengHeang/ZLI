@@ -69,6 +69,22 @@ describe("approval card", () => {
     expect(card()?.querySelector(".chat-request-term")?.textContent).toBe(command);
   });
 
+  it("keeps the lines of a command that comes only as the request's title", async () => {
+    const payload = { toolName: "Run ls\nrm -rf ~/work", input: {}, options: [] };
+    await show(pending("r1", payload, { provider: "gemini", displayName: "Gemini" }));
+    expect(card()?.querySelector(".chat-request-title")?.textContent).toBe("Gemini asks to continue");
+    const lines = [...(card()?.querySelectorAll(".chat-request-heading .chat-request-line") ?? [])];
+    expect(lines.map((line) => line.textContent)).toEqual(["Run ls\n", "rm -rf ~/work"]);
+  });
+
+  it("makes Decline and stop the plain no when Codex offers no other", async () => {
+    const request = pending("r1", { command: "ls", availableDecisions: ["accept", "cancel"] }, { provider: "codex" });
+    await show(request);
+    expect(button("Decline and stop")?.closest(".chat-request-main")).not.toBeNull();
+    await press(card(), "n");
+    expect(request.onRespond).toHaveBeenCalledWith({ decision: "cancel" });
+  });
+
   it("answers Y and N only from inside the card, and never takes focus", async () => {
     const request = pending("r1", bash);
     await show(request);
@@ -181,6 +197,17 @@ describe("question card", () => {
     await press(field, "1");
     await click("Send answers");
     expect(request.onAnswer).toHaveBeenCalledWith({ q1: "All", q2: "1 fix" });
+  });
+
+  it("ignores the second click of a double-click, which lands on the next question", async () => {
+    await show(pending("r1", questions, { kind: "user-input" }));
+    const option = card()?.querySelector(".chat-request-option");
+    const tap = (detail: number) =>
+      act(async () => option?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail })));
+    await tap(2);
+    expect(card()?.querySelector(".is-picked")).toBeNull();
+    await tap(1);
+    expect(card()?.querySelector(".is-picked")).not.toBeNull();
   });
 
   it("stays on the question while arrow keys walk through its choices", async () => {

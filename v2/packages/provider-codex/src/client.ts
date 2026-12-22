@@ -382,7 +382,14 @@ export class CodexAppServerClient {
     this.emit({
       type: "approval.requested",
       ...ids,
-      payload: decisions ? { ...params, availableDecisions: decisions } : params,
+      payload: decisions
+        ? {
+            ...params,
+            availableDecisions: decisions,
+            // Accepting a form answers it with these, so the card has to show them.
+            ...(kind === "elicitation" ? { formValues: elicitationContent(params) } : {}),
+          }
+        : params,
     });
   }
 

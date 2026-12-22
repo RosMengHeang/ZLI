@@ -12,7 +12,7 @@
 /* ---------- Who asks, and for what ---------- */
 .chat-request-head { display: flex; align-items: center; gap: var(--zli-space-2); min-height: 44px; padding: var(--zli-space-2) var(--zli-space-2) var(--zli-space-2) var(--request-gutter); }
 .chat-request-mark { display: grid; width: 24px; height: 24px; flex: 0 0 auto; place-items: center; }
-.chat-request-title { min-width: 0; flex: 1; overflow-wrap: anywhere; font-size: var(--zli-text-base); line-height: 1.4; }
+.chat-request-title { min-width: 0; flex: 1; overflow-wrap: anywhere; white-space: pre-wrap; font-size: var(--zli-text-base); line-height: 1.4; }
 .chat-request-title strong { font-weight: 600; }
 .chat-request-pager { display: inline-flex; flex: 0 0 auto; align-items: center; color: var(--zli-muted); }
 .chat-request-count { padding: 0 2px; font-size: var(--zli-text-xs); font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -28,7 +28,7 @@
 .is-question .chat-request-body { max-height: min(320px, var(--request-room, 100vh)); background: none; }
 .is-question .chat-request-body.is-open { max-height: min(60vh, var(--request-room, 100vh)); }
 .chat-request-heading, .chat-request-missing { padding: 10px var(--request-gutter); overflow-wrap: anywhere; }
-.chat-request-heading { font-weight: 500; }
+.chat-request-heading { font-weight: 500; white-space: break-spaces; }
 .chat-request-heading + .chat-request-fields { padding-top: 0; }
 .chat-request-missing { color: var(--zli-muted); }
 .chat-request-fields { display: grid; grid-template-columns: fit-content(40%) minmax(0, 1fr); gap: 6px var(--zli-space-3); margin: 0; padding: 10px var(--request-gutter); }
