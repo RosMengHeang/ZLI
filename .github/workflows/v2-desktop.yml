@@ -622,6 +622,13 @@ jobs:
           ls -l "$helper"
           file "$helper"
           test -x "$helper"
+      # The journey signs its own copy of the app, so only this step sees the app that ships. macOS kills an Apple
+      # silicon app with a broken signature at launch, so it has to verify, and to start.
+      - name: Verify the packaged macOS app is signed and starts
+        run: |
+          app="$(echo apps/desktop/release/mac*/ZLI.app)"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          ELECTRON_RUN_AS_NODE=1 "$app/Contents/MacOS/ZLI" -e 'console.log(`Started Electron ${process.versions.electron}`)'
       - name: Verify macOS app-update.yml is bundled for releases
         if: env.RELEASE_VERSION != ''
         run: |

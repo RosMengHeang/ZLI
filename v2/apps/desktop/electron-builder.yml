@@ -17,6 +17,9 @@ electronFuses:
   enableNodeCliInspectArguments: false
   enableEmbeddedAsarIntegrityValidation: true
   onlyLoadAppFromAsar: true
+  # Flipping a fuse edits Electron Framework, which breaks the signature it came with, and macOS kills an Apple
+  # silicon app whose signature does not match. This signs it again; a signed build replaces it right after.
+  resetAdHocDarwinSignature: true
 files:
   - dist/**
   - renderer/**
