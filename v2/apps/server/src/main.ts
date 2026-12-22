@@ -7,6 +7,7 @@ import {
   BUDDY_HOMES_FOLDER,
   EnvironmentId,
   GROK_BUILD_LOGIN_ID,
+  ListedProviderKind,
   type McpServerConfig,
   PLAN_LIMIT_PROVIDERS,
   USUAL_LOGIN_ACCOUNT_ID,
@@ -37,6 +38,7 @@ import { DaemonSupervisor } from "./daemon/DaemonSupervisor.js";
 import { Database } from "./db/Database.js";
 import { EventCompaction } from "./db/EventCompaction.js";
 import { HistoryRetention } from "./db/HistoryRetention.js";
+import { StepParking } from "./db/StepParking.js";
 import { DevServerReactor } from "./devservers/DevServerReactor.js";
 import { DiagnosticsReactor } from "./diagnostics/DiagnosticsReactor.js";
 import { StructuredLogger } from "./diagnostics/StructuredLogger.js";
@@ -62,7 +64,7 @@ import { Engine } from "./orchestration/Engine.js";
 import { PluginStore } from "./plugins/PluginStore.js";
 import { AgentSettingsStore } from "./providers/AgentSettingsStore.js";
 import { ChatTitler, claudeTitleWriter } from "./providers/ChatTitler.js";
-import { createDefaultCliProbe, findAntigravityCli } from "./providers/discoverCliProviders.js";
+import { createDefaultCliProbe, discoverCliProviders, findAntigravityCli } from "./providers/discoverCliProviders.js";
 import { ProviderReactor } from "./providers/ProviderReactor.js";
 import { ProviderService } from "./providers/ProviderService.js";
 import { ReasoningMemory } from "./providers/ReasoningMemory.js";
@@ -90,6 +92,9 @@ import { WorktreeAgentFiles } from "./worktrees/WorktreeAgentFiles.js";
 import { WorktreeReactor } from "./worktrees/WorktreeReactor.js";
 import { WorktreeService } from "./worktrees/WorktreeService.js";
 import { WorktreeSetupRunner } from "./worktrees/WorktreeSetup.js";
+
+/** Steps parked since the last time before windows are sent a projection without them. */
+const PARKED_STEPS_WORTH_SENDING = 2_000;
 
 export type RuntimeProcess = {
   database: Database;
@@ -383,7 +388,13 @@ export async function startRuntime(options: {
   // Started now so it overlaps server start and terminal restore; the first projection shares this run.
   void providerService.discoverProviders().catch(() => undefined);
   const resolveAgentCli = async (provider: string): Promise<string | undefined> => {
-    const discovery = (await providerService.discoverProviders()).find((entry) => entry.provider === provider);
+    const listed = ListedProviderKind.safeParse(provider);
+    if (!listed.success) return undefined;
+    // Grok Build comes with ZLI and has no CLI of its own; it replaces the old Grok CLI unless that one is asked for.
+    if (cliProbe.grokBuild && (listed.data === "cursor-agent" || (listed.data === "grok" && !cliProbe.legacyGrok)))
+      return undefined;
+    // Only where this one CLI is: asking every CLI for its version and models would hold the terminal up.
+    const [discovery] = await discoverCliProviders(cliProbe, { models: false, version: false, only: listed.data });
     return discovery?.status === "found" && !discovery.bundled && !discovery.chatOnly ? discovery.path : undefined;
   };
   const accountSignIns = new AccountSignIns({
@@ -481,7 +492,8 @@ export async function startRuntime(options: {
   // Auto steers away from logins near their plan limit, from readings ZLI already keeps.
   const providerUsage = async () => {
     const used = new Map<string, number>();
-    const { readings } = await planLimits.read();
+    // A login whose reader takes longer than a moment counts as unknown for now, so it cannot hold up a buddy.
+    const { readings } = await planLimits.read(false, { partial: true });
     for (const reading of readings) {
       if (reading.accountId !== USUAL_LOGIN_ACCOUNT_ID) continue;
       const most = Math.max(0, ...reading.windows.map((window) => window.usedPercent));
@@ -583,6 +595,18 @@ export async function startRuntime(options: {
     clearProviderProblem: (provider) => providerService.runProblems.clear(provider),
     onProvidersChanged: (listener) => providerService.onProvidersChanged(listener),
   });
+  // Quiet chats' tool steps leave memory here, and the windows once enough of them did to be worth a new projection.
+  let parkedSinceSent = 0;
+  const stepParking = new StepParking(engine, {
+    onParked: (steps) => {
+      parkedSinceSent += steps;
+      if (parkedSinceSent < PARKED_STEPS_WORTH_SENDING) return;
+      parkedSinceSent = 0;
+      void server.sendParkedSteps().catch(() => undefined);
+    },
+    log: (message, detail) => logger.record("warn", message, {}, detail),
+  });
+  stepParking.start();
   // Before the server accepts commands, so a setup started by a new request is never mistaken for a stale one.
   await worktreeSetup.reconcile(async (terminalId) => {
     const connection = await daemonSupervisor.connect();
@@ -651,6 +675,7 @@ export async function startRuntime(options: {
       worktreeSetup.stop();
       historyRetention.stop();
       eventCompaction.stop();
+      stepParking.stop();
       toolHost?.stop();
       signIns.close();
       accountSignIns.dispose();

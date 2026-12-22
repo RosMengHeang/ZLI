@@ -14,6 +14,7 @@ import {
 import { afterEach, describe, expect, it } from "vitest";
 
 import { Database } from "../db/Database.js";
+import { parkableThreads } from "../db/StepParking.js";
 import { Engine } from "../orchestration/Engine.js";
 import { budgetReserved, stableId, TaskReactor, type TaskReactorOptions } from "./TaskReactor.js";
 
@@ -721,6 +722,71 @@ describe("TaskReactor team coordination", () => {
       status: "failed",
       needs: { text: expect.stringContaining("said pnpm test passed, but the last run ZLI saw failed: 1 failing") },
     });
+  });
+
+  it("still holds a retried task to the failed checks of an earlier chat whose steps left memory", async () => {
+    const context = await setup();
+    const { engine, runtime, settle } = context;
+    await team(context, [{ planTaskId: "a", title: "API", buddyId: "b2" }]);
+    const taskA = (state: RuntimeProjection) => state.tasks?.find((task) => task.taskId === "a");
+    const claim = {
+      type: "task.finish" as const,
+      taskId: "a",
+      summary: "Done, tests pass.",
+      checks: [{ command: "pnpm test", passed: true }],
+    };
+    let state = await runtime();
+    const first = taskA(state)?.threadId as string;
+    await send(engine, {
+      type: "thread.activity",
+      activity: {
+        activityId: "run-a",
+        threadId: first,
+        kind: "command",
+        title: "Run the tests",
+        command: "pnpm test",
+        status: "failed",
+        detail: "1 failing: saves the theme",
+      },
+    } as RuntimeCommand);
+    await send(engine, { type: "task.status", taskId: "a", status: "failed" });
+    await send(engine, { type: "thread.status", threadId: first, status: "idle" } as RuntimeCommand);
+    await settle();
+    const tomorrow = Date.now() + 24 * 60 * 60_000;
+    expect(await engine.parkSteps((projection) => parkableThreads(projection, tomorrow))).toBe(1);
+
+    await send(engine, { type: "task.retry", taskId: "a" });
+    state = await runtime();
+    expect(taskA(state)?.threadId).not.toBe(first);
+    await send(engine, claim);
+    await send(engine, { type: "thread.status", threadId: taskA(state)?.threadId, status: "idle" } as RuntimeCommand);
+    state = await settle();
+    expect(taskA(state)).toMatchObject({
+      status: "failed",
+      needs: { text: expect.stringContaining("said pnpm test passed, but the last run ZLI saw failed: 1 failing") },
+    });
+
+    // The second attempt fixes the tests and goes quiet; then someone writes in the first chat, which takes a step.
+    const ran = (threadId: string | undefined, command: string) =>
+      send(engine, {
+        type: "thread.activity",
+        activity: {
+          activityId: `${threadId}:${command}`,
+          threadId,
+          kind: "command",
+          title: command,
+          status: "completed",
+        },
+      } as RuntimeCommand);
+    await ran(taskA(state)?.threadId, "pnpm test");
+    expect(await engine.parkSteps((projection) => parkableThreads(projection, tomorrow))).toBe(1);
+    await ran(first, "git status");
+    await send(engine, { type: "task.retry", taskId: "a" });
+    state = await runtime();
+    await send(engine, claim);
+    await send(engine, { type: "thread.status", threadId: taskA(state)?.threadId, status: "idle" } as RuntimeCommand);
+    // The last run of the tests passed, whichever chat's steps are in memory.
+    expect(taskA(await settle())?.status).toBe("ready");
   });
 
   it("drops a task with what waits on it only when asked to, and runs the same team goal once", async () => {

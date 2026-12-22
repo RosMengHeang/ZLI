@@ -1,4 +1,4 @@
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type StatementSync } from "node:sqlite";
 
 /** The WAL file is cut back to this size after a checkpoint. */
 const WAL_SIZE_LIMIT_BYTES = 1024 * 1024;
@@ -103,6 +103,22 @@ const migrations: Migration[] = [
       );
     `,
   },
+  {
+    // Which rows of projection_entries hold the tool steps of chats kept out of memory, and those steps again as
+    // one value, which reads many times faster than its rows. See ParkedSteps.
+    id: "0007-parked-steps",
+    sql: `
+      CREATE TABLE IF NOT EXISTS parked_steps (
+        thread_id TEXT PRIMARY KEY,
+        ranges_json TEXT NOT NULL,
+        steps_json NOT NULL
+      ) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS parked_steps_state (
+        state_id INTEGER PRIMARY KEY CHECK (state_id = 1),
+        revision INTEGER NOT NULL
+      );
+    `,
+  },
 ];
 
 export const MESSAGE_ARCHIVE_MIGRATION = "0006-message-archive";
@@ -111,6 +127,7 @@ export class Database {
   readonly raw: DatabaseSync;
   /** Migrations this open applied, as opposed to ones an earlier start already had. */
   readonly appliedNow = new Set<string>();
+  readonly #statements = new Map<string, StatementSync>();
 
   constructor(options: { path: string }) {
     this.raw = new DatabaseSync(options.path);
@@ -128,15 +145,29 @@ export class Database {
     }
   }
 
+  /**
+   * The compiled statement for `sql`, kept for the next call. For fixed SQL that runs per event, where compiling
+   * costs more than running. It keeps the values it last ran with, so SQL that writes a large one, and SQL built
+   * from a variable number of values, goes through `raw.prepare`.
+   */
+  prepare(sql: string): StatementSync {
+    let statement = this.#statements.get(sql);
+    if (!statement) {
+      statement = this.raw.prepare(sql);
+      this.#statements.set(sql, statement);
+    }
+    return statement;
+  }
+
   execute(sql: string, parameters: SqliteValue[] = []): void {
-    this.raw.prepare(sql).run(...parameters);
+    this.prepare(sql).run(...parameters);
   }
 
   transaction<T>(callback: () => T): T {
-    this.raw.exec("BEGIN IMMEDIATE");
+    this.prepare("BEGIN IMMEDIATE").run();
     try {
       const result = callback();
-      this.raw.exec("COMMIT");
+      this.prepare("COMMIT").run();
       return result;
     } catch (error) {
       this.raw.exec("ROLLBACK");

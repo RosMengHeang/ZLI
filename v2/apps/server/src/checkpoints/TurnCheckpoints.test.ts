@@ -132,6 +132,32 @@ describe("TurnCheckpoints", () => {
     expect(refs.stdout.trim().split(/\r?\n/u)).toHaveLength(3);
   }, 20_000);
 
+  it("restores the files of a chat whose steps left memory, and keeps those steps", async () => {
+    const { repo, engine, dispatch, checkpoints } = await setup();
+    const activity = {
+      activityId: "s1",
+      threadId,
+      kind: "command" as const,
+      title: "edit",
+      status: "completed" as const,
+    };
+    await dispatch({ type: "thread.activity", activity });
+    const start = await checkpoints.capture(threadId);
+    if (!start) throw new Error("Expected a starting snapshot.");
+    await writeFile(join(repo, "README.md"), "changed\n");
+    await checkpoints.record(threadId, "turn-1", start);
+    await dispatch({ type: "thread.status", threadId, status: "stopped" });
+    const before = await engine.threadSteps([threadId]);
+    expect(await engine.parkSteps(() => [threadId])).toBe(1);
+
+    const [checkpoint] = (await engine.projection()).checkpoints ?? [];
+    if (!checkpoint) throw new Error("Expected a checkpoint.");
+    expect(await checkpoints.restore(checkpoint.checkpointId)).toEqual({ changedFiles: 1 });
+    expect(await readFile(join(repo, "README.md"), "utf8")).toBe("base\n");
+    expect((await engine.threadSteps([threadId])).activities).toEqual(before.activities);
+    expect(before.activities).toHaveLength(1);
+  });
+
   it("shows one file's diff across several turns", async () => {
     const { repo, engine, checkpoints } = await setup();
     const first = await checkpoints.capture(threadId);

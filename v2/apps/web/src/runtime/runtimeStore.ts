@@ -1,11 +1,14 @@
-import { ProjectionStore } from "@zli-v2/client-runtime";
+import { ProjectionStore, ThreadSteps } from "@zli-v2/client-runtime";
 import { isBuddyHome, type RuntimeProjection } from "@zli-v2/contracts";
 
 import type { ZliBridge } from "./bridge.js";
+import { createStepHolds, readThreadSteps, type StepHolds } from "./threadSteps.js";
 
 export type RuntimeStore = {
   getSnapshot(): RuntimeProjection | undefined;
   subscribe(listener: () => void): () => void;
+  /** Keeps these chats' steps in the projection until the returned function is called. */
+  holdSteps(threadIds: readonly string[]): () => void;
 };
 
 /**
@@ -16,6 +19,7 @@ export type RuntimeStore = {
 export function createRuntimeStore(bridge: ZliBridge | undefined): RuntimeStore & { start(): () => void } {
   let projection: RuntimeProjection | undefined;
   const listeners = new Set<() => void>();
+  const stepHolds = createStepHolds();
   const publish = (raw: RuntimeProjection) => {
     const incoming = withoutBuddyHomes(raw);
     const next = projection ? shareUnchanged(projection, incoming) : incoming;
@@ -41,6 +45,7 @@ export function createRuntimeStore(bridge: ZliBridge | undefined): RuntimeStore 
   };
   return {
     getSnapshot: () => projection,
+    holdSteps: stepHolds.hold,
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -48,7 +53,7 @@ export function createRuntimeStore(bridge: ZliBridge | undefined): RuntimeStore 
     start() {
       if (!bridge) return () => undefined;
       if (bridge.runtime.onProjectionChange) {
-        const stopFolding = startFolding(bridge, (next) => setFolded(next));
+        const stopFolding = startFolding(bridge, stepHolds, (next) => setFolded(next));
         return () => {
           stopFolding();
           if (frame !== undefined) cancelAnimationFrame(frame);
@@ -80,8 +85,14 @@ export function createRuntimeStore(bridge: ZliBridge | undefined): RuntimeStore 
  * Keeps the page's own copy of the projection by folding each event the shell forwards. Entries an event
  * did not touch keep their objects, so nothing has to be compared to find what changed.
  */
-function startFolding(bridge: ZliBridge, publish: (projection: RuntimeProjection) => void): () => void {
+function startFolding(
+  bridge: ZliBridge,
+  stepHolds: StepHolds,
+  publish: (projection: RuntimeProjection) => void,
+): () => void {
   const store = new ProjectionStore();
+  const steps = new ThreadSteps(store, (threadId) => readThreadSteps(bridge, threadId));
+  const detachHolds = stepHolds.attach(steps);
   let active = true;
   let fetching = false;
   let missedThrough = 0;
@@ -95,8 +106,8 @@ function startFolding(bridge: ZliBridge, publish: (projection: RuntimeProjection
         const fetched = await bridge.runtime.getProjection();
         if (!active || !fetched) return;
         const current = store.current();
-        if (!current) store.replaceValidated(fetched);
-        else if (fetched.lastSequence > current.lastSequence) store.replaceValidated(shareUnchanged(current, fetched));
+        if (!current) steps.replace(fetched);
+        else if (fetched.lastSequence > current.lastSequence) steps.replace(shareUnchanged(current, fetched));
         if ((store.current()?.lastSequence ?? 0) >= missedThrough) return;
       }
     } catch {
@@ -113,7 +124,7 @@ function startFolding(bridge: ZliBridge, publish: (projection: RuntimeProjection
     if (change.kind === "replace") {
       // A replaced projection is a fresh copy; parts equal to the page's copy keep their objects.
       const current = store.current();
-      store.replaceValidated(current ? shareUnchanged(current, change.projection) : change.projection);
+      steps.replace(current ? shareUnchanged(current, change.projection) : change.projection);
     }
     // An event that does not follow the page's copy means one was missed: fetch the whole projection again.
     else if (store.applyValidated(change.envelope) === "gap") {
@@ -124,6 +135,8 @@ function startFolding(bridge: ZliBridge, publish: (projection: RuntimeProjection
   void fetch();
   return () => {
     active = false;
+    detachHolds();
+    steps.stop();
     unsubscribeStore();
     unsubscribe?.();
   };

@@ -221,10 +221,13 @@ export function TerminalView({
     });
 
     let replaying = false;
+    // Attaching to a terminal that ended reports the exit each time, and an attach can be asked for twice.
+    let exitShown = false;
     /** Output from before the terminal was parked that is still being drawn again. */
     let redrawing = 0;
     const sayExit = () => {
-      if (exitCode.current === undefined) return;
+      if (exitCode.current === undefined || exitShown) return;
+      exitShown = true;
       flushWrites();
       terminal.write(`\r\n\x1b[90m[process exited with code ${exitCode.current}]\x1b[0m\r\n`);
       exitCode.current = undefined;
@@ -261,6 +264,7 @@ export function TerminalView({
           }
           terminal.reset();
           lastSequence = 0;
+          exitShown = false;
           attach();
           return;
         }
@@ -303,7 +307,7 @@ export function TerminalView({
         lastSequence = stream.chunk.sequence;
       } else if (stream.kind === "snapshot_required") {
         attach();
-      } else {
+      } else if (!exitShown) {
         exitCode.current = stream.code;
         if (synced) sayExit();
       }

@@ -1,5 +1,13 @@
+import { randomUUID } from "node:crypto";
 import type { Duplex } from "node:stream";
-import { ClientWireMessage, EnvironmentId, type RuntimeProjection, type ThreadId } from "@zli-v2/contracts";
+import {
+  ClientWireMessage,
+  EnvironmentId,
+  type RuntimeCommand,
+  type RuntimeProjection,
+  type ThreadId,
+  ThreadStepsResult,
+} from "@zli-v2/contracts";
 import {
   acceptClientHello,
   ClientControl,
@@ -44,7 +52,7 @@ export type ConnectionOrigin = { route: "lan"; address: string } | { route: "rel
 export type PairingApprovalRequest = { deviceName: string; route: "lan" | "relay"; code: string; signal: AbortSignal };
 
 export type GatewayProjection = Pick<RuntimeProjection, "projects" | "worktrees" | "reviews"> &
-  Partial<Pick<RuntimeProjection, "activities" | "lastSequence">>;
+  Partial<Pick<RuntimeProjection, "activities" | "lastSequence" | "parkedThreads">>;
 
 export interface MobileGatewayOptions {
   devices?: () => PhoneDeviceHost | undefined;
@@ -283,6 +291,8 @@ export class MobileGateway {
     let forwarded = 0;
     /** Commands reading a chat's picture, whose answers are made smaller on their way to the phone. */
     const imageReads = new Set<string>();
+    /** Reads of a quiet chat's steps this gateway sent for the phone, by command id. */
+    const stepReads = new Map<string, ThreadId>();
     let environmentId: string | undefined;
     let approval: AbortController | undefined;
     let browserSession: BrowserStreamSession | undefined;
@@ -354,6 +364,14 @@ export class MobileGateway {
         envelope?: { sequence?: number };
         response?: { commandId?: string; accepted?: boolean; result?: unknown };
       };
+      const stepsOf = wire.type === "response" ? stepReads.get(wire.response?.commandId ?? "") : undefined;
+      if (stepsOf) {
+        stepReads.delete(wire.response?.commandId ?? "");
+        const read = ThreadStepsResult.safeParse(wire.response?.result);
+        // The runtime answers on the connection the phone's events come from, so these steps are level with them.
+        if (read.success) return sendSealed({ type: "gateway.steps", threadId: stepsOf, ...read.data });
+        return upstream?.send(JSON.stringify({ type: "projection.get" }));
+      }
       if (wire.type === "response" && imageReads.delete(wire.response?.commandId ?? "") && wire.response?.accepted) {
         const result = options.shrinkAttachment?.(wire.response.result) ?? wire.response.result;
         return sendSealed({ ...wire, response: { ...wire.response, result } });
@@ -372,6 +390,14 @@ export class MobileGateway {
      * it can trail what this phone already got; the phone can only take steps that are level with it or ahead.
      */
     const sendSteps = async (threadId: ThreadId) => {
+      // The desktop's own projection leaves out the steps of chats that went quiet, so the runtime is asked for them.
+      if (options.projection()?.parkedThreads?.includes(threadId) && upstream?.readyState === WebSocket.OPEN) {
+        const commandId = randomUUID();
+        stepReads.set(commandId, threadId);
+        const command = { type: "thread.steps", threadIds: [threadId] };
+        upstream.send(JSON.stringify({ type: "command", request: { protocolVersion: 1, commandId, command } }));
+        return;
+      }
       for (let waited = 0; waited < STEPS_WAIT_MS; waited += STEPS_POLL_MS) {
         if (phase !== "open") return;
         const projection = options.projection();
