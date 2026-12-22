@@ -40,6 +40,8 @@ const done = (output = "") => {
 };
 if (args[0] === "--version") done("gh version 2.0.0 (fake)\\n");
 if (args[0] === "auth") done();
+// The fixture's remote is a local folder, so this is what ties the repository to github.com.
+if (args[0] === "repo") done('{"url":"https://github.com/zli/fixture","parent":null}');
 if (args[0] === "pr") {
   if (args[1] === "list") {
     const listFile = join(state, "list.json");
@@ -444,7 +446,7 @@ test("reads a pull request's review comments and sends the picked ones to an age
     await expect(comments).toContainText("1 more reply");
     await expect(comments).not.toContainText("Already handled.");
     const calls = await readFile(join(ghState, "calls.log"), "utf8");
-    expect(calls).toMatch(/^api graphql -f query=.*-f owner=zli -f name=fixture -F number=7$/msu);
+    expect(calls).toMatch(/^api graphql --hostname github.com -f query=.*-f owner=zli -f name=fixture -F number=7$/msu);
 
     await comments.getByRole("checkbox", { name: "Include Review by reviewer" }).uncheck();
     await comments.getByRole("button", { name: "Send 1 to agent" }).click();
