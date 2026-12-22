@@ -5,7 +5,13 @@ import {
   type ReviewProjection,
   RuntimeProjection,
 } from "@zli-v2/contracts";
-import type { RemoteCloseInfo, RemoteSession, RemoteTransport } from "@zli-v2/remote-protocol";
+import type {
+  ClientControl,
+  RemoteCloseInfo,
+  RemoteSession,
+  RemoteTransport,
+  ServerControl,
+} from "@zli-v2/remote-protocol";
 
 import { DEMO_PICTURE } from "./demoPicture.js";
 import { ids, sampleProjection } from "./fixtures.js";
@@ -1316,8 +1322,49 @@ export async function openDemoSession(): Promise<RemoteSession> {
       for (const listener of messageListeners) listener(message);
     });
 
+  const deviceId = "android-avd:Demo";
+  let control: ((event: ServerControl) => void) | undefined;
+  let held = false;
+  let running = true;
   const transport: RemoteTransport = {
+    onControl(listener) {
+      control = listener;
+      return () => {
+        control = undefined;
+      };
+    },
     send(input) {
+      const deviceMessage = input as ClientControl;
+      if (deviceMessage.type === "gateway.devices") {
+        const { op } = deviceMessage.request;
+        if (op === "take") held = true;
+        if (op === "release" || op === "stop" || op === "shutdown") held = false;
+        if (op === "shutdown" || op === "boot") running = op === "boot";
+        if (op === "watch")
+          control?.({
+            type: "gateway.devices",
+            event: { kind: "still", deviceId, width: 640, height: 400, data: DEMO_PICTURE },
+          });
+        control?.({
+          type: "gateway.devices",
+          event: {
+            kind: "list",
+            devices: [
+              {
+                deviceId,
+                name: "Demo emulator",
+                kind: "emulator",
+                platform: "android",
+                state: running ? "online" : "shutdown",
+                lease: held
+                  ? { ownerId: "self", ownerLabel: "Phone", kind: "person", acquiredAt: new Date().toISOString() }
+                  : null,
+              },
+            ],
+          },
+        });
+        return;
+      }
       const message = input as { type: string; request?: { commandId: string; command: Command } };
       switch (message.type) {
         case "hello":
@@ -1368,6 +1415,7 @@ export async function openDemoSession(): Promise<RemoteSession> {
     ready: {
       type: "gateway.ready",
       desktopName: demoPairing.desktopName,
+      devices: true,
       environmentId: projection.environment.environmentId,
       hosts: demoPairing.hosts,
       port: demoPairing.port,

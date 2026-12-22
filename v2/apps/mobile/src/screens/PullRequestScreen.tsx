@@ -23,6 +23,7 @@ import {
 import type { Tone } from "../lib/views.js";
 import { useNavigation } from "../navigation.js";
 import { mono, type Palette, radius, space, type, useChatText, usePalette } from "../theme.js";
+import { AuthorAvatar } from "../ui/AuthorAvatar.js";
 import { Button, EmptyState, Header, IconButton, Notice, Tappable } from "../ui/components.js";
 import { Icon, type IconName } from "../ui/Icon.js";
 import { Markdown } from "../ui/Markdown.js";
@@ -184,9 +185,10 @@ function Head({
   ];
   if (pullRequest.author) {
     bits.push(
-      <Text key="a" style={[local.byText, { color: palette.muted }]}>
-        {pullRequest.author.login}
-      </Text>,
+      <View key="a" style={local.authorChip}>
+        <AuthorAvatar login={pullRequest.author.login} size={18} />
+        <Text style={[local.byText, { color: palette.text, fontWeight: "500" }]}>{pullRequest.author.login}</Text>
+      </View>,
     );
   }
   bits.push(
@@ -675,14 +677,8 @@ function useSmallText() {
   return { fontSize: chatText.fontSize - 1, lineHeight: chatText.lineHeight - 2 };
 }
 
-/** An initial in a circle. ZLI does not load profile pictures from the forge. */
 function Avatar({ login }: { login: string }) {
-  const palette = usePalette();
-  return (
-    <View style={[local.avatar, { backgroundColor: palette.well, borderColor: palette.border }]}>
-      <Text style={[local.avatarText, { color: palette.muted }]}>{login.slice(0, 1).toUpperCase()}</Text>
-    </View>
-  );
+  return <AuthorAvatar login={login} size={22} />;
 }
 
 const local = StyleSheet.create({
@@ -781,15 +777,7 @@ const local = StyleSheet.create({
   },
   hunkLine: { fontFamily: mono, fontSize: 11.5, lineHeight: 16 },
   comment: { gap: space.sm, padding: space.md },
-  avatar: {
-    width: 22,
-    height: 22,
-    borderRadius: 11,
-    borderWidth: StyleSheet.hairlineWidth,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  avatarText: { fontSize: 10, lineHeight: 13, fontWeight: "700" },
+  authorChip: { flexDirection: "row", alignItems: "center", gap: 5 },
   file: { flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 44, paddingHorizontal: space.md },
   filePath: { fontFamily: mono, fontSize: 12.5, flex: 1 },
 });

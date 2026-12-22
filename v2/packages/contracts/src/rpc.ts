@@ -308,6 +308,12 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
     threadId: ThreadId,
     providerSessionId: ThreadProjection.shape.providerSessionId.unwrap(),
   }),
+  /** Reported by the runtime when the agent switches models on its own, or back. No model: it is back. */
+  z.object({
+    type: z.literal("thread.served-model"),
+    threadId: ThreadId,
+    servedModel: ThreadProjection.shape.servedModel,
+  }),
   /** Reported by the runtime as a provider counts a turn's tokens. */
   z.object({
     type: z.literal("thread.usage"),

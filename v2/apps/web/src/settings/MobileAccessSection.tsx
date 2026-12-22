@@ -290,6 +290,13 @@ export function MobileAccessSection() {
             onChange={(enabled) => void access.setRemoteTerminalInput(enabled)}
           />
         ) : null}
+        <Switch
+          label="Preview tunnel"
+          hint="Let paired phones open this computer's localhost dev servers natively in their own browser. Streamed browser tabs still work when this is off."
+          checked={value.previewTunnel ?? true}
+          disabled={access.busy}
+          onChange={(enabled) => void access.setPreviewTunnel(enabled)}
+        />
         {value.errorMessage ? (
           <p className="setting-placeholder is-problem" role="alert">
             {value.errorMessage}
