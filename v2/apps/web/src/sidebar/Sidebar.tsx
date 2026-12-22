@@ -90,10 +90,9 @@ import { type MessageMatch, newestMatches } from "./chatSearch.js";
 import { DraftCard } from "./DraftCard.js";
 import { ProjectMark } from "./ProjectMark.js";
 import { ProjectRail } from "./ProjectRail.js";
-import { SessionDot } from "./SessionDot.js";
 import { SidebarToolbar, shownTools } from "./SidebarToolbar.js";
 import { SidebarPlanLimits } from "./SidebarUsageStrip.js";
-import { AskLine, LiveStep, ReplyPreview } from "./sessionLines.js";
+import { AskLine, LiveMark, LiveStep, ReplyPreview } from "./sessionLines.js";
 import {
   SIDEBAR_STYLE,
   type SidebarStyle,
@@ -1246,7 +1245,11 @@ export const Sidebar = memo(function Sidebar({
           title={`${agentName ? `${agentName}\n` : ""}${worktree ? `${title}\n${worktree.branch} · ${worktree.path}` : title}${account ? `\nAccount: ${account}` : ""}${parentName ? `\nStarted by ${parentName}` : ""}${failure ? `\n${failure}` : ""}`}
         >
           <span className="session-face">
-            <SessionDot session={{ status: shownStatus }} unread={isUnread} quietStart={session.mode === "chat"} />
+            <LiveMark
+              session={{ status: shownStatus, thread: session.thread }}
+              unread={isUnread}
+              quietStart={session.mode === "chat"}
+            />
           </span>
           <span className="session-copy">
             <span className="session-line">
@@ -1654,7 +1657,7 @@ export const Sidebar = memo(function Sidebar({
                 <span className="activity-state is-waiting">{attentionLabel(session)}</span>
               ) : (
                 <ActivityState
-                  session={{ status: displayStatus(session) }}
+                  session={{ status: displayStatus(session), thread: session.thread }}
                   unread={isUnread}
                   time={withTime ? relativeTime(session.updatedAt, now) : ""}
                 />
@@ -1947,7 +1950,7 @@ export const Sidebar = memo(function Sidebar({
                 aria-label={`${title}, ${said}${project ? `, in ${project.name}` : ""}`}
                 onClick={() => onSelectSession(session)}
               >
-                <SessionDot session={session} />
+                <LiveMark session={session} unread={unread.has(session.sessionId)} />
                 <span className="shelf-copy">
                   <span className="shelf-line">
                     <span className="shelf-title">{title}</span>

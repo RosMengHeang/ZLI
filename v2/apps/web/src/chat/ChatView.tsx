@@ -59,6 +59,7 @@ import { lazyPane } from "../ui/lazyPane.js";
 import { LoadingState } from "../ui/Pane.js";
 import { Picker } from "../ui/Picker.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
+import { stepState } from "../ui/WorkingMatrix.js";
 import { latestContext } from "../usage/usage.js";
 import { discoverProviders } from "../welcome/welcomeClient.js";
 import { AgentModelPicker } from "./AgentModelPicker.js";
@@ -2481,6 +2482,7 @@ export function ChatView({
                 <WorkingStatus
                   label={liveLabel}
                   live={!toolRunning && thread.status !== "waiting"}
+                  state={thread.status === "waiting" ? "waiting" : stepState(step?.kind)}
                   since={turnStartedAt}
                   connected={connected}
                   // Waiting on the person is not silence: the agent asked and is waiting for the answer.

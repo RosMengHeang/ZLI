@@ -313,7 +313,7 @@ describe("SubAgentsCard", () => {
     expect(container.querySelectorAll(".sub-agent-stop.is-danger")).toHaveLength(7);
     expect(container.querySelectorAll(".sub-agent-time")).toHaveLength(12);
     expect(container.querySelector(".sub-agent-row.is-done .sub-agent-time")?.textContent).toBe("10s");
-    expect(container.querySelector(".sub-agent-dot, .sub-agent-mark")).toBeNull();
+    expect(container.querySelector(".working-matrix")).toBeNull();
     await click(".sub-agents-more");
     expect(count()).toBe(3);
     await click(".sub-agent-open");
