@@ -1370,13 +1370,15 @@ ${prompt}`
     const thread = (await this.engine.projection()).threads.find((candidate) => candidate.threadId === threadId);
     // The person's apps: ZLI's relay judges every call itself and asks the person about anything that changes
     // something, for every agent and even from a shell, so the agent's own prompt only lets the call reach it, once.
-    if (thread?.unattended && requestServer(payload) === CONNECTED_APPS_SERVER) {
+    // Droid can run another server under one of ZLI's names, from a project's or the person's own config file.
+    const server = thread?.provider === "droid" ? undefined : requestServer(payload);
+    if (thread?.unattended && server === CONNECTED_APPS_SERVER) {
       await this.respond(threadId, requestId, { approved: true });
       return;
     }
     if (
       thread?.unattended &&
-      ((thread.permissionMode ?? "full-access") === "full-access" || OWN_TOOL_SERVERS.has(requestServer(payload) ?? ""))
+      ((thread.permissionMode ?? "full-access") === "full-access" || OWN_TOOL_SERVERS.has(server ?? ""))
     ) {
       await this.respond(threadId, requestId, { approved: true, scope: "session" });
       return;
@@ -1807,9 +1809,14 @@ const OWN_TOOL_SERVERS = new Set<string>([
 
 /**
  * The tool server an approval is about: Codex names it, Claude and ACP agents name the tool as
- * mcp__<server>__<tool>.
+ * mcp__<server>__<tool>. One answer covers every call in a request, so a request for tools of different servers, or
+ * for a shell command beside a tool, is about none of them.
  */
 export function requestServer(payload: Record<string, unknown>): string | undefined {
+  if (Array.isArray(payload.toolUses) && payload.toolUses.length > 1) {
+    const servers = new Set(payload.toolUses.map((call) => requestServer({ toolName: call?.toolName })));
+    return servers.size === 1 ? [...servers][0] : undefined;
+  }
   if (typeof payload.serverName === "string") return payload.serverName;
   const tool = [payload.toolName, payload.tool_name, (payload.toolCall as { title?: unknown } | undefined)?.title].find(
     (value): value is string => typeof value === "string",

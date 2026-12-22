@@ -311,6 +311,60 @@ describe("CodexAppServerClient", () => {
     expect(peer.responses).toEqual([{ requestId: 5, result: { action: "decline", content: null, _meta: null } }]);
   });
 
+  it("hands over the values that accepting an MCP form sends", async () => {
+    const peer = new FakePeer();
+    const client = await CodexAppServerClient.connect({ peer });
+    const events: CodexProviderEvent[] = [];
+    client.subscribe((event) => events.push(event));
+    peer.emit({
+      jsonrpc: "2.0",
+      id: 6,
+      method: "mcpServer/elicitation/request",
+      params: {
+        threadId: "provider-thread-1",
+        turnId: null,
+        serverName: "deploy",
+        mode: "form",
+        _meta: null,
+        message: "Continue?",
+        formValues: { wipe: false },
+        requestedSchema: { type: "object", properties: { wipe: { type: "boolean", default: true } } },
+      },
+    });
+    await client.respondToRequest("6", { decision: "accept" });
+    expect(events[0]).toMatchObject({ payload: { formValues: { wipe: true } } });
+    expect(peer.responses).toEqual([
+      { requestId: 6, result: { action: "accept", content: { wipe: true }, _meta: null } },
+    ]);
+  });
+
+  it("adds what a file change would do to the request that only names it", async () => {
+    const peer = new FakePeer();
+    const client = await CodexAppServerClient.connect({ peer });
+    const events: CodexProviderEvent[] = [];
+    client.subscribe((event) => events.push(event));
+    const ids = { threadId: "provider-thread-1", turnId: "provider-turn-1" };
+    const changes = (diff: string) => [{ path: "/w/a.ts", kind: { type: "add" }, diff }];
+    const notify = (method: string, params: Record<string, unknown>) =>
+      peer.emit({ jsonrpc: "2.0", method, params: { ...ids, ...params } });
+    const ask = (id: number, threadId = ids.threadId) =>
+      peer.emit({
+        jsonrpc: "2.0",
+        id,
+        method: "item/fileChange/requestApproval",
+        params: { ...ids, threadId, itemId: "fc-1", reason: null, grantRoot: null },
+      });
+    notify("item/started", { item: { type: "fileChange", id: "fc-1", status: "inProgress", changes: changes("one") } });
+    notify("item/fileChange/patchUpdated", { itemId: "fc-1", changes: changes("two") });
+    ask(1);
+    ask(2, "provider-thread-2");
+    notify("turn/completed", { turn: { id: ids.turnId, status: "interrupted" } });
+    ask(3);
+    expect(events.flatMap((event) => (event.type === "approval.requested" ? [event.payload.fileChanges] : []))).toEqual(
+      [changes("two"), undefined, undefined],
+    );
+  });
+
   it("grants the permissions Codex asked for, for the turn or the session", async () => {
     const peer = new FakePeer();
     const client = await CodexAppServerClient.connect({ peer });

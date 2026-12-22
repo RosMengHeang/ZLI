@@ -979,11 +979,17 @@ function permissionPayload(
   const title =
     (typeof toolCall.title === "string" && toolCall.title.trim() ? toolCall.title.trim() : undefined) ??
     (earlier?.title?.trim() ? earlier.title.trim() : undefined);
-  const input = asRecord(toolCall.rawInput) ?? asRecord(earlier?.rawInput);
+  const raw = toolCall.rawInput ?? earlier?.rawInput;
+  const input = asRecord(raw) ?? (raw === undefined ? undefined : { input: raw });
   const kind = typeof toolCall.kind === "string" ? toolCall.kind : earlier?.kind;
+  // What the call edits and where often comes only here, not in its input.
+  const content = Array.isArray(toolCall.content) && toolCall.content.length > 0 ? toolCall.content : earlier?.content;
+  const locations = Array.isArray(toolCall.locations) ? toolCall.locations : earlier?.paths?.map((path) => ({ path }));
   return {
     toolName: title ?? "Tool",
     input: input ?? {},
+    ...(content?.length ? { content } : {}),
+    ...(locations?.length ? { locations } : {}),
     ...(typeof toolCall.toolCallId === "string" ? { toolCallId: toolCall.toolCallId } : {}),
     ...(typeof kind === "string" ? { kind } : {}),
     options: options.map((option) => ({

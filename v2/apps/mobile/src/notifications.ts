@@ -1,10 +1,11 @@
-import { notificationPreview, PRIVATE_PREVIEW } from "@zli-v2/remote-protocol";
+import { notificationPreview } from "@zli-v2/remote-protocol";
 import * as Notifications from "expo-notifications";
 import { useEffect, useRef, useState } from "react";
 import { AppState, Linking, Platform } from "react-native";
 
 import { useLink } from "./LinkContext.js";
 import { type AgentAlert, agentAlerts, answeredAlertKeys, isUrgentAlert, shouldShowAlert } from "./lib/alerts.js";
+import { mayShow, noticeContent } from "./lib/notices.js";
 import { alertWanted } from "./lib/prefs.js";
 import { CHANNEL_ID, ensureChannel } from "./notificationChannel.js";
 import { notificationContent, usePrefs } from "./PrefsContext.js";
@@ -14,11 +15,7 @@ export type NotificationAccess = "on" | "off" | "blocked";
 
 Notifications.setNotificationHandler({
   handleNotification: async ({ request }) => {
-    const mode = await notificationContent();
-    const { title, body, subtitle } = request.content;
-    const show =
-      mode === "detailed" ||
-      (mode === "private" && title === PRIVATE_PREVIEW.title && body === PRIVATE_PREVIEW.body && !subtitle);
+    const show = mayShow(await notificationContent(), request.content);
     return { shouldShowBanner: show, shouldShowList: show, shouldPlaySound: show, shouldSetBadge: false };
   },
 });
@@ -61,11 +58,11 @@ async function show(alert: AgentAlert): Promise<void> {
   });
 }
 
-/** A one-off message, such as a lock screen answer that did not reach the desktop. */
-export async function showNotice(title: string, body: string): Promise<void> {
+/** A one-off message, such as a lock screen answer that did not reach the desktop. A tap opens `threadId`. */
+export async function showNotice(notice: { title: string; body: string }, threadId?: string): Promise<void> {
   if ((await notificationContent()) === "off") return;
   await ensureChannel();
-  const content = notificationPreview({ title, body }, await notificationContent());
+  const content = noticeContent(notice, await notificationContent(), threadId);
   if (!content) return;
   await Notifications.scheduleNotificationAsync({
     content,

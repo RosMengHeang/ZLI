@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 import { isImageMimeType, type PermissionMode, type ProviderCapabilities, type ThreadId } from "@zli-v2/contracts";
 import type { CodexAppServerClient, CodexProviderEvent } from "@zli-v2/provider-codex";
 import { processTreesStopped, windowsTreesStopped } from "@zli-v2/shared";
@@ -29,7 +31,8 @@ type CodexClient = Pick<
 > &
   Partial<Pick<CodexAppServerClient, "forkSession" | "processId">>;
 
-type Connection = { client: CodexClient; unsubscribe: () => void };
+/** `id` tells its requests from those of every other app server, which all count from 0. */
+type Connection = { id: string; client: CodexClient; unsubscribe: () => void };
 type Policy = { approvalPolicy: unknown; sandboxPolicy: unknown };
 
 type Context = {
@@ -195,7 +198,7 @@ export class CodexProviderAdapter implements ProviderAdapter {
 
   async respondToRequest(input: { threadId: ThreadId; requestId: string; decision: unknown }): Promise<void> {
     const context = this.context(input.threadId);
-    await (await this.clientFor(context)).respondToRequest(input.requestId, codexApprovalDecision(input.decision));
+    await this.answer(context, input.requestId, codexApprovalDecision(input.decision));
   }
 
   async respondToUserInput(input: {
@@ -204,7 +207,15 @@ export class CodexProviderAdapter implements ProviderAdapter {
     answers: Record<string, string>;
   }): Promise<void> {
     const context = this.context(input.threadId);
-    await (await this.clientFor(context)).respondToRequest(input.requestId, codexUserInputAnswers(input.answers));
+    await this.answer(context, input.requestId, codexUserInputAnswers(input.answers));
+  }
+
+  /** An answer goes only to the app server that asked; a newer one can be waiting on the same number. */
+  private async answer(context: Context, requestId: string, result: unknown): Promise<void> {
+    const connection = await this.connections.get(context.clientKey);
+    if (!connection || !requestId.startsWith(`${connection.id}:`))
+      throw new Error("Codex is no longer waiting for this answer.");
+    await connection.client.respondToRequest(requestId.slice(connection.id.length + 1), result);
   }
 
   async stopSession(input: { threadId: ThreadId }): Promise<void> {
@@ -265,9 +276,11 @@ export class CodexProviderAdapter implements ProviderAdapter {
   private async ensureClient(key: string, account: ProviderAccount | undefined): Promise<CodexClient> {
     let connection = this.connections.get(key);
     if (!connection) {
+      const id = randomUUID();
       connection = this.options.createClient(account ? { account } : {}).then((client) => ({
+        id,
         client,
-        unsubscribe: client.subscribe((event) => this.onCodexEvent(key, event)),
+        unsubscribe: client.subscribe((event) => this.onCodexEvent(key, id, event)),
       }));
       this.connections.set(key, connection);
       // A failed start must not stick, or every later thread on this account would fail the same way.
@@ -299,7 +312,7 @@ export class CodexProviderAdapter implements ProviderAdapter {
     return context;
   }
 
-  private onCodexEvent(key: string, event: CodexProviderEvent): void {
+  private onCodexEvent(key: string, connectionId: string, event: CodexProviderEvent): void {
     if (event.type === "session.closed") {
       const closed = [...this.sessions.values()].filter((context) => context.clientKey === key);
       // The app server is gone; the next session must spawn a fresh process instead of reusing a dead client.
@@ -382,7 +395,7 @@ export class CodexProviderAdapter implements ProviderAdapter {
         this.emit({
           type: "approval.requested",
           threadId: context.session.threadId,
-          requestId: event.requestId,
+          requestId: `${connectionId}:${event.requestId}`,
           payload: event.payload,
         });
         return;
@@ -390,7 +403,7 @@ export class CodexProviderAdapter implements ProviderAdapter {
         this.emit({
           type: "user-input.requested",
           threadId: context.session.threadId,
-          requestId: event.requestId,
+          requestId: `${connectionId}:${event.requestId}`,
           payload: event.payload,
         });
         return;
