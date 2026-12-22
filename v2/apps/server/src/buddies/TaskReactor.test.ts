@@ -369,7 +369,9 @@ describe("TaskReactor", () => {
     // Failing again in the same attempt ends the job.
     state = await fail();
     expect(state.tasks?.[0]?.status).toBe("failed");
-    // Try again makes it once more.
+    // Try again makes it once more. A step is named by the millisecond the job last changed, so that the same step is
+    // never taken twice. All of the above can fit in one millisecond, which no person's click does, so let it pass.
+    await new Promise((resolve) => setTimeout(resolve, 5));
     await send(engine, { type: "task.retry", taskId: "w1" });
     // Remaking the worktree takes a few reactor passes; a busy machine can need more than settle's fixed rounds.
     await expect

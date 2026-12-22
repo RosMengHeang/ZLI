@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { CLAUDE_BACKOFF_MS, type ClaudeLimitDeps, claudeLimitRead, readClaudeLimits } from "./claudeLimits.js";
 import { codexLimitRead, readCodexLimits } from "./codexLimits.js";
@@ -15,6 +15,17 @@ import {
   type LimitTarget,
   PlanLimits,
 } from "./PlanLimits.js";
+
+/** Waits until the cache file holds exactly these logins. It is written half a second after a read, or later on a busy machine. */
+async function savedLogins(cachePath: string, providers: string[]): Promise<void> {
+  await vi.waitFor(
+    async () => {
+      const saved = JSON.parse(await readFile(cachePath, "utf8")) as Array<{ provider: string }>;
+      expect(saved.map((entry) => entry.provider).sort()).toEqual(providers);
+    },
+    { timeout: 4_000 },
+  );
+}
 
 describe("codexLimitRead", () => {
   it("reads the current camelCase answer, sorted by window length", () => {
@@ -632,13 +643,10 @@ describe("PlanLimits", () => {
         read: async () => (calls++ === 0 ? ok(33) : { state: "expired", message: "Stale.", windows: [] }),
       });
       await limits.read();
-      await new Promise((resolve) => setTimeout(resolve, 600));
-      expect(JSON.parse(await readFile(cachePath, "utf8")) as unknown[]).toHaveLength(1);
+      await savedLogins(cachePath, ["codex"]);
       clock += 5 * 60_000;
       await limits.read();
-      await new Promise((resolve) => setTimeout(resolve, 600));
-      const saved = JSON.parse(await readFile(cachePath, "utf8")) as unknown[];
-      expect(saved).toEqual([]);
+      await savedLogins(cachePath, []);
       // A restarted instance must not restore the expired login from disk.
       const restarted = new PlanLimits({
         targets: async () => [usual],
@@ -739,13 +747,14 @@ describe("PlanLimits", () => {
         },
       });
       await limits.read();
-      await new Promise((resolve) => setTimeout(resolve, 600));
+      await savedLogins(cachePath, ["claude-code", "codex"]);
 
       // Start a refresh for codex, then remove codex from targets while that fetch is still in flight.
       await limits.read(true, { partial: true });
       active = [claude];
       const pruned = await limits.read();
       expect(pruned.readings.map((r) => r.provider)).toEqual(["claude-code"]);
+      await savedLogins(cachePath, ["claude-code"]);
       // Let the removed codex fetch resolve; it must not repopulate the cache.
       finishRemovedCodex?.(ok(55));
       await new Promise((resolve) => setTimeout(resolve, 600));
