@@ -37,7 +37,7 @@ export const liveDisplay: LiveDisplay = {
       badge: status.badge,
       ...(status.others ? { others: status.others } : {}),
       needsYou: status.needsYou,
-      url: agentLink(status.threadId),
+      url: agentLink(status),
       // Android only lets a tap on the notification itself open the app, which it does.
       actions: status.actions.filter((action) => action.kind !== "open"),
     });

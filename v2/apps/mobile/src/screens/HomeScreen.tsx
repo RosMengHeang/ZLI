@@ -1,4 +1,4 @@
-import type { TerminalProjection, WorktreeProjection } from "@zli-v2/contracts";
+import { isBuddyHome, type TerminalProjection, type WorktreeProjection } from "@zli-v2/contracts";
 import { type ReactNode, useMemo, useState } from "react";
 import { ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -604,13 +604,15 @@ function ProjectBlock({
           {waiting > 0 ? <View style={[local.waitDot, { backgroundColor: palette.tones.amber.ink }]} /> : null}
           <Icon name={collapsed ? "chevronRight" : "chevronDown"} size={14} color={palette.dim} />
         </Tappable>
-        <IconButton
-          icon="plus"
-          label={`New chat in ${section.project.name}`}
-          variant="plain"
-          disabled={!online}
-          onPress={start}
-        />
+        {isBuddyHome(section.project) ? null : (
+          <IconButton
+            icon="plus"
+            label={`New chat in ${section.project.name}`}
+            variant="plain"
+            disabled={!online}
+            onPress={start}
+          />
+        )}
         <IconButton
           icon="more"
           label={`Folder options for ${section.project.name}`}

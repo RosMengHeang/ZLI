@@ -12,6 +12,7 @@ import {
   isUrgentAlert,
   shouldShowAlert,
 } from "./lib/alerts.js";
+import type { Target } from "./lib/liveStatus.js";
 import { mayShow, noticeContent } from "./lib/notices.js";
 import { alertWanted } from "./lib/prefs.js";
 import { CHANNEL_ID, ensureChannel } from "./notificationChannel.js";
@@ -113,16 +114,13 @@ export function useAgentAlerts(shown: () => Pick<AlertContext, "openThreadId" | 
   }, [link]);
 }
 
-/** What a tapped notification is about: an agent, and for a buddy the page of its conversation. */
-type Tapped = { threadId: string; page: string | undefined };
-
-function tappedOf(response: Notifications.NotificationResponse | null): Tapped | undefined {
+function tappedOf(response: Notifications.NotificationResponse | null): Target | undefined {
   const { threadId, page } = response?.notification.request.content.data ?? {};
   return typeof threadId === "string" ? { threadId, page: typeof page === "string" ? page : undefined } : undefined;
 }
 
 /** Calls `onOpen` with what a tapped notification is about, including the one that launched the app. */
-export function useNotificationTaps(onOpen: (tapped: Tapped) => void): void {
+export function useNotificationTaps(onOpen: (tapped: Target) => void): void {
   const handler = useRef(onOpen);
   handler.current = onOpen;
 

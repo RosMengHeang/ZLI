@@ -171,7 +171,7 @@ export async function showActivity(status: LiveStatus, options: { background: bo
     badge: status.badge,
     others: status.others ?? "",
     needsYou: status.needsYou,
-    url: agentLink(status.threadId),
+    url: agentLink(status),
     actions: status.actions,
   };
   const staleDate = options.background ? new Date(Date.now() + STALE_AFTER_MS) : undefined;

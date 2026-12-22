@@ -6,7 +6,7 @@ import { useLink } from "./LinkContext.js";
 import { sendCommand } from "./lib/launch.js";
 import type { RemoteLink } from "./lib/link.js";
 import { LivePresses } from "./lib/livePresses.js";
-import { agentFromLink, liveCommand, liveStatus, liveThread } from "./lib/liveStatus.js";
+import { agentFromLink, liveCommand, liveStatus, liveThread, type Target } from "./lib/liveStatus.js";
 import { REFUSED_PRESS } from "./lib/notices.js";
 import { liveDisplay } from "./liveDisplay.js";
 import { showNotice } from "./notifications.js";
@@ -61,7 +61,7 @@ async function press(link: RemoteLink, target: string): Promise<boolean> {
  * Keeps the lock screen, Dynamic Island, or Android notification in step with the desktop, runs the
  * buttons pressed there, and opens the agent when the status itself is tapped.
  */
-export function useLiveStatus(onOpen: (threadId: string) => void): void {
+export function useLiveStatus(onOpen: (target: Target) => void): void {
   const link = useLink();
   const open = useRef(onOpen);
   open.current = onOpen;
@@ -123,8 +123,8 @@ export function useLiveStatus(onOpen: (threadId: string) => void): void {
 
   useEffect(() => {
     const openLink = (url: string | null | undefined) => {
-      const threadId = agentFromLink(url);
-      if (threadId) open.current(threadId);
+      const target = agentFromLink(url);
+      if (target) open.current(target);
     };
     void Linking.getInitialURL().then(openLink, () => {});
     const subscription = Linking.addEventListener("url", (event) => openLink(event.url));

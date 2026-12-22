@@ -11,7 +11,14 @@ import type {
   ThreadRequestProjection,
   WorktreeProjection,
 } from "@zli-v2/contracts";
-import { workProjects, worktreeFolderName, worktreeHasLiveThread } from "@zli-v2/contracts";
+import {
+  buddyChatRule,
+  buddyWorkRule,
+  isBuddyHome,
+  isOpenTask,
+  worktreeFolderName,
+  worktreeHasLiveThread,
+} from "@zli-v2/contracts";
 import { worktreeRoot } from "@zli-v2/remote-protocol";
 import { describeRequest } from "./alerts.js";
 import { splitAttachedContext } from "./attachedContext.js";
@@ -131,8 +138,58 @@ function parentOf(thread: ThreadProjection): string | undefined {
   return thread.joins ? undefined : (thread.forkOf ?? thread.startedBy);
 }
 
+/** Finds the chat a thread works in, itself when none. What a buddy starts from its own chat is on its own. */
+export function chatRoots(
+  projection: Pick<RuntimeProjection, "threads" | "buddies">,
+): (thread: ThreadProjection) => ThreadProjection {
+  const isBuddyChat = buddyChatRule(projection.buddies);
+  const byId = new Map<string, ThreadProjection>(
+    projection.threads.filter((thread) => !isBuddyChat(thread)).map((thread) => [thread.threadId, thread]),
+  );
+  return (thread) => byId.get(hostOf(byId, thread) ?? "") ?? thread;
+}
+
+function askingThreads(
+  projection: Pick<RuntimeProjection, "requests" | "tasks" | "buddies">,
+): ReadonlySet<string | undefined> {
+  const removed = new Set((projection.buddies ?? []).filter((buddy) => buddy.archived).map((buddy) => buddy.buddyId));
+  return new Set([
+    ...(projection.requests ?? []).map((request) => request.threadId),
+    // A job's own question is kept with the job, which a removed buddy has no page to show.
+    ...(projection.tasks ?? [])
+      .filter((task) => task.status === "needs_you" && removed.has(task.buddyId))
+      .map((task) => task.threadId),
+  ]);
+}
+
+/**
+ * Tells what lives under Buddies instead of Chats: buddies' own chats, their jobs, and the agents working inside a job.
+ * One that asks the person something stays in Chats unless a buddy's row counts it, see buddyRows, so a removed
+ * buddy's job, or an agent whose job has ended, can always be answered.
+ */
+export function buddySide(
+  projection: Pick<RuntimeProjection, "threads" | "buddies" | "tasks" | "requests">,
+): (thread: ThreadProjection) => boolean {
+  const isBuddyWork = buddyWorkRule(projection.buddies);
+  const rootOf = chatRoots(projection);
+  const asking = askingThreads(projection);
+  const present = (projection.buddies ?? []).filter((buddy) => !buddy.archived);
+  const presentIds = new Set(present.map((buddy) => buddy.buddyId));
+  const shown = new Set([
+    ...present.map((buddy) => buddy.chatThreadId),
+    ...(projection.tasks ?? [])
+      .filter((task) => presentIds.has(task.buddyId) && isOpenTask(task))
+      .map((task) => task.threadId),
+  ]);
+  return (thread) => {
+    const root = rootOf(thread);
+    if (!isBuddyWork(thread) && !isBuddyWork(root)) return false;
+    return !asking.has(thread.threadId) || shown.has(root.threadId);
+  };
+}
+
 /** The listed chat a thread belongs inside: the one whose agent started it, or the one a side chat was opened from. */
-function hostOf(live: ReadonlyMap<string, ThreadProjection>, thread: ThreadProjection): string | undefined {
+export function hostOf(live: ReadonlyMap<string, ThreadProjection>, thread: ThreadProjection): string | undefined {
   let host: string | undefined;
   const seen = new Set<string>([thread.threadId]);
   let above = parentOf(thread);
@@ -178,33 +235,44 @@ export type ProjectSectionsOptions = {
 /**
  * Projects with their live worktrees, active (not done) agents, and shells. Stopped and done agents are
  * hidden so folders stay focused on ongoing work. Sub-agents and side chats are reached from the chat
- * they belong to, as long as that chat is listed.
+ * they belong to, as long as that chat is listed. A chat that asks the person something is always listed, even a
+ * stopped one or one in the buddies' homes.
  */
 export function projectSections(projection: RuntimeProjection, options: ProjectSectionsOptions = {}): ProjectSection[] {
   const doneSet = new Set(options.doneThreadIds ?? []);
   const prStates = options.pullRequestStates;
+  const isBuddys = buddySide(projection);
+  const chats = projection.threads.filter((thread) => !isBuddys(thread));
+  const asking = askingThreads(projection);
   const live = new Map<string, ThreadProjection>(
-    projection.threads.filter((thread) => thread.status !== "stopped").map((thread) => [thread.threadId, thread]),
+    chats
+      .filter((thread) => thread.status !== "stopped" || asking.has(thread.threadId))
+      .map((thread) => [thread.threadId, thread]),
   );
   const hosted = new Set<string>();
+  /** Chats an agent asks from inside of, which is only reached through them. */
+  const asked = new Set<string>();
   const helpers = new Map<string, number>();
   for (const thread of live.values()) {
     const host = hostOf(live, thread);
     if (!host) continue;
     hosted.add(thread.threadId);
+    if (asking.has(thread.threadId)) asked.add(host);
     if (!thread.forkOf) helpers.set(host, (helpers.get(host) ?? 0) + 1);
   }
-  return workProjects(projection.projects)
+  return projection.projects
     .map((project) => {
+      const home = isBuddyHome(project);
       let stoppedAgents = 0;
       const worktrees = projection.worktrees
         .filter((worktree) => worktree.projectId === project.projectId && worktree.status !== "cancelled")
         .map((worktree) => {
-          const threads = projection.threads.filter((thread) => thread.worktreeId === worktree.worktreeId);
-          stoppedAgents += threads.filter((thread) => thread.status === "stopped").length;
+          const threads = chats.filter((thread) => thread.worktreeId === worktree.worktreeId);
+          stoppedAgents += threads.filter((thread) => !live.has(thread.threadId)).length;
           const prState = prStates?.[worktree.worktreeId];
           const agents = threads
             .filter((thread) => live.has(thread.threadId) && !hosted.has(thread.threadId))
+            .filter((thread) => !home || asking.has(thread.threadId) || asked.has(thread.threadId))
             .map((thread) => ({
               ...agentRow(projection, thread),
               helpers: helpers.get(thread.threadId) ?? 0,
@@ -221,8 +289,9 @@ export function projectSections(projection: RuntimeProjection, options: ProjectS
           return { worktree, agents, shells };
         })
         .sort((left, right) => right.agents.length - left.agents.length);
-      return { project, worktrees, stoppedAgents };
+      return { project: home ? { ...project, name: "Buddies" } : project, worktrees, stoppedAgents };
     })
+    .filter((section) => !isBuddyHome(section.project) || section.worktrees.some((entry) => entry.agents.length > 0))
     .sort((left, right) => left.project.name.localeCompare(right.project.name));
 }
 
@@ -332,7 +401,9 @@ const BUCKET_META: readonly { bucket: ActivityBucket; title: string; tone: Tone 
  */
 export function activityGroups(projection: RuntimeProjection): ActivityGroup[] {
   const sections = projectSections(projection);
-  const allById = new Map<string, ThreadProjection>(projection.threads.map((t) => [t.threadId, t]));
+  const isBuddys = buddySide(projection);
+  const chats = projection.threads.filter((thread) => !isBuddys(thread));
+  const allById = new Map<string, ThreadProjection>(chats.map((t) => [t.threadId, t]));
   const byBucket: Record<ActivityBucket, ActivityCardRow[]> = { waiting: [], working: [], done: [] };
   const seen = new Set<string>();
   for (const section of sections) {
@@ -351,8 +422,9 @@ export function activityGroups(projection: RuntimeProjection): ActivityGroup[] {
           request,
         });
       }
+      if (isBuddyHome(section.project)) continue;
       // Include stopped top-level chats in Done at the bottom, matching desktop's Done section.
-      for (const thread of projection.threads) {
+      for (const thread of chats) {
         if (thread.worktreeId !== entry.worktree.worktreeId || thread.status !== "stopped") continue;
         if (seen.has(thread.threadId) || hostOf(allById, thread) !== undefined) continue;
         seen.add(thread.threadId);
@@ -395,12 +467,14 @@ export function runningShells(projection: RuntimeProjection): ShellRow[] {
 
 export type PendingRequest = { request: ThreadRequestProjection; thread: ThreadProjection; name: string };
 
+/** What one agent asks, or without an id everything asked in Chats. What buddies ask is counted under Buddies. */
 export function pendingRequests(projection: RuntimeProjection | undefined, threadId?: string): PendingRequest[] {
-  if (!projection) return [];
+  if (!projection?.requests?.length) return [];
+  const isBuddys = threadId === undefined ? buddySide(projection) : () => false;
   return (projection.requests ?? []).flatMap((request) => {
     if (threadId !== undefined && request.threadId !== threadId) return [];
     const thread = projection.threads.find((candidate) => candidate.threadId === request.threadId);
-    return thread ? [{ request, thread, name: agentTitle(thread, projection.providers) }] : [];
+    return thread && !isBuddys(thread) ? [{ request, thread, name: agentTitle(thread, projection.providers) }] : [];
   });
 }
 
