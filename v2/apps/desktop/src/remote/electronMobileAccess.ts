@@ -5,6 +5,8 @@ import { MobileAccessStatus, type RuntimeProjection } from "@zli-v2/contracts";
 import { fromBase64Url, type RelayRoute, toBase64Url } from "@zli-v2/remote-protocol";
 import { type BrowserWindow, dialog, ipcMain, nativeImage, safeStorage } from "electron";
 import { WebSocket } from "ws";
+
+import { type BrowserHostBackend, BrowserStreamHost } from "./BrowserStreamHost.js";
 import { lanAddresses } from "./lanAddresses.js";
 import { MobileAccessStore, type SecretCodec } from "./MobileAccessStore.js";
 import { DEFAULT_MOBILE_PORT, MobileGateway, type UpstreamTarget } from "./MobileGateway.js";
@@ -68,6 +70,8 @@ export async function registerMobileAccess(options: {
   subscribe: (listener: (projection: RuntimeProjection) => void) => () => void;
   /** Reaches Expo's push service, for phones that are not connected. */
   fetch: PushFetch;
+  /** Desktop browser manager for streaming tabs to phones. */
+  browser?: () => BrowserHostBackend | undefined;
   log?: (level: "info" | "warn" | "error", message: string, detail?: Record<string, unknown>) => void;
 }): Promise<{ stop(): Promise<void> }> {
   const { window } = options;
@@ -131,6 +135,7 @@ export async function registerMobileAccess(options: {
         connected: connected.has(device.deviceId),
         push: device.push !== undefined,
       })),
+      previewTunnel: store.previewTunnel,
       relay: {
         available: relay.available,
         enabled: store.relay.enabled,
@@ -153,6 +158,7 @@ export async function registerMobileAccess(options: {
   const approvals = new PairingApprovals({ random, onChange: () => publish() });
 
   const trustedPhones = new Set<string>();
+  const browserHost = options.browser ? new BrowserStreamHost(options.browser) : undefined;
   const gateway = new MobileGateway({
     devices: () => {
       const devices = options.devices();
@@ -191,6 +197,7 @@ export async function registerMobileAccess(options: {
     // Read when a phone connects, so a phone paired before the relay was on, or before its room changed, learns it.
     relayRoute: (): RelayRoute | undefined => relay.route(),
     shrinkAttachment: shrinkForPhone,
+    ...(browserHost ? { browser: browserHost } : {}),
     log: (message, detail) => options.log?.("info", message, detail),
   });
 
@@ -276,6 +283,12 @@ export async function registerMobileAccess(options: {
     const enabled = (input as { enabled?: unknown } | null)?.enabled === true;
     if (enabled && !store.relay.enabled) throw new Error("Turn on Connect from anywhere first.");
     await store.setRemoteTerminalInput(enabled);
+    return status();
+  });
+  ipcMain.handle("zli:remote:set-preview-tunnel", async (_event, input: unknown) => {
+    const enabled = (input as { enabled?: unknown } | null)?.enabled === true;
+    await store.setPreviewTunnel(enabled);
+    if (!enabled) gateway.disablePreviewTunnels();
     return status();
   });
   ipcMain.handle("zli:remote:retry-relay", () => {

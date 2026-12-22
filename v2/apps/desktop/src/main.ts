@@ -593,6 +593,7 @@ async function main(): Promise<void> {
       projection: () => runtime?.projection(),
       subscribe: (listener) => runtimeFeed.subscribe((projection) => listener(projection)),
       fetch: (url, init) => net.fetch(url, init),
+      browser: () => browserManager,
       log: (level, message, detail) => desktopDiagnostics.record(level, message, { component: "mobile", ...detail }),
     }).catch((error: unknown) => {
       console.error("Phone access could not start", error);

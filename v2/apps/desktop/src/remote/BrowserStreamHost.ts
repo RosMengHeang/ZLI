@@ -1,0 +1,370 @@
+import type { BrowserTabId, BrowserTabProjection } from "@zli-v2/contracts";
+import type { BrowserInputEvent, ServerControl } from "@zli-v2/remote-protocol";
+
+import type { CdpClientLike } from "../browser/BrowserAutomation.js";
+
+export type BrowserHostBackend = {
+  list(worktreeId?: string): BrowserTabProjection[];
+  subscribe(listener: (tab: BrowserTabProjection) => void): () => void;
+  create(input: { worktreeId: string; profileId: string; url: string }): Promise<BrowserTabProjection>;
+  close(browserTabId: string): void | Promise<void>;
+  navigate(input: { browserTabId: string; url: string }): Promise<BrowserTabProjection>;
+  back(browserTabId: string): unknown;
+  forward(browserTabId: string): unknown;
+  reload(browserTabId: string, hard?: boolean): unknown;
+  stop(browserTabId: string): unknown;
+  cdpFor(browserTabId: string): CdpClientLike | undefined;
+};
+
+export type BrowserViewerSink = (message: ServerControl) => void;
+
+type ViewerSubscription = {
+  readonly id: number;
+  readonly send: BrowserViewerSink;
+  readonly maxWidth: number;
+  readonly maxHeight: number;
+  readonly quality: number;
+};
+
+type ActiveScreencast = {
+  readonly cdp: CdpClientLike;
+  readonly viewers: Map<number, ViewerSubscription>;
+  readonly unsubscribeCdp: () => void;
+  seq: number;
+  width: number;
+  height: number;
+  lastFrameAt: number;
+};
+
+const DEFAULT_PROFILE_ID = "00000000-0000-4000-8000-000000000000";
+const DEFAULT_WIDTH = 900;
+const DEFAULT_HEIGHT = 1400;
+const DEFAULT_QUALITY = 70;
+const MIN_FRAME_INTERVAL_MS = 45;
+
+/**
+ * Shares one CDP screencast per browser tab across any number of watching phones, so closing one
+ * viewer never stops another viewer's frames, and captures an initial still frame for idle tabs.
+ */
+export class BrowserStreamHost {
+  readonly #backend: () => BrowserHostBackend | undefined;
+  readonly #casts = new Map<string, ActiveScreencast>();
+  readonly #tabWatchers = new Map<number, { send: BrowserViewerSink; worktreeId?: string }>();
+  #nextId = 1;
+  #unsubscribeBackend: (() => void) | undefined;
+
+  constructor(backend: () => BrowserHostBackend | undefined) {
+    this.#backend = backend;
+  }
+
+  get available(): boolean {
+    return this.#backend() !== undefined;
+  }
+
+  /** Creates a viewer handle scoped to one phone connection. Disposing it cleans up all streams. */
+  createSession(send: BrowserViewerSink): BrowserStreamSession {
+    const viewerId = this.#nextId++;
+    const subscribedTabs = new Set<string>();
+
+    const ensureBackendSub = () => {
+      if (this.#unsubscribeBackend) return;
+      const backend = this.#backend();
+      if (!backend) return;
+      this.#unsubscribeBackend = backend.subscribe(() => {
+        this.#broadcastTabs();
+      });
+    };
+
+    const sendTabs = (worktreeId?: string) => {
+      const backend = this.#backend();
+      if (!backend) {
+        send({ type: "gateway.browser.tabs", tabs: [] });
+        return;
+      }
+      send({ type: "gateway.browser.tabs", tabs: backend.list(worktreeId) });
+    };
+
+    const fail = (message: string, browserTabId?: BrowserTabId) => {
+      send({ type: "gateway.browser.error", ...(browserTabId ? { browserTabId } : {}), message });
+    };
+
+    return {
+      list: (worktreeId?: string) => {
+        this.#tabWatchers.set(viewerId, { send, ...(worktreeId ? { worktreeId } : {}) });
+        ensureBackendSub();
+        sendTabs(worktreeId);
+      },
+
+      open: async (input) => {
+        const backend = this.#backend();
+        if (!backend) return fail("The desktop browser is not ready yet.");
+        try {
+          await backend.create({
+            worktreeId: input.worktreeId,
+            profileId: input.profileId ?? DEFAULT_PROFILE_ID,
+            url: input.url ?? "about:blank",
+          });
+          this.#broadcastTabs();
+        } catch (error) {
+          fail(error instanceof Error ? error.message : String(error));
+        }
+      },
+
+      closeTab: async (browserTabId) => {
+        const backend = this.#backend();
+        if (!backend) return;
+        this.#detachViewer(browserTabId, viewerId);
+        subscribedTabs.delete(browserTabId);
+        try {
+          await backend.close(browserTabId);
+          this.#broadcastTabs();
+        } catch (error) {
+          fail(error instanceof Error ? error.message : String(error), browserTabId);
+        }
+      },
+
+      navigate: async (browserTabId, url) => {
+        const backend = this.#backend();
+        if (!backend) return fail("The desktop browser is not ready yet.", browserTabId);
+        try {
+          await backend.navigate({ browserTabId, url });
+          this.#broadcastTabs();
+        } catch (error) {
+          fail(error instanceof Error ? error.message : String(error), browserTabId);
+        }
+      },
+
+      nav: async (browserTabId, action) => {
+        const backend = this.#backend();
+        if (!backend) return fail("The desktop browser is not ready yet.", browserTabId);
+        try {
+          switch (action) {
+            case "back":
+              await backend.back(browserTabId);
+              break;
+            case "forward":
+              await backend.forward(browserTabId);
+              break;
+            case "reload":
+              await backend.reload(browserTabId);
+              break;
+            case "stop":
+              await backend.stop(browserTabId);
+              break;
+          }
+          this.#broadcastTabs();
+        } catch (error) {
+          fail(error instanceof Error ? error.message : String(error), browserTabId);
+        }
+      },
+
+      subscribe: async (browserTabId, opts) => {
+        const backend = this.#backend();
+        if (!backend) return fail("The desktop browser is not ready yet.", browserTabId);
+        const cdp = backend.cdpFor(browserTabId);
+        if (!cdp) return fail("This tab cannot be streamed yet.", browserTabId);
+        subscribedTabs.add(browserTabId);
+        await this.#attachViewer(browserTabId, cdp, {
+          id: viewerId,
+          send,
+          maxWidth: opts?.maxWidth ?? DEFAULT_WIDTH,
+          maxHeight: opts?.maxHeight ?? DEFAULT_HEIGHT,
+          quality: opts?.quality ?? DEFAULT_QUALITY,
+        });
+      },
+
+      unsubscribe: (browserTabId) => {
+        subscribedTabs.delete(browserTabId);
+        this.#detachViewer(browserTabId, viewerId);
+      },
+
+      input: async (browserTabId, event) => {
+        const backend = this.#backend();
+        const cdp = backend?.cdpFor(browserTabId);
+        if (!cdp) return;
+        await dispatchBrowserInput(cdp, event).catch(() => undefined);
+      },
+
+      dispose: () => {
+        this.#tabWatchers.delete(viewerId);
+        for (const tabId of subscribedTabs) this.#detachViewer(tabId, viewerId);
+        subscribedTabs.clear();
+        if (this.#tabWatchers.size === 0 && this.#unsubscribeBackend) {
+          this.#unsubscribeBackend();
+          this.#unsubscribeBackend = undefined;
+        }
+      },
+    };
+  }
+
+  #broadcastTabs(): void {
+    const backend = this.#backend();
+    if (!backend) return;
+    for (const watcher of this.#tabWatchers.values()) {
+      watcher.send({ type: "gateway.browser.tabs", tabs: backend.list(watcher.worktreeId) });
+    }
+  }
+
+  async #attachViewer(browserTabId: BrowserTabId, cdp: CdpClientLike, viewer: ViewerSubscription): Promise<void> {
+    let cast = this.#casts.get(browserTabId);
+    if (!cast || cast.cdp !== cdp) {
+      if (cast) this.#stopCast(browserTabId, cast);
+      const viewers = new Map<number, ViewerSubscription>([[viewer.id, viewer]]);
+      const created: ActiveScreencast = {
+        cdp,
+        viewers,
+        unsubscribeCdp: () => undefined,
+        seq: 0,
+        width: viewer.maxWidth,
+        height: viewer.maxHeight,
+        lastFrameAt: 0,
+      };
+      const unsubscribeCdp = cdp.onMessage((method, params) => {
+        if (method !== "Page.screencastFrame") return;
+        const payload = params as {
+          data?: string;
+          sessionId?: number;
+          metadata?: { deviceWidth?: number; deviceHeight?: number };
+        };
+        if (typeof payload.sessionId === "number") {
+          void cdp.send("Page.screencastFrameAck", { sessionId: payload.sessionId }).catch(() => undefined);
+        }
+        if (typeof payload.data !== "string" || payload.data.length === 0) return;
+        const now = Date.now();
+        if (now - created.lastFrameAt < MIN_FRAME_INTERVAL_MS) return;
+        created.lastFrameAt = now;
+        const width = Math.max(1, Math.round(payload.metadata?.deviceWidth ?? created.width));
+        const height = Math.max(1, Math.round(payload.metadata?.deviceHeight ?? created.height));
+        created.width = width;
+        created.height = height;
+        const seq = ++created.seq;
+        for (const sub of created.viewers.values()) {
+          sub.send({
+            type: "gateway.browser.frame",
+            browserTabId,
+            data: payload.data,
+            mimeType: "image/jpeg",
+            width,
+            height,
+            seq,
+          });
+        }
+      });
+      cast = { ...created, unsubscribeCdp };
+      this.#casts.set(browserTabId, cast);
+      await cdp.send("Page.enable").catch(() => undefined);
+      await cdp
+        .send("Page.startScreencast", {
+          format: "jpeg",
+          quality: viewer.quality,
+          maxWidth: viewer.maxWidth,
+          maxHeight: viewer.maxHeight,
+          everyNthFrame: 1,
+        })
+        .catch(() => undefined);
+    } else {
+      cast.viewers.set(viewer.id, viewer);
+    }
+
+    // Idle pages do not emit a screencast frame until something repaints, so send one still frame immediately.
+    void captureInitialFrame(cdp, viewer.quality)
+      .then((still) => {
+        const current = this.#casts.get(browserTabId);
+        if (!still || !current?.viewers.has(viewer.id)) return;
+        const seq = ++current.seq;
+        viewer.send({
+          type: "gateway.browser.frame",
+          browserTabId,
+          data: still.data,
+          mimeType: "image/jpeg",
+          width: still.width,
+          height: still.height,
+          seq,
+        });
+      })
+      .catch(() => undefined);
+  }
+
+  #detachViewer(browserTabId: string, viewerId: number): void {
+    const cast = this.#casts.get(browserTabId);
+    if (!cast) return;
+    cast.viewers.delete(viewerId);
+    if (cast.viewers.size === 0) this.#stopCast(browserTabId, cast);
+  }
+
+  #stopCast(browserTabId: string, cast: ActiveScreencast): void {
+    this.#casts.delete(browserTabId);
+    cast.unsubscribeCdp();
+    void cast.cdp.send("Page.stopScreencast").catch(() => undefined);
+  }
+}
+
+export type BrowserStreamSession = {
+  list(worktreeId?: string): void;
+  open(input: { worktreeId: string; url?: string; profileId?: string }): Promise<void>;
+  closeTab(browserTabId: BrowserTabId): Promise<void>;
+  navigate(browserTabId: BrowserTabId, url: string): Promise<void>;
+  nav(browserTabId: BrowserTabId, action: "back" | "forward" | "reload" | "stop"): Promise<void>;
+  subscribe(
+    browserTabId: BrowserTabId,
+    opts?: { maxWidth?: number; maxHeight?: number; quality?: number },
+  ): Promise<void>;
+  unsubscribe(browserTabId: BrowserTabId): void;
+  input(browserTabId: BrowserTabId, event: BrowserInputEvent): Promise<void>;
+  dispose(): void;
+};
+
+async function captureInitialFrame(
+  cdp: CdpClientLike,
+  quality: number,
+): Promise<{ data: string; width: number; height: number } | undefined> {
+  const [metrics, shot] = await Promise.all([
+    cdp.send("Page.getLayoutMetrics").catch(() => undefined),
+    cdp.send("Page.captureScreenshot", { format: "jpeg", quality }).catch(() => undefined),
+  ]);
+  const data = (shot as { data?: string } | undefined)?.data;
+  if (typeof data !== "string" || data.length === 0) return undefined;
+  const layout = metrics as { cssLayoutViewport?: { clientWidth?: number; clientHeight?: number } } | undefined;
+  const width = Math.max(1, Math.round(layout?.cssLayoutViewport?.clientWidth ?? DEFAULT_WIDTH));
+  const height = Math.max(1, Math.round(layout?.cssLayoutViewport?.clientHeight ?? DEFAULT_HEIGHT));
+  return { data, width, height };
+}
+
+async function dispatchBrowserInput(cdp: CdpClientLike, event: BrowserInputEvent): Promise<void> {
+  switch (event.kind) {
+    case "mouseDown":
+    case "mouseMove":
+    case "mouseUp": {
+      const type =
+        event.kind === "mouseDown" ? "mousePressed" : event.kind === "mouseUp" ? "mouseReleased" : "mouseMoved";
+      await cdp.send("Input.dispatchMouseEvent", {
+        type,
+        x: event.x,
+        y: event.y,
+        button: event.button,
+        clickCount: event.clickCount,
+      });
+      return;
+    }
+    case "wheel":
+      await cdp.send("Input.dispatchMouseEvent", {
+        type: "mouseWheel",
+        x: event.x,
+        y: event.y,
+        deltaX: event.deltaX,
+        deltaY: event.deltaY,
+      });
+      return;
+    case "text":
+      await cdp.send("Input.insertText", { text: event.text });
+      return;
+    case "keyDown":
+    case "keyUp":
+      await cdp.send("Input.dispatchKeyEvent", {
+        type: event.kind === "keyDown" ? "keyDown" : "keyUp",
+        key: event.key,
+        ...(event.code ? { code: event.code } : {}),
+      });
+      return;
+  }
+}

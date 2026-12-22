@@ -319,7 +319,7 @@ export function openRemoteSession(options: {
           if (options.onWaiting && channel) options.onWaiting(confirmationCode(channel));
           return;
         }
-        if (control.data.type === "gateway.steps" || control.data.type === "gateway.devices") {
+        if (control.data.type !== "gateway.ready") {
           if (!settled) return fail("protocol");
           for (const listener of controlListeners) listener(control.data);
           return;

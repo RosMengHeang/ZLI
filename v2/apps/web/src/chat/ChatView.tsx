@@ -161,13 +161,12 @@ import { flushScroll, readScroll, rememberScroll } from "./scrollMemory.js";
 import { isSideChat } from "./sideChats.js";
 import { groupSubAgents } from "./subAgentGroups.js";
 import { isSwitchNotice, modelName, switchNotice, switchSides } from "./switchNotice.js";
-import { durationLabel } from "./Thought.js";
 import { TurnChanges } from "./TurnChanges.js";
 import { scrollToTurn, TurnRail } from "./TurnRail.js";
 import { type ChatRow, groupTurns, trailSummary, workedFor } from "./turns.js";
 import { UsageLimitNote } from "./UsageLimitNote.js";
 import { useDockHeight } from "./useDockHeight.js";
-import { ChangedFiles, groupDuration, WorkSteps } from "./WorkLog.js";
+import { ChangedFiles, WorkSteps } from "./WorkLog.js";
 import { WorkspaceBar } from "./WorkspaceBar.js";
 import "./chat.css";
 
@@ -1619,14 +1618,6 @@ export function ChatView({
   const planKey = plan ? `${plan.activityId}:${plan.todos?.filter((todo) => todo.status === "completed").length}` : "";
   const [hiddenPlan, setHiddenPlan] = useState<string>();
   const showPlan = plan?.todos && hiddenPlan !== planKey && (working || plan.turnId === lastTurnId(messages));
-  // The run card of the plan's turn shows "Step 2 of 4" and fills its progress line from the plan.
-  const planDone = plan?.todos?.filter((todo) => todo.status === "completed").length ?? 0;
-  const planTotal = plan?.todos?.length ?? 0;
-  const planTurn = plan?.turnId;
-  const planProgress = useMemo(
-    () => (planTurn && planTotal > 0 ? { turnId: planTurn, done: planDone, total: planTotal } : undefined),
-    [planTurn, planDone, planTotal],
-  );
 
   // The last thing in the conversation, which decides what is offered after it.
   const lastIndex = timeline.length - 1;
@@ -2125,8 +2116,6 @@ export function ChatView({
         {item.kind === "work" ? (
           <ChatWork
             item={item}
-            agent={personFor(item.activities[0]?.threadId ?? thread.threadId).name}
-            progress={item.turnId === planProgress?.turnId ? planProgress : undefined}
             showChangedFiles={!placedCheckpoints.turns.has(item.turnId)}
             onOpenDiff={openDiff}
             links={fileLinks}
@@ -2978,27 +2967,13 @@ export function currentStep(timeline: readonly TimelineItem[]): ThreadActivityPr
   return running;
 }
 
-/** How far the agent's plan has got, for the run card of the turn in hand. */
-type RunProgress = { done: number; total: number };
-
-/**
- * One stretch of the agent's work as a run card: a header that names the agent and what it did, with a
- * working pill and a thin progress line while it runs; the steps in a white block; changed files in another;
- * and a mono footer with the step count and time taken.
- */
 const ChatWork = memo(function ChatWork({
   item,
-  agent,
-  progress,
   showChangedFiles,
   onOpenDiff,
   links,
 }: {
   item: Extract<TimelineItem, { kind: "work" }>;
-  /** Who did the work, for the card's header. */
-  agent: string;
-  /** The plan's progress, only on the card of the turn the plan belongs to. */
-  progress?: RunProgress | undefined;
   /** Off once the turn has a checkpoint, which lists the same files with their real diff. */
   showChangedFiles: boolean;
   onOpenDiff(path?: string): void;
@@ -3008,45 +2983,10 @@ const ChatWork = memo(function ChatWork({
   const steps = useMemo(() => item.activities.filter((activity) => !activity.todos), [item.activities]);
   const files = showChangedFiles ? item.changedFiles : [];
   if (steps.length === 0 && files.length === 0) return null;
-  const running = steps.some((activity) => activity.status === "running");
-  const time = running ? undefined : durationLabel(groupDuration(steps));
-  const share = progress && progress.total > 0 ? Math.min(1, progress.done / progress.total) : undefined;
-  const stepCount = steps.filter((activity) => activity.kind !== "reasoning").length;
   return (
-    <div className={`chat-work zli-well run-card${running ? " is-running" : ""}`}>
-      <header className="run-card-head">
-        <span className="run-card-dot" aria-hidden="true" />
-        <span className="run-card-agent">{agent}</span>
-        {steps.length > 0 ? <span className="run-card-task">{trailSummary(steps)}</span> : null}
-        {running ? (
-          <span className="zli-pill is-working run-card-pill">
-            {progress && progress.total > 0
-              ? `Step ${Math.min(progress.total, progress.done + 1)} of ${progress.total}`
-              : "Working"}
-          </span>
-        ) : null}
-        {running ? (
-          <span className={`run-card-line${share === undefined ? " is-unknown" : ""}`} aria-hidden="true">
-            <i style={share === undefined ? undefined : { width: `${Math.round(share * 100)}%` }} />
-          </span>
-        ) : null}
-      </header>
-      {steps.length > 0 ? (
-        <div className="zli-block run-card-block">
-          <WorkSteps activities={steps} onOpenFile={onOpenDiff} links={links} />
-        </div>
-      ) : null}
-      {files.length > 0 ? (
-        <div className="zli-block run-card-block">
-          <ChangedFiles files={files} onOpenDiff={onOpenDiff} />
-        </div>
-      ) : null}
-      {stepCount > 0 && !running ? (
-        <footer className="run-card-foot">
-          <span>{stepCount === 1 ? "1 step" : `${stepCount} steps`}</span>
-          {time ? <span>{time}</span> : null}
-        </footer>
-      ) : null}
+    <div className="chat-work">
+      {steps.length > 0 ? <WorkSteps activities={steps} onOpenFile={onOpenDiff} links={links} /> : null}
+      {files.length > 0 ? <ChangedFiles files={files} onOpenDiff={onOpenDiff} /> : null}
     </div>
   );
 });
