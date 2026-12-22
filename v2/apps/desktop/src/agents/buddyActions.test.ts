@@ -60,6 +60,7 @@ function host() {
   const actions = createBuddyActions({
     projection: () => state,
     caller: () => ({ worktreeId: "w1", project: state.projects[0] as RuntimeProjection["projects"][number] }),
+    askedBy: () => ({ threadId: "job-1", access: "full-access" }),
     run: async (command) => {
       sent.push(command);
       return {};
@@ -123,6 +124,7 @@ describe("buddy actions", () => {
     const actions = createBuddyActions({
       projection: () => chat,
       caller: () => ({ worktreeId: "w1", project: state.projects[0] as RuntimeProjection["projects"][number] }),
+      askedBy: () => ({ access: undefined }),
       run: async (command) => {
         sent.push(command);
         return {};
@@ -156,6 +158,7 @@ describe("buddy actions", () => {
     const none = createBuddyActions({
       projection: () => idle,
       caller: () => ({ worktreeId: "w1", project: state.projects[0] as RuntimeProjection["projects"][number] }),
+      askedBy: () => ({ access: undefined }),
       run: async () => ({}),
       newId: () => "q2",
     });
@@ -191,6 +194,7 @@ describe("buddy actions", () => {
     const actions = createBuddyActions({
       projection: () => homeState,
       caller: () => ({ worktreeId: "home-b2", project: state.projects[0] as RuntimeProjection["projects"][number] }),
+      askedBy: () => ({ access: undefined }),
       run: async (command) => {
         sent.push(command);
         return {};
@@ -214,6 +218,86 @@ describe("buddy actions", () => {
     expect(sent[0]).toMatchObject({
       type: "task.assign",
       task: { buddyId: "b2", parentTaskId: "t1", baseRef: "builder/login", origin: { kind: "agent" } },
+    });
+  });
+
+  describe("for a caller that may do less than the buddy", () => {
+    const limited = (
+      access: "read-only" | "supervised" | undefined,
+      extra: Partial<RuntimeProjection> = {},
+      threadId?: string,
+    ) => {
+      const sent: Record<string, unknown>[] = [];
+      const actions = createBuddyActions({
+        projection: () => ({ ...state, tasks: [], ...extra }) as RuntimeProjection,
+        caller: () => ({ worktreeId: "w1", project: state.projects[0] as RuntimeProjection["projects"][number] }),
+        askedBy: () => ({ access, ...(threadId ? { threadId } : {}) }),
+        run: async (command) => {
+          sent.push(command);
+          return {};
+        },
+        newId: () => "id-1",
+      });
+      return { actions, sent };
+    };
+
+    it("starts and changes no job for an ordinary chat", async () => {
+      const { actions, sent } = limited("supervised", { tasks: [{ ...job, worktreeId: "w2" }] });
+      await expect(actions.buddyassign({ buddy: "Tess", goal: "Run it" })).rejects.toThrow("may do more than you may");
+      await expect(actions.buddyrevise({ taskId: "t1", note: "Run it" })).rejects.toThrow("may do more than you may");
+      expect(sent).toEqual([]);
+    });
+
+    it("does not take a chat beside a buddy's job for that job", async () => {
+      const { actions } = limited("read-only", { tasks: [job] });
+      await expect(actions.buddyassign({ buddy: "Tess", goal: "Run it" })).rejects.toThrow("may do more than you may");
+    });
+
+    it("starts no team led by a buddy that may do more, not even from another buddy's chat", async () => {
+      const buddies = state.buddies?.map((entry) =>
+        entry.buddyId === "b1" ? { ...entry, permissionMode: "supervised" as const, chatThreadId: "chat-1" } : entry,
+      );
+      for (const { actions, sent } of [limited("supervised"), limited("supervised", { buddies }, "chat-1")]) {
+        await expect(actions.buddystartteam({ goal: "Ship it" })).rejects.toThrow("Primary may do more than you may");
+        expect(sent).toEqual([]);
+      }
+    });
+
+    it("never takes a caller without proof for one with full access, wherever it calls from", async () => {
+      const home = { worktreeId: "w1" } as BuddyProjection["home"];
+      const buddies = state.buddies?.map((entry) =>
+        entry.buddyId === "b0" ? { ...entry, home, chatThreadId: "chat-0" } : entry,
+      );
+      for (const extra of [{}, { tasks: [job] }, { buddies }]) {
+        const { actions, sent } = limited(undefined, extra);
+        await expect(actions.buddyassign({ buddy: "Tess", goal: "Run it" })).rejects.toThrow("may do more than you");
+        expect(sent).toEqual([]);
+      }
+    });
+
+    it("leaves a routine paused and a team's plan for the person to check", async () => {
+      const buddies = state.buddies?.map((entry) =>
+        entry.role === "primary" ? { ...entry, permissionMode: "supervised" as const } : entry,
+      );
+      const { actions, sent } = limited("supervised", { buddies });
+      await actions.buddyroutine({ buddy: "Tess", goal: "Run tests", schedule: "0 9 * * 1-5" });
+      await actions.buddystartteam({ goal: "Ship it", autoStart: true });
+      expect(sent).toMatchObject([{ routine: { paused: true } }, { goal: { team: { autoStart: false } } }]);
+    });
+
+    it("ties a job from an Ask first buddy's chat to that chat, and gives a teammate's message nothing", async () => {
+      const buddies = state.buddies?.map((entry) =>
+        entry.buddyId === "b0" ? { ...entry, permissionMode: "supervised" as const, chatThreadId: "chat-0" } : entry,
+      );
+      const chat = (permissionMode: string) =>
+        ({ buddies, threads: [{ threadId: "chat-0", permissionMode }] }) as unknown as Partial<RuntimeProjection>;
+      const { actions, sent } = limited("supervised", chat("supervised"), "chat-0");
+      await actions.buddyassign({ buddy: "Tess", goal: "Run it" });
+      expect(sent).toMatchObject([{ task: { origin: { kind: "buddy", threadId: "chat-0" } } }]);
+      const answering = limited("read-only", chat("read-only"), "chat-0");
+      await expect(answering.actions.buddyassign({ buddy: "Tess", goal: "Run it" })).rejects.toThrow(
+        "may do more than you may",
+      );
     });
   });
 

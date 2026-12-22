@@ -22,7 +22,7 @@ export type ExpoPushMessage = {
   title: string;
   subtitle?: string;
   body: string;
-  data?: { threadId: string };
+  data?: { threadId: string; page?: string };
   channelId: string;
   priority: "high";
   sound?: "default";

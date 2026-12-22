@@ -3,27 +3,29 @@ import { useEffect, useRef } from "react";
 
 import { makeCommandId } from "../runtime/commandId.js";
 import { updateAppSettings, useAppSettings } from "../settings/appSettings.js";
+import { noteStarterAccess } from "./AccessOffer.js";
 import { starterTeam } from "./team.js";
 import { type Run, useRun } from "./useRun.js";
 
 /**
  * Primary, Builder and Tester, Builder's work checked by Tester. Nothing is scheduled: routines start when the
  * person asks a buddy for one or adds one on its page. A name already taken (a buddy moved over from Settings, or
- * one the person made) is left as it is, so only the missing ones are made.
+ * one the person made) is left as it is, so only the missing ones are made. Says whether any were.
  */
-export async function startTeam(run: Run, taken: ReadonlySet<string> = new Set()): Promise<void> {
+export async function startTeam(run: Run, taken: ReadonlySet<string> = new Set()): Promise<boolean> {
   const { buddies, handoff } = starterTeam(makeCommandId);
   const made = new Set<string>();
   for (const buddy of buddies) {
     if (taken.has(buddy.name.toLowerCase())) continue;
     if (await run({ type: "buddy.create", buddy })) made.add(buddy.buddyId);
   }
-  if (!made.has(handoff.from) || !made.has(handoff.to)) return;
+  if (!made.has(handoff.from) || !made.has(handoff.to)) return made.size > 0;
   await run({
     type: "buddy.handoff.set",
     buddyId: handoff.from,
     rule: { ruleId: handoff.ruleId, when: "finished", to: handoff.to, action: "check", maxRounds: 2, enabled: true },
   });
+  return true;
 }
 
 /**
@@ -38,7 +40,10 @@ export function useStarterTeam(projection: RuntimeProjection | undefined): void 
   useEffect(() => {
     if (!missing || !projection || started.current) return;
     started.current = true;
-    void startTeam(run, new Set((projection.buddies ?? []).map((buddy) => buddy.name.toLowerCase())));
+    const taken = new Set((projection.buddies ?? []).map((buddy) => buddy.name.toLowerCase()));
+    void startTeam(run, taken).then((made) => {
+      if (made) noteStarterAccess();
+    });
   }, [missing, projection, run]);
 }
 
@@ -72,6 +77,7 @@ export function useTeammatesToBuddies(projection: RuntimeProjection | undefined)
               ? { mode: "locked", provider: teammate.provider, model: teammate.model }
               : { mode: "prefer", provider: teammate.provider },
             ...(teammate.instructions ? { instructions: teammate.instructions } : {}),
+            // "Same as the chat" was never a yes to full access. The Buddies page offers it.
             permissionMode: teammate.permissionMode ?? "supervised",
             maxActiveJobs: 2,
             handoffs: [],

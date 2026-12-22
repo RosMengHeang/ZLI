@@ -35,6 +35,7 @@ import {
   type RpcResponse,
   type RuntimeProjection,
   SERVICE_TOOL_ACTIONS,
+  stricterAccess,
   TerminalReadResult,
   teamDefaults,
   USUAL_LOGIN_ACCOUNT_ID,
@@ -182,6 +183,21 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
     );
   };
 
+  /** The modes of the agents running in a worktree. */
+  const liveModes = (state: Pick<RuntimeProjection, "threads" | "terminals">, worktreeId: string): PermissionMode[] => [
+    ...state.threads
+      .filter((thread) => thread.worktreeId === worktreeId && LIVE_THREAD.includes(thread.status))
+      .map((thread) => thread.permissionMode ?? "full-access"),
+    ...state.terminals
+      .filter(
+        (terminal) =>
+          terminal.worktreeId === worktreeId &&
+          terminal.kind === "agent" &&
+          (terminal.status === "running" || terminal.status === "starting"),
+      )
+      .map((terminal) => terminal.agent?.permissionMode ?? "full-access"),
+  ];
+
   // An unsigned `as` names a sender but cannot authorize a more permissive mode.
   const callerPermission = (state: RuntimeProjection, worktreeId: string, verifiedId?: string): PermissionMode => {
     if (verifiedId) {
@@ -191,20 +207,26 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
       if (!thread) throw new BrowserControlError("The parent chat is no longer active in this worktree.", 409);
       return thread.permissionMode ?? "full-access";
     }
-    const modes = [
-      ...state.threads
-        .filter((thread) => thread.worktreeId === worktreeId && LIVE_THREAD.includes(thread.status))
-        .map((thread) => thread.permissionMode ?? "full-access"),
-      ...state.terminals
-        .filter(
-          (terminal) =>
-            terminal.worktreeId === worktreeId &&
-            terminal.kind === "agent" &&
-            (terminal.status === "running" || terminal.status === "starting"),
-        )
-        .map((terminal) => terminal.agent?.permissionMode ?? "full-access"),
-    ];
+    const modes = liveModes(state, worktreeId);
     return STRICTEST_FIRST.find((mode) => modes.includes(mode)) ?? "supervised";
+  };
+
+  /**
+   * Who called a buddy tool: the chat ZLI verified, or else the strictest agent in that folder that is no buddy's.
+   * Buddies' own chats and jobs are found by the folder and carry their own limit.
+   */
+  const buddyToolCaller = (raw: unknown, state: RuntimeProjection, worktreeId: string) => {
+    const threadId = verifiedCaller(raw, state, worktreeId);
+    if (threadId) return { threadId, access: callerPermission(state, worktreeId, threadId) };
+    const ofBuddies = new Set([
+      ...(state.tasks ?? []).map((task) => task.threadId),
+      ...(state.buddies ?? []).map((buddy) => buddy.chatThreadId),
+    ]);
+    const modes = liveModes(
+      { threads: state.threads.filter((thread) => !ofBuddies.has(thread.threadId)), terminals: state.terminals },
+      worktreeId,
+    );
+    return { access: STRICTEST_FIRST.find((mode) => modes.includes(mode)) };
   };
 
   const providerName = (state: RuntimeProjection, provider: string) =>
@@ -626,6 +648,26 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
     const { agent: sender, shared } = callerAgent(state, project, worktree.worktreeId, input.as);
     if (sender && agent.id === sender.id)
       throw new BrowserControlError("That agent is you. Pick another agent from list_agents.");
+    // A buddy's chat works with that buddy's access, so a message must not get an agent more than it has itself.
+    // The report of an agent that buddy started is what it waits for.
+    const receiver = state.threads.find((thread) => thread.threadId === agent.id);
+    // A buddy's own chat may be reading only for a teammate's message; the next message gets the buddy's access.
+    const chatOf = state.buddies?.find((buddy) => buddy.chatThreadId === agent.id);
+    const most =
+      chatOf?.permissionMode ?? (receiver?.unattended ? (receiver.permissionMode ?? "full-access") : "read-only");
+    const own = callerPermission(state, worktree.worktreeId, verifiedId);
+    // Any agent can leave its proof out, so a caller without one never counts as one with full access.
+    const access = verifiedId ? own : stricterAccess(own, "supervised");
+    // Without proof the name in `as` could be anyone's, so all who could be calling must be that buddy's helpers.
+    const callers = verifiedId
+      ? [sender]
+      : projectAgents(state, project.projectId, worktree.worktreeId).filter((entry) => entry.sameWorktree);
+    const reports = callers.length > 0 && callers.every((entry) => entry?.startedBy?.id === agent.id);
+    if (!reports && stricterAccess(access, most) !== most)
+      throw new BrowserControlError(
+        `${agent.name ?? "That buddy"} may do more than you may, so you cannot message it. Tell the person what you would send.`,
+        403,
+      );
     const note =
       !sender && shared
         ? "Other agents share your worktree, so ZLI could not tell which one you are and sent this without your name. Pass as with your own name or id to sign it."
@@ -1088,6 +1130,7 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
       const found = caller(input as AgentControlTarget, state);
       return { worktreeId: found.worktree.worktreeId, project: found.project };
     },
+    askedBy: buddyToolCaller,
     run: (command) => run(command),
     newId,
   });

@@ -419,10 +419,10 @@ export function createProviderRegistry(
       },
     }),
     new CursorAgentProviderAdapter({
-      createClient: async ({ worktreeId, account, ...input }) => {
+      createClient: async ({ worktreeId, callerThreadId, account, ...input }) => {
         // Existing CLI chats must resume with the executable which owns their session IDs.
         if (options.grokBuildDir && (!input.resumeSessionId || input.resumeSessionId.startsWith(SDK_SESSION_PREFIX))) {
-          const servers = await allServers(worktreeId, input.cwd);
+          const servers = await allServers(worktreeId, input.cwd, proofFor(worktreeId, callerThreadId));
           return new GrokBuildClient({
             ...input,
             dir: account?.env.CURSOR_CONFIG_DIR ?? options.grokBuildDir,
@@ -431,7 +431,7 @@ export function createProviderRegistry(
           });
         }
         // Approval only for ZLI's own file, so servers a repository brings in .cursor/mcp.json are never approved for the person.
-        const servers = await projectServers("cursor-agent", worktreeId, input.cwd);
+        const servers = await projectServers("cursor-agent", worktreeId, input.cwd, callerThreadId);
         const approveMcps = await worktreeMcpFile("cursor-agent", input.cwd, servers.specs);
         return CursorAgentClient.start({
           ...input,

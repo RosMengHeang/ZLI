@@ -504,7 +504,9 @@ describe("queued messages", () => {
 
   it("sends at once to an idle agent and marks it working so the next message waits", () => {
     const state = withThread("idle");
-    expect(decide(state, queue("q1", "first"))).toEqual([{ type: "thread.send.requested", threadId, text: "first" }]);
+    expect(decide(state, queue("q1", "first"))).toEqual([
+      { type: "thread.send.requested", threadId, text: "first", queueId: "q1" },
+    ]);
     const next = apply(state, queue("q1", "first"));
     expect(next.threads[0]?.status).toBe("working");
     expect(decide(next, queue("q2", "second"))).toEqual([
@@ -537,7 +539,7 @@ describe("queued messages", () => {
     state = apply(state, { type: "thread.status", threadId, status: "idle" });
     expect(decide(state, { type: "thread.queue.flush", threadId })).toEqual([
       { type: "thread.queue.removed", threadId, queueId: "q1" },
-      { type: "thread.send.requested", threadId, text: "q1" },
+      { type: "thread.send.requested", threadId, text: "q1", queueId: "q1" },
     ]);
     state = apply(state, { type: "thread.queue.flush", threadId });
     expect(state.queuedMessages?.map((entry) => entry.queueId)).toEqual(["q2"]);
@@ -593,12 +595,12 @@ describe("queued messages", () => {
       threads: base.threads.map((entry) => ({ ...entry, capabilities: { steering: "native" as const } })),
     };
     expect(decide(native, steer("q1"))).toEqual([
-      { type: "thread.send.requested", threadId, text: "q1", steer: true, steered: true },
+      { type: "thread.send.requested", threadId, text: "q1", steer: true, steered: true, queueId: "q1" },
     ]);
     const queued = apply(native, queue("q2"));
     expect(decide(queued, { type: "thread.steer", threadId, queueId: "q2" })).toEqual([
       { type: "thread.queue.removed", threadId, queueId: "q2" },
-      { type: "thread.send.requested", threadId, text: "q2", steer: true, steered: true },
+      { type: "thread.send.requested", threadId, text: "q2", steer: true, steered: true, queueId: "q2" },
     ]);
   });
 
@@ -607,7 +609,7 @@ describe("queued messages", () => {
     const idle = apply(working, { type: "thread.status", threadId, status: "idle" });
     expect(decide(idle, { type: "thread.steer", threadId, queueId: "q1" })).toEqual([
       { type: "thread.queue.removed", threadId, queueId: "q1" },
-      { type: "thread.send.requested", threadId, text: "q1" },
+      { type: "thread.send.requested", threadId, text: "q1", queueId: "q1" },
     ]);
   });
 
@@ -677,7 +679,7 @@ describe("queued messages", () => {
     const idle = apply(waiting, { type: "thread.status", threadId, status: "idle" });
     expect(decide(idle, { type: "thread.queue.flush", threadId })).toEqual([
       { type: "thread.queue.removed", threadId, queueId: "q1" },
-      { type: "thread.send.requested", threadId, text: "q1" },
+      { type: "thread.send.requested", threadId, text: "q1", queueId: "q1" },
     ]);
   });
 

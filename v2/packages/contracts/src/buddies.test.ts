@@ -11,6 +11,7 @@ import {
   guessProject,
   isBuddyHome,
   isBuddyToolCall,
+  jobAccess,
   needsYou,
   overBudget,
   playbooksFor,
@@ -53,6 +54,50 @@ const assign = (taskId: string, buddyId: string, extra: Record<string, unknown> 
     ...extra,
   },
   handoffDepth: 0,
+});
+
+describe("jobAccess", () => {
+  const team = [
+    { ...buddy("full", "Full"), chatThreadId: "chat-full" },
+    {
+      ...buddy("ask", "Ask"),
+      permissionMode: "supervised" as const,
+      chatThreadId: "chat-ask",
+      home: { worktreeId: "h" },
+    },
+    { ...buddy("read", "Read"), permissionMode: "read-only" as const },
+  ] as unknown as BuddyProjection[];
+  const job = (buddyId: string, origin: TaskProjection["origin"], parentTaskId?: string) =>
+    ({ taskId: `${buddyId}-job`, buddyId, origin, parentTaskId }) as TaskProjection;
+  const goal = (autoStart: boolean) =>
+    [{ goalId: "g", buddyId: "ask", team: { autoStart } }] as unknown as BuddyState["goals"];
+
+  it("gives a job the person started its buddy's own access", () => {
+    const state = { buddies: team, goals: goal(false) };
+    expect(jobAccess(state, job("full", { kind: "chat", threadId: "read-only-chat" }))).toBe("full-access");
+    expect(jobAccess(state, job("full", { kind: "routine", routineId: "r" }))).toBe("full-access");
+    expect(jobAccess(state, job("full", { kind: "primary", goalId: "g" }))).toBe("full-access");
+    expect(jobAccess(state, job("ask", { kind: "chat" }))).toBe("supervised");
+  });
+
+  it("holds a job to the buddy that had it started, however far it was handed on", () => {
+    const first = job("ask", { kind: "chat" });
+    const second = job("full", { kind: "agent" }, first.taskId);
+    const state = { buddies: team, tasks: [first, second], goals: goal(true) };
+    expect(jobAccess(state, second)).toBe("supervised");
+    expect(jobAccess(state, { ...second, parentTaskId: second.taskId.replace("full", "gone") })).toBe("supervised");
+    expect(jobAccess(state, job("full", { kind: "buddy", threadId: "chat-ask" }))).toBe("supervised");
+    expect(jobAccess(state, job("read", { kind: "buddy", threadId: "chat-full" }))).toBe("read-only");
+    // A chat that started over since still ran in the same buddy's home.
+    const threads = [{ threadId: "chat-old", worktreeId: "h" }];
+    expect(jobAccess({ ...state, threads }, job("full", { kind: "buddy", threadId: "chat-old" }))).toBe("supervised");
+    // Asked for by a buddy on Read only, it asks first; on Read only it could do nothing.
+    const reader = job("read", { kind: "chat" });
+    const handed = job("full", { kind: "agent" }, reader.taskId);
+    expect(jobAccess({ buddies: team, tasks: [reader, handed] }, handed)).toBe("supervised");
+    // A plan that went without the person's Go is its lead's.
+    expect(jobAccess(state, job("full", { kind: "primary", goalId: "g" }))).toBe("supervised");
+  });
 });
 
 describe("playbooks", () => {
@@ -106,6 +151,17 @@ describe("buddies", () => {
     expect(state.buddies?.[0]?.lastLine?.text).toBe("Up next: fix the flaky checkout test");
     const working = fold([{ type: "task.status.changed", taskId: "t1", status: "working" }], state);
     expect(working.buddies?.[0]?.lastLine?.text).toBe("Working on fix the flaky checkout test");
+  });
+
+  it("shows what the buddy last said in its own chat on its row, never what it said in a group", () => {
+    const replied = (messageId: string, text: string, extra: object = {}) =>
+      ({ type: "buddy.chat.replied", buddyId: "a", messageId, text, ...extra }) as const;
+    const state = fold([
+      { type: "buddy.created", buddy: buddy("a", "Builder"), order: 0 },
+      replied("m1", "All yours."),
+      replied("m2", "The release is ready.", { team: "team-1" }),
+    ]);
+    expect(state.buddies?.[0]?.lastLine?.text).toBe("All yours");
   });
 
   it("puts open questions and ready jobs in Needs you, and clears them once answered", () => {

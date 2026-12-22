@@ -91,6 +91,27 @@ describe("AgentNotifier", () => {
     expect(shown.map((entry) => entry.title)).toEqual(["Codex needs approval"]);
   });
 
+  it("skips a buddy's request while its conversation is open, and opens that conversation from any other", () => {
+    const { notifier, shown, activated, focus } = setup();
+    const buddy = (status: string, requests: string[] = []) =>
+      ({
+        ...projection(status, requests),
+        buddies: [{ buddyId: "pip", name: "Pip", chatThreadId: "t1" }],
+      }) as unknown as AlertProjection;
+    focus(true);
+    notifier.setViewing(["buddies:pip"]);
+    notifier.update(buddy("working"));
+    notifier.update(buddy("waiting", ["r1"]));
+    expect(shown).toEqual([]);
+
+    notifier.setViewing(["buddies:group:g1"]);
+    notifier.update(buddy("waiting", ["r1", "r2"]));
+    notifier.update(buddy("waiting", ["r1", "r2"]));
+    expect(shown).toHaveLength(1);
+    shown[0]?.click();
+    expect(activated).toEqual(["buddies:pip"]);
+  });
+
   it("notifies on screen agents when the window is in the background", () => {
     const { notifier, shown } = setup();
     notifier.setViewing(["s1"]);

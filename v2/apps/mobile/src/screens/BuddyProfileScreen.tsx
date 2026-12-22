@@ -6,6 +6,7 @@ import {
   BuddyName,
   type BuddyProjection,
   type BuddyQuality,
+  FULL_ACCESS_WARNING,
   type PermissionMode,
   type RoutineProjection,
   type RuntimeProjection,
@@ -645,6 +646,9 @@ function SettingsTab({
       <Text style={[local.empty, { color: palette.muted }]}>
         {BUDDY_ACCESS.find((entry) => entry.value === buddy.permissionMode)?.description}
       </Text>
+      {buddy.permissionMode === "full-access" ? (
+        <Text style={[local.empty, { color: palette.tones.amber.ink }]}>{FULL_ACCESS_WARNING}</Text>
+      ) : null}
 
       <Text style={[local.heading, { color: palette.muted }]}>Personality</Text>
       <View style={local.voices}>

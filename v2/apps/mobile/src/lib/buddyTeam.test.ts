@@ -1,6 +1,7 @@
 import type { BuddyMessage, BuddyProjection, RuntimeProjection, TaskProjection } from "@zli-v2/contracts";
 import { describe, expect, it } from "vitest";
 
+import { buddyRows } from "./buddies.js";
 import {
   buddyStats,
   engineLabel,
@@ -10,6 +11,7 @@ import {
   groupWaiting,
   groupWork,
   memberNow,
+  waitingJobs,
 } from "./buddyTeam.js";
 
 const buddy = (buddyId: string, extra: Partial<BuddyProjection> = {}) =>
@@ -66,10 +68,54 @@ describe("buddy team helpers", () => {
     expect(waiting.map((entry) => entry.buddyId)).toEqual(["b"]);
   });
 
+  it("still waits for a member that only passed the question on to a teammate", () => {
+    const waiting = (...said: BuddyMessage[]) =>
+      groupWaiting(
+        {
+          buddyMessages: [
+            message({ buddyId: "a", role: "you", team: "t1", group: "g" }),
+            message({ buddyId: "a", role: "buddy", team: "t1", to: "b" }),
+            message({ buddyId: "a", role: "buddy", team: "t1", from: "b" }),
+            ...said,
+          ],
+        },
+        { groupId: "g" },
+        [buddy("a")],
+      ).length;
+    expect(waiting()).toBe(1);
+    expect(waiting(message({ buddyId: "a", role: "buddy", team: "t1", text: "All green." }))).toBe(0);
+  });
+
+  it("shows a waiting job in the chat it was started in, and nowhere else", () => {
+    const task = (taskId: string, extra: object) =>
+      ({ taskId, buddyId: "a", status: "needs_you", origin: { kind: "chat" }, ...extra }) as unknown as TaskProjection;
+    const projection = {
+      buddyGroups: [
+        { groupId: "g", name: "Launch" },
+        { groupId: "h", name: "Other" },
+      ],
+      buddies: [buddy("a")],
+      tasks: [
+        task("group job", { origin: { kind: "buddy", groupId: "g" } }),
+        task("handed on", { buddyId: "b", origin: { kind: "handoff" }, parentTaskId: "group job" }),
+      ],
+    } as unknown as RuntimeProjection;
+    const jobs = (state: RuntimeProjection, where: { buddyId: string } | { groupId: string }) =>
+      waitingJobs(state, where).map((entry) => entry.taskId);
+    expect(jobs(projection, { groupId: "g" })).toEqual(["group job", "handed on"]);
+    expect(jobs(projection, { groupId: "h" })).toEqual([]);
+    expect(jobs(projection, { buddyId: "a" })).toEqual([]);
+    expect(buddyRows(projection)[0]?.status.label).toBe("Needs you in Launch");
+    const own = { ...projection, tasks: [...(projection.tasks ?? []), task("own job", {})] };
+    expect(jobs(own, { buddyId: "a" })).toEqual(["own job"]);
+    expect(buddyRows(own)[0]?.status.label).toBe("Needs you");
+  });
+
   it("says what each group member is on, waiting on the person first", () => {
     const task = (taskId: string, buddyId: string, status: TaskProjection["status"], goal: string) =>
-      ({ taskId, buddyId, status, goal, origin: { kind: "chat" } }) as unknown as TaskProjection;
+      ({ taskId, buddyId, status, goal, origin: { kind: "chat", groupId: "g" } }) as unknown as TaskProjection;
     const projection = {
+      buddyGroups: [{ groupId: "g" }, { groupId: "h" }],
       threads: [{ threadId: "chat-c", status: "working" }],
       tasks: [
         task("1", "a", "working", "Fix the build\nand more"),
@@ -77,13 +123,14 @@ describe("buddy team helpers", () => {
         task("3", "b", "queued", "Write docs"),
       ],
     } as unknown as RuntimeProjection;
-    expect(memberNow(projection, buddy("a"))).toEqual({ line: "Pick a name", tone: "amber" });
-    expect(memberNow(projection, buddy("b"))).toEqual({ line: "Next: Write docs", tone: "neutral" });
-    expect(memberNow(projection, buddy("c", { chatThreadId: "chat-c" } as Partial<BuddyProjection>))).toEqual({
+    expect(memberNow(projection, "g", buddy("a"))).toEqual({ line: "Pick a name", tone: "amber" });
+    expect(memberNow(projection, "h", buddy("a")).line).toBe("Other work");
+    expect(memberNow(projection, "g", buddy("b"))).toEqual({ line: "Next: Write docs", tone: "neutral" });
+    expect(memberNow(projection, "g", buddy("c", { chatThreadId: "chat-c" } as Partial<BuddyProjection>))).toEqual({
       line: "Answering in chat",
       tone: "blue",
     });
-    expect(memberNow(projection, buddy("d"))).toEqual({ line: "Free", tone: "green" });
+    expect(memberNow(projection, "g", buddy("d"))).toEqual({ line: "Free", tone: "green" });
   });
 
   it("finds the group's running work for Stop all", () => {

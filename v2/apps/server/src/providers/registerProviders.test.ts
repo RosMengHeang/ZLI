@@ -162,8 +162,8 @@ describe("Cursor and Droid chats", () => {
     return dir;
   }
 
-  it("binds shared project files to each launching Droid and Claude process without writing the proof", async () => {
-    const cwd = await fakeClis(["droid", "claude"]);
+  it("binds shared project files to each launching Droid, Claude and Cursor process without writing the proof", async () => {
+    const cwd = await fakeClis(["droid", "claude", "cursor-agent"]);
     const writes: string[] = [];
     const registry = createProviderRegistry(
       {},
@@ -190,19 +190,48 @@ describe("Cursor and Droid chats", () => {
     );
     const droid = vi.spyOn(DroidClient, "start").mockResolvedValue(client as never);
     const claude = vi.spyOn(ClaudeCodeClient, "start").mockResolvedValue(client as never);
+    const cursor = vi.spyOn(CursorAgentClient, "start").mockResolvedValue(client as never);
     for (const suffix of ["1", "2"]) {
       const threadId = ThreadId.parse(`33333333-3333-4333-8333-33333333333${suffix}`);
-      for (const provider of ["droid", "claude-code"] as const)
+      for (const provider of ["droid", "claude-code", "cursor-agent"] as const)
         await registry.get(provider)?.startSession({ threadId, cwd, worktreeId: "wt" });
       expect(droid.mock.lastCall?.[0]?.env?.ZLI_MCP_HEADER_1).toBe(`proof-wt-${threadId}`);
       expect(claude.mock.lastCall?.[0]?.env?.ZLI_AGENT_PROOF).toBe(`proof-wt-${threadId}`);
+      expect(cursor.mock.lastCall?.[0]?.env?.ZLI_MCP_HEADER_1).toBe(`proof-wt-${threadId}`);
     }
-    expect(writes).toHaveLength(4);
-    expect(writes[0]).toEqual(writes[2]);
-    expect(writes[1]).toEqual(writes[3]);
+    expect(writes).toHaveLength(6);
+    expect(writes.slice(0, 3)).toEqual(writes.slice(3));
     expect(writes.join("")).not.toContain("proof-wt-");
     expect(writes[0]).toContain("X-Zli-Caller");
     expect(writes[1]).toContain("ZLI_AGENT_PROOF");
+  });
+
+  it("gives a Grok Build chat its own proof", async () => {
+    const cwd = await fakeClis([]);
+    const registry = createProviderRegistry(
+      {},
+      {
+        grokBuildDir: cwd,
+        browserTool: {
+          command: "/zli",
+          script: "/browser.js",
+          agentScript: "/agent.js",
+          controlFile: "/control",
+          shimDir: "/bin",
+          mcpConfigDir: cwd,
+          callerProof: (wt, id) => `proof-${wt}-${id}`,
+        },
+      },
+    );
+    const adapter = registry.get("cursor-agent") as unknown as {
+      startSession(input: object): Promise<unknown>;
+      sessions: Map<string, { client: { options: { mcpServers: Record<string, unknown> } } }>;
+    };
+    const threadId = ThreadId.parse("33333333-3333-4333-8333-333333333333");
+    await adapter.startSession({ threadId, cwd, worktreeId: "wt" });
+    expect(adapter.sessions.get(threadId)?.client.options.mcpServers.zli).toMatchObject({
+      env: { ZLI_AGENT_PROOF: `proof-wt-${threadId}` },
+    });
   });
 
   it.skipIf(process.platform === "win32")(

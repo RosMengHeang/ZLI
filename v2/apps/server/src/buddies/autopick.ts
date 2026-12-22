@@ -22,7 +22,11 @@ const KIND_WORDS: ReadonlyArray<[JobKind, RegExp]> = [
   ["bugfix", /\b(fix|bug|broken|crash|error|fails?|failing|regression)\b/iu],
   ["refactor", /\b(refactor|clean ?up|rename|split|extract|simplify|migrate)\b/iu],
   ["ui", /\b(ui|page|screen|button|layout|css|style|design|component|modal|dialog)\b/iu],
-  ["question", /^(what|why|how|where|which|who|is|are|does|can|should)\b.*\?$/iu],
+  // "Can you add dark mode?" and "How about a dark mode?" ask for work, which a read-only job could not do.
+  [
+    "question",
+    /^(what(?! about)|why(?! (not|don['’]?t)\b)|how(?! about)|where|which|who|is|are|does|can(?! (you|we)\b)|should)\b.*\?$/iu,
+  ],
   ["chore", /\b(bump|upgrade|update deps?|dependency|lint|format|ci)\b/iu],
 ];
 
@@ -38,7 +42,7 @@ export function profileJob(input: {
   kind?: "job" | "review" | undefined;
   origin?: TaskProjection["origin"]["kind"] | undefined;
 }): JobProfile {
-  const text = `${input.skill ?? ""} ${input.goal}`;
+  const text = `${input.skill ?? ""} ${input.goal}`.trim();
   let kind: JobKind = "feature";
   if (input.kind === "review") kind = "review";
   else if (/write-tests|\btests?\b/iu.test(input.skill ?? "")) kind = "tests";

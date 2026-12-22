@@ -54,13 +54,15 @@ export function Navigator({ onForget }: { onForget: (notice?: string) => Promise
   }, []);
 
   const top = stack[stack.length - 1];
-  useAgentAlerts(() =>
-    top?.name === "side"
-      ? sideChatOf(link.getSnapshot().projection, top.mainId)?.threadId
-      : top?.name === "agent"
-        ? top.threadId
-        : undefined,
-  );
+  useAgentAlerts(() => ({
+    openThreadId:
+      top?.name === "side"
+        ? sideChatOf(link.getSnapshot().projection, top.mainId)?.threadId
+        : top?.name === "agent"
+          ? top.threadId
+          : undefined,
+    openPage: top?.name === "buddy" ? top.buddyId : top?.name === "group" ? `group:${top.groupId}` : undefined,
+  }));
   const openAgent = useCallback(
     (threadId: string) =>
       setStack((current) => {
@@ -72,7 +74,16 @@ export function Navigator({ onForget }: { onForget: (notice?: string) => Promise
       }),
     [],
   );
-  useNotificationTaps(openAgent);
+  useNotificationTaps(({ threadId, page }) => {
+    if (!page) return openAgent(threadId);
+    const route: Route = page.startsWith("group:")
+      ? { name: "group", groupId: page.slice("group:".length) }
+      : { name: "buddy", buddyId: page };
+    setStack((current) => {
+      const same = current.findIndex((entry) => JSON.stringify(entry) === JSON.stringify(route));
+      return same >= 0 ? current.slice(0, same + 1) : [...current, route];
+    });
+  });
   useLiveStatus(openAgent);
   useEffect(() => {
     void askForNotificationsOnce()

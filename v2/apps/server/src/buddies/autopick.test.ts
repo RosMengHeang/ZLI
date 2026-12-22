@@ -36,6 +36,9 @@ describe("profileJob", () => {
       size: "l",
     });
     expect(profileJob({ goal: "anything", kind: "review" }).kind).toBe("review");
+    expect(profileJob({ goal: "Why does the total load twice?" }).kind).toBe("question");
+    for (const goal of ["Can you add dark mode?", "How about dark mode?", "Why not add dark mode?"])
+      expect(profileJob({ goal }).kind, goal).toBe("feature");
     expect(profileJob({ goal: "Make the settings page layout tidy" })).toMatchObject({
       kind: "ui",
       needsBrowser: true,

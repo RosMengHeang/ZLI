@@ -5,6 +5,8 @@ import {
   type BuddyLook,
   BuddyName,
   type BuddyQuality,
+  DEFAULT_BUDDY_ACCESS,
+  FULL_ACCESS_WARNING,
   type PermissionMode,
 } from "@zli-v2/contracts";
 import { useState } from "react";
@@ -37,7 +39,7 @@ export function NewBuddyScreen() {
   const [color, setColor] = useState<BuddyColor>(() => freeColor(team));
   const [look, setLook] = useState<BuddyLook>(() => freeLook(team));
   const [quality, setQuality] = useState<BuddyQuality>(snapshot.projection?.buddySettings?.quality ?? "balanced");
-  const [access, setAccess] = useState<PermissionMode>("supervised");
+  const [access, setAccess] = useState<PermissionMode>(DEFAULT_BUDDY_ACCESS);
   const [tried, setTried] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
@@ -186,6 +188,9 @@ export function NewBuddyScreen() {
           <Text style={[local.hint, { color: palette.muted }]}>
             {BUDDY_ACCESS.find((entry) => entry.value === access)?.description}
           </Text>
+          {access === "full-access" ? (
+            <Text style={[local.hint, { color: palette.tones.amber.ink }]}>{FULL_ACCESS_WARNING}</Text>
+          ) : null}
         </View>
 
         {error ? <Notice tone="error" message={error} /> : null}

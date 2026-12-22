@@ -5,6 +5,7 @@ import {
   BuddyLook,
   BuddyName,
   type BuddyProjection,
+  DEFAULT_BUDDY_ACCESS,
   type PermissionMode,
   type RoutineProjection,
   RoutineTrigger,
@@ -17,7 +18,6 @@ export type BuddyTemplate = {
   title: string;
   color: BuddyColor;
   look: BuddyLook;
-  permissionMode: PermissionMode;
   instructions: string;
   /** Its voice, so it sounds the same on any model. */
   personality: string;
@@ -33,7 +33,6 @@ export const BUDDY_TEMPLATES: readonly BuddyTemplate[] = [
     title: "Primary",
     color: "tangerine",
     look: "bot",
-    permissionMode: "supervised",
     blurb: "Plans bigger asks, hands out jobs, and answers what everyone is doing",
     instructions:
       "You lead the team. Split bigger asks into jobs one buddy can finish alone, give each to the buddy whose title fits, and keep the person posted in short updates. You don't edit files yourself.",
@@ -45,7 +44,6 @@ export const BUDDY_TEMPLATES: readonly BuddyTemplate[] = [
     focus: "Building",
     color: "sky",
     look: "blob",
-    permissionMode: "supervised",
     blurb: "Builds features and fixes bugs",
     instructions:
       "Make the change the job asks for, in small steps. Match the code style around you. Run the project's checks before you finish, and say in your summary which ones you ran.",
@@ -57,7 +55,6 @@ export const BUDDY_TEMPLATES: readonly BuddyTemplate[] = [
     focus: "Testing",
     color: "jade",
     look: "critter",
-    permissionMode: "supervised",
     blurb: "Writes tests and checks other buddies' work",
     instructions:
       "Write tests that fail without the change and pass with it. When you check someone's work, run it, try the edge cases, and report concrete notes. Don't rewrite their code.",
@@ -69,7 +66,6 @@ export const BUDDY_TEMPLATES: readonly BuddyTemplate[] = [
     focus: "Reviews",
     color: "indigo",
     look: "ghost",
-    permissionMode: "read-only",
     blurb: "Reads changes and leaves clear notes",
     instructions:
       "Read the diff closely. Point out bugs, missing cases and unclear names, each with the file and line. Say ok when there is nothing that must change.",
@@ -81,7 +77,6 @@ export const BUDDY_TEMPLATES: readonly BuddyTemplate[] = [
     focus: "Docs",
     color: "butter",
     look: "sprout",
-    permissionMode: "supervised",
     blurb: "Keeps READMEs, guides and changelogs current",
     instructions:
       "Write for someone new to the project. Short sentences, real examples, and nothing the code doesn't do.",
@@ -93,7 +88,6 @@ export const BUDDY_TEMPLATES: readonly BuddyTemplate[] = [
     focus: "Releases",
     color: "orchid",
     look: "jelly",
-    permissionMode: "supervised",
     blurb: "Writes release notes and gets versions ready",
     instructions:
       "Collect what changed since the last tag from git log and merged PRs, group it for users, and draft the notes. Never push tags or publish.",
@@ -105,7 +99,6 @@ export const BUDDY_TEMPLATES: readonly BuddyTemplate[] = [
     focus: "Bug triage",
     color: "tomato",
     look: "bot",
-    permissionMode: "read-only",
     blurb: "Reproduces reports and finds the cause",
     instructions:
       "Reproduce the problem first. Find the smallest cause, explain it in two sentences, and suggest the fix. Ask the person when a report is unclear.",
@@ -113,13 +106,6 @@ export const BUDDY_TEMPLATES: readonly BuddyTemplate[] = [
     sampleReply: "Reproduced it. The cache key ignores the locale, so French users get English prices.",
   },
 ];
-
-/**
- * Shown wherever a buddy is set to full access. Buddies read web pages, issues, and files other people wrote, and
- * text in them can steer the agent. With full access, nothing stops for the person first.
- */
-export const FULL_ACCESS_WARNING =
-  "With full access, a web page, issue, or file this buddy reads can make it run commands on your computer without asking you. Pick it only when you trust everything the buddy will read.";
 
 /** The optional focus chips on the new buddy form. Picking one fills in its instructions; none means it takes any job. */
 export const FOCUS_PRESETS: readonly (BuddyTemplate & { focus: string })[] = BUDDY_TEMPLATES.filter(
@@ -170,7 +156,7 @@ export function buddyFromTemplate(id: string, name: string, entry: BuddyTemplate
     instructions: entry.instructions,
     personality: entry.personality,
     sampleReply: entry.sampleReply,
-    permissionMode: entry.permissionMode,
+    permissionMode: DEFAULT_BUDDY_ACCESS,
     maxActiveJobs: 2,
     handoffs: [],
   };

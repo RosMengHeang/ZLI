@@ -7,11 +7,14 @@ import {
   isBuddyHome,
   isOpenTask,
   isTeam,
+  jobAccess,
   MAX_TEAM_TASKS,
+  type PermissionMode,
   type ProjectProjection,
   primaryBuddy,
   RoutineTrigger,
   type RuntimeProjection,
+  stricterAccess,
   type TaskProjection,
   taskLine,
 } from "@zli-v2/contracts";
@@ -40,6 +43,15 @@ export type BuddyActionHost = {
   projection(): RuntimeProjection;
   /** The caller's worktree and project, from its cwd. */
   caller(input: Record<string, unknown>, state: RuntimeProjection): { worktreeId: string; project: ProjectProjection };
+  /**
+   * The chat the call came from, when ZLI could verify it, and what it may do. Unverified, there is no chat: the
+   * access is that of the strictest agent in the caller's folder that is no buddy's, or nothing without one.
+   */
+  askedBy(
+    raw: unknown,
+    state: RuntimeProjection,
+    worktreeId: string,
+  ): { threadId?: string; access: PermissionMode | undefined };
   run(command: Record<string, unknown>): Promise<unknown>;
   newId(): string;
 };
@@ -270,6 +282,54 @@ export function createBuddyActions(host: BuddyActionHost): Record<BuddyAction, (
     return hasOpenJob ? undefined : buddy;
   };
 
+  /**
+   * What the caller may do, so putting a buddy to work never gets it more than that. A job counts as its buddy may,
+   * whatever this turn runs with: a lead plans read-only and still hands out work.
+   */
+  const askerOf = (
+    raw: unknown,
+    state: RuntimeProjection,
+  ): { access: PermissionMode; job?: TaskProjection; chat?: BuddyProjection } => {
+    const { worktreeId } = host.caller((raw ?? {}) as Record<string, unknown>, state);
+    const { threadId, access } = host.askedBy(raw, state, worktreeId);
+    const jobs = (state.tasks ?? []).filter((task) => isOpenTask(task));
+    // A buddy with more than Read only reads only while it answers a teammate that may do less.
+    const chatAccess = (buddy: BuddyProjection): PermissionMode =>
+      state.threads?.find((thread) => thread.threadId === buddy.chatThreadId)?.permissionMode === "read-only"
+        ? "read-only"
+        : buddy.permissionMode;
+    if (!threadId) {
+      // Any agent can leave its proof out, so the call may come from whoever here may do least, and never counts as
+      // one with full access.
+      const here = [
+        ...jobs.filter((task) => task.worktreeId === worktreeId).map((task) => jobAccess(state, task)),
+        ...(state.buddies ?? []).filter((buddy) => buddy.home?.worktreeId === worktreeId).map(chatAccess),
+        ...(access ? [access] : []),
+      ];
+      return { access: here.reduce(stricterAccess, "supervised") };
+    }
+    const job = jobs.find((task) => task.threadId === threadId);
+    if (job) return { access: jobAccess(state, job), job };
+    const chat = (state.buddies ?? []).find((buddy) => buddy.chatThreadId === threadId);
+    if (!chat) return { access: access ?? "supervised" };
+    return chatAccess(chat) === "read-only" ? { access: "read-only" } : { access: chat.permissionMode, chat };
+  };
+
+  /**
+   * Refuses work for a buddy that may do more than the caller. A job or a buddy's chat may still give it: the new job
+   * points back at it, and ZLI holds the job to what the asking buddy may do. A team points back at nobody.
+   */
+  const mayGive = (raw: unknown, state: RuntimeProjection, buddy: BuddyProjection, pointsBack = true) => {
+    const asker = askerOf(raw, state);
+    const within = stricterAccess(asker.access, buddy.permissionMode) === buddy.permissionMode;
+    if (!within && !(pointsBack && (asker.job || asker.chat)))
+      throw new BrowserControlError(
+        `${buddy.name} may do more than you may, so you cannot give it work. Tell the person what you would ask; they can send it with @${buddy.name} in any chat.`,
+        403,
+      );
+    return within ? undefined : asker.chat?.chatThreadId;
+  };
+
   return {
     buddydone: async (raw) => {
       const input = parse("buddydone", raw);
@@ -373,6 +433,7 @@ export function createBuddyActions(host: BuddyActionHost): Record<BuddyAction, (
       const { state, task, project } = callerJob(raw);
       const buddy = input.buddy ? buddyFor(state, input.buddy) : suitedBuddy(state, input.goal, task.buddyId);
       if (!buddy) throw new BrowserControlError("There is no other buddy to hand this to.", 404);
+      mayGive(raw, state, buddy);
       const taskId = host.newId();
       await host.run({
         type: "task.assign",
@@ -418,6 +479,7 @@ export function createBuddyActions(host: BuddyActionHost): Record<BuddyAction, (
       if (team && isTeam(team) && job?.origin.kind === "goal")
         throw new BrowserControlError("You are planning a team. Hand in the tasks with team_plan instead.", 409);
       const buddy = buddyFor(state, input.buddy);
+      const limitedBy = mayGive(raw, state, buddy);
       const taskId = host.newId();
       await host.run({
         type: "task.assign",
@@ -428,7 +490,9 @@ export function createBuddyActions(host: BuddyActionHost): Record<BuddyAction, (
           kind: "job",
           goal: input.goal,
           // A job a lead gives out belongs to its goal, so the lead hears how it went on its next turn.
-          origin: { kind: "primary", ...(job?.origin.goalId ? { goalId: job.origin.goalId } : {}) },
+          origin: limitedBy
+            ? { kind: "buddy", threadId: limitedBy }
+            : { kind: "primary", ...(job?.origin.goalId ? { goalId: job.origin.goalId } : {}) },
           ...(job ? { parentTaskId: job.taskId } : {}),
           ...(input.baseRef ? { baseRef: input.baseRef } : {}),
         },
@@ -456,6 +520,12 @@ export function createBuddyActions(host: BuddyActionHost): Record<BuddyAction, (
       const state = host.projection();
       const task = (state.tasks ?? []).find((candidate) => candidate.taskId.startsWith(input.taskId));
       if (!task) throw new BrowserControlError(`No job ${input.taskId}.`, 404);
+      const most = jobAccess(state, task);
+      if (stricterAccess(askerOf(raw, state).access, most) !== most)
+        throw new BrowserControlError(
+          "That job may do more than you may, so you cannot change it. Tell the person what you would change.",
+          403,
+        );
       await host.run({ type: "task.revise", taskId: task.taskId, note: input.note });
       return { revised: true };
     },
@@ -477,6 +547,8 @@ export function createBuddyActions(host: BuddyActionHost): Record<BuddyAction, (
           'Give schedule as five-field cron, such as "0 9 * * 1-5", or when as ci_failed, review_requested or issue_labeled (with label).',
           400,
         );
+      // A routine runs later with the buddy's access. One asked for by an agent with less waits for the person.
+      const paused = stricterAccess(askerOf(raw, state).access, buddy.permissionMode) !== buddy.permissionMode;
       const routineId = host.newId();
       await host.run({
         type: "routine.create",
@@ -486,13 +558,15 @@ export function createBuddyActions(host: BuddyActionHost): Record<BuddyAction, (
           projectId: projectFor(state, input.project, project).projectId,
           goal: input.goal,
           trigger: trigger.data,
-          paused: false,
+          paused,
         },
       });
       return {
         created: true,
         routineId,
-        note: "The person sees it under the buddy's routines and can pause or remove it.",
+        note: paused
+          ? `It is paused, because ${buddy.name} may do more than you may. Tell the person to turn it on from ${buddy.name}'s page.`
+          : "The person sees it under the buddy's routines and can pause or remove it.",
       };
     },
     buddygoaldone: async (raw) => {
@@ -559,9 +633,16 @@ export function createBuddyActions(host: BuddyActionHost): Record<BuddyAction, (
       const state = host.projection();
       const lead = primaryBuddy(state);
       if (!lead) throw new BrowserControlError("There is no Primary buddy to lead the team.", 404);
+      mayGive(raw, state, lead, false);
       const { project } = host.caller((raw ?? {}) as Record<string, unknown>, state);
       const where = projectFor(state, input.project, project);
       const buddyIds = (input.buddies ?? []).map((name) => buddyFor(state, name).buddyId);
+      // A plan that starts by itself works with its buddies' access. For a caller with less, the person checks it.
+      const { access } = askerOf(raw, state);
+      const checked = buddiesInOrder(state)
+        .filter((buddy) => buddyIds.length === 0 || buddyIds.includes(buddy.buddyId))
+        .some((buddy) => stricterAccess(access, buddy.permissionMode) !== buddy.permissionMode);
+      const autoStart = checked ? false : input.autoStart;
       const goalId = host.newId();
       await host.run({
         type: "goal.create",
@@ -572,7 +653,7 @@ export function createBuddyActions(host: BuddyActionHost): Record<BuddyAction, (
           projectId: where.projectId,
           team: {
             ...(buddyIds.length > 0 ? { buddyIds } : {}),
-            ...(input.autoStart !== undefined ? { autoStart: input.autoStart } : {}),
+            ...(autoStart !== undefined ? { autoStart } : {}),
           },
         },
       });
