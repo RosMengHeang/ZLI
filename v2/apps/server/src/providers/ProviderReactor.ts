@@ -109,6 +109,12 @@ export function systemMemoryLow(): boolean {
   return freemem() / totalmem() < LOW_MEMORY_FREE_SHARE;
 }
 
+/**
+ * How long a failed agent keeps its process after its last output. The next message in the chat starts a new
+ * process, so the old one only holds memory for itself and the MCP and language servers it started.
+ */
+export const FAILED_STOP_MS = 60_000;
+
 /** What ZLI sends for the person when it starts an agent again after its turn was cut off. */
 export const CONTINUE_PROMPT = "Your last turn was cut off before it finished. Continue where you left off.";
 const CRASH_RESUME_NOTE =
@@ -118,7 +124,7 @@ const RESTART_RESUME_NOTE =
 /** A turn cut off by a restart longer ago than this is left for the person, as their plans may have moved on. */
 const RESTART_RESUME_WINDOW_MS = 30 * 60_000;
 
-/** An idle thread whose agent process was ended to save memory. `stopped` settles once the process is gone. */
+/** An idle or failed thread whose agent process was ended to save memory. `stopped` settles once the process is gone. */
 type Parked = { stopped: Promise<void> };
 /** Events that mean the agent has work again, so its idle clock starts over. */
 const WAKING_EVENTS = new Set([
@@ -166,11 +172,13 @@ export class ProviderReactor {
    * so the turn is interrupted as soon as its id arrives instead of being left running.
    */
   private readonly stoppedSends = new Set<object>();
-  /** Idle threads with no agent process behind them. The projection still shows them idle. */
+  /** Idle and failed threads with no agent process behind them. The projection keeps their status. */
   private readonly parked = new Map<string, Parked>();
   /** Threads starting their parked process again, so two sends at once start it once. */
   private readonly waking = new Map<string, Promise<void>>();
   private readonly idleTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Failed threads whose process is about to end. Any new work for the thread takes it out. */
+  private readonly failedStops = new Map<string, "soon" | "late">();
   /** When each idle agent that still has its process went idle, oldest first to give back. */
   private readonly idleSince = new Map<string, number>();
   private readonly maxWarmAgents: number;
@@ -195,6 +203,8 @@ export class ProviderReactor {
       now?: () => number;
       /** How long an idle agent keeps its process. 0 keeps it until the chat stops. */
       idleStopMs?: number;
+      /** How long a failed agent keeps its process. Tests set it. */
+      failedStopMs?: number;
       /** Most idle agents that keep their process. 0 keeps every one until its idle timeout. */
       maxWarmAgents?: number;
       /** Whether the machine is short of memory, so idle agents give back their process sooner. Tests set it. */
@@ -235,6 +245,7 @@ export class ProviderReactor {
     for (const timer of this.idleTimers.values()) clearTimeout(timer);
     this.idleTimers.clear();
     this.idleSince.clear();
+    this.failedStops.clear();
   }
 
   async waitForIdle(): Promise<void> {
@@ -335,6 +346,7 @@ export class ProviderReactor {
     if (typeof event.threadId === "string") {
       if (event.type === "thread.status.changed") {
         if (event.status === "idle") this.armIdleStop(event.threadId);
+        else if (event.status === "failed") this.armFailedStop(event.threadId);
         else this.clearIdleStop(event.threadId);
       } else if (WAKING_EVENTS.has(event.type)) this.clearIdleStop(event.threadId);
     }
@@ -505,7 +517,27 @@ export class ProviderReactor {
     this.enforceWarmLimit();
   }
 
+  /**
+   * A failed agent is not counted as warm: nothing it holds is used again. "late" waits as long as an idle
+   * agent does, for one that may have left something running.
+   */
+  private armFailedStop(threadId: string, when: "soon" | "late" = "soon"): void {
+    this.clearIdleStop(threadId);
+    if (this.idleStopMs <= 0 || this.parked.has(threadId) || this.deleted.has(threadId)) return;
+    this.failedStops.set(threadId, when);
+    const timer = setTimeout(
+      () => {
+        this.idleTimers.delete(threadId);
+        this.track(this.park(threadId));
+      },
+      when === "late" ? this.idleStopMs : Math.min(this.idleStopMs, this.options.failedStopMs ?? FAILED_STOP_MS),
+    );
+    timer.unref?.();
+    this.idleTimers.set(threadId, timer);
+  }
+
   private clearIdleStop(threadId: string): void {
+    this.failedStops.delete(threadId);
     const timer = this.idleTimers.get(threadId);
     if (timer) clearTimeout(timer);
     this.idleTimers.delete(threadId);
@@ -538,22 +570,42 @@ export class ProviderReactor {
   }
 
   /**
-   * Ends an idle agent's process and keeps the chat as it is. Only a chat that can pick up its conversation
-   * again is parked: it is idle, has the CLI's conversation id, and nothing waits on the agent or the person.
+   * Ends an idle or failed agent's process and keeps the chat as it is. Only a chat that can pick up its
+   * conversation again is parked: it has the CLI's conversation id, and nothing waits on the agent or the person.
    */
   private async park(threadId: string): Promise<void> {
     const id = ThreadId.parse(threadId);
     if (this.deleted.has(threadId) || this.parked.has(threadId) || !this.service.hasSession(id)) return;
-    if (this.activeTurns.has(threadId) || this.sending.has(threadId) || this.resuming.has(threadId)) return;
+    // A failed turn never reports that it completed, so it can still be listed as active or resuming.
+    const failed = this.failedStops.has(threadId);
+    if (this.sending.has(threadId)) return;
+    if (!failed && (this.activeTurns.has(threadId) || this.resuming.has(threadId))) return;
     const projection = await this.engine.projection();
     const thread = projection.threads.find((entry) => entry.threadId === threadId);
-    if (thread?.status !== "idle" || !thread.providerSessionId) return;
+    if (thread?.status !== (failed ? "failed" : "idle") || !thread.providerSessionId) return;
     if (projection.activities?.some((step) => step.threadId === threadId && step.subAgent && step.status === "running"))
       return;
     if ((projection.requests ?? []).some((request) => request.threadId === threadId)) return;
-    if ((projection.queuedMessages ?? []).some((queued) => queued.threadId === threadId)) return;
+    // Messages queued behind a failure wait for the chat to resume, which starts a new process.
+    if (!failed && (projection.queuedMessages ?? []).some((queued) => queued.threadId === threadId)) return;
     // Checked again after the read: a send that arrived meanwhile keeps the process.
     if (this.sending.has(threadId) || this.idleTimers.has(threadId)) return;
+    if (failed) {
+      const when = this.failedStops.get(threadId);
+      if (!when) return;
+      // A failure closes these steps in the chat, but a dev server or a sub-agent behind one can still be running.
+      const leftRunning = projection.activities?.some(
+        (step) => step.threadId === threadId && (step.background || (step.subAgent && step.status === "failed")),
+      );
+      if (when === "soon" && leftRunning) {
+        this.armFailedStop(threadId, "late");
+        return;
+      }
+      this.failedStops.delete(threadId);
+      this.resuming.delete(threadId);
+      const active = this.activeTurns.get(threadId);
+      if (active) this.endTurn(threadId, active);
+    }
     const stopped = this.service.stopSession({ threadId: id }).catch(() => undefined);
     this.parked.set(threadId, { stopped });
     await stopped;
@@ -901,6 +953,9 @@ ${prompt}`
 
   private onProviderEvent(event: ProviderEvent): void {
     if (event.threadId && this.deleted.has(event.threadId)) return;
+    // Output after a failure means the agent is still running, as when Stop did not reach it.
+    const failedStop = event.threadId ? this.failedStops.get(event.threadId) : undefined;
+    if (event.threadId && failedStop) this.armFailedStop(event.threadId, failedStop);
     if (event.type === "assistant.delta") {
       this.bufferDelta(event.threadId, event.turnId, event.text);
       return;
