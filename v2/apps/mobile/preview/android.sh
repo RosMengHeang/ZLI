@@ -174,13 +174,18 @@ warm_up() {
 # Maestro keeps screenshots inside its own output folder, so they are copied out once the flow ends.
 # An emulator sometimes drops input or starts the app slowly, so a failed flow runs once more.
 flow() {
-  local dir="$OUT/maestro/$1-$2" status=0 attempt
+  local dir="$OUT/maestro/$1-$2" status=0 attempt keyguard
+  # System UI starts on the lock screen, over the app, whenever Android restarts it.
+  while sleep 3; do adb shell wm dismiss-keyguard > /dev/null 2>&1 || true; done &
+  keyguard=$!
   for attempt in 1 2; do
     status=0
     maestro test -e THEME="$2" --test-output-dir "$dir" "$HERE/flows/$1.yaml" || status=$?
     [ "$status" -eq 0 ] && break
     echo "Flow $1 ($2) failed on attempt $attempt"
   done
+  kill "$keyguard" 2> /dev/null || true
+  wait "$keyguard" 2> /dev/null || true
   if [ "$status" -ne 0 ]; then adb exec-out screencap -p > "$dir/failed.png" || true; fi
   find "$dir" -name "*-$2.png" -exec cp {} "$OUT/" \;
   return "$status"
