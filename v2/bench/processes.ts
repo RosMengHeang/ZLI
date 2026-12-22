@@ -32,7 +32,7 @@ export type TreeSample = {
 export async function allProcesses(): Promise<ProcessSample[]> {
   if (process.platform === "win32") {
     const script =
-      "Get-CimInstance Win32_Process | ForEach-Object { [pscustomobject]@{ p=$_.ProcessId; pp=$_.ParentProcessId; n=$_.Name; c=$_.CommandLine; ws=$_.WorkingSetSize; pr=$_.PrivatePageCount; t=($_.UserModeTime + $_.KernelModeTime) } } | ConvertTo-Json -Compress";
+      "Get-CimInstance Win32_Process | ForEach-Object { [pscustomobject]@{ p=$_.ProcessId; pp=$_.ParentProcessId; n=$_.Name; c=($_.CommandLine -replace '[^\\x20-\\x7e]',' '); ws=$_.WorkingSetSize; pr=$_.PrivatePageCount; t=($_.UserModeTime + $_.KernelModeTime) } } | ConvertTo-Json -Compress";
     const { stdout } = await execFileAsync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
       maxBuffer: 64 * 1024 * 1024,
       timeout: 30_000,
