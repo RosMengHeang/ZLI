@@ -15,6 +15,7 @@ import {
   type LimitTarget,
   PlanLimits,
 } from "./PlanLimits.js";
+import { followTurns } from "./turnLimits.js";
 
 /** Waits until the cache file holds exactly these logins. It is written half a second after a read, or later on a busy machine. */
 async function savedLogins(cachePath: string, providers: string[]): Promise<void> {
@@ -353,6 +354,55 @@ describe("PlanLimits", () => {
     advance(LIMITS_MIN_REFRESH_MS * 2);
     await limits.read(true);
     expect(calls()).toBe(1);
+  });
+
+  it("asks again after a turn ends, but not within a minute or a wait the provider asked for", async () => {
+    const { limits, calls, advance } = service([ok(10), ok(20), { ...ok(30), retryAfterMs: 10 * 60_000 }, ok(40)]);
+    await limits.read();
+    advance(10_000);
+    limits.noteTurnEnded(usual);
+    await limits.read();
+    expect(calls()).toBe(1);
+    advance(LIMITS_MIN_REFRESH_MS);
+    expect((await limits.read()).readings[0]?.windows[0]?.usedPercent).toBe(20);
+    advance(LIMITS_MIN_REFRESH_MS);
+    limits.noteTurnEnded({ provider: "codex", accountId: "other" });
+    await limits.read();
+    expect(calls()).toBe(2);
+    limits.noteTurnEnded(usual);
+    advance(5_000);
+    await limits.read();
+    limits.noteTurnEnded(usual);
+    advance(LIMITS_MIN_REFRESH_MS * 2);
+    await limits.read();
+    expect(calls()).toBe(3);
+  });
+
+  it("follows the turns of the login a chat runs on", async () => {
+    let publish: (envelope: never) => void = () => undefined;
+    const ended: unknown[] = [];
+    const stop = vi.fn();
+    const threads = [
+      { threadId: "t1", provider: "codex", accountId: "acc" },
+      { threadId: "t2", provider: "copilot" },
+    ];
+    followTurns(
+      {
+        subscribe: (listener: (envelope: never) => void) => {
+          publish = listener;
+          return stop;
+        },
+        projection: async () => ({ threads }),
+      } as never,
+      { noteTurnEnded: (login) => void ended.push(login) },
+    );
+    for (const [threadId, status] of [
+      ["t1", "working"],
+      ["t2", "idle"],
+      ["t1", "idle"],
+    ])
+      publish({ event: { type: "thread.status.changed", threadId, status } } as never);
+    await vi.waitFor(() => expect(ended).toEqual([{ provider: "codex", accountId: "acc" }]));
   });
 
   it("shares one read between callers and survives a reader that throws", async () => {
