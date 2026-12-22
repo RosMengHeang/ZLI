@@ -18,6 +18,7 @@ import { Button } from "../ui/Button.js";
 import { Icon } from "../ui/Icon.js";
 import { Menu, MenuButton, type MenuItem, type MenuRequest } from "../ui/Menu.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
+import { LiveMark } from "./sessionLines.js";
 import {
   type BranchStage,
   branchStage,
@@ -53,8 +54,10 @@ type BranchRow = {
   topAgents: AgentSession[];
   /** The agent whose question or failure the row shows. Clicking the row goes to it. */
   urgent: AgentSession | undefined;
-  /** What the column before the name shows: a spinner while something runs, otherwise a colored dot. */
+  /** What the column before the name shows: a spinner while the worktree is set up, otherwise a colored dot. */
   status: Tone;
+  /** The agent that is working, waiting, or failed here. Its mark takes the column instead. */
+  live: AgentSession | undefined;
   detail: { text: string; tone: Tone } | undefined;
   problem: string | undefined;
   entry: PullRequestEntry | undefined;
@@ -245,6 +248,7 @@ export function BranchesView({
       topAgents,
       urgent,
       status,
+      live: worktreeBusy ? undefined : agents.find((session) => session.status === liveStatus),
       detail,
       problem: state.problem,
       entry,
@@ -413,7 +417,13 @@ export function BranchesView({
           />
           <div className="ship-line">
             <span className="ship-status" aria-hidden="true">
-              {status === "working" ? <span className="spinner" /> : <span className={`ship-dot is-${status}`} />}
+              {row.live ? (
+                <LiveMark session={row.live} />
+              ) : status === "working" ? (
+                <span className="spinner" />
+              ) : (
+                <span className={`ship-dot is-${status}`} />
+              )}
             </span>
             <span className={`ship-name${task ? "" : " is-branch"}${noGit && !task ? " is-folder" : ""}`}>{title}</span>
             {age ? <span className="ship-time">{age}</span> : null}

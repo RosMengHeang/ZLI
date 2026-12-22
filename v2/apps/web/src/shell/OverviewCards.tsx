@@ -406,9 +406,10 @@ function StatusMark({ tone, label }: { tone: Tone; label: string }) {
 }
 
 /** The last two parts of a path, such as code/web, which is enough to tell folders apart. */
-function shortFolder(path: string): string {
+export function shortFolder(path: string): string {
+  const separator = path.includes("\\") ? "\\" : "/";
   const parts = path.split(/[\\/]/u).filter(Boolean);
-  return parts.length > 2 ? `…/${parts.slice(-2).join("/")}` : parts.join("/") || path;
+  return parts.length > 2 ? ["…", ...parts.slice(-2)].join(separator) : parts.join(separator) || path;
 }
 
 /**

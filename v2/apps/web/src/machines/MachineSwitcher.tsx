@@ -1,17 +1,21 @@
 import { type HostKeyScan, type MachineSummary, type MachineView, PASSWORD_REJECTED } from "@zli-v2/contracts";
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { type FormEvent, Suspense, useEffect, useRef, useState } from "react";
 
 import type { MachineBridge } from "../runtime/bridge.js";
 import { requestSettings } from "../settings/openSettings.js";
 import { Badge } from "../ui/Badge.js";
 import { Button } from "../ui/Button.js";
 import { Dialog } from "../ui/Dialog.js";
+import { ErrorBoundary } from "../ui/ErrorBoundary.js";
 import { Field } from "../ui/Field.js";
 import { Icon } from "../ui/Icon.js";
+import { lazyPane } from "../ui/lazyPane.js";
 import { MenuButton, type MenuItem } from "../ui/Menu.js";
-import { AddMachineDialog, type AddMachineMode } from "./AddMachineDialog.js";
+import type { AddMachineMode } from "./AddMachineDialog.js";
 import { canShow, machineStatus } from "./machineStatus.js";
 import "./machines.css";
+
+const AddMachineDialog = lazyPane(() => import("./AddMachineDialog.js").then((module) => module.AddMachineDialog));
 
 /** The machines and their states, kept current by the main process. */
 export function useMachineView(machine: MachineBridge | undefined): MachineView | undefined {
@@ -247,17 +251,21 @@ export function useMachineControls(machine: MachineBridge | undefined, onError: 
   };
 
   const dialogs = !machine ? null : dialog?.kind === "add" ? (
-    <AddMachineDialog
-      machine={machine}
-      {...(dialog.initialMode ? { initialMode: dialog.initialMode } : {})}
-      onClose={() => setDialog(undefined)}
-      onAdded={(machineId, alreadyConnected) => {
-        setDialog(undefined);
-        if (alreadyConnected) return;
-        // Adding a host means wanting to use it: connect now, which asks first and installs ZLI when needed.
-        void connectGuided(machineId);
-      }}
-    />
+    <ErrorBoundary label="Add a machine">
+      <Suspense fallback={null}>
+        <AddMachineDialog
+          machine={machine}
+          {...(dialog.initialMode ? { initialMode: dialog.initialMode } : {})}
+          onClose={() => setDialog(undefined)}
+          onAdded={(machineId, alreadyConnected) => {
+            setDialog(undefined);
+            if (alreadyConnected) return;
+            // Adding a host means wanting to use it: connect now, which asks first and installs ZLI when needed.
+            void connectGuided(machineId);
+          }}
+        />
+      </Suspense>
+    </ErrorBoundary>
   ) : dialog?.kind === "host-key" ? (
     <HostKeyDialog
       machine={machine}

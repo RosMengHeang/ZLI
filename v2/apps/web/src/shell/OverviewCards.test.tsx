@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ZliBridge } from "../runtime/bridge.js";
 import { RuntimeProvider } from "../runtime/RuntimeProvider.js";
-import { OverviewCards, type OverviewData } from "./OverviewCards.js";
+import { OverviewCards, type OverviewData, shortFolder } from "./OverviewCards.js";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -101,6 +101,14 @@ const full: OverviewData = {
 };
 
 const noop = () => undefined;
+
+describe("shortFolder", () => {
+  it("keeps the last two folders with the separator the path uses", () => {
+    expect(shortFolder("/Users/dev/code/web")).toBe("…/code/web");
+    expect(shortFolder("C:\\Users\\dev\\code\\web")).toBe("…\\code\\web");
+    expect(shortFolder("C:\\web")).toBe("C:\\web");
+  });
+});
 
 describe("OverviewCards", () => {
   it("shows a card for each part with data, with the reference's numbers", async () => {

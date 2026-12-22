@@ -14,6 +14,7 @@ import { DevServerProjection } from "./devServers.js";
 import { dropHuddleMembers, HuddlePost, HuddleProjection } from "./huddles.js";
 import { EnvironmentId, ProjectId, ThreadId, WorktreeId } from "./ids.js";
 import { LegacyImportProjection } from "./import.js";
+import { worksForBuddy } from "./machines.js";
 import { SetupTrustProjection, WorktreeSetupProjection } from "./projectConfig.js";
 import { ProjectNotes } from "./projectNotes.js";
 import {
@@ -213,7 +214,10 @@ function replaceAt<T>(items: readonly T[], index: number, item: T): T[] {
   return next;
 }
 
-/** Drops a deleted session's terminals and threads, and everything recorded for those threads. */
+/**
+ * Drops a deleted session's terminals and threads, and everything recorded for those threads. What a buddy's deleted
+ * agent started keeps running, so it is marked as the buddy's before the link to it goes.
+ */
 export function removeSession(
   projection: RuntimeProjection,
   terminalIds: readonly string[],
@@ -221,14 +225,26 @@ export function removeSession(
 ): RuntimeProjection {
   const terminals = new Set(terminalIds);
   const threads = new Set(threadIds);
+  const dropped = new Set<string>([...terminalIds, ...threadIds]);
+  const keepLink = <T extends { startedBy?: string | undefined; continues?: string | undefined }>(
+    id: string,
+    agent: T,
+  ) =>
+    [agent.startedBy, agent.continues].some((from) => from && dropped.has(from)) && worksForBuddy(projection, id)
+      ? { ...agent, forBuddy: true as const }
+      : agent;
   const requests = projection.requests ?? [];
   const removedRequests = new Set(
     requests.filter((request) => threads.has(request.threadId)).map((request) => `thread-request:${request.requestId}`),
   );
   return {
     ...dropHuddleMembers(projection, [...terminalIds, ...threadIds]),
-    terminals: projection.terminals.filter((terminal) => !terminals.has(terminal.terminalId)),
-    threads: projection.threads.filter((thread) => !threads.has(thread.threadId)),
+    terminals: projection.terminals
+      .filter((terminal) => !terminals.has(terminal.terminalId))
+      .map((terminal) => keepLink(terminal.terminalId, terminal)),
+    threads: projection.threads
+      .filter((thread) => !threads.has(thread.threadId))
+      .map((thread) => keepLink(thread.threadId, thread)),
     ...(projection.messages
       ? { messages: projection.messages.filter((message) => !threads.has(message.threadId)) }
       : {}),

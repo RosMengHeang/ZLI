@@ -246,14 +246,7 @@
 .buddy-tile-dot.is-warn { background: var(--zli-amber); }
 .buddy-tile-dot.is-bad { background: var(--zli-red); }
 .buddy-tile-dot.is-ok { background: var(--zli-green); }
-.buddy-tile-dot.is-inline { position: static; margin-left: auto; flex: 0 0 auto; }
 
-/* Compact group rows under the teammate grid. */
-.buddy-group-row, .buddy-list-row.buddy-group-row { display: flex; width: 100%; min-width: 0; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--zli-text); cursor: default; font: inherit; font-size: 12px; font-weight: 500; text-align: left; transition: background-color var(--zli-duration-fast) var(--zli-ease), border-color var(--zli-duration-fast) var(--zli-ease); }
-.buddy-group-row:hover { background: var(--zli-hover); }
-.buddy-group-row.is-active, .buddy-group-row.is-active:hover { border-color: var(--zli-border); background: var(--zli-card); }
-.buddy-group-row.is-new { margin-top: 2px; color: var(--zli-muted); font-weight: 400; }
-.buddy-group-row:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: 1px; }
 .buddy-list-row:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: 1px; }
 .buddy-list-section { margin-top: 12px; }
 .buddy-list-section:first-child { margin-top: 2px; }

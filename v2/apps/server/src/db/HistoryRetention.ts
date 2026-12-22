@@ -8,9 +8,14 @@ const DAY_MS = 24 * 60 * 60_000;
 
 /**
  * Event types that stay in the log whatever their age: after a restart, the terminal and worktree reactors
- * read them back to restore a running terminal or a worktree still being set up.
+ * read them back to restore a running terminal or a worktree still being set up, and the review reactor finds where
+ * a merge that stopped on a conflict ran, to abort it there.
  */
-export const KEPT_EVENT_TYPES = ["terminal.create.requested", "worktree.create.requested"] as const;
+export const KEPT_EVENT_TYPES = [
+  "terminal.create.requested",
+  "worktree.create.requested",
+  "review.merge.requested",
+] as const;
 
 /**
  * Trims the change log when the person chose a shorter history in Settings. With the default (keep

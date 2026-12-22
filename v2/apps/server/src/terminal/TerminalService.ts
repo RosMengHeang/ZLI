@@ -1,5 +1,6 @@
 import { TerminalChunk, type TerminalId, type TerminalProjection, type WorktreeId } from "@zli-v2/contracts";
 
+import { TerminalHistory } from "./TerminalHistory.js";
 import { resolveTerminalCwd, TerminalCwdError } from "./terminalCwd.js";
 
 export type PtySpawnInput = {
@@ -83,19 +84,11 @@ export type TerminalAttachment = {
   subscription: TerminalSubscription;
 };
 
-type HistoryEntry = {
-  sequence: number;
-  bytes: Buffer;
-  lines: number;
-};
-
 type TerminalSession = {
   projection: TerminalProjection;
   pty: PtyProcess;
   reused: boolean;
-  history: HistoryEntry[];
-  historyBytes: number;
-  historyLines: number;
+  history: TerminalHistory;
   subscribers: Set<Subscriber>;
   stopRequested: boolean;
   forceTimer: ReturnType<typeof setTimeout> | undefined;
@@ -245,9 +238,11 @@ export class TerminalService {
         },
         pty,
         reused: pty.reused === true,
-        history: [],
-        historyBytes: 0,
-        historyLines: 0,
+        history: new TerminalHistory({
+          maxChunks: this.maxChunks,
+          maxBytes: this.maxBytes,
+          maxLines: this.maxLines,
+        }),
         subscribers: new Set(),
         stopRequested: false,
         forceTimer: undefined,
@@ -350,31 +345,30 @@ export class TerminalService {
   /** The newest output still in memory, decoded, up to about `maxBytes` characters. */
   recentOutput(terminalId: TerminalId, maxBytes: number): { data: string; truncated: boolean } {
     const session = this.session(terminalId);
-    const oldest = session.history[0]?.sequence ?? session.projection.lastSequence + 1;
+    const oldest = session.history.oldestSequence ?? session.projection.lastSequence + 1;
     const parts: string[] = [];
     let size = 0;
-    for (let index = session.history.length - 1; index >= 0 && size < maxBytes; index -= 1) {
-      const entry = session.history[index];
-      if (!entry) continue;
+    for (const entry of session.history.newestFirst()) {
+      if (size >= maxBytes) break;
       const text = entry.bytes.toString("utf8");
-      parts.unshift(text);
+      parts.push(text);
       size += text.length;
     }
-    const data = parts.join("");
+    const data = parts.reverse().join("");
     const cut = data.length > maxBytes;
     return {
       data: cut ? data.slice(-maxBytes) : data,
-      truncated: cut || oldest > 1 || parts.length < session.history.length,
+      truncated: cut || oldest > 1 || parts.length < session.history.chunkCount,
     };
   }
 
   attach(terminalId: TerminalId, afterSequence = 0): TerminalAttachment {
     const session = this.session(terminalId);
-    const oldestSequence = session.history[0]?.sequence ?? session.projection.lastSequence + 1;
+    const oldestSequence = session.history.oldestSequence ?? session.projection.lastSequence + 1;
     const truncated = afterSequence < oldestSequence - 1;
     const chunks: TerminalChunk[] = [];
-    for (const entry of session.history) {
-      if (entry.sequence > afterSequence) chunks.push(wireChunk(terminalId, entry));
+    for (const { sequence, bytes } of session.history.after(afterSequence)) {
+      chunks.push(wireChunk(terminalId, sequence, bytes));
     }
     const subscriber = new Subscriber(
       terminalId,
@@ -445,23 +439,10 @@ export class TerminalService {
     const output = Buffer.alloc(Buffer.byteLength(data, "utf8"));
     output.write(data, "utf8");
     const bytes = trimUtf8Tail(output, this.maxBytes);
-    const entry = { sequence, bytes, lines: countLines(bytes) };
     session.projection = { ...session.projection, lastSequence: sequence };
-    session.history.push(entry);
-    session.historyBytes += bytes.length;
-    session.historyLines += entry.lines;
-    while (
-      session.history.length > this.maxChunks ||
-      session.historyBytes > this.maxBytes ||
-      session.historyLines > this.maxLines
-    ) {
-      const removed = session.history.shift();
-      if (!removed) break;
-      session.historyBytes -= removed.bytes.length;
-      session.historyLines -= removed.lines;
-    }
+    session.history.push(sequence, bytes);
     if (session.subscribers.size) {
-      const chunk = wireChunk(session.projection.terminalId, entry);
+      const chunk = wireChunk(session.projection.terminalId, sequence, bytes);
       for (const subscriber of session.subscribers) subscriber.push({ kind: "chunk", chunk });
     }
     for (const listener of this.outputListeners) listener(session.projection.terminalId, data);
@@ -472,6 +453,7 @@ export class TerminalService {
     session.exit = event;
     this.clearForceTimer(session);
     session.projection = { ...session.projection, status: "exited" };
+    session.history.packAll();
     for (const subscriber of session.subscribers) subscriber.push(exitMessage(session.projection.terminalId, event));
     for (const listener of this.exitListeners) listener(session.projection.terminalId, event);
     if (session.releaseOnExit) this.forget(session);
@@ -493,13 +475,6 @@ function validateSize(cols: number, rows: number): void {
   }
 }
 
-function countLines(bytes: Buffer): number {
-  if (bytes.length === 0) return 0;
-  let lines = 0;
-  for (const byte of bytes) if (byte === 10) lines += 1;
-  return lines || 1;
-}
-
 function exitMessage(
   terminalId: TerminalId,
   { code, signal }: { code: number; signal: number | null },
@@ -507,8 +482,8 @@ function exitMessage(
   return { kind: "exit", terminalId, code, signal };
 }
 
-function wireChunk(terminalId: TerminalId, entry: HistoryEntry): TerminalChunk {
-  return TerminalChunk.parse({ terminalId, sequence: entry.sequence, bytesBase64: entry.bytes.toString("base64") });
+function wireChunk(terminalId: TerminalId, sequence: number, bytes: Buffer): TerminalChunk {
+  return TerminalChunk.parse({ terminalId, sequence, bytesBase64: bytes.toString("base64") });
 }
 
 function trimUtf8Tail(bytes: Buffer, maxBytes: number): Buffer {

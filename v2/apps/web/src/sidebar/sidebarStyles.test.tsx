@@ -331,14 +331,14 @@ describe("Branches style", () => {
     expect(empty.querySelector(".ship-empty")?.textContent).toContain("No branches yet.");
   });
 
-  it("spins only while something runs, so an idle branch with changes keeps a plain dot", async () => {
+  it("shows an agent at work only while one runs, so an idle branch with changes keeps a plain dot", async () => {
     const container = await mount("branches", { agents: [session(1, "idle", "ready")] });
     const idle = container.querySelector(`[data-worktree-id="${worktreeId(1)}"]`);
     expect(stageRows(container, "Working")).toEqual(["working-branch"]);
     expect(idle?.querySelector(".spinner")).toBeNull();
     expect(idle?.querySelector(".ship-dot")).not.toBeNull();
     const busy = await mount("branches", { agents: [session(1, "busy", "working")] });
-    expect(busy.querySelector(`[data-worktree-id="${worktreeId(1)}"] .spinner`)).not.toBeNull();
+    expect(busy.querySelector(`[data-worktree-id="${worktreeId(1)}"] .working-matrix.is-busy`)).not.toBeNull();
   });
 
   it("shows what a waiting agent is asking, and a plain status when it has not said", async () => {
@@ -715,7 +715,7 @@ describe("Project rail style", () => {
   it("says an agent is working and names its branch", async () => {
     const container = await mount("rail", { agents: [session(1, "running", "working")], currentProjectId: repoId });
     // A working row's pixels say so; the branch is in the tooltip.
-    expect(container.querySelector(".session-pixels.is-working")).not.toBeNull();
+    expect(container.querySelector(".session-face .working-matrix.is-busy")).not.toBeNull();
     expect(container.querySelector(".session-row")?.getAttribute("title")).toContain("working-branch");
   });
 

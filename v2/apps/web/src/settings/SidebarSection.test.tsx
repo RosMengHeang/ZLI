@@ -4,6 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { RuntimeProvider } from "../runtime/RuntimeProvider.js";
 import { DEFAULT_SETTINGS, readAppSettings, updateAppSettings } from "./appSettings.js";
 import { SidebarSection } from "./SidebarSection.js";
 
@@ -22,7 +23,13 @@ function render() {
   const container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
-  act(() => root?.render(<SidebarSection />));
+  act(() =>
+    root?.render(
+      <RuntimeProvider bridge={undefined}>
+        <SidebarSection />
+      </RuntimeProvider>,
+    ),
+  );
 }
 const line = (editor: string, name: string) => {
   const node = [...document.querySelectorAll(`fieldset[aria-label="${editor}"] .line-editor-line`)].find(

@@ -25,6 +25,7 @@ import {
   type BrowserControlWorktree,
   resolveBrowserControlWorktree,
 } from "../browser/BrowserControlActions.js";
+import { setupUnavailable } from "./AndroidSdk.js";
 import { DeviceBusyError, type LeaseOwner } from "./DeviceLeases.js";
 import type { DeviceManager } from "./DeviceManager.js";
 import type { MobileDev } from "./dev/index.js";
@@ -103,14 +104,14 @@ export function createMobileControlActions(host: MobileControlHost): BrowserCont
     owner: LeaseOwner,
     options: { needOnline: boolean; platform?: MobileDevice["platform"] },
   ): Promise<MobileDevice> => {
-    const devices = await manager().list();
     const requested = input.deviceId ?? lastDevice.get(owner.ownerId);
     if (requested) {
-      const device = devices.find((candidate) => candidate.deviceId === requested);
+      const device = await manager().lookup(requested);
       if (device) return device;
       if (input.deviceId)
         throw new BrowserControlError(`No device ${input.deviceId}. Call mobile_devices to list them.`, 404);
     }
+    const devices = await manager().list();
     const eligible = devices.filter(
       (device) =>
         (!options.platform || device.platform === options.platform) &&
@@ -202,7 +203,11 @@ export function createMobileControlActions(host: MobileControlHost): BrowserCont
             ready: status.ios.supported && status.ios.missing.length === 0,
             missing: status.ios.supported ? status.ios.missing : ["iOS Simulator needs a Mac with Xcode."],
           },
-          ...(status.android.missing.length > 0
+          ...(status.android.missing.length > 0 &&
+          !setupUnavailable(status.host.os, status.host.arch, {
+            adb: status.android.adb.found,
+            emulator: status.android.emulator.found,
+          })
             ? {
                 setup: "Android setup needs the person: ask them to open the Mobile panel and accept the SDK licenses.",
               }

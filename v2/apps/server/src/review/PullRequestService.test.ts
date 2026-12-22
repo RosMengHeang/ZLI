@@ -467,6 +467,49 @@ describe("PullRequestService.create", () => {
 
 describe("PullRequestService.checkLog", () => {
   const url = "https://github.com/acme/app/actions/runs/5/job/9";
+  const remotes = (args: readonly string[], ...urls: string[]) =>
+    args.join(" ") === "remote -v"
+      ? ok((urls.length ? urls : ["https://github.com/acme/app.git"]).map((at, i) => `r${i}\t${at} (fetch)`).join("\n"))
+      : undefined;
+
+  it("reads logs only from the project's own repository, its other remotes, and the one it was forked from", async () => {
+    /** What gh says the checkout is, when the remotes alone do not name the check's repository. */
+    const read = async (at: string, urls: string[], repo?: Record<string, unknown>) => {
+      const { runner, calls } = fakeRunner(
+        ({ args }) =>
+          remotes(args, ...urls) ??
+          (args[0] === "run" ? ok("log") : undefined) ??
+          (args[0] === "repo" ? (repo ? ok(JSON.stringify(repo)) : fail("no repository")) : undefined),
+      );
+      const outcome = await new PullRequestService(runner).checkLog(INPUT, at).then(
+        () => "read",
+        (error: Error) => error.message,
+      );
+      const reads = calls.filter((call) => call.args[0] === "run").length;
+      expect(reads, "gh reads a log only when it is allowed").toBe(outcome === "read" ? 1 : 0);
+      return outcome;
+    };
+    const job = (repo: string) => `https://${repo}/actions/runs/5/job/9`;
+    const own = ["https://user:token@github.com/Acme/App.git"];
+    const repo = { url: "https://github.com/acme/app", parent: null };
+
+    expect(await read(job("github.com/secret/payroll"), own, repo)).toContain("another repository");
+    expect(await read(job("github.com/secret/payroll"), own)).toContain("another repository");
+    // The same name on another host is another repository.
+    expect(await read(job("ghe.example.com/acme/app"), own, repo)).toContain("another repository");
+
+    expect(await read(job("github.com/acme/app"), own)).toBe("read");
+    expect(await read(job("github.com/acme/app"), ["ssh://git@ssh.github.com:443/acme/app.git"])).toBe("read");
+    expect(await read(job("github.com/up/app"), ["git@github.com:me/app.git", "git@github.com:up/app"])).toBe("read");
+    // A fork with no upstream remote, a renamed repository, and an SSH alias only gh can place.
+    const fork = {
+      url: "https://github.com/me/app",
+      parent: { name: "app", owner: { login: "up" } },
+    };
+    expect(await read(job("github.com/up/app"), ["git@github.com:me/app.git"], fork)).toBe("read");
+    expect(await read(job("github.com/acme/app"), ["https://github.com/acme/old-name"], repo)).toBe("read");
+    expect(await read(job("github.com/acme/app"), ["git@work-account:acme/app.git"], repo)).toBe("read");
+  });
 
   it("reads the failed part of a GitHub Actions job log", async () => {
     const log = [
@@ -478,13 +521,22 @@ describe("PullRequestService.checkLog", () => {
       "test\tUNKNOWN STEP\t2026-01-01T00:00:03.0000000Z ##[error]Process completed with exit code 1.",
       "test\tUNKNOWN STEP\t2026-01-01T00:00:04.0000000Z Post job cleanup.",
     ].join("\n");
-    const { runner, calls } = fakeRunner(({ args }) => (args[0] === "run" ? ok(log) : undefined));
+    const { runner, calls } = fakeRunner(({ args }) => remotes(args) ?? (args[0] === "run" ? ok(log) : undefined));
     const result = await new PullRequestService(runner).checkLog(INPUT, url);
     expect(result).toEqual({
       excerpt: "Run pnpm test\npnpm test\nFAIL src/app.test.ts > adds\nerror: Process completed with exit code 1.",
       truncated: false,
     });
-    expect(calls.at(-1)?.args).toEqual(["run", "view", "--repo", "acme/app", "--job", "9", "--log-failed"]);
+    expect(calls.at(-1)?.args).toEqual([
+      "run",
+      "view",
+      // With its host: gh takes a bare acme/app from GH_HOST or the Enterprise server it is signed in to.
+      "--repo",
+      "github.com/acme/app",
+      "--job",
+      "9",
+      "--log-failed",
+    ]);
   });
 
   it("explains that only GitHub Actions logs can be read", async () => {
@@ -496,8 +548,12 @@ describe("PullRequestService.checkLog", () => {
   });
 
   it("explains a check that is still running", async () => {
-    const { runner } = fakeRunner(({ args }) =>
-      args[0] === "run" ? fail("job 9 is still in progress; logs will be available when it is complete") : undefined,
+    const { runner } = fakeRunner(
+      ({ args }) =>
+        remotes(args) ??
+        (args[0] === "run"
+          ? fail("job 9 is still in progress; logs will be available when it is complete")
+          : undefined),
     );
     await expect(new PullRequestService(runner).checkLog(INPUT, url)).rejects.toThrow("still running");
   });
@@ -597,8 +653,8 @@ describe("PullRequestService.comments", () => {
       reviews: [{ id: "R1", author: "ana", state: "CHANGES_REQUESTED", body: "Needs tests." }],
     });
     const api = calls.find((call) => call.args[0] === "api");
-    expect(api?.args.slice(0, 3)).toEqual(["api", "graphql", "-f"]);
-    expect(api?.args.slice(4)).toEqual(["-f", "owner=acme", "-f", "name=app", "-F", "number=12"]);
+    expect(api?.args.slice(0, 5)).toEqual(["api", "graphql", "--hostname", "github.com", "-f"]);
+    expect(api?.args.slice(6)).toEqual(["-f", "owner=acme", "-f", "name=app", "-F", "number=12"]);
   });
 
   it("passes the host of a GitHub Enterprise pull request", async () => {
@@ -915,9 +971,9 @@ describe("PullRequestService reviews and comments", () => {
       },
     });
     const api = calls.find((call) => call.args[0] === "api");
-    expect(api?.args.slice(0, 3)).toEqual(["api", "graphql", "-f"]);
-    expect(api?.args[3]).toContain("addPullRequestReviewThreadReply");
-    expect(api?.args.slice(4)).toEqual(["-f", "threadId=PRRT_kwDOAbc", "-f", "body=Done in the next commit."]);
+    expect(api?.args.slice(0, 5)).toEqual(["api", "graphql", "--hostname", "github.com", "-f"]);
+    expect(api?.args[5]).toContain("addPullRequestReviewThreadReply");
+    expect(api?.args.slice(6)).toEqual(["-f", "threadId=PRRT_kwDOAbc", "-f", "body=Done in the next commit."]);
   });
 
   it("rejects thread ids GitHub would not issue before running anything", async () => {
@@ -931,7 +987,7 @@ describe("PullRequestService reviews and comments", () => {
   it("resolves and reopens threads", async () => {
     const { runner, calls } = reviewRunner(({ args }) => {
       if (args[0] !== "api") return undefined;
-      const resolving = (args[3] ?? "").includes(" resolveReviewThread");
+      const resolving = (args[5] ?? "").includes(" resolveReviewThread");
       const name = resolving ? "resolveReviewThread" : "unresolveReviewThread";
       return ok(JSON.stringify({ data: { [name]: { thread: { id: "PRRT_1", isResolved: resolving } } } }));
     });
@@ -945,9 +1001,9 @@ describe("PullRequestService reviews and comments", () => {
       resolved: false,
     });
     const api = calls.filter((call) => call.args[0] === "api");
-    expect(api[0]?.args[3]).toContain("resolveReviewThread(input: { threadId: $threadId })");
-    expect(api[1]?.args[3]).toContain("unresolveReviewThread");
-    expect(api[1]?.args.slice(4)).toEqual(["-f", "threadId=PRRT_1"]);
+    expect(api[0]?.args[5]).toContain("resolveReviewThread(input: { threadId: $threadId })");
+    expect(api[1]?.args[5]).toContain("unresolveReviewThread");
+    expect(api[1]?.args.slice(6)).toEqual(["-f", "threadId=PRRT_1"]);
   });
 
   it("explains a missing thread and a thread the account may not change", async () => {
@@ -1090,7 +1146,10 @@ describe("helpers", () => {
   });
 
   it("reads only GitHub Actions job links", () => {
-    expect(actionsJob("https://github.com/acme/app/actions/runs/5/job/9")).toEqual({ repo: "acme/app", jobId: "9" });
+    expect(actionsJob("https://github.com/acme/app/actions/runs/5/job/9")).toEqual({
+      repo: "github.com/acme/app",
+      jobId: "9",
+    });
     expect(actionsJob("https://ghe.example.com/acme/app/actions/runs/5/job/9")).toEqual({
       repo: "ghe.example.com/acme/app",
       jobId: "9",

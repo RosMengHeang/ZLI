@@ -119,6 +119,9 @@ export type MobileService = {
 };
 
 const TOOL_CACHE_MS = 3_000;
+const IOS_TOOL_CACHE_MS = 30_000;
+/** Once every iOS tool is found they rarely move, and each check starts simctl or a new SSH connection. */
+const IOS_READY_CACHE_MS = 10 * 60_000;
 
 /** Wires the mobile pieces together. Has no Electron dependency, so it runs in tests as is. */
 export function createMobileService(options: MobileServiceOptions): MobileService {
@@ -141,6 +144,7 @@ export function createMobileService(options: MobileServiceOptions): MobileServic
     const value = (async () => {
       const layout = await detectAndroidSdk({
         os: options.os,
+        arch: options.arch,
         env: options.env,
         home: options.home,
         zliSdkRoot: zliSdkRoot(options),
@@ -150,7 +154,7 @@ export function createMobileService(options: MobileServiceOptions): MobileServic
       return {
         ...(layout.adb ? { adb: layout.adb } : {}),
         ...(layout.emulator ? { emulator: layout.emulator } : {}),
-        env: sdkToolEnv(options.env, options.os, layout.root, undefined),
+        env: sdkToolEnv(options, layout.root, undefined),
         avds,
       };
     })();
@@ -163,14 +167,17 @@ export function createMobileService(options: MobileServiceOptions): MobileServic
     const ssh = await findSsh(options.env, options.os, fs);
     return ssh ? { ...sshCommandHost({ runner: iosRunner, ssh, host }), remote: host } : undefined;
   };
-  let iosTools: { at: number; host: string | undefined; value: ReturnType<typeof detectIosTools> } | undefined;
+  let iosTools: { until: number; host: string | undefined; value: ReturnType<typeof detectIosTools> } | undefined;
   const resolveIos = async () => {
     const host = (await options.iosHost?.().catch(() => undefined)) || undefined;
-    if (iosTools && iosTools.host === host && Date.now() - iosTools.at < TOOL_CACHE_MS * 10) return iosTools.value;
+    if (iosTools && iosTools.host === host && Date.now() < iosTools.until) return iosTools.value;
     const value = host
       ? sshHost(host).then((remote) => (remote ? detectRemoteIosTools(remote) : noSsh(host)))
       : detectIosTools({ os: options.os, env: options.env, home: options.home, fs, runner: iosRunner });
-    iosTools = { at: Date.now(), host, value };
+    const found = { until: Date.now() + IOS_TOOL_CACHE_MS, host, value };
+    iosTools = found;
+    const { status } = await value;
+    if (status.missing.length === 0) found.until = Date.now() + IOS_READY_CACHE_MS;
     return value;
   };
 

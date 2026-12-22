@@ -229,6 +229,28 @@ describe("entriesForThread after a streamed update", () => {
   });
 });
 
+describe("entriesForThread while many agents stream", () => {
+  it("finds the same entries as reading the whole list, and keeps untouched threads' arrays", () => {
+    const ids = ["t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "quiet"];
+    const entry = (id: string, text: string) => ({ ...message(text), threadId: id });
+    let entries = ids.flatMap((id) => [entry(id, "One"), entry(id, "Two")]);
+    const quiet = entriesForThread(entries, "quiet");
+    for (let round = 0; round < 30; round += 1) {
+      // Eight replies grow at once, some gain a message, and now and then the oldest of one is dropped.
+      entries = entries.map((item) =>
+        item.threadId !== "quiet" && item.text.startsWith("Two") ? { ...item, text: `${item.text}.` } : item,
+      );
+      if (round % 3 === 0) entries = [...entries, entry(ids[round % 8] as string, `New ${round}`)];
+      if (round % 7 === 6) {
+        const oldest = entries.findIndex((item) => item.threadId === ids[round % 8]);
+        entries = entries.filter((_, index) => index !== oldest);
+      }
+      for (const id of ids) expect(entriesForThread(entries, id)).toEqual(entries.filter((e) => e.threadId === id));
+      if (round < 6) expect(entriesForThread(entries, "quiet")).toBe(quiet);
+    }
+  });
+});
+
 describe("sameShellProjection", () => {
   it("ignores new chat messages that do not change an agent's first prompt", () => {
     const before = projection(1, { messages: [message("Fix the build")] });

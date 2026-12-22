@@ -5,6 +5,7 @@ import { BuddyAvatar, useAvatarMood } from "../teammates/BuddyAvatar.js";
 import type { Buddy } from "../teammates/buddies.js";
 import { Button } from "../ui/Button.js";
 import { MenuButton, type MenuItem } from "../ui/Menu.js";
+import { stepState, WorkingMatrix } from "../ui/WorkingMatrix.js";
 import { type GuestMode, guestModeHint, guestModeLabel } from "./guestWork.js";
 import { liveStepLabel } from "./liveStatus.js";
 import { elapsedLabel } from "./WorkLog.js";
@@ -51,6 +52,13 @@ function liveText(person: RoomPerson): string {
   return `${person.name} is thinking`;
 }
 
+/** The mark that goes with those words. */
+function liveState(person: RoomPerson) {
+  if (person.status === "waiting" || person.status === "starting") return person.status;
+  if (person.terminal) return "working";
+  return person.step ? stepState(person.step.kind) : "thinking";
+}
+
 /**
  * A member at work, at the end of the chat. Guests answer in the chat when they finish; helpers work on their
  * own, so their card offers their chat.
@@ -63,14 +71,20 @@ export function RoomLive({ person, onOpen }: { person: RoomPerson; onOpen?: (() 
     return () => clearInterval(timer);
   }, []);
   return (
-    <div className={`room-live${person.status === "waiting" ? " is-waiting" : ""}`} role="status">
+    <div className={`room-live${person.status === "waiting" ? " is-waiting" : ""}`}>
+      {/* Heard when it starts and when it needs the person, not for every step or second. */}
+      <span className="sr-only" role="status">
+        {person.status === "waiting" ? `${person.name} needs you` : `${person.name} is working`}
+      </span>
       <PersonAvatar person={person} size={26} />
       <span className="room-live-copy">
         <span className="room-live-who">
           {person.name}
           <span className="room-live-role">{person.role === "helper" ? "sub-agent" : person.agent}</span>
         </span>
-        <span className={`room-live-step${person.step ? "" : " shimmer-text"}`}>{liveText(person)}</span>
+        <span className={`room-live-step${person.step ? "" : " shimmer-text"}`}>
+          <WorkingMatrix state={liveState(person)} /> {liveText(person)}
+        </span>
       </span>
       <span className="room-live-time">{elapsedLabel(now - startedAt)}</span>
       {onOpen ? (
@@ -118,7 +132,7 @@ export function RoomBar({
       ) : null}
       {bringing ? (
         <span className="room-bar-joining shimmer-text" role="status">
-          {bringing} is joining
+          <WorkingMatrix state="starting" /> {bringing} is joining
         </span>
       ) : null}
       {onBringIn && guests.length > 0 ? (

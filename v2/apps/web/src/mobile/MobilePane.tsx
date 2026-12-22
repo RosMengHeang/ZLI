@@ -22,6 +22,7 @@ import { MobileToolbar } from "./MobileToolbar.js";
 import {
   accelerationProblem,
   androidNeedsInstall,
+  androidSituation,
   type DevServerHint,
   deviceKindLabel,
   errorText,
@@ -349,9 +350,12 @@ function MobilePaneBody({
           devices={devices ?? []}
           startOn={setupFor === "connect-phone" ? "phone" : "emulator"}
           virtualDevices={
-            // Until the first device exists, the setup card above creates it along with anything it needs.
-            !needsAndroid ? (
+            // Until the first device exists, the setup card above creates it along with anything it needs. Devices that
+            // cannot start here are still listed, so they can be deleted.
+            !needsAndroid || (androidSituation(status.android) === "create" && devices?.some(isAndroidVirtual)) ? (
               <VirtualDevices
+                // Setup adds a device, so the list is read again once Android is ready.
+                key={needsAndroid ? "setup" : "ready"}
                 mobile={mobile}
                 devices={devices ?? []}
                 focusCreate={setupFor === "new-device"}

@@ -1,5 +1,5 @@
 import { highlightCode } from "@lezer/highlight";
-import { type ReactNode, useEffect, useState } from "react";
+import { Fragment, memo, type ReactElement, type ReactNode, useEffect, useState } from "react";
 
 import { useCopyFeedback } from "../review/links.js";
 import { Button } from "../ui/Button.js";
@@ -43,7 +43,8 @@ export function previewDocument(text: string): string {
   return `<!doctype html><html><head>${head}<style>html,body{height:100%;margin:0;background:#fff}body{display:grid;place-items:center}svg{max-width:100%;max-height:100%}</style></head><body>${text}</body></html>`;
 }
 
-type Colored = { text: string; nodes: ReactNode[] };
+/** One element for the whole colored part, so React passes over it while plain text grows after it. */
+type Colored = { text: string; code: ReactElement };
 
 /**
  * The code in the editor's syntax colors, once the language's parser has loaded. While a reply
@@ -83,7 +84,7 @@ function useColored(lang: string, text: string): ReactNode {
             },
             () => nodes.push("\n"),
           );
-          setColored({ text, nodes });
+          setColored({ text, code: <Fragment key="colored">{nodes}</Fragment> });
         })
         .catch(() => undefined);
     };
@@ -100,11 +101,19 @@ function useColored(lang: string, text: string): ReactNode {
     };
   }, [lang, text, isStreamingGrowth, alreadyColored]);
   if (!colored || !text.startsWith(colored.text)) return text;
-  return colored.text.length === text.length ? colored.nodes : [...colored.nodes, text.slice(colored.text.length)];
+  return colored.text.length === text.length ? [colored.code] : [colored.code, text.slice(colored.text.length)];
 }
 
 /** preview: false shows only the code, for HTML that already shows as a page beside it. */
-export function CodeBlock({ lang, text, preview = true }: { lang: string; text: string; preview?: boolean }) {
+export const CodeBlock = memo(function CodeBlock({
+  lang,
+  text,
+  preview = true,
+}: {
+  lang: string;
+  text: string;
+  preview?: boolean;
+}) {
   const kind = preview ? previewKind(lang, text) : undefined;
   const [view, setView] = useState<View>(() => (kind && opensAsPreview(kind, text) ? "preview" : "code"));
   const [copyState, copy] = useCopyFeedback();
@@ -172,4 +181,4 @@ export function CodeBlock({ lang, text, preview = true }: { lang: string; text: 
       )}
     </figure>
   );
-}
+});

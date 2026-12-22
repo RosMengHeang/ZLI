@@ -1,5 +1,5 @@
 import type { ChildProcess } from "node:child_process";
-import { statSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { posix, win32 } from "node:path";
 
@@ -17,6 +17,7 @@ import {
 import { spawnCli } from "@zli-v2/shared";
 
 import { parseCursorStatus, readAgentLogin } from "../accounts/agentLogin.js";
+import { applyLoginShellPath } from "./loginShellPath.js";
 
 const LISTED = [
   { provider: "codex", displayName: "Codex", binary: "codex" },
@@ -36,7 +37,14 @@ const LISTED = [
 ] as const satisfies ReadonlyArray<{ provider: BuiltInProviderKind; displayName: string; binary: string }>;
 
 /** CLIs distributed through npm or bun, whose global shims land outside PATH on some machines. */
-const PACKAGE_MANAGER_CLIS: ReadonlySet<BuiltInProviderKind> = new Set(["opencode", "gemini", "copilot", "qwen"]);
+const PACKAGE_MANAGER_CLIS: ReadonlySet<BuiltInProviderKind> = new Set([
+  "codex",
+  "claude-code",
+  "opencode",
+  "gemini",
+  "copilot",
+  "qwen",
+]);
 
 /** Model ids a terminal launch accepts; OpenRouter aliases such as "openrouter/~x/y" are left out. */
 const LAUNCHABLE_MODEL_ID = /^[A-Za-z0-9._:/[\]=,-]+$/u;
@@ -47,6 +55,8 @@ export type CliProbe = {
   grokBuild?: () => Promise<ProviderDiscovery>;
   grokModelOutput?: (command: string) => Promise<string | undefined>;
   legacyGrok?: boolean;
+  /** Settles once `pathEntries` is complete. */
+  ready?: () => Promise<void>;
   pathEntries: readonly string[];
   homeDir?: string;
   localAppData?: string;
@@ -100,13 +110,17 @@ export function createDefaultCliProbe(
   const localAppData = env.LOCALAPPDATA;
   const appData = platform === "win32" ? env.APPDATA : undefined;
   return {
-    pathEntries: (env.PATH ?? "").split(api.delimiter).filter((entry) => entry.length > 0),
+    ...(env === process.env ? { ready: applyLoginShellPath } : {}),
+    // Read each time: the login shell's PATH arrives after the probe is made.
+    get pathEntries() {
+      return (env.PATH ?? "").split(api.delimiter).filter((entry) => entry.length > 0);
+    },
     ...(homeDir ? { homeDir } : {}),
     ...(localAppData ? { localAppData } : {}),
     ...(appData ? { appData } : {}),
     platform,
     fileExists: (filePath) => fileLooksExecutable(filePath, platform),
-    readVersion: (command) => readCliVersion(command),
+    readVersion: (command) => readCachedCliVersion(command),
     grokModelOutput: (command) =>
       readCliOutput(command, ["models"], { timeoutMs: MODEL_TIMEOUT_MS, maxChars: MAX_MODEL_OUTPUT_CHARS }),
     readModels: (provider, command) => readCachedCliModels(provider, command),
@@ -181,6 +195,7 @@ export async function discoverCliProviders(
     only?: ListedProviderKind;
   } = {},
 ): Promise<ProviderDiscovery[]> {
+  await probe.ready?.();
   const includeModels = options.models ?? true;
   const includeVersion = options.version ?? true;
   const specs = LISTED.filter((spec) =>
@@ -290,7 +305,7 @@ export function readCliOutput(
       resolve(value);
     };
     const timer = setTimeout(() => {
-      killChild(child);
+      child.kill("SIGKILL");
       finish(options.keepPartial ? output : undefined);
     }, options.timeoutMs);
     const collect = (chunk: Buffer | string) => {
@@ -317,10 +332,53 @@ export const ACP_MODEL_ARGS = {
   vibe: [],
 } as const satisfies Partial<Record<BuiltInProviderKind, readonly string[]>>;
 
-const modelCache = new Map<string, { expiresAt: number; value: Promise<readonly ProviderModelOption[] | undefined> }>();
+type CliModels = Promise<readonly ProviderModelOption[] | undefined>;
+type CachedModels = {
+  build: string | undefined;
+  expiresAt: number;
+  value: CliModels;
+  /** `value` holds models, so it can stand in while a newer listing loads. */
+  listed: boolean;
+};
+const modelCache = new Map<string, CachedModels>();
+const versionCache = new Map<string, { build: string; expiresAt: number; value: Promise<string | undefined> }>();
 
-/** Drops cached model listings so the next discovery asks the CLI for its latest models. */
+/**
+ * Which build a command runs, read from the file behind its links. An installer replaces that file, so this
+ * changes with an update. Shims from Volta, mise, asdf, and Scoop stay the same, which is why caches expire too.
+ */
+function cliBuild(command: string): string | undefined {
+  try {
+    const path = realpathSync(command);
+    const { ino, size, mtimeMs, ctimeMs } = statSync(path);
+    return [path, ino, size, mtimeMs, ctimeMs].join("\u0000");
+  } catch {
+    return undefined;
+  }
+}
+
+/** The CLI's version, asked once per installed build: every discovery needs it, and asking starts the CLI. */
+export function readCachedCliVersion(
+  command: string,
+  now: () => number = Date.now,
+  read: (command: string) => Promise<string | undefined> = readCliVersion,
+): Promise<string | undefined> {
+  const build = cliBuild(command);
+  if (build === undefined) return read(command);
+  const cached = versionCache.get(command);
+  if (cached && cached.build === build && cached.expiresAt > now()) return cached.value;
+  const entry = { build, expiresAt: now() + MODEL_CACHE_MS, value: read(command).catch(() => undefined) };
+  versionCache.set(command, entry);
+  void entry.value.then((version) => {
+    // Asked again soon, but not by every discovery: a CLI that hangs takes the whole timeout each time.
+    if (version === undefined) entry.expiresAt = now() + MODEL_FAILURE_CACHE_MS;
+  });
+  return entry.value;
+}
+
+/** Drops cached versions and model listings so the next discovery asks the CLIs again. */
 export function forgetCachedCliModels(provider?: ListedProviderKind): void {
+  versionCache.clear();
   if (!provider) {
     modelCache.clear();
     return;
@@ -331,23 +389,37 @@ export function forgetCachedCliModels(provider?: ListedProviderKind): void {
   }
 }
 
-/** Shared across probes so session starts and discovery refreshes reuse one listing. */
+/**
+ * Shared across probes so session starts and discovery refreshes reuse one listing. A listing that expired is
+ * still answered with while the next one loads: listing starts the CLI and can take many seconds, and opening an
+ * agent terminal waits for discovery.
+ */
 export function readCachedCliModels(
   provider: ListedProviderKind,
   command: string,
   now: () => number = Date.now,
-): Promise<readonly ProviderModelOption[] | undefined> {
+  read: (provider: ListedProviderKind, command: string) => CliModels = readCliModels,
+): CliModels {
   if (!isBuiltInProvider(provider)) return Promise.resolve(undefined);
   const key = `${provider}\u0000${command}`;
+  const build = cliBuild(command);
   const cached = modelCache.get(key);
-  if (cached && cached.expiresAt > now()) return cached.value;
-  const value = readCliModels(provider, command).catch(() => undefined);
-  const entry = { expiresAt: now() + MODEL_CACHE_MS, value };
+  const known = cached?.build === build ? cached : undefined;
+  if (known && known.expiresAt > now()) return known.value;
+  const listing = read(provider, command).catch(() => undefined);
+  const entry = {
+    build,
+    expiresAt: now() + MODEL_CACHE_MS,
+    value: known?.listed ? known.value : listing,
+    listed: known?.listed ?? false,
+  };
   modelCache.set(key, entry);
-  void value.then((models) => {
-    if (!models && modelCache.get(key) === entry) entry.expiresAt = now() + MODEL_FAILURE_CACHE_MS;
+  void listing.then((models) => {
+    entry.value = listing;
+    entry.listed = models !== undefined;
+    if (!models) entry.expiresAt = now() + MODEL_FAILURE_CACHE_MS;
   });
-  return value;
+  return entry.value;
 }
 
 export async function readCliModels(
@@ -450,7 +522,7 @@ export function askCliJson<T>(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      killChild(child);
+      child.kill("SIGKILL");
       resolve(value);
     };
     const timer = setTimeout(() => finish(undefined), options.timeoutMs);
@@ -460,7 +532,9 @@ export function askCliJson<T>(
         finish(undefined);
         return;
       }
-      buffer += chunk.toString();
+      const text = chunk.toString();
+      buffer += text;
+      if (!text.includes("\n")) return;
       let newline = buffer.indexOf("\n");
       while (newline >= 0) {
         const line = buffer.slice(0, newline).trim();
@@ -1201,6 +1275,7 @@ function installDirs(spec: ListedSpec, probe: CliProbe, api: typeof posix | type
     if (spec.provider === "grok") dirs.push(api.join(probe.homeDir, ".grok", "bin"));
     if (spec.provider === "antigravity") dirs.push(api.join(probe.homeDir, ".gemini", "bin"));
     if (PACKAGE_MANAGER_CLIS.has(spec.provider)) dirs.push(api.join(probe.homeDir, ".bun", "bin"));
+    if (probe.platform === "win32") dirs.push(api.join(probe.homeDir, "scoop", "shims"));
   }
   if (probe.platform === "win32" && probe.localAppData && spec.provider === "cursor-agent") {
     dirs.push(api.join(probe.localAppData, "cursor-agent"));
@@ -1213,6 +1288,13 @@ function installDirs(spec: ListedSpec, probe: CliProbe, api: typeof posix | type
   }
   if (probe.platform === "win32" && probe.appData && PACKAGE_MANAGER_CLIS.has(spec.provider)) {
     dirs.push(api.join(probe.appData, "npm"));
+  }
+  if (probe.platform === "win32" && probe.localAppData) {
+    // On PATH once installed, but an app that was already open keeps the PATH it started with.
+    dirs.push(api.join(probe.localAppData, "Microsoft", "WinGet", "Links"));
+    if (PACKAGE_MANAGER_CLIS.has(spec.provider)) {
+      dirs.push(api.join(probe.localAppData, "pnpm"), api.join(probe.localAppData, "Volta", "bin"));
+    }
   }
   if (probe.platform !== "win32") dirs.push("/usr/local/bin", "/opt/homebrew/bin");
   return dirs;
@@ -1242,13 +1324,5 @@ async function readFoundVersion(probe: CliProbe, command: string): Promise<strin
     return sanitizeVersion(await probe.readVersion(command));
   } catch {
     return undefined;
-  }
-}
-
-function killChild(child: ChildProcess): void {
-  try {
-    child.kill("SIGKILL");
-  } catch {
-    child.kill();
   }
 }
