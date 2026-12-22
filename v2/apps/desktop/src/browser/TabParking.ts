@@ -35,8 +35,6 @@ type ParkableContents = BrowserWebContentsLike & {
   isBeingCaptured?(): boolean;
   getZoomFactor?(): number;
   setZoomFactor?(factor: number): void;
-  getUserAgent?(): string;
-  setUserAgent?(userAgent: string): void;
 };
 
 /** What happened in a tab's view that its page cannot be asked about later. */
@@ -78,10 +76,6 @@ export type TabParkingHost<Tab extends ParkableTab> = {
   removeView(view: BrowserViewLike): void;
   /** Gives the tab a new view and loads its page with `load`. */
   replaceView(browserTabId: string, tab: Tab, load: () => Promise<void>): Promise<void>;
-  /** Sizes the view to its pane or device screen. */
-  layout(tab: Tab): Promise<void>;
-  /** The browser the tab's device screen says it is, when it has one. */
-  userAgent(tab: Tab): string | undefined;
 };
 
 /**
@@ -206,6 +200,8 @@ export class TabParking<Tab extends ParkableTab> {
       this.host.shown(tab) ||
       this.#waking.has(tab) ||
       tab.projection.status !== "idle" ||
+      // A device screen can only be set once the page is on its way, too late for the page's first scripts.
+      tab.projection.viewport !== undefined ||
       this.options.inUse(tab.projection.worktreeId) ||
       tab.automation?.activity?.busy !== false ||
       contents.isDestroyed() ||
@@ -271,36 +267,11 @@ export class TabParking<Tab extends ParkableTab> {
 
   async #restore(tab: Tab, page: ParkedPage): Promise<void> {
     const contents: ParkableContents = tab.view.webContents;
-    // Electron crashes on device settings sent before the view's first navigation, so only the user agent is there from
-    // the start. The rest goes in while the page is on its way.
-    const userAgent = this.host.userAgent(tab);
-    const ownUserAgent = contents.getUserAgent?.();
-    if (userAgent) contents.setUserAgent?.(userAgent);
-    let arrived = false;
-    const stop = listen(contents, "did-navigate", () => {
-      arrived = true;
-    });
-    const sized = next(contents, "did-start-navigation")
-      .then(() => this.host.layout(tab))
-      .then(() => arrived)
-      .catch(() => false);
     // A failed load reports itself through the tab's status, as any other does.
-    const loaded = contents.navigationHistory
-      ?.restore({ entries: page.entries, index: page.index })
-      .catch(() => undefined);
-    const settled = Promise.all([loaded, sized]).then(async ([, late]) => {
-      if (contents.isDestroyed()) return;
-      // The page started before it had its device's screen, so it starts again.
-      if (tab.projection.viewport && late) {
-        const reloaded = next(contents, "did-stop-loading");
-        contents.reload();
-        await reloaded;
-      }
-      // The device settings carry the user agent from here on, so that leaving the device clears it too.
-      if (userAgent && ownUserAgent && !contents.isDestroyed()) contents.setUserAgent?.(ownUserAgent);
-    });
-    await within(LOAD_TIMEOUT_MS, settled);
-    stop();
+    await within(
+      LOAD_TIMEOUT_MS,
+      contents.navigationHistory?.restore({ entries: page.entries, index: page.index }).catch(() => undefined),
+    );
     if (contents.isDestroyed()) return;
     if (contents.getZoomFactor?.() !== page.zoom) contents.setZoomFactor?.(page.zoom);
     if (page.scrolled.length > 0)
@@ -342,20 +313,6 @@ async function checkPage(contents: ParkableContents): Promise<ScrollMark[] | und
   );
   if (!answers || answers.length === 0 || !answers.every(Array.isArray)) return undefined;
   return answers[0] as ScrollMark[];
-}
-
-function listen(contents: ParkableContents, event: string, listener: () => void): () => void {
-  contents.on(event, listener);
-  return () => contents.removeListener?.(event, listener);
-}
-
-function next(contents: ParkableContents, event: string): Promise<void> {
-  return new Promise((resolve) => {
-    const stop = listen(contents, event, () => {
-      stop();
-      resolve();
-    });
-  });
 }
 
 function within<T>(milliseconds: number, work: Promise<T> | undefined): Promise<T | undefined> {

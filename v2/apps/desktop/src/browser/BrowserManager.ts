@@ -145,8 +145,6 @@ export class BrowserManager {
           shown: (tab) => tab.projection.active && !this.#hidden,
           removeView: (view) => this.host.removeChildView(view),
           replaceView: (browserTabId, tab, load) => this.#replaceView(browserTabId, tab, load),
-          layout: (tab) => this.#layout(tab),
-          userAgent: ({ projection: { viewport } }) => viewport && emulationFor(viewport, 1).userAgent,
         },
         options.parking,
       );

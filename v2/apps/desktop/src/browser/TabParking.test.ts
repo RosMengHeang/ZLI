@@ -32,9 +32,6 @@ function fakePage() {
     devTools: false,
     refusesToClose: false,
     hangsOnClose: false,
-    userAgent: "Desktop",
-    /** Whether the page starts before anything can be sent to it. */
-    startsAtOnce: false,
     pageMethod: undefined as string | undefined,
     sending: false,
     listenerCount: () => [...listeners.values()].reduce((count, all) => count + all.length, 0),
@@ -55,10 +52,7 @@ function fakePage() {
     canGoForward: () => false,
     goBack: () => page.ran.push("back"),
     goForward: () => undefined,
-    reload: () => {
-      page.ran.push(`reload as ${page.userAgent}`);
-      emit("did-stop-loading");
-    },
+    reload: () => undefined,
     reloadIgnoringCache: () => undefined,
     stop: () => undefined,
     isLoading: () => false,
@@ -79,10 +73,6 @@ function fakePage() {
         (listeners.get(event) ?? []).filter((entry) => entry !== listener),
       );
     },
-    getUserAgent: () => page.userAgent,
-    setUserAgent: (userAgent: string) => {
-      page.userAgent = userAgent;
-    },
     mainFrame: {
       get framesInSubtree() {
         return page.frames.map((answer) => ({
@@ -100,9 +90,6 @@ function fakePage() {
       restore: async (options: { entries: { url: string; title: string }[]; index: number }) => {
         page.restored = options;
         page.history = [...options.entries];
-        page.ran.push(`restore as ${page.userAgent}`);
-        emit("did-start-navigation");
-        if (!page.startsAtOnce) await new Promise((resolve) => setTimeout(resolve, 1));
         emit("did-navigate", {}, options.entries[options.index]?.url);
         emit("did-stop-loading");
       },
@@ -123,13 +110,10 @@ function visit(page: Page["page"], url: string): void {
   page.emit("did-navigate", {}, url);
 }
 
-function setup(
-  options: { inUse?: () => boolean; serverAnswers?: () => Promise<boolean>; startsAtOnce?: boolean } = {},
-) {
+function setup(options: { inUse?: () => boolean; serverAnswers?: () => Promise<boolean> } = {}) {
   const contentsOf: object[] = [];
   let openSocket: () => void = () => undefined;
   const pages: Page["page"][] = [];
-  const emulated: unknown[] = [];
   let children = 0;
   let clock = HOUR;
   let sweep: () => void = () => undefined;
@@ -137,7 +121,6 @@ function setup(
     {
       create: () => {
         const { page, contents } = fakePage();
-        page.startsAtOnce = options.startsAtOnce ?? false;
         pages.push(page);
         contentsOf.push(contents);
         return {
@@ -156,7 +139,7 @@ function setup(
         const automation = {
           start: async () => undefined,
           dispose: () => undefined,
-          emulate: async (emulation: unknown) => emulated.push(emulation),
+          emulate: async () => undefined,
           fill: async () => undefined,
           press: async () => undefined,
           get pageMethod() {
@@ -208,7 +191,7 @@ function setup(
     sweep();
     await new Promise((resolve) => setTimeout(resolve, 5));
   };
-  return { manager, pages, emulated, idle, children: () => children, openSocket: () => openSocket() };
+  return { manager, pages, idle, children: () => children, openSocket: () => openSocket() };
 }
 
 async function hiddenTab(options?: Parameters<typeof setup>[0], url = "https://example.com/") {
@@ -240,19 +223,17 @@ describe("parking browser tabs", () => {
     expect(page.destroyed).toBe(true);
   });
 
-  it("brings back history, zoom, scroll position, and device size when the tab is shown", async () => {
-    const { manager, pages, page, tab, idle, emulated } = await hiddenTab();
+  it("brings back history, zoom, and scroll position when the tab is shown", async () => {
+    const { manager, pages, page, tab, idle } = await hiddenTab();
     page.pageMethod = "GET";
     await manager.navigate({ browserTabId: tab.browserTabId, url: "https://example.com/two" });
-    await manager.setViewport(tab.browserTabId, { width: 390, height: 844, mobile: true });
     page.zoom = 1.25;
     page.frames = [[{ path: [], x: 0, y: 900 }]];
-    emulated.length = 0;
     await idle(31);
 
     const shown = await manager.activate(tab.browserTabId);
     const back = pages[1];
-    expect(shown).toMatchObject({ url: "https://example.com/two", active: true, viewport: { width: 390 } });
+    expect(shown).toMatchObject({ url: "https://example.com/two", active: true });
     expect(back?.restored).toMatchObject({
       index: 1,
       entries: [{ url: "https://example.com/" }, { url: "https://example.com/two" }],
@@ -260,7 +241,6 @@ describe("parking browser tabs", () => {
     expect(back?.visible).toBe(true);
     expect(back?.zoom).toBe(1.25);
     expect(back?.ran.join()).toContain('"y":900');
-    expect(emulated).toEqual([expect.objectContaining({ width: 390, mobile: true })]);
   });
 
   it("gives an agent the page back before its command runs, once for commands that arrive together", async () => {
@@ -311,6 +291,16 @@ describe("parking browser tabs", () => {
     expect(page.destroyed).toBe(true);
   });
 
+  it("keeps a tab with a device screen until it fills its pane again", async () => {
+    const { manager, page, tab, idle } = await hiddenTab();
+    await manager.setViewport(tab.browserTabId, { width: 390, height: 844, mobile: true });
+    await idle(31);
+    expect(page.destroyed).toBe(false);
+    await manager.setViewport(tab.browserTabId, null);
+    await idle(31);
+    expect(page.destroyed).toBe(true);
+  });
+
   it("keeps a page with a live connection, unless it comes from this computer", async () => {
     const remote = await hiddenTab();
     remote.openSocket();
@@ -320,18 +310,6 @@ describe("parking browser tabs", () => {
     local.openSocket();
     await local.idle(31);
     expect(local.page.destroyed).toBe(true);
-  });
-
-  it("asks for a phone-size tab's page as the phone, and starts it again if it began without the screen", async () => {
-    for (const startsAtOnce of [false, true]) {
-      const { manager, pages, tab, idle } = await hiddenTab({ startsAtOnce });
-      await manager.setViewport(tab.browserTabId, { width: 390, height: 844, mobile: true, preset: "iphone-15" });
-      await idle(31);
-      await manager.wake(tab.browserTabId);
-      const ran = pages[1]?.ran.map((entry) => entry.replace(/ as .*iPhone.*/u, " as iPhone"));
-      expect(ran).toEqual(startsAtOnce ? ["restore as iPhone", "reload as iPhone"] : ["restore as iPhone"]);
-      expect(pages[1]?.userAgent).toBe("Desktop");
-    }
   });
 
   it("does not bring back a tab closed while its page was leaving", async () => {
@@ -401,7 +379,7 @@ describe("the page check", () => {
       super();
     }
   }
-  const check = (select: Select) =>
+  const check = (element: object) =>
     runInNewContext(PARK_CHECK_SCRIPT, {
       HTMLMediaElement: class {},
       HTMLInputElement: class {},
@@ -410,7 +388,7 @@ describe("the page check", () => {
       navigator: { userActivation: { hasBeenActive: false } },
       sessionStorage: { length: 0 },
       location: { protocol: "https:" },
-      document: { querySelectorAll: () => [select], scrollingElement: null },
+      document: { querySelectorAll: () => [element], scrollingElement: null },
       window: {},
       top: {},
       scrollX: 0,
@@ -418,12 +396,14 @@ describe("the page check", () => {
     }) as unknown;
   const option = (defaultSelected: boolean, disabled = false) => ({ defaultSelected, disabled, parentElement: {} });
 
-  it("compares a choice with the one the page came with", () => {
+  it("compares a choice with the one the page came with, and sees what only this page has", () => {
     expect(check(new Select([option(false), option(true)], 1))).toHaveLength(0);
     expect(check(new Select([option(false), option(true)], 0))).toBe("keep");
     expect(check(new Select([option(false), option(false)], 0))).toHaveLength(0);
     expect(check(new Select([option(false, true), option(false)], 1))).toHaveLength(0);
     expect(check(new Select([option(false), option(false)], 1))).toBe("keep");
+    // The preview of a picture that was not sent yet.
+    expect(check({ src: "blob:https://example.com/1" })).toBe("keep");
   });
 });
 

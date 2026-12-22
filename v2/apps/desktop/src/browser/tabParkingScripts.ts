@@ -9,6 +9,8 @@ export type ScrollMark = { path: number[]; x: number; y: number };
 export const PARK_CHECK_SCRIPT = `(() => {
   const used = navigator.userActivation?.hasBeenActive !== false;
   const changed = (element) => {
+    // Made in this page, such as the preview of a picture not sent yet, and gone with it.
+    if ([element.src, element.currentSrc, element.data].some((source) => String(source).startsWith('blob:'))) return true;
     if (element instanceof HTMLMediaElement) return !element.paused || element.currentTime > 0 || !!element.srcObject;
     if (element instanceof HTMLInputElement) {
       if (['hidden', 'button', 'submit', 'reset', 'image'].includes(element.type)) return false;
