@@ -12,6 +12,7 @@ import {
   git,
   launchDesktop,
   openNewAgentOptions,
+  openSubAgent,
   V2_ROOT,
 } from "./desktop-fixtures.js";
 
@@ -179,12 +180,7 @@ test("lets agents list, start, read, and message each other with the zli command
     // The helper runs beside its starter, in the menu of its starter's row; opening it shows the task it was
     // given, as its starter's message, not the person's.
     const starter = page.locator(".sidebar-project .session-entry").first();
-    await starter.hover();
-    await starter.getByRole("button", { name: "Agent actions" }).click();
-    await page
-      .getByRole("menuitem", { name: /^Open /u })
-      .first()
-      .click({ timeout: 20_000 });
+    await openSubAgent(page, starter, /^Open /u);
     const task = page.locator(".agent-handoff", { hasText: "Write the changelog" });
     await expect(task.locator(".agent-handoff-sender")).toHaveText("Codex");
     await expect(task.locator(".agent-handoff-role")).toHaveText("Parent");
