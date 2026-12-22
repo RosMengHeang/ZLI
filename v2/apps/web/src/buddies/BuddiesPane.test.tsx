@@ -151,7 +151,7 @@ describe("BuddiesPane", () => {
       buddyMessages: [
         { messageId: "m1", buddyId: "b2", role: "you", text: "hi", at },
         { messageId: "m2", buddyId: "b2", role: "buddy", text: "Hey! What's up?", at },
-        { messageId: "m3", buddyId: "b2", role: "you", text: "fix the login", at },
+        { messageId: "m3", buddyId: "b2", role: "you", text: "fix the login", at: new Date().toISOString() },
       ],
     });
     const items = buddyTranscript(state.buddies?.[0] as BuddyProjection, state);
@@ -201,17 +201,18 @@ describe("BuddiesPane", () => {
     expect(commands.at(-1)).toMatchObject({ type: "buddy.chat.send", buddyId: "b2", text: "explain the build" });
   });
 
-  it("stops a reply: drops what is queued, interrupts the agent, and says so", async () => {
+  it("stops a reply: drops the message even when it does not show as queued yet, interrupts the agent, and says so", async () => {
     const state = projection({
       buddies: [{ ...buddy("b2", "Builder", 0), chatThreadId: "chat-1" }],
       threads: [{ threadId: "chat-1", worktreeId: "w1", provider: "claude-code", status: "working", capabilities: {} }],
-      queuedMessages: [{ queueId: "q1", threadId: "chat-1", text: "stopp" }],
-      buddyMessages: [{ messageId: "m1", buddyId: "b2", role: "you", text: "message Primary", at }],
+      buddyMessages: [
+        { messageId: "m1", buddyId: "b2", role: "you", text: "message Primary", at: new Date().toISOString() },
+      ],
     } as Partial<RuntimeProjection>);
     const { commands } = await render(state, "b2");
     await act(async () => buttonNamed("Stop Builder").click());
     expect(commands.slice(-3)).toMatchObject([
-      { type: "thread.queue.remove", threadId: "chat-1", queueId: "q1" },
+      { type: "thread.queue.remove", threadId: "chat-1", queueId: "buddy-chat:m1" },
       { type: "thread.interrupt", threadId: "chat-1" },
       { type: "buddy.chat.reply", buddyId: "b2", text: "Stopped." },
     ]);

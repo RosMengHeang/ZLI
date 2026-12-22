@@ -34,6 +34,41 @@ describe("agentAlerts", () => {
     ]);
   });
 
+  it("names and opens the conversation a buddy's news came from, not its hidden thread", () => {
+    const chat = (messageId: string, group?: string) => ({
+      messageId,
+      buddyId: "pip",
+      role: "you",
+      text: messageId,
+      at: "2026-12-20T09:00:00.000Z",
+      ...(group ? { group, team: `team-${messageId}` } : {}),
+    });
+    const alertsFor = (asked: ReturnType<typeof chat>) => {
+      const after = {
+        ...sampleProjection(),
+        buddies: [{ buddyId: "pip", name: "Pip", chatThreadId: ids.waiting }],
+        buddyGroups: [{ groupId: "g1", name: "Checkout" }],
+        buddyMessages: [asked],
+        messages: [
+          {
+            messageId: "u1",
+            threadId: ids.waiting,
+            role: "user",
+            text: asked.text,
+            queueId: `buddy-chat:${asked.messageId}`,
+          },
+        ],
+      } as unknown as RuntimeProjection;
+      return agentAlerts({ ...after, requests: [] }, after);
+    };
+    expect(alertsFor(chat("own"))).toMatchObject([{ page: "pip", title: "Pip" }]);
+    const [inGroup] = alertsFor(chat("release", "g1"));
+    expect(inGroup).toMatchObject({ page: "group:g1", title: "Pip in Checkout" });
+    const context = { active: true, openThreadId: undefined };
+    expect(shouldShowAlert(inGroup as never, { ...context, openPage: "group:g1" })).toBe(false);
+    expect(shouldShowAlert(inGroup as never, { ...context, openPage: "pip" })).toBe(true);
+  });
+
   it("announces a question with its text", () => {
     const before = sampleProjection();
     const after = RuntimeProjection.parse({

@@ -28,6 +28,7 @@ import {
   type ThreadQueuedMessage,
   type TurnUsage,
   threadOccupiesWorktree,
+  withBuddyOrigin,
 } from "@zli-v2/contracts";
 
 import { resolveTerminalCwd, TerminalCwdError } from "../terminal/terminalCwd.js";
@@ -795,7 +796,7 @@ export function decide(projection: RuntimeProjection, command: RuntimeCommand): 
       return [{ type: "thread.checkpoint.recorded", checkpoint: command.checkpoint }];
     case "thread.request":
       assertThread(projection, command.request.threadId);
-      return [{ type: "thread.request.requested", request: command.request }];
+      return [{ type: "thread.request.requested", request: withBuddyOrigin(projection, command.request) }];
     case "thread.activity": {
       assertThread(projection, command.activity.threadId);
       const { activity } = command;
@@ -1302,6 +1303,7 @@ function sendRequested(
     forkContext?: string | undefined;
     steered?: true | undefined;
     fromThreadId?: ThreadId | undefined;
+    queueId?: string | undefined;
   },
 ): Extract<DomainDecision, { type: "thread.send.requested" }> {
   const thread = projection.threads.find((entry) => entry.threadId === input.threadId);
@@ -1324,6 +1326,7 @@ function sendRequested(
     ...(context ? { context } : {}),
     ...(input.steered ? { steered: true as const } : {}),
     ...(input.fromThreadId ? { fromThreadId: input.fromThreadId } : {}),
+    ...(input.queueId ? { queueId: input.queueId } : {}),
   };
 }
 

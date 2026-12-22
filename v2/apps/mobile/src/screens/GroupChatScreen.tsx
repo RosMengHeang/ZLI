@@ -17,6 +17,7 @@ import { BuddyFace, moodFor } from "../ui/BuddyFace.js";
 import { EmptyState, Header, IconButton, Notice, Sheet, SheetOption, ShimmerText, Tappable } from "../ui/components.js";
 import { Icon } from "../ui/Icon.js";
 import { Markdown } from "../ui/Markdown.js";
+import { BuddyRequests } from "./BuddyRequests.js";
 import { ConnectionBanner } from "./ConnectionBanner.js";
 
 /** What a message with only photos says, as a buddy chat words it. */
@@ -143,17 +144,20 @@ export function GroupChatScreen({ groupId }: { groupId: string }) {
           contentContainerStyle={[local.transcript, { paddingTop: bottomPad, paddingBottom: topPad }]}
           keyboardShouldPersistTaps="handled"
           ListHeaderComponent={
-            waiting.length > 0 ? (
-              <View style={local.typing}>
-                {waiting.slice(0, 3).map((buddy) => (
-                  <BuddyFace key={buddy.buddyId} buddy={buddy} size={18} body mood="working" />
-                ))}
-                <ShimmerText
-                  text={`${waiting.map((buddy) => buddy.name).join(", ")} ${waiting.length === 1 ? "is" : "are"} on it`}
-                  style={local.typingText}
-                />
-              </View>
-            ) : undefined
+            <>
+              <BuddyRequests projection={projection} where={{ groupId }} />
+              {waiting.length > 0 ? (
+                <View style={local.typing}>
+                  {waiting.slice(0, 3).map((buddy) => (
+                    <BuddyFace key={buddy.buddyId} buddy={buddy} size={18} body mood="working" />
+                  ))}
+                  <ShimmerText
+                    text={`${waiting.map((buddy) => buddy.name).join(", ")} ${waiting.length === 1 ? "is" : "are"} on it`}
+                    style={local.typingText}
+                  />
+                </View>
+              ) : null}
+            </>
           }
         />
       )}

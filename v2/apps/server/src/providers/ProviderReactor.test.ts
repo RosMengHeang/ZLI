@@ -756,6 +756,16 @@ describe("ProviderReactor", () => {
     await dispatch({ type: "buddy.chat.send", buddyId: "pip", messageId: "own", text: "Mail my mother" });
     await asks("log-2", "Mail my mother");
     expect((await discardCard())?.team).toBeUndefined();
+
+    // A draft for the group replaces the group's older one, not the one in the buddy's own chat.
+    const draft = () => reactor.askAppAction({ worktreeId, tool: "COMPOSIO_MULTI_EXECUTE_TOOL", params: {} });
+    await draft();
+    await dispatch({ type: "buddies.team.send", messageId: "team-2", text: "Mail the team", groupId: "g1" });
+    await asks("log-3", "Mail the team");
+    await draft();
+    await draft();
+    const from = (await engine.projection()).requests?.map((request) => request.payload.buddyMessageId);
+    expect(from).toEqual(["own", "team-2:pip"]);
     reactor.stop();
     await service.stopAll();
     service.dispose();

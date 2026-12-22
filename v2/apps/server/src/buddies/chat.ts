@@ -7,6 +7,7 @@ import {
   groupMembers,
   isBuddyHome,
   isOpenTask,
+  jobGroup,
   keywordsOf,
   messageGroups,
   type ProjectGuess,
@@ -198,7 +199,9 @@ export function chatBrief(options: {
   const { buddy, state, guess } = options;
   const now = options.now ?? new Date();
   const team = buddiesInOrder(state).filter((entry) => entry.buddyId !== buddy.buddyId);
-  const tasks = state.tasks ?? [];
+  // In a group, only that group's own jobs and goals: what was started elsewhere is not theirs to hear about.
+  const here = (groupId: string | undefined) => !options.groupId || groupId === options.groupId;
+  const tasks = (state.tasks ?? []).filter((task) => here(options.groupId && jobGroup(state, task)));
   const open = tasks.filter((task) => isOpenTask(task));
   const project = (projectId: string) => {
     const found = state.projects.find((entry) => entry.projectId === projectId);
@@ -207,7 +210,9 @@ export function chatBrief(options: {
   const nameOf = (buddyId: string) => state.buddies?.find((entry) => entry.buddyId === buddyId)?.name ?? "A buddy";
   const guessed = guess ? project(guess.projectId) : undefined;
   const projects = workProjects(state.projects);
-  const goals = (state.goals ?? []).filter((goal) => goal.status === "working" || goal.status === "needs_you");
+  const goals = (state.goals ?? []).filter(
+    (goal) => (goal.status === "working" || goal.status === "needs_you") && here(goal.groupId),
+  );
   const lines = [
     `You are ${buddy.name}${buddy.title && buddy.title !== buddy.name ? `, the ${buddy.title}` : ""}${buddy.role === "primary" ? ", the Primary buddy who plans and hands out work" : ""}, on the person's team in ZLI.`,
     `Your name is ${buddy.name}. The person can rename you; if earlier messages used another name, go by this one.`,
@@ -314,9 +319,12 @@ export function chatBrief(options: {
       "Team, and what each is doing:",
       ...team.map((entry) => {
         const theirs = open.filter((task) => task.buddyId === entry.buddyId);
+        const elsewhere = (state.tasks ?? []).some((task) => task.buddyId === entry.buddyId && isOpenTask(task));
         const doing =
           theirs.length === 0
-            ? "free"
+            ? elsewhere
+              ? "busy with other work"
+              : "free"
             : theirs
                 .map(
                   (task) =>
@@ -428,7 +436,7 @@ export function recall(
       });
   }
   for (const task of state.tasks ?? []) {
-    if (task.buddyId !== buddy.buddyId) continue;
+    if (task.buddyId !== buddy.buddyId || (groupId && jobGroup(state, task) !== groupId)) continue;
     const notes = task.revisions.map((revision) => revision.note).join(" ");
     const points = score(`${task.goal} ${task.result?.summary ?? ""} ${notes}`);
     if (points >= needed)

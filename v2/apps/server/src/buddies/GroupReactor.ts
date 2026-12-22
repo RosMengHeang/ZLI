@@ -175,6 +175,7 @@ function finalAnswer(messages: readonly BuddyMessage[], buddyId: string, team: s
       message.team === team &&
       !message.progress &&
       !message.to &&
+      !message.from &&
       !message.unanswered,
   );
 }

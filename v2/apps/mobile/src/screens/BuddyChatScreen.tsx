@@ -17,6 +17,7 @@ import { BuddyFace, moodFor } from "../ui/BuddyFace.js";
 import { Button, EmptyState, Header, IconButton, Notice, ShimmerText, Tappable } from "../ui/components.js";
 import { Icon } from "../ui/Icon.js";
 import { Markdown } from "../ui/Markdown.js";
+import { BuddyRequests } from "./BuddyRequests.js";
 import { ConnectionBanner } from "./ConnectionBanner.js";
 
 /** What a message with only photos says, as the desktop's buddy chat words a message with only files. */
@@ -144,12 +145,15 @@ export function BuddyChatScreen({ buddyId }: { buddyId: string }) {
           contentContainerStyle={[local.transcript, { paddingTop: bottomPad, paddingBottom: topPad }]}
           keyboardShouldPersistTaps="handled"
           ListHeaderComponent={
-            buddyIsAnswering(messages) ? (
-              <View style={local.typing}>
-                <BuddyFace buddy={buddy} size={18} mood="working" />
-                <ShimmerText text={`${buddy.name} is on it`} style={local.typingText} />
-              </View>
-            ) : undefined
+            <>
+              <BuddyRequests projection={snapshot.projection} where={{ buddyId }} />
+              {buddyIsAnswering(messages) ? (
+                <View style={local.typing}>
+                  <BuddyFace buddy={buddy} size={18} mood="working" />
+                  <ShimmerText text={`${buddy.name} is on it`} style={local.typingText} />
+                </View>
+              ) : null}
+            </>
           }
         />
       )}

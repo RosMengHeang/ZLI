@@ -180,7 +180,8 @@ export function groupChatLines(
         key: message.messageId,
         text: message.text,
         at: message.at,
-        buddy,
+        // A teammate's answer brought back here is that teammate's.
+        buddy: message.from ? byId.get(message.from) : buddy,
         unanswered: message.unanswered === true,
       });
     }
