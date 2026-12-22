@@ -41,8 +41,10 @@ import {
   reloadPlanLimits,
   resetText,
   useKnownPlanLimits,
-  visibleWindows,
+  detailWindows,
+  windowGroups,
   windowLabel,
+  windowLengthLabel,
   windowName,
 } from "../limits/limits.js";
 import { useCopyFeedback } from "../review/links.js";
@@ -718,7 +720,7 @@ export function AccountsSection({
       readings.find((reading) => reading.provider === provider && reading.accountId === accountId);
     const windowsOf = (accountId: string) => {
       const reading = readingOf(accountId);
-      return reading?.state === "ok" ? visibleWindows(reading) : [];
+      return reading?.state === "ok" ? detailWindows(reading) : [];
     };
     // New chats get this login: the default, or the next one still on when the default is switched off.
     const startsWith = defaultAccountId(accounts, provider, off.accounts);
@@ -1229,6 +1231,7 @@ function AccountRow({
   actions?: ReactNode;
 }) {
   const shown = details.filter((detail): detail is string => Boolean(detail));
+  const limitGroups = windowGroups(windows);
   return (
     <li className={`account-row zli-block${on ? "" : " is-off"}${className ? ` ${className}` : ""}`}>
       <div className="account-row-top">
@@ -1267,12 +1270,25 @@ function AccountRow({
       {shown.length > 0 ? <div className="account-row-detail">{shown.join(" · ")}</div> : null}
       {windows.length > 0 ? (
         <div className="account-row-limits">
-          {windows.map((window) => (
+          {limitGroups.own.map((window) => (
             <AccountLimit
               key={`${window.kind ?? ""}${window.scope ?? ""}${window.durationMinutes ?? ""}`}
               window={window}
               now={now}
             />
+          ))}
+          {limitGroups.pools.map((pool) => (
+            <div key={pool.scope} className="account-limit-pool">
+              <span className="account-limit-pool-name">{pool.scope}</span>
+              {pool.windows.map((window) => (
+                <AccountLimit
+                  key={`${window.kind ?? ""}${window.scope ?? ""}${window.durationMinutes ?? ""}`}
+                  window={window}
+                  label={windowLengthLabel(window)}
+                  now={now}
+                />
+              ))}
+            </div>
           ))}
         </div>
       ) : null}
@@ -1284,13 +1300,21 @@ function AccountRow({
 }
 
 /** One plan limit on a login's block: its label, a tick bar, the share used, and when it resets. */
-function AccountLimit({ window, now }: { window: PlanLimitWindow; now: number }) {
+function AccountLimit({
+  window,
+  label = windowLabel(window),
+  now,
+}: {
+  window: PlanLimitWindow;
+  label?: string;
+  now: number;
+}) {
   const reset = resetText(window, now);
   const used = reset.passed ? 0 : Math.min(100, Math.max(0, window.usedPercent));
   return (
     <span className="account-limit">
       <span className="account-limit-label" data-tooltip={sentence(`${windowName(window)} limit`.trim())}>
-        {windowLabel(window)}
+        {label}
       </span>
       <TickBar percent={used} />
       <span className="account-limit-percent">{reset.passed ? "–" : formatPercent(used)}</span>

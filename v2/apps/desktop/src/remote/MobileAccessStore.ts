@@ -42,6 +42,7 @@ const StoredSettings = z.object({
   port: z.number().int().min(1).max(65_535).optional(),
   desktopKey: z.string().min(1).max(4_000).optional(),
   devices: z.array(StoredDevice).max(100).default([]),
+  previewTunnel: z.boolean().default(true),
   relay: z
     .object({ enabled: z.boolean().default(false), remoteTerminalInput: z.boolean().default(false) })
     .default({ enabled: false, remoteTerminalInput: false }),
@@ -56,7 +57,7 @@ const RELAY_SECRET_BYTES = 32;
 const RELAY_OFF: RelaySettings = { enabled: false, remoteTerminalInput: false };
 
 function emptySettings(): StoredSettings {
-  return { enabled: false, devices: [], relay: { ...RELAY_OFF } };
+  return { enabled: false, devices: [], previewTunnel: true, relay: { ...RELAY_OFF } };
 }
 
 /**
@@ -149,6 +150,15 @@ export class MobileAccessStore {
 
   get port(): number | undefined {
     return this.#settings.port;
+  }
+
+  get previewTunnel(): boolean {
+    return this.#settings.previewTunnel;
+  }
+
+  async setPreviewTunnel(enabled: boolean): Promise<void> {
+    if (this.#settings.previewTunnel === enabled) return;
+    await this.#save({ ...this.#settings, previewTunnel: enabled });
   }
 
   get relay(): RelaySettings {
