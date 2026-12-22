@@ -76,15 +76,20 @@ export class GitChangesService {
   async unstage(cwd: string, paths?: readonly string[]): Promise<GitChangeResult> {
     for (const path of paths ?? []) assertChangePath(path);
     await this.assertTrackedOnceUnstaged(cwd, paths);
-    await hidingEdits(this.reader, cwd, async () => {
-      for (const batch of pathBatches(paths ?? ["."])) {
-        await this.mustRun(
-          ["--literal-pathspecs", "reset", "--quiet", "--", ...batch],
-          cwd,
-          "could not unstage the changes",
-        );
-      }
-    });
+    await hidingEdits(
+      this.reader,
+      cwd,
+      async () => {
+        for (const batch of pathBatches(paths ?? ["."])) {
+          await this.mustRun(
+            ["--literal-pathspecs", "reset", "--quiet", "--", ...batch],
+            cwd,
+            "could not unstage the changes",
+          );
+        }
+      },
+      { hide: false },
+    );
     return OK;
   }
 
@@ -230,8 +235,11 @@ export class GitChangesService {
     const resolved = await this.git(["rev-parse", "--verify", "--quiet", ref], cwd);
     if (resolved.code !== 0 || resolved.stdout.trim() !== request.commit) throw new GitChangesError(STASH_MOVED);
     const args = ["stash", request.action, "--quiet", ref];
-    const result = await hidingEdits(this.reader, cwd, () =>
-      this.runner("git", args, { cwd, timeoutMs: STASH_TIMEOUT_MS }),
+    const result = await hidingEdits(
+      this.reader,
+      cwd,
+      () => this.runner("git", args, { cwd, timeoutMs: STASH_TIMEOUT_MS }),
+      { hide: false },
     );
     if (result.code !== 0) {
       // Applying can stop halfway with conflicts in the working tree; Git then keeps a popped stash.

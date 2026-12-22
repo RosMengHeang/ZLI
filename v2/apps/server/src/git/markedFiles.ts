@@ -168,18 +168,30 @@ export const MARK_FLAGS = [
 /** One at a time per checkout: the first to finish would take the mark off the files the other still needs hidden. */
 const turns = new Map<string, Promise<unknown>>();
 
+type HidingOptions = {
+  /** The branch `work` merges. */
+  merging?: string;
+  /** False for commands that keep local edits by themselves and only drop marks. */
+  hide?: boolean;
+};
+
 /**
  * Runs `work`, a git command that may write files or their index entries, without it losing edits in marked files or
  * their marks. A merge git gives up on, and a stash, put files marked assume-unchanged back to their committed text
  * without a word, but leave the ones marked skip-worktree alone. So the edited ones get that mark as well meanwhile.
- * A crash leaves at worst a file with one mark more, still hidden. Name the branch when `work` merges `merging`.
+ * A crash leaves at worst a file with one mark more, still hidden.
  */
-export async function hidingEdits<T>(git: Git, cwd: string, work: () => Promise<T>, merging?: string): Promise<T> {
+export async function hidingEdits<T>(
+  git: Git,
+  cwd: string,
+  work: () => Promise<T>,
+  options: HidingOptions = {},
+): Promise<T> {
   if ((await markedEntries(git, cwd)).size === 0) return work();
   const top = await topOf(git, cwd);
   const turn = (turns.get(top) ?? Promise.resolve())
     .catch(() => undefined)
-    .then(() => hideDuring(git, top, work, merging));
+    .then(() => hideDuring(git, top, work, options));
   turns.set(top, turn);
   try {
     return await turn;
@@ -188,9 +200,14 @@ export async function hidingEdits<T>(git: Git, cwd: string, work: () => Promise<
   }
 }
 
-async function hideDuring<T>(git: Git, top: string, work: () => Promise<T>, merging?: string): Promise<T> {
+async function hideDuring<T>(
+  git: Git,
+  top: string,
+  work: () => Promise<T>,
+  { merging, hide = true }: HidingOptions,
+): Promise<T> {
   const before = await indexTags(git, top);
-  const edited = [...(await editedMarkedFiles(git, top)).keys()];
+  const edited = hide ? [...(await editedMarkedFiles(git, top)).keys()] : [];
   if (merging && edited.length > 0) await assertNoConflictIn(git, top, edited, merging);
   const hidden = edited.filter((path) => before.get(path) === "h");
   const setMark = async (flag: string, paths: readonly string[]) => {
@@ -198,6 +215,7 @@ async function hideDuring<T>(git: Git, top: string, work: () => Promise<T>, merg
     const input = paths.map((path) => `${path}\0`).join("");
     await whenUnlocked(() => git.run(["update-index", flag, "-z", "--stdin"], { cwd: top, input }));
   };
+  let result: { value: T } | { error: unknown };
   try {
     await setMark("--skip-worktree", hidden);
     const now = hidden.length > 0 ? await indexTags(git, top) : before;
@@ -208,23 +226,39 @@ async function hideDuring<T>(git: Git, top: string, work: () => Promise<T>, merg
         `Git could lose your local version of ${exposed} here: it is marked assume-unchanged in a sparse checkout. Move your changes out of the file, then try again.`,
       );
     }
-    return await work();
-  } finally {
-    const now = await indexTags(git, top);
-    // Git drops marks from entries it writes, and the next commit of everything would take in what they hid. A file
-    // in a conflict (M) cannot be marked, and the person has to see it.
-    const marked = [...before].filter(([path, tag]) => isMarked(tag) && now.has(path) && now.get(path) !== "M");
-    for (const [flag, mark] of MARK_FLAGS) {
-      const lost = marked.filter(([path, tag]) => mark.test(tag) && !mark.test(now.get(path) ?? ""));
-      await setMark(
-        flag,
-        lost.map(([path]) => path),
-      );
-    }
-    // Last, so no file is without a mark in between. One mark too many hides nothing it should not.
-    const extra = hidden.filter((path) => /s/iu.test(now.get(path) ?? ""));
-    await setMark("--no-skip-worktree", extra).catch(() => undefined);
+    result = { value: await work() };
+  } catch (error) {
+    result = { error };
   }
+  const now = await indexTags(git, top);
+  // Git drops marks from entries it writes, and the next commit of everything would take in what they hid. A file
+  // in a conflict (M) cannot be marked, and the person has to see it.
+  const marked = [...before].filter(([path, tag]) => isMarked(tag) && now.has(path) && now.get(path) !== "M");
+  for (const [flag, mark] of MARK_FLAGS) {
+    const lost = marked.filter(([path, tag]) => mark.test(tag) && !mark.test(now.get(path) ?? ""));
+    await setMark(
+      flag,
+      lost.map(([path]) => path),
+    );
+  }
+  // Last, so no file is without a mark in between.
+  const extra = hidden.filter((path) => /s/iu.test(now.get(path) ?? ""));
+  try {
+    await setMark("--no-skip-worktree", extra);
+  } catch {
+    // Said this once: with the mark on, the file is not one ZLI hides again.
+    const said = "error" in result ? messageOf(result.error) : "Git finished.";
+    const files = extra.map((path) => `"${path}"`).join(" ");
+    throw new Error(
+      `${said} ZLI could not take its extra mark off your local edits. Run git update-index --no-skip-worktree ${files} in ${top}.`,
+    );
+  }
+  if ("error" in result) throw result.error;
+  return result.value;
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 /**
@@ -238,13 +272,9 @@ async function assertNoConflictIn(git: Git, top: string, edited: readonly string
     await git.run(args, { cwd: top, maxOutputBytes: MAX_LIST_BYTES });
   } catch (error) {
     if (!(error instanceof GitProcessError)) throw error;
-    if (error.code === 129) {
-      throw new Error(
-        `Merging while ${edited[0]} has local edits hidden from git needs Git 2.38 or newer. Move your changes out of the file, or update Git.`,
-      );
-    }
-    if (error.code !== 1) throw error;
-    conflicts = error.stdout.split("\0").slice(1);
+    if (error.code === 129) conflicts = await changedOnEitherSide(git, top, edited, ref);
+    else if (error.code === 1) conflicts = error.stdout.split("\0").slice(1);
+    else throw error;
   }
   // When the branch has a folder of that name, git moves the file aside, to a name with a "~".
   const file = edited.find((path) => conflicts.some((name) => name === path || name.startsWith(`${path}~`)));
@@ -253,4 +283,24 @@ async function assertNoConflictIn(git: Git, top: string, edited: readonly string
       `The branch conflicts in ${file}, where you have local edits hidden from git, and merging would overwrite them. Move your changes out of the file, then merge again.`,
     );
   }
+}
+
+/**
+ * For Git before 2.38, which cannot merge in memory: the files either side changed, renames included, that could make
+ * one of `edited` conflict. A file can also stand where the other side has a folder.
+ */
+async function changedOnEitherSide(git: Git, top: string, edited: readonly string[], ref: string): Promise<string[]> {
+  const options = { cwd: top, maxOutputBytes: MAX_LIST_BYTES };
+  const bases = (await git.run(["merge-base", "--all", "HEAD", ref], options)).stdout.trim().split(/\s+/u);
+  const changed = new Set<string>();
+  for (const base of bases) {
+    for (const side of ["HEAD", ref]) {
+      const { stdout } = await git.run(["diff", "--name-status", "-M", "-z", base, side], options);
+      // Between the names are one-letter codes, which at worst match a file of that name.
+      for (const name of stdout.split("\0")) if (name) changed.add(name);
+    }
+  }
+  return edited.filter((path) =>
+    [...changed].some((name) => name === path || name.startsWith(`${path}/`) || path.startsWith(`${name}/`)),
+  );
 }

@@ -44,7 +44,7 @@ export class TeamGit {
    */
   async merge(cwd: string, branch: string, message: string): Promise<MergeOutcome> {
     try {
-      return await hidingEdits(this.git, cwd, () => this.tryMerge(cwd, branch, message), branch);
+      return await hidingEdits(this.git, cwd, () => this.tryMerge(cwd, branch, message), { merging: branch });
     } catch (error) {
       return { kind: "failed", message: messageOf(error) };
     }

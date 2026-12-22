@@ -131,11 +131,14 @@ export class ReviewService {
     const args = ["merge", "--no-edit", "--no-ff", "--", input.branch];
     try {
       const merge = () => this.git.run(args, { cwd: input.repositoryPath });
-      await hidingEdits(this.git, input.repositoryPath, merge, input.branch);
+      await hidingEdits(this.git, input.repositoryPath, merge, { merging: input.branch });
     } catch (error) {
       const conflict = await this.targetConflictProjection(input);
       if (!conflict) throw error;
-      return conflict;
+      // More than git's own word on the conflict: a file ZLI could not unhide.
+      return error instanceof GitProcessError || !(error instanceof Error)
+        ? conflict
+        : { ...conflict, errorMessage: error.message };
     }
     return this.refresh(input);
   }
@@ -152,7 +155,7 @@ export class ReviewService {
 
   async abortMerge(input: ReviewServiceInput): Promise<ReviewProjectionValue> {
     const abort = () => this.git.run(["merge", "--abort"], { cwd: input.repositoryPath });
-    await hidingEdits(this.git, input.repositoryPath, abort);
+    await hidingEdits(this.git, input.repositoryPath, abort, { hide: false });
     return this.refresh(input);
   }
 

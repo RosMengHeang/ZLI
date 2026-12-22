@@ -6,6 +6,7 @@ import { WorktreeId } from "@zli-v2/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { TeamGit } from "../buddies/teamGit.js";
+import { GitChangesService } from "../review/GitChangesService.js";
 import { ReviewService } from "../review/ReviewService.js";
 import { GitProcess, GitProcessError } from "./GitProcess.js";
 import { hidingEdits } from "./markedFiles.js";
@@ -245,7 +246,7 @@ describe("merging into a checkout with local edits marked assume-unchanged", () 
     expect(await at.merge()).toEqual({ kind: "merged" });
   }, 30_000);
 
-  it("refuses with a git too old to say what would conflict", async () => {
+  it("refuses with a git too old to merge in memory only when either side changed the file", async () => {
     const at = await setup();
     await change(at.branch, "code.txt");
     await commit(at.branch);
@@ -256,7 +257,68 @@ describe("merging into a checkout with local edits marked assume-unchanged", () 
       args[0] === "merge-tree"
         ? Promise.reject(new GitProcessError("failed", 129, args, "", "usage: git merge-tree"))
         : real(args, options);
-    expect(await at.merge(old)).toMatchObject({ message: expect.stringContaining("needs Git 2.38") });
+    expect(await at.merge(old)).toEqual({ kind: "merged" });
+    await rename(join(at.branch, "settings.env"), join(at.branch, "moved.env"));
+    await commit(at.branch);
+    expect(await at.merge(old)).toMatchObject({ message: expect.stringContaining("conflicts in settings.env") });
     expect([await at.settings(), await at.tag()]).toEqual([LOCAL, "h"]);
   }, 30_000);
+
+  it("says once how to take the extra mark off when a lock keeps it on", async () => {
+    const at = await setup();
+    await change(at.branch, "code.txt");
+    await commit(at.branch);
+    await at.mark();
+    const locked = new GitProcess();
+    const real = locked.run.bind(locked);
+    locked.run = (args, options) =>
+      args.includes("--no-skip-worktree")
+        ? Promise.reject(new GitProcessError("failed", 128, args, "", "Unable to create 'index.lock': File exists."))
+        : real(args, options);
+    const outcome = await at.merge(locked);
+    const command = 'git update-index --no-skip-worktree "settings.env"';
+    expect(outcome).toMatchObject({ message: expect.stringContaining("Git finished. ZLI could not") });
+    expect(JSON.stringify(outcome)).toContain(JSON.stringify(command).slice(1, -1));
+    expect([await at.settings(), await at.tag()]).toEqual([LOCAL, "s"]);
+    expect(await at.merge(locked)).toEqual({ kind: "merged" });
+  }, 30_000);
 });
+
+it("unstages, brings a stash back and aborts a merge in a sparse checkout, and keeps local edits and marks", async () => {
+  const at = await setup();
+  await writeFile(join(at.branch, "code.txt"), "theirs\n");
+  await commit(at.branch);
+  await writeFile(join(at.repo, "code.txt"), "ours\n");
+  await commit(at.repo);
+  await run(at.repo, "sparse-checkout", "set", "--no-cone", "/*", "!/other.txt");
+  await change(at.repo, "code.txt");
+  await run(at.repo, "stash", "push", "--quiet");
+  await at.mark();
+  const kept = async () => expect([await at.settings(), await at.tag()]).toEqual([LOCAL, "h"]);
+  const changes = new GitChangesService();
+  const act = async (action: "apply" | "pop") => {
+    const [stash] = (await changes.stashList(at.repo)).stashes;
+    return changes.stashAction(at.repo, { action, index: 0, commit: stash?.commit ?? "" });
+  };
+  await act("apply");
+  await kept();
+  await changes.stage(at.repo, ["code.txt"]);
+  await changes.unstage(at.repo);
+  await kept();
+  await run(at.repo, "checkout", "--", "code.txt");
+  expect((await act("pop")).stashes).toEqual([]);
+  await kept();
+
+  await run(at.repo, "checkout", "--", "code.txt");
+  await git.run(["merge", "work"], { cwd: at.repo }).catch(() => undefined);
+  expect(await run(at.repo, "status", "--porcelain")).toContain("UU code.txt");
+  await new ReviewService(git).abortMerge({
+    worktreeId: WorktreeId.parse("00000000-0000-4000-8000-000000000001"),
+    worktreePath: at.branch,
+    repositoryPath: at.repo,
+    branch: "work",
+    baseRef: "main",
+  });
+  expect(await readFile(join(at.repo, "code.txt"), "utf8")).toBe("ours\n");
+  await kept();
+}, 60_000);
