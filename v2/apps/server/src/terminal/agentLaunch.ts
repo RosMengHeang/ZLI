@@ -190,7 +190,7 @@ export function mcpLaunchArgs(
   provider: ListedProviderKind,
   tool: {
     specs: readonly McpServerSpec[];
-    /** For Codex and Goose, whose servers go on the command line: what each one reads from the environment. */
+    /** For Codex, whose servers go on the command line: what each one reads from the environment. */
     refs?: ReadonlyMap<string, EnvRefs>;
     configFile?: string;
     worktreeFile?: boolean;
@@ -211,10 +211,8 @@ export function mcpLaunchArgs(
       // so servers a repository brings in its own .cursor/mcp.json are never approved for the person.
       return tool.worktreeFile ? ["--approve-mcps"] : [];
     case "goose":
-      // Goose has no flag for headers, and extensions inherit its environment, so names need no flag either.
-      return tool.specs
-        .filter((spec) => Object.keys(tool.refs?.get(spec.name)?.headers ?? {}).length === 0)
-        .flatMap((spec) => gooseMcpArgs(spec, platform));
+      // Extensions inherit Goose's environment, so what a server reads from there needs no flag.
+      return tool.specs.flatMap((spec) => gooseMcpArgs(spec, platform));
     default:
       return [];
   }
@@ -298,7 +296,7 @@ export async function agentMcpLaunch(
   // relay token goes to its environment.
   const lifted: { specs: McpServerSpec[]; env: Record<string, string>; refs?: ReadonlyMap<string, EnvRefs> } =
     provider === "codex" || provider === "goose"
-      ? withoutCommandLineSecrets(all, options.connectTool)
+      ? withoutCommandLineSecrets(all, { bridge: options.connectTool, goose: provider === "goose" })
       : provider === "opencode"
         ? { specs: [...all], env: {} }
         : liftSecretEnv(all);

@@ -1,3 +1,5 @@
+import { type AddressInfo, createServer } from "node:net";
+
 import {
   CommandId,
   EnvironmentId,
@@ -91,7 +93,11 @@ afterEach(() => {
   for (const database of databases.splice(0)) database.close();
 });
 
-async function setup(idleStopMs = IDLE_STOP_MS, failedStopMs?: number) {
+async function setup(
+  idleStopMs = IDLE_STOP_MS,
+  failedStopMs?: number,
+  options: ConstructorParameters<typeof ProviderReactor>[3] = {},
+) {
   const database = new Database({ path: ":memory:" });
   databases.push(database);
   const engine = new Engine({ database, environment });
@@ -100,6 +106,7 @@ async function setup(idleStopMs = IDLE_STOP_MS, failedStopMs?: number) {
   const reactor = new ProviderReactor(engine, service, undefined, {
     idleStopMs,
     ...(failedStopMs ? { failedStopMs } : {}),
+    ...options,
   });
   let sequence = 0;
   const dispatch = (command: Parameters<Engine["dispatchPromise"]>[0]["command"]) => {
@@ -161,6 +168,56 @@ describe("ProviderReactor idle stop", () => {
     expect(adapter.stops).toBe(1);
     expect(await thread()).toMatchObject({ status: "idle", name: "Parker", providerSessionId: "conv-1" });
     await done();
+  });
+
+  it("keeps an idle agent whose dev server still runs until that ends, unless the person stops the chat", async () => {
+    const devServer = { threadId, activityId: "step-1", command: "npm run dev", title: "npm run dev" };
+    let left = [devServer];
+    const first = await setup(IDLE_STOP_MS, undefined, { backgroundCommands: async () => left });
+    await first.turn("start the dev server");
+    await first.idleLongEnough();
+    expect(first.adapter.running).toBe(true);
+    left = [];
+    await first.idleLongEnough();
+    expect(first.adapter.running).toBe(false);
+    await first.done();
+
+    const second = await setup(IDLE_STOP_MS, undefined, { backgroundCommands: async () => [devServer] });
+    await second.turn("start the dev server");
+    await second.dispatch({ type: "thread.stop", threadId });
+    await second.reactor.waitForIdle();
+    expect(second.adapter.running).toBe(false);
+    await second.done();
+  });
+
+  it("keeps an idle agent while a server it started with & still answers", async () => {
+    const server = createServer();
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    const context = await setup();
+    await context.dispatch({ type: "thread.send", threadId, text: "start the dev server" });
+    await context.reactor.waitForIdle();
+    context.adapter.emit({
+      type: "activity",
+      threadId,
+      turnId: "turn-1",
+      activity: {
+        activityId: "step-1",
+        kind: "command",
+        title: "npm run dev &",
+        detail: `Local: http://127.0.0.1:${port}/`,
+        status: "completed",
+      },
+    });
+    context.adapter.emit({ type: "turn.completed", threadId, turnId: "turn-1", status: "completed" });
+    await context.reactor.waitForIdle();
+    await context.idleLongEnough();
+    expect(context.adapter.running).toBe(true);
+
+    await new Promise((resolve) => server.close(resolve));
+    await context.idleLongEnough();
+    expect(context.adapter.running).toBe(false);
+    await context.done();
   });
 
   it("starts the process again on the same conversation for the next message", async () => {

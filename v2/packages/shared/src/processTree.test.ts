@@ -45,16 +45,21 @@ const unused = () => {
 };
 
 describe("stopTree", () => {
-  it("asks the group to stop and does nothing more once it is gone", async () => {
+  it("lists the tree, then asks the group to stop, and does nothing more once it is gone", async () => {
+    const order: string[] = [];
     const { host, calls } = machine({ 500: 500, 501: 500 });
-    expect(stopTree(running(500), unused, {}, host)).toBe(true);
-    // At once, not after a process listing: ZLI may be about to exit.
-    expect(calls).toEqual([[-500, "SIGTERM"]]);
+    const list = async () => {
+      // An agent that ends at once would take what leads to its detached commands with it.
+      order.push(calls.length === 0 ? "listed first" : "listed too late");
+      return [];
+    };
+    expect(stopTree(running(500), unused, {}, { ...host, list })).toBe(true);
     await processTreesStopped();
+    expect(order).toEqual(["listed first"]);
     expect(calls).toEqual([[-500, "SIGTERM"]]);
   });
 
-  it("kills what ignored the request, with commands that moved to another group", async () => {
+  it("asks commands that moved to another group too, and kills what ignored that", async () => {
     const { host, calls, alive, setList } = machine({ 510: 510, 511: 510, 512: 512, 900: 900 }, [511, 512]);
     setList([
       // The leader, a shim, was gone before the list was made, so its child has init as its parent.
@@ -66,23 +71,28 @@ describe("stopTree", () => {
     await processTreesStopped();
     expect(calls).toEqual([
       [-510, "SIGTERM"],
+      [512, "SIGTERM"],
       [-510, "SIGKILL"],
       [512, "SIGKILL"],
     ]);
     expect([...alive.keys()]).toEqual([900]);
   });
 
-  it("leaves a process that was given the id of one that ended", async () => {
-    const { host, calls, setList } = machine({ 520: 520, 521: 521 }, [521]);
+  it("leaves a process and a group that were given the ids of ones that ended", async () => {
+    const { host, calls, alive, setList } = machine({ 520: 520, 521: 521 }, [521]);
     setList([
       { pid: 520, parent: 1, group: 520, started: "leader" },
       { pid: 521, parent: 520, group: 521, started: "before" },
     ]);
     stopTree(running(520), unused, {}, host);
-    await Promise.resolve();
+    await vi.waitFor(() => expect(calls).toHaveLength(2));
+    alive.set(777, 520);
     setList([{ pid: 521, parent: 1, group: 521, started: "after" }]);
     await processTreesStopped();
-    expect(calls).toEqual([[-520, "SIGTERM"]]);
+    expect(calls).toEqual([
+      [-520, "SIGTERM"],
+      [521, "SIGTERM"],
+    ]);
   });
 
   it("signals nothing for a leader that ended, never started, or has an id that means more than one tree", () => {
@@ -145,19 +155,19 @@ it("reads ps output with start times", () => {
 describe.skipIf(process.platform === "win32")("spawnCli", () => {
   const gone = (pid: number) => vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(/ESRCH/u), 5_000);
 
-  /** A shim, as npm installs: it starts the real CLI, which ignores SIGTERM and has a child in its own session. */
+  /** A shim, as npm installs: it starts the real CLI, which ends at once on SIGTERM and has a child in its own session. */
   function shim(): { script: string; pids: () => number[] } {
     const file = join(mkdtempSync(join(tmpdir(), "zli-tree-")), "pids");
     const wait = "setInterval(() => {}, 1000);";
     const own = `require("child_process").spawn(process.execPath, ["-e", ${JSON.stringify(wait)}], { detached: true, stdio: "ignore" })`;
-    const cli = `process.on("SIGTERM", () => {}); const c = ${own}; require("fs").writeFileSync(${JSON.stringify(file)}, process.pid + " " + c.pid); console.log("up"); ${wait}`;
+    const cli = `const c = ${own}; require("fs").writeFileSync(${JSON.stringify(file)}, process.pid + " " + c.pid); console.log("up"); ${wait}`;
     return {
       script: `require("child_process").spawn(process.execPath, ["-e", ${JSON.stringify(cli)}], { stdio: "inherit" }); ${wait}`,
       pids: () => readFileSync(file, "utf8").split(" ").map(Number),
     };
   }
 
-  it("stops a shim, the CLI that ignores it, and that CLI's detached command, but no neighbour", async () => {
+  it("stops a shim, its CLI, and that CLI's detached command, but no neighbour", async () => {
     const neighbour = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
     onTestFinished(() => void neighbour.kill());
     const { script, pids } = shim();

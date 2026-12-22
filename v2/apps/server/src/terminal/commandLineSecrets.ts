@@ -1,4 +1,4 @@
-import { isHttpSpec, type McpServerSpec } from "../browser-tool/browserTool.js";
+import { isHttpSpec, type McpServerSpec, type McpStdioServerSpec } from "../browser-tool/browserTool.js";
 import type { StdioServerSpec } from "../mcp/bridge/stdioRelay.js";
 import { type ConnectTool, liftSecretEnv } from "../mcp/McpServerStore.js";
 import { MCP_HEADER_ENV_PREFIX, MCP_SPEC_ENV_PREFIX } from "./mcpEnvNames.js";
@@ -22,8 +22,16 @@ export type CommandLineServers = {
  * A local server's own variables are not set on the agent under their real names: a server's PATH or NODE_OPTIONS
  * would then change the agent and everything it runs. ZLI's connect bridge reads them from one variable and starts
  * the server with them. Without the bridge there is no safe way to hand them over, so the server is left out.
+ *
+ * Goose gives every server its whole environment and has no way to name a header's variable. A server that needs
+ * headers is left out, and once any server has values, the others start through the bridge too, which removes them.
  */
-export function withoutCommandLineSecrets(all: readonly McpServerSpec[], bridge?: ConnectTool): CommandLineServers {
+export function withoutCommandLineSecrets(
+  all: readonly McpServerSpec[],
+  { bridge, goose = false }: { bridge?: ConnectTool | undefined; goose?: boolean } = {},
+): CommandLineServers {
+  const isPlain = (spec: McpStdioServerSpec) => Object.keys(spec.env).every((name) => PLAIN_ENV.has(name));
+  const shared = goose && all.some((spec) => !isHttpSpec(spec) && !isPlain(spec));
   const servers: CommandLineServers = { specs: [], refs: new Map(), env: {} };
   let count = 0;
   const hold = (prefix: string, value: string) => {
@@ -33,6 +41,7 @@ export function withoutCommandLineSecrets(all: readonly McpServerSpec[], bridge?
   };
   for (const original of all) {
     if (isHttpSpec(original)) {
+      if (goose && Object.keys(original.headers).length > 0) continue;
       const headers = Object.fromEntries(
         Object.entries(original.headers).map(([header, value]) => [header, hold(MCP_HEADER_ENV_PREFIX, value)]),
       );
@@ -45,7 +54,8 @@ export function withoutCommandLineSecrets(all: readonly McpServerSpec[], bridge?
     const spec = own.specs[0];
     if (!spec || isHttpSpec(spec)) continue;
     const vars = Object.keys(own.env);
-    if (Object.keys(spec.env).every((name) => PLAIN_ENV.has(name))) {
+    // ZLI's own servers run with the bridge's command and may see the rest.
+    if (isPlain(spec) && !(shared && bridge && spec.command !== bridge.command)) {
       servers.specs.push(spec);
     } else if (bridge) {
       const start: StdioServerSpec = { command: spec.command, args: spec.args, env: spec.env };

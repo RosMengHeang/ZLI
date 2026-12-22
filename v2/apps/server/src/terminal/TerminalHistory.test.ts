@@ -41,6 +41,15 @@ describe("TerminalHistory", () => {
     expect(history.chunkCount).toBe([...history.after(0)].length);
   });
 
+  it("keeps the newest chunk, and older ones the limit still reaches, however many lines a chunk has", () => {
+    const history = new TerminalHistory({ maxChunks: 5_000, maxBytes: 8 * KB * KB, maxLines: 5_000 });
+    // `yes ""` prints line breaks alone, and one batch of terminal output holds 16 KB of them.
+    history.push(1, Buffer.alloc(16 * KB, "\n"));
+    expect(history.chunkCount).toBe(1);
+    history.push(2, Buffer.from("$ "));
+    expect([...history.after(0)].map((entry) => entry.sequence)).toEqual([1, 2]);
+  });
+
   it("keeps everything readable after a terminal exits", () => {
     const history = new TerminalHistory({ maxChunks: 5_000, maxBytes: 8 * KB * KB, maxLines: 5_000 });
     fill(history, 300);

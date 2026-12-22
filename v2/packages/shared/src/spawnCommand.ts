@@ -83,16 +83,21 @@ export function killProcessTree(
 /**
  * Spawns a CLI without a shell, routing Windows shims through planSpawn. Its `kill` stops the whole tree: a shim or an
  * agent starts processes of its own that would otherwise keep running. "SIGKILL" skips the grace period.
+ *
+ * `detached: false` keeps the CLI in this process's group, for a helper that must end along with it. Off Windows,
+ * `kill` then stops the CLI alone.
  */
 export function spawnCli(command: string, args: readonly string[], options: SpawnOptions = {}): ChildProcess {
   const plan = planSpawn(command, args, process.platform, options.env ?? process.env);
+  // Gives the CLI a process group of its own to stop. On Windows it would open a console window instead.
+  const ownGroup = process.platform !== "win32" && options.detached !== false;
   const child = spawn(plan.command, plan.args, {
     ...options,
     shell: false,
-    // Gives the CLI a process group of its own to stop. On Windows it would open a console window instead.
-    detached: process.platform !== "win32",
+    detached: ownGroup,
     windowsVerbatimArguments: plan.windowsVerbatimArguments,
   });
+  if (process.platform !== "win32" && !ownGroup) return child;
   const killChild = child.kill.bind(child);
   child.kill = (signal: NodeJS.Signals | number = "SIGTERM") =>
     signal === "SIGTERM" || signal === "SIGKILL"

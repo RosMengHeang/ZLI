@@ -71,16 +71,21 @@ export function serverEnv(
   return { ...inherited, ...own };
 }
 
-/** Starts a local MCP server without a shell. Its env adds to ZLI's own, as agents do. */
+/**
+ * Starts a local MCP server without a shell. Its env adds to ZLI's own, as agents do. `detached: false` keeps it in
+ * this process's group, so what ends an agent and its relay ends the server too.
+ */
 export function spawnMcpServer(
   spec: { command: string; args: readonly string[]; env: Readonly<Record<string, string>>; cwd?: string },
   stdio: StdioOptions,
+  options: { detached?: false } = {},
 ): ChildProcess {
   const env = serverEnv(spec.env);
   return spawnCli(resolveServerCommand(spec.command, env), spec.args, {
     env,
     stdio,
     windowsHide: true,
+    ...options,
     ...(spec.cwd ? { cwd: spec.cwd } : {}),
   });
 }

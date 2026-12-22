@@ -5,7 +5,7 @@ import { parseStdioSpec, runStdioRelay, type StdioServerSpec } from "./mcp/bridg
 import { parseHiddenTools } from "./mcp/bridge/toolFilter.js";
 import { parseSignInGrant, reportRejectedToken, requestAccessToken } from "./mcp/signIn/SignInBroker.js";
 import { freshAccessToken, markSignInExpired } from "./mcp/signIn/tokenFile.js";
-import { MCP_SPEC_ENV_PREFIX } from "./terminal/mcpEnvNames.js";
+import { MCP_CREDENTIAL_ENV } from "./terminal/mcpEnvNames.js";
 
 const USAGE = [
   "Usage: zli-connect mcp --url <url> --name <name> [--token-env <name>] [--header-file <path>] [--header-env <name>] [--hide-tools <path>]",
@@ -161,9 +161,9 @@ async function main(argv: readonly string[]): Promise<number> {
       const spec: StdioServerSpec = args.specFile
         ? await readPrivateFile(args.specFile, "server settings", name, parseStdioSpec)
         : specFromEnv(args.specEnv ?? "", name);
-      // Goose hands every server its whole environment, so the other servers' settings go before this one starts.
+      // Goose hands every server its whole environment, so the other servers' credentials go before this one starts.
       for (const variable of Object.keys(process.env)) {
-        if (variable.startsWith(MCP_SPEC_ENV_PREFIX)) delete process.env[variable];
+        if (MCP_CREDENTIAL_ENV.test(variable)) delete process.env[variable];
       }
       const code = await runStdioRelay({ name, spec, hiddenTools, input: process.stdin, output: process.stdout, log });
       // The server may stop first; an open stdin would keep this process alive.

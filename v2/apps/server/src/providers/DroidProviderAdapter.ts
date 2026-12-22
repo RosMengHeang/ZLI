@@ -1,7 +1,7 @@
 import type { ProviderCapabilities, ThreadId } from "@zli-v2/contracts";
 import type { DroidClient, DroidProviderEvent } from "@zli-v2/provider-droid";
 import { DroidProviderError } from "@zli-v2/provider-droid";
-import { windowsTreesStopped } from "@zli-v2/shared";
+import { processTreesStopped, windowsTreesStopped } from "@zli-v2/shared";
 
 import { approvalAllowed, approvalForSession } from "./ClaudeCodeProviderAdapter.js";
 import type {
@@ -137,6 +137,8 @@ export class DroidProviderAdapter implements ProviderAdapter {
         await context.client.close();
       }),
     );
+    // ZLI may exit next, so the CLIs get their time to end here.
+    await processTreesStopped();
   }
 
   subscribe(listener: (event: ProviderEvent) => void): () => void {

@@ -21,6 +21,8 @@ import {
 import { isContentRefusal } from "../accounts/runProblems.js";
 import { AGENT_MCP_SERVER, BROWSER_MCP_SERVER, MOBILE_MCP_SERVER } from "../browser-tool/browserTool.js";
 import type { TurnCheckpoints, TurnStart } from "../checkpoints/TurnCheckpoints.js";
+import { findAgentServers } from "../devservers/agentServers.js";
+import { findBackgroundCommands } from "../devservers/backgroundCommands.js";
 import type { AppsCall, AppsRunResult, AppsVerdict } from "../mcp/AppsProxy.js";
 import { appsCallEmail, describeAppsCall, withEmailEdits } from "../mcp/appsPolicy.js";
 import { CONNECTED_APPS_SERVER } from "../mcp/ConnectedApps.js";
@@ -211,6 +213,8 @@ export class ProviderReactor {
       memoryLow?: () => boolean;
       /** How often memory is checked. Tests set it. */
       memorySweepMs?: number;
+      /** The commands a chat's agent left running. Tests set it. */
+      backgroundCommands?: typeof findBackgroundCommands;
       /** Off leaves a turn cut off by a crash or restart for the person to pick up. On unless set. */
       autoResume?: boolean;
       /** Where chat attachments are kept, for images the mock agent shows. */
@@ -536,6 +540,21 @@ export class ProviderReactor {
     this.idleTimers.set(threadId, timer);
   }
 
+  /** Tries again after another idle time. Not counted as warm, which would make the other idle agents give way. */
+  private parkLater(threadId: string, failed: boolean): void {
+    if (failed) {
+      this.armFailedStop(threadId, "late");
+      return;
+    }
+    if (this.idleStopMs <= 0) return;
+    const timer = setTimeout(() => {
+      this.idleTimers.delete(threadId);
+      this.track(this.park(threadId));
+    }, this.idleStopMs);
+    timer.unref?.();
+    this.idleTimers.set(threadId, timer);
+  }
+
   private clearIdleStop(threadId: string): void {
     this.failedStops.delete(threadId);
     const timer = this.idleTimers.get(threadId);
@@ -588,8 +607,21 @@ export class ProviderReactor {
     if ((projection.requests ?? []).some((request) => request.threadId === threadId)) return;
     // Messages queued behind a failure wait for the chat to resume, which starts a new process.
     if (!failed && (projection.queuedMessages ?? []).some((queued) => queued.threadId === threadId)) return;
-    // Checked again after the read: a send that arrived meanwhile keeps the process.
-    if (this.sending.has(threadId) || this.idleTimers.has(threadId)) return;
+    // Ending the agent ends what it started, and the person may be using the dev server it left running.
+    // One started with `&` is not marked as a background command, so the addresses its commands printed count too.
+    // Another program can answer there by now: keeping the agent longer is better than ending a server in use.
+    const find = this.options.backgroundCommands ?? findBackgroundCommands;
+    const inUse = await Promise.all([find(projection, [threadId]), findAgentServers(projection, [threadId])]).then(
+      (found) => found.some((running) => running.length > 0),
+      () => true,
+    );
+    // Checked again after the reads: a send or a stop that arrived meanwhile decides.
+    if (this.sending.has(threadId) || this.idleTimers.has(threadId) || !this.service.hasSession(id)) return;
+    if (failed ? !this.failedStops.has(threadId) : this.activeTurns.has(threadId)) return;
+    if (inUse) {
+      this.parkLater(threadId, failed);
+      return;
+    }
     if (failed) {
       const when = this.failedStops.get(threadId);
       if (!when) return;

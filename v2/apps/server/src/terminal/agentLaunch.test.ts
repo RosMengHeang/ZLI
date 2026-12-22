@@ -232,7 +232,6 @@ describe("mcpLaunchArgs", () => {
     const { args, env } = await agentMcpLaunch(provider, all, { worktreeId: "wt-1", connectTool });
 
     expect(args.join("\n")).not.toContain("secret-");
-    expect(args.join("\n")).toContain("files-mcp");
     expect(JSON.parse(env.ZLI_MCP_SPEC_0 ?? "")).toEqual({
       command: "npx",
       args: ["-y", "gh-mcp"],
@@ -241,7 +240,14 @@ describe("mcpLaunchArgs", () => {
     expect(env).toMatchObject({ [signIn]: grant, [CONNECT_HEADERS_ENV]: '{"Authorization":"secret-relay"}' });
     // The daemon starts the terminal, and it refuses variables it does not know.
     expect(readEnvOverrides(env, "wt-1")).toEqual(env);
-    if (provider === "goose") return;
+    if (provider === "goose") {
+      // Goose shares its whole environment with every server, so other people's servers start behind the bridge.
+      expect(args.join("\n")).not.toMatch(/npx|https:\/\/l\/mcp/u);
+      expect(JSON.parse(env.ZLI_MCP_SPEC_1 ?? "")).toMatchObject({ args: ["-y", "files-mcp"] });
+      expect(JSON.stringify(env)).not.toContain("secret-header");
+      return;
+    }
+    expect(args.join("\n")).toContain("files-mcp");
     expect(args).toContain(
       "mcp_servers.github={ command = '/zli/ZLI', args = ['/zli/zli-connect.js', 'stdio', '--name', 'github', '--spec-env', 'ZLI_MCP_SPEC_0'], env = { ELECTRON_RUN_AS_NODE = '1' }, env_vars = ['ZLI_MCP_SPEC_0'] }",
     );

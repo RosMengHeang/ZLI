@@ -75,30 +75,29 @@ export class TerminalHistory {
     }
   }
 
+  /** Drops the oldest output only once the rest still reaches a limit, so the newest chunk always stays. */
   private trim(): void {
-    while (this.overLimit(0, 0, 0)) {
+    for (;;) {
       const block = this.packed[0];
       if (block) {
-        // A block goes only once nothing in it is within the limits any more.
-        if (!this.overLimit(block.lengths.length, block.bytes, block.lines, true)) return;
+        if (!this.reachesLimitWithout(block.lengths.length, block.bytes, block.lines)) return;
         this.packed.shift();
         this.forget(block.lengths.length, block.bytes, block.lines);
         continue;
       }
-      const entry = this.recent.shift();
-      if (!entry) return;
+      const entry = this.recent[0];
+      if (!entry || !this.reachesLimitWithout(1, entry.bytes.length, entry.lines)) return;
+      this.recent.shift();
       this.recentBytes -= entry.bytes.length;
       this.forget(1, entry.bytes.length, entry.lines);
     }
   }
 
-  /** Whether the history without these is over a limit, or with `full`, still reaches one. */
-  private overLimit(chunks: number, bytes: number, lines: number, full = false): boolean {
-    const slack = full ? 0 : 1;
+  private reachesLimitWithout(chunks: number, bytes: number, lines: number): boolean {
     return (
-      this.chunks - chunks >= this.limits.maxChunks + slack ||
-      this.bytes - bytes >= this.limits.maxBytes + slack ||
-      this.lines - lines >= this.limits.maxLines + slack
+      this.chunks - chunks >= this.limits.maxChunks ||
+      this.bytes - bytes >= this.limits.maxBytes ||
+      this.lines - lines >= this.limits.maxLines
     );
   }
 

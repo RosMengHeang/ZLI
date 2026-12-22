@@ -2,6 +2,7 @@ import { type ChildProcess, execFile, spawn, spawnSync } from "node:child_proces
 
 /** How long a process gets to end by itself after it is asked to. Well within the 5 seconds the app allows at quit. */
 const STOP_GRACE_MS = 2_000;
+const LIST_TIMEOUT_MS = 1_000;
 const POLL_MS = 50;
 
 /** `started` tells a process apart from a later one that was given the same id. */
@@ -58,11 +59,12 @@ export function stopTree(
     });
     return true;
   }
-  if (options.force) return signalGroup(host, pid, "SIGKILL");
-  // Listed as it is asked to stop: once a parent ends, only the group still leads to its children.
-  const listing = host.list().catch(() => []);
-  if (!signalGroup(host, pid, "SIGTERM")) return false;
-  track(pid, { done: endGroup(host, pid, listing), endNow: () => void signalGroup(host, pid, "SIGKILL") });
+  // As a group, 0 means ZLI's own and 1 every process the person has.
+  if (pid <= 1) return false;
+  const signalGroup = groupSignals(host, pid);
+  if (options.force) return signalGroup("SIGKILL");
+  if (!signalGroup(0)) return false;
+  track(pid, { done: endGroup(host, pid, signalGroup), endNow: () => void signalGroup("SIGKILL") });
   return true;
 }
 
@@ -79,17 +81,19 @@ export async function windowsTreesStopped(platform: NodeJS.Platform = process.pl
   if (platform === "win32") await processTreesStopped();
 }
 
-/** SIGKILL for what ignored SIGTERM, including commands an agent moved into a process group of their own. */
-async function endGroup(host: ProcessHost, group: number, listing: Promise<RunningProcess[]>): Promise<void> {
+/** Signals the group and the commands an agent moved out of it: SIGTERM, then SIGKILL for what ignored that. */
+async function endGroup(host: ProcessHost, group: number, signalGroup: GroupSignals): Promise<void> {
+  // Listed before anything is asked to stop: once an agent ends, nothing leads to the commands it moved out.
+  const outside = treeOf(await host.list().catch(() => []), group).filter((entry) => entry.group !== group);
   const deadline = Date.now() + host.graceMs;
-  const tree = treeOf(await listing, group);
-  const left = () => exists(host, -group) || tree.some((entry) => exists(host, entry.pid));
-  while (left()) {
+  signalGroup("SIGTERM");
+  // The list was read just now, so these ids are still the processes in it.
+  for (const { pid } of outside) send(host, pid, "SIGTERM");
+  while (signalGroup(0) || outside.some((entry) => send(host, entry.pid, 0))) {
     if (Date.now() >= deadline) {
-      // Watched since the first signal, so this is still the same group: an id is not reused while its group lives.
-      signalGroup(host, group, "SIGKILL");
+      signalGroup("SIGKILL");
       const now = new Map((await host.list().catch(() => [])).map((entry) => [entry.pid, entry.started]));
-      for (const { pid, started } of tree) if (now.get(pid) === started) send(host, pid, "SIGKILL");
+      for (const { pid, started } of outside) if (now.get(pid) === started) send(host, pid, "SIGKILL");
       return;
     }
     await new Promise((resolve) => setTimeout(resolve, POLL_MS));
@@ -116,9 +120,15 @@ function treeOf(processes: readonly RunningProcess[], group: number): RunningPro
   return [...found];
 }
 
-/** Ids 0 and 1 would mean ZLI's own group and every process the person has. */
-function signalGroup(host: ProcessHost, group: number, signal: NodeJS.Signals): boolean {
-  return group > 1 && send(host, -group, signal);
+type GroupSignals = (signal: NodeJS.Signals | 0) => boolean;
+
+/** Signals a group until it is first found gone, and never again: from then on its id can be another group's. */
+function groupSignals(host: ProcessHost, group: number): GroupSignals {
+  let gone = false;
+  return (signal) => {
+    gone ||= !send(host, -group, signal);
+    return !gone;
+  };
 }
 
 function send(host: ProcessHost, pid: number, signal: NodeJS.Signals | 0): boolean {
@@ -128,10 +138,6 @@ function send(host: ProcessHost, pid: number, signal: NodeJS.Signals | 0): boole
   } catch {
     return false;
   }
-}
-
-function exists(host: ProcessHost, pid: number): boolean {
-  return send(host, pid, 0);
 }
 
 const taskkillArgs = (pid: number) => ["/pid", String(pid), "/T", "/F"];
@@ -144,7 +150,7 @@ const systemHost: ProcessHost = {
       execFile(
         "ps",
         ["-A", "-o", "pid=", "-o", "ppid=", "-o", "pgid=", "-o", "lstart="],
-        { timeout: STOP_GRACE_MS, maxBuffer: 16 * 1024 * 1024, env: { ...process.env, LC_ALL: "C" } },
+        { timeout: LIST_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024, env: { ...process.env, LC_ALL: "C" } },
         (error, stdout) => (error ? reject(error) : resolve(parseProcesses(stdout))),
       );
     }),
