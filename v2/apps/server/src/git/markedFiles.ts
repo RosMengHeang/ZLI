@@ -171,7 +171,7 @@ const turns = new Map<string, Promise<unknown>>();
 type HidingOptions = {
   /** The branch `work` merges. */
   merging?: string;
-  /** False for commands that keep local edits by themselves and only drop marks. */
+  /** False for commands that only drop marks, or whose caller refuses the cases where they lose an edit. */
   hide?: boolean;
 };
 
@@ -295,7 +295,7 @@ async function changedOnEitherSide(git: Git, top: string, edited: readonly strin
   const changed = new Set<string>();
   for (const base of bases) {
     for (const side of ["HEAD", ref]) {
-      const { stdout } = await git.run(["diff", "--name-status", "-M", "-z", base, side], options);
+      const { stdout } = await git.run(["diff", "--name-status", "-M", "-z", base, side, "--"], options);
       // Between the names are one-letter codes, which at worst match a file of that name.
       for (const name of stdout.split("\0")) if (name) changed.add(name);
     }

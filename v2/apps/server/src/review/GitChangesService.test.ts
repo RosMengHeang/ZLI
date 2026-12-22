@@ -500,6 +500,31 @@ describe("files marked assume-unchanged", () => {
     }
   }, 30_000);
 
+  it.each(["list.txt", "renamed.txt"])(
+    "refuses to bring back a stash that deleted a file whose local version it would lose: %s",
+    async (name) => {
+      const cwd = await repository();
+      try {
+        const service = new GitChangesService();
+        await rm(join(cwd, "list.txt"));
+        const commit = (await service.stash(cwd)).stashes[0]?.commit ?? "";
+        if (name !== "list.txt") await git(cwd, "mv", "list.txt", name);
+        await writeFile(join(cwd, name), numbered({ 2: "newer" }), "utf8");
+        await git(cwd, "commit", "-qam", "newer");
+        await git(cwd, "update-index", "--skip-worktree", name);
+        await writeFile(join(cwd, name), TWO_EDITS, "utf8");
+        for (const action of ["apply", "pop"] as const) {
+          await expect(service.stashAction(cwd, { action, index: 0, commit })).rejects.toThrow(`deletes ${name}`);
+        }
+        expect(await readFile(join(cwd, name), "utf8")).toBe(TWO_EDITS);
+        expect((await service.stashAction(cwd, { action: "drop", index: 0, commit })).stashes).toEqual([]);
+      } finally {
+        await rm(cwd, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
+
   it.each(["assume-unchanged", "skip-worktree"])(
     "keeps a file marked %s hidden when its staged half is unstaged, and its local text from a discard",
     async (flag) => {

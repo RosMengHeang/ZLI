@@ -15,7 +15,15 @@ import {
 } from "@zli-v2/contracts";
 
 import { GitProcessError } from "../git/GitProcess.js";
-import { editedMarkedFiles, type Git, hidingEdits, indexTags, isMarked, markedEntries } from "../git/markedFiles.js";
+import {
+  editedMarkedFiles,
+  type Git,
+  hidingEdits,
+  indexTags,
+  isMarked,
+  markedEntries,
+  topOf,
+} from "../git/markedFiles.js";
 import { isConflict, parseStatusZ } from "./gitStatus.js";
 import { hunkPatch, partDiffArgs } from "./hunkPatch.js";
 import { type ProcessResult, type ProcessRunner, redactSecrets, runProcess } from "./PullRequestService.js";
@@ -234,6 +242,7 @@ export class GitChangesService {
     const ref = `stash@{${request.index}}`;
     const resolved = await this.git(["rev-parse", "--verify", "--quiet", ref], cwd);
     if (resolved.code !== 0 || resolved.stdout.trim() !== request.commit) throw new GitChangesError(STASH_MOVED);
+    if (request.action !== "drop") await this.assertStashKeepsEdits(cwd, request.commit);
     const args = ["stash", request.action, "--quiet", ref];
     const result = await hidingEdits(
       this.reader,
@@ -249,6 +258,31 @@ export class GitChangesService {
       throw new GitChangesError(gitFailure(`could not ${request.action} the stash`, result));
     }
     return GitStashResult.parse({ stashes: await this.stashes(cwd) });
+  }
+
+  /**
+   * A stash that deleted a file changed since then conflicts, and git writes the committed text over local edits it was
+   * told to ignore with skip-worktree. The file may have been renamed since the stash was made.
+   */
+  private async assertStashKeepsEdits(cwd: string, stash: string): Promise<void> {
+    const edited = await editedMarkedFiles(this.reader, cwd, (tag) => /s/iu.test(tag));
+    if (edited.size === 0) return;
+    const options = { cwd: await topOf(this.reader, cwd), maxOutputBytes: MAX_STATUS_BYTES };
+    const deletions = ["diff", "--name-only", "--no-renames", "--diff-filter=D", "-z", `${stash}^1`, stash, "--"];
+    const deleted = new Set((await this.reader.run(deletions, options)).stdout.split("\0").filter(Boolean));
+    if (deleted.size === 0) return;
+    const renames = ["diff", "--cached", "--name-status", "-M", "--diff-filter=R", "-z", `${stash}^1`, "--"];
+    const renamed = (await this.reader.run(renames, options)).stdout.split("\0");
+    // Each rename is its score, the old name and the new one.
+    for (let at = 0; at + 2 < renamed.length; at += 3) {
+      if (deleted.has(renamed[at + 1] ?? "")) deleted.add(renamed[at + 2] ?? "");
+    }
+    const lost = [...edited.keys()].find((path) => deleted.has(path));
+    if (lost) {
+      throw new GitChangesError(
+        `This stash deletes ${lost}, and git could lose your local version of it: it is marked skip-worktree. Move your changes out of the file, then try again.`,
+      );
+    }
   }
 
   private async stashes(cwd: string): Promise<GitStash[]> {
