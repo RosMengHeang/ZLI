@@ -134,14 +134,18 @@ describe("DroidProviderAdapter", () => {
     client.emit({ type: "approval.requested", requestId: "perm-1", payload });
     client.emit({ type: "user-input.requested", requestId: "ask-1", payload: { questions: [] } });
     expect(events).toEqual([
-      { type: "approval.requested", threadId, requestId: "perm-1", payload },
-      { type: "user-input.requested", threadId, requestId: "ask-1", payload: { questions: [] } },
+      { type: "approval.requested", threadId, requestId: `${threadId}:perm-1`, payload },
+      { type: "user-input.requested", threadId, requestId: `${threadId}:ask-1`, payload: { questions: [] } },
     ]);
 
-    await adapter.respondToRequest({ threadId, requestId: "perm-1", decision: { approved: true } });
-    await adapter.respondToRequest({ threadId, requestId: "perm-2", decision: { approved: true, scope: "session" } });
-    await adapter.respondToRequest({ threadId, requestId: "perm-3", decision: { approved: false } });
-    await adapter.respondToUserInput({ threadId, requestId: "ask-1", answers: { "0": "SQLite" } });
+    await adapter.respondToRequest({ threadId, requestId: `${threadId}:perm-1`, decision: { approved: true } });
+    await adapter.respondToRequest({
+      threadId,
+      requestId: `${threadId}:perm-2`,
+      decision: { approved: true, scope: "session" },
+    });
+    await adapter.respondToRequest({ threadId, requestId: `${threadId}:perm-3`, decision: { approved: false } });
+    await adapter.respondToUserInput({ threadId, requestId: `${threadId}:ask-1`, answers: { "0": "SQLite" } });
     expect(client.calls).toEqual([
       { method: "approval", value: { requestId: "perm-1", allow: true, forSession: false } },
       { method: "approval", value: { requestId: "perm-2", allow: true, forSession: true } },

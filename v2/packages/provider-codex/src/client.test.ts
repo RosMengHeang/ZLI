@@ -338,6 +338,33 @@ describe("CodexAppServerClient", () => {
     ]);
   });
 
+  it("adds what a file change would do to the request that only names it", async () => {
+    const peer = new FakePeer();
+    const client = await CodexAppServerClient.connect({ peer });
+    const events: CodexProviderEvent[] = [];
+    client.subscribe((event) => events.push(event));
+    const ids = { threadId: "provider-thread-1", turnId: "provider-turn-1" };
+    const changes = (diff: string) => [{ path: "/w/a.ts", kind: { type: "add" }, diff }];
+    const notify = (method: string, params: Record<string, unknown>) =>
+      peer.emit({ jsonrpc: "2.0", method, params: { ...ids, ...params } });
+    const ask = (id: number, threadId = ids.threadId) =>
+      peer.emit({
+        jsonrpc: "2.0",
+        id,
+        method: "item/fileChange/requestApproval",
+        params: { ...ids, threadId, itemId: "fc-1", reason: null, grantRoot: null },
+      });
+    notify("item/started", { item: { type: "fileChange", id: "fc-1", status: "inProgress", changes: changes("one") } });
+    notify("item/fileChange/patchUpdated", { itemId: "fc-1", changes: changes("two") });
+    ask(1);
+    ask(2, "provider-thread-2");
+    notify("turn/completed", { turn: { id: ids.turnId, status: "interrupted" } });
+    ask(3);
+    expect(events.flatMap((event) => (event.type === "approval.requested" ? [event.payload.fileChanges] : []))).toEqual(
+      [changes("two"), undefined, undefined],
+    );
+  });
+
   it("grants the permissions Codex asked for, for the turn or the session", async () => {
     const peer = new FakePeer();
     const client = await CodexAppServerClient.connect({ peer });

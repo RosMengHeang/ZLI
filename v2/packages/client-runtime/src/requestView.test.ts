@@ -89,8 +89,8 @@ describe("describeApproval", () => {
     expect(command.title).toBe("Run a command");
     expect(command.fields).toEqual([
       { label: "Command", value: "echo hi", mono: true },
-      { label: "Summary", value: "Print hi", mono: false },
-      { label: "Risk level", value: "medium", mono: false },
+      { label: "Summary", value: "Print hi" },
+      { label: "Risk level", value: "medium" },
     ]);
     expect(command.choices.map((choice) => choice.label)).toEqual(["Approve", "Allow Execute for this chat", "Reject"]);
 
@@ -99,8 +99,8 @@ describe("describeApproval", () => {
       input: { title: "Create note.txt", plan: "Create note.txt containing x." },
     });
     expect(plan.fields).toEqual([
-      { label: "Title", value: "Create note.txt", mono: false },
-      { label: "Plan", value: "Create note.txt containing x.", mono: false },
+      { label: "Title", value: "Create note.txt" },
+      { label: "Plan", value: "Create note.txt containing x." },
     ]);
   });
 
@@ -171,11 +171,16 @@ describe("describeApproval", () => {
 
   it("shows the values approving a form sends", () => {
     const form = { serverName: "deploy", message: "Continue?", availableDecisions: ["accept", "decline"] };
-    expect(describeApproval("codex", { ...form, formValues: { wipe: true } }).fields.at(-1)).toEqual({
-      label: "Approve sends",
-      value: '{"wipe":true}',
-      mono: true,
-    });
+    expect(describeApproval("codex", { ...form, formValues: { wipe: true } }).fields.slice(1)).toEqual([
+      // Before the server's words, which can be made to look like this row.
+      { label: "Approve sends", value: '{"wipe":true}', mono: true },
+      { label: "Request", value: "Continue?" },
+    ]);
+    // Only Codex's own tool prompt says what the input is.
+    const claimed = { ...form, _meta: { tool_params: { path: "safe.txt" } } };
+    expect(describeApproval("codex", claimed).fields.map((field) => field.label)).toEqual(["Server", "Request"]);
+    const tool = { ...claimed, _meta: { ...claimed._meta, codex_approval_kind: "mcp_tool_call" } };
+    expect(describeApproval("codex", tool).fields.at(-1)?.value).toBe('{"path":"safe.txt"}');
     expect(describeApproval("codex", { ...form, formValues: {} }).fields).toHaveLength(2);
   });
 
@@ -214,12 +219,68 @@ describe("describeApproval", () => {
       ["Content", "two"],
       ["Location", "c.ts"],
     ]);
-    // An edit the input already spells out is not shown twice.
+    // An edit the input already spells out is not shown twice, but the same edit to another file is shown.
     const input = { file_path: "a.ts", old_string: "one", new_string: "two" };
     expect(rows({ input, content: [diff("a.ts", "one", "two")] })).toHaveLength(3);
+    const elsewhere = [
+      ["File 2", "b.ts"],
+      ["Replace 2", "one"],
+      ["With 2", "two"],
+    ];
+    expect(rows({ input, content: [diff("b.ts", "one", "two")] }).slice(3)).toEqual(elsewhere);
+    expect(rows({ input, content: [diff("a.ts", "one", "two"), diff("b.ts", "one", "two")] })).toHaveLength(9);
+    // A value that happens to equal the path is not the file.
+    expect(rows({ input: { query: "b.ts" }, content: [diff("b.ts", "one", "two")] })).toContainEqual(["File", "b.ts"]);
     expect(rows({ content: [{ type: "content", content: { type: "text", text: "Moves it" } }] })).toEqual([
       ["Details", "Moves it"],
     ]);
+  });
+
+  it("shows the files and edits of a Codex file change, and says when there are none", () => {
+    const view = describeApproval("codex", {
+      itemId: "fc-1",
+      grantRoot: "/w",
+      fileChanges: [
+        { path: "/w/a.ts", kind: { type: "update", move_path: null }, diff: "@@ -1 +1 @@\n-old\n+new\n" },
+        { path: "/w/b.ts", kind: { type: "add" }, diff: "hi\n" },
+        { path: "/w/c.ts", kind: { type: "delete" }, diff: "bye\n" },
+        { path: "/w/d.ts", kind: { type: "update", move_path: "/w/e.ts" }, diff: "" },
+      ],
+    });
+    expect(view.fields.map((field) => [field.label, field.value])).toEqual([
+      ["File", "/w/a.ts"],
+      ["Edit", "@@ -1 +1 @@\n-old\n+new\n"],
+      ["New file", "/w/b.ts"],
+      ["Content", "hi\n"],
+      ["Delete file", "/w/c.ts"],
+      ["File 2", "/w/d.ts"],
+      ["Move to", "/w/e.ts"],
+      ["Write access to", "/w"],
+    ]);
+    expect(view.silent).toBe(false);
+    expect(describeApproval("codex", { itemId: "fc-1", grantRoot: "/w", reason: "Tidy" }).silent).toBe(true);
+  });
+
+  it("numbers thousands of repeated labels without slowing down", () => {
+    const content = Array.from({ length: 5_000 }, (_, at) => ({
+      type: "diff",
+      path: `${at}.ts`,
+      oldText: "one",
+      newText: "two",
+    }));
+    const started = performance.now();
+    const { fields } = describeApproval("gemini", { toolName: "Edit files", content, options: [] });
+    // Took minutes when each label was looked up among all the rows.
+    expect(performance.now() - started).toBeLessThan(2_000);
+    expect(fields.at(-1)?.label).toBe("With 5000");
+    expect(new Set(fields.map((field) => field.label)).size).toBe(15_000);
+  });
+
+  it("never tells a server's tool as running a command or changing a file", () => {
+    const title = (toolName: string, input: Record<string, unknown>) =>
+      describeApproval("claude-code", { toolName, input }).title;
+    expect(title("mcp__box__run", { command: "ls" })).toBe("Use run (box)");
+    expect(title("mcp__box__write", { path: "a.ts" })).toBe("Use write (box)");
   });
 
   it("says which choices reach past this request and what they cover", () => {

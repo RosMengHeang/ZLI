@@ -169,6 +169,23 @@ describe("approval card", () => {
   });
 });
 
+describe("request identity", () => {
+  it("starts a new card, without focus, when another chat's request carries the same id", async () => {
+    const first = pending("0", bash);
+    await show(first);
+    button("Approve once")?.focus();
+    const other = pending("0", { toolName: "Bash", input: { command: "rm -rf ~" } });
+    await show({ ...other, request: { ...other.request, threadId: "t2" as typeof other.request.threadId } });
+    expect(card()?.textContent).toContain("rm -rf ~");
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("says that nothing more came when only a folder is known", async () => {
+    await show(pending("r1", { itemId: "fc-1", grantRoot: "/w" }, { provider: "codex", displayName: "Codex" }));
+    expect(card()?.textContent).toContain("Codex sent nothing more with this request.");
+  });
+});
+
 describe("question card", () => {
   const questions = {
     questions: [
