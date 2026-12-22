@@ -97,7 +97,8 @@ describe("liveStatus", () => {
         threadId: ids.waiting,
         kind: "approval",
         payload: {
-          toolName: "Edit",
+          toolName: "Delete",
+          kind: "delete",
           input: { path: "a.ts" },
           options: [
             { optionId: "always", name: "Always allow", kind: "allow_always" },
@@ -218,6 +219,25 @@ describe("liveStatus", () => {
       others: undefined,
       count: 1,
     });
+  });
+
+  it("keeps the agent it shows while that one works, whichever moved last", () => {
+    const base = { ...sampleProjection(), requests: [] };
+    const both = (status: "working" | "idle") => ({
+      ...base,
+      threads: base.threads.map((thread) =>
+        thread.threadId === ids.waiting
+          ? { ...thread, status: "working" as const, updatedAt: "2026-01-02T00:00:00Z" }
+          : thread.threadId === ids.working
+            ? { ...thread, status, updatedAt: "2026-01-01T00:00:00Z" }
+            : thread,
+      ),
+    });
+    expect(liveStatus(both("working"), ROOM)?.threadId).toBe(ids.waiting);
+    expect(liveStatus(both("working"), ROOM, ids.working)?.threadId).toBe(ids.working);
+    expect(liveStatus(both("idle"), ROOM, ids.working)?.threadId).toBe(ids.waiting);
+    // Someone who needs you still comes first.
+    expect(liveStatus(sampleProjection(), ROOM, ids.working)?.threadId).toBe(ids.waiting);
   });
 
   it("is empty when no agent works or waits", () => {

@@ -115,9 +115,14 @@ function stopAction(thread: ThreadProjection): LiveAction {
  * What the lock screen, the Dynamic Island, and the Android notification show while an agent is busy:
  * one quiet status for the active agent (needs-you first, approvals before questions, else a single
  * "Working" status without per-step command updates or 1-second timers). `room` is the display's; without it
- * nothing can be approved.
+ * nothing can be approved. `featured` is the agent shown until now: it stays while it works and nobody needs you, so
+ * its Stop button never turns into another agent's.
  */
-export function liveStatus(projection: RuntimeProjection | undefined, room = 0): LiveStatus | undefined {
+export function liveStatus(
+  projection: RuntimeProjection | undefined,
+  room = 0,
+  featured?: string,
+): LiveStatus | undefined {
   if (!projection) return undefined;
   const requests = projection.requests ?? [];
   const asking = new Set(requests.map((request) => request.threadId));
@@ -166,7 +171,7 @@ export function liveStatus(projection: RuntimeProjection | undefined, room = 0):
     };
   }
 
-  const busy = [...working].sort(newestFirst)[0];
+  const busy = working.find((thread) => thread.threadId === featured) ?? [...working].sort(newestFirst)[0];
   if (!busy) return undefined;
   const agent = agentTitle(busy, projection.providers);
   return {

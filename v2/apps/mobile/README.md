@@ -217,7 +217,7 @@ phone's own X25519 key, and the device credential the desktop issued.
 - On Android the foreground service keeps the connection open in the background while an agent is
   busy, and the app disconnects once none is. iOS suspends the app soon after it leaves the screen:
   the Live Activity then says to open the app, and a button press reconnects for a few seconds to
-  send the answer.
+  send the answer. If iOS has already closed the app, the press is lost and nothing says so.
 - The Android `specialUse` foreground service has to be explained in the Play Console before release.
 - Pictures and pasted text open in the chat, and Markdown is drawn. Interactive pages an agent shows are named, and open on the desktop only.
 - The terminal shows recent output as text and sends typed lines and a few keys. Full-screen
