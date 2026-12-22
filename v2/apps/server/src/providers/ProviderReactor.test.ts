@@ -5,15 +5,18 @@ import {
   CommandId,
   EnvironmentId,
   MAX_REASONING_TEXT,
+  type PermissionMode,
   ProjectId,
   ThreadId,
   type ThreadId as ThreadIdValue,
   WorktreeId,
 } from "@zli-v2/contracts";
+import { GrokBuildClient } from "@zli-v2/provider-cursor-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { Database } from "../db/Database.js";
 import { Engine } from "../orchestration/Engine.js";
+import { CursorAgentProviderAdapter } from "./CursorAgentProviderAdapter.js";
 import { CONTINUE_PROMPT, ProviderReactor, promptWithAttachments } from "./ProviderReactor.js";
 import {
   type ProviderAdapter,
@@ -2508,6 +2511,117 @@ describe("ProviderReactor reasoning", () => {
     expect(activity?.text).toHaveLength(MAX_REASONING_TEXT);
     expect(activity?.text?.startsWith("ab")).toBe(true);
     expect(activity).toMatchObject({ truncated: true, status: "completed" });
+    reactor.stop();
+  });
+
+  it("ends a message Grok Build refuses as failed with the reason, and runs the next one", async () => {
+    const database = new Database({ path: ":memory:" });
+    databases.push(database);
+    const engine = new Engine({ database, environment });
+    const ran: string[] = [];
+    let sandbox = true;
+    const adapter = new CursorAgentProviderAdapter({
+      createClient: async ({ cwd, permissionMode, resumeSessionId }) =>
+        new GrokBuildClient(
+          {
+            dir: cwd,
+            cwd,
+            apiKey: "fixture",
+            mcpServers: {},
+            ...(permissionMode ? { permissionMode } : {}),
+            ...(resumeSessionId ? { resumeSessionId } : {}),
+            files: {
+              cursorFiles: async () => [],
+              cursorVisible: async () => [],
+              read: async () => ({ binary: false }),
+              readData: async () => ({ dataBase64: "" }),
+            },
+          },
+          async (_options, id) => {
+            if (!sandbox) throw new Error("sandbox is missing");
+            return {
+              agentId: id ?? "session",
+              send: async (prompt, options) => {
+                ran.push(`${options?.local?.fs ? "read-only" : "full-access"}: ${String(prompt).split("\n").at(-1)}`);
+                return {
+                  stream: async function* () {},
+                  wait: async () => ({ status: "finished", result: "Done" }),
+                } as never;
+              },
+              close: () => undefined,
+            };
+          },
+        ),
+    });
+    const reactor = new ProviderReactor(engine, new ProviderService(new ProviderRegistry([adapter])));
+    let sequence = 0;
+    const dispatch = (command: Parameters<Engine["dispatchPromise"]>[0]["command"]) => {
+      sequence += 1;
+      return engine.dispatchPromise({
+        protocolVersion: 1,
+        commandId: CommandId.parse(`10000000-0000-4000-8000-0000000011${String(sequence).padStart(2, "0")}`),
+        command,
+      });
+    };
+    const thread = async () => (await engine.projection()).threads[0];
+    const say = async (text: string, permissionMode?: PermissionMode) => {
+      const receipt = await dispatch({
+        type: "thread.queue",
+        queueId: text,
+        threadId,
+        text,
+        model: "auto",
+        ...(permissionMode ? { permissionMode } : {}),
+      });
+      expect(receipt.status).toBe("accepted");
+    };
+    const refusal = "Grok Build can't ask before it runs commands. Choose Read only or Full access.";
+    const refused = async (errorMessage: string) => {
+      await vi.waitFor(async () => expect(await thread()).toMatchObject({ status: "failed", errorMessage }));
+      await reactor.waitForIdle();
+      expect(await thread()).toMatchObject({ status: "failed", errorMessage });
+    };
+
+    await dispatch({ type: "project.register", path: "C:\\workspace\\grok" });
+    const project = (await engine.projection()).projects[0];
+    if (!project) throw new Error("Expected the registered project in the projection.");
+    await dispatch({
+      type: "worktree.create",
+      worktreeId,
+      projectId: ProjectId.parse(project.projectId),
+      path: "C:\\workspace\\grok-tree",
+      workspaceRoot: "C:\\workspace",
+      branch: "main",
+    });
+    await dispatch({
+      type: "thread.start",
+      threadId,
+      worktreeId,
+      provider: "cursor-agent",
+      cwd: "C:\\workspace\\grok-tree",
+      permissionMode: "full-access",
+    });
+    await reactor.waitForIdle();
+    await say("one");
+    await vi.waitFor(async () =>
+      expect(await thread()).toMatchObject({ status: "idle", providerSessionId: "grok-build:session" }),
+    );
+
+    await say("two", "supervised");
+    await refused(refusal);
+    // The chat resumes for the next message, and a refusal then ends the same way.
+    await say("three");
+    await refused(refusal);
+    expect(ran).toEqual(["full-access: one"]);
+
+    await say("four", "read-only");
+    await vi.waitFor(() => expect(ran).toEqual(["full-access: one", "read-only: four"]));
+    await vi.waitFor(async () => expect((await thread())?.status).toBe("idle"));
+
+    // Every other failure at the very start of a message ends too.
+    sandbox = false;
+    await say("five", "full-access");
+    await refused("sandbox is missing");
     reactor.stop();
   });
 });

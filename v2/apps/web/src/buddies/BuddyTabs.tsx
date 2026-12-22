@@ -1,5 +1,6 @@
 import {
   BUDDY_PERSONALITY_PRESETS,
+  type BuddyEngine,
   type BuddyProjection,
   buddiesInOrder,
   FULL_ACCESS_WARNING,
@@ -9,6 +10,7 @@ import {
   type MemoryNote,
   overBudget,
   type PermissionMode,
+  permissionProblem,
   type RuntimeProjection,
   spentThisWeek,
 } from "@zli-v2/contracts";
@@ -361,6 +363,14 @@ const ACCESS: readonly PickerOption<PermissionMode>[] = [
   { value: "full-access", label: "Full access", description: "Works without stopping to ask" },
 ];
 
+/** The levels a buddy can be set to. One that always runs on the same agent cannot take a level that agent lacks. */
+function accessOptions(engine: BuddyEngine): PickerOption<PermissionMode>[] {
+  return ACCESS.map((entry) => {
+    const problem = engine.mode === "auto" ? undefined : permissionProblem(engine.provider, entry.value);
+    return problem ? { ...entry, description: problem, disabled: true } : entry;
+  });
+}
+
 /** What "Most it may do" is set to, in the words its picker uses. */
 export function accessLabel(mode: PermissionMode): string {
   return ACCESS.find((entry) => entry.value === mode)?.label ?? mode;
@@ -451,13 +461,18 @@ export function SettingsTab({
           <ValuePicker<PermissionMode>
             label="Most it may do"
             value={buddy.permissionMode}
-            options={ACCESS}
+            options={accessOptions(buddy.engine)}
             onChange={(permissionMode) => void update({ permissionMode })}
           />
         </SettingRow>
         {buddy.permissionMode === "full-access" ? (
           <p className="bset-warning" role="note">
             {FULL_ACCESS_WARNING}
+          </p>
+        ) : null}
+        {buddy.engine.mode !== "auto" && permissionProblem(buddy.engine.provider, buddy.permissionMode) ? (
+          <p className="bset-warning" role="note">
+            {permissionProblem(buddy.engine.provider, buddy.permissionMode)} Choose Read only or Full access.
           </p>
         ) : null}
         <SettingRow label="Personality">

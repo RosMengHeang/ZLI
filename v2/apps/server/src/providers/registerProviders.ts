@@ -1,4 +1,4 @@
-import { BUDDY_TOOL_NAMES, isBuddyToolCall, type SavedAcpAgent } from "@zli-v2/contracts";
+import { BUDDY_TOOL_NAMES, isBuddyToolCall, type SavedAcpAgent, savedPermission } from "@zli-v2/contracts";
 import { AcpProviderError } from "@zli-v2/provider-acp";
 import { ClaudeCodeClient, ClaudeProviderError } from "@zli-v2/provider-claude-code";
 import { CodexAppServerClient, CodexProviderError } from "@zli-v2/provider-codex";
@@ -20,6 +20,7 @@ import {
   type McpServerSpec,
   writeAgentMcpConfig,
 } from "../browser-tool/browserTool.js";
+import { FileService } from "../files/FileService.js";
 import { liftHeaderEnv, liftSecretEnv } from "../mcp/McpServerStore.js";
 import { type WorktreeFileWriter, writeProjectMcpFile } from "../terminal/agentLaunch.js";
 import { agentFolderTrust } from "../terminal/agentTrust.js";
@@ -426,6 +427,7 @@ export function createProviderRegistry(
           return new GrokBuildClient({
             ...input,
             dir: account?.env.CURSOR_CONFIG_DIR ?? options.grokBuildDir,
+            files: new FileService(options.privateDir ? { privateDir: options.privateDir } : {}),
             apiKey: account ? account.env.CURSOR_API_KEY : env.CURSOR_API_KEY,
             mcpServers: Object.fromEntries(servers.map(({ name, transport: _transport, ...config }) => [name, config])),
           });
@@ -435,6 +437,8 @@ export function createProviderRegistry(
         const approveMcps = await worktreeMcpFile("cursor-agent", input.cwd, servers.specs);
         return CursorAgentClient.start({
           ...input,
+          // The same level the chat shows, for one saved without a level.
+          permissionMode: savedPermission("cursor-agent", input.permissionMode),
           command: await resolveCursorCommand(),
           ...(await chatEnv(worktreeId, account, servers.env)),
           ...(approveMcps ? { approveMcps } : {}),

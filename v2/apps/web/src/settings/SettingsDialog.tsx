@@ -3,6 +3,7 @@ import {
   type ListedProviderKind,
   ProjectConfigResult,
   type ProjectProjection,
+  permissionProblem,
   type RuntimeProjection,
 } from "@zli-v2/contracts";
 import { type KeyboardEvent, useEffect, useId, useMemo, useRef, useState } from "react";
@@ -548,7 +549,11 @@ function LaunchFields({
       <SettingsRow
         label="Permissions"
         description={
-          value.permissionMode ? permissionHint[value.permissionMode] : "What the agent may do without asking."
+          value.permissionMode
+            ? value.permissionMode === "supervised" && permissionProblem(value.provider, "supervised")
+              ? `${permissionProblem(value.provider, "supervised")} Its new chats start in Read only.`
+              : permissionHint[value.permissionMode]
+            : "What the agent may do without asking."
         }
         htmlFor={`${ids}-permissions`}
       >
