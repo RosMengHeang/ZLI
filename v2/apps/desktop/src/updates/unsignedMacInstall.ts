@@ -148,7 +148,7 @@ export function startUnsignedMacInstall(options: {
   child.unref();
 }
 
-/** bash 3.2 compatible. ditto, xattr, and open are macOS tools; tests stub them on PATH. */
+/** bash 3.2 compatible. ditto, codesign, xattr, and open are macOS tools; tests stub them on PATH. */
 export const UNSIGNED_MAC_UPDATE_SCRIPT = `#!/bin/bash
 set -u
 log() { printf '%s\\n' "$1" >>"\${ZLI_UPDATE_LOG}"; }
@@ -200,6 +200,11 @@ fi
 new_app="\${work}/\${ZLI_UPDATE_APP_NAME}"
 if [[ ! -d "\${new_app}" ]]; then
   fail "The downloaded update did not contain \${ZLI_UPDATE_APP_NAME}."
+fi
+
+# macOS ends an app with a broken signature at launch, and a ZLI that cannot start cannot update itself again.
+if ! codesign --verify --deep --strict "\${new_app}" 2>>"\${ZLI_UPDATE_LOG}"; then
+  fail "The downloaded update is damaged and would not start, so ZLI kept the version you have."
 fi
 
 xattr -dr com.apple.quarantine "\${new_app}" 2>/dev/null || true

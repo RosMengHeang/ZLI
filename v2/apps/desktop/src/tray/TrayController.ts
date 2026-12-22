@@ -1,5 +1,7 @@
 import { needsYou, type RuntimeProjection } from "@zli-v2/contracts";
 
+import { CHECK_FOR_UPDATES } from "../app/appMenu.js";
+
 export type TrayMenuItem = { label: string; enabled?: boolean; click?: () => void } | { type: "separator" };
 
 export type TrayLike = {
@@ -15,6 +17,7 @@ export type TrayHost = {
   createTray(): TrayLike;
   showWindow(): void;
   hideWindow(): void;
+  checkForUpdates(): void;
   quit(): void;
   command(command: Record<string, unknown>): Promise<unknown>;
 };
@@ -67,7 +70,11 @@ export class TrayController {
         },
       );
     }
-    items.push({ type: "separator" }, { label: "Quit ZLI", click: () => this.host.quit() });
+    items.push(
+      { type: "separator" },
+      { label: CHECK_FOR_UPDATES, click: () => this.host.checkForUpdates() },
+      { label: "Quit ZLI", click: () => this.host.quit() },
+    );
     this.tray.setMenu(items);
   }
 
