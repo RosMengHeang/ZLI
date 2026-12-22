@@ -1,7 +1,6 @@
-import { readdirSync } from "node:fs";
 import { defineConfig } from "@playwright/test";
 
-import { secondsOf, slowestFirst, splitShards } from "./scripts/ci/shards.mjs";
+import { appTests, secondsOf, slowestFirst, splitShards } from "./scripts/ci/shards.mjs";
 
 // The specs skip unless ZLI_RUN_E2E is 1, so other runners that collect test files never start Electron.
 // Running Playwright itself means the Electron tests are wanted. Set ZLI_RUN_E2E=0 to skip them anyway.
@@ -10,13 +9,9 @@ process.env.ZLI_RUN_E2E ??= "1";
 // CI sets ZLI_E2E_SHARD=1/3 to run one of three equal parts. Playwright's own --shard counts tests, not how long
 // they take, and left one part a minute and a half longer than the other.
 const [shard = 1, shards = 1] = (process.env.ZLI_E2E_SHARD || "1/1").split("/").map(Number);
-const specs = splitShards(
-  "e2e",
-  readdirSync(new URL("./tests/e2e", import.meta.url)).filter((file) => file.endsWith(".spec.ts")),
-  shards,
-)[shard - 1];
+const specs = splitShards("e2e", appTests(new URL("./tests/e2e", import.meta.url)), shards)[shard - 1];
 if (!specs) throw new Error(`ZLI_E2E_SHARD=${process.env.ZLI_E2E_SHARD} is not a part such as 1/3.`);
-const matching = (files: string[]) => files.map((file) => `**/${file}`);
+const matching = (files: string[]) => files.map((file) => `**/tests/e2e/${file}`);
 
 export default defineConfig({
   testDir: "./tests/e2e",

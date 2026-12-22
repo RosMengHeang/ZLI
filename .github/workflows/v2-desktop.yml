@@ -99,8 +99,10 @@ jobs:
 
   # One result for the whole workflow. It fails unless every job passed or was one that `changes` or the kind of run
   # says is not needed, so a branch rule can require this name alone, whatever the other jobs are called or split into.
+  # Before requiring it, remove the `paths` filter above: a pull request it leaves out would wait for Check forever.
+  # A run for another label skips this job, and GitHub counts a skipped job as passed, so it gets another name there.
   check:
-    name: Check
+    name: ${{ github.event.action == 'labeled' && github.event.label.name != 'ci:mac' && 'Check (label ignored)' || 'Check' }}
     needs:
       - changes
       - checks

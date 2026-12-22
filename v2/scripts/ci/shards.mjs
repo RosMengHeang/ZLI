@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 
 /**
  * How many seconds the slow test files take, import included. CI splits its shards by these, so no shard gets
@@ -44,4 +44,16 @@ export function splitShards(kind, files, count) {
     lightest.files.push(file);
   }
   return shards.map((shard) => shard.files);
+}
+
+/**
+ * Every app test below `folder`, by its path from there. Nothing else runs these, so any name Playwright takes for a
+ * test counts, in subfolders too.
+ * @param {string | URL} folder
+ * @returns {string[]}
+ */
+export function appTests(folder) {
+  return readdirSync(folder, { recursive: true, encoding: "utf8" })
+    .map((file) => file.replaceAll("\\", "/"))
+    .filter((file) => /\.(spec|test)\.[cm]?[jt]sx?$/u.test(file));
 }

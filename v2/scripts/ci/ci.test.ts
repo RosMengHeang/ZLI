@@ -1,9 +1,12 @@
 import { readdirSync } from "node:fs";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import { decide, readPackages } from "./changes.mjs";
-import { splitShards } from "./shards.mjs";
+import { appTests, splitShards } from "./shards.mjs";
 import slowTests from "./slow-tests.json" with { type: "json" };
 
 const v2 = fileURLToPath(new URL("../..", import.meta.url));
@@ -61,7 +64,7 @@ describe("which jobs a pull request needs", () => {
 });
 
 describe("how CI splits its shards", () => {
-  const specs = readdirSync(`${v2}/tests/e2e`).filter((file) => file.endsWith(".spec.ts"));
+  const specs = appTests(`${v2}/tests/e2e`);
 
   it.each([
     ["unit" as const, [...Object.keys(slowTests.unit), "apps/web/src/brandNew.test.tsx"], 2],
@@ -75,6 +78,18 @@ describe("how CI splits its shards", () => {
     expect(shards.flat().sort()).toEqual([...files].sort());
     // The order the files are found in differs between runners, and each one works out the split by itself.
     expect(splitShards(kind, [...files].reverse(), count)).toEqual(shards);
+  });
+
+  it("finds app tests in subfolders and under every name Playwright runs", async () => {
+    const folder = await mkdtemp(join(tmpdir(), "zli-app-tests-"));
+    try {
+      await mkdir(join(folder, "sub"));
+      for (const file of ["a.spec.ts", "sub/b.spec.ts", "c.test.ts", "d.spec.mts", "fixtures.ts"])
+        await writeFile(join(folder, file), "");
+      expect(appTests(folder).sort()).toEqual(["a.spec.ts", "c.test.ts", "d.spec.mts", "sub/b.spec.ts"]);
+    } finally {
+      await rm(folder, { recursive: true, force: true });
+    }
   });
 
   it("lists only test files that exist", () => {
