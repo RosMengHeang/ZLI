@@ -2,6 +2,7 @@ import * as z from "zod";
 import { keepNotes } from "./memoryGuard.js";
 
 import { PermissionMode, ProviderKind, ThreadAttachmentUpload } from "./provider.js";
+import { taskSpend, type WorkState } from "./teamWork.js";
 
 /**
  * Buddies are named helpers that take jobs. Each job runs as its own chat in its own worktree; the
@@ -1288,16 +1289,19 @@ export function isBusyTask(task: Pick<TaskProjection, "status">): boolean {
 
 const WEEK_MS = 7 * 24 * 60 * 60_000;
 
+/** What a job's cost is worked out from: its result, and what its chats reported, which can come in just after it. */
+type SpendState = Pick<BuddyState, "tasks"> & Pick<WorkState, "threads" | "usage">;
+
 /** What the buddy's jobs cost over the last seven days, in US dollars. */
-export function spentThisWeek(state: Pick<BuddyState, "tasks">, buddyId: string, now: Date): number {
+export function spentThisWeek(state: SpendState, buddyId: string, now: Date): number {
   const since = new Date(now.getTime() - WEEK_MS).toISOString();
   return (state.tasks ?? [])
     .filter((task) => task.buddyId === buddyId && (task.endedAt ?? task.updatedAt) >= since)
-    .reduce((sum, task) => sum + (task.result?.costUsd ?? 0), 0);
+    .reduce((sum, task) => sum + taskSpend(state, task).usd, 0);
 }
 
 /** Whether the buddy has spent its weekly budget, so new jobs wait. */
-export function overBudget(state: Pick<BuddyState, "tasks">, buddy: BuddyProjection, now: Date): boolean {
+export function overBudget(state: SpendState, buddy: BuddyProjection, now: Date): boolean {
   return buddy.budgetUsd !== undefined && spentThisWeek(state, buddy.buddyId, now) >= buddy.budgetUsd;
 }
 
@@ -1375,19 +1379,19 @@ export function taskGroup(
 
 /** What a group's work cost in the last 7 days. */
 export function groupSpentThisWeek(
-  state: Pick<BuddyState, "buddyGroups" | "goals" | "tasks">,
+  state: Pick<BuddyState, "buddyGroups" | "goals"> & SpendState,
   groupId: string,
   now: Date,
 ): number {
   const since = new Date(now.getTime() - WEEK_MS).toISOString();
   return (state.tasks ?? [])
     .filter((task) => (task.endedAt ?? task.updatedAt) >= since && taskGroup(state, task)?.groupId === groupId)
-    .reduce((sum, task) => sum + (task.result?.costUsd ?? 0), 0);
+    .reduce((sum, task) => sum + taskSpend(state, task).usd, 0);
 }
 
 /** Why a group's new work waits: it is paused, or it spent its weekly budget. */
 export function groupHold(
-  state: Pick<BuddyState, "buddyGroups" | "goals" | "tasks">,
+  state: Pick<BuddyState, "buddyGroups" | "goals"> & SpendState,
   group: BuddyGroup,
   now: Date,
 ): "paused" | "budget" | undefined {

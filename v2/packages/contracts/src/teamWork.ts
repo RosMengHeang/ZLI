@@ -124,9 +124,9 @@ export function checkEvidence(
   return out;
 }
 
-type WorkState = {
+export type WorkState = {
   tasks?: readonly TaskProjection[] | undefined;
-  threads: readonly Pick<ThreadProjection, "threadId" | "worktreeId" | "unattended">[];
+  threads?: readonly Pick<ThreadProjection, "threadId" | "worktreeId" | "unattended">[];
   usage?: readonly ThreadUsageRecord[] | undefined;
   turns?: readonly ThreadTurnProjection[] | undefined;
   activities?: readonly ThreadActivityProjection[] | undefined;
@@ -145,7 +145,7 @@ export function taskThreadIds(state: WorkState, task: Pick<TaskProjection, "task
   if (!worktreeId) return [...ids];
   const shared = (state.tasks ?? []).some((other) => other.taskId !== task.taskId && other.worktreeId === worktreeId);
   if (shared) return [...ids];
-  for (const thread of state.threads)
+  for (const thread of state.threads ?? [])
     if (thread.worktreeId === worktreeId && thread.unattended) ids.add(thread.threadId);
   return [...ids];
 }

@@ -78,6 +78,9 @@ const SAVE_LIMIT_MS = 5 * 60_000;
 /** One turn of a job's agent past this is stuck or looping, not working. */
 const TURN_LIMIT_MS = 90 * 60_000;
 
+/** A chat in these states has no turn going. */
+const ENDED_TURN: ReadonlySet<string> = new Set(["idle", "failed", "stopped"]);
+
 function isRunning(task: TaskProjection): boolean {
   return task.status === "working" || task.status === "needs_you";
 }
@@ -700,7 +703,17 @@ export class TaskReactor {
       (message) => message.threadId === thread.threadId && message.role === "assistant",
     );
     const waiting = (state.queuedMessages ?? []).some((message) => message.threadId === thread.threadId);
-    if (!answered || waiting) return;
+    if (waiting) return;
+    if (stoppedUnsent(state, thread.threadId)) {
+      if (answered)
+        await this.setStatus(task, "needs_you", {
+          kind: "stuck",
+          text: "You stopped it before it got its last message. Ask for the change again, or use the work as it is",
+        });
+      else await this.setStatus(task, "stopped");
+      return;
+    }
+    if (!answered || this.helping(state, thread.threadId)) return;
     if (task.finished) {
       const failedCheck = task.finished.checks?.find((check) => !check.passed);
       if (failedCheck && teamOf(state, task)) {
@@ -775,17 +788,34 @@ export class TaskReactor {
   }
 
   /**
-   * The state to take a job on from. A turn's files are saved just after it ends, and the result counts them, so an
-   * idle chat gives none while that goes on; the end of the save starts another pass, also when no file changed.
+   * The state to take a job on from. A turn's files are saved just after it ends, and the result counts them, so a
+   * chat that ended its turn gives none while that goes on, nor does another agent start in its folder. The end of the
+   * save starts another pass, also when no file changed.
    */
   private async savedState(state: RuntimeProjection, task: TaskProjection): Promise<RuntimeProjection | undefined> {
-    const idle = (current: RuntimeProjection) =>
-      current.threads.find((entry) => entry.threadId === task.threadId && entry.status === "idle");
-    if (!this.options.changes || !idle(state)) return state;
-    if (this.saving(state, idle(state))) return undefined;
+    const ended = (current: RuntimeProjection) =>
+      current.threads.find((entry) => entry.threadId === task.threadId && ENDED_TURN.has(entry.status));
+    if (!this.options.changes || !ended(state)) return state;
+    if (this.saving(state, ended(state))) return undefined;
     // The save may have ended after the state was read. What it recorded is in this one.
     const saved = await this.engine.projection();
-    return this.saving(saved, idle(saved)) ? undefined : saved;
+    return this.saving(saved, ended(saved)) ? undefined : saved;
+  }
+
+  /**
+   * Whether a sub-agent of the chat still works. Claude can end its turn while one does, and the job is not done
+   * without it. One that has run longer than a whole turn may is stuck, and holds the job no more.
+   */
+  private helping(state: RuntimeProjection, threadId: string): boolean {
+    const since = this.now().getTime() - (this.options.turnLimitMs ?? TURN_LIMIT_MS);
+    return (state.activities ?? []).some(
+      (step) =>
+        step.threadId === threadId &&
+        step.subAgent !== undefined &&
+        step.status === "running" &&
+        step.startedAt !== undefined &&
+        Date.parse(step.startedAt) > since,
+    );
   }
 
   private saving(state: RuntimeProjection, thread: RuntimeProjection["threads"][number] | undefined): boolean {
@@ -1256,16 +1286,22 @@ function attemptKey(task: TaskProjection): string {
   return `${task.taskId}:${task.updatedAt}`;
 }
 
+/** Whether an idle chat's last message never started a turn, as when Stop is pressed while it is being sent. */
+function stoppedUnsent(state: RuntimeProjection, threadId: string): boolean {
+  const own = (state.messages ?? []).filter((message) => message.threadId === threadId);
+  const asked = own.findLastIndex((message) => message.role === "user");
+  const at = own[asked]?.createdAt;
+  if (!at || own.slice(asked).some((message) => message.role === "assistant")) return false;
+  return !(state.turns ?? []).some((turn) => turn.threadId === threadId && turn.completedAt && turn.completedAt >= at);
+}
+
 /**
- * What a job cost: the cost on its result, or for a failed job without one, what its chat reported spending.
- * Undefined when it reported nothing.
+ * What a job cost: the cost on its result or, when higher, what its chats reported, since a cost can come in just
+ * after the result. A failed job without a result counts what it reported. Undefined when nothing was reported.
  */
 function jobCost(state: RuntimeProjection, task: TaskProjection): number | undefined {
-  if (task.result?.costUsd !== undefined) return task.result.costUsd;
-  if (task.status !== "failed" || !task.threadId) return undefined;
-  const cost = (state.usage ?? [])
-    .filter((record) => record.threadId === task.threadId)
-    .reduce((sum, record) => sum + (record.usage.costUsd ?? 0), 0);
+  if (!task.result && task.status !== "failed") return undefined;
+  const cost = taskSpend(state, task).usd;
   return cost > 0 ? cost : undefined;
 }
 

@@ -182,6 +182,10 @@ export class ProviderReactor {
    * so the turn is interrupted as soon as its id arrives instead of being left running.
    */
   private readonly stoppedSends = new Set<object>();
+  /** Sub-agents still running, per thread. Claude can end its turn while one works on. */
+  private readonly helpers = new Map<string, Set<string>>();
+  /** The files as a thread's turn left them, kept while its sub-agents work on after it, to save their edits too. */
+  private readonly afterTurns = new Map<string, { turnId: string; start: Promise<TurnStart | undefined> }>();
   /** How many of each thread's ended turns are still having their files saved. */
   private readonly saving = new Map<string, number>();
   private readonly savedListeners = new Set<(threadId: string) => void>();
@@ -749,6 +753,8 @@ export class ProviderReactor {
     }
     const resuming = this.resuming.get(threadId);
     if (resuming && !resuming.retry) resuming.retry = intent;
+    // The next turn's own snapshot starts now, so what a sub-agent changed until here is not told apart.
+    this.afterTurns.delete(threadId);
     const sendToken = {};
     this.sending.set(threadId, sendToken);
     try {
@@ -944,6 +950,8 @@ ${prompt}`
     await this.unpark(threadId);
     this.activeTurns.delete(threadId);
     this.endedTurns.delete(threadId);
+    this.helpers.delete(threadId);
+    this.afterTurns.delete(threadId);
     for (const key of this.turnStarts.keys()) if (key.startsWith(`${threadId}\u0000`)) this.turnStarts.delete(key);
     for (const key of this.replyLengths.keys()) if (key.startsWith(`${threadId}\u0000`)) this.replyLengths.delete(key);
     for (const [key, pending] of this.pendingDeltas) {
@@ -987,6 +995,7 @@ ${prompt}`
     if (event.type === "activity") {
       // Text streamed before the tool call has to land first so the work log keeps the provider's order.
       this.flushThreadDeltas(event.threadId);
+      this.noteHelper(event);
       this.track(this.activity(event));
       return;
     }
@@ -1146,6 +1155,36 @@ ${prompt}`
     const start = this.turnStarts.get(key);
     if (!start || !this.checkpoints || this.deleted.has(threadId)) return;
     this.turnStarts.delete(key);
+    const { checkpoints } = this;
+    const saved = this.save(threadId, checkpoints.record(threadId, turnId, start));
+    if (this.helpers.has(threadId))
+      this.afterTurns.set(threadId, { turnId, start: saved.then(() => checkpoints.capture(threadId)) });
+  }
+
+  /**
+   * Keeps count of a thread's running sub-agents. When the last one ends after the turn did, what they changed since is
+   * saved as well. That starts here, before the chat shows the step as done, so nobody takes the files as saved.
+   */
+  private noteHelper({ threadId, activity }: ActivityEvent): void {
+    if (!activity.subAgent) return;
+    const running = this.helpers.get(threadId) ?? new Set<string>();
+    if (activity.status === "running") running.add(activity.activityId);
+    else running.delete(activity.activityId);
+    if (running.size > 0) {
+      this.helpers.set(threadId, running);
+      return;
+    }
+    this.helpers.delete(threadId);
+    const after = this.afterTurns.get(threadId);
+    this.afterTurns.delete(threadId);
+    if (!after || this.deleted.has(threadId)) return;
+    void this.save(
+      threadId,
+      after.start.then((start) => (start ? this.checkpoints?.record(threadId, after.turnId, start) : undefined)),
+    );
+  }
+
+  private save(threadId: string, work: Promise<void>): Promise<void> {
     this.saving.set(threadId, (this.saving.get(threadId) ?? 0) + 1);
     const saved = () => {
       const left = (this.saving.get(threadId) ?? 1) - 1;
@@ -1153,7 +1192,9 @@ ${prompt}`
       else this.saving.delete(threadId);
       this.noteSaved(threadId);
     };
-    this.track(this.checkpoints.record(threadId, turnId, start).finally(saved));
+    const done = work.finally(saved);
+    this.track(done);
+    return done;
   }
 
   /**

@@ -490,6 +490,59 @@ describe("TaskReactor", () => {
     expect(performance.now() - started).toBeLessThan(1_000);
   });
 
+  it("holds a job while a sub-agent of its idle chat works, but not one that is stuck", async () => {
+    let clock = Date.now();
+    const { engine, projectId, settle, runtime } = await setup({ now: () => new Date(clock), checkEveryMs: 5 });
+    await send(engine, {
+      type: "task.assign",
+      task: { taskId: "t1", buddyId: "b1", projectId, kind: "job", goal: "Build it", origin: { kind: "chat" } },
+    });
+    const threadId = (await runtime()).tasks?.[0]?.threadId as string;
+    const helper = (activityId: string, status: "running" | "completed") =>
+      send(engine, {
+        type: "thread.activity",
+        activity: { activityId, threadId, kind: "tool", title: "Helper", subAgent: "Write the tests", status },
+      } as RuntimeCommand);
+    const finish = async (activityId: string) => {
+      await send(engine, { type: "thread.status", threadId, status: "working", providerTurnId: activityId } as never);
+      await helper(activityId, "running");
+      await send(engine, { type: "task.finish", taskId: "t1", summary: "Built it." });
+      await send(engine, { type: "thread.status", threadId, status: "idle", providerTurnId: activityId } as never);
+      return (await settle()).tasks?.[0]?.status;
+    };
+    expect(await finish("helper-1")).toBe("working");
+    await helper("helper-1", "completed");
+    expect((await settle()).tasks?.[0]?.status).toBe("ready");
+
+    await send(engine, { type: "task.revise", taskId: "t1", note: "Add docs" });
+    await settle();
+    expect(await finish("helper-2")).toBe("working");
+    clock += 91 * 60_000;
+    await expect.poll(async () => (await settle()).tasks?.[0]?.status).toBe("ready");
+  });
+
+  it("does not finish a job whose change was stopped before it reached the agent", async () => {
+    const { engine, projectId, settle, runtime } = await setup();
+    await send(engine, {
+      type: "task.assign",
+      task: { taskId: "t1", buddyId: "b1", projectId, kind: "job", goal: "Build it", origin: { kind: "chat" } },
+    });
+    const threadId = (await runtime({ taskId: "t1", summary: "Built it." })).tasks?.[0]?.threadId as string;
+    expect((await settle()).tasks?.[0]?.status).toBe("ready");
+    await send(engine, { type: "task.revise", taskId: "t1", note: "Add docs" });
+    // Sending it makes the chat work. Stop then lands before the agent has started a turn on it.
+    expect((await settle()).threads.find((thread) => thread.threadId === threadId)?.status).toBe("working");
+    await send(engine, {
+      type: "thread.message",
+      message: { messageId: "m-revise", threadId, role: "user", text: "Add docs" },
+    } as RuntimeCommand);
+    await send(engine, { type: "thread.status", threadId, status: "idle" } as RuntimeCommand);
+    expect((await settle()).tasks?.[0]).toMatchObject({ status: "needs_you", needs: { kind: "stuck" } });
+    // Asking again goes on as usual.
+    await send(engine, { type: "task.revise", taskId: "t1", note: "Add docs" });
+    expect((await settle()).tasks?.[0]?.status).toBe("working");
+  });
+
   it("refuses more jobs than a buddy may hold open", async () => {
     const { engine, projectId } = await setup();
     await send(engine, { type: "buddies.pause" } as RuntimeCommand);

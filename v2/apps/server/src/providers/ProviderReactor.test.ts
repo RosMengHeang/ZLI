@@ -2088,7 +2088,7 @@ describe("ProviderReactor usage", () => {
     reactor.stop();
   });
 
-  it("says when an idle chat's files are saved, also for a turn that ends before its send is answered", async () => {
+  it("says when an idle chat's files are saved, also for a turn that ends before its send is answered and for a sub-agent after it", async () => {
     const database = new Database({ path: ":memory:" });
     const engine = new Engine({ database, environment });
     let answerSend = () => {};
@@ -2103,7 +2103,13 @@ describe("ProviderReactor usage", () => {
     })();
     let endSave = () => {};
     const checkpoints = {
-      capture: async () => ({ worktreeId, worktreePath: "C:\\workspace\\saved", tree: "tree", skipped: [] }),
+      capture: async () => ({
+        worktreeId,
+        worktreePath: "C:\\workspace\\saved",
+        tree: "tree",
+        skipped: [],
+        marked: [],
+      }),
       // Saves nothing, as for a turn that changed no file.
       record: () =>
         new Promise<void>((resolve) => {
@@ -2131,6 +2137,11 @@ describe("ProviderReactor usage", () => {
       await dispatch({ type: "thread.queue", queueId: "s1", threadId, text: "look" });
       await vi.waitFor(() => expect(adapter.turnInputs).toHaveLength(1));
 
+      const helper = (state: "running" | "completed") => {
+        const activity = { activityId: "h1", kind: "tool" as const, title: "Helper", subAgent: "Write the tests" };
+        adapter.emit({ type: "activity", threadId, turnId: "turn-1", activity: { ...activity, status: state } });
+      };
+      helper("running");
       adapter.emit({ type: "turn.completed", threadId, turnId: "turn-1", status: "completed" });
       await vi.waitFor(async () => expect(await status()).toBe("idle"));
       // The save cannot start before the send is answered, so the chat is idle with its files not saved yet.
@@ -2142,6 +2153,13 @@ describe("ProviderReactor usage", () => {
       endSave();
       await vi.waitFor(() => expect(saved).toEqual([threadId]));
       expect(reactor.savingChanges(threadId)).toBe(false);
+
+      // What the sub-agent changed after the turn is saved too, from the moment it ends.
+      helper("completed");
+      expect(reactor.savingChanges(threadId)).toBe(true);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      endSave();
+      await vi.waitFor(() => expect(saved).toEqual([threadId, threadId]));
     } finally {
       reactor.stop();
       database.close();

@@ -20,6 +20,7 @@ import {
   rulesText,
   spentThisWeek,
   type TaskProjection,
+  type ThreadUsageRecord,
   workProjects,
 } from "./index.js";
 
@@ -228,6 +229,11 @@ describe("buddy homes, rules and budgets", () => {
     const spender = { buddyId: "b1", budgetUsd: 2 } as BuddyProjection;
     expect(overBudget({ tasks }, spender, now)).toBe(true);
     expect(overBudget({ tasks }, { ...spender, budgetUsd: 5 }, now)).toBe(false);
+    // An agent can report a turn's cost just after its job's result was written without it.
+    const late = { ...task("late", "2026-11-17T00:00:00Z", 0), threadId: "t-late", result: {} } as TaskProjection;
+    const usage = [{ threadId: "t-late", turnId: "1", usage: { costUsd: 4 } }] as unknown as ThreadUsageRecord[];
+    expect(spentThisWeek({ tasks: [...tasks, late], usage }, "b1", now)).toBe(7);
+    expect(overBudget({ tasks: [...tasks, late], usage }, { ...spender, budgetUsd: 5 }, now)).toBe(true);
     expect(rulesText(rulesOf({})).join("\n")).toContain("Pay or buy anything");
   });
 });
