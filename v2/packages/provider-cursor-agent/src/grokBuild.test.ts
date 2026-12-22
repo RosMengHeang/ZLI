@@ -1,12 +1,21 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Cursor, FileCredentialStore, type Run } from "@cursor/sdk";
+import { Agent, Cursor, FileCredentialStore, type Run } from "@cursor/sdk";
 import { afterEach, expect, it, vi } from "vitest";
-import { GrokBuildClient, grokBuildAccount, grokBuildCatalog, grokBuildSignIn, grokBuildSignOut } from "./grokBuild.js";
+import {
+  GrokBuildClient,
+  grokBuildAccount,
+  grokBuildCatalog,
+  grokBuildSignIn,
+  grokBuildSignOut,
+  packagedRipgrep,
+} from "./grokBuild.js";
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  Reflect.deleteProperty(process, "resourcesPath");
 });
 
 it("isolates browser accounts, prefers an explicit key and rejects expired logins", async () => {
@@ -144,4 +153,38 @@ it("falls back to Auto when the model list fails, and goes back to Auto when the
   await vi.waitFor(() => expect(client.transcript()).toHaveLength(3));
   expect(send).toHaveBeenLastCalledWith("Default", { model: { id: "auto" } });
   await client.close();
+});
+
+it("points the SDK at the packaged ripgrep, and never replaces one the person set", async () => {
+  const resources = await mkdtemp(join(tmpdir(), "zli-ripgrep-"));
+  try {
+    const binary =
+      process.platform === "win32" ? "sdk-win32-x64/bin/rg.exe" : `sdk-${process.platform}-${process.arch}/bin/rg`;
+    const put = async (path: string) => {
+      const file = join(resources, "app.asar.unpacked/node_modules/@cursor", path);
+      await mkdir(join(file, ".."), { recursive: true });
+      await writeFile(file, "");
+      return file;
+    };
+    const windows = await put("sdk-win32-x64/bin/rg.exe");
+    expect(packagedRipgrep(resources, { platform: "win32", arch: "arm64" })).toBe(windows);
+    expect(packagedRipgrep(resources, { platform: "linux", arch: "riscv64" })).toBeUndefined();
+
+    const own = await put(binary);
+    vi.spyOn(Agent, "create").mockRejectedValue(new Error("offline"));
+    const start = async () => {
+      const client = new GrokBuildClient({ dir: ".", cwd: ".", apiKey: "fixture", mcpServers: {} });
+      await client.sendTurn({ text: "Hi", model: "auto" });
+      await vi.waitFor(() => expect(client.transcript()).toHaveLength(1));
+    };
+    Object.defineProperty(process, "resourcesPath", { value: resources, configurable: true });
+    vi.stubEnv("CURSOR_RIPGREP_PATH", "/opt/my/rg");
+    await start();
+    expect(process.env.CURSOR_RIPGREP_PATH).toBe("/opt/my/rg");
+    vi.stubEnv("CURSOR_RIPGREP_PATH", undefined);
+    await start();
+    expect(process.env.CURSOR_RIPGREP_PATH).toBe(own);
+  } finally {
+    await rm(resources, { recursive: true, force: true });
+  }
 });
