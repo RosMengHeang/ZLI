@@ -172,7 +172,8 @@ To turn it on:
 ## Live status
 
 While an agent is working or waiting on you, the app shows one status outside itself: the agent that
-needs you first, else the one that changed last, with a count of the others.
+needs you first, else a working one, with a count of the others. It stays on that agent until it stops or
+another one needs you.
 
 - On iPhone it is a Live Activity on the lock screen and in the Dynamic Island, built with
   `expo-widgets`. An approval gets Approve and Reject when the status shows all of the request; everything
@@ -186,7 +187,8 @@ folder, which lasts. For anything else, and for a Live Activity that has gone ou
 status offers Reject and, on iPhone, Open; on Android a tap on the notification opens it. Choices that last past
 one request are only in the app, so Reject is missing when the agent offers no other way to say no.
 
-Tapping the status opens that agent. A button checks the newest update from the desktop before it
+Tapping the status opens that agent. A button that replaced another less than a second ago does nothing yet, so a
+second tap cannot answer the next request. A button checks the newest update from the desktop before it
 sends anything. If the request was already answered or has changed, or the agent already stopped, nothing is sent
 and a notification says so.
 Swiping the Live Activity away hides it until no agent is busy.
