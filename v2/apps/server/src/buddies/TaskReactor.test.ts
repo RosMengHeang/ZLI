@@ -537,10 +537,17 @@ describe("TaskReactor", () => {
       message: { messageId: "m-revise", threadId, role: "user", text: "Add docs" },
     } as RuntimeCommand);
     await send(engine, { type: "thread.status", threadId, status: "idle" } as RuntimeCommand);
-    expect((await settle()).tasks?.[0]).toMatchObject({ status: "needs_you", needs: { kind: "stuck" } });
-    // Asking again goes on as usual.
-    await send(engine, { type: "task.revise", taskId: "t1", note: "Add docs" });
-    expect((await settle()).tasks?.[0]?.status).toBe("working");
+    const note = "You stopped it before it got its last message. Steer it to send the change again, or drop it";
+    expect((await settle()).tasks?.[0]).toMatchObject({ status: "needs_you", needs: { kind: "stuck", text: note } });
+    // Asking again goes on, also when the person types it in the job's own chat.
+    await send(engine, { type: "thread.send", threadId, text: "Add docs, please" } as RuntimeCommand);
+    expect((await settle()).tasks?.[0]).toMatchObject({ status: "working" });
+    const turn = (status: "working" | "idle") =>
+      send(engine, { type: "thread.status", threadId, status, providerTurnId: "typed" } as RuntimeCommand);
+    await turn("working");
+    await send(engine, { type: "task.finish", taskId: "t1", summary: "Added docs." });
+    await turn("idle");
+    expect((await settle()).tasks?.[0]).toMatchObject({ status: "ready", result: { summary: "Added docs." } });
   });
 
   it("refuses more jobs than a buddy may hold open", async () => {

@@ -26,6 +26,7 @@ import {
   type TaskProjection,
   type TaskResult,
   taskGroup,
+  jobSpend,
   taskSpend,
   taskThreadIds,
   teamDefaults,
@@ -99,9 +100,11 @@ function slug(text: string, max = 32): string {
   );
 }
 
-/** Events that need a one-time reaction, beyond keeping jobs in step with their chats. */
+/** Starts the note on a job that waits because Stop kept its last message from the agent. */
+const STOPPED_UNSENT = "You stopped it before it got its last message.";
 const BUDGET_RAISED = "The person raised your spending limit for this task to";
 
+/** Events that need a one-time reaction, beyond keeping jobs in step with their chats. */
 const REACTIONS = new Set([
   "task.question.answered",
   "task.revised",
@@ -126,8 +129,8 @@ const REACTIONS = new Set([
 export class TaskReactor {
   private readonly unsubscribe: () => void;
   private readonly unsubscribeSaved: (() => void) | undefined;
-  /** Chats whose job waits for the last turn's files to be saved. */
-  private readonly unsaved = new Set<string>();
+  /** Chats whose job waits for a save of its files, and since when. */
+  private readonly unsaved = new Map<string, number>();
   private running: Promise<void> | undefined;
   private dirty = false;
   /** Events still to react to, oldest first. One stays here until its reaction is done. */
@@ -658,7 +661,12 @@ export class TaskReactor {
       await this.setStatus(task, "working");
       return;
     }
-    if (task.status === "needs_you") return;
+    if (task.status === "needs_you") {
+      // The person sent the change in the job's own chat instead. A turn can be over before this looks at it.
+      const goesOn = thread.status === "idle" ? !stoppedUnsent(state, thread.threadId) : thread.status !== "stopped";
+      if (goesOn && task.needs?.text?.startsWith(STOPPED_UNSENT)) await this.setStatus(task, "working");
+      return;
+    }
     if (await this.overLimit(state, task, thread)) return;
     if (thread.status === "working" || thread.status === "starting" || thread.status === "waiting") {
       const turn = (state.turns ?? []).findLast((entry) => entry.threadId === thread.threadId && !entry.completedAt);
@@ -708,7 +716,12 @@ export class TaskReactor {
       if (answered)
         await this.setStatus(task, "needs_you", {
           kind: "stuck",
-          text: "You stopped it before it got its last message. Ask for the change again, or use the work as it is",
+          // Each offers what its row has buttons for.
+          text: `${STOPPED_UNSENT} ${
+            teamOf(state, task)
+              ? "Send it again in its chat, use the work as is, or drop it"
+              : "Steer it to send the change again, or drop it"
+          }`,
         });
       else await this.setStatus(task, "stopped");
       return;
@@ -796,10 +809,10 @@ export class TaskReactor {
     const ended = (current: RuntimeProjection) =>
       current.threads.find((entry) => entry.threadId === task.threadId && ENDED_TURN.has(entry.status));
     if (!this.options.changes || !ended(state)) return state;
-    if (this.saving(state, ended(state))) return undefined;
+    if (this.saving(ended(state))) return undefined;
     // The save may have ended after the state was read. What it recorded is in this one.
     const saved = await this.engine.projection();
-    return this.saving(saved, ended(saved)) ? undefined : saved;
+    return this.saving(ended(saved)) ? undefined : saved;
   }
 
   /**
@@ -818,12 +831,12 @@ export class TaskReactor {
     );
   }
 
-  private saving(state: RuntimeProjection, thread: RuntimeProjection["threads"][number] | undefined): boolean {
+  private saving(thread: RuntimeProjection["threads"][number] | undefined): boolean {
     if (!thread || !this.options.changes?.savingChanges(thread.threadId)) return false;
-    const turn = (state.turns ?? []).findLast((entry) => entry.threadId === thread.threadId && entry.completedAt);
-    if (turn?.completedAt && this.now().getTime() - Date.parse(turn.completedAt) > SAVE_LIMIT_MS) return false;
-    this.unsaved.add(thread.threadId);
-    return true;
+    const now = this.now().getTime();
+    const since = this.unsaved.get(thread.threadId) ?? now;
+    this.unsaved.set(thread.threadId, since);
+    return now - since <= SAVE_LIMIT_MS;
   }
 
   /** The check commands the job's chats ran, as ZLI recorded them, with how the last run of each ended. */
@@ -1296,12 +1309,12 @@ function stoppedUnsent(state: RuntimeProjection, threadId: string): boolean {
 }
 
 /**
- * What a job cost: the cost on its result or, when higher, what its chats reported, since a cost can come in just
+ * What a job cost: the cost on its result or, when higher, what its chat reported, since a cost can come in just
  * after the result. A failed job without a result counts what it reported. Undefined when nothing was reported.
  */
 function jobCost(state: RuntimeProjection, task: TaskProjection): number | undefined {
   if (!task.result && task.status !== "failed") return undefined;
-  const cost = taskSpend(state, task).usd;
+  const cost = jobSpend(state, task);
   return cost > 0 ? cost : undefined;
 }
 

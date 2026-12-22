@@ -214,6 +214,30 @@ describe("CursorAgentClient", () => {
     expect(events.some((event) => event.type === "turn.failed")).toBe(false);
   });
 
+  it("ends a running sub-agent with its turn, before the turn is over", async () => {
+    const { client, children, events } = await harness();
+    await client.sendTurn({ text: "Delegate" });
+    const task = (callId: string, subtype: string) => {
+      const taskToolCall = {
+        args: { description: "Write the tests" },
+        ...(subtype === "completed" ? { result: { success: {} } } : {}),
+      };
+      children[0]?.stdout.emit(
+        "data",
+        line({ type: "tool_call", subtype, call_id: callId, tool_call: { taskToolCall } }),
+      );
+    };
+    task("done", "started");
+    task("done", "completed");
+    task("open", "started");
+    await client.interruptTurn();
+    expect(events.slice(-2)).toMatchObject([
+      { type: "tool.updated", tool: { callId: "open", name: "task", status: "failed" } },
+      { type: "turn.completed", status: "interrupted" },
+    ]);
+    expect(events.filter((event) => event.type === "tool.updated" && event.tool.status === "failed")).toHaveLength(1);
+  });
+
   it("keeps a tool denial off the failed-turn path", async () => {
     const { client, children, events } = await harness();
     const turn = await client.sendTurn({ text: "Run tests" });

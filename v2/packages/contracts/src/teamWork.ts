@@ -124,9 +124,9 @@ export function checkEvidence(
   return out;
 }
 
-export type WorkState = {
+type WorkState = {
   tasks?: readonly TaskProjection[] | undefined;
-  threads?: readonly Pick<ThreadProjection, "threadId" | "worktreeId" | "unattended">[];
+  threads: readonly Pick<ThreadProjection, "threadId" | "worktreeId" | "unattended">[];
   usage?: readonly ThreadUsageRecord[] | undefined;
   turns?: readonly ThreadTurnProjection[] | undefined;
   activities?: readonly ThreadActivityProjection[] | undefined;
@@ -145,7 +145,7 @@ export function taskThreadIds(state: WorkState, task: Pick<TaskProjection, "task
   if (!worktreeId) return [...ids];
   const shared = (state.tasks ?? []).some((other) => other.taskId !== task.taskId && other.worktreeId === worktreeId);
   if (shared) return [...ids];
-  for (const thread of state.threads ?? [])
+  for (const thread of state.threads)
     if (thread.worktreeId === worktreeId && thread.unattended) ids.add(thread.threadId);
   return [...ids];
 }
@@ -189,6 +189,18 @@ export function taskSpend(
   const reported = task.result?.costUsd;
   if (reported === undefined || reported <= spend.usd) return spend;
   return { usd: reported, unmetered: spend.unmetered };
+}
+
+/**
+ * What a job counts for in a weekly budget: the cost on its result or, when higher, what its own chat reported, which
+ * can come in just after the result. Only its own chat: a web job runs in its buddy's home, where the buddy also talks
+ * with the person.
+ */
+export function jobSpend(
+  state: Pick<WorkState, "usage" | "turns">,
+  task: Pick<TaskProjection, "threadId"> & { result?: Pick<TaskResult, "costUsd"> | undefined },
+): number {
+  return Math.max(task.result?.costUsd ?? 0, threadSpend(state, task.threadId ? [task.threadId] : []).usd);
 }
 
 /** What a team has cost so far: every job it ran, reviews and merge fixes included, and the lead's turns. */

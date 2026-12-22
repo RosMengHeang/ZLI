@@ -364,6 +364,8 @@ export class ProviderReactor {
     const event = envelope.event as { type: string; threadId?: unknown; status?: unknown };
     if (typeof event.threadId === "string") {
       if (event.type === "thread.status.changed") {
+        // The chat shows its sub-agents as ended with it, whatever became of them.
+        if (event.status === "stopped") this.helpers.delete(event.threadId);
         if (event.status === "idle") this.armIdleStop(event.threadId);
         else if (event.status === "failed") this.armFailedStop(event.threadId);
         else this.clearIdleStop(event.threadId);
