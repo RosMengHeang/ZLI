@@ -63,11 +63,14 @@ const relayOff: MobileAccessStatus["relay"] = {
   remoteTerminalInput: false,
 };
 
-/** Fixtures leave out the relay unless a test is about it. */
-type StatusFixture = Omit<MobileAccessStatus, "relay"> & { relay?: Partial<MobileAccessStatus["relay"]> };
+/** Fixtures leave out the relay and previewTunnel unless a test is about them. */
+type StatusFixture = Omit<MobileAccessStatus, "relay" | "previewTunnel"> & {
+  previewTunnel?: boolean;
+  relay?: Partial<MobileAccessStatus["relay"]>;
+};
 
 function withRelay(status: StatusFixture): MobileAccessStatus {
-  return { ...status, relay: { ...relayOff, ...status.relay } };
+  return { ...status, previewTunnel: status.previewTunnel ?? true, relay: { ...relayOff, ...status.relay } };
 }
 
 function fakeBridge(initial: StatusFixture) {

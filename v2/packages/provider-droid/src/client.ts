@@ -45,6 +45,11 @@ export type DroidProviderEvent =
   | { type: "protocol.error"; message: string }
   /** The session id a later process continues with droid.load_session. */
   | { type: "session.identified"; sessionId: string }
+  /**
+   * Droid moved the session off the model ZLI asked for, as it does to a Droid Core model once standard usage
+   * is used up. No modelId: it runs the asked-for model again.
+   */
+  | { type: "model.served"; modelId?: string }
   | { type: "session.closed"; reason: string };
 
 export type DroidToolUpdate = {
@@ -160,6 +165,10 @@ export class DroidClient {
   /** False while a resumed id has not been loaded, so a failed first turn is not treated as resumable. */
   private sessionConfirmed = false;
   private reported: DroidReportedSettings = {};
+  /** The model ZLI last set on the session. */
+  private asked: string | undefined;
+  /** Droid moved off `asked` on its own, so a turn on that same model must not force it back. */
+  private droidSwitched = false;
   private defaultEfforts = new Map<string, string>();
   /** The last turn set its own reasoning level, so a turn without one goes back to the model default. */
   private effortPinned = false;
@@ -327,6 +336,17 @@ export class DroidClient {
       if (this.sessionId) {
         const result = await this.request("droid.load_session", { sessionId: this.sessionId });
         this.noteSettings(result.settings, result.availableModels);
+        // Droid already moved this session to Droid Core and will restore the chat's model itself.
+        const settings = result.settings as Record<string, unknown> | undefined;
+        const served = this.reported.modelId;
+        if (settings?.hasPendingStandardRestore === true && this.model && served && served !== this.model) {
+          this.asked = this.model;
+          this.droidSwitched = true;
+          this.emit({ type: "model.served", modelId: served });
+        } else {
+          // A switch the chat recorded earlier is over: standard usage reset while no session ran.
+          this.emit({ type: "model.served" });
+        }
         this.noteSession(this.sessionId);
       } else {
         const result = await this.request("droid.initialize_session", {
@@ -339,6 +359,7 @@ export class DroidClient {
         if (!sessionId) {
           throw new DroidProviderError("invalid_response", "Droid CLI session init did not include a session id.");
         }
+        this.asked = this.model;
         this.noteSettings(result.settings, result.availableModels);
         this.noteSession(sessionId);
       }
@@ -354,14 +375,36 @@ export class DroidClient {
     const patch: Record<string, string> = {};
     if (this.reported.interactionMode !== wanted.interactionMode) patch.interactionMode = wanted.interactionMode;
     if (this.reported.autonomyLevel !== wanted.autonomyLevel) patch.autonomyLevel = wanted.autonomyLevel;
-    if (model && model !== this.reported.modelId) patch.modelId = model;
-    const modelId = model ?? this.reported.modelId;
+    // Asking for the model Droid just left would undo its switch while the reason for it still holds.
+    const keepSwitch = this.droidSwitched && model === this.asked;
+    if (model && model !== this.reported.modelId && !keepSwitch) patch.modelId = model;
+    const modelId = keepSwitch ? this.reported.modelId : (model ?? this.reported.modelId);
     const level = effort ?? (this.effortPinned && modelId ? this.defaultEfforts.get(modelId) : undefined);
     if (level && (level !== this.reported.reasoningEffort || patch.modelId)) patch.reasoningEffort = level;
     this.effortPinned = effort !== undefined;
     if (Object.keys(patch).length === 0) return;
-    await this.request("droid.update_session_settings", patch);
+    // Set before the request: Droid may report the new settings before it answers.
+    const before = { asked: this.asked, droidSwitched: this.droidSwitched };
+    if (patch.modelId) {
+      this.asked = patch.modelId;
+      this.droidSwitched = false;
+    }
+    try {
+      await this.request("droid.update_session_settings", patch);
+    } catch (error) {
+      this.asked = before.asked;
+      this.droidSwitched = before.droidSwitched;
+      throw error;
+    }
     this.reported = { ...this.reported, ...patch };
+    if (patch.modelId && before.droidSwitched && !this.droidSwitched) this.emit({ type: "model.served" });
+  }
+
+  private noteModel(modelId: string): void {
+    const switched = this.asked !== undefined && modelId !== this.asked;
+    if (!switched && !this.droidSwitched) return;
+    this.droidSwitched = switched;
+    this.emit(switched ? { type: "model.served", modelId } : { type: "model.served" });
   }
 
   private spawn(): DroidPeer {
@@ -584,9 +627,13 @@ export class DroidClient {
         }
         return;
       }
-      case "settings":
+      case "settings": {
+        const before = this.reported.modelId;
         this.reported = { ...this.reported, ...notification.settings };
+        const modelId = notification.settings.modelId;
+        if (modelId && modelId !== before) this.noteModel(modelId);
         return;
+      }
       case "permission_resolved":
         this.approvals.delete(notification.requestId);
         return;

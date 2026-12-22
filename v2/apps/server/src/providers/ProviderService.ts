@@ -56,6 +56,8 @@ export type ProviderEvent =
   | { type: "session.closed"; threadId: ThreadId; reason: string; intentional?: boolean }
   /** The agent CLI named its conversation after the session started, for CLIs that only report it on the first turn. */
   | { type: "session.identified"; threadId: ThreadId; providerSessionId: string }
+  /** The agent switched models on its own, such as Droid moving to Droid Core. No model: it is back on the chat's. */
+  | { type: "model.served"; threadId: ThreadId; model?: string }
   /**
    * A page or image to show in the chat, as the zli show_html and show_image tools do. Only the mock agent
    * sends it, so tests can show one without a real agent.

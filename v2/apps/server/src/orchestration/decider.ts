@@ -159,6 +159,7 @@ export type DomainDecision = Extract<
       | "thread.status.changed"
       | "thread.message.appended"
       | "thread.provider-session.recorded"
+      | "thread.served-model.recorded"
       | "thread.fork.resolved"
       | "thread.limit.resume.changed"
       | "thread.request.requested"
@@ -781,6 +782,17 @@ export function decide(projection: RuntimeProjection, command: RuntimeCommand): 
           type: "thread.provider-session.recorded",
           threadId: command.threadId,
           providerSessionId: command.providerSessionId,
+        },
+      ];
+    }
+    case "thread.served-model": {
+      const thread = requireThread(projection, command.threadId);
+      if (thread.servedModel === command.servedModel) return [];
+      return [
+        {
+          type: "thread.served-model.recorded",
+          threadId: command.threadId,
+          ...(command.servedModel ? { servedModel: command.servedModel } : {}),
         },
       ];
     }

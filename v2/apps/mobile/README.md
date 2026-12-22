@@ -8,6 +8,20 @@ The phone never talks to the runtime directly. It connects to the desktop's Phon
 which is off until you turn it on, over a channel encrypted with keys that stay on the two devices.
 The gateway forwards only an allowlist of commands; see `packages/remote-protocol/src/policy.ts`.
 
+## Control a virtual device
+
+Open an agent chat, open its menu and choose **Devices**. Approve the request on the desktop.
+For use away from your desk, check **Remember** before you leave. Quitting ZLI or turning off
+phone access clears that permission. A new phone build is required for the native WebView.
+
+Boot a virtual device if needed, then choose **View**. You can watch an agent without interrupting it.
+**Take control** lets you tap, drag, type, rotate or shut down the device. **Release** lets the agent
+use it again. Leaving the viewer or disconnecting also releases control. Physical phones aren't listed.
+
+The viewer opens a separate encrypted connection over the LAN or relay. It uses H.264 when available
+and screenshots otherwise. Android runs on the desktop's emulator. iOS requires a Mac with Xcode
+and idb for input. Configure the devices and agent permissions in desktop Mobile settings.
+
 ## How the phone reaches the desktop
 
 The phone tries the desktop's addresses on the local network first. If you turned on Connect from

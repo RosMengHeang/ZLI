@@ -353,6 +353,17 @@ export class ProjectionStore {
           lastSequence: envelope.sequence,
         };
         break;
+      case "thread.served-model.recorded":
+        this.#projection = {
+          ...current,
+          threads: current.threads.map((thread) => {
+            if (thread.threadId !== event.threadId) return thread;
+            const { servedModel: _, ...rest } = thread;
+            return event.servedModel ? { ...rest, servedModel: event.servedModel } : rest;
+          }),
+          lastSequence: envelope.sequence,
+        };
+        break;
       case "thread.message.appended":
         this.#projection = {
           ...current,

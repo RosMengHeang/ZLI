@@ -270,6 +270,8 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 /* Labels, shares, and resets line up across logins; a long model name widens only its own login's labels. */
 .usage-strip-windows { display: grid; grid-template-columns: 14px auto 30px minmax(0, 1fr); align-items: center; column-gap: var(--zli-space-1-5); row-gap: 2px; padding-left: 1px; }
 .usage-strip-window { display: contents; }
+/* A fallback pool, such as Droid Core: its name across the grid, over its own 5h, Week, and Month lines. */
+.usage-strip-pool { grid-column: 1 / -1; margin-top: 4px; color: var(--zli-muted); font-size: var(--zli-text-xs); }
 .usage-strip-ring { display: block; }
 .usage-strip-ring-track, .usage-strip-ring-fill { fill: none; stroke-width: 2.5; }
 .usage-strip-ring-track { stroke: var(--zli-border-strong); }

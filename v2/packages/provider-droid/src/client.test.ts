@@ -557,6 +557,8 @@ describe("DroidClient", () => {
     droid.notify({ type: "assistant_text_delta", messageId: "m1", blockIndex: 0, textDelta: "Back on it." });
     completeTurn(droid, turn.providerTurnId);
     expect(events).toEqual([
+      // Not on Droid Core, so any switch the chat recorded before is over.
+      { type: "model.served" },
       { type: "session.identified", sessionId: "sess-old" },
       { type: "turn.started", providerTurnId: turn.providerTurnId },
       { type: "assistant.delta", providerTurnId: turn.providerTurnId, text: "Back on it." },
@@ -897,6 +899,104 @@ describe("DroidClient models", () => {
       { modelId: "claude-opus-5-5", reasoningEffort: "high" },
       { modelId: "gpt-6-sol", reasoningEffort: "medium" },
     ]);
+  });
+
+  it("reports a switch to Droid Core and does not force the old model back", async () => {
+    const { client, children, events } = await harness({ model: "gpt-6.3-astra" });
+    const first = await client.sendTurn({ text: "One" });
+    const droid = child(children);
+    // Standard usage ran out mid-turn, so Droid moved the session to a Droid Core model.
+    droid.notify({ type: "settings_updated", settings: { modelId: "glm-5.3" } }, undefined);
+    completeTurn(droid, first.providerTurnId);
+    const second = await client.sendTurn({ text: "Two", model: "gpt-6.3-astra" });
+    completeTurn(droid, second.providerTurnId);
+    // Standard usage reset, so Droid moved back.
+    droid.notify({ type: "settings_updated", settings: { modelId: "gpt-6.3-astra" } }, undefined);
+
+    expect(events.filter((event) => event.type === "model.served")).toEqual([
+      { type: "model.served", modelId: "glm-5.3" },
+      { type: "model.served" },
+    ]);
+    expect(droid.requests("droid.update_session_settings")).toEqual([]);
+  });
+
+  it("applies a model picked while Droid runs Droid Core and clears the switch", async () => {
+    const { client, children, events } = await harness({ model: "gpt-6.3-astra" });
+    const first = await client.sendTurn({ text: "One" });
+    const droid = child(children);
+    droid.notify({ type: "settings_updated", settings: { modelId: "glm-5.3" } }, undefined);
+    completeTurn(droid, first.providerTurnId);
+    await client.sendTurn({ text: "Two", model: "kimi-k3" });
+
+    expect(droid.requests("droid.update_session_settings").map((request) => request.params)).toEqual([
+      expect.objectContaining({ modelId: "kimi-k3" }),
+    ]);
+    expect(events.filter((event) => event.type === "model.served")).toEqual([
+      { type: "model.served", modelId: "glm-5.3" },
+      { type: "model.served" },
+    ]);
+  });
+
+  it("picks up a Droid Core switch from a resumed session and leaves it in place", async () => {
+    const { client, children, events } = await harness(
+      { resumeSessionId: "sess-old", model: "gpt-6.3-astra" },
+      (process) => {
+        process.handlers["droid.load_session"] = () => ({
+          session: { messages: [] },
+          settings: { modelId: "glm-5.4", reasoningEffort: "medium", hasPendingStandardRestore: true },
+          availableModels: MODELS,
+        });
+      },
+    );
+    await client.sendTurn({ text: "Where were we?", model: "gpt-6.3-astra" });
+    const droid = child(children);
+    expect(events.filter((event) => event.type === "model.served")).toEqual([
+      { type: "model.served", modelId: "glm-5.4" },
+    ]);
+    expect(JSON.stringify(droid.requests("droid.update_session_settings"))).not.toContain("modelId");
+  });
+
+  it("reports Droid Core again when a picked standard model still has no usage left", async () => {
+    const { client, children, events } = await harness({ model: "gpt-6.3-astra" });
+    const first = await client.sendTurn({ text: "One" });
+    const droid = child(children);
+    droid.notify({ type: "settings_updated", settings: { modelId: "glm-5.4" } }, undefined);
+    completeTurn(droid, first.providerTurnId);
+    const second = await client.sendTurn({ text: "Two", model: "claude-opus-5-5" });
+    // Standard is still used up, so Droid moves the new pick to Droid Core too.
+    droid.notify({ type: "settings_updated", settings: { modelId: "glm-5.4" } }, undefined);
+    completeTurn(droid, second.providerTurnId);
+    await client.sendTurn({ text: "Three", model: "claude-opus-5-5" });
+
+    expect(events.filter((event) => event.type === "model.served")).toEqual([
+      { type: "model.served", modelId: "glm-5.4" },
+      { type: "model.served" },
+      { type: "model.served", modelId: "glm-5.4" },
+    ]);
+    expect(droid.requests("droid.update_session_settings").map((request) => request.params)).toEqual([
+      expect.objectContaining({ modelId: "claude-opus-5-5" }),
+    ]);
+  });
+
+  it("asks for nothing more once Droid is back on the picked model", async () => {
+    const { client, children } = await harness({ model: "gpt-6.3-astra" });
+    const first = await client.sendTurn({ text: "One" });
+    const droid = child(children);
+    droid.notify({ type: "settings_updated", settings: { modelId: "glm-5.4" } }, undefined);
+    droid.notify({ type: "settings_updated", settings: { modelId: "gpt-6.3-astra" } }, undefined);
+    completeTurn(droid, first.providerTurnId);
+    await client.sendTurn({ text: "Two", model: "gpt-6.3-astra" });
+    expect(droid.requests("droid.update_session_settings")).toEqual([]);
+  });
+
+  it("does not report the session's own model change as a switch", async () => {
+    const { client, children, events } = await harness({ model: "gpt-6.3-astra" });
+    const first = await client.sendTurn({ text: "One" });
+    const droid = child(children);
+    completeTurn(droid, first.providerTurnId);
+    await client.sendTurn({ text: "Two", model: "kimi-k3" });
+    droid.notify({ type: "settings_updated", settings: { modelId: "kimi-k3" } }, undefined);
+    expect(events.some((event) => event.type === "model.served")).toBe(false);
   });
 });
 
