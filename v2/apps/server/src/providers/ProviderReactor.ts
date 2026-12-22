@@ -181,6 +181,9 @@ export class ProviderReactor {
    * so the turn is interrupted as soon as its id arrives instead of being left running.
    */
   private readonly stoppedSends = new Set<object>();
+  /** How many of each thread's ended turns are still having their files saved. */
+  private readonly saving = new Map<string, number>();
+  private readonly savedListeners = new Set<(threadId: string) => void>();
   /** Idle and failed threads with no agent process behind them. The projection keeps their status. */
   private readonly parked = new Map<string, Parked>();
   /** Threads starting their parked process again, so two sends at once start it once. */
@@ -750,8 +753,7 @@ export class ProviderReactor {
     try {
       await this.sendTurn(intent, attachments, sendToken);
     } finally {
-      if (this.sending.get(threadId) === sendToken) this.sending.delete(threadId);
-      this.stoppedSends.delete(sendToken);
+      this.endSend(threadId, sendToken);
     }
   }
 
@@ -1121,8 +1123,7 @@ ${prompt}`
     try {
       await this.sendTurn(retry, intent.attachments ?? [], sendToken);
     } finally {
-      if (this.sending.get(threadId) === sendToken) this.sending.delete(threadId);
-      this.stoppedSends.delete(sendToken);
+      this.endSend(threadId, sendToken);
     }
     return true;
   }
@@ -1144,7 +1145,40 @@ ${prompt}`
     const start = this.turnStarts.get(key);
     if (!start || !this.checkpoints || this.deleted.has(threadId)) return;
     this.turnStarts.delete(key);
-    this.track(this.checkpoints.record(threadId, turnId, start));
+    this.saving.set(threadId, (this.saving.get(threadId) ?? 0) + 1);
+    const saved = () => {
+      const left = (this.saving.get(threadId) ?? 1) - 1;
+      if (left > 0) this.saving.set(threadId, left);
+      else this.saving.delete(threadId);
+      this.noteSaved(threadId);
+    };
+    this.track(this.checkpoints.record(threadId, turnId, start).finally(saved));
+  }
+
+  /**
+   * Whether an idle chat's last turn may still have files to save. The save starts before the chat goes idle,
+   * except for a turn that ends before its agent has answered the send with the turn's id: the files are saved
+   * once that id is in, so an open send counts too.
+   */
+  savingChanges(threadId: string): boolean {
+    return this.saving.has(threadId) || this.sending.has(threadId);
+  }
+
+  /** Calls the listener when a chat has nothing left to save, whether or not its turn changed any file. */
+  onChangesSaved(listener: (threadId: string) => void): () => void {
+    this.savedListeners.add(listener);
+    return () => this.savedListeners.delete(listener);
+  }
+
+  private endSend(threadId: string, sendToken: object): void {
+    if (this.sending.get(threadId) === sendToken) this.sending.delete(threadId);
+    this.stoppedSends.delete(sendToken);
+    this.noteSaved(threadId);
+  }
+
+  private noteSaved(threadId: string): void {
+    if (this.savingChanges(threadId)) return;
+    for (const listener of this.savedListeners) listener(threadId);
   }
 
   /** The decider sends the next queued message only if the thread is still idle with nothing open. */

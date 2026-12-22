@@ -36,6 +36,7 @@ import {
 } from "@zli-v2/contracts";
 
 import type { CommandReceipt, Engine } from "../orchestration/Engine.js";
+import type { ProviderReactor } from "../providers/ProviderReactor.js";
 import { candidatesFor, modelTier, pickEngine, profileJob, qualityFor, trackRecords } from "./autopick.js";
 import {
   answerText,
@@ -68,12 +69,18 @@ export type TaskReactorOptions = {
   checkEveryMs?: number;
   /** Where web jobs run: each buddy's home. Without it, web jobs fail. */
   homes?: BuddyHomes;
+  /** Whether a chat's ended turn is still having its files saved, and when that is over. */
+  changes?: Pick<ProviderReactor, "savingChanges" | "onChangesSaved">;
 };
 
-/** How long a finished job waits for its last turn's snapshot before recording its result without it. */
-const SNAPSHOT_GRACE_MS = 15_000;
+/** Saving a turn's files ends by itself, as git is stopped when it hangs. Past this a job goes on without it. */
+const SAVE_LIMIT_MS = 5 * 60_000;
 /** One turn of a job's agent past this is stuck or looping, not working. */
 const TURN_LIMIT_MS = 90 * 60_000;
+
+function isRunning(task: TaskProjection): boolean {
+  return task.status === "working" || task.status === "needs_you";
+}
 
 export { stableId };
 
@@ -115,9 +122,13 @@ const REACTIONS = new Set([
  */
 export class TaskReactor {
   private readonly unsubscribe: () => void;
+  private readonly unsubscribeSaved: (() => void) | undefined;
+  /** Chats whose job waits for the last turn's files to be saved. */
+  private readonly unsaved = new Set<string>();
   private running: Promise<void> | undefined;
   private dirty = false;
-  private reactions: RuntimeEventEnvelope[] = [];
+  /** Events still to react to, oldest first. One stays here until its reaction is done. */
+  private readonly reactions: RuntimeEventEnvelope[] = [];
   /** Each buddy's jobs in order, the buddies side by side: one slow start holds up nobody else. */
   private readonly lanes: Lanes;
   /** Chats with a turn going. */
@@ -135,6 +146,9 @@ export class TaskReactor {
       (error) => this.options.onError?.(error),
     );
     this.unsubscribe = engine.subscribe((envelope) => this.observe(envelope));
+    this.unsubscribeSaved = options.changes?.onChangesSaved((threadId) => {
+      if (this.unsaved.delete(threadId)) this.schedule();
+    });
     this.timer = setInterval(() => this.schedule(), options.checkEveryMs ?? 15_000);
     this.timer.unref?.();
     this.schedule();
@@ -142,6 +156,7 @@ export class TaskReactor {
 
   stop(): void {
     this.unsubscribe();
+    this.unsubscribeSaved?.();
     clearInterval(this.timer);
   }
 
@@ -201,8 +216,12 @@ export class TaskReactor {
   private readonly worktreeRetries = new Set<string>();
 
   private async runOnce(): Promise<void> {
-    const reactions = this.reactions.splice(0);
-    for (const envelope of reactions) await this.react(envelope);
+    for (let next = this.reactions[0]; next; next = this.reactions[0])
+      try {
+        await this.react(next);
+      } finally {
+        this.reactions.shift();
+      }
     const state = await this.engine.projection();
     const tasks = state.tasks ?? [];
     // Forget retries for attempts that are over, so the set does not grow for the life of the server.
@@ -217,10 +236,24 @@ export class TaskReactor {
     for (const { taskId } of (await this.engine.projection()).tasks?.filter((task) => task.buddyId === buddyId) ?? []) {
       // Read again for each job, so two that start together do not pick the same name for their chats.
       const state = await this.engine.projection();
-      const task = state.tasks?.find((entry) => entry.taskId === taskId);
+      const task = this.unheld(state, taskId);
       if (task?.status === "preparing") await this.prepare(state, task);
-      else if (task?.status === "working" || task?.status === "needs_you") await this.sync(state, task);
+      else if (task && isRunning(task)) {
+        const saved = await this.savedState(state, task);
+        const current = saved && this.unheld(saved, taskId);
+        if (current && isRunning(current)) await this.sync(saved, current);
+      }
     }
+  }
+
+  /**
+   * The job, unless an event about it is still to be reacted to. A job the person answered, sent back or gave more
+   * to spend is working again before its chat has the message saying so: that chat is idle, but the job is not over.
+   * The pass that reacts starts the buddy's jobs again afterwards.
+   */
+  private unheld(state: RuntimeProjection, taskId: string): TaskProjection | undefined {
+    if (this.reactions.some(({ event }) => "taskId" in event && event.taskId === taskId)) return undefined;
+    return state.tasks?.find((entry) => entry.taskId === taskId);
   }
 
   /** Starts the oldest queued jobs that fit within each buddy's limit and the overall limit. */
@@ -668,8 +701,6 @@ export class TaskReactor {
     );
     const waiting = (state.queuedMessages ?? []).some((message) => message.threadId === thread.threadId);
     if (!answered || waiting) return;
-    // The last turn's changes are snapshotted just after it ends; the result counts its files from that snapshot.
-    if (this.snapshotPending(state, thread.threadId)) return;
     if (task.finished) {
       const failedCheck = task.finished.checks?.find((check) => !check.passed);
       if (failedCheck && teamOf(state, task)) {
@@ -744,20 +775,25 @@ export class TaskReactor {
   }
 
   /**
-   * Whether the thread's last finished turn is still being snapshotted. The result waits for it, up to a short
-   * grace in case no snapshot comes, as when the worktree could not be read.
+   * The state to take a job on from. A turn's files are saved just after it ends, and the result counts them, so an
+   * idle chat gives none while that goes on; the end of the save starts another pass, also when no file changed.
    */
-  private snapshotPending(state: RuntimeProjection, threadId: string): boolean {
-    const turn = (state.turns ?? []).findLast((entry) => entry.threadId === threadId && entry.completedAt);
-    if (!turn?.completedAt) return false;
-    const ended = Date.parse(turn.completedAt);
-    if (this.now().getTime() - ended > SNAPSHOT_GRACE_MS) return false;
-    return !(state.checkpoints ?? []).some(
-      (checkpoint) =>
-        checkpoint.threadId === threadId &&
-        checkpoint.recordedAt !== undefined &&
-        Date.parse(checkpoint.recordedAt) >= ended,
-    );
+  private async savedState(state: RuntimeProjection, task: TaskProjection): Promise<RuntimeProjection | undefined> {
+    const idle = (current: RuntimeProjection) =>
+      current.threads.find((entry) => entry.threadId === task.threadId && entry.status === "idle");
+    if (!this.options.changes || !idle(state)) return state;
+    if (this.saving(state, idle(state))) return undefined;
+    // The save may have ended after the state was read. What it recorded is in this one.
+    const saved = await this.engine.projection();
+    return this.saving(saved, idle(saved)) ? undefined : saved;
+  }
+
+  private saving(state: RuntimeProjection, thread: RuntimeProjection["threads"][number] | undefined): boolean {
+    if (!thread || !this.options.changes?.savingChanges(thread.threadId)) return false;
+    const turn = (state.turns ?? []).findLast((entry) => entry.threadId === thread.threadId && entry.completedAt);
+    if (turn?.completedAt && this.now().getTime() - Date.parse(turn.completedAt) > SAVE_LIMIT_MS) return false;
+    this.unsaved.add(thread.threadId);
+    return true;
   }
 
   /** The check commands the job's chats ran, as ZLI recorded them, with how the last run of each ended. */

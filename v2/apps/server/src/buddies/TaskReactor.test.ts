@@ -427,33 +427,49 @@ describe("TaskReactor", () => {
     });
   });
 
-  it("waits for the last turn's snapshot before counting a finished job's files", async () => {
-    const { engine, projectId, settle, runtime } = await setup();
+  /** A job whose agent handed in its work and stopped, with the save of its last turn's files still going. */
+  async function stoppedJob() {
+    const listeners = new Set<(threadId: string) => void>();
+    let saving = false;
+    const changes = {
+      savingChanges: () => saving,
+      onChangesSaved: (listener: (threadId: string) => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    };
+    // The regular check is far off, so only the end of the save can take the job on.
+    const { engine, projectId, settle, runtime } = await setup({ changes, checkEveryMs: 60_000 });
     await send(engine, {
       type: "task.assign",
       task: { taskId: "t1", buddyId: "b1", projectId, kind: "job", goal: "Add hello.txt", origin: { kind: "chat" } },
     });
-    let state = await runtime();
-    const task = state.tasks?.[0];
+    const task = (await runtime()).tasks?.[0];
     const threadId = task?.threadId as string;
-    await send(engine, {
-      type: "thread.status",
-      threadId,
-      status: "working",
-      providerTurnId: "turn-2",
-    } as RuntimeCommand);
+    const turn = (status: "working" | "idle") =>
+      send(engine, { type: "thread.status", threadId, status, providerTurnId: "turn-2" } as RuntimeCommand);
+    await turn("working");
     await send(engine, { type: "task.finish", taskId: "t1", summary: "Added hello.txt." });
-    await send(engine, { type: "thread.status", threadId, status: "idle", providerTurnId: "turn-2" } as RuntimeCommand);
-    state = await settle();
-    // The turn ended, but its snapshot has not landed: no result yet.
-    expect(state.tasks?.[0]?.status).toBe("working");
+    saving = true;
+    await turn("idle");
+    // The turn ended, but its files are not saved yet: no result.
+    expect((await settle()).tasks?.[0]?.status).toBe("working");
+    const saved = async () => {
+      saving = false;
+      for (const listener of listeners) listener(threadId);
+      return (await settle()).tasks?.[0];
+    };
+    return { engine, threadId, worktreeId: task?.worktreeId, saved };
+  }
 
+  it("waits for the last turn's files to be saved before counting them", async () => {
+    const { engine, threadId, worktreeId, saved } = await stoppedJob();
     await send(engine, {
       type: "thread.checkpoint",
       checkpoint: {
         checkpointId: "00000000-0000-4000-8000-0000000000c1",
         threadId,
-        worktreeId: task?.worktreeId,
+        worktreeId,
         turnId: "turn-2",
         startTree: "a".repeat(40),
         endTree: "b".repeat(40),
@@ -463,8 +479,15 @@ describe("TaskReactor", () => {
         deletions: 0,
       },
     } as RuntimeCommand);
-    state = await settle();
-    expect(state.tasks?.[0]).toMatchObject({ status: "ready", result: { files: 1, insertions: 1 } });
+    expect(await saved()).toMatchObject({ status: "ready", result: { files: 1, insertions: 1 } });
+  });
+
+  it("finishes a job at once when its last turn changed no files", async () => {
+    const { saved } = await stoppedJob();
+    const started = performance.now();
+    expect(await saved()).toMatchObject({ status: "ready", result: { files: 0 } });
+    // It used to sit out 15 seconds for a snapshot that never came, then wait for the next regular check.
+    expect(performance.now() - started).toBeLessThan(1_000);
   });
 
   it("refuses more jobs than a buddy may hold open", async () => {
