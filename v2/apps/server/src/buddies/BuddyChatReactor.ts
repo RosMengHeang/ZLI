@@ -75,6 +75,9 @@ const LIVE: ReadonlySet<string> = new Set(["working", "starting", "waiting"]);
 /** Said under an answer the chat stopped or failed in the middle of. */
 const CUT_OFF = "(Cut off: I stopped before finishing. Send your message again for the rest.)";
 
+/** A message whose chat ended this often without an answer is given up, or a broken agent would start forever. */
+const MAX_STARTS = 3;
+
 /** The lane that looks at every buddy, by giving each one its own. */
 const EVERYONE = "*";
 /** Plan usage only steers the pick, so the first answer waits this long at most for a first reading of every login. */
@@ -135,6 +138,8 @@ export class BuddyChatReactor {
   private readonly usage: RecentLookup<ReadonlyMap<string, number>>;
   private primed = false;
   private readonly openedEngines = new Map<string, string>();
+  /** How many chats each buddy has opened for the message it is on. */
+  private readonly opened = new Map<string, { messageId: string; times: number }>();
   private readonly timer: ReturnType<typeof setInterval>;
 
   constructor(
@@ -327,7 +332,24 @@ export class BuddyChatReactor {
         `buddy-chat-retire:${thread.threadId}`,
       );
     }
-    const threadId = usable ? thread.threadId : await this.open(state, buddy, waiting[0] as BuddyMessage);
+    const first = waiting[0] as BuddyMessage;
+    if (!usable) {
+      const before = this.opened.get(buddy.buddyId);
+      const times = before?.messageId === first.messageId ? before.times : 0;
+      if (times >= MAX_STARTS && (thread?.status === "failed" || thread?.status === "stopped")) {
+        const why = thread.errorMessage ? ` It said: ${thread.errorMessage.replace(/[.!?]+$/u, "")}.` : "";
+        await this.giveUp(
+          state,
+          buddy,
+          waiting,
+          `starts:${first.messageId}`,
+          `My agent stopped ${times} times before it could answer, so I gave up.${why} Send your message again, or pick another agent for me in my Settings tab.`,
+        );
+        return;
+      }
+      this.opened.set(buddy.buddyId, { messageId: first.messageId, times: times + 1 });
+    }
+    const threadId = usable ? thread.threadId : await this.open(state, buddy, first);
     if (!threadId) return;
     if (thread && thread.threadId !== threadId) await this.withdraw(state, buddy, thread.threadId, waiting);
     const groupOf = messageGroups(state);
