@@ -1,6 +1,7 @@
 import {
   CommandId,
   EnvironmentId,
+  type PeerGrant,
   ProjectId,
   RuntimeProjection,
   TerminalId,
@@ -317,6 +318,47 @@ describe("checkPeerMessage", () => {
         proj,
       ),
     ).toMatchObject({ kind: "reject", commandId: CMD_5 });
+  });
+
+  it("starts agents on a saved login only when the project's agents already run on it", () => {
+    const grant = { mode: "projects" as const, projectIds: [PROJ_A], permission: "collaborate" as const };
+    const accountId = (id: string) => ({ accountId: id });
+    const host = RuntimeProjection.parse({
+      ...proj,
+      threads: proj.threads.map((thread) => ({
+        ...thread,
+        ...accountId(thread.threadId === THREAD_A ? "shared" : "private"),
+      })),
+    });
+    const start = (extra: Record<string, unknown>, by: PeerGrant = grant) =>
+      checkPeerMessage(
+        {
+          type: "command",
+          request: {
+            protocolVersion: 1,
+            commandId: CMD_1,
+            command: {
+              type: "thread.start",
+              threadId: THREAD_NEW,
+              worktreeId: WT_A,
+              cwd: "/Users/dev/alpha-app",
+              provider: "codex",
+              permissionMode: "supervised",
+              ...extra,
+            },
+          },
+        },
+        by,
+        host,
+      ).kind;
+    expect(start({})).toBe("forward");
+    // Switching a chat's model sends the login it runs on.
+    expect(start(accountId("shared"))).toBe("forward");
+    // One the host saved, one another project runs on, and the project's own for another agent.
+    expect(start(accountId("saved"))).toBe("reject");
+    expect(start(accountId("private"))).toBe("reject");
+    expect(start({ ...accountId("shared"), provider: "claude-code" })).toBe("reject");
+    expect(start(accountId("saved"), { mode: "full" })).toBe("forward");
   });
 
   it("allows terminals and project.register only under trusted full control", () => {

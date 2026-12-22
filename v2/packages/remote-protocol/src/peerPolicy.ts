@@ -431,6 +431,18 @@ function commandRejection(
       if (command.permissionMode === "full-access") {
         return "Full-access agent mode is not allowed under a project-scoped share. Use Supervised or Read-only, or ask the host for trusted full control.";
       }
+      // The host's saved logins are the person's own: a shared project gets the ones its agents already run on.
+      if (
+        command.accountId !== undefined &&
+        !projection?.threads.some(
+          (thread) =>
+            thread.accountId === command.accountId &&
+            thread.provider === command.provider &&
+            worktreeById(thread.worktreeId)?.projectId === worktree.projectId,
+        )
+      ) {
+        return "Agents on a shared project run on the host's default login. Only the host can pick another one.";
+      }
       if (typeof command.parentThreadId === "string" && !threadById(command.parentThreadId)) {
         return "You do not have access to that parent thread.";
       }

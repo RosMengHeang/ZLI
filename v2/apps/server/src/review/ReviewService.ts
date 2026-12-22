@@ -134,11 +134,13 @@ export class ReviewService {
     return this.refresh(input);
   }
 
-  /** Whether a merge is stopped part way in `path`, waiting to be finished or aborted. */
-  async mergeInProgress(path: string): Promise<boolean> {
+  /** Whether a merge, of `branch` when given, is stopped part way in `path`, waiting to be finished or aborted. */
+  async mergeInProgress(path: string, branch?: string): Promise<boolean> {
+    const commit = async (ref: string) =>
+      (await this.git.run(["rev-parse", "-q", "--verify", ref], { cwd: path })).stdout.trim();
     try {
-      const head = await this.git.run(["rev-parse", "-q", "--verify", "MERGE_HEAD"], { cwd: path });
-      return head.stdout.trim().length > 0;
+      const merging = await commit("MERGE_HEAD");
+      return merging.length > 0 && (branch === undefined || merging === (await commit(`refs/heads/${branch}`)));
     } catch {
       return false;
     }
