@@ -90,12 +90,19 @@ export function limitProviders(readings: readonly PlanLimitReading[]): PlanLimit
  * The windows a row shows, shortest first. Every whole-plan window the provider reports shows, and
  * only those: a weekly-only plan gets one circle, not an empty 5-hour one. A model limit shows when
  * it is the one that will stop the agent, or always when the plan is limited only per model, as
- * Gemini is. A paid monthly cap shows only when the plan has no windows.
+ * Gemini is. A paid monthly cap shows only when the plan has no windows. A fallback pool, such as
+ * Droid Core, shows its fullest window once a plan window is used up, next to the one that ran out,
+ * since the agent now runs on it; before then only when it is nearly full itself.
  */
 export function visibleWindows(reading: Pick<PlanLimitReading, "windows">): PlanLimitWindow[] {
   const plan = reading.windows
-    .filter((window) => window.kind !== "spend" && !window.scope)
+    .filter((window) => window.kind !== "spend" && window.kind !== "fallback" && !window.scope)
     .sort((left, right) => (left.durationMinutes ?? 0) - (right.durationMinutes ?? 0));
+  const fallback = reading.windows
+    .filter((window) => window.kind === "fallback")
+    .sort((left, right) => right.usedPercent - left.usedPercent)[0];
+  const usedUp = plan.find((window) => window.usedPercent >= 100);
+  if (usedUp && fallback) return [usedUp, fallback];
   const weekly = Math.max(
     0,
     ...plan.filter((window) => (window.durationMinutes ?? 0) >= WEEKLY_WINDOW).map((window) => window.usedPercent),
@@ -104,17 +111,64 @@ export function visibleWindows(reading: Pick<PlanLimitReading, "windows">): Plan
     .filter(
       (window) =>
         window.kind !== "spend" &&
+        window.kind !== "fallback" &&
         window.scope &&
         (plan.length === 0 || window.usedPercent >= LIMIT_WARN_PERCENT || window.usedPercent > weekly),
     )
     .sort((left, right) => right.usedPercent - left.usedPercent);
+  const nearlyFull = fallback && fallback.usedPercent >= LIMIT_WARN_PERCENT ? [fallback] : [];
   const spend = plan.length === 0 ? reading.windows.filter((window) => window.kind === "spend") : [];
-  return [...plan, ...scoped, ...spend].slice(0, MAX_WINDOWS);
+  // A nearly full fallback pool takes the last circle, so it is not cut behind the plan's windows.
+  const shown = [...plan, ...scoped].slice(0, MAX_WINDOWS - nearlyFull.length);
+  return [...shown, ...nearlyFull, ...spend].slice(0, MAX_WINDOWS);
 }
 
-/** A short name for a circle: "5h", "Day", "Week", "Month", a model name, or "Extra" for a paid cap. */
+/**
+ * The windows a login's card and its Settings block list: what the row shows, plus every window of a
+ * fallback pool such as Droid Core, after the plan's own, so all of that pool is in view.
+ */
+export function detailWindows(reading: Pick<PlanLimitReading, "windows">): PlanLimitWindow[] {
+  const fallback = reading.windows
+    .filter((window) => window.kind === "fallback")
+    .sort((left, right) => (left.durationMinutes ?? 0) - (right.durationMinutes ?? 0));
+  if (fallback.length === 0) return visibleWindows(reading);
+  return [...visibleWindows({ windows: reading.windows.filter((window) => window.kind !== "fallback") }), ...fallback];
+}
+
+/**
+ * A list's windows split for display: the plan's own and other limits first, then one group per fallback
+ * pool, which a list shows under the pool's name with plain "5h", "Week", "Month" labels.
+ */
+export function windowGroups(windows: readonly PlanLimitWindow[]): {
+  own: PlanLimitWindow[];
+  pools: Array<{ scope: string; windows: PlanLimitWindow[] }>;
+} {
+  const own: PlanLimitWindow[] = [];
+  const pools: Array<{ scope: string; windows: PlanLimitWindow[] }> = [];
+  for (const window of windows) {
+    if (window.kind !== "fallback" || !window.scope) {
+      own.push(window);
+      continue;
+    }
+    const pool = pools.find((entry) => entry.scope === window.scope);
+    if (pool) pool.windows.push(window);
+    else pools.push({ scope: window.scope, windows: [window] });
+  }
+  return { own, pools };
+}
+
+/** "5h", "Week", "Month": a window named by its length alone, for a list that already names its pool. */
+export function windowLengthLabel(window: PlanLimitWindow): string {
+  return lengthLabel(window.durationMinutes);
+}
+
+/**
+ * A short name for a circle: "5h", "Day", "Week", "Month", a model name, or "Extra" for a paid cap. A
+ * fallback pool has one window per length, so its name carries the length: "Droid Core 5h".
+ */
 export function windowLabel(window: PlanLimitWindow): string {
   if (window.kind === "spend") return "Extra";
+  if (window.kind === "fallback" && window.scope) return `${window.scope} ${lengthLabel(window.durationMinutes)}`;
   return window.scope ?? lengthLabel(window.durationMinutes);
 }
 

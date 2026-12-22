@@ -196,6 +196,11 @@ export const ThreadProjection = z.object({
    */
   unattended: z.literal(true).optional(),
   model: z.string().min(1).max(200).optional(),
+  /**
+   * The model the agent runs instead of `model`, when it switched on its own, as Droid does to a Droid Core
+   * model once standard usage is used up. Absent while it runs the model the chat asked for.
+   */
+  servedModel: z.string().min(1).max(200).optional(),
   /** A short title ZLI made once from the chat's first message. A title the person typed still wins. */
   chatTitle: z.string().min(1).max(80).optional(),
   /** The level the last message was sent at, so the chat opens on it again. */

@@ -3,14 +3,16 @@ import { hostname, networkInterfaces } from "node:os";
 
 import { MobileAccessStatus, type RuntimeProjection } from "@zli-v2/contracts";
 import { fromBase64Url, type RelayRoute, toBase64Url } from "@zli-v2/remote-protocol";
-import { type BrowserWindow, ipcMain, safeStorage } from "electron";
+import { type BrowserWindow, dialog, ipcMain, nativeImage, safeStorage } from "electron";
 import { WebSocket } from "ws";
 
+import { type BrowserHostBackend, BrowserStreamHost } from "./BrowserStreamHost.js";
 import { lanAddresses } from "./lanAddresses.js";
 import { MobileAccessStore, type SecretCodec } from "./MobileAccessStore.js";
 import { DEFAULT_MOBILE_PORT, MobileGateway, type UpstreamTarget } from "./MobileGateway.js";
 import { PairingApprovals } from "./PairingApprovals.js";
 import { PairingWindow } from "./PairingWindow.js";
+import type { PhoneDeviceHost } from "./PhoneDevices.js";
 import { PhonePush, type PushFetch } from "./PhonePush.js";
 import { shrinkForPhone } from "./phoneImage.js";
 import { RelayHost } from "./RelayHost.js";
@@ -60,6 +62,7 @@ function reachableHosts(): string[] {
  * phone access on, and turning it off closes every phone connection.
  */
 export async function registerMobileAccess(options: {
+  devices: () => Pick<PhoneDeviceHost, "manager" | "subscribe"> | undefined;
   window: BrowserWindow;
   settingsPath: string;
   upstream: () => Promise<UpstreamTarget>;
@@ -67,6 +70,8 @@ export async function registerMobileAccess(options: {
   subscribe: (listener: (projection: RuntimeProjection) => void) => () => void;
   /** Reaches Expo's push service, for phones that are not connected. */
   fetch: PushFetch;
+  /** Desktop browser manager for streaming tabs to phones. */
+  browser?: () => BrowserHostBackend | undefined;
   log?: (level: "info" | "warn" | "error", message: string, detail?: Record<string, unknown>) => void;
 }): Promise<{ stop(): Promise<void> }> {
   const { window } = options;
@@ -130,6 +135,7 @@ export async function registerMobileAccess(options: {
         connected: connected.has(device.deviceId),
         push: device.push !== undefined,
       })),
+      previewTunnel: store.previewTunnel,
       relay: {
         available: relay.available,
         enabled: store.relay.enabled,
@@ -151,7 +157,34 @@ export async function registerMobileAccess(options: {
   // The person is already in Settings, looking at the code, so the request shows there and needs no notification.
   const approvals = new PairingApprovals({ random, onChange: () => publish() });
 
+  const trustedPhones = new Set<string>();
+  const browserHost = options.browser ? new BrowserStreamHost(options.browser) : undefined;
   const gateway = new MobileGateway({
+    devices: () => {
+      const devices = options.devices();
+      if (!devices) return;
+      return {
+        ...devices,
+        approve: async (name, phoneId) => {
+          if (trustedPhones.has(phoneId)) return true;
+          const result = await dialog.showMessageBox(window, {
+            type: "question",
+            buttons: ["Cancel", "Allow"],
+            defaultId: 0,
+            cancelId: 0,
+            checkboxLabel: "Remember until ZLI quits or phone access is turned off",
+            checkboxChecked: false,
+            message: `Allow ${name} to control virtual devices?`,
+            detail:
+              "This phone can view, start, stop and control Android emulators and iOS simulators until it closes Devices or disconnects.",
+          });
+          if (result.response !== 1 || !store.enabled || !store.device(phoneId)) return false;
+          if (result.checkboxChecked) trustedPhones.add(phoneId);
+          return true;
+        },
+        jpeg: (png) => nativeImage.createFromBuffer(png).toJPEG(75).toString("base64"),
+      };
+    },
     store,
     pairing,
     approvePairing: (request) => approvals.ask(request),
@@ -164,6 +197,7 @@ export async function registerMobileAccess(options: {
     // Read when a phone connects, so a phone paired before the relay was on, or before its room changed, learns it.
     relayRoute: (): RelayRoute | undefined => relay.route(),
     shrinkAttachment: shrinkForPhone,
+    ...(browserHost ? { browser: browserHost } : {}),
     log: (message, detail) => options.log?.("info", message, detail),
   });
 
@@ -215,6 +249,7 @@ export async function registerMobileAccess(options: {
   };
 
   const stop = async () => {
+    trustedPhones.clear();
     pairing.close();
     approvals.deny();
     if (expiryTimer) clearTimeout(expiryTimer);
@@ -248,6 +283,12 @@ export async function registerMobileAccess(options: {
     const enabled = (input as { enabled?: unknown } | null)?.enabled === true;
     if (enabled && !store.relay.enabled) throw new Error("Turn on Connect from anywhere first.");
     await store.setRemoteTerminalInput(enabled);
+    return status();
+  });
+  ipcMain.handle("zli:remote:set-preview-tunnel", async (_event, input: unknown) => {
+    const enabled = (input as { enabled?: unknown } | null)?.enabled === true;
+    await store.setPreviewTunnel(enabled);
+    if (!enabled) gateway.disablePreviewTunnels();
     return status();
   });
   ipcMain.handle("zli:remote:retry-relay", () => {
