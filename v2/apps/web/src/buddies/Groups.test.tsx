@@ -121,6 +121,23 @@ describe("Groups", () => {
     expect(onSelect).toHaveBeenLastCalledWith(groupPageId(create?.group.groupId ?? ""));
   });
 
+  it("pictures a group in one square: up to four faces, then three and how many more", async () => {
+    const crew = ["b1", "b2", "b3", "b4", "b5", "b6"].map((id, order) => buddy(id, `Buddy ${id}`, order));
+    const sizes = [0, 1, 2, 3, 4, 5, 6];
+    const buddyGroups = sizes.map((count) => ({
+      ...checkout,
+      groupId: `g${count}`,
+      buddyIds: crew.slice(0, count).map((member) => member.buddyId),
+    }));
+    await render(projection({ buddies: crew, buddyGroups }));
+    const marks = [...document.querySelectorAll<HTMLElement>(".buddy-list-row .group-mark:not(.is-new)")];
+    expect(marks.map((mark) => mark.querySelectorAll(".buddy-avatar").length)).toEqual([0, 1, 2, 3, 4, 3, 3]);
+    expect(marks.map((mark) => mark.textContent)).toEqual(["", "", "", "", "", "+2", "+3"]);
+    // The square is the same whoever is in it, so rows line up; with nobody it shows an empty outline.
+    expect(new Set(marks.map((mark) => mark.style.getPropertyValue("--mark")))).toEqual(new Set(["42px"]));
+    expect(marks.map((mark) => mark.querySelector(".group-mark-vacant") !== null).indexOf(false)).toBe(1);
+  });
+
   it("opens the first group when nothing is picked, and sends to its lead unless a member is named", async () => {
     const { commands } = await render(projection({ buddyGroups: [checkout] }));
     expect(document.querySelector(".buddy-view-name")?.textContent).toBe("Checkout revamp");
