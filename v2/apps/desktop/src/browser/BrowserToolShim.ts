@@ -1,5 +1,5 @@
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 
 export type BrowserToolPaths = {
   /** The endpoint file BrowserControlServer writes. */
@@ -34,13 +34,13 @@ export function browserToolEnvironment(paths: BrowserToolPaths): Record<string, 
 }
 
 export function browserToolShims(
-  paths: Pick<BrowserToolPaths, "command" | "script" | "agentScript" | "mobileScript">,
+  paths: Pick<BrowserToolPaths, "command" | "script" | "agentScript" | "mobileScript" | "shimDir">,
   platform: NodeJS.Platform = process.platform,
 ): Array<{ name: string; content: string; executable: boolean }> {
   return [
-    ...toolShims("zli-browser", paths.command, paths.script, platform),
-    ...toolShims("zli", paths.command, paths.agentScript, platform),
-    ...(paths.mobileScript ? toolShims("zli-mobile", paths.command, paths.mobileScript, platform) : []),
+    ...toolShims("zli-browser", paths.command, paths.script, paths.shimDir, platform),
+    ...toolShims("zli", paths.command, paths.agentScript, paths.shimDir, platform),
+    ...(paths.mobileScript ? toolShims("zli-mobile", paths.command, paths.mobileScript, paths.shimDir, platform) : []),
   ];
 }
 
@@ -48,6 +48,7 @@ function toolShims(
   name: string,
   command: string,
   script: string,
+  shimDir: string,
   platform: NodeJS.Platform,
 ): Array<{ name: string; content: string; executable: boolean }> {
   const posixPath = (value: string) => (platform === "win32" ? value.replaceAll("\\", "/") : value);
@@ -63,9 +64,14 @@ function toolShims(
       content: [
         "@echo off",
         "setlocal",
+        "call :find_shim_dir",
         "set ELECTRON_RUN_AS_NODE=1",
-        `"${command}" "${script}" %*`,
+        `"${cmdPath(command, shimDir)}" "${cmdPath(script, shimDir)}" %*`,
         "exit /b %ERRORLEVEL%",
+        // In a subroutine, because at the top level %~dp0 is wrong when the shim was found on PATH by a quoted name.
+        ":find_shim_dir",
+        'set "SHIM_DIR=%~dp0"',
+        "exit /b",
         "",
       ].join("\r\n"),
       executable: false,
@@ -80,16 +86,29 @@ export async function writeBrowserToolShims(
   platform: NodeJS.Platform = process.platform,
 ): Promise<string[]> {
   await mkdir(paths.shimDir, { recursive: true });
-  const written: string[] = [];
-  for (const shim of browserToolShims(paths, platform)) {
-    const target = join(paths.shimDir, shim.name);
-    const existing = await readFile(target, "utf8").catch(() => undefined);
-    if (existing === shim.content) continue;
-    await writeFile(target, shim.content, { encoding: "utf8", mode: shim.executable ? 0o755 : 0o644 });
-    if (shim.executable && platform !== "win32") await chmod(target, 0o755);
-    written.push(target);
-  }
-  return written;
+  const written = await Promise.all(
+    browserToolShims(paths, platform).map(async (shim) => {
+      const target = join(paths.shimDir, shim.name);
+      const existing = await readFile(target, "utf8").catch(() => undefined);
+      if (existing === shim.content) return undefined;
+      await writeFile(target, shim.content, { encoding: "utf8", mode: shim.executable ? 0o755 : 0o644 });
+      if (shim.executable && platform !== "win32") await chmod(target, 0o755);
+      return target;
+    }),
+  );
+  return written.filter((target) => target !== undefined);
+}
+
+/**
+ * A path as cmd.exe reads it from a batch file. It reads the file in the system's old code page, so a path under a
+ * user name such as José would not be found; such a path is written from the shim's own folder, which skips the name.
+ */
+function cmdPath(path: string, shimDir: string): string {
+  const fromShim = win32.relative(shimDir, path);
+  const isAscii = /^[\x20-\x7e]*$/u.test(path);
+  return isAscii || win32.isAbsolute(fromShim)
+    ? path.replaceAll("%", "%%")
+    : `%SHIM_DIR%${fromShim.replaceAll("%", "%%")}`;
 }
 
 function shellQuote(value: string): string {

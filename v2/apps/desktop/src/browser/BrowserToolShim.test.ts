@@ -38,6 +38,21 @@ describe("zli-browser shims", () => {
     expect(shims[3]?.content).toContain(`"${paths.command}" "${paths.agentScript}" %*`);
   });
 
+  it("reaches an install under a non-ASCII user name from the shim's own folder", () => {
+    const home = "C:\\Users\\José\\AppData";
+    const [, cmd] = browserToolShims(
+      {
+        command: `${home}\\Local\\Programs\\ZLI\\ZLI.exe`,
+        script: `${home}\\Local\\Programs\\ZLI\\resources\\app.asar\\dist\\zli-browser.js`,
+        agentScript: "C:\\zli.js",
+        shimDir: `${home}\\Roaming\\ZLI\\bin`,
+      },
+      "win32",
+    );
+    expect(cmd?.content).toMatch(/^[\x20-\x7e\r\n]*$/u);
+    expect(cmd?.content).toContain('"%SHIM_DIR%..\\..\\..\\Local\\Programs\\ZLI\\ZLI.exe" ');
+  });
+
   it("quotes POSIX paths and writes only files whose content changed", async () => {
     const shimDir = await mkdtemp(join(tmpdir(), "zli-shim-"));
     try {
