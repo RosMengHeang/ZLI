@@ -48,18 +48,29 @@ const press = (target: Element | undefined | null, key: string, init: KeyboardEv
 const click = (name: string, detail = 1) =>
   act(async () => button(name)?.dispatchEvent(new MouseEvent("click", { bubbles: true, detail })));
 
+const chooseFromMenu = (name: string) =>
+  act(async () =>
+    [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+      .find((entry) => entry.textContent === name)
+      ?.click(),
+  );
+
 const bash = { toolName: "Bash", input: { command: "pnpm test" } };
 
 describe("approval card", () => {
-  it("shows every choice at once, with what a wider one covers", async () => {
+  it("keeps No then Yes at the end, with the wider choices in the menu beside Yes", async () => {
     const request = pending("r1", bash);
     await show(request);
-    expect(button("Approve once")).toBeDefined();
-    expect(button("Reject")).toBeDefined();
-    const wider = button("Allow Bash for this chat");
-    const covers = document.getElementById(wider?.getAttribute("aria-describedby") ?? "");
-    expect(covers?.textContent).toBe("Every Bash call in this chat runs without asking, not only this one.");
-    await click("Allow Bash for this chat");
+    const names = [...(card()?.querySelectorAll(".chat-request-main button") ?? [])].map((entry) =>
+      entry.getAttribute("aria-label"),
+    );
+    expect(names).toEqual(["Reject", "Approve", "More ways to approve"]);
+    await click("More ways to approve");
+    expect([...document.querySelectorAll('[role="menuitem"]')].map((entry) => entry.textContent)).toEqual([
+      "Approve once",
+      "Allow Bash for this chat",
+    ]);
+    await chooseFromMenu("Allow Bash for this chat");
     expect(request.onRespond).toHaveBeenCalledWith({ approved: true, scope: "session" });
   });
 
@@ -115,21 +126,24 @@ describe("approval card", () => {
   it("ignores the second click of a double-click, which can land on the next request", async () => {
     const request = pending("r1", bash);
     await show(request);
-    await click("Approve once", 2);
+    await click("Approve", 2);
     expect(request.onRespond).not.toHaveBeenCalled();
   });
 
   it("offers full access only when the caller does, and says what it means", async () => {
     await show(pending("r1", bash));
-    expect(button("Give full access")).toBeUndefined();
+    await click("More ways to approve");
+    expect(document.querySelector('[role="menu"]')?.textContent).not.toContain("Give full access");
+    await click("More ways to approve");
     const onFullAccess = vi.fn(async () => undefined);
     const buddy = { buddyId: "b1", name: "Mochi", color: "jade", look: "critter" } as PendingRequest["buddy"];
     const request = pending("r1", bash, { buddy, onFullAccess });
     await show(request);
     expect(card()?.querySelector(".chat-request-title")?.textContent).toBe("Mochi wants to run a command");
     expect(card()?.querySelector(".chat-request-mark .buddy-avatar")).not.toBeNull();
-    expect(card()?.textContent).toContain("Mochi will stop asking before it acts.");
-    await click("Give full access");
+    await click("More ways to approve");
+    expect(document.querySelector('[title="Mochi will stop asking before it acts."]')).not.toBeNull();
+    await chooseFromMenu("Give full access");
     expect(onFullAccess).toHaveBeenCalledOnce();
     expect(request.onRespond).not.toHaveBeenCalled();
   });
@@ -138,11 +152,11 @@ describe("approval card", () => {
     vi.useFakeTimers();
     const request = pending("r1", bash);
     await show(request);
-    button("Approve once")?.focus();
-    await click("Approve once");
+    button("Approve")?.focus();
+    await click("Approve");
     await click("Reject");
     expect(request.onRespond).toHaveBeenCalledOnce();
-    expect(document.activeElement).toBe(button("Approve once"));
+    expect(document.activeElement).toBe(button("Approve"));
     await act(async () => vi.advanceTimersByTime(1_500));
     await click("Reject");
     expect(request.onRespond).toHaveBeenCalledTimes(2);
@@ -150,13 +164,13 @@ describe("approval card", () => {
 
   it("says when an answer did not land, and when it did", async () => {
     await show(pending("r1", bash, { onRespond: async () => Promise.reject(new Error("The runtime is not ready.")) }));
-    await click("Approve once");
+    await click("Approve");
     expect(card()?.querySelector('[role="alert"]')?.textContent).toBe(
       "That didn't reach Claude Code. Try again. The runtime is not ready.",
     );
-    expect(button("Approve once")?.getAttribute("aria-disabled")).toBeNull();
+    expect(button("Approve")?.getAttribute("aria-disabled")).toBeNull();
     await show(pending("r2", bash, { onRespond: async () => true }));
-    await click("Approve once");
+    await click("Approve");
     expect(card()?.querySelector('[role="status"]')?.textContent).toContain("Answer sent.");
   });
 
@@ -173,7 +187,7 @@ describe("request identity", () => {
   it("starts a new card, without focus, when another chat's request carries the same id", async () => {
     const first = pending("0", bash);
     await show(first);
-    button("Approve once")?.focus();
+    button("Approve")?.focus();
     const other = pending("0", { toolName: "Bash", input: { command: "rm -rf ~" } });
     await show({ ...other, request: { ...other.request, threadId: "t2" as typeof other.request.threadId } });
     expect(card()?.textContent).toContain("rm -rf ~");
