@@ -53,6 +53,7 @@ export type BrowserControlManager = Pick<
   | "clearConsole"
   | "networkRequests"
   | "setViewport"
+  | "wake"
 >;
 
 export type BrowserControlWorktree = { readonly worktreeId: string; readonly path: string; readonly status: string };
@@ -153,6 +154,13 @@ export function createBrowserControlActions(host: BrowserControlHost): BrowserCo
     return { manager, worktree, tab, browserTabId: tab.browserTabId };
   };
 
+  /** For the commands that answer at once, which cannot wait for a parked tab's page themselves. */
+  const awakeTarget = async (input: BrowserControlTarget) => {
+    const found = target(input);
+    await found.manager.wake(found.browserTabId);
+    return found;
+  };
+
   /** Opening a page may add the project's checkout; other actions need a tab, so they never do. */
   const resolveForOpen = async (input: BrowserControlTarget): Promise<BrowserControlWorktree> => {
     try {
@@ -241,14 +249,14 @@ export function createBrowserControlActions(host: BrowserControlHost): BrowserCo
     },
 
     back: async (input) => {
-      const { manager, browserTabId } = target(BrowserControlTarget.parse(input));
+      const { manager, browserTabId } = await awakeTarget(BrowserControlTarget.parse(input));
       if (!manager.back(browserTabId)) throw new BrowserControlError("There is no earlier page in this tab's history.");
       await settle(manager, browserTabId);
       return { tab: summarize(current(manager, browserTabId)) };
     },
 
     forward: async (input) => {
-      const { manager, browserTabId } = target(BrowserControlTarget.parse(input));
+      const { manager, browserTabId } = await awakeTarget(BrowserControlTarget.parse(input));
       if (!manager.forward(browserTabId))
         throw new BrowserControlError("There is no later page in this tab's history.");
       await settle(manager, browserTabId);
@@ -257,7 +265,7 @@ export function createBrowserControlActions(host: BrowserControlHost): BrowserCo
 
     reload: async (input) => {
       const parsed = BrowserControlReloadInput.parse(input);
-      const { manager, browserTabId } = target(parsed);
+      const { manager, browserTabId } = await awakeTarget(parsed);
       manager.reload(browserTabId, parsed.hard ?? false);
       await settle(manager, browserTabId);
       return { tab: summarize(current(manager, browserTabId)) };

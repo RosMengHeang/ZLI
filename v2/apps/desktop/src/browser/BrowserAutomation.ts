@@ -1,3 +1,4 @@
+import type { CdpActivity } from "./CdpSession.js";
 import {
   CANCEL_DESIGN_PICKER_SCRIPT,
   DESIGN_PICKER_SCRIPT,
@@ -66,6 +67,7 @@ const INTERACTIVE_SELECTOR = [
 export type CdpClientLike = {
   send(method: string, params?: unknown): Promise<unknown>;
   onMessage(listener: (method: string, params: unknown) => void): () => void;
+  readonly activity?: CdpActivity;
 };
 
 export type BrowserSnapshotElement = {
@@ -199,6 +201,10 @@ export class BrowserAutomation {
     options: BrowserAutomationOptions = {},
   ) {
     this.#options = options;
+  }
+
+  get activity(): CdpActivity | undefined {
+    return this.cdp.activity;
   }
 
   async start(): Promise<void> {
