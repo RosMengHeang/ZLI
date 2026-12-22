@@ -144,6 +144,24 @@ export function formatResetIn(resetsAt: string | undefined, now: number): string
   return hours % 24 ? `${days}d ${hours % 24}h` : `${days}d`;
 }
 
+const formatters = new Map<string, Intl.DateTimeFormat>();
+
+/**
+ * Formatters are kept and reused. Each one holds native memory the garbage collector cannot see, and the sidebar
+ * asks for these times on every update, so making them anew grew the window by hundreds of MB while an agent
+ * streamed. The offset is in the key so a change of the computer's time zone is picked up.
+ */
+function dateFormat(locale: string | undefined, options: Intl.DateTimeFormatOptions, at: number): Intl.DateTimeFormat {
+  const zone = options.timeZone ?? new Date(at).getTimezoneOffset();
+  const key = `${locale ?? ""} ${zone} ${JSON.stringify(options)}`;
+  let formatter = formatters.get(key);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(locale, options);
+    formatters.set(key, formatter);
+  }
+  return formatter;
+}
+
 /**
  * The local time of a reset: "3:40 PM" within a day, "Tue 9:00 AM" this week, "Nov 3" later. It is
  * always read with the countdown, which already says whether a time within a day is today or tomorrow.
@@ -152,14 +170,14 @@ export function formatResetClock(resetsAt: string, now: number, timeZone?: strin
   const at = Date.parse(resetsAt);
   if (Number.isNaN(at)) return undefined;
   const zone = timeZone ? { timeZone } : {};
-  const day = (value: number) => new Intl.DateTimeFormat("en-CA", { ...zone, dateStyle: "short" }).format(value);
+  const day = (value: number) => dateFormat("en-CA", { ...zone, dateStyle: "short" }, value).format(value);
   // Always with minutes, "9:00 AM" and never "9 AM", so every reset reads the same way.
-  const time = new Intl.DateTimeFormat(undefined, { ...zone, hour: "numeric", minute: "2-digit" }).format(at);
+  const time = dateFormat(undefined, { ...zone, hour: "numeric", minute: "2-digit" }, at).format(at);
   if (day(at) === day(now) || at - now < 86_400_000) return time;
   if (at - now < 6 * 86_400_000) {
-    return `${new Intl.DateTimeFormat(undefined, { ...zone, weekday: "short" }).format(at)} ${time}`;
+    return `${dateFormat(undefined, { ...zone, weekday: "short" }, at).format(at)} ${time}`;
   }
-  return new Intl.DateTimeFormat(undefined, { ...zone, month: "short", day: "numeric" }).format(at);
+  return dateFormat(undefined, { ...zone, month: "short", day: "numeric" }, at).format(at);
 }
 
 /**
