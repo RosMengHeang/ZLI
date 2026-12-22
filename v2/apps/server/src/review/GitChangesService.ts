@@ -14,6 +14,7 @@ import {
   type RuntimeProjection,
 } from "@zli-v2/contracts";
 
+import { folderInRepository } from "../git/folderInRepository.js";
 import { isConflict, parseStatusZ } from "./gitStatus.js";
 import { hunkPatch, partDiffArgs } from "./hunkPatch.js";
 import { type ProcessResult, type ProcessRunner, redactSecrets, runProcess } from "./PullRequestService.js";
@@ -54,7 +55,8 @@ export class GitChangesService {
   /** Stages files, deletions and new files included; without paths, every change in the worktree. */
   async stage(cwd: string, paths?: readonly string[]): Promise<GitChangeResult> {
     for (const path of paths ?? []) assertChangePath(path);
-    for (const batch of pathBatches(paths ?? ["."])) {
+    const own = paths ? await this.fromFolder(cwd, paths) : ["."];
+    for (const batch of pathBatches(own)) {
       await this.mustRun(["--literal-pathspecs", "add", "--all", "--", ...batch], cwd, "could not stage the changes");
     }
     return OK;
@@ -63,7 +65,8 @@ export class GitChangesService {
   /** `git reset` rather than `git restore --staged`, because it also works before the first commit. */
   async unstage(cwd: string, paths?: readonly string[]): Promise<GitChangeResult> {
     for (const path of paths ?? []) assertChangePath(path);
-    for (const batch of pathBatches(paths ?? ["."])) {
+    const own = paths ? await this.fromFolder(cwd, paths) : ["."];
+    for (const batch of pathBatches(own)) {
       await this.mustRun(
         ["--literal-pathspecs", "reset", "--quiet", "--", ...batch],
         cwd,
@@ -84,25 +87,17 @@ export class GitChangesService {
     if (isConflict(entry.xy)) {
       throw new GitChangesError(`${path} has a merge conflict. Resolve it, or abort the merge, instead of discarding.`);
     }
+    const own = await this.fromFolder(cwd, entry.oldPath ? [path, entry.oldPath] : [path]);
     if (entry.xy === "??") {
       await this.mustRun(
-        ["--literal-pathspecs", "clean", "--force", "-d", "--", path],
+        ["--literal-pathspecs", "clean", "--force", "-d", "--", ...own],
         cwd,
         `could not delete ${path}`,
       );
       return OK;
     }
     await this.mustRun(
-      [
-        "--literal-pathspecs",
-        "restore",
-        "--source=HEAD",
-        "--staged",
-        "--worktree",
-        "--",
-        path,
-        ...(entry.oldPath ? [entry.oldPath] : []),
-      ],
+      ["--literal-pathspecs", "restore", "--source=HEAD", "--staged", "--worktree", "--", ...own],
       cwd,
       `could not discard the changes to ${path}`,
     );
@@ -119,14 +114,10 @@ export class GitChangesService {
   ): Promise<GitChangeResult> {
     assertChangePath(request.path);
     const part = request.action === "unstage" ? "staged" : "unstaged";
-    const diff = await this.mustRun(
-      partDiffArgs(part, request.path),
-      cwd,
-      `could not read the diff of ${request.path}`,
-      {
-        maxOutputBytes: MAX_DIFF_BYTES,
-      },
-    );
+    const [own = request.path] = await this.fromFolder(cwd, [request.path]);
+    const diff = await this.mustRun(partDiffArgs(part, own), cwd, `could not read the diff of ${request.path}`, {
+      maxOutputBytes: MAX_DIFF_BYTES,
+    });
     const patch = hunkPatch(diff.stdout, request.index, request.hunk);
     if (!patch) {
       throw new GitChangesError(
@@ -184,6 +175,25 @@ export class GitChangesService {
     return GitStashResult.parse({ stashes: await this.stashes(cwd) });
   }
 
+  /**
+   * Git lists changes by their path from the top of the repository, and Changes shows and sends them so, while git
+   * and the file system take a path from the folder they work in. For a project below the top these differ, and the
+   * wrong one can name another file. Files outside the project's folder are refused.
+   */
+  private async fromFolder(cwd: string, paths: readonly string[]): Promise<string[]> {
+    const git = {
+      run: (args: readonly string[], options: { cwd: string }) =>
+        this.mustRun(args, options.cwd, "could not read the project's folder"),
+    };
+    const folder = await folderInRepository(git, cwd);
+    return paths.map((path) => {
+      if (!path.startsWith(folder) || path === folder) {
+        throw new GitChangesError(`${path} is outside this project's folder, so ZLI leaves it alone.`);
+      }
+      return path.slice(folder.length);
+    });
+  }
+
   private async stashes(cwd: string): Promise<GitStash[]> {
     const result = await this.mustRun(
       ["stash", "list", `--max-count=${MAX_STASHES}`, "--format=%gd%x1f%H%x1f%gs%x1f%cI"],
@@ -210,23 +220,27 @@ export class GitChangesService {
    */
   async copyFrom(fromCwd: string, cwd: string, paths: readonly string[]): Promise<GitCopyFromResult> {
     for (const path of paths) assertChangePath(path);
-    const plan: { path: string; copy: boolean }[] = [];
-    for (const path of new Set(paths)) {
-      const source = await entryKind(fromCwd, path);
-      const target = await entryKind(cwd, path);
+    const wanted = [...new Set(paths)];
+    const [sources, targets] = await Promise.all([this.fromFolder(fromCwd, wanted), this.fromFolder(cwd, wanted)]);
+    const plan: { from: string; to: string; copy: boolean }[] = [];
+    for (const [index, path] of wanted.entries()) {
+      const from = sources[index] ?? path;
+      const to = targets[index] ?? path;
+      const source = await entryKind(fromCwd, from);
+      const target = await entryKind(cwd, to);
       if (source === "other" || target === "other") {
         throw new GitChangesError(`${path} is a folder or a link, so ZLI cannot copy it. Copy it by hand.`);
       }
       if (source === "missing" && target === "missing") continue;
-      plan.push({ path, copy: source === "file" });
+      plan.push({ from, to, copy: source === "file" });
     }
     let copied = 0;
     let deleted = 0;
     for (const entry of plan) {
-      const target = join(cwd, entry.path);
+      const target = join(cwd, entry.to);
       if (entry.copy) {
         await mkdir(dirname(target), { recursive: true });
-        await copyFile(join(fromCwd, entry.path), target);
+        await copyFile(join(fromCwd, entry.from), target);
         copied += 1;
       } else {
         await rm(target, { force: true });

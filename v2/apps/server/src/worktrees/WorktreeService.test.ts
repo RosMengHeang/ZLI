@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -141,6 +141,46 @@ describe("worktree lifecycle", () => {
     }).promise;
     const { stdout } = await execFileAsync("git", ["status", "--porcelain"], { cwd: worktreePath });
     expect(stdout).toBe(" M in/a.txt\n");
+  }, 30_000);
+
+  it("copies a subfolder project's own files to the same folder, where its .gitignore covers them", async () => {
+    const { root, repoPath, worktreesPath } = await createRepository();
+    const run = async (cwd: string, ...args: string[]) => (await execFileAsync("git", args, { cwd })).stdout;
+    const project = join(repoPath, "p");
+    await mkdir(project);
+    await writeFile(join(project, ".gitignore"), ".env\nlinked\n");
+    await writeFile(join(project, ".worktreeinclude"), ".env\nlinked/.env\n");
+    await run(repoPath, "add", "--all");
+    await run(repoPath, "commit", "-m", "project");
+    await mkdir(join(project, "linked"));
+    for (const path of [".env", "linked/.env"]) await writeFile(join(project, path), "secret\n");
+    // On the new branch that folder is a link out of the worktree. Windows needs special rights to make one.
+    const links = process.platform !== "win32";
+    const outside = join(root, "outside");
+    await mkdir(outside);
+    await run(repoPath, "branch", "linked");
+    const other = join(root, "other");
+    await run(repoPath, "worktree", "add", other, "linked");
+    if (links) {
+      await symlink(outside, join(other, "p", "linked"));
+      await run(other, "add", "--force", "p/linked");
+      await run(other, "commit", "-m", "link");
+    }
+
+    const target = join(worktreesPath, "child");
+    const { includeReport } = await new WorktreeService(new GitProcess()).create({
+      jobId: "child",
+      repoPath: project,
+      workspaceRoot: worktreesPath,
+      worktreePath: target,
+      branch: "child",
+      baseRef: "linked",
+    }).promise;
+    expect(await readFile(join(target, "p", ".env"), "utf8")).toBe("secret\n");
+    await expect(readFile(join(target, ".env"))).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await run(target, "status", "--porcelain")).toBe("");
+    if (links) expect(includeReport?.skipped).toEqual([{ entry: "linked/.env", reason: "traversal" }]);
+    await expect(readFile(join(outside, ".env"))).rejects.toMatchObject({ code: "ENOENT" });
   }, 30_000);
 
   it("creates a worktree through argument-safe git and reports lifecycle states", async () => {

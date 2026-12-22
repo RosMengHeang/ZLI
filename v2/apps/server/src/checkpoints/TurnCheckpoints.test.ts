@@ -1,6 +1,6 @@
-import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { CommandId, EnvironmentId, ProjectId, ThreadId, WorktreeId } from "@zli-v2/contracts";
 import { afterEach, describe, expect, it } from "vitest";
@@ -293,6 +293,179 @@ describe("TurnCheckpoints", () => {
     await expect(
       forkInto("run3", "00000000-0000-4000-8000-000000000a0b", { kind: "checkpoint", checkpointId: unlisted }),
     ).rejects.toThrow("Too many files were marked");
+  }, 30_000);
+
+  it("restores and forks only the project's folder when it is below the top of its repository", async () => {
+    const { repo, git, engine, dispatch, checkpoints } = await setup({
+      limits: { maxFileBytes: 1024, maxFolderFiles: 3 },
+    });
+    const run = (cwd: string, ...args: string[]) => git.run(args, { cwd });
+    const project = join(repo, "p");
+    const write = async (path: string, text: string) => {
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, text);
+    };
+    for (const path of ["a", "p/a", "gone/b"]) await write(join(project, path), "base\n");
+    await run(repo, "add", "--all");
+    await run(repo, "commit", "-m", "project");
+    const add = async (id: string, path: string) => {
+      const created = WorktreeId.parse(id);
+      const projectId = ProjectId.parse((await engine.projection()).projects[0]?.projectId);
+      const workspaceRoot = join(repo, "..");
+      await dispatch({ type: "worktree.create", worktreeId: created, projectId, path, workspaceRoot, branch: "x" });
+      await dispatch({ type: "worktree.status", worktreeId: created, status: "ready" });
+      return created;
+    };
+    const projectId = await add("00000000-0000-4000-8000-000000000a10", project);
+    const chat = ThreadId.parse("00000000-0000-4000-8000-000000000a11");
+    await dispatch({ type: "thread.start", threadId: chat, worktreeId: projectId, provider: "codex", cwd: project });
+    // p/p/new would be the wrong file to delete for p/new, and p/p/a the wrong one to write for p/a.
+    await write(join(project, "p", "new"), "decoy\n");
+    await write(join(project, "p", "a"), "decoy\n");
+    await write(join(project, "huge.bin"), "x".repeat(2048));
+    await write(join(project, "draft"), "draft\n");
+
+    const start = await checkpoints.capture(chat);
+    if (!start) throw new Error("Expected a starting snapshot.");
+    await write(join(project, "a"), "agent\n");
+    await write(join(project, "only", "new"), "agent\n");
+    await write(join(project, "new"), "agent\n");
+    await rm(join(project, "gone"), { recursive: true });
+    await write(join(repo, "README.md"), "agent\n");
+    await run(repo, "add", "README.md");
+    await checkpoints.record(chat, "turn-1", start);
+    const [checkpoint] = (await engine.projection()).checkpoints ?? [];
+    if (!checkpoint) throw new Error("Expected a checkpoint.");
+    expect(checkpoint.folder).toBe("p/");
+    expect(checkpoint.files.map((file) => file.path)).toEqual(["README.md", "p/a", "p/gone/b", "p/new", "p/only/new"]);
+    expect((await checkpoints.diff(checkpoint.checkpointId, "p/a")).patch).toContain("+agent");
+
+    expect(await checkpoints.restore(checkpoint.checkpointId)).toEqual({ changedFiles: 4 });
+    const restored = async (root: string) => {
+      expect(await readFile(join(root, "a"), "utf8")).toBe("base\n");
+      expect(await readFile(join(root, "gone", "b"), "utf8")).toBe("base\n");
+      expect(await readFile(join(root, "p", "new"), "utf8")).toBe("decoy\n");
+      expect(await readFile(join(root, "p", "a"), "utf8")).toBe("decoy\n");
+      expect(await readFile(join(root, "draft"), "utf8")).toBe("draft\n");
+      for (const path of ["new", "only"]) await expect(stat(join(root, path))).rejects.toThrow();
+    };
+    await restored(project);
+    expect(await readFile(join(project, "huge.bin"), "utf8")).toHaveLength(2048);
+    expect(await readFile(join(repo, "README.md"), "utf8")).toBe("agent\n");
+    expect((await engine.projection()).messages?.at(-1)?.text).toBe(
+      "Restored 4 files to how they were before an earlier turn. 1 file outside the project folder also changed in that turn and was left alone. The agent was not told.",
+    );
+
+    // Into the whole repository, and into the same folder of another worktree.
+    const { checkpointId } = checkpoint;
+    for (const [index, folder] of ["", "p"].entries()) {
+      const top = join(repo, "..", `run${index}`);
+      await run(repo, "worktree", "add", "-b", `run${index}`, top);
+      await write(join(top, "p", "huge.bin"), "theirs");
+      const worktreeId = await add(`00000000-0000-4000-8000-000000000a2${index}`, join(top, folder));
+      for (const from of [
+        { kind: "worktree", worktreeId: projectId },
+        { kind: "checkpoint", checkpointId },
+      ] as const) {
+        await checkpoints.fork({ type: "checkpoint.fork", worktreeId, from });
+        await restored(join(top, "p"));
+        expect(await readFile(join(top, "p", "huge.bin"), "utf8")).toBe("theirs");
+        expect(await readFile(join(top, "README.md"), "utf8")).toBe("base\n");
+      }
+    }
+    // Nothing left in the project: its own folder stays.
+    await rm(project, { recursive: true });
+    await mkdir(project);
+    const empty = await checkpoints.capture(chat);
+    if (!empty) throw new Error("Expected a starting snapshot.");
+    await write(join(project, "deep", "new"), "agent\n");
+    await checkpoints.record(chat, "turn-2", empty);
+    const last = (await engine.projection()).checkpoints?.at(-1);
+    expect(await checkpoints.restore(last?.checkpointId ?? "")).toEqual({ changedFiles: 1 });
+    expect((await stat(project)).isDirectory()).toBe(true);
+    await expect(stat(join(project, "deep"))).rejects.toThrow();
+  }, 60_000);
+
+  it("refuses to restore a project whose repository became part of a larger one", async () => {
+    const { repo, git, engine, dispatch, checkpoints } = await setup();
+    const readme = join(repo, "README.md");
+    const start = await checkpoints.capture(threadId);
+    if (!start) throw new Error("Expected a starting snapshot.");
+    await writeFile(readme, "agent\n");
+    await checkpoints.record(threadId, "turn-1", start);
+    const [checkpoint] = (await engine.projection()).checkpoints ?? [];
+    if (!checkpoint) throw new Error("Expected a checkpoint.");
+    expect(checkpoint.folder).toBe("");
+
+    const top = join(repo, "..");
+    await rename(join(repo, ".git"), join(top, ".git"));
+    await git.run(["add", "--all"], { cwd: top });
+    await git.run(["commit", "-m", "one repository"], { cwd: top });
+
+    const { recordedAt: _at, ...rest } = checkpoint;
+    const { folder: _folder, ...older } = rest;
+    const variants = [
+      // An inner folder with the project's own name looks like the project's new place.
+      {
+        ...older,
+        checkpointId: "00000000-0000-4000-8000-000000000b11",
+        files: checkpoint.files.map((file) => ({ ...file, path: `repo/${file.path}` })),
+      },
+      // Claims to know the folder, but its trees do not hold it.
+      {
+        ...rest,
+        checkpointId: "00000000-0000-4000-8000-000000000b12",
+        folder: "repo/",
+        files: checkpoint.files.map((file) => ({ ...file, path: `repo/${file.path}` })),
+      },
+    ];
+    for (const variant of variants) await dispatch({ type: "thread.checkpoint", checkpoint: variant });
+    await expect(checkpoints.restore(checkpoint.checkpointId)).rejects.toThrow("has moved inside its repository");
+    await expect(checkpoints.restore(variants[0]?.checkpointId ?? "")).rejects.toThrow("inside a larger");
+    await expect(checkpoints.restore(variants[1]?.checkpointId ?? "")).rejects.toThrow("would delete them all");
+    expect(await readFile(readme, "utf8")).toBe("agent\n");
+    expect(await readFile(join(repo, "src", "old.txt"), "utf8")).toBe("old\n");
+
+    // Turns after the move are saved and restored as usual.
+    await checkpoints.capture(threadId);
+    const again = await checkpoints.capture(threadId);
+    if (!again) throw new Error("Expected a starting snapshot.");
+    await writeFile(readme, "later\n");
+    await checkpoints.record(threadId, "turn-2", again);
+    const last = (await engine.projection()).checkpoints?.at(-1);
+    expect(last?.folder).toBe("repo/");
+    expect(await checkpoints.restore(last?.checkpointId ?? "")).toEqual({ changedFiles: 1 });
+    expect(await readFile(readme, "utf8")).toBe("agent\n");
+  }, 30_000);
+
+  it("leaves a target alone that lies in a folder the source had too big to save", async () => {
+    const { repo, git, engine, dispatch, checkpoints } = await setup({
+      limits: { maxFileBytes: 1024, maxFolderFiles: 3 },
+    });
+    const top = join(repo, "..", "run");
+    await git.run(["worktree", "add", "-b", "run", top], { cwd: repo });
+    const target = join(top, "gen", "pkg");
+    await mkdir(target, { recursive: true });
+    await writeFile(join(target, "a.txt"), "theirs\n");
+    await git.run(["add", "--all"], { cwd: top });
+    await git.run(["commit", "-m", "gen"], { cwd: top });
+    await mkdir(join(repo, "gen"));
+    for (const name of ["a", "b", "c", "d"]) await writeFile(join(repo, "gen", name), name);
+    const targetId = WorktreeId.parse("00000000-0000-4000-8000-000000000a31");
+    await dispatch({
+      type: "worktree.create",
+      worktreeId: targetId,
+      projectId: ProjectId.parse((await engine.projection()).projects[0]?.projectId),
+      path: target,
+      workspaceRoot: top,
+      branch: "run",
+    });
+    await dispatch({ type: "worktree.status", worktreeId: targetId, status: "ready" });
+    const from = { kind: "worktree", worktreeId } as const;
+    expect(await checkpoints.fork({ type: "checkpoint.fork", worktreeId: targetId, from })).toEqual({
+      changedFiles: 0,
+    });
+    expect(await readFile(join(target, "a.txt"), "utf8")).toBe("theirs\n");
   }, 30_000);
 
   it("skips turns that changed nothing", async () => {

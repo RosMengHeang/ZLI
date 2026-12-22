@@ -24,6 +24,8 @@ const SHA = "a".repeat(40);
 function fakeRunner(handle: (args: string[]) => ProcessResult | undefined = () => undefined) {
   const calls: Call[] = [];
   const runner: ProcessRunner = async (_command, args, options) => {
+    // Asked before any change to files; these folders are the top of their repository.
+    if (args.includes("--show-prefix")) return ok("\n");
     calls.push({ args: [...args], input: options.input });
     return handle([...args]) ?? ok();
   };
@@ -464,4 +466,63 @@ describe("runProcess", () => {
       await rm(cwd, { recursive: true, force: true });
     }
   });
+});
+
+describe("a project below the top of its repository", () => {
+  it("changes the file Changes lists, never one of the same name further down, and none outside the project", async () => {
+    const top = await repository();
+    const other = await repository();
+    try {
+      const write = async (root: string, path: string, text: string) => {
+        await mkdir(join(root, path, ".."), { recursive: true });
+        await writeFile(join(root, path), text, "utf8");
+      };
+      const read = (root: string, path: string) => readFile(join(root, path), "utf8");
+      await write(top, "p/a", "base\n");
+      await write(top, "p/p/a", "base\n");
+      await git(top, "add", "--all");
+      await git(top, "commit", "--quiet", "-m", "project");
+      const reset = async () => {
+        for (const path of ["p/a", "p/p/a"]) await write(top, path, "edited\n");
+        for (const path of ["p/new", "p/p/new"]) await write(top, path, "new\n");
+      };
+      const cwd = join(top, "p");
+      await git(top, "config", "diff.relative", "true");
+      const service = new GitChangesService();
+      await reset();
+
+      await service.stage(cwd, ["p/a"]);
+      expect(await git(top, "diff", "--cached", "--name-only")).toBe("p/a\n");
+      await service.unstage(cwd, ["p/a"]);
+      expect(await git(top, "diff", "--cached", "--name-only")).toBe("");
+      const [hunk = ""] = splitPatch(await git(top, "diff", "--", "p/a"))?.hunks.map((lines) => lines.join("\n")) ?? [];
+      await service.hunk(cwd, { path: "p/a", action: "discard", index: 0, hunk });
+      expect([await read(top, "p/a"), await read(top, "p/p/a")]).toEqual(["base\n", "edited\n"]);
+
+      await reset();
+      await service.discard(cwd, "p/new");
+      await service.discard(cwd, "p/a");
+      await expect(read(top, "p/new")).rejects.toThrow();
+      expect(await read(top, "p/a")).toBe("base\n");
+      expect([await read(top, "p/p/new"), await read(top, "p/p/a")]).toEqual(["new\n", "edited\n"]);
+
+      await reset();
+      await write(other, "p/a", "copied\n");
+      expect(await service.copyFrom(other, cwd, ["p/a", "p/new"])).toEqual({ copied: 1, deleted: 1 });
+      expect(await read(top, "p/a")).toBe("copied\n");
+      expect([await read(top, "p/p/new"), await read(top, "p/p/a")]).toEqual(["new\n", "edited\n"]);
+
+      await write(top, "list.txt", "edited\n");
+      for (const act of [
+        () => service.stage(cwd, ["list.txt"]),
+        () => service.discard(cwd, "list.txt"),
+        () => service.copyFrom(other, cwd, ["list.txt"]),
+      ]) {
+        await expect(act()).rejects.toThrow("outside this project's folder");
+      }
+      expect(await read(top, "list.txt")).toBe("edited\n");
+    } finally {
+      for (const root of [top, other]) await rm(root, { recursive: true, force: true });
+    }
+  }, 60_000);
 });
