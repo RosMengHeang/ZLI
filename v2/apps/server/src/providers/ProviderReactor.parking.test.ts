@@ -91,13 +91,16 @@ afterEach(() => {
   for (const database of databases.splice(0)) database.close();
 });
 
-async function setup(idleStopMs = IDLE_STOP_MS) {
+async function setup(idleStopMs = IDLE_STOP_MS, failedStopMs?: number) {
   const database = new Database({ path: ":memory:" });
   databases.push(database);
   const engine = new Engine({ database, environment });
   const adapter = new ProcessAdapter();
   const service = new ProviderService(new ProviderRegistry([adapter]));
-  const reactor = new ProviderReactor(engine, service, undefined, { idleStopMs });
+  const reactor = new ProviderReactor(engine, service, undefined, {
+    idleStopMs,
+    ...(failedStopMs ? { failedStopMs } : {}),
+  });
   let sequence = 0;
   const dispatch = (command: Parameters<Engine["dispatchPromise"]>[0]["command"]) => {
     sequence += 1;
@@ -291,5 +294,104 @@ describe("ProviderReactor warm limit", () => {
     const options = { idleStopMs: 60_000, maxWarmAgents: 0, memoryLow: () => false, memorySweepMs: 5 };
     const { running } = await threeIdleAgents(options, 40);
     expect(running).toEqual([true, true, true]);
+  });
+});
+
+describe("ProviderReactor failed chats", () => {
+  const failTurn = async ({ adapter, dispatch, reactor }: Awaited<ReturnType<typeof setup>>) => {
+    await dispatch({ type: "thread.send", threadId, text: "hi" });
+    await reactor.waitForIdle();
+    adapter.emit({ type: "provider.error", threadId, message: "API error" });
+    await reactor.waitForIdle();
+  };
+
+  it("ends a failed agent's process and keeps its error on the chat", async () => {
+    const context = await setup();
+    await failTurn(context);
+    expect(context.adapter.running).toBe(true);
+
+    await context.idleLongEnough();
+    expect(context.adapter.running).toBe(false);
+    expect(context.adapter.stops).toBe(1);
+    expect(await context.thread()).toMatchObject({ status: "failed", providerSessionId: "conv-1" });
+    expect((await context.thread())?.errorMessage).toContain("API error");
+    await context.done();
+  });
+
+  it("resumes the same conversation when a message follows", async () => {
+    const context = await setup();
+    await failTurn(context);
+    await context.idleLongEnough();
+
+    await context.dispatch({ type: "thread.send", threadId, text: "again" });
+    await context.reactor.waitForIdle();
+    expect(context.adapter.running).toBe(true);
+    expect(context.adapter.startInputs.map((input) => input.resumeSessionId)).toEqual([undefined, "conv-1"]);
+    expect(context.adapter.turnInputs.map((input) => input.text)).toEqual(["hi", "again"]);
+    await context.done();
+  });
+
+  it("leaves the new process alone when a message arrives before the old one is ended", async () => {
+    const context = await setup();
+    await failTurn(context);
+    await context.dispatch({ type: "thread.send", threadId, text: "again" });
+    await context.reactor.waitForIdle();
+    await context.idleLongEnough();
+    expect(context.adapter.running).toBe(true);
+    expect((await context.thread())?.status).toBe("working");
+    await context.done();
+  });
+
+  it("ends a failed agent's process while messages wait in its queue", async () => {
+    const context = await setup();
+    await context.dispatch({ type: "thread.send", threadId, text: "hi" });
+    await context.reactor.waitForIdle();
+    await context.dispatch({ type: "thread.queue", threadId, queueId: "queued-1", text: "next" });
+    context.adapter.emit({ type: "provider.error", threadId, message: "API error" });
+    await context.reactor.waitForIdle();
+    await context.idleLongEnough();
+    expect(context.adapter.running).toBe(false);
+    expect((await context.engine.projection()).queuedMessages).toHaveLength(1);
+
+    await context.dispatch({ type: "thread.wake", threadId });
+    await context.reactor.waitForIdle();
+    expect(context.adapter.running).toBe(true);
+    expect(context.adapter.turnInputs.map((input) => input.text)).toEqual(["hi", "next"]);
+    await context.done();
+  });
+
+  it("keeps the process while the agent still reports work", async () => {
+    const context = await setup(200);
+    await failTurn(context);
+    for (let step = 0; step < 6; step += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      context.adapter.emit({ type: "assistant.delta", threadId, turnId: "turn-1", text: "still here" });
+    }
+    await context.reactor.waitForIdle();
+    expect(context.adapter.running).toBe(true);
+    await context.done();
+  });
+
+  it("gives a failed agent that left a command running the full idle time", async () => {
+    const context = await setup(600, IDLE_STOP_MS);
+    await context.dispatch({ type: "thread.send", threadId, text: "hi" });
+    await context.reactor.waitForIdle();
+    context.adapter.emit({
+      type: "activity",
+      threadId,
+      turnId: "turn-1",
+      activity: { activityId: "step-1", kind: "command", title: "npm run dev", status: "completed", background: true },
+    });
+    await context.reactor.waitForIdle();
+    expect((await context.engine.projection()).activities?.[0]?.background).toBe(true);
+    context.adapter.emit({ type: "provider.error", threadId, message: "API error" });
+    await context.reactor.waitForIdle();
+
+    await context.idleLongEnough();
+    expect(context.adapter.running).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    await context.reactor.waitForIdle();
+    expect(context.adapter.running).toBe(false);
+    await context.done();
   });
 });
