@@ -160,6 +160,7 @@ import { ScratchPlaceContext } from "./scratchPlace.js";
 import { flushScroll, readScroll, rememberScroll } from "./scrollMemory.js";
 import { isSideChat } from "./sideChats.js";
 import { groupSubAgents } from "./subAgentGroups.js";
+import { chipModel, servedModelNote } from "./servedModel.js";
 import { isSwitchNotice, modelName, switchNotice, switchSides } from "./switchNotice.js";
 import { TurnChanges } from "./TurnChanges.js";
 import { scrollToTurn, TurnRail } from "./TurnRail.js";
@@ -252,6 +253,22 @@ export function ChatView({
   const [teamPage, setTeamPage] = useState<string>();
   const [teamNext, setTeamNext] = useState<boolean>();
   const [model, setModel] = useState<string | undefined>(thread.model);
+  // The model picked when the agent switched on its own. Turns still ask for the pick, so the agent's own
+  // switch back after a reset is never undone; the chip shows the model that runs until the person picks again.
+  const [modelBeforeSwitch, setModelBeforeSwitch] = useState<string | undefined>(() =>
+    thread.servedModel ? thread.model : undefined,
+  );
+  const modelRef = useRef(model);
+  modelRef.current = model;
+  const servedRef = useRef(thread.servedModel);
+  useEffect(() => {
+    if (servedRef.current === thread.servedModel) return;
+    const switching = !servedRef.current;
+    servedRef.current = thread.servedModel;
+    if (!thread.servedModel) setModelBeforeSwitch(undefined);
+    else if (switching) setModelBeforeSwitch(modelRef.current);
+  }, [thread.servedModel]);
+  const shownModel = chipModel(model, modelBeforeSwitch, thread.servedModel);
   const threadMode = thread.permissionMode ?? "full-access";
   const [permissionMode, setPermissionMode] = useState<PermissionMode>(threadMode);
   const permissionSwitch = thread.capabilities.permissionSwitch === "in-session";
@@ -270,7 +287,7 @@ export function ChatView({
   const discovery = projection.providers?.find((entry) => entry.provider === thread.provider);
   const models = discovery?.status === "found" ? discovery.models : undefined;
   const [chosenReasoning, setChosenReasoning] = useState<string>();
-  const reasoning = reasoningLevels(models, model, thread.capabilities, discovery);
+  const reasoning = reasoningLevels(models, shownModel, thread.capabilities, discovery);
   // A level the new model does not take falls back to the default instead of failing the turn.
   // A new chat starts on Medium when the model offers it; picking another level holds for the chat.
   const startingReasoning = startingReasoningLevel(reasoning.levels);
@@ -327,8 +344,8 @@ export function ChatView({
   );
   // An agent that leaves its window out of its report gets the model's known window, so the ring can fill.
   const context = useMemo(
-    () => withKnownWindow(latestContext(usage), model ?? thread.model),
-    [usage, model, thread.model],
+    () => withKnownWindow(latestContext(usage), shownModel ?? thread.model),
+    [usage, shownModel, thread.model],
   );
   // A chat that moved to another agent or model is one conversation across the threads it went through.
   const chain = useMemo(() => conversationThreads(thread, projection.threads), [thread, projection.threads]);
@@ -1062,6 +1079,7 @@ export function ChatView({
     [canSwitchAgent, pickable, projection.providers, thread.provider, thread.accountId, accounts, readings, off],
   );
   const agentName = providerDisplayName(thread.provider, projection.providers);
+  const servedNote = servedModelNote(thread, projection.providers, modelBeforeSwitch, model);
   const login = ownLogin(
     accounts,
     readings,
@@ -2609,6 +2627,17 @@ export function ChatView({
                     />
                   ),
                 },
+              // The agent left the chat's model on its own: say why the chip names another model.
+              !(planToApprove && !request) &&
+                servedNote && {
+                  key: "served-model",
+                  node: (
+                    <div className="chat-note is-limit" role="status">
+                      <Icon name="alert" size={12} />
+                      <span className="chat-note-text">{servedNote}</span>
+                    </div>
+                  ),
+                },
               // A stopped chat needs no note: the next message picks up where it left off. A failure says why.
               !(planToApprove && !request) &&
                 resumable &&
@@ -2764,7 +2793,7 @@ export function ChatView({
                 queues={busy}
                 steering={steering}
                 models={models}
-                model={model}
+                model={shownModel}
                 modelLocked={modelLocked && !switchable}
                 onModelChange={modelLocked && switchable ? (next) => switchAgent(thread.provider, next) : setModel}
                 carriesOver={switchable && !fresh}

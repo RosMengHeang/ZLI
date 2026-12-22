@@ -106,6 +106,9 @@
   display: grid; grid-template-columns: 44px minmax(48px, 1fr) 36px minmax(0, max-content); align-items: center;
   gap: var(--zli-space-2-5); color: var(--zli-muted); font-family: var(--zli-mono); font-size: 11px; font-variant-numeric: tabular-nums;
 }
+/* A fallback pool, such as Droid Core: its name over its own 5h, Week, and Month lines. */
+.account-limit-pool { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
+.account-limit-pool-name { color: var(--zli-muted); font-size: var(--zli-text-xs); }
 .account-limit-label { overflow: hidden; color: var(--zli-text); text-overflow: ellipsis; white-space: nowrap; }
 .account-limit-percent { color: var(--zli-text); text-align: right; }
 .account-limit-reset { overflow: hidden; color: var(--zli-dim); text-overflow: ellipsis; white-space: nowrap; }
