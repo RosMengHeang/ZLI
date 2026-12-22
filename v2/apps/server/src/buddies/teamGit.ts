@@ -1,6 +1,7 @@
 import type { TeamDiff } from "@zli-v2/contracts";
 
 import { type GitProcess, GitProcessError } from "../git/GitProcess.js";
+import { mergeBlocker } from "../git/markedFiles.js";
 
 /** Used for a commit only when the repository has no name or email set, so the merge can still go through. */
 const FALLBACK_IDENTITY = ["-c", "user.name=ZLI", "-c", "user.email=zli@localhost"] as const;
@@ -44,6 +45,8 @@ export class TeamGit {
    */
   async merge(cwd: string, branch: string, message: string): Promise<MergeOutcome> {
     try {
+      const blocker = await mergeBlocker(this.git, cwd, branch);
+      if (blocker) return { kind: "failed", message: blocker };
       await this.withIdentity(["merge", "--no-ff", "--no-edit", "-m", message, branch], cwd);
       return { kind: "merged" };
     } catch (error) {

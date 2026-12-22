@@ -1,8 +1,9 @@
-import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WorktreeId } from "@zli-v2/contracts";
 import { describe, expect, it } from "vitest";
+import { TeamGit } from "../buddies/teamGit.js";
 import { GitProcess, GitProcessError } from "../git/GitProcess.js";
 import { parseNumstat, ReviewService } from "./ReviewService.js";
 
@@ -318,7 +319,7 @@ describe("ReviewService", () => {
       baseRef: "main",
       targetRef: "main",
     });
-    expect(calls.slice(0, 3)).toEqual([
+    expect(calls.filter((call) => call.args[0] !== "ls-files").slice(0, 3)).toEqual([
       { args: ["status", "--porcelain=v1"], cwd: "C:/repo" },
       { args: ["rev-parse", "--abbrev-ref", "HEAD"], cwd: "C:/repo" },
       { args: ["merge", "--no-edit", "--no-ff", "--", "feature/ui"], cwd: "C:/repo" },
@@ -394,6 +395,46 @@ describe("ReviewService", () => {
       await rm(fixture.directory, { recursive: true, force: true });
     }
   });
+
+  it("refuses a branch that changes a file marked assume-unchanged, and keeps the person's version of it", async () => {
+    const fixture = await createRepository();
+    try {
+      const run = (cwd: string, ...args: string[]) => fixture.git.run(args, { cwd });
+      const readme = join(fixture.repositoryPath, "README.md");
+      await run(fixture.repositoryPath, "update-index", "--assume-unchanged", "README.md");
+      await writeFile(readme, "local settings\n", "utf8");
+      await writeFile(join(fixture.worktreePath, "README.md"), "from the branch\n", "utf8");
+      await run(fixture.worktreePath, "commit", "-am", "change");
+      const merge = () =>
+        new ReviewService(fixture.git).merge({
+          worktreeId: WORKTREE_ID,
+          worktreePath: fixture.worktreePath,
+          repositoryPath: fixture.repositoryPath,
+          branch: "feature/ui",
+          baseRef: "main",
+          targetRef: "main",
+        });
+      await expect(merge()).rejects.toThrow("your local version of README.md");
+      const team = new TeamGit(fixture.git);
+      expect(await team.merge(fixture.repositoryPath, "feature/ui", "m")).toMatchObject({ kind: "failed" });
+      expect(await readFile(readme, "utf8")).toBe("local settings\n");
+
+      // Git refuses for another file here, and would take the marked one down with it.
+      await run(fixture.worktreePath, "checkout", "main", "--", "README.md");
+      await writeFile(join(fixture.worktreePath, "notes"), "from the branch\n", "utf8");
+      await run(fixture.worktreePath, "add", "--all");
+      await run(fixture.worktreePath, "commit", "-m", "notes");
+      await mkdir(join(fixture.repositoryPath, "notes"));
+      await writeFile(join(fixture.repositoryPath, "notes", "mine.txt"), "mine\n", "utf8");
+      expect(await team.merge(fixture.repositoryPath, "feature/ui", "m")).toMatchObject({
+        kind: "failed",
+        message: expect.stringContaining("Local changes to notes"),
+      });
+      expect(await readFile(readme, "utf8")).toBe("local settings\n");
+    } finally {
+      await rm(fixture.directory, { recursive: true, force: true });
+    }
+  }, 30_000);
 
   it("refuses a dirty target without changing the feature worktree", async () => {
     const fixture = await createRepository();

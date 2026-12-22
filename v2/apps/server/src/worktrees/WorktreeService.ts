@@ -3,6 +3,8 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { type GitProcess, GitProcessError } from "../git/GitProcess.js";
+import { indexTags, isMarked } from "../git/markedFiles.js";
+import { pathBatches } from "../review/GitChangesService.js";
 import { applyWorktreeInclude, type WorktreeIncludeReport } from "./WorktreeInclude.js";
 
 export const NOT_GIT_WORKTREE_MESSAGE =
@@ -57,6 +59,9 @@ export type WorktreeRemoveRequest = {
   /** Deletes the branch only when it is merged, unless `force` is set. */
   deleteBranch?: boolean;
 };
+
+/** A file the person marked for git to leave alone. `onDisk` is false for one deleted, or left out by a sparse checkout. */
+type MarkedFile = { path: string; tag: string; onDisk: boolean };
 
 export class WorktreeError extends Error {
   constructor(
@@ -297,11 +302,57 @@ export class WorktreeService {
       await this.git.run(["read-tree", base], { cwd, signal, env });
       await this.git.run(["add", "-A", "--", "."], { cwd, signal, env });
       const tree = (await this.git.run(["write-tree"], { cwd, signal, env })).stdout.trim();
+      const marked = await this.markedFiles(cwd, signal);
       if (base !== (await head())) throw new Error("The parent changed branches. Start the task again.");
-      return { base, tree };
+      return { base, tree, marked };
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  }
+
+  private async markedFiles(cwd: string, signal: AbortSignal): Promise<MarkedFile[]> {
+    const marked = [...(await indexTags(this.git, cwd, signal))].filter(([, tag]) => isMarked(tag));
+    if (marked.length === 0) return [];
+    const top = (await this.git.run(["rev-parse", "--show-toplevel"], { cwd, signal })).stdout.replace(/\r?\n$/u, "");
+    const files: MarkedFile[] = [];
+    for (const [path, tag] of marked) files.push({ path, tag, onDisk: await pathExists(join(top, path)) });
+    return files;
+  }
+
+  /**
+   * Gives the parent's marked files, which the snapshot copied with the person's edits, the same marks in the child.
+   * Without them the child's next commit would take in what they hide, such as a password. A file that cannot be
+   * marked goes back to its committed text, or away when it has none. Returns those.
+   */
+  private async carryMarks(cwd: string, marked: readonly MarkedFile[], signal: AbortSignal): Promise<string[]> {
+    if (marked.length === 0) return [];
+    const tags = await indexTags(this.git, cwd, signal);
+    const wanted: MarkedFile[] = [];
+    for (const file of marked) {
+      if (tags.get(file.path) === file.tag) continue;
+      // A sparse checkout left the file out of the parent only, so the child has the committed one.
+      if (!file.onDisk && (await pathExists(join(cwd, file.path)))) continue;
+      wanted.push(file);
+    }
+    const tracked = wanted.filter((file) => tags.has(file.path));
+    for (const [flag, mark] of [
+      ["--assume-unchanged", /[a-z]/u],
+      ["--skip-worktree", /s/iu],
+    ] as const) {
+      const paths = tracked.filter((file) => mark.test(file.tag)).map((file) => file.path);
+      for (const batch of pathBatches(paths)) {
+        // Whether it worked is read back below.
+        await this.git.run(["update-index", flag, "--", ...batch], { cwd, signal }).catch(() => undefined);
+      }
+    }
+    if (wanted.length === 0) return [];
+    const now = await indexTags(this.git, cwd, signal);
+    const left = wanted.filter((file) => now.get(file.path) !== file.tag).map((file) => file.path);
+    for (const path of left) if (!now.has(path)) await rm(join(cwd, path), { force: true });
+    for (const batch of pathBatches(left.filter((path) => now.has(path)))) {
+      await this.git.run(["checkout-index", "--force", "--", ...batch], { cwd, signal });
+    }
+    return left;
   }
 
   private async runCreate(
@@ -336,10 +387,12 @@ export class WorktreeService {
       }
       await this.git.run(args, { cwd: repoPath, signal: controller.signal });
       created = true;
+      let unmarked: string[] = [];
       if (snapshot) {
         const options = { cwd: worktreePath, signal: controller.signal };
         await this.git.run(["read-tree", "-m", "-u", snapshot.base, snapshot.tree], options);
         await this.git.run(["restore", "--staged", "--", "."], options);
+        unmarked = await this.carryMarks(worktreePath, snapshot.marked, controller.signal);
       }
       const includeReport = await applyWorktreeInclude({
         repoPath,
@@ -347,6 +400,7 @@ export class WorktreeService {
         git: this.git,
         ...(request.includeFile ? { configPath: request.includeFile } : {}),
       });
+      for (const entry of unmarked) includeReport.skipped.push({ entry, reason: "mark_not_set" });
       if (request.bootstrap) {
         notify("bootstrapping");
         await request.bootstrap({ worktreePath, signal: controller.signal });

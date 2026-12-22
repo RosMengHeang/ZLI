@@ -10,6 +10,7 @@ import {
 } from "@zli-v2/contracts";
 
 import { type GitProcess, GitProcessError, type GitResult, QUIET_DIFF } from "../git/GitProcess.js";
+import { mergeBlocker } from "../git/markedFiles.js";
 import { isConflict, parseStatusZ, type StatusEntry } from "./gitStatus.js";
 import { type DiffPart, partDiffArgs, splitPatch } from "./hunkPatch.js";
 
@@ -127,6 +128,8 @@ export class ReviewService {
     if (targetBranch.stdout.trim() !== input.targetRef) {
       throw new Error(`Target repository must be checked out at ${input.targetRef}.`);
     }
+    const blocker = await mergeBlocker(this.git, input.repositoryPath, input.branch);
+    if (blocker) throw new Error(blocker);
     try {
       await this.git.run(["merge", "--no-edit", "--no-ff", "--", input.branch], { cwd: input.repositoryPath });
     } catch (error) {
