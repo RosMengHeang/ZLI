@@ -1601,7 +1601,7 @@ export class RpcServer {
           void send(client, { type: "terminal.snapshot", snapshot: attachment.snapshot }).then(() =>
             unsent.delete(key),
           );
-          void pumpTerminal(client, key, attachment.subscription, terminalSubscriptions);
+          void pumpTerminal(client, key, attachment.subscription, terminalSubscriptions, unsent);
         } catch (error) {
           sendError(client, {
             code: "unavailable",
@@ -1843,6 +1843,7 @@ async function pumpTerminal(
   terminalId: string,
   subscription: TerminalSubscription,
   subscriptions: Map<string, TerminalSubscription>,
+  unsentSnapshots: Set<string>,
 ): Promise<void> {
   try {
     while (subscriptions.get(terminalId) === subscription) {
@@ -1851,6 +1852,8 @@ async function pumpTerminal(
       // A client that reads slower than the terminal prints: the rest waits in the subscription, which is bounded
       // and has the client read the scrollback again when it overflows, instead of piling up in the socket.
       const behind = client.bufferedAmount > MAX_TERMINAL_BUFFERED_BYTES;
+      // The client attaches once more when it reads this, and that attach must be answered.
+      if (message.kind === "snapshot_required") unsentSnapshots.delete(terminalId);
       const written = send(client, { type: "terminal.stream", message });
       // After snapshot_required output is missing here, so nothing may follow it: the client attaches again and gets
       // the rest from there, the exit last.
