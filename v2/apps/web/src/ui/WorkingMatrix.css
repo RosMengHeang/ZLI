@@ -1,0 +1,44 @@
+/*
+ * An agent's state as eight dots on a 4 by 4 grid (see WorkingMatrix.tsx). Dots are whole pixels, so they stay
+ * sharp on a 1x screen. Only opacity and transform ever move.
+ */
+.working-matrix {
+  /* The 11px mark sits in a 12px box: every row here has an even height, so centering it lands on whole pixels. */
+  --dot: 2px; --pitch: 3px; --box: 12px; --top: 1px;
+  position: relative; display: inline-block; flex: 0 0 auto; contain: strict;
+  width: var(--box); height: var(--box); color: var(--zli-working); vertical-align: -1px;
+}
+.working-matrix.is-md { --dot: 3px; --pitch: 5px; --box: 18px; --top: 0px; vertical-align: -4px; }
+.working-matrix.is-idle { color: var(--zli-border-hover); }
+.working-matrix.is-waiting { color: var(--zli-amber); }
+.working-matrix.is-done { color: var(--zli-green); }
+.working-matrix.is-failed { color: var(--zli-red); }
+.working-matrix.is-stopped { color: var(--zli-dim); }
+.working-matrix > i { position: absolute; top: var(--top); left: 0; width: var(--dot); height: var(--dot); background: currentColor; opacity: 0; }
+/* A loop's frames in one strip. It has a layer of its own, so sliding it repaints nothing. */
+.working-matrix > b { position: absolute; top: 0; left: 0; display: none; height: 100%; will-change: transform; }
+.working-matrix > b::before { position: absolute; inset: 0; background: currentColor; content: ""; -webkit-mask: var(--strip) 0 0 / 100% 100%; mask: var(--strip) 0 0 / 100% 100%; }
+.working-matrix[data-looping] > b { display: block; }
+.working-matrix[data-looping] > i { visibility: hidden; }
+/* The unlit cells, faint, only while it works. A settled mark is just its shape. */
+.working-matrix::before {
+  position: absolute; top: var(--top); left: 0; content: ""; opacity: 0;
+  width: calc(var(--pitch) * 3 + var(--dot)); height: calc(var(--pitch) * 3 + var(--dot)); transition: opacity 220ms var(--zli-ease);
+  background: linear-gradient(90deg, currentColor var(--dot), transparent 0) 0 0 / var(--pitch) 100%;
+  -webkit-mask: linear-gradient(#000 var(--dot), transparent 0) 0 0 / 100% var(--pitch);
+  mask: linear-gradient(#000 var(--dot), transparent 0) 0 0 / 100% var(--pitch);
+}
+.working-matrix.is-busy::before { opacity: .16; }
+/* Set only while the dots travel to a new state. The dots leave one after another, so it reads as movement. */
+.working-matrix[data-moving] > i { transition: transform 220ms cubic-bezier(.77, 0, .175, 1), opacity 220ms ease; }
+.working-matrix[data-moving] > i:nth-child(4n + 2) { transition-delay: 14ms; }
+.working-matrix[data-moving] > i:nth-child(4n + 3) { transition-delay: 28ms; }
+.working-matrix[data-moving] > i:nth-child(4n) { transition-delay: 42ms; }
+
+/* The line under a chat: the mark, then the time in a fixed place, then the words, which can change freely after it. */
+.chat-working.has-matrix::before { display: none; }
+.chat-working.has-matrix .chat-working-time { min-width: 3ch; }
+.chat-working.has-matrix .chat-working-time::before { content: none; }
+.chat-working-words { display: block; overflow: hidden; text-overflow: ellipsis; animation: chat-working-words 180ms var(--zli-ease) both; }
+@keyframes chat-working-words { from { opacity: .35; transform: translateY(3px); } }
+@media (prefers-reduced-motion: reduce) { .chat-working-words { animation: none; } }

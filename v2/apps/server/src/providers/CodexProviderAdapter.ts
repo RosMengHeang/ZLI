@@ -1,5 +1,6 @@
 import { isImageMimeType, type PermissionMode, type ProviderCapabilities, type ThreadId } from "@zli-v2/contracts";
 import type { CodexAppServerClient, CodexProviderEvent } from "@zli-v2/provider-codex";
+import { processTreesStopped, windowsTreesStopped } from "@zli-v2/shared";
 
 import type {
   ProviderAccount,
@@ -26,7 +27,7 @@ type CodexClient = Pick<
   | "subscribe"
   | "close"
 > &
-  Partial<Pick<CodexAppServerClient, "forkSession">>;
+  Partial<Pick<CodexAppServerClient, "forkSession" | "processId">>;
 
 type Connection = { client: CodexClient; unsubscribe: () => void };
 type Policy = { approvalPolicy: unknown; sandboxPolicy: unknown };
@@ -209,9 +210,15 @@ export class CodexProviderAdapter implements ProviderAdapter {
   async stopSession(input: { threadId: ThreadId }): Promise<void> {
     const context = this.context(input.threadId);
     this.sessions.delete(input.threadId);
-    const inUse = [...this.sessions.values()].some((candidate) => candidate.clientKey === context.clientKey);
-    // An account's app server only exists for its threads; the shared one stays up as before.
-    if (!inUse && context.clientKey !== USUAL_CLIENT) await this.closeClient(context.clientKey);
+    if (!this.keepsClient(context.clientKey)) await this.closeClient(context.clientKey);
+  }
+
+  /** An account's app server only exists for its threads; the shared one stays up as before. */
+  private keepsClient(clientKey: string, without?: Context): boolean {
+    return (
+      clientKey === USUAL_CLIENT ||
+      [...this.sessions.values()].some((candidate) => candidate !== without && candidate.clientKey === clientKey)
+    );
   }
 
   listSessions(): ReadonlyArray<ProviderSession> {
@@ -220,6 +227,12 @@ export class CodexProviderAdapter implements ProviderAdapter {
 
   hasSession(input: { threadId: ThreadId }): boolean {
     return this.sessions.has(input.threadId);
+  }
+
+  async processId(input: { threadId: ThreadId }): Promise<number | undefined> {
+    const context = this.sessions.get(input.threadId);
+    if (!context || this.keepsClient(context.clientKey, context)) return undefined;
+    return (await this.connections.get(context.clientKey)?.catch(() => undefined))?.client.processId;
   }
 
   async readThread(input: { threadId: ThreadId }): Promise<{ threadId: ThreadId; turns: ReadonlyArray<unknown> }> {
@@ -240,6 +253,8 @@ export class CodexProviderAdapter implements ProviderAdapter {
   async stopAll(): Promise<void> {
     this.sessions.clear();
     await Promise.all([...this.connections.keys()].map((key) => this.closeClient(key)));
+    // ZLI may exit next, so the CLIs get their time to end here.
+    await processTreesStopped();
   }
 
   subscribe(listener: (event: ProviderEvent) => void): () => void {
@@ -275,6 +290,7 @@ export class CodexProviderAdapter implements ProviderAdapter {
     if (!opened) return;
     opened.unsubscribe();
     await opened.client.close();
+    await windowsTreesStopped();
   }
 
   private context(threadId: ThreadId): Context {

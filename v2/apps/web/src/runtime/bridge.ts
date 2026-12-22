@@ -145,7 +145,8 @@ export type ZliBridge = {
     quit(): Promise<void>;
     openExternal?(url: string): Promise<unknown>;
     /** Present in the desktop app: recolors the window background and its native title bar controls. */
-    setChrome?(colors: { background: string; symbols: string; controls?: string }): Promise<unknown>;
+    /** `draft`: a theme still open in the editor, shown on the window but not remembered for the next launch. */
+    setChrome?(colors: { background: string; symbols: string; controls?: string; draft?: boolean }): Promise<unknown>;
     zoom?(zoom: "in" | "out" | "reset"): Promise<unknown>;
   };
   test?: {

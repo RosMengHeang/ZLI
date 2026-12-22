@@ -4,6 +4,8 @@ import {
   type CaptureDependencies,
   captureSize,
   captureSource,
+  createWindowCapture,
+  hasSystemPicker,
   listCaptureSources,
   parseSourceId,
 } from "./WindowCapture.js";
@@ -12,6 +14,7 @@ const image = (data: string) => ({
   isEmpty: () => data === "",
   toDataURL: () => `data:image/png;base64,${data}`,
   toPNG: () => new TextEncoder().encode(data),
+  resize: () => ({ toDataURL: () => `data:image/png;base64,${data}-small` }),
 });
 
 function deps(sources: { id: string; name: string; data: string }[]): CaptureDependencies & { sizes: unknown[] } {
@@ -53,6 +56,21 @@ describe("window capture", () => {
     });
     expect(capture.sizes).toEqual([{ width: 3_840, height: 2_160 }]);
     expect(captureSize({ width: 1_920, height: 1_080 })).toEqual({ width: 1_920, height: 1_080 });
+  });
+
+  it("asks the Wayland picker once and keeps the picture it gave", async () => {
+    const wayland = deps([{ id: "window:7:0", name: "Editor", data: "png" }]);
+    const capture = createWindowCapture(wayland, true);
+    expect(await capture.list()).toEqual([
+      { id: "window:7:0", name: "Editor", kind: "window", thumbnail: "data:image/png;base64,png-small" },
+    ]);
+    expect(await capture.take("window:7:0")).toEqual({
+      name: "Editor",
+      dataBase64: Buffer.from("png").toString("base64"),
+    });
+    expect(wayland.sizes).toEqual([{ width: 3_840, height: 2_160 }]);
+    expect(hasSystemPicker("linux", { XDG_SESSION_TYPE: "wayland", WAYLAND_DISPLAY: "wayland-0" })).toBe(true);
+    expect(hasSystemPicker("linux", { XDG_SESSION_TYPE: "x11", DISPLAY: ":0" })).toBe(false);
   });
 
   it("explains when the window is gone", async () => {

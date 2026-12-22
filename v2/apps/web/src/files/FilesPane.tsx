@@ -123,6 +123,7 @@ export function FilesPane({
   onQuickOpen,
   tabsHost,
   onLastClosed,
+  shown = true,
 }: {
   worktree: WorktreeProjection | undefined;
   focus?: FilesFocus | undefined;
@@ -138,6 +139,8 @@ export function FilesPane({
   tabsHost?: HTMLElement | null | undefined;
   /** The person closed the last open file. In the right panel, Files closes with it. */
   onLastClosed?: (() => void) | undefined;
+  /** False while another panel covers this one, so it stops checking the disk until it is back. */
+  shown?: boolean | undefined;
 }) {
   if (worktree?.status !== "ready") {
     const project = worktree ? projects.find((entry) => entry.projectId === worktree.projectId) : undefined;
@@ -183,6 +186,7 @@ export function FilesPane({
       onQuickOpen={onQuickOpen}
       tabsHost={tabsHost}
       onLastClosed={onLastClosed}
+      shown={shown}
     />
   );
 }
@@ -227,6 +231,7 @@ function FilesWorkspace({
   onQuickOpen,
   tabsHost,
   onLastClosed,
+  shown = true,
 }: {
   worktree: WorktreeProjection;
   focus: FilesFocus | undefined;
@@ -235,6 +240,7 @@ function FilesWorkspace({
   onQuickOpen(): void;
   tabsHost?: HTMLElement | null | undefined;
   onLastClosed?: (() => void) | undefined;
+  shown?: boolean | undefined;
 }) {
   const { dispatch } = useRuntime();
   const quickOpenShortcut = useShortcut("quickOpen");
@@ -478,14 +484,23 @@ function FilesWorkspace({
     }
   }, [captureDraft, dispatch, session, updateTab, worktreeId]);
 
+  const wasCovered = useRef(false);
   useEffect(() => {
-    const timer = setInterval(() => {
+    if (!shown) {
+      wasCovered.current = true;
+      return;
+    }
+    const check = () => {
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       void context.refresh(worktreeId, 0).catch(() => undefined);
       void checkActiveFile();
-    }, POLL_MS);
+    };
+    // Back in view: catch up now with whatever changed on disk meanwhile.
+    if (wasCovered.current) check();
+    wasCovered.current = false;
+    const timer = setInterval(check, POLL_MS);
     return () => clearInterval(timer);
-  }, [checkActiveFile, context, worktreeId]);
+  }, [checkActiveFile, context, shown, worktreeId]);
 
   const save = useCallback(
     async (path: string, options: { overwrite?: boolean } = {}) => {

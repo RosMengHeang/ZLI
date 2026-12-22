@@ -2,9 +2,12 @@ import { describeApproval, describeQuestions } from "@zli-v2/client-runtime";
 import type { RuntimeProjection } from "@zli-v2/contracts";
 import { useCallback } from "react";
 
-import { liveStatus } from "../chat/liveStatus.js";
+import { liveStatus, runningStep } from "../chat/liveStatus.js";
 import { useRuntimeSelector } from "../runtime/RuntimeProvider.js";
 import { entriesForThread } from "../runtime/runtimeStore.js";
+import type { AgentSession } from "../sessions/sessions.js";
+import { type MatrixState, stepState, WorkingMatrix } from "../ui/WorkingMatrix.js";
+import { type DotTone, sessionTone } from "./sessionTone.js";
 
 /** The first line of a reply that says something, without the Markdown marks around it. */
 export function previewLine(text: string): string {
@@ -38,6 +41,46 @@ export function LiveStep({ threadId, turnId }: { threadId: string; turnId: strin
     ),
   );
   return <>{step}</>;
+}
+
+const toneStates: Record<DotTone, MatrixState> = {
+  working: "working",
+  waiting: "waiting",
+  failed: "failed",
+  unread: "done",
+  idle: "idle",
+};
+
+/** The part of a chat its mark reads. The status can come from a sub-agent, so it is passed apart from the thread. */
+export type MarkedChat = { status: AgentSession["status"]; thread?: AgentSession["thread"] | undefined };
+
+/**
+ * A chat's state as its mark. A working chat shows the kind of step it is on, read from the store like LiveStep;
+ * an agent in a terminal reports no steps, so it shows only that it works.
+ */
+export function LiveMark({
+  session,
+  unread = false,
+  quietStart = false,
+}: {
+  session: MarkedChat;
+  unread?: boolean;
+  quietStart?: boolean;
+}) {
+  const tone = sessionTone(session.status, unread, quietStart);
+  const threadId = session.status === "working" ? session.thread?.threadId : undefined;
+  const turnId = session.thread?.activeTurnId;
+  const kind = useRuntimeSelector(
+    useCallback(
+      (value: RuntimeProjection | undefined) => {
+        const step = threadId && turnId ? runningStep(entriesForThread(value?.activities, threadId)) : undefined;
+        return step?.turnId === turnId ? step?.kind : undefined;
+      },
+      [threadId, turnId],
+    ),
+  );
+  const state = tone !== "working" ? toneStates[tone] : session.status === "working" ? stepState(kind) : "starting";
+  return <WorkingMatrix state={state} />;
 }
 
 /** What a waiting agent asked for: the action it wants approved, or its question. */

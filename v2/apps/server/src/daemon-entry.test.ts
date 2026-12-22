@@ -3,6 +3,7 @@ import { chmod, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import type { Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
+import { TerminalId, WorktreeId } from "@zli-v2/contracts";
 import { afterEach, expect, it, vi } from "vitest";
 import { accept, readEnvOverrides, writeDaemonEndpointFile } from "./daemon-entry.js";
 import { TerminalService } from "./terminal/TerminalService.js";
@@ -397,6 +398,81 @@ it("stops its terminals and exits when an authenticated client asks it to shut d
   }
 });
 
+it("stops queueing output for an app that stopped reading, then sends what it missed and the exit", async () => {
+  const previous = { token: process.env.ZLI_DAEMON_TOKEN, endpointPath: process.env.ZLI_DAEMON_ENDPOINT_PATH };
+  process.env.ZLI_DAEMON_TOKEN = "backlog-token";
+  process.env.ZLI_DAEMON_ENDPOINT_PATH = "/tmp/zli-daemon-endpoint.json";
+  vi.resetModules();
+  try {
+    const { accept: acceptFresh } = await import("./daemon-entry.js");
+    let emit = (_data: string): void => undefined;
+    let exit = (_event: { code: number; signal: number | null }): void => undefined;
+    const service = new TerminalService({
+      spawn: async () => ({
+        pid: 1,
+        write: () => undefined,
+        resize: () => undefined,
+        kill: () => undefined,
+        onData: (listener) => {
+          emit = listener;
+          return () => undefined;
+        },
+        onExit: (listener) => {
+          exit = listener;
+          return () => undefined;
+        },
+      }),
+    });
+    const terminalId = TerminalId.parse("00000000-0000-4000-8000-000000000141");
+    await service.create({
+      terminalId,
+      worktreeId: WorktreeId.parse("00000000-0000-4000-8000-000000000241"),
+      worktreePath: "/work",
+      cwd: "/work",
+      shell: "/bin/bash",
+      cols: 80,
+      rows: 24,
+      title: "Build",
+    });
+    const frames: Array<{ message?: { kind: string; chunk?: { sequence: number } } }> = [];
+    const socket = Object.assign(new EventEmitter(), {
+      setEncoding: vi.fn(),
+      destroy: vi.fn(),
+      end: vi.fn(),
+      destroyed: false,
+      writableLength: 0,
+      write: (data: string) => {
+        frames.push(JSON.parse(data));
+        return true;
+      },
+    });
+    const sequences = () => frames.flatMap((frame) => frame.message?.chunk?.sequence ?? []);
+    acceptFresh(socket as unknown as Socket, service);
+    socket.emit("data", `${JSON.stringify({ type: "hello", token: "backlog-token", protocolVersion: 1 })}\n`);
+    socket.emit("data", `${JSON.stringify({ type: "terminal.attach", terminalId })}\n`);
+    emit("line 1\n");
+    await vi.waitFor(() => expect(sequences()).toEqual([1]));
+
+    socket.writableLength = 64 * 1024 * 1024;
+    for (let line = 2; line <= 60; line += 1) {
+      emit(`line ${line}\n`);
+      await Promise.resolve();
+    }
+    // One more was already being waited for when the app stopped reading.
+    expect(sequences().length).toBeLessThanOrEqual(3);
+
+    exit({ code: 7, signal: null });
+    socket.writableLength = 0;
+    socket.emit("drain");
+    await vi.waitFor(() => expect(frames.at(-1)?.message).toMatchObject({ kind: "exit", code: 7 }));
+    expect(sequences()).toEqual(Array.from({ length: 60 }, (_, index) => index + 1));
+    expect(service.list()).toEqual([]);
+  } finally {
+    restoreEnv("ZLI_DAEMON_TOKEN", previous.token);
+    restoreEnv("ZLI_DAEMON_ENDPOINT_PATH", previous.endpointPath);
+  }
+});
+
 it("lets an agent on a saved account start with its own folder or key, and nothing looser", () => {
   const accounts = resolve("/data/zli/accounts");
   const folder = join(accounts, "acc-work_1");
@@ -418,4 +494,7 @@ it("lets an agent on a saved account start with its own folder or key, and nothi
   expect(refused({ ANTHROPIC_API_KEY: "two words" })).toThrow("not allowed: ANTHROPIC_API_KEY");
   expect(refused({ GOOSE_MODE: "yolo" })).toThrow("not allowed: GOOSE_MODE");
   expect(refused({ OPENAI_API_KEY: "sk-x" })).toThrow("not allowed: OPENAI_API_KEY");
+  expect(refused({ ZLI_MCP_SPEC_0: "npx" })).toThrow("not allowed: ZLI_MCP_SPEC_0");
+  expect(refused({ ZLI_MCP_SPEC_X: "{}" })).toThrow("not allowed: ZLI_MCP_SPEC_X");
+  expect(refused({ ZLI_MCP_HEADER_0: "a\r\nHost: b" })).toThrow("not allowed: ZLI_MCP_HEADER_0");
 });

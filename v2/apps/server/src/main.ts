@@ -46,9 +46,9 @@ import { LegacyImportReactor } from "./import/LegacyImportReactor.js";
 import { GitHubIssues } from "./issues/GitHubIssues.js";
 import { GitLabIssues } from "./issues/GitLabIssues.js";
 import { LinearIssues } from "./issues/LinearIssues.js";
-import { devinDataDir } from "./limits/devinLimits.js";
 import { type LimitTarget, mockLimitRead, PlanLimits } from "./limits/PlanLimits.js";
 import { planLimitReader } from "./limits/readers.js";
+import { followTurns } from "./limits/turnLimits.js";
 import { AppsProxy } from "./mcp/AppsProxy.js";
 import { ConnectedApps } from "./mcp/ConnectedApps.js";
 import { McpServerStore } from "./mcp/McpServerStore.js";
@@ -83,7 +83,8 @@ import { TerminalActivityReactor } from "./terminal/TerminalActivityReactor.js";
 import { TerminalReactor } from "./terminal/TerminalReactor.js";
 import { TerminalService } from "./terminal/TerminalService.js";
 import { LivePrices } from "./usage/LivePrices.js";
-import { UsageLog, type UsageSource } from "./usage/UsageLog.js";
+import { usageSources } from "./usage/sources.js";
+import { UsageLog } from "./usage/UsageLog.js";
 import { UsageSettingsStore } from "./usage/UsageSettingsStore.js";
 import { WorktreeAgentFiles } from "./worktrees/WorktreeAgentFiles.js";
 import { WorktreeReactor } from "./worktrees/WorktreeReactor.js";
@@ -456,7 +457,8 @@ export async function startRuntime(options: {
     read: (target) => (mockLimits ? Promise.resolve(mockLimitRead(target)) : readLimits(target)),
     ...(mockLimits ? {} : { cachePath: join(dirname(databasePath), "plan-limits-cache.json"), waitMs: 1_500 }),
   });
-  // Token use comes from each agent's session logs: the person's own homes and every saved account's.
+  const unfollowTurns = followTurns(engine, planLimits);
+  // Token use comes from each agent's session logs, in the usual homes, saved accounts, and other homes found.
   const usageSettings = new UsageSettingsStore(join(dirname(databasePath), "usage-settings.json"));
   const livePrices = new LivePrices({
     path: join(dirname(databasePath), "usage-prices.json"),
@@ -467,37 +469,13 @@ export async function startRuntime(options: {
     settings: () => usageSettings.read(),
     prices: () => livePrices.read(),
     home: userHome,
-    sources: () => {
-      const claudeHome = process.env.CLAUDE_CONFIG_DIR?.trim() || join(userHome, ".claude");
-      const codexHome = process.env.CODEX_HOME?.trim() || join(userHome, ".codex");
-      const vibeHome = process.env.VIBE_HOME?.trim() || join(userHome, ".vibe");
-      // Droid reads FACTORY_HOME_OVERRIDE in place of the home folder, so its sessions sit under <home>/.factory.
-      const droidSessions = (home: string) => join(home, ".factory", "sessions");
-      const vibeSessions = (home: string) => join(home, "logs", "session", "unified");
-      const saved = accounts.usageHomes().flatMap((target): UsageSource[] =>
-        target.provider === "claude-code"
-          ? [{ provider: "claude-code", dir: join(target.configDir, "projects"), origin: "account" }]
-          : target.provider === "codex"
-            ? [
-                { provider: "codex", dir: join(target.configDir, "sessions"), origin: "account" },
-                { provider: "codex", dir: join(target.configDir, "archived_sessions"), origin: "account" },
-              ]
-            : target.provider === "vibe"
-              ? [{ provider: "vibe", dir: vibeSessions(target.configDir), origin: "account" }]
-              : target.provider === "droid"
-                ? [{ provider: "droid", dir: droidSessions(target.configDir), origin: "account" }]
-                : [],
-      );
-      return [
-        { provider: "claude-code", dir: join(claudeHome, "projects") },
-        { provider: "codex", dir: join(codexHome, "sessions") },
-        { provider: "codex", dir: join(codexHome, "archived_sessions") },
-        { provider: "devin", dir: join(devinDataDir(process.platform, process.env, userHome), "cli", "transcripts") },
-        { provider: "droid", dir: droidSessions(process.env.FACTORY_HOME_OVERRIDE?.trim() || userHome) },
-        { provider: "vibe", dir: vibeSessions(vibeHome) },
-        ...saved,
-      ];
-    },
+    sources: usageSources({
+      home: userHome,
+      env: process.env,
+      platform: process.platform,
+      saved: () => accounts.usageHomes(),
+    }),
+    onIdle: () => livePrices.release(),
   });
   const buddyHomes = new BuddyHomes(engine, join(dirname(databasePath), BUDDY_HOMES_FOLDER));
   // Auto steers away from logins near their plan limit, from readings ZLI already keeps.
@@ -716,6 +694,7 @@ export async function startRuntime(options: {
       await signInBroker.stop();
       providerReactor.stop();
       usageLimitResumer.stop();
+      unfollowTurns();
       chatTitler.stop();
       checkpoints.stop();
       agentMessageReactor.stop();

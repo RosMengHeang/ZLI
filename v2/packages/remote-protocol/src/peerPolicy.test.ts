@@ -219,30 +219,7 @@ describe("checkPeerMessage", () => {
   it("enforces collaborate project grant while blocking terminals, arbitrary paths, full-access agents, and other projects", () => {
     const grant = { mode: "projects" as const, projectIds: [PROJ_A], permission: "collaborate" as const };
 
-    expect(
-      checkPeerMessage(
-        {
-          type: "command",
-          request: {
-            protocolVersion: 1,
-            commandId: CMD_1,
-            command: {
-              type: "thread.start",
-              threadId: THREAD_NEW,
-              worktreeId: WT_A,
-              cwd: "/Users/dev/alpha-app",
-              provider: "codex",
-              permissionMode: "supervised",
-            },
-          },
-        },
-        grant,
-        proj,
-      ).kind,
-    ).toBe("forward");
-
-    // Full-access agent mode blocked under project grant
-    expect(
+    const start = (permissionMode?: string) =>
       checkPeerMessage(
         {
           type: "command",
@@ -255,14 +232,17 @@ describe("checkPeerMessage", () => {
               worktreeId: WT_A,
               cwd: "/Users/dev/alpha-app",
               provider: "codex",
-              permissionMode: "full-access",
+              ...(permissionMode ? { permissionMode } : {}),
             },
           },
         },
         grant,
         proj,
-      ),
-    ).toMatchObject({ kind: "reject", commandId: CMD_2 });
+      );
+    expect(start("supervised").kind).toBe("forward");
+    expect(start("full-access")).toMatchObject({ kind: "reject", commandId: CMD_2 });
+    // With no mode named, the runtime would start the agent with full access.
+    expect(start()).toMatchObject({ kind: "reject", commandId: CMD_2 });
 
     // Terminal creation & attach blocked
     expect(

@@ -507,6 +507,10 @@ function commandRejection(
       if (command.permissionMode === "full-access") {
         return "Full-access agent mode is not allowed under a project-scoped share. Use Supervised or Read-only, or ask the host for trusted full control.";
       }
+      // The runtime starts an agent with no mode named on full access.
+      if (command.permissionMode === undefined) {
+        return "Name a permission mode for agents started on a shared project: Supervised or Read-only.";
+      }
       // The host's saved logins are the person's own: a shared project gets the ones its agents already run on.
       if (
         command.accountId !== undefined &&

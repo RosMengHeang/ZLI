@@ -5,7 +5,13 @@ import type { AndroidDriver } from "./AndroidDriver.js";
 import { DeviceManager, type IosVideoStarter, type MobileStreamMessage, scrcpyMessagesFor } from "./DeviceManager.js";
 import { FakeDriver } from "./FakeDriver.js";
 import { FakeProcessRunner } from "./FakeProcessRunner.js";
-import { encodeInjectKeycode, encodeInjectText, encodeRotateDevice, KeyAction } from "./scrcpy/protocol.js";
+import {
+  encodeInjectKeycode,
+  encodeInjectText,
+  encodeRotateDevice,
+  KeyAction,
+  type VideoEvent,
+} from "./scrcpy/protocol.js";
 
 const pixel = {
   deviceId: "android-avd:Pixel_7",
@@ -41,10 +47,16 @@ function manager(options: { scrcpyFails?: boolean } = {}) {
     ios,
     scrcpyServer: async () => "/zli/scrcpy-server",
     events: { stream: (message) => messages.push(message) },
-    startScrcpy: async () => {
-      if (options.scrcpyFails) throw new Error("adb forward failed");
-      return { send: (message) => sent.push(message) > 0, close: async () => undefined, closed: false };
-    },
+    // Without this the real session starts, and fails because the fake adb opens no port.
+    ...(options.scrcpyFails
+      ? {}
+      : {
+          startScrcpy: async () => ({
+            send: (message: Buffer) => sent.push(message) > 0,
+            close: async () => undefined,
+            closed: false,
+          }),
+        }),
     // Each stills loop takes one screenshot, then waits forever, so tests see exactly one still.
     sleep: () => new Promise<void>(() => undefined),
   });
@@ -59,6 +71,64 @@ describe("device manager", () => {
     expect(listed.map((device) => device.deviceId)).toEqual([pixel.deviceId, iphone.deviceId]);
     expect(listed[0]?.lease).toMatchObject({ ownerId: "agent:wt-1", kind: "agent" });
     expect(listed[1]?.lease).toBeNull();
+  });
+
+  it("reads only the device's own platform for one device, and not at all while its stream runs", async () => {
+    const { devices, android, ios } = manager({ scrcpyFails: true });
+    const androidList = vi.spyOn(android, "list");
+    const iosList = vi.spyOn(ios, "list");
+    await devices.find(pixel.deviceId);
+    expect([androidList.mock.calls.length, iosList.mock.calls.length]).toEqual([1, 0]);
+    await devices.startStream(iphone.deviceId);
+    expect([androidList.mock.calls.length, iosList.mock.calls.length]).toEqual([1, 1]);
+    for (const action of ["down", "up"] as const)
+      await devices.panelInput({ deviceId: iphone.deviceId, type: "touch", action, x: 5, y: 5 });
+    await devices.screenshot(iphone.deviceId);
+    expect([androidList.mock.calls.length, iosList.mock.calls.length]).toEqual([1, 1]);
+    expect(ios.actions).toHaveLength(1);
+  });
+
+  it("sends a screenshot again only when the screen changed or a window has none yet", async () => {
+    const wakeups: Array<() => void> = [];
+    const ios = new FakeDriver("ios", [iphone]);
+    let screen = "home";
+    let shots = 0;
+    ios.screenshot = async () => {
+      shots += 1;
+      return { data: Buffer.from(screen), width: 10, height: 20 };
+    };
+    const stills: string[] = [];
+    const devices = new DeviceManager({
+      android: androidFake() as unknown as AndroidDriver,
+      ios,
+      scrcpyServer: async () => "/zli/scrcpy-server",
+      events: {
+        stream: (message, viewers) => {
+          if (message.type === "still")
+            stills.push(`${Buffer.from(message.data, "base64").toString()} to ${[...viewers].join()}`);
+        },
+      },
+      sleep: () => new Promise<void>((resolve) => wakeups.push(resolve)),
+    });
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+    const next = async () => {
+      wakeups.at(-1)?.();
+      await settle();
+    };
+    await devices.startStream(iphone.deviceId);
+    await settle();
+    await next();
+    await next();
+    expect(stills).toEqual(["home to panel"]);
+    screen = "settings";
+    await next();
+    expect(stills).toEqual(["home to panel", "settings to panel"]);
+    const before = shots;
+    await devices.startStream(iphone.deviceId, "window-7");
+    await settle();
+    expect(stills.slice(2)).toEqual(["settings to window-7"]);
+    expect(shots).toBe(before);
+    await devices.stopStream(iphone.deviceId);
   });
 
   it("publishes the device list when an agent's lease lapses", async () => {
@@ -97,6 +167,7 @@ describe("device manager", () => {
 
   it("shares one stream between viewers and stops it with the last one", async () => {
     const sessions: { closed: boolean; reason?: string }[] = [];
+    let closing: Promise<void> | undefined;
     const devices = new DeviceManager({
       android: androidFake() as unknown as AndroidDriver,
       ios: new FakeDriver("ios", [iphone]),
@@ -109,6 +180,7 @@ describe("device manager", () => {
           close: async (reason?: string) => {
             session.closed = true;
             if (reason) session.reason = reason;
+            await closing;
           },
           get closed() {
             return session.closed;
@@ -117,8 +189,6 @@ describe("device manager", () => {
       },
     });
     await devices.startStream(pixel.deviceId, "panel");
-    await devices.startStream(pixel.deviceId, "panel");
-    expect(sessions).toHaveLength(1);
     // The new window's decoder needs the codec config, so the video starts over for both viewers.
     await devices.startStream(pixel.deviceId, "window-7");
     expect(sessions).toHaveLength(2);
@@ -127,9 +197,57 @@ describe("device manager", () => {
     await devices.stopStream(pixel.deviceId, "panel");
     expect(sessions[1]?.closed).toBe(false);
     expect(devices.viewerCount(pixel.deviceId)).toBe(1);
+
+    // A reloaded window keeps its name but lost its decoder, so its video starts over too.
+    await devices.startStream(pixel.deviceId, "window-7");
+    expect(sessions).toHaveLength(3);
     await devices.stopStream(pixel.deviceId, "window-7");
-    expect(sessions[1]?.closed).toBe(true);
+    expect(sessions[2]?.closed).toBe(true);
     expect(devices.viewerCount(pixel.deviceId)).toBe(0);
+
+    // Windows that stop while the old video is still closing are off the new one.
+    for (const [stopping, left] of [
+      [["panel"], 1],
+      [["panel", "window-7"], 0],
+    ] as const) {
+      await devices.startStream(pixel.deviceId, "panel");
+      let closed: () => void = () => undefined;
+      closing = new Promise((resolve) => {
+        closed = resolve;
+      });
+      const joined = devices.startStream(pixel.deviceId, "window-7");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      for (const viewer of stopping) await devices.stopStream(pixel.deviceId, viewer);
+      closed();
+      await joined;
+      expect(devices.viewerCount(pixel.deviceId)).toBe(left);
+      expect(sessions.filter((session) => !session.closed)).toHaveLength(left);
+      await devices.stopStream(pixel.deviceId);
+    }
+  });
+
+  it("names the windows showing a stream with each of its events", async () => {
+    const seen: [string, string[]][] = [];
+    let video: ((event: VideoEvent) => void) | undefined;
+    const devices = new DeviceManager({
+      android: androidFake() as unknown as AndroidDriver,
+      ios: new FakeDriver("ios", [iphone]),
+      scrcpyServer: async () => "/zli/scrcpy-server",
+      events: { stream: (message, viewers) => seen.push([message.type, [...viewers]]) },
+      startScrcpy: async ({ onVideo }) => {
+        video = onVideo;
+        return { send: () => true, close: async () => undefined, closed: false };
+      },
+    });
+    await devices.startStream(pixel.deviceId, "window-1");
+    await devices.startStream(pixel.deviceId, "window-7");
+    await devices.stopStream(pixel.deviceId, "window-1");
+    video?.({ type: "frame", key: true, pts: 1n, data: Buffer.from([1]) });
+    expect(seen).toEqual([
+      ["info", ["window-1"]],
+      ["info", ["window-1", "window-7"]],
+      ["frame", ["window-7"]],
+    ]);
   });
 
   it("lets viewers that join while the stream starts share it, and stops it for all without a viewer", async () => {
@@ -160,14 +278,23 @@ describe("device manager", () => {
     await devices.stopStream(pixel.deviceId);
     expect(closes).toBe(1);
     expect(devices.viewerCount(pixel.deviceId)).toBe(0);
+
+    // Stopped for everyone while one window waits for another's start: nothing starts, then or later.
+    const waiting = ["panel", "window-7"].map((viewer) => devices.startStream(pixel.deviceId, viewer));
+    await devices.stopStream(pixel.deviceId);
+    await Promise.all(waiting);
+    expect(starts).toBe(1);
+    expect(devices.viewerCount(pixel.deviceId)).toBe(0);
   });
 
   it("falls back to screenshots when scrcpy cannot start, and says why", async () => {
     const { devices, messages } = manager({ scrcpyFails: true });
     const info = await devices.startStream(pixel.deviceId);
     expect(info.mode).toBe("stills");
-    expect(info.fallbackReason).toMatch(/adb forward failed/u);
+    expect(info.fallbackReason).toMatch(/adb did not open a port/u);
     await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(devices.viewerCount(pixel.deviceId)).toBe(1);
+    expect(messages.map((message) => message.type)).not.toContain("ended");
     expect(messages.some((message) => message.type === "still" && message.width === 1080)).toBe(true);
   });
 
@@ -176,7 +303,7 @@ describe("device manager", () => {
     ios.size = { width: 1080, height: 2400 };
     await devices.startStream(iphone.deviceId);
     await new Promise((resolve) => setTimeout(resolve, 0));
-    ios.points = { width: 540, height: 1200 };
+    const sizes = vi.spyOn(ios, "screenSize");
     const touch = (action: "down" | "up", x: number, y: number): MobilePanelInput => ({
       deviceId: iphone.deviceId,
       type: "touch",
@@ -186,9 +313,15 @@ describe("device manager", () => {
     });
     await devices.panelInput(touch("down", 200, 400));
     await devices.panelInput(touch("up", 202, 401));
+    // Without a usable description from idb the size is the screenshot's own, which must not stick.
+    expect(ios.actions.splice(0)).toEqual(["tap ios:UDID-1 200,400"]);
+    ios.points = { width: 540, height: 1200 };
+    await devices.panelInput(touch("down", 200, 400));
+    await devices.panelInput(touch("up", 202, 401));
     await devices.panelInput(touch("down", 500, 2000));
     await devices.panelInput(touch("up", 500, 600));
     expect(ios.actions).toEqual(["tap ios:UDID-1 100,200", "swipe ios:UDID-1 250,1000 250,300 100"]);
+    expect(sizes).toHaveBeenCalledTimes(2);
   });
 
   it("taps when a stills-mode press moves less than the slop, and swipes once it moves further", async () => {

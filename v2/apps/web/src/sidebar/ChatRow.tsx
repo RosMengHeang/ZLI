@@ -1,10 +1,10 @@
 import type { PullRequestInfo } from "@zli-v2/contracts";
 import { Fragment, type ReactNode } from "react";
 
-import type { AgentSession } from "../sessions/sessions.js";
 import type { ChatDetail, ChatPart, Lines } from "../settings/sidebarCustom.js";
 import { Icon } from "../ui/Icon.js";
-import { PixelGrid } from "./SessionDot.js";
+import { type DotTone, sessionTone } from "./sessionTone.js";
+import { LiveMark, type MarkedChat } from "./sessionLines.js";
 
 /*
  * The pieces of a chat's row that the sidebar and its preview in Settings share, so the preview is the real row.
@@ -36,37 +36,36 @@ function pullRequestBadge(
 }
 
 /**
- * The end of an activity row's title line: when the chat last moved, then what it is doing (Working with its pixels,
+ * The end of an activity row's title line: when the chat last moved, then its mark and what it is doing (Working,
  * Needs input, Failed, Finished) if it has something to say.
  */
-export function ActivityState({
-  session,
-  unread,
-  time,
-}: {
-  session: Pick<AgentSession, "status">;
-  unread: boolean;
-  time: string;
-}) {
+export function ActivityState({ session, unread, time }: { session: MarkedChat; unread: boolean; time: string }) {
   return (
     <>
       {time ? <span className="activity-state">{time}</span> : null}
-      <StateWord status={session.status} unread={unread} />
+      <StateWord session={session} unread={unread} />
     </>
   );
 }
 
-function StateWord({ status, unread }: { status: AgentSession["status"]; unread: boolean }) {
-  if (status === "working" || status === "starting" || status === "preparing")
-    return (
-      <span className="activity-state is-working">
-        <PixelGrid tone="working" />
-        Working
-      </span>
-    );
-  if (status === "waiting") return <span className="activity-state is-waiting">Needs input</span>;
-  if (status === "failed") return <span className="activity-state is-failed">Failed</span>;
-  return status === "ready" && unread ? <span className="activity-state is-done">Finished</span> : null;
+const stateWords: Record<Exclude<DotTone, "idle">, { word: string; className: string }> = {
+  working: { word: "Working", className: "is-working" },
+  waiting: { word: "Needs input", className: "is-waiting" },
+  failed: { word: "Failed", className: "is-failed" },
+  unread: { word: "Finished", className: "is-done" },
+};
+
+/** One element for every state, so its mark carries over from Working to what came of it. */
+function StateWord({ session, unread }: { session: MarkedChat; unread: boolean }) {
+  const tone = sessionTone(session.status, unread && session.status === "ready");
+  if (tone === "idle") return null;
+  const { word, className } = stateWords[tone];
+  return (
+    <span className={`activity-state ${className}`}>
+      <LiveMark session={session} unread={unread} />
+      {word}
+    </span>
+  );
 }
 
 export function WorktreePrBadge({ pullRequest }: { pullRequest: PullRequestInfo | undefined }) {

@@ -51,6 +51,14 @@ export class LivePrices {
     };
   }
 
+  /** Lets go of the list, which is thousands of rows, until the next read takes it from the saved file again. */
+  release(): void {
+    if (this.refreshing) return;
+    this.table = undefined;
+    this.fetchedAt = undefined;
+    this.loaded = false;
+  }
+
   private now(): number {
     return this.options.now?.() ?? Date.now();
   }

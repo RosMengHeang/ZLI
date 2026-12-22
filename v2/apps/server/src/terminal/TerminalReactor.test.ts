@@ -20,6 +20,7 @@ import { type BrowserToolConfig, codexMcpArgs } from "../browser-tool/browserToo
 import { Database } from "../db/Database.js";
 import { Engine } from "../orchestration/Engine.js";
 import { WorktreeAgentFiles } from "../worktrees/WorktreeAgentFiles.js";
+import { interactiveShell } from "./defaultShell.js";
 import { TerminalReactor, type TerminalReactorOptions } from "./TerminalReactor.js";
 import { type PtyFactory, type PtyProcess, type PtySpawnInput, TerminalService } from "./TerminalService.js";
 
@@ -391,7 +392,7 @@ describe("TerminalReactor", () => {
 
     const browserEnv = { ZLI_BROWSER_CONTROL_FILE: browserTool.controlFile, ZLI_WORKTREE_ID: worktreeId };
     expect(spawned[0]).toMatchObject({
-      shell: "powershell.exe",
+      shell: interactiveShell("powershell.exe"),
       envOverrides: browserEnv,
       pathPrepend: browserTool.shimDir,
     });
@@ -472,7 +473,7 @@ describe("TerminalReactor", () => {
   it("hands MCP servers from Settings to agents even without the browser tool", async () => {
     const spawned: PtySpawnInput[] = [];
     const written: Array<{ dir: string; kind: string; names: string[] }> = [];
-    const github = { name: "github", command: "npx", args: ["-y", "gh-mcp"], env: { TOKEN: "t" } };
+    const github = { name: "github", command: "npx", args: ["-y", "gh-mcp"], env: {} };
     let servers = [github];
     const asked: unknown[] = [];
     const { engine, reactor, worktreeId } = await setup(
