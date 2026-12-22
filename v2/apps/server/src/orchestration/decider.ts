@@ -28,6 +28,7 @@ import {
   type ThreadQueuedMessage,
   type TurnUsage,
   threadOccupiesWorktree,
+  withBuddyOrigin,
 } from "@zli-v2/contracts";
 
 import { resolveTerminalCwd, TerminalCwdError } from "../terminal/terminalCwd.js";
@@ -795,7 +796,7 @@ export function decide(projection: RuntimeProjection, command: RuntimeCommand): 
       return [{ type: "thread.checkpoint.recorded", checkpoint: command.checkpoint }];
     case "thread.request":
       assertThread(projection, command.request.threadId);
-      return [{ type: "thread.request.requested", request: command.request }];
+      return [{ type: "thread.request.requested", request: withBuddyOrigin(projection, command.request) }];
     case "thread.activity": {
       assertThread(projection, command.activity.threadId);
       const { activity } = command;
@@ -810,11 +811,11 @@ export function decide(projection: RuntimeProjection, command: RuntimeCommand): 
     }
     case "thread.request.resolved":
       assertThread(projection, command.threadId);
-      assertRequest(projection, command.requestId);
+      assertRequest(projection, command);
       return [{ type: "thread.request.resolved", threadId: command.threadId, requestId: command.requestId }];
     case "thread.respond":
       assertThread(projection, command.threadId);
-      assertRequest(projection, command.requestId);
+      assertRequest(projection, command);
       return [
         {
           type: "thread.respond.requested",
@@ -825,7 +826,7 @@ export function decide(projection: RuntimeProjection, command: RuntimeCommand): 
       ];
     case "thread.user-input":
       assertThread(projection, command.threadId);
-      assertRequest(projection, command.requestId);
+      assertRequest(projection, command);
       return [
         {
           type: "thread.user-input.requested",
@@ -1302,6 +1303,7 @@ function sendRequested(
     forkContext?: string | undefined;
     steered?: true | undefined;
     fromThreadId?: ThreadId | undefined;
+    queueId?: string | undefined;
   },
 ): Extract<DomainDecision, { type: "thread.send.requested" }> {
   const thread = projection.threads.find((entry) => entry.threadId === input.threadId);
@@ -1324,6 +1326,7 @@ function sendRequested(
     ...(context ? { context } : {}),
     ...(input.steered ? { steered: true as const } : {}),
     ...(input.fromThreadId ? { fromThreadId: input.fromThreadId } : {}),
+    ...(input.queueId ? { queueId: input.queueId } : {}),
   };
 }
 
@@ -1381,8 +1384,11 @@ function assertThread(projection: RuntimeProjection, threadId: string): void {
   }
 }
 
-function assertRequest(projection: RuntimeProjection, requestId: string): void {
-  if (!(projection.requests ?? []).some((request) => request.requestId === requestId)) {
+function assertRequest(
+  projection: RuntimeProjection,
+  { threadId, requestId }: { threadId: string; requestId: string },
+): void {
+  if (!(projection.requests ?? []).some((entry) => entry.requestId === requestId && entry.threadId === threadId)) {
     throw new DomainError("thread_missing", `Thread request does not exist: ${requestId}`);
   }
 }

@@ -7,7 +7,9 @@ import {
   groupMembers,
   isBuddyHome,
   isOpenTask,
+  jobGroup,
   keywordsOf,
+  messageGroups,
   type ProjectGuess,
   type ProjectProjection,
   type RuntimeProjection,
@@ -191,11 +193,15 @@ export function chatBrief(options: {
   ask?: string;
   /** The group the message was sent in. */
   groupId?: string;
+  /** The message is ZLI's request that the lead sum up an @all message, which quotes it. */
+  sumUp?: boolean;
 }): string {
   const { buddy, state, guess } = options;
   const now = options.now ?? new Date();
   const team = buddiesInOrder(state).filter((entry) => entry.buddyId !== buddy.buddyId);
-  const tasks = state.tasks ?? [];
+  // In a group, only that group's own jobs and goals: what was started elsewhere is not theirs to hear about.
+  const here = (groupId: string | undefined) => !options.groupId || groupId === options.groupId;
+  const tasks = (state.tasks ?? []).filter((task) => here(options.groupId && jobGroup(state, task)));
   const open = tasks.filter((task) => isOpenTask(task));
   const project = (projectId: string) => {
     const found = state.projects.find((entry) => entry.projectId === projectId);
@@ -204,7 +210,9 @@ export function chatBrief(options: {
   const nameOf = (buddyId: string) => state.buddies?.find((entry) => entry.buddyId === buddyId)?.name ?? "A buddy";
   const guessed = guess ? project(guess.projectId) : undefined;
   const projects = workProjects(state.projects);
-  const goals = (state.goals ?? []).filter((goal) => goal.status === "working" || goal.status === "needs_you");
+  const goals = (state.goals ?? []).filter(
+    (goal) => (goal.status === "working" || goal.status === "needs_you") && here(goal.groupId),
+  );
   const lines = [
     `You are ${buddy.name}${buddy.title && buddy.title !== buddy.name ? `, the ${buddy.title}` : ""}${buddy.role === "primary" ? ", the Primary buddy who plans and hands out work" : ""}, on the person's team in ZLI.`,
     `Your name is ${buddy.name}. The person can rename you; if earlier messages used another name, go by this one.`,
@@ -284,9 +292,10 @@ export function chatBrief(options: {
       group.leadId === buddy.buddyId
         ? `You lead it. For work that needs more than you, start a goal: ZLI runs it as a team of ${others.length > 0 ? others.join(", ") : "the group"}${where ? `, in ${where} unless they name another place` : ""}.`
         : "They @mentioned you there. Answer what they asked you.",
+      "Your answer shows in this group only. What you remember from this session may come from your own chat with the person or from another group: do not repeat it, sum it up, mention it or ask about it here. If the answer needs something from there, say only that you would rather go over it in your own chat.",
     );
     if (group.notes?.trim()) lines.push("The group's notes (every member follows them):", group.notes.trim());
-    if (options.ask && asksEveryone(options.ask))
+    if (options.ask && asksEveryone(options.ask) && !options.sumUp)
       lines.push(
         "This message went to every member (@all). Give your own answer, short and in your own words; the lead sums up everyone's answers after.",
       );
@@ -310,9 +319,12 @@ export function chatBrief(options: {
       "Team, and what each is doing:",
       ...team.map((entry) => {
         const theirs = open.filter((task) => task.buddyId === entry.buddyId);
+        const elsewhere = (state.tasks ?? []).some((task) => task.buddyId === entry.buddyId && isOpenTask(task));
         const doing =
           theirs.length === 0
-            ? "free"
+            ? elsewhere
+              ? "busy with other work"
+              : "free"
             : theirs
                 .map(
                   (task) =>
@@ -361,7 +373,7 @@ export function chatBrief(options: {
       "## Your playbooks (steps that worked before; a job in that project gets them in full)",
       ...(buddy.playbooks ?? []).map((entry) => `- ${project(entry.projectId) ?? "a project"}: ${entry.title}`),
     );
-  const recalled = options.ask ? recall(state, buddy, options.ask, now) : [];
+  const recalled = options.ask ? recall(state, buddy, options.ask, now, options.groupId) : [];
   if (recalled.length > 0)
     lines.push("", "## From earlier, matched to this message (your own records; may be out of date)", ...recalled);
   if (options.history && options.history.length > 0)
@@ -387,7 +399,14 @@ const MAX_RECALLED = 4;
  * the ones sharing the most words with the message first. A plain word match, so it costs nothing and never
  * makes anything up.
  */
-export function recall(state: RuntimeProjection, buddy: BuddyProjection, ask: string, now: Date): string[] {
+export function recall(
+  state: RuntimeProjection,
+  buddy: BuddyProjection,
+  ask: string,
+  now: Date,
+  /** Asked in a group: only what was said in that group comes back. */
+  groupId?: string,
+): string[] {
   const wanted = keywordsOf(ask);
   if (wanted.size === 0) return [];
   const needed = wanted.size <= 2 ? 1 : 2;
@@ -401,7 +420,10 @@ export function recall(state: RuntimeProjection, buddy: BuddyProjection, ask: st
     return days <= 0 ? "today" : days === 1 ? "yesterday" : `${days} days ago`;
   };
   const project = (projectId: string) => state.projects.find((entry) => entry.projectId === projectId)?.name;
-  const messages = (state.buddyMessages ?? []).filter((message) => message.buddyId === buddy.buddyId);
+  const groupOf = messageGroups(state);
+  const messages = (state.buddyMessages ?? []).filter(
+    (message) => message.buddyId === buddy.buddyId && (!groupId || groupOf(message) === groupId),
+  );
   const older = messages.slice(0, Math.max(0, messages.length - RECENT_SKIPPED));
   const found: Array<{ score: number; at: string; line: string }> = [];
   for (const message of older) {
@@ -414,7 +436,7 @@ export function recall(state: RuntimeProjection, buddy: BuddyProjection, ask: st
       });
   }
   for (const task of state.tasks ?? []) {
-    if (task.buddyId !== buddy.buddyId) continue;
+    if (task.buddyId !== buddy.buddyId || (groupId && jobGroup(state, task) !== groupId)) continue;
     const notes = task.revisions.map((revision) => revision.note).join(" ");
     const points = score(`${task.goal} ${task.result?.summary ?? ""} ${notes}`);
     if (points >= needed)

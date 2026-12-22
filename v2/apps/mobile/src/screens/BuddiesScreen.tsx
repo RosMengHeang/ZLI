@@ -148,7 +148,7 @@ function PrimaryHero({ row, unread }: { row: BuddyInboxRow; unread: boolean }) {
         buddy.name,
         "Primary",
         buddy.title,
-        waiting ? "needs you" : working ? "working" : undefined,
+        waiting ? row.status.label : working ? "working" : undefined,
         unread ? "new reply" : undefined,
       ]
         .filter(Boolean)
@@ -175,7 +175,7 @@ function PrimaryHero({ row, unread }: { row: BuddyInboxRow; unread: boolean }) {
         </Text>
       </View>
       <Text style={[local.heroRole, { color: working ? palette.tones.blue.ink : palette.muted }]} numberOfLines={1}>
-        {working ? "Working" : waiting ? "Needs you" : (buddy.title ?? "Primary")}
+        {working ? "Working" : waiting ? row.status.label : (buddy.title ?? "Primary")}
       </Text>
     </Tappable>
   );
@@ -202,7 +202,7 @@ function BuddyCard({ row, unread }: { row: BuddyInboxRow; unread: boolean }) {
         accessibilityLabel={[
           buddy.name,
           buddy.title,
-          waiting ? "needs you" : working ? "working" : undefined,
+          waiting ? row.status.label : working ? "working" : undefined,
           unread ? "new reply" : undefined,
           line,
           time,

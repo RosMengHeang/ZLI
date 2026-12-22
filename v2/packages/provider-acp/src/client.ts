@@ -835,7 +835,8 @@ export class AcpClient {
       return;
     }
     if (this.permissionMode === "full-access") {
-      this.connection.respond(id, permissionOutcome(pickOption(options, ["allow_always", "allow_once"], "allow")));
+      // Once, not always: the agent would keep an "always" after the person lowers what it may do.
+      this.connection.respond(id, permissionOutcome(pickOption(options, ["allow_once", "allow_always"], "allow")));
       return;
     }
     if (this.permissionMode === "read-only") {

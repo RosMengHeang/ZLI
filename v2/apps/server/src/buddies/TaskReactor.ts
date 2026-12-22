@@ -13,13 +13,16 @@ import {
   isOpenTask,
   isTeam,
   isWorktreeSetupBlocking,
+  jobAccess,
   MAX_ACTIVE_JOBS,
   MAX_GOAL_ROUNDS,
   overBudget,
+  type PermissionMode,
   type ProjectProjection,
   type ProviderDiscovery,
   type ReasoningEffort,
   type RuntimeCommand,
+  type RuntimeEvent,
   type RuntimeEventEnvelope,
   type RuntimeProjection,
   type TaskProjection,
@@ -35,7 +38,16 @@ import {
 } from "@zli-v2/contracts";
 
 import type { CommandReceipt, Engine } from "../orchestration/Engine.js";
-import { candidatesFor, modelTier, pickEngine, profileJob, qualityFor, trackRecords } from "./autopick.js";
+import { BuddyApprovals, buddyAccess } from "./approvals.js";
+import {
+  candidatesFor,
+  modelTier,
+  permissionFor,
+  pickEngine,
+  profileJob,
+  qualityFor,
+  trackRecords,
+} from "./autopick.js";
 import {
   answerText,
   handbackText,
@@ -48,6 +60,7 @@ import {
   stepUpText,
 } from "./brief.js";
 import type { BuddyHomes } from "./homes.js";
+import { Lanes } from "./lanes.js";
 import { lessonFromAnswer, lessonFromRevision } from "./lessons.js";
 import { stableId } from "./stableId.js";
 import type { TeamGit } from "./teamGit.js";
@@ -87,6 +100,11 @@ function slug(text: string, max = 32): string {
   );
 }
 
+/** Whether a chat's turn just ended, however it did. */
+function turnOver(event: RuntimeEvent): boolean {
+  return event.type === "thread.status.changed" && ["idle", "stopped", "failed"].includes(event.status);
+}
+
 /** Events that need a one-time reaction, beyond keeping jobs in step with their chats. */
 const BUDGET_RAISED = "The person raised your spending limit for this task to";
 
@@ -100,6 +118,7 @@ const REACTIONS = new Set([
   "task.takeover.started",
   "task.takeover.ended",
   "goal.task.budget.set",
+  "buddy.updated",
 ]);
 
 /**
@@ -116,6 +135,10 @@ export class TaskReactor {
   private running: Promise<void> | undefined;
   private dirty = false;
   private reactions: RuntimeEventEnvelope[] = [];
+  /** Each buddy's jobs in order, the buddies side by side: one slow start holds up nobody else. */
+  private readonly lanes: Lanes;
+  /** Chats with a turn going. */
+  private readonly working = new Set<string>();
   private readonly now: () => Date;
   private readonly timer: ReturnType<typeof setInterval>;
 
@@ -124,6 +147,11 @@ export class TaskReactor {
     private readonly options: TaskReactorOptions,
   ) {
     this.now = options.now ?? (() => new Date());
+    this.approvals = new BuddyApprovals(engine);
+    this.lanes = new Lanes(
+      (buddyId) => this.advance(buddyId),
+      (error) => this.options.onError?.(error),
+    );
     this.unsubscribe = engine.subscribe((envelope) => this.observe(envelope));
     this.timer = setInterval(() => this.schedule(), options.checkEveryMs ?? 15_000);
     this.timer.unref?.();
@@ -136,12 +164,16 @@ export class TaskReactor {
   }
 
   async waitForIdle(): Promise<void> {
-    while (this.running) await this.running;
+    while (this.running || this.lanes.busy) {
+      await this.running;
+      await this.lanes.idle();
+    }
   }
 
   private observe(envelope: RuntimeEventEnvelope): void {
     const type = envelope.event.type;
-    if (REACTIONS.has(type)) this.reactions.push(envelope);
+    if (REACTIONS.has(type) || turnOver(envelope.event)) this.reactions.push(envelope);
+    if (this.midTurn(envelope.event)) return;
     if (
       type.startsWith("task.") ||
       type.startsWith("goal.") ||
@@ -152,6 +184,16 @@ export class TaskReactor {
       type === "runtime.ready"
     )
       this.schedule();
+  }
+
+  /** Whether the event is words or a step of a turn still going. No job changes on those; the turn's end counts. */
+  private midTurn(event: RuntimeEvent): boolean {
+    if (event.type === "thread.status.changed") {
+      if (event.status === "working") this.working.add(event.threadId);
+      else this.working.delete(event.threadId);
+    }
+    if (event.type === "thread.message.appended") return this.working.has(event.message.threadId);
+    return event.type === "thread.activity.updated" && this.working.has(event.activity.threadId);
   }
 
   private schedule(): void {
@@ -176,19 +218,30 @@ export class TaskReactor {
   /** Job attempts that already asked for their failed worktree to be made again. */
   private readonly worktreeRetries = new Set<string>();
 
+  private readonly approvals: BuddyApprovals;
+
   private async runOnce(): Promise<void> {
     const reactions = this.reactions.splice(0);
     for (const envelope of reactions) await this.react(envelope);
     const state = await this.engine.projection();
+    await this.approvals.answer(state);
     const tasks = state.tasks ?? [];
     // Forget retries for attempts that are over, so the set does not grow for the life of the server.
     const attempts = new Set(tasks.filter((task) => task.status === "preparing").map(attemptKey));
     for (const attempt of this.worktreeRetries) if (!attempts.has(attempt)) this.worktreeRetries.delete(attempt);
-    for (const task of tasks) {
-      if (task.status === "preparing") await this.prepare(state, task);
-      else if (task.status === "working" || task.status === "needs_you") await this.sync(state, task);
-    }
+    for (const buddyId of new Set(tasks.filter(isActiveTask).map((task) => task.buddyId))) this.lanes.run(buddyId);
     if (!state.buddySettings?.paused) await this.startQueued(await this.engine.projection());
+  }
+
+  /** Takes each of a buddy's running jobs one step on, in order. */
+  private async advance(buddyId: string): Promise<void> {
+    for (const { taskId } of (await this.engine.projection()).tasks?.filter((task) => task.buddyId === buddyId) ?? []) {
+      // Read again for each job, so two that start together do not pick the same name for their chats.
+      const state = await this.engine.projection();
+      const task = state.tasks?.find((entry) => entry.taskId === taskId);
+      if (task?.status === "preparing") await this.prepare(state, task);
+      else if (task?.status === "working" || task?.status === "needs_you") await this.sync(state, task);
+    }
   }
 
   /** Starts the oldest queued jobs that fit within each buddy's limit and the overall limit. */
@@ -380,8 +433,9 @@ export class TaskReactor {
             teamTaskState(state, team, required) !== "done"
           )
             throw new Error("The prerequisite branch is unavailable.");
+          const { branch, goal, result } = job;
           const commit =
-            job.result?.commit ?? (await git.checkpoint(source.path, job.branch, firstSentence(job.goal, 72)));
+            result?.commit ?? (await this.oneByOne(() => git.checkpoint(source.path, branch, firstSentence(goal, 72))));
           const outcome = await git.merge(worktree.path, commit, `Include ${firstSentence(job.goal, 72)}`);
           if (outcome.kind !== "merged")
             throw new Error(
@@ -394,6 +448,15 @@ export class TaskReactor {
       }
     }
     await this.begin(state, task, buddy, project, worktree, place.shared);
+  }
+
+  private committing: Promise<unknown> = Promise.resolve();
+
+  /** Two buddies can need the same earlier branch committed, and git refuses two commits in one folder at once. */
+  private oneByOne<T>(commit: () => Promise<T>): Promise<T> {
+    const next = this.committing.then(commit);
+    this.committing = next.catch(() => undefined);
+    return next;
   }
 
   /** What kind of job this is: a lead's planning turn, a web job, or read from its goal. */
@@ -493,9 +556,10 @@ export class TaskReactor {
     extra: { exclude?: (provider: string) => boolean; minTier?: number } = {},
   ) {
     const tasks = state.tasks ?? [];
-    const used = this.options.usage
-      ? await this.options.usage().catch(() => new Map<string, number>())
-      : new Map<string, number>();
+    const [used, providers] = await Promise.all([
+      this.options.usage?.().catch(() => new Map<string, number>()) ?? new Map<string, number>(),
+      this.options.providers().catch(() => []),
+    ]);
     const last = [...tasks].reverse().find((candidate) => candidate.buddyId === buddy.buddyId && candidate.pick)
       ?.pick?.provider;
     const preferred = new Set(
@@ -504,9 +568,9 @@ export class TaskReactor {
         .map((candidate) => candidate.override?.provider as string),
     );
     return pickEngine({
-      buddy,
+      buddy: { engine: buddy.engine, permissionMode: jobAccess(state, task) },
       profile,
-      candidates: candidatesFor(await this.options.providers().catch(() => []), buddy, task.override),
+      candidates: candidatesFor(providers, buddy, task.override),
       records: trackRecords(tasks),
       quality: qualityFor(buddy, state.buddySettings),
       used,
@@ -569,10 +633,12 @@ export class TaskReactor {
   private async sync(state: RuntimeProjection, task: TaskProjection): Promise<void> {
     const thread = state.threads.find((candidate) => candidate.threadId === task.threadId);
     if (!thread) return;
-    const request = (state.requests ?? []).find((candidate) => candidate.threadId === thread.threadId);
+    const request = (state.requests ?? []).find(
+      (candidate) => candidate.threadId === thread.threadId && this.approvals.waitsOnPerson(state, thread, candidate),
+    );
     if (request) {
       if (task.status !== "needs_you")
-        await this.setStatus(task, "needs_you", { kind: "approval", text: "Waiting for your OK in its chat" });
+        await this.setStatus(task, "needs_you", { kind: "approval", text: approvalText(state, task) });
       return;
     }
     if (task.status === "needs_you" && task.needs?.kind === "approval") {
@@ -653,7 +719,7 @@ export class TaskReactor {
       return;
     }
     if (!task.nudged) {
-      await this.queue(thread.threadId, nudgeText(), `buddy:${task.taskId}:nudge:${task.revisions.length}`);
+      await this.followUp(state, task, nudgeText(), `buddy:${task.taskId}:nudge:${task.revisions.length}`);
       await this.dispatch(
         { type: "task.status", taskId: task.taskId, status: "working", nudged: true },
         `task:${task.taskId}:nudged:${task.revisions.length}`,
@@ -878,7 +944,17 @@ export class TaskReactor {
   /** One-time reactions: answers, change requests, handoffs, and clean-up. */
   private async react(envelope: RuntimeEventEnvelope): Promise<void> {
     const event = envelope.event;
+    // In line with the changes of access, so one made during the turn never lands after its end.
+    if (event.type === "thread.status.changed") {
+      this.approvals.turnEnded(event.threadId);
+      return;
+    }
     const state = await this.engine.projection();
+    if (event.type === "buddy.updated") {
+      const { permissionMode } = event.changes;
+      if (permissionMode) this.approvals.accessChanged(state, event.buddyId, permissionMode);
+      return;
+    }
     const taskId = "taskId" in event ? (event.taskId as string) : undefined;
     const task = state.tasks?.find((candidate) => candidate.taskId === taskId);
     if (!task) return;
@@ -886,8 +962,9 @@ export class TaskReactor {
       case "task.question.answered": {
         const question = task.questions.find((candidate) => candidate.questionId === event.questionId);
         if (task.threadId && question)
-          await this.queue(
-            task.threadId,
+          await this.followUp(
+            state,
+            task,
             answerText(question.text, event.answer),
             `buddy:${task.taskId}:answer:${event.questionId}`,
           );
@@ -897,7 +974,7 @@ export class TaskReactor {
       }
       case "task.revised":
         if (task.threadId)
-          await this.queue(task.threadId, reviseText(event.note), `buddy:${task.taskId}:revise:${envelope.sequence}`);
+          await this.followUp(state, task, reviseText(event.note), `buddy:${task.taskId}:revise:${envelope.sequence}`);
         // A change the person asked for is kept at once. A reviewer's notes wait for the daily look-back.
         if (!isReviewNote(event.note))
           await this.learn(task, lessonFromRevision(task, event.note), `revise:${envelope.sequence}`);
@@ -918,8 +995,9 @@ export class TaskReactor {
         return;
       case "task.takeover.ended":
         if (task.threadId)
-          await this.queue(
-            task.threadId,
+          await this.followUp(
+            state,
+            task,
             handbackText(event.note),
             `buddy:${task.taskId}:handback:${envelope.sequence}`,
           );
@@ -1110,12 +1188,32 @@ export class TaskReactor {
     await this.setStatus(task, "failed", { kind: "stuck", text: why.slice(0, 300) });
   }
 
+  /**
+   * The next message in a job's own chat. It goes out with what the job may do now, so a changed permission holds
+   * from the next turn on, and a job from a buddy that asks first keeps asking. An agent that keeps its permission for the whole chat keeps it.
+   */
+  private async followUp(state: RuntimeProjection, task: TaskProjection, text: string, key: string): Promise<void> {
+    if (!task.threadId) return;
+    const thread = state.threads.find((candidate) => candidate.threadId === task.threadId);
+    const access = buddyAccess(state, task.threadId);
+    const permissionMode =
+      thread?.capabilities.permissionSwitch !== "in-session" || !access
+        ? undefined
+        : task.kind === "review"
+          ? "read-only"
+          : task.profile
+            ? permissionFor(task.profile, access)
+            : access;
+    await this.queue(task.threadId, text, key, undefined, undefined, permissionMode);
+  }
+
   private queue(
     threadId: string,
     text: string,
     queueKey: string,
     context?: string,
     reasoningEffort?: ReasoningEffort,
+    permissionMode?: PermissionMode,
   ): Promise<CommandReceipt> {
     return this.dispatch(
       {
@@ -1125,6 +1223,7 @@ export class TaskReactor {
         text,
         ...(context ? { context } : {}),
         ...(reasoningEffort ? { reasoningEffort } : {}),
+        ...(permissionMode ? { permissionMode } : {}),
       } as RuntimeCommand,
       `queue:${queueKey}:${threadId}`,
     );
@@ -1141,6 +1240,14 @@ function teamOf(state: RuntimeProjection, task: TaskProjection) {
   if (!goalId || task.origin.kind === "goal") return undefined;
   const goal = (state.goals ?? []).find((entry) => entry.goalId === goalId);
   return goal && isTeam(goal) ? goal : undefined;
+}
+
+/** Why a job waits on an approval. A buddy with full access asks only when the buddy it works for has to. */
+function approvalText(state: RuntimeProjection, task: TaskProjection): string {
+  const full = findBuddy(state, task.buddyId)?.permissionMode === "full-access";
+  return full && jobAccess(state, task) !== "full-access"
+    ? "Waiting for your OK: the buddy that gave it this job asks first"
+    : "Waiting for your OK in its chat";
 }
 
 /** Whether a change request came from a reviewer buddy, not the person. */

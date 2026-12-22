@@ -1,0 +1,6 @@
+/* The answer while it is written. Its words wear the finished answer's own classes, so nothing moves when that lands. */
+.live-reply { display: flex; flex-direction: column; gap: var(--zli-space-1-5); }
+/* A finished answer sits close under a line said along the way, so the words do from the start. */
+.buddy-chat-entry.is-say + .buddy-chat-entry.is-thinking:has(> .live-reply.has-words) { margin-top: calc(var(--zli-space-1) - var(--zli-space-3)); }
+.live-reply-now { display: flex; max-width: 100%; min-height: 24px; align-items: center; align-self: flex-start; gap: var(--zli-space-2); color: var(--zli-muted); font-size: var(--zli-text-sm); }
+.live-reply-step { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

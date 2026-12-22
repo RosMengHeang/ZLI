@@ -64,6 +64,24 @@ const MODE_POLICIES: Readonly<Record<PermissionMode, Policy>> = {
   "full-access": { approvalPolicy: "never", sandboxPolicy: { type: "dangerFullAccess" } },
 };
 
+const POLICY_REFUSED =
+  "Your organization's Codex policy does not allow full access, so Codex cannot run this buddy. Set the buddy to Ask first, or pick another agent for it.";
+
+/**
+ * Whether a started thread got the full access it asked for. An administrator's requirements win without an error
+ * here: Codex starts the thread on a policy they allow and only reports which. ZLI answers a full-access buddy's
+ * approvals itself, so carrying on would get around that policy. An older Codex that reports nothing is trusted.
+ */
+function grantsFullAccess(started: { approvalPolicy?: unknown; sandboxPolicy?: unknown }): boolean {
+  const { approvalPolicy, sandboxPolicy } = started;
+  const sandbox =
+    sandboxPolicy && typeof sandboxPolicy === "object" && "type" in sandboxPolicy ? sandboxPolicy.type : undefined;
+  return (
+    (approvalPolicy === undefined || approvalPolicy === "never") &&
+    (sandbox === undefined || sandbox === "dangerFullAccess")
+  );
+}
+
 /**
  * "/compact", which Codex takes as thread/compact/start. Codex takes no instructions for it, so any focus text
  * after it is dropped.
@@ -108,8 +126,11 @@ export class CodexProviderAdapter implements ProviderAdapter {
     const clientKey = input.account?.accountId ?? USUAL_CLIENT;
     const client = await this.ensureClient(clientKey, input.account);
     const config = await this.options.threadConfig?.(input);
-    // Full access keeps Codex's own configured policy, as before supervised mode existed.
+    const mode = input.permissionMode ?? "full-access";
+    // Full access keeps Codex's own configured policy in the person's chats, as before supervised mode existed. A
+    // buddy's runs with nobody there to answer, so it asks for full access outright.
     // The other two match Codex's own Read only and Auto presets.
+    const buddyFullAccess = input.unattended === true && mode === "full-access";
     const settings = {
       cwd: input.cwd,
       ...(config ? { config } : {}),
@@ -118,7 +139,9 @@ export class CodexProviderAdapter implements ProviderAdapter {
         ? { approvalPolicy: "on-request", sandboxPolicy: "workspace-write" }
         : input.permissionMode === "read-only"
           ? { approvalPolicy: "on-request", sandboxPolicy: "read-only" }
-          : {}),
+          : buddyFullAccess
+            ? { approvalPolicy: "never", sandboxPolicy: "danger-full-access" }
+            : {}),
     };
     // A failed resume throws so the caller decides whether to start over; a fresh thread here would lose that choice.
     if (input.forkSessionId && !client.forkSession)
@@ -129,6 +152,7 @@ export class CodexProviderAdapter implements ProviderAdapter {
         : input.resumeSessionId
           ? await client.resumeSession({ providerThreadId: input.resumeSessionId, ...settings })
           : await client.startSession(settings);
+    if (buddyFullAccess && !grantsFullAccess(started)) throw new Error(POLICY_REFUSED);
     const session: ProviderSession = {
       threadId: input.threadId,
       provider: this.provider,
@@ -137,7 +161,6 @@ export class CodexProviderAdapter implements ProviderAdapter {
       providerSessionId: started.providerThreadId,
       ...(input.forkSessionId ? { forked: true as const } : {}),
     };
-    const mode = input.permissionMode ?? "full-access";
     this.sessions.set(input.threadId, {
       providerThreadId: started.providerThreadId,
       session,

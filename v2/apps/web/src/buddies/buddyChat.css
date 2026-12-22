@@ -500,7 +500,7 @@
 .team-chat-name { color: var(--zli-text); font-size: var(--zli-text-sm); font-weight: 500; }
 .team-chat-text { margin: 0; color: var(--zli-text); line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
 .team-chat-line.is-unanswered .team-chat-text { color: var(--zli-muted); }
-.team-chat-to, .team-chat-waiting { color: var(--zli-muted); font-size: var(--zli-text-xs); }
+.team-chat-to { color: var(--zli-muted); font-size: var(--zli-text-xs); }
 
 /* The @ list in the team chat. */
 .mention-option { display: flex; flex-direction: row; align-items: center; gap: var(--zli-space-2); }

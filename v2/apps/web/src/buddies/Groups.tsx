@@ -1,3 +1,4 @@
+import { conversationRequests, jobGroup } from "@zli-v2/client-runtime";
 import {
   type BuddyGroup,
   type BuddyProjection,
@@ -5,6 +6,7 @@ import {
   groupMembers,
   needsYou,
   type RuntimeProjection,
+  type TaskProjection,
   workProjects,
 } from "@zli-v2/contracts";
 import { type CSSProperties, type FormEvent, type ReactNode, useLayoutEffect, useRef, useState } from "react";
@@ -39,10 +41,10 @@ export type GroupStatus = { label: string; tone: "" | "is-working" | "is-warn" }
 /** What a group is doing, in a word or two: waiting on the person, working, or idle. */
 export function groupStatus(projection: RuntimeProjection, group: BuddyGroup): GroupStatus {
   const work = groupWork(projection, group.groupId);
-  const ids = new Set(work.map((entry) => entry.goalId));
   const asks =
+    conversationRequests(projection, { groupId: group.groupId }).length +
     work.filter((entry) => entry.status === "needs_you").length +
-    needsYou(projection).filter((task) => task.origin.goalId !== undefined && ids.has(task.origin.goalId)).length;
+    needsYou(projection).filter((task) => jobGroup(projection, task) === group.groupId).length;
   if (asks > 0) return { label: "Needs you", tone: "is-warn" };
   const working = work.filter((entry) => entry.status === "working").length;
   if (working > 0) return { label: working === 1 ? "Working" : `${working} working`, tone: "is-working" };
@@ -285,11 +287,13 @@ export function GroupPage({
   run,
   error,
   onSelect,
+  renderJob,
 }: {
   projection: RuntimeProjection;
   group: BuddyGroup;
   run: Run;
   error: ReactNode;
+  renderJob(task: TaskProjection): ReactNode;
   onSelect(pageId: string | undefined): void;
 }) {
   const [info, setInfo] = useState(true);
@@ -345,7 +349,7 @@ export function GroupPage({
           </button>
         </header>
         {error}
-        <GroupChat projection={projection} group={group} run={run} onSelect={onSelect} />
+        <GroupChat projection={projection} group={group} run={run} onSelect={onSelect} renderJob={renderJob} />
       </div>
       <aside
         className={`buddy-view-info${info ? " is-open" : ""}`}

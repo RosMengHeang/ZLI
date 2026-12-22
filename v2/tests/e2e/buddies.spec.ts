@@ -23,7 +23,7 @@ test("starts a team, gives Builder a job, and gets a result card that Tester che
     await expect(sidebar.locator(".buddy-list-person")).toHaveText(["Primary", "Builder", "Tester"]);
 
     await sidebar.getByRole("button", { name: /Builder/u }).click();
-    const pane = page.getByRole("region", { name: "Buddies" }).last();
+    const pane = page.getByRole("region", { name: "Buddies", exact: true }).last();
     await shot("open");
     const message = pane.getByLabel("Message Builder");
     // A greeting is just chat: an answer, and no job or new chat in the project list.

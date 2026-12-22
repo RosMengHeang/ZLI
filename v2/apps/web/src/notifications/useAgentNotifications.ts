@@ -5,8 +5,8 @@ import { hashedBuddy, storedChatBuddy } from "../teammates/chatBuddies.js";
 import { isNotificationTone, playNotificationTone } from "./sounds.js";
 
 /**
- * Connects the shell to the main process notifier: reports which agent tiles are on screen, selects
- * the agent when its notification is clicked, and reads and changes the notification settings.
+ * Connects the shell to the main process notifier: reports which agent tiles or buddy page are on screen, opens
+ * the one whose notification is clicked, and reads and changes the notification settings.
  */
 export function useAgentNotifications(
   bridge: ZliBridge | undefined,

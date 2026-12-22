@@ -11,8 +11,9 @@ import {
   type ProviderDiscovery,
   type RuntimeCommand,
   type RuntimeProjection,
+  ThreadId,
 } from "@zli-v2/contracts";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { Database } from "../db/Database.js";
 import { Engine } from "../orchestration/Engine.js";
@@ -406,6 +407,38 @@ describe("BuddyChatReactor", () => {
     expect((state.queuedMessages ?? []).filter((queued) => queued.threadId === threadId)).toEqual([]);
   });
 
+  it("stops a chat that keeps taking steps too, and does not count the time a card waited", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const { engine, settle, deliver } = await setup({ checkEveryMs: 5 });
+      const minutes = async (value: number) => {
+        vi.setSystemTime(Date.now() + value * 60_000);
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        return (await settle()).buddyMessages?.at(-1);
+      };
+      await send(engine, { type: "buddy.chat.send", buddyId: "b1", messageId: "m-loop", text: "go" } as RuntimeCommand);
+      const threadId = ThreadId.parse(await deliver());
+      const status = (value: string) =>
+        send(engine, { type: "thread.status", threadId, status: value } as RuntimeCommand);
+      await status("working");
+      await minutes(20);
+      const request = { requestId: "r1", threadId, kind: "approval" as const, payload: {} };
+      await send(engine, { type: "thread.request", request });
+      await status("waiting");
+      expect(await minutes(60)).toMatchObject({ role: "you" });
+      await send(engine, { type: "thread.request.resolved", threadId, requestId: "r1" });
+      await status("working");
+      for (const step of [1, 2]) {
+        expect(await minutes(14)).toMatchObject({ role: "you" });
+        const activity = { activityId: `s${step}`, threadId, kind: "tool", title: "Look again", status: "running" };
+        await send(engine, { type: "thread.activity", activity } as RuntimeCommand);
+      }
+      expect(await minutes(3)).toMatchObject({ text: expect.stringContaining("30 minutes without an answer") });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("says so when the chat ends with nothing said, or at the plan's usage limit", async () => {
     let clock = Date.now();
     const { engine, settle, deliver } = await setup({ now: () => new Date(clock), checkEveryMs: 5 });
@@ -594,6 +627,83 @@ describe("BuddyChatReactor", () => {
     const current = state.threads.find((candidate) => candidate.threadId === state.buddies?.[0]?.chatThreadId);
     expect(current?.threadId).not.toBe(legacy);
     expect(current?.unattended).toBe(true);
+  });
+
+  it("keeps a chat that waits on an approval when the buddy gets full access, and moves it with the next message", async () => {
+    const { engine, settle, deliver } = await setup();
+    const say = (messageId: string, text: string) =>
+      send(engine, { type: "buddy.chat.send", buddyId: "b1", messageId, text } as RuntimeCommand);
+    await send(engine, {
+      type: "buddy.update",
+      buddyId: "b1",
+      changes: { permissionMode: "supervised" },
+    } as RuntimeCommand);
+    await say("msg-wait", "Install the linter");
+    const threadId = await deliver();
+    await send(engine, {
+      type: "thread.status",
+      threadId,
+      status: "working",
+      capabilities: { permissionSwitch: "in-session" },
+    } as RuntimeCommand);
+    await send(engine, {
+      type: "thread.request",
+      request: { requestId: "0", threadId: ThreadId.parse(threadId), kind: "approval", payload: { toolName: "Bash" } },
+    } as RuntimeCommand);
+    await send(engine, { type: "thread.status", threadId, status: "waiting" } as RuntimeCommand);
+    await send(engine, {
+      type: "buddy.update",
+      buddyId: "b1",
+      changes: { permissionMode: "full-access" },
+    } as RuntimeCommand);
+    await say("msg-next", "And run it");
+    const state = await settle();
+    expect(state.buddies?.[0]?.chatThreadId).toBe(threadId);
+    expect(await engine.eventsOfTypes(["thread.stop.requested"])).toEqual([]);
+    expect(state.queuedMessages).toMatchObject([{ threadId, text: "And run it", permissionMode: "full-access" }]);
+  });
+
+  it("answers a teammate that may do less by reading only, and the person with its own access again", async () => {
+    const { engine, settle, deliver, answer } = await setup();
+    await send(engine, {
+      type: "buddy.create",
+      buddy: {
+        buddyId: "b2",
+        name: "Tester",
+        color: "jade",
+        role: "buddy",
+        engine: { mode: "auto" },
+        permissionMode: "supervised",
+        maxActiveJobs: 1,
+        handoffs: [],
+      },
+    } as RuntimeCommand);
+    await send(engine, {
+      type: "buddy.chat.send",
+      buddyId: "b1",
+      messageId: "msg-mate",
+      text: "Delete the old builds",
+      from: "b2",
+    } as RuntimeCommand);
+    const threadId = await deliver();
+    const mode = (state: RuntimeProjection) => state.threads.find((entry) => entry.threadId === threadId);
+    expect(mode(await settle())?.permissionMode).toBe("read-only");
+    await send(engine, {
+      type: "thread.status",
+      threadId,
+      status: "working",
+      capabilities: { permissionSwitch: "in-session" },
+    } as RuntimeCommand);
+    await answer("I left them alone.");
+    await send(engine, {
+      type: "buddy.chat.send",
+      buddyId: "b1",
+      messageId: "msg-person",
+      text: "Go ahead",
+    } as RuntimeCommand);
+    const state = await settle();
+    expect(state.buddies?.find((entry) => entry.buddyId === "b1")?.chatThreadId).toBe(threadId);
+    expect(mode(state)?.permissionMode).toBe("full-access");
   });
 
   it("does not let a buddy send itself a teammate's message", async () => {
@@ -851,6 +961,27 @@ describe("BuddyChatReactor edge cases", () => {
     await send(engine, { type: "buddy.chat.send", buddyId: "b1", messageId: "m-e2", text: "again" } as RuntimeCommand);
     state = await settle();
     expect(state.buddies?.[0]?.chatThreadId).not.toBe(threadId);
+  });
+
+  it("gives up on a message after its agent failed to start three times", async () => {
+    const { engine, settle } = await setup();
+    await send(engine, { type: "buddy.chat.send", buddyId: "b1", messageId: "m-f", text: "go" } as RuntimeCommand);
+    const chats = new Set<string>();
+    for (let round = 0; round < 6; round += 1) {
+      const threadId = (await settle()).buddies?.[0]?.chatThreadId as string;
+      if (chats.has(threadId)) break;
+      chats.add(threadId);
+      const failed = { type: "thread.status", threadId, status: "failed", errorMessage: "Not signed in." };
+      await send(engine, failed as RuntimeCommand);
+    }
+    const state = await settle();
+    expect(chats.size).toBe(3);
+    const said = state.buddyMessages?.filter((message) => message.role === "buddy");
+    expect(said).toHaveLength(1);
+    expect(said?.[0]).toMatchObject({ unanswered: true, text: expect.stringContaining("It said: Not signed in.") });
+    // Sending again tries again.
+    await send(engine, { type: "buddy.chat.send", buddyId: "b1", messageId: "m-g", text: "again" } as RuntimeCommand);
+    expect(chats.has((await settle()).buddies?.[0]?.chatThreadId as string)).toBe(false);
   });
 
   it("shows the answer to each message when a second one arrives while the first is answered", async () => {

@@ -443,10 +443,19 @@ describe("ProviderReactor", () => {
     // The turn is over, but the card is ZLI's own and waits for the person.
     expect((await engine.projection()).requests?.map((request) => request.requestId)).toEqual([requestId]);
 
-    await dispatch({ type: "thread.user-input", threadId, requestId, answers: { answer: "During the work" } });
+    // Two devices answer it at once: the first answer counts, and the agent hears only that one.
+    const turns = adapter.turnInputs.length;
+    await Promise.all(
+      ["During the work", "After it"].map((answer) =>
+        dispatch({ type: "thread.user-input", threadId, requestId, answers: { answer } }),
+      ),
+    );
     await reactor.waitForIdle();
     expect((await engine.projection()).requests ?? []).toEqual([]);
-    expect(adapter.turnInputs.at(-1)?.text).toBe("Apply antislop now or after?\nDuring the work");
+    expect((await engine.projection()).queuedMessages ?? []).toEqual([]);
+    expect(adapter.turnInputs.slice(turns).map((input) => input.text)).toEqual([
+      "Apply antislop now or after?\nDuring the work",
+    ]);
     reactor.stop();
     await service.stopAll();
     service.dispose();
@@ -454,7 +463,7 @@ describe("ProviderReactor", () => {
 
   it("lets a buddy use its own tools without asking, and asks the person for anything else", async () => {
     const run = async (
-      permissionMode: "full-access" | "supervised" | undefined,
+      permissionMode: "full-access" | "supervised" | "read-only" | undefined,
       unattended: boolean,
       payload: Record<string, unknown> = { serverName: "zli-browser" },
       provider = "codex",
@@ -510,16 +519,28 @@ describe("ProviderReactor", () => {
       });
       await reactor.waitForIdle();
       const state = await engine.projection();
+      // What was recorded at any point shows as a card and a notification, even if it is answered at once.
+      const shown = (await engine.eventsOfTypes(["thread.request.requested"])).length;
       reactor.stop();
       await service.stopAll();
       service.dispose();
-      return { decisions: adapter.decisions, requests: state.requests ?? [], status: state.threads[0]?.status };
+      return { decisions: adapter.decisions, requests: state.requests ?? [], shown, status: state.threads[0]?.status };
     };
 
-    // A buddy with full access: the tool is allowed for the rest of the chat, and nothing waits.
+    // A buddy with full access: its own tools are allowed for the rest of the chat, and nothing waits.
     expect(await run("full-access", true)).toMatchObject({
       decisions: [{ approved: true, scope: "session" }],
-      requests: [],
+      shown: 0,
+    });
+    // Anything else goes ahead once, so lowering the buddy holds from the next call on.
+    const once = await run("full-access", true, { command: "rm -rf build" });
+    expect(once).toMatchObject({ decisions: [{ approved: true }], shown: 0 });
+    expect(once.decisions[0]).not.toHaveProperty("scope");
+    // Read only: its own tools work, and anything else is refused, since nobody is there to answer.
+    expect(await run("read-only", true)).toMatchObject({ decisions: [{ approved: true }], shown: 0 });
+    expect(await run("read-only", true, { command: "rm -rf build" })).toMatchObject({
+      decisions: [{ approved: false }],
+      shown: 0,
     });
     // A supervised buddy: its own browser never asks, whichever agent names it.
     expect(await run("supervised", true)).toMatchObject({ decisions: [{ approved: true }], requests: [] });
@@ -689,6 +710,159 @@ describe("ProviderReactor", () => {
     expect(stale?.payload).toMatchObject({ expiresAt: expect.any(String) });
     // The agent never hears about a card ZLI made.
     expect(adapter.decisions).toEqual([]);
+    reactor.stop();
+    await service.stopAll();
+    service.dispose();
+  });
+
+  it("sends the person's answer on with the buddy's own access, when its agent can switch", async () => {
+    const database = new Database({ path: ":memory:" });
+    databases.push(database);
+    const engine = new Engine({ database, environment });
+    const service = new ProviderService(new ProviderRegistry([new FakeAdapter()]));
+    const reactor = new ProviderReactor(engine, service);
+    let n = 0;
+    const dispatch = async (command: Record<string, unknown>) => {
+      n += 1;
+      const receipt = await engine.dispatchPromise({
+        protocolVersion: 1,
+        commandId: CommandId.parse(`10000000-0000-4000-8000-0000000007${String(n).padStart(2, "0")}`),
+        command: command as never,
+      });
+      expect(receipt.error).toBeUndefined();
+    };
+    await dispatch({ type: "project.register", path: "/workspace/answer" });
+    await dispatch({
+      type: "worktree.create",
+      worktreeId,
+      projectId: (await engine.projection()).projects[0]?.projectId,
+      path: "/workspace/answer-tree",
+      workspaceRoot: "/workspace",
+      branch: "feature/answer",
+    });
+    await dispatch({
+      type: "thread.start",
+      threadId,
+      worktreeId,
+      provider: "codex",
+      cwd: "/workspace/answer-tree",
+      permissionMode: "read-only",
+      unattended: true,
+    });
+    await reactor.waitForIdle();
+    const buddy = { buddyId: "pip", name: "Pip", color: "sky", role: "buddy", engine: { mode: "auto" }, handoffs: [] };
+    await dispatch({ type: "buddy.create", buddy: { ...buddy, permissionMode: "full-access", maxActiveJobs: 1 } });
+    await dispatch({ type: "buddy.chat.thread", buddyId: "pip", threadId });
+    const answered = async (requestId: string) => {
+      const questions = [{ id: "answer", question: "Go ahead?", options: [], isOther: true }];
+      const request = { requestId, threadId, kind: "user-input", payload: { questions } };
+      await dispatch({ type: "thread.request", request });
+      await dispatch({ type: "thread.user-input", threadId, requestId, answers: { answer: "Yes" } });
+      await reactor.waitForIdle();
+      return (await engine.projection()).queuedMessages?.at(-1);
+    };
+    await dispatch({ type: "thread.status", threadId, status: "working", capabilities: {} });
+    expect((await answered("zli-ask-1"))?.permissionMode).toBeUndefined();
+    const capabilities = { permissionSwitch: "in-session" };
+    await dispatch({ type: "thread.status", threadId, status: "working", capabilities });
+    expect(await answered("zli-ask-2")).toMatchObject({ permissionMode: "full-access" });
+    reactor.stop();
+    await service.stopAll();
+    service.dispose();
+  });
+
+  it("says how an app card went in the group it came from, without ending the wait for the buddy's answer", async () => {
+    const database = new Database({ path: ":memory:" });
+    databases.push(database);
+    const engine = new Engine({ database, environment });
+    const service = new ProviderService(new ProviderRegistry([new FakeAdapter()]));
+    const reactor = new ProviderReactor(engine, service);
+    let n = 0;
+    const dispatch = async (command: Record<string, unknown>) => {
+      n += 1;
+      const receipt = await engine.dispatchPromise({
+        protocolVersion: 1,
+        commandId: CommandId.parse(`10000000-0000-4000-8000-0000000009${String(n).padStart(2, "0")}`),
+        command: command as never,
+      });
+      expect(receipt.error).toBeUndefined();
+    };
+    await dispatch({ type: "project.register", path: "/workspace/cards" });
+    const projectId = (await engine.projection()).projects[0]?.projectId;
+    await dispatch({
+      type: "worktree.create",
+      worktreeId,
+      projectId,
+      path: "/workspace/cards-tree",
+      workspaceRoot: "/workspace",
+      branch: "feature/cards",
+    });
+    await dispatch({ type: "thread.start", threadId, worktreeId, provider: "codex", cwd: "/workspace/cards-tree" });
+    await reactor.waitForIdle();
+    await dispatch({
+      type: "buddy.create",
+      buddy: {
+        buddyId: "pip",
+        name: "Pip",
+        color: "sky",
+        role: "buddy",
+        engine: { mode: "auto" },
+        permissionMode: "full-access",
+        maxActiveJobs: 1,
+        handoffs: [],
+      },
+    });
+    await dispatch({ type: "buddy.chat.thread", buddyId: "pip", threadId });
+    await dispatch({
+      type: "buddies.group.create",
+      group: { groupId: "g1", name: "Checkout", buddyIds: ["pip"], leadId: "pip" },
+    });
+    const asks = async (messageId: string, text: string) => {
+      await dispatch({ type: "thread.message", message: { messageId, threadId, role: "user", text } });
+      await dispatch({ type: "thread.status", threadId, status: "working" });
+    };
+    const discardCard = async () => {
+      await reactor.askAppAction({ worktreeId, tool: "COMPOSIO_MULTI_EXECUTE_TOOL", params: {} });
+      const card = (await engine.projection()).requests?.at(-1);
+      await dispatch({ type: "thread.respond", threadId, requestId: card?.requestId, decision: { approved: false } });
+      await reactor.waitForIdle();
+      return (await engine.projection()).buddyMessages?.at(-1);
+    };
+
+    await dispatch({ type: "buddies.team.send", messageId: "team-1", text: "Mail the client", groupId: "g1" });
+    await asks("log-1", "Mail the client");
+    expect(await discardCard()).toMatchObject({ team: "team-1", progress: true });
+    await dispatch({ type: "buddy.chat.reply", buddyId: "pip", messageId: "r1", text: "It is ready.", team: "team-1" });
+    expect(await discardCard()).toMatchObject({ team: "team-1", text: "Discarded. Nothing was sent." });
+
+    await dispatch({ type: "buddy.chat.send", buddyId: "pip", messageId: "own", text: "Mail my mother" });
+    await asks("log-2", "Mail my mother");
+    expect((await discardCard())?.team).toBeUndefined();
+
+    // A draft for the group replaces the group's older one, not the one in the buddy's own chat.
+    const draft = () => reactor.askAppAction({ worktreeId, tool: "COMPOSIO_MULTI_EXECUTE_TOOL", params: {} });
+    await draft();
+    await dispatch({ type: "buddies.team.send", messageId: "team-2", text: "Mail the team", groupId: "g1" });
+    await asks("log-3", "Mail the team");
+    await draft();
+    await draft();
+    const from = (await engine.projection()).requests?.map((request) => request.payload.buddyMessageId);
+    expect(from).toEqual(["own", "team-2:pip"]);
+
+    // A web job has a chat of its own in the buddy's home. Its revised draft replaces its older one there.
+    const jobThread = ThreadId.parse("33333333-3333-4333-8333-333333333399");
+    await dispatch({ type: "buddy.home", buddyId: "pip", worktreeId, path: "/workspace/cards-tree" });
+    const job = { threadId: jobThread, worktreeId, provider: "codex", cwd: "/workspace/cards-tree" };
+    await dispatch({ type: "thread.start", ...job, shareWorktree: true });
+    await reactor.waitForIdle();
+    await dispatch({ type: "thread.status", threadId, status: "idle" });
+    await dispatch({ type: "thread.status", threadId: jobThread, status: "working" });
+    await draft();
+    const [first] = (await engine.projection()).requests?.filter((request) => request.threadId === jobThread) ?? [];
+    await draft();
+    const left = (await engine.projection()).requests?.filter((request) => request.threadId === jobThread);
+    expect(left).toHaveLength(1);
+    expect(left?.[0]?.requestId).not.toBe(first?.requestId);
     reactor.stop();
     await service.stopAll();
     service.dispose();
@@ -1572,6 +1746,37 @@ describe("ProviderReactor resume", () => {
     adapter.emit({ type: "session.closed", threadId, reason: "Codex exited (1)." });
     await reactor.waitForIdle();
     expect(adapter.turnInputs.map((input) => input.text).at(-1)).toBe(CONTINUE_PROMPT);
+    await cleanup();
+  });
+
+  it("leaves a buddy's chat that died mid-turn, whose message goes to a new chat", async () => {
+    const adapter = new (class extends IdentifiedAdapter {
+      override async sendTurn(input: ProviderTurnInput): Promise<{ turnId: string }> {
+        this.turnInputs.push(input);
+        return { turnId: `turn-${this.turnInputs.length}` };
+      }
+    })();
+    const { reactor, dispatch, thread, cleanup } = await setup(adapter);
+    await dispatch({
+      type: "buddy.create",
+      buddy: {
+        buddyId: "pip",
+        name: "Pip",
+        color: "sky",
+        role: "buddy",
+        engine: { mode: "auto" },
+        permissionMode: "supervised",
+        maxActiveJobs: 1,
+        handoffs: [],
+      },
+    });
+    await dispatch({ type: "buddy.chat.thread", buddyId: "pip", threadId });
+    await dispatch({ type: "thread.queue", queueId: "b1", threadId, text: "long answer" });
+    await reactor.waitForIdle();
+    adapter.emit({ type: "session.closed", threadId, reason: "Codex exited (1)." });
+    await reactor.waitForIdle();
+    expect(adapter.turnInputs.map((input) => input.text)).toEqual(["long answer"]);
+    expect(await thread()).toMatchObject({ status: "stopped" });
     await cleanup();
   });
 

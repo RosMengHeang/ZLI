@@ -81,6 +81,9 @@ export const CONNECTED_APP_ID = /^[a-z0-9_-]{2,60}$/u;
  */
 export const APP_DRAFT_PREFIX = "apps-";
 
+/** How long an app card waits for the person. Its expiry is the only time a card carries, so this also dates it. */
+export const APP_DRAFT_TTL_MS = 24 * 60 * 60_000;
+
 export function isAppDraft(requestId: string): boolean {
   return requestId.startsWith(APP_DRAFT_PREFIX);
 }

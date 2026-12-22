@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import type { RuntimeProjection } from "@zli-v2/contracts";
+import { type BuddyProjection, RuntimeCommand, type RuntimeProjection } from "@zli-v2/contracts";
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -69,6 +69,34 @@ describe("PullRequestPane", () => {
     ]);
     await act(async () => buttonByText("Merge")?.click());
     expect(document.querySelector('[role="dialog"][aria-label="Merge pull request"]')).not.toBeNull();
+  });
+
+  it("sends failing checks to a buddy as a job the runtime accepts", async () => {
+    const buddies = [{ buddyId: "b1", name: "Primary", role: "primary", order: 0 }] as BuddyProjection[];
+    const commands = await renderWithRuntime(
+      <PullRequestPane worktree={worktree} onOpenChanges={() => undefined} />,
+      (command) =>
+        command.type === "review.pr.status"
+          ? {
+              result: status({
+                number: 7,
+                url: "https://github.com/acme/app/pull/7",
+                state: "OPEN",
+                isDraft: false,
+                title: "Export",
+                baseRefName: "main",
+                changedFiles: 1,
+                checks: [{ name: "android", state: "failed" }],
+              }),
+            }
+          : { result: { threads: [], reviews: [] } },
+      { buddies },
+    );
+    await vi.waitFor(() => expect(buttonByText("Fix with Primary")).toBeDefined());
+    await act(async () => buttonByText("Fix with Primary")?.click());
+    const sent = commands.find((command) => command.type === "task.assign");
+    expect(sent).toMatchObject({ task: { buddyId: "b1", baseRef: "feature" } });
+    expect(RuntimeCommand.safeParse(sent).error?.issues ?? []).toEqual([]);
   });
 
   it("says when the branch has no pull request and offers Changes", async () => {

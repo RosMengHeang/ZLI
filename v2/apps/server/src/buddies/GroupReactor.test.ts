@@ -5,7 +5,7 @@ import {
   groupHold,
   type RuntimeCommand,
 } from "@zli-v2/contracts";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { Database } from "../db/Database.js";
 import { Engine } from "../orchestration/Engine.js";
@@ -105,7 +105,9 @@ describe("GroupReactor", () => {
       changes: { standup: { cron: "0 9 * * *", on: true, since: new Date(2026, 10, 22, 12, 0).toISOString() } },
     });
     await reactor.tick();
+    const sends = vi.spyOn(engine, "dispatchPromise");
     await reactor.tick();
+    expect(sends).not.toHaveBeenCalled();
     const standups = ((await engine.projection()).buddyMessages ?? []).filter(
       (message) => message.text === STANDUP_TEXT,
     );

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { BUDDY_ACTIONS } from "../agents/buddyActions.js";
 import { createZliBrowserClient, ZLI_NOT_RUNNING_MESSAGE, ZliBrowserUnavailableError } from "./client.js";
 
 const endpoint = JSON.stringify({ version: 1, port: 4100, token: "f".repeat(64), pid: 77 });
@@ -16,6 +17,8 @@ describe("zli-browser client", () => {
       }),
     });
     await expect(call("agentstart", { callerProof: "claimed" })).resolves.toMatchObject({ callerProof: "transport" });
+    for (const action of BUDDY_ACTIONS)
+      await expect(call(action, { callerProof: "claimed" })).resolves.toMatchObject({ callerProof: "transport" });
     await expect(call("snapshot")).resolves.not.toHaveProperty("callerProof");
   });
   it("re-reads the endpoint and forwards cwd and the agent's worktree id", async () => {
