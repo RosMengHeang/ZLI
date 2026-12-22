@@ -57,6 +57,11 @@ function queueOrigin(queueId: string | undefined): { messageId: string; followUp
   return { messageId: queueId.slice(queueId.indexOf(":", ANSWER_PREFIX.length) + 1), followUp: true };
 }
 
+/** The note in the asking buddy's chat or group that stands for its message to a teammate. */
+export function buddyNoteId(messageId: string): string {
+  return `buddy-note:${messageId}`;
+}
+
 /** How long a buddy may take over one answer before ZLI stops it and says so. */
 export const BUDDY_STALL_MS = 30 * 60_000;
 
@@ -262,6 +267,18 @@ export function conversationRequests(
   });
 }
 
+/** The teammates a group asked for help that now wait for the person, in their own chats. */
+export function helpersWaiting(state: BuddyTalk, groupId: string): BuddyProjection[] {
+  const groupOf = messageGroups(state);
+  return (state.buddies ?? []).filter((buddy) =>
+    conversationRequests(state, { buddyId: buddy.buddyId }).some(({ request }) => {
+      const asked = requestMessage(state, buddy, request);
+      const noteId = asked?.from ? buddyNoteId(asked.messageId) : undefined;
+      return noteId && groupOf(state.buddyMessages?.find((message) => message.messageId === noteId)) === groupId;
+    }),
+  );
+}
+
 /**
  * The buddy's messages with no last word yet, oldest first. Each group message is answered on its own, and so is the
  * buddy's own chat: an answer in one never ends the wait in another.
@@ -295,15 +312,26 @@ export function followUpOpen(state: BuddyTalk, turn: BuddyTurn): boolean {
  * not queued yet. One the chat has already moved past is over, answered or not, and so is one that was never sent
  * while nothing happened in the chat for as long as an answer may take: it is left from before, not waiting.
  */
-export function waitingMessages(
+export function waitingMessages(state: BuddyTalk, buddy: BuddyChatOf, at: TalkTime = {}): BuddyMessage[] {
+  return openMessages(state, buddy, at).waiting;
+}
+
+/** The messages that were never sent and are too old to send now, oldest first. */
+export function missedMessages(state: BuddyTalk, buddy: BuddyChatOf, at: TalkTime = {}): BuddyMessage[] {
+  return openMessages(state, buddy, at).missed;
+}
+
+type TalkTime = { turns?: readonly BuddyTurn[]; now?: number };
+
+function openMessages(
   state: BuddyTalk,
   buddy: BuddyChatOf,
-  { turns = buddyTurns(state, buddy), now = Date.now() }: { turns?: readonly BuddyTurn[]; now?: number } = {},
-): BuddyMessage[] {
+  { turns = buddyTurns(state, buddy), now = Date.now() }: TalkTime,
+): { waiting: BuddyMessage[]; missed: BuddyMessage[] } {
   const open = unansweredMessages(state, buddy);
   const current = turns.at(-1);
   const goingOn = current && followUpOpen(state, current) ? current.message : undefined;
-  if (open.length === 0) return goingOn ? [goingOn] : [];
+  if (open.length === 0) return { waiting: goingOn ? [goingOn] : [], missed: [] };
   const queued = new Set((state.queuedMessages ?? []).map((entry) => entry.queueId));
   const isQueued = (message: BuddyMessage) => queued.has(buddyQueueId(message.messageId));
   const sent = new Set(turns.flatMap((turn) => (turn.message && !turn.followUp ? [turn.message] : [])));
@@ -315,9 +343,14 @@ export function waitingMessages(
   const lastSaid = all.findLast((message) => message.buddyId === buddy.buddyId && message.role === "buddy")?.at;
   const latest = Math.max(0, ...[current?.ask.createdAt, lastSaid].map((at) => Date.parse(at ?? "") || 0));
   const fresh = (message: BuddyMessage) => now - Math.max(latest, Date.parse(message.at)) < BUDDY_STALL_MS;
-  const later = new Set(all.slice(reached + 1).filter(fresh));
-  const waiting = open.filter((message) => message === current?.message || isQueued(message) || later.has(message));
-  return goingOn && !waiting.includes(goingOn) ? [goingOn, ...waiting] : waiting;
+  const unsent = new Set(all.slice(reached + 1));
+  const waiting = open.filter(
+    (message) => message === current?.message || isQueued(message) || (unsent.has(message) && fresh(message)),
+  );
+  return {
+    waiting: goingOn && !waiting.includes(goingOn) ? [goingOn, ...waiting] : waiting,
+    missed: open.filter((message) => unsent.has(message) && !waiting.includes(message)),
+  };
 }
 
 /** The message the buddy's chat is on now: the newest turn's, while it still waits on its last word. */

@@ -3,10 +3,12 @@ import { describe, expect, it } from "vitest";
 import {
   type BuddyTalk,
   buddyAnswerQueueId,
+  buddyNoteId,
   buddyQueueId,
   buddyTurns,
   conversationRequests,
   fenceTeammateText,
+  helpersWaiting,
   unansweredMessages,
   waitingMessages,
   withBuddyOrigin,
@@ -124,6 +126,24 @@ describe("where a buddy's request belongs", () => {
     const answered = ask(12, "Which?\nAurora", { queueId: buddyAnswerQueueId("a", "answer-1") });
     const turns = buddyTurns({ ...later, messages: [...(later.messages ?? []), answered] } as BuddyTalk, pip);
     expect(turns.at(-1)).toMatchObject({ message: { messageId: "a" }, followUp: true });
+  });
+
+  it("tells a group which teammate it asked for help now waits for the person", () => {
+    const rex = { buddyId: "rex", chatThreadId: "t-rex" };
+    const state = talk({
+      buddies: [pip, rex],
+      buddyMessages: [
+        inGroup("g1", "a", 1),
+        you({ id: "help", at: 2, buddyId: "rex", from: "pip" }),
+        answer("note", 2, { messageId: buddyNoteId("help"), to: "rex", team: "team-a" }),
+      ],
+      messages: [ask(3, "help", { threadId: "t-rex", queueId: buddyQueueId("help") })],
+      requests: [request("r1", {}, "t-rex")],
+    });
+    // The card itself stays in Rex's own chat, where its question is.
+    expect([shownIn(state, { buddyId: "rex" }), shownIn(state, { groupId: "g1" })]).toEqual([["r1"], []]);
+    const helping = (groupId: string) => helpersWaiting(state, groupId).map((buddy) => buddy.buddyId);
+    expect([helping("g1"), helping("g2")]).toEqual([["rex"], []]);
   });
 
   it("falls back to the buddy's own chat when the origin cannot be told", () => {

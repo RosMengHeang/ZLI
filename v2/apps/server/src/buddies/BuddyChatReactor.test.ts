@@ -963,6 +963,27 @@ describe("BuddyChatReactor edge cases", () => {
     expect(state.buddies?.[0]?.chatThreadId).not.toBe(threadId);
   });
 
+  it("gives up on a message after its agent failed to start three times", async () => {
+    const { engine, settle } = await setup();
+    await send(engine, { type: "buddy.chat.send", buddyId: "b1", messageId: "m-f", text: "go" } as RuntimeCommand);
+    const chats = new Set<string>();
+    for (let round = 0; round < 6; round += 1) {
+      const threadId = (await settle()).buddies?.[0]?.chatThreadId as string;
+      if (chats.has(threadId)) break;
+      chats.add(threadId);
+      const failed = { type: "thread.status", threadId, status: "failed", errorMessage: "Not signed in." };
+      await send(engine, failed as RuntimeCommand);
+    }
+    const state = await settle();
+    expect(chats.size).toBe(3);
+    const said = state.buddyMessages?.filter((message) => message.role === "buddy");
+    expect(said).toHaveLength(1);
+    expect(said?.[0]).toMatchObject({ unanswered: true, text: expect.stringContaining("It said: Not signed in.") });
+    // Sending again tries again.
+    await send(engine, { type: "buddy.chat.send", buddyId: "b1", messageId: "m-g", text: "again" } as RuntimeCommand);
+    expect(chats.has((await settle()).buddies?.[0]?.chatThreadId as string)).toBe(false);
+  });
+
   it("shows the answer to each message when a second one arrives while the first is answered", async () => {
     const { engine, settle, deliver, answer } = await setup();
     await send(engine, { type: "buddy.chat.send", buddyId: "b1", messageId: "m-a", text: "first" } as RuntimeCommand);

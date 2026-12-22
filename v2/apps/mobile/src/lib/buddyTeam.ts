@@ -9,6 +9,7 @@ import {
   type BuddyQuality,
   type GoalProjection,
   isOpenTask,
+  jobGroup,
   type PermissionMode,
   type RuntimeProjection,
   type TaskProjection,
@@ -206,8 +207,11 @@ export function groupWaiting(
       (message) =>
         message.buddyId === buddy.buddyId &&
         ((message.role === "you" && message.group === group.groupId) ||
+          // A note to a teammate, or its answer brought back, is not the buddy's own last word.
           (message.role === "buddy" &&
             !message.progress &&
+            !message.from &&
+            !message.to &&
             message.team !== undefined &&
             groupTeams.has(message.team))),
     );
@@ -216,11 +220,31 @@ export function groupWaiting(
   });
 }
 
-/** What one group member is on right now, for the row of members over the group chat. */
-export function memberNow(projection: RuntimeProjection, buddy: BuddyProjection): { line: string; tone: Tone } {
+/** The jobs waiting on the person in one conversation: where each was started, as the desktop shows them. */
+export function waitingJobs(
+  projection: Pick<RuntimeProjection, "tasks" | "goals" | "buddyGroups"> | undefined,
+  where: { buddyId: string } | { groupId: string },
+): TaskProjection[] {
+  return (projection?.tasks ?? []).filter((task) => {
+    if (task.status !== "needs_you") return false;
+    const group = jobGroup(projection ?? {}, task);
+    return "groupId" in where ? group === where.groupId : group === undefined && task.buddyId === where.buddyId;
+  });
+}
+
+/**
+ * What one group member is on right now, for the row of members over the group chat. Work started somewhere else is
+ * not named here.
+ */
+export function memberNow(
+  projection: RuntimeProjection,
+  groupId: string,
+  buddy: BuddyProjection,
+): { line: string; tone: Tone } {
   const own = (projection.tasks ?? []).filter((task) => task.buddyId === buddy.buddyId);
   const latest = (...states: TaskProjection["status"][]) => own.filter((task) => states.includes(task.status)).at(-1);
-  const goal = (task: TaskProjection) => task.goal.split("\n")[0] ?? "";
+  const goal = (task: TaskProjection) =>
+    jobGroup(projection, task) === groupId ? (task.goal.split("\n")[0] ?? "") : "Other work";
   const waiting = latest("needs_you");
   if (waiting) return { line: goal(waiting), tone: "amber" };
   const busy = latest("working", "preparing");
