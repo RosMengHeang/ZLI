@@ -2,8 +2,9 @@ import { connect } from "node:net";
 
 import { ACTIVE_TASK_STATUSES, type BrowserTabProjection, type RuntimeProjection } from "@zli-v2/contracts";
 
-import type { BrowserAutomation } from "./BrowserAutomation.js";
+import { type BrowserAutomation, isSend } from "./BrowserAutomation.js";
 import type { BrowserViewLike, BrowserWebContentsLike } from "./BrowserManager.js";
+import type { BrowserSessionLike } from "./BrowserSession.js";
 import { PARK_CHECK_SCRIPT, type ScrollMark, scrollBackScript } from "./tabParkingScripts.js";
 
 /** How long a tab goes unseen and unused before its page is let go. */
@@ -14,6 +15,8 @@ const RETRY_MS = 10 * 60_000;
 const CHECK_TIMEOUT_MS = 2_000;
 /** A page that does not answer must not hold up the command that woke its tab for longer than this. */
 const LOAD_TIMEOUT_MS = 10_000;
+/** A page may take its time to say whether it can be left; a command for its tab waits no longer than this. */
+const LEAVE_TIMEOUT_MS = 2_000;
 
 type HistoryEntry = { url: string; title: string; pageState?: string };
 
@@ -25,12 +28,27 @@ type ParkableContents = BrowserWebContentsLike & {
     restore(options: { entries: HistoryEntry[]; index: number }): Promise<void>;
   };
   readonly mainFrame?: { readonly framesInSubtree: readonly { executeJavaScript(code: string): Promise<unknown> }[] };
+  removeListener?(event: string, listener: (...args: unknown[]) => void): void;
   close?(options: { waitForBeforeUnload: boolean }): void;
   executeJavaScript?(code: string): Promise<unknown>;
   isCurrentlyAudible?(): boolean;
   isBeingCaptured?(): boolean;
   getZoomFactor?(): number;
   setZoomFactor?(factor: number): void;
+  getUserAgent?(): string;
+  setUserAgent?(userAgent: string): void;
+};
+
+/** What happened in a tab's view that its page cannot be asked about later. */
+type ViewHistory = {
+  /** Every address the view showed a page from. Each keeps its own session storage, gone with the view. */
+  origins: Set<string>;
+  navigations: number;
+  /** Someone typed in the current page. Editors that draw their own text have no field to check. */
+  typed: boolean;
+  /** The current page opened a live connection, as chats, calls, and shared documents do. */
+  socket: boolean;
+  downloads: number;
 };
 
 /** What brings a parked tab's page back. */
@@ -62,12 +80,15 @@ export type TabParkingHost<Tab extends ParkableTab> = {
   replaceView(browserTabId: string, tab: Tab, load: () => Promise<void>): Promise<void>;
   /** Sizes the view to its pane or device screen. */
   layout(tab: Tab): Promise<void>;
+  /** The browser the tab's device screen says it is, when it has one. */
+  userAgent(tab: Tab): string | undefined;
 };
 
 /**
  * Lets go of the pages of browser tabs nobody has looked at or used for a while; each holds its own renderer
  * process. The tab stays in every list, and its page comes back when the tab is shown or a command needs it. A tab
- * that holds anything a fresh load would lose is kept, and so is one that cannot tell.
+ * is kept when anything suggests it holds what a fresh load would lose. What a page keeps only in its own scripts or
+ * draws on a canvas does not show from outside, unless someone typed it.
  */
 export class TabParking<Tab extends ParkableTab> {
   readonly #lastUse = new WeakMap<Tab, number>();
@@ -75,9 +96,7 @@ export class TabParking<Tab extends ParkableTab> {
   /** Pages asked to close, until they have closed or refused. */
   readonly #leaving = new WeakMap<Tab, Promise<boolean>>();
   readonly #waking = new WeakMap<Tab, Promise<void>>();
-  /** Pages someone typed in since they loaded. Editors that draw their own text have no field to check. */
-  readonly #typed = new WeakSet<object>();
-  readonly #downloads = new WeakMap<object, number>();
+  readonly #views = new WeakMap<object, ViewHistory>();
   readonly #now: () => number;
   #sweeping = false;
 
@@ -100,29 +119,59 @@ export class TabParking<Tab extends ParkableTab> {
       const { type, key, control, meta } = input as { type?: string; key?: string; control?: boolean; meta?: boolean };
       if (type !== "keyDown" || !key || key === " ") return;
       const pastes = (control || meta) && /^[vx]$/iu.test(key);
-      if (pastes || (key.length === 1 && !control && !meta)) this.#typed.add(contents);
+      if (pastes || (key.length === 1 && !control && !meta)) this.typed(contents);
     });
-    contents.on("did-navigate", () => this.#typed.delete(contents));
+    contents.on("did-navigate", (_event, url) => {
+      const view = this.#view(contents);
+      view.navigations += 1;
+      view.typed = false;
+      view.socket = false;
+      if (typeof url === "string" && /^https?:/iu.test(url)) view.origins.add(new URL(url).origin);
+    });
+  }
+
+  /** Someone, or an agent for them, typed in the page. */
+  typed(contents: object): void {
+    this.#view(contents).typed = true;
+  }
+
+  watchSockets(browserSession: BrowserSessionLike): void {
+    browserSession.webRequest?.onBeforeRequest({ urls: ["ws://*/*", "wss://*/*"] }, ({ webContents }, callback) => {
+      if (webContents) this.#view(webContents).socket = true;
+      callback({});
+    });
   }
 
   watchDownload(contents: object, item: unknown): void {
-    const count = (change: number) => this.#downloads.set(contents, (this.#downloads.get(contents) ?? 0) + change);
-    count(1);
-    (item as { once?(event: "done", listener: () => void): void } | undefined)?.once?.("done", () => count(-1));
+    const view = this.#view(contents);
+    view.downloads += 1;
+    (item as { once?(event: "done", listener: () => void): void } | undefined)?.once?.("done", () => {
+      view.downloads -= 1;
+    });
+  }
+
+  #view(contents: object): ViewHistory {
+    let view = this.#views.get(contents);
+    if (!view) {
+      view = { origins: new Set(), navigations: 0, typed: false, socket: false, downloads: 0 };
+      this.#views.set(contents, view);
+    }
+    return view;
   }
 
   async sweep(): Promise<void> {
     if (this.#sweeping) return;
     this.#sweeping = true;
     try {
-      for (const [, tab] of [...this.host.tabs()]) {
+      for (const [browserTabId, tab] of [...this.host.tabs()]) {
         const now = this.#now();
         if (this.host.shown(tab) || !this.#lastUse.has(tab)) {
           this.used(tab);
           continue;
         }
-        if (tab.parked || now - this.#usedAt(tab) < IDLE_MS || now < (this.#retryAt.get(tab) ?? 0)) continue;
-        if (!(await this.#park(tab).catch(() => false))) this.#retryAt.set(tab, now + RETRY_MS);
+        if (tab.parked || this.#leaving.has(tab)) continue;
+        if (now - this.#usedAt(tab) < IDLE_MS || now < (this.#retryAt.get(tab) ?? 0)) continue;
+        if (!(await this.#park(browserTabId, tab).catch(() => false))) this.#retryAt.set(tab, now + RETRY_MS);
       }
     } finally {
       this.#sweeping = false;
@@ -131,11 +180,13 @@ export class TabParking<Tab extends ParkableTab> {
 
   /** Brings a parked tab's page back, and waits for it. Does nothing for a tab that has its page. */
   async wake(browserTabId: string, tab: Tab): Promise<void> {
-    await this.#leaving.get(tab);
+    this.used(tab);
+    await within(LEAVE_TIMEOUT_MS, this.#leaving.get(tab));
+    // Closed while its page was leaving.
+    if (![...this.host.tabs()].some(([, listed]) => listed === tab)) return;
     let waking = this.#waking.get(tab);
     const page = tab.parked;
     if (!waking && page) {
-      this.used(tab);
       waking = this.host
         .replaceView(browserTabId, tab, () => this.#restore(tab, page))
         .finally(() => this.#waking.delete(tab));
@@ -149,7 +200,8 @@ export class TabParking<Tab extends ParkableTab> {
   }
 
   #busy(tab: Tab, contents: ParkableContents): boolean {
-    const requests = tab.automation?.networkRequests() ?? [];
+    const view = this.#view(contents);
+    const method = tab.automation?.pageMethod;
     return (
       this.host.shown(tab) ||
       this.#waking.has(tab) ||
@@ -161,15 +213,19 @@ export class TabParking<Tab extends ParkableTab> {
       contents.isCurrentlyAudible?.() !== false ||
       contents.isBeingCaptured?.() !== false ||
       contents.isDevToolsOpened?.() !== false ||
-      this.#typed.has(contents) ||
-      (this.#downloads.get(contents) ?? 0) > 0 ||
-      requests.some(sendsData) ||
-      // The answer to a form cannot be loaded again without sending the form again.
-      isSend(requests.findLast((request) => request.type === "Document")?.method)
+      view.typed ||
+      view.downloads > 0 ||
+      view.origins.size > 1 ||
+      (view.socket && !isLoopback(new URL(contents.getURL()))) ||
+      tab.automation.sending ||
+      // The answer to a form cannot be loaded again without sending the form again. The tab's first page was only
+      // asked for; for a later one that loaded before anyone listened, there is no telling.
+      isSend(method) ||
+      (method === undefined && view.navigations > 1)
     );
   }
 
-  async #park(tab: Tab): Promise<boolean> {
+  async #park(browserTabId: string, tab: Tab): Promise<boolean> {
     const contents: ParkableContents = tab.view.webContents;
     const history = contents.navigationHistory;
     const usedAt = this.#usedAt(tab);
@@ -187,41 +243,64 @@ export class TabParking<Tab extends ParkableTab> {
     };
     if (!page.entries[page.index]) return false;
     const leaving = new Promise<boolean>((resolve) => {
-      let settled = false;
-      contents.on("destroyed", () => {
-        if (settled) return;
-        settled = true;
+      const settle = (left: boolean) => {
+        contents.removeListener?.("destroyed", onDestroyed);
+        contents.removeListener?.("will-prevent-unload", onStayed);
+        this.#leaving.delete(tab);
+        resolve(left);
+      };
+      const onDestroyed = () => {
         this.host.removeView(tab.view);
         // Disposed, but kept for its console and network lists, which an agent can still read.
         tab.automation?.dispose();
         tab.view = emptyView(url.href, tab.projection.title);
         tab.parked = page;
-        resolve(true);
-      });
+        settle(true);
+        // It took so long to leave that the person is back.
+        if (this.host.shown(tab)) void this.wake(browserTabId, tab);
+      };
       // The page asked not to be left, as one with unsaved work does.
-      contents.on("will-prevent-unload", () => {
-        settled = true;
-        resolve(false);
-      });
-      contents.close?.({ waitForBeforeUnload: true });
+      const onStayed = () => settle(false);
+      contents.on("destroyed", onDestroyed);
+      contents.on("will-prevent-unload", onStayed);
     });
     this.#leaving.set(tab, leaving);
-    return leaving.finally(() => this.#leaving.delete(tab));
+    contents.close({ waitForBeforeUnload: true });
+    return (await within(LEAVE_TIMEOUT_MS, leaving)) ?? false;
   }
 
   async #restore(tab: Tab, page: ParkedPage): Promise<void> {
     const contents: ParkableContents = tab.view.webContents;
-    // Electron crashes on device settings sent before the view's first navigation, and a page that starts without
-    // them lays itself out for the wrong screen.
-    const started = new Promise<void>((resolve) => {
-      contents.on("did-start-navigation", () => resolve());
+    // Electron crashes on device settings sent before the view's first navigation, so only the user agent is there from
+    // the start. The rest goes in while the page is on its way.
+    const userAgent = this.host.userAgent(tab);
+    const ownUserAgent = contents.getUserAgent?.();
+    if (userAgent) contents.setUserAgent?.(userAgent);
+    let arrived = false;
+    const stop = listen(contents, "did-navigate", () => {
+      arrived = true;
     });
+    const sized = next(contents, "did-start-navigation")
+      .then(() => this.host.layout(tab))
+      .then(() => arrived)
+      .catch(() => false);
     // A failed load reports itself through the tab's status, as any other does.
     const loaded = contents.navigationHistory
       ?.restore({ entries: page.entries, index: page.index })
       .catch(() => undefined);
-    const sized = started.then(() => this.host.layout(tab)).catch(() => undefined);
-    await within(LOAD_TIMEOUT_MS, Promise.all([loaded, sized]));
+    const settled = Promise.all([loaded, sized]).then(async ([, late]) => {
+      if (contents.isDestroyed()) return;
+      // The page started before it had its device's screen, so it starts again.
+      if (tab.projection.viewport && late) {
+        const reloaded = next(contents, "did-stop-loading");
+        contents.reload();
+        await reloaded;
+      }
+      // The device settings carry the user agent from here on, so that leaving the device clears it too.
+      if (userAgent && ownUserAgent && !contents.isDestroyed()) contents.setUserAgent?.(ownUserAgent);
+    });
+    await within(LOAD_TIMEOUT_MS, settled);
+    stop();
     if (contents.isDestroyed()) return;
     if (contents.getZoomFactor?.() !== page.zoom) contents.setZoomFactor?.(page.zoom);
     if (page.scrolled.length > 0)
@@ -265,21 +344,26 @@ async function checkPage(contents: ParkableContents): Promise<ScrollMark[] | und
   return answers[0] as ScrollMark[];
 }
 
+function listen(contents: ParkableContents, event: string, listener: () => void): () => void {
+  contents.on(event, listener);
+  return () => contents.removeListener?.(event, listener);
+}
+
+function next(contents: ParkableContents, event: string): Promise<void> {
+  return new Promise((resolve) => {
+    const stop = listen(contents, event, () => {
+      stop();
+      resolve();
+    });
+  });
+}
+
 function within<T>(milliseconds: number, work: Promise<T> | undefined): Promise<T | undefined> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<undefined>((resolve) => {
     timer = setTimeout(() => resolve(undefined), milliseconds);
   });
   return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
-}
-
-function isSend(method: string | undefined): boolean {
-  return method !== undefined && !["GET", "HEAD", "OPTIONS"].includes(method);
-}
-
-/** An upload or a save that has no answer yet. */
-function sendsData(request: { method: string; status?: number; failed?: string }): boolean {
-  return isSend(request.method) && request.status === undefined && request.failed === undefined;
 }
 
 function isLoopback(url: URL): boolean {

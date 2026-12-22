@@ -20,7 +20,9 @@ export const PARK_CHECK_SCRIPT = `(() => {
     if (element instanceof HTMLSelectElement) {
       const options = [...element.options];
       if (element.multiple) return options.some((option) => option.selected !== option.defaultSelected);
-      return element.selectedIndex > 0 && !options[element.selectedIndex].defaultSelected;
+      const preset = options.findLastIndex((option) => option.defaultSelected);
+      const first = element.size > 1 ? -1 : options.findIndex((option) => !option.disabled && !option.parentElement.disabled);
+      return element.selectedIndex !== (preset < 0 ? first : preset);
     }
     return used && element.isContentEditable === true && element.textContent.trim() !== '';
   };
@@ -38,6 +40,7 @@ export const PARK_CHECK_SCRIPT = `(() => {
     }
     return false;
   };
+  // Only this address's storage can be read; TabParking keeps tabs that have been to more than one.
   let stored = 0;
   try { stored = sessionStorage.length; } catch { /* A sandboxed frame has no storage to lose. */ }
   // A page some script wrote into an empty tab has no address to load it from again.

@@ -1,7 +1,9 @@
+import { runInNewContext } from "node:vm";
+
 import type { RuntimeProjection } from "@zli-v2/contracts";
 import { describe, expect, it } from "vitest";
 
-import type { BrowserAutomation, BrowserNetworkRequest } from "./BrowserAutomation.js";
+import type { BrowserAutomation } from "./BrowserAutomation.js";
 import { createBrowserControlActions } from "./BrowserControlActions.js";
 import { BrowserManager, type BrowserViewLike } from "./BrowserManager.js";
 import { worktreeBusy } from "./TabParking.js";
@@ -29,9 +31,15 @@ function fakePage() {
     audible: false,
     devTools: false,
     refusesToClose: false,
+    hangsOnClose: false,
+    userAgent: "Desktop",
+    /** Whether the page starts before anything can be sent to it. */
+    startsAtOnce: false,
+    pageMethod: undefined as string | undefined,
+    sending: false,
+    listenerCount: () => [...listeners.values()].reduce((count, all) => count + all.length, 0),
     destroyed: false,
     visible: false,
-    network: [] as BrowserNetworkRequest[],
     activity: { busy: false, lastUsedAt: 0 },
     emit,
   };
@@ -40,13 +48,17 @@ function fakePage() {
     getTitle: () => "Example",
     loadURL: async (url: string) => {
       page.history.push({ url, title: "Example" });
+      emit("did-navigate", {}, url);
       emit("did-stop-loading");
     },
     canGoBack: () => page.history.length > 1,
     canGoForward: () => false,
     goBack: () => page.ran.push("back"),
     goForward: () => undefined,
-    reload: () => undefined,
+    reload: () => {
+      page.ran.push(`reload as ${page.userAgent}`);
+      emit("did-stop-loading");
+    },
     reloadIgnoringCache: () => undefined,
     stop: () => undefined,
     isLoading: () => false,
@@ -60,6 +72,16 @@ function fakePage() {
     },
     on: (event: string, listener: (...args: unknown[]) => void) => {
       listeners.set(event, [...(listeners.get(event) ?? []), listener]);
+    },
+    removeListener: (event: string, listener: (...args: unknown[]) => void) => {
+      listeners.set(
+        event,
+        (listeners.get(event) ?? []).filter((entry) => entry !== listener),
+      );
+    },
+    getUserAgent: () => page.userAgent,
+    setUserAgent: (userAgent: string) => {
+      page.userAgent = userAgent;
     },
     mainFrame: {
       get framesInSubtree() {
@@ -78,11 +100,15 @@ function fakePage() {
       restore: async (options: { entries: { url: string; title: string }[]; index: number }) => {
         page.restored = options;
         page.history = [...options.entries];
+        page.ran.push(`restore as ${page.userAgent}`);
         emit("did-start-navigation");
+        if (!page.startsAtOnce) await new Promise((resolve) => setTimeout(resolve, 1));
+        emit("did-navigate", {}, options.entries[options.index]?.url);
         emit("did-stop-loading");
       },
     },
     close: () => {
+      if (page.hangsOnClose) return;
       if (page.refusesToClose) return emit("will-prevent-unload");
       page.destroyed = true;
       emit("destroyed");
@@ -91,7 +117,17 @@ function fakePage() {
   return { ...page, page, contents };
 }
 
-function setup(options: { inUse?: () => boolean; serverAnswers?: () => Promise<boolean> } = {}) {
+/** Another page in the same view, asked for in the ordinary way. */
+function visit(page: Page["page"], url: string): void {
+  page.pageMethod = "GET";
+  page.emit("did-navigate", {}, url);
+}
+
+function setup(
+  options: { inUse?: () => boolean; serverAnswers?: () => Promise<boolean>; startsAtOnce?: boolean } = {},
+) {
+  const contentsOf: object[] = [];
+  let openSocket: () => void = () => undefined;
   const pages: Page["page"][] = [];
   const emulated: unknown[] = [];
   let children = 0;
@@ -101,7 +137,9 @@ function setup(options: { inUse?: () => boolean; serverAnswers?: () => Promise<b
     {
       create: () => {
         const { page, contents } = fakePage();
+        page.startsAtOnce = options.startsAtOnce ?? false;
         pages.push(page);
+        contentsOf.push(contents);
         return {
           webContents: contents,
           setBounds: () => undefined,
@@ -119,7 +157,14 @@ function setup(options: { inUse?: () => boolean; serverAnswers?: () => Promise<b
           start: async () => undefined,
           dispose: () => undefined,
           emulate: async (emulation: unknown) => emulated.push(emulation),
-          networkRequests: () => page?.network ?? [],
+          fill: async () => undefined,
+          press: async () => undefined,
+          get pageMethod() {
+            return page?.pageMethod;
+          },
+          get sending() {
+            return page?.sending ?? false;
+          },
           consoleMessages: () => [],
           snapshot: async () => ({ url: page?.history.at(-1)?.url }),
           get activity() {
@@ -127,6 +172,23 @@ function setup(options: { inUse?: () => boolean; serverAnswers?: () => Promise<b
           },
         } as unknown as BrowserAutomation;
         return { cdp: {} as never, automation, designMode: {} as never };
+      },
+      sessionModule: {
+        fromPartition: () => ({
+          setPermissionRequestHandler: () => undefined,
+          setPermissionCheckHandler: () => undefined,
+          clearStorageData: async () => undefined,
+          clearCache: async () => undefined,
+          on: () => undefined,
+          webRequest: {
+            onBeforeRequest: (_filter, listener) => {
+              openSocket = () => {
+                const webContents = contentsOf.at(-1);
+                listener(webContents ? { webContents } : {}, () => undefined);
+              };
+            },
+          },
+        }),
       },
       parking: {
         inUse: options.inUse ?? (() => false),
@@ -146,7 +208,7 @@ function setup(options: { inUse?: () => boolean; serverAnswers?: () => Promise<b
     sweep();
     await new Promise((resolve) => setTimeout(resolve, 5));
   };
-  return { manager, pages, emulated, idle, children: () => children };
+  return { manager, pages, emulated, idle, children: () => children, openSocket: () => openSocket() };
 }
 
 async function hiddenTab(options?: Parameters<typeof setup>[0], url = "https://example.com/") {
@@ -180,6 +242,7 @@ describe("parking browser tabs", () => {
 
   it("brings back history, zoom, scroll position, and device size when the tab is shown", async () => {
     const { manager, pages, page, tab, idle, emulated } = await hiddenTab();
+    page.pageMethod = "GET";
     await manager.navigate({ browserTabId: tab.browserTabId, url: "https://example.com/two" });
     await manager.setViewport(tab.browserTabId, { width: 390, height: 844, mobile: true });
     page.zoom = 1.25;
@@ -201,7 +264,8 @@ describe("parking browser tabs", () => {
   });
 
   it("gives an agent the page back before its command runs, once for commands that arrive together", async () => {
-    const { manager, pages, tab, idle } = await hiddenTab();
+    const { manager, pages, page, tab, idle } = await hiddenTab();
+    page.pageMethod = "GET";
     await manager.navigate({ browserTabId: tab.browserTabId, url: "https://example.com/two" });
     await idle(31);
     const run = createBrowserControlActions({
@@ -223,17 +287,85 @@ describe("parking browser tabs", () => {
     ["a command runs or a phone watches", (page) => (page.activity = { busy: true, lastUsedAt: 0 })],
     ["an agent used it a minute ago", (page) => (page.activity = { busy: false, lastUsedAt: HOUR + 30 * 60_000 })],
     ["someone typed in it", (page) => page.emit("before-input-event", {}, { type: "keyDown", key: "a" })],
-    ["an upload is running", (page) => (page.network = [{ method: "PUT", url: "https://example.com/file" }])],
-    [
-      "it shows the answer to a form",
-      (page) => (page.network = [{ method: "POST", url: "https://example.com/", type: "Document", status: 200 }]),
-    ],
+    ["an upload is running", (page) => (page.sending = true)],
+    ["it shows the answer to a form", (page) => (page.pageMethod = "POST")],
+    ["nobody saw how its page was asked for", (page) => page.emit("did-navigate", {}, "https://example.com/two")],
+    ["it has been to another address, as for a sign-in", (page) => visit(page, "https://login.example.net/")],
     ["the page asks not to be left", (page) => (page.refusesToClose = true)],
   ])("keeps a tab when %s", async (_reason, change) => {
     const { page, idle } = await hiddenTab();
     change(page);
     await idle(31);
     expect(page.destroyed).toBe(false);
+  });
+
+  it.each(["fill", "press"] as const)("keeps a tab after an agent's %s", async (command) => {
+    const { manager, page, tab, idle } = await hiddenTab();
+    if (command === "fill") await manager.fill(tab.browserTabId, { selector: "#name", value: "Ada" });
+    else await manager.press(tab.browserTabId, { key: "a" });
+    await idle(31);
+    expect(page.destroyed).toBe(false);
+    page.pageMethod = "GET";
+    page.emit("did-navigate", {}, "https://example.com/saved");
+    await idle(31);
+    expect(page.destroyed).toBe(true);
+  });
+
+  it("keeps a page with a live connection, unless it comes from this computer", async () => {
+    const remote = await hiddenTab();
+    remote.openSocket();
+    await remote.idle(31);
+    expect(remote.page.destroyed).toBe(false);
+    const local = await hiddenTab({ serverAnswers: async () => true }, "http://localhost:5173/");
+    local.openSocket();
+    await local.idle(31);
+    expect(local.page.destroyed).toBe(true);
+  });
+
+  it("asks for a phone-size tab's page as the phone, and starts it again if it began without the screen", async () => {
+    for (const startsAtOnce of [false, true]) {
+      const { manager, pages, tab, idle } = await hiddenTab({ startsAtOnce });
+      await manager.setViewport(tab.browserTabId, { width: 390, height: 844, mobile: true, preset: "iphone-15" });
+      await idle(31);
+      await manager.wake(tab.browserTabId);
+      const ran = pages[1]?.ran.map((entry) => entry.replace(/ as .*iPhone.*/u, " as iPhone"));
+      expect(ran).toEqual(startsAtOnce ? ["restore as iPhone", "reload as iPhone"] : ["restore as iPhone"]);
+      expect(pages[1]?.userAgent).toBe("Desktop");
+    }
+  });
+
+  it("does not bring back a tab closed while its page was leaving", async () => {
+    const { manager, pages, page, tab, idle } = await hiddenTab();
+    page.hangsOnClose = true;
+    await idle(31);
+    const waking = manager.wake(tab.browserTabId);
+    manager.close(tab.browserTabId);
+    page.emit("destroyed");
+    await waking;
+    expect(pages).toHaveLength(1);
+  });
+
+  it("answers a command while the page has not said whether it can be left", async () => {
+    const { manager, page, tab, idle } = await hiddenTab();
+    page.hangsOnClose = true;
+    await idle(31);
+    expect(await manager.snapshot(tab.browserTabId)).toMatchObject({ url: "https://example.com/" });
+    expect(page.destroyed).toBe(false);
+  });
+
+  it("counts a command as use and leaves no listeners behind when the page refuses", async () => {
+    const { manager, page, tab, idle } = await hiddenTab();
+    page.refusesToClose = true;
+    const before = page.listenerCount();
+    await idle(31);
+    await idle(11);
+    expect(page.listenerCount()).toBe(before);
+    page.refusesToClose = false;
+    await manager.wake(tab.browserTabId);
+    await idle(29);
+    expect(page.destroyed).toBe(false);
+    await idle(2);
+    expect(page.destroyed).toBe(true);
   });
 
   it("keeps the tabs of a worktree in use, and pages whose own server has stopped", async () => {
@@ -254,6 +386,44 @@ describe("parking browser tabs", () => {
     manager.close(tab.browserTabId);
     expect(manager.list()).toEqual([]);
     expect(children()).toBe(0);
+  });
+});
+
+describe("the page check", () => {
+  class Element {}
+  class Select extends Element {
+    size = 0;
+    multiple = false;
+    constructor(
+      readonly options: { defaultSelected: boolean; disabled?: boolean; parentElement?: object }[],
+      readonly selectedIndex: number,
+    ) {
+      super();
+    }
+  }
+  const check = (select: Select) =>
+    runInNewContext(PARK_CHECK_SCRIPT, {
+      HTMLMediaElement: class {},
+      HTMLInputElement: class {},
+      HTMLTextAreaElement: class {},
+      HTMLSelectElement: Select,
+      navigator: { userActivation: { hasBeenActive: false } },
+      sessionStorage: { length: 0 },
+      location: { protocol: "https:" },
+      document: { querySelectorAll: () => [select], scrollingElement: null },
+      window: {},
+      top: {},
+      scrollX: 0,
+      scrollY: 0,
+    }) as unknown;
+  const option = (defaultSelected: boolean, disabled = false) => ({ defaultSelected, disabled, parentElement: {} });
+
+  it("compares a choice with the one the page came with", () => {
+    expect(check(new Select([option(false), option(true)], 1))).toHaveLength(0);
+    expect(check(new Select([option(false), option(true)], 0))).toBe("keep");
+    expect(check(new Select([option(false), option(false)], 0))).toHaveLength(0);
+    expect(check(new Select([option(false, true), option(false)], 1))).toHaveLength(0);
+    expect(check(new Select([option(false), option(false)], 1))).toBe("keep");
   });
 });
 

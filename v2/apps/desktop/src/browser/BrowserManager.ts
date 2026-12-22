@@ -146,6 +146,7 @@ export class BrowserManager {
           removeView: (view) => this.host.removeChildView(view),
           replaceView: (browserTabId, tab, load) => this.#replaceView(browserTabId, tab, load),
           layout: (tab) => this.#layout(tab),
+          userAgent: ({ projection: { viewport } }) => viewport && emulationFor(viewport, 1).userAgent,
         },
         options.parking,
       );
@@ -348,10 +349,14 @@ export class BrowserManager {
     return (await this.#ready(browserTabId)).click(input);
   }
   async fill(browserTabId: string, input: { selector: string; value: string }): Promise<void> {
-    return (await this.#ready(browserTabId)).fill(input);
+    await (await this.#ready(browserTabId)).fill(input).finally(() => this.#typed(browserTabId));
   }
   async press(browserTabId: string, input: { key: string }): Promise<void> {
-    return (await this.#ready(browserTabId)).press(input);
+    await (await this.#ready(browserTabId)).press(input).finally(() => this.#typed(browserTabId));
+  }
+  #typed(browserTabId: string): void {
+    const contents = this.#tabs.get(browserTabId)?.view.webContents;
+    if (contents) this.#parking?.typed(contents);
   }
   async waitForNetworkIdle(
     browserTabId: string,
@@ -583,6 +588,7 @@ export class BrowserManager {
   #watchDownloads(browserSession: BrowserSessionLike): void {
     if (!browserSession.on || this.#watchedSessions.has(browserSession)) return;
     this.#watchedSessions.add(browserSession);
+    this.#parking?.watchSockets(browserSession);
     browserSession.on("will-download", (_event, item, contents) => {
       if (typeof contents !== "object" || contents === null) return;
       this.#downloading.add(contents);

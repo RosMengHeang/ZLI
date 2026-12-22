@@ -188,6 +188,10 @@ export class BrowserAutomation {
   readonly #consoleEntries: unknown[] = [];
   readonly #networkEntries: unknown[] = [];
   readonly #networkLog = new Map<string, NetworkRecord>();
+  /** Uploads and saves on their way, kept apart from the log, which drops its oldest entries. */
+  readonly #sends = new Set<string>();
+  readonly #documentMethods = new Map<string, string>();
+  #pageMethod: string | undefined;
   readonly #options: BrowserAutomationOptions;
   #removeMessageListener: (() => void) | undefined;
   #started = false;
@@ -205,6 +209,15 @@ export class BrowserAutomation {
 
   get activity(): CdpActivity | undefined {
     return this.cdp.activity;
+  }
+
+  /** The method the page itself was asked for with, once the tab has navigated since this started. */
+  get pageMethod(): string | undefined {
+    return this.#pageMethod;
+  }
+
+  get sending(): boolean {
+    return this.#sends.size > 0;
   }
 
   async start(): Promise<void> {
@@ -644,6 +657,7 @@ export class BrowserAutomation {
   }
 
   #onMessage(method: string, params: unknown): void {
+    this.#trackSends(method, params);
     if (method === "Network.requestWillBeSent" && isRecord(params)) {
       const request = isRecord(params.request) ? params.request : undefined;
       const type = request && typeof request.type === "string" ? request.type : "";
@@ -699,6 +713,27 @@ export class BrowserAutomation {
     }
   }
 
+  #trackSends(method: string, params: unknown): void {
+    if (!isRecord(params)) return;
+    if (method === "Page.frameNavigated" && isRecord(params.frame) && !params.frame.parentId) {
+      this.#pageMethod = this.#documentMethods.get(String(params.frame.loaderId));
+      // Closing the tab cannot stop anything that outlived the page it came from.
+      this.#sends.clear();
+    }
+    if (typeof params.requestId !== "string") return;
+    if (method === "Network.loadingFinished" || method === "Network.loadingFailed") {
+      this.#sends.delete(params.requestId);
+      this.#documentMethods.delete(params.requestId);
+    }
+    if (method !== "Network.requestWillBeSent" || !isRecord(params.request)) return;
+    // A redirect repeats the request's id, with the method it goes on with.
+    const requestMethod = String(params.request.method);
+    if (params.type === "Document") this.#documentMethods.set(params.requestId, requestMethod);
+    // A Ping is a beacon, which arrives even when its page is closed.
+    if (isSend(requestMethod) && params.type !== "Ping") this.#sends.add(params.requestId);
+    else this.#sends.delete(params.requestId);
+  }
+
   #scheduleIdle(idleMs: number): void {
     if (!this.#idleResolve || this.#pendingRequests.size > 0) return;
     if (this.#idleTimer) clearTimeout(this.#idleTimer);
@@ -719,6 +754,11 @@ export class BrowserAutomation {
   #trim(entries: unknown[]): void {
     if (entries.length > MAX_DIAGNOSTIC_ENTRIES) entries.splice(0, entries.length - MAX_DIAGNOSTIC_ENTRIES);
   }
+}
+
+/** Whether a request with this method hands something over, rather than only asking for a page. */
+export function isSend(method: string | undefined): boolean {
+  return method !== undefined && !["GET", "HEAD", "OPTIONS"].includes(method);
 }
 
 type ParsedKey = { key: string; code: string; keyCode: number; text?: string; modifiers: number };
