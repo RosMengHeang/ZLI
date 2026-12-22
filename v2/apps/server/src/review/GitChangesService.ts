@@ -1,4 +1,4 @@
-import { copyFile, lstat, mkdir, rm, stat } from "node:fs/promises";
+import { copyFile, lstat, mkdir, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import {
@@ -14,6 +14,7 @@ import {
   type RuntimeProjection,
 } from "@zli-v2/contracts";
 
+import { folderInRepository } from "../git/folderInRepository.js";
 import { isConflict, parseStatusZ } from "./gitStatus.js";
 import { hunkPatch, partDiffArgs } from "./hunkPatch.js";
 import { type ProcessResult, type ProcessRunner, redactSecrets, runProcess } from "./PullRequestService.js";
@@ -167,15 +168,11 @@ export class GitChangesService {
    * wrong one can name another file. Files outside the project's folder are refused.
    */
   private async fromFolder(cwd: string, paths: readonly string[]): Promise<string[]> {
-    // A worktree or checkout at the top has its own .git, which answers without starting a process.
-    const own = await stat(join(cwd, ".git")).catch(() => undefined);
-    if (own?.isFile() || (own && (await stat(join(cwd, ".git", "HEAD")).catch(() => undefined)))) return [...paths];
-    const result = await this.git(["rev-parse", "--show-prefix"], cwd);
-    if (result.code !== 0) {
-      if (/not a git repository/iu.test(result.stderr)) return [...paths];
-      throw new GitChangesError(gitFailure("could not read the project's folder", result));
-    }
-    const folder = result.stdout.replace(/\r?\n$/u, "");
+    const git = {
+      run: (args: readonly string[], options: { cwd: string }) =>
+        this.mustRun(args, options.cwd, "could not read the project's folder"),
+    };
+    const folder = await folderInRepository(git, cwd);
     return paths.map((path) => {
       if (!path.startsWith(folder) || path === folder) {
         throw new GitChangesError(`${path} is outside this project's folder, so ZLI leaves it alone.`);

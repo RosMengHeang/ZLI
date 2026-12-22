@@ -50,6 +50,20 @@ describe("readZliConfig", () => {
 });
 
 describe("copyIntoWorktree", () => {
+  it("keeps a project's place in its repository, and never follows a link there", async () => {
+    const { root, repoPath, worktreePath } = await folders();
+    await writeFile(join(repoPath, ".env"), "KEY=main\n");
+    const copy = (folder: string) => copyIntoWorktree({ repoPath, worktreePath, folder, patterns: [".env"] });
+    expect((await copy("p/")).copied).toEqual([".env"]);
+    await expect(readFile(join(worktreePath, "p", ".env"), "utf8")).resolves.toBe("KEY=main\n");
+    await expect(readFile(join(worktreePath, ".env"))).rejects.toThrow();
+    const outside = join(root, "outside");
+    await mkdir(outside);
+    await symlink(outside, join(worktreePath, "linked"), "junction");
+    expect((await copy("linked/")).copied).toEqual([]);
+    await expect(readFile(join(outside, ".env"))).rejects.toThrow();
+  });
+
   it("copies literal paths and glob matches without overwriting", async () => {
     const { repoPath, worktreePath } = await folders();
     await writeFile(join(repoPath, ".env"), "KEY=main\n");

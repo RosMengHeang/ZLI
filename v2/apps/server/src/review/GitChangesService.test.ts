@@ -458,6 +458,7 @@ describe("a project below the top of its repository", () => {
         for (const path of ["p/new", "p/p/new"]) await write(top, path, "new\n");
       };
       const cwd = join(top, "p");
+      await git(top, "config", "diff.relative", "true");
       const service = new GitChangesService();
       await reset();
 

@@ -26,6 +26,8 @@ export function isGlobPattern(pattern: string): boolean {
 export async function copyIntoWorktree(options: {
   repoPath: string;
   worktreePath: string;
+  /** Where the project sits inside the worktree, such as "packages/app/". Files go to the same place there. */
+  folder?: string;
   patterns: readonly string[];
 }): Promise<WorktreeCopyReport> {
   const report: WorktreeCopyReport = { copied: [], skipped: [] };
@@ -48,7 +50,7 @@ export async function copyIntoWorktree(options: {
         report.skipped.push({ entry: pattern, reason: `Stopped after ${MAX_COPY_ENTRIES} entries.` });
         return report;
       }
-      const reason = await copyEntry(repoRoot, treeRoot, match);
+      const reason = await copyEntry(repoRoot, treeRoot, options.folder ?? "", match);
       if (reason) report.skipped.push({ entry: match, reason });
       else report.copied.push(match);
     }
@@ -69,9 +71,14 @@ async function globMatches(root: string, pattern: string): Promise<string[]> {
 }
 
 /** Copies one entry and returns why it was skipped, or undefined when it was copied. */
-async function copyEntry(repoRoot: string, treeRoot: string, entry: string): Promise<string | undefined> {
+async function copyEntry(
+  repoRoot: string,
+  treeRoot: string,
+  folder: string,
+  entry: string,
+): Promise<string | undefined> {
   const source = resolve(repoRoot, entry);
-  const target = resolve(treeRoot, entry);
+  const target = resolve(treeRoot, folder, entry);
   if (!isWithin(repoRoot, source) || !isWithin(treeRoot, target)) return "It is outside the repository.";
   const stats = await lstatOrUndefined(source);
   if (!stats) return "It does not exist in the main checkout.";
@@ -92,7 +99,8 @@ async function copyEntry(repoRoot: string, treeRoot: string, entry: string): Pro
   return undefined;
 }
 
-async function nearestExistingAncestor(path: string, stopAt: string): Promise<string> {
+/** The real location of the closest folder above `path` that exists, looking no higher than `stopAt`. */
+export async function nearestExistingAncestor(path: string, stopAt: string): Promise<string> {
   let current = dirname(path);
   while (current !== stopAt && isWithin(stopAt, current)) {
     if (await lstatOrUndefined(current)) return realpath(current);
