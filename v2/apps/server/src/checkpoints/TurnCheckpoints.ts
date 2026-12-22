@@ -163,7 +163,7 @@ export class TurnCheckpoints {
       const { files, fileCount, additions, deletions } = await this.changes(cwd, startTree, end);
       if (fileCount === 0) return;
       // With those marked during the turn, whose earlier text the start tree holds.
-      const marked = [...new Set([...start.marked, ...ended.marked])];
+      const marked = [...new Set([...start.marked, ...ended.marked])].sort();
       const checkpointId = randomUUID();
       const refs = `${REF_ROOT}/${threadId}/${checkpointId}`;
       await this.git.run(["update-ref", `${refs}/start`, startTree], { cwd });
