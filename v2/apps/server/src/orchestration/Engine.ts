@@ -8,11 +8,15 @@ import {
   RuntimeEvent,
   RuntimeEventEnvelope,
   type RuntimeProjection,
+  type ThreadActivityProjection,
   type ThreadHistoryResult,
+  type ThreadId,
+  type ThreadStepsResult,
 } from "@zli-v2/contracts";
 import * as Effect from "effect/Effect";
 
 import { type Database, MESSAGE_ARCHIVE_MIGRATION } from "../db/Database.js";
+import { ParkedSteps } from "../db/ParkedSteps.js";
 import { ProjectionEntries } from "../db/ProjectionEntries.js";
 import { packJson, type StoredJson, unpackJson } from "../db/storedJson.js";
 import { type LogCorrelation, StructuredLogger } from "../diagnostics/StructuredLogger.js";
@@ -112,12 +116,16 @@ export class Engine {
   private fullSnapshotSequence = 0;
   private fullSnapshotAt = 0;
   private readonly entries: ProjectionEntries;
+  private readonly parked: ParkedSteps;
+  /** The projection the running transaction saves, if it saves one. */
+  private saving: RuntimeProjection | undefined;
   private readonly messageHistory: MessageHistory;
   private readonly recentPlainEvents: number;
 
   constructor(options: EngineOptions) {
     this.database = options.database;
     this.entries = new ProjectionEntries(options.database);
+    this.parked = new ParkedSteps(options.database);
     this.messageHistory = new MessageHistory(
       options.database,
       (messageId) => this.entries.messageOrdinal(messageId),
@@ -254,8 +262,105 @@ export class Engine {
     return operation;
   }
 
+  /** The projection without the steps of parked chats, which `projectionJson` and `threadSteps` read. */
   projection(): Promise<RuntimeProjection> {
     return this.commandQueue.then(() => this.readProjection());
+  }
+
+  /**
+   * The projection, and the chats whose steps it leaves out, as of the same event: the parked ones, and those
+   * `quiet` picks among the rest, which are still in memory here.
+   */
+  projectionAndParked(
+    quiet: (projection: RuntimeProjection) => readonly string[] = () => [],
+  ): Promise<{ projection: RuntimeProjection; parkedThreads: ThreadId[] }> {
+    return this.commandQueue.then(() => {
+      const projection = this.readProjection();
+      const picked = new Set(quiet(projection));
+      const parkedThreads = projection.threads
+        .map((thread) => thread.threadId)
+        .filter((threadId) => this.parked.has(threadId) || picked.has(threadId));
+      if (picked.size === 0) return { projection, parkedThreads };
+      const activities = (projection.activities ?? []).filter((step) => !picked.has(step.threadId));
+      return { projection: { ...projection, activities }, parkedThreads };
+    });
+  }
+
+  /** The whole projection as JSON, every chat's steps included, for readers that expect all of it. */
+  projectionJson(extra: Partial<RuntimeProjection> = {}): Promise<{ json: string; lastSequence: number }> {
+    return this.commandQueue.then(() => {
+      const projection = { ...this.readProjection(), ...extra };
+      return { json: this.wholeJson(projection), lastSequence: projection.lastSequence };
+    });
+  }
+
+  /**
+   * These chats' steps as of `sequence`, read from disk for parked chats without bringing them back to memory.
+   * `deliver` runs before anything else commits, so what it sends is level with the events sent so far.
+   */
+  threadSteps(threadIds: readonly string[], deliver?: (steps: ThreadStepsResult) => void): Promise<ThreadStepsResult> {
+    return this.commandQueue.then(() => {
+      const projection = this.readProjection();
+      const wanted = new Set(threadIds);
+      const activities = this.parkedThreads(projection)
+        .filter((threadId) => wanted.has(threadId))
+        .flatMap((threadId) => JSON.parse(`[${this.parked.json(threadId)}]`) as ThreadActivityProjection[]);
+      for (const step of projection.activities ?? []) if (wanted.has(step.threadId)) activities.push(step);
+      const steps = { sequence: projection.lastSequence, activities };
+      deliver?.(steps);
+      return steps;
+    });
+  }
+
+  /**
+   * Leaves the steps of the chats `choose` picks on disk and drops them from memory. Returns how many steps went.
+   * The steps are saved first, then recorded as parked in a transaction of its own, so a stop at any point
+   * leaves them either loaded as before or parked, never missing.
+   */
+  parkSteps(choose: (projection: RuntimeProjection) => readonly string[]): Promise<number> {
+    const operation = this.commandQueue.then(() => {
+      const projection = this.readProjection();
+      const chosen = new Set(choose(projection));
+      if (chosen.size === 0) return 0;
+      if (projection.lastSequence !== this.snapshotSequence || !this.entries.stepsSaved(projection))
+        this.transact(() => this.saveProjection(projection));
+      if (!this.entries.stepsSaved(projection)) return 0;
+      const ranges = this.entries.stepRanges(chosen);
+      this.database.transaction(() => this.parked.storeParked(projection.lastSequence, ranges));
+      this.parked.parked(ranges);
+      const slim = this.entries.forgetSteps(projection, chosen);
+      this.current = slim;
+      return (projection.activities?.length ?? 0) - (slim.activities?.length ?? 0);
+    });
+    this.commandQueue = operation.then(
+      () => undefined,
+      () => undefined,
+    );
+    return operation;
+  }
+
+  /** Brings parked chats' steps back, for a change that builds on them. */
+  private unpark(projection: RuntimeProjection, threadIds: readonly (string | undefined)[]): RuntimeProjection {
+    const parked = threadIds.filter((id): id is string => id !== undefined && this.parked.has(id));
+    if (parked.length === 0) return projection;
+    const steps = parked.flatMap((threadId) => this.parked.read(threadId));
+    const whole = this.entries.restoreSteps(projection, steps);
+    for (const threadId of parked) this.parked.release(threadId);
+    return whole;
+  }
+
+  /** Parked chats, without ones deleted since the last save, whose stored steps go with the next one. */
+  private parkedThreads(projection: RuntimeProjection): ThreadId[] {
+    return projection.threads.map((thread) => thread.threadId).filter((threadId) => this.parked.has(threadId));
+  }
+
+  private wholeJson(projection: RuntimeProjection): string {
+    const parked = this.parkedThreads(projection);
+    if (parked.length === 0) return JSON.stringify(projection);
+    const { activities, ...rest } = projection;
+    const steps = parked.map((threadId) => this.parked.json(threadId));
+    for (const step of activities ?? []) steps.push(JSON.stringify(step));
+    return `${JSON.stringify(rest).slice(0, -1)},"activities":[${steps.join(",")}]}`;
   }
 
   /**
@@ -292,6 +397,7 @@ export class Engine {
       for (const event of events) {
         projection = this.applyEvent(projection, event);
       }
+      this.parked.reset();
       this.transact(() => {
         this.saveProjection(projection, true);
       });
@@ -352,7 +458,8 @@ export class Engine {
       return existing;
     }
 
-    const projection = this.readProjection();
+    const projection = this.unpark(this.readProjection(), stepsNeeded(request.command));
+    this.current = projection;
     try {
       const decisions = decide(projection, request.command);
       const committed = this.commitAccepted(request, intentHash, projection, decisions);
@@ -521,12 +628,18 @@ export class Engine {
       lean && (!full || lean.revision >= full.revision)
         ? "SELECT snapshot_json AS json FROM projection_snapshot WHERE snapshot_id = 1"
         : "SELECT projection_json AS json FROM projection_state WHERE projection_id = 1";
+    // Which steps are parked is known only next to the snapshot it was saved with.
+    if (lean && (!full || lean.revision >= full.revision)) this.parked.load(lean.revision);
     const json = (this.database.raw.prepare(newest).get() as { json: string } | undefined)?.json;
     const stored = json
-      ? this.entries.load(JSON.parse(json) as RuntimeProjection)
+      ? this.entries.load(JSON.parse(json) as RuntimeProjection, this.parked.ranges())
       : createEmptyProjection(this.environment);
     let projection = stored;
-    for (const event of this.readEventsAfter(stored.lastSequence)) projection = this.applyEvent(projection, event);
+    for (const event of this.readEventsAfter(stored.lastSequence)) {
+      if (event.event.type === "thread.activity.updated")
+        projection = this.unpark(projection, [event.event.activity.threadId]);
+      projection = this.applyEvent(projection, event);
+    }
     this.current = projection;
     this.snapshotSequence = stored.lastSequence;
     this.snapshotAt = Date.now();
@@ -582,10 +695,13 @@ export class Engine {
     try {
       const result = this.database.transaction(callback);
       this.entries.commit();
+      if (this.saving) this.parked.commit(threadIdsOf(this.saving));
       return result;
     } catch (error) {
       this.entries.discard();
       throw error;
+    } finally {
+      this.saving = undefined;
     }
   }
 
@@ -608,6 +724,8 @@ export class Engine {
         "INSERT INTO projection_snapshot (snapshot_id, revision, snapshot_json) VALUES (1, ?, ?) ON CONFLICT(snapshot_id) DO UPDATE SET revision = excluded.revision, snapshot_json = excluded.snapshot_json",
       )
       .run(projection.lastSequence, JSON.stringify(this.entries.save(projection)));
+    this.parked.save(projection.lastSequence, threadIdsOf(projection));
+    this.saving = projection;
     this.snapshotSequence = projection.lastSequence;
     this.snapshotAt = Date.now();
     if (!full && Date.now() - this.fullSnapshotAt < FULL_SNAPSHOT_EVERY_MS) return;
@@ -615,7 +733,7 @@ export class Engine {
       .prepare(
         "INSERT INTO projection_state (projection_id, revision, projection_json) VALUES (1, ?, ?) ON CONFLICT(projection_id) DO UPDATE SET revision = excluded.revision, projection_json = excluded.projection_json",
       )
-      .run(projection.lastSequence, JSON.stringify(projection));
+      .run(projection.lastSequence, this.wholeJson(projection));
     this.fullSnapshotSequence = projection.lastSequence;
     this.fullSnapshotAt = Date.now();
   }
@@ -708,6 +826,17 @@ export class Engine {
       }
     }
   }
+}
+
+function threadIdsOf(projection: RuntimeProjection): Set<string> {
+  return new Set(projection.threads.map((thread) => thread.threadId));
+}
+
+/** The chats whose earlier steps deciding or folding this command reads. */
+function stepsNeeded(command: RuntimeCommand): Array<string | undefined> {
+  if (command.type === "thread.activity") return [command.activity.threadId];
+  if (command.type === "thread.start" && command.nativeTaskId) return [command.startedBy];
+  return [];
 }
 
 function hashIntent(command: RuntimeCommand): string {

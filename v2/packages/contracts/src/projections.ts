@@ -138,6 +138,8 @@ export const RuntimeProjection = z.object({
   usage: z.array(ThreadUsageRecord).optional(),
   checkpoints: z.array(ThreadCheckpoint).optional(),
   activities: z.array(ThreadActivityProjection).optional(),
+  /** Chats whose steps `activities` leaves out, for a client that subscribed with `parkedSteps`. */
+  parkedThreads: z.array(ThreadId).optional(),
   turns: z.array(ThreadTurnProjection).optional(),
   terminals: z.array(TerminalProjection),
   browserTabs: z.array(BrowserTabProjection),

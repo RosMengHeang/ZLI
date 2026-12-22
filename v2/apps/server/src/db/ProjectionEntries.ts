@@ -1,6 +1,7 @@
 import type { RuntimeProjection } from "@zli-v2/contracts";
 
 import type { Database } from "./Database.js";
+import { type StepRange, type StoredStep, toRanges } from "./ParkedSteps.js";
 import { packJson, type StoredJson, unpackJson } from "./storedJson.js";
 
 /**
@@ -50,8 +51,9 @@ export class ProjectionEntries {
   /**
    * Fills the lists a stored snapshot left to the entry rows, and remembers them as saved. A snapshot
    * written before entries were stored keeps its lists inline; they are written as rows on the next save.
+   * Steps in `parked`, in ascending order, are left on disk.
    */
-  load(stored: RuntimeProjection): RuntimeProjection {
+  load(stored: RuntimeProjection, parked: readonly StepRange[] = []): RuntimeProjection {
     this.#lists.clear();
     this.#staged = [];
     const record = stored as RuntimeProjection & { [ENTRY_LISTS_KEY]?: unknown };
@@ -61,19 +63,25 @@ export class ProjectionEntries {
     const { [ENTRY_LISTS_KEY]: _marker, ...projection } = record;
     const filled: Record<string, unknown> = { ...projection };
     const read = this.database.raw.prepare(
-      "SELECT entry_id, ordinal, entry_json FROM projection_entries WHERE list = ? ORDER BY ordinal ASC",
+      "SELECT entry_id, ordinal, entry_json FROM projection_entries WHERE list = ? AND ordinal BETWEEN ? AND ? ORDER BY ordinal ASC",
     );
     for (const name of names) {
-      // One row at a time: all of them at once would hold the stored and the parsed history together.
-      const rows = read.iterate(name) as Iterable<{ entry_id: string; ordinal: number; entry_json: StoredJson }>;
       const entries: object[] = [];
       const state: ListState = { entries, ordinals: new Map(), nextOrdinal: 0 };
-      for (const row of rows) {
-        const entry = JSON.parse(unpackJson(row.entry_json)) as object;
-        entries.push(entry);
-        state.ordinals.set(row.entry_id, row.ordinal);
-        state.nextOrdinal = row.ordinal + 1;
+      for (const [first, last] of name === "activities" ? gaps(parked) : gaps([])) {
+        // One row at a time: all of them at once would hold the stored and the parsed history together.
+        const rows = read.iterate(name, first, last) as Iterable<{
+          entry_id: string;
+          ordinal: number;
+          entry_json: StoredJson;
+        }>;
+        for (const row of rows) {
+          const entry = JSON.parse(unpackJson(row.entry_json)) as object;
+          entries.push(entry);
+          state.ordinals.set(row.entry_id, row.ordinal);
+        }
       }
+      state.nextOrdinal = this.#afterLast(name);
       this.#lists.set(name, state);
       filled[name] = entries;
     }
@@ -232,6 +240,72 @@ export class ProjectionEntries {
     return row?.last == null ? 0 : row.last + 1;
   }
 
+  #afterLast(name: ListName): number {
+    const row = this.database.raw
+      .prepare("SELECT MAX(ordinal) AS last FROM projection_entries WHERE list = ?")
+      .get(name) as { last: number | null };
+    return row.last === null ? 0 : row.last + 1;
+  }
+
+  /** Whether the projection's steps are the ones last saved, so their rows can stand in for them. */
+  stepsSaved(projection: RuntimeProjection): boolean {
+    return projection.activities !== undefined && this.#lists.get("activities")?.entries === projection.activities;
+  }
+
+  /** Where the saved steps of these chats are stored. */
+  stepRanges(threadIds: ReadonlySet<string>): Map<string, StepRange[]> {
+    const state = this.#lists.get("activities");
+    const ordinals = new Map<string, number[]>();
+    for (const entry of (state?.entries ?? []) as ReadonlyArray<{ threadId: string; activityId: string }>) {
+      if (!threadIds.has(entry.threadId)) continue;
+      const list = ordinals.get(entry.threadId) ?? [];
+      list.push(state?.ordinals.get(entry.activityId) as number);
+      ordinals.set(entry.threadId, list);
+    }
+    return new Map([...ordinals].map(([id, list]) => [id, toRanges(list.sort((left, right) => left - right))]));
+  }
+
+  /** Drops these chats' saved steps from memory and leaves their rows. Returns the projection without them. */
+  forgetSteps(projection: RuntimeProjection, threadIds: ReadonlySet<string>): RuntimeProjection {
+    const state = this.#lists.get("activities");
+    if (!state) return projection;
+    const kept: object[] = [];
+    for (const entry of state.entries as ReadonlyArray<{ threadId: string; activityId: string }>) {
+      if (threadIds.has(entry.threadId)) state.ordinals.delete(entry.activityId);
+      else kept.push(entry);
+    }
+    state.entries = kept;
+    return { ...projection, activities: kept } as RuntimeProjection;
+  }
+
+  /** Puts steps read back from their rows where they stood, both as saved and in the projection. */
+  restoreSteps(projection: RuntimeProjection, steps: readonly StoredStep[]): RuntimeProjection {
+    const state = this.#lists.get("activities");
+    if (!state || steps.length === 0) return projection;
+    const saved = state.entries === projection.activities;
+    const back = steps.map((step) => {
+      state.ordinals.set(step.id, step.ordinal);
+      return { ordinal: step.ordinal, entry: JSON.parse(step.json) as { activityId: string } };
+    });
+    back.sort((left, right) => left.ordinal - right.ordinal);
+    const merge = (entries: readonly object[]) => {
+      const merged: object[] = [];
+      let at = 0;
+      for (const entry of entries) {
+        // A step not saved yet has no ordinal: it is newer than every saved one.
+        const ordinal = state.ordinals.get((entry as { activityId: string }).activityId) ?? Number.POSITIVE_INFINITY;
+        for (; at < back.length && (back[at] as (typeof back)[number]).ordinal < ordinal; at += 1)
+          merged.push((back[at] as (typeof back)[number]).entry);
+        merged.push(entry);
+      }
+      for (; at < back.length; at += 1) merged.push((back[at] as (typeof back)[number]).entry);
+      return merged;
+    };
+    state.entries = merge(state.entries);
+    const activities = saved ? state.entries : merge(projection.activities ?? []);
+    return { ...projection, activities } as RuntimeProjection;
+  }
+
   /** The ordinal each kept message is stored under, for reading the whole conversation back in order. */
   messageOrdinal(messageId: string): number | undefined {
     return this.#lists.get("messages")?.ordinals.get(messageId);
@@ -240,7 +314,11 @@ export class ProjectionEntries {
   #stageClear(name: ListName): void {
     const state = this.#lists.get(name);
     if (state && state.ordinals.size === 0) return;
-    this.database.execute("DELETE FROM projection_entries WHERE list = ?", [name]);
+    if (state) {
+      // Only the rows this list wrote: a parked chat's steps are rows of the same list.
+      for (const id of state.ordinals.keys())
+        this.database.execute("DELETE FROM projection_entries WHERE list = ? AND entry_id = ?", [name, id]);
+    } else this.database.execute("DELETE FROM projection_entries WHERE list = ?", [name]);
     this.#staged.push({
       list: name,
       state: state ?? { entries: [], ordinals: new Map(), nextOrdinal: 0 },
@@ -258,4 +336,16 @@ export class ProjectionEntries {
     );
     for (const write of writes) upsert.run(write.list, write.id, write.ordinal, packJson(JSON.stringify(write.entry)));
   }
+}
+
+/** The ordinals between the given ranges, before the first and after the last. */
+function gaps(ranges: readonly StepRange[]): StepRange[] {
+  const between: StepRange[] = [];
+  let from = Number.MIN_SAFE_INTEGER;
+  for (const [first, last] of ranges) {
+    if (first > from) between.push([from, first - 1]);
+    from = last + 1;
+  }
+  between.push([from, Number.MAX_SAFE_INTEGER]);
+  return between;
 }

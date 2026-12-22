@@ -319,6 +319,19 @@ describe("checkPeerMessage", () => {
     ).toMatchObject({ kind: "reject", commandId: CMD_5 });
   });
 
+  it("refuses to read steps by chat id for every grant, since a peer's projection already has the ones it may see", () => {
+    const read = {
+      type: "command",
+      request: { protocolVersion: 1, commandId: CMD_1, command: { type: "thread.steps", threadIds: [WT_B] } },
+    };
+    for (const grant of [
+      { mode: "projects" as const, projectIds: [PROJ_A], permission: "read" as const },
+      { mode: "projects" as const, projectIds: [PROJ_A], permission: "collaborate" as const },
+      { mode: "full" as const },
+    ])
+      expect(checkPeerMessage(read, grant, proj)).toMatchObject({ kind: "reject", commandId: CMD_1 });
+  });
+
   it("allows terminals and project.register only under trusted full control", () => {
     const grant = { mode: "full" as const };
     expect(

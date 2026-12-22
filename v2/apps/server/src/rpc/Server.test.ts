@@ -8,6 +8,7 @@ import { WebSocket } from "ws";
 
 import { Database } from "../db/Database.js";
 import { Engine } from "../orchestration/Engine.js";
+import { projectEvent } from "../orchestration/projector.js";
 import { type PtyProcess, TerminalService } from "../terminal/TerminalService.js";
 import { RpcServer } from "./Server.js";
 
@@ -27,6 +28,35 @@ async function makeServer() {
   await server.start();
   resources.push({ database, server });
   return server;
+}
+
+/** A server over one stopped chat with one step, planted by the first event. */
+async function quietChat(threadId: string) {
+  const step = { activityId: "a1", threadId, kind: "command", title: "pnpm test", status: "completed" };
+  const database = new Database({ path: ":memory:" });
+  const engine = new Engine({
+    database,
+    environment,
+    projectEvent: (projection, envelope) =>
+      ({
+        ...projectEvent(projection, envelope),
+        ...(envelope.sequence === 1
+          ? {
+              threads: [{ threadId, worktreeId: threadId, provider: "codex", status: "stopped", capabilities: {} }],
+              activities: [step],
+            }
+          : {}),
+      }) as never,
+  });
+  const server = new RpcServer({ engine, environment, token: "test-token" });
+  await server.start();
+  resources.push({ database, server });
+  await engine.dispatchPromise({
+    protocolVersion: 1,
+    commandId: CommandId.parse("00000000-0000-4000-8000-000000000180"),
+    command: { type: "project.register", path: "C:/workspace/a" },
+  });
+  return { engine, server, step };
 }
 
 function nextMessage(socket: WebSocket): Promise<Record<string, unknown>> {
@@ -174,6 +204,66 @@ describe("authenticated local RPC server", () => {
     );
     await expect(nextMessage(socket)).resolves.toMatchObject({ type: "event", envelope: { sequence: 3 } });
     socket.close();
+  });
+
+  it("leaves parked steps out only for a client that asks, and answers for them level with its events", async () => {
+    const threadId = "00000000-0000-4000-8000-0000000000c1";
+    const { engine, server, step } = await quietChat(threadId);
+    expect(await engine.parkSteps(() => [threadId])).toBe(1);
+
+    const older = await connected(server);
+    older.send(JSON.stringify({ type: "subscribe", afterSequence: 0 }));
+    const whole = (await nextMessage(older)) as { projection: Record<string, unknown> };
+    expect(whole.projection.activities).toEqual([step]);
+    expect(whole.projection).not.toHaveProperty("parkedThreads");
+    older.close();
+
+    const window = await connected(server);
+    window.send(JSON.stringify({ type: "subscribe", afterSequence: 0, parkedSteps: true }));
+    await expect(nextMessage(window)).resolves.toMatchObject({
+      projection: { activities: [], parkedThreads: [threadId] },
+    });
+    const commandId = "00000000-0000-4000-8000-000000000181";
+    window.send(
+      JSON.stringify({
+        type: "command",
+        request: { protocolVersion: 1, commandId, command: { type: "thread.steps", threadIds: [threadId] } },
+      }),
+    );
+    await expect(nextMessage(window)).resolves.toEqual({
+      type: "response",
+      response: { commandId, accepted: true, result: { sequence: 1, activities: [step] } },
+    });
+    expect((await engine.projection()).activities).toEqual([]);
+    window.close();
+  });
+
+  it("leaves quiet chats' steps out before they are parked, and does not resend once they are", async () => {
+    const threadId = "00000000-0000-4000-8000-0000000000c1";
+    const { engine, server, step } = await quietChat(threadId);
+    const window = await connected(server);
+    const sent: Array<{ type: string; projection?: Record<string, unknown> }> = [];
+    window.on("message", (data) => sent.push(JSON.parse(data.toString())));
+    window.send(JSON.stringify({ type: "subscribe", afterSequence: 0, parkedSteps: true }));
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]?.projection).toMatchObject({ activities: [], parkedThreads: [threadId] });
+    expect((await engine.projection()).activities).toEqual([step]);
+
+    expect(await engine.parkSteps(() => [threadId])).toBe(1);
+    await server.sendParkedSteps();
+    // The chat takes a step, which the window folds in, and goes quiet again: now it has steps to drop.
+    await engine.dispatchPromise({
+      protocolVersion: 1,
+      commandId: CommandId.parse("00000000-0000-4000-8000-000000000182"),
+      command: { type: "thread.activity", activity: { ...step, activityId: "a2" } },
+    } as never);
+    await vi.waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent[1]?.type).toBe("event");
+    expect(await engine.parkSteps(() => [threadId])).toBe(2);
+    await server.sendParkedSteps();
+    await vi.waitFor(() => expect(sent).toHaveLength(3));
+    expect(sent[2]?.projection).toMatchObject({ activities: [], parkedThreads: [threadId] });
+    window.close();
   });
 
   it("rejects an invalid token before accepting commands", async () => {

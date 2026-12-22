@@ -635,7 +635,7 @@ export class TaskReactor {
       }
       // A team task's claim that a check passed has to hold up against the last run of it ZLI saw.
       const contradicted = teamOf(state, task)
-        ? checkEvidence(task.finished.checks, this.ranChecks(state, task)).find(
+        ? checkEvidence(task.finished.checks, await this.ranChecks(state, task)).find(
             (entry) => entry.verdict === "contradicted",
           )
         : undefined;
@@ -718,10 +718,12 @@ export class TaskReactor {
   }
 
   /** The check commands the job's chats ran, as ZLI recorded them, with how the last run of each ended. */
-  private ranChecks(state: RuntimeProjection, task: TaskProjection) {
-    const threads = new Set(taskThreadIds(state, task));
+  private async ranChecks(state: RuntimeProjection, task: TaskProjection) {
+    // Asked for, not read from the state: it leaves out the steps of chats that went quiet, like a failed attempt's.
+    const { activities } = await this.engine.threadSteps(taskThreadIds(state, task));
+    // Across chats they come parked ones first, and the last run of a check is the one that counts.
     return checkRuns(
-      (state.activities ?? []).filter((activity) => threads.has(activity.threadId)),
+      activities.sort((left, right) => (left.startedAt ?? "").localeCompare(right.startedAt ?? "")),
       20,
     );
   }
@@ -744,7 +746,7 @@ export class TaskReactor {
     const cost = (state.usage ?? [])
       .filter((record) => record.threadId === task.threadId)
       .reduce((sum, record) => sum + (record.usage.costUsd ?? 0), 0);
-    const ran = this.ranChecks(state, task);
+    const ran = await this.ranChecks(state, task);
     const overlaps: TaskResult["overlaps"] = [];
     for (const other of state.tasks ?? []) {
       if (other.taskId === task.taskId || other.projectId !== task.projectId || !isOpenTask(other) || !other.threadId)
