@@ -646,7 +646,11 @@ async function startBrowserControl(databasePath: string): Promise<BrowserToolPat
   const mobileEnv = withoutPrivateEnv(process.env);
   const mobileEvents: NonNullable<MobileServiceOptions["events"]> = {
     devices: (devices) => sendToMobileWindows("zli:mobile:devices", devices),
-    stream: (message) => sendToMobileWindows("zli:mobile:stream", message),
+    stream: (message, viewers) => {
+      for (const window of BrowserWindow.getAllWindows())
+        if (!window.webContents.isDestroyed() && viewers.has(streamViewer(window.webContents.id)))
+          window.webContents.send("zli:mobile:stream", message);
+    },
     setup: (progress) => sendToMobileWindows("zli:mobile:setup", progress),
   };
   // End-to-end tests drive a fake emulator, so they need no Android SDK, adb, or network.
@@ -658,7 +662,8 @@ async function startBrowserControl(databasePath: string): Promise<BrowserToolPat
     fakeMobile?.service ??
     createMobileService({
       os: hostOs(),
-      arch: hostArch(),
+      // An x64 build that an ARM computer translates still needs ARM tools and system images.
+      arch: app.runningUnderARM64Translation ? "arm64" : hostArch(),
       env: mobileEnv,
       home: app.getPath("home"),
       // The Android SDK and Java ZLI installs are large, so test launches share the real folder instead of
@@ -1276,7 +1281,7 @@ function zoomApp(zoom: Zoom): void {
   void browserManager?.relayout();
 }
 
-/** Device and stream events go to the main window and to every pop-out window showing a device. */
+/** Device events go to the main window and to every pop-out window showing a device. */
 function sendToMobileWindows(channel: string, payload: unknown): void {
   if (mainWindow && !mainWindow.webContents.isDestroyed()) mainWindow.webContents.send(channel, payload);
   for (const target of popOuts?.targets() ?? []) target.send?.(channel, payload);
