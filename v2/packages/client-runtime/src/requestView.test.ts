@@ -261,6 +261,15 @@ describe("describeApproval", () => {
     expect(describeApproval("codex", { itemId: "fc-1", grantRoot: "/w", reason: "Tidy" }).silent).toBe(true);
   });
 
+  it("says when an ACP edit names only where it happens", () => {
+    const silent = (payload: Record<string, unknown>) =>
+      describeApproval("gemini", { toolName: "Edit a.ts", options: [], ...payload }).silent;
+    expect(silent({ kind: "edit", locations: [{ path: "a.ts" }] })).toBe(true);
+    expect(silent({ kind: "edit", input: { path: "a.ts" }, locations: [{ path: "b.ts" }] })).toBe(true);
+    expect(silent({ kind: "edit", input: { path: "a.ts", content: "x" } })).toBe(false);
+    expect(silent({ kind: "delete", locations: [{ path: "a.ts" }] })).toBe(false);
+  });
+
   it("numbers thousands of repeated labels without slowing down", () => {
     const content = Array.from({ length: 5_000 }, (_, at) => ({
       type: "diff",

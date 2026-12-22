@@ -202,15 +202,23 @@ export function parsePermissionRequest(params: Record<string, unknown>): DroidPe
     const record = asRecord(entry);
     const tool = toolUse(asRecord(record?.toolUse));
     if (!tool) continue;
-    // MCP tools carry a server-qualified name; details name the tool the way its server does.
-    const details = asRecord(record?.details);
-    const displayName = (details?.type === "mcp_tool" ? textValue(details.actualToolName) : undefined) ?? tool.name;
-    toolUses.push({ ...tool, displayName });
+    toolUses.push({ ...tool, displayName: mcpToolName(tool.name, asRecord(record?.details)) ?? tool.name });
   }
   const options = (Array.isArray(params.options) ? params.options : [])
     .map((option) => textValue(asRecord(option)?.value))
     .filter((value): value is string => value !== undefined);
   return { toolUses, options };
+}
+
+/**
+ * Droid writes an MCP tool as <server>___<tool>. ZLI reads mcp__<server>__<tool>, as Claude writes it, so the card
+ * says whose tool it is. Underscores that would move the split are replaced, so no server can pass for another.
+ */
+function mcpToolName(name: string, details: Record<string, unknown> | undefined): string | undefined {
+  const [, qualifier, bare] = /^(.+?)___(.+)$/su.exec(name) ?? [];
+  if (details?.type !== "mcp_tool" && !qualifier) return undefined;
+  const server = textValue(details?.serverName) ?? qualifier ?? "unknown server";
+  return `mcp__${server.replace(/_{2,}|_$|^_/gu, "-")}__${textValue(details?.actualToolName) ?? bare ?? name}`;
 }
 
 export type DroidQuestion = { index: number; topic?: string; question: string; options: string[] };
