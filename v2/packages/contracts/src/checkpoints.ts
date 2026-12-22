@@ -45,6 +45,12 @@ export const ThreadCheckpoint = z.object({
    * no marks to keep them out of a commit, so forks leave them out. Missing when there were too many to list.
    */
   markedPaths: z.array(z.string().min(1).max(4096)).max(MAX_MARKED_PATHS).optional(),
+  /**
+   * Where the worktree's folder sits inside its repository, such as "packages/app/", or "" at the top. The trees hold
+   * the whole repository; restores and forks write only this folder. `skippedPaths` are relative to it, `files` to the
+   * top of the repository. Missing on older checkpoints.
+   */
+  folder: z.string().max(4096).optional(),
   /** The first MAX_CHECKPOINT_FILES changed files; fileCount has the full number. */
   files: z.array(TurnCheckpointFile).max(MAX_CHECKPOINT_FILES),
   fileCount: z.number().int().nonnegative(),

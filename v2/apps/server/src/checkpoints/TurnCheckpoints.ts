@@ -178,6 +178,7 @@ export class TurnCheckpoints {
         ...(ended.skipped.length > 0 ? { skippedPaths: ended.skipped.slice(0, MAX_SKIPPED_PATHS) } : {}),
         includesMarkedFiles: true,
         ...(marked.length <= MAX_MARKED_PATHS ? { markedPaths: marked } : {}),
+        folder: await this.folderOf(cwd),
         files,
         fileCount,
         additions,
@@ -218,7 +219,8 @@ export class TurnCheckpoints {
       .flatMap((entry) => entry.files)
       .find((candidate) => candidate.path === path || candidate.oldPath === path);
     if (!file) throw new CheckpointError("That file did not change in this turn.");
-    const paths = file.oldPath ? [file.oldPath, file.path] : [file.path];
+    // The listed paths start at the top of the repository, wherever in it the project is.
+    const paths = [...(file.oldPath ? [file.oldPath] : []), file.path].map((entry) => `:(top,literal)${entry}`);
     const result = await this.readTrees(() =>
       this.git.run(
         [
@@ -248,6 +250,9 @@ export class TurnCheckpoints {
   /**
    * Puts every file back to how it was when the turn started, including later turns' changes and
    * the person's own edits. The files as they were just before the restore are kept under a ref.
+   *
+   * In a project below the top of its repository, only the project's folder is restored. A turn's trees see the rest of
+   * the repository only as it was staged or committed, so what else the turn changed there cannot be put back.
    */
   async restore(checkpointId: string): Promise<CheckpointRestoreResult> {
     const { checkpoint, worktreePath: cwd, projection } = await this.lookup(checkpointId);
@@ -265,9 +270,15 @@ export class TurnCheckpoints {
       cwd,
     });
     const count = await this.writeTree(cwd, current, target);
+    const outside = await this.changedOutside(cwd, checkpoint);
+    if (count === 0 && outside === 0) return { changedFiles: 0 };
+    const note =
+      outside > 0
+        ? ` ${outside} ${outside === 1 ? "file" : "files"} outside the project folder also changed in that turn and ${outside === 1 ? "was" : "were"} left alone.`
+        : "";
     await this.systemMessage(
       checkpoint.threadId,
-      `Restored ${count} ${count === 1 ? "file" : "files"} to how they were before an earlier turn. The agent was not told.`,
+      `Restored ${count} ${count === 1 ? "file" : "files"} to how they were before an earlier turn.${note} The agent was not told.`,
     );
     return CheckpointRestoreResult.parse({ changedFiles: count });
   }
@@ -277,6 +288,9 @@ export class TurnCheckpoints {
    * not committed) or from the start of a saved turn. Git worktrees of one project share their
    * objects, so a tree saved in one can be written out in another. Files the person marked for git to ignore stay
    * behind: the marks do not come along, so the next commit in the new worktree would take in what they hide.
+   *
+   * A project can be a folder of its repository while its new worktree is the whole repository. Only the project's
+   * folder is copied then, to the same place.
    */
   async fork(command: Extract<CheckpointCommand, { type: "checkpoint.fork" }>): Promise<CheckpointForkResult> {
     const projection = await this.engine.projection();
@@ -289,6 +303,7 @@ export class TurnCheckpoints {
     let tree: string;
     let skipped: readonly string[];
     let marked: readonly string[];
+    let folder: string;
     if (command.from.kind === "checkpoint") {
       const { checkpointId } = command.from;
       const checkpoint = projection.checkpoints?.find((candidate) => candidate.checkpointId === checkpointId);
@@ -301,17 +316,35 @@ export class TurnCheckpoints {
         );
       }
       marked = checkpoint.markedPaths ?? (await markedFiles(this.git, target.path));
+      const home = projection.worktrees.find((candidate) => candidate.worktreeId === checkpoint.worktreeId);
+      // An older checkpoint does not say, and its worktree may be gone. Most projects are at the top.
+      folder = checkpoint.folder ?? (home ? await this.folderOf(home.path).catch(() => "") : "");
     } else {
       const { worktreeId } = command.from;
       const source = projection.worktrees.find((candidate) => candidate.worktreeId === worktreeId);
       if (!source) throw new CheckpointError("The worktree to copy from was removed.");
       if (source.status !== "ready") throw new CheckpointError("The worktree to copy from is not ready.");
       ({ tree, skipped, marked } = await this.snapshot(source.path));
+      folder = await this.folderOf(source.path);
     }
-    const compared = await this.alike(target.path, tree, skipped, marked);
+    const into = await this.folderOf(target.path);
+    if (!folder.startsWith(into) && !into.startsWith(folder)) {
+      throw new CheckpointError("The new worktree is a different folder of the repository.");
+    }
+    const skippedThere = skipped
+      .map((path) => `${folder}${path}`)
+      .filter((path) => path.startsWith(into))
+      .map((path) => path.slice(into.length));
+    const compared = await this.alike(target.path, tree, skippedThere, marked);
     if (compared.current === compared.target) return { changedFiles: 0 };
     return CheckpointForkResult.parse({
-      changedFiles: await this.writeTree(target.path, compared.current, compared.target),
+      changedFiles: await this.writeTree(
+        target.path,
+        compared.current,
+        compared.target,
+        // The project's folder as seen from the target: "" when the target is that folder, or inside it.
+        folder.slice(into.length),
+      ),
     });
   }
 
@@ -359,12 +392,16 @@ export class TurnCheckpoints {
     });
   }
 
-  /** Makes the files in `cwd` (snapshot `current`) match `tree`. Returns how many files changed. */
-  private async writeTree(cwd: string, current: string, tree: string): Promise<number> {
+  /**
+   * Makes the files in `cwd` (snapshot `current`) match `tree`, or only those in its folder `within`. Returns how many
+   * files changed. Git gives paths from the top of the repository; --relative leaves out the files outside `cwd` and
+   * gives the others from there.
+   */
+  private async writeTree(cwd: string, current: string, tree: string, within = ""): Promise<number> {
     const diff = await this.readTrees(() =>
-      this.git.run(["diff-tree", "-r", "-z", "--no-renames", "--name-status", current, tree], { cwd }),
+      this.git.run(["diff-tree", "-r", "-z", "--relative", "--no-renames", "--name-status", current, tree], { cwd }),
     );
-    const changes = parseNameStatus(diff.stdout);
+    const changes = parseNameStatus(diff.stdout).filter((entry) => entry.path.startsWith(within));
     for (const change of changes.filter((entry) => entry.status === "D")) {
       await rm(join(cwd, change.path), { force: true });
       await removeEmptyParents(cwd, change.path);
@@ -449,6 +486,22 @@ export class TurnCheckpoints {
       const tree = (await this.git.run([...SEE_ALL, "write-tree"], { cwd, env })).stdout.trim();
       return { tree, skipped, marked };
     });
+  }
+
+  /** Where `cwd` sits inside its repository, such as "packages/app/", or "" at the top. */
+  private async folderOf(cwd: string): Promise<string> {
+    return (await this.gitPaths(cwd))[2] ?? "";
+  }
+
+  /** How many files a turn changed outside the project's folder, of those its trees could see. */
+  private async changedOutside(cwd: string, checkpoint: ThreadCheckpoint): Promise<number> {
+    const folder = await this.folderOf(cwd);
+    if (!folder) return 0;
+    const { stdout } = await this.git.run(
+      ["diff-tree", "-r", "-z", "--no-renames", "--name-only", checkpoint.startTree, checkpoint.endTree],
+      { cwd },
+    );
+    return stdout.split("\0").filter((path) => path && !path.startsWith(folder)).length;
   }
 
   private gitPaths(cwd: string): Promise<string[]> {
