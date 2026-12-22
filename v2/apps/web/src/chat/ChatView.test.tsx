@@ -1547,7 +1547,9 @@ describe("ChatView", () => {
     expect(container.querySelectorAll("section.chat-request")).toHaveLength(2);
     await act(async () => button(container, "Previous request")?.click());
     expect(shown()?.querySelector(".chat-request-title")?.textContent).toContain("wants to run a command");
-    await act(async () => button(container, "Allow Bash for this chat")?.click());
+    // "For this chat" sits in the menu beside Approve.
+    await act(async () => button(container, "More ways to approve")?.click());
+    await act(async () => button(document.body, "Allow Bash for this chat")?.click());
     expect(dispatched.at(-1)?.command).toEqual({
       type: "thread.respond",
       threadId,
