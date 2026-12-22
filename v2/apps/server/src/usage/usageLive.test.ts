@@ -558,10 +558,7 @@ describe("other agents' logs", () => {
 
     const usage = { inputOther: 5, output: 6, inputCacheRead: 7, inputCacheCreation: 8 };
     const kimi = (usageScope: string) =>
-      parseKimiLine(
-        JSON.stringify({ type: "usage.record", usageScope, time: NOW, model: "kimi-code/kimi-k3", usage }),
-        { sessionId: "s" },
-      );
+      parseKimiLine(JSON.stringify({ type: "usage.record", usageScope, time: NOW, model: "kimi-code/kimi-k3", usage }));
     expect(kimi("turn")).toEqual([
       expect.objectContaining({ model: "kimi-k3", input: 5, output: 6, cacheRead: 7, cacheWrite: 8 }),
     ]);
@@ -579,6 +576,35 @@ describe("other agents' logs", () => {
     ).toEqual([
       expect.objectContaining({ at: NOW, input: 60, cacheRead: 40, output: 9, reasoning: 4, reportedUsd: 0.5 }),
     ]);
+  });
+
+  it("counts the lines a forked Kimi session copied once, and separate requests at the same time each", async () => {
+    const sessions = join(root, "sessions", "w");
+    const at = NOW - HOUR;
+    const turn = (inputOther: number, output = 1) =>
+      JSON.stringify({
+        type: "usage.record",
+        usageScope: "turn",
+        time: at,
+        model: "kimi-k3",
+        usage: { inputOther, output },
+      });
+    const status = (message_id: string, input_other: number) =>
+      JSON.stringify({
+        timestamp: at / 1_000,
+        message: { type: "StatusUpdate", payload: { message_id, token_usage: { input_other, output: 1 } } },
+      });
+    const write = async (session: string, lines: string[]) => {
+      await mkdir(join(sessions, session), { recursive: true });
+      await writeFile(join(sessions, session, "wire.jsonl"), `${lines.join("\n")}\n`);
+    };
+    const copied = [turn(100), status("chatcmpl-0123456789", 20), status("1", 40)];
+    await write("parent", copied);
+    // The fork's own requests, in the same millisecond as the parent's.
+    await write("fork", [...copied, turn(100, 2), status("1", 80)]);
+    const log = new UsageLog({ now: () => NOW, sources: () => [{ provider: "kimi", dir: join(root, "sessions") }] });
+    const { totals } = await log.read("7d", "UTC");
+    expect([totals.requests, totals.tokens.input]).toEqual([5, 340]);
   });
 
   it("counts Copilot's shutdown totals by growth, until it logs each call", () => {
@@ -652,6 +678,26 @@ describe("other agents' logs", () => {
       at: Date.parse(at),
       total: { input: 50, output: 10 },
     });
+  });
+
+  it("takes the cached part out of Goose's input, which includes it", async () => {
+    const path = join(root, "sessions.db");
+    const database = new DatabaseSync(path);
+    database.exec(
+      `CREATE TABLE sessions (id TEXT, model_config_json TEXT, created_at TIMESTAMP, input_tokens INTEGER,
+       output_tokens INTEGER, accumulated_input_tokens INTEGER, accumulated_output_tokens INTEGER,
+       accumulated_cache_read_tokens INTEGER, accumulated_cache_write_tokens INTEGER)`,
+    );
+    const insert = database.prepare("INSERT INTO sessions VALUES (?, ?, '2026-11-21 10:00:00', 9, 9, ?, 10, ?, ?)");
+    const config = JSON.stringify({ model_name: "claude-opus-5-5" });
+    insert.run("1", config, 1_000, 900, 50);
+    // A gateway can report more cached tokens than input.
+    insert.run("2", config, 100, 150, null);
+    database.close();
+    expect((await readGoose(path)).map(({ total }) => [total.input, total.cacheRead, total.cacheWrite])).toEqual([
+      [50, 900, 50],
+      [0, 150, 0],
+    ]);
   });
 
   it("reads Antigravity's protobuf rows, taking the time from the step a request made", async () => {

@@ -20,12 +20,14 @@ afterEach(() => {
 });
 
 describe("usePlanLimits after a turn", () => {
-  it("asks once the runtime may read that login again, long before the next poll", async () => {
-    const checkedAt = new Date().toISOString();
+  /** A window with limits on show and one chat ten seconds into a turn; `checkedAt` is what the runtime answers. */
+  async function mount(checkedAt: () => string) {
     const dispatch = vi.fn(async (request: { commandId: string }) => ({
       commandId: request.commandId,
       accepted: true,
-      result: { readings: [{ provider: "codex", accountId: "usual", state: "ok", windows: [], checkedAt }] },
+      result: {
+        readings: [{ provider: "codex", accountId: "usual", state: "ok", windows: [], checkedAt: checkedAt() }],
+      },
     }));
     let show: (projection: RuntimeProjection) => void = () => undefined;
     const projection = (status: string) =>
@@ -53,15 +55,40 @@ describe("usePlanLimits after a turn", () => {
       );
       await vi.advanceTimersByTimeAsync(10_000);
     });
+    const endTurn = () => show(projection("idle"));
+    return { dispatch, endTurn, unmount: () => act(() => root.unmount()) };
+  }
+
+  it("asks once the runtime may read that login again, long before the next poll", async () => {
+    const checkedAt = new Date().toISOString();
+    const { dispatch, endTurn, unmount } = await mount(() => checkedAt);
     expect(dispatch).toHaveBeenCalledTimes(1);
     await act(async () => {
-      show(projection("idle"));
+      endTurn();
       await vi.advanceTimersByTimeAsync(45_000);
     });
     expect(dispatch).toHaveBeenCalledTimes(1);
     // The last read is a minute old now, so the runtime will ask the provider again.
     await act(async () => vi.advanceTimersByTimeAsync(7_000));
     expect(dispatch).toHaveBeenCalledTimes(2);
-    act(() => root.unmount());
+    unmount();
+  });
+
+  it("asks once more a minute after the read that follows a turn, however fresh that read looks", async () => {
+    const start = Date.now();
+    let finished = start;
+    const { dispatch, endTurn, unmount } = await mount(() => new Date(finished).toISOString());
+    // The runtime was already asking the provider when the turn ended, and that answer lands well after.
+    await act(async () => {
+      endTurn();
+      finished = start + 60_000;
+      await vi.advanceTimersByTimeAsync(55_000);
+    });
+    expect(dispatch).toHaveBeenCalledTimes(2);
+    await act(async () => vi.advanceTimersByTimeAsync(62_000));
+    expect(dispatch).toHaveBeenCalledTimes(3);
+    await act(async () => vi.advanceTimersByTimeAsync(120_000));
+    expect(dispatch).toHaveBeenCalledTimes(3);
+    unmount();
   });
 });

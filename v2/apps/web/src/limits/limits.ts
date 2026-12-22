@@ -465,10 +465,11 @@ const TURN_SETTLE_MS = 4_000;
 const turnTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 /**
- * Asks for a login's limits once its turn has ended, or as soon after as the runtime's minimum between reads allows.
- * The runtime decides which logins to read; this only makes sure it is asked in time.
+ * Asks for a login's limits once its turn has ended, or as soon after as the runtime's minimum between reads allows,
+ * and `again` a minute later: the first answer can come from a read that began before the turn ended, and nothing in
+ * it says so. The runtime decides which logins to read; this only makes sure it is asked in time.
  */
-function readAfterTurn(dispatch: Dispatch, key: string, endedAt = Date.now(), again = true): void {
+function readAfterTurn(dispatch: Dispatch, key: string, again = true): void {
   const reading =
     shared.status === "loading"
       ? undefined
@@ -485,11 +486,8 @@ function readAfterTurn(dispatch: Dispatch, key: string, endedAt = Date.now(), ag
         turnTimers.delete(key);
         if (activeConsumers.size === 0) return;
         void load(dispatch, false).then((outcome) => {
-          const read = outcome.readings.find((entry) => limitKey(entry.provider, entry.accountId) === key);
-          // A read already running when the turn ended may not count it; the runtime reads once more after a minute.
-          const missed = read?.checkedAt !== undefined && Date.parse(read.checkedAt) < endedAt + TURN_SETTLE_MS;
           // While a slow provider is still answering, these are the readings from before it was asked.
-          if (missed && (again || outcome.pending)) readAfterTurn(dispatch, key, endedAt, again && outcome.pending);
+          if (again || outcome.pending) readAfterTurn(dispatch, key, again && outcome.pending);
         });
       },
       Math.max(TURN_SETTLE_MS, allowedAt - now),

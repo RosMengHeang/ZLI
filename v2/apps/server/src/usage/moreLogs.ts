@@ -98,39 +98,49 @@ export function parseQwenLine(line: string): UsageEntry[] {
 }
 
 export const KIMI_MARKERS = ['"token_usage"', '"usage.record"'] as const;
-export type KimiState = { sessionId: string };
+
+/**
+ * One Kimi request's key. A forked session starts with its parent's lines, so the session is left out: the message's
+ * own id names the request when it is long enough to be unique, else everything the line says of it.
+ */
+function kimiKey(id: string | undefined, model: string, at: number | undefined, counts: Counts): string {
+  if (id && id.length >= 16) return `kimi:${id}`;
+  return ["kimi", at, model, counts.input, counts.output, counts.cacheRead, counts.cacheWrite].join(":");
+}
 
 /**
  * A line of Kimi's `wire.jsonl`: a `usage.record` in Kimi Code, a `StatusUpdate` in the older Kimi CLI. Only
  * turn-scoped records count; session-scoped ones repeat them as a running total. The older format names no model.
  */
-export function parseKimiLine(line: string, state: KimiState): UsageEntry[] {
+export function parseKimiLine(line: string): UsageEntry[] {
   const row = parse(line);
   if (!row) return [];
   if (row.type === "usage.record") {
     const usage = record(row.usage);
     if (row.usageScope !== "turn" || !usage) return [];
     const at = epoch(row.time, 1);
-    return entryOf("kimi", (text(row.model) ?? "kimi-for-coding").replace(/^kimi-code\//u, ""), at, {
+    const model = (text(row.model) ?? "kimi-for-coding").replace(/^kimi-code\//u, "");
+    const counts = {
       input: count(usage.inputOther),
       output: count(usage.output),
       cacheRead: count(usage.inputCacheRead),
       cacheWrite: count(usage.inputCacheCreation),
-      key: `kimi:${state.sessionId}:${at}:${count(usage.inputOther)}:${count(usage.output)}`,
-    });
+    };
+    return entryOf("kimi", model, at, { ...counts, key: kimiKey(undefined, model, at, counts) });
   }
   const message = record(row.message);
   const payload = record(message?.payload);
   const usage = record(payload?.token_usage);
   if (message?.type !== "StatusUpdate" || !usage) return [];
   const at = epoch(row.timestamp, 1_000);
-  return entryOf("kimi", "kimi-for-coding", at, {
+  const model = "kimi-for-coding";
+  const counts = {
     input: count(usage.input_other),
     output: count(usage.output),
     cacheRead: count(usage.input_cache_read),
     cacheWrite: count(usage.input_cache_creation),
-    key: `kimi:${state.sessionId}:${text(payload?.message_id) ?? at}`,
-  });
+  };
+  return entryOf("kimi", model, at, { ...counts, key: kimiKey(text(payload?.message_id), model, at, counts) });
 }
 
 export const GROK_MARKERS = ['"turn_completed"'] as const;

@@ -98,7 +98,7 @@ type FileState = {
 };
 
 /** Raised when reading a log finds more or other use than before, so saved reads are not trusted over the log. */
-const PARSER = 2;
+const PARSER = 3;
 
 const CHUNK_BYTES = 256 * 1024;
 const GUARD_BYTES = 64;
@@ -236,17 +236,7 @@ const LINE_FORMATS: Partial<Record<UsageProvider, LineFormat>> = {
     parseGeminiLine,
   ),
   qwen: lineFormat(QWEN_MARKERS, () => ({}), parseQwenLine),
-  // Kimi Code keeps each helper's log in the session's `agents` folder, under names other sessions repeat.
-  kimi: lineFormat(
-    KIMI_MARKERS,
-    (path) => {
-      const agents = dirname(dirname(path));
-      const session = folderSession(path);
-      if (basename(agents) !== "agents") return session;
-      return { sessionId: `${basename(dirname(agents))}/${session.sessionId}` };
-    },
-    parseKimiLine,
-  ),
+  kimi: lineFormat(KIMI_MARKERS, () => ({}), parseKimiLine),
   grok: lineFormat(GROK_MARKERS, folderSession, parseGrokLine),
   copilot: lineFormat(
     COPILOT_MARKERS,

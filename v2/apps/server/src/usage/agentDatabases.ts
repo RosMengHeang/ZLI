@@ -160,29 +160,38 @@ export async function readOpenCode(
 
 export type GooseSession = { id: string; total: RunningTotal; at: number };
 
-/** Goose keeps only running totals per session, without cache counts. */
+/**
+ * Goose keeps only running totals per session. Whatever a provider reports, Goose stores input with cache reads and
+ * writes included; newer versions also say how much of it they were.
+ */
 export async function readGoose(path: string): Promise<GooseSession[]> {
   return withDatabase(path, async (database) => {
     const columns = columnsOf(database, "sessions");
     if (!columns.has("model_config_json")) return [];
-    const either = (name: string) =>
-      `COALESCE(${columns.has(`accumulated_${name}`) ? `accumulated_${name}, ` : ""}${name}, 0)`;
+    const either = (name: string) => {
+      const known = [`accumulated_${name}`, name].filter((column) => columns.has(column));
+      return known.length > 0 ? `COALESCE(${known.join(", ")}, 0)` : "0";
+    };
     const updated = columns.has("updated_at") ? "updated_at" : "created_at";
     // Goose numbers each day's sessions from 1 in every database, so the id alone can name two sessions.
     const rows = database
       .prepare(
         `SELECT id, model_config_json AS config, created_at AS created, ${updated} AS at, ${either("input_tokens")} AS input,
-                ${either("output_tokens")} AS output FROM sessions WHERE model_config_json IS NOT NULL`,
+                ${either("output_tokens")} AS output, ${either("cache_read_tokens")} AS cacheRead,
+                ${either("cache_write_tokens")} AS cacheWrite FROM sessions WHERE model_config_json IS NOT NULL`,
       )
       .all();
     return rows.flatMap((row): GooseSession[] => {
       const model = text(parse(String(row.config))?.model_name);
       const at = gooseTime(row.at);
-      const input = count(row.input);
+      const cacheRead = count(row.cacheRead);
+      const cacheWrite = count(row.cacheWrite);
+      const input = Math.max(0, count(row.input) - cacheRead - cacheWrite);
       const output = count(row.output);
-      if (!model || !isBilledModel(model) || at === undefined || input + output === 0) return [];
-      const none = { cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, reasoning: 0, fast: false };
-      return [{ id: `${row.id}@${row.created}`, at, total: { provider: "goose", model, input, output, ...none } }];
+      if (!model || !isBilledModel(model) || at === undefined) return [];
+      if (input + output + cacheRead + cacheWrite === 0) return [];
+      const counts = { input, output, cacheRead, cacheWrite, cacheWrite1h: 0, reasoning: 0 };
+      return [{ id: `${row.id}@${row.created}`, at, total: { provider: "goose", model, ...counts, fast: false } }];
     });
   });
 }
