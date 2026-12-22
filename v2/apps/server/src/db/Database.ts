@@ -103,6 +103,22 @@ const migrations: Migration[] = [
       );
     `,
   },
+  {
+    // Which rows of projection_entries hold the tool steps of chats kept out of memory, and those steps again as
+    // one value, which reads many times faster than its rows. See ParkedSteps.
+    id: "0007-parked-steps",
+    sql: `
+      CREATE TABLE IF NOT EXISTS parked_steps (
+        thread_id TEXT PRIMARY KEY,
+        ranges_json TEXT NOT NULL,
+        steps_json NOT NULL
+      ) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS parked_steps_state (
+        state_id INTEGER PRIMARY KEY CHECK (state_id = 1),
+        revision INTEGER NOT NULL
+      );
+    `,
+  },
 ];
 
 export const MESSAGE_ARCHIVE_MIGRATION = "0006-message-archive";

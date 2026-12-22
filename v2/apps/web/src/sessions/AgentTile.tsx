@@ -10,6 +10,7 @@ import { memo, useCallback, useContext, useEffect, useRef, useState } from "reac
 
 import { providerDisplayName } from "../agent/providers.js";
 import { ChatBackdrop } from "../chat/ChatBackdrop.js";
+import { ChatSteps } from "../chat/ChatSteps.js";
 import { ChatStart, ChatView, type GuestRequest, type SideStart, type StartRunsRequest } from "../chat/ChatView.js";
 import { type DraftChange, DraftChat, type DraftMessage } from "../chat/DraftChat.js";
 import type { SideChatPanel } from "../chat/SideChat.js";
@@ -690,32 +691,33 @@ export const AgentTile = memo(function AgentTile({
           ) : thread ? (
             <>
               {runsCard ? <RunsCard {...runsCard} /> : null}
-              <ChatView
-                key={thread.threadId}
-                projection={projection}
-                thread={thread}
-                worktree={worktree}
-                onOpenDiff={onOpenDiff}
-                onRestart={() => void start("chat")}
-                onSwitchAgent={onSwitchAgent}
-                onMoveChat={onMoveChat}
-                onSwitchBranch={onSwitchBranch}
-                onAddFolder={onAddFolder}
-                onOpenConnectors={onOpenConnectors}
-                onStartRuns={onStartRuns}
-                onBringIn={onBringIn}
-                onDiscardGuest={onDiscardGuest}
-                onRemoveGuest={onRemoveGuest}
-                onOpenAgent={onOpenAgent}
-                subAgentHost={subAgentHost}
-                onSubAgentSelect={() => setOverlayOpen(false)}
-                onBranch={onBranch}
-                onNewChatWithPrompt={onNewChatWithPrompt}
-                onAskAside={onAskAside}
-                onCloseAside={onCloseAside}
-                sideChatPanel={sideChatPanel}
-                active={active}
-              />
+              <ChatSteps key={thread.threadId} thread={thread} projection={projection}>
+                <ChatView
+                  projection={projection}
+                  thread={thread}
+                  worktree={worktree}
+                  onOpenDiff={onOpenDiff}
+                  onRestart={() => void start("chat")}
+                  onSwitchAgent={onSwitchAgent}
+                  onMoveChat={onMoveChat}
+                  onSwitchBranch={onSwitchBranch}
+                  onAddFolder={onAddFolder}
+                  onOpenConnectors={onOpenConnectors}
+                  onStartRuns={onStartRuns}
+                  onBringIn={onBringIn}
+                  onDiscardGuest={onDiscardGuest}
+                  onRemoveGuest={onRemoveGuest}
+                  onOpenAgent={onOpenAgent}
+                  subAgentHost={subAgentHost}
+                  onSubAgentSelect={() => setOverlayOpen(false)}
+                  onBranch={onBranch}
+                  onNewChatWithPrompt={onNewChatWithPrompt}
+                  onAskAside={onAskAside}
+                  onCloseAside={onCloseAside}
+                  sideChatPanel={sideChatPanel}
+                  active={active}
+                />
+              </ChatSteps>
             </>
           ) : (
             <EmptyState

@@ -38,6 +38,7 @@ import { DaemonSupervisor } from "./daemon/DaemonSupervisor.js";
 import { Database } from "./db/Database.js";
 import { EventCompaction } from "./db/EventCompaction.js";
 import { HistoryRetention } from "./db/HistoryRetention.js";
+import { StepParking } from "./db/StepParking.js";
 import { DevServerReactor } from "./devservers/DevServerReactor.js";
 import { DiagnosticsReactor } from "./diagnostics/DiagnosticsReactor.js";
 import { StructuredLogger } from "./diagnostics/StructuredLogger.js";
@@ -90,6 +91,9 @@ import { WorktreeAgentFiles } from "./worktrees/WorktreeAgentFiles.js";
 import { WorktreeReactor } from "./worktrees/WorktreeReactor.js";
 import { WorktreeService } from "./worktrees/WorktreeService.js";
 import { WorktreeSetupRunner } from "./worktrees/WorktreeSetup.js";
+
+/** Steps parked since the last time before windows are sent a projection without them. */
+const PARKED_STEPS_WORTH_SENDING = 2_000;
 
 export type RuntimeProcess = {
   database: Database;
@@ -613,6 +617,18 @@ export async function startRuntime(options: {
     clearProviderProblem: (provider) => providerService.runProblems.clear(provider),
     onProvidersChanged: (listener) => providerService.onProvidersChanged(listener),
   });
+  // Quiet chats' tool steps leave memory here, and the windows once enough of them did to be worth a new projection.
+  let parkedSinceSent = 0;
+  const stepParking = new StepParking(engine, {
+    onParked: (steps) => {
+      parkedSinceSent += steps;
+      if (parkedSinceSent < PARKED_STEPS_WORTH_SENDING) return;
+      parkedSinceSent = 0;
+      void server.sendParkedSteps().catch(() => undefined);
+    },
+    log: (message, detail) => logger.record("warn", message, {}, detail),
+  });
+  stepParking.start();
   // Before the server accepts commands, so a setup started by a new request is never mistaken for a stale one.
   await worktreeSetup.reconcile(async (terminalId) => {
     const connection = await daemonSupervisor.connect();
@@ -687,6 +703,7 @@ export async function startRuntime(options: {
       worktreeSetup.stop();
       historyRetention.stop();
       eventCompaction.stop();
+      stepParking.stop();
       toolHost?.stop();
       signIns.close();
       accountSignIns.dispose();

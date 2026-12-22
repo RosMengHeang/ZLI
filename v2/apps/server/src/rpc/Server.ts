@@ -74,6 +74,7 @@ import {
 import { type RawData, WebSocket, WebSocketServer } from "ws";
 
 import { CheckpointError, type TurnCheckpoints } from "../checkpoints/TurnCheckpoints.js";
+import { parkableThreads } from "../db/StepParking.js";
 import { findAgentServers } from "../devservers/agentServers.js";
 import { findBackgroundCommands, stopBackgroundCommand } from "../devservers/backgroundCommands.js";
 import { errorCode, FileService, FileServiceError } from "../files/FileService.js";
@@ -240,6 +241,8 @@ export class RpcServer {
   private readonly updatingProviders = new Set<string>();
   private readonly clients = new Set<WebSocket>();
   private readonly pendingClients = new Set<WebSocket>();
+  /** Clients that read quiet chats' steps when they need them, with the chats whose steps each was not sent. */
+  private readonly parkedStepsClients = new WeakMap<WebSocket, Set<string>>();
   /** The agents each client was last sent, so discovering the same ones again does not resend its projection. */
   private readonly sentProviders = new WeakMap<WebSocket, string>();
   private readonly clientCleanup = new Map<WebSocket, () => void>();
@@ -326,18 +329,39 @@ export class RpcServer {
     });
   }
 
-  /** Sends the projection, and once more with the agents when finding them outlasts the wait. */
+  /** `onLateProviders` runs when discovery outlasts the wait, once fresh providers are available. */
   private async sendSnapshot(client: WebSocket): Promise<number> {
     const providers = await this.providersWithinWait((late) => void this.sendWithProviders(client, late));
     // Read after discovery so the snapshot is not older than the events sent while it ran.
     return this.sendProjection(client, providers);
   }
 
+  /** Sends the projection, whole unless the client asked for quiet chats' steps to be left out. */
   private async sendProjection(client: WebSocket, providers: ProviderDiscovery[] | undefined): Promise<number> {
+    const extra = providers ? { providers } : {};
     if (providers) this.sentProviders.set(client, JSON.stringify(providers));
-    const projection = await this.engine.projection();
-    send(client, { type: "projection", projection: providers ? { ...projection, providers } : projection });
-    return projection.lastSequence;
+    if (this.parkedStepsClients.has(client)) {
+      // Quiet chats go without their steps even before they are parked, as on the first start after an update.
+      const { projection, parkedThreads } = await this.engine.projectionAndParked((current) =>
+        parkableThreads(current, Date.now()),
+      );
+      this.parkedStepsClients.set(client, new Set(parkedThreads));
+      send(client, { type: "projection", projection: { ...projection, ...extra, parkedThreads } });
+      return projection.lastSequence;
+    }
+    const { json, lastSequence } = await this.engine.projectionJson(extra);
+    if (client.readyState === WebSocket.OPEN) client.send(`{"type":"projection","projection":${json}}`);
+    return lastSequence;
+  }
+
+  /** Has clients that leave quiet chats' steps to the runtime drop the ones parked since their last projection. */
+  async sendParkedSteps(): Promise<void> {
+    const { parkedThreads } = await this.engine.projectionAndParked();
+    for (const client of this.clients) {
+      const without = this.parkedStepsClients.get(client);
+      if (without && parkedThreads.some((threadId) => !without.has(threadId)))
+        void this.sendProjection(client, this.lastProviders).catch(() => undefined);
+    }
   }
 
   private async providersWithinWait(
@@ -608,6 +632,32 @@ export class RpcServer {
           error: {
             code: "internal",
             message: error instanceof Error ? error.message : "Older messages could not be read.",
+            retryable: true,
+          },
+        },
+      });
+    }
+    return true;
+  }
+
+  /** The steps of chats the client's projection left out. Reading them records nothing. */
+  private async handleThreadSteps(client: WebSocket, request: RpcRequest): Promise<boolean> {
+    const command = request.command;
+    if (command.type !== "thread.steps") return false;
+    try {
+      // Sent from inside the read, so no later event reaches the client before the steps it adds to.
+      await this.engine.threadSteps(command.threadIds, (result) =>
+        send(client, { type: "response", response: { commandId: request.commandId, accepted: true, result } }),
+      );
+    } catch (error) {
+      send(client, {
+        type: "response",
+        response: {
+          commandId: request.commandId,
+          accepted: false,
+          error: {
+            code: "internal",
+            message: error instanceof Error ? error.message : "The chat's steps could not be read.",
             retryable: true,
           },
         },
@@ -1083,7 +1133,7 @@ export class RpcServer {
     if (command.type === "devserver.stopBackground") return this.handleStopBackground(client, request, command);
     if (command.type !== "devserver.agentServers") return false;
     try {
-      const projection = await this.engine.projection();
+      const projection = await this.engine.threadSteps(command.threadIds);
       const [servers, background] = await Promise.all([
         findAgentServers(projection, command.threadIds),
         // A machine whose process list cannot be read still shows the servers.
@@ -1112,7 +1162,11 @@ export class RpcServer {
     command: { threadId: string; activityId: string },
   ): Promise<boolean> {
     try {
-      const stopped = await stopBackgroundCommand(await this.engine.projection(), command.threadId, command.activityId);
+      const stopped = await stopBackgroundCommand(
+        await this.engine.threadSteps([command.threadId]),
+        command.threadId,
+        command.activityId,
+      );
       send(client, {
         type: "response",
         response: stopped
@@ -1415,6 +1469,7 @@ export class RpcServer {
         if (await this.handleProjectConfig(client, message.data.request)) return;
         if (await this.handleProjectBranch(client, message.data.request)) return;
         if (await this.handleThreadHistory(client, message.data.request)) return;
+        if (await this.handleThreadSteps(client, message.data.request)) return;
         if (await this.handleMcpCommand(client, message.data.request)) return;
         if (await this.handleSkillCommand(client, message.data.request)) return;
         if (await this.handlePluginCommand(client, message.data.request)) return;
@@ -1496,7 +1551,14 @@ export class RpcServer {
         }
         return;
       case "subscribe": {
-        const unsubscribe = this.engine.subscribe((event) => send(client, { type: "event", envelope: event }));
+        if (message.data.parkedSteps) this.parkedStepsClients.set(client, new Set());
+        else this.parkedStepsClients.delete(client);
+        const unsubscribe = this.engine.subscribe((envelope) => {
+          // The client folds this step in, so it holds some of the chat's steps from here on.
+          if (envelope.event.type === "thread.activity.updated")
+            this.parkedStepsClients.get(client)?.delete(envelope.event.activity.threadId);
+          send(client, { type: "event", envelope });
+        });
         setUnsubscribe(unsubscribe);
         try {
           const lastSequence = await this.sendSnapshot(client);
