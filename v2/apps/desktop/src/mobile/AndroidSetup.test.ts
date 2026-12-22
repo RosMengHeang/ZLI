@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, normalize } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
@@ -139,7 +139,9 @@ describe("Android setup license gating", () => {
     expect((avdmanager?.options as { env?: NodeJS.ProcessEnv } | undefined)?.env?.JAVA_HOME).toBe(join(root, "jdk"));
     // avdmanager and the emulator must agree on the folder, whatever XDG_CONFIG_HOME says.
     const avdFolder = join(root, "home", ".android", "avd");
-    expect((avdmanager?.options as { env?: NodeJS.ProcessEnv } | undefined)?.env?.ANDROID_AVD_HOME).toBe(avdFolder);
+    const toldFolder = (avdmanager?.options as { env?: NodeJS.ProcessEnv } | undefined)?.env?.ANDROID_AVD_HOME;
+    // The setup acts as Linux here, so on a Windows runner the path comes back with forward slashes.
+    expect(normalize(toldFolder ?? "")).toBe(avdFolder);
     expect(await readdir(avdFolder)).toEqual([]);
     expect(progress).toContain("running:50");
     expect(progress.at(-1)).toBe("done:");
