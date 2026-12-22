@@ -1157,6 +1157,61 @@ describe("sub-agents", () => {
     }
   });
 
+  it("lets a full-access buddy work with another through the HTTP tool host, and nobody without proof", async () => {
+    const buddy = { role: "buddy", permissionMode: "full-access", maxActiveJobs: 2, handoffs: [], memory: [] };
+    const h = harness();
+    h.update({
+      ...h.state(),
+      buddies: [
+        { ...buddy, buddyId: "pip", name: "Pip", chatThreadId: PEER },
+        { ...buddy, buddyId: "rex", name: "Rex", title: "Tester" },
+      ],
+    } as unknown as RuntimeProjection);
+    const dir = await mkdtemp(join(tmpdir(), "zli-buddy-"));
+    const controlFile = join(dir, "control.json");
+    const control = new BrowserControlServer({ endpointPath: controlFile, dispatch: h.dispatch });
+    await control.start();
+    const host = await startToolHost({ controlFile });
+    const call = async (name: string, args: object, caller?: string) => {
+      const key = encodeCaller({ worktreeId: FEATURE, cwd: "/work/app-worktrees/ui" });
+      const response = await fetch(`http://127.0.0.1:${host.port}/mcp/zli/${key}`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${host.token}`,
+          "content-type": "application/json",
+          ...(caller ? { "X-Zli-Caller": caller } : {}),
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+      });
+      return JSON.stringify(await response.json());
+    };
+    try {
+      const work = { buddy: "Rex", goal: "Check the checkout" };
+      const routine = { buddy: "Rex", goal: "Check the checkout", schedule: "0 9 * * *" };
+      expect(await call("assign_task", work)).toContain("may do more than you may");
+      expect(h.sent).toEqual([]);
+      const given = await call("assign_task", work, proof(FEATURE, PEER));
+      expect(
+        h.sent.find((command) => command.type === "task.assign"),
+        given,
+      ).toMatchObject({
+        task: { buddyId: "rex", goal: "Check the checkout" },
+      });
+      const set = await call("set_routine", routine, proof(FEATURE, PEER));
+      expect(
+        h.sent.find((command) => command.type === "routine.create"),
+        set,
+      ).toMatchObject({
+        routine: { buddyId: "rex" },
+      });
+      expect(set).toContain("can pause or remove it");
+    } finally {
+      await host.close();
+      control.stop();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it.each(["full-access", "supervised", "read-only"] as const)(
     "uses the verified parent's %s mode even alongside another agent",
     async (permissionMode) => {

@@ -28,7 +28,7 @@ export function buddyAccess(state: RuntimeProjection, threadId: string): Permiss
  * questions and app drafts are never answered here.
  */
 export class BuddyApprovals {
-  /** Buddies' chats and jobs that were live when the person gave the buddy full access. */
+  /** Buddies' chats and jobs in the middle of a turn when the person gave the buddy full access. */
   private readonly raised = new Set<string>();
   /** Approvals answered and not yet closed, so a second look does not answer them again. */
   private readonly answered = new Set<string>();
@@ -36,8 +36,8 @@ export class BuddyApprovals {
   constructor(private readonly engine: Pick<Engine, "dispatchPromise">) {}
 
   /**
-   * The person changed what a buddy may do. Full access covers its running jobs too, even one that another buddy on
-   * Ask first gave it: the person saw it wait and said go.
+   * The person changed what a buddy may do. Full access covers the turns it is on too, even in a job that another
+   * buddy on Ask first gave it: the person saw it wait and said go. The next turn is held to that buddy again.
    */
   accessChanged(state: RuntimeProjection, buddyId: string, mode: PermissionMode): void {
     const own = [
@@ -48,13 +48,18 @@ export class BuddyApprovals {
     ];
     for (const threadId of own) {
       if (!threadId) continue;
-      if (mode === "full-access") this.raised.add(threadId);
+      const status = state.threads.find((thread) => thread.threadId === threadId)?.status;
+      if (mode === "full-access" && (status === "working" || status === "waiting")) this.raised.add(threadId);
       else this.raised.delete(threadId);
     }
   }
 
-  /** The most a buddy's chat or job may do now, or undefined for a chat that is no buddy's. */
-  accessOf(state: RuntimeProjection, threadId: string): PermissionMode | undefined {
+  turnEnded(threadId: string): void {
+    this.raised.delete(threadId);
+  }
+
+  /** The most a buddy's chat or job may do in the turn it is on, or undefined for a chat that is no buddy's. */
+  private accessOf(state: RuntimeProjection, threadId: string): PermissionMode | undefined {
     const access = buddyAccess(state, threadId);
     return access && this.raised.has(threadId) ? "full-access" : access;
   }

@@ -38,7 +38,7 @@ import {
 } from "@zli-v2/contracts";
 
 import type { CommandReceipt, Engine } from "../orchestration/Engine.js";
-import { BuddyApprovals } from "./approvals.js";
+import { BuddyApprovals, buddyAccess } from "./approvals.js";
 import {
   candidatesFor,
   modelTier,
@@ -98,6 +98,11 @@ function slug(text: string, max = 32): string {
       .slice(0, max)
       .replace(/-+$/u, "") || "job"
   );
+}
+
+/** Whether a chat's turn just ended, however it did. */
+function turnOver(event: RuntimeEvent): boolean {
+  return event.type === "thread.status.changed" && ["idle", "stopped", "failed"].includes(event.status);
 }
 
 /** Events that need a one-time reaction, beyond keeping jobs in step with their chats. */
@@ -167,7 +172,7 @@ export class TaskReactor {
 
   private observe(envelope: RuntimeEventEnvelope): void {
     const type = envelope.event.type;
-    if (REACTIONS.has(type)) this.reactions.push(envelope);
+    if (REACTIONS.has(type) || turnOver(envelope.event)) this.reactions.push(envelope);
     if (this.midTurn(envelope.event)) return;
     if (
       type.startsWith("task.") ||
@@ -939,6 +944,11 @@ export class TaskReactor {
   /** One-time reactions: answers, change requests, handoffs, and clean-up. */
   private async react(envelope: RuntimeEventEnvelope): Promise<void> {
     const event = envelope.event;
+    // In line with the changes of access, so one made during the turn never lands after its end.
+    if (event.type === "thread.status.changed") {
+      this.approvals.turnEnded(event.threadId);
+      return;
+    }
     const state = await this.engine.projection();
     if (event.type === "buddy.updated") {
       const { permissionMode } = event.changes;
@@ -1179,13 +1189,13 @@ export class TaskReactor {
   }
 
   /**
-   * The next message in a job's own chat. It goes out with what the buddy may do now, so a changed permission holds
-   * from the next turn on. An agent that keeps its permission for the whole chat keeps it.
+   * The next message in a job's own chat. It goes out with what the job may do now, so a changed permission holds
+   * from the next turn on, and a job from a buddy that asks first keeps asking. An agent that keeps its permission for the whole chat keeps it.
    */
   private async followUp(state: RuntimeProjection, task: TaskProjection, text: string, key: string): Promise<void> {
     if (!task.threadId) return;
     const thread = state.threads.find((candidate) => candidate.threadId === task.threadId);
-    const access = this.approvals.accessOf(state, task.threadId);
+    const access = buddyAccess(state, task.threadId);
     const permissionMode =
       thread?.capabilities.permissionSwitch !== "in-session" || !access
         ? undefined

@@ -627,6 +627,19 @@ describe("TaskReactor approvals", () => {
     await settings(engine, "b1", "full-access");
     await settle();
     expect(await responses(engine)).toHaveLength(1);
+
+    // That go was for the turn it waited in. A note from the buddy that asks first starts one that asks again.
+    const threadId = state.tasks?.[0]?.threadId as string;
+    await send(engine, { type: "task.revise", taskId: "t1", note: "Also remove the old page" });
+    const queued = (await settle()).queuedMessages?.filter((message) => message.threadId === threadId);
+    expect(queued?.at(-1)?.permissionMode).toBe("supervised");
+    await send(engine, { type: "thread.request.resolved", threadId, requestId: "0" } as RuntimeCommand);
+    for (const status of ["idle", "working"])
+      await send(engine, { type: "thread.status", threadId, status } as RuntimeCommand);
+    await request(engine, threadId, "approval", "1");
+    await send(engine, { type: "thread.status", threadId, status: "waiting" } as RuntimeCommand);
+    expect((await settle()).tasks?.[0]?.status).toBe("needs_you");
+    expect(await responses(engine)).toHaveLength(1);
   });
 });
 
