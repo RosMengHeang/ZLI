@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
+  APP_DRAFT_PREFIX,
   CommandId,
   type EnvironmentDescriptor,
   EnvironmentId,
@@ -10,6 +11,7 @@ import {
   type ProviderDiscovery,
   type RuntimeCommand,
   type RuntimeProjection,
+  ThreadId,
 } from "@zli-v2/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -497,6 +499,134 @@ describe("TaskReactor", () => {
       task: { taskId: "t1", buddyId: "b1", projectId, kind: "job", goal: "Job", origin: { kind: "chat" } },
     });
     expect((await settle()).tasks?.[0]?.status).toBe("queued");
+  });
+});
+
+describe("TaskReactor approvals", () => {
+  const settings = (engine: Engine, buddyId: string, permissionMode: string) =>
+    send(engine, { type: "buddy.update", buddyId, changes: { permissionMode } } as RuntimeCommand);
+  const responses = async (engine: Engine) =>
+    (await engine.eventsOfTypes(["thread.respond.requested"])).map(({ event }) => event);
+
+  /** Runs a job up to an approval its agent asked for, as the provider reports it. */
+  async function asking(test: Awaited<ReturnType<typeof setup>>, options: { origin?: Record<string, unknown> } = {}) {
+    const { engine, projectId, settle } = test;
+    await send(engine, {
+      type: "task.assign",
+      task: {
+        taskId: "t1",
+        buddyId: "b1",
+        projectId,
+        kind: "job",
+        goal: "Add a login page",
+        origin: options.origin ?? { kind: "chat" },
+      },
+    } as RuntimeCommand);
+    for (const worktree of (await settle()).worktrees)
+      if (worktree.status !== "ready")
+        await send(engine, {
+          type: "worktree.status",
+          worktreeId: worktree.worktreeId,
+          status: "ready",
+        } as RuntimeCommand);
+    const threadId = (await settle()).tasks?.[0]?.threadId as string;
+    await send(engine, {
+      type: "thread.status",
+      threadId,
+      status: "working",
+      capabilities: { permissionSwitch: "in-session" },
+    } as RuntimeCommand);
+    await request(engine, threadId, "approval", "0");
+    await send(engine, { type: "thread.status", threadId, status: "waiting" } as RuntimeCommand);
+    return { threadId, state: await settle() };
+  }
+  const request = (engine: Engine, threadId: string, kind: "approval" | "user-input", requestId: string) =>
+    send(engine, {
+      type: "thread.request",
+      request: { requestId, threadId: ThreadId.parse(threadId), kind, payload: { toolName: "Bash" } },
+    } as RuntimeCommand);
+
+  it("lets the waiting step go on, in the same chat, when the person gives the buddy full access", async () => {
+    const test = await setup();
+    const { engine, settle } = test;
+    await settings(engine, "b1", "supervised");
+    const { threadId, state } = await asking(test);
+    expect(state.tasks?.[0]).toMatchObject({ status: "needs_you", needs: { kind: "approval" } });
+    expect(await responses(engine)).toEqual([]);
+
+    await settings(engine, "b1", "full-access");
+    expect((await settle()).tasks?.[0]?.status).toBe("working");
+    // A second look, before the agent took the answer, does not answer again.
+    await send(engine, { type: "buddies.pause" });
+    await settle();
+    expect(await responses(engine)).toMatchObject([{ threadId, requestId: "0", decision: { approved: true } }]);
+    expect(await engine.eventsOfTypes(["thread.stop.requested", "thread.interrupt.requested"])).toEqual([]);
+
+    // The next message moves the chat itself to full access.
+    await send(engine, { type: "task.revise", taskId: "t1", note: "Use the new header" });
+    const queued = (await settle()).queuedMessages?.filter((message) => message.threadId === threadId);
+    expect(queued?.at(-1)?.permissionMode).toBe("full-access");
+  });
+
+  it("leaves questions and app drafts to the person when a buddy gets full access", async () => {
+    const test = await setup();
+    const { engine, settle } = test;
+    await settings(engine, "b1", "supervised");
+    const { threadId } = await asking(test);
+    await request(engine, threadId, "user-input", "zli-ask-1");
+    await request(engine, threadId, "approval", `${APP_DRAFT_PREFIX}1`);
+    await settings(engine, "b1", "full-access");
+    const state = await settle();
+    expect((await responses(engine)).map((event) => (event as { requestId: string }).requestId)).toEqual(["0"]);
+    expect(await engine.eventsOfTypes(["thread.user-input.requested"])).toEqual([]);
+    expect(state.tasks?.[0]?.status).toBe("needs_you");
+  });
+
+  it("lets a buddy's own chat go on too when the buddy gets full access", async () => {
+    const { engine, projectId, settle } = await setup();
+    await settings(engine, "b1", "supervised");
+    const worktreeId = stableId("chat-tree");
+    const threadId = stableId("chat");
+    await send(engine, {
+      type: "worktree.import",
+      worktreeId,
+      projectId,
+      path: (await settle()).projects[0]?.path,
+      branch: "HEAD",
+      kind: "checkout",
+    } as RuntimeCommand);
+    await send(engine, {
+      type: "thread.start",
+      threadId,
+      worktreeId,
+      provider: "claude-code",
+      cwd: "unused",
+      permissionMode: "supervised",
+      unattended: true,
+    } as RuntimeCommand);
+    await send(engine, { type: "buddy.chat.thread", buddyId: "b1", threadId } as RuntimeCommand);
+    await send(engine, { type: "thread.status", threadId, status: "working" } as RuntimeCommand);
+    await request(engine, threadId, "approval", "0");
+    await send(engine, { type: "thread.status", threadId, status: "waiting" } as RuntimeCommand);
+    await settle();
+    expect(await responses(engine)).toEqual([]);
+    await settings(engine, "b1", "full-access");
+    await settle();
+    expect(await responses(engine)).toMatchObject([{ threadId, decision: { approved: true } }]);
+  });
+
+  it("holds a job to the buddy that asked for it, until the person says otherwise", async () => {
+    const test = await setup();
+    const { engine, settle } = test;
+    await settings(engine, "b2", "supervised");
+    await send(engine, { type: "buddy.chat.thread", buddyId: "b2", threadId: "tester-chat" } as RuntimeCommand);
+    const { state } = await asking(test, { origin: { kind: "buddy", threadId: "tester-chat" } });
+    expect(state.threads.at(-1)?.permissionMode).toBe("supervised");
+    expect(state.tasks?.[0]?.needs?.text).toBe("Waiting for your OK: the buddy that gave it this job asks first");
+    expect(await responses(engine)).toEqual([]);
+    await settings(engine, "b1", "full-access");
+    await settle();
+    expect(await responses(engine)).toHaveLength(1);
   });
 });
 

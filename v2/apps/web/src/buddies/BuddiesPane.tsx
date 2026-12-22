@@ -28,6 +28,7 @@ import { Dialog } from "../ui/Dialog.js";
 import { Select } from "../ui/Field.js";
 import { Icon } from "../ui/Icon.js";
 import { Segmented } from "../ui/Segmented.js";
+import { AccessOffer } from "./AccessOffer.js";
 import { BuddyScreen } from "./BuddyAutonomy.js";
 import { BuddyChat } from "./BuddyChat.js";
 import { BuddyList } from "./BuddyList.js";
@@ -160,6 +161,7 @@ export function BuddiesPane(props: BuddiesPaneProps) {
     <section className="buddies-main is-split" aria-label="Buddies">
       <BuddyList projection={projection} team={team} selectedId={shownId} run={run} onSelect={props.onSelect} />
       <div className="buddies-detail">
+        <AccessOffer team={team} run={run} />
         {group ? (
           <GroupPage
             key={group.groupId}

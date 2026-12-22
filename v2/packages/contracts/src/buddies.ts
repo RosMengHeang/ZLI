@@ -1420,6 +1420,59 @@ export function findBuddy(state: Pick<BuddyState, "buddies">, buddyId: string): 
   return (state.buddies ?? []).find((buddy) => buddy.buddyId === buddyId);
 }
 
+/** What a new buddy may do unless the person picks something else, as in an ordinary chat. */
+export const DEFAULT_BUDDY_ACCESS: PermissionMode = "full-access";
+
+/**
+ * Shown wherever a buddy has full access or is offered it. Buddies read web pages, issues, and files other people
+ * wrote, and text in them can steer the agent. With full access, nothing stops for the person first.
+ */
+export const FULL_ACCESS_WARNING =
+  "With full access, a web page, issue, or file a buddy reads can make it run commands on your computer without asking you. Use Ask first for a buddy that reads things you don't trust.";
+
+/** The stricter of two permissions: the one that lets an agent do less. */
+export function stricterAccess(left: PermissionMode, right: PermissionMode): PermissionMode {
+  const strictestFirst = PermissionMode.options;
+  return strictestFirst.indexOf(left) <= strictestFirst.indexOf(right) ? left : right;
+}
+
+type AccessState = Pick<BuddyState, "buddies" | "tasks" | "goals"> & {
+  threads?: readonly { threadId: string; worktreeId: string }[] | undefined;
+};
+type AccessTask = Pick<TaskProjection, "buddyId" | "origin" | "parentTaskId">;
+
+/**
+ * The most a job may do: what its buddy may, and never more than the buddy that had it started, so a buddy on Ask
+ * first gains nothing by handing work to one with full access. A job the person started themselves (an @mention, a
+ * routine, Go on a plan) has only its own buddy's limit.
+ */
+export function jobAccess(state: AccessState, task: AccessTask): PermissionMode {
+  const own = findBuddy(state, task.buddyId)?.permissionMode ?? "read-only";
+  const asker = askerAccess(state, task);
+  return asker ? stricterAccess(own, asker) : own;
+}
+
+/** What the buddy that started a job may do, or undefined when the person did. One that is gone counts as Ask first. */
+function askerAccess(state: AccessState, task: AccessTask): PermissionMode | undefined {
+  if (task.parentTaskId) {
+    const parent = state.tasks?.find((entry) => entry.taskId === task.parentTaskId);
+    return parent ? jobAccess(state, parent) : "supervised";
+  }
+  const { kind, threadId, goalId } = task.origin;
+  if (kind === "buddy") {
+    // The chat may have started over since; an earlier one ran in the same home.
+    const place = state.threads?.find((thread) => thread.threadId === threadId)?.worktreeId;
+    const asker = state.buddies?.find(
+      (buddy) => buddy.chatThreadId === threadId || (place !== undefined && buddy.home?.worktreeId === place),
+    );
+    return asker?.permissionMode ?? "supervised";
+  }
+  // A plan that starts without the person's Go is the lead's own work.
+  const goal = kind === "goal" ? undefined : state.goals?.find((entry) => entry.goalId === goalId);
+  if (goal?.team?.autoStart) return findBuddy(state, goal.buddyId)?.permissionMode ?? "supervised";
+  return undefined;
+}
+
 /** A buddy by name, ignoring case, among those not archived. */
 export function buddyNamed(state: Pick<BuddyState, "buddies">, name: string): BuddyProjection | undefined {
   const wanted = name.trim().toLowerCase();

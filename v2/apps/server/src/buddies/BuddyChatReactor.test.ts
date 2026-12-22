@@ -11,6 +11,7 @@ import {
   type ProviderDiscovery,
   type RuntimeCommand,
   type RuntimeProjection,
+  ThreadId,
 } from "@zli-v2/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -594,6 +595,83 @@ describe("BuddyChatReactor", () => {
     const current = state.threads.find((candidate) => candidate.threadId === state.buddies?.[0]?.chatThreadId);
     expect(current?.threadId).not.toBe(legacy);
     expect(current?.unattended).toBe(true);
+  });
+
+  it("keeps a chat that waits on an approval when the buddy gets full access, and moves it with the next message", async () => {
+    const { engine, settle, deliver } = await setup();
+    const say = (messageId: string, text: string) =>
+      send(engine, { type: "buddy.chat.send", buddyId: "b1", messageId, text } as RuntimeCommand);
+    await send(engine, {
+      type: "buddy.update",
+      buddyId: "b1",
+      changes: { permissionMode: "supervised" },
+    } as RuntimeCommand);
+    await say("msg-wait", "Install the linter");
+    const threadId = await deliver();
+    await send(engine, {
+      type: "thread.status",
+      threadId,
+      status: "working",
+      capabilities: { permissionSwitch: "in-session" },
+    } as RuntimeCommand);
+    await send(engine, {
+      type: "thread.request",
+      request: { requestId: "0", threadId: ThreadId.parse(threadId), kind: "approval", payload: { toolName: "Bash" } },
+    } as RuntimeCommand);
+    await send(engine, { type: "thread.status", threadId, status: "waiting" } as RuntimeCommand);
+    await send(engine, {
+      type: "buddy.update",
+      buddyId: "b1",
+      changes: { permissionMode: "full-access" },
+    } as RuntimeCommand);
+    await say("msg-next", "And run it");
+    const state = await settle();
+    expect(state.buddies?.[0]?.chatThreadId).toBe(threadId);
+    expect(await engine.eventsOfTypes(["thread.stop.requested"])).toEqual([]);
+    expect(state.queuedMessages).toMatchObject([{ threadId, text: "And run it", permissionMode: "full-access" }]);
+  });
+
+  it("answers a teammate that may do less by reading only, and the person with its own access again", async () => {
+    const { engine, settle, deliver, answer } = await setup();
+    await send(engine, {
+      type: "buddy.create",
+      buddy: {
+        buddyId: "b2",
+        name: "Tester",
+        color: "jade",
+        role: "buddy",
+        engine: { mode: "auto" },
+        permissionMode: "supervised",
+        maxActiveJobs: 1,
+        handoffs: [],
+      },
+    } as RuntimeCommand);
+    await send(engine, {
+      type: "buddy.chat.send",
+      buddyId: "b1",
+      messageId: "msg-mate",
+      text: "Delete the old builds",
+      from: "b2",
+    } as RuntimeCommand);
+    const threadId = await deliver();
+    const mode = (state: RuntimeProjection) => state.threads.find((entry) => entry.threadId === threadId);
+    expect(mode(await settle())?.permissionMode).toBe("read-only");
+    await send(engine, {
+      type: "thread.status",
+      threadId,
+      status: "working",
+      capabilities: { permissionSwitch: "in-session" },
+    } as RuntimeCommand);
+    await answer("I left them alone.");
+    await send(engine, {
+      type: "buddy.chat.send",
+      buddyId: "b1",
+      messageId: "msg-person",
+      text: "Go ahead",
+    } as RuntimeCommand);
+    const state = await settle();
+    expect(state.buddies?.find((entry) => entry.buddyId === "b1")?.chatThreadId).toBe(threadId);
+    expect(mode(state)?.permissionMode).toBe("full-access");
   });
 
   it("does not let a buddy send itself a teammate's message", async () => {

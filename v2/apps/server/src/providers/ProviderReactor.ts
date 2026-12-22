@@ -25,6 +25,7 @@ import {
 } from "@zli-v2/contracts";
 import { isContentRefusal } from "../accounts/runProblems.js";
 import { AGENT_MCP_SERVER, BROWSER_MCP_SERVER, MOBILE_MCP_SERVER } from "../browser-tool/browserTool.js";
+import { buddyAccess } from "../buddies/approvals.js";
 import type { TurnCheckpoints, TurnStart } from "../checkpoints/TurnCheckpoints.js";
 import type { AppsCall, AppsRunResult, AppsVerdict } from "../mcp/AppsProxy.js";
 import { appsCallEmail, describeAppsCall, withEmailEdits } from "../mcp/appsPolicy.js";
@@ -1307,28 +1308,43 @@ ${prompt}`
   }
 
   /**
-   * An approval the agent asks for. In an unattended thread (a buddy's chat or job) ZLI's own tools are the
-   * buddy's own, its browser, its team and its connected apps, so they never ask, at any permission; with full
-   * access nothing asks. Anything else waits for the person, who answers it on a card where they talk to the
-   * buddy, as in any chat.
+   * An approval the agent asks for. An unattended thread's (a buddy's chat or job) is answered here when it can be,
+   * before it is recorded, so no card or notification shows for it. ZLI's own tools are the buddy's own, its
+   * browser, its team and its connected apps, so they never ask, at any permission; with full access nothing asks,
+   * and on Read only anything else is refused, since nobody is there. The rest waits for the person, who answers it
+   * on a card where they talk to the buddy, as in any chat.
    */
   private async approval(threadId: string, requestId: string, payload: Record<string, unknown>): Promise<void> {
-    await this.request(threadId, "approval", requestId, payload);
-    const thread = (await this.engine.projection()).threads.find((candidate) => candidate.threadId === threadId);
-    // The person's apps: ZLI's relay judges every call itself and asks the person about anything that changes
-    // something, for every agent and even from a shell, so the agent's own prompt only lets the call reach it, once.
-    if (thread?.unattended && requestServer(payload) === CONNECTED_APPS_SERVER) {
-      await this.respond(threadId, requestId, { approved: true });
+    const threadNow = async () => {
+      const projection = await this.engine.projection();
+      return { projection, thread: projection.threads.find((candidate) => candidate.threadId === threadId) };
+    };
+    const { projection, thread } = await threadNow();
+    const mode = thread?.permissionMode ?? "full-access";
+    const server = requestServer(payload);
+    let decision: { approved: boolean; scope?: "session" } | undefined;
+    if (thread?.unattended) {
+      // The person's apps: ZLI's relay judges every call itself and asks the person about anything that changes
+      // something, for every agent and even from a shell, so the agent's own prompt only lets the call reach it, once.
+      if (server === CONNECTED_APPS_SERVER) decision = { approved: true };
+      else if (mode === "full-access" || OWN_TOOL_SERVERS.has(server ?? ""))
+        decision = { approved: true, scope: "session" };
+      else if (mode === "read-only") decision = { approved: false };
+      // The person gave the buddy full access in the middle of this turn.
+      else if (buddyAccess(projection, threadId) === "full-access") decision = { approved: true };
+    }
+    if (!decision) {
+      await this.request(threadId, "approval", requestId, payload);
+      await this.status(threadId, "waiting");
       return;
     }
-    if (
-      thread?.unattended &&
-      ((thread.permissionMode ?? "full-access") === "full-access" || OWN_TOOL_SERVERS.has(requestServer(payload) ?? ""))
-    ) {
-      await this.respond(threadId, requestId, { approved: true, scope: "session" });
-      return;
+    try {
+      await this.service.respondToRequest({ threadId: ThreadId.parse(threadId), requestId, decision });
+    } catch (error) {
+      // The turn may have been stopped meanwhile, which leaves nothing to answer.
+      const status = (await threadNow()).thread?.status;
+      if (status === "working" || status === "waiting") await this.fail(threadId, error, "Approval response failed.");
     }
-    await this.status(threadId, "waiting");
   }
 
   /**

@@ -295,7 +295,7 @@ export function PullRequestPane({
                                   kind: "job",
                                   goal: `Fix the failing checks on PR #${pullRequest.number} (${worktree.branch}): ${names}`,
                                   baseRef: worktree.branch,
-                                  origin: { kind: "mention" },
+                                  origin: { kind: "chat" },
                                 },
                               },
                             })

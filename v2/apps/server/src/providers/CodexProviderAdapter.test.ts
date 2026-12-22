@@ -112,6 +112,31 @@ describe("CodexProviderAdapter", () => {
     expect(adapter.capabilities.permissionSwitch).toBe("in-session");
   });
 
+  it("starts a buddy's full access as full access, and leaves the person's own policy in their chats", async () => {
+    const client = new FakeClient();
+    const adapter = new CodexProviderAdapter({ createClient: async () => client });
+    await adapter.startSession({ threadId, cwd: "/tree", permissionMode: "full-access" });
+    await adapter.startSession({ threadId, cwd: "/tree", permissionMode: "full-access", unattended: true });
+    expect(client.calls.filter((call) => call.method === "start").map((call) => call.value)).toEqual([
+      { cwd: "/tree" },
+      { cwd: "/tree", approvalPolicy: "never", sandboxPolicy: "danger-full-access" },
+    ]);
+  });
+
+  it("does not run a full-access buddy under a policy an administrator lowered", async () => {
+    const client = new FakeClient();
+    const adapter = new CodexProviderAdapter({ createClient: async () => client });
+    const start = (approvalPolicy: string, type: string) => {
+      // Codex falls back to what the administrator allows and reports it, without an error.
+      client.startSession = async () => ({ providerThreadId: "codex-1", approvalPolicy, sandboxPolicy: { type } });
+      return adapter.startSession({ threadId, cwd: "/tree", permissionMode: "full-access", unattended: true });
+    };
+    await expect(start("on-request", "dangerFullAccess")).rejects.toThrow("organization's Codex policy");
+    await expect(start("never", "workspaceWrite")).rejects.toThrow("organization's Codex policy");
+    expect(adapter.hasSession({ threadId })).toBe(false);
+    await expect(start("never", "dangerFullAccess")).resolves.toMatchObject({ threadId });
+  });
+
   it("maps provider-native identifiers and structured events into the neutral adapter", async () => {
     const client = new FakeClient();
     const adapter = new CodexProviderAdapter({ createClient: async () => client });

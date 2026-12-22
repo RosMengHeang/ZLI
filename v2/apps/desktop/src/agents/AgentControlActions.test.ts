@@ -1189,6 +1189,28 @@ describe("sub-agents", () => {
     },
   );
 
+  it("messages no buddy that may do more than the caller", async () => {
+    const h = starting();
+    const modes = (caller: string) =>
+      h.update({
+        ...h.state(),
+        threads: h
+          .state()
+          .threads.map((t) =>
+            t.threadId === PEER
+              ? { ...t, permissionMode: caller }
+              : t.threadId === ME
+                ? { ...t, unattended: true, permissionMode: "full-access" }
+                : t,
+          ),
+      } as RuntimeProjection);
+    const input = { cwd: "/work/app-worktrees/ui", callerProof: proof(FEATURE, PEER), agent: ME, text: "Run it" };
+    modes("supervised");
+    await expect(h.dispatch("agentsend", input)).rejects.toThrow("may do more than you may");
+    modes("full-access");
+    await expect(h.dispatch("agentsend", input)).resolves.toMatchObject({ delivered: true });
+  });
+
   it("rejects invalid, stopped and cross-worktree credentials before creating a checkout", async () => {
     const h = starting();
     for (const callerProof of ["x".repeat(43), proof(FEATURE, STOPPED), proof(MAIN, ME)]) {

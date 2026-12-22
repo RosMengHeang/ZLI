@@ -454,7 +454,7 @@ describe("ProviderReactor", () => {
 
   it("lets a buddy use its own tools without asking, and asks the person for anything else", async () => {
     const run = async (
-      permissionMode: "full-access" | "supervised" | undefined,
+      permissionMode: "full-access" | "supervised" | "read-only" | undefined,
       unattended: boolean,
       payload: Record<string, unknown> = { serverName: "zli-browser" },
     ) => {
@@ -509,16 +509,24 @@ describe("ProviderReactor", () => {
       });
       await reactor.waitForIdle();
       const state = await engine.projection();
+      // What was recorded at any point shows as a card and a notification, even if it is answered at once.
+      const shown = (await engine.eventsOfTypes(["thread.request.requested"])).length;
       reactor.stop();
       await service.stopAll();
       service.dispose();
-      return { decisions: adapter.decisions, requests: state.requests ?? [], status: state.threads[0]?.status };
+      return { decisions: adapter.decisions, requests: state.requests ?? [], shown, status: state.threads[0]?.status };
     };
 
     // A buddy with full access: the tool is allowed for the rest of the chat, and nothing waits.
     expect(await run("full-access", true)).toMatchObject({
       decisions: [{ approved: true, scope: "session" }],
-      requests: [],
+      shown: 0,
+    });
+    // Read only: its own tools work, and anything else is refused, since nobody is there to answer.
+    expect(await run("read-only", true)).toMatchObject({ decisions: [{ approved: true }], shown: 0 });
+    expect(await run("read-only", true, { command: "rm -rf build" })).toMatchObject({
+      decisions: [{ approved: false }],
+      shown: 0,
     });
     // A supervised buddy: its own browser never asks, whichever agent names it.
     expect(await run("supervised", true)).toMatchObject({ decisions: [{ approved: true }], requests: [] });

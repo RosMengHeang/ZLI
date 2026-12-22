@@ -13,9 +13,11 @@ import {
   isOpenTask,
   isTeam,
   isWorktreeSetupBlocking,
+  jobAccess,
   MAX_ACTIVE_JOBS,
   MAX_GOAL_ROUNDS,
   overBudget,
+  type PermissionMode,
   type ProjectProjection,
   type ProviderDiscovery,
   type ReasoningEffort,
@@ -36,7 +38,16 @@ import {
 } from "@zli-v2/contracts";
 
 import type { CommandReceipt, Engine } from "../orchestration/Engine.js";
-import { candidatesFor, modelTier, pickEngine, profileJob, qualityFor, trackRecords } from "./autopick.js";
+import { BuddyApprovals } from "./approvals.js";
+import {
+  candidatesFor,
+  modelTier,
+  permissionFor,
+  pickEngine,
+  profileJob,
+  qualityFor,
+  trackRecords,
+} from "./autopick.js";
 import {
   answerText,
   handbackText,
@@ -102,6 +113,7 @@ const REACTIONS = new Set([
   "task.takeover.started",
   "task.takeover.ended",
   "goal.task.budget.set",
+  "buddy.updated",
 ]);
 
 /**
@@ -130,6 +142,7 @@ export class TaskReactor {
     private readonly options: TaskReactorOptions,
   ) {
     this.now = options.now ?? (() => new Date());
+    this.approvals = new BuddyApprovals(engine);
     this.lanes = new Lanes(
       (buddyId) => this.advance(buddyId),
       (error) => this.options.onError?.(error),
@@ -200,10 +213,13 @@ export class TaskReactor {
   /** Job attempts that already asked for their failed worktree to be made again. */
   private readonly worktreeRetries = new Set<string>();
 
+  private readonly approvals: BuddyApprovals;
+
   private async runOnce(): Promise<void> {
     const reactions = this.reactions.splice(0);
     for (const envelope of reactions) await this.react(envelope);
     const state = await this.engine.projection();
+    await this.approvals.answer(state);
     const tasks = state.tasks ?? [];
     // Forget retries for attempts that are over, so the set does not grow for the life of the server.
     const attempts = new Set(tasks.filter((task) => task.status === "preparing").map(attemptKey));
@@ -547,7 +563,7 @@ export class TaskReactor {
         .map((candidate) => candidate.override?.provider as string),
     );
     return pickEngine({
-      buddy,
+      buddy: { engine: buddy.engine, permissionMode: jobAccess(state, task) },
       profile,
       candidates: candidatesFor(providers, buddy, task.override),
       records: trackRecords(tasks),
@@ -612,10 +628,12 @@ export class TaskReactor {
   private async sync(state: RuntimeProjection, task: TaskProjection): Promise<void> {
     const thread = state.threads.find((candidate) => candidate.threadId === task.threadId);
     if (!thread) return;
-    const request = (state.requests ?? []).find((candidate) => candidate.threadId === thread.threadId);
+    const request = (state.requests ?? []).find(
+      (candidate) => candidate.threadId === thread.threadId && this.approvals.waitsOnPerson(state, thread, candidate),
+    );
     if (request) {
       if (task.status !== "needs_you")
-        await this.setStatus(task, "needs_you", { kind: "approval", text: "Waiting for your OK in its chat" });
+        await this.setStatus(task, "needs_you", { kind: "approval", text: approvalText(state, task) });
       return;
     }
     if (task.status === "needs_you" && task.needs?.kind === "approval") {
@@ -696,7 +714,7 @@ export class TaskReactor {
       return;
     }
     if (!task.nudged) {
-      await this.queue(thread.threadId, nudgeText(), `buddy:${task.taskId}:nudge:${task.revisions.length}`);
+      await this.followUp(state, task, nudgeText(), `buddy:${task.taskId}:nudge:${task.revisions.length}`);
       await this.dispatch(
         { type: "task.status", taskId: task.taskId, status: "working", nudged: true },
         `task:${task.taskId}:nudged:${task.revisions.length}`,
@@ -922,6 +940,11 @@ export class TaskReactor {
   private async react(envelope: RuntimeEventEnvelope): Promise<void> {
     const event = envelope.event;
     const state = await this.engine.projection();
+    if (event.type === "buddy.updated") {
+      const { permissionMode } = event.changes;
+      if (permissionMode) this.approvals.accessChanged(state, event.buddyId, permissionMode);
+      return;
+    }
     const taskId = "taskId" in event ? (event.taskId as string) : undefined;
     const task = state.tasks?.find((candidate) => candidate.taskId === taskId);
     if (!task) return;
@@ -929,8 +952,9 @@ export class TaskReactor {
       case "task.question.answered": {
         const question = task.questions.find((candidate) => candidate.questionId === event.questionId);
         if (task.threadId && question)
-          await this.queue(
-            task.threadId,
+          await this.followUp(
+            state,
+            task,
             answerText(question.text, event.answer),
             `buddy:${task.taskId}:answer:${event.questionId}`,
           );
@@ -940,7 +964,7 @@ export class TaskReactor {
       }
       case "task.revised":
         if (task.threadId)
-          await this.queue(task.threadId, reviseText(event.note), `buddy:${task.taskId}:revise:${envelope.sequence}`);
+          await this.followUp(state, task, reviseText(event.note), `buddy:${task.taskId}:revise:${envelope.sequence}`);
         // A change the person asked for is kept at once. A reviewer's notes wait for the daily look-back.
         if (!isReviewNote(event.note))
           await this.learn(task, lessonFromRevision(task, event.note), `revise:${envelope.sequence}`);
@@ -961,8 +985,9 @@ export class TaskReactor {
         return;
       case "task.takeover.ended":
         if (task.threadId)
-          await this.queue(
-            task.threadId,
+          await this.followUp(
+            state,
+            task,
             handbackText(event.note),
             `buddy:${task.taskId}:handback:${envelope.sequence}`,
           );
@@ -1153,12 +1178,32 @@ export class TaskReactor {
     await this.setStatus(task, "failed", { kind: "stuck", text: why.slice(0, 300) });
   }
 
+  /**
+   * The next message in a job's own chat. It goes out with what the buddy may do now, so a changed permission holds
+   * from the next turn on. An agent that keeps its permission for the whole chat keeps it.
+   */
+  private async followUp(state: RuntimeProjection, task: TaskProjection, text: string, key: string): Promise<void> {
+    if (!task.threadId) return;
+    const thread = state.threads.find((candidate) => candidate.threadId === task.threadId);
+    const access = this.approvals.accessOf(state, task.threadId);
+    const permissionMode =
+      thread?.capabilities.permissionSwitch !== "in-session" || !access
+        ? undefined
+        : task.kind === "review"
+          ? "read-only"
+          : task.profile
+            ? permissionFor(task.profile, access)
+            : access;
+    await this.queue(task.threadId, text, key, undefined, undefined, permissionMode);
+  }
+
   private queue(
     threadId: string,
     text: string,
     queueKey: string,
     context?: string,
     reasoningEffort?: ReasoningEffort,
+    permissionMode?: PermissionMode,
   ): Promise<CommandReceipt> {
     return this.dispatch(
       {
@@ -1168,6 +1213,7 @@ export class TaskReactor {
         text,
         ...(context ? { context } : {}),
         ...(reasoningEffort ? { reasoningEffort } : {}),
+        ...(permissionMode ? { permissionMode } : {}),
       } as RuntimeCommand,
       `queue:${queueKey}:${threadId}`,
     );
@@ -1184,6 +1230,14 @@ function teamOf(state: RuntimeProjection, task: TaskProjection) {
   if (!goalId || task.origin.kind === "goal") return undefined;
   const goal = (state.goals ?? []).find((entry) => entry.goalId === goalId);
   return goal && isTeam(goal) ? goal : undefined;
+}
+
+/** Why a job waits on an approval. A buddy with full access asks only when the buddy it works for has to. */
+function approvalText(state: RuntimeProjection, task: TaskProjection): string {
+  const full = findBuddy(state, task.buddyId)?.permissionMode === "full-access";
+  return full && jobAccess(state, task) !== "full-access"
+    ? "Waiting for your OK: the buddy that gave it this job asks first"
+    : "Waiting for your OK in its chat";
 }
 
 /** Whether a change request came from a reviewer buddy, not the person. */

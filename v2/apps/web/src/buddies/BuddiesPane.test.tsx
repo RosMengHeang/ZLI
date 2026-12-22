@@ -1,6 +1,11 @@
 // @vitest-environment jsdom
 
-import type { BuddyProjection, RuntimeProjection, TaskProjection } from "@zli-v2/contracts";
+import {
+  type BuddyProjection,
+  FULL_ACCESS_WARNING,
+  type RuntimeProjection,
+  type TaskProjection,
+} from "@zli-v2/contracts";
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readDraft } from "../chat/drafts.js";
@@ -9,6 +14,7 @@ import { DEFAULT_SETTINGS, readAppSettings, updateAppSettings } from "../setting
 import { BuddiesPane } from "./BuddiesPane.js";
 import { buddyTranscript } from "./BuddyChat.js";
 import { useTeammatesToBuddies } from "./buddyStartup.js";
+import { NewBuddyDialog } from "./NewBuddyDialog.js";
 import { SidebarBuddies } from "./SidebarBuddies.js";
 import { buttonNamed, typeInput } from "./testDom.js";
 
@@ -89,6 +95,50 @@ describe("BuddiesPane", () => {
     expect(sent(commands)).toEqual(["buddy.create", "buddy.create", "buddy.create", "buddy.handoff.set"]);
     const names = commands.slice(0, 3).map((entry) => (entry as { buddy: { name: string } }).buddy.name);
     expect(names).toEqual(["Primary", "Builder", "Tester"]);
+    expect(commands.slice(0, 3)).toMatchObject(Array(3).fill({ buddy: { permissionMode: "full-access" } }));
+  });
+
+  it("offers to give every buddy on Ask first full access, once", async () => {
+    window.localStorage.clear();
+    const askFirst = (id: string, name: string, order: number) => ({
+      ...buddy(id, name, order),
+      permissionMode: "supervised" as const,
+    });
+    const state = projection({
+      buddies: [
+        askFirst("b2", "Builder", 1),
+        askFirst("b3", "Tester", 2),
+        { ...buddy("b4", "Reviewer", 3), permissionMode: "read-only" },
+      ],
+    });
+    const { commands } = await render(state, "b2");
+    const offer = () => document.querySelector(".access-offer");
+    expect(offer()?.textContent).toContain("Builder and Tester stop to ask you");
+    expect(offer()?.textContent).toContain(FULL_ACCESS_WARNING);
+    await act(async () => buttonNamed("Give them all full access").click());
+    // A buddy on Read only keeps what the person chose for it.
+    expect(commands).toEqual(
+      ["b2", "b3"].map((buddyId) => ({
+        type: "buddy.update",
+        buddyId,
+        changes: { permissionMode: "full-access" },
+      })),
+    );
+    expect(offer()).toBeNull();
+    await cleanupRuntimeRenders();
+    await render(state, "b2");
+    expect(offer()).toBeNull();
+  });
+
+  it("does not offer full access again after it was closed, and changes nothing", async () => {
+    window.localStorage.clear();
+    const state = projection({ buddies: [{ ...buddy("b2", "Builder", 1), permissionMode: "supervised" }] });
+    const { commands } = await render(state, "b2");
+    await act(async () => buttonNamed("Keep Ask first and close").click());
+    await cleanupRuntimeRenders();
+    await render(state, "b2");
+    expect(document.querySelector(".access-offer")).toBeNull();
+    expect(commands).toEqual([]);
   });
 
   it("lists the team in its set order with each buddy's sentence, and shows what needs you", async () => {
@@ -349,6 +399,7 @@ describe("useTeammatesToBuddies", () => {
       teammates: [
         { id: "t1", name: "Nova", buddy: "rose", provider: "codex", model: "gpt-5", instructions: "Be brief." },
         { id: "t2", name: "Builder", buddy: "sky", provider: "claude-code" },
+        { id: "t3", name: "Vera", buddy: "sky", provider: "codex", permissionMode: "supervised" },
       ],
     }));
     function Mover({ state }: { state: RuntimeProjection }) {
@@ -366,11 +417,29 @@ describe("useTeammatesToBuddies", () => {
           color: "rose",
           engine: { mode: "locked", provider: "codex", model: "gpt-5" },
           instructions: "Be brief.",
+          permissionMode: "full-access",
         },
       },
+      // What the person saved for a teammate stays.
+      { buddy: { name: "Vera", permissionMode: "supervised" } },
     ]);
     expect(readAppSettings().teammates).toEqual([]);
     updateAppSettings(() => structuredClone(DEFAULT_SETTINGS));
+  });
+});
+
+describe("NewBuddyDialog", () => {
+  it("keeps the access the person picks, and warns only about full access", async () => {
+    const commands = await renderWithRuntime(
+      <NewBuddyDialog projection={projection()} onClose={vi.fn()} onCreated={vi.fn()} />,
+      accept,
+    );
+    expect(document.body.textContent).toContain(FULL_ACCESS_WARNING);
+    await typeInput(document.querySelector('[placeholder="Such as Nova"]') as HTMLInputElement, "Nova");
+    await act(async () => buttonNamed("Ask first").click());
+    expect(document.body.textContent).not.toContain(FULL_ACCESS_WARNING);
+    await act(async () => buttonNamed("Create").click());
+    expect(commands[0]).toMatchObject({ type: "buddy.create", buddy: { permissionMode: "supervised" } });
   });
 });
 
@@ -416,7 +485,7 @@ describe("BuddyList", () => {
     expect(made.buddy).toMatchObject({
       name: "Nova",
       color: "rose",
-      permissionMode: "supervised",
+      permissionMode: "full-access",
       role: "buddy",
       engine: { mode: "auto", quality: "balanced" },
     });

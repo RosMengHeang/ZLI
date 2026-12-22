@@ -1,4 +1,4 @@
-import type { RuntimeProjection } from "@zli-v2/contracts";
+import { DEFAULT_BUDDY_ACCESS, type RuntimeProjection } from "@zli-v2/contracts";
 import { useEffect, useRef } from "react";
 
 import { makeCommandId } from "../runtime/commandId.js";
@@ -72,7 +72,7 @@ export function useTeammatesToBuddies(projection: RuntimeProjection | undefined)
               ? { mode: "locked", provider: teammate.provider, model: teammate.model }
               : { mode: "prefer", provider: teammate.provider },
             ...(teammate.instructions ? { instructions: teammate.instructions } : {}),
-            permissionMode: teammate.permissionMode ?? "supervised",
+            permissionMode: teammate.permissionMode ?? DEFAULT_BUDDY_ACCESS,
             maxActiveJobs: 2,
             handoffs: [],
           },

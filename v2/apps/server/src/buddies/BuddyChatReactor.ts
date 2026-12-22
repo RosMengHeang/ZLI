@@ -24,6 +24,7 @@ import {
   type RuntimeProjection,
   requestMessage,
   screenNote,
+  stricterAccess,
   unansweredMessages,
   waitingMessages,
   workProjects,
@@ -66,6 +67,32 @@ const CHAT_PROFILE = { kind: "web", size: "m", risk: "low", needsBrowser: true }
 /** The chat works with the buddy's own permission, as its jobs do. */
 export function chatPermission(buddy: BuddyProjection): PermissionMode {
   return buddy.permissionMode;
+}
+
+/**
+ * What the chat may do while it answers a message. A teammate's message never gets it more than the teammate has:
+ * from one that may do less, it only reads. Not Ask first, which would stop a buddy with full access on a card.
+ */
+export function messagePermission(
+  state: RuntimeProjection,
+  buddy: BuddyProjection,
+  message: BuddyMessage,
+): PermissionMode {
+  const own = chatPermission(buddy);
+  const senders = message.from
+    ? [message.from]
+    : isGroupSumUp(message)
+      ? // The sum-up quotes every member's answer to that team message.
+        (state.buddyMessages ?? []).flatMap((entry) =>
+          entry.role === "buddy" && entry.team === message.team ? [entry.buddyId] : [],
+        )
+      : [];
+  const least = senders.reduce<PermissionMode>(
+    (mode, id) =>
+      stricterAccess(mode, state.buddies?.find((entry) => entry.buddyId === id)?.permissionMode ?? "read-only"),
+    own,
+  );
+  return least === own ? own : "read-only";
 }
 
 /** A chat in these states has an agent turn going, or did before a restart. */
@@ -278,7 +305,10 @@ export class BuddyChatReactor {
     // A chat from before buddies had homes runs in a project: the next message starts it again at home.
     const homeless =
       this.options.homes !== undefined && thread !== undefined && thread.worktreeId !== buddy.home?.worktreeId;
-    // A chat whose permission or agent/model choice no longer matches the buddy starts fresh. Not while it works.
+    // A changed permission goes out with the next message, on the same chat. A chat whose agent cannot switch, or
+    // whose agent or model choice no longer matches the buddy, starts fresh. Never in the middle of a turn, one
+    // waiting on an approval included: that would lose the message it is answering.
+    const switches = thread?.capabilities.permissionSwitch === "in-session";
     const recordedEngine = thread ? this.openedEngines.get(thread.threadId) : undefined;
     const engineChanged =
       thread !== undefined &&
@@ -293,7 +323,11 @@ export class BuddyChatReactor {
     const outdated =
       thread !== undefined &&
       thread.status !== "working" &&
-      ((thread.permissionMode ?? "full-access") !== chatPermission(buddy) || engineChanged);
+      thread.status !== "waiting" &&
+      ((!switches &&
+        thread.status !== "starting" &&
+        (thread.permissionMode ?? "full-access") !== messagePermission(state, buddy, waiting[0] as BuddyMessage)) ||
+        engineChanged);
     const usable =
       thread?.unattended &&
       !homeless &&
@@ -321,6 +355,7 @@ export class BuddyChatReactor {
     const known = new Set(
       buddyTurns(state, { buddyId: buddy.buddyId, chatThreadId: threadId }).map((turn) => groupOf(turn.message)),
     );
+    const chat = (await this.engine.projection()).threads.find((candidate) => candidate.threadId === threadId);
     // What this chat already has is not sent again, which would only be refused as a repeat.
     const sent = new Set(
       usable
@@ -332,6 +367,13 @@ export class BuddyChatReactor {
     );
     for (const message of waiting) {
       if (sent.has(buddyQueueId(message.messageId))) continue;
+      const permissionMode = messagePermission(state, buddy, message);
+      // The agent says only once it has started whether it can switch. The rest wait for that, in order.
+      if (
+        chat?.capabilities.permissionSwitch !== "in-session" &&
+        permissionMode !== (chat?.permissionMode ?? "full-access")
+      )
+        break;
       const guess = guessProject(message.text, state.projects, state.tasks ?? [], buddy.buddyId, undefined);
       const group = groupOf(message);
       const history = known.has(group)
@@ -345,6 +387,7 @@ export class BuddyChatReactor {
           type: "thread.queue",
           threadId,
           queueId: buddyQueueId(message.messageId),
+          permissionMode,
           text: message.from ? teammateAsk(senderName(state, message), message.text) : message.text,
           ...(buddy.engine.mode === "locked" && buddy.engine.effort ? { reasoningEffort: buddy.engine.effort } : {}),
           context: chatBrief({
@@ -422,7 +465,7 @@ export class BuddyChatReactor {
         worktreeId: checkout.worktreeId,
         provider: pick.provider,
         cwd: checkout.path,
-        permissionMode: chatPermission(buddy),
+        permissionMode: messagePermission(state, buddy, first),
         unattended: true,
         ...(pick.model ? { model: pick.model } : {}),
         ...(pick.accountId ? { accountId: pick.accountId } : {}),
@@ -497,9 +540,12 @@ export class BuddyChatReactor {
       const carded = (state.requests ?? []).some(
         (request) => request.threadId === threadId && !isZliCard(request.requestId),
       );
-      const stuck = thread.status === "waiting" && !carded;
+      if (thread.status === "waiting" && carded) return false;
+      const stuck = thread.status === "waiting";
       const limit = stuck ? STUCK_MS : (this.options.stallMs ?? STALL_MS);
-      if (waited < limit) return false;
+      // Counted from the chat's last change of state: the time a card waited for the person is not the agent's.
+      const changed = Date.parse(thread.updatedAt ?? "");
+      if (Math.min(waited, Number.isNaN(changed) ? waited : now - changed) < limit) return false;
       await this.stopChat(state, threadId, waiting, `stall:${asking}`);
       await this.giveUp(
         state,
