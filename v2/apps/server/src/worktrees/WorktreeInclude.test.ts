@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -74,5 +74,44 @@ describe(".worktreeinclude", () => {
 
     expect(report.skipped).toEqual([{ entry: "ignored.env", reason: "target_exists" }]);
     await expect(readFile(join(worktreePath, "ignored.env"), "utf8")).resolves.toBe("user\n");
+  });
+
+  it("copies links on Windows as junctions that stay inside the worktree, so removing it cannot empty the project", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "zli-include-links-")));
+    roots.push(root);
+    const repoPath = join(root, "repo");
+    const worktreePath = join(root, "worktree");
+    const store = join(repoPath, "node_modules", ".pnpm", "dep");
+    await mkdir(store, { recursive: true });
+    await mkdir(worktreePath);
+    await writeFile(join(store, "index.js"), "dep\n");
+    await symlink(store, join(repoPath, "node_modules", "dep"), "junction");
+    await writeFile(join(repoPath, ".worktreeinclude"), "node_modules\nlinked\n");
+    // The new branch has a link out of the worktree where the project has a folder.
+    const outside = join(root, "outside");
+    await mkdir(join(repoPath, "packages", "lib"), { recursive: true });
+    await mkdir(join(outside, "lib"), { recursive: true });
+    await symlink(outside, join(worktreePath, "packages"), "junction");
+    await symlink(join(repoPath, "packages", "lib"), join(repoPath, "node_modules", "lib"), "junction");
+    await symlink(join(repoPath, "packages", "lib"), join(repoPath, "linked"), "junction");
+    const git = {
+      run: async (args: readonly string[]) => {
+        if (args[0] === "ls-files") throw new Error("not tracked");
+        return { code: 0, stdout: "", stderr: "" };
+      },
+    } as Pick<GitProcess, "run">;
+
+    const report = await applyWorktreeInclude({ repoPath, worktreePath, git, platform: "win32" });
+
+    expect(report.copied).toEqual(["node_modules"]);
+    const link = join(worktreePath, "node_modules", "dep");
+    expect((await lstat(link)).isSymbolicLink()).toBe(true);
+    await expect(readFile(join(link, "index.js"), "utf8")).resolves.toBe("dep\n");
+    await expect(realpath(link)).resolves.toBe(join(worktreePath, "node_modules", ".pnpm", "dep"));
+    expect(report.skipped).toEqual([
+      { entry: "node_modules/lib", reason: "traversal" },
+      { entry: "linked", reason: "traversal" },
+    ]);
+    await expect(lstat(join(worktreePath, "node_modules", "lib"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 });

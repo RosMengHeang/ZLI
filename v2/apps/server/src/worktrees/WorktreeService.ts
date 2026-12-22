@@ -1,4 +1,4 @@
-import { lstat, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, realpath, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
@@ -81,8 +81,12 @@ export class WorktreeError extends Error {
 export class WorktreeService {
   private readonly jobs = new Map<string, WorktreeJob>();
   private readonly snapshotQueues = new Map<string, Promise<unknown>>();
+  private readonly fetches = new Map<string, Promise<unknown>>();
 
-  constructor(private readonly git: Pick<GitProcess, "run">) {}
+  constructor(
+    private readonly git: Pick<GitProcess, "run">,
+    private readonly platform: NodeJS.Platform = process.platform,
+  ) {}
 
   create(request: WorktreeCreateRequest): WorktreeJob {
     const existing = this.jobs.get(request.jobId);
@@ -116,11 +120,8 @@ export class WorktreeService {
   async remove(request: WorktreeRemoveRequest): Promise<{ removed: true; branchDeleted: boolean }> {
     const repoPath = assertAbsolute(request.repoPath, "repoPath");
     const worktreePath = await assertSafeWorktreePath(request.workspaceRoot, request.worktreePath);
-    const args = ["worktree", "remove"];
-    if (request.force) args.push("--force");
-    args.push(worktreePath);
     try {
-      await this.git.run(args, { cwd: repoPath });
+      await this.removeWorktree(repoPath, worktreePath, request.force === true);
     } catch (error) {
       if (!(error instanceof GitProcessError)) throw error;
       // Git has no worktree to remove here: the folder is not a repository, creation never finished, or the
@@ -143,8 +144,49 @@ export class WorktreeService {
     return { removed: true, branchDeleted };
   }
 
+  /**
+   * On Windows a file still open in an agent or a scanner, or a path over 260 characters, stops git part way: it
+   * has forgotten the worktree by then but left its folder, and the rest is removed here, waiting for whatever
+   * holds it. Git refuses unsaved or locked worktrees before it deletes anything, and still lists those.
+   */
+  private async removeWorktree(repoPath: string, worktreePath: string, force: boolean): Promise<void> {
+    const longPaths = this.platform === "win32" ? ["-c", "core.longpaths=true"] : [];
+    try {
+      await this.git.run([...longPaths, "worktree", "remove", ...(force ? ["--force"] : []), worktreePath], {
+        cwd: repoPath,
+      });
+    } catch (error) {
+      if (this.platform !== "win32" || !(await this.stoppedDeleting(error, repoPath, worktreePath))) throw error;
+      await rm(worktreePath, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  }
+
+  /** Whether git gave up while deleting this very folder, after dropping it from its worktrees. */
+  private async stoppedDeleting(error: unknown, repoPath: string, worktreePath: string): Promise<boolean> {
+    // A refusal is fatal, and can quote a path or a lock reason that reads like the message looked for here.
+    if (!(error instanceof GitProcessError) || /^fatal:/mu.test(error.stderr)) return false;
+    const comparable = (path: string) => path.replaceAll("\\", "/").toLowerCase();
+    const names = [worktreePath, await realpath(worktreePath).catch(() => worktreePath)].map(comparable);
+    const lines = error.stderr.split(/\r?\n/u).map(comparable);
+    if (!names.some((name) => lines.some((line) => line.startsWith(`error: failed to delete '${name}': `)))) {
+      return false;
+    }
+    const listed = await this.git
+      .run(["worktree", "list", "--porcelain"], { cwd: repoPath, maxOutputBytes: 16 * 1024 * 1024 })
+      .catch(() => undefined);
+    const known = (listed?.stdout ?? "")
+      .split(/\r?\n/u)
+      .filter((line) => line.startsWith("worktree "))
+      .map((line) => comparable(line.slice("worktree ".length)));
+    // The main worktree is always listed, so an empty list means git could not tell.
+    return known.length > 0 && !names.some((name) => known.includes(name));
+  }
+
   /** False when `path` is not inside a Git repository; undefined when git could not tell. */
   async isRepository(path: string): Promise<boolean | undefined> {
+    // Asked for every project at start-up. A folder with its own .git/HEAD needs no process to answer.
+    const head = await stat(join(assertAbsolute(path, "path"), ".git", "HEAD")).catch(() => undefined);
+    if (head?.isFile()) return true;
     try {
       await this.git.run(["rev-parse", "--is-inside-work-tree"], {
         cwd: assertAbsolute(path, "path"),
@@ -193,8 +235,11 @@ export class WorktreeService {
     };
     const branch = base ?? (await read(["symbolic-ref", "--short", "HEAD"]));
     if (!branch || branch === "HEAD") return undefined;
-    const upstream = await read(["rev-parse", "--abbrev-ref", "--symbolic-full-name", `${branch}@{upstream}`]);
-    const remotes = (await read(["remote"])).split(/\s+/u).filter(Boolean);
+    const [upstream, remoteList] = await Promise.all([
+      read(["rev-parse", "--abbrev-ref", "--symbolic-full-name", `${branch}@{upstream}`]),
+      read(["remote"]),
+    ]);
+    const remotes = remoteList.split(/\s+/u).filter(Boolean);
     const remote = upstream ? remotes.find((name) => upstream.startsWith(`${name}/`)) : undefined;
     const target = remote
       ? { remote, branch: upstream.slice(remote.length + 1) }
@@ -204,17 +249,28 @@ export class WorktreeService {
     if (!target) return undefined;
     try {
       assertSafeRef(target.branch);
-      await this.git.run(["fetch", "--no-tags", target.remote, target.branch], {
-        cwd: repoPath,
-        timeoutMs: 60_000,
-        signal,
-      });
+      await unlessAborted(this.fetchBranch(repoPath, target.remote, target.branch), signal);
     } catch {
       if (signal.aborted) throw new WorktreeError("cancelled", "Worktree creation was cancelled.");
       return undefined;
     }
     const ref = `${target.remote}/${target.branch}`;
     return (await read(["rev-parse", "--verify", "--quiet", `refs/remotes/${ref}`])) ? ref : undefined;
+  }
+
+  /**
+   * Agents started together from one branch share a fetch. Separate ones race to move the same remote ref, and the
+   * loser fails, which would quietly start its worktree from the older local branch.
+   */
+  private fetchBranch(repoPath: string, remote: string, branch: string): Promise<unknown> {
+    const key = `${repoPath}\0${remote}\0${branch}`;
+    const running = this.fetches.get(key);
+    if (running) return running;
+    const fetching = this.git
+      .run(["fetch", "--no-tags", remote, branch], { cwd: repoPath, timeoutMs: 60_000 })
+      .finally(() => this.fetches.delete(key));
+    this.fetches.set(key, fetching);
+    return fetching;
   }
 
   // Parallel starts from one repo take turns: two `git add` runs writing the same new objects fail on Windows.
@@ -236,6 +292,8 @@ export class WorktreeService {
     try {
       const head = async () => (await this.git.run(["rev-parse", "--verify", "HEAD"], { cwd, signal })).stdout.trim();
       const base = await head();
+      // An empty index, so every file is read. A copy of the real one is faster, but git takes its word for files
+      // whose size and time match, and an edit made in the same second as a git command can match.
       await this.git.run(["read-tree", base], { cwd, signal, env });
       await this.git.run(["add", "-A", "--", "."], { cwd, signal, env });
       const tree = (await this.git.run(["write-tree"], { cwd, signal, env })).stdout.trim();
@@ -306,7 +364,7 @@ export class WorktreeService {
       const cancelled = controller.signal.aborted || isAbortError(error);
       if (created) {
         try {
-          await this.git.run(["worktree", "remove", "--force", worktreePath], { cwd: repoPath });
+          await this.removeWorktree(repoPath, worktreePath, true);
         } catch (cleanupError) {
           notify("failed");
           throw new WorktreeError(
@@ -323,6 +381,16 @@ export class WorktreeService {
       throw explainWorktreeGitFailure(error);
     }
   }
+}
+
+/** Settles with `work`, or rejects as soon as `signal` aborts; the work itself goes on for others sharing it. */
+function unlessAborted(work: Promise<unknown>, signal: AbortSignal): Promise<unknown> {
+  return new Promise((resolvePromise, reject) => {
+    const onAbort = () => reject(new WorktreeError("cancelled", "Worktree creation was cancelled."));
+    if (signal.aborted) onAbort();
+    signal.addEventListener("abort", onAbort, { once: true });
+    work.then(resolvePromise, reject).finally(() => signal.removeEventListener("abort", onAbort));
+  });
 }
 
 async function assertTargetAvailable(worktreePath: string): Promise<void> {

@@ -50,10 +50,11 @@ function fakeRunner(overrides: Handler = () => undefined): { runner: ProcessRunn
     if (args[0] === "for-each-ref") {
       return ok(
         [
-          "refs/heads/feature\0origin/feature\0ahead 1\0/repo/feature",
-          "refs/heads/main\0origin/main\0behind 2\0",
-          "refs/heads/other\0\0\0/repo/other",
-          "refs/remotes/origin/main\0\0\0",
+          "refs/heads/feature\0origin/feature\0ahead 1\0/repo/feature\0*\0",
+          "refs/heads/main\0origin/main\0behind 2\0\0 \0",
+          "refs/heads/other\0\0\0/repo/other\0 \0",
+          "refs/remotes/origin/HEAD\0\0\0\0 \0refs/remotes/origin/main",
+          "refs/remotes/origin/main\0\0\0\0 \0",
         ].join("\n"),
       );
     }
