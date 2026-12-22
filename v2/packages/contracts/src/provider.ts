@@ -203,6 +203,8 @@ export const ThreadProjection = z.object({
   /** The name the person gave this agent. */
   name: AgentName.optional(),
   startedBy: StartedBy.optional(),
+  /** Set when the buddy or helper this chat came from is deleted, so it still counts as the buddy's. */
+  forBuddy: z.literal(true).optional(),
   originPromptId: z.string().min(1).optional(),
   sessionId: SessionId.optional(),
   /**
