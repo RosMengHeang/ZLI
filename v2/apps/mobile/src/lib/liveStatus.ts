@@ -1,4 +1,4 @@
-import { describeApproval, type RequestChoice } from "@zli-v2/client-runtime";
+import { buddyPlace, describeApproval, type RequestChoice } from "@zli-v2/client-runtime";
 import type { RuntimeProjection, ThreadProjection, ThreadRequestProjection } from "@zli-v2/contracts";
 
 import { branchLine, describeRequest, lastReply } from "./alerts.js";
@@ -14,6 +14,8 @@ export type LiveAction = { target: string; label: string; kind: "approve" | "rej
 /** The one agent the live status features, and how many others are busy. */
 export type LiveStatus = {
   threadId: string;
+  /** For a buddy, the page of its conversation, since its own thread is hidden. */
+  page?: string;
   needsYou: boolean;
   agent: string;
   /** What the agent is doing or asks for, in a few words, shown beside its name. */
@@ -88,7 +90,8 @@ export function liveStatus(projection: RuntimeProjection | undefined): LiveStatu
     requests.find((candidate) => byThread(candidate));
   const asked = request ? byThread(request) : undefined;
   if (request && asked) {
-    const agent = agentTitle(asked, projection.providers);
+    const place = buddyPlace(projection, asked, request);
+    const agent = place?.title ?? agentTitle(asked, projection.providers);
     const described = describeRequest(asked, request);
     const actions =
       described.kind === "approval"
@@ -100,6 +103,7 @@ export function liveStatus(projection: RuntimeProjection | undefined): LiveStatu
         : [stopAction(asked)];
     return {
       threadId: asked.threadId,
+      ...(place ? { page: place.page } : {}),
       needsYou: true,
       agent,
       state: described.state,
@@ -113,9 +117,11 @@ export function liveStatus(projection: RuntimeProjection | undefined): LiveStatu
 
   const waiting = needYou[0];
   if (waiting) {
-    const agent = agentTitle(waiting, projection.providers);
+    const place = buddyPlace(projection, waiting);
+    const agent = place?.title ?? agentTitle(waiting, projection.providers);
     return {
       threadId: waiting.threadId,
+      ...(place ? { page: place.page } : {}),
       needsYou: true,
       agent,
       state: "Needs you",
@@ -129,9 +135,11 @@ export function liveStatus(projection: RuntimeProjection | undefined): LiveStatu
 
   const busy = [...working].sort(newestFirst)[0];
   if (!busy) return undefined;
-  const agent = agentTitle(busy, projection.providers);
+  const place = buddyPlace(projection, busy);
+  const agent = place?.title ?? agentTitle(busy, projection.providers);
   return {
     threadId: busy.threadId,
+    ...(place ? { page: place.page } : {}),
     needsYou: false,
     agent,
     state: "Working",
@@ -182,17 +190,22 @@ export function liveCommand(
 
 const AGENT_LINK = "zli-remote://agent/";
 
+/** What a tap outside the app opens: an agent, or for a buddy the page of its conversation. */
+export type Target = { threadId: string; page?: string | undefined };
+
 /** The link a tap on the live status opens, back to the featured agent. */
-export function agentLink(threadId: string): string {
-  return `${AGENT_LINK}${encodeURIComponent(threadId)}`;
+export function agentLink({ threadId, page }: Target): string {
+  return `${AGENT_LINK}${encodeURIComponent(threadId)}${page ? `?page=${encodeURIComponent(page)}` : ""}`;
 }
 
-export function agentFromLink(url: string | null | undefined): string | undefined {
+export function agentFromLink(url: string | null | undefined): Target | undefined {
   if (!url?.startsWith(AGENT_LINK)) return undefined;
-  const id = url.slice(AGENT_LINK.length).split(/[/?#]/u)[0];
+  const rest = url.slice(AGENT_LINK.length);
+  const id = rest.split(/[/?#]/u)[0];
+  const page = /[?&]page=([^&#]+)/u.exec(rest)?.[1];
   if (!id) return undefined;
   try {
-    return decodeURIComponent(id);
+    return { threadId: decodeURIComponent(id), ...(page ? { page: decodeURIComponent(page) } : {}) };
   } catch {
     return undefined;
   }

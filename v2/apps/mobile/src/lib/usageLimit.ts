@@ -1,6 +1,6 @@
 import type { RuntimeProjection, ThreadProjection } from "@zli-v2/contracts";
 
-import { agentTitle } from "./views.js";
+import { agentTitle, buddySide } from "./views.js";
 
 export type UsageLimit = NonNullable<ThreadProjection["usageLimit"]>;
 
@@ -53,8 +53,9 @@ export type LimitedAgent = { thread: ThreadProjection; limit: UsageLimit; name: 
 /** Agents stopped at a usage limit, for the home screen's "Needs you" list. */
 export function limitedAgents(projection: RuntimeProjection | undefined): LimitedAgent[] {
   if (!projection) return [];
+  const isBuddys = buddySide(projection);
   return projection.threads.flatMap((thread) =>
-    thread.usageLimit && thread.status !== "working"
+    thread.usageLimit && thread.status !== "working" && !isBuddys(thread)
       ? [{ thread, limit: thread.usageLimit, name: agentTitle(thread, projection.providers) }]
       : [],
   );

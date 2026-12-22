@@ -1,6 +1,4 @@
 import {
-  type BuddyMessage,
-  type BuddyProjection,
   buddyTurns,
   messageGroups,
   type ProviderDiscovery,
@@ -50,14 +48,16 @@ export function agentTitle(
 }
 
 /** Where a buddy's hidden chat shows, and who to name: the buddy, or the buddy and its group. */
-function buddyPlace(
+export function buddyPlace(
   projection: RuntimeProjection,
   thread: ThreadProjection,
-  messageOf: (buddy: BuddyProjection) => BuddyMessage | undefined,
+  /** What it asks. Without one, the place is that of the turn it is on. */
+  request?: ThreadRequestProjection,
 ): { page: string; title: string } | undefined {
   const buddy = projection.buddies?.find((entry) => entry.chatThreadId === thread.threadId);
   if (!buddy) return undefined;
-  const groupId = messageGroups(projection)(messageOf(buddy));
+  const message = request ? requestMessage(projection, buddy, request) : buddyTurns(projection, buddy).at(-1)?.message;
+  const groupId = messageGroups(projection)(message);
   const group = projection.buddyGroups?.find((entry) => entry.groupId === groupId);
   return {
     page: conversationPage(buddy.buddyId, groupId),
@@ -134,7 +134,7 @@ function requestAlert(
     key: requestAlertKey(request.requestId),
     threadId: thread.threadId,
     title: agentTitle(thread, projection.providers),
-    ...buddyPlace(projection, thread, (buddy) => requestMessage(projection, buddy, request)),
+    ...buddyPlace(projection, thread, request),
     ...describeRequest(thread, request),
   };
 }
@@ -145,7 +145,7 @@ function statusAlert(
   thread: ThreadProjection,
 ): AgentAlert | undefined {
   if (before.status === thread.status) return undefined;
-  const place = buddyPlace(projection, thread, (buddy) => buddyTurns(projection, buddy).at(-1)?.message);
+  const place = buddyPlace(projection, thread);
   const base = {
     // One per conversation, so a buddy's news in a group does not replace its news in its own chat.
     key: threadAlertKey(place ? `${thread.threadId}:${place.page}` : thread.threadId),

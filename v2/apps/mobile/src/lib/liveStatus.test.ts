@@ -177,9 +177,11 @@ describe("liveCommand", () => {
 });
 
 describe("agentLink", () => {
-  it("round-trips the agent id", () => {
-    expect(agentLink(ids.working)).toBe(`zli-remote://agent/${ids.working}`);
-    expect(agentFromLink(agentLink(ids.working))).toBe(ids.working);
+  it("round-trips the agent id, and the page of a buddy", () => {
+    const threadId = ids.working;
+    expect(agentLink({ threadId })).toBe(`zli-remote://agent/${threadId}`);
+    expect(agentFromLink(agentLink({ threadId }))).toEqual({ threadId });
+    expect(agentFromLink(agentLink({ threadId, page: "group:g1" }))).toEqual({ threadId, page: "group:g1" });
   });
 
   it("ignores other links", () => {

@@ -2,6 +2,7 @@ import { Activity, type ReactNode, useCallback, useEffect, useMemo, useRef, useS
 import { Animated, BackHandler, Easing, Keyboard, StyleSheet, View } from "react-native";
 
 import { useLink, useLinkStatus } from "./LinkContext.js";
+import type { Target } from "./lib/liveStatus.js";
 import { sideChatOf } from "./lib/sideChat.js";
 import { isTab, type Navigation, NavigationContext, type Route, type TabName } from "./navigation.js";
 import { askForNotificationsOnce, useAgentAlerts, useNotificationTaps } from "./notifications.js";
@@ -72,7 +73,7 @@ export function Navigator({ onForget }: { onForget: (notice?: string) => Promise
       }),
     [],
   );
-  useNotificationTaps(({ threadId, page }) => {
+  const openTarget = ({ threadId, page }: Target) => {
     if (!page) return openAgent(threadId);
     const route: Route = page.startsWith("group:")
       ? { name: "group", groupId: page.slice("group:".length) }
@@ -81,8 +82,9 @@ export function Navigator({ onForget }: { onForget: (notice?: string) => Promise
       const same = current.findIndex((entry) => JSON.stringify(entry) === JSON.stringify(route));
       return same >= 0 ? current.slice(0, same + 1) : [...current, route];
     });
-  });
-  useLiveStatus(openAgent);
+  };
+  useNotificationTaps(openTarget);
+  useLiveStatus(openTarget);
   useEffect(() => {
     void askForNotificationsOnce()
       .catch(() => {})

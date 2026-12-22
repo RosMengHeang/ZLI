@@ -3,11 +3,13 @@ import {
   type BuddyProjection,
   jobGroup,
   type RuntimeProjection,
+  requestGroup,
   type TaskProjection,
+  type ThreadProjection,
 } from "@zli-v2/contracts";
 
 import { previewText } from "./markdown.js";
-import type { StatusView } from "./views.js";
+import { hostOf, type StatusView } from "./views.js";
 
 /** The desktop's buddy colors (apps/web/src/teammates/buddies.ts), so a buddy wears the same face on both. */
 export const BUDDY_HEX: Record<BuddyProjection["color"], string> = {
@@ -38,8 +40,8 @@ function tasksOf(projection: RuntimeProjection, buddyId: string): TaskProjection
   return (projection.tasks ?? []).filter((task) => task.buddyId === buddyId);
 }
 
-export function buddyStatus(tasks: readonly Pick<TaskProjection, "status">[], needsYou = "Needs you"): StatusView {
-  if (tasks.some((task) => task.status === "needs_you")) return { label: needsYou, tone: "amber" };
+export function buddyStatus(tasks: readonly Pick<TaskProjection, "status">[], asks?: string): StatusView {
+  if (asks) return { label: asks, tone: "amber" };
   if (tasks.some((task) => task.status === "working" || task.status === "preparing")) {
     return { label: "Working", tone: "blue" };
   }
@@ -47,9 +49,28 @@ export function buddyStatus(tasks: readonly Pick<TaskProjection, "status">[], ne
   return { label: "Free", tone: "green" };
 }
 
-/** "Needs you", with the group to answer in when nothing waits in the buddy's own chat. */
-function needsYouLabel(projection: RuntimeProjection, tasks: readonly TaskProjection[]): string {
+/**
+ * "Needs you" when a buddy's chat or a job of it asks the person, with the group to answer in when nothing waits in the
+ * buddy's own chat.
+ */
+function needsYou(
+  projection: RuntimeProjection,
+  buddy: BuddyProjection,
+  tasks: readonly TaskProjection[],
+): string | undefined {
   const groups = tasks.filter((task) => task.status === "needs_you").map((task) => jobGroup(projection, task));
+  if (projection.requests?.length) {
+    const byId = new Map<string, ThreadProjection>(projection.threads.map((thread) => [thread.threadId, thread]));
+    for (const request of projection.requests) {
+      if (request.threadId === buddy.chatThreadId) groups.push(requestGroup(projection, buddy, request));
+      const asking = byId.get(request.threadId);
+      // An agent inside a job asks for that job.
+      const job = asking && (hostOf(byId, asking) ?? asking.threadId);
+      const task = tasks.find((entry) => job !== undefined && entry.threadId === job);
+      if (task) groups.push(jobGroup(projection, task));
+    }
+  }
+  if (groups.length === 0) return undefined;
   const group = groups.includes(undefined)
     ? undefined
     : projection.buddyGroups?.find((entry) => entry.groupId === groups[0]);
@@ -70,7 +91,7 @@ export function buddyRows(projection: RuntimeProjection | undefined): BuddyRow[]
       const active = open.find((task) => task.status !== "queued" && task.status !== "ready");
       return {
         buddy,
-        status: buddyStatus(open, needsYouLabel(projection, open)),
+        status: buddyStatus(open, needsYou(projection, buddy, open)),
         line: active?.goal ?? buddy.lastLine?.text,
         openJobs: open.length,
       };

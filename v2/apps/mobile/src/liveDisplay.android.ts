@@ -35,7 +35,7 @@ export const liveDisplay: LiveDisplay = {
       badge: status.badge,
       ...(status.others ? { others: status.others } : {}),
       needsYou: status.needsYou,
-      url: agentLink(status.threadId),
+      url: agentLink(status),
       actions: status.actions,
     });
   },

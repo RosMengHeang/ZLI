@@ -1,6 +1,10 @@
+import type { RuntimeProjection } from "@zli-v2/contracts";
 import { describe, expect, it } from "vitest";
 
+import { buddyRows } from "./buddies.js";
 import { ids, sampleProjection } from "./fixtures.js";
+import { liveStatus } from "./liveStatus.js";
+import { limitedAgents } from "./usageLimit.js";
 import {
   activityGroups,
   agentTitle,
@@ -48,6 +52,47 @@ describe("projectSections", () => {
     expect(groups[0]?.items[0]?.preview).toContain("rm -rf build");
     expect(groups[1]?.items[0]?.preview).toBe("npm test");
     expect(runningShells(sampleProjection()).map((entry) => entry.shell.terminalId)).toEqual([ids.shell]);
+  });
+
+  it("leaves what buddies are on to the Buddies page, but not a chat one started for the person", () => {
+    const base = sampleProjection();
+    const [first] = base.threads;
+    const chat = (threadId: string, extra: object = {}) => ({ ...first, threadId, status: "waiting", ...extra });
+    const projection = {
+      ...base,
+      threads: [
+        chat("own", { unattended: true, usageLimit: {} }),
+        chat("job", { unattended: true }),
+        chat("in the job", { startedBy: "job" }),
+        chat("for you", { startedBy: "own", name: "For you" }),
+        chat("old job", { unattended: true, status: "stopped" }),
+      ],
+      requests: ["own", "job", "in the job", "for you"].map((threadId) => ({
+        requestId: `ask ${threadId}`,
+        threadId,
+        kind: "approval",
+        payload: {},
+      })),
+      buddies: [
+        { buddyId: "nova", name: "Nova", role: "primary", order: 0, chatThreadId: "own" },
+        { buddyId: "tess", name: "Tess", role: "buddy", order: 1 },
+      ],
+      tasks: [{ taskId: "t", buddyId: "tess", threadId: "job", status: "working", goal: "Fix", origin: {} }],
+    } as unknown as RuntimeProjection;
+    const [section] = projectSections(projection);
+    const listed = section?.worktrees.flatMap((entry) => entry.agents.map((agent) => agent.thread.threadId));
+    expect([listed, section?.stoppedAgents]).toEqual([["for you"], 0]);
+    const recent = activityGroups(projection).flatMap((group) => group.items.map((item) => item.agent.name));
+    expect(recent).toEqual(["For you"]);
+    // The Chats badge counts what is listed there, and each buddy that asks is marked on its own page.
+    expect(pendingRequests(projection).map((entry) => entry.request.requestId)).toEqual(["ask for you"]);
+    expect(limitedAgents(projection)).toEqual([]);
+    expect(pendingRequests(projection, "own")).toHaveLength(1);
+    expect(buddyRows(projection).map((row) => row.status.label)).toEqual(["Needs you", "Needs you"]);
+    expect(liveStatus({ ...projection, requests: projection.requests?.slice(0, 1) })).toMatchObject({
+      agent: "Nova",
+      page: "nova",
+    });
   });
 
   it("hides chats marked done or with merged/closed PRs unless they are busy", () => {
