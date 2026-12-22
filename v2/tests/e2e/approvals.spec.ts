@@ -30,8 +30,7 @@ test("shows approvals and questions in plain words and answers them from the cha
     await expect(approval.locator(".chat-request-title")).toHaveText("Codex wants to run a command");
     await expect(approval.locator(".chat-request-term")).toContainText("echo integration-check");
     await expect(approval.locator(".chat-request-raw pre")).toBeHidden();
-    await approval.getByRole("button", { name: "More ways to approve" }).click();
-    await page.getByRole("menuitem", { name: "Approve for this chat" }).click();
+    await approval.getByRole("button", { name: "Approve for this chat" }).click();
     await expect(approval).toHaveCount(0);
 
     const composer = page.getByRole("textbox", { name: "Message Codex" });

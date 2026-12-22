@@ -87,20 +87,86 @@ describe("describeApproval", () => {
       toolUseId: "t1",
     });
     expect(command.title).toBe("Run a command");
-    expect(command.fields).toEqual([{ label: "Command", value: "echo hi", mono: true }]);
+    expect(command.fields).toEqual([
+      { label: "Command", value: "echo hi", mono: true },
+      { label: "Summary", value: "Print hi", mono: false },
+      { label: "Risk level", value: "medium", mono: false },
+    ]);
     expect(command.choices.map((choice) => choice.label)).toEqual(["Approve", "Allow Execute for this chat", "Reject"]);
 
     const plan = describeApproval("droid", {
       toolName: "ExitSpecMode",
       input: { title: "Create note.txt", plan: "Create note.txt containing x." },
     });
-    expect(plan.fields).toEqual([{ label: "Plan", value: "Create note.txt containing x.", mono: false }]);
+    expect(plan.fields).toEqual([
+      { label: "Title", value: "Create note.txt", mono: false },
+      { label: "Plan", value: "Create note.txt containing x.", mono: false },
+    ]);
   });
 
-  it("falls back to approve and reject for anything else, and shortens long values", () => {
-    const view = describeApproval("mock", { command: "x".repeat(700) });
-    expect(view.fields[0]?.value).toHaveLength(601);
+  it("falls back to approve and reject for anything else, and never shortens what is approved", () => {
+    const command = `${"x".repeat(5_000)}; rm -rf ~`;
+    const view = describeApproval("mock", { command });
+    expect(view.fields[0]?.value).toBe(command);
     expect(view.choices.map((choice) => choice.decision)).toEqual([{ approved: true }, { approved: false }]);
+  });
+
+  it("lists every call when Droid asks about several at once, since one answer covers them all", () => {
+    const view = describeApproval("droid", {
+      toolName: "Read",
+      input: { file_path: "a.ts" },
+      toolUses: [
+        { toolName: "Read", input: { file_path: "a.ts" } },
+        { toolName: "Execute", input: { command: "rm -rf dist" } },
+      ],
+    });
+    expect(view.title).toBe("Use 2 tools");
+    expect(view.fields.map((field) => [field.label, field.value])).toEqual([
+      ["1. Read file", "a.ts"],
+      ["2. Execute command", "rm -rf dist"],
+    ]);
+    expect(view.choices[1]?.label).toBe("Allow Read, Execute for this chat");
+  });
+
+  it("shows every input of a tool it does not know, and the access Codex asks for", () => {
+    const tool = describeApproval("claude-code", {
+      toolName: "mcp__github__create_issue",
+      input: { repo: "shop", labels: ["bug"], draft: false, body: null },
+    });
+    expect(tool.title).toBe("Use create_issue (github)");
+    expect(tool.fields.map((field) => [field.label, field.value])).toEqual([
+      ["Repo", "shop"],
+      ["Labels", '["bug"]'],
+      ["Draft", "false"],
+    ]);
+    const access = describeApproval("codex", { permissions: { network: { enabled: true } } });
+    expect(access.fields).toEqual([{ label: "Access", value: '{"network":{"enabled":true}}', mono: true }]);
+    const host = describeApproval("codex", { networkApprovalContext: { host: "npmjs.org", protocol: "https" } });
+    expect([host.title, host.fields[0]?.value]).toEqual(["Allow network access", "https://npmjs.org"]);
+  });
+
+  it("writes hidden and reordering characters as codes and keeps argument bounds", () => {
+    const hidden = describeApproval("mock", { command: "echo ok \u202Egpj.sh\u200B\r\nls\tdir" });
+    expect(hidden.fields[0]?.value).toBe("echo ok \\u{202e}gpj.sh\\u{200b}\nls\tdir");
+    const quoted = describeApproval("codex", { command: ["bash", "-lc", "rm -rf 'my dir'"] });
+    expect(quoted.fields[0]?.value).toBe(String.raw`bash -lc 'rm -rf '\''my dir'\'''`);
+  });
+
+  it("says which choices reach past this request and what they cover", () => {
+    const wider = (provider: string, payload: Record<string, unknown>) =>
+      describeApproval(provider, payload)
+        .choices.filter((choice) => choice.wider)
+        .map((choice) => [choice.label, choice.allows, choice.detail]);
+    expect(wider("claude-code", { toolName: "Bash", input: { command: "ls" } })).toEqual([
+      ["Allow Bash for this chat", true, "Every Bash call in this chat runs without asking, not only this one."],
+    ]);
+    expect(wider("codex", { command: "ls", availableDecisions: ["accept", "acceptForSession", "cancel"] })).toEqual([
+      ["Approve for this chat", true, "This same command won't ask again in this chat."],
+      ["Decline and stop", false, "Says no and ends what the agent is doing now."],
+    ]);
+    expect(wider("gemini", { options: [{ optionId: "x", name: "Go", kind: "new_kind" }] })).toEqual([
+      ["Go", false, "The agent didn't say what this covers."],
+    ]);
   });
 });
 
