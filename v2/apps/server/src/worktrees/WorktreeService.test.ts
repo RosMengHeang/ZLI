@@ -119,6 +119,43 @@ describe("worktree lifecycle", () => {
     );
   }, 30_000);
 
+  it("keeps a worktree with edits only it has in a marked file, unless forced", async () => {
+    const { repoPath, worktreesPath } = await createRepository();
+    const service = new WorktreeService(new GitProcess());
+    for (const flag of ["assume-unchanged", "skip-worktree"]) {
+      await execFileAsync("git", ["update-index", `--${flag}`, "README.md"], { cwd: repoPath });
+      await writeFile(join(repoPath, "README.md"), "local\n");
+      const worktreePath = join(worktreesPath, flag);
+      const create = () =>
+        service.create({
+          repoPath,
+          workspaceRoot: worktreesPath,
+          worktreePath,
+          jobId: flag,
+          branch: flag,
+          snapshotPath: repoPath,
+        }).promise;
+      const remove = (force: boolean) =>
+        service.remove({
+          repoPath,
+          workspaceRoot: worktreesPath,
+          worktreePath,
+          branch: flag,
+          deleteBranch: true,
+          force,
+        });
+      // A child's untouched copy of the parent's file is no reason to keep it.
+      await create();
+      expect(await remove(false)).toEqual({ removed: true, branchDeleted: true });
+      await create();
+      await writeFile(join(worktreePath, "README.md"), "only here\n");
+      await expect(remove(false)).rejects.toThrow("local changes in README.md");
+      expect(await readFile(join(worktreePath, "README.md"), "utf8")).toBe("only here\n");
+      expect(await remove(true)).toEqual({ removed: true, branchDeleted: true });
+      await execFileAsync("git", ["update-index", `--no-${flag}`, "README.md"], { cwd: repoPath });
+    }
+  }, 30_000);
+
   it("leaves a marked file as committed in a child where the mark cannot be set", async () => {
     const { repoPath, worktreesPath } = await createRepository();
     await execFileAsync("git", ["update-index", "--assume-unchanged", "README.md"], { cwd: repoPath });

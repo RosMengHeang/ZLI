@@ -110,7 +110,7 @@ describe("GitChangesService with a fake runner", () => {
     const service = new GitChangesService(runner);
     await service.discard("/repo", "notes.txt");
     await service.discard("/repo", "new.ts");
-    expect(calls.map((call) => call.args).filter((args) => args[0] !== "status")).toEqual([
+    expect(calls.map((call) => call.args).filter((args) => args.includes("--literal-pathspecs"))).toEqual([
       ["--literal-pathspecs", "clean", "--force", "-d", "--", "notes.txt"],
       ["--literal-pathspecs", "restore", "--source=HEAD", "--staged", "--worktree", "--", "new.ts", "old.ts"],
     ]);
@@ -464,4 +464,43 @@ describe("runProcess", () => {
       await rm(cwd, { recursive: true, force: true });
     }
   });
+});
+
+describe("files marked assume-unchanged", () => {
+  it("refuses a stash or discard that would lose their local text, and stashes once there is none", async () => {
+    const cwd = await repository();
+    try {
+      const service = new GitChangesService();
+      const read = () => readFile(join(cwd, "list.txt"), "utf8");
+      await writeFile(join(cwd, "notes.txt"), "notes\n", "utf8");
+      await git(cwd, "update-index", "--assume-unchanged", "list.txt");
+      await writeFile(join(cwd, "list.txt"), TWO_EDITS, "utf8");
+      await expect(service.stash(cwd)).rejects.toThrow("your local version of list.txt");
+      expect(await read()).toBe(TWO_EDITS);
+      expect(await git(cwd, "stash", "list")).toBe("");
+
+      // Staged before it was marked, so Changes lists it.
+      await git(cwd, "update-index", "--no-assume-unchanged", "list.txt");
+      await writeFile(join(cwd, "list.txt"), numbered({ 2: "staged" }), "utf8");
+      await git(cwd, "add", "list.txt");
+      await git(cwd, "update-index", "--assume-unchanged", "list.txt");
+      await writeFile(join(cwd, "list.txt"), TWO_EDITS, "utf8");
+      await expect(service.discard(cwd, "list.txt")).rejects.toThrow("leaves your local version alone");
+      expect(await read()).toBe(TWO_EDITS);
+
+      await git(cwd, "reset", "--quiet");
+      await writeFile(join(cwd, "list.txt"), numbered(), "utf8");
+      expect((await service.stash(cwd)).created).toBe(true);
+
+      // The way out the message names has to work.
+      await git(cwd, "update-index", "--no-assume-unchanged", "list.txt");
+      await git(cwd, "update-index", "--skip-worktree", "list.txt");
+      await writeFile(join(cwd, "list.txt"), TWO_EDITS, "utf8");
+      await writeFile(join(cwd, "more.txt"), "more\n", "utf8");
+      expect((await service.stash(cwd)).created).toBe(true);
+      expect(await read()).toBe(TWO_EDITS);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  }, 30_000);
 });

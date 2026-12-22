@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { type GitProcess, GitProcessError } from "../git/GitProcess.js";
-import { indexTags, isMarked } from "../git/markedFiles.js";
+import { editedMarkedFiles, indexTags, isMarked, sameFile } from "../git/markedFiles.js";
 import { pathBatches } from "../review/GitChangesService.js";
 import { applyWorktreeInclude, type WorktreeIncludeReport } from "./WorktreeInclude.js";
 
@@ -74,6 +74,7 @@ export class WorktreeError extends Error {
       | "cleanup_failed"
       | "git_locked"
       | "git_checkout_blocked"
+      | "marked_edits"
       | "not_git_repository",
     message: string,
     options?: ErrorOptions,
@@ -125,6 +126,7 @@ export class WorktreeService {
   async remove(request: WorktreeRemoveRequest): Promise<{ removed: true; branchDeleted: boolean }> {
     const repoPath = assertAbsolute(request.repoPath, "repoPath");
     const worktreePath = await assertSafeWorktreePath(request.workspaceRoot, request.worktreePath);
+    if (!request.force) await this.assertNoMarkedEdits(repoPath, worktreePath);
     try {
       await this.removeWorktree(repoPath, worktreePath, request.force === true);
     } catch (error) {
@@ -147,6 +149,29 @@ export class WorktreeService {
       }
     }
     return { removed: true, branchDeleted };
+  }
+
+  /**
+   * Git keeps a worktree with unsaved changes unless forced, but does not see edits to marked files. Those that are
+   * only a copy of the project folder's, as in a child, can go.
+   */
+  private async assertNoMarkedEdits(repoPath: string, worktreePath: string): Promise<void> {
+    let edited: string[];
+    try {
+      if (!(await pathExists(worktreePath))) return;
+      edited = await editedMarkedFiles(this.git, worktreePath, isMarked);
+    } catch (error) {
+      // Not a worktree any more; removing it only drops the record.
+      if (isNotGitRepository(error)) return;
+      throw error;
+    }
+    for (const path of edited) {
+      if (await sameFile(this.git, worktreePath, repoPath, path)) continue;
+      throw new WorktreeError(
+        "marked_edits",
+        `This worktree has local changes in ${path}, which is marked for git to ignore. Copy them out, or force the removal to lose them.`,
+      );
+    }
   }
 
   /**

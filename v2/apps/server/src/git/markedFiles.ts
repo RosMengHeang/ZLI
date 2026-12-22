@@ -1,3 +1,6 @@
+import { lstat, readFile } from "node:fs/promises";
+import { join } from "node:path";
+
 import { parseStatusZ } from "../review/gitStatus.js";
 import type { GitProcess } from "./GitProcess.js";
 
@@ -28,8 +31,55 @@ export function isMarked(tag: string): boolean {
   return tag === "S" || isAssumed(tag);
 }
 
-function isAssumed(tag: string): boolean {
+export function isAssumed(tag: string): boolean {
   return /[a-z]/u.test(tag);
+}
+
+const HASH_BATCH = 50;
+
+/**
+ * The files whose tag passes `wanted` and whose text on disk differs from the index, by their path from the top of the
+ * repository. Git itself reports none of these as changed.
+ */
+export async function editedMarkedFiles(git: Git, cwd: string, wanted: (tag: string) => boolean): Promise<string[]> {
+  const listed = await git.run(["ls-files", "-v", "-s", "--full-name", "-z", "--", ":/"], {
+    cwd,
+    maxOutputBytes: MAX_LIST_BYTES,
+  });
+  const marked = listed.stdout.split("\0").flatMap((line) => {
+    const [, tag = "", mode, oid = "", path = ""] = /^(.) (\d+) ([\da-f]+) \d\t(.+)$/su.exec(line) ?? [];
+    // Mode 160000 is a repository inside this one, which has no text of its own here.
+    return path && mode !== "160000" && wanted(tag) ? [{ oid, path }] : [];
+  });
+  if (marked.length === 0) return [];
+  const top = await topOf(git, cwd);
+  const edited: string[] = [];
+  for (let start = 0; start < marked.length; start += HASH_BATCH) {
+    const batch: typeof marked = [];
+    for (const file of marked.slice(start, start + HASH_BATCH)) {
+      if (await lstat(join(top, file.path)).catch(() => undefined)) batch.push(file);
+    }
+    if (batch.length === 0) continue;
+    // Hashed the way git would add them, so a file that differs only in its line endings counts as the same.
+    const hashed = await git.run(["hash-object", "--", ...batch.map((file) => file.path)], { cwd: top });
+    const oids = hashed.stdout.trim().split(/\r?\n/u);
+    edited.push(...batch.filter((file, index) => file.oid !== oids[index]).map((file) => file.path));
+  }
+  return edited;
+}
+
+/** Whether two worktrees of a repository hold the same bytes in `path`, given from their top. */
+export async function sameFile(git: Git, cwd: string, other: string, path: string): Promise<boolean> {
+  try {
+    const [left, right] = await Promise.all([topOf(git, cwd), topOf(git, other)]);
+    return (await readFile(join(left, path))).equals(await readFile(join(right, path)));
+  } catch {
+    return false;
+  }
+}
+
+async function topOf(git: Git, cwd: string): Promise<string> {
+  return (await git.run(["rev-parse", "--show-toplevel"], { cwd })).stdout.replace(/\r?\n$/u, "");
 }
 
 /**

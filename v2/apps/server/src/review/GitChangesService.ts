@@ -14,6 +14,7 @@ import {
   type RuntimeProjection,
 } from "@zli-v2/contracts";
 
+import { editedMarkedFiles, indexTags, isAssumed } from "../git/markedFiles.js";
 import { isConflict, parseStatusZ } from "./gitStatus.js";
 import { hunkPatch, partDiffArgs } from "./hunkPatch.js";
 import { type ProcessResult, type ProcessRunner, redactSecrets, runProcess } from "./PullRequestService.js";
@@ -49,6 +50,12 @@ export function assertChangePath(value: string): void {
 }
 
 export class GitChangesService {
+  /** Git for the shared helpers; a failure there stops the change rather than letting it go on unchecked. */
+  private readonly reader = {
+    run: (args: readonly string[], options: { cwd: string; maxOutputBytes?: number }) =>
+      this.mustRun(args, options.cwd, "could not check for marked files", options),
+  };
+
   constructor(private readonly runner: ProcessRunner = runProcess) {}
 
   /** Stages files, deletions and new files included; without paths, every change in the worktree. */
@@ -83,6 +90,16 @@ export class GitChangesService {
     if (!entry) throw new GitChangesError(`${path} has no uncommitted changes to discard.`);
     if (isConflict(entry.xy)) {
       throw new GitChangesError(`${path} has a merge conflict. Resolve it, or abort the merge, instead of discarding.`);
+    }
+    if (entry.xy !== "??") {
+      // Listed for its staged half only; git says nothing of the edits on disk, which would go too.
+      const tags = await indexTags(this.reader, cwd);
+      const marked = [path, entry.oldPath ?? path].find((name) => isAssumed(tags.get(name) ?? ""));
+      if (marked) {
+        throw new GitChangesError(
+          `${marked} is marked assume-unchanged, so ZLI leaves your local version alone. Unmark it to discard its changes.`,
+        );
+      }
     }
     if (entry.xy === "??") {
       await this.mustRun(
@@ -148,8 +165,17 @@ export class GitChangesService {
     return GitStashListResult.parse({ stashes: await this.stashes(cwd) });
   }
 
-  /** Stashes tracked and untracked changes. Ignored files stay. */
+  /**
+   * Stashes tracked and untracked changes. Ignored files stay. Git puts files marked assume-unchanged back to their
+   * committed text here without saving the edits in the stash, so those have to be out of the way first.
+   */
   async stash(cwd: string, message?: string): Promise<GitStashResult> {
+    const [marked] = await editedMarkedFiles(this.reader, cwd, isAssumed);
+    if (marked) {
+      throw new GitChangesError(
+        `Stashing would lose your local version of ${marked}, which is marked assume-unchanged. Move your changes out of the file, or mark it skip-worktree instead, which git keeps.`,
+      );
+    }
     const text = (message ?? "").replace(/\s+/gu, " ").trim().slice(0, MAX_STASH_MESSAGE);
     const before = await this.stashTop(cwd);
     const result = await this.runner(
