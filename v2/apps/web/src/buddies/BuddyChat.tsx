@@ -1,6 +1,8 @@
+import { conversationRequests, messageGroups, runningMessage, waitingMessages } from "@zli-v2/client-runtime";
 import {
   type BuddyLook,
   type BuddyProjection,
+  buddyQueueId,
   firstSentence,
   isActiveTask,
   isAppDraft,
@@ -16,7 +18,6 @@ import { providerDisplayName } from "../agent/providers.js";
 import { fileName, splitAttachedFiles, withAttachedFiles } from "../chat/attachedFiles.js";
 import { readDraft, writeDraft } from "../chat/drafts.js";
 import { Markdown } from "../chat/Markdown.js";
-import { RequestPager } from "../chat/RequestCard.js";
 import { useDockHeight } from "../chat/useDockHeight.js";
 import { getBridge } from "../runtime/bridge.js";
 import { makeCommandId } from "../runtime/commandId.js";
@@ -26,7 +27,7 @@ import { lookOf } from "../teammates/pixelBuddies.js";
 import { Button, IconButton } from "../ui/Button.js";
 import { Icon, type IconName } from "../ui/Icon.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
-import { AppDraftCard } from "./AppDraftCard.js";
+import { BuddyRequests } from "./BuddyRequests.js";
 import { friendlySteps } from "./stepLabel.js";
 import { FOCUS_PRESETS, focusSaved, triggerLabel } from "./team.js";
 import "./buddyChat.css";
@@ -82,13 +83,14 @@ function closingLine(task: TaskProjection): string | undefined {
   return task.result?.summary ?? task.finished?.summary;
 }
 
-/** The buddy's whole history as one transcript, oldest first. */
+/** The buddy's own chat and its jobs as one transcript, oldest first. What was said in a group stays in that group. */
 export function buddyTranscript(buddy: BuddyProjection, state: RuntimeProjection): ChatItem[] {
   const items: ChatItem[] = [];
   const tasks = state.tasks ?? [];
+  const groupOf = messageGroups(state);
   // The lead's sum-up request is ZLI's, not the person's; only its answer shows.
   const messages = (state.buddyMessages ?? []).filter(
-    (message) => message.buddyId === buddy.buddyId && !isGroupSumUp(message),
+    (message) => message.buddyId === buddy.buddyId && !isGroupSumUp(message) && !groupOf(message),
   );
   let lastAsked: string | undefined;
   for (const message of messages) {
@@ -259,16 +261,31 @@ export function buddyTranscript(buddy: BuddyProjection, state: RuntimeProjection
   }
   // Your message is waiting on its answer.
   // Lines the buddy sent while working do not answer it, and teammate messages do not affect your turn.
-  const direct = messages.filter((message) => !message.from && !message.to);
-  const last = direct.at(-1);
-  const asked = direct.findLast((message) => !(message.role === "buddy" && message.progress));
-  if (asked?.role === "you" && last)
-    items.push({ kind: "thinking", key: `${asked.messageId}-thinking`, at: last.at, threadId: buddy.chatThreadId });
+  const last = messages.findLast((message) => !message.from && !message.to);
+  const asked = ownWaiting(buddy, state).at(-1);
+  if (asked && last) {
+    // Its steps show only while it is on this chat: busy with a group's message, they are the group's.
+    const elsewhere = groupOf(runningMessage(state, buddy)) !== undefined;
+    items.push({
+      kind: "thinking",
+      key: `${asked.messageId}-thinking`,
+      at: last.at,
+      threadId: elsewhere ? undefined : buddy.chatThreadId,
+    });
+  }
   // Stable by time, so entries recorded at the same moment keep the order they were added in.
   return items
     .map((item, index) => ({ item, index }))
     .sort((left, right) => left.item.at.localeCompare(right.item.at) || left.index - right.index)
     .map(({ item }) => item);
+}
+
+/** The person's messages in the buddy's own chat that it still has to answer. */
+function ownWaiting(buddy: BuddyProjection, state: RuntimeProjection) {
+  const groupOf = messageGroups(state);
+  return waitingMessages(state, buddy).filter(
+    (message) => !message.from && !isGroupSumUp(message) && !groupOf(message),
+  );
 }
 
 function clock(iso: string): string {
@@ -372,25 +389,9 @@ export function BuddyChat({
       return next.length === current.length ? current : next;
     });
   }, [landed]);
-  // What the buddy wants to do in the person's apps waits here until they send or discard it, after its turn too.
-  const drafts = (projection.requests ?? []).filter(
-    (request) => request.threadId === buddy.chatThreadId && isAppDraft(request.requestId),
-  );
-  // Tool approvals and input prompts for the buddy's chat stay visible even if the chat is no longer in "thinking".
-  const chatThread = projection.threads.find((entry) => entry.threadId === buddy.chatThreadId);
-  const pendingAsks = (projection.requests ?? [])
-    .filter((request) => request.threadId === buddy.chatThreadId && !isAppDraft(request.requestId))
-    .map((request) => ({
-      request,
-      provider: chatThread?.provider ?? "",
-      displayName: buddy.name,
-      onRespond: async (decision: unknown) => {
-        await run({ type: "thread.respond", threadId: request.threadId, requestId: request.requestId, decision });
-      },
-      onAnswer: async (answers: Record<string, string>) => {
-        await run({ type: "thread.user-input", threadId: request.threadId, requestId: request.requestId, answers });
-      },
-    }));
+  // What the buddy asks from this chat waits here until the person answers, after its turn too. A request that came
+  // from a group's message shows in that group.
+  const requests = conversationRequests(projection, { buddyId: buddy.buddyId });
   const view = useRef<HTMLDivElement>(null);
   const log = useRef<HTMLDivElement>(null);
   const dock = useRef<HTMLDivElement>(null);
@@ -480,23 +481,7 @@ export function BuddyChat({
               <FocusAnswers buddy={buddy} run={run} />
             </div>
           ) : null}
-          {pendingAsks.length > 0 ? (
-            <div className="buddy-chat-entry is-thinking">
-              <div className="buddy-chat-ask">
-                <RequestPager requests={pendingAsks} />
-              </div>
-            </div>
-          ) : null}
-          {drafts.map((request) => (
-            <div key={request.requestId} className="buddy-chat-entry is-draft">
-              <AppDraftCard
-                request={request}
-                onRespond={(decision) =>
-                  run({ type: "thread.respond", threadId: request.threadId, requestId: request.requestId, decision })
-                }
-              />
-            </div>
-          ))}
+          <BuddyRequests projection={projection} requests={requests} run={run} />
           <div className="buddy-chat-end" />
         </div>
       </div>
@@ -516,8 +501,10 @@ const TEAMMATE_WAY = { asked: "asked", replied: "replied", sent: "To" } as const
 
 /** The buddy's newest words ask what it should focus on, and the person has not answered yet. */
 export function asksFocus(buddy: BuddyProjection, state: RuntimeProjection): boolean {
+  const groupOf = messageGroups(state);
   const last = (state.buddyMessages ?? []).findLast(
-    (message) => message.buddyId === buddy.buddyId && !message.progress && !message.from && !message.to,
+    (message) =>
+      message.buddyId === buddy.buddyId && !message.progress && !message.from && !message.to && !groupOf(message),
   );
   return last?.role === "buddy" && last.asks === "focus";
 }
@@ -702,8 +689,8 @@ function ChatEntry({
     case "thinking": {
       const steps = recentSteps(projection, item.threadId, 12);
       // Pending requests for this thread are rendered by BuddyChat directly so they never vanish if thinking ends.
-      const hasAsk = (projection.requests ?? []).some(
-        (request) => request.threadId === item.threadId && !isAppDraft(request.requestId),
+      const hasAsk = conversationRequests(projection, { buddyId: buddy.buddyId }).some(
+        (entry) => !isAppDraft(entry.request.requestId),
       );
       if (hasAsk) return null;
       return (
@@ -809,10 +796,8 @@ function Composer({
     setBusy(false);
   };
   // Replying: your last direct message has no answer yet. Stop ends the reply and drops what is queued behind it.
-  const messages = (projection.buddyMessages ?? []).filter(
-    (message) => message.buddyId === buddy.buddyId && !message.from && !message.to,
-  );
-  const replying = messages.findLast((message) => !(message.role === "buddy" && message.progress))?.role === "you";
+  // A group's message is stopped from the group, so it and its place in the queue are left alone.
+  const replying = ownWaiting(buddy, projection).length > 0;
   const stopping = useRef(false);
   const stop = async () => {
     if (stopping.current) return;
@@ -820,10 +805,16 @@ function Composer({
     try {
       const threadId = buddy.chatThreadId;
       if (threadId) {
+        const groupOf = messageGroups(projection);
+        const inGroups = new Set(
+          (projection.buddyMessages ?? []).filter(groupOf).map((message) => buddyQueueId(message.messageId)),
+        );
         for (const queued of projection.queuedMessages ?? [])
-          if (queued.threadId === threadId)
+          if (queued.threadId === threadId && !inGroups.has(queued.queueId))
             await run({ type: "thread.queue.remove", threadId, queueId: queued.queueId });
-        const thread = projection.threads.find((entry) => entry.threadId === threadId);
+        const thread = groupOf(runningMessage(projection, buddy))
+          ? undefined
+          : projection.threads.find((entry) => entry.threadId === threadId);
         if (thread && (thread.status === "working" || thread.status === "waiting" || thread.status === "starting"))
           await run({ type: "thread.interrupt", threadId });
       }

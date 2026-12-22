@@ -1924,8 +1924,9 @@ export function applyBuddyEvent(state: BuddyState, event: BuddyEvent, at: string
         event.team,
         event.asks,
       );
-      // The sidebar line is what the buddy itself said, not a teammate's answer or a note it passed on.
-      if (!event.from && !event.to)
+      // The list's line is what the buddy itself said in its own chat, not a teammate's answer, a note it passed on,
+      // or what it said in a group.
+      if (!event.from && !event.to && !event.team)
         updateBuddy(event.buddyId, (buddy) => ({ ...buddy, lastLine: { text: firstSentence(event.text, 100), at } }));
       break;
     case "buddy.chat.thread.set":

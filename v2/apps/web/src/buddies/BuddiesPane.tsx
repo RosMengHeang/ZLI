@@ -1,3 +1,4 @@
+import { conversationRequests } from "@zli-v2/client-runtime";
 import {
   type BuddyProjection,
   type BuddyQuality,
@@ -66,12 +67,16 @@ const DONE_FOR_MS = 60 * 60_000;
 export type BuddyStatus = { label: string; tone: "" | "is-working" | "is-warn" | "is-ok" | "is-bad" };
 
 /**
- * A buddy's state as one word for its status pill. Needs you covers questions and results waiting for a look, the
- * same tasks the sidebar's badge counts; Working includes a reply in its own chat.
+ * A buddy's state as one word for its status pill. Needs you covers jobs waiting for a look, the same ones the
+ * sidebar's badge counts, and what it asks in its own chat; what it asks in a group marks that group. Working
+ * includes a reply in its chat.
  */
 export function buddyStatus(buddy: BuddyProjection, projection: RuntimeProjection, now = Date.now()): BuddyStatus {
   const tasks = projection.tasks ?? [];
-  if (needsYou(projection).some((task) => task.buddyId === buddy.buddyId))
+  if (
+    needsYou(projection).some((task) => task.buddyId === buddy.buddyId) ||
+    conversationRequests(projection, { buddyId: buddy.buddyId }).length > 0
+  )
     return { label: "Needs you", tone: "is-warn" };
   const mood = buddyMood(buddy, tasks);
   const chatting = projection.threads.some(

@@ -179,3 +179,63 @@ describe("agent alerts", () => {
     expect(waitingAgentCount(projection())).toBe(0);
   });
 });
+
+describe("alerts from a buddy's chat", () => {
+  const at = (minute: number) => `2026-12-20T09:0${minute}:00.000Z`;
+  /** Pip's one hidden chat was asked something privately, then something in the group. */
+  function buddyProjection(status: string, asked: ("own" | "group")[], requests: string[] = []): AlertProjection {
+    const said = {
+      own: { messageId: "own", buddyId: "pip", role: "you", text: "Fix the login", at: at(1) },
+      group: { messageId: "g", buddyId: "pip", role: "you", text: "Release?", at: at(2), team: "team-1", group: "g1" },
+    };
+    const base = projection({
+      threads: [{ threadId: "t1", status, name: "Pip chat" }],
+      requests: requests.map((requestId) => ({ requestId, threadId: "t1", kind: "approval" })),
+    });
+    return {
+      ...base,
+      threads: base.threads.map((thread) => ({ ...thread, unattended: true })),
+      messages: asked.map((which, index) => ({
+        messageId: `m${index}`,
+        threadId: "t1",
+        role: "user",
+        text: said[which].text,
+        createdAt: at(index + 3),
+      })),
+      buddies: [{ buddyId: "pip", name: "Pip", chatThreadId: "t1" }],
+      buddyMessages: asked.map((which) => said[which]),
+      buddyGroups: [{ groupId: "g1", name: "Checkout" }],
+    } as unknown as AlertProjection;
+  }
+
+  it("opens the chat or the group the request came from", () => {
+    const own = detectAgentAlerts(
+      alertState(buddyProjection("working", ["own"])),
+      buddyProjection("waiting", ["own"], ["r1"]),
+    );
+    expect(own.map((alert) => [alert.sessionId, alert.title])).toEqual([["buddies:pip", "Pip chat needs approval"]]);
+    const group = detectAgentAlerts(
+      alertState(buddyProjection("working", ["own", "group"])),
+      buddyProjection("waiting", ["own", "group"], ["r1"]),
+    );
+    expect(group.map((alert) => [alert.sessionId, alert.body])).toEqual([["buddies:group:g1", "Checkout"]]);
+  });
+
+  it("names the group's own message when it finishes, never the private one before it", () => {
+    const [finished] = detectAgentAlerts(
+      alertState(buddyProjection("working", ["own", "group"])),
+      buddyProjection("idle", ["own", "group"]),
+    );
+    expect(finished).toMatchObject({ kind: "finished", sessionId: "buddies:group:g1", body: "Release? · Checkout" });
+  });
+
+  it("raises one alert for a request left to the person, and none for one ZLI answers itself", () => {
+    const working = alertState(buddyProjection("working", ["own"]));
+    const asked = buddyProjection("working", ["own"], ["r1"]);
+    expect(detectAgentAlerts(working, asked)).toEqual([]);
+    expect(waitingAgentCount(asked)).toBe(0);
+    const left = buddyProjection("waiting", ["own"], ["r1"]);
+    expect(detectAgentAlerts(alertState(asked), left)).toHaveLength(1);
+    expect(detectAgentAlerts(alertState(left), left)).toEqual([]);
+  });
+});

@@ -3,6 +3,7 @@ import { freemem, totalmem } from "node:os";
 
 import {
   APP_DRAFT_PREFIX,
+  APP_DRAFT_TTL_MS,
   CommandId,
   isAppDraft,
   isAskCard,
@@ -12,11 +13,15 @@ import {
   ProviderKind,
   projectNotesContext,
   type RuntimeEventEnvelope,
+  type RuntimeProjection,
   redactSecrets,
+  requestMessage,
   type ThreadAttachment,
   ThreadId,
   type ThreadProjection,
+  type ThreadRequestProjection,
   TurnId,
+  waitingMessages,
 } from "@zli-v2/contracts";
 import { isContentRefusal } from "../accounts/runProblems.js";
 import { AGENT_MCP_SERVER, BROWSER_MCP_SERVER, MOBILE_MCP_SERVER } from "../browser-tool/browserTool.js";
@@ -1385,16 +1390,14 @@ ${prompt}`
     const open = (projection.requests ?? []).find((request) => request.requestId === requestId);
     const payload = (open?.payload ?? {}) as {
       kind?: unknown;
-      buddyId?: unknown;
       apps?: unknown;
       expiresAt?: unknown;
       call?: { tool?: unknown; params?: unknown };
     };
     if (!open || payload.kind !== "app-action") return;
     await this.dropRequest(threadId, requestId);
-    const buddyId = typeof payload.buddyId === "string" ? payload.buddyId : undefined;
     if (this.draftExpired(payload.expiresAt)) {
-      await this.appOutcome(buddyId, APP_DRAFT_EXPIRED);
+      await this.appOutcome(projection, open, APP_DRAFT_EXPIRED);
       return;
     }
     const apps = typeof payload.apps === "string" ? payload.apps : "your apps";
@@ -1405,13 +1408,13 @@ ${prompt}`
         ? (stored as Record<string, unknown>)
         : undefined;
     if (!approvalAllowed(decision) || !tool) {
-      await this.appOutcome(buddyId, "Discarded. Nothing was sent.");
+      await this.appOutcome(projection, open, "Discarded. Nothing was sent.");
       return;
     }
     const edits = (decision as { edits?: unknown }).edits;
     const final = edits === undefined ? params : withEmailEdits(tool, params, edits);
     if (!final) {
-      await this.appOutcome(buddyId, "Not sent: the email needs one valid address in To.");
+      await this.appOutcome(projection, open, "Not sent: the email needs one valid address in To.");
       return;
     }
     const result = this.options.runApps
@@ -1420,7 +1423,8 @@ ${prompt}`
     const email = appsCallEmail(tool, final);
     const done = email ? `Sent to **${email.to}**${email.subject ? `: “${email.subject}”` : ""}.` : `Done in ${apps}.`;
     await this.appOutcome(
-      buddyId,
+      projection,
+      open,
       result.ok ? done : `That didn't go through in ${apps}: ${result.text.slice(0, 300) || "no reason given"}.`,
     );
   }
@@ -1442,21 +1446,35 @@ ${prompt}`
     const projection = await this.engine.projection();
     for (const request of projection.requests ?? []) {
       if (!isAppDraft(request.requestId) || this.appAnswers.has(request.requestId)) continue;
-      const payload = request.payload as { kind?: unknown; buddyId?: unknown; expiresAt?: unknown };
+      const payload = request.payload as { kind?: unknown; expiresAt?: unknown };
       if (payload.kind !== "app-action" || !this.draftExpired(payload.expiresAt)) continue;
       await this.dropRequest(request.threadId, request.requestId);
-      await this.appOutcome(typeof payload.buddyId === "string" ? payload.buddyId : undefined, APP_DRAFT_EXPIRED);
+      await this.appOutcome(projection, request, APP_DRAFT_EXPIRED);
     }
   }
 
-  /** The outcome of an app card, as a line from the buddy, so the chat and the buddy's history both show it. */
-  private async appOutcome(buddyId: string | undefined, text: string): Promise<void> {
-    if (!buddyId) return;
+  /**
+   * The outcome of an app card, as a line from the buddy in the chat or group the card came from. `before` still has
+   * the card. While the buddy is still answering there, it is a line along the way, so its answer is still awaited.
+   */
+  private async appOutcome(before: RuntimeProjection, card: ThreadRequestProjection, text: string): Promise<void> {
+    const buddy = before.buddies?.find((entry) => entry.buddyId === card.payload.buddyId);
+    if (!buddy) return;
+    const { buddyId } = buddy;
+    const team = requestMessage(before, buddy, card)?.team;
+    const answering = waitingMessages(await this.engine.projection(), buddy).some((message) => message.team === team);
     await this.engine
       .dispatchPromise({
         protocolVersion: 1,
         commandId: CommandId.parse(randomUUID()),
-        command: { type: "buddy.chat.reply", buddyId, messageId: randomUUID(), text },
+        command: {
+          type: "buddy.chat.reply",
+          buddyId,
+          messageId: randomUUID(),
+          text,
+          ...(team ? { team } : {}),
+          ...(answering ? { progress: true } : {}),
+        },
       } as Parameters<Engine["dispatchPromise"]>[0])
       .catch(() => undefined);
   }
@@ -1724,8 +1742,7 @@ function safeTurnId(value: string): TurnId {
 }
 
 /** The tool servers ZLI itself gives every agent: the browser, ZLI's own tools, the phone, connected apps. */
-/** How long an app card waits for the person, and how often ZLI looks for expired ones. */
-const APP_DRAFT_TTL_MS = 24 * 60 * 60_000;
+/** How often ZLI looks for app cards the person never answered. */
 const APP_DRAFT_SWEEP_MS = 10 * 60_000;
 const APP_DRAFT_EXPIRED =
   "That draft waited a day without an answer, so it expired and nothing was sent. Ask me again if you still want it.";

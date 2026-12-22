@@ -108,6 +108,17 @@ describe("buddies", () => {
     expect(working.buddies?.[0]?.lastLine?.text).toBe("Working on fix the flaky checkout test");
   });
 
+  it("shows what the buddy last said in its own chat on its row, never what it said in a group", () => {
+    const replied = (messageId: string, text: string, extra: object = {}) =>
+      ({ type: "buddy.chat.replied", buddyId: "a", messageId, text, ...extra }) as const;
+    const state = fold([
+      { type: "buddy.created", buddy: buddy("a", "Builder"), order: 0 },
+      replied("m1", "All yours."),
+      replied("m2", "The release is ready.", { team: "team-1" }),
+    ]);
+    expect(state.buddies?.[0]?.lastLine?.text).toBe("All yours");
+  });
+
   it("puts open questions and ready jobs in Needs you, and clears them once answered", () => {
     const state = fold([
       { type: "buddy.created", buddy: buddy("a", "Builder"), order: 0 },

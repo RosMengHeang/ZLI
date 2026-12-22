@@ -1,0 +1,172 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  type BuddyTalk,
+  buddyQueueId,
+  buddyTurns,
+  conversationRequests,
+  fenceTeammateText,
+  unansweredMessages,
+  waitingMessages,
+} from "./buddyConversations.js";
+
+const minute = (value: number) => new Date(Date.parse("2026-12-20T09:00:00.000Z") + value * 60_000).toISOString();
+
+/** Pip is in both groups; Rex is in the first one only. Each has one hidden chat thread. */
+const pip = { buddyId: "pip", chatThreadId: "t-pip" };
+
+type Said = { id: string; at: number; text?: string; buddyId?: string; group?: string; team?: string; from?: string };
+const you = ({ id, at, text = id, buddyId = "pip", ...rest }: Said) => ({
+  messageId: id,
+  buddyId,
+  role: "you",
+  text,
+  at: minute(at),
+  ...rest,
+});
+const inGroup = (group: string, id: string, at: number, text = id) => you({ id, at, text, group, team: `team-${id}` });
+const answer = (id: string, at: number, extra: object = {}) => ({
+  messageId: `answer-${id}`,
+  buddyId: "pip",
+  role: "buddy",
+  text: "Done",
+  at: minute(at),
+  ...extra,
+});
+const ask = (at: number, text: string, extra: object = {}) => ({
+  messageId: `log-${at}`,
+  threadId: "t-pip",
+  role: "user",
+  text,
+  createdAt: minute(at),
+  ...extra,
+});
+const request = (requestId: string, payload: object = {}, threadId = "t-pip") => ({
+  requestId,
+  threadId,
+  kind: "approval",
+  payload,
+});
+
+function talk(parts: Record<string, unknown>): BuddyTalk {
+  return {
+    buddies: [pip, { buddyId: "rex", chatThreadId: "t-rex" }],
+    buddyGroups: [{ groupId: "g1" }, { groupId: "g2" }],
+    ...parts,
+  } as unknown as BuddyTalk;
+}
+const shownIn = (state: BuddyTalk, where: { buddyId: string } | { groupId: string }) =>
+  conversationRequests(state, where).map((entry) => entry.request.requestId);
+const everywhere = (state: BuddyTalk) => ({
+  pip: shownIn(state, { buddyId: "pip" }),
+  g1: shownIn(state, { groupId: "g1" }),
+  g2: shownIn(state, { groupId: "g2" }),
+});
+
+describe("where a buddy's request belongs", () => {
+  it("keeps a private request out of the buddy's groups", () => {
+    const state = talk({
+      buddyMessages: [inGroup("g1", "a", 1), answer("a", 2, { team: "team-a" }), you({ id: "b", at: 3 })],
+      messages: [ask(1, "a"), ask(3, "b")],
+      requests: [request("r1")],
+    });
+    expect(everywhere(state)).toEqual({ pip: ["r1"], g1: [], g2: [] });
+  });
+
+  it("keeps a group's request out of the private chat and out of another group with the same buddy", () => {
+    const state = talk({
+      buddyMessages: [you({ id: "a", at: 1 }), answer("a", 2), inGroup("g2", "b", 3)],
+      messages: [ask(1, "a"), ask(3, "b")],
+      requests: [request("r1")],
+    });
+    expect(everywhere(state)).toEqual({ pip: [], g1: [], g2: ["r1"] });
+  });
+
+  it("goes by the message the chat is on when a private one and a group one wait together", () => {
+    const waiting = {
+      buddyMessages: [you({ id: "a", at: 1, text: "ok" }), inGroup("g1", "b", 2, "ok")],
+      messages: [ask(1, "ok")],
+      requests: [request("r1")],
+    };
+    // The group's message is queued, or was sent a moment ago and is not queued yet.
+    for (const queuedMessages of [[{ queueId: buddyQueueId("b"), threadId: "t-pip" }], []])
+      expect(everywhere(talk({ ...waiting, queuedMessages }))).toEqual({ pip: ["r1"], g1: [], g2: [] });
+    const next = talk({ ...waiting, messages: [ask(1, "ok"), ask(4, "ok")] });
+    expect(everywhere(next)).toEqual({ pip: [], g1: ["r1"], g2: [] });
+  });
+
+  it("falls back to the buddy's own chat when the origin cannot be told", () => {
+    const state = talk({
+      buddyMessages: [inGroup("g1", "a", 1), inGroup("g2", "b", 2)],
+      messages: [ask(1, "a"), ask(2, "b"), ask(3, "Words from nowhere")],
+      requests: [request("r1"), request("apps-old", {}), request("zli-ask-1", { questions: [{ question: "Which?" }] })],
+    });
+    expect(everywhere(state)).toEqual({ pip: ["r1", "apps-old", "zli-ask-1"], g1: [], g2: [] });
+    // A group that was deleted cannot show it any more either.
+    const gone = talk({
+      buddyGroups: [],
+      buddyMessages: [inGroup("g1", "a", 1)],
+      messages: [ask(1, "a")],
+      requests: [request("r1")],
+    });
+    expect(shownIn(gone, { buddyId: "pip" })).toEqual(["r1"]);
+  });
+
+  it("leaves a card that outlives its turn where it was made, after the chat moved on", () => {
+    const state = talk({
+      buddyMessages: [inGroup("g1", "a", 1), you({ id: "b", at: 10 })],
+      messages: [ask(1, "a"), ask(10, "b")],
+      activities: [
+        { threadId: "t-pip", startedAt: minute(2), input: [{ key: "question", value: "Which name?" }] },
+        { threadId: "t-pip", startedAt: minute(11), input: [{ key: "question", value: "Which day?" }] },
+      ],
+      requests: [
+        request("apps-1", { expiresAt: minute(3 + 24 * 60) }),
+        request("zli-ask-1", { questions: [{ question: "Which name?" }] }),
+        request("zli-ask-2", { questions: [{ question: "Which day?" }] }),
+      ],
+    });
+    expect(everywhere(state)).toEqual({ pip: ["zli-ask-2"], g1: ["apps-1", "zli-ask-1"], g2: [] });
+  });
+
+  it("goes on with the message that led to a question once the person answers it", () => {
+    const state = talk({
+      buddyMessages: [
+        inGroup("g1", "a", 1),
+        answer("a", 3, { team: "team-a" }),
+        you({ id: "b", at: 10 }),
+        answer("b", 11),
+      ],
+      messages: [ask(1, "a"), ask(10, "b"), ask(12, "Which name?\nAurora")],
+      activities: [{ threadId: "t-pip", startedAt: minute(2), input: [{ key: "question", value: "Which name?" }] }],
+      requests: [request("r1")],
+    });
+    expect(everywhere(state)).toEqual({ pip: [], g1: ["r1"], g2: [] });
+    expect(waitingMessages(state, pip).map((message) => message.messageId)).toEqual(["a"]);
+  });
+});
+
+describe("what a buddy still has to answer", () => {
+  it("ends the wait only in the conversation an answer is for", () => {
+    const state = talk({
+      buddyMessages: [you({ id: "a", at: 1 }), inGroup("g1", "b", 2), answer("b", 5, { team: "team-b" })],
+    });
+    expect(unansweredMessages(state, pip).map((message) => message.messageId)).toEqual(["a"]);
+  });
+
+  it("does not wait on a message the chat has moved past", () => {
+    const state = talk({
+      buddyMessages: [you({ id: "a", at: 1 }), inGroup("g1", "b", 2), you({ id: "c", at: 9 })],
+      messages: [ask(1, "a"), ask(3, "b")],
+    });
+    expect(waitingMessages(state, pip).map((message) => message.messageId)).toEqual(["b", "c"]);
+  });
+
+  it("never takes the person's words for a teammate's", () => {
+    const state = talk({
+      buddyMessages: [you({ id: "a", at: 1, text: "ok", from: "rex" }), you({ id: "b", at: 2, text: "ok" })],
+      messages: [ask(3, `Rex asks:\n${fenceTeammateText("ok")}\nAnswer them.`), ask(4, "ok")],
+    });
+    expect(buddyTurns(state, pip).map((turn) => turn.message?.messageId)).toEqual(["a", "b"]);
+  });
+});

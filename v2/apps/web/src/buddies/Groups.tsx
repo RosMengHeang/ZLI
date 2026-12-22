@@ -1,3 +1,4 @@
+import { conversationRequests } from "@zli-v2/client-runtime";
 import {
   type BuddyGroup,
   type BuddyProjection,
@@ -41,6 +42,7 @@ export function groupStatus(projection: RuntimeProjection, group: BuddyGroup): G
   const work = groupWork(projection, group.groupId);
   const ids = new Set(work.map((entry) => entry.goalId));
   const asks =
+    conversationRequests(projection, { groupId: group.groupId }).length +
     work.filter((entry) => entry.status === "needs_you").length +
     needsYou(projection).filter((task) => task.origin.goalId !== undefined && ids.has(task.origin.goalId)).length;
   if (asks > 0) return { label: "Needs you", tone: "is-warn" };

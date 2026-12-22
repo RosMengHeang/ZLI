@@ -1,3 +1,4 @@
+import { buddyPageOf } from "@zli-v2/client-runtime";
 import {
   type Account,
   isBuddyHome,
@@ -58,6 +59,7 @@ import { type IssueRequest, onIssueRequest } from "../issues/issueRequest.js";
 import { type IssueLink, issuePrompt, rememberIssueLink } from "../issues/issueStart.js";
 import { MachineFolderPrompt } from "../machines/MachineSwitcher.js";
 import type { MobileReveal } from "../mobile/MobilePane.js";
+import { buddyPageOnScreen } from "../notifications/buddyPages.js";
 import { useAgentNotifications } from "../notifications/useAgentNotifications.js";
 import {
   actionApprovalKey,
@@ -597,8 +599,18 @@ function WorkspaceApp() {
   sessionsRef.current = sessions;
   const notifications = useAgentNotifications(
     bridge,
-    useMemo(() => visibleTiles.map((session) => session.sessionId), [visibleTiles]),
+    // The pull requests page and Buddies cover the tiles.
+    useMemo(() => {
+      if (pullView) return [];
+      if (buddyView) return buddyPageOnScreen(projection, buddyView);
+      return visibleTiles.map((session) => session.sessionId);
+    }, [visibleTiles, pullView, buddyView, projection]),
     (sessionId) => {
+      const page = buddyPageOf(sessionId);
+      if (page) {
+        openBuddies(page);
+        return;
+      }
       const session = sessionsRef.current.find((candidate) => candidate.sessionId === sessionId);
       if (session) focusSession(session);
     },

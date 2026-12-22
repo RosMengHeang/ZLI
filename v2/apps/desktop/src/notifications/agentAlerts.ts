@@ -1,4 +1,13 @@
-import type { RuntimeProjection, TerminalProjection, ThreadProjection } from "@zli-v2/contracts";
+import { buddyPageSession, buddyTurns, conversationPage, messageGroups, requestMessage } from "@zli-v2/client-runtime";
+import {
+  type BuddyMessage,
+  type BuddyProjection,
+  isZliCard,
+  type RuntimeProjection,
+  type TerminalProjection,
+  type ThreadProjection,
+  type ThreadRequestProjection,
+} from "@zli-v2/contracts";
 
 export type AgentAlertKind = "finished" | "approval" | "user-input" | "failed";
 
@@ -6,14 +15,26 @@ export type AgentAlert = {
   /** One key per transition, so a repeated projection never raises the same notification twice. */
   key: string;
   kind: AgentAlertKind;
-  /** The session the renderer selects when the notification is clicked. */
+  /** What the renderer opens when the notification is clicked: a session, or a page of Buddies (buddyPageSession). */
   sessionId: string;
   title: string;
   body: string;
 };
 
 export type AlertProjection = Pick<RuntimeProjection, "threads" | "terminals" | "worktrees"> &
-  Partial<Pick<RuntimeProjection, "requests" | "messages" | "providers">>;
+  Partial<
+    Pick<
+      RuntimeProjection,
+      | "requests"
+      | "messages"
+      | "providers"
+      | "activities"
+      | "queuedMessages"
+      | "buddies"
+      | "buddyMessages"
+      | "buddyGroups"
+    >
+  >;
 
 /** The parts of a projection that decide alerts, kept between updates. */
 export type AlertState = {
@@ -34,7 +55,37 @@ export function alertState(projection: AlertProjection): AlertState {
   return {
     threads,
     agentTerminals,
-    requests: new Set((projection.requests ?? []).map((request) => request.requestId)),
+    requests: new Set(openRequests(projection).map((request) => request.requestId)),
+  };
+}
+
+/**
+ * The requests that wait on the person. In a buddy's chat or job, ZLI answers some itself the moment they come, such
+ * as the buddy's own browser. The chat is waiting only when one was left for the person.
+ */
+function openRequests(projection: AlertProjection): ThreadRequestProjection[] {
+  const requests = projection.requests ?? [];
+  if (requests.length === 0) return [];
+  const answersItself = new Set<string>(
+    projection.threads.flatMap((thread) => (thread.unattended && thread.status !== "waiting" ? [thread.threadId] : [])),
+  );
+  return requests.filter((request) => isZliCard(request.requestId) || !answersItself.has(request.threadId));
+}
+
+/** Where a buddy's hidden chat shows: the page of Buddies its message came from, and the group's name if it is one. */
+function buddyPlace(
+  projection: AlertProjection,
+  thread: ThreadProjection,
+  messageOf: (buddy: BuddyProjection) => BuddyMessage | undefined,
+): { sessionId: string; group: string | undefined; asked: string | undefined } | undefined {
+  const buddy = projection.buddies?.find((entry) => entry.chatThreadId === thread.threadId);
+  if (!buddy) return undefined;
+  const message = messageOf(buddy);
+  const groupId = messageGroups(projection)(message);
+  return {
+    sessionId: buddyPageSession(conversationPage(buddy.buddyId, groupId)),
+    group: projection.buddyGroups?.find((entry) => entry.groupId === groupId)?.name,
+    asked: message?.text.trim().split(/\r?\n/u)[0],
   };
 }
 
@@ -51,14 +102,16 @@ export function detectAgentAlerts(previous: AlertState, projection: AlertProject
     const before = previous.threads.get(thread.threadId);
     if (before === undefined || before === thread.status) continue;
     const name = thread.name ?? agentName(thread.provider, projection.providers);
-    const sessionId = thread.sessionId ?? thread.threadId;
+    const place = buddyPlace(projection, thread, (buddy) => buddyTurns(projection, buddy).at(-1)?.message);
+    const sessionId = place?.sessionId ?? thread.sessionId ?? thread.threadId;
+    const branch = place ? place.group : branchOf(projection, thread.worktreeId);
     if (before === "working" && thread.status === "idle") {
       alerts.push({
         key: `thread:${thread.threadId}:finished:${thread.activeTurnId ?? thread.updatedAt ?? ""}`,
         kind: "finished",
         sessionId,
         title: `${name} finished`,
-        body: context(firstUserLine(projection, thread.threadId), branchOf(projection, thread.worktreeId)),
+        body: context(place ? place.asked : firstUserLine(projection, thread.threadId), branch),
       });
     } else if (thread.status === "failed") {
       alerts.push({
@@ -66,21 +119,22 @@ export function detectAgentAlerts(previous: AlertState, projection: AlertProject
         kind: "failed",
         sessionId,
         title: `${name} stopped with an error`,
-        body: clip(thread.errorMessage) || context(branchOf(projection, thread.worktreeId)),
+        body: clip(thread.errorMessage) || context(branch),
       });
     }
   }
-  for (const request of projection.requests ?? []) {
+  for (const request of openRequests(projection)) {
     if (previous.requests.has(request.requestId)) continue;
     const thread = threadsById.get(request.threadId);
     if (!thread) continue;
     const name = thread.name ?? agentName(thread.provider, projection.providers);
+    const place = buddyPlace(projection, thread, (buddy) => requestMessage(projection, buddy, request));
     alerts.push({
       key: `request:${request.requestId}`,
       kind: request.kind,
-      sessionId: thread.sessionId ?? thread.threadId,
+      sessionId: place?.sessionId ?? thread.sessionId ?? thread.threadId,
       title: request.kind === "approval" ? `${name} needs approval` : `${name} needs input`,
-      body: context(requestSummary(request.payload), branchOf(projection, thread.worktreeId)),
+      body: context(requestSummary(request.payload), place ? place.group : branchOf(projection, thread.worktreeId)),
     });
   }
   for (const terminal of projection.terminals) {
@@ -100,7 +154,7 @@ export function detectAgentAlerts(previous: AlertState, projection: AlertProject
 
 /** Agents with at least one open approval or input request. */
 export function waitingAgentCount(projection: AlertProjection): number {
-  const requests = projection.requests ?? [];
+  const requests = openRequests(projection);
   if (requests.length === 0) return 0;
   const threads = new Set(projection.threads.map((thread) => thread.threadId as string));
   const waiting = new Set<string>();

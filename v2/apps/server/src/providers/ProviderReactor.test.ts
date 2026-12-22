@@ -689,6 +689,78 @@ describe("ProviderReactor", () => {
     service.dispose();
   });
 
+  it("says how an app card went in the group it came from, without ending the wait for the buddy's answer", async () => {
+    const database = new Database({ path: ":memory:" });
+    databases.push(database);
+    const engine = new Engine({ database, environment });
+    const service = new ProviderService(new ProviderRegistry([new FakeAdapter()]));
+    const reactor = new ProviderReactor(engine, service);
+    let n = 0;
+    const dispatch = async (command: Record<string, unknown>) => {
+      n += 1;
+      const receipt = await engine.dispatchPromise({
+        protocolVersion: 1,
+        commandId: CommandId.parse(`10000000-0000-4000-8000-0000000009${String(n).padStart(2, "0")}`),
+        command: command as never,
+      });
+      expect(receipt.error).toBeUndefined();
+    };
+    await dispatch({ type: "project.register", path: "/workspace/cards" });
+    const projectId = (await engine.projection()).projects[0]?.projectId;
+    await dispatch({
+      type: "worktree.create",
+      worktreeId,
+      projectId,
+      path: "/workspace/cards-tree",
+      workspaceRoot: "/workspace",
+      branch: "feature/cards",
+    });
+    await dispatch({ type: "thread.start", threadId, worktreeId, provider: "codex", cwd: "/workspace/cards-tree" });
+    await reactor.waitForIdle();
+    await dispatch({
+      type: "buddy.create",
+      buddy: {
+        buddyId: "pip",
+        name: "Pip",
+        color: "sky",
+        role: "buddy",
+        engine: { mode: "auto" },
+        permissionMode: "full-access",
+        maxActiveJobs: 1,
+        handoffs: [],
+      },
+    });
+    await dispatch({ type: "buddy.chat.thread", buddyId: "pip", threadId });
+    await dispatch({
+      type: "buddies.group.create",
+      group: { groupId: "g1", name: "Checkout", buddyIds: ["pip"], leadId: "pip" },
+    });
+    const asks = async (messageId: string, text: string) => {
+      await dispatch({ type: "thread.message", message: { messageId, threadId, role: "user", text } });
+      await dispatch({ type: "thread.status", threadId, status: "working" });
+    };
+    const discardCard = async () => {
+      await reactor.askAppAction({ worktreeId, tool: "COMPOSIO_MULTI_EXECUTE_TOOL", params: {} });
+      const card = (await engine.projection()).requests?.at(-1);
+      await dispatch({ type: "thread.respond", threadId, requestId: card?.requestId, decision: { approved: false } });
+      await reactor.waitForIdle();
+      return (await engine.projection()).buddyMessages?.at(-1);
+    };
+
+    await dispatch({ type: "buddies.team.send", messageId: "team-1", text: "Mail the client", groupId: "g1" });
+    await asks("log-1", "Mail the client");
+    expect(await discardCard()).toMatchObject({ team: "team-1", progress: true });
+    await dispatch({ type: "buddy.chat.reply", buddyId: "pip", messageId: "r1", text: "It is ready.", team: "team-1" });
+    expect(await discardCard()).toMatchObject({ team: "team-1", text: "Discarded. Nothing was sent." });
+
+    await dispatch({ type: "buddy.chat.send", buddyId: "pip", messageId: "own", text: "Mail my mother" });
+    await asks("log-2", "Mail my mother");
+    expect((await discardCard())?.team).toBeUndefined();
+    reactor.stop();
+    await service.stopAll();
+    service.dispose();
+  });
+
   it("turns durable thread intents into provider sessions and projected messages", async () => {
     const database = new Database({ path: ":memory:" });
     databases.push(database);
