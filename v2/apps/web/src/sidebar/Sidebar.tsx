@@ -405,7 +405,7 @@ export const Sidebar = memo(function Sidebar({
       ? cachedChatPullRequests(
           session.worktreeId,
           chatLinksIn(
-            linksPerThread,
+            (threadId) => linksPerThread.get(threadId),
             conversationThreads(session.thread, session.threads).map((thread) => thread.threadId),
           ),
         )

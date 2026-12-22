@@ -160,6 +160,7 @@ export function WorkspaceSidePane({
                 <Suspense fallback={<LoadingFilesPane />}>
                   <FilesPane
                     worktree={filesWorktree}
+                    shown={sidePane === "files"}
                     tabsHost={filesTabsHost}
                     onLastClosed={() => closePanelTab("files")}
                     focus={filesFocus}

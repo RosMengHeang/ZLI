@@ -17,7 +17,6 @@ import {
 } from "@zli-v2/contracts";
 import {
   Fragment,
-  lazy,
   memo,
   type ReactNode,
   Suspense,
@@ -56,6 +55,7 @@ import { Button, IconButton } from "../ui/Button.js";
 import { Collapse } from "../ui/Collapse.js";
 import { Dialog } from "../ui/Dialog.js";
 import { Icon } from "../ui/Icon.js";
+import { lazyPane } from "../ui/lazyPane.js";
 import { LoadingState } from "../ui/Pane.js";
 import { Picker } from "../ui/Picker.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
@@ -172,7 +172,7 @@ import { ChangedFiles, WorkSteps } from "./WorkLog.js";
 import { WorkspaceBar } from "./WorkspaceBar.js";
 import "./chat.css";
 
-const TeamView = lazy(() => import("../buddies/TeamView.js").then((module) => ({ default: module.TeamView })));
+const TeamView = lazyPane(() => import("../buddies/TeamView.js").then((module) => module.TeamView));
 
 export function ChatView({
   projection,
