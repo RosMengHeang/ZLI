@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { dirname } from "node:path";
 import { UpdateAutoInstallInput } from "@zli-v2/contracts";
-import { app, type BrowserWindow, ipcMain } from "electron";
+import { app, type BrowserWindow, ipcMain, Menu, MenuItem } from "electron";
 
 import { ensureUpdateConfigPath } from "./fallbackUpdateConfig.js";
 import { type UpdaterLike, UpdateService } from "./UpdateService.js";
@@ -13,12 +13,16 @@ import {
   startUnsignedMacInstall,
   unsignedMacInstallPaths,
 } from "./unsignedMacInstall.js";
+import { addUpdateMenuItem } from "./updateMenu.js";
 
 /**
  * scripts/build.mjs sets this to true when ZLI_MAC_SIGNED=1. Signed builds install through Squirrel.Mac.
  * Unsigned builds replace ZLI.app from the downloaded zip instead.
  */
 declare const __ZLI_MAC_SIGNED__: boolean | undefined;
+
+/** Checks now and shows the answer in Settings > Updates, for "Check for Updates…" in the menus. */
+export type ShowUpdates = () => void;
 
 /**
  * Starts the update checks and wires the renderer's update controls. Call once the main window
@@ -29,8 +33,9 @@ export async function registerUpdates(options: {
   settingsPath: string;
   openExternal(url: string): Promise<unknown>;
   prepareToInstall(): Promise<void>;
+  showWindow(): void;
   log(level: "info" | "warn" | "error", message: string): void;
-}): Promise<UpdateService> {
+}): Promise<ShowUpdates> {
   const { window } = options;
   const settings = new UpdateSettingsStore(options.settingsPath);
   await settings.load();
@@ -110,6 +115,13 @@ export async function registerUpdates(options: {
     service.stop();
   });
 
+  const showUpdates = () => {
+    options.showWindow();
+    if (!window.isDestroyed()) window.webContents.send("zli:updates:show");
+    void service.check();
+  };
+  if (process.platform === "darwin") addUpdateMenuItem(Menu, MenuItem, showUpdates);
+
   service.start();
-  return service;
+  return showUpdates;
 }
