@@ -43,6 +43,18 @@ describe("GitProcess", () => {
     expect(execute).toHaveBeenCalledTimes(1);
   });
 
+  it("writes input to git, and closes it when there is none", async () => {
+    const git = new GitProcess();
+    const args = ["hash-object", "--stdin"];
+    expect((await git.run(args, { cwd: process.cwd(), input: "é\n" })).stdout.trim()).toBe(
+      "c6003325155f475bd7c87731607525dce73be9cf",
+    );
+    // The hash of no bytes at all.
+    expect((await git.run(args, { cwd: process.cwd() })).stdout.trim()).toBe(
+      "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+    );
+  });
+
   it("lets one call ask for more output than the default", async () => {
     const git = new GitProcess({
       execute: async () => ({ code: 0, stdout: "0123456789", stderr: "" }),

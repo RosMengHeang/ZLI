@@ -881,6 +881,13 @@ ${prompt}`
     const { threadId, text, model, reasoningEffort, fast, permissionMode } = intent;
     // Taken before the provider sees the message, so none of the turn's edits can land first.
     const start = await this.checkpoints?.capture(threadId);
+    if (this.stoppedSends.has(sendToken)) {
+      // Stop already set the chat to idle, so a resumed conversation must not send this message again either.
+      const resuming = this.resuming.get(threadId);
+      if (resuming?.retry === intent) delete resuming.retry;
+      await this.message(threadId, "system", "You pressed Stop before this message reached the agent.");
+      return;
+    }
     if (intent.context && !this.takeovers.has(threadId)) this.takeovers.set(threadId, { intent });
     try {
       const opening = await this.sessionOpening(threadId, text);
