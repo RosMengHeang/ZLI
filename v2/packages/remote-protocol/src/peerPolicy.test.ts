@@ -4,6 +4,7 @@ import {
   type PeerGrant,
   ProjectId,
   RuntimeProjection,
+  removeSession,
   TerminalId,
   ThreadId,
   WorktreeId,
@@ -494,6 +495,19 @@ describe("checkPeerMessage", () => {
       const hidden = { ...host, threads } as RuntimeProjection;
       expect(send({ type: "thread.send", threadId: HELPER, text: "Hi" }, shared, hidden)).toBe("reject");
       expect(send({ type: "thread.stop", threadId: HELPER }, shared, hidden)).toBe("reject");
+    });
+
+    it("stays closed once the agent that started it is deleted, while a peer's own helper stays open", () => {
+      const own = { ...chat, threadId: THREAD_NEW, startedBy: THREAD_A };
+      const all = { ...host, threads: [...host.threads, own] } as RuntimeProjection;
+      const message = (threadId: ThreadId, state: RuntimeProjection) =>
+        send({ type: "thread.send", threadId, text: "Hi" }, shared, state);
+      const noTerminal = removeSession(all, [HELPER_TERM], []);
+      expect(message(HELPER, noTerminal)).toBe("reject");
+      const noBuddy = removeSession(all, [], [BUDDY]);
+      expect(message(HELPER, noBuddy)).toBe("reject");
+      expect(message(HELPER, removeSession(noBuddy, [HELPER_TERM], []))).toBe("reject");
+      expect(message(THREAD_NEW, removeSession(all, [], [THREAD_A]))).toBe("forward");
     });
 
     it("is recognized even when chats name each other as the one that started them", () => {

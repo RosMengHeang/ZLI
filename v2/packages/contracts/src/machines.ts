@@ -162,8 +162,9 @@ export function worksForBuddy(
       startedBy?: string | undefined;
       continues?: string | undefined;
       unattended?: true | undefined;
+      forBuddy?: true | undefined;
     }[];
-    terminals: readonly { terminalId: string; startedBy?: string | undefined }[];
+    terminals: readonly { terminalId: string; startedBy?: string | undefined; forBuddy?: true | undefined }[];
   },
   agentId: string,
 ): boolean {
@@ -174,9 +175,9 @@ export function worksForBuddy(
     seen.add(id);
     const current = id;
     const thread = state.threads.find((entry) => entry.threadId === current);
-    if (thread?.unattended) return true;
     // Both are followed: a chat started under a terminal's id must not hide who started that terminal.
     const terminal = state.terminals.find((entry) => entry.terminalId === current);
+    if (thread?.unattended || thread?.forBuddy || terminal?.forBuddy) return true;
     for (const id of [thread?.startedBy, thread?.continues, terminal?.startedBy]) if (id) next.push(id);
   }
   return false;
