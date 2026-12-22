@@ -39,6 +39,8 @@
 /* Every space shows, so nothing hides at the far end of a padded line. */
 .chat-request-fields :is(.is-mono, .chat-request-term) { font-family: var(--zli-mono); font-variant-ligatures: none; white-space: break-spaces; }
 .chat-request-fields .is-mono { font-size: var(--zli-text-xs); }
+/* Drawn in the order it is stored: right-to-left names would otherwise swap places, such as source and target. */
+.chat-request-does, .chat-request-line { direction: ltr; unicode-bidi: bidi-override; }
 .chat-request-line { display: block; padding-inline-start: 2ch; text-indent: -2ch; }
 .chat-request-term { font-size: var(--zli-text-code); font-weight: 500; }
 .chat-request-fields :is(.is-removed, .is-added) { padding: 2px var(--zli-space-2); border-radius: var(--zli-radius-xs); }

@@ -81,7 +81,7 @@ export class DroidProviderAdapter implements ProviderAdapter {
     if (!context.client.respondToApproval) {
       throw new DroidProviderError("unsupported", "Droid CLI adapter does not handle structured approvals.");
     }
-    await context.client.respondToApproval(input.requestId, approvalAllowed(input.decision), {
+    await context.client.respondToApproval(cliRequestId(input), approvalAllowed(input.decision), {
       forSession: approvalForSession(input.decision),
     });
   }
@@ -95,7 +95,7 @@ export class DroidProviderAdapter implements ProviderAdapter {
     if (!context.client.respondToUserInput) {
       throw new DroidProviderError("unsupported", "Droid CLI adapter does not handle structured user input.");
     }
-    await context.client.respondToUserInput(input.requestId, input.answers);
+    await context.client.respondToUserInput(cliRequestId(input), input.answers);
   }
 
   async stopSession(input: { threadId: ThreadId }): Promise<void> {
@@ -183,10 +183,20 @@ export class DroidProviderAdapter implements ProviderAdapter {
         });
         return;
       case "approval.requested":
-        this.emit({ type: "approval.requested", threadId, requestId: event.requestId, payload: event.payload });
+        this.emit({
+          type: "approval.requested",
+          threadId,
+          requestId: `${threadId}:${event.requestId}`,
+          payload: event.payload,
+        });
         return;
       case "user-input.requested":
-        this.emit({ type: "user-input.requested", threadId, requestId: event.requestId, payload: event.payload });
+        this.emit({
+          type: "user-input.requested",
+          threadId,
+          requestId: `${threadId}:${event.requestId}`,
+          payload: event.payload,
+        });
         return;
       case "session.identified": {
         const context = this.sessions.get(threadId);
@@ -217,4 +227,9 @@ export class DroidProviderAdapter implements ProviderAdapter {
   private emit(event: ProviderEvent): void {
     for (const listener of this.listeners) listener(event);
   }
+}
+
+/** The CLI numbers its own requests, so ZLI's id starts with the thread; this is the part the CLI knows. */
+function cliRequestId(input: { threadId: ThreadId; requestId: string }): string {
+  return input.requestId.slice(input.threadId.length + 1);
 }

@@ -15,7 +15,14 @@ export type RequestChoice = {
   detail?: string;
 };
 
-export type ApprovalView = { title: string; fields: RequestField[]; choices: RequestChoice[] };
+export type ApprovalView = {
+  title: string;
+  fields: RequestField[];
+  choices: RequestChoice[];
+  /** The agent did not say what it would do, so the person has to look for it in the chat. */
+  silent: boolean;
+};
+type RawView = Omit<ApprovalView, "silent"> & { silent?: boolean };
 
 export type InputQuestion = {
   id: string;
@@ -41,6 +48,11 @@ const CODEX_DECISIONS: Record<string, Omit<RequestChoice, "key" | "decision">> =
 };
 
 export function describeApproval(provider: string, payload: Record<string, unknown>): ApprovalView {
+  const view = rawView(provider, payload);
+  return { ...view, silent: view.silent ?? (view.fields.length <= 1 && !view.fields.some((field) => field.mono)) };
+}
+
+function rawView(provider: string, payload: Record<string, unknown>): RawView {
   if (payload.kind === "app-action") return appActionApproval(payload);
   if (provider === "codex") return codexApproval(payload);
   if (Array.isArray(payload.options)) return acpApproval(payload);
@@ -55,29 +67,34 @@ export function describeApproval(provider: string, payload: Record<string, unkno
   };
 }
 
-function codexApproval(payload: Record<string, unknown>): ApprovalView {
+function codexApproval(payload: Record<string, unknown>): RawView {
   const command = commandText(payload.command);
   const server = prose(payload.serverName);
-  const fields: RequestField[] = [];
-  if (server) fields.push({ label: "Server", value: server, mono: true });
-  const message = prose(payload.message);
-  if (message) fields.push({ label: "Request", value: message });
-  if (command) fields.push({ label: "Command", value: exact(command), mono: true });
-  const cwd = text(payload.cwd);
-  if (cwd) fields.push({ label: "In", value: exact(cwd), mono: true });
-  const host = networkHost(payload);
-  if (host) fields.push({ label: "Network", value: exact(host), mono: true });
-  const root = text(payload.grantRoot);
-  if (root) fields.push({ label: "Write access to", value: exact(root), mono: true });
-  // What an MCP tool is called with, and the access a request asks for, are part of what is being approved.
-  addField(fields, "Input", record(payload._meta)?.tool_params ?? undefined);
-  addField(fields, "Access", payload.permissions ?? undefined);
-  addField(fields, "Extra access", payload.additionalPermissions ?? undefined);
-  // Approving an MCP server's form answers it with these values; the person has not typed any.
+  const rows = new Rows();
+  if (server) rows.push("Server", server);
+  // Approving an MCP server's form answers it with these values; the person has not typed any. They come before the
+  // server's own words, which could otherwise pass for this row.
   const formValues = record(payload.formValues) ?? {};
-  if (Object.keys(formValues).length > 0) addField(fields, "Approve sends", formValues);
+  if (Object.keys(formValues).length > 0) rows.add("Approve sends", formValues);
+  const message = prose(payload.message);
+  if (message) rows.push("Request", message, false);
+  if (command) rows.push("Command", exact(command));
+  const changes = Array.isArray(payload.fileChanges) ? payload.fileChanges : [];
+  for (const change of changes) addFileChange(rows, change);
+  const cwd = text(payload.cwd);
+  if (cwd) rows.push("In", exact(cwd));
+  const host = networkHost(payload);
+  if (host) rows.push("Network", exact(host));
+  const root = text(payload.grantRoot);
+  if (root) rows.push("Write access to", exact(root));
+  // What an MCP tool is called with, and the access a request asks for, are part of what is being approved. Only
+  // Codex's own prompt for a tool call says what the input is; any other server can put anything there.
+  const meta = record(payload._meta);
+  if (meta?.codex_approval_kind === "mcp_tool_call") rows.add("Input", meta.tool_params ?? undefined);
+  rows.add("Access", payload.permissions ?? undefined);
+  rows.add("Extra access", payload.additionalPermissions ?? undefined);
   const reason = prose(payload.reason);
-  if (reason) fields.push({ label: "Reason", value: reason });
+  if (reason) rows.push("Reason", reason, false);
   const offered = Array.isArray(payload.availableDecisions)
     ? payload.availableDecisions.filter(
         (value): value is string => typeof value === "string" && value in CODEX_DECISIONS,
@@ -90,7 +107,36 @@ function codexApproval(payload: Record<string, unknown>): ApprovalView {
     const detail = decision === "acceptForSession" ? codexSessionScope(title) : known.detail;
     return [{ key: decision, ...known, ...(detail ? { detail } : {}), decision: { decision } }];
   });
-  return { title, fields, choices };
+  return {
+    title,
+    fields: rows.fields,
+    choices,
+    // The folder it may write to says nothing about what it writes.
+    ...(title === "Change files" && changes.length === 0 ? { silent: true } : {}),
+  };
+}
+
+/** One file Codex wants to change: the whole text of a new one, or the diff of an edited one. */
+function addFileChange(rows: Rows, change: unknown): void {
+  const entry = record(change);
+  const path = text(entry?.path);
+  if (!entry || !path) {
+    rows.add("File change", change);
+    return;
+  }
+  const kind = record(entry.kind);
+  const type = kind?.type ?? entry.kind;
+  if (type === "delete") {
+    rows.push("Delete file", exact(path));
+    return;
+  }
+  rows.push(type === "add" ? "New file" : "File", exact(path));
+  const target = text(kind?.move_path);
+  if (target) rows.push("Move to", exact(target));
+  if (typeof entry.diff !== "string") return;
+  if (type === "add") rows.push("Content", visible(entry.diff, "(empty file)"));
+  // A move alone has no lines to show.
+  else if (entry.diff || !target) rows.push("Edit", visible(entry.diff));
 }
 
 /** What Codex remembers for the rest of the session, by the kind of request. */
@@ -116,13 +162,16 @@ function codexTitle(payload: Record<string, unknown>, command: string | undefine
   return command ? "Run a command" : "Change files";
 }
 
-function acpApproval(payload: Record<string, unknown>): ApprovalView {
+function acpApproval(payload: Record<string, unknown>): RawView {
   const title = prose(payload.toolName) ?? "Use a tool";
-  const fields = inputFields(record(payload.input) ?? {});
-  addContent(fields, payload.content);
+  const input = record(payload.input) ?? {};
+  const rows = inputRows(input);
+  const paths = addContent(rows, input, payload.content);
   for (const location of Array.isArray(payload.locations) ? payload.locations : []) {
     const path = text(record(location)?.path);
-    if (path && !fields.some((field) => field.value === exact(path))) addField(fields, "Location", path);
+    if (!path || paths.has(path)) continue;
+    paths.add(path);
+    rows.push("Location", exact(path));
   }
   const options = (payload.options as unknown[]).map(record).filter((option) => text(option?.optionId));
   const choices: RequestChoice[] = options.map((option) => {
@@ -141,40 +190,41 @@ function acpApproval(payload: Record<string, unknown>): ApprovalView {
       decision: { optionId, approved: allow },
     };
   });
-  return { title, fields, choices: choices.length > 0 ? choices : approveReject() };
+  return { title, fields: rows.fields, choices: choices.length > 0 ? choices : approveReject() };
 }
 
-/** What an ACP agent says its call does: file edits as text replaced and text written, and any notes. */
-function addContent(fields: RequestField[], content: unknown): void {
-  if (!Array.isArray(content)) return;
-  const input = [...fields];
-  const inInput = (label: string, value: string) =>
-    input.some((field) => field.label === label && field.value === value);
-  const diffs = content.filter((entry) => record(entry)?.type === "diff");
+/**
+ * What an ACP agent says its call does: file edits as text replaced and text written, and any notes. Returns the
+ * files shown. An edit is left out only when it is the one edit and the input spells out the same one, file and text.
+ */
+function addContent(rows: Rows, input: Record<string, unknown>, content: unknown): Set<string> {
+  const file = inputFile(input);
+  const paths = new Set(file ? [file] : []);
+  if (!Array.isArray(content)) return paths;
+  const only = content.filter((entry) => record(entry)?.type === "diff").length === 1;
   for (const entry of content) {
     const item = record(entry);
     const block = record(item?.content);
     if (item?.type === "diff" && typeof item.newText === "string") {
       const path = text(item.path);
-      // The input often names the same single file and holds the same edit.
-      if (path && !(diffs.length === 1 && input.some((field) => field.value === exact(path))))
-        addField(fields, "File", path);
-      const before = typeof item.oldText === "string" ? visible(item.oldText, "(nothing)") : undefined;
-      const after = visible(item.newText, before === undefined ? "(empty file)" : "(nothing)");
-      if (before === undefined) {
-        if (!inInput("Content", after)) push(fields, "Content", after);
-      } else if (!(inInput("Replace", before) && inInput("With", after))) {
-        push(fields, "Replace", before);
-        push(fields, "With", after);
+      const sameFile = only && path !== undefined && path === file;
+      if (path && !sameFile) rows.push("File", exact(path));
+      if (path) paths.add(path);
+      if (typeof item.oldText !== "string") {
+        if (!(sameFile && input.content === item.newText)) rows.push("Content", visible(item.newText, "(empty file)"));
+      } else if (!(sameFile && input.old_string === item.oldText && input.new_string === item.newText)) {
+        rows.push("Replace", visible(item.oldText, "(nothing)"));
+        rows.push("With", visible(item.newText, "(nothing)"));
       }
     } else if (block?.type === "text" && typeof block.text === "string") {
-      addField(fields, "Details", block.text);
+      rows.add("Details", block.text);
     } else {
       // An image or a sound is named by its size, since its bytes say nothing to a reader.
       const data = typeof block?.data === "string" ? { data: `${block.data.length} characters` } : undefined;
-      addField(fields, "Details", data ? { ...block, ...data } : entry);
+      rows.add("Details", data ? { ...block, ...data } : entry);
     }
   }
+  return paths;
 }
 
 const ACP_KIND_LABELS: Record<string, string> = {
@@ -194,33 +244,36 @@ function toolApproval(
   toolName: string,
   input: Record<string, unknown>,
   others: { toolName: string; input: Record<string, unknown> }[],
-): ApprovalView {
+): RawView {
   const command = text(input.command);
-  const file = text(input.file_path) ?? text(input.notebook_path) ?? text(input.path);
+  const file = inputFile(input);
   const names = [
     ...new Set((others.length > 1 ? others.map((tool) => tool.toolName) : [toolName]).map(toolLabel)),
   ].join(", ");
   const title =
     others.length > 1
       ? `Use ${others.length} tools`
-      : command
-        ? "Run a command"
-        : file && /write|edit/iu.test(toolName)
-          ? "Change a file"
-          : `Use ${toolLabel(toolName)}`;
+      : // A server names its tools and inputs as it likes, so its tool is never told as ZLI's own words for one.
+        MCP_TOOL.test(toolName)
+        ? `Use ${toolLabel(toolName)}`
+        : command
+          ? "Run a command"
+          : file && /write|edit/iu.test(toolName)
+            ? "Change a file"
+            : `Use ${toolLabel(toolName)}`;
   return {
     title,
     // One answer covers every call in the request, so each one is listed.
     fields:
       others.length > 1
         ? others.flatMap((tool, index) => {
-            const fields = inputFields(tool.input);
+            const { fields } = inputRows(tool.input);
             const name = `${index + 1}. ${toolLabel(tool.toolName)}`;
             return fields.length > 0
               ? fields.map((field) => ({ ...field, label: `${name} ${field.label.toLowerCase()}` }))
               : [{ label: name, value: "No details given" }];
           })
-        : inputFields(input),
+        : inputRows(input).fields,
     choices: [
       { key: "approve", label: "Approve", tone: "primary", allows: true, wider: false, decision: { approved: true } },
       {
@@ -237,9 +290,11 @@ function toolApproval(
   };
 }
 
+const MCP_TOOL = /^mcp__(.+?)__(.+)$/u;
+
 /** "mcp__github__create_issue" reads "create_issue (github)": the tool, then the server it comes from. */
 function toolLabel(toolName: string): string {
-  const mcp = /^mcp__(.+?)__(.+)$/u.exec(toolName);
+  const mcp = MCP_TOOL.exec(toolName);
   return exact(mcp ? `${mcp[2]} (${mcp[1]})` : toolName);
 }
 
@@ -267,27 +322,32 @@ const INPUT_FIELDS: readonly { key: string; label: string; mono: boolean }[] = [
   { key: "riskLevel", label: "Risk level", mono: false },
 ];
 
+/** The file a tool's input names as its own. */
+function inputFile(input: Record<string, unknown>): string | undefined {
+  return text(input.file_path) ?? text(input.notebook_path) ?? text(input.path);
+}
+
 /** Everything the tool is called with: the inputs with a plain name first, then the rest under their own names. */
-function inputFields(input: Record<string, unknown>): RequestField[] {
-  const fields: RequestField[] = [];
+function inputRows(input: Record<string, unknown>): Rows {
+  const rows = new Rows();
   const shown = new Set<string>();
   for (const { key, label, mono } of INPUT_FIELDS) {
     const value = key === "command" ? commandText(input[key]) : text(input[key]);
     if (!value) continue;
     shown.add(key);
-    push(fields, label, exact(value), mono);
+    rows.push(label, exact(value), mono);
   }
   if (typeof input.old_string === "string" && typeof input.new_string === "string") {
     shown.add("old_string").add("new_string");
-    push(fields, "Replace", visible(input.old_string, "(nothing)"));
-    push(fields, "With", visible(input.new_string, "(nothing)"));
+    rows.push("Replace", visible(input.old_string, "(nothing)"));
+    rows.push("With", visible(input.new_string, "(nothing)"));
   }
   if (typeof input.content === "string") {
     shown.add("content");
-    push(fields, "Content", visible(input.content, "(empty file)"));
+    rows.push("Content", visible(input.content, "(empty file)"));
   }
-  for (const [key, value] of Object.entries(input)) if (!shown.has(key)) addField(fields, inputLabel(key), value);
-  return fields;
+  for (const [key, value] of Object.entries(input)) if (!shown.has(key)) rows.add(inputLabel(key), value);
+  return rows;
 }
 
 /** "run_in_background" and "runInBackground" both read "Run in background". */
@@ -300,22 +360,33 @@ function inputLabel(key: string): string {
   return exact(words ? words.charAt(0).toUpperCase() + words.slice(1) : key);
 }
 
-/** Adds any value in full, structures as JSON. An empty one shows too: clearing a field can be the whole point. */
-function addField(fields: RequestField[], label: string, value: unknown): void {
-  if (value === undefined) return;
-  const line = JSON.stringify(value);
-  push(
-    fields,
-    label,
-    visible(typeof value === "string" ? value : line.length <= 60 ? line : JSON.stringify(value, null, 2)),
-  );
-}
+/** The rows of one request. Labels tell them apart, so a repeated one is numbered: "File", "File 2". */
+class Rows {
+  readonly fields: RequestField[] = [];
+  private readonly counts = new Map<string, number>();
+  private readonly labels = new Set<string>();
 
-/** Labels tell the rows apart, so a repeated one is numbered. */
-function push(fields: RequestField[], label: string, value: string, mono = true): void {
-  let unique = label;
-  for (let count = 2; fields.some((field) => field.label === unique); count += 1) unique = `${label} ${count}`;
-  fields.push({ label: unique, value, mono });
+  push(label: string, value: string, mono = true): void {
+    let count = this.counts.get(label) ?? 0;
+    let unique: string;
+    do {
+      count += 1;
+      unique = count === 1 ? label : `${label} ${count}`;
+    } while (this.labels.has(unique));
+    this.counts.set(label, count);
+    this.labels.add(unique);
+    this.fields.push(mono ? { label: unique, value, mono } : { label: unique, value });
+  }
+
+  /** Any value in full, structures as JSON. An empty one shows too: clearing a field can be the whole point. */
+  add(label: string, value: unknown): void {
+    if (value === undefined) return;
+    const line = JSON.stringify(value);
+    this.push(
+      label,
+      visible(typeof value === "string" ? value : line.length <= 60 ? line : JSON.stringify(value, null, 2)),
+    );
+  }
 }
 
 /** Text as it is, except that nothing and bare whitespace are written out. */
@@ -328,7 +399,7 @@ function visible(value: string, empty = '""'): string {
  * A buddy wants to act in one of the person's connected apps (send, post, change, delete, or run code there).
  * ZLI's own relay asks, whatever the agent, so the card reads the same for every buddy: what, where, and the details.
  */
-function appActionApproval(payload: Record<string, unknown>): ApprovalView {
+function appActionApproval(payload: Record<string, unknown>): RawView {
   const fields: RequestField[] = [];
   const apps = prose(payload.apps);
   if (apps) fields.push({ label: "In", value: apps });
