@@ -1,5 +1,5 @@
 import { lstat, readFile, realpath } from "node:fs/promises";
-import { isAbsolute, join, relative, sep } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import {
   type ReviewDiffProjection,
@@ -137,11 +137,22 @@ export class ReviewService {
     return this.refresh(input);
   }
 
-  /** Whether a merge is stopped part way in `path`, waiting to be finished or aborted. */
-  async mergeInProgress(path: string): Promise<boolean> {
+  /**
+   * Whether a merge, of `branch` when given, is stopped part way in `path`, waiting to be finished or aborted. The
+   * branch is read from the message Git wrote when the merge began: the branch may have new commits since. Git never
+   * translates that line, and only adds `into <target>` to it; a pull's `of <url>` names another repository's branch.
+   */
+  async mergeInProgress(path: string, branch?: string): Promise<boolean> {
+    const revParse = async (...args: string[]) =>
+      (await this.git.run(["rev-parse", ...args], { cwd: path })).stdout.trim();
     try {
-      const head = await this.git.run(["rev-parse", "-q", "--verify", "MERGE_HEAD"], { cwd: path });
-      return head.stdout.trim().length > 0;
+      if (!(await revParse("-q", "--verify", "MERGE_HEAD"))) return false;
+      if (branch === undefined) return true;
+      const [first = ""] = (await readFile(resolve(path, await revParse("--git-path", "MERGE_MSG")), "utf8")).split(
+        "\n",
+      );
+      const merged = `Merge branch '${branch}'`;
+      return first === merged || first.startsWith(`${merged} into `);
     } catch {
       return false;
     }

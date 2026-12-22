@@ -44,6 +44,8 @@ export const TerminalProjection = z.object({
   /** The name the person gave this terminal's agent. Only agent terminals have one. */
   name: AgentName.optional(),
   startedBy: StartedBy.optional(),
+  /** Set when the buddy or helper that started this agent is deleted, so it still counts as the buddy's. */
+  forBuddy: z.literal(true).optional(),
   originPromptId: z.string().min(1).optional(),
   sessionId: SessionId.optional(),
   /** Agent terminals only, and only while the process runs. Absent means nothing has been seen yet. */

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import type { ProcessResult, ProcessRunner } from "../review/PullRequestService.js";
-import { readGhHosts, readGlabHosts, readProjectRemotes, readTeaHosts, remoteHost } from "./remotes.js";
+import { githubRepo, readGhHosts, readGlabHosts, readProjectRemotes, readTeaHosts, remoteHost } from "./remotes.js";
 
 const ok = (stdout = ""): ProcessResult => ({ code: 0, stdout, stderr: "" });
 const noHosts = { github: async () => [], gitlab: async () => [] };
@@ -114,6 +114,24 @@ describe("remoteHost", () => {
     expect(remoteHost("file:///srv/git/app.git")).toBeUndefined();
     expect(remoteHost("C:\\repos\\app.git")).toBeUndefined();
     expect(remoteHost("C:/repos/app.git")).toBeUndefined();
+  });
+});
+
+describe("githubRepo", () => {
+  it("reads the same repository from every way of writing it", () => {
+    for (const url of [
+      "https://user:secret@github.com/Acme/App.git",
+      "https://www.github.com/acme/app/",
+      "ssh://git@ssh.github.com:443/acme/app.git",
+      "git@github.com:acme/app",
+    ])
+      expect(githubRepo(url), url).toBe("github.com/acme/app");
+    expect(githubRepo("git@ghe.example.com:acme/app.git")).toBe("ghe.example.com/acme/app");
+  });
+
+  it("names nothing for what is not one repository", () => {
+    for (const url of ["/srv/git/app.git", "C:/repos/app.git", "https://github.com/acme", "https://github.com/a/b/c"])
+      expect(githubRepo(url), url).toBeUndefined();
   });
 });
 

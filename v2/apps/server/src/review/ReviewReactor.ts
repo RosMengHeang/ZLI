@@ -1,6 +1,12 @@
 import { randomUUID } from "node:crypto";
 
-import { CommandId, ReviewProjection, type RuntimeEventEnvelope, WorktreeId } from "@zli-v2/contracts";
+import {
+  CommandId,
+  ReviewProjection,
+  type RuntimeEventEnvelope,
+  WorktreeId,
+  type WorktreeProjection,
+} from "@zli-v2/contracts";
 
 import type { Engine } from "../orchestration/Engine.js";
 import type { ReviewService, ReviewServiceInput } from "./ReviewService.js";
@@ -125,17 +131,7 @@ export class ReviewReactor {
 
   private async runMerge(worktreeId: string, targetRef: string, commitMessage: string | undefined): Promise<void> {
     const input = await this.input(worktreeId, await this.baseRef(worktreeId));
-    // The target branch may be checked out in another worktree of the project, such as a chat's own one: the
-    // merge runs there, since Git keeps a branch in one working copy at a time.
-    const projection = await this.engine.projection();
-    const source = projection.worktrees.find((candidate) => candidate.worktreeId === worktreeId);
-    const holder = projection.worktrees.find(
-      (candidate) =>
-        candidate.worktreeId !== worktreeId &&
-        candidate.projectId === source?.projectId &&
-        candidate.status === "ready" &&
-        candidate.branch === targetRef,
-    );
+    const holder = await this.holderOf(worktreeId, targetRef);
     let merged: ReviewProjection;
     try {
       merged = await this.service.merge({
@@ -151,30 +147,38 @@ export class ReviewReactor {
     await this.dispatchUpdated({ ...merged, mergedAt: new Date().toISOString() });
   }
 
+  /**
+   * The project's other worktree that has a branch checked out, such as a chat's own one. A merge into that branch
+   * runs there, since Git keeps a branch in one working copy at a time.
+   */
+  private async holderOf(worktreeId: string, branch: string): Promise<WorktreeProjection | undefined> {
+    const { worktrees } = await this.engine.projection();
+    const source = worktrees.find((candidate) => candidate.worktreeId === worktreeId);
+    return worktrees.find(
+      (candidate) =>
+        candidate.worktreeId !== worktreeId &&
+        candidate.projectId === source?.projectId &&
+        candidate.status === "ready" &&
+        candidate.branch === branch,
+    );
+  }
+
+  /**
+   * Aborts the merge of this worktree's branch where ZLI ran it, or else the one stopped in the worktree itself.
+   * Another merge under way in the project belongs to someone else and is left alone.
+   */
   private async runAbortMerge(worktreeId: string): Promise<void> {
     const input = await this.input(worktreeId, await this.baseRef(worktreeId));
-    // The merge may have run in another worktree that holds the target branch; abort it where it stopped. The
-    // project folder comes first, as before, then the project's other worktrees.
-    const projection = await this.engine.projection();
-    const source = projection.worktrees.find((candidate) => candidate.worktreeId === worktreeId);
-    const places = [
-      input.repositoryPath,
-      ...projection.worktrees
-        .filter(
-          (candidate) =>
-            candidate.worktreeId !== worktreeId &&
-            candidate.projectId === source?.projectId &&
-            candidate.status === "ready",
-        )
-        .map((candidate) => candidate.path),
-    ];
-    let repositoryPath = input.repositoryPath;
-    for (const place of places) {
-      if (await this.service.mergeInProgress(place)) {
-        repositoryPath = place;
-        break;
-      }
-    }
+    const target = (await this.engine.eventsOfTypes(["review.merge.requested"]))
+      .flatMap(({ event }) =>
+        event.type === "review.merge.requested" && event.worktreeId === worktreeId ? [event.targetRef] : [],
+      )
+      .at(-1);
+    const place = target && ((await this.holderOf(worktreeId, target))?.path ?? input.repositoryPath);
+    const repositoryPath =
+      place && (await this.service.mergeInProgress(place, input.branch)) ? place : input.worktreePath;
+    if (!(await this.service.mergeInProgress(repositoryPath)))
+      throw new Error(`No merge of ${input.branch} is under way.`);
     await this.dispatchUpdated(await this.service.abortMerge({ ...input, repositoryPath }));
   }
 
