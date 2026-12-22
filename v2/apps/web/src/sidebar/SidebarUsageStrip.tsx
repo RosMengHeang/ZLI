@@ -7,6 +7,7 @@ import { providerDisplayName } from "../agent/providers.js";
 import {
   formatPercent,
   formatResetIn,
+  isOldReading,
   LIMIT_WARN_PERCENT,
   limitKey,
   resetText,
@@ -19,6 +20,7 @@ import {
 import { useAppSettings } from "../settings/appSettings.js";
 import { Icon } from "../ui/Icon.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
+import { formatAge } from "../usage/usageReport.js";
 
 const stateText: Record<Exclude<PlanLimitReading["state"], "ok">, string> = {
   "signed-out": "Signed out",
@@ -379,7 +381,7 @@ function agentsOf(
       window,
       circles: plan.length > 0 ? plan : window ? [window] : [],
       current: own.some((row) => row.current),
-      stale: own.every((row) => row.reading.state !== "ok"),
+      stale: own.every((row) => isOldReading(row.reading, now)),
     };
   });
   // An agent's rings stay together, the selected login's ring first among them.
@@ -574,7 +576,8 @@ export function TickBar({ percent, stale = false }: { percent: number; stale?: b
 
 function LoginRow({ row, now, timeZone }: { row: Row; now: number; timeZone: string | undefined }) {
   const { reading } = row;
-  const stale = reading.state !== "ok";
+  const stale = isOldReading(reading, now);
+  const checked = formatAge(reading.checkedAt, now);
   return (
     <div
       className={`usage-strip-row${row.current ? " is-current" : ""}${stale ? " is-stale" : ""}`}
@@ -586,6 +589,9 @@ function LoginRow({ row, now, timeZone }: { row: Row; now: number; timeZone: str
         <span className="usage-strip-provider">{row.name}</span>
         {row.account ? <span className="usage-strip-account">{row.account}</span> : null}
         {reading.state === "ok" ? null : <span className="usage-strip-state">{stateText[reading.state]}</span>}
+        {checked ? (
+          <span className={stale ? "usage-strip-state" : "usage-strip-account"}>Checked {checked}</span>
+        ) : null}
       </span>
       {row.windows.length > 0 ? (
         <span className="usage-strip-windows">

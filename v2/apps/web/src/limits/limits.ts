@@ -7,13 +7,14 @@ import {
   PlanLimitsResult,
   type PlanLimitWindow,
   type RpcResponse,
+  type RuntimeProjection,
   USUAL_LOGIN_ACCOUNT_ID,
   WEEKLY_WINDOW,
 } from "@zli-v2/contracts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 
 import { makeCommandId } from "../runtime/commandId.js";
-import { useRuntime } from "../runtime/RuntimeProvider.js";
+import { useRuntime, useRuntimeSelector } from "../runtime/RuntimeProvider.js";
 
 type Dispatch = (request: unknown) => Promise<RpcResponse | undefined>;
 
@@ -50,6 +51,16 @@ async function readPlanLimitsResult(
 
 export async function readPlanLimits(dispatch: Dispatch, refresh = false): Promise<PlanLimitReading[]> {
   return (await readPlanLimitsResult(dispatch, refresh, false)).readings;
+}
+
+/** Past two polls and a minute, a reading no longer says how much is used now. */
+const LIMITS_OLD_MS = 2 * LIMITS_POLL_MS + 60_000;
+
+/** Whether a reading's numbers are from an earlier time: its last read failed, or it was not read for a while. */
+export function isOldReading(reading: PlanLimitReading, now: number): boolean {
+  if (reading.state !== "ok") return true;
+  const checkedAt = reading.checkedAt ? Date.parse(reading.checkedAt) : Number.NaN;
+  return Number.isFinite(checkedAt) && now - checkedAt > LIMITS_OLD_MS;
 }
 
 /** The key that matches a reading to the agent using that login. */
@@ -431,8 +442,55 @@ function syncScheduler(): boolean {
   return true;
 }
 
+/** The provider takes a moment to count a finished turn; the runtime waits this long too, and a little less. */
+const TURN_SETTLE_MS = 4_000;
+const turnTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+/**
+ * Asks for a login's limits once its turn has ended, or as soon after as the runtime's minimum between reads allows.
+ * The runtime decides which logins to read; this only makes sure it is asked in time.
+ */
+function readAfterTurn(dispatch: Dispatch, key: string, endedAt = Date.now(), again = true): void {
+  const reading =
+    shared.status === "loading"
+      ? undefined
+      : shared.readings.find((candidate) => limitKey(candidate.provider, candidate.accountId) === key);
+  if (!reading) return;
+  const now = Date.now();
+  const checkedAt = reading.checkedAt ? Date.parse(reading.checkedAt) : Number.NaN;
+  const allowedAt = Number.isFinite(checkedAt) ? checkedAt + LIMITS_MIN_SERVER_REFRESH_MS + 1_000 : now;
+  clearTimeout(turnTimers.get(key));
+  turnTimers.set(
+    key,
+    setTimeout(
+      () => {
+        turnTimers.delete(key);
+        if (activeConsumers.size === 0) return;
+        void load(dispatch, false).then((outcome) => {
+          const read = outcome.readings.find((entry) => limitKey(entry.provider, entry.accountId) === key);
+          // A read already running when the turn ended may not count it; the runtime reads once more after a minute.
+          const missed = read?.checkedAt !== undefined && Date.parse(read.checkedAt) < endedAt + TURN_SETTLE_MS;
+          // While a slow provider is still answering, these are the readings from before it was asked.
+          if (missed && (again || outcome.pending)) readAfterTurn(dispatch, key, endedAt, again && outcome.pending);
+        });
+      },
+      Math.max(TURN_SETTLE_MS, allowedAt - now),
+    ),
+  );
+}
+
+/** The chats in the middle of a turn and the login each runs on, as one string so it compares by value. */
+function chatsInTurn(projection: RuntimeProjection | undefined): string {
+  return (projection?.threads ?? [])
+    .filter((thread) => thread.status === "working" || thread.status === "waiting")
+    .map((thread) => `${thread.threadId} ${limitKey(thread.provider, thread.accountId)}`)
+    .join("\n");
+}
+
 /** Forgets the shared readings, for tests that start a new runtime. */
 export function resetPlanLimitsStore(): void {
+  for (const timer of turnTimers.values()) clearTimeout(timer);
+  turnTimers.clear();
   activeScheduler?.stop();
   activeScheduler = undefined;
   activeConsumers.clear();
@@ -490,13 +548,23 @@ export function nextPollDelay(outcome: LoadOutcome, errorStreak: number, now: nu
 }
 
 /**
- * Plan limits for every login, read when the window opens, every few minutes, when ZLI comes back to
- * the front, after system sleep/wake or network reconnect, and when `reloadKey` changes.
+ * Plan limits for every login, read when the window opens, every few minutes, just after a turn ends or a window
+ * resets, when ZLI comes back to the front, after system sleep/wake or network reconnect, and when `reloadKey`
+ * changes.
  */
 export function usePlanLimits(reloadKey?: string): PlanLimitsState {
   const { bridge, dispatch } = useRuntime();
   const state = useSyncExternalStore(subscribe, () => shared);
   const lastReloadKey = useRef(reloadKey);
+  const inTurn = useRuntimeSelector(chatsInTurn);
+  const lastInTurn = useRef(inTurn);
+
+  useEffect(() => {
+    const current = new Set(inTurn.split("\n"));
+    const ended = lastInTurn.current.split("\n").filter((chat) => chat && !current.has(chat));
+    lastInTurn.current = inTurn;
+    for (const chat of ended) readAfterTurn(dispatch, chat.slice(chat.indexOf(" ") + 1));
+  }, [dispatch, inTurn]);
 
   useEffect(() => {
     const consumer: Consumer = { bridge, dispatch };

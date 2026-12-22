@@ -15,6 +15,25 @@ export const USAGE_LOG_PROVIDERS = ["claude-code", "codex", "devin", "droid", "v
 export const UsageLogProvider = z.enum(USAGE_LOG_PROVIDERS);
 export type UsageLogProvider = z.infer<typeof UsageLogProvider>;
 
+/**
+ * Every agent whose local logs hold token counts. `USAGE_LOG_PROVIDERS` stays as it was, since an older window or
+ * phone refuses a report or settings that name an agent it does not list; the newer ones appear only in fields it
+ * ignores.
+ */
+export const USAGE_AGENTS = [
+  ...USAGE_LOG_PROVIDERS,
+  "opencode",
+  "gemini",
+  "antigravity",
+  "copilot",
+  "kimi",
+  "qwen",
+  "grok",
+  "goose",
+] as const;
+export const UsageAgent = z.enum(USAGE_AGENTS);
+export type UsageAgent = z.infer<typeof UsageAgent>;
+
 const Count = z.number().int().nonnegative();
 const Usd = z.number().nonnegative();
 /** Dollars per million tokens. */
@@ -30,6 +49,8 @@ export const UsageTokens = z.object({
   cacheRead: Count,
   cacheWrite: Count,
   reasoning: Count,
+  /** The part of `cacheWrite` kept for an hour, which Anthropic bills higher; the rest is kept for 5 minutes. */
+  cacheWrite1h: Count.optional(),
 });
 export type UsageTokens = z.infer<typeof UsageTokens>;
 
@@ -86,6 +107,51 @@ export const UsageSourceRow = z.object({
 });
 export type UsageSourceRow = z.infer<typeof UsageSourceRow>;
 
+/** Where a counted folder comes from. "detected": found by its structure, such as a second Claude Code home. */
+export const UsageFolderOrigin = z.enum(["default", "account", "detected", "custom"]);
+export type UsageFolderOrigin = z.infer<typeof UsageFolderOrigin>;
+
+/** One agent home or log folder ZLI knows, counted or turned off. */
+export const UsageFolder = z.object({
+  provider: UsageAgent,
+  dir: z.string().max(4_000),
+  origin: UsageFolderOrigin,
+  /** The saved account whose folder this is. */
+  accountId: z.string().max(100).optional(),
+  files: Count,
+  /** False when the person turned the folder off; it is then not read or counted. */
+  on: z.boolean(),
+  /** Logs here that say their own token counts are incomplete. */
+  partialFiles: Count.optional(),
+});
+export type UsageFolder = z.infer<typeof UsageFolder>;
+
+/** Names one agent's folder. Two agents can keep their logs in the same home, and each is turned off on its own. */
+export function usageFolderKey(folder: Pick<UsageFolder, "provider" | "dir">): string {
+  return `${folder.provider}:${folder.dir}`;
+}
+
+/** Use in the report's range from one login or home. */
+export const UsageAccountRow = z.object({
+  provider: UsageAgent,
+  dir: z.string().max(4_000).optional(),
+  origin: UsageFolderOrigin.optional(),
+  accountId: z.string().max(100).optional(),
+  /**
+   * How the latest logged request was signed in, when the log says: a plan login, an API key, or a custom endpoint
+   * such as a proxy.
+   */
+  billing: z.enum(["plan", "key", "endpoint"]).optional(),
+  ...Spend,
+});
+export type UsageAccountRow = z.infer<typeof UsageAccountRow>;
+
+const UsagePeriodTotal = z.object({ from: z.string(), ...Spend });
+
+/** Calendar periods up to now, whatever range the report covers. Weeks start on Monday. */
+export const UsageGlance = z.object({ today: UsagePeriodTotal, week: UsagePeriodTotal, month: UsagePeriodTotal });
+export type UsageGlance = z.infer<typeof UsageGlance>;
+
 /** Where model prices came from for this report. */
 export const UsagePrices = z.object({
   /** "live": LiteLLM's price list fetched recently; "saved": the last list fetched; "builtin": ZLI's own list. */
@@ -115,7 +181,14 @@ export const UsageReport = z.object({
   savedFiles: Count,
   sources: z.array(UsageSourceRow).max(200),
   prices: UsagePrices,
+  /** When the logs were last checked. */
   generatedAt: z.string(),
+  glance: UsageGlance.optional(),
+  accounts: z.array(UsageAccountRow).max(300).optional(),
+  /** Every folder ZLI knows, with the ones turned off. `sources` lists only what an older window can read. */
+  folders: z.array(UsageFolder).max(300).optional(),
+  /** The time of the newest counted request. */
+  lastRequestAt: z.string().optional(),
 });
 export type UsageReport = z.infer<typeof UsageReport>;
 
@@ -142,6 +215,10 @@ export const UsageSettings = z.object({
   aliases: z.record(ModelName, ModelName),
   /** How long use from deleted log files is kept, in days, or "unlimited". */
   historyDays: z.union([z.number().int().min(1).max(36_500), z.literal("unlimited")]),
+  /** Folders turned off, each by its `usageFolderKey`. */
+  offFolders: z.array(z.string().min(1).max(4_100)).max(300).optional(),
+  /** Agents left out that are not in `USAGE_LOG_PROVIDERS`. */
+  excludedAgents: z.array(UsageAgent).max(USAGE_AGENTS.length).optional(),
 });
 export type UsageSettings = z.infer<typeof UsageSettings>;
 
