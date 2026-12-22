@@ -38,13 +38,15 @@ test("plays a linked video in the chat and the Files panel, and shows links as l
     const composer = page.getByRole("textbox", { name: "Message Codex" });
     await composer.fill("https://github.com/electron/electron");
     await expect(page.getByRole("list", { name: "Links in this message" })).toContainText("github.com/electron");
+    await composer.fill("Look at https://github.com/electron/electron/pull/255");
+    await expect(page.getByRole("list", { name: "Links in this message" })).toContainText("PR #255");
     await page.screenshot({ path: test.info().outputPath("composer.png") });
 
     await sendChatMessage(
       page,
-      "Watch [the video](<final/1 Cloud - all 27.mp4>) or see https://github.com/electron/electron",
+      "Watch [the video](<final/1 Cloud - all 27.mp4>) or see https://github.com/electron/electron/pull/255",
     );
-    await expect(page.locator(".chat-message-user button.md-link")).toHaveText("https://github.com/electron/electron");
+    await expect(page.locator(".chat-message-user button.md-link")).toHaveText("PR #255");
 
     const video = page.locator(".chat-video video");
     await expect(video).toHaveCount(1);

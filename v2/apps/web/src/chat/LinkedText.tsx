@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect, useState } from "react";
 
 import { trimUrl, WebLink } from "./Markdown.js";
-import { hostOf, SiteIcon, useOpenWebLink } from "./Sources.js";
+import { hostOf, linkLabel, SiteIcon, useOpenWebLink } from "./Sources.js";
 
 const URL_IN_TEXT = /https?:\/\/[^\s<>`]+/giu;
 const MAX_LINK_CHIPS = 6;
@@ -50,7 +50,9 @@ export function ComposerLinks({ text }: { text: string }) {
         <li className="composer-chip is-web" key={url} title={url}>
           <SiteIcon host={hostOf(url)} />
           <button type="button" className="composer-chip-label composer-chip-button" onClick={() => open(url)}>
-            {url.replace(/^https?:\/\/(?:www\.)?/iu, "").replace(/\/$/u, "")}
+            {linkLabel(url)
+              .replace(/^https?:\/\/(?:www\.)?/iu, "")
+              .replace(/\/$/u, "")}
           </button>
         </li>
       ))}

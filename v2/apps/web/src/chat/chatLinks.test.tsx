@@ -9,6 +9,7 @@ import { cleanupRuntimeRenders, renderWithRuntime } from "../review/testRuntime.
 import { ChatImageScope } from "./ChatImage.js";
 import { ComposerLinks, linkedText, webLinks } from "./LinkedText.js";
 import { Markdown } from "./Markdown.js";
+import { linkLabel } from "./Sources.js";
 
 const VIDEO = "final/1 Cloud Computing - all 27 questions.mp4";
 
@@ -72,10 +73,24 @@ describe("web links", () => {
     expect(document.querySelector("p")?.textContent).toBe("see https://github.com/a/b, then\nhttp://localhost:3000");
     const found = [...document.querySelectorAll("button.md-link")];
     expect(found.map((link) => link.textContent)).toEqual(["https://github.com/a/b", "http://localhost:3000"]);
-    expect(found[0]?.querySelector("img")?.src).toContain("domain=github.com");
+    expect(found[0]?.querySelector(".is-logo svg")).not.toBeNull();
     // A local address is never sent to the icon service.
     expect(found[1]?.querySelector("img")).toBeNull();
     expect(found[1]?.querySelector("svg")).not.toBeNull();
+  });
+
+  it("names pull requests and issues by number, and keeps a label someone wrote", async () => {
+    const pull = "https://github.com/a/b/pull/255";
+    await reply(`${pull} and ${pull}/files#r1, [the fix](${pull}), https://example.com/a`);
+    const found = [...document.querySelectorAll<HTMLButtonElement>("button.md-link")];
+    expect(found.map((link) => link.textContent)).toEqual(["PR #255", "PR #255", "the fix", "https://example.com/a"]);
+    expect(found[0]?.title).toBe(`Open ${pull} in your browser`);
+    expect(found[3]?.querySelector("img")?.src).toContain("domain=example.com");
+    expect(linkLabel("https://github.com/a/b/issues/12#issuecomment-1")).toBe("Issue #12");
+    expect(linkLabel("https://gitlab.com/group/sub/app/-/merge_requests/7")).toBe("MR !7");
+    for (const url of ["https://github.com/a/b/pulls", "https://github.com/a/b/pull/new", "https://a.com/pull/3"]) {
+      expect(linkLabel(url)).toBe(url);
+    }
   });
 
   it("lists each link in the message box once, after typing settles", async () => {

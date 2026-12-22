@@ -5,7 +5,7 @@ import { Icon } from "../ui/Icon.js";
 import { ChatImage, isAbsolutePath, isImagePath } from "./ChatImage.js";
 import { ChatVideo, isVideoPath } from "./ChatVideo.js";
 import { CodeBlock } from "./CodeBlock.js";
-import { CitationChip, CitationContext, hostOf, SiteIcon, sourceKey, useOpenWebLink } from "./Sources.js";
+import { CitationChip, CitationContext, hostOf, linkLabel, SiteIcon, sourceKey, useOpenWebLink } from "./Sources.js";
 
 export type ListItem = { text: string; checked?: boolean; children: ListBlock[] };
 export type ListBlock = { kind: "list"; ordered: boolean; start?: number; items: ListItem[] };
@@ -278,7 +278,7 @@ export function WebLink({ href, children }: { href: string; children: ReactNode 
   return (
     <button className="md-link" type="button" title={`Open ${href} in your browser`} onClick={() => open(href)}>
       <SiteIcon host={hostOf(href)} />
-      {children}
+      {children === href ? linkLabel(href) : children}
     </button>
   );
 }
