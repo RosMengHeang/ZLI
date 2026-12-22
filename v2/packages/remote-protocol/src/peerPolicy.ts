@@ -1,10 +1,12 @@
 import {
+  BUDDY_CHAT,
   ClientWireMessage,
   type PeerGrant,
   type RpcRequest,
   type RuntimeEventEnvelope,
   type RuntimeProjection,
   remoteCommandVerdict,
+  worksForBuddy,
 } from "@zli-v2/contracts";
 
 import { worktreeRoot } from "./policy.js";
@@ -71,6 +73,8 @@ export const PEER_PROJECT_COLLABORATE_COMMANDS = new Set<string>([
   "checkpoint.fork",
   "checkpoint.restore",
 ]);
+
+const BUDDY_WORKTREE = "One of the host's buddies works in this worktree, so only the host can change or remove it.";
 
 export type PeerMessageDecision =
   | { kind: "forward"; message: ClientWireMessage }
@@ -350,6 +354,24 @@ function commandRejection(
     const th = projection?.threads.find((candidate) => candidate.threadId === threadId);
     return th && worktreeById(th.worktreeId) ? th : undefined;
   };
+  // Most buddies run with full access, so steering one, or an agent it started, runs commands on the host.
+  const buddyChat = (agentId: string) => projection !== undefined && worksForBuddy(projection, agentId);
+  const holdsBuddy = (worktreeId: string) =>
+    projection?.threads.some((thread) => thread.worktreeId === worktreeId && buddyChat(thread.threadId)) ?? false;
+  /** A worktree made for a buddy's work. Everyone uses the project's own checkout, whoever else works there. */
+  const buddyWorktree = (worktreeId: string) => worktreeById(worktreeId)?.kind !== "checkout" && holdsBuddy(worktreeId);
+  /** Why the peer may not add to or delete a session. The runtime deletes every chat and terminal in it at once. */
+  const sessionRejection = (sessionId: string) => {
+    // As in the decider: a chat or terminal agent without a session is its own, under its own id.
+    const threads = (projection?.threads ?? []).filter((entry) => (entry.sessionId ?? entry.threadId) === sessionId);
+    const terminals = (projection?.terminals ?? []).filter(
+      (entry) => (entry.sessionId ?? (entry.kind === "agent" ? entry.terminalId : undefined)) === sessionId,
+    );
+    if ([...threads, ...terminals].some((entry) => !worktreeById(entry.worktreeId)))
+      return "You do not have access to that session.";
+    const agents = [...threads.map((entry) => entry.threadId), ...terminals.map((entry) => entry.terminalId)];
+    return agents.some(buddyChat) ? BUDDY_CHAT : undefined;
+  };
 
   switch (command.type) {
     case "runtime.subscribe":
@@ -398,17 +420,41 @@ function commandRejection(
     case "worktree.cancel":
     case "worktree.retry":
     case "worktree.remove":
-    case "worktree.archive":
+    case "worktree.archive": {
+      const wid = String(command.worktreeId ?? "");
+      if (!worktreeById(wid)) return "You do not have access to that project's worktree.";
+      return holdsBuddy(wid) ? BUDDY_WORKTREE : undefined;
+    }
+
+    case "files.write": {
+      const wid = String(command.worktreeId ?? "");
+      if (!worktreeById(wid)) return "You do not have access to that project's worktree.";
+      return buddyWorktree(wid) ? BUDDY_WORKTREE : undefined;
+    }
+
+    case "review.merge": {
+      const wid = String(command.worktreeId ?? "");
+      const source = worktreeById(wid);
+      if (!source) return "You do not have access to that project's worktree.";
+      // The merge runs in whichever worktree of the project has the target branch checked out, as in ReviewReactor.
+      const holder = projection?.worktrees.find(
+        (entry) =>
+          entry.worktreeId !== wid &&
+          entry.projectId === source.projectId &&
+          entry.status === "ready" &&
+          entry.branch === command.targetRef,
+      );
+      return holder && buddyWorktree(holder.worktreeId) ? BUDDY_WORKTREE : undefined;
+    }
+
     case "files.list":
     case "files.read":
     case "files.readData":
     case "files.diff":
     case "files.search":
-    case "files.write":
     case "review.refresh":
     case "review.diff":
     case "review.commit":
-    case "review.merge":
     case "review.abortMerge":
     case "review.archive":
     case "review.git.branches":
@@ -428,14 +474,22 @@ function commandRejection(
       if (!samePath(worktree.path, String(command.cwd ?? ""))) {
         return "Agents started on a shared project must run inside that project's worktree folder.";
       }
+      // ZLI takes any agent in a buddy's own worktree for that buddy when it uses ZLI's tools.
+      if (buddyWorktree(wid)) return BUDDY_WORKTREE;
+      // The mark of a buddy's own chat: ZLI answers some of its approvals without asking anyone.
+      if (command.unattended) return "Only the host's buddies run unattended.";
+      for (const id of [command.startedBy, command.forkOf, command.joins, command.continues]) {
+        if (typeof id !== "string") continue;
+        // Only startedBy can name a terminal agent; the decider refuses one anywhere else.
+        const terminal = projection?.terminals.find((entry) => entry.terminalId === id);
+        if (!threadById(id) && !(terminal && worktreeById(terminal.worktreeId)))
+          return "You do not have access to a chat this one refers to.";
+        if (buddyChat(id)) return BUDDY_CHAT;
+      }
+      const session = sessionRejection(String(command.sessionId ?? command.threadId));
+      if (session) return session;
       if (command.permissionMode === "full-access") {
         return "Full-access agent mode is not allowed under a project-scoped share. Use Supervised or Read-only, or ask the host for trusted full control.";
-      }
-      if (typeof command.parentThreadId === "string" && !threadById(command.parentThreadId)) {
-        return "You do not have access to that parent thread.";
-      }
-      if (typeof command.roomThreadId === "string" && !threadById(command.roomThreadId)) {
-        return "You do not have access to that room thread.";
       }
       return undefined;
     }
@@ -444,6 +498,12 @@ function commandRejection(
     case "thread.queue": {
       const tid = String(command.threadId ?? "");
       if (!threadById(tid)) return "You do not have access to that agent thread.";
+      if (buddyChat(tid)) return BUDDY_CHAT;
+      // The chat shows the message as sent by this agent, so it cannot be a buddy or one the peer cannot see.
+      if (typeof command.fromThreadId === "string") {
+        if (!threadById(command.fromThreadId)) return "You do not have access to that agent thread.";
+        if (buddyChat(command.fromThreadId)) return BUDDY_CHAT;
+      }
       if (command.permissionMode === "full-access") {
         return "Full-access agent mode is not allowed under a project-scoped share.";
       }
@@ -463,22 +523,29 @@ function commandRejection(
     case "thread.stop":
     case "thread.rename":
     case "thread.title":
-    case "thread.respond":
-    case "thread.user-input":
     case "thread.limit.resume":
     case "thread.wake":
     case "checkpoint.diff":
     case "checkpoint.fork":
     case "checkpoint.restore": {
       const tid = String(command.threadId ?? "");
-      return threadById(tid) ? undefined : "You do not have access to that agent thread.";
+      if (!threadById(tid)) return "You do not have access to that agent thread.";
+      return buddyChat(tid) ? BUDDY_CHAT : undefined;
     }
 
-    case "session.delete": {
-      const sid = String(command.sessionId ?? "");
-      const thread = projection?.threads.find((candidate) => candidate.sessionId === sid);
-      return thread && worktreeById(thread.worktreeId) ? undefined : "You do not have access to that session.";
+    case "thread.respond":
+    case "thread.user-input": {
+      const tid = String(command.threadId ?? "");
+      if (!threadById(tid)) return "You do not have access to that agent thread.";
+      if (buddyChat(tid)) return BUDDY_CHAT;
+      const own = projection?.requests?.some(
+        (entry) => entry.requestId === command.requestId && entry.threadId === tid,
+      );
+      return own ? undefined : "That request does not belong to this chat.";
     }
+
+    case "session.delete":
+      return sessionRejection(String(command.sessionId ?? ""));
 
     default:
       return `${command.type} is not allowed under a project-scoped share.`;

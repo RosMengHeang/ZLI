@@ -146,6 +146,32 @@ export const PeerGrant = z.discriminatedUnion("mode", [
 ]);
 export type PeerGrant = z.infer<typeof PeerGrant>;
 
+/** Said to someone on a shared project who tries to steer a buddy, and shown in place of the message box. */
+export const BUDDY_CHAT =
+  "This chat belongs to one of the host's buddies. You can read it, but only the host can message or control it.";
+
+/**
+ * Whether a chat or terminal agent works for a buddy: the buddy's own chats and jobs, which run unattended, and any
+ * agent one of those started, however many steps down.
+ */
+export function worksForBuddy(
+  state: {
+    threads: readonly { threadId: string; startedBy?: string | undefined; unattended?: true | undefined }[];
+    terminals: readonly { terminalId: string; startedBy?: string | undefined }[];
+  },
+  agentId: string,
+): boolean {
+  const seen = new Set<string>();
+  for (let id: string | undefined = agentId; id !== undefined && !seen.has(id); ) {
+    seen.add(id);
+    const current: string = id;
+    const thread = state.threads.find((entry) => entry.threadId === current);
+    if (thread?.unattended) return true;
+    id = (thread ?? state.terminals.find((entry) => entry.terminalId === current))?.startedBy;
+  }
+  return false;
+}
+
 export const PeerTransportKind = z.enum(["lan", "relay"]);
 export type PeerTransportKind = z.infer<typeof PeerTransportKind>;
 

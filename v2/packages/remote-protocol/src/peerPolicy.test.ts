@@ -1,6 +1,7 @@
 import {
   CommandId,
   EnvironmentId,
+  type PeerGrant,
   ProjectId,
   RuntimeProjection,
   TerminalId,
@@ -317,6 +318,145 @@ describe("checkPeerMessage", () => {
         proj,
       ),
     ).toMatchObject({ kind: "reject", commandId: CMD_5 });
+  });
+
+  describe("under a collaborate share, a buddy's work", () => {
+    const shared = { mode: "projects" as const, projectIds: [PROJ_A], permission: "collaborate" as const };
+    const BUDDY = ThreadId.parse("00000000-0000-4000-8000-00000000a011");
+    const HELPER = ThreadId.parse("00000000-0000-4000-8000-00000000a012");
+    const WT_BUDDY = WorktreeId.parse("00000000-0000-4000-8000-00000000a013");
+    const HELPER_TERM = TerminalId.parse("00000000-0000-4000-8000-00000000a014");
+    const SESSION = "00000000-0000-4000-8000-00000000a015";
+    const chat = proj.threads[0] as RuntimeProjection["threads"][number];
+    const shell = proj.terminals[0] as RuntimeProjection["terminals"][number];
+    const checkout = proj.worktrees[0] as RuntimeProjection["worktrees"][number];
+    const request = (requestId: string, threadId: ThreadId) =>
+      ({ requestId, threadId, kind: "approval", payload: {} }) as const;
+    /** The person's chat and the Primary buddy share the checkout; another buddy has a worktree of its own. */
+    const host: RuntimeProjection = {
+      ...proj,
+      worktrees: [
+        ...proj.worktrees,
+        {
+          ...checkout,
+          worktreeId: WT_BUDDY,
+          kind: undefined,
+          branch: "builder/login",
+          path: "/Users/dev/alpha-app-worktrees/login",
+        },
+      ],
+      threads: [
+        ...proj.threads,
+        { ...chat, threadId: BUDDY, worktreeId: WT_BUDDY, unattended: true },
+        // Started by a terminal agent the buddy started.
+        { ...chat, threadId: HELPER, startedBy: HELPER_TERM },
+      ],
+      terminals: [
+        ...proj.terminals,
+        { ...shell, terminalId: HELPER_TERM, kind: "agent", agent: { provider: "codex" }, startedBy: BUDDY },
+      ],
+      requests: [request("own", THREAD_A), request("buddy", BUDDY), request("elsewhere", THREAD_B)],
+    };
+    const send = (command: Record<string, unknown>, grant: PeerGrant = shared, projection = host) =>
+      checkPeerMessage(
+        { type: "command", request: { protocolVersion: 1, commandId: CMD_1, command } },
+        grant,
+        projection,
+      ).kind;
+    const start = {
+      type: "thread.start",
+      threadId: THREAD_NEW,
+      worktreeId: WT_A,
+      cwd: "/Users/dev/alpha-app",
+      provider: "codex",
+      permissionMode: "supervised",
+    };
+    const respond = { type: "thread.respond", decision: { approved: true } };
+
+    it("can be read, but its chat and the agents it started take no messages or control", () => {
+      for (const command of [
+        { type: "thread.send", text: "Run this" },
+        { type: "thread.stop" },
+        { ...respond, requestId: "buddy" },
+      ]) {
+        expect(send({ ...command, threadId: BUDDY }), command.type).toBe("reject");
+        expect(send({ ...command, threadId: BUDDY }, { mode: "full" }), command.type).toBe("forward");
+      }
+      expect(send({ type: "thread.send", threadId: HELPER, text: "Run this" })).toBe("reject");
+      expect(send({ type: "thread.send", threadId: THREAD_A, text: "Run this" })).toBe("forward");
+      expect(send({ type: "thread.send", threadId: THREAD_A, text: "Hi", fromThreadId: BUDDY })).toBe("reject");
+      expect(send({ type: "files.read", worktreeId: WT_BUDDY, path: "a.txt" })).toBe("forward");
+    });
+
+    it("cannot be answered by naming a chat the peer may use", () => {
+      for (const requestId of ["buddy", "elsewhere", "missing"]) {
+        expect(send({ ...respond, threadId: THREAD_A, requestId }), requestId).toBe("reject");
+        expect(send({ type: "thread.user-input", threadId: THREAD_A, requestId, answers: {} }), requestId).toBe(
+          "reject",
+        );
+      }
+      expect(send({ ...respond, threadId: THREAD_A, requestId: "own" })).toBe("forward");
+    });
+
+    it("cannot be deleted through a session the peer added a chat to", () => {
+      // A chat without a session is deleted by its own id, and one session can hold several.
+      for (const sessionId of [BUDDY, HELPER_TERM, THREAD_B]) {
+        expect(send({ ...start, sessionId }), sessionId).toBe("reject");
+        const joined = { ...host, threads: [{ ...chat, threadId: THREAD_NEW, sessionId }, ...host.threads] };
+        expect(send({ type: "session.delete", sessionId }, shared, joined as RuntimeProjection), sessionId).toBe(
+          "reject",
+        );
+      }
+      const mine = { ...host, threads: [{ ...chat, threadId: THREAD_NEW, sessionId: SESSION }, ...host.threads] };
+      expect(send({ type: "session.delete", sessionId: SESSION }, shared, mine as RuntimeProjection)).toBe("forward");
+      expect(send({ ...start, sessionId: SESSION })).toBe("forward");
+      expect(send({ type: "session.delete", sessionId: THREAD_A })).toBe("forward");
+    });
+
+    it("cannot be named by a new chat, which cannot pass as a buddy either", () => {
+      for (const link of ["startedBy", "forkOf", "joins", "continues"])
+        for (const id of [BUDDY, HELPER, THREAD_B]) expect(send({ ...start, [link]: id }), link).toBe("reject");
+      expect(send({ ...start, joins: THREAD_A })).toBe("forward");
+      expect(send({ ...start, unattended: true })).toBe("reject");
+      // Switching a chat's model names the agent that started it again, and that can be a terminal agent.
+      const terminals = host.terminals.map((entry) => ({ ...entry, startedBy: undefined }));
+      expect(send({ ...start, startedBy: HELPER_TERM }, shared, { ...host, terminals })).toBe("forward");
+      expect(send({ ...start, startedBy: HELPER_TERM })).toBe("reject");
+    });
+
+    it("keeps its worktree, while the project's own checkout stays open to everyone", () => {
+      const remove = { type: "worktree.remove", force: true };
+      const write = { type: "files.write", path: "a.txt", content: "x", expectedVersion: "v1" };
+      const merge = { type: "review.merge", worktreeId: WT_A, targetRef: "builder/login" };
+      for (const command of [
+        remove,
+        { type: "worktree.archive" },
+        { type: "worktree.cancel" },
+        { type: "worktree.retry" },
+        write,
+      ])
+        expect(send({ ...command, worktreeId: WT_BUDDY }), command.type).toBe("reject");
+      expect(send({ ...start, worktreeId: WT_BUDDY, cwd: "/Users/dev/alpha-app-worktrees/login" })).toBe("reject");
+      // A merge changes the worktree that has the target branch, not the one it names.
+      expect(send(merge)).toBe("reject");
+      expect(send({ ...merge, worktreeId: WT_BUDDY, targetRef: "main" })).toBe("forward");
+      const withPrimary = {
+        ...host,
+        threads: host.threads.map((entry) => (entry.threadId === THREAD_A ? { ...entry, unattended: true } : entry)),
+      } as RuntimeProjection;
+      expect(send({ ...write, worktreeId: WT_A }, shared, withPrimary)).toBe("forward");
+      expect(send({ ...remove, worktreeId: WT_A }, shared, withPrimary)).toBe("reject");
+      expect(send({ ...remove, worktreeId: WT_A }, shared, proj)).toBe("forward");
+    });
+
+    it("is recognized even when chats name each other as the one that started them", () => {
+      const loop = [
+        { ...chat, startedBy: THREAD_NEW },
+        { ...chat, threadId: THREAD_NEW, startedBy: THREAD_A },
+      ] as RuntimeProjection["threads"];
+      const looped = { ...host, threads: loop };
+      expect(send({ type: "thread.send", threadId: THREAD_A, text: "Hi" }, shared, looped)).toBe("forward");
+    });
   });
 
   it("allows terminals and project.register only under trusted full control", () => {
