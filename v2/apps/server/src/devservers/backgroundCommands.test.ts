@@ -133,10 +133,10 @@ describe("process lists", () => {
         pid: 1,
         ppid: 0,
         pgid: 1,
-        started: new Date(2026, 11, 22, 9, 1, 51).getTime(),
+        started: Date.UTC(2026, 11, 22, 9, 1, 51),
         commandLine: "/sbin/init splash",
       },
-      { pid: 42, ppid: 1, pgid: 40, started: new Date(2026, 11, 1, 22, 1, 51).getTime(), commandLine: "sleep 3600" },
+      { pid: 42, ppid: 1, pgid: 40, started: Date.UTC(2026, 11, 1, 22, 1, 51), commandLine: "sleep 3600" },
     ]);
   });
 });

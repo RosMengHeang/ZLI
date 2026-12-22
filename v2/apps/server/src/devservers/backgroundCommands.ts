@@ -31,8 +31,9 @@ export function listProcesses(platform: NodeJS.Platform = process.platform): Pro
       "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,CommandLine,CreationDate | ConvertTo-Json -Compress",
     ]).then(parseCim);
   }
-  // An app opened from the Dock has no locale, and ps then spells out every accented letter.
-  const env = { ...process.env, LC_ALL: platform === "darwin" ? "en_US.UTF-8" : "C.UTF-8" };
+  // An app opened from the Dock has no locale, and ps then spells out every accented letter. Start times come without
+  // a zone, so they are asked for in UTC: local ones repeat when the clocks go back.
+  const env = { ...process.env, LC_ALL: platform === "darwin" ? "en_US.UTF-8" : "C.UTF-8", TZ: "UTC" };
   const columns = ["pid=", "ppid=", "pgid=", "lstart=", "args="].flatMap((column) => ["-o", column]);
   return run("ps", ["-A", ...columns], env).then(parsePs);
 }
@@ -72,7 +73,7 @@ export function parsePs(output: string): ProcessInfo[] {
   return output.split("\n").flatMap((line) => {
     const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+\s+\S+\s+\d+\s+[\d:]+\s+\d{4})\s*(.*)$/u.exec(line);
     if (!match) return [];
-    const started = Date.parse(match[4] ?? "");
+    const started = Date.parse(`${match[4]} UTC`);
     return [
       {
         pid: Number(match[1]),
