@@ -6,6 +6,7 @@ import { clearTimeout, setTimeout } from "node:timers";
 import type { AgentOptions, Run, SDKAgent } from "@cursor/sdk";
 import type { CursorProviderEvent, CursorTranscriptTurn } from "./client.js";
 import type { CursorPermissionMode } from "./protocol.js";
+import { type ProjectFiles, readOnlyTree } from "./readOnlyTree.js";
 
 export const SDK_SESSION_PREFIX = "grok-build:";
 const AUTO_MODEL = "auto";
@@ -109,28 +110,54 @@ type Options = {
   permissionMode?: CursorPermissionMode;
   resumeSessionId?: string;
   mcpServers: NonNullable<AgentOptions["mcpServers"]>;
+  /** What a read-only chat reads the project through. Without it, a read-only chat does not start. */
+  files?: ProjectFiles;
 };
 
 type AgentHandle = Pick<SDKAgent, "agentId" | "send" | "close">;
 type Connect = (options: AgentOptions, id?: string) => Promise<AgentHandle>;
 
+/** The folder a packaged ZLI keeps its app in. A runtime on a remote host or in development has none. */
+function packagedResources(): string | undefined {
+  if (!("resourcesPath" in process) || typeof process.resourcesPath !== "string") return undefined;
+  return existsSync(join(process.resourcesPath, "app.asar")) ? process.resourcesPath : undefined;
+}
+
 /**
- * The ripgrep a packaged ZLI carries. Left alone, the SDK finds the path inside app.asar, which looks like a file but
- * cannot be run, or finds none on Windows on ARM. Cursor publishes no package for that, so it runs the x64 ripgrep.
+ * A program from Cursor's platform package that a packaged ZLI carries. The SDK looks for it inside app.asar, where no
+ * file counts as executable, and finds nothing. Cursor publishes no package for Windows on ARM, which runs x64 programs.
  */
-export function packagedRipgrep(
+export function packagedHelper(
   resources: string,
+  name: "rg" | "cursorsandbox",
   { platform, arch }: Pick<NodeJS.Process, "platform" | "arch"> = process,
 ): string | undefined {
-  const binary = platform === "win32" ? "sdk-win32-x64/bin/rg.exe" : `sdk-${platform}-${arch}/bin/rg`;
-  const path = join(resources, "app.asar.unpacked/node_modules/@cursor", binary);
+  const file = platform === "win32" ? `sdk-win32-x64/bin/${name}.exe` : `sdk-${platform}-${arch}/bin/${name}`;
+  const path = join(resources, "app.asar.unpacked/node_modules/@cursor", file);
   return existsSync(path) ? path : undefined;
 }
 
+/**
+ * Every chat but a full-access one runs its commands in the SDK's sandbox, which Windows does not have. Full-access
+ * chats name the helper too, because the SDK keeps one per process and refuses a chat that names another. A chat that
+ * needs a missing helper fails, and never runs without the sandbox.
+ */
+function sandboxOptions(permission: CursorPermissionMode) {
+  if (process.platform === "win32") return { enabled: false };
+  const enabled = permission !== "full-access";
+  const resources = packagedResources();
+  if (!resources || process.env.CURSOR_SDK_SANDBOX_BINARY?.trim()) return { enabled };
+  const binaryPath = packagedHelper(resources, "cursorsandbox");
+  if (enabled && !binaryPath) {
+    throw new Error("Grok Build's sandbox is missing from this copy of ZLI. Install ZLI again to use this chat.");
+  }
+  return { enabled, ...(binaryPath ? { binaryPath } : {}) };
+}
+
 async function connect(options: AgentOptions, id?: string) {
-  // Electron sets resourcesPath. A runtime on a remote host has none, and keeps the SDK's own lookup.
-  if (!process.env.CURSOR_RIPGREP_PATH && "resourcesPath" in process && typeof process.resourcesPath === "string") {
-    const ripgrep = packagedRipgrep(process.resourcesPath);
+  const resources = packagedResources();
+  if (resources && !process.env.CURSOR_RIPGREP_PATH) {
+    const ripgrep = packagedHelper(resources, "rg");
     if (ripgrep) process.env.CURSOR_RIPGREP_PATH = ripgrep;
   }
   const { Agent } = await import("@cursor/sdk");
@@ -201,16 +228,14 @@ export class GrokBuildClient {
             local: {
               cwd: this.options.cwd,
               autoReview: this.permission === "supervised",
-              sandboxOptions: { enabled: this.permission !== "full-access" && process.platform !== "win32" },
+              sandboxOptions: sandboxOptions(this.permission),
               ...(this.permission !== "full-access"
                 ? {
                     onToolApproval: async () => ({ kind: "rejected" as const, reason: "This action needs approval." }),
                   }
                 : {}),
             },
-            ...(readOnly
-              ? { tools: ["read", "grep", "glob", "ls", "readLints"] }
-              : { mcpServers: this.options.mcpServers }),
+            ...(readOnly ? { tools: ["read", "grep", "glob", "ls"] } : { mcpServers: this.options.mcpServers }),
             model: { id: model },
           },
           this.sessionId,
@@ -224,7 +249,9 @@ export class GrokBuildClient {
         this.emit({ type: "session.identified", sessionId: SDK_SESSION_PREFIX + agent.agentId });
       }
       if (!model) throw new Error("Not signed in to Grok Build. Sign in under Settings > Providers.");
-      const run = await this.agent.send(prompt, { model: { id: model } });
+      // Given with each message, not when the chat is created: a chat created with a tree can never leave it, and a
+      // finished plan goes on to edit files.
+      const run = await this.agent.send(prompt, { model: { id: model }, ...this.readOnlyLimits() });
       turn.run = run;
       if (turn.cancelled) {
         await run.cancel();
@@ -271,6 +298,12 @@ export class GrokBuildClient {
         else this.emit({ type: "turn.completed", providerTurnId, status });
       }
     }
+  }
+
+  private readOnlyLimits() {
+    if (this.permission !== "read-only") return {};
+    if (!this.options.files) throw new Error("ZLI cannot keep this Grok Build chat read-only, so it did not start.");
+    return { local: readOnlyTree(this.options.files, this.options.cwd) };
   }
 
   async interruptTurn(id?: string) {

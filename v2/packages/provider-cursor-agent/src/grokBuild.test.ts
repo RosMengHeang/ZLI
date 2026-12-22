@@ -1,7 +1,15 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Agent, Cursor, FileCredentialStore, type Run } from "@cursor/sdk";
+import {
+  Agent,
+  type AgentOptions,
+  Cursor,
+  createFileSystemTools,
+  FileCredentialStore,
+  type Run,
+  type SendOptions,
+} from "@cursor/sdk";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   GrokBuildClient,
@@ -9,8 +17,19 @@ import {
   grokBuildCatalog,
   grokBuildSignIn,
   grokBuildSignOut,
-  packagedRipgrep,
+  packagedHelper,
 } from "./grokBuild.js";
+import type { CursorPermissionMode } from "./protocol.js";
+import type { ProjectFiles } from "./readOnlyTree.js";
+
+function projectFiles(contents: Record<string, string>, hidden: string[] = []): ProjectFiles {
+  return {
+    list: async () => ({ files: Object.keys(contents).map((path) => ({ path })) }),
+    read: async (_root, path) => ({ content: contents[path], binary: false }),
+    readData: async () => ({ dataBase64: "" }),
+    cursorIgnored: async () => hidden,
+  };
+}
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -74,7 +93,7 @@ it("streams text and tools and resumes the same agent under tighter permissions"
   const close = vi.fn();
   const open = vi.fn(async () => ({ agentId: "session", send, close }));
   const client = new GrokBuildClient(
-    { dir: ".", cwd: ".", apiKey: "fixture", mcpServers: {}, permissionMode: "full-access" },
+    { dir: ".", cwd: ".", apiKey: "fixture", mcpServers: {}, permissionMode: "full-access", files: projectFiles({}) },
     open,
   );
   const events = vi.fn();
@@ -87,10 +106,7 @@ it("streams text and tools and resumes the same agent under tighter permissions"
   expect(send).toHaveBeenCalledWith("Read", { model: { id: "auto" } });
   await client.sendTurn({ text: "Again", permissionMode: "read-only" });
   await vi.waitFor(() => expect(client.transcript()).toHaveLength(2));
-  expect(open).toHaveBeenLastCalledWith(
-    expect.objectContaining({ tools: ["read", "grep", "glob", "ls", "readLints"] }),
-    "session",
-  );
+  expect(open).toHaveBeenLastCalledWith(expect.objectContaining({ tools: ["read", "grep", "glob", "ls"] }), "session");
   await client.close();
   expect(close).toHaveBeenCalledTimes(2);
 });
@@ -167,16 +183,23 @@ it("points the SDK at the packaged ripgrep, and never replaces one the person se
       return file;
     };
     const windows = await put("sdk-win32-x64/bin/rg.exe");
-    expect(packagedRipgrep(resources, { platform: "win32", arch: "arm64" })).toBe(windows);
-    expect(packagedRipgrep(resources, { platform: "linux", arch: "riscv64" })).toBeUndefined();
+    expect(packagedHelper(resources, "rg", { platform: "win32", arch: "arm64" })).toBe(windows);
+    expect(packagedHelper(resources, "rg", { platform: "linux", arch: "riscv64" })).toBeUndefined();
 
     const own = await put(binary);
     vi.spyOn(Agent, "create").mockRejectedValue(new Error("offline"));
     const start = async () => {
-      const client = new GrokBuildClient({ dir: ".", cwd: ".", apiKey: "fixture", mcpServers: {} });
+      const client = new GrokBuildClient({
+        dir: ".",
+        cwd: ".",
+        apiKey: "fixture",
+        mcpServers: {},
+        permissionMode: "full-access",
+      });
       await client.sendTurn({ text: "Hi", model: "auto" });
       await vi.waitFor(() => expect(client.transcript()).toHaveLength(1));
     };
+    await writeFile(join(resources, "app.asar"), "");
     Object.defineProperty(process, "resourcesPath", { value: resources, configurable: true });
     vi.stubEnv("CURSOR_RIPGREP_PATH", "/opt/my/rg");
     await start();
@@ -187,4 +210,84 @@ it("points the SDK at the packaged ripgrep, and never replaces one the person se
   } finally {
     await rm(resources, { recursive: true, force: true });
   }
+});
+
+// Windows has no sandbox, so its chats never ask for one.
+it.skipIf(process.platform === "win32")("sandboxes with the packaged helper, and fails without it", async () => {
+  const resources = await mkdtemp(join(tmpdir(), "zli-sandbox-"));
+  try {
+    await writeFile(join(resources, "app.asar"), "");
+    Object.defineProperty(process, "resourcesPath", { value: resources, configurable: true });
+    vi.stubEnv("CURSOR_SDK_SANDBOX_BINARY", undefined);
+    const open = vi.fn<(options: AgentOptions) => Promise<never>>().mockRejectedValue(new Error("offline"));
+    const start = async (permissionMode: CursorPermissionMode) => {
+      const failed = vi.fn();
+      const client = new GrokBuildClient(
+        { dir: ".", cwd: ".", apiKey: "fixture", mcpServers: {}, permissionMode },
+        open,
+      );
+      client.subscribe((event) => event.type === "turn.failed" && failed(event.message));
+      await client.sendTurn({ text: "Hi", model: "auto" });
+      await vi.waitFor(() => expect(failed).toHaveBeenCalled());
+      return failed.mock.calls[0]?.[0];
+    };
+
+    for (const mode of ["supervised", "read-only"] as const) expect(await start(mode)).toContain("sandbox is missing");
+    expect(open).not.toHaveBeenCalled();
+
+    const helper = join(
+      resources,
+      `app.asar.unpacked/node_modules/@cursor/sdk-${process.platform}-${process.arch}/bin/cursorsandbox`,
+    );
+    await mkdir(join(helper, ".."), { recursive: true });
+    await writeFile(helper, "");
+    for (const mode of ["supervised", "read-only", "full-access"] as const) {
+      await start(mode);
+      expect(open.mock.lastCall?.[0].local?.sandboxOptions).toEqual({
+        enabled: mode !== "full-access",
+        binaryPath: helper,
+      });
+    }
+  } finally {
+    await rm(resources, { recursive: true, force: true });
+  }
+});
+
+it("gives every read-only message a project it can read and search but not change", async () => {
+  const run = { async *stream() {}, wait: async () => ({ status: "finished", result: "Done" }) } as unknown as Run;
+  const send = vi.fn(async (_prompt: string, _options: SendOptions) => run);
+  const open = vi.fn(async () => ({ agentId: "session", send, close: vi.fn() }));
+  const root = "/work/app";
+  const options = { dir: ".", cwd: root, apiKey: "fixture", mcpServers: {}, permissionMode: "read-only" as const };
+  const files = projectFiles({ "src/a.ts": "needle", "secret.env": "needle" }, ["secret.env"]);
+  const client = new GrokBuildClient({ ...options, files }, open);
+  await client.sendTurn({ text: "Plan", model: "auto" });
+  await vi.waitFor(() => expect(client.transcript()).toHaveLength(1));
+
+  const local = send.mock.lastCall?.[1].local;
+  if (typeof local?.fs !== "function") throw new Error("The read-only message carried no project tree.");
+  const tree = await local.fs({ agentId: "session", sessionId: "session" });
+  const tools = createFileSystemTools(tree, { workspace: root });
+  expect(local.reportedWorkspacePath).toBe(root);
+  const changes = [
+    tools.Write.execute({ path: "src/new.ts", contents: "x" }),
+    tools.StrReplace.execute({ path: "src/a.ts", old_string: "needle", new_string: "x" }),
+    tools.Delete.execute({ path: "src/a.ts" }),
+  ];
+  for (const change of await Promise.all(changes)) expect(change.result?.status).toBe("error");
+  expect((await tools.Read.execute({ path: "src/a.ts" })).result?.status).toBe("success");
+  expect((await tools.Read.execute({ path: "Secret.env" })).result?.status).toBe("error");
+  const found: string[] = [];
+  for await (const match of tree.grep({ pattern: "needle" })) found.push(match.path);
+  expect(found).toEqual(["/work/app/src/a.ts"]);
+
+  // The approved plan goes on in the same chat, on the real folder.
+  await client.sendTurn({ text: "Build it", model: "auto", permissionMode: "supervised" });
+  await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+  expect(send.mock.lastCall?.[1].local).toBeUndefined();
+
+  const unguarded = new GrokBuildClient(options, open);
+  await unguarded.sendTurn({ text: "Plan", model: "auto" });
+  await vi.waitFor(() => expect(unguarded.transcript()[0]?.status).toBe("error"));
+  expect(send).toHaveBeenCalledTimes(2);
 });

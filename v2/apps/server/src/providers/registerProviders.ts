@@ -20,6 +20,7 @@ import {
   type McpServerSpec,
   writeAgentMcpConfig,
 } from "../browser-tool/browserTool.js";
+import { FileService } from "../files/FileService.js";
 import { liftHeaderEnv, liftSecretEnv } from "../mcp/McpServerStore.js";
 import { type WorktreeFileWriter, writeProjectMcpFile } from "../terminal/agentLaunch.js";
 import { agentFolderTrust } from "../terminal/agentTrust.js";
@@ -422,6 +423,7 @@ export function createProviderRegistry(
           return new GrokBuildClient({
             ...input,
             dir: account?.env.CURSOR_CONFIG_DIR ?? options.grokBuildDir,
+            files: new FileService(),
             apiKey: account ? account.env.CURSOR_API_KEY : env.CURSOR_API_KEY,
             mcpServers: Object.fromEntries(servers.map(({ name, transport: _transport, ...config }) => [name, config])),
           });

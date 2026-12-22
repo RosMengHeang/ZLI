@@ -106,6 +106,21 @@ export class FileService {
     };
   }
 
+  /** The files a `.cursorignore` hides from Cursor's agents. Git reads the rules, so a plain folder cannot have them. */
+  async cursorIgnored(root: string): Promise<string[]> {
+    try {
+      const args = ["ls-files", "-z", "--cached", "--others", "--ignored", "--exclude-per-directory=.cursorignore"];
+      const { entries, truncated } = await runGitNullList(root, args);
+      if (truncated) throw new FileServiceError("Too many files match .cursorignore.");
+      return entries;
+    } catch (error) {
+      if (!(error instanceof FileServiceError && NOT_A_REPOSITORY.test(error.message))) throw error;
+      const rules = await stat(join(root, ".cursorignore")).catch(() => undefined);
+      if (rules) throw new FileServiceError("ZLI needs a Git repository to follow .cursorignore. Run git init first.");
+      return [];
+    }
+  }
+
   async read(root: string, path: string): Promise<FileReadResult> {
     const target = await resolveExisting(root, path);
     const info = await stat(target);
