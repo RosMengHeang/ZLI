@@ -29,6 +29,7 @@ import {
 } from "@zli-v2/contracts";
 import { isContentRefusal } from "../accounts/runProblems.js";
 import { AGENT_MCP_SERVER, BROWSER_MCP_SERVER, MOBILE_MCP_SERVER } from "../browser-tool/browserTool.js";
+import { stableId } from "../buddies/stableId.js";
 import type { TurnCheckpoints, TurnStart } from "../checkpoints/TurnCheckpoints.js";
 import type { AppsCall, AppsRunResult, AppsVerdict } from "../mcp/AppsProxy.js";
 import { appsCallEmail, describeAppsCall, withEmailEdits } from "../mcp/appsPolicy.js";
@@ -1375,8 +1376,8 @@ ${prompt}`
    * The relay holds a call that changes something in the person's apps: it becomes a card in the chat that made
    * it (the worktree's working chat, newest first), and the agent is told at once that it waits on the person.
    * The card stays until they send or discard it, after the agent's turn too; ZLI then runs the call itself. A new
-   * card replaces an older one still open from the same chat, or from the same group for a buddy, so an agent that
-   * revises a draft leaves one card.
+   * card replaces an older one still open from the same chat, so an agent that revises a draft leaves one card. A
+   * buddy's chat serves its own conversation and its groups, so there only a card from the same one is replaced.
    */
   async askAppAction(call: AppsCall): Promise<AppsVerdict> {
     const projection = await this.engine.projection();
@@ -1391,13 +1392,14 @@ ${prompt}`
         entry.home?.worktreeId === call.worktreeId ||
         (projection.tasks ?? []).some((task) => task.buddyId === entry.buddyId && task.worktreeId === call.worktreeId),
     );
-    const groupOf = messageGroups(projection);
-    const group = buddy && groupOf(buddyTurns(projection, buddy).at(-1)?.message);
+    // A buddy's job has a chat of its own, which holds one conversation.
+    const talker = buddy?.chatThreadId === thread.threadId ? buddy : undefined;
+    const group = talker && messageGroups(projection)(buddyTurns(projection, talker).at(-1)?.message);
     for (const open of projection.requests ?? [])
       if (
         open.threadId === thread.threadId &&
         isAppDraft(open.requestId) &&
-        (!buddy || requestGroup(projection, buddy, open) === group)
+        (!talker || requestGroup(projection, talker, open) === group)
       )
         await this.dropRequest(thread.threadId, open.requestId);
     const what = describeAppsCall(call.tool, call.params);
@@ -1442,7 +1444,7 @@ ${prompt}`
       call?: { tool?: unknown; params?: unknown };
     };
     if (!open || payload.kind !== "app-action") return;
-    await this.dropRequest(threadId, requestId);
+    if (!(await this.dropRequest(threadId, requestId))) return;
     if (this.draftExpired(payload.expiresAt)) {
       await this.appOutcome(projection, open, APP_DRAFT_EXPIRED);
       return;
@@ -1563,16 +1565,17 @@ ${prompt}`
     const projection = await this.engine.projection();
     const open = (projection.requests ?? []).find((request) => request.requestId === requestId);
     if (!open) return;
-    await this.dropRequest(threadId, requestId);
+    // Two devices can answer one card. The first closes it, and only that answer reaches the agent.
+    if (!(await this.dropRequest(threadId, requestId))) return;
     const text = askAnswerText(open.payload, answers);
     if (!text) return;
     const buddy = projection.buddies?.find((entry) => entry.chatThreadId === threadId);
     const asked = buddy && requestMessage(projection, buddy, open);
-    const queueId = asked ? buddyAnswerQueueId(asked.messageId, randomUUID()) : randomUUID();
+    const queueId = asked ? buddyAnswerQueueId(asked.messageId, requestId) : requestId;
     try {
       await this.engine.dispatchPromise({
         protocolVersion: 1,
-        commandId: CommandId.parse(randomUUID()),
+        commandId: CommandId.parse(stableId(`ask-answer:${requestId}`)),
         command: { type: "thread.queue", queueId, threadId: ThreadId.parse(threadId), text },
       });
     } catch (error) {

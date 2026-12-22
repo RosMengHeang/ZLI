@@ -5,6 +5,7 @@ import {
   type BuddyProjection,
   type BuddyTurn,
   buddyNamed,
+  buddyNoteId,
   buddyQueueId,
   buddyTurns,
   CommandId,
@@ -12,10 +13,12 @@ import {
   followUpOpen,
   groupMembers,
   guessProject,
+  isAppDraft,
   isBuddyHome,
   isGroupSumUp,
   isZliCard,
   messageGroups,
+  missedMessages,
   type PermissionMode,
   type ProjectProjection,
   type ProviderDiscovery,
@@ -71,6 +74,9 @@ export function chatPermission(buddy: BuddyProjection): PermissionMode {
 const LIVE: ReadonlySet<string> = new Set(["working", "starting", "waiting"]);
 /** Said under an answer the chat stopped or failed in the middle of. */
 const CUT_OFF = "(Cut off: I stopped before finishing. Send your message again for the rest.)";
+
+/** A message whose chat ended this often without an answer is given up, or a broken agent would start forever. */
+const MAX_STARTS = 3;
 
 /** The lane that looks at every buddy, by giving each one its own. */
 const EVERYONE = "*";
@@ -132,6 +138,8 @@ export class BuddyChatReactor {
   private readonly usage: RecentLookup<ReadonlyMap<string, number>>;
   private primed = false;
   private readonly openedEngines = new Map<string, string>();
+  /** How many chats each buddy has opened for the message it is on. */
+  private readonly opened = new Map<string, { messageId: string; times: number }>();
   private readonly timer: ReturnType<typeof setInterval>;
 
   constructor(
@@ -254,8 +262,18 @@ export class BuddyChatReactor {
     const delivered =
       said !== undefined &&
       messages.some((message) => message.messageId === stableId(`buddy-chat-reply:answer:${said.messageId}`));
-    // One already answered with a line along the way is done, though a later message there keeps the wait open.
     const now = (this.options.now?.() ?? new Date()).getTime();
+    // Left from before: too old to run now without asking, so it says so instead of leaving the person to wait.
+    const missed = missedMessages(state, buddy, { turns, now });
+    if (missed.length > 0)
+      await this.giveUp(
+        state,
+        buddy,
+        missed,
+        `missed:${missed.at(-1)?.messageId}`,
+        "I didn't get to this. Send it again.",
+      );
+    // One already answered with a line along the way is done, though a later message there keeps the wait open.
     const waiting = waitingMessages(state, buddy, { turns, now }).filter(
       (message) => !delivered || message !== current?.message,
     );
@@ -314,8 +332,26 @@ export class BuddyChatReactor {
         `buddy-chat-retire:${thread.threadId}`,
       );
     }
-    const threadId = usable ? thread.threadId : await this.open(state, buddy, waiting[0] as BuddyMessage);
+    const first = waiting[0] as BuddyMessage;
+    if (!usable) {
+      const before = this.opened.get(buddy.buddyId);
+      const times = before?.messageId === first.messageId ? before.times : 0;
+      if (times >= MAX_STARTS && (thread?.status === "failed" || thread?.status === "stopped")) {
+        const why = thread.errorMessage ? ` It said: ${thread.errorMessage.replace(/[.!?]+$/u, "")}.` : "";
+        await this.giveUp(
+          state,
+          buddy,
+          waiting,
+          `starts:${first.messageId}`,
+          `My agent stopped ${times} times before it could answer, so I gave up.${why} Send your message again, or pick another agent for me in my Settings tab.`,
+        );
+        return;
+      }
+      this.opened.set(buddy.buddyId, { messageId: first.messageId, times: times + 1 });
+    }
+    const threadId = usable ? thread.threadId : await this.open(state, buddy, first);
     if (!threadId) return;
+    if (thread && thread.threadId !== threadId) await this.withdraw(state, buddy, thread.threadId, waiting);
     const groupOf = messageGroups(state);
     // A conversation the chat has not had a turn from yet gets what was said there before, and only there.
     const known = new Set(
@@ -359,6 +395,45 @@ export class BuddyChatReactor {
           }),
         } as RuntimeCommand,
         `buddy-chat-queue:${message.messageId}:${threadId}`,
+      );
+    }
+  }
+
+  /**
+   * Takes back the cards still open in a chat the buddy has left, each with a line where it was asked. No page shows
+   * them any more, and an answer to one would wake the old chat beside the new one.
+   */
+  private async withdraw(
+    before: RuntimeProjection,
+    buddy: BuddyProjection,
+    threadId: string,
+    waiting: readonly BuddyMessage[],
+  ): Promise<void> {
+    for (const request of before.requests ?? []) {
+      const { requestId, payload } = request;
+      if (request.threadId !== threadId || !isZliCard(requestId)) continue;
+      const receipt = await this.dispatch(
+        { type: "thread.request.resolved", threadId, requestId } as RuntimeCommand,
+        `buddy-chat-withdraw:${requestId}`,
+      );
+      // The person answered it just now.
+      if (receipt.status === "rejected") continue;
+      const message = requestMessage(before, buddy, request);
+      const [asked] = Array.isArray(payload.questions) ? (payload.questions as Array<{ question?: unknown }>) : [];
+      const what = isAppDraft(requestId)
+        ? `my card to act in ${typeof payload.apps === "string" ? payload.apps : "your apps"}, and nothing was sent`
+        : typeof asked?.question === "string"
+          ? `my question “${asked.question}”`
+          : "my question";
+      await this.reply(
+        buddy,
+        `withdrawn:${requestId}`,
+        `I started a fresh chat, so I took back ${what}. Ask me again if you still need it.`,
+        {
+          // A message still waiting there keeps waiting.
+          ...(waiting.some((entry) => entry.team === message?.team) ? { progress: true as const } : {}),
+          ...teamOf(message ? [message] : []),
+        },
       );
     }
   }
@@ -670,7 +745,7 @@ export class BuddyChatReactor {
       );
     const remember = wordsOnly ? [] : parsed.remember;
     // Messages to teammates and jobs handed to them, each shown in this chat as its own note addressed to them.
-    const sent: Array<{ to: string; text: string; key: string }> = [];
+    const sent: Array<{ to: string; text: string; key: string; id?: string }> = [];
     const where = () =>
       `${workProjects(state.projects)
         .map((entry) => entry.name)
@@ -814,7 +889,7 @@ export class BuddyChatReactor {
         if (receipt.status === "rejected")
           started.push(`I could not message ${target.name}: ${receipt.error?.message ?? "it was refused"}.`);
         // Named after the message it stands for, so the answer finds which conversation asked.
-        else sent.push({ to: target.buddyId, text: tell.text, key: noteKey(messageId) });
+        else sent.push({ to: target.buddyId, text: tell.text, key: `tell:${messageId}`, id: buddyNoteId(messageId) });
       }
     // What it already said while working was sent as it came; the answer is the rest.
     const said = new Set((state.buddyMessages ?? []).map((message) => message.messageId));
@@ -834,7 +909,8 @@ export class BuddyChatReactor {
         ...teamOf(answered),
       });
     // Each message to a teammate shows where it was asked for as its own note, addressed to them.
-    for (const note of sent) await this.reply(buddy, note.key, note.text, { to: note.to, ...teamOf(answered) });
+    for (const note of sent)
+      await this.reply(buddy, note.key, note.text, { to: note.to, ...teamOf(answered) }, note.id);
     if (!words) return;
     // The answer goes back to each teammate who asked, as that teammate's own words. Notes meant for the
     // person stay here.
@@ -917,12 +993,13 @@ export class BuddyChatReactor {
     key: string,
     text: string,
     teammate: { from?: string; to?: string; unanswered?: true; progress?: true; team?: string } = {},
+    messageId: string = stableId(`buddy-chat-reply:${key}`),
   ): Promise<CommandReceipt> {
     return this.dispatch(
       {
         type: "buddy.chat.reply",
         buddyId: buddy.buddyId,
-        messageId: stableId(`buddy-chat-reply:${key}`),
+        messageId,
         text: text.slice(0, 20_000),
         ...teammate,
       } as RuntimeCommand,
@@ -953,16 +1030,12 @@ export function teamOf(answered: readonly BuddyMessage[]): { team?: string } {
   return team ? { team } : {};
 }
 
-function noteKey(messageId: string): string {
-  return `note:${messageId}`;
-}
-
 /** The teammates who asked, each once, with the team chat message that had them ask, so the answer shows there. */
 function askers(state: RuntimeProjection, answered: readonly BuddyMessage[]) {
   const asked = new Map(answered.flatMap((message) => (message.from ? [[message.from, message] as const] : [])));
   return [...asked].flatMap(([senderId, message]) => {
     const sender = state.buddies?.find((entry) => entry.buddyId === senderId && !entry.archived);
-    const noteId = stableId(`buddy-chat-reply:${noteKey(message.messageId)}`);
+    const noteId = buddyNoteId(message.messageId);
     const note = state.buddyMessages?.find((entry) => entry.messageId === noteId);
     return sender ? [{ sender, team: teamOf(note ? [note] : []) }] : [];
   });

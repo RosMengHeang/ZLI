@@ -1,4 +1,10 @@
-import type { BuddyMessage, BuddyProjection, RuntimeProjection, TaskProjection } from "@zli-v2/contracts";
+import {
+  type BuddyMessage,
+  type BuddyProjection,
+  jobGroup,
+  type RuntimeProjection,
+  type TaskProjection,
+} from "@zli-v2/contracts";
 
 import { previewText } from "./markdown.js";
 import type { StatusView } from "./views.js";
@@ -32,13 +38,22 @@ function tasksOf(projection: RuntimeProjection, buddyId: string): TaskProjection
   return (projection.tasks ?? []).filter((task) => task.buddyId === buddyId);
 }
 
-export function buddyStatus(tasks: readonly Pick<TaskProjection, "status">[]): StatusView {
-  if (tasks.some((task) => task.status === "needs_you")) return { label: "Needs you", tone: "amber" };
+export function buddyStatus(tasks: readonly Pick<TaskProjection, "status">[], needsYou = "Needs you"): StatusView {
+  if (tasks.some((task) => task.status === "needs_you")) return { label: needsYou, tone: "amber" };
   if (tasks.some((task) => task.status === "working" || task.status === "preparing")) {
     return { label: "Working", tone: "blue" };
   }
   if (tasks.some((task) => task.status === "queued")) return { label: "Queued", tone: "neutral" };
   return { label: "Free", tone: "green" };
+}
+
+/** "Needs you", with the group to answer in when nothing waits in the buddy's own chat. */
+function needsYouLabel(projection: RuntimeProjection, tasks: readonly TaskProjection[]): string {
+  const groups = tasks.filter((task) => task.status === "needs_you").map((task) => jobGroup(projection, task));
+  const group = groups.includes(undefined)
+    ? undefined
+    : projection.buddyGroups?.find((entry) => entry.groupId === groups[0]);
+  return group ? `Needs you in ${group.name}` : "Needs you";
 }
 
 /** Live buddies, the Primary first, then in the order the person dragged them into. */
@@ -55,7 +70,7 @@ export function buddyRows(projection: RuntimeProjection | undefined): BuddyRow[]
       const active = open.find((task) => task.status !== "queued" && task.status !== "ready");
       return {
         buddy,
-        status: buddyStatus(open),
+        status: buddyStatus(open, needsYouLabel(projection, open)),
         line: active?.goal ?? buddy.lastLine?.text,
         openJobs: open.length,
       };
