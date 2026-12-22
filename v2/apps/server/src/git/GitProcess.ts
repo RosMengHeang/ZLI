@@ -51,14 +51,12 @@ export class GitProcess {
     if (options.signal?.aborted) {
       throw abortError();
     }
-    const result = await this.execute(args, {
-      ...options,
-      maxOutputBytes: options.maxOutputBytes ?? this.maxOutputBytes,
-    });
+    const maxOutputBytes = options.maxOutputBytes ?? this.maxOutputBytes;
+    const result = await this.execute(args, { ...options, maxOutputBytes });
     const bounded = {
       ...result,
-      stdout: limitOutput(result.stdout, this.maxOutputBytes),
-      stderr: limitOutput(result.stderr, this.maxOutputBytes),
+      stdout: limitOutput(result.stdout, maxOutputBytes),
+      stderr: limitOutput(result.stderr, maxOutputBytes),
     };
     if (bounded.code !== 0) {
       const diagnostic = bounded.stderr.trim();

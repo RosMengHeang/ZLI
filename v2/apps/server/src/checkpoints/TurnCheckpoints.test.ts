@@ -313,6 +313,149 @@ describe("TurnCheckpoints", () => {
   }, 20_000);
 });
 
+/** Waits for a second to begin, so what follows shares it: git compares file times in whole seconds. */
+const nextSecond = () => new Promise((resolve) => setTimeout(resolve, 1_010 - (Date.now() % 1_000)));
+
+describe("edits git cannot see from a file's size and time", () => {
+  /** Runs a turn that overwrites README.md, then restores it: the text from before the turn has to come back. */
+  async function afterRestore({ repo, engine, checkpoints }: Awaited<ReturnType<typeof setup>>) {
+    const start = await checkpoints.capture(threadId);
+    if (!start) throw new Error("Expected a starting snapshot.");
+    await writeFile(join(repo, "README.md"), "the agent's version\n");
+    await checkpoints.record(threadId, "turn-1", start);
+    const [checkpoint] = (await engine.projection()).checkpoints ?? [];
+    if (!checkpoint) throw new Error("Expected a checkpoint.");
+    await checkpoints.restore(checkpoint.checkpointId);
+    return readFile(join(repo, "README.md"), "utf8");
+  }
+
+  it("keeps an edit made in the same second as a commit", async () => {
+    const context = await setup();
+    const readme = join(context.repo, "README.md");
+    await nextSecond();
+    await writeFile(readme, "one\n");
+    await context.git.run(["commit", "-am", "one"], { cwd: context.repo });
+    await writeFile(readme, "two\n");
+    await nextSecond();
+    expect(await afterRestore(context)).toBe("two\n");
+  }, 20_000);
+
+  it("keeps an edit made while a slow git add is still running", async () => {
+    const context = await setup();
+    const { repo, git } = context;
+    // Git reads README.md, then this filter runs for z.txt: it edits README.md and holds the add into a later second.
+    await git.run(["config", "filter.slow.clean", "echo two > README.md; sleep 2; cat"], { cwd: repo });
+    await writeFile(join(repo, ".gitattributes"), "z.txt filter=slow\n");
+    await writeFile(join(repo, "z.txt"), "z\n");
+    await nextSecond();
+    await writeFile(join(repo, "README.md"), "one\n");
+    await git.run(["add", "--all"], { cwd: repo });
+    await git.run(["config", "filter.slow.clean", "cat"], { cwd: repo });
+    expect(await afterRestore(context)).toBe("two\n");
+  }, 20_000);
+
+  it("keeps an edit that left the file's time as it was", async () => {
+    const context = await setup();
+    const { repo, git } = context;
+    const readme = join(repo, "README.md");
+    // What Windows always does: a file's change time says nothing there.
+    await git.run(["config", "core.trustctime", "false"], { cwd: repo });
+    await writeFile(readme, "one\n");
+    await utimes(readme, 1_000, 1_000);
+    await git.run(["commit", "-am", "one"], { cwd: repo });
+    await writeFile(readme, "two\n");
+    await utimes(readme, 1_000, 1_000);
+    expect(await afterRestore(context)).toBe("two\n");
+  }, 20_000);
+
+  it.each(["assume-unchanged", "skip-worktree"])(
+    "keeps an edit to a file marked %s",
+    async (flag) => {
+      const context = await setup();
+      const { repo, git } = context;
+      await git.run(["update-index", `--${flag}`, "README.md"], { cwd: repo });
+      await writeFile(join(repo, "README.md"), "the person's own settings\n");
+      expect(await afterRestore(context)).toBe("the person's own settings\n");
+      // The mark is the person's, and stays.
+      const listed = await git.run(["ls-files", "-v", "README.md"], { cwd: repo });
+      expect(listed.stdout.trim()).toBe(`${flag === "skip-worktree" ? "S" : "h"} README.md`);
+    },
+    20_000,
+  );
+
+  it("keeps an edit a file monitor did not report", async () => {
+    const context = await setup();
+    const { repo, git } = context;
+    await writeFile(join(repo, "..", "monitor.sh"), "#!/bin/sh\nprintf 'token\\0'\n", { mode: 0o755 });
+    await git.run(["config", "core.fsmonitor", "../monitor.sh"], { cwd: repo });
+    await git.run(["status"], { cwd: repo });
+    await git.run(["commit", "--allow-empty", "-m", "monitored"], { cwd: repo });
+    await writeFile(join(repo, "README.md"), "not reported\n");
+    expect(await afterRestore(context)).toBe("not reported\n");
+  }, 20_000);
+
+  it("keeps an edit to a file outside a sparse checkout", async () => {
+    const context = await setup();
+    const { repo, git } = context;
+    await git.run(["sparse-checkout", "set", "--no-cone", "/README.md"], { cwd: repo });
+    await mkdir(join(repo, "src"), { recursive: true });
+    await writeFile(join(repo, "src", "old.txt"), "edited\n");
+    const start = await context.checkpoints.capture(threadId);
+    const saved = await git.run(["show", `${start?.tree}:src/old.txt`], { cwd: repo });
+    expect(saved.stdout).toBe("edited\n");
+  }, 20_000);
+
+  // Git's index has no usable change time on Windows, so files read by an earlier snapshot are trusted instead.
+  it("keeps edits across snapshots on Windows, in a project below the top of its repository", async () => {
+    const context = await setup({ platform: "win32" });
+    const { repo, git, dispatch } = context;
+    const project = join(repo, "src");
+    const file = join(project, "old.txt");
+    const write = async (text: string) => {
+      await writeFile(file, text);
+      await utimes(file, 1_000, 1_000);
+    };
+    await git.run(["config", "core.trustctime", "false"], { cwd: repo });
+    await write("one\n");
+    await git.run(["commit", "-am", "one"], { cwd: repo });
+    const [registered] = (await context.engine.projection()).projects;
+    const belowId = WorktreeId.parse("00000000-0000-4000-8000-000000000a05");
+    const belowThread = ThreadId.parse("00000000-0000-4000-8000-000000000a06");
+    await dispatch({
+      type: "worktree.create",
+      worktreeId: belowId,
+      projectId: ProjectId.parse(registered?.projectId),
+      path: project,
+      workspaceRoot: repo,
+      branch: "main",
+    });
+    await dispatch({ type: "worktree.status", worktreeId: belowId, status: "ready" });
+    await dispatch({
+      type: "thread.start",
+      threadId: belowThread,
+      worktreeId: belowId,
+      provider: "codex",
+      cwd: project,
+    });
+    const saved = async () => {
+      const start = await context.checkpoints.capture(belowThread);
+      return (await git.run(["show", `${start?.tree}:src/old.txt`], { cwd: repo })).stdout;
+    };
+    await write("two\n");
+    // A newer file, so old.txt counts as unchanged since the first snapshot; the real index still says "one".
+    await writeFile(join(project, "newer.txt"), "newer\n");
+    await git.run(["add", "newer.txt"], { cwd: project });
+    expect([await saved(), await saved()]).toEqual(["two\n", "two\n"]);
+    await write("six\n");
+    expect(await saved()).toBe("six\n");
+    // Now the real index agrees with the last snapshot, and only the file's change time tells of another edit.
+    await git.run(["add", "old.txt"], { cwd: project });
+    expect(await saved()).toBe("six\n");
+    await write("ten\n");
+    expect(await saved()).toBe("ten\n");
+  }, 20_000);
+});
+
 describe("parseNameStatus", () => {
   it("reads plain entries and renames", () => {
     expect(parseNameStatus("M\0a.ts\0R087\0old.ts\0new.ts\0D\0gone.ts\0")).toEqual([

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { copyFile, mkdtemp, rm, rmdir } from "node:fs/promises";
+import { copyFile, mkdtemp, rm, rmdir, stat, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
@@ -21,6 +21,7 @@ import {
 import type { GitProcess } from "../git/GitProcess.js";
 import type { Engine } from "../orchestration/Engine.js";
 import { parseNumstat } from "../review/ReviewService.js";
+import { exposeHiddenEdits, type Proven, SEE_ALL } from "./hiddenEdits.js";
 import {
   DEFAULT_UNTRACKED_LIMITS,
   excludePathspecs,
@@ -64,12 +65,16 @@ export class TurnCheckpoints {
   private readonly swept = new Set<string>();
   /** `git rev-parse --git-path` answers per worktree folder; they only change if the folder is moved. */
   private readonly pathsByFolder = new Map<string, Promise<string[]>>();
+  /** What the last snapshot of each worktree folder proved about its files. */
+  private readonly provenByFolder = new Map<string, Proven>();
+  private readonly platform: NodeJS.Platform;
 
   constructor(
     private readonly engine: Engine,
     private readonly git: Pick<GitProcess, "run">,
-    options: { limits?: UntrackedLimits } = {},
+    options: { limits?: UntrackedLimits; platform?: NodeJS.Platform } = {},
   ) {
+    this.platform = options.platform ?? process.platform;
     this.limits = options.limits ?? DEFAULT_UNTRACKED_LIMITS;
     this.unsubscribe = engine.subscribe((envelope) => {
       if (envelope.event.type === "session.deleted") this.track(this.dropRefs(envelope.event.threadIds));
@@ -317,7 +322,8 @@ export class TurnCheckpoints {
   }
 
   /**
-   * `git add --all` into a copy of the real index, so unchanged files are not hashed again. Untracked files and
+   * `git add --all` into a copy of the real index, so files that cannot have changed are not read again. The copy,
+   * rather than an empty index, also keeps ignored files the person added by force. Untracked files and
    * folders over the limits (build output missing from .gitignore) are left out of both ends of every turn.
    */
   private async snapshot(cwd: string, alsoSkip: readonly string[] = []): Promise<Snapshot> {
@@ -335,13 +341,11 @@ export class TurnCheckpoints {
     }
     const skipped = [...new Set([...alsoSkip, ...found])].sort();
     return this.withIndex(async (env) => {
+      const newest = (await copyIndex(resolve(cwd, indexPath), env.GIT_INDEX_FILE))
+        ? await exposeHiddenEdits(this.git, cwd, env, this.provenByFolder.get(cwd), this.platform)
+        : undefined;
       try {
-        await copyFile(resolve(cwd, indexPath), env.GIT_INDEX_FILE);
-      } catch {
-        // A repository without commits or staged files has no index yet.
-      }
-      try {
-        await this.git.run(["add", "--all", "--", ".", ...excludePathspecs(skipped)], {
+        await this.git.run([...SEE_ALL, "add", "--all", "--", ".", ...excludePathspecs(skipped)], {
           cwd,
           env,
           timeoutMs: SNAPSHOT_TIMEOUT_MS,
@@ -357,9 +361,14 @@ export class TurnCheckpoints {
       // copied index; it is taken out, so a restore never deletes it.
       for (let index = 0; index < skipped.length; index += CHECKOUT_BATCH) {
         const batch = skipped.slice(index, index + CHECKOUT_BATCH).map((path) => `:(literal)${path}`);
-        await this.git.run(["rm", "--cached", "-r", "-q", "--ignore-unmatch", "--", ...batch], { cwd, env });
+        await this.git.run([...SEE_ALL, "rm", "--cached", "-r", "-q", "--ignore-unmatch", "--", ...batch], {
+          cwd,
+          env,
+        });
       }
-      return { tree: (await this.git.run(["write-tree"], { cwd, env })).stdout.trim(), skipped };
+      const tree = (await this.git.run([...SEE_ALL, "write-tree"], { cwd, env })).stdout.trim();
+      if (newest !== undefined) remember(this.provenByFolder, cwd, { tree, newest });
+      return { tree, skipped };
     });
   }
 
@@ -371,11 +380,7 @@ export class TurnCheckpoints {
       .then((result) => result.stdout.trim().split(/\r?\n/u));
     // A failed lookup is not kept, so the next snapshot asks again.
     lookup.catch(() => this.pathsByFolder.delete(cwd));
-    this.pathsByFolder.set(cwd, lookup);
-    if (this.pathsByFolder.size > 500) {
-      const oldest = this.pathsByFolder.keys().next().value;
-      if (oldest !== undefined) this.pathsByFolder.delete(oldest);
-    }
+    remember(this.pathsByFolder, cwd, lookup);
     return lookup;
   }
 
@@ -454,6 +459,33 @@ export class TurnCheckpoints {
       () => this.tasks.delete(task),
       () => this.tasks.delete(task),
     );
+  }
+}
+
+/** Keeps `value` for a folder, dropping the folder kept longest once there are too many. */
+function remember<T>(byFolder: Map<string, T>, folder: string, value: T): void {
+  byFolder.delete(folder);
+  byFolder.set(folder, value);
+  if (byFolder.size <= 500) return;
+  const oldest = byFolder.keys().next().value;
+  if (oldest !== undefined) byFolder.delete(oldest);
+}
+
+/**
+ * Copies the real index with its time, which git needs to tell which files could have changed since. False when
+ * there is none: a repository without commits or staged files.
+ */
+async function copyIndex(from: string, to: string): Promise<boolean> {
+  try {
+    // Read before the copy, so an index replaced in between only looks older than it is.
+    const { mtimeMs } = await stat(from);
+    await copyFile(from, to);
+    const seconds = Math.floor(mtimeMs / 1_000);
+    await utimes(to, seconds, seconds);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
   }
 }
 
