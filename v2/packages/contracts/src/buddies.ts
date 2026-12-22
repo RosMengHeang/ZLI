@@ -1,7 +1,7 @@
 import * as z from "zod";
 import { keepNotes } from "./memoryGuard.js";
 
-import { PermissionMode, ProviderKind, ThreadAttachmentUpload } from "./provider.js";
+import { PermissionMode, ProviderKind, ThreadAttachmentUpload, type ThreadProjection } from "./provider.js";
 import { jobSpend } from "./teamWork.js";
 
 /**
@@ -56,6 +56,28 @@ export function isBuddyHome(project: { path: string } | undefined): boolean {
       .split(/[\\/]/u)
       .at(-1) ?? "";
   return folder.toLowerCase() === BUDDY_HOMES_FOLDER;
+}
+
+type MaybeBuddyThread = Pick<ThreadProjection, "threadId" | "name" | "sessionId" | "unattended">;
+type ChatOwners = readonly Pick<BuddyProjection, "name" | "chatThreadId">[] | undefined;
+
+/**
+ * Tells a buddy's own conversation with the person, which lives on the Buddies page, from every other chat. A buddy
+ * keeps only its newest thread's id. The ones it had before carry the "<name> chat" name ZLI gave them, and no session:
+ * a chat of the same name that a person or an agent started always has one.
+ */
+export function buddyChatRule(buddies: ChatOwners): (thread: MaybeBuddyThread) => boolean {
+  const threads = new Set((buddies ?? []).map((buddy) => buddy.chatThreadId));
+  const names = new Set((buddies ?? []).map((buddy) => `${buddy.name} chat`));
+  return (thread) =>
+    threads.has(thread.threadId) ||
+    (thread.name !== undefined && thread.sessionId === undefined && names.has(thread.name));
+}
+
+/** Tells a buddy's chat or job, which run unattended, from the chats a person or their agents started. */
+export function buddyWorkRule(buddies: ChatOwners): (thread: MaybeBuddyThread) => boolean {
+  const isBuddyChat = buddyChatRule(buddies);
+  return (thread) => thread.unattended === true || isBuddyChat(thread);
 }
 
 /** The projects people work in: every project but the buddies' homes. */

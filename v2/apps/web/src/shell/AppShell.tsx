@@ -1,6 +1,7 @@
 import { buddyPageOf } from "@zli-v2/client-runtime";
 import {
   type Account,
+  buddyWorkRule,
   isBuddyHome,
   isWorktreeSetupBlocking,
   type ListedProviderKind,
@@ -147,7 +148,7 @@ import { AGENTS_NOT_TRUSTED, useAgentTrust } from "../setup/agentTrust.js";
 import { nextSetupApproval, setupDeferKey, worktreeSetup } from "../setup/setup.js";
 import { chatPullRequest } from "../sidebar/chatPullRequest.js";
 import { chatAfterDelete } from "../sidebar/nextChat.js";
-import { isBuddySession, type ProjectAgentActions, Sidebar, type WorktreeAction } from "../sidebar/Sidebar.js";
+import { type ProjectAgentActions, Sidebar, sessionMatches, type WorktreeAction } from "../sidebar/Sidebar.js";
 import { SidebarResizer, useSidebarWidth } from "../sidebar/SidebarResizer.js";
 import { usePanelTerminals } from "../terminal/panelTerminals.js";
 import { TerminalDrawer } from "../terminal/TerminalDrawer.js";
@@ -474,25 +475,22 @@ function WorkspaceApp() {
       if (own?.number === pullRequest.number) recordShippedPullRequest(session.sessionId, pullRequest);
     }
   }, [projection, sessions, pullRequests]);
-  const buddyChatNames = useMemo(
-    () => new Set((projection?.buddies ?? []).map((buddy) => `${buddy.name} chat`)),
-    [projection?.buddies],
-  );
   // The board holds what the sidebar lists as chats. Buddies' jobs, agents brought into a
   // chat, and sub-agent chats stay off it unless the person opens one. Sub-agents in a terminal stay.
   const tiles = useMemo(() => {
     const parents = sessionParents(sessions);
+    const isBuddyWork = buddyWorkRule(projection?.buddies);
     return sessions.filter(
       (session) =>
         !workbench.closed.includes(session.sessionId) &&
         (session.sessionId === workbench.activeSessionId ||
           !(
-            isBuddySession(session, buddyChatNames) ||
+            sessionMatches(session, isBuddyWork) ||
             session.thread?.joins ||
             (session.mode === "chat" && parents.has(session.sessionId))
           )),
     );
-  }, [sessions, workbench.closed, workbench.activeSessionId, buddyChatNames]);
+  }, [sessions, workbench.closed, workbench.activeSessionId, projection?.buddies]);
   const projectOf = useMemo(
     () => sessionProjects(sessions, projection?.worktrees ?? []),
     [sessions, projection?.worktrees],

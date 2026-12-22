@@ -90,6 +90,7 @@ describe("buddy team helpers", () => {
     const task = (taskId: string, extra: object) =>
       ({ taskId, buddyId: "a", status: "needs_you", origin: { kind: "chat" }, ...extra }) as unknown as TaskProjection;
     const projection = {
+      threads: [],
       buddyGroups: [
         { groupId: "g", name: "Launch" },
         { groupId: "h", name: "Other" },
