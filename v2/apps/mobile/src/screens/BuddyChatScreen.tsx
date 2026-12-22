@@ -7,6 +7,7 @@ import { useLink, useLinkSnapshot } from "../LinkContext.js";
 import { fileName, splitAttachedFiles } from "../lib/attachedFiles.js";
 import { attachmentUploads } from "../lib/attachments.js";
 import { buddyChat, buddyIsAnswering, buddyRows, listTime } from "../lib/buddies.js";
+import { waitingJobs } from "../lib/buddyTeam.js";
 import { sendCommand } from "../lib/launch.js";
 import { useNavigation } from "../navigation.js";
 import { usePrefs } from "../PrefsContext.js";
@@ -14,11 +15,12 @@ import { newId } from "../platform.js";
 import { radius, space, TAP, type, useChatText, usePalette } from "../theme.js";
 import { PasteImageButton, PhotoStrip, useClipboardImage, usePhotoDrafts } from "../ui/AttachPhotos.js";
 import { BuddyFace, moodFor } from "../ui/BuddyFace.js";
-import { Button, EmptyState, Header, IconButton, Notice, ShimmerText, Tappable } from "../ui/components.js";
+import { EmptyState, Header, IconButton, Notice, ShimmerText, Tappable } from "../ui/components.js";
 import { Icon } from "../ui/Icon.js";
 import { Markdown } from "../ui/Markdown.js";
 import { BuddyRequests } from "./BuddyRequests.js";
 import { ConnectionBanner } from "./ConnectionBanner.js";
+import { WaitingJob } from "./WaitingJob.js";
 
 /** What a message with only photos says, as the desktop's buddy chat words a message with only files. */
 const PHOTOS_ONLY = "Look at these photos.";
@@ -94,25 +96,7 @@ export function BuddyChatScreen({ buddyId }: { buddyId: string }) {
     }
   };
 
-  const waitingTasks = (snapshot.projection?.tasks ?? []).filter(
-    (task) => task.buddyId === buddy.buddyId && task.status === "needs_you",
-  );
-  const waitingTask = waitingTasks[0];
-  const waitingQuestion = waitingTask?.questions.find((entry) => !entry.answer);
-  const answerQuestion = async (answer: string) => {
-    if (!waitingTask || !waitingQuestion) return;
-    const outcome = await sendCommand(
-      link,
-      {
-        type: "task.question.answer",
-        taskId: waitingTask.taskId,
-        questionId: waitingQuestion.questionId,
-        answer,
-      },
-      "The answer did not reach the desktop.",
-    );
-    if (!outcome.ok) setError(outcome.error);
-  };
+  const waitingTask = waitingJobs(snapshot.projection, { buddyId })[0];
 
   const topPad = Math.max(topHeight, insets.top + 56) + space.sm;
   const bottomPad = Math.max(dockHeight, insets.bottom + 76) + space.sm;
@@ -135,6 +119,9 @@ export function BuddyChatScreen({ buddyId }: { buddyId: string }) {
               ? "Ask me anything, or give me a goal. I'll plan it and hand the parts to the team."
               : "Ask me anything, or have me do it: code in your projects, or anything on the web."}
           </Text>
+          <View style={local.emptyRequests}>
+            <BuddyRequests projection={snapshot.projection} where={{ buddyId }} />
+          </View>
         </ScrollView>
       ) : (
         <FlatList
@@ -239,44 +226,14 @@ export function BuddyChatScreen({ buddyId }: { buddyId: string }) {
         }}
       >
         {waitingTask ? (
-          <View style={[local.waitingCard, { backgroundColor: palette.tones.amber.soft, borderColor: palette.border }]}>
-            <Text style={[type.meta, { color: palette.tones.amber.ink, fontWeight: "600" }]}>
-              Needs you · {waitingTask.goal.slice(0, 60)}
-            </Text>
-            <Text style={[type.body, { color: palette.text }]}>
-              {waitingQuestion ? waitingQuestion.text : (waitingTask.needs?.text ?? "Waiting for your input.")}
-            </Text>
-            <View style={local.waitingActions}>
-              {waitingQuestion?.options?.map((option) => (
-                <Button
-                  key={option}
-                  label={option}
-                  variant="secondary"
-                  disabled={!online}
-                  onPress={() => void answerQuestion(option)}
-                />
-              ))}
-              {waitingQuestion && draft.trim() ? (
-                <Button
-                  label="Send typed reply as answer"
-                  variant="primary"
-                  disabled={!online}
-                  onPress={() => {
-                    const reply = draft.trim();
-                    setDraft("");
-                    void answerQuestion(reply);
-                  }}
-                />
-              ) : null}
-              {waitingTask.threadId ? (
-                <Button
-                  label="Open job chat"
-                  variant="secondary"
-                  onPress={() => navigation.push({ name: "agent", threadId: waitingTask.threadId as string })}
-                />
-              ) : null}
-            </View>
-          </View>
+          <WaitingJob
+            key={waitingTask.taskId}
+            task={waitingTask}
+            draft={draft}
+            online={online}
+            onDraftSent={() => setDraft("")}
+            onError={setError}
+          />
         ) : null}
         {error ? <Notice tone="error" message={error} /> : null}
         {clipboardImage && drafts.room > 0 ? (
@@ -488,6 +445,7 @@ const local = StyleSheet.create({
     paddingHorizontal: space.xl,
   },
   emptyName: { ...type.headline, fontWeight: "700", marginTop: space.xs },
+  emptyRequests: { alignSelf: "stretch" },
   emptyRole: { ...type.caption },
   emptyText: { ...type.footnote, textAlign: "center", maxWidth: 300, marginTop: 2 },
   dock: {
@@ -500,13 +458,6 @@ const local = StyleSheet.create({
     paddingTop: space.xs,
     gap: space.sm,
   },
-  waitingCard: {
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 18,
-    padding: space.md,
-    gap: space.sm,
-  },
-  waitingActions: { flexDirection: "row", flexWrap: "wrap", gap: space.xs },
   composer: {
     borderWidth: StyleSheet.hairlineWidth,
     borderRadius: 22,

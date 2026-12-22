@@ -1,4 +1,11 @@
-import { conversationRequests, jobGroup, messageGroups, runningMessage, waitingMessages } from "@zli-v2/client-runtime";
+import {
+  conversationRequests,
+  helpersWaiting,
+  jobGroup,
+  messageGroups,
+  runningMessage,
+  waitingMessages,
+} from "@zli-v2/client-runtime";
 import {
   type BuddyGroup,
   type BuddyMessage,
@@ -290,6 +297,22 @@ export function GroupChat({
             </p>
           ) : null}
           <BuddyRequests projection={projection} requests={requests} run={run} />
+          {helpersWaiting(projection, group.groupId).map((helper) => (
+            <button
+              key={helper.buddyId}
+              type="button"
+              className="group-work-card is-needs_you"
+              onClick={() => onSelect(helper.buddyId)}
+            >
+              <span className="group-work-icon" aria-hidden="true">
+                <Icon name="message" size={15} />
+              </span>
+              <span className="group-work-text">
+                <span className="group-work-title">{helper.name} is waiting for you</span>
+              </span>
+              <Icon name="chevronRight" size={14} className="group-work-go" />
+            </button>
+          ))}
           <div className="buddy-chat-end" />
         </div>
       </div>

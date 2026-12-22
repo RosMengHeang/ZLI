@@ -7,6 +7,7 @@ export {
   type BuddyTalk,
   buddyTurns,
   conversationRequests,
+  helpersWaiting,
   jobGroup,
   messageGroups,
   requestGroup,
