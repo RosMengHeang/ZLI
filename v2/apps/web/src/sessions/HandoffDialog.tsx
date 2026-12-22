@@ -64,7 +64,7 @@ export function HandoffDialog({
     () => (threadId ? (projection.messages ?? []).filter((message) => message.threadId === threadId) : []),
     [projection.messages, threadId],
   );
-  useThreadSteps(threadId ? [threadId] : []);
+  const stepsReady = useThreadSteps(threadId ? [threadId] : []);
   const activities = useRuntimeSelector(
     useCallback(
       (value: RuntimeProjection | undefined) => (threadId ? entriesForThread(value?.activities, threadId) : []),
@@ -125,7 +125,7 @@ export function HandoffDialog({
   const toName = provider ? providerDisplayName(provider, projection.providers) : "another agent";
 
   const submit = async () => {
-    if (!provider || submitting.current) return;
+    if (!provider || !stepsReady || submitting.current) return;
     submitting.current = true;
     setBusy(true);
     setError(undefined);
@@ -238,7 +238,7 @@ export function HandoffDialog({
             variant="primary"
             icon="handoff"
             loading={busy}
-            disabled={!provider}
+            disabled={!provider || !stepsReady}
             shortcut="Mod+Enter"
             onClick={() => void submit()}
           >

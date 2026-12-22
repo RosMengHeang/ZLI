@@ -14,7 +14,7 @@ import { OpenInButton } from "../files/OpenInButton.js";
 import { changeTotals } from "../review/changes.js";
 import { openExternalLink } from "../review/links.js";
 import { usePullRequestEntry } from "../review/pullRequestStore.js";
-import { useRuntime, useRuntimeSelector } from "../runtime/RuntimeProvider.js";
+import { useRuntime, useRuntimeSelector, useThreadSteps } from "../runtime/RuntimeProvider.js";
 import { entriesForThreads, shallowArrayEqual } from "../runtime/runtimeStore.js";
 import { type AgentSession, conversationThreads } from "../sessions/sessions.js";
 import { Button, IconButton } from "../ui/Button.js";
@@ -115,6 +115,8 @@ export function useOverviewData({ worktree, project, session, accountName, revie
     () => (thread ? conversationThreads(thread, threads).map((entry) => entry.threadId) : []).join(" "),
     [thread, threads],
   );
+  // A chat shown as a terminal has no chat view to load its steps.
+  useThreadSteps(chainKey ? chainKey.split(" ") : []);
   const activities = useRuntimeSelector(
     useCallback((value: RuntimeProjection | undefined) => entriesForThreads(value?.activities, chainKey), [chainKey]),
     shallowArrayEqual,

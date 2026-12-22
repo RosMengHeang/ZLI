@@ -24,6 +24,7 @@ const environment: EnvironmentDescriptor = {
   capabilities: { eventReplay: true },
 };
 const LONG_AGO = "2026-01-01T00:00:00.000Z";
+const WORKTREE = "00000000-0000-4000-8000-00000000be02";
 const chat = (n: number) => `00000000-0000-4000-8000-c${String(n).padStart(11, "0")}`;
 
 function step(threadId: string, n: number, extra: Partial<ThreadActivityProjection> = {}): ThreadActivityProjection {
@@ -47,9 +48,19 @@ const seeded: ProjectEvent = (projection, envelope) => {
   if (envelope.sequence !== 1) return next;
   return {
     ...next,
+    worktrees: [
+      {
+        worktreeId: WORKTREE,
+        projectId: next.projects[0]?.projectId,
+        path: "/tmp/parking",
+        branch: "main",
+        kind: "checkout",
+        status: "ready",
+      },
+    ] as never,
     threads: [0, 1, 2].map((n) => ({
       threadId: chat(n),
-      worktreeId: "00000000-0000-4000-8000-00000000be02",
+      worktreeId: WORKTREE,
       provider: "claude-code",
       status: "stopped",
       capabilities: {},
@@ -229,6 +240,50 @@ describe("parked tool steps", () => {
     expect(rows.some((row) => row.entry_id.startsWith(chat(1)))).toBe(false);
     expect((await engine.projectionAndParked()).parkedThreads.sort()).toEqual([chat(0), chat(2)]);
     expect(stepsOf(await whole(engine), chat(2))).toEqual(stepsOf(before, chat(2)));
+  });
+
+  it("continues a parked chat's failed sub-agent task, which is looked up among its steps", async () => {
+    const { engine } = await start();
+    const task = step(chat(1), 100, { subAgent: "Check the docs", status: "failed", originPromptId: "prompt-1" });
+    await send(engine, { type: "thread.activity", activity: task });
+    expect(await engine.parkSteps(() => [chat(1)])).toBe(11);
+    const receipt = await send(engine, {
+      type: "thread.start",
+      threadId: chat(7),
+      worktreeId: WORKTREE,
+      provider: "claude-code",
+      cwd: "/tmp/parking",
+      permissionMode: "read-only",
+      startedBy: chat(1),
+      nativeTaskId: task.activityId,
+      shareWorktree: true,
+    });
+    expect(receipt.error).toBeUndefined();
+    expect((await engine.projection()).threads.at(-1)).toMatchObject({
+      threadId: chat(7),
+      nativeTaskId: task.activityId,
+      originPromptId: "prompt-1",
+    });
+  });
+
+  it("keeps parked chats' steps when their worktree or project goes, as it keeps the chats", async () => {
+    for (const command of [
+      { type: "worktree.removed", worktreeId: WORKTREE },
+      { type: "project.archive", projectId: undefined as string | undefined },
+    ]) {
+      const { database, engine, reopen, before } = await start();
+      await parkAll(engine);
+      const receipt = await send(
+        engine,
+        command.type === "project.archive" ? { ...command, projectId: before.projects[0]?.projectId } : command,
+      );
+      expect(receipt.status).toBe("accepted");
+      expect((await engine.projection()).worktrees).toEqual([]);
+      await expectSameHistory(engine, before);
+      await engine.flushProjection();
+      database.close();
+      await expectSameHistory(reopen().engine, before);
+    }
   });
 
   it("keeps chats that are working, changed lately, or have a running step", () => {
