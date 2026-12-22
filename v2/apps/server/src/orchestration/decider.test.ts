@@ -1111,6 +1111,21 @@ describe("agent names", () => {
     expect(state.threads.map((thread) => thread.name)).toEqual([undefined, "bob"]);
   });
 
+  it("records the model an agent switched to on its own, and clears it when it switches back", () => {
+    let state = fold(twoProjects(), decide(twoProjects(), start(firstThread, "Bob")));
+    const served = (servedModel?: string): RuntimeCommand => ({
+      type: "thread.served-model",
+      threadId: firstThread,
+      ...(servedModel ? { servedModel } : {}),
+    });
+    expect(decide(state, served())).toEqual([]);
+    state = fold(state, decide(state, served("glm-5.3")));
+    expect(state.threads[0]?.servedModel).toBe("glm-5.3");
+    expect(decide(state, served("glm-5.3"))).toEqual([]);
+    state = fold(state, decide(state, served()));
+    expect(state.threads[0]).not.toHaveProperty("servedModel");
+  });
+
   it("keeps a usage limit stop until the agent runs again, with auto-resume the person set", () => {
     let state = fold(twoProjects(), decide(twoProjects(), start(firstThread, "Bob")));
     const resetsAt = "2026-10-28T15:00:00.000Z";

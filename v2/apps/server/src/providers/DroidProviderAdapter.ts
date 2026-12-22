@@ -202,6 +202,9 @@ export class DroidProviderAdapter implements ProviderAdapter {
         this.emit({ type: "session.identified", threadId, providerSessionId: event.sessionId });
         return;
       }
+      case "model.served":
+        this.emit({ type: "model.served", threadId, ...(event.modelId ? { model: event.modelId } : {}) });
+        return;
       case "session.closed":
         this.dropSession(threadId);
         this.emit({ type: "session.closed", threadId, reason: event.reason });

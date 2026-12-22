@@ -90,7 +90,9 @@
 .step-row { display: flex; max-width: 100%; align-items: center; gap: var(--zli-space-2); min-height: 28px; padding: 0 var(--zli-space-2) 0 var(--zli-space-1-5); margin-left: calc(-1 * var(--zli-space-1-5)); border: 0; border-radius: var(--zli-radius-sm); background: transparent; color: var(--zli-text); cursor: default; font-size: var(--zli-text-sm); text-align: left; transition: background-color var(--zli-duration-fast) var(--zli-ease); }
 .step-row:disabled, .step-row.is-static { cursor: default; }
 button.step-row:hover:not(:disabled) { background: var(--zli-hover); }
+.step-icon { flex: 0 0 auto; color: var(--zli-muted); }
 .step-verb { flex: 0 0 auto; color: var(--zli-text); white-space: nowrap; }
+.step.is-completed .step-icon { color: var(--zli-dim); }
 .step-muted { min-width: 0; overflow: hidden; color: var(--zli-dim); text-overflow: ellipsis; white-space: nowrap; }
 .step-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .step-title.is-mono { font-family: var(--zli-mono); font-size: var(--zli-text-xs); }
@@ -1332,56 +1334,6 @@ button.chat-context-tag:hover, button.chat-context-tag[aria-expanded="true"] { b
 .chat-working::before { width: 6px; height: 6px; flex: 0 0 auto; border-radius: 50%; background: var(--zli-working); content: ""; }
 .chat-working-time { font-family: var(--zli-mono); font-size: 11px; }
 
-/* ---------- The run card ---------- */
-.chat-work.run-card { gap: 0; }
-.chat-message-user + .chat-work { margin-top: 0; }
-.run-card-head { position: relative; display: flex; min-width: 0; align-items: center; gap: 9px; min-height: 34px; padding: 6px 10px 8px; font-size: 12.5px; }
-.run-card-dot { width: 7px; height: 7px; flex: 0 0 auto; border-radius: 50%; background: var(--zli-green); }
-.run-card.is-running .run-card-dot { background: var(--zli-working); }
-.run-card-agent { flex: 0 0 auto; color: var(--zli-text); font-weight: 500; }
-.run-card-task { min-width: 0; overflow: hidden; color: var(--zli-muted); text-overflow: ellipsis; white-space: nowrap; }
-.run-card-pill { margin-left: auto; }
-/* A thin line along the header's foot fills with the plan; with no plan it runs full length in a faint orange to say "still going". */
-.run-card-line { position: absolute; right: 10px; bottom: 0; left: 10px; height: 1.5px; overflow: hidden; border-radius: 2px; background: var(--zli-tick-off); }
-.run-card-line > i { display: block; width: 0; height: 100%; background: var(--zli-working); transition: width var(--zli-duration-base) var(--zli-ease); }
-.run-card-line.is-unknown > i { width: 100%; opacity: .45; }
-.run-card-block { padding: 6px 4px; }
-.zli-well > .run-card-head + .zli-block { margin-top: 0; }
-.run-card-foot { display: flex; align-items: center; gap: 12px; padding: 8px 10px 5px; color: var(--zli-muted); font-family: var(--zli-mono); font-size: 11px; font-variant-numeric: tabular-nums; }
-
-/* Steps: a 15px round mark, the words, and the time in mono at the far right. */
-.run-card .step-list { gap: 0; }
-.run-card .step-row { width: 100%; min-height: 28px; gap: 10px; margin-left: 0; padding: 0 8px; border-radius: 7px; color: var(--zli-text); font-size: 12.5px; }
-.step-mark { display: inline-grid; width: 15px; height: 15px; flex: 0 0 auto; place-items: center; border-radius: 50%; color: var(--zli-card); }
-.step-mark.is-completed { background: var(--zli-green); }
-.step-mark.is-failed { background: var(--zli-red); }
-.step-mark.is-denied { box-shadow: inset 0 0 0 1.5px var(--zli-border-strong); }
-/* Running: a plain red dot, still, so a long run costs no repaints. */
-.step-mark.is-running { background: var(--zli-red); }
-.run-card .step-verb, .run-card .step-title { color: var(--zli-text); }
-.run-card .step-muted { color: var(--zli-dim); }
-.run-card .step-title.is-mono { font-size: 12px; }
-.run-card .step-file { height: 20px; padding: 0 6px; border-radius: 5px; background: var(--zli-raised); font-size: 12px; }
-.run-card .step-counts { margin-left: 4px; padding-left: 0; border-left: 0; }
-.run-card .step-time { margin-left: auto; padding-left: var(--zli-space-2); color: var(--zli-dim); font-family: var(--zli-mono); font-size: 11px; }
-.run-card .step-failed, .run-card .step-denied { margin-left: auto; }
-.run-card .step-failed + .step-time, .run-card .step-denied + .step-time { margin-left: 0; }
-/* What a step opens to lines up with its words, past the mark. */
-.run-card :is(.step-detail, .step-input, .step-pending, .source-chips) { margin-right: 8px; margin-left: 33px; }
-.run-card .step-detail { border: 0; border-radius: 8px; background: var(--zli-raised); }
-.run-card .step-children { margin: 0 0 var(--zli-space-1) 15px; padding-left: 18px; }
-.run-card .step-child { min-height: 24px; font-size: 12px; }
-/* Thinking keeps its chevron, sized to the mark so its words line up with the steps. */
-.run-card .step.is-reasoning > .thought-row { gap: 10px; }
-.run-card .thought-chevron { width: 15px; margin: 0; }
-.run-card .thought-row.is-static:not(:has(.thought-chevron))::before { width: 15px; flex: 0 0 auto; content: ""; }
-.run-card .thought-body { margin-left: 15px; padding-left: 18px; }
-/* The turn's changed files, when there is no checkpoint, sit flat in their own block. */
-.run-card .changed-files { border: 0; background: transparent; }
-.run-card .changed-files-header { height: 30px; padding: 0 4px 0 8px; border-bottom: 0; font-size: 12px; }
-.run-card .changed-files-list { padding: 0 0 2px; }
-.run-card .changed-files-list button { border-radius: 7px; }
-
 /* ---------- What a turn changed ---------- */
 .turn-changes { padding: 4px; border: 0; border-radius: var(--zli-radius-card); background: var(--zli-raised); box-shadow: inset 0 0 0 1px var(--zli-border); }
 .turn-changes-header { height: 34px; padding: 0 4px 0 10px; border-bottom: 0; font-size: 12.5px; }
@@ -1503,9 +1455,6 @@ button.chat-context-tag:hover, button.chat-context-tag[aria-expanded="true"] { b
 .capture-source { border: 0; border-radius: 10px; background: var(--zli-card); box-shadow: var(--zli-shadow-block); }
 .capture-source:hover:not(:disabled) { box-shadow: 0 0 0 1px var(--zli-border-strong); }
 
-@media (prefers-reduced-motion: reduce) {
-  .run-card-line > i { transition: none; }
-}
 /* Narrow tiles keep their tighter spacing. */
 @container tile (max-width: 520px) {
   .chat-log > .chat-column { gap: var(--zli-space-3); padding-top: var(--zli-space-3); }
