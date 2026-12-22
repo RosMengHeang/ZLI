@@ -121,6 +121,17 @@ afterEach(async () => {
   }
 });
 
+/**
+ * Sends other traffic to a client that is not reading until some has to wait, so what follows waits too. Windows takes
+ * one send of any size at once, so a first large one alone would not. It stays under what holds terminal output back.
+ */
+async function fillConnection(client: WebSocket | undefined): Promise<void> {
+  while (client && client.bufferedAmount < 100 * 1024) {
+    client.send(JSON.stringify({ filler: "x".repeat(64 * 1024) }));
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+
 describe("authenticated local RPC server", () => {
   it("authenticates the handshake and streams a projection subscription", async () => {
     const server = await makeServer();
@@ -288,6 +299,7 @@ describe("authenticated local RPC server", () => {
       if (wire.snapshot) snapshots.push(wire.snapshot.chunks.length);
     });
     socket.pause();
+    await fillConnection(client);
     attach();
     await vi.waitFor(() => expect(client?.bufferedAmount).toBeGreaterThan(1024 * 1024));
     const one = client?.bufferedAmount ?? 0;
@@ -313,11 +325,7 @@ describe("authenticated local RPC server", () => {
       if (wire.snapshot) snapshots.push(wire.snapshot.chunks.length);
     });
     socket.pause();
-    // Other traffic fills the connection, but not enough for the server to hold the terminal's output back.
-    while ((client?.bufferedAmount ?? 0) < 100 * 1024) {
-      client?.send(JSON.stringify({ filler: "x".repeat(64 * 1024) }));
-      await new Promise((resolve) => setImmediate(resolve));
-    }
+    await fillConnection(client);
     attach();
     await new Promise((resolve) => setTimeout(resolve, 50));
     for (let index = 0; index < 96; index += 1) print("x".repeat(64 * 1024));
