@@ -303,6 +303,32 @@ describe("authenticated local RPC server", () => {
     socket.close();
   });
 
+  it("answers the attach it asked for while the snapshot before it is still on its way", async () => {
+    const { terminalId, server, socket, print } = await terminalWindow();
+    const [client] = (server as unknown as { clients: Set<WebSocket> }).clients;
+    const attach = () => socket.send(JSON.stringify({ type: "terminal.attach", terminalId, afterSequence: 0 }));
+    const snapshots: number[] = [];
+    socket.on("message", (data) => {
+      const wire = JSON.parse(data.toString()) as TerminalWire;
+      if (wire.snapshot) snapshots.push(wire.snapshot.chunks.length);
+    });
+    socket.pause();
+    // Other traffic fills the connection, but not enough for the server to hold the terminal's output back.
+    while ((client?.bufferedAmount ?? 0) < 100 * 1024) {
+      client?.send(JSON.stringify({ filler: "x".repeat(64 * 1024) }));
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    attach();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    for (let index = 0; index < 96; index += 1) print("x".repeat(64 * 1024));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    attach();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    socket.resume();
+    await vi.waitFor(() => expect(snapshots).toEqual([0, 96]), { timeout: 4_000 });
+    socket.close();
+  });
+
   it("tells a window that fell behind about the exit only after the terminal's last output", async () => {
     const { terminalId, socket, print, end } = await terminalWindow();
     const seen: Array<number | string> = [];
