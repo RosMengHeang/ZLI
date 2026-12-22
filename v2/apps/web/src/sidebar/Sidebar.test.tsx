@@ -453,9 +453,9 @@ describe("Sidebar projects", () => {
       },
     );
     const rows = [...container.querySelectorAll(".session-row")];
-    // Under its folder every chat is one line; the failed one says so with its red pixels.
+    // Under its folder every chat is one line; the failed one says so with its red mark.
     expect(rows.map((row) => row.className.includes("is-one-line"))).toEqual([true, true]);
-    expect(rows[1]?.querySelector(".session-pixels.is-failed")).not.toBeNull();
+    expect(rows[1]?.querySelector(".session-face .working-matrix.is-failed")).not.toBeNull();
     expect(rows[0]?.querySelector(".session-sub")).toBeNull();
     expect(rows[0]?.querySelector(".session-time")).not.toBeNull();
   });
