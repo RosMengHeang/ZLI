@@ -503,7 +503,8 @@ export async function startRuntime(options: {
   // Auto steers away from logins near their plan limit, from readings ZLI already keeps.
   const providerUsage = async () => {
     const used = new Map<string, number>();
-    const { readings } = await planLimits.read();
+    // A login whose reader takes longer than a moment counts as unknown for now, so it cannot hold up a buddy.
+    const { readings } = await planLimits.read(false, { partial: true });
     for (const reading of readings) {
       if (reading.accountId !== USUAL_LOGIN_ACCOUNT_ID) continue;
       const most = Math.max(0, ...reading.windows.map((window) => window.usedPercent));

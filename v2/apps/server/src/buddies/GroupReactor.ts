@@ -39,6 +39,8 @@ export class GroupReactor {
   private readonly timer: ReturnType<typeof setInterval>;
   private running: Promise<void> | undefined;
   private readonly now: () => Date;
+  /** The last standup sent in each group, so its slot is not sent again on every tick. */
+  private readonly standups = new Map<string, string>();
 
   constructor(
     private readonly engine: Engine,
@@ -132,17 +134,22 @@ export class GroupReactor {
     const slot = latestSlot(cron, new Date(earliest), now);
     if (!slot) return;
     const key = `standup:${group.groupId}:${slot.toISOString()}`;
-    await this.dispatch(
+    if (this.standups.get(group.groupId) === key) return;
+    const landed = await this.dispatch(
       { type: "buddies.team.send", messageId: stableId(key), text: STANDUP_TEXT, groupId: group.groupId },
       key,
     );
+    if (landed) this.standups.set(group.groupId, key);
   }
 
-  private async dispatch(command: RuntimeCommand, key: string): Promise<void> {
+  /** Whether the engine answered. It keeps that answer, a refusal too, so sending the same command again is no use. */
+  private async dispatch(command: RuntimeCommand, key: string): Promise<boolean> {
     try {
       await this.engine.dispatchPromise({ protocolVersion: 1, commandId: CommandId.parse(stableId(key)), command });
+      return true;
     } catch (error) {
       this.options.onError?.(error);
+      return false;
     }
   }
 

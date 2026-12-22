@@ -12,7 +12,16 @@ import {
   type TaskProjection,
   type ThreadActivityProjection,
 } from "@zli-v2/contracts";
-import { type CSSProperties, type FormEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  type FormEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { providerDisplayName } from "../agent/providers.js";
 import { fileName, splitAttachedFiles, withAttachedFiles } from "../chat/attachedFiles.js";
@@ -28,6 +37,7 @@ import { Button, IconButton } from "../ui/Button.js";
 import { Icon, type IconName } from "../ui/Icon.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
 import { BuddyRequests } from "./BuddyRequests.js";
+import { LiveReply } from "./LiveReply.js";
 import { friendlySteps } from "./stepLabel.js";
 import { FOCUS_PRESETS, focusSaved, triggerLabel } from "./team.js";
 import "./buddyChat.css";
@@ -66,7 +76,7 @@ export type ChatItem =
     }
   | { kind: "reply"; key: string; at: string; task: TaskProjection }
   | { kind: "live"; key: string; at: string; task: TaskProjection }
-  | { kind: "thinking"; key: string; at: string; threadId?: string | undefined };
+  | { kind: "thinking"; key: string; at: string };
 
 function who(state: RuntimeProjection, buddyId: string): Who | undefined {
   const buddy = state.buddies?.find((entry) => entry.buddyId === buddyId);
@@ -263,16 +273,7 @@ export function buddyTranscript(buddy: BuddyProjection, state: RuntimeProjection
   // Lines the buddy sent while working do not answer it, and teammate messages do not affect your turn.
   const last = messages.findLast((message) => !message.from && !message.to);
   const asked = ownWaiting(buddy, state).at(-1);
-  if (asked && last) {
-    // Its steps show only while it is on this chat: busy with a group's message, they are the group's.
-    const elsewhere = groupOf(runningMessage(state, buddy)) !== undefined;
-    items.push({
-      kind: "thinking",
-      key: `${asked.messageId}-thinking`,
-      at: last.at,
-      threadId: elsewhere ? undefined : buddy.chatThreadId,
-    });
-  }
+  if (asked && last) items.push({ kind: "thinking", key: `${asked.messageId}-thinking`, at: last.at });
   // Stable by time, so entries recorded at the same moment keep the order they were added in.
   return items
     .map((item, index) => ({ item, index }))
@@ -401,14 +402,23 @@ export function BuddyChat({
   // Scrolled up while something new arrives: a button offers the way back down.
   const [behind, setBehind] = useState(false);
   const height = useRef(0);
-  useEffect(() => {
+  const follow = useCallback(() => {
     const element = log.current;
     if (!element) return;
     const grew = element.scrollHeight > height.current;
     height.current = element.scrollHeight;
     if (stick.current) element.scrollTop = element.scrollHeight;
-    else if (grew && !behind) setBehind(true);
-  });
+    else if (grew) setBehind(true);
+  }, []);
+  useEffect(follow);
+  // A reply being written draws only its own row, so its new words are watched for here.
+  useEffect(() => {
+    const element = log.current;
+    if (!element) return undefined;
+    const observer = new MutationObserver(follow);
+    observer.observe(element, { childList: true, characterData: true, subtree: true });
+    return () => observer.disconnect();
+  }, [follow]);
   const toLatest = () => {
     const element = log.current;
     stick.current = true;
@@ -687,24 +697,11 @@ function ChatEntry({
     case "reply":
       return <div className="buddy-chat-card">{renderReply(item.task)}</div>;
     case "thinking": {
-      const steps = recentSteps(projection, item.threadId, 12);
       // Pending requests for this thread are rendered by BuddyChat directly so they never vanish if thinking ends.
-      const hasAsk = conversationRequests(projection, { buddyId: buddy.buddyId }).some(
+      const asking = conversationRequests(projection, { buddyId: buddy.buddyId }).some(
         (entry) => !isAppDraft(entry.request.requestId),
       );
-      if (hasAsk) return null;
-      return (
-        <div className="buddy-chat-live is-thinking" role="status" aria-label={`${buddy.name} is thinking`}>
-          <div className="buddy-chat-live-head">
-            <span className="buddy-typing" aria-hidden="true">
-              <span />
-              <span />
-              <span />
-            </span>
-          </div>
-          {steps.length > 0 ? <StepTicker steps={steps} max={1} /> : null}
-        </div>
-      );
+      return <LiveReply buddy={buddy} projection={projection} asking={asking} />;
     }
   }
 }

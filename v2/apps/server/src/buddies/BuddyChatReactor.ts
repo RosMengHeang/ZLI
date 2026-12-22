@@ -19,6 +19,7 @@ import {
   type ProjectProjection,
   type ProviderDiscovery,
   type RuntimeCommand,
+  type RuntimeEvent,
   type RuntimeEventEnvelope,
   type RuntimeProjection,
   requestMessage,
@@ -32,6 +33,8 @@ import type { CommandReceipt, Engine } from "../orchestration/Engine.js";
 import { candidatesFor, pickEngine, qualityFor, trackRecords } from "./autopick.js";
 import { chatBrief, noteMentions, parseChatReply, placeNamed, senderName } from "./chat.js";
 import type { BuddyHomes } from "./homes.js";
+import { Lanes } from "./lanes.js";
+import { RecentLookup } from "./recentLookup.js";
 import { stableId } from "./stableId.js";
 
 export type BuddyChatReactorOptions = {
@@ -70,8 +73,35 @@ const LIVE: ReadonlySet<string> = new Set(["working", "starting", "waiting"]);
 /** Said under an answer the chat stopped or failed in the middle of. */
 const CUT_OFF = "(Cut off: I stopped before finishing. Send your message again for the rest.)";
 
+/** The lane that looks at every buddy, by giving each one its own. */
+const EVERYONE = "*";
+/** Plan usage only steers the pick, so the first answer waits this long at most for a first reading. */
+const USAGE_WAIT_MS = 1_500;
+
 /** Messages a fresh chat gets from before, so a restarted chat still knows the conversation. */
 const HISTORY = 16;
+
+/** The chat an event is about, when it is about one. */
+function threadOf(event: RuntimeEvent): string | undefined {
+  switch (event.type) {
+    case "thread.message.appended":
+    case "thread.queued":
+    case "thread.a2a.delivered":
+      return event.message.threadId;
+    case "thread.activity.updated":
+      return event.activity.threadId;
+    case "thread.request.requested":
+      return event.request.threadId;
+    case "thread.usage.recorded":
+      return event.record.threadId;
+    case "thread.checkpoint.recorded":
+      return event.checkpoint.threadId;
+    case "thread.start.requested":
+      return event.thread.threadId;
+    default:
+      return event.type.startsWith("thread.") && "threadId" in event ? event.threadId : undefined;
+  }
+}
 
 function engineKey(engine: BuddyProjection["engine"]): string {
   if (engine.mode === "locked") return `locked:${engine.provider}:${engine.model ?? ""}`;
@@ -90,10 +120,18 @@ function engineKey(engine: BuddyProjection["engine"]): string {
  */
 export class BuddyChatReactor {
   private readonly unsubscribe: () => void;
-  private running: Promise<void> | undefined;
-  private dirty = false;
-  /** Whether the first look after this process started is done. A chat working before it is left from a restart. */
-  private started = false;
+  /** Each buddy's steps in order, the buddies side by side: one slow start holds up nobody else. */
+  private readonly lanes: Lanes;
+  /** Buddies looked at since this process started. A chat working before that is left from a restart. */
+  private readonly looked = new Set<string>();
+  /** The buddy of each chat, once known. Events of every other chat in the app are left alone. */
+  private chats: Map<string, string> | undefined;
+  /** Buddies' chats with a turn going, and where its newest step started in the reply. */
+  private readonly turns = new Map<string, { offset: number; stepped: boolean }>();
+  private sorted: { from: RuntimeProjection["buddyMessages"]; own: Map<string, BuddyMessage[]> } | undefined;
+  private readonly providers: RecentLookup<readonly ProviderDiscovery[]>;
+  private readonly usage: RecentLookup<ReadonlyMap<string, number>>;
+  private primed = false;
   private readonly openedEngines = new Map<string, string>();
   private readonly timer: ReturnType<typeof setInterval>;
 
@@ -101,10 +139,16 @@ export class BuddyChatReactor {
     private readonly engine: Engine,
     private readonly options: BuddyChatReactorOptions,
   ) {
+    this.lanes = new Lanes(
+      (key) => this.look(key),
+      (error) => this.options.onError?.(error),
+    );
+    this.providers = new RecentLookup(options.providers, []);
+    this.usage = new RecentLookup(options.usage ?? (async () => new Map()), new Map(), USAGE_WAIT_MS);
     this.unsubscribe = engine.subscribe((envelope) => this.observe(envelope));
-    this.timer = setInterval(() => this.schedule(), options.checkEveryMs ?? 60_000);
+    this.timer = setInterval(() => this.lanes.run(EVERYONE), options.checkEveryMs ?? 60_000);
     this.timer.unref?.();
-    this.schedule();
+    this.lanes.run(EVERYONE);
   }
 
   stop(): void {
@@ -112,46 +156,97 @@ export class BuddyChatReactor {
     clearInterval(this.timer);
   }
 
-  async waitForIdle(): Promise<void> {
-    while (this.running) await this.running;
+  waitForIdle(): Promise<void> {
+    return this.lanes.idle();
   }
 
   private observe(envelope: RuntimeEventEnvelope): void {
-    const type = envelope.event.type;
-    if (
-      type.startsWith("buddy.chat.") ||
-      type.startsWith("thread.") ||
-      type === "buddy.created" ||
-      type === "runtime.ready"
-    )
-      this.schedule();
-  }
-
-  private schedule(): void {
-    this.dirty = true;
-    if (this.running) return;
-    this.running = this.loop().finally(() => {
-      this.running = undefined;
-    });
-  }
-
-  private async loop(): Promise<void> {
-    while (this.dirty) {
-      this.dirty = false;
-      try {
-        const state = await this.engine.projection();
-        for (const buddy of state.buddies ?? []) if (!buddy.archived) await this.tend(state, buddy);
-      } catch (error) {
-        this.options.onError?.(error);
-      }
-      this.started = true;
+    const event = envelope.event;
+    if (event.type === "runtime.ready") this.lanes.run(EVERYONE);
+    else if (event.type === "buddy.created") this.lanes.run(event.buddy.buddyId);
+    else if (
+      event.type === "buddy.chat.sent" ||
+      event.type === "buddy.chat.replied" ||
+      event.type === "buddy.chat.thread.set"
+    ) {
+      if (event.type === "buddy.chat.thread.set") this.chats?.set(event.threadId, event.buddyId);
+      this.lanes.run(event.buddyId);
+    } else {
+      const threadId = threadOf(event);
+      if (!threadId) return;
+      // Until the first look, any chat could be a buddy's.
+      const buddyId = this.chats ? this.chats.get(threadId) : EVERYONE;
+      if (buddyId && !this.midReply(threadId, event)) this.lanes.run(buddyId);
     }
+  }
+
+  /**
+   * Whether the event only adds to a reply that is still being written, which changes nothing here: the reply is
+   * read when its turn ends. Words after a new step do count, since what was said before that step is then done.
+   */
+  private midReply(threadId: string, event: RuntimeEvent): boolean {
+    if (event.type === "thread.status.changed") {
+      if (event.status === "working") this.turns.set(threadId, { offset: 0, stepped: false });
+      else this.turns.delete(threadId);
+      return false;
+    }
+    const turn = this.turns.get(threadId);
+    if (!turn) return false;
+    if (event.type === "thread.activity.updated") {
+      const offset = event.activity.textOffset ?? 0;
+      if (offset <= turn.offset) return true;
+      turn.offset = offset;
+      turn.stepped = true;
+      return false;
+    }
+    if (event.type !== "thread.message.appended" || event.message.role !== "assistant") return false;
+    const stepped = turn.stepped;
+    turn.stepped = false;
+    return !stepped;
+  }
+
+  private async look(key: string): Promise<void> {
+    const state = await this.engine.projection();
+    if (key !== EVERYONE) {
+      const buddy = state.buddies?.find((entry) => entry.buddyId === key);
+      try {
+        if (buddy && !buddy.archived) await this.tend(state, buddy);
+      } finally {
+        this.looked.add(key);
+      }
+      return;
+    }
+    const team = (state.buddies ?? []).filter((buddy) => !buddy.archived);
+    this.chats ??= new Map();
+    for (const buddy of team) {
+      if (buddy.chatThreadId) this.chats.set(buddy.chatThreadId, buddy.buddyId);
+      this.lanes.run(buddy.buddyId);
+    }
+    // Asked for ahead of the first message, which would otherwise wait for every installed agent to answer.
+    if (this.primed || team.length === 0) return;
+    this.primed = true;
+    void this.providers.fresh();
+    void this.usage.fresh();
+  }
+
+  /** The buddy's own messages. They are sorted by buddy once for each change, not once for each buddy. */
+  private messagesOf(state: RuntimeProjection, buddyId: string): readonly BuddyMessage[] {
+    if (this.sorted?.from !== state.buddyMessages || !this.sorted) {
+      const own = new Map<string, BuddyMessage[]>();
+      for (const message of state.buddyMessages ?? []) {
+        const list = own.get(message.buddyId);
+        if (list) list.push(message);
+        else own.set(message.buddyId, [message]);
+      }
+      this.sorted = { from: state.buddyMessages, own };
+    }
+    return this.sorted.own.get(buddyId) ?? [];
   }
 
   private async tend(state: RuntimeProjection, buddy: BuddyProjection): Promise<void> {
     // Every buddy gets its home up front, so its browser is there to sign in to before its first web job.
     if (this.options.homes && !buddy.home) await this.options.homes.home(state, buddy);
-    const messages = (state.buddyMessages ?? []).filter((message) => message.buddyId === buddy.buddyId);
+    const messages = this.messagesOf(state, buddy.buddyId);
     const thread = state.threads.find((candidate) => candidate.threadId === buddy.chatThreadId);
     const turns = buddyTurns(state, buddy);
     // Each conversation waits on its own answer: one given in a group never ends the wait in the buddy's own chat.
@@ -165,7 +260,7 @@ export class BuddyChatReactor {
       (message) => !delivered || message !== current?.message,
     );
     // A chat still working when this process starts was working before a restart: no agent is behind it now.
-    if (thread && waiting.length > 0 && !this.started && LIVE.has(thread.status)) {
+    if (thread && waiting.length > 0 && !this.looked.has(buddy.buddyId) && LIVE.has(thread.status)) {
       await this.stopChat(state, thread.threadId, waiting, `restart:${waiting.at(-1)?.messageId ?? ""}`);
       await this.giveUp(
         state,
@@ -226,7 +321,17 @@ export class BuddyChatReactor {
     const known = new Set(
       buddyTurns(state, { buddyId: buddy.buddyId, chatThreadId: threadId }).map((turn) => groupOf(turn.message)),
     );
+    // What this chat already has is not sent again, which would only be refused as a repeat.
+    const sent = new Set(
+      usable
+        ? [
+            ...turns.flatMap((turn) => (turn.message ? [buddyQueueId(turn.message.messageId)] : [])),
+            ...(state.queuedMessages ?? []).flatMap((entry) => (entry.threadId === threadId ? [entry.queueId] : [])),
+          ]
+        : [],
+    );
     for (const message of waiting) {
+      if (sent.has(buddyQueueId(message.messageId))) continue;
       const guess = guessProject(message.text, state.projects, state.tasks ?? [], buddy.buddyId, undefined);
       const group = groupOf(message);
       const history = known.has(group)
@@ -282,22 +387,24 @@ export class BuddyChatReactor {
     buddy: BuddyProjection,
     first: BuddyMessage,
   ): Promise<string | undefined> {
+    const looking = Promise.all([this.providers.get(), this.usage.get()]);
     const checkout = await this.place(before, buddy, first);
     if (!checkout) return undefined;
+    const [recent, used] = await looking;
     const state = await this.engine.projection();
-    const used = this.options.usage
-      ? await this.options.usage().catch(() => new Map<string, number>())
-      : new Map<string, number>();
-    const pick = pickEngine({
-      buddy,
-      // The chat does the work itself, browser included: it is picked like a web job, not a quick question.
-      profile: CHAT_PROFILE,
-      candidates: candidatesFor(await this.options.providers().catch(() => []), buddy, undefined),
-      records: trackRecords(state.tasks ?? []),
-      quality: qualityFor(buddy, state.buddySettings),
-      used,
-      now: (this.options.now?.() ?? new Date()).toISOString(),
-    });
+    const pickFrom = (providers: readonly ProviderDiscovery[]) =>
+      pickEngine({
+        buddy,
+        // The chat does the work itself, browser included: it is picked like a web job, not a quick question.
+        profile: CHAT_PROFILE,
+        candidates: candidatesFor(providers, buddy, undefined),
+        records: trackRecords(state.tasks ?? []),
+        quality: qualityFor(buddy, state.buddySettings),
+        used,
+        now: (this.options.now?.() ?? new Date()).toISOString(),
+      });
+    // The person may have signed in since the last look, so nobody hears "no agent" from an old list.
+    const pick = pickFrom(recent) ?? pickFrom(await this.providers.fresh());
     if (!pick) {
       await this.reply(
         buddy,
@@ -750,9 +857,10 @@ export class BuddyChatReactor {
     if (asked.from) return;
     const answer = turn.replies.findLast((message) => message.role === "assistant");
     if (!answer) return;
+    const said = new Set(this.messagesOf(state, buddy.buddyId).map((message) => message.messageId));
     // A piece is done once a step started after it; the last piece may still be being written.
     for (const piece of replyPieces(answer.text, stepOffsets(state, threadId, answer.turnId)))
-      if (!piece.last) {
+      if (!piece.last && !said.has(stableId(`buddy-chat-reply:progress:${answer.messageId}:${piece.start}`))) {
         const text = parseChatReply(piece.text).text;
         if (text)
           await this.reply(buddy, `progress:${answer.messageId}:${piece.start}`, text, {

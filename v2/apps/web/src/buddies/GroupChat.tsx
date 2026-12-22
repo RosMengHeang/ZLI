@@ -24,6 +24,7 @@ import { IconButton } from "../ui/Button.js";
 import { Icon } from "../ui/Icon.js";
 import { buddyStatus, statusMood } from "./BuddiesPane.js";
 import { BuddyRequests } from "./BuddyRequests.js";
+import { LiveReply } from "./LiveReply.js";
 import { type MentionOption, useMentionPicker } from "./MentionPicker.js";
 import { teamPageId, teamStatus } from "./TeamView.js";
 import type { Run } from "./useRun.js";
@@ -248,11 +249,9 @@ export function GroupChat({
               </div>
             ),
           )}
-          {waiting.length > 0 ? (
-            <p className="team-chat-waiting" aria-live="polite">
-              {waiting.map((buddy) => buddy.name).join(", ")} {waiting.length === 1 ? "is" : "are"} answering
-            </p>
-          ) : null}
+          {waiting.map((buddy) => (
+            <LiveReply key={buddy.buddyId} buddy={buddy} projection={projection} groupId={group.groupId} />
+          ))}
           <BuddyRequests projection={projection} requests={requests} run={run} />
           <div className="buddy-chat-end" />
         </div>
