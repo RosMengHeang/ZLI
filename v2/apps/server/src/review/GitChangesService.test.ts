@@ -468,37 +468,32 @@ describe("runProcess", () => {
 });
 
 describe("files marked assume-unchanged", () => {
-  it("refuses a stash or discard that would lose their local text, and stashes once there is none", async () => {
+  it("stay as they are when everything else is stashed and brought back", async () => {
     const cwd = await repository();
     try {
       const service = new GitChangesService();
       const read = () => readFile(join(cwd, "list.txt"), "utf8");
+      const tag = async () => (await git(cwd, "ls-files", "-v", "list.txt")).charAt(0);
       await writeFile(join(cwd, "notes.txt"), "notes\n", "utf8");
       await git(cwd, "update-index", "--assume-unchanged", "list.txt");
       await writeFile(join(cwd, "list.txt"), TWO_EDITS, "utf8");
-      await expect(service.stash(cwd)).rejects.toThrow("your local version of list.txt");
-      expect(await read()).toBe(TWO_EDITS);
-      expect(await git(cwd, "stash", "list")).toBe("");
+      const { stashes, created } = await service.stash(cwd);
+      expect(created).toBe(true);
+      await expect(readFile(join(cwd, "notes.txt"))).rejects.toThrow();
+      expect([await read(), await tag()]).toEqual([TWO_EDITS, "h"]);
+      // Nor does the stash hold what is hidden.
+      expect(await git(cwd, "show", "stash@{0}:list.txt")).toBe(numbered());
+      await service.stashAction(cwd, { action: "pop", index: 0, commit: stashes[0]?.commit ?? "" });
+      expect(await readFile(join(cwd, "notes.txt"), "utf8")).toBe("notes\n");
+      expect([await read(), await tag()]).toEqual([TWO_EDITS, "h"]);
 
-      // Staged before it was marked, so Changes lists it.
       await git(cwd, "update-index", "--no-assume-unchanged", "list.txt");
       await writeFile(join(cwd, "list.txt"), numbered({ 2: "staged" }), "utf8");
       await git(cwd, "add", "list.txt");
       await git(cwd, "update-index", "--assume-unchanged", "list.txt");
       await writeFile(join(cwd, "list.txt"), TWO_EDITS, "utf8");
-      await expect(service.discard(cwd, "list.txt")).rejects.toThrow("leaves your local version alone");
-      expect(await read()).toBe(TWO_EDITS);
-
-      await git(cwd, "reset", "--quiet");
-      await writeFile(join(cwd, "list.txt"), numbered(), "utf8");
-      expect((await service.stash(cwd)).created).toBe(true);
-
-      // The way out the message names has to work.
-      await git(cwd, "update-index", "--no-assume-unchanged", "list.txt");
-      await git(cwd, "update-index", "--skip-worktree", "list.txt");
-      await writeFile(join(cwd, "list.txt"), TWO_EDITS, "utf8");
-      await writeFile(join(cwd, "more.txt"), "more\n", "utf8");
-      expect((await service.stash(cwd)).created).toBe(true);
+      await expect(service.stash(cwd)).rejects.toThrow("list.txt has a staged change");
+      expect(await git(cwd, "stash", "list")).toBe("");
       expect(await read()).toBe(TWO_EDITS);
     } finally {
       await rm(cwd, { recursive: true, force: true });
@@ -523,9 +518,9 @@ describe("files marked assume-unchanged", () => {
         await stageHalf();
         await expect(service.discard(cwd, "list.txt")).rejects.toThrow("leaves your local version alone");
         const [hunk = ""] = await hunksOf(cwd, true);
-        await service.hunk(cwd, { path: "list.txt", action: "unstage", index: 0, hunk });
-        expect(await tag()).toBe(letter);
-        await stageHalf();
+        await expect(service.hunk(cwd, { path: "list.txt", action: "unstage", index: 0, hunk })).rejects.toThrow(
+          "Unstage the whole file",
+        );
         await service.unstage(cwd);
         expect(await tag()).toBe(letter);
         // "Commit all" stages everything first.

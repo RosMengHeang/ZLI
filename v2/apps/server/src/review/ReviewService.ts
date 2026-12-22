@@ -10,7 +10,7 @@ import {
 } from "@zli-v2/contracts";
 
 import { type GitProcess, GitProcessError, type GitResult, QUIET_DIFF } from "../git/GitProcess.js";
-import { keepingEdits, recoverKeptEdits } from "../git/keptEdits.js";
+import { hidingEdits } from "../git/markedFiles.js";
 import { isConflict, parseStatusZ, type StatusEntry } from "./gitStatus.js";
 import { type DiffPart, partDiffArgs, splitPatch } from "./hunkPatch.js";
 
@@ -130,20 +130,14 @@ export class ReviewService {
     }
     const args = ["merge", "--no-edit", "--no-ff", "--", input.branch];
     try {
-      await keepingEdits(this.git, input.repositoryPath, () => this.git.run(args, { cwd: input.repositoryPath }));
+      const merge = () => this.git.run(args, { cwd: input.repositoryPath });
+      await hidingEdits(this.git, input.repositoryPath, merge, input.branch);
     } catch (error) {
       const conflict = await this.targetConflictProjection(input);
       if (!conflict) throw error;
-      // Not git's own word on the conflict, but ZLI's that the person's edits in a marked file are elsewhere now.
-      if (error instanceof GitProcessError || !(error instanceof Error)) return conflict;
-      return { ...conflict, errorMessage: error.message };
+      return conflict;
     }
     return this.refresh(input);
-  }
-
-  /** Puts back the person's edits in marked files when ZLI was closed in the middle of a merge in `path`. */
-  recover(path: string): Promise<void> {
-    return recoverKeptEdits(this.git, path);
   }
 
   /** Whether a merge is stopped part way in `path`, waiting to be finished or aborted. */
@@ -158,7 +152,7 @@ export class ReviewService {
 
   async abortMerge(input: ReviewServiceInput): Promise<ReviewProjectionValue> {
     const abort = () => this.git.run(["merge", "--abort"], { cwd: input.repositoryPath });
-    await keepingEdits(this.git, input.repositoryPath, abort);
+    await hidingEdits(this.git, input.repositoryPath, abort);
     return this.refresh(input);
   }
 

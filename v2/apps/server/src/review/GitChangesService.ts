@@ -14,15 +14,8 @@ import {
   type RuntimeProjection,
 } from "@zli-v2/contracts";
 
-import {
-  editedMarkedFiles,
-  type Git,
-  indexTags,
-  isAssumed,
-  isMarked,
-  keepingMarks,
-  markedEntries,
-} from "../git/markedFiles.js";
+import { GitProcessError } from "../git/GitProcess.js";
+import { editedMarkedFiles, type Git, hidingEdits, indexTags, isMarked, markedEntries } from "../git/markedFiles.js";
 import { isConflict, parseStatusZ } from "./gitStatus.js";
 import { hunkPatch, partDiffArgs } from "./hunkPatch.js";
 import { type ProcessResult, type ProcessRunner, redactSecrets, runProcess } from "./PullRequestService.js";
@@ -60,7 +53,12 @@ export function assertChangePath(value: string): void {
 export class GitChangesService {
   /** Git for the shared helpers; a failure there stops the change rather than letting it go on unchecked. */
   private readonly reader: Git = {
-    run: (args, options) => this.mustRun(args, options.cwd, "could not check for marked files", options),
+    run: async (args, options) => {
+      const result = await this.git(args, options.cwd, options);
+      if (result.code === 0) return result;
+      const message = gitFailure("could not check for marked files", result);
+      throw new GitProcessError(message, result.code, args, result.stdout, result.stderr);
+    },
   };
 
   constructor(private readonly runner: ProcessRunner = runProcess) {}
@@ -78,7 +76,7 @@ export class GitChangesService {
   async unstage(cwd: string, paths?: readonly string[]): Promise<GitChangeResult> {
     for (const path of paths ?? []) assertChangePath(path);
     await this.assertTrackedOnceUnstaged(cwd, paths);
-    await keepingMarks(this.reader, cwd, async () => {
+    await hidingEdits(this.reader, cwd, async () => {
       for (const batch of pathBatches(paths ?? ["."])) {
         await this.mustRun(
           ["--literal-pathspecs", "reset", "--quiet", "--", ...batch],
@@ -181,10 +179,13 @@ export class GitChangesService {
         : request.action === "unstage"
           ? ["apply", "--cached", "--reverse", "--whitespace=nowarn", "-"]
           : ["apply", "--reverse", "--whitespace=nowarn", "-"];
-    if (request.action === "unstage") await this.assertTrackedOnceUnstaged(cwd, [request.path]);
-    const result = await keepingMarks(this.reader, cwd, () =>
-      this.runner("git", args, { cwd, timeoutMs: GIT_TIMEOUT_MS, input: patch }),
-    );
+    // Applying a patch to the index drops the file's marks, and with them what keeps its local text out of a commit.
+    if (request.action === "unstage" && (await markedEntries(this.reader, cwd)).has(request.path)) {
+      throw new GitChangesError(
+        `${request.path} is marked for git to ignore, so ZLI cannot unstage part of it. Unstage the whole file.`,
+      );
+    }
+    const result = await this.runner("git", args, { cwd, timeoutMs: GIT_TIMEOUT_MS, input: patch });
     if (result.code !== 0) throw new GitChangesError(gitFailure(`could not ${request.action} the hunk`, result));
     return OK;
   }
@@ -194,20 +195,25 @@ export class GitChangesService {
   }
 
   /**
-   * Stashes tracked and untracked changes. Ignored files stay. Git puts files marked assume-unchanged back to their
-   * committed text here without saving the edits in the stash, so those have to be out of the way first.
+   * Stashes tracked and untracked changes. Ignored files stay, and so do edits in files marked for git to ignore. With
+   * a staged change in such a file as well, git saves a stash and then fails to clear the changes, so that is refused.
    */
   async stash(cwd: string, message?: string): Promise<GitStashResult> {
-    const [marked] = (await editedMarkedFiles(this.reader, cwd, isAssumed)).keys();
-    if (marked) {
-      throw new GitChangesError(
-        `Stashing would lose your local version of ${marked}, which is marked assume-unchanged. Move your changes out of the file, or mark it skip-worktree instead, which git keeps.`,
-      );
+    const edited = await editedMarkedFiles(this.reader, cwd);
+    if (edited.size > 0) {
+      const args = ["diff", "--cached", "--name-only", "--no-renames", "-z"];
+      const staged = await this.reader.run(args, { cwd, maxOutputBytes: MAX_STATUS_BYTES });
+      const both = staged.stdout.split("\0").find((path) => edited.has(path));
+      if (both) {
+        throw new GitChangesError(
+          `${both} has a staged change and local edits that are marked for git to ignore, and git cannot stash the one without the other. Unstage it first.`,
+        );
+      }
     }
     const text = (message ?? "").replace(/\s+/gu, " ").trim().slice(0, MAX_STASH_MESSAGE);
     const before = await this.stashTop(cwd);
     const args = ["stash", "push", "--include-untracked", ...(text ? ["--message", text] : [])];
-    const result = await keepingMarks(this.reader, cwd, () =>
+    const result = await hidingEdits(this.reader, cwd, () =>
       this.runner("git", args, { cwd, timeoutMs: STASH_TIMEOUT_MS }),
     );
     if (result.code !== 0) throw new GitChangesError(gitFailure("could not stash the changes", result));
@@ -224,7 +230,7 @@ export class GitChangesService {
     const resolved = await this.git(["rev-parse", "--verify", "--quiet", ref], cwd);
     if (resolved.code !== 0 || resolved.stdout.trim() !== request.commit) throw new GitChangesError(STASH_MOVED);
     const args = ["stash", request.action, "--quiet", ref];
-    const result = await keepingMarks(this.reader, cwd, () =>
+    const result = await hidingEdits(this.reader, cwd, () =>
       this.runner("git", args, { cwd, timeoutMs: STASH_TIMEOUT_MS }),
     );
     if (result.code !== 0) {
@@ -278,7 +284,7 @@ export class GitChangesService {
       [fromCwd, cwd].map((folder) =>
         editedMarkedFiles(this.reader, folder).catch((error: unknown) => {
           // A plain folder has no marks.
-          if (error instanceof GitChangesError && /not a git repository/iu.test(error.message)) return new Map();
+          if (error instanceof GitProcessError && /not a git repository/iu.test(error.message)) return new Map();
           throw error;
         }),
       ),
