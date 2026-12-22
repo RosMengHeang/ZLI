@@ -29,7 +29,13 @@ export function planSpawn(
     return { command, args: [...args], windowsVerbatimArguments: true, wrapped: false };
   }
   if (lower.endsWith(".cmd") || lower.endsWith(".bat")) {
-    const line = [quoteCmdArgument(command), ...args.map(quoteCmdArgument)].join(" ");
+    // cmd.exe reads the arguments twice: here, and again where the shim passes `%*` on. On that second read a quote
+    // inside an argument ends the quoting, so an operator after it, such as the & in a JSON argument with a URL,
+    // would start another command. One such quote turns the quoting around for every argument after it too, so then
+    // all of them are escaped for both reads.
+    const twice = args.some((arg) => arg.includes('"'));
+    const quoted = args.map((arg) => (twice ? quoteCmdArgument(arg).replace(CMD_META, "^$1") : quoteCmdArgument(arg)));
+    const line = [quoteCmdArgument(command), ...quoted].join(" ");
     return {
       command: env.ComSpec ?? env.COMSPEC ?? "cmd.exe",
       args: ["/d", "/s", "/c", `"${line}"`],

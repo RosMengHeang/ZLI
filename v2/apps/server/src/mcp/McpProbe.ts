@@ -237,7 +237,7 @@ function stdioConnect(server: Exclude<McpServerConfig, { transport: "http" }>, o
       stderr = `${stderr}${chunk.toString()}`.slice(-4_000);
     });
     child.once("error", (error) => handlers.onClosed(startProblem(server.command, error)));
-    child.once("close", () => handlers.onClosed(stoppedProblem(server.name, stderr)));
+    child.once("close", () => handlers.onClosed(stoppedProblem(server.name, withoutSecrets(stderr, server.env))));
     child.stdin?.on("error", () => undefined);
     if (child.stdout) {
       const lines = createInterface({ input: child.stdout, crlfDelay: Number.POSITIVE_INFINITY });
@@ -297,6 +297,15 @@ function remoteConnect(
       },
     };
   };
+}
+
+const SECRET_NAME = /KEY|TOKEN|SECRET|PASS|AUTH|CRED|URL|DSN|PAT$/iu;
+
+/** A crashing server can print the key it was given; the message goes to Settings and to agents. */
+function withoutSecrets(text: string, env: Readonly<Record<string, string>>): string {
+  return Object.entries(env)
+    .filter(([name, value]) => SECRET_NAME.test(name) && value.length >= 8)
+    .reduce((clean, [name, value]) => clean.replaceAll(value, `[${name}]`), text);
 }
 
 function stoppedProblem(name: string, stderr: string): string {
