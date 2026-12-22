@@ -349,9 +349,10 @@ export class BuddyChatReactor {
       }
       this.opened.set(buddy.buddyId, { messageId: first.messageId, times: times + 1 });
     }
+    // Before the new chat opens: an answer to an old card in between would wake the old chat beside it.
+    if (thread && !usable) await this.withdraw(state, buddy, thread.threadId, waiting);
     const threadId = usable ? thread.threadId : await this.open(state, buddy, first);
     if (!threadId) return;
-    if (thread && thread.threadId !== threadId) await this.withdraw(state, buddy, thread.threadId, waiting);
     const groupOf = messageGroups(state);
     // A conversation the chat has not had a turn from yet gets what was said there before, and only there.
     const known = new Set(

@@ -353,6 +353,12 @@ describe("answers stay in the conversation they came from", () => {
     await chat.alone("m1", "hello");
     expect((await chat.settle()).requests ?? []).toEqual([]);
     expect(await chat.threadId()).not.toBe(threadId);
+    // First, so an answer sent meanwhile cannot wake the old chat beside the new one.
+    const order = await chat.engine.eventsOfTypes(["thread.request.resolved", "thread.start.requested"]);
+    expect(order.slice(-2).map(({ event }) => event.type)).toEqual([
+      "thread.request.resolved",
+      "thread.start.requested",
+    ]);
     expect(await chat.said()).toEqual([
       ["I asked you which one.", "team-1", "answer"],
       [
