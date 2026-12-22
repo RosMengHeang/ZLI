@@ -16,6 +16,9 @@ export const PRIVATE_FILE_PATTERNS = [
   "Local State",
   "mcp/**",
   "mcp-headers/**",
+  // Grok Build's saved sign-ins: the usual one, and one for each added account.
+  "grok-build/**",
+  "accounts/**/grok-build.json",
   "*.user-data/**",
 ] as const;
 

@@ -453,6 +453,15 @@ describe("permission mode changes", () => {
     expect(decide(withThread("unsupported"), send("full-access"))).toEqual([
       { type: "thread.send.requested", threadId, text: "next" },
     ]);
+    // Grok Build's chat saved without a level never ran with full access, so picking it is a change.
+    const state = withThread("in-session");
+    const threads = state.threads.map(({ permissionMode: _none, ...thread }) => ({
+      ...thread,
+      provider: "cursor-agent",
+    }));
+    expect(decide({ ...state, threads }, send("full-access"))).toEqual([
+      { type: "thread.send.requested", threadId, text: "next", permissionMode: "full-access" },
+    ]);
     expect(() => decide(withThread("unsupported"), send("supervised"))).toThrow(DomainError);
     expect(() => decide(withThread(), send("supervised"))).toThrow(/keeps its permission mode/u);
   });

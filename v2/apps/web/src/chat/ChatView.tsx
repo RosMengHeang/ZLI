@@ -6,6 +6,7 @@ import {
   type PermissionMode,
   type RuntimeProjection,
   redactSecrets,
+  savedPermission,
   type ThreadActivityProjection,
   type ThreadAttachment,
   type ThreadCheckpoint,
@@ -128,7 +129,7 @@ import { conversationMarkdown, downloadText, exportFileName } from "./exportChat
 import { type GuestMode, guestModeOf } from "./guestWork.js";
 import { liveStepLabel } from "./liveStatus.js";
 import { type OlderHistory, readHistory, useOlderHistory } from "./olderHistory.js";
-import { PermissionIcon, permissionOptionsFor, permissionText } from "./permissions.js";
+import { PermissionIcon, permissionChoicesFor, permissionText } from "./permissions.js";
 import { type PendingRequest, RequestPager } from "./RequestCard.js";
 import { type RoomPerson, RoomSpeaker } from "./RoomParts.js";
 import { fastFor, reasoningLevels, reasoningNoun, startingReasoningLevel } from "./reasoning.js";
@@ -253,7 +254,7 @@ export function ChatView({
   const [teamPage, setTeamPage] = useState<string>();
   const [teamNext, setTeamNext] = useState<boolean>();
   const [model, setModel] = useState<string | undefined>(thread.model);
-  const threadMode = thread.permissionMode ?? "full-access";
+  const threadMode = savedPermission(thread.provider, thread.permissionMode);
   const [permissionMode, setPermissionMode] = useState<PermissionMode>(threadMode);
   const permissionSwitch = thread.capabilities.permissionSwitch === "in-session";
   useEffect(() => setPermissionMode(threadMode), [threadMode]);
@@ -2255,6 +2256,7 @@ export function ChatView({
     planToApprove && !request
       ? {
           canSwitch: permissionSwitch,
+          provider: thread.provider,
           onApprove: () => {
             setApprovedAt(lastIndex);
             if (permissionSwitch) setPermissionMode("full-access");
@@ -2853,10 +2855,7 @@ function SidePermission({
   onChange(mode: PermissionMode): void;
 }) {
   const text = permissionText(provider, mode);
-  const options = useMemo(
-    () => permissionOptionsFor(provider).map(({ description: _, ...option }) => option),
-    [provider],
-  );
+  const options = useMemo(() => permissionChoicesFor(provider), [provider]);
   if (locked)
     return (
       <span

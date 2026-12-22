@@ -1,4 +1,4 @@
-import { startingPermission } from "@zli-v2/contracts";
+import { savedPermission, startingPermission } from "@zli-v2/contracts";
 import { useEffect, useMemo, useState } from "react";
 import { KeyboardAvoidingView, Linking, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -119,8 +119,8 @@ function ChatScreen({ threadId }: { threadId: string }) {
         sessionId: thread.sessionId ?? newId(),
         permissionMode:
           nextProvider === thread.provider
-            ? (thread.permissionMode ?? "full-access")
-            : startingPermission(nextProvider, thread.permissionMode ?? "full-access"),
+            ? savedPermission(thread.provider, thread.permissionMode)
+            : startingPermission(nextProvider, savedPermission(thread.provider, thread.permissionMode)),
         shareWorktree: true,
         ...(nextModel ? { model: nextModel } : {}),
         ...(nextAccountId && nextAccountId !== "usual" ? { accountId: nextAccountId } : {}),

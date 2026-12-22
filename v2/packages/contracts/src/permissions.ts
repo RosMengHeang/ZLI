@@ -14,3 +14,11 @@ export function permissionProblem(provider: string | undefined, mode: Permission
 export function startingPermission(provider: string | undefined, mode: PermissionMode): PermissionMode {
   return permissionProblem(provider, mode) ? "read-only" : mode;
 }
+
+/**
+ * The level of a chat saved without one, as older ones are. Agents ran those with full access. Grok Build's counts as
+ * the level it lacks, so the chat waits for the person to pick instead of running with access nobody gave it.
+ */
+export function savedPermission(provider: string | undefined, mode: PermissionMode | undefined): PermissionMode {
+  return mode ?? (provider === "cursor-agent" ? "supervised" : "full-access");
+}

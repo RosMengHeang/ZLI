@@ -2,11 +2,10 @@ import type { FileSystem, LocalSendOptions } from "@cursor/sdk";
 
 /** The reads a read-only chat needs. ZLI's FileService has them, and keeps them inside the project folder. */
 export type ProjectFiles = {
-  list(root: string): Promise<{ files: readonly { path: string; status?: string | undefined }[] }>;
+  /** The names Cursor's agents may list: without those `.cursorignore` hides. */
+  cursorFiles(root: string): Promise<readonly string[]>;
   read(root: string, path: string): Promise<{ content?: string | undefined; binary: boolean }>;
   readData(root: string, path: string): Promise<{ dataBase64: string }>;
-  /** Listed names `.cursorignore` hides from Cursor's agents. */
-  cursorIgnored(root: string): Promise<readonly string[]>;
   /** The file each path really opens, or undefined when an agent may not read it. Asked before every read. */
   cursorVisible(root: string, paths: readonly string[]): Promise<readonly (string | undefined)[]>;
 };
@@ -21,9 +20,10 @@ function projectPath(root: string): string {
 }
 
 /**
- * What keeps a read-only chat from changing anything. Given a tree, the SDK runs its file tools on it, and replaces every tool that
- * would reach the computer, such as the shells, with one that refuses. This tree has the project's files and refuses
- * every change. The SDK's fetch tool stays, so onlyCursorNetwork holds that. The chat's tool list is not enough: it only asks Cursor's server, and the SDK runs what the server sends.
+ * What keeps a read-only chat from changing anything. Given a tree, the SDK runs its file tools on it, and replaces
+ * every tool that would reach the computer, such as the shells, with one that refuses. This tree has the project's
+ * files and refuses every change. The SDK's fetch tool stays, so onlyCursorNetwork holds that. The chat's tool list is
+ * not enough: it only asks Cursor's server, and the SDK runs what the server sends.
  */
 export function readOnlyTree(
   files: ProjectFiles,
@@ -36,11 +36,9 @@ export function readOnlyTree(
     // Called once for each message, so a chat sees files as they are when it is asked.
     fs: async () => {
       const { FileNotFoundError, readOnlyFs, tempFs } = await import("@cursor/sdk");
-      const [listed, ignored] = await Promise.all([files.list(root), files.cursorIgnored(root)]);
-      const hidden = new Set(ignored);
-      const shown = listed.files.filter(({ path, status }) => status !== "deleted" && !hidden.has(path));
+      const listed = await files.cursorFiles(root);
       // A tree of the names alone, so the SDK's own listing and glob rules apply.
-      const names = tempFs(Object.fromEntries(shown.map(({ path }) => [base + path, ""])));
+      const names = tempFs(Object.fromEntries(listed.map((path) => [base + path, ""])));
 
       const visible = (paths: readonly string[]) =>
         files.cursorVisible(

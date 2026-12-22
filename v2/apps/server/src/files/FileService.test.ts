@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -463,6 +463,21 @@ describe("cursorVisible", () => {
     await writeFile(join(plain, "src", "b.txt"), "b");
     await writeFile(join(plain, "top.txt"), "t");
     expect(await files.cursorVisible(plain, ["src/b.txt", "top.txt"])).toEqual([undefined, "top.txt"]);
-    expect(await files.cursorIgnored(plain)).toContain("src/b.txt");
+    expect(await files.cursorFiles(plain)).toEqual(["index.html", "top.txt"]);
+  });
+
+  links("refuses files whose rules are a link, and a tracked file whose casing changed", async () => {
+    const root = await repository();
+    await writeFile(join(root, "rules"), "app.ts\n");
+    await symlink("../rules", join(root, "src", ".cursorignore"));
+    const files = new FileService();
+    expect(await files.cursorVisible(root, ["src/app.ts", "README.md"])).toEqual([undefined, "README.md"]);
+    expect(await files.cursorFiles(root)).toEqual([".gitignore", "README.md", "rules"]);
+
+    await rm(join(root, "src", ".cursorignore"));
+    await writeFile(join(root, ".cursorignore"), "README.md\n");
+    await rename(join(root, "README.md"), join(root, "moved"));
+    await rename(join(root, "moved"), join(root, "readme.md"));
+    expect(await files.cursorVisible(root, ["readme.md", "src/app.ts"])).toEqual([undefined, "src/app.ts"]);
   });
 });

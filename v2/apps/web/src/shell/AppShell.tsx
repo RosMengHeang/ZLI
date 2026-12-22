@@ -13,6 +13,7 @@ import {
   primaryBuddy,
   type RuntimeProjection,
   type SetupDecision,
+  savedPermission,
   startingPermission,
   threadOccupiesWorktree,
   WorktreeId,
@@ -2197,7 +2198,10 @@ function WorkspaceApp() {
         ? startSessionAgent(dispatch, projection, {
             provider,
             mode,
-            permissionMode: session.thread?.permissionMode ?? session.terminal?.agent?.permissionMode ?? "full-access",
+            permissionMode: savedPermission(
+              provider,
+              session.thread?.permissionMode ?? session.terminal?.agent?.permissionMode,
+            ),
             ...(model ? { model } : {}),
             ...(accountId ? { accountId } : {}),
             ...(continues ? { continues } : {}),
@@ -2691,7 +2695,7 @@ function WorkspaceApp() {
       draft: true,
       provider: session.provider,
       mode: "chat",
-      permissionMode: thread?.permissionMode ?? "full-access",
+      permissionMode: savedPermission(session.provider, thread?.permissionMode),
       ...(thread?.model ? { model: thread.model } : {}),
     });
   };
@@ -2834,7 +2838,7 @@ function WorkspaceApp() {
     const failure = await startSessionAgent(dispatch, projectionRef.current ?? latest, {
       provider: session.provider,
       mode: "chat",
-      permissionMode: thread.permissionMode ?? "full-access",
+      permissionMode: savedPermission(session.provider, thread.permissionMode),
       ...(thread.model ? { model: thread.model } : {}),
       ...(accountId ? { accountId } : {}),
       ...(continues ? { continues } : {}),

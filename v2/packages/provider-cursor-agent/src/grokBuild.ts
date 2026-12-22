@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { clearTimeout, setTimeout } from "node:timers";
 import type { AgentOptions, Run, SDKAgent } from "@cursor/sdk";
 import type { CursorProviderEvent, CursorTranscriptTurn } from "./client.js";
-import { onlyCursorNetwork } from "./cursorNetwork.js";
+import { onlyCursorNetwork, withoutNetworkLimit } from "./cursorNetwork.js";
 import type { CursorPermissionMode } from "./protocol.js";
 import { type ProjectFiles, readOnlyTree } from "./readOnlyTree.js";
 
@@ -194,7 +194,10 @@ export class GrokBuildClient {
   }
 
   private emit(event: CursorProviderEvent) {
-    for (const listener of this.listeners) listener(event);
+    // A listener can start the next message, or a server for it.
+    withoutNetworkLimit(() => {
+      for (const listener of this.listeners) listener(event);
+    });
   }
 
   async sendTurn(input: { text: string; model?: string; permissionMode?: CursorPermissionMode }) {

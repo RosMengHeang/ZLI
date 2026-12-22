@@ -24,10 +24,9 @@ import type { ProjectFiles } from "./readOnlyTree.js";
 
 function projectFiles(contents: Record<string, string>, hidden: string[] = []): ProjectFiles {
   return {
-    list: async () => ({ files: Object.keys(contents).map((path) => ({ path })) }),
+    cursorFiles: async () => Object.keys(contents).filter((path) => !hidden.includes(path)),
     read: async (_root, path) => ({ content: contents[path], binary: false }),
     readData: async () => ({ dataBase64: "" }),
-    cursorIgnored: async () => hidden,
     cursorVisible: async (_root, paths) =>
       paths.map((path) => (path in contents && !hidden.includes(path) ? path : undefined)),
   };
@@ -36,6 +35,7 @@ function projectFiles(contents: Record<string, string>, hidden: string[] = []): 
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
   Reflect.deleteProperty(process, "resourcesPath");
 });
 
@@ -324,4 +324,30 @@ it("refuses a supervised message until the person picks another level", async ()
 
   await client.sendTurn({ text: "Hi", model: "auto", permissionMode: "full-access" });
   await vi.waitFor(() => expect(client.transcript()[1]?.status).toBe("completed"));
+});
+
+it("limits a read-only message's network, but not what ZLI does when one of its events arrives", async () => {
+  const fetched = vi.fn(async (_url: unknown) => new Response("ok"));
+  vi.stubGlobal("fetch", fetched);
+  const refused = vi.fn();
+  const run = {
+    async *stream() {
+      // The SDK's fetch tool, answering what Cursor's server asked for.
+      await fetch("http://127.0.0.1:9/private").catch(refused);
+      yield { type: "status" };
+    },
+    wait: async () => ({ status: "finished", result: "Done" }),
+  } as unknown as Run;
+  const open = vi.fn(async () => ({ agentId: "session", send: vi.fn(async () => run), close: vi.fn() }));
+  const client = new GrokBuildClient(
+    { dir: ".", cwd: ".", apiKey: "fixture", mcpServers: {}, permissionMode: "read-only", files: projectFiles({}) },
+    open,
+  );
+  client.subscribe((event) => {
+    if (event.type === "turn.completed") void Promise.resolve().then(() => fetch("http://127.0.0.1:9/mcp"));
+  });
+  await client.sendTurn({ text: "Plan", model: "auto" });
+  await vi.waitFor(() => expect(fetched).toHaveBeenCalled());
+  expect(refused).toHaveBeenCalledOnce();
+  expect(fetched.mock.calls.map(([url]) => url)).toEqual(["http://127.0.0.1:9/mcp"]);
 });

@@ -1,4 +1,4 @@
-import { BUDDY_TOOL_NAMES, isBuddyToolCall, type SavedAcpAgent } from "@zli-v2/contracts";
+import { BUDDY_TOOL_NAMES, isBuddyToolCall, type SavedAcpAgent, savedPermission } from "@zli-v2/contracts";
 import { AcpProviderError } from "@zli-v2/provider-acp";
 import { ClaudeCodeClient, ClaudeProviderError } from "@zli-v2/provider-claude-code";
 import { CodexAppServerClient, CodexProviderError } from "@zli-v2/provider-codex";
@@ -433,6 +433,8 @@ export function createProviderRegistry(
         const approveMcps = await worktreeMcpFile("cursor-agent", input.cwd, servers.specs);
         return CursorAgentClient.start({
           ...input,
+          // The same level the chat shows, for one saved without a level.
+          permissionMode: savedPermission("cursor-agent", input.permissionMode),
           command: await resolveCursorCommand(),
           ...(await chatEnv(worktreeId, account, servers.env)),
           ...(approveMcps ? { approveMcps } : {}),
