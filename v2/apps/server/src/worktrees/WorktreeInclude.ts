@@ -11,6 +11,7 @@ export type WorktreeIncludeSkipReason =
   | "traversal"
   | "tracked"
   | "not_ignored"
+  | "mark_not_set"
   | "target_exists";
 
 export type WorktreeIncludeReport = {

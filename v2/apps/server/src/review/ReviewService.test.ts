@@ -318,7 +318,7 @@ describe("ReviewService", () => {
       baseRef: "main",
       targetRef: "main",
     });
-    expect(calls.slice(0, 3)).toEqual([
+    expect(calls.filter((call) => call.args[0] !== "ls-files").slice(0, 3)).toEqual([
       { args: ["status", "--porcelain=v1"], cwd: "C:/repo" },
       { args: ["rev-parse", "--abbrev-ref", "HEAD"], cwd: "C:/repo" },
       { args: ["merge", "--no-edit", "--no-ff", "--", "feature/ui"], cwd: "C:/repo" },
@@ -342,7 +342,7 @@ describe("ReviewService", () => {
       branch: "feature/ui",
       baseRef: "main",
     });
-    expect(calls[0]).toEqual({ args: ["merge", "--abort"], cwd: "C:/repo" });
+    expect(calls.find((call) => call.args[0] !== "ls-files")).toEqual({ args: ["merge", "--abort"], cwd: "C:/repo" });
   });
 
   it("merges a real feature worktree into the checked-out target", async () => {

@@ -125,7 +125,6 @@ async function executeGit(args: readonly string[], options: GitRunOptions): Prom
       cwd: options.cwd,
       windowsHide: true,
       shell: false,
-      stdio: ["ignore", "pipe", "pipe"],
       env: {
         ...withoutPrivateEnv(process.env),
         ...GIT_BASE_ENV,

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-
+import { TeamGit } from "../buddies/teamGit.js";
 import { GitProcess, GitProcessError } from "../git/GitProcess.js";
 import { WorktreeService } from "./WorktreeService.js";
 
@@ -22,6 +22,8 @@ async function createRepository() {
   await execFileAsync("git", ["init", "-b", "main"], { cwd: repoPath });
   await execFileAsync("git", ["config", "user.email", "zli-tests@example.invalid"], { cwd: repoPath });
   await execFileAsync("git", ["config", "user.name", "ZLI Tests"], { cwd: repoPath });
+  // Windows runners default to autocrlf, which would check files out with CRLF.
+  await execFileAsync("git", ["config", "core.autocrlf", "false"], { cwd: repoPath });
   await writeFile(join(repoPath, "README.md"), "initial\n");
   await execFileAsync("git", ["add", "README.md"], { cwd: repoPath });
   await execFileAsync("git", ["commit", "-m", "initial"], { cwd: repoPath });
@@ -66,28 +68,145 @@ describe("worktree lifecycle", () => {
     expect((await execFileAsync("git", ["show", ":README.md"], { cwd: repoPath })).stdout.trim()).toBe("staged");
   }, 30000);
 
-  it("carries edits to files marked assume-unchanged or skip-worktree into a child", async () => {
+  it("carries marked files into a child with their marks, so its work never takes them along", async () => {
+    const { repoPath, worktreesPath } = await createRepository();
+    const run = async (cwd: string, ...args: string[]) => (await execFileAsync("git", args, { cwd })).stdout.trim();
+    const files = { "assumed é.env": "h", "skipped.env": "S", "deleted.env": "h" };
+    for (const name of Object.keys(files)) await writeFile(join(repoPath, name), "committed\n");
+    await run(repoPath, "add", "--all");
+    await run(repoPath, "commit", "-m", "settings");
+    await run(repoPath, "update-index", "--assume-unchanged", "assumed é.env", "deleted.env");
+    await run(repoPath, "update-index", "--skip-worktree", "skipped.env");
+    await writeFile(join(repoPath, "assumed é.env"), "secret\n");
+    await writeFile(join(repoPath, "skipped.env"), "secret\n");
+    await rm(join(repoPath, "deleted.env"));
+    // Added but never committed, so the child has no entry to mark.
+    await writeFile(join(repoPath, "added.env"), "secret\n");
+    await run(repoPath, "add", "added.env");
+    await run(repoPath, "update-index", "--assume-unchanged", "added.env");
+
+    const child = join(worktreesPath, "child");
+    const git = new GitProcess();
+    const { includeReport } = await new WorktreeService(git).create({
+      repoPath,
+      workspaceRoot: worktreesPath,
+      worktreePath: child,
+      jobId: "child",
+      branch: "child",
+      snapshotPath: repoPath,
+    }).promise;
+    expect(await readFile(join(child, "assumed é.env"), "utf8")).toBe("secret\n");
+    expect(await readFile(join(child, "skipped.env"), "utf8")).toBe("secret\n");
+    await expect(readFile(join(child, "deleted.env"))).rejects.toMatchObject({ code: "ENOENT" });
+    expect(includeReport?.skipped).toEqual([{ entry: "added.env", reason: "mark_not_set" }]);
+    await expect(readFile(join(child, "added.env"))).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await run(child, "status", "--porcelain")).toBe("");
+
+    // An app writes to its settings while the agent works.
+    await writeFile(join(child, "assumed é.env"), "secret and more\n");
+    await writeFile(join(child, "README.md"), "work\n");
+    const team = new TeamGit(git);
+    await team.commitLeftovers(child, "work");
+    expect(await run(child, "show", "--name-only", "--format=", "HEAD")).toBe("README.md");
+    await run(repoPath, "rm", "--cached", "--quiet", "added.env");
+    expect(await team.merge(repoPath, "child", "merge")).toEqual({ kind: "merged" });
+    expect(await readFile(join(repoPath, "README.md"), "utf8")).toBe("work\n");
+    expect(await readFile(join(repoPath, "assumed é.env"), "utf8")).toBe("secret\n");
+    expect(await readFile(join(repoPath, "skipped.env"), "utf8")).toBe("secret\n");
+    const tags = await run(repoPath, "-c", "core.quotepath=off", "ls-files", "-v", ...Object.keys(files));
+    expect(tags.split("\n").sort()).toEqual(
+      Object.entries(files)
+        .map(([name, tag]) => `${tag} ${name}`)
+        .sort(),
+    );
+  }, 30_000);
+
+  it("keeps a worktree with edits only it has in a marked file, unless forced", async () => {
     const { repoPath, worktreesPath } = await createRepository();
     const service = new WorktreeService(new GitProcess());
-    const mark = (...flags: string[]) =>
-      execFileAsync("git", ["update-index", ...flags, "README.md"], { cwd: repoPath });
     for (const flag of ["assume-unchanged", "skip-worktree"]) {
-      await mark(`--${flag}`);
-      await writeFile(join(repoPath, "README.md"), `${flag} edit\n`);
+      await execFileAsync("git", ["update-index", `--${flag}`, "README.md"], { cwd: repoPath });
+      await writeFile(join(repoPath, "README.md"), "local\n");
       const worktreePath = join(worktreesPath, flag);
-      await service.create({
-        repoPath,
-        workspaceRoot: worktreesPath,
-        worktreePath,
-        jobId: flag,
-        branch: flag,
-        snapshotPath: repoPath,
-      }).promise;
-      expect((await readFile(join(worktreePath, "README.md"), "utf8")).trim()).toBe(`${flag} edit`);
-      const { stdout } = await execFileAsync("git", ["ls-files", "-v"], { cwd: repoPath });
-      expect(stdout.trim()).toBe(flag === "assume-unchanged" ? "h README.md" : "S README.md");
-      await mark(`--no-${flag}`);
+      const create = () =>
+        service.create({
+          repoPath,
+          workspaceRoot: worktreesPath,
+          worktreePath,
+          jobId: flag,
+          branch: flag,
+          snapshotPath: repoPath,
+        }).promise;
+      const remove = (force: boolean) =>
+        service.remove({
+          repoPath,
+          workspaceRoot: worktreesPath,
+          worktreePath,
+          branch: flag,
+          deleteBranch: true,
+          force,
+        });
+      // A child's untouched copy of the parent's file is no reason to keep it.
+      await create();
+      expect(await remove(false)).toEqual({ removed: true, branchDeleted: true });
+      await create();
+      await writeFile(join(worktreePath, "README.md"), "only here\n");
+      await expect(remove(false)).rejects.toThrow("local changes in README.md");
+      expect(await readFile(join(worktreePath, "README.md"), "utf8")).toBe("only here\n");
+      expect(await remove(true)).toEqual({ removed: true, branchDeleted: true });
+      await execFileAsync("git", ["update-index", `--no-${flag}`, "README.md"], { cwd: repoPath });
     }
+  }, 30_000);
+
+  it("creates a child whose sparse checkout leaves a marked file out", async () => {
+    const { repoPath, worktreesPath } = await createRepository();
+    const run = (...args: string[]) => execFileAsync("git", args, { cwd: repoPath });
+    for (const folder of ["in", "out"]) {
+      await mkdir(join(repoPath, folder));
+      await writeFile(join(repoPath, folder, "a.env"), "base\n");
+    }
+    await run("add", "--all");
+    await run("commit", "-m", "folders");
+    await run("sparse-checkout", "set", "in");
+    // Back on disk by hand, with local text, and marked.
+    await mkdir(join(repoPath, "out"), { recursive: true });
+    await writeFile(join(repoPath, "out", "a.env"), "secret\n");
+    await run("update-index", "--no-skip-worktree", "out/a.env");
+    await run("update-index", "--assume-unchanged", "out/a.env", "in/a.env");
+    await writeFile(join(repoPath, "in", "a.env"), "secret\n");
+    const child = join(worktreesPath, "child");
+    const { includeReport } = await new WorktreeService(new GitProcess()).create({
+      repoPath,
+      workspaceRoot: worktreesPath,
+      worktreePath: child,
+      jobId: "child",
+      branch: "child",
+      snapshotPath: repoPath,
+    }).promise;
+    expect(await readFile(join(child, "in", "a.env"), "utf8")).toBe("secret\n");
+    await expect(readFile(join(child, "out", "a.env"))).rejects.toMatchObject({ code: "ENOENT" });
+    expect(includeReport?.skipped).toEqual([]);
+    expect((await execFileAsync("git", ["status", "--porcelain"], { cwd: child })).stdout).toBe("");
+  }, 30_000);
+
+  it("leaves a marked file as committed in a child where the mark cannot be set", async () => {
+    const { repoPath, worktreesPath } = await createRepository();
+    await execFileAsync("git", ["update-index", "--assume-unchanged", "README.md"], { cwd: repoPath });
+    await writeFile(join(repoPath, "README.md"), "secret\n");
+    const git = new GitProcess();
+    const run: GitProcess["run"] = (args, options) =>
+      args[0] === "update-index" ? Promise.reject(new Error("refused")) : git.run(args, options);
+    const child = join(worktreesPath, "child");
+    const { includeReport } = await new WorktreeService({ run }).create({
+      repoPath,
+      workspaceRoot: worktreesPath,
+      worktreePath: child,
+      jobId: "child",
+      branch: "child",
+      snapshotPath: repoPath,
+    }).promise;
+    expect((await readFile(join(child, "README.md"), "utf8")).trim()).toBe("initial");
+    expect(includeReport?.skipped).toEqual([{ entry: "README.md", reason: "mark_not_set" }]);
   }, 30_000);
 
   it("carries same-size edits that git itself cannot tell from the committed file into a child", async () => {

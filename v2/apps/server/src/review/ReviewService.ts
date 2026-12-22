@@ -10,6 +10,7 @@ import {
 } from "@zli-v2/contracts";
 
 import { type GitProcess, GitProcessError, type GitResult, QUIET_DIFF } from "../git/GitProcess.js";
+import { hidingEdits } from "../git/markedFiles.js";
 import { isConflict, parseStatusZ, type StatusEntry } from "./gitStatus.js";
 import { type DiffPart, partDiffArgs, splitPatch } from "./hunkPatch.js";
 
@@ -127,12 +128,17 @@ export class ReviewService {
     if (targetBranch.stdout.trim() !== input.targetRef) {
       throw new Error(`Target repository must be checked out at ${input.targetRef}.`);
     }
+    const args = ["merge", "--no-edit", "--no-ff", "--", input.branch];
     try {
-      await this.git.run(["merge", "--no-edit", "--no-ff", "--", input.branch], { cwd: input.repositoryPath });
+      const merge = () => this.git.run(args, { cwd: input.repositoryPath });
+      await hidingEdits(this.git, input.repositoryPath, merge, { merging: input.branch });
     } catch (error) {
       const conflict = await this.targetConflictProjection(input);
       if (!conflict) throw error;
-      return conflict;
+      // More than git's own word on the conflict: a file ZLI could not unhide.
+      return error instanceof GitProcessError || !(error instanceof Error)
+        ? conflict
+        : { ...conflict, errorMessage: error.message };
     }
     return this.refresh(input);
   }
@@ -159,7 +165,8 @@ export class ReviewService {
   }
 
   async abortMerge(input: ReviewServiceInput): Promise<ReviewProjectionValue> {
-    await this.git.run(["merge", "--abort"], { cwd: input.repositoryPath });
+    const abort = () => this.git.run(["merge", "--abort"], { cwd: input.repositoryPath });
+    await hidingEdits(this.git, input.repositoryPath, abort, { hide: false });
     return this.refresh(input);
   }
 
