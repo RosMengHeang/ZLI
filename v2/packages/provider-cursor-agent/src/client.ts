@@ -86,7 +86,20 @@ export class CursorProviderError extends Error {
   }
 }
 
-type ActiveTurn = { id: string; text: string; sawPartial: boolean; sawText: boolean };
+type ActiveTurn = {
+  id: string;
+  text: string;
+  sawPartial: boolean;
+  sawText: boolean;
+  /** Sub-agents still running, by call id. */
+  tasks: Map<string, CursorToolUpdate>;
+};
+
+/** Keeps the sub-agents among a turn's tool calls that have not ended yet. */
+export function trackTask(tasks: Map<string, CursorToolUpdate>, tool: CursorToolUpdate): void {
+  if (tool.status === "running" && /^(task|agent)$/iu.test(tool.name)) tasks.set(tool.callId, tool);
+  else tasks.delete(tool.callId);
+}
 
 export class CursorAgentClient {
   private readonly listeners = new Set<(event: CursorProviderEvent) => void>();
@@ -158,7 +171,7 @@ export class CursorAgentClient {
     if (input.permissionMode) this.permissionMode = input.permissionMode;
     const providerTurnId = randomUUID();
     const peer = this.spawnTurn(input.model?.trim() || this.model);
-    this.active = { id: providerTurnId, text: "", sawPartial: false, sawText: false };
+    this.active = { id: providerTurnId, text: "", sawPartial: false, sawText: false, tasks: new Map() };
     this.toolDenied = false;
     try {
       peer.write(input.text);
@@ -276,6 +289,7 @@ export class CursorAgentClient {
         return;
       case "tool":
         if (message.tool && this.active) {
+          trackTask(this.active.tasks, message.tool);
           this.emit({ type: "tool.updated", providerTurnId: this.active.id, tool: message.tool });
         }
         if (message.denied) {
@@ -321,6 +335,13 @@ export class CursorAgentClient {
     if (!active) return;
     this.active = undefined;
     this.toolDenied = false;
+    // A turn's process runs its sub-agents, so none of them outlives it.
+    for (const task of active.tasks.values())
+      this.emit({
+        type: "tool.updated",
+        providerTurnId: active.id,
+        tool: { ...task, status: "failed", output: errorMessage ?? "Ended with its turn" },
+      });
     const sessionId = this.sessionId;
     if (errorMessage) {
       this.completed.push({

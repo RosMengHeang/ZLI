@@ -3,8 +3,9 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { clearTimeout, setTimeout } from "node:timers";
 import type { AgentOptions, Run, SDKAgent } from "@cursor/sdk";
-import type { CursorProviderEvent, CursorTranscriptTurn } from "./client.js";
+import { type CursorProviderEvent, type CursorTranscriptTurn, trackTask } from "./client.js";
 import type { CursorPermissionMode } from "./protocol.js";
+import type { CursorToolUpdate } from "./schema.js";
 
 export const SDK_SESSION_PREFIX = "grok-build:";
 const AUTO_MODEL = "auto";
@@ -169,6 +170,7 @@ export class GrokBuildClient {
     let text = "";
     let status = "completed";
     let failure: string | undefined;
+    const tasks = new Map<string, CursorToolUpdate>();
     try {
       const account = !this.agent || !model ? await grokBuildAccount(this.options.dir, this.options.apiKey) : undefined;
       if (account) model ||= this.fallbackModel ??= await defaultModel(account.apiKey);
@@ -220,16 +222,14 @@ export class GrokBuildClient {
             this.emit({ type: "assistant.delta", providerTurnId, text: block.text });
           }
         } else if (event.type === "tool_call") {
-          this.emit({
-            type: "tool.updated",
-            providerTurnId,
-            tool: {
-              callId: event.call_id,
-              name: event.name,
-              status: event.status === "error" ? "failed" : event.status,
-              ...(event.args && typeof event.args === "object" ? { input: { ...event.args } } : {}),
-            },
-          });
+          const tool: CursorToolUpdate = {
+            callId: event.call_id,
+            name: event.name,
+            status: event.status === "error" ? "failed" : event.status,
+            ...(event.args && typeof event.args === "object" ? { input: { ...event.args } } : {}),
+          };
+          trackTask(tasks, tool);
+          this.emit({ type: "tool.updated", providerTurnId, tool });
         }
       }
       const result = await run.wait();
@@ -248,6 +248,8 @@ export class GrokBuildClient {
         if (turn.cancelled) status = "interrupted";
         else if (failure) status = "error";
         this.turns.push({ providerTurnId, text, status });
+        for (const task of tasks.values())
+          this.emit({ type: "tool.updated", providerTurnId, tool: { ...task, status: "failed" } });
         if (failure && !turn.cancelled) this.emit({ type: "turn.failed", providerTurnId, message: failure });
         else this.emit({ type: "turn.completed", providerTurnId, status });
       }

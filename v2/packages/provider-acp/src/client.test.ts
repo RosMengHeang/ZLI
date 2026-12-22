@@ -789,6 +789,23 @@ describe("AcpClient turns", () => {
     await expect(client.interruptTurn("someone-else")).rejects.toMatchObject({ code: "request_failed" });
   });
 
+  it("ends the sub-agents of an interrupted turn with it", async () => {
+    const { client, agent, events } = await harness();
+    await client.sendTurn({ text: "Delegate" });
+    agent.update({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "child",
+      _meta: { "cognition.ai/subagent_started": { agentId: "child", title: "Build" } },
+    });
+    agent.update({ sessionUpdate: "tool_call", toolCallId: "plain", title: "Task", status: "in_progress" });
+    await client.interruptTurn();
+    expect(events.slice(-3)).toMatchObject([
+      { type: "tool.updated", tool: { callId: "child", status: "failed" } },
+      { type: "tool.updated", tool: { callId: "plain", status: "failed" } },
+      { type: "turn.completed", status: "interrupted" },
+    ]);
+  });
+
   it("fails the turn, rejects pending requests, and closes the session when the agent exits", async () => {
     const agent = new FakeAgent();
     const { client, events } = await harness(agent);
