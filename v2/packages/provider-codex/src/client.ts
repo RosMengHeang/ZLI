@@ -130,6 +130,8 @@ export class CodexAppServerClient {
    * summary and the raw reasoning; the first one to arrive is kept so the text is not doubled.
    */
   private readonly reasoningItems = new Map<string, { source?: "summary" | "content"; streamed: boolean }>();
+  /** What each unfinished file change would do, by item id: a request to approve one only names the item. */
+  private readonly fileChanges = new Map<string, { threadId: unknown; changes: unknown[] }>();
   private readonly unsubscribeMessage: () => void;
   private readonly unsubscribeClose: () => void;
   private closed = false;
@@ -341,6 +343,7 @@ export class CodexAppServerClient {
       this.handleServerRequest(parsed.data.id, method, params ?? {});
       return;
     }
+    this.noteFileChange(method, params);
     if (method === "thread/tokenUsage/updated") {
       const usage = this.turnUsage(params);
       if (usage) this.emit(usage);
@@ -352,6 +355,21 @@ export class CodexAppServerClient {
     else if (isKnownNotificationMethod(method))
       this.emit({ type: "protocol.error", message: "Malformed Codex server message." });
     else this.emit({ type: "protocol.notification", method, payload: parsed.data.params });
+  }
+
+  private noteFileChange(method: string, params: Record<string, unknown> | undefined): void {
+    if (method === "turn/completed") {
+      for (const [itemId, change] of this.fileChanges)
+        if (change.threadId === params?.threadId) this.fileChanges.delete(itemId);
+      return;
+    }
+    const patch = method === "item/fileChange/patchUpdated";
+    if (!patch && method !== "item/started" && method !== "item/completed") return;
+    const item = patch ? { id: params?.itemId, type: "fileChange", changes: params?.changes } : asRecord(params?.item);
+    if (item?.type !== "fileChange" || typeof item.id !== "string") return;
+    if (method === "item/completed") this.fileChanges.delete(item.id);
+    else if (Array.isArray(item.changes))
+      this.fileChanges.set(item.id, { threadId: params?.threadId, changes: item.changes });
   }
 
   private handleServerRequest(id: JsonRpcId, method: string, params: Record<string, unknown>): void {
@@ -377,6 +395,8 @@ export class CodexAppServerClient {
       this.emit({ type: "user-input.requested", ...ids, payload: params });
       return;
     }
+    const change = typeof params.itemId === "string" ? this.fileChanges.get(params.itemId) : undefined;
+    const fileChanges = change?.threadId === params.threadId ? change?.changes : undefined;
     const decisions =
       kind === "elicitation" ? elicitationDecisions(params) : kind === "permissions" ? DEFAULT_DECISIONS : undefined;
     this.emit({
@@ -389,7 +409,9 @@ export class CodexAppServerClient {
             // Accepting a form answers it with these, so the card has to show them.
             ...(kind === "elicitation" ? { formValues: elicitationContent(params) } : {}),
           }
-        : params,
+        : fileChanges
+          ? { ...params, fileChanges }
+          : params,
     });
   }
 
