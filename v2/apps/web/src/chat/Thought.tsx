@@ -64,9 +64,8 @@ export function ThoughtStep({ entry, open, onToggle }: { entry: Activity; open: 
   return (
     <li className={`step is-reasoning is-${entry.status}${shown ? " is-open" : ""}`}>
       {running || !text ? (
-        <div className="step-row thought-row is-static" role={running ? "status" : undefined}>
-          {label}
-        </div>
+        // Not a live region: the working line under the chat already says once that the agent works.
+        <div className="step-row thought-row is-static">{label}</div>
       ) : (
         <button className="step-row thought-row" type="button" aria-expanded={open} onClick={onToggle}>
           {label}

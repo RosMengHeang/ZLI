@@ -47,7 +47,7 @@ const CANDIDATES: readonly Candidate[] = [
     name: "Cursor",
     kind: "editor",
     mac: ["Cursor.app"],
-    windows: ["%LOCALAPPDATA%\\Programs\\cursor\\Cursor.exe"],
+    windows: ["%LOCALAPPDATA%\\Programs\\cursor\\Cursor.exe", "%ProgramFiles%\\cursor\\Cursor.exe"],
     commands: ["cursor"],
   },
   {
@@ -55,7 +55,7 @@ const CANDIDATES: readonly Candidate[] = [
     name: "Windsurf",
     kind: "editor",
     mac: ["Windsurf.app"],
-    windows: ["%LOCALAPPDATA%\\Programs\\Windsurf\\Windsurf.exe"],
+    windows: ["%LOCALAPPDATA%\\Programs\\Windsurf\\Windsurf.exe", "%ProgramFiles%\\Windsurf\\Windsurf.exe"],
     commands: ["windsurf"],
   },
   {
@@ -196,6 +196,20 @@ const CANDIDATES: readonly Candidate[] = [
     args: (folder) => [`--working-directory=${folder}`],
   },
   { id: "konsole", name: "Konsole", kind: "terminal", commands: ["konsole"], args: (folder) => ["--workdir", folder] },
+  {
+    id: "ptyxis",
+    name: "Ptyxis",
+    kind: "terminal",
+    commands: ["ptyxis"],
+    args: (folder) => ["--new-window", `--working-directory=${folder}`],
+  },
+  {
+    id: "xfce-terminal",
+    name: "Xfce Terminal",
+    kind: "terminal",
+    commands: ["xfce4-terminal"],
+    args: (folder) => [`--working-directory=${folder}`],
+  },
 ];
 
 const MAC_ROOTS = ["/Applications", join(homedir(), "Applications"), "/System/Applications"];
@@ -334,6 +348,12 @@ async function matchWindowsPath(template: string, environment: OpenInEnvironment
 async function onPath(command: string, environment: OpenInEnvironment): Promise<string | undefined> {
   const pathKey = Object.keys(environment.env).find((key) => key.toLowerCase() === "path");
   const folders = (pathKey ? (environment.env[pathKey] ?? "") : "").split(environment.platform === "win32" ? ";" : ":");
+  // Zed and JetBrains Toolbox put their commands in these folders, which a login from the desktop often leaves off PATH.
+  if (environment.platform === "linux" && environment.env.HOME)
+    folders.push(
+      `${environment.env.HOME}/.local/bin`,
+      `${environment.env.HOME}/.local/share/JetBrains/Toolbox/scripts`,
+    );
   // On Windows only real executables count: a .cmd shim needs a shell, which would also run whatever is in the folder name.
   const file = environment.platform === "win32" ? `${command}.exe` : command;
   for (const folder of folders) {

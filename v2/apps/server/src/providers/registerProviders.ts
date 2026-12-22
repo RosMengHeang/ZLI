@@ -41,6 +41,7 @@ import {
   resolveBareCommand,
   vibeAcpCommand,
 } from "./discoverCliProviders.js";
+import { applyLoginShellPath } from "./loginShellPath.js";
 import { MockProviderAdapter } from "./MockProviderAdapter.js";
 import { type ProviderAccount, ProviderRegistry } from "./ProviderService.js";
 import { writeZliInstructions } from "./zliInstructions.js";
@@ -258,7 +259,10 @@ export function createDynamicAcpAdapter(
     provider: agent.id,
     displayName: agent.name,
     acpArgs: agent.args,
-    resolveCommand: async () => resolveBareCommand(agent.command, { ...process.env, ...agent.env }),
+    resolveCommand: async () => {
+      await applyLoginShellPath();
+      return resolveBareCommand(agent.command, { ...process.env, ...agent.env });
+    },
     authHint: `Check that ${agent.name} is installed and signed in, then try again.`,
     approveTool: isBuddyToolCall,
     ...(agent.env ? { extraEnv: agent.env } : {}),

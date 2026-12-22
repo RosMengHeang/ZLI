@@ -181,6 +181,7 @@ describe("MachineRow", () => {
       element.textContent?.includes("Add a remote machine"),
     );
     await act(async () => add?.click());
+    await act(() => vi.dynamicImportSettled());
     expect(document.body.textContent).toContain("Add a remote machine");
   });
 

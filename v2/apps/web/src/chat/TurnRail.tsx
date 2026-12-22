@@ -169,6 +169,7 @@ const RailTick = memo(function RailTick({
     <button
       type="button"
       className={`turn-rail-tick${active ? " is-active" : ""}${shown ? " is-shown" : ""}`}
+      aria-label={promptLabel(text)}
       aria-current={active ? "true" : undefined}
       // Ticks out of reach keep the stylesheet's 0, so most of a long rail sets no style.
       style={near > 0 ? ({ "--near": near } as CSSProperties) : undefined}
@@ -179,7 +180,6 @@ const RailTick = memo(function RailTick({
       onClick={(event) => actions.go(event.currentTarget, id)}
     >
       <span className="turn-rail-line" aria-hidden="true" />
-      <span className="turn-rail-text sr-only">{promptLabel(text)}</span>
     </button>
   );
 });

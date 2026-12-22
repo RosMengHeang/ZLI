@@ -270,6 +270,8 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 /* Labels, shares, and resets line up across logins; a long model name widens only its own login's labels. */
 .usage-strip-windows { display: grid; grid-template-columns: 14px auto 30px minmax(0, 1fr); align-items: center; column-gap: var(--zli-space-1-5); row-gap: 2px; padding-left: 1px; }
 .usage-strip-window { display: contents; }
+/* A fallback pool, such as Droid Core: its name across the grid, over its own 5h, Week, and Month lines. */
+.usage-strip-pool { grid-column: 1 / -1; margin-top: 4px; color: var(--zli-muted); font-size: var(--zli-text-xs); }
 .usage-strip-ring { display: block; }
 .usage-strip-ring-track, .usage-strip-ring-fill { fill: none; stroke-width: 2.5; }
 .usage-strip-ring-track { stroke: var(--zli-border-strong); }
@@ -665,14 +667,8 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 /* The open chat is grey in every theme, mixed from its own text and sidebar colors so it also shows on black. */
 .session-row { --row-open: var(--zli-row-open, color-mix(in srgb, var(--zli-text) 13%, var(--zli-sidebar))); }
 .session-row.is-active, .session-row.is-active:hover { background: var(--row-open); box-shadow: none; }
-/* A chat is a dot, not a face: faces mean buddies. The dot sits on the title's line and carries the state. */
+/* A chat has a mark, not a face: faces mean buddies. The mark sits on the title's line and carries the state. */
 .session-face { position: relative; display: inline-grid; flex: 0 0 12px; place-items: center; height: 18px; }
-.session-dot { width: 7px; height: 7px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--zli-border-hover); transition: background-color var(--zli-duration-base) var(--zli-ease), box-shadow var(--zli-duration-base) var(--zli-ease); }
-.session-row:hover .session-dot.is-idle, .session-row.is-active .session-dot.is-idle { box-shadow: inset 0 0 0 1.5px var(--zli-dim); }
-.session-dot.is-working { background: var(--zli-working); box-shadow: 0 0 0 3px color-mix(in srgb, var(--zli-working) 22%, transparent); }
-.session-dot.is-waiting { background: var(--zli-amber); box-shadow: 0 0 0 3px color-mix(in srgb, var(--zli-amber) 22%, transparent); }
-.session-dot.is-failed { background: var(--zli-red); box-shadow: none; }
-.session-dot.is-unread { background: var(--zli-text); box-shadow: none; }
 .session-guests { flex: 0 0 auto; padding: 0 5px; border-radius: var(--zli-radius-xs); background: var(--zli-hover); color: var(--zli-dim); font-size: var(--zli-text-xs); font-variant-numeric: tabular-nums; line-height: 16px; }
 .session-copy { min-width: 0; flex: 1; gap: 2px; padding-top: 2px; }
 .session-line { gap: var(--zli-space-2); }
@@ -711,7 +707,7 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .shelf-heading { color: var(--zli-muted); font-size: var(--zli-text-sm); font-weight: 500; }
 .shelf-row { align-items: flex-start; gap: 10px; padding: 7px 8px; border-radius: 9px; }
 .shelf-row:hover { background: var(--zli-active); }
-.shelf-row > :is(.session-dot, .session-pixels) { flex: 0 0 auto; margin: 6px 4px 0 3px; }
+.shelf-row > .working-matrix { margin-top: 3px; }
 .shelf-title { font-size: var(--zli-text-base); font-weight: 500; }
 .shelf-reason { font-size: var(--zli-text-sm); }
 
@@ -888,38 +884,23 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .sidebar .project-label .project-chevron, .sidebar.has-project-tint .project-label .project-chevron { color: var(--zli-dim); }
 .sidebar.chat-tint-card .sidebar-project > :not(.project-label) { margin-inline: 0; }
 /*
- * The hook: a dashed line runs down the left of a project's chats, and each chat's status dot sits on it. Running
- * is solid orange, needs input a hollow amber ring, done green, failed red, idle a hollow grey ring. The open chat's
- * connector, down the line to its dot and across to its chip, is drawn in orange.
+ * The hook: a dashed line runs down the left of a project's chats, and each chat's mark (ui/WorkingMatrix.tsx)
+ * sits on it. The open chat's connector, down the line to its mark and across to its chip, is drawn in orange.
  */
 .sidebar .sidebar-project > .session-list { padding-left: 22px; }
 .sidebar .sidebar-project > .session-list > .session-entry::before { position: absolute; top: 0; bottom: -1px; left: -11px; border-left: 1px dashed var(--zli-border-hover); content: ""; pointer-events: none; }
 .sidebar .sidebar-project > .session-list > .session-entry > .session-row > .session-face { position: absolute; top: 11px; left: -15px; z-index: 1; display: block; width: 8px; height: 8px; margin: 0; }
-.sidebar .sidebar-project > .session-list > .session-entry > .session-row > .session-face > .session-pixels { background: var(--zli-sidebar); }
-.sidebar .sidebar-project > .session-list > .session-entry > .session-row > .session-face > .session-pixels:is(.is-working, .is-failed, .is-unread) { background: currentColor; }
 .sidebar .sidebar-project > .session-list > .session-entry > .session-row.is-active::before { position: absolute; top: -1px; left: -11px; height: 16px; border-left: 1px dashed var(--zli-working); content: ""; pointer-events: none; }
 .sidebar .sidebar-project > .session-list > .session-entry > .session-row.is-active::after { position: absolute; top: 15px; left: -10px; width: 10px; border-top: 1px dashed var(--zli-working); content: ""; pointer-events: none; }
-.sidebar .sidebar-project > .session-list > .session-entry > .session-row.is-active > .session-face > .session-pixels.is-idle { box-shadow: inset 0 0 0 1.5px var(--zli-working); }
-/* The same dot, in place, wherever else a chat is listed. */
-.session-row .session-face > .session-pixels { display: block; width: 8px; height: 8px; border-radius: 50%; background: transparent; box-shadow: inset 0 0 0 1.5px var(--zli-border-hover); color: var(--zli-border-hover); filter: none; animation: none; transition: background-color var(--zli-duration-base) var(--zli-ease), box-shadow var(--zli-duration-base) var(--zli-ease); }
-.session-row .session-face > .session-pixels > span { display: none; }
-.session-row .session-face > .session-pixels.is-working { background: currentColor; color: var(--zli-working); box-shadow: 0 0 0 3px var(--zli-working-soft); }
-.session-row .session-face > .session-pixels.is-waiting { color: var(--zli-amber); box-shadow: inset 0 0 0 1.5px var(--zli-amber); }
-.session-row .session-face > .session-pixels.is-failed { background: currentColor; color: var(--zli-red); box-shadow: none; }
-.session-row .session-face > .session-pixels.is-unread { background: currentColor; color: var(--zli-green); box-shadow: none; }
-.session-row:is(:hover, .is-active) .session-face > .session-pixels.is-idle { box-shadow: inset 0 0 0 1.5px var(--zli-dim); }
 /* Sub-agents hang off their lead the way chats hang off the project: one 22px step in, on a dashed line of their
-   own that sits under the lead's title, each dot on it, so every level shares one left edge. */
+   own that sits under the lead's title, each mark on it, so every level shares one left edge. */
 .sidebar .sub-agent-list { border-left-style: dashed; }
 .sidebar .sidebar-project .sub-agent-list { margin: 1px 0 var(--zli-space-1); padding-left: 22px; border-left: 0; }
 .sidebar .sidebar-project .sub-agent-list > .session-entry > .session-row { padding-left: 8px; }
 .sidebar .sidebar-project .sub-agent-list > .session-entry::before { position: absolute; top: 0; bottom: -1px; left: -11px; border-left: 1px dashed var(--zli-border-hover); content: ""; pointer-events: none; }
 .sidebar .sidebar-project .sub-agent-list > .session-entry > .session-row > .session-face { position: absolute; top: 11px; left: -15px; z-index: 1; display: block; width: 8px; height: 8px; margin: 0; }
-.sidebar .sidebar-project .sub-agent-list > .session-entry > .session-row > .session-face > .session-pixels { background: var(--zli-sidebar); }
-.sidebar .sidebar-project .sub-agent-list > .session-entry > .session-row > .session-face > .session-pixels:is(.is-working, .is-failed, .is-unread) { background: currentColor; }
 .sidebar .sidebar-project .sub-agent-list > .session-entry > .session-row.is-active::before { position: absolute; top: -1px; left: -11px; height: 16px; border-left: 1px dashed var(--zli-working); content: ""; pointer-events: none; }
 .sidebar .sidebar-project .sub-agent-list > .session-entry > .session-row.is-active::after { position: absolute; top: 15px; left: -10px; width: 10px; border-top: 1px dashed var(--zli-working); content: ""; pointer-events: none; }
-.sidebar .sidebar-project .sub-agent-list > .session-entry > .session-row.is-active > .session-face > .session-pixels.is-idle { box-shadow: inset 0 0 0 1.5px var(--zli-working); }
 .sidebar .session-sub .session-name, .sidebar .session-name:not(.is-inline) { padding: 0; background: none; color: var(--zli-muted); }
 .sidebar:is(.chat-tint-card, .chat-tint-selection) .sidebar-project .session-row.is-active,
 .sidebar:is(.chat-tint-card, .chat-tint-selection) .sidebar-project .session-row.is-active:hover { background: var(--row-open); }
@@ -960,25 +941,15 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 /* One even wash, lighter than the chat's: sidebar text runs edge to edge, so there is no reading column to clear. */
 .sidebar.has-backdrop > .chat-backdrop .chat-backdrop-veil { background: color-mix(in srgb, var(--zli-surface) 40%, transparent); }
 
-/* A chat's state as a small orb of nine soft dots. Working: lit in orange with a faint glow, and still, since a
-   chat can work for an hour and motion there would repaint the sidebar all that time. Needs input: the orb breathes in amber. Failed: still and red. Done out of sight: still and green. At rest:
-   faint and still, the centre a touch stronger. */
-.session-pixels { --orb: var(--zli-dim); display: inline-grid; flex: 0 0 auto; grid-template-columns: repeat(3, 2px); grid-auto-rows: 2px; gap: 1px; place-items: center; }
-.session-pixels > span { width: 2px; height: 2px; border-radius: 50%; background: var(--orb); opacity: .32; }
-.session-pixels > span:nth-child(5) { opacity: .7; }
-.session-row:is(:hover, .is-active) .session-pixels.is-idle > span { opacity: .5; }
-.session-row:is(:hover, .is-active) .session-pixels.is-idle > span:nth-child(5) { opacity: .9; }
-.session-pixels.is-working { --orb: var(--zli-working); filter: drop-shadow(0 0 2px color-mix(in srgb, var(--zli-working) 60%, transparent)); }
-.session-pixels.is-waiting { --orb: var(--zli-amber); animation: session-orb-breathe 2.4s ease-in-out infinite; }
-.session-pixels.is-failed { --orb: var(--zli-red); }
-.session-pixels.is-unread { --orb: var(--zli-green); }
-.session-pixels:is(.is-waiting, .is-failed, .is-unread) > span { opacity: .55; }
-.session-pixels:is(.is-waiting, .is-failed, .is-unread) > span:nth-child(5) { opacity: 1; }
-.session-pixels.is-working > span { opacity: .6; }
-.session-pixels.is-working > span:nth-child(5) { opacity: 1; }
-@keyframes session-orb-breathe { 0%, 100% { opacity: .65; } 50% { opacity: 1; } }
-@media (prefers-reduced-motion: reduce) { .session-pixels.is-waiting { animation: none; } }
-/* Recent: the agent's logos sit plain. The end of the title line says the state (Working with its pixels, Needs
+/* A chat's mark (ui/WorkingMatrix.tsx) sits on its title's line. On a project's dashed line it covers the dashes behind it. */
+.sidebar .sidebar-project :is(.session-list, .sub-agent-list) > .session-entry > .session-row > .session-face > .working-matrix { display: block; margin: -2px 0 0 -1px; background: var(--zli-sidebar); }
+.session-row:is(:hover, .is-active) .session-face > .working-matrix.is-idle { color: var(--zli-dim); }
+.sidebar .sidebar-project .session-row.is-active > .session-face > .working-matrix.is-idle { color: var(--zli-working); }
+/* The mark says Failed and Finished, so the words need no dot of their own. */
+.activity-state:has(> .working-matrix)::before { display: none; }
+.activity-state.is-waiting > .working-matrix { color: inherit; }
+
+/* Recent: the agent's logos sit plain. The end of the title line says the state (Working with its mark, Needs
    input, Failed, Done) or the time; on hover the "..." menu takes its place. The branch sits bottom right. */
 .activity-mark { position: relative; color: var(--zli-muted); }
 .session-row.is-activity { min-height: 54px; padding-top: 9px; padding-bottom: 9px; }

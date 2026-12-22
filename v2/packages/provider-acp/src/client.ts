@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { accessSync, constants, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 
-import { growth, killProcessTree, type ProviderUsage, spawnCli, touchesPrivateFile } from "@zli-v2/shared";
+import { growth, type ProviderUsage, spawnCli, touchesPrivateFile } from "@zli-v2/shared";
 
 import {
   ACP_AUTH_REQUIRED,
@@ -140,6 +140,9 @@ export type AcpClientOptions = {
   spawnProcess?: (command: string, args: readonly string[], options: AcpSpawnOptions) => AcpChild;
   readAttachment?: (path: string) => Promise<Buffer>;
 };
+
+/** Finished turns a session keeps. ZLI stores every message itself, so a long chat need not be held twice. */
+const MAX_TRANSCRIPT_TURNS = 20;
 
 export class AcpProviderError extends Error {
   constructor(
@@ -379,6 +382,11 @@ export class AcpClient {
         ? pickOption(pending.options, ["allow_once", "allow_always"], "allow")
         : pickOption(pending.options, ["reject_once", "reject_always"], "reject"));
     this.connection.respond(pending.rpcId, permissionOutcome(option));
+  }
+
+  /** The process that close() ends. */
+  get processId(): number | undefined {
+    return this.connection.pid;
   }
 
   async close(): Promise<void> {
@@ -892,6 +900,7 @@ export class AcpClient {
     const active = this.active;
     if (!active) return;
     this.active = undefined;
+    if (this.completed.length >= MAX_TRANSCRIPT_TURNS) this.completed.shift();
     if (errorMessage) {
       this.completed.push({ providerTurnId: active.id, text: errorMessage, status, sessionId: this.sessionId });
       this.emit({ type: "turn.failed", providerTurnId: active.id, message: errorMessage });
@@ -1045,10 +1054,6 @@ function defaultSpawn(command: string, args: readonly string[], options: AcpSpaw
     child.kill();
     throw new AcpProviderError("request_failed", "The ACP agent did not provide stdio pipes.");
   }
-  // Agents start language servers and shells of their own, so stopping only the
-  // direct child would leave those running.
-  const kill = child.kill.bind(child);
-  child.kill = (signal?: NodeJS.Signals | number) => killProcessTree({ pid: child.pid, kill: () => kill(signal) });
   return child as AcpChild;
 }
 
@@ -1167,6 +1172,10 @@ class AcpConnection {
   private stderr = "";
   private failure: Error | undefined;
 
+  get pid(): number | undefined {
+    return this.child.pid;
+  }
+
   constructor(
     private readonly child: AcpChild,
     private readonly displayName: string,
@@ -1249,7 +1258,8 @@ class AcpConnection {
 
   private consume(chunk: string): void {
     this.buffer += chunk;
-    let newline = this.buffer.indexOf("\n");
+    // Only the new part can end the line. Searching the whole buffer each time makes a long line's cost quadratic.
+    let newline = chunk.includes("\n") ? this.buffer.indexOf("\n") : -1;
     while (newline >= 0) {
       const line = this.buffer.slice(0, newline);
       this.buffer = this.buffer.slice(newline + 1);

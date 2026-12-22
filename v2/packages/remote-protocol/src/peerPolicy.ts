@@ -431,11 +431,9 @@ function commandRejection(
       if (command.permissionMode === "full-access") {
         return "Full-access agent mode is not allowed under a project-scoped share. Use Supervised or Read-only, or ask the host for trusted full control.";
       }
-      if (typeof command.parentThreadId === "string" && !threadById(command.parentThreadId)) {
-        return "You do not have access to that parent thread.";
-      }
-      if (typeof command.roomThreadId === "string" && !threadById(command.roomThreadId)) {
-        return "You do not have access to that room thread.";
+      // The runtime starts an agent with no mode named on full access.
+      if (command.permissionMode === undefined) {
+        return "Name a permission mode for agents started on a shared project: Supervised or Read-only.";
       }
       return undefined;
     }

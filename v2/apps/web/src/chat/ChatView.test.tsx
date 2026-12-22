@@ -1163,7 +1163,7 @@ describe("ChatView", () => {
       false,
       { app: { openExternal } } as unknown as Partial<ZliBridge>,
     );
-    expect([...container.querySelectorAll(".turn-rail-text")].map((item) => item.textContent)).toEqual([
+    expect([...container.querySelectorAll(".turn-rail-tick")].map((item) => item.getAttribute("aria-label"))).toEqual([
       "First question",
       "Second question",
       "Third question",
@@ -1317,13 +1317,14 @@ describe("ChatView", () => {
           ? `user:${node.textContent?.trim()}`
           : node.classList.contains("turn-fold")
             ? `fold:${node.querySelector(".turn-fold-summary")?.textContent?.trim()}`
-            : `work:${node.querySelector(".run-card-task")?.textContent?.trim()}`,
+            : `work:${node.querySelector(".step-title")?.textContent?.trim()}`,
     );
+    expect(during.container.querySelector(".run-card")).toBeNull();
     expect(duringOrder).toEqual([
       "user:yes please apply and test it to ensure all good",
       "fold:Edited TrayController.ts",
       "user:Steered mid-turnis it done ?",
-      "work:Ran 1 command",
+      "work:pnpm test",
     ]);
 
     const done = await render(

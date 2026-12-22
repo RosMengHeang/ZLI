@@ -2,6 +2,7 @@ import { lstat, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
+import { folderInRepository } from "../git/folderInRepository.js";
 import { type GitProcess, GitProcessError } from "../git/GitProcess.js";
 import { applyWorktreeInclude, type WorktreeIncludeReport } from "./WorktreeInclude.js";
 
@@ -286,6 +287,7 @@ export class WorktreeService {
       const includeReport = await applyWorktreeInclude({
         repoPath,
         worktreePath,
+        folder: await folderInRepository(this.git, repoPath),
         git: this.git,
         ...(request.includeFile ? { configPath: request.includeFile } : {}),
       });

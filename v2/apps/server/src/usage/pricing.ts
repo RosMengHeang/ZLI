@@ -3,7 +3,7 @@
  *
  * Source: the published API price pages of Anthropic (https://platform.claude.com/docs/en/about-claude/pricing)
  * and OpenAI (https://openai.com/api/pricing), as collected in LiteLLM's model_prices_and_context_window.json
- * (https://github.com/BerriAI/litellm), checked 2026-11-21. Anthropic models retired before that list
+ * (https://github.com/BerriAI/litellm), checked 2026-12-22. Anthropic models retired before that list
  * (Claude 3 and 4.0/4.1) use the prices Anthropic published while they were served.
  *
  * These are pay-as-you-go API prices. On a subscription plan nothing is billed per token, so the cost
@@ -48,6 +48,7 @@ export const MODEL_PRICES: Readonly<Record<string, ModelPrice>> = {
   "claude-mythos-5-1": claude(10, 50, 0.25),
   "claude-fable-5": claude(10, 50, 1),
   "claude-mythos-5": claude(10, 50, 1),
+  "claude-opus-5-6": claude(4, 20, 0.2),
   "claude-opus-5-5": claude(4, 20, 0.2, { fast: 2 }),
   "claude-opus-5": claude(5, 25, 0.5, { fast: 2 }),
   "claude-opus-4-8": claude(5, 25, 0.5, { fast: 2 }),
@@ -56,6 +57,7 @@ export const MODEL_PRICES: Readonly<Record<string, ModelPrice>> = {
   "claude-opus-4-5": claude(5, 25, 0.5),
   "claude-opus-4-1": claude(15, 75, 1.5),
   "claude-opus-4": claude(15, 75, 1.5),
+  "claude-sonnet-5-6": claude(2, 10, 0.1),
   "claude-sonnet-5-5": claude(2, 10, 0.1),
   "claude-sonnet-5": claude(2, 10, 0.2),
   "claude-sonnet-4-6": claude(3, 15, 0.3),
@@ -69,6 +71,7 @@ export const MODEL_PRICES: Readonly<Record<string, ModelPrice>> = {
   "claude-3-haiku": { input: 0.25, output: 1.25, cacheRead: 0.03, cacheWrite: 0.3 },
   "claude-3-opus": claude(15, 75, 1.5),
   // OpenAI
+  "gpt-6.3-astra": gpt6(8, 40, 0.4),
   "gpt-6.2-astra": gpt6(8, 40, 0.4),
   "gpt-6.2-sol": gpt6(2, 10, 0.1),
   "gpt-6.1-sol": gpt6(2, 10, 0.1),
@@ -119,13 +122,23 @@ function lookup(table: PriceTable, model: string): ModelPrice | undefined {
   const name = normalizeModel(model);
   if (!name || UNBILLED.has(name)) return undefined;
   const base = name.replace(VARIANT_SUFFIX, "");
-  return (
+  const found =
     table.get(name) ??
     table.get(name.replace(/-\d{8}$/u, "")) ??
     table.get(name.replace(/-\d{4}-\d{2}-\d{2}$/u, "")) ??
-    (base !== name ? table.get(base) : undefined)
-  );
+    (base !== name ? table.get(base) : undefined);
+  if (found || !name.startsWith(CUSTOM_PREFIX)) return found;
+  // Droid names a model the person set up themselves "custom:<their name>", often a proxy's prefix before the real
+  // id ("custom:hub-gpt-6.3-astra"). It is priced only when what is left is exactly a listed model.
+  const parts = name.slice(CUSTOM_PREFIX.length).split("-");
+  for (let from = 0; from < parts.length - 1; from++) {
+    const row = table.get(parts.slice(from).join("-"));
+    if (row) return row;
+  }
+  return undefined;
 }
+
+const CUSTOM_PREFIX = "custom:";
 
 /** Where prices come from, most trusted first: the person's own prices, then a fetched list, then ZLI's list. */
 export type PriceBook = { custom?: PriceTable; live?: PriceTable };
@@ -177,10 +190,13 @@ export type PricedTokens = {
 /** One request priced: the cost, the part fast mode added, and what cache reads saved against full input. */
 export type RequestPrice = { costUsd: number; premiumUsd: number; cacheSavingsUsd: number; source: PriceSource };
 
-/** Prices one request with a known row. */
-export function priceRequest(price: ModelPrice, tokens: PricedTokens): Omit<RequestPrice, "source"> {
+/**
+ * Prices one request with a known row. `total` marks the sum of several requests: how long each prompt was is then
+ * unknown, so the long-prompt price is left out instead of being charged for the sum.
+ */
+export function priceRequest(price: ModelPrice, tokens: PricedTokens, total = false): Omit<RequestPrice, "source"> {
   const prompt = tokens.input + tokens.cacheRead + tokens.cacheWrite;
-  const long = price.longContext && prompt > price.longContext.above ? price.longContext : undefined;
+  const long = !total && price.longContext && prompt > price.longContext.above ? price.longContext : undefined;
   const inputX = long?.inputX ?? 1;
   const outputX = long?.outputX ?? 1;
   const speedX = tokens.fast ? (price.fast ?? 1) : 1;
@@ -232,7 +248,7 @@ function finite(value: unknown): number | undefined {
 }
 
 /** LiteLLM keys of the model makers' own APIs; their price beats a cloud's or reseller's for a bare name. */
-const FIRST_PARTY = new Set(["anthropic", "openai", "mistral", "gemini", "xai", "deepseek", "meta"]);
+const FIRST_PARTY = new Set(["anthropic", "openai", "mistral", "gemini", "xai", "deepseek", "meta", "moonshot", "zai"]);
 
 const TIER_KEY = /^input_cost_per_token_above_(\d{1,7})k_tokens$/u;
 

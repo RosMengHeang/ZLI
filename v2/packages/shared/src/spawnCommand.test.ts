@@ -31,6 +31,36 @@ describe("planSpawn", () => {
     );
   });
 
+  it("escapes operators behind a quote for the shim's own read of its arguments too", () => {
+    // What cmd.exe leaves after one read: ^x is x, and quotes that are not escaped switch the escaping off.
+    const readOnce = (line: string) => {
+      let quoted = false;
+      let out = "";
+      for (let index = 0; index < line.length; index += 1) {
+        const char = line[index] as string;
+        if (!quoted && char === "^") {
+          index += 1;
+          out += line[index] ?? "";
+          continue;
+        }
+        if (char === '"') quoted = !quoted;
+        if (!quoted && "&|<>".includes(char)) throw new Error(`cmd.exe would act on ${char}`);
+        out += char;
+      }
+      return out;
+    };
+    for (const args of [
+      ['{"url":"https://x.dev/?a=1&b=2"}'],
+      ['say "hi" | more'],
+      ["a & b"],
+      ['12"', '{"label":"Item (new)"}', "a & b", "--yes"],
+    ]) {
+      const line = planSpawn("C:\\npm\\npx.cmd", args, "win32").args[3]?.slice(1, -1) ?? "";
+      const passedOn = readOnce(readOnce(line));
+      expect(passedOn).toBe(["C:\\npm\\npx.cmd", ...args].map((arg) => `"${arg.replaceAll('"', '\\"')}"`).join(" "));
+    }
+  });
+
   it("passes a pre-quoted cmd.exe /d /s /c line through verbatim", () => {
     const line = '"echo one > out.txt && echo "two""';
     expect(planSpawn("cmd.exe", ["/d", "/s", "/c", line], "win32")).toEqual({

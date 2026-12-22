@@ -26,6 +26,7 @@ export type TrayHost = {
 export class TrayController {
   private tray: TrayLike | undefined;
   private noted = false;
+  private shown = "";
 
   constructor(private readonly host: TrayHost) {}
 
@@ -43,6 +44,10 @@ export class TrayController {
     const hasRoutines = routines.length > 0;
     const paused = projection?.buddySettings?.paused ?? false;
     const buddiesActive = !paused && routines.some((routine) => !routine.paused);
+    // Called for every runtime event, many a second while a reply streams. Replacing the menu also closes it if open.
+    const shown = `${waiting}:${hasRoutines}:${paused}:${buddiesActive}`;
+    if (shown === this.shown) return;
+    this.shown = shown;
     this.tray.setToolTip(
       waiting > 0
         ? `ZLI · ${waiting} need${waiting === 1 ? "s" : ""} you`
@@ -85,5 +90,6 @@ export class TrayController {
   destroy(): void {
     this.tray?.destroy();
     this.tray = undefined;
+    this.shown = "";
   }
 }

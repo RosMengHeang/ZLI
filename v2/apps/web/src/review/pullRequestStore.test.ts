@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { Dispatch } from "./pullRequestClient.js";
 import {
   pullRequestEntry,
+  pullRequestList,
   pullRequestTriggers,
   recordPullRequest,
   refreshPullRequest,
@@ -39,6 +40,22 @@ describe("pullRequestStore", () => {
     expect(calls).toBe(1);
     expect(pullRequestEntry("11111111-1111-4111-8111-111111111111")?.status?.pullRequest?.number).toBe(7);
     expect(pullRequestEntry("11111111-1111-4111-8111-111111111111")?.checking).toBe(false);
+  });
+
+  it("tells lists only about answers that changed, not about every poll", async () => {
+    const id = "11111111-1111-4111-8111-111111111111";
+    let title = "First";
+    const dispatch: Dispatch = async () =>
+      accepted({ ...STATUS, pullRequest: { ...STATUS.pullRequest, title } } as PullRequestStatusResult);
+    await refreshPullRequest(dispatch, id);
+    const first = pullRequestList();
+    await refreshPullRequest(dispatch, id);
+    expect(pullRequestList()).toBe(first);
+    expect(pullRequestEntry(id)?.checking).toBe(false);
+    title = "Second";
+    await refreshPullRequest(dispatch, id);
+    expect(pullRequestList()).not.toBe(first);
+    expect(pullRequestList().get(id)?.status?.pullRequest?.title).toBe("Second");
   });
 
   it("keeps the last answer when a later check fails", async () => {
@@ -143,6 +160,19 @@ describe("pullRequestTriggers", () => {
       ],
     } as never);
     expect(key.split("\n")).toEqual(["w1 a1", "w1 a2", "w1 m1"]);
+  });
+
+  it("skips steps that finished long before the page loaded, as when an old chat's steps load late", () => {
+    const pushed = (id: string, completedAt: string) => ({ ...command(id, "git push"), completedAt });
+    const key = pullRequestTriggers({
+      threads,
+      activities: [
+        pushed("old", new Date(Date.now() - 2 * 60 * 60_000).toISOString()),
+        pushed("new", new Date().toISOString()),
+      ],
+      messages: [],
+    } as never);
+    expect(key).toBe("w1 new");
   });
 
   it("is empty without a projection", () => {

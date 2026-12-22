@@ -2,9 +2,11 @@ import type { PlanLimitReading, PlanLimitWindow } from "@zli-v2/contracts";
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  detailWindows,
   formatPercent,
   formatResetClock,
   formatResetIn,
+  isOldReading,
   limitKey,
   limitProviders,
   nextPollDelay,
@@ -84,6 +86,47 @@ describe("visibleWindows", () => {
       usage(10_080, 95, { scope: "Opus" }),
     ];
     expect(visibleWindows({ windows }).map(windowLabel)).toEqual(["5h", "Week", "Fable"]);
+  });
+
+  describe("Droid Core", () => {
+    const core = (durationMinutes: number, usedPercent: number) =>
+      usage(durationMinutes, usedPercent, { kind: "fallback", scope: "Droid Core" });
+
+    it("stays out of the row while standard usage lasts", () => {
+      const windows = [usage(300, 20), usage(10_080, 40), usage(43_200, 60), core(300, 0), core(43_200, 50)];
+      expect(visibleWindows({ windows }).map(windowLabel)).toEqual(["5h", "Week", "Month"]);
+    });
+
+    it("shows next to the standard window that ran out, since Droid now runs on it", () => {
+      const windows = [usage(300, 20), usage(10_080, 100), usage(43_200, 70), core(300, 5), core(43_200, 30)];
+      const shown = visibleWindows({ windows });
+      expect(shown.map(windowLabel)).toEqual(["Week", "Droid Core Month"]);
+      expect(shown.map(windowName)).toEqual(["weekly", "Droid Core monthly"]);
+    });
+
+    it("takes the last circle when it is nearly full itself", () => {
+      const windows = [usage(300, 20), usage(10_080, 40), usage(43_200, 60), core(43_200, 85)];
+      expect(visibleWindows({ windows }).map(windowLabel)).toEqual(["5h", "Week", "Droid Core Month"]);
+    });
+
+    it("lists every standard and Droid Core window on the card and in Settings", () => {
+      const windows = [
+        usage(300, 72),
+        usage(10_080, 66),
+        usage(43_200, 74),
+        core(300, 0),
+        core(10_080, 26),
+        core(43_200, 95),
+      ];
+      expect(detailWindows({ windows }).map(windowLabel)).toEqual([
+        "5h",
+        "Week",
+        "Month",
+        "Droid Core 5h",
+        "Droid Core Week",
+        "Droid Core Month",
+      ]);
+    });
   });
 });
 
@@ -321,6 +364,22 @@ describe("reloadPlanLimits", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("isOldReading", () => {
+  it("does not call a reading current after its last check failed or once nobody has checked for a while", () => {
+    const now = Date.parse("2026-03-02T10:00:00.000Z");
+    const reading = (state: "ok" | "error", minutes: number) => ({
+      provider: "codex" as const,
+      accountId: "usual",
+      state,
+      windows: [],
+      checkedAt: new Date(now - minutes * 60_000).toISOString(),
+    });
+    expect(isOldReading(reading("ok", 6), now)).toBe(false);
+    expect(isOldReading(reading("ok", 12), now)).toBe(true);
+    expect(isOldReading(reading("error", 0), now)).toBe(true);
   });
 });
 

@@ -8,13 +8,17 @@ import {
 import {
   codexMcpArgs,
   gooseMcpArgs,
+  isHttpSpec,
   type McpConfigFileKind,
   type McpServerSpec,
   opencodeConfigContent,
+  tomlInlineTable,
+  tomlString,
   writeAgentMcpConfig,
 } from "../browser-tool/browserTool.js";
 import { type ProjectFileProvider, projectMcpFile, projectMcpFileContents } from "../browser-tool/mcpSettingsFiles.js";
-import { liftSecretEnv } from "../mcp/McpServerStore.js";
+import { type ConnectTool, liftSecretEnv } from "../mcp/McpServerStore.js";
+import { type EnvRefs, withoutCommandLineSecrets } from "./commandLineSecrets.js";
 
 /**
  * Model ids reach cmd.exe when the CLI is an npm .cmd shim, so only characters that real
@@ -184,13 +188,19 @@ export function mcpConfigFileKind(provider: ListedProviderKind): McpConfigFileKi
  */
 export function mcpLaunchArgs(
   provider: ListedProviderKind,
-  tool: { specs: readonly McpServerSpec[]; configFile?: string; worktreeFile?: boolean },
+  tool: {
+    specs: readonly McpServerSpec[];
+    /** For Codex, whose servers go on the command line: what each one reads from the environment. */
+    refs?: ReadonlyMap<string, EnvRefs>;
+    configFile?: string;
+    worktreeFile?: boolean;
+  },
   platform: NodeJS.Platform = process.platform,
 ): string[] {
   if (tool.specs.length === 0) return [];
   switch (provider) {
     case "codex":
-      return tool.specs.flatMap(codexMcpArgs);
+      return tool.specs.flatMap((spec) => codexLaunchArgs(spec, tool.refs?.get(spec.name)));
     case "claude-code":
       // --mcp-config is variadic, so it must stay last or be followed by another flag.
       return tool.configFile ? ["--mcp-config", tool.configFile] : [];
@@ -201,10 +211,32 @@ export function mcpLaunchArgs(
       // so servers a repository brings in its own .cursor/mcp.json are never approved for the person.
       return tool.worktreeFile ? ["--approve-mcps"] : [];
     case "goose":
+      // Extensions inherit Goose's environment, so what a server reads from there needs no flag.
       return tool.specs.flatMap((spec) => gooseMcpArgs(spec, platform));
     default:
       return [];
   }
+}
+
+/**
+ * Codex flags for one server. Codex starts servers with a clean environment, so `env_vars` names the variables to
+ * pass on, and `env_http_headers` names the ones that hold header values (codex-rs/config/src/mcp_types.rs).
+ */
+function codexLaunchArgs(spec: McpServerSpec, refs: EnvRefs | undefined): string[] {
+  if (!refs) return codexMcpArgs(spec);
+  const key = `mcp_servers.${spec.name}`;
+  if (isHttpSpec(spec)) {
+    return [...codexMcpArgs(spec), "-c", `${key}.env_http_headers=${tomlInlineTable(refs.headers)}`];
+  }
+  // One flag for the whole server: the daemon takes a limited number of arguments.
+  const list = (values: readonly string[]) => `[${values.map(tomlString).join(", ")}]`;
+  const table = [
+    `command = ${tomlString(spec.command)}`,
+    `args = ${list(spec.args)}`,
+    `env = ${tomlInlineTable(spec.env)}`,
+    `env_vars = ${list(refs.vars)}`,
+  ].join(", ");
+  return ["-c", `${key}={ ${table} }`];
 }
 
 /**
@@ -249,6 +281,8 @@ export type AgentMcpLaunchOptions = {
   /** The environment OPENCODE_CONFIG_CONTENT is merged with. */
   env?: NodeJS.ProcessEnv;
   writeMcpConfig?: typeof writeAgentMcpConfig;
+  /** ZLI's connect bridge, which gives a server its variables without putting them on the command line. */
+  connectTool?: ConnectTool;
 };
 
 /** Flags and environment that give one agent launch its MCP servers. A config file that cannot be written leaves its flag out. */
@@ -257,10 +291,15 @@ export async function agentMcpLaunch(
   all: readonly McpServerSpec[],
   options: AgentMcpLaunchOptions,
 ): Promise<{ args: string[]; env: Record<string, string> }> {
-  // Codex needs the relay token in its server settings, since it gives MCP servers only the environment
-  // they list; OpenCode already gets its settings through the environment. Every other agent reads its
-  // settings from a file, so the token goes to the agent's environment instead.
-  const lifted = provider === "codex" || provider === "opencode" ? { specs: [...all], env: {} } : liftSecretEnv(all);
+  // Codex and Goose take servers on the command line, so every value goes to the agent's environment. OpenCode
+  // already gets its settings through the environment. Every other agent reads them from a file, so only the
+  // relay token goes to its environment.
+  const lifted: { specs: McpServerSpec[]; env: Record<string, string>; refs?: ReadonlyMap<string, EnvRefs> } =
+    provider === "codex" || provider === "goose"
+      ? withoutCommandLineSecrets(all, { bridge: options.connectTool, goose: provider === "goose" })
+      : provider === "opencode"
+        ? { specs: [...all], env: {} }
+        : liftSecretEnv(all);
   const specs = lifted.specs;
   const kind = mcpConfigFileKind(provider);
   let configFile: string | undefined;
@@ -288,6 +327,7 @@ export async function agentMcpLaunch(
   return {
     args: mcpLaunchArgs(provider, {
       specs,
+      ...(lifted.refs ? { refs: lifted.refs } : {}),
       ...(configFile ? { configFile } : {}),
       ...(worktreeFile ? { worktreeFile } : {}),
     }),

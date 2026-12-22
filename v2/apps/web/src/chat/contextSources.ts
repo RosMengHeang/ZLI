@@ -229,6 +229,8 @@ const loadCache = new Map<string, Loaded>();
 function cached<T>(key: string, read: () => Promise<T>): Promise<T> {
   const hit = loadCache.get(key);
   if (hit && Date.now() - hit.at < SOURCES_MAX_AGE_MS) return hit.result as Promise<T>;
+  // Lists too old to use again go, so projects opened since the app started do not pile up here.
+  for (const [old, entry] of loadCache) if (Date.now() - entry.at >= SOURCES_MAX_AGE_MS) loadCache.delete(old);
   const result = read();
   loadCache.set(key, { at: Date.now(), result });
   result.catch(() => loadCache.delete(key));

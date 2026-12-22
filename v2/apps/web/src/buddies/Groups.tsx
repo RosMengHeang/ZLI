@@ -50,37 +50,89 @@ export function groupStatus(projection: RuntimeProjection, group: BuddyGroup): G
   return { label: "Idle", tone: "" };
 }
 
-/** Up to three member faces, stacked top to bottom, for a group's row and header. */
-export function GroupFaces({
+/** Faces a mark has room for; one more member than that and the last place counts the rest. */
+const PLACES = 4;
+/** A count needs a place this wide to read; in a smaller one a plain "+" says there are more. */
+const COUNT_PLACE = 13;
+
+/**
+ * A group, drawn as one square tile with its members standing in it: one in the middle, two corner to corner, three
+ * as a pyramid, four in a square, and past that three faces and "+N". The square never changes with the count, no
+ * face covers another, and each face keeps its own mood.
+ */
+export function GroupMark({
   members,
   projection,
-  size = 20,
+  size = 42,
 }: {
   members: readonly BuddyProjection[];
   /** Given, each face moves with what that member is doing. */
   projection?: RuntimeProjection;
   size?: number;
 }) {
+  // Whole pixels, so the pixel bodies stay sharp. What rounding leaves over goes to the gap.
+  const edge = Math.max(1, Math.floor(size * 0.08));
+  const inner = size - 2 * edge;
+  const place = Math.floor((inner - Math.max(1, Math.round(size * 0.05))) / 2);
+  const shown = members.length > PLACES ? members.slice(0, PLACES - 1) : members;
+  const more = members.length - shown.length;
+  // Alone, a face takes the middle. Two stand corner to corner, where round corners leave each a little more room.
+  const face =
+    members.length === 1
+      ? 2 * Math.round(size * 0.36)
+      : members.length === 2
+        ? Math.max(place, Math.floor(inner * 0.53))
+        : place;
   return (
-    <span className="group-faces" style={{ "--face": `${size}px` } as CSSProperties} aria-hidden="true">
-      {members.slice(0, 3).map((buddy) => (
-        <span key={buddy.buddyId} className="group-face" style={buddyStyle(buddy)}>
-          <BuddyAvatar
-            buddy={buddy.color}
-            look={lookOf(buddy)}
-            image={buddy.image}
-            size={size}
-            mood={projection ? statusMood(buddyStatus(buddy, projection)) : "idle"}
-          />
-        </span>
+    <span
+      className={`group-mark is-${Math.min(members.length, PLACES)}`}
+      style={
+        {
+          "--mark": `${size}px`,
+          "--place": `${place}px`,
+          "--gap": `${inner - 2 * place}px`,
+          "--dot": `${Math.min(8, Math.max(4, Math.round(face * 0.3)))}px`,
+        } as CSSProperties
+      }
+      aria-hidden="true"
+    >
+      {shown.map((buddy) => (
+        <BuddyAvatar
+          key={buddy.buddyId}
+          buddy={buddy.color}
+          look={lookOf(buddy)}
+          image={buddy.image}
+          size={face}
+          mood={projection ? statusMood(buddyStatus(buddy, projection)) : "idle"}
+        />
       ))}
-      {members.length === 0 ? (
-        <span className="group-face is-empty">
-          <Icon name="users" size={Math.round(size * 0.7)} />
+      {members.length === 0 ? <VacantBuddy size={12 * Math.max(1, Math.round(size / 21))} /> : null}
+      {more > 0 ? (
+        <span className="group-mark-more" style={{ fontSize: place >= COUNT_PLACE ? place * 0.62 : place * 1.4 }}>
+          {place >= COUNT_PLACE ? `+${more}` : "+"}
         </span>
       ) : null}
-      {members.length > 3 ? <span className="group-face-more">+{members.length - 3}</span> : null}
     </span>
+  );
+}
+
+/** The outline of a buddy with nobody in it, for a group with no members. Drawn on 12 pixels, so sizes go by 12. */
+function VacantBuddy({ size }: { size: number }) {
+  return (
+    <svg
+      className="group-mark-vacant"
+      viewBox="0 0 12 12"
+      width={size}
+      height={size}
+      shapeRendering="crispEdges"
+      aria-hidden="true"
+    >
+      <path
+        fill="currentColor"
+        fillRule="evenodd"
+        d="M1 0h2v1h1v1h4V1h1V0h2v3h1v7h-1v1h-1v1H2v-1H1v-1H0V3h1zM2 1v2H1v7h1v1h8v-1h1V3h-1V1H9v1H8v1H4V2H3V1z"
+      />
+    </svg>
   );
 }
 
@@ -337,7 +389,7 @@ export function GroupPage({
             title={info ? "Hide details" : "Show details"}
             onClick={() => setInfo((open) => !open)}
           >
-            <GroupFaces members={members} projection={projection} size={40} />
+            <GroupMark members={members} projection={projection} size={64} />
             <span className="buddy-view-chip">
               <h2 className="buddy-view-name">{group.name}</h2>
               {status.tone === "is-warn" ? <span className="buddy-needs">Needs you</span> : null}
@@ -362,14 +414,14 @@ export function GroupPage({
               size="sm"
               onClick={() => setInfo(false)}
             />
-            <GroupFaces members={members} size={48} />
+            <GroupMark members={members} size={72} />
             <h3 className="group-info-name">{group.name}</h3>
             <span className="buddy-info-pills">
               <span className="buddy-info-pill" title="Project">
                 <Icon name="folder" size={12} /> {project?.name ?? "Asks each time"}
               </span>
               <span className="buddy-info-pill" title="Members">
-                {members.length} {members.length === 1 ? "member" : "members"}
+                <Icon name="users" size={12} /> {members.length} {members.length === 1 ? "member" : "members"}
               </span>
             </span>
           </div>

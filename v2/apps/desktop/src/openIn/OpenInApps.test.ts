@@ -77,6 +77,16 @@ describe("detectApps", () => {
     );
     expect(apps.map((app) => app.id)).toEqual(["vscode", "zed", "gnome-terminal", "files"]);
   });
+
+  it("finds Linux editors in the home folders a desktop login leaves off PATH", async () => {
+    const apps = await detectApps(
+      environment("linux", ["/home/me/.local/bin/zed", "/home/me/.local/share/JetBrains/Toolbox/scripts/idea"], {
+        PATH: "/usr/bin",
+        HOME: "/home/me",
+      }),
+    );
+    expect(apps.map((app) => app.id)).toEqual(["zed", "intellij", "files"]);
+  });
 });
 
 describe("launchCommand", () => {
