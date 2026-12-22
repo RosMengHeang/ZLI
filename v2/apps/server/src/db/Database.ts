@@ -1,4 +1,4 @@
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type StatementSync } from "node:sqlite";
 
 /** The WAL file is cut back to this size after a checkpoint. */
 const WAL_SIZE_LIMIT_BYTES = 1024 * 1024;
@@ -111,6 +111,7 @@ export class Database {
   readonly raw: DatabaseSync;
   /** Migrations this open applied, as opposed to ones an earlier start already had. */
   readonly appliedNow = new Set<string>();
+  readonly #statements = new Map<string, StatementSync>();
 
   constructor(options: { path: string }) {
     this.raw = new DatabaseSync(options.path);
@@ -128,15 +129,28 @@ export class Database {
     }
   }
 
+  /**
+   * The compiled statement for `sql`, kept for the next call. For fixed SQL that runs per event, where compiling
+   * costs more than running; SQL built from a variable number of values goes through `raw.prepare`.
+   */
+  prepare(sql: string): StatementSync {
+    let statement = this.#statements.get(sql);
+    if (!statement) {
+      statement = this.raw.prepare(sql);
+      this.#statements.set(sql, statement);
+    }
+    return statement;
+  }
+
   execute(sql: string, parameters: SqliteValue[] = []): void {
-    this.raw.prepare(sql).run(...parameters);
+    this.prepare(sql).run(...parameters);
   }
 
   transaction<T>(callback: () => T): T {
-    this.raw.exec("BEGIN IMMEDIATE");
+    this.prepare("BEGIN IMMEDIATE").run();
     try {
       const result = callback();
-      this.raw.exec("COMMIT");
+      this.prepare("COMMIT").run();
       return result;
     } catch (error) {
       this.raw.exec("ROLLBACK");

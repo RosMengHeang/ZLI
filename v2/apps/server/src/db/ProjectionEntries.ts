@@ -20,17 +20,26 @@ const LIST_NAMES = Object.keys(LISTS) as ListName[];
 /** Names the lists a stored snapshot left to the entry rows. Removed again when the snapshot is read. */
 const ENTRY_LISTS_KEY = "storedEntryLists";
 
-type Saved = { entry: object; ordinal: number };
-type ListState = { saved: Map<string, Saved>; nextOrdinal: number };
+type Dropped = { entry: object; ordinal: number };
+/** A list as last saved: its entries in order, and the ordinal each is stored under. */
+type ListState = { entries: readonly object[]; ordinals: Map<string, number>; nextOrdinal: number };
 type Write = { list: ListName; id: string; entry: object; ordinal: number };
-type Staged = { list: ListName; state: ListState; writes: Write[]; deletes: string[]; renumber: boolean };
+type Staged = {
+  list: ListName;
+  state: ListState;
+  entries: readonly object[];
+  writes: Write[];
+  deletes: string[];
+  renumber: boolean;
+};
 
 /**
- * Keeps the projection's per-thread lists as rows of `projection_entries`. The projector never changes an
- * entry in place, so an entry whose object is the one last saved is unchanged and is skipped.
+ * Keeps the projection's per-thread lists as rows of `projection_entries`. The projector never changes a list
+ * or an entry in place, so a list that is the one last saved is skipped whole, and in a changed list every entry
+ * whose object is the one last saved is skipped.
  *
- * `ordinal` keeps each list's order. Entries are only ever appended or replaced where they stand; when a
- * list changed some other way, that list is written again from the start.
+ * `ordinal` keeps each list's order. An entry replaced where it stands keeps its ordinal; one that is new, or
+ * that moved, is numbered after every saved one.
  */
 export class ProjectionEntries {
   readonly #lists = new Map<ListName, ListState>();
@@ -55,13 +64,14 @@ export class ProjectionEntries {
       "SELECT entry_id, ordinal, entry_json FROM projection_entries WHERE list = ? ORDER BY ordinal ASC",
     );
     for (const name of names) {
-      const rows = read.all(name) as Array<{ entry_id: string; ordinal: number; entry_json: StoredJson }>;
-      const state: ListState = { saved: new Map(), nextOrdinal: 0 };
+      // One row at a time: all of them at once would hold the stored and the parsed history together.
+      const rows = read.iterate(name) as Iterable<{ entry_id: string; ordinal: number; entry_json: StoredJson }>;
       const entries: object[] = [];
+      const state: ListState = { entries, ordinals: new Map(), nextOrdinal: 0 };
       for (const row of rows) {
         const entry = JSON.parse(unpackJson(row.entry_json)) as object;
         entries.push(entry);
-        state.saved.set(row.entry_id, { entry, ordinal: row.ordinal });
+        state.ordinals.set(row.entry_id, row.ordinal);
         state.nextOrdinal = row.ordinal + 1;
       }
       this.#lists.set(name, state);
@@ -83,7 +93,7 @@ export class ProjectionEntries {
         this.#stageClear(name);
         continue;
       }
-      const dropped = name === "messages" ? (removed: Saved[]) => this.#archive(projection, removed) : undefined;
+      const dropped = name === "messages" ? (removed: Dropped[]) => this.#archive(projection, removed) : undefined;
       if (!this.#stageList(name, entries, dropped)) continue;
       delete rest[name];
       stored.push(name);
@@ -95,12 +105,13 @@ export class ProjectionEntries {
   /** The transaction committed: what was written is now the saved state. */
   commit(): void {
     for (const staged of this.#staged) {
-      if (staged.renumber) staged.state.saved.clear();
-      for (const id of staged.deletes) staged.state.saved.delete(id);
+      if (staged.renumber) staged.state.ordinals.clear();
+      for (const id of staged.deletes) staged.state.ordinals.delete(id);
       for (const write of staged.writes) {
-        staged.state.saved.set(write.id, { entry: write.entry, ordinal: write.ordinal });
+        staged.state.ordinals.set(write.id, write.ordinal);
         staged.state.nextOrdinal = Math.max(staged.state.nextOrdinal, write.ordinal + 1);
       }
+      staged.state.entries = staged.entries;
       this.#lists.set(staged.list, staged.state);
     }
     this.#staged = [];
@@ -115,7 +126,7 @@ export class ProjectionEntries {
    * Moves messages that left the list to `message_archive` while their chat still exists: the projection
    * keeps only each chat's newest messages. A deleted chat's messages, and its archive, are dropped.
    */
-  #archive(projection: RuntimeProjection, removed: readonly Saved[]): void {
+  #archive(projection: RuntimeProjection, removed: readonly Dropped[]): void {
     if (removed.length === 0) return;
     const threads = new Set<string>(projection.threads.map((thread) => thread.threadId));
     const insert = this.database.raw.prepare(
@@ -135,61 +146,81 @@ export class ProjectionEntries {
   }
 
   /** Returns false, leaving the list inline in the snapshot, when its entries do not have distinct ids. */
-  #stageList(name: ListName, entries: readonly object[], dropped?: (removed: Saved[]) => void): boolean {
+  #stageList(name: ListName, entries: readonly object[], dropped?: (removed: Dropped[]) => void): boolean {
+    const state = this.#lists.get(name);
+    if (state?.entries === entries) return true;
     const idOf = LISTS[name] as (entry: object) => string;
+    if (!state) return this.#stageAll(name, entries, idOf);
+
+    // Entries keep their order, so one pass over both lists finds what was replaced, dropped, and added.
+    const writes: Write[] = [];
+    const gone = new Map<string, Dropped>();
+    let at = 0;
+    let kept = 0;
+    for (; kept < entries.length; kept += 1) {
+      const entry = entries[kept] as object;
+      if (state.entries[at] === entry) {
+        at += 1;
+        continue;
+      }
+      const id = idOf(entry);
+      for (; at < state.entries.length; at += 1) {
+        const saved = state.entries[at] as object;
+        const savedId = idOf(saved);
+        if (savedId === id) break;
+        gone.set(savedId, { entry: saved, ordinal: state.ordinals.get(savedId) as number });
+      }
+      if (at === state.entries.length) break;
+      if (state.entries[at] !== entry)
+        writes.push({ list: name, id, entry, ordinal: state.ordinals.get(id) as number });
+      at += 1;
+    }
+    for (; at < state.entries.length; at += 1) {
+      const saved = state.entries[at] as object;
+      const id = idOf(saved);
+      gone.set(id, { entry: saved, ordinal: state.ordinals.get(id) as number });
+    }
+    const added = new Set<string>();
+    let ordinal = state.nextOrdinal;
+    for (const entry of entries.slice(kept)) {
+      const id = idOf(entry);
+      if (added.has(id) || (state.ordinals.has(id) && !gone.has(id))) {
+        this.#stageClear(name);
+        return false;
+      }
+      added.add(id);
+      writes.push({ list: name, id, entry, ordinal });
+      ordinal += 1;
+    }
+    for (const id of added) gone.delete(id);
+
+    dropped?.([...gone.values()]);
+    const remove = this.database.raw.prepare("DELETE FROM projection_entries WHERE list = ? AND entry_id = ?");
+    for (const id of gone.keys()) remove.run(name, id);
+    this.#insert(writes);
+    this.#staged.push({ list: name, state, entries, writes, deletes: [...gone.keys()], renumber: false });
+    return true;
+  }
+
+  /** Writes a whole list, replacing rows this engine did not load, such as ones left by an older snapshot. */
+  #stageAll(name: ListName, entries: readonly object[], idOf: (entry: object) => string): boolean {
     const ids = entries.map(idOf);
-    const present = new Set(ids);
-    if (present.size !== ids.length) {
+    if (new Set(ids).size !== ids.length) {
       this.#stageClear(name);
       return false;
     }
-    const known = this.#lists.get(name);
-    const state = known ?? { saved: new Map<string, Saved>(), nextOrdinal: 0 };
-
-    // Entries from `suffix` on are new or replaced at the end, and are numbered after every saved one.
-    let suffix = entries.length;
-    while (suffix > 0 && state.saved.get(ids[suffix - 1] as string)?.entry !== entries[suffix - 1]) suffix -= 1;
-
-    const writes: Write[] = [];
-    let next = state.nextOrdinal;
-    let last = -1;
-    // Rows this engine did not load, such as ones left by an older snapshot, are replaced as a whole.
-    let inOrder = known !== undefined;
-    for (let index = 0; inOrder && index < entries.length; index += 1) {
-      const id = ids[index] as string;
-      const entry = entries[index] as object;
-      const saved = state.saved.get(id);
-      const ordinal = index >= suffix ? next++ : saved?.ordinal;
-      if (ordinal === undefined || ordinal <= last) {
-        inOrder = false;
-        break;
-      }
-      last = ordinal;
-      if (saved?.entry !== entry || saved.ordinal !== ordinal) writes.push({ list: name, id, entry, ordinal });
-    }
-
-    if (!inOrder) {
-      dropped?.([...state.saved].flatMap(([id, saved]) => (present.has(id) ? [] : [saved])));
-      this.database.execute("DELETE FROM projection_entries WHERE list = ?", [name]);
-      // Numbered after every earlier one, archived messages included, so the order across both holds.
-      const base = name === "messages" ? Math.max(state.nextOrdinal, this.#archivedAfter()) : 0;
-      const all = entries.map((entry, index) => ({
-        list: name,
-        id: ids[index] as string,
-        entry,
-        ordinal: base + index,
-      }));
-      this.#insert(all);
-      this.#staged.push({ list: name, state, writes: all, deletes: [], renumber: true });
-      return true;
-    }
-
-    const deletes = [...state.saved.keys()].filter((id) => !present.has(id));
-    dropped?.(deletes.map((id) => state.saved.get(id) as Saved));
-    const remove = this.database.raw.prepare("DELETE FROM projection_entries WHERE list = ? AND entry_id = ?");
-    for (const id of deletes) remove.run(name, id);
+    this.database.execute("DELETE FROM projection_entries WHERE list = ?", [name]);
+    // Numbered after every archived message, so the order across both holds.
+    const base = name === "messages" ? this.#archivedAfter() : 0;
+    const writes = entries.map((entry, index) => ({
+      list: name,
+      id: ids[index] as string,
+      entry,
+      ordinal: base + index,
+    }));
     this.#insert(writes);
-    this.#staged.push({ list: name, state, writes, deletes, renumber: false });
+    const state: ListState = { entries: [], ordinals: new Map(), nextOrdinal: 0 };
+    this.#staged.push({ list: name, state, entries, writes, deletes: [], renumber: true });
     return true;
   }
 
@@ -203,16 +234,17 @@ export class ProjectionEntries {
 
   /** The ordinal each kept message is stored under, for reading the whole conversation back in order. */
   messageOrdinal(messageId: string): number | undefined {
-    return this.#lists.get("messages")?.saved.get(messageId)?.ordinal;
+    return this.#lists.get("messages")?.ordinals.get(messageId);
   }
 
   #stageClear(name: ListName): void {
     const state = this.#lists.get(name);
-    if (state && state.saved.size === 0) return;
+    if (state && state.ordinals.size === 0) return;
     this.database.execute("DELETE FROM projection_entries WHERE list = ?", [name]);
     this.#staged.push({
       list: name,
-      state: state ?? { saved: new Map(), nextOrdinal: 0 },
+      state: state ?? { entries: [], ordinals: new Map(), nextOrdinal: 0 },
+      entries: [],
       writes: [],
       deletes: [],
       renumber: true,

@@ -43,9 +43,11 @@ const SNAPSHOT_EVERY_MS = 2_000;
 /**
  * How often the whole projection is also written in the format earlier versions read (`projection_state`, every
  * list inline). An earlier version opened on this database loads that snapshot and replays the plain-text
- * events after it, so it shows every chat. It is also written when the runtime stops.
+ * events after it, so it shows every chat. It is also written when the runtime stops. Writing it holds up every
+ * chat and terminal for as long as the whole history takes to serialize, and nothing in this version reads it
+ * while `projection_snapshot` is as new, so it is written seldom.
  */
-const FULL_SNAPSHOT_EVERY_MS = 5 * 60_000;
+const FULL_SNAPSHOT_EVERY_MS = 30 * 60_000;
 /** The newest events stay plain text: support bundles and reconnecting clients of any version read them. */
 const RECENT_PLAIN_EVENTS = 1_000;
 
@@ -506,15 +508,20 @@ export class Engine {
       this.noteHistoryGaps(rebuilt);
       return rebuilt;
     }
-    const full = this.database.raw
-      .prepare("SELECT revision, projection_json FROM projection_state WHERE projection_id = 1")
-      .get() as { revision: number; projection_json: string } | undefined;
-    const lean = this.database.raw
-      .prepare("SELECT revision, snapshot_json FROM projection_snapshot WHERE snapshot_id = 1")
-      .get() as { revision: number; snapshot_json: string } | undefined;
+    const full = this.database.raw.prepare("SELECT revision FROM projection_state WHERE projection_id = 1").get() as
+      | { revision: number }
+      | undefined;
+    const lean = this.database.raw.prepare("SELECT revision FROM projection_snapshot WHERE snapshot_id = 1").get() as
+      | { revision: number }
+      | undefined;
     // The newer of the two. After an earlier version ran on this database, its full snapshot is the newer one;
-    // its lists are inline, and the entry rows are written again from it on the next save.
-    const json = lean && (!full || lean.revision >= full.revision) ? lean.snapshot_json : full?.projection_json;
+    // its lists are inline, and the entry rows are written again from it on the next save. Only the one used is
+    // read: the full one is every chat's history in one value.
+    const newest =
+      lean && (!full || lean.revision >= full.revision)
+        ? "SELECT snapshot_json AS json FROM projection_snapshot WHERE snapshot_id = 1"
+        : "SELECT projection_json AS json FROM projection_state WHERE projection_id = 1";
+    const json = (this.database.raw.prepare(newest).get() as { json: string } | undefined)?.json;
     const stored = json
       ? this.entries.load(JSON.parse(json) as RuntimeProjection)
       : createEmptyProjection(this.environment);
@@ -660,14 +667,14 @@ export class Engine {
   }
 
   private readReceiptRow(commandId: string): CommandReceipt | undefined {
-    const row = this.database.raw.prepare("SELECT receipt_json FROM commands WHERE command_id = ?").get(commandId) as
+    const row = this.database.prepare("SELECT receipt_json FROM commands WHERE command_id = ?").get(commandId) as
       | { receipt_json?: string }
       | undefined;
     return row?.receipt_json ? (JSON.parse(row.receipt_json) as CommandReceipt) : undefined;
   }
 
   private readIntentHash(commandId: string): string | undefined {
-    const row = this.database.raw.prepare("SELECT intent_hash FROM commands WHERE command_id = ?").get(commandId) as
+    const row = this.database.prepare("SELECT intent_hash FROM commands WHERE command_id = ?").get(commandId) as
       | { intent_hash?: string }
       | undefined;
     return row?.intent_hash;
@@ -681,7 +688,7 @@ export class Engine {
   }
 
   private latestSequence(): number {
-    const row = this.database.raw.prepare("SELECT COALESCE(MAX(sequence), 0) AS sequence FROM events").get() as
+    const row = this.database.prepare("SELECT COALESCE(MAX(sequence), 0) AS sequence FROM events").get() as
       | { sequence?: number }
       | undefined;
     return row?.sequence ?? 0;

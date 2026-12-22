@@ -61,7 +61,6 @@ import {
   type PullRequestCommand,
   type RpcRequest,
   type RuntimeError,
-  type RuntimeProjection,
   SKILL_COMMAND_TYPES,
   type SkillCommand,
   TerminalId,
@@ -126,6 +125,8 @@ const HELLO_TIMEOUT_MS = 5_000;
  * client gets a fresh projection once discovery finishes.
  */
 const PROVIDER_DISCOVERY_WAIT_MS = 250;
+/** Terminal output held in a client's socket before its terminals wait for it to catch up. */
+const MAX_TERMINAL_BUFFERED_BYTES = 1024 * 1024;
 
 type RpcServerOptions = {
   engine: Engine;
@@ -239,6 +240,8 @@ export class RpcServer {
   private readonly updatingProviders = new Set<string>();
   private readonly clients = new Set<WebSocket>();
   private readonly pendingClients = new Set<WebSocket>();
+  /** The agents each client was last sent, so discovering the same ones again does not resend its projection. */
+  private readonly sentProviders = new WeakMap<WebSocket, string>();
   private readonly clientCleanup = new Map<WebSocket, () => void>();
 
   constructor(options: RpcServerOptions) {
@@ -323,14 +326,18 @@ export class RpcServer {
     });
   }
 
-  /** `onLateProviders` runs when discovery outlasts the wait, once fresh providers are available. */
-  private async projectionSnapshot(
-    onLateProviders?: (providers: ProviderDiscovery[]) => void,
-  ): Promise<RuntimeProjection> {
-    const providers = await this.providersWithinWait(onLateProviders);
+  /** Sends the projection, and once more with the agents when finding them outlasts the wait. */
+  private async sendSnapshot(client: WebSocket): Promise<number> {
+    const providers = await this.providersWithinWait((late) => void this.sendWithProviders(client, late));
     // Read after discovery so the snapshot is not older than the events sent while it ran.
+    return this.sendProjection(client, providers);
+  }
+
+  private async sendProjection(client: WebSocket, providers: ProviderDiscovery[] | undefined): Promise<number> {
+    if (providers) this.sentProviders.set(client, JSON.stringify(providers));
     const projection = await this.engine.projection();
-    return providers ? { ...projection, providers } : projection;
+    send(client, { type: "projection", projection: providers ? { ...projection, providers } : projection });
+    return projection.lastSequence;
   }
 
   private async providersWithinWait(
@@ -360,8 +367,9 @@ export class RpcServer {
 
   private async sendWithProviders(client: WebSocket, providers: ProviderDiscovery[]): Promise<void> {
     if (client.readyState !== WebSocket.OPEN) return;
+    if (this.sentProviders.get(client) === JSON.stringify(providers)) return;
     try {
-      send(client, { type: "projection", projection: { ...(await this.engine.projection()), providers } });
+      await this.sendProjection(client, providers);
     } catch {
       // The client asks for a projection again when it notices a gap.
     }
@@ -1491,13 +1499,10 @@ export class RpcServer {
         const unsubscribe = this.engine.subscribe((event) => send(client, { type: "event", envelope: event }));
         setUnsubscribe(unsubscribe);
         try {
-          const projection = await this.projectionSnapshot(
-            (providers) => void this.sendWithProviders(client, providers),
-          );
-          send(client, { type: "projection", projection });
+          const lastSequence = await this.sendSnapshot(client);
           // The snapshot already folds in every event up to its lastSequence; replaying those would make
           // a first subscribe send the whole event log for the client to discard as duplicates.
-          const after = Math.max(message.data.afterSequence, projection.lastSequence);
+          const after = Math.max(message.data.afterSequence, lastSequence);
           for (const event of await this.engine.eventsAfter(after)) {
             send(client, { type: "event", envelope: event });
           }
@@ -1511,10 +1516,7 @@ export class RpcServer {
         return;
       }
       case "projection.get":
-        send(client, {
-          type: "projection",
-          projection: await this.projectionSnapshot((providers) => void this.sendWithProviders(client, providers)),
-        });
+        await this.sendSnapshot(client);
         return;
       case "terminal.attach": {
         if (!this.terminalService) {
@@ -1754,8 +1756,10 @@ function secureEqual(left: string, right: string): boolean {
   return leftBytes.length === rightBytes.length && timingSafeEqual(leftBytes, rightBytes);
 }
 
-function send(client: WebSocket, message: unknown): void {
-  if (client.readyState === WebSocket.OPEN) client.send(JSON.stringify(message));
+/** Resolves once the message left this process, or the socket closed. */
+function send(client: WebSocket, message: unknown): Promise<void> {
+  if (client.readyState !== WebSocket.OPEN) return Promise.resolve();
+  return new Promise((resolve) => client.send(JSON.stringify(message), () => resolve()));
 }
 
 function sendError(client: WebSocket, error: RuntimeError): void {
@@ -1772,8 +1776,12 @@ async function pumpTerminal(
     while (subscriptions.get(terminalId) === subscription) {
       const message = await subscription.next();
       if (!message) return;
-      send(client, { type: "terminal.stream", message });
+      // A client that reads slower than the terminal prints: the rest waits in the subscription, which is bounded
+      // and has the client read the scrollback again when it overflows, instead of piling up in the socket.
+      const behind = client.bufferedAmount > MAX_TERMINAL_BUFFERED_BYTES;
+      const written = send(client, { type: "terminal.stream", message });
       if (message.kind === "exit") return;
+      if (behind) await written;
     }
   } finally {
     if (subscriptions.get(terminalId) === subscription) subscriptions.delete(terminalId);

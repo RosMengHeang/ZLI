@@ -7,6 +7,7 @@ import {
   BUDDY_HOMES_FOLDER,
   EnvironmentId,
   GROK_BUILD_LOGIN_ID,
+  ListedProviderKind,
   type McpServerConfig,
   PLAN_LIMIT_PROVIDERS,
   USUAL_LOGIN_ACCOUNT_ID,
@@ -62,7 +63,7 @@ import { Engine } from "./orchestration/Engine.js";
 import { PluginStore } from "./plugins/PluginStore.js";
 import { AgentSettingsStore } from "./providers/AgentSettingsStore.js";
 import { ChatTitler, claudeTitleWriter } from "./providers/ChatTitler.js";
-import { createDefaultCliProbe, findAntigravityCli } from "./providers/discoverCliProviders.js";
+import { createDefaultCliProbe, discoverCliProviders, findAntigravityCli } from "./providers/discoverCliProviders.js";
 import { ProviderReactor } from "./providers/ProviderReactor.js";
 import { ProviderService } from "./providers/ProviderService.js";
 import { ReasoningMemory } from "./providers/ReasoningMemory.js";
@@ -382,7 +383,13 @@ export async function startRuntime(options: {
   // Started now so it overlaps server start and terminal restore; the first projection shares this run.
   void providerService.discoverProviders().catch(() => undefined);
   const resolveAgentCli = async (provider: string): Promise<string | undefined> => {
-    const discovery = (await providerService.discoverProviders()).find((entry) => entry.provider === provider);
+    const listed = ListedProviderKind.safeParse(provider);
+    if (!listed.success) return undefined;
+    // Grok Build comes with ZLI and has no CLI of its own; it replaces the old Grok CLI unless that one is asked for.
+    if (cliProbe.grokBuild && (listed.data === "cursor-agent" || (listed.data === "grok" && !cliProbe.legacyGrok)))
+      return undefined;
+    // Only where this one CLI is: asking every CLI for its version and models would hold the terminal up.
+    const [discovery] = await discoverCliProviders(cliProbe, { models: false, version: false, only: listed.data });
     return discovery?.status === "found" && !discovery.bundled && !discovery.chatOnly ? discovery.path : undefined;
   };
   const accountSignIns = new AccountSignIns({
@@ -503,7 +510,8 @@ export async function startRuntime(options: {
   // Auto steers away from logins near their plan limit, from readings ZLI already keeps.
   const providerUsage = async () => {
     const used = new Map<string, number>();
-    const { readings } = await planLimits.read();
+    // A login whose reader takes longer than a moment counts as unknown for now, so it cannot hold up a buddy.
+    const { readings } = await planLimits.read(false, { partial: true });
     for (const reading of readings) {
       if (reading.accountId !== USUAL_LOGIN_ACCOUNT_ID) continue;
       const most = Math.max(0, ...reading.windows.map((window) => window.usedPercent));
@@ -615,7 +623,13 @@ export async function startRuntime(options: {
     }
   });
   await server.start();
-  await terminalReactor.restore();
+  // Not waited for: an agent terminal needs the agents' CLIs found first, which can take seconds, and a window
+  // keeps trying to attach to a terminal that is still starting.
+  const terminalsRestored = terminalReactor
+    .restore()
+    .catch((error: unknown) =>
+      log("warn", "terminals.restore", { message: error instanceof Error ? error.message : String(error) }),
+    );
   await providerReactor.reconcileOrphanedThreads();
   const usageLimitResumer = new UsageLimitResumer(engine);
   const chatTitler = new ChatTitler(
@@ -687,6 +701,7 @@ export async function startRuntime(options: {
       await skills.waitForIdle();
       await accounts.waitForIdle();
       await worktreeReactor.waitForIdle();
+      await terminalsRestored;
       await terminalReactor.waitForIdle();
       await reviewReactor.waitForIdle();
       await providerReactor.waitForIdle();
