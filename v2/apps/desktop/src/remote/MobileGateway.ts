@@ -3,7 +3,6 @@ import type { Duplex } from "node:stream";
 import {
   ClientWireMessage,
   EnvironmentId,
-  type RuntimeCommand,
   type RuntimeProjection,
   type ThreadId,
   ThreadStepsResult,
