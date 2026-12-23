@@ -23,6 +23,7 @@ import {
   previewMimeType,
   WorktreeFilePath,
 } from "@zli-v2/contracts";
+import { isPrivateFile } from "@zli-v2/shared";
 
 /** Sent as `expectedVersion` to create a file, and returned as a conflict version when the file is gone. */
 export const NEW_FILE_VERSION = "new";
@@ -55,7 +56,8 @@ export type FileWriteInput = {
 export class FileService {
   private readonly writeQueues = new Map<string, Promise<unknown>>();
 
-  constructor(private readonly options: { searchTimeoutMs?: number } = {}) {}
+  /** `privateDir` is ZLI's data folder, for a service that reads for an agent: cursorVisible refuses ZLI's own files. */
+  constructor(private readonly options: { searchTimeoutMs?: number; privateDir?: string } = {}) {}
 
   /** Every listed file, with its uncommitted state. Files deleted from disk stay listed as `deleted`. */
   async list(root: string): Promise<FileListResult> {
@@ -104,6 +106,86 @@ export class FileService {
       }),
       truncated: listed.truncated || changes.truncated || paths.length > MAX_LISTED_FILES,
     };
+  }
+
+  /** The names one of Cursor's agents may list. cursorVisible guards the reads. */
+  async cursorFiles(root: string): Promise<string[]> {
+    const [listed, ignored] = await Promise.all([
+      this.list(root),
+      cursorIgnored(root, ["--cached", "--others"]).catch((error) => {
+        if (isNotARepository(error)) return undefined;
+        throw error;
+      }),
+    ]);
+    const names = listed.files.filter((file) => file.status !== "deleted").map((file) => file.path);
+    // Folders whose rules Git did not read: every file under them stays hidden.
+    const unread: string[] = [];
+    for (const name of names.filter((path) => basename(path) === ".cursorignore")) {
+      if (!ignored || (await cursorRules(join(root, name))) !== "file")
+        unread.push(name.slice(0, -".cursorignore".length));
+    }
+    return names.filter((name) => !ignored?.has(nameKey(name)) && !unread.some((folder) => name.startsWith(folder)));
+  }
+
+  /**
+   * The file each path really opens, relative to the project, or undefined when one of Cursor's agents may not read it:
+   * it is outside the project, `.cursorignore` hides it, or it is ZLI's own. The answer is about the file on disk, not
+   * the name asked for, because a link, another casing, or another spelling of an accent opens the same file.
+   */
+  async cursorVisible(root: string, paths: readonly string[]): Promise<(string | undefined)[]> {
+    const base = await realRoot(root);
+    const { privateDir } = this.options;
+    const zliDir = privateDir && (await realpath(privateDir).catch(() => privateDir));
+    const seen = new Map<string, Promise<CursorRules>>();
+    const look = (folder: string, name: string) => {
+      const path = join(folder, name);
+      const known = seen.get(path) ?? cursorRules(path);
+      seen.set(path, known);
+      return known;
+    };
+    // Rules in the repository's folders above the project apply to it too.
+    const above: CursorRules[] = [];
+    for (let folder = base; (await look(folder, ".git")) === "none" && dirname(folder) !== folder; ) {
+      folder = dirname(folder);
+      above.push(await look(folder, ".cursorignore"));
+    }
+    const checked = await Promise.all(
+      paths.map(async (path) => {
+        const target = await resolveExisting(root, path).catch(() => undefined);
+        if (!target || (zliDir && isPrivateFile(zliDir, target))) return undefined;
+        const real = relative(base, target).split(sep).join("/");
+        const parents = real
+          .split("/")
+          .slice(0, -1)
+          .map((_part, index, parts) => join(base, ...parts.slice(0, index + 1)));
+        const repositories = await Promise.all(parents.map((folder) => look(folder, ".git")));
+        const rules = await Promise.all([base, ...parents].map((folder) => look(folder, ".cursorignore")));
+        return { real, nested: repositories.some((found) => found !== "none"), rules };
+      }),
+    );
+    // Git reads the rules, but only for its own files. Where it cannot, a file any rule could be about stays hidden.
+    const own = checked.flatMap((file) => (file && !file.nested ? [file.real] : []));
+    const hidden = new Set<string>();
+    let covered = true;
+    try {
+      // The index can still have a file's name from before its casing changed, so all of it is compared.
+      if (own.length > 0) for (const name of await cursorIgnored(root, ["--cached"])) hidden.add(name);
+      for (let start = 0; start < own.length; start += CURSOR_BATCH) {
+        const batch = own.slice(start, start + CURSOR_BATCH);
+        for (const name of await cursorIgnored(root, ["--others"], batch)) hidden.add(name);
+      }
+    } catch (error) {
+      if (!isNotARepository(error)) throw error;
+      covered = false;
+    }
+    return checked.map((file) => {
+      if (!file) return undefined;
+      const refused =
+        file.nested || !covered
+          ? file.rules.some((rules) => rules !== "none")
+          : hidden.has(nameKey(file.real)) || [...above, ...file.rules].includes("unread");
+      return refused ? undefined : file.real;
+    });
   }
 
   async read(root: string, path: string): Promise<FileReadResult> {
@@ -303,6 +385,44 @@ export class FileService {
 }
 
 const NOT_A_REPOSITORY = /not a git repository/iu;
+/** Paths in one Git command. Windows caps a command line at 32,767 characters. */
+const CURSOR_BATCH = 50;
+
+/** A name to compare by. macOS and Windows ignore casing, and macOS also how an accent is written. */
+function nameKey(path: string): string {
+  return path.normalize().toUpperCase();
+}
+
+/** The files Git says `.cursorignore` hides, as nameKeys. */
+async function cursorIgnored(root: string, which: string[], paths: string[] = []): Promise<Set<string>> {
+  const { entries, truncated } = await runGitNullList(root, [
+    "--literal-pathspecs",
+    "ls-files",
+    "-z",
+    ...which,
+    "--ignored",
+    "--exclude-per-directory=.cursorignore",
+    "--",
+    ...paths,
+  ]);
+  if (truncated) throw new FileServiceError("Too many files match .cursorignore.");
+  return new Set(entries.map(nameKey));
+}
+
+/** Whether something is at a path. "unread" is not a plain file, such as a link, so Git does not read rules from it. */
+type CursorRules = "none" | "file" | "unread";
+
+function cursorRules(path: string): Promise<CursorRules> {
+  return lstat(path).then(
+    (info) => (info.isFile() ? "file" : "unread"),
+    (error) => (errorCode(error) === "ENOENT" ? "none" : "unread"),
+  );
+}
+
+function isNotARepository(error: unknown): boolean {
+  return error instanceof FileServiceError && NOT_A_REPOSITORY.test(error.message);
+}
+
 /** Folders a plain listing skips. Inside a repository, .gitignore usually hides the same ones. */
 const UNLISTED_FOLDERS = new Set([".git", "node_modules"]);
 

@@ -2,6 +2,7 @@ import {
   type BuiltInProviderKind,
   isBuiltInProvider,
   type ListedProviderKind,
+  savedPermission,
   type TerminalAgentLaunch,
 } from "@zli-v2/contracts";
 
@@ -66,12 +67,12 @@ export function agentCliMissingMessage(provider: ListedProviderKind): string {
 }
 
 /**
- * Interactive CLI arguments for an agent terminal. Permission mode defaults to full access.
+ * Interactive CLI arguments for an agent terminal. Without a permission mode, savedPermission decides.
  * Read only uses the CLI's plan or read-only mode where it has one; Copilot has none, so it keeps
  * its default of asking before each change.
  */
 export function buildAgentArgs(agent: TerminalAgentLaunch): string[] {
-  const mode = agent.permissionMode ?? "full-access";
+  const mode = savedPermission(agent.provider, agent.permissionMode);
   const fullAccess = mode === "full-access";
   const readOnly = mode === "read-only";
   const model = agent.model === undefined ? undefined : validModel(agent.model);

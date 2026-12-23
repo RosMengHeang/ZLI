@@ -200,6 +200,8 @@ export type ZliBridge = {
   updates?: {
     getStatus(): Promise<UpdateStatus>;
     onStatus(listener: (status: UpdateStatus) => void): () => void;
+    /** "Check for Updates…" was picked in the app's menu or the tray's. Older desktop apps lack it. */
+    onShow?(listener: () => void): () => void;
     check(): Promise<UpdateStatus>;
     download(): Promise<UpdateStatus>;
     quitAndInstall(): Promise<boolean>;

@@ -1,5 +1,5 @@
 import { reasoningLevels, startingReasoningLevel } from "@zli-v2/client-runtime";
-import type { PermissionMode, ProviderDiscovery, ThreadProjection } from "@zli-v2/contracts";
+import { type PermissionMode, type ProviderDiscovery, savedPermission, type ThreadProjection } from "@zli-v2/contracts";
 import { useEffect, useMemo, useState } from "react";
 import { ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 
@@ -86,7 +86,7 @@ export function Composer({
       active = false;
     };
   }, [picking, online, link]);
-  const threadMode: PermissionMode = thread.permissionMode ?? "full-access";
+  const threadMode = savedPermission(thread.provider, thread.permissionMode);
   const [permissionMode, setPermissionMode] = useState<PermissionMode>(threadMode);
   useEffect(() => setPermissionMode(threadMode), [threadMode]);
   const clipboardImage = useClipboardImage(focused);

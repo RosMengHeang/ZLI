@@ -31,6 +31,7 @@ function setup() {
     createTray: vi.fn(() => tray),
     showWindow: vi.fn(),
     hideWindow: vi.fn(),
+    checkForUpdates: vi.fn(),
     quit: vi.fn(),
     command: vi.fn(async () => ({})),
   };
@@ -43,7 +44,12 @@ describe("TrayController", () => {
     controller.update(undefined);
     expect(controller.active).toBe(true);
     expect(tray.setToolTip).toHaveBeenLastCalledWith("ZLI");
-    expect(menu().map((item) => ("label" in item ? item.label : "---"))).toEqual(["Open ZLI", "---", "Quit ZLI"]);
+    expect(menu().map((item) => ("label" in item ? item.label : "---"))).toEqual([
+      "Open ZLI",
+      "---",
+      "Check for Updates…",
+      "Quit ZLI",
+    ]);
 
     expect(controller.hideOnClose()).toBe(true);
     expect(controller.hideOnClose()).toBe(true);
@@ -77,13 +83,18 @@ describe("TrayController", () => {
     expect(tray.setMenu).toHaveBeenCalledTimes(2);
   });
 
-  it("opens and quits from the tray menu", () => {
+  it("opens, checks for updates and quits from the tray menu", () => {
     const { controller, host, menu } = setup();
     controller.update(undefined);
     const open = menu().find((item) => "label" in item && item.label === "Open ZLI");
     if (!open || !("click" in open)) throw new Error("No open item");
     open.click?.();
     expect(host.showWindow).toHaveBeenCalledOnce();
+
+    const check = menu().find((item) => "label" in item && item.label === "Check for Updates…");
+    if (!check || !("click" in check)) throw new Error("No update item");
+    check.click?.();
+    expect(host.checkForUpdates).toHaveBeenCalledOnce();
 
     const quit = menu().find((item) => "label" in item && item.label === "Quit ZLI");
     if (!quit || !("click" in quit)) throw new Error("No quit item");

@@ -14,9 +14,16 @@ import { Icon } from "../ui/Icon.js";
 export type PlanApprovalAction = {
   /** The agent can leave read-only mode in this chat, so approving also lets it edit. */
   canSwitch: boolean;
+  /** The chat's agent, when its full access needs more said than any other's. */
+  provider?: string | undefined;
   onApprove(): void;
   onChange(): void;
 };
+
+function approveTooltip(provider: string | undefined): string {
+  const moves = "Moves this chat to Full access: it edits files and runs commands without asking";
+  return provider === "cursor-agent" ? `${moves}, and without a sandbox` : moves;
+}
 
 /**
  * The agent's plan, pinned above the message box: each step ticks off as it finishes, the one in progress
@@ -51,7 +58,7 @@ export function PlanCard({
       <Button
         size="xs"
         variant="primary"
-        tooltip={approval.canSwitch ? "Lets it leave read-only mode and make the changes" : undefined}
+        tooltip={approval.canSwitch ? approveTooltip(approval.provider) : undefined}
         onClick={approval.onApprove}
       >
         Approve plan

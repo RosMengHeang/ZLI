@@ -36,6 +36,7 @@ export * from "./mobilePackages.js";
 export * from "./mobileWireless.js";
 export * from "./mobileWorkspace.js";
 export * from "./openIn.js";
+export * from "./permissions.js";
 export * from "./pluginCatalog.js";
 export * from "./plugins.js";
 export * from "./privateEnv.js";

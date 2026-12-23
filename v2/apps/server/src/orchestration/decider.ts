@@ -20,6 +20,7 @@ import {
   type RuntimeEvent,
   type RuntimeProjection,
   redactSecrets,
+  savedPermission,
   type ThreadAttachment,
   type ThreadAttachmentUpload,
   type ThreadId,
@@ -1263,7 +1264,7 @@ function expiredRequests(
 }
 
 function permissionChanged(thread: ThreadProjection | undefined, mode: PermissionMode | undefined): boolean {
-  return mode !== undefined && mode !== (thread?.permissionMode ?? "full-access");
+  return mode !== undefined && mode !== savedPermission(thread?.provider, thread?.permissionMode);
 }
 
 function assertPermissionChange(thread: ThreadProjection | undefined, mode: PermissionMode | undefined): void {

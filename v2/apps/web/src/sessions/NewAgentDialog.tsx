@@ -6,6 +6,7 @@ import {
   type ProjectProjection,
   type RpcResponse,
   type RuntimeProjection,
+  startingPermission,
   worktreeHasLiveThread,
 } from "@zli-v2/contracts";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
@@ -252,12 +253,16 @@ export function NewAgentDialog({
   const peerReadOnly = peerGrant?.mode === "projects" && peerGrant.permission === "read";
   const peerProjectScoped = peerGrant?.mode === "projects";
   const effectiveMode: SessionMode = peerProjectScoped ? "chat" : mode;
+  // In a terminal the agent's own CLI asks, so every level works there.
+  const permissionAgent = effectiveMode === "chat" ? provider : provider === "cursor-agent" ? undefined : provider;
   const allowedPermissionOptions = useMemo(() => {
-    const all = permissionOptionsFor(provider);
+    const all = permissionOptionsFor(permissionAgent);
     return peerProjectScoped ? all.filter((opt) => opt.value !== "full-access") : all;
-  }, [provider, peerProjectScoped]);
-  const effectivePermissionMode: PermissionMode =
-    peerProjectScoped && permissionMode === "full-access" ? "supervised" : permissionMode;
+  }, [permissionAgent, peerProjectScoped]);
+  const effectivePermissionMode: PermissionMode = startingPermission(
+    permissionAgent,
+    peerProjectScoped && permissionMode === "full-access" ? "supervised" : permissionMode,
+  );
 
   const nameError = agentNameProblem(projection, projectId, name);
 
@@ -632,7 +637,7 @@ export function NewAgentDialog({
               <FormSection
                 label="Permissions"
                 htmlFor={`${ids}-permissions`}
-                hint={permissionText(provider, effectivePermissionMode).hint}
+                hint={permissionText(permissionAgent, effectivePermissionMode).hint}
               >
                 <Picker<PermissionMode>
                   variant="field"
@@ -644,7 +649,7 @@ export function NewAgentDialog({
                 >
                   <PermissionIcon mode={effectivePermissionMode} size={15} />
                   <span className="picker-trigger-label">
-                    {permissionText(provider, effectivePermissionMode).label}
+                    {permissionText(permissionAgent, effectivePermissionMode).label}
                   </span>
                 </Picker>
               </FormSection>
