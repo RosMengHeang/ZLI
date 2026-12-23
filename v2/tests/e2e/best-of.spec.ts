@@ -10,6 +10,7 @@ import {
   git,
   launchDesktop,
   openNewAgentOptions,
+  startNewAgent,
 } from "./desktop-fixtures.js";
 
 type WorktreeInfo = { worktreeId: string; branch: string; path: string; kind?: string };
@@ -39,10 +40,7 @@ const exists = (path: string) =>
 async function startChat(page: Page): Promise<void> {
   await expect(page.locator(".project-label")).toContainText("repo");
   await openNewAgentOptions(page);
-  const newAgent = page.getByRole("dialog", { name: "New agent" });
-  await newAgent.getByText("Codex", { exact: true }).click();
-  await newAgent.getByText("Chat", { exact: true }).click();
-  await newAgent.getByRole("button", { name: "Start agent" }).click();
+  await startNewAgent(page);
 }
 
 test("sends a message as Best of N, compares the runs, and keeps one", async () => {

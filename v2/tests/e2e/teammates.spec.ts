@@ -7,6 +7,7 @@ import {
   launchDesktop,
   openNewAgentOptions,
   sendChatMessage,
+  startNewAgent,
 } from "./desktop-fixtures.js";
 
 test("assigns a job by @mention and keeps the next message in the original chat", async () => {
@@ -19,10 +20,7 @@ test("assigns a job by @mention and keeps the next message in the original chat"
     await expect(page.locator(".project-label")).toContainText("repo");
 
     await openNewAgentOptions(page);
-    const newAgent = page.getByRole("dialog", { name: "New agent" });
-    await newAgent.getByText("Codex", { exact: true }).click();
-    await newAgent.getByText("Chat", { exact: true }).click();
-    await newAgent.getByRole("button", { name: "Start agent" }).click();
+    await startNewAgent(page);
     await sendChatMessage(page, "Add a login page");
     await expect(page.locator(".chat-message-assistant").first()).toBeVisible({ timeout: 30_000 });
 

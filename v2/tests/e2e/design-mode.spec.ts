@@ -13,6 +13,7 @@ import {
   openBrowserPage,
   openCreateWorktree,
   openNewAgentOptions,
+  startNewAgent,
   togglePanel,
   V2_ROOT,
   waitForWorktreeReady,
@@ -73,10 +74,7 @@ test("annotates the page, sends the annotations to a chat agent in one message, 
     const worktree = page.getByRole("button", { name: /design/iu }).first();
 
     await openNewAgentOptions(page);
-    const newAgent = page.getByRole("dialog", { name: "New agent" });
-    await newAgent.getByText("Codex", { exact: true }).click();
-    await newAgent.getByText("Chat", { exact: true }).click();
-    await newAgent.getByRole("button", { name: "Start agent" }).click();
+    await startNewAgent(page);
     await expect(page.getByRole("textbox", { name: "Message Codex" })).toBeEnabled({ timeout: 20_000 });
     if (!(await page.getByRole("complementary", { name: "Browser panel" }).isVisible()))
       await togglePanel(page, "Browser");

@@ -5,6 +5,7 @@ import {
   launchDesktop,
   openNewAgentOptions,
   sendChatMessage,
+  startNewAgent,
 } from "../tests/e2e/desktop-fixtures.js";
 
 test("local chat command receipts and runtime reconnect", async () => {
@@ -14,10 +15,7 @@ test("local chat command receipts and runtime reconnect", async () => {
   try {
     const { page } = fixture;
     await openNewAgentOptions(page);
-    const dialog = page.getByRole("dialog", { name: "New agent" });
-    await dialog.getByText("Codex", { exact: true }).click();
-    await dialog.getByText("Chat", { exact: true }).click();
-    await dialog.getByRole("button", { name: "Start agent" }).click();
+    await startNewAgent(page);
     await sendChatMessage(page, "[hold] measure receipt");
     await expect(page.getByRole("button", { name: "Stop Codex" })).toBeVisible();
     const { times, threadId } = await page.evaluate(async () => {

@@ -10,6 +10,7 @@ import {
   launchDesktop,
   openNewAgentOptions,
   sendChatMessage,
+  startNewAgent,
 } from "./desktop-fixtures.js";
 
 test("shows the files a turn changed with their diff and restores them", async () => {
@@ -22,10 +23,7 @@ test("shows the files a turn changed with their diff and restores them", async (
     await expect(page.locator(".project-label")).toContainText("repo");
 
     await openNewAgentOptions(page);
-    const newAgent = page.getByRole("dialog", { name: "New agent" });
-    await newAgent.getByText("Codex", { exact: true }).click();
-    await newAgent.getByText("Chat", { exact: true }).click();
-    await newAgent.getByRole("button", { name: "Start agent" }).click();
+    await startNewAgent(page);
     await sendChatMessage(page, "[write notes.txt] add release notes");
     await expect(page.locator(".chat-log").getByText("Mock response: [write notes.txt] add release notes")).toBeVisible(
       { timeout: 30_000 },

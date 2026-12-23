@@ -7,9 +7,13 @@ import {
   closeDesktop,
   createGitFixture,
   type DesktopFixture,
+  expandNewAgentOptions,
+  fillNewAgent,
   launchDesktop,
   openNewAgentOptions,
+  pickInNewAgent,
   sendChatMessage,
+  submitNewAgent,
 } from "./desktop-fixtures.js";
 
 const API_KEY = "sk-e2e-account-key-9876";
@@ -56,12 +60,11 @@ test("runs a chat under an API key account picked in the New agent dialog", asyn
 
     await openNewAgentOptions(page);
     const newAgent = page.getByRole("dialog", { name: "New agent" });
-    await newAgent.getByText("Codex", { exact: true }).click();
-    await newAgent.getByRole("button", { name: "Account: Usual login" }).click();
-    await page.getByRole("option", { name: "Work key", exact: true }).click();
-    await expect(newAgent.getByRole("button", { name: "Account: Work key" })).toBeVisible();
-    await newAgent.getByText("Chat", { exact: true }).click();
-    await newAgent.getByRole("button", { name: "Start agent" }).click();
+    await fillNewAgent(page);
+    await expandNewAgentOptions(page);
+    await expect(newAgent.getByRole("button", { name: "Account: Usual login" })).toBeVisible();
+    await pickInNewAgent(page, "Account", "Work key");
+    await submitNewAgent(page);
 
     // The tile names the account in its title's hover text rather than in the header.
     await expect(page.locator(".agent-tile .tile-title")).toHaveAttribute("title", /Account: Work key/u);

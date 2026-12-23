@@ -6,6 +6,7 @@ import {
   type DesktopFixture,
   launchDesktop,
   openNewAgentOptions,
+  startNewAgent,
 } from "../tests/e2e/desktop-fixtures.js";
 import { median } from "./processes.js";
 import { startReplayServer } from "./replayServer.js";
@@ -34,11 +35,7 @@ test("first word latency breakdown", async () => {
     });
     const { page } = fixture;
     await openNewAgentOptions(page);
-    const dialog = page.getByRole("dialog", { name: "New agent" });
-    await dialog.getByText("Claude Code", { exact: true }).click();
-    await dialog.getByText("Chat", { exact: true }).click();
-    await dialog.getByRole("textbox", { name: "Name", exact: true }).fill("Lat");
-    await dialog.getByRole("button", { name: "Start agent" }).click();
+    await startNewAgent(page, { agent: "Claude Code", name: "Lat" });
     const composer = page.getByRole("textbox", { name: "Message Lat" });
     await expect(composer).toBeEnabled({ timeout: 60_000 });
     const replies = page.getByText(/^Hello\./u);

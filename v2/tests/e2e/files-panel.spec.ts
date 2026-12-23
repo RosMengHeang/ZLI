@@ -11,6 +11,7 @@ import {
   openCreateWorktree,
   openNewAgentOptions,
   sendChatMessage,
+  startNewAgent,
   togglePanel,
   waitForWorktreeReady,
   worktreeFolderOf,
@@ -107,10 +108,7 @@ test("adds selected lines to the agent chat and sends them with the next message
     fixture = await launchDesktop(repo, root);
     const page = fixture.page;
     await openNewAgentOptions(page);
-    const newAgent = page.getByRole("dialog", { name: "New agent" });
-    await newAgent.getByText("Codex", { exact: true }).click();
-    await newAgent.getByText("Chat", { exact: true }).click();
-    await newAgent.getByRole("button", { name: "Start agent" }).click();
+    await startNewAgent(page);
     await sendChatMessage(page, "Look at the code");
     await expect(page.locator(".chat-log").getByText(/Mock response: Look at the code/u)).toBeVisible({
       timeout: 30_000,

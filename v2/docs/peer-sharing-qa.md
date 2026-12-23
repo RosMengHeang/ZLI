@@ -53,7 +53,7 @@ curl http://127.0.0.1:47325/health
 5. Click **Create invitation** and copy the one-time `zli-peer:...` code.
 
 ### 2. Join from the Client (Windows)
-1. Open **Settings > Machines** (or **New agent > Add machine...**) and click **Add a remote machine**.
+1. Open **Settings > Machines** (or **New agent > Options > Add machine…**) and click **Add a remote machine**.
 2. Select the **ZLI desktop** tab and paste the `zli-peer:...` invitation code.
 3. Verify the preview card displays:
    - Host name, **macOS** badge, matching **Key fingerprint**, and transport (**LAN** and/or **E2E Relay**).
@@ -65,14 +65,14 @@ curl http://127.0.0.1:47325/health
 2. Leave **Selected projects** selected, check ONLY `project-shared`, select **Read only**, and click **Approve access**.
 3. On Windows:
    - Verify the Mac mini appears under **Settings > Machines** with **macOS**, **Read-only · 1 project**, and **Connected**.
-   - Click **Show** (or switch from **New agent**).
+   - Click **Show** (or switch from **New agent > Options**).
    - Verify ONLY `project-shared` appears (`project-private` and host terminals are completely absent).
-   - Open **New agent** and verify the read-only banner appears and **Start agent** is disabled.
+   - Open **New agent** and verify the read-only banner appears and **Start chat** is disabled.
 
 ### 4. Collaborate Scope & Reconnect Check
 1. Repeat pairing (or test with a second invite) approving **Selected projects** + **Collaborate** on `project-shared`:
    - Verify **New agent** allows starting a supervised chat agent on `project-shared`, hides terminal mode, and omits `Full access` from Permissions.
-   - Disconnect the Mac mini from **Settings > Machines**, then click **Reconnect** (and test **Connect** from **New agent**): confirm it reconnects without a new invitation.
+   - Disconnect the Mac mini from **Settings > Machines**, then click **Reconnect** (and test **Connect** from **New agent > Options**): confirm it reconnects without a new invitation.
 
 ### 5. Live Revocation Check
 1. While Windows is connected and viewing the Mac mini, click **Revoke** next to the Windows peer on the Mac mini.

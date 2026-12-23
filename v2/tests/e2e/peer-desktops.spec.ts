@@ -46,7 +46,7 @@ test("two desktops require approval and disconnect on revocation", async () => {
       await openNewAgentOptions(guest.page);
       const dialog = guest.page.getByRole("dialog", { name: "New agent" });
       await expect(dialog).toContainText("read-only access");
-      await expect(dialog.getByRole("button", { name: "Start agent", exact: true })).toBeDisabled();
+      await expect(dialog.getByRole("button", { name: "Start chat", exact: true })).toBeDisabled();
       await guest.page.keyboard.press("Escape");
       await openMachines(guest.page);
       await sharing.getByRole("button", { name: "Revoke", exact: true }).click();

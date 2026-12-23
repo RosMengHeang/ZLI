@@ -6,6 +6,7 @@ import {
   type DesktopFixture,
   launchDesktop,
   openNewAgentOptions,
+  startNewAgent,
 } from "./desktop-fixtures.js";
 
 test("asks once before agents work in a project, and starts nothing until the answer is yes", async () => {
@@ -20,10 +21,7 @@ test("asks once before agents work in a project, and starts nothing until the an
     const composer = page.getByRole("textbox", { name: "Message Codex" });
     const startChat = async () => {
       await openNewAgentOptions(page);
-      const newAgent = page.getByRole("dialog", { name: "New agent" });
-      await newAgent.getByText("Codex", { exact: true }).click();
-      await newAgent.getByText("Chat", { exact: true }).click();
-      await newAgent.getByRole("button", { name: "Start agent" }).click();
+      await startNewAgent(page);
     };
 
     await startChat();

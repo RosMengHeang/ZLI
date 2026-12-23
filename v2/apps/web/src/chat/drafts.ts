@@ -69,6 +69,9 @@ export function moveDraft(from: string, to: string, text: string): void {
   writeDraft(to, text);
 }
 
+/** Where the New agent dialog keeps its message: typed and not started, or started and never delivered. */
+export const NEW_AGENT_DRAFT = "new-agent";
+
 /** Where a chat's side question keeps its unsent text, beside the chat's own draft under `chatKey`. */
 export function sideDraftKey(chatKey: string): string {
   return `side:${chatKey}`;

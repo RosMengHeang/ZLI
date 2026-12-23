@@ -9,6 +9,7 @@ import {
   launchDesktop,
   openCreateWorktree,
   openNewAgentOptions,
+  startNewAgent,
   startTerminal,
   togglePanel,
   waitForWorktreeReady,
@@ -32,10 +33,7 @@ test("shrinks the side panel and terminal drawer to fit a smaller window", async
     await dialog.getByRole("button", { name: "Create worktree" }).click();
     await waitForWorktreeReady(page, "fit");
     await openNewAgentOptions(page);
-    const newAgent = page.getByRole("dialog", { name: "New agent" });
-    await newAgent.getByText("Codex", { exact: true }).click();
-    await newAgent.getByText("Chat", { exact: true }).click();
-    await newAgent.getByRole("button", { name: "Start agent" }).click();
+    await startNewAgent(page);
     await expect(page.getByRole("textbox", { name: "Message Codex" })).toBeEnabled({ timeout: 20_000 });
 
     const terminalToggle = page.getByRole("button", { name: "Terminal", exact: true });

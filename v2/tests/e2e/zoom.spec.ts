@@ -11,6 +11,7 @@ import {
   openBrowserPage,
   openCreateWorktree,
   openNewAgentOptions,
+  startNewAgent,
   togglePanel,
   waitForWorktreeReady,
 } from "./desktop-fixtures.js";
@@ -124,10 +125,7 @@ test("keeps the browser page on its pane when the app is zoomed", async () => {
     await createWorktree.getByRole("button", { name: "Create worktree" }).click();
     await waitForWorktreeReady(page, "zoom");
     await openNewAgentOptions(page);
-    const newAgent = page.getByRole("dialog", { name: "New agent" });
-    await newAgent.getByText("Codex", { exact: true }).click();
-    await newAgent.getByText("Chat", { exact: true }).click();
-    await newAgent.getByRole("button", { name: "Start agent" }).click();
+    await startNewAgent(page);
     await expect(page.getByRole("textbox", { name: "Message Codex" })).toBeEnabled({ timeout: 20_000 });
     if (!(await page.getByRole("complementary", { name: "Browser panel" }).isVisible()))
       await togglePanel(page, "Browser");

@@ -11,6 +11,7 @@ import {
   type DesktopFixture,
   launchDesktop,
   openNewAgentOptions,
+  startNewAgent,
 } from "../tests/e2e/desktop-fixtures.js";
 import { sampleTree } from "./processes.js";
 import { failedChecks, type Outcome } from "./reliabilityGrade.js";
@@ -52,11 +53,7 @@ async function openChat(): Promise<Chat> {
   const { root, repo } = await createGitFixture();
   const fixture = await launchDesktop(repo, root, { env: env(replay, root) });
   await openNewAgentOptions(fixture.page);
-  const dialog = fixture.page.getByRole("dialog", { name: "New agent" });
-  await dialog.getByText("Claude Code", { exact: true }).click();
-  await dialog.getByText("Chat", { exact: true }).click();
-  await dialog.getByRole("textbox", { name: "Name", exact: true }).fill("Rel");
-  await dialog.getByRole("button", { name: "Start agent" }).click();
+  await startNewAgent(fixture.page, { agent: "Claude Code", name: "Rel" });
   await expect(composer(fixture.page)).toBeEnabled({ timeout: 60_000 });
   return { fixture, replay, root, repo };
 }

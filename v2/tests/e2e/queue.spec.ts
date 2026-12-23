@@ -7,6 +7,7 @@ import {
   launchDesktop,
   openNewAgentOptions,
   sendChatMessage,
+  startNewAgent,
 } from "./desktop-fixtures.js";
 
 test("queues messages while an agent is busy, removes them, and steers with Send now", async () => {
@@ -19,10 +20,7 @@ test("queues messages while an agent is busy, removes them, and steers with Send
     await expect(page.locator(".project-label")).toContainText("repo");
 
     await openNewAgentOptions(page);
-    const newAgent = page.getByRole("dialog", { name: "New agent" });
-    await newAgent.getByText("Codex", { exact: true }).click();
-    await newAgent.getByText("Chat", { exact: true }).click();
-    await newAgent.getByRole("button", { name: "Start agent" }).click();
+    await startNewAgent(page);
     // [hold] keeps the turn running, so later messages wait in the queue above the message box.
     await sendChatMessage(page, "[hold] keep working");
     const composer = page.getByRole("textbox", { name: "Message Codex" });

@@ -204,6 +204,21 @@ async function openNewAgentOptions(container: HTMLElement) {
   await act(() => vi.dynamicImportSettled());
 }
 
+/** Name, branch, account, and view wait in a closed section of the New agent dialog. */
+async function openOptionsSection(container: HTMLElement) {
+  await act(async () => {
+    container.querySelector<HTMLButtonElement>('.new-agent-options-toggle[aria-expanded="false"]')?.click();
+  });
+}
+
+/** The dialog opens on Chat, so a terminal agent is chosen under Options. */
+async function chooseTerminalView(container: HTMLElement) {
+  await openOptionsSection(container);
+  await act(async () => {
+    container.querySelector<HTMLInputElement>('input[name="agent-mode"][value="terminal"]')?.click();
+  });
+}
+
 function button(container: HTMLElement, name: string): HTMLButtonElement | undefined {
   return [...container.querySelectorAll("button")].find(
     (candidate) => candidate.getAttribute("aria-label") === name || candidate.textContent?.trim() === name,
@@ -419,13 +434,21 @@ describe("AppShell", () => {
     await openNewAgentOptions(container);
     const dialog = container.querySelector('[role="dialog"][aria-label="New agent"]');
     expect(dialog).not.toBeNull();
-    const claude = dialog?.querySelector<HTMLInputElement>('input[value="claude-code"]');
-    expect(claude?.checked).toBe(true);
-    expect(dialog?.querySelector('input[value="codex"]')).toBeNull();
+    const agent = dialog?.querySelector<HTMLButtonElement>('button[aria-label^="Agent: "]');
+    expect(agent?.getAttribute("aria-label")).toBe("Agent: Claude Code");
+    await chooseTerminalView(container);
+    const missing = () => dialog?.querySelector('[aria-label="Agents not installed"]');
+    expect(missing()).toBeNull();
     await act(async () => {
       button(container, "Show 1 not installed")?.click();
     });
-    expect(dialog?.querySelector<HTMLInputElement>('input[value="codex"]')?.disabled).toBe(true);
+    expect(missing()?.textContent).toContain("Codex");
+    // Listed to install, never to pick.
+    await act(async () => agent?.click());
+    expect(
+      [...document.querySelectorAll<HTMLElement>('[role="option"]')].map((option) => option.dataset.label),
+    ).toEqual(["Claude Code"]);
+    await act(async () => agent?.click());
     await act(async () => {
       button(container, "Start agent")?.click();
     });
@@ -452,10 +475,44 @@ describe("AppShell", () => {
     expect(container.querySelector(".agent-tile")?.textContent).toContain("Claude Code");
   });
 
+  it("keeps the first message for the next try when the agent could not start and its tile is dismissed", async () => {
+    const bridge = makeBridge(discovered);
+    const { dispatch } = bridge.runtime;
+    bridge.runtime.dispatch = async (request) => {
+      const { commandId, command } = request as { commandId: string; command: { type: string } };
+      if (command.type !== "thread.start") return dispatch(request);
+      return { commandId, accepted: false, error: { code: "failed", message: "Signed out." } } as unknown as Awaited<
+        ReturnType<typeof dispatch>
+      >;
+    };
+    const container = await render(bridge);
+    const newAgent = () => container.querySelector<HTMLElement>('[role="dialog"][aria-label="New agent"]');
+    const box = () => container.querySelector<HTMLTextAreaElement>('textarea[aria-label="First message"]');
+    await openNewAgentOptions(container);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(box(), "Add a health check");
+      box()?.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => newAgent()?.querySelector<HTMLButtonElement>('button[type="submit"]')?.click());
+    await vi.waitFor(() => expect(button(container, "Let agents work")).not.toBeUndefined());
+    await act(async () => button(container, "Let agents work")?.click());
+    await vi.waitFor(() => expect(button(container, "Dismiss")).not.toBeUndefined());
+    await act(async () => button(container, "Dismiss")?.click());
+    expect(container.textContent).toContain("Your message is kept in New agent with options.");
+    await openNewAgentOptions(container);
+    expect(box()?.value).toBe("Add a health check");
+    // Cancel discards it, so it never follows into another test.
+    await act(async () => {
+      const dialog = newAgent();
+      if (dialog) button(dialog, "Cancel")?.click();
+    });
+  });
+
   it("does not start an agent when the person does not let agents work in the project", async () => {
     const dispatched: unknown[] = [];
     const container = await render(makeBridge(discovered, dispatched));
     await openNewAgentOptions(container);
+    await chooseTerminalView(container);
     await act(async () => {
       button(container, "Start agent")?.click();
     });
@@ -1142,14 +1199,12 @@ describe("Settings", { timeout: 30_000 }, () => {
       button(container, "New agent with options")?.click();
     });
     const newAgent = dialog("New agent");
+    if (!newAgent) throw new Error("New agent did not open.");
+    await openOptionsSection(container);
     // Chat only: every new agent is a chat, so the dialog does not offer the terminal.
-    expect(newAgent?.querySelectorAll('input[name="agent-mode"]')).toHaveLength(0);
-    await act(async () => {
-      [...(newAgent?.querySelectorAll<HTMLInputElement>('input[name="agent-placement"]') ?? [])]
-        .find((input) => input.closest("label")?.textContent === "New worktree")
-        ?.click();
-    });
-    expect(newAgent?.querySelector<HTMLInputElement>('input[aria-label="Branch name"]')?.value).toMatch(
+    expect(newAgent.querySelectorAll('input[name="agent-mode"]')).toHaveLength(0);
+    await choose(newAgent, "Workspace", "New worktree");
+    expect(newAgent.querySelector<HTMLInputElement>('input[aria-label="Branch name"]')?.value).toMatch(
       /^zli\/claude-[a-z0-9]{4}$/u,
     );
   });
@@ -1173,7 +1228,7 @@ describe("Settings", { timeout: 30_000 }, () => {
     );
     // Claude Code's own names for the levels.
     expect(trigger?.getAttribute("aria-label")).toBe("Permissions: Plan mode");
-    expect(dialog("New agent")?.textContent).toContain("Explores and writes a plan");
+    expect(trigger?.dataset.tooltip).toContain("Explores and writes a plan");
   });
 
   it("lets a project override the agent defaults", async () => {

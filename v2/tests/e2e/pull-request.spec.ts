@@ -13,6 +13,7 @@ import {
   launchDesktop,
   openCreateWorktree,
   openNewAgentOptions,
+  startNewAgent,
   togglePanel,
   waitForWorktreeReady,
   worktreeFolderOf,
@@ -324,10 +325,7 @@ test("shows a pull request's checks and sends a failed check's log to an agent",
     await waitForWorktreeReady(page, "checks");
 
     await openNewAgentOptions(page);
-    const newAgent = page.getByRole("dialog", { name: "New agent" });
-    await newAgent.getByText("Codex", { exact: true }).click();
-    await newAgent.getByText("Chat", { exact: true }).click();
-    await newAgent.getByRole("button", { name: "Start agent" }).click();
+    await startNewAgent(page);
     await expect(page.getByRole("textbox", { name: "Message Codex" })).toBeEnabled({ timeout: 20_000 });
 
     await togglePanel(page, "Changes");
@@ -428,10 +426,7 @@ test("reads a pull request's review comments and sends the picked ones to an age
     await waitForWorktreeReady(page, "reviewed");
 
     await openNewAgentOptions(page);
-    const newAgent = page.getByRole("dialog", { name: "New agent" });
-    await newAgent.getByText("Codex", { exact: true }).click();
-    await newAgent.getByText("Chat", { exact: true }).click();
-    await newAgent.getByRole("button", { name: "Start agent" }).click();
+    await startNewAgent(page);
     await expect(page.getByRole("textbox", { name: "Message Codex" })).toBeEnabled({ timeout: 20_000 });
 
     await togglePanel(page, "Changes");

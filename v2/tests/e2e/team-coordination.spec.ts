@@ -9,6 +9,7 @@ import {
   launchDesktop,
   openNewAgentOptions,
   sendChatMessage,
+  startNewAgent,
   stopDesktopDaemon,
 } from "./desktop-fixtures.js";
 
@@ -70,10 +71,7 @@ test("runs an approved team plan with limits, records evidence, survives a resta
     expect(rounds?.accepted).toBe(true);
 
     await openNewAgentOptions(page);
-    const dialog = page.getByRole("dialog", { name: "New agent" });
-    await dialog.getByText("Codex", { exact: true }).click();
-    await dialog.getByText("Chat", { exact: true }).click();
-    await dialog.getByRole("button", { name: "Start agent" }).click();
+    await startNewAgent(page);
     await page.getByRole("button", { name: "Use chat instead" }).click();
     await page.getByRole("button", { name: "Add", exact: true }).last().click();
     await page.getByRole("menuitem", { name: /Plan with a team/u }).click();

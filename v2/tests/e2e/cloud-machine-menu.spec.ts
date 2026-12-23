@@ -1,5 +1,11 @@
 import { expect, test } from "@playwright/test";
-import { closeDesktop, createGitFixture, launchDesktop, openNewAgentOptions } from "./desktop-fixtures.js";
+import {
+  closeDesktop,
+  createGitFixture,
+  expandNewAgentOptions,
+  launchDesktop,
+  openNewAgentOptions,
+} from "./desktop-fixtures.js";
 
 test("cloud setup shows costs before connecting and keeps provider inputs separate", async () => {
   test.skip(process.env.ZLI_RUN_E2E !== "1");
@@ -24,6 +30,7 @@ test("cloud setup shows costs before connecting and keeps provider inputs separa
     await expect(settings).toBeVisible();
     await page.keyboard.press("Escape");
     await openNewAgentOptions(page);
+    await expandNewAgentOptions(page);
     await page.getByRole("button", { name: /Add machine/u }).click();
     await expect(form).toBeVisible();
   } finally {

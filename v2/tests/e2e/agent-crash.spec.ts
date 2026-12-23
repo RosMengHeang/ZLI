@@ -7,6 +7,7 @@ import {
   launchDesktop,
   openNewAgentOptions,
   sendChatMessage,
+  startNewAgent,
 } from "./desktop-fixtures.js";
 
 test("starts the agent again when a message follows a crash of its process", async () => {
@@ -20,10 +21,7 @@ test("starts the agent again when a message follows a crash of its process", asy
     await expect(page.locator(".project-label")).toContainText("repo");
 
     await openNewAgentOptions(page);
-    const newAgent = page.getByRole("dialog", { name: "New agent" });
-    await newAgent.getByText("Codex", { exact: true }).click();
-    await newAgent.getByText("Chat", { exact: true }).click();
-    await newAgent.getByRole("button", { name: "Start agent" }).click();
+    await startNewAgent(page);
 
     await sendChatMessage(page, "[crash] start the build");
     await expect(page.locator(".chat-continue").getByRole("button", { name: "Continue" })).toBeVisible({
@@ -58,10 +56,7 @@ test("picks a turn cut off by a crash up again by itself", async () => {
     await expect(page.locator(".project-label")).toContainText("repo");
 
     await openNewAgentOptions(page);
-    const newAgent = page.getByRole("dialog", { name: "New agent" });
-    await newAgent.getByText("Codex", { exact: true }).click();
-    await newAgent.getByText("Chat", { exact: true }).click();
-    await newAgent.getByRole("button", { name: "Start agent" }).click();
+    await startNewAgent(page);
 
     await sendChatMessage(page, "[crash] start the build");
     // ZLI says why it started the agent again, and the agent answers the request to carry on.

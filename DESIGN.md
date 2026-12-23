@@ -273,14 +273,13 @@ not cover, add it to the primitives instead of styling it locally.
 - Notices and the attention bar take the island shape above the workbench
   instead of running edge to edge across the window.
 - Dialog forms stack labelled sections: the label sits above its control and
-  a one-line hint below it. The New agent dialog has no message box; it picks
-  where and how the agent runs, and the person types to the agent once it
-  starts. Its sections are Project (only with more than one), Agent as cards
-  with the provider mark and installed version, View and Workspace as
-  segmented controls, then Model and Permissions side by side. Those two are
-  field-style pickers that open the same dark list as the composer, with the
-  maker's logo beside each model and an icon and description for each
-  permission level. The footer shows the branch a new worktree will create.
+  a one-line hint below it. The New agent dialog is a chat first: it opens on
+  the chat's own message box, with Agent, Model, and Permissions as pickers in
+  it and Project and Workspace in the row under it. Enter starts the chat.
+  View (Chat or Terminal), branch, name, account, and machine wait under
+  Options, whose closed row names the current choices. It opens on Chat
+  unless Settings says Terminal. The footer shows the branch a new worktree
+  will create.
 - Usage leads with four metric cards (turns, input, output, estimated cost),
   a period switch, and bordered tables by agent and by chat. Help lays its
   shortcuts out in two columns and ends with support actions as cards.

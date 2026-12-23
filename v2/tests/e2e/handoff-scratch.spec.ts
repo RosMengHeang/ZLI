@@ -7,6 +7,7 @@ import {
   launchDesktop,
   openNewAgentOptions,
   sendChatMessage,
+  startNewAgent,
 } from "./desktop-fixtures.js";
 
 test("hands a chat to another agent, starts a scratch chat, and attaches a window", async () => {
@@ -20,10 +21,7 @@ test("hands a chat to another agent, starts a scratch chat, and attaches a windo
     await expect(page.locator(".project-label")).toContainText("repo");
 
     await openNewAgentOptions(page);
-    const newAgent = page.getByRole("dialog", { name: "New agent" });
-    await newAgent.getByText("Codex", { exact: true }).click();
-    await newAgent.getByText("Chat", { exact: true }).click();
-    await newAgent.getByRole("button", { name: "Start agent" }).click();
+    await startNewAgent(page);
     await sendChatMessage(page, "Fix the login form");
     await expect(page.locator(".chat-log").getByText(/Mock response: Fix the login form/u)).toBeVisible({
       timeout: 30_000,

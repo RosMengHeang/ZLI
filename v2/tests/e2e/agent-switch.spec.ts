@@ -9,6 +9,7 @@ import {
   launchDesktop,
   openNewAgentOptions,
   sendChatMessage,
+  startNewAgent,
 } from "./desktop-fixtures.js";
 
 test("a started chat switches to another account from the model picker without asking first", async () => {
@@ -45,10 +46,7 @@ test("a started chat switches to another account from the model picker without a
     await expect(settings).toHaveCount(0);
 
     await openNewAgentOptions(page);
-    const newAgent = page.getByRole("dialog", { name: "New agent" });
-    await newAgent.getByText("Codex", { exact: true }).click();
-    await newAgent.getByText("Chat", { exact: true }).click();
-    await newAgent.getByRole("button", { name: "Start agent" }).click();
+    await startNewAgent(page);
     await sendChatMessage(page, "Check the cache");
     await expect(page.locator(".chat-log").getByText(/Mock response: Check the cache/u)).toBeVisible({
       timeout: 30_000,

@@ -7,6 +7,7 @@ import {
   launchDesktop,
   openNewAgentOptions,
   sendChatMessage,
+  startNewAgent,
 } from "./desktop-fixtures.js";
 
 test("shows approvals and questions in plain words and answers them from the chat", async () => {
@@ -19,10 +20,7 @@ test("shows approvals and questions in plain words and answers them from the cha
     await expect(page.locator(".project-label")).toContainText("repo");
 
     await openNewAgentOptions(page);
-    const newAgent = page.getByRole("dialog", { name: "New agent" });
-    await newAgent.getByText("Codex", { exact: true }).click();
-    await newAgent.getByText("Chat", { exact: true }).click();
-    await newAgent.getByRole("button", { name: "Start agent" }).click();
+    await startNewAgent(page);
     await sendChatMessage(page, "[approval] clean the build folder");
 
     const approval = page.getByRole("region", { name: "Approval request" });
@@ -59,10 +57,7 @@ test("clears an open approval when the turn is stopped or ZLI restarts, so the c
     await expect(page.locator(".project-label")).toContainText("repo");
 
     await openNewAgentOptions(page);
-    const newAgent = page.getByRole("dialog", { name: "New agent" });
-    await newAgent.getByText("Codex", { exact: true }).click();
-    await newAgent.getByText("Chat", { exact: true }).click();
-    await newAgent.getByRole("button", { name: "Start agent" }).click();
+    await startNewAgent(page);
 
     const approval = page.getByRole("region", { name: "Approval request" });
     const composer = page.getByRole("textbox", { name: "Message Codex" });

@@ -5,6 +5,7 @@ import {
   launchDesktop,
   openNewAgentOptions,
   sendChatMessage,
+  startNewAgent,
 } from "./desktop-fixtures.js";
 
 test("starts a team from a chat, edits dependencies, and reopens its board", async () => {
@@ -26,10 +27,7 @@ test("starts a team from a chat, edits dependencies, and reopens its board", asy
     }
     await page.keyboard.press("Escape");
     await openNewAgentOptions(page);
-    const dialog = page.getByRole("dialog", { name: "New agent" });
-    await dialog.getByText("Codex", { exact: true }).click();
-    await dialog.getByText("Chat", { exact: true }).click();
-    await dialog.getByRole("button", { name: "Start agent" }).click();
+    await startNewAgent(page);
     const plan = async () => {
       await page.getByRole("button", { name: "Add", exact: true }).last().click();
       await page.getByRole("menuitem", { name: /Plan with a team/u }).click();

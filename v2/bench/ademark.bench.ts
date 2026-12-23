@@ -8,8 +8,10 @@ import {
   closeDesktop,
   createGitFixture,
   type DesktopFixture,
+  fillNewAgent,
   launchDesktop,
   openNewAgentOptions,
+  submitNewAgent,
 } from "../tests/e2e/desktop-fixtures.js";
 import { breakdown, median, percentile, sampleTree, type TreeSample } from "./processes.js";
 import { type ReplayServer, startReplayServer } from "./replayServer.js";
@@ -132,12 +134,9 @@ async function coldStarts(replay: ReplayServer): Promise<Results> {
 
 async function startChat(page: Page, name: string): Promise<number> {
   await openNewAgentOptions(page);
-  const dialog = page.getByRole("dialog", { name: "New agent" });
-  await dialog.getByText("Claude Code", { exact: true }).click();
-  await dialog.getByText("Chat", { exact: true }).click();
-  await dialog.getByRole("textbox", { name: "Name", exact: true }).fill(name);
+  await fillNewAgent(page, { agent: "Claude Code", name });
   const started = Date.now();
-  await dialog.getByRole("button", { name: "Start agent" }).click();
+  await submitNewAgent(page);
   await expect(page.getByRole("textbox", { name: `Message ${name}` })).toBeEnabled({ timeout: 60_000 });
   return Date.now() - started;
 }

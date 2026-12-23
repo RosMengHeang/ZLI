@@ -10,6 +10,7 @@ import {
   launchDesktop,
   openNewAgentOptions,
   sendChatMessage,
+  startNewAgent,
   togglePanel,
 } from "./desktop-fixtures.js";
 
@@ -24,10 +25,7 @@ test("folds file reads, previews HTML replies, attaches long pastes, and finds t
     await expect(page.locator(".project-label")).toContainText("repo");
 
     await openNewAgentOptions(page);
-    const newAgent = page.getByRole("dialog", { name: "New agent" });
-    await newAgent.getByText("Codex", { exact: true }).click();
-    await newAgent.getByText("Chat", { exact: true }).click();
-    await newAgent.getByRole("button", { name: "Start agent" }).click();
+    await startNewAgent(page);
     await sendChatMessage(page, "[reads] [html] look around");
 
     // A finished turn folds its steps into one "Worked for" row; opening it shows them.
@@ -114,10 +112,7 @@ test("shows a page and an image an agent put in the chat, with the page's script
     const page = fixture.page;
     await expect(page.locator(".project-label")).toContainText("repo");
     await openNewAgentOptions(page);
-    const newAgent = page.getByRole("dialog", { name: "New agent" });
-    await newAgent.getByText("Codex", { exact: true }).click();
-    await newAgent.getByText("Chat", { exact: true }).click();
-    await newAgent.getByRole("button", { name: "Start agent" }).click();
+    await startNewAgent(page);
     await sendChatMessage(page, "Mock up a pricing card [show-html]");
 
     const frame = page.frameLocator('iframe[title="Pricing card"]');

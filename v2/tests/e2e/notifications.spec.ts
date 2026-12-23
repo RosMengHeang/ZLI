@@ -9,6 +9,7 @@ import {
   type DesktopFixture,
   launchDesktop,
   openNewAgentOptions,
+  startNewAgent,
 } from "./desktop-fixtures.js";
 
 test("notifies when a background agent finishes and lets people turn notifications off", async () => {
@@ -33,10 +34,7 @@ test("notifies when a background agent finishes and lets people turn notificatio
     });
 
     await openNewAgentOptions(page);
-    const dialog = page.getByRole("dialog", { name: "New agent" });
-    await dialog.getByText("Codex", { exact: true }).click();
-    await dialog.getByText("Chat", { exact: true }).click();
-    await dialog.getByRole("button", { name: "Start agent" }).click();
+    await startNewAgent(page);
     const composer = page.getByRole("textbox", { name: "Message Codex" });
     await composer.fill("Summarize the README");
     await page.getByRole("button", { name: "Send", exact: true }).click();
