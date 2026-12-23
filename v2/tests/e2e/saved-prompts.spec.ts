@@ -9,6 +9,7 @@ import {
   type DesktopFixture,
   launchDesktop,
   openNewAgentOptions,
+  startNewAgent,
 } from "./desktop-fixtures.js";
 
 test("inserts a project's shared prompts with / in the composer", async () => {
@@ -30,10 +31,7 @@ test("inserts a project's shared prompts with / in the composer", async () => {
     await expect(page.locator(".project-label")).toContainText("repo", { timeout: 20_000 });
 
     await openNewAgentOptions(page);
-    const newAgent = page.getByRole("dialog", { name: "New agent" });
-    await newAgent.getByText("Codex", { exact: true }).click();
-    await newAgent.getByText("Chat", { exact: true }).click();
-    await newAgent.getByRole("button", { name: "Start agent" }).click();
+    await startNewAgent(page);
 
     const composer = page.getByRole("textbox", { name: "Message Codex" });
     await expect(composer).toBeEnabled({ timeout: 30_000 });

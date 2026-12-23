@@ -44,6 +44,7 @@ import { seedComposerDraft } from "../chat/Composer.js";
 import { forkWorktree } from "../chat/checkpointClient.js";
 import { addCodeReference } from "../chat/codeReferences.js";
 import type { DraftChange, DraftMessage } from "../chat/DraftChat.js";
+import { NEW_AGENT_DRAFT, readDraft, writeDraft } from "../chat/drafts.js";
 import { guestBranchName, guestDiscardCommand, guestPermission } from "../chat/guestWork.js";
 import { textBase64 } from "../chat/pastedText.js";
 import { requestSideQuestion } from "../chat/SideChat.js";
@@ -1126,6 +1127,13 @@ function WorkspaceApp() {
     }
   }, [dispatch, ensureTrusted, projection, sessions, updateWorkbench, workbench.pending]);
 
+  /** Puts a first message its agent never got back in New agent with options, unless something is typed there. */
+  const returnFirstMessage = useCallback((text: string, reason: string) => {
+    if (readDraft(NEW_AGENT_DRAFT).trim()) return;
+    writeDraft(NEW_AGENT_DRAFT, text);
+    setNotice({ message: `${reason} Your message is kept in New agent with options.`, tone: "info" });
+  }, []);
+
   // A first message goes out once its agent can take input: an idle chat, or a CLI that had time to draw.
   const delivering = useRef(new Set<string>());
   useEffect(() => {
@@ -1137,9 +1145,13 @@ function WorkspaceApp() {
     const run = async (command: Record<string, unknown>) => {
       try {
         const response = await dispatch({ protocolVersion: 1, commandId: makeCommandId(), command });
-        if (response?.accepted === false) showError(response.error.message);
+        if (response?.accepted !== false) return undefined;
+        showError(response.error.message);
+        return response.error.message;
       } catch (cause) {
-        showError(cause instanceof Error ? cause.message : "The first message could not be sent.");
+        const problem = cause instanceof Error ? cause.message : "The first message could not be sent.";
+        showError(problem);
+        return problem;
       }
     };
     for (const [sessionId, message] of Object.entries(workbench.firstMessages)) {
@@ -1151,6 +1163,8 @@ function WorkspaceApp() {
       if (step.kind === "wait") continue;
       if (step.kind === "drop") {
         forget(sessionId);
+        // A handed-over conversation is not something the person typed, so only plain messages come back.
+        if (!message.file) returnFirstMessage(message.text, "The agent did not start.");
         continue;
       }
       delivering.current.add(sessionId);
@@ -1164,7 +1178,11 @@ function WorkspaceApp() {
           ...(file
             ? { attachments: [{ name: file.name, mimeType: "text/plain", dataBase64: textBase64(file.text) }] }
             : {}),
-        }).finally(() => delivering.current.delete(sessionId));
+        })
+          .then((problem) => {
+            if (problem && !file) returnFirstMessage(message.text, problem);
+          })
+          .finally(() => delivering.current.delete(sessionId));
         continue;
       }
       const keys = terminalFirstMessage(inlineFirstMessage(message.text, message.file));
@@ -1176,7 +1194,7 @@ function WorkspaceApp() {
           .finally(() => delivering.current.delete(sessionId));
       }, TERMINAL_FIRST_MESSAGE_DELAY_MS);
     }
-  }, [dispatch, sessions, showError, updateWorkbench, workbench.firstMessages]);
+  }, [dispatch, returnFirstMessage, sessions, showError, updateWorkbench, workbench.firstMessages]);
 
   // A run deleted some other way leaves its group.
   useEffect(() => {
@@ -2088,7 +2106,10 @@ function WorkspaceApp() {
     return undefined;
   };
 
-  const closeTileNow = (session: AgentSession) =>
+  const closeTileNow = (session: AgentSession) => {
+    // Closing an agent that never started, such as after a bad branch, leaves its first message unsent.
+    const unsent = session.terminal || session.thread ? undefined : session.pending;
+    if (unsent?.prompt && !unsent.promptFile) returnFirstMessage(unsent.prompt, "The agent did not start.");
     updateWorkbench((state) => ({
       ...state,
       pending:
@@ -2099,6 +2120,7 @@ function WorkspaceApp() {
       ...(state.maximizedSessionId === session.sessionId ? { maximizedSessionId: undefined } : {}),
       ...(state.activeSessionId === session.sessionId ? { activeSessionId: undefined } : {}),
     }));
+  };
 
   const retryPending = (session: AgentSession) => {
     const worktree = findWorktree(session.worktreeId);

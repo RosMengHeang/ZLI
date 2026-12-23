@@ -12,6 +12,7 @@ import {
   git,
   launchDesktop,
   openNewAgentOptions,
+  startNewAgent,
   V2_ROOT,
 } from "./desktop-fixtures.js";
 
@@ -136,10 +137,7 @@ test("lets agents list, start, read, and message each other with the zli command
     await expect(page.locator(".project-label")).toContainText("repo");
 
     await openNewAgentOptions(page);
-    const dialog = page.getByRole("dialog", { name: "New agent" });
-    await dialog.getByText("Codex", { exact: true }).click();
-    await dialog.getByText("Chat", { exact: true }).click();
-    await dialog.getByRole("button", { name: "Start agent" }).click();
+    await startNewAgent(page);
     await expect(page.getByRole("textbox", { name: "Message Codex" })).toBeVisible();
     let firstPath = "";
     await expect

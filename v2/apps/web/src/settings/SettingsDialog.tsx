@@ -478,11 +478,14 @@ function LaunchFields({
   projection,
   value,
   inheritLabel,
+  viewHint,
   onChange,
 }: {
   projection: RuntimeProjection | undefined;
   value: LaunchDefaults;
   inheritLabel: string;
+  /** What View does while it is left on Default. */
+  viewHint: string;
   onChange(next: LaunchDefaults): void;
 }) {
   const ids = useId();
@@ -532,16 +535,12 @@ function LaunchFields({
           />
         </SettingsRow>
       ) : null}
-      <SettingsRow
-        label="View"
-        description={style ? workStyleHint[style] : "Chat shows messages and changes. Terminal runs the agent's CLI."}
-        htmlFor={`${ids}-view`}
-      >
+      <SettingsRow label="View" description={style ? workStyleHint[style] : viewHint} htmlFor={`${ids}-view`}>
         <Select<string>
           id={`${ids}-view`}
           label="View"
           value={style ?? ""}
-          options={[inherit, ...modeOptions]}
+          options={[{ value: "", label: "Default" }, ...modeOptions]}
           onChange={(next) => onChange(withWorkStyle(value, (next || undefined) as WorkStyle | undefined))}
         />
       </SettingsRow>
@@ -687,6 +686,7 @@ function GeneralSettings({
           projection={projection}
           value={settings.defaults}
           inheritLabel="Last used"
+          viewHint="New agents open on Chat unless you choose Terminal."
           onChange={(defaults) => updateAppSettings((current) => ({ ...current, defaults }))}
         />
       </SettingsGroup>
@@ -1056,7 +1056,13 @@ function ProjectPage({
           ) : undefined
         }
       >
-        <LaunchFields projection={projection} value={override} inheritLabel="Default" onChange={setOverride} />
+        <LaunchFields
+          projection={projection}
+          value={override}
+          inheritLabel="Default"
+          viewHint="Same as in General."
+          onChange={setOverride}
+        />
       </SettingsGroup>
 
       {onRemove ? <ProjectRemoval projection={projection} project={project} onRemove={onRemove} /> : null}

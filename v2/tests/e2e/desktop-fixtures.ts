@@ -589,3 +589,62 @@ export async function openNewAgentOptions(page: Page): Promise<void> {
   await page.keyboard.press("Enter");
   await expect(page.getByRole("dialog", { name: "New agent" })).toBeVisible();
 }
+
+const newAgentDialog = (page: Page): Locator => page.getByRole("dialog", { name: "New agent" });
+
+/** Opens the New agent dialog's Options section, which holds the view, branch, name, account, and machine. */
+export async function expandNewAgentOptions(page: Page): Promise<void> {
+  const toggle = newAgentDialog(page).getByRole("button", { name: /^Options/u });
+  if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+}
+
+/** Picks `value` in one of the New agent dialog's pickers, such as Agent or Workspace, unless it is already chosen. */
+export async function pickInNewAgent(page: Page, label: string, value: string): Promise<void> {
+  const trigger = newAgentDialog(page).getByRole("button", { name: new RegExp(`^${label}: `, "u") });
+  const picked = newAgentDialog(page).getByRole("button", { name: `${label}: ${value}`, exact: true });
+  // The list is drawn outside the dialog, and an option's accessible name carries its version or description too.
+  const option = page
+    .getByRole("listbox", { name: label, exact: true })
+    .locator(`[role="option"][data-label="${value}"]`);
+  await expect(trigger).toBeVisible();
+  // A scroll, or another window taking focus, closes an open picker: open and pick in one retry.
+  await expect(async () => {
+    if (await picked.isVisible()) return;
+    if ((await trigger.getAttribute("aria-expanded")) !== "true") await trigger.click({ timeout: 2_000 });
+    await option.click({ timeout: 2_000 });
+    await expect(picked).toBeVisible({ timeout: 2_000 });
+  }).toPass({ timeout: 15_000 });
+}
+
+export type NewAgentChoices = {
+  /** The agent's name in the picker. Codex, the mock agent most tests chat with, unless given. */
+  agent?: string;
+  name?: string;
+  /** "New worktree", "Current checkout", or the branch of a worktree. Left as the dialog has it unless given. */
+  workspace?: string;
+};
+
+/** Makes the choices in the open New agent dialog without starting the agent. */
+export async function fillNewAgent(
+  page: Page,
+  { agent = "Codex", name, workspace }: NewAgentChoices = {},
+): Promise<void> {
+  await pickInNewAgent(page, "Agent", agent);
+  if (workspace !== undefined) await pickInNewAgent(page, "Workspace", workspace);
+  if (name !== undefined) {
+    await expandNewAgentOptions(page);
+    await newAgentDialog(page).getByRole("textbox", { name: "Name", exact: true }).fill(name);
+  }
+}
+
+/** Starts the chat the open New agent dialog describes. The button says Start chat only while the view is Chat. */
+export async function submitNewAgent(page: Page): Promise<void> {
+  await newAgentDialog(page).getByRole("button", { name: "Start chat" }).click();
+}
+
+/** Fills in the open New agent dialog and starts the chat. */
+export async function startNewAgent(page: Page, choices?: NewAgentChoices): Promise<void> {
+  await fillNewAgent(page, choices);
+  await submitNewAgent(page);
+}

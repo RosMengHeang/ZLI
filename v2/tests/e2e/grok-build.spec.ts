@@ -2,7 +2,13 @@ import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { closeDesktop, launchDesktop, openNewAgentOptions } from "./desktop-fixtures.js";
+import {
+  closeDesktop,
+  expandNewAgentOptions,
+  fillNewAgent,
+  launchDesktop,
+  openNewAgentOptions,
+} from "./desktop-fixtures.js";
 
 test("Grok Build switches from SDK sign-in to an authenticated unified CLI on refresh", async () => {
   test.skip(process.env.ZLI_RUN_E2E !== "1" || process.platform !== "win32", "Windows desktop integration");
@@ -67,7 +73,9 @@ test("Grok Build switches from SDK sign-in to an authenticated unified CLI on re
     await page.keyboard.press("Escape");
     await openNewAgentOptions(page);
     const dialog = page.getByRole("dialog", { name: "New agent" });
-    await dialog.getByText("Grok Build", { exact: true }).click();
+    await fillNewAgent(page, { agent: "Grok Build" });
+    await expandNewAgentOptions(page);
+    await expect(dialog.getByRole("textbox", { name: "Name", exact: true })).toBeVisible();
     await expect(dialog.getByText("Terminal", { exact: true })).toHaveCount(0);
     // In a short window the click scrolls the dialog to the picker, and a scroll closes an open picker: retry the open.
     await expect(async () => {

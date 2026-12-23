@@ -7,6 +7,7 @@ import {
   launchDesktop,
   openNewAgentOptions,
   sendChatMessage,
+  startNewAgent,
 } from "./desktop-fixtures.js";
 
 test("says when the usage limit resets and resumes the chat then when asked", async () => {
@@ -19,10 +20,7 @@ test("says when the usage limit resets and resumes the chat then when asked", as
     await expect(page.locator(".project-label")).toContainText("repo");
 
     await openNewAgentOptions(page);
-    const newAgent = page.getByRole("dialog", { name: "New agent" });
-    await newAgent.getByText("Codex", { exact: true }).click();
-    await newAgent.getByText("Chat", { exact: true }).click();
-    await newAgent.getByRole("button", { name: "Start agent" }).click();
+    await startNewAgent(page);
 
     await sendChatMessage(page, "[limit] refactor the parser");
     const note = page.locator(".chat-note.is-limit");

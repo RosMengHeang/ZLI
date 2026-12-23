@@ -11,6 +11,7 @@ import {
   git,
   launchDesktop,
   openNewAgentOptions,
+  startNewAgent,
 } from "./desktop-fixtures.js";
 
 test("swaps project boards and brings each back as it was, without stopping agents", async () => {
@@ -103,10 +104,7 @@ async function startAgent(page: Page, projectName: string, name: string): Promis
     await picker.click();
     await page.getByRole("option", { name: new RegExp(`^${projectName}(\\s|$)`, "u") }).click();
   }
-  await dialog.getByText("Codex", { exact: true }).click();
-  await dialog.getByText("Chat", { exact: true }).click();
-  await dialog.getByRole("textbox", { name: "Name", exact: true }).fill(name);
-  await dialog.getByRole("button", { name: "Start agent" }).click();
+  await startNewAgent(page, { name });
   await expect(page.getByRole("textbox", { name: `Message ${name}` })).toBeEnabled({ timeout: 30_000 });
 }
 

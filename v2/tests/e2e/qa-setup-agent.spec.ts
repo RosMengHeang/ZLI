@@ -1,7 +1,13 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { closeDesktop, createGitFixture, launchDesktop, openNewAgentOptions } from "./desktop-fixtures.js";
+import {
+  closeDesktop,
+  createGitFixture,
+  launchDesktop,
+  openNewAgentOptions,
+  startNewAgent,
+} from "./desktop-fixtures.js";
 
 for (const decision of ["Retry setup", "Continue anyway", "Restart runtime"]) {
   test(`queued chat waits for ${decision} during setup recovery`, async () => {
@@ -19,11 +25,7 @@ for (const decision of ["Retry setup", "Continue anyway", "Restart runtime"]) {
     const { page } = fixture;
     try {
       await openNewAgentOptions(page);
-      const dialog = page.getByRole("dialog", { name: "New agent" });
-      await dialog.getByText("Codex", { exact: true }).click();
-      await dialog.getByText("Chat", { exact: true }).click();
-      await dialog.getByText("New worktree", { exact: true }).click();
-      await dialog.getByRole("button", { name: "Start agent" }).click();
+      await startNewAgent(page, { workspace: "New worktree" });
       await page.getByRole("button", { name: "Run once", exact: true }).click();
       const state = () =>
         page.evaluate(async () => {

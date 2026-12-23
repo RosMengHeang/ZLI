@@ -7,6 +7,7 @@ import {
   launchDesktop,
   openNewAgentOptions,
   sendChatMessage,
+  startNewAgent,
 } from "./desktop-fixtures.js";
 
 test("the app window runs under its content security policy without breaking anything", async () => {
@@ -37,10 +38,7 @@ test("the app window runs under its content security policy without breaking any
 
     // A chat with Markdown, code, and a link renders and works under the policy.
     await openNewAgentOptions(page);
-    const dialog = page.getByRole("dialog", { name: "New agent" });
-    await dialog.getByText("Codex", { exact: true }).click();
-    await dialog.getByText("Chat", { exact: true }).click();
-    await dialog.getByRole("button", { name: "Start agent" }).click();
+    await startNewAgent(page);
     await sendChatMessage(page, "Show **policy-bold**, `policy-code`, and https://example.com");
     await expect(page.getByText("policy-bold").first()).toBeVisible();
 

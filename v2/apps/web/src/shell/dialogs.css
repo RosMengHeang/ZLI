@@ -76,16 +76,29 @@
 .provider-option:has(input:disabled):hover { border-color: var(--zli-border-strong); background: var(--zli-card); }
 
 /* ---------- New agent ---------- */
-.new-agent-body { gap: var(--zli-space-5); padding-top: var(--zli-space-4); }
-.workspace-detail { display: flex; flex-direction: column; margin-top: var(--zli-space-1); }
-.workspace-path {
-  display: flex; min-width: 0; align-items: center; gap: var(--zli-space-2); height: var(--zli-control-lg); margin: 0; padding: 0 var(--zli-space-3);
-  border-radius: var(--zli-radius-md); background: var(--zli-well); box-shadow: inset 0 0 0 1px var(--zli-border); color: var(--zli-muted); font-family: var(--zli-mono); font-size: var(--zli-text-xs);
+/* The message box is the dialog: everything else sits in it, right under it, or behind Options. */
+.new-agent-body { gap: var(--zli-space-3); padding-top: var(--zli-space-2); }
+/* Two pickers share the row under the box, so they sit together at its start and shrink when names are long. */
+.new-agent-composer .composer-below > .picker-trigger { min-width: 0; flex: 0 1 auto; margin-left: 0; }
+.new-agent-composer textarea { min-height: 76px; }
+.new-agent-composer .loading-line { padding-left: var(--zli-space-2); font-size: var(--zli-text-sm); }
+.new-agent-composer .folder-branch { min-width: 0; flex: 0 1 auto; padding: 0 6px; }
+.new-agent-project { display: inline-flex; min-width: 0; flex: 0 1 auto; align-items: center; gap: 5px; padding: 0 6px; color: var(--zli-muted); }
+.new-agent-project > svg { flex: 0 0 auto; color: var(--zli-dim); }
+.new-agent-project > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.new-agent-none { display: grid; gap: var(--zli-space-1); }
+.new-agent-options-toggle {
+  display: flex; width: 100%; min-width: 0; align-items: center; gap: var(--zli-space-1-5); height: var(--zli-control-md); padding: 0 6px;
+  border: 0; border-radius: var(--zli-radius-sm); background: none; color: var(--zli-muted); cursor: default; font: inherit; font-size: var(--zli-text-sm); font-weight: 500; text-align: left;
+  transition: background-color var(--zli-duration-fast) var(--zli-ease), color var(--zli-duration-fast) var(--zli-ease);
 }
-.workspace-path > svg { flex: 0 0 auto; color: var(--zli-dim); }
-.workspace-path > span:first-of-type { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.workspace-path > .folder-branch { max-width: 45%; }
-.workspace-path > .folder-branch.is-branch { color: var(--zli-text); }
+.new-agent-options-toggle:hover { background: var(--zli-hover); color: var(--zli-text); }
+.new-agent-options-toggle:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: -1px; }
+.new-agent-options-toggle > svg { flex: 0 0 auto; transition: transform var(--zli-duration-fast) var(--zli-ease); }
+.new-agent-options-toggle[aria-expanded="true"] > svg { transform: rotate(90deg); }
+.new-agent-options-summary { min-width: 0; margin-left: auto; overflow: hidden; color: var(--zli-dim); font-size: var(--zli-text-xs); font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
+/* The side padding keeps focus rings inside the clipped, growing box. */
+.new-agent-options-body { display: flex; flex-direction: column; gap: var(--zli-space-4); padding: var(--zli-space-3) 6px 3px; }
 .workspace-hint { display: flex; margin-top: var(--zli-space-1-5); }
 
 /* A folder's branch is secondary: one small dim line. Only a branch name truncates; other states keep their width. */

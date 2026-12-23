@@ -7,6 +7,7 @@ import {
   launchDesktop,
   openNewAgentOptions,
   sendChatMessage,
+  startNewAgent,
 } from "./desktop-fixtures.js";
 
 test("shows a chat's context use, plan limits in the sidebar, and the Usage page", async () => {
@@ -19,10 +20,7 @@ test("shows a chat's context use, plan limits in the sidebar, and the Usage page
     await expect(page.locator(".project-label")).toContainText("repo");
 
     await openNewAgentOptions(page);
-    const newAgent = page.getByRole("dialog", { name: "New agent" });
-    await newAgent.getByText("Codex", { exact: true }).click();
-    await newAgent.getByText("Chat", { exact: true }).click();
-    await newAgent.getByRole("button", { name: "Start agent" }).click();
+    await startNewAgent(page);
     await sendChatMessage(page, "[usage] summarize the repo");
     await expect(page.locator(".chat-log").getByText("Mock response: [usage] summarize the repo")).toBeVisible({
       timeout: 30_000,

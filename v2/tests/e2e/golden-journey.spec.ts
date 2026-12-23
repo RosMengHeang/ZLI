@@ -9,6 +9,8 @@ import {
   closeDesktop,
   createGitFixture,
   type DesktopFixture,
+  expandNewAgentOptions,
+  fillNewAgent,
   freePort,
   git,
   launchDesktop,
@@ -16,6 +18,7 @@ import {
   openCreateWorktree,
   openNewAgentOptions,
   startTerminal,
+  submitNewAgent,
   togglePanel,
   waitForWorktreeReady,
   worktreeFolderOf,
@@ -84,13 +87,12 @@ test("completes the workspace, provider, browser, review, and restoration journe
     });
     await openNewAgentOptions(page);
     const newAgent = page.getByRole("dialog", { name: "New agent" });
-    await newAgent.getByText("Codex", { exact: true }).click();
-    await expect(newAgent.getByRole("radio", { name: /Codex/u })).toBeChecked();
-    await newAgent.getByText("Chat", { exact: true }).click();
+    await fillNewAgent(page);
+    await expect(newAgent.getByRole("button", { name: "Agent: Codex", exact: true })).toBeVisible();
+    await expandNewAgentOptions(page);
     await expect(newAgent.getByRole("radio", { name: /^Chat/u })).toBeChecked();
-    await expect(newAgent.getByRole("radio", { name: /Existing worktree/u })).toBeChecked();
-    await expect(newAgent.getByRole("button", { name: "Worktree: e2e" })).toBeVisible();
-    await newAgent.getByRole("button", { name: "Start agent" }).click();
+    await expect(newAgent.getByRole("button", { name: "Workspace: e2e", exact: true })).toBeVisible();
+    await submitNewAgent(page);
     const composer = page.getByRole("textbox", { name: "Message Codex" });
     await expect(composer).toBeVisible({ timeout: 20_000 });
     await expect(composer).toBeEnabled({ timeout: 20_000 });

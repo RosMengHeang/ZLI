@@ -3,7 +3,14 @@ import { join } from "node:path";
 
 import { expect, test } from "@playwright/test";
 
-import { closeDesktop, createGitFixture, type DesktopFixture, launchDesktop } from "./desktop-fixtures.js";
+import {
+  closeDesktop,
+  createGitFixture,
+  type DesktopFixture,
+  expandNewAgentOptions,
+  fillNewAgent,
+  launchDesktop,
+} from "./desktop-fixtures.js";
 
 test("changes New agent defaults, branch names, and shortcuts from Settings", async () => {
   test.skip(process.env.ZLI_RUN_E2E !== "1", "Electron integration tests run explicitly in CI.");
@@ -57,11 +64,12 @@ test("changes New agent defaults, branch names, and shortcuts from Settings", as
     await page.keyboard.press("Enter");
     const newAgent = page.getByRole("dialog", { name: "New agent" });
     await expect(newAgent).toBeVisible();
-    await expect(newAgent.getByRole("radio", { name: /Codex/u })).toBeChecked();
+    await expect(newAgent.getByRole("button", { name: "Agent: Codex", exact: true })).toBeVisible();
+    await fillNewAgent(page, { workspace: "New worktree" });
+    await expandNewAgentOptions(page);
+    await expect(newAgent.getByLabel("Branch name")).toHaveValue(/^task\/codex-[a-z0-9]{4}$/u);
     // Chat only: the dialog starts a chat and does not offer the terminal.
     await expect(newAgent.getByRole("radio", { name: /Terminal/u })).toHaveCount(0);
-    await newAgent.getByRole("radio", { name: /New worktree/u }).check();
-    await expect(newAgent.getByLabel("Branch name")).toHaveValue(/^task\/codex-[a-z0-9]{4}$/u);
   } finally {
     if (fixture) {
       await fixture.page

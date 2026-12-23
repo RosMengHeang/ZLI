@@ -8,8 +8,10 @@ import {
   closeDesktop,
   createGitFixture,
   type DesktopFixture,
+  expandNewAgentOptions,
   git,
   launchDesktop,
+  startNewAgent,
   togglePanel,
   worktreeFolderOf,
 } from "./desktop-fixtures.js";
@@ -147,15 +149,15 @@ test("lists GitHub issues and starts an agent from one", async () => {
     await expect(issues).toHaveCount(0);
 
     const newAgent = page.getByRole("dialog", { name: "New agent" });
+    await expect(newAgent).toContainText("From GitHub issue #42");
+    await expandNewAgentOptions(page);
     await expect(newAgent.getByLabel("Branch name")).toHaveValue("issue-42-login-button-does-nothing");
     const firstMessage = newAgent.getByLabel("First message");
     await expect(firstMessage).toHaveValue(/^Work on GitHub issue #42: Login button does nothing\n/u);
     await expect(firstMessage).toHaveValue(/https:\/\/github\.com\/zli\/fixture\/issues\/42/u);
     await expect(firstMessage).toHaveValue(/Seen on Safari too\./u);
     await expect(firstMessage).toHaveValue(/When you finish, mention Fixes #42 in the PR\.$/u);
-    await newAgent.getByText("Codex", { exact: true }).click();
-    await newAgent.getByText("Chat", { exact: true }).click();
-    await newAgent.getByRole("button", { name: "Start agent" }).click();
+    await startNewAgent(page);
     await expect(newAgent).toHaveCount(0);
 
     await expect(page.getByText(/Mock response: Work on GitHub issue #42/u).first()).toBeVisible({ timeout: 30_000 });
@@ -234,6 +236,8 @@ test("lists GitLab issues with glab and starts an agent from one", async () => {
     await expect(issues).toHaveCount(0);
 
     const newAgent = page.getByRole("dialog", { name: "New agent" });
+    await expect(newAgent).toContainText("From GitLab issue #12");
+    await expandNewAgentOptions(page);
     await expect(newAgent.getByLabel("Branch name")).toHaveValue("issue-12-sign-in-button-does-nothing");
     const firstMessage = newAgent.getByLabel("First message");
     await expect(firstMessage).toHaveValue(/^Work on GitLab issue #12: Sign in button does nothing\n/u);
@@ -294,7 +298,9 @@ test("explains a project hosted outside GitHub and GitLab and starts an agent wi
     await expect(issues).toHaveCount(0);
     const newAgent = page.getByRole("dialog", { name: "New agent" });
     await expect(newAgent).toBeVisible();
-    await expect(newAgent.getByLabel("First message")).toHaveCount(0);
+    // Nothing carries over from an issue: no line naming one, and an empty message box.
+    await expect(newAgent.getByLabel("First message")).toHaveValue("");
+    await expect(newAgent).not.toContainText(/From \w+ issue/u);
   } finally {
     if (fixture) await closeDesktop(fixture);
   }

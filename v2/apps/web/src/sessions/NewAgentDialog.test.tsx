@@ -14,10 +14,15 @@ const projectId = ProjectId.parse("00000000-0000-4000-8000-000000000010");
 const roots: Root[] = [];
 
 afterEach(async () => {
+  // The dialog keeps an unsent message for its next opening, so an emptied box is what clears it between tests.
+  if (!document.querySelector("textarea")) await render(false);
+  await typeMessage("");
   await act(async () => {
     for (const root of roots.splice(0)) root.unmount();
   });
   document.body.replaceChildren();
+  updateAppSettings(() => structuredClone(DEFAULT_SETTINGS));
+  window.localStorage.clear();
 });
 
 function projectionFor(git: boolean | undefined): RuntimeProjection {
@@ -40,47 +45,95 @@ function projectionFor(git: boolean | undefined): RuntimeProjection {
 }
 
 async function render(git: boolean | undefined, dispatch?: (request: unknown) => Promise<RpcResponse | undefined>) {
-  const projection = projectionFor(git);
+  return mount(projectionFor(git), dispatch);
+}
+
+async function mount(projection: RuntimeProjection, dispatch?: (request: unknown) => Promise<RpcResponse | undefined>) {
   const onSubmit = vi.fn(async (_request: NewAgentRequest) => undefined);
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
   roots.push(root);
-  await act(async () => {
-    root.render(
-      <NewAgentDialog
-        projection={projection}
-        initialProject={projection.projects[0]}
-        initialWorktreeId={undefined}
-        {...(dispatch ? { dispatch } : {})}
-        onClose={() => undefined}
-        onSubmit={onSubmit}
-      />,
-    );
-  });
-  const placements = [...document.querySelectorAll<HTMLInputElement>('input[name="agent-placement"]')];
-  return { onSubmit, placements };
+  const show = (shown: RuntimeProjection) =>
+    act(async () => {
+      root.render(
+        <NewAgentDialog
+          projection={shown}
+          initialProject={shown.projects[0]}
+          initialWorktreeId={undefined}
+          {...(dispatch ? { dispatch } : {})}
+          onClose={() => undefined}
+          onSubmit={onSubmit}
+        />,
+      );
+    });
+  await show(projection);
+  return { onSubmit, show, close: () => act(async () => root.unmount()) };
 }
+
+const picker = (label: string) => {
+  const trigger = document.querySelector<HTMLButtonElement>(
+    `button[aria-haspopup="listbox"][aria-label^="${label}: "]`,
+  );
+  if (!trigger) throw new Error(`The ${label} picker is missing.`);
+  return trigger;
+};
+const openRows = () => [...document.querySelectorAll<HTMLElement>('[role="option"]')];
+const offered = async (label: string) => {
+  await act(async () => picker(label).click());
+  const labels = openRows().map((option) => option.dataset.label);
+  await act(async () => picker(label).click());
+  return labels;
+};
+const choose = async (label: string, option: string) => {
+  await act(async () => picker(label).click());
+  const row = openRows().find((entry) => entry.dataset.label === option);
+  if (!row) throw new Error(`${label} has no ${option} option.`);
+  await act(async () => row.click());
+};
+const openOptions = () =>
+  act(async () => {
+    document.querySelector<HTMLButtonElement>('.new-agent-options-toggle[aria-expanded="false"]')?.click();
+  });
+const messageBox = () => {
+  const box = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="First message"]');
+  if (!box) throw new Error("no message box");
+  return box;
+};
+const typeMessage = async (value: string) => {
+  const box = messageBox();
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(box, value);
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+};
+const submitButton = () =>
+  [...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.type === "submit");
+const submit = () =>
+  act(async () => {
+    document.querySelector("form")?.requestSubmit();
+  });
 
 describe("NewAgentDialog workspace", () => {
   it("offers only the current checkout for a folder without Git", async () => {
-    const { onSubmit, placements } = await render(false);
+    const { onSubmit } = await render(false);
 
-    expect(placements.map((input) => input.value)).toEqual(["checkout"]);
-    expect(placements[0]?.checked).toBe(true);
+    expect(await offered("Workspace")).toEqual(["Current checkout"]);
+    expect(picker("Workspace").getAttribute("aria-label")).toBe("Workspace: Current checkout");
     expect(document.body.textContent).toContain("This folder is not a Git repository");
 
-    await act(async () => {
-      document.querySelector("form")?.requestSubmit();
-    });
+    await submit();
     expect(onSubmit.mock.calls[0]?.[0].placement).toEqual({ kind: "checkout" });
   });
 
   it("starts in a new worktree for a Git repository", async () => {
-    const { placements } = await render(undefined);
+    const { onSubmit } = await render(undefined);
 
-    expect(placements.map((input) => input.value)).toEqual(["new", "checkout"]);
-    expect(placements.find((input) => input.checked)?.value).toBe("new");
+    expect(await offered("Workspace")).toEqual(["New worktree", "Current checkout"]);
+    expect(picker("Workspace").getAttribute("aria-label")).toBe("Workspace: New worktree");
+
+    await submit();
+    expect(onSubmit.mock.calls[0]?.[0].placement.kind).toBe("new");
   });
 });
 
@@ -94,7 +147,8 @@ describe("NewAgentDialog branch", () => {
           result: { git: true, branch: "feature/login" },
         }) as RpcResponse,
     );
-    const { placements } = await render(undefined, dispatch);
+    await render(undefined, dispatch);
+    await openOptions();
 
     expect(dispatch).toHaveBeenCalledTimes(1);
     expect(dispatch.mock.calls[0]?.[0]).toMatchObject({ command: { type: "project.branch", projectId } });
@@ -102,10 +156,8 @@ describe("NewAgentDialog branch", () => {
       "feature/login",
     );
 
-    await act(async () => {
-      placements.find((input) => input.value === "checkout")?.click();
-    });
-    expect(document.querySelector(".workspace-path .folder-branch")?.textContent).toBe("feature/login");
+    await choose("Workspace", "Current checkout");
+    expect(document.querySelector(".composer-below .folder-branch")?.textContent).toBe("feature/login");
   });
 
   const answers = (...results: (Record<string, unknown> | undefined)[]) => {
@@ -123,6 +175,7 @@ describe("NewAgentDialog branch", () => {
     let answer: (value: RpcResponse | undefined) => void = () => undefined;
     const dispatch = vi.fn(() => new Promise<RpcResponse | undefined>((resolve) => (answer = resolve)));
     await render(undefined, dispatch);
+    await openOptions();
     expect(status()?.textContent).toBe("Reading branch…");
 
     await act(async () => {
@@ -139,6 +192,7 @@ describe("NewAgentDialog branch", () => {
   it("says when the branch could not be read and reads it again on Retry", async () => {
     const dispatch = answers(undefined, { git: true, branch: "main" });
     await render(undefined, dispatch);
+    await openOptions();
     expect(status()?.textContent).toContain("Couldn't read the branch");
     expect(document.querySelector<HTMLInputElement>('input[aria-label="Start from"]')?.placeholder).toBe("HEAD");
 
@@ -151,13 +205,12 @@ describe("NewAgentDialog branch", () => {
   });
 
   it("names a detached HEAD by its commit instead of showing nothing", async () => {
-    const { placements } = await render(undefined, answers({ git: true, detachedAt: "abc1234" }));
+    await render(undefined, answers({ git: true, detachedAt: "abc1234" }));
+    await openOptions();
     expect(status()?.textContent).toBe("Detachedabc1234");
 
-    await act(async () => {
-      placements.find((input) => input.value === "checkout")?.click();
-    });
-    expect(document.querySelector(".workspace-path .folder-branch")?.textContent).toBe("Detachedabc1234");
+    await choose("Workspace", "Current checkout");
+    expect(document.querySelector(".composer-below .folder-branch")?.textContent).toBe("Detachedabc1234");
   });
 });
 
@@ -171,27 +224,23 @@ describe("NewAgentDialog name", () => {
     });
     return input;
   };
-  const submitButton = () =>
-    [...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.type === "submit");
 
   it("sends a trimmed name and leaves it out when empty", async () => {
     const { onSubmit } = await render(false);
+    await openOptions();
     await typeName("  Bob ");
-    await act(async () => {
-      document.querySelector("form")?.requestSubmit();
-    });
+    await submit();
     expect(onSubmit.mock.calls[0]?.[0].name).toBe("Bob");
   });
 
   it("blocks a name with a slash and says why", async () => {
     const { onSubmit } = await render(false);
+    await openOptions();
     const input = await typeName("team/bob");
     expect(input.getAttribute("aria-invalid")).toBe("true");
     expect(document.querySelector('[role="alert"]')?.textContent).toMatch(/^Use letters, digits/u);
     expect(submitButton()?.disabled).toBe(true);
-    await act(async () => {
-      document.querySelector("form")?.requestSubmit();
-    });
+    await submit();
     expect(onSubmit).not.toHaveBeenCalled();
   });
 });
@@ -222,20 +271,10 @@ describe("NewAgentDialog project switch", () => {
         />,
       );
     });
-    const checked = () =>
-      [...document.querySelectorAll<HTMLInputElement>('input[name="agent-placement"]')].find((input) => input.checked)
-        ?.value;
-    expect(checked()).toBe("existing");
-    const projectButton = document.querySelector<HTMLButtonElement>('button[aria-label^="Project"]');
-    await act(async () => projectButton?.click());
-    const api = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((option) =>
-      option.textContent?.includes("api"),
-    );
-    await act(async () => api?.click());
-    expect(checked()).toBe("new");
-    await act(async () => {
-      document.querySelector("form")?.requestSubmit();
-    });
+    expect(picker("Workspace").getAttribute("aria-label")).toBe("Workspace: a");
+    await choose("Project", "api");
+    expect(picker("Workspace").getAttribute("aria-label")).toBe("Workspace: New worktree");
+    await submit();
     const request = onSubmit.mock.calls[0]?.[0];
     expect(request?.project.name).toBe("api");
     expect(request?.placement.kind).toBe("new");
@@ -243,7 +282,7 @@ describe("NewAgentDialog project switch", () => {
 });
 
 describe("NewAgentDialog with agents and logins switched off", () => {
-  const accounts: Account[] = [
+  const savedAccounts: Account[] = [
     { id: "work", provider: "codex", label: "Work", kind: "sign-in", status: "signed-in", default: true },
     { id: "home", provider: "codex", label: "Home", kind: "api-key", keyHint: "…1234" },
   ];
@@ -255,11 +294,7 @@ describe("NewAgentDialog with agents and logins switched off", () => {
     ],
   });
 
-  afterEach(() => {
-    updateAppSettings(() => structuredClone(DEFAULT_SETTINGS));
-  });
-
-  async function open() {
+  async function open(accounts = savedAccounts) {
     const onSubmit = vi.fn(async (_request: NewAgentRequest) => undefined);
     const container = document.createElement("div");
     document.body.append(container);
@@ -280,32 +315,29 @@ describe("NewAgentDialog with agents and logins switched off", () => {
     });
     return { onSubmit };
   }
-  const agents = () =>
-    [...document.querySelectorAll<HTMLInputElement>('input[name="agent-provider"]')].map((input) => input.value);
   const accountButton = () => document.querySelector<HTMLButtonElement>('button[aria-label^="Account:"]');
 
   it("leaves an agent switched off out of the choices, and brings it back when it is on again", async () => {
     updateAppSettings((current) => ({ ...current, agentsOff: ["droid"] }));
     await open();
-    expect(agents()).toEqual(["codex"]);
+    expect(await offered("Agent")).toEqual(["Codex"]);
     await act(async () => {
       updateAppSettings((current) => ({ ...current, agentsOff: [] }));
     });
-    expect(agents()).toEqual(["codex", "droid"]);
+    expect(await offered("Agent")).toEqual(["Codex", "Droid"]);
   });
 
   it("counts an agent with every login off as off", async () => {
     updateAppSettings((current) => ({ ...current, accountsOff: ["codex:usual", "codex:work", "codex:home"] }));
     await open();
-    expect(agents()).toEqual(["droid"]);
+    expect(await offered("Agent")).toEqual(["Droid"]);
   });
 
   it("does not offer a login switched off, and starts on the next one on when the default is off", async () => {
     updateAppSettings((current) => ({ ...current, accountsOff: ["codex:work"] }));
     const { onSubmit } = await open();
-    await act(async () => {
-      document.querySelector<HTMLInputElement>('input[name="agent-provider"][value="codex"]')?.click();
-    });
+    await choose("Agent", "Codex");
+    await openOptions();
     expect(accountButton()?.getAttribute("aria-label")).toBe("Account: Usual login");
     await act(async () => accountButton()?.click());
     expect([...document.querySelectorAll('[role="option"]')].map((option) => option.textContent)).toEqual([
@@ -313,23 +345,122 @@ describe("NewAgentDialog with agents and logins switched off", () => {
       "Home",
     ]);
     await act(async () => accountButton()?.click());
-    await act(async () => {
-      document.querySelector("form")?.requestSubmit();
-    });
+    await submit();
     expect(onSubmit.mock.calls[0]?.[0]).toMatchObject({ provider: "codex", accountId: "usual" });
+  });
+
+  it("drops the login picked for one agent when that agent goes away and another takes its place", async () => {
+    const { onSubmit } = await open([
+      ...savedAccounts,
+      { id: "team", provider: "droid", label: "Team", kind: "api-key", keyHint: "…5678", default: true },
+    ]);
+    await openOptions();
+    await choose("Account", "Usual login");
+    await act(async () => {
+      updateAppSettings((current) => ({ ...current, agentsOff: ["codex"] }));
+    });
+    expect(picker("Agent").getAttribute("aria-label")).toBe("Agent: Droid");
+    await submit();
+    expect(onSubmit.mock.calls[0]?.[0]).toMatchObject({ provider: "droid", accountId: "team" });
   });
 
   it("starts on the first saved login still on when the usual login is off too", async () => {
     updateAppSettings((current) => ({ ...current, accountsOff: ["codex:work", "codex:usual"] }));
     const { onSubmit } = await open();
-    await act(async () => {
-      document.querySelector<HTMLInputElement>('input[name="agent-provider"][value="codex"]')?.click();
-    });
+    await choose("Agent", "Codex");
+    await openOptions();
     // One login left needs no picker.
     expect(accountButton()).toBeNull();
-    await act(async () => {
-      document.querySelector("form")?.requestSubmit();
-    });
+    await submit();
     expect(onSubmit.mock.calls[0]?.[0]).toMatchObject({ provider: "codex", accountId: "home" });
+  });
+});
+
+describe("NewAgentDialog view", () => {
+  it("opens on Chat even when the last launch was a terminal", async () => {
+    window.localStorage.setItem(
+      "zli.lastLaunch.v1",
+      JSON.stringify({ provider: "droid", mode: "terminal", permissionMode: "full-access" }),
+    );
+    const { onSubmit } = await render(false);
+    expect(submitButton()?.textContent).toBe("Start chat");
+    await submit();
+    // The rest of the last launch still counts.
+    expect(onSubmit.mock.calls[0]?.[0]).toMatchObject({ mode: "chat", permissionMode: "full-access" });
+  });
+
+  it("opens on Terminal when Settings says so", async () => {
+    updateAppSettings((current) => ({ ...current, defaults: { mode: "terminal" } }));
+    const { onSubmit } = await render(false);
+    expect(submitButton()?.textContent).toBe("Start agent");
+    await submit();
+    expect(onSubmit.mock.calls[0]?.[0].mode).toBe("terminal");
+  });
+});
+
+describe("NewAgentDialog message", () => {
+  const pressEnter = async (init: KeyboardEventInit = {}) => {
+    const event = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...init });
+    await act(async () => {
+      messageBox().dispatchEvent(event);
+    });
+    return event;
+  };
+
+  it("sends the typed message with Enter", async () => {
+    const { onSubmit } = await render(false);
+    await typeMessage("Fix the login form\n");
+    await pressEnter();
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onSubmit.mock.calls[0]?.[0].prompt).toBe("Fix the login form");
+  });
+
+  it("does not start on Enter in an empty box, or on Shift+Enter", async () => {
+    const { onSubmit } = await render(false);
+    // Start itself is ready, so only the empty box holds Enter back.
+    expect(submitButton()?.disabled).toBe(false);
+    await pressEnter();
+    await typeMessage("  ");
+    await pressEnter();
+    await typeMessage("Fix the login form");
+    // Left to the browser, which adds the new line.
+    expect((await pressEnter({ shiftKey: true })).defaultPrevented).toBe(false);
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("keeps an unsent message for the next opening, until it is sent", async () => {
+    const first = await render(false);
+    await typeMessage("Fix the login form");
+    await first.close();
+
+    const second = await render(false);
+    expect(messageBox().value).toBe("Fix the login form");
+    await submit();
+    expect(second.onSubmit.mock.calls[0]?.[0].prompt).toBe("Fix the login form");
+    await second.close();
+
+    await render(false);
+    expect(messageBox().value).toBe("");
+  });
+});
+
+describe("NewAgentDialog agent list", () => {
+  it("picks an installed agent when the list arrives after the dialog opened", async () => {
+    const { providers: _providers, ...waiting } = projectionFor(false);
+    const { onSubmit, show } = await mount(waiting);
+    expect(document.body.textContent).toContain("Looking for installed agents");
+    expect(submitButton()?.disabled).toBe(true);
+
+    await show({
+      ...waiting,
+      providers: [
+        { provider: "codex", displayName: "Codex", status: "missing", reason: "Codex CLI was not found." },
+        { provider: "droid", displayName: "Droid", status: "found", path: "droid" },
+      ],
+    });
+    expect(picker("Agent").getAttribute("aria-label")).toBe("Agent: Droid");
+    expect(submitButton()?.disabled).toBe(false);
+    await submit();
+    expect(onSubmit.mock.calls[0]?.[0].provider).toBe("droid");
   });
 });

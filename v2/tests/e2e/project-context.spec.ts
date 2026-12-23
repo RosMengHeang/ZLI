@@ -5,6 +5,7 @@ import {
   launchDesktop,
   openNewAgentOptions,
   sendChatMessage,
+  startNewAgent,
 } from "./desktop-fixtures.js";
 
 test("updates project notes without replacing local edits and warns before compaction", async () => {
@@ -44,10 +45,7 @@ test("updates project notes without replacing local edits and warns before compa
     await expect(save).toBeDisabled();
     await page.keyboard.press("Escape");
     await openNewAgentOptions(page);
-    const dialog = page.getByRole("dialog", { name: "New agent" });
-    await dialog.getByText("Codex", { exact: true }).click();
-    await dialog.getByText("Chat", { exact: true }).click();
-    await dialog.getByRole("button", { name: "Start agent" }).click();
+    await startNewAgent(page);
     await sendChatMessage(page, "[usage] [near-limit] explain this project");
     await expect(page.locator(".chat-log")).toContainText("Use the shared library");
     await expect(page.getByText(/Context is 82% full/u)).toBeVisible();

@@ -30,8 +30,8 @@ export const DEFAULT_BRANCH_TEMPLATE = "{agent}-{random}";
 export const MAX_BRANCH_TEMPLATE = 80;
 
 /**
- * Starting choices for the New agent dialog. A missing field means "use the last choice". A model
- * belongs to the agent set next to it, so a model without an agent is ignored.
+ * Starting choices for the New agent dialog. A missing field means "use the last choice", except the
+ * view, which is then Chat. A model belongs to the agent set next to it, so a model without an agent is ignored.
  */
 export type LaunchDefaults = {
   provider?: ListedProviderKind;

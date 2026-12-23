@@ -6,15 +6,12 @@ import {
   type DesktopFixture,
   launchDesktop,
   openNewAgentOptions,
+  startNewAgent,
 } from "./desktop-fixtures.js";
 
 async function startChat(page: Page, name: string) {
   await openNewAgentOptions(page);
-  const dialog = page.getByRole("dialog", { name: "New agent" });
-  await dialog.getByText("Codex", { exact: true }).click();
-  await dialog.getByText("Chat", { exact: true }).click();
-  await dialog.getByRole("textbox", { name: "Name", exact: true }).fill(name);
-  await dialog.getByRole("button", { name: "Start agent" }).click();
+  await startNewAgent(page, { name });
   await expect(page.getByRole("textbox", { name: `Message ${name}` })).toBeEnabled({ timeout: 30_000 });
 }
 
