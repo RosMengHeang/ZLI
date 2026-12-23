@@ -60,8 +60,8 @@ import {
   returnWork,
   sameWork,
   sampleCommits,
-  warmWork,
   WorkPackage,
+  warmWork,
 } from "./GitPackage.js";
 import { copySection, hashFile, openPackage, readRange, type SectionRange, writePackage } from "./packageFile.js";
 

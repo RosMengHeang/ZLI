@@ -211,6 +211,30 @@ describe("moving a branch's work", () => {
     expect(sameWork(await readWork(git, source), left)).toBe(true);
   });
 
+  it("packs while another Git holds the index, and waits for it to come home", async () => {
+    const { root, source, target, bundle } = await setup();
+    const away = join(root, "away");
+    const lock = join(source, ".git", "index.lock");
+    await writeFile(lock, "");
+    const left = await send(source, target, bundle, away);
+    await writeFile(join(away, "edited.txt"), "edited there\n");
+    const back = await packWork(git, away, { moveId, bundlePath: join(root, "back.bundle"), have: [left.head] });
+    await fetchWork(git, source, { moveId, bundlePath: join(root, "back.bundle"), package: back });
+    let released = false;
+    const busy: typeof git.run = async (args, options) => {
+      try {
+        return await git.run(args, options);
+      } catch (error) {
+        released = true;
+        await rm(lock, { force: true });
+        throw error;
+      }
+    };
+    expect(await returnWork({ run: busy }, source, { left, package: back })).toBe(true);
+    expect(released).toBe(true);
+    expect(await readFile(join(source, "edited.txt"), "utf8")).toBe("edited there\n");
+  });
+
   it.each([
     ["assume-unchanged", "kept.txt"],
     ["assume-unchanged", "edited.txt"],

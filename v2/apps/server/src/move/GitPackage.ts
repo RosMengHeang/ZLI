@@ -6,6 +6,7 @@ import * as z from "zod";
 
 import { DEFAULT_UNTRACKED_LIMITS, oversizedUntracked } from "../checkpoints/untrackedLimits.js";
 import type { GitProcess } from "../git/GitProcess.js";
+import { whenUnlocked } from "../git/whenUnlocked.js";
 
 export class MoveError extends Error {}
 
@@ -65,8 +66,11 @@ async function withIndex<T>(run: (env: { GIT_INDEX_FILE: string }) => Promise<T>
 /** Writing many small files one at a time is slow on Windows. Git uses this only for a large checkout. */
 const MANY_WRITERS = ["-c", `checkout.workers=${Math.max(4, Math.min(16, availableParallelism()))}`];
 
-/** The files in the folder as a tree, without touching what the person staged. */
-async function filesTree(git: Git, cwd: string, leftOut: readonly string[]): Promise<string> {
+/**
+ * Runs `read` on a copy of the folder's index. Even `write-tree` locks the index it reads, which fails while an agent's
+ * or the person's own Git holds that lock, and makes theirs fail the other way round.
+ */
+async function onIndexCopy<T>(git: Git, cwd: string, read: (env: { GIT_INDEX_FILE: string }) => Promise<T>) {
   const index = resolve(cwd, await line(git, ["rev-parse", "--git-path", "index"], cwd));
   return withIndex(async (env) => {
     const written = await stat(index).catch(() => undefined);
@@ -75,11 +79,19 @@ async function filesTree(git: Git, cwd: string, leftOut: readonly string[]): Pro
       // Git reads a file again when it is as new as the index, so the copy must not look newer than the original.
       await utimes(env.GIT_INDEX_FILE, written.atime, written.mtime);
     }
+    return read(env);
+  });
+}
+
+const stagedTree = (git: Git, cwd: string) => onIndexCopy(git, cwd, (env) => line(git, ["write-tree"], cwd, env));
+
+/** The files in the folder as a tree, without touching what the person staged. */
+const filesTree = (git: Git, cwd: string, leftOut: readonly string[]) =>
+  onIndexCopy(git, cwd, async (env) => {
     const exclude = leftOut.map((path) => `:(exclude,literal)${path}`);
     await git.run(["add", "--all", "--", ".", ...exclude], { cwd, env, timeoutMs: GIT_TIMEOUT_MS });
     return line(git, ["write-tree"], cwd, env);
   });
-}
 
 export async function readWork(git: Git, cwd: string): Promise<WorkState> {
   const [head, branch, unmerged] = await Promise.all([
@@ -91,8 +103,8 @@ export async function readWork(git: Git, cwd: string): Promise<WorkState> {
   if (!branch) throw new MoveError("This folder is not on a branch. Check out a branch, then move the chat.");
   if (unmerged) throw new MoveError("This folder has merge conflicts. Finish the merge, then move the chat.");
   const leftOut = await oversizedUntracked(git, cwd, DEFAULT_UNTRACKED_LIMITS);
-  const [stagedTree, files] = await Promise.all([line(git, ["write-tree"], cwd), filesTree(git, cwd, leftOut)]);
-  return { branch, head, stagedTree, filesTree: files, leftOut };
+  const [staged, files] = await Promise.all([stagedTree(git, cwd), filesTree(git, cwd, leftOut)]);
+  return { branch, head, stagedTree: staged, filesTree: files, leftOut };
 }
 
 /** Whether two readings of one folder hold the same work. */
@@ -313,19 +325,21 @@ export async function returnWork(
   try {
     if (!(await canReturnWork(plainGit, cwd, input))) return false;
     const git = await guardedGit(plainGit, cwd);
-    await git.run(["read-tree", "--reset", left.filesTree], { cwd });
+    await whenUnlocked(() => git.run(["read-tree", "--reset", left.filesTree], { cwd }));
     try {
       await git.run(["update-index", "-q", "--refresh"], { cwd }).catch(() => undefined);
-      await git.run([...MANY_WRITERS, "read-tree", "-m", "-u", left.filesTree, work.filesTree], {
-        cwd,
-        timeoutMs: GIT_TIMEOUT_MS,
-      });
+      await whenUnlocked(() =>
+        git.run([...MANY_WRITERS, "read-tree", "-m", "-u", left.filesTree, work.filesTree], {
+          cwd,
+          timeoutMs: GIT_TIMEOUT_MS,
+        }),
+      );
     } catch {
-      await git.run(["read-tree", "--reset", left.stagedTree], { cwd });
+      await whenUnlocked(() => git.run(["read-tree", "--reset", left.stagedTree], { cwd }));
       return false;
     }
     await git.run(["update-ref", "-m", "zli: chat came back", "HEAD", work.head, left.head], { cwd });
-    await git.run(["read-tree", "--reset", work.stagedTree], { cwd });
+    await whenUnlocked(() => git.run(["read-tree", "--reset", work.stagedTree], { cwd }));
     return true;
   } catch {
     return false;
