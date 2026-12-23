@@ -19,6 +19,7 @@ export const ReviewPane = lazyPane(() => import("../review/ReviewPane.js").then(
 export const WhatsNewDialog = lazyPane(() =>
   import("../updates/WhatsNewDialog.js").then((module) => module.WhatsNewDialog),
 );
+export const MoveDialog = lazyPane(() => import("../machines/move/MoveDialog.js").then((module) => module.MoveDialog));
 export const BrowserPane = lazyPane(() => import("../browser/BrowserPane.js").then((module) => module.BrowserPane));
 export const MobilePane = lazyPane(() => import("../mobile/MobilePane.js").then((module) => module.MobilePane));
 export const PullRequestPane = lazyPane(() =>

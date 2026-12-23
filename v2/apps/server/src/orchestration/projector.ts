@@ -7,6 +7,7 @@ import {
   deriveSharedProjectContexts,
   type EnvironmentDescriptor,
   finishTurnActivities,
+  importChat,
   isBuddyEvent,
   isHuddleEvent,
   pruneDevServers,
@@ -16,6 +17,7 @@ import {
   recordTurnStatus,
   removeDevServer,
   removeSession,
+  setThreadMove,
   upsertDevServer,
   upsertThreadActivity,
   upsertUsageRecord,
@@ -298,6 +300,10 @@ function applyProjectionEvent(projection: RuntimeProjection, envelope: RuntimeEv
         }),
         lastSequence: envelope.sequence,
       };
+    case "thread.move.changed":
+      return { ...setThreadMove(projection, event.threadId, event.move), lastSequence: envelope.sequence };
+    case "thread.imported":
+      return { ...importChat(projection, event.chat), lastSequence: envelope.sequence };
     case "thread.fork.resolved":
       return {
         ...projection,
