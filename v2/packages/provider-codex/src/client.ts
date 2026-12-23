@@ -14,6 +14,8 @@ import {
 } from "./schema.js";
 
 export type CodexPeer = {
+  /** Undefined for a peer that is not a process. */
+  readonly pid?: number | undefined;
   request(method: string, params?: unknown): Promise<unknown>;
   notify?(method: string, params?: unknown): Promise<void>;
   respond(requestId: JsonRpcId, result: unknown): Promise<void>;
@@ -311,6 +313,11 @@ export class CodexAppServerClient {
     return this.request("account/rateLimits/read", undefined);
   }
 
+  /** The process that close() ends. */
+  get processId(): number | undefined {
+    return this.peer.pid;
+  }
+
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
@@ -540,6 +547,10 @@ class JsonlCodexPeer implements SpawnedPeer {
   /** The end of what the process wrote to stderr, to say why it exited. */
   private stderrTail = "";
 
+  get pid(): number | undefined {
+    return this.child.pid;
+  }
+
   constructor(private readonly child: ChildProcessWithoutNullStreams) {
     child.stdin.on("error", (error) => this.fail(error));
     child.stdout.setEncoding("utf8");
@@ -620,7 +631,9 @@ class JsonlCodexPeer implements SpawnedPeer {
 
   private consume(chunk: string): void {
     this.buffer += chunk;
-    if (this.buffer.length > MAX_JSONL_LINE_CHARS && !this.buffer.includes("\n")) {
+    // Only the new part can end the line. Searching the whole buffer each time makes a long line's cost quadratic.
+    if (!chunk.includes("\n")) {
+      if (this.buffer.length <= MAX_JSONL_LINE_CHARS) return;
       this.buffer = "";
       this.child.kill();
       this.fail(new CodexProviderError("invalid_response", "Codex output line exceeded the maximum size."));

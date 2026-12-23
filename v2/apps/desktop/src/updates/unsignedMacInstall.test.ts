@@ -189,6 +189,22 @@ describe("unsigned macOS swap", () => {
   );
 
   it.skipIf(process.platform === "win32")(
+    "keeps the installed app when the new one has a broken signature, which macOS would not start",
+    async () => {
+      const swap = await swapFixture();
+      const source = join(swap.directory, "source");
+      writeFileSync(join(source, "ZLI.app", "damaged"), "");
+      zipDirectory(source, swap.zip);
+      runSwap(swap, { reopen: true });
+
+      expect(await readFile(swap.errorPath, "utf8")).toContain("ZLI kept the version you have");
+      expect(await readFile(swap.marker, "utf8")).toBe("old");
+      expect(await readFile(swap.opened, "utf8")).toBe(`${swap.bundle}\n`);
+    },
+    SWAP_TEST_TIMEOUT_MS,
+  );
+
+  it.skipIf(process.platform === "win32")(
     "leaves ZLI closed when a swap on quit fails",
     async () => {
       const swap = await swapFixture();
@@ -410,6 +426,8 @@ zipfile.ZipFile(sys.argv[3]).extractall(sys.argv[4])
     chmodSync(join(bin, "ditto"), 0o755);
     chmodSync(join(bin, "xattr"), 0o755);
   }
+  // The fixtures are no real apps, so the real codesign would refuse them all. One with a "damaged" file fails.
+  writeFileSync(join(bin, "codesign"), '#!/bin/sh\nfor app; do :; done\n[ ! -e "$app/damaged" ]\n', { mode: 0o755 });
   writeFileSync(join(bin, "open"), `#!/bin/sh\nprintf '%s\\n' "$1" > ${JSON.stringify(opened)}\n`, { mode: 0o755 });
   chmodSync(join(bin, "open"), 0o755);
 }

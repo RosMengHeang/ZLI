@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
 
 import {
@@ -17,7 +17,7 @@ import {
   USUAL_LOGIN_ACCOUNT_ID,
 } from "@zli-v2/contracts";
 
-import { isPlainObject } from "../browser-tool/browserTool.js";
+import { isPlainObject, renameWithRetry } from "../browser-tool/browserTool.js";
 import { API_KEY_ENV, CONFIG_DIR_ENV, SIGN_IN_EXTRA_ENV, signInStatus } from "./accountEnv.js";
 import { shareUsualSetup } from "./accountSetup.js";
 
@@ -332,7 +332,7 @@ async function writePrivate(path: string, contents: string): Promise<void> {
   const temp = `${path}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
   try {
     await writeFile(temp, contents, { encoding: "utf8", mode: 0o600 });
-    await rename(temp, path);
+    await renameWithRetry(temp, path);
     // rename keeps the temp file's mode, but an older file at the same path may have been wider.
     await chmod(path, 0o600).catch(() => undefined);
   } catch (error) {

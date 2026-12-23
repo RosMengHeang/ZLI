@@ -18,6 +18,7 @@ const FAKE_SERVER = `
 const fs = require("node:fs");
 const readline = require("node:readline");
 if (process.env.PID_FILE) fs.writeFileSync(process.env.PID_FILE, String(process.pid));
+if (process.env.MODE === "leak") { process.stderr.write("bad key " + process.env.API_KEY + "\\n"); process.exit(3); }
 if (process.env.MODE === "crash") { process.stderr.write("starting\\nboom: missing API key\\n"); process.exit(3); }
 const tools = Array.from({ length: 5 }, (_, i) => ({ name: "tool" + i, description: "Tool " + i }));
 const reply = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
@@ -99,6 +100,11 @@ describe("probeMcpServer", () => {
       tools: [],
       problem: "fake stopped before it answered: boom: missing API key.",
     });
+  });
+
+  it("never repeats a key the server prints as it crashes", async () => {
+    const { server } = await fakeServer({ MODE: "leak", API_KEY: "sk-very-secret" });
+    expect((await probeMcpServer(server)).problem).toBe("fake stopped before it answered: bad key [API_KEY].");
   });
 
   it("gives up on a server that never answers and stops it", async () => {

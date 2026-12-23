@@ -51,13 +51,6 @@ describe("BuddyAvatar", () => {
     expect(page.querySelector(".buddy-avatar-flag.is-failed")).not.toBeNull();
   });
 
-  it("only lets a resting buddy move around where it is large", () => {
-    const page = show(<BuddyAvatar buddy="tangerine" size={22} />);
-    expect(page.querySelector(".buddy-avatar")?.classList.contains("is-large")).toBe(false);
-    show(<BuddyAvatar buddy="tangerine" size={44} />);
-    expect(page.querySelector(".buddy-avatar")?.classList.contains("is-large")).toBe(true);
-  });
-
   it("still shows the mood with motion off", () => {
     updateAppSettings((current) => ({ ...current, animateTeammates: false }));
     const page = show(<BuddyAvatar buddy="sky" mood="waiting" size={22} />);

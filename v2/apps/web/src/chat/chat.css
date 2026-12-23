@@ -1197,12 +1197,6 @@ button.thought-row:hover .thought-label { color: var(--zli-muted); }
   border-radius: var(--zli-radius-sm); font-size: var(--zli-text-xs);
 }
 .sub-agent-row:hover { background: var(--zli-hover); }
-.sub-agent-dot { flex: 0 0 auto; width: 7px; height: 7px; border-radius: 50%; }
-.sub-agent-dot.is-working { background: var(--zli-working, var(--zli-accent)); }
-.sub-agent-dot.is-waiting { background: var(--zli-amber); }
-.sub-agent-mark { flex: 0 0 auto; }
-.sub-agent-mark.is-done { color: var(--zli-green); }
-.sub-agent-mark.is-failed { color: var(--zli-red); }
 .sub-agent-name {
   flex: 0 1 auto; min-width: 0; max-width: 45%; overflow: hidden; color: var(--zli-text);
   font-weight: 500; text-overflow: ellipsis; white-space: nowrap;

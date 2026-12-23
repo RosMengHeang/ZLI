@@ -38,6 +38,35 @@ function fakeCdp(): {
 }
 
 describe("BrowserAutomation", () => {
+  it("remembers how the page was asked for and what is still being sent, however much loads after", async () => {
+    const { cdp, emit } = fakeCdp();
+    const automation = new BrowserAutomation(cdp);
+    await automation.start();
+    const request = (requestId: string, method: string, type: string) =>
+      emit("Network.requestWillBeSent", { requestId, type, request: { method, url: "https://example.com/" } });
+    const arrive = (loaderId: string, parentId?: string) =>
+      emit("Page.frameNavigated", { frame: { id: loaderId, loaderId, ...(parentId ? { parentId } : {}) } });
+    request("page", "POST", "Document");
+    arrive("page");
+    emit("Network.loadingFinished", { requestId: "page" });
+    request("frame", "GET", "Document");
+    arrive("frame", "page");
+    expect(automation.sending).toBe(false);
+    request("upload", "PUT", "XHR");
+    request("beacon", "POST", "Ping");
+    for (let index = 0; index < 600; index += 1) request(`image-${index}`, "GET", "Image");
+    expect(automation.pageMethod).toBe("POST");
+    emit("Network.responseReceived", { requestId: "upload", response: { status: 200 } });
+    expect(automation.sending).toBe(true);
+    emit("Network.loadingFinished", { requestId: "upload" });
+    expect(automation.sending).toBe(false);
+    // A form's answer that sends the browser on to an ordinary page.
+    request("saved", "POST", "Document");
+    request("saved", "GET", "Document");
+    arrive("saved");
+    expect(automation.pageMethod).toBe("GET");
+  });
+
   it("enables the CDP domains required for automation, design mode, and diagnostics", async () => {
     const { cdp, commands } = fakeCdp();
     await new BrowserAutomation(cdp).start();

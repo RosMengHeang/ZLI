@@ -13,10 +13,12 @@ function fakeLink() {
   const terminalListeners = new Set<(message: TerminalClientMessage) => void>();
   let snapshot = { state: { kind: "online", host: "h" }, generation: 1 } as LinkSnapshot;
   const attached: string[] = [];
+  const after: Array<number | undefined> = [];
   const commands: { type: string; data?: string }[] = [];
   let output = "$ ls\nREADME.md";
   return {
     attached,
+    after,
     commands,
     setOutput(text: string) {
       output = text;
@@ -43,8 +45,9 @@ function fakeLink() {
         terminalListeners.add(listener);
         return () => terminalListeners.delete(listener);
       },
-      attachTerminal(terminalId: string) {
+      attachTerminal(terminalId: string, afterSequence?: number) {
         attached.push(terminalId);
+        after.push(afterSequence);
       },
       async command(command: { type: string; data?: string }): Promise<RpcResponse> {
         commands.push(command);
@@ -100,6 +103,24 @@ describe("TerminalFeed", () => {
     await settle();
     expect(fake.attached).toEqual([ids.shell]);
     expect(feed.getSnapshot()).toMatchObject({ text: "$ ls\nREADME.md", loaded: true, error: undefined });
+    feed.stop();
+  });
+
+  it("attaches again from its own place when the desktop skipped output", async () => {
+    const fake = fakeLink();
+    const feed = new TerminalFeed(fake.link, ids.shell, 1);
+    feed.start();
+    await settle();
+    fake.emit({
+      kind: "stream",
+      message: { kind: "chunk", chunk: { terminalId: ids.shell, sequence: 5, bytesBase64: "JCA=" } },
+    } as TerminalClientMessage);
+    fake.emit({
+      kind: "stream",
+      message: { kind: "snapshot_required", terminalId: ids.shell, nextSequence: 40 },
+    } as TerminalClientMessage);
+    expect(fake.attached).toEqual([ids.shell, ids.shell]);
+    expect(fake.after).toEqual([0, 5]);
     feed.stop();
   });
 

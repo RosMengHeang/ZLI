@@ -119,6 +119,9 @@ describe("Android setup plan", () => {
 
 describe("Adoptium release lookup", () => {
   it("builds the query and reads the package", () => {
+    // Adoptium publishes no Java 17 for Windows on ARM, which runs the x64 one.
+    expect(adoptiumReleaseUrl("windows", "arm64")).toContain("architecture=x64");
+    expect(adoptiumReleaseUrl("linux", "arm64")).toContain("architecture=aarch64");
     expect(adoptiumReleaseUrl("macos", "arm64")).toBe(
       "https://api.adoptium.net/v3/assets/latest/17/hotspot?architecture=aarch64&image_type=jre&os=mac&vendor=eclipse",
     );

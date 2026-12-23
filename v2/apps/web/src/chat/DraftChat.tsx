@@ -1,4 +1,9 @@
-import type { PermissionMode, RuntimeProjection, WorktreeProjection } from "@zli-v2/contracts";
+import {
+  type PermissionMode,
+  type RuntimeProjection,
+  startingPermission,
+  type WorktreeProjection,
+} from "@zli-v2/contracts";
 import { useContext, useState } from "react";
 
 import { useAccounts } from "../accounts/accounts.js";
@@ -171,7 +176,7 @@ export function DraftChat({
             onReasoningEffortChange={setChosenEffort}
             fast={fastValue ? fastOn : undefined}
             onFastChange={setFastOn}
-            permissionMode={launch.permissionMode ?? "supervised"}
+            permissionMode={startingPermission(provider, launch.permissionMode ?? "supervised")}
             onPermissionModeChange={(permissionMode) => onChange({ permissionMode })}
             projectId={worktree.projectId}
             worktreeId={worktree.worktreeId}

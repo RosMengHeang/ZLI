@@ -46,6 +46,9 @@ export class ScrcpySession {
   #video: ScrcpySocket | undefined;
   #control: ScrcpySocket | undefined;
   #closed = false;
+  #closeReason = "";
+  /** Until start() resolves, its rejection is what reports a failure, not onClose. */
+  #started = false;
   #serverOutput = "";
 
   private constructor(options: ScrcpySessionOptions) {
@@ -57,6 +60,7 @@ export class ScrcpySession {
     const session = new ScrcpySession(options);
     try {
       await session.#start();
+      session.#started = true;
     } catch (cause) {
       await session.close("start failed");
       throw cause;
@@ -78,6 +82,7 @@ export class ScrcpySession {
   async close(reason = "closed"): Promise<void> {
     if (this.#closed) return;
     this.#closed = true;
+    this.#closeReason = reason;
     this.#video?.destroy();
     this.#control?.destroy();
     this.#server?.kill();
@@ -86,7 +91,7 @@ export class ScrcpySession {
       await runner
         .run(adb, ["-s", serial, "forward", "--remove", `tcp:${this.#port}`], { env, timeoutMs: 10_000 })
         .catch(() => undefined);
-    this.#options.onClose(reason);
+    if (this.#started) this.#options.onClose(reason);
   }
 
   async #start(): Promise<void> {
@@ -127,6 +132,10 @@ export class ScrcpySession {
       }
     };
     deliver(video.first);
+    if (this.#closed) {
+      video.socket.destroy();
+      throw new Error(this.#closeReason);
+    }
     video.socket.on("data", deliver);
     video.socket.on("close", () => void this.close("The device closed the screen stream."));
 

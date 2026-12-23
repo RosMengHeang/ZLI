@@ -1,6 +1,13 @@
 // @vitest-environment jsdom
 
-import { CommandId, EnvironmentId, ProjectId, type RuntimeProjection, type ThreadProjection } from "@zli-v2/contracts";
+import {
+  BUDDY_CHAT,
+  CommandId,
+  EnvironmentId,
+  ProjectId,
+  type RuntimeProjection,
+  type ThreadProjection,
+} from "@zli-v2/contracts";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -123,6 +130,33 @@ afterEach(() => {
 });
 
 describe("ChatView", () => {
+  it("shows someone on a shared project that a buddy's chat is the host's, in place of its cards and message box", async () => {
+    const request = { requestId: "r1", threadId, kind: "approval", payload: { toolName: "Bash" } };
+    const show = (unattended: boolean, grant: Record<string, unknown>) =>
+      render(
+        projectionWith({
+          threads: [{ ...thread, ...(unattended ? { unattended: true } : {}) } as ThreadProjection],
+          requests: [request] as unknown as RuntimeProjection["requests"],
+        }),
+        undefined,
+        undefined,
+        false,
+        { machine: { current: () => ({ kind: "peer", peerGrant: grant }) } } as unknown as Partial<ZliBridge>,
+      );
+    const project = { mode: "projects", projectIds: [projectId], permission: "collaborate" };
+    const buddy = (await show(true, project)).container;
+    expect(buddy.querySelector(".chat-dock")?.textContent).toBe(BUDDY_CHAT);
+    expect(buddy.querySelector("textarea")).toBeNull();
+    for (const [unattended, grant] of [
+      [false, project],
+      [true, { mode: "full" }],
+    ] as const) {
+      const { container } = await show(unattended, grant);
+      expect(container.textContent).not.toContain(BUDDY_CHAT);
+      expect(container.querySelector("textarea")).not.toBeNull();
+    }
+  });
+
   it("offers the signed-in agents' models before the first message and moves the chat to the one picked", async () => {
     const idle = { ...thread, status: "idle", activeTurnId: undefined } as ThreadProjection;
     const onSwitchAgent = vi.fn(async () => undefined);
@@ -1163,7 +1197,7 @@ describe("ChatView", () => {
       false,
       { app: { openExternal } } as unknown as Partial<ZliBridge>,
     );
-    expect([...container.querySelectorAll(".turn-rail-text")].map((item) => item.textContent)).toEqual([
+    expect([...container.querySelectorAll(".turn-rail-tick")].map((item) => item.getAttribute("aria-label"))).toEqual([
       "First question",
       "Second question",
       "Third question",

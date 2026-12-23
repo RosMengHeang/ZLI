@@ -33,7 +33,7 @@ export function trimCodeCaches(sessionData: string, buildId: string): CacheTrimR
     reason = "build";
   } else {
     for (const folder of folders) {
-      if (folderBytes(folder) <= CODE_CACHE_LIMIT_BYTES) continue;
+      if (folderBytes(folder, CODE_CACHE_LIMIT_BYTES) <= CODE_CACHE_LIMIT_BYTES) continue;
       if (removeFolder(folder)) cleared.push(folder);
       reason = "size";
     }
@@ -65,7 +65,8 @@ function removeFolder(folder: string): boolean {
   }
 }
 
-export function folderBytes(path: string): number {
+/** The size of a folder, counted only until it passes `limit`, since this runs while the app waits to start. */
+export function folderBytes(path: string, limit: number): number {
   let info: ReturnType<typeof statSync> | undefined;
   try {
     info = statSync(path);
@@ -74,7 +75,10 @@ export function folderBytes(path: string): number {
   }
   if (!info.isDirectory()) return info.size;
   let total = 0;
-  for (const name of listFolder(path)) total += folderBytes(join(path, name));
+  for (const name of listFolder(path)) {
+    total += folderBytes(join(path, name), limit - total);
+    if (total > limit) break;
+  }
   return total;
 }
 

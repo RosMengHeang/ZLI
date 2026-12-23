@@ -13,6 +13,7 @@ import {
 import { afterEach, describe, expect, it } from "vitest";
 
 import { Database } from "../db/Database.js";
+import { GitProcess } from "../git/GitProcess.js";
 import { Engine } from "../orchestration/Engine.js";
 import { setupShell, WorktreeSetupRunner } from "./WorktreeSetup.js";
 import { setupCommandsHash } from "./zliConfig.js";
@@ -109,6 +110,17 @@ async function until(check: () => Promise<boolean>) {
 }
 
 describe("worktree setup", () => {
+  it("copies a subfolder project's files to the same folder of the worktree", async () => {
+    const fixture = await setupFixture({ version: 1, worktree: { copy: [".env"] } });
+    await writeFile(join(fixture.repoPath, ".env"), "KEY=1\n");
+    // Makes "repo" a folder of a larger repository.
+    await new GitProcess().run(["init", "--quiet"], { cwd: join(fixture.repoPath, "..") });
+    const runner = startRunner(fixture.engine, fakeTerminals(fixture.engine));
+    await runner.run({ ...fixture, signal: new AbortController().signal });
+    await expect(readFile(join(fixture.worktreePath, "repo", ".env"), "utf8")).resolves.toBe("KEY=1\n");
+    await expect(readFile(join(fixture.worktreePath, ".env"))).rejects.toThrow();
+  });
+
   it("copies files, waits for approval, then runs each command in its own terminal", async () => {
     const fixture = await setupFixture({ version: 1, worktree: { copy: [".env"], setup: ["echo one", "echo two"] } });
     await writeFile(join(fixture.repoPath, ".env"), "KEY=1\n");

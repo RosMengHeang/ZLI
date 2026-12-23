@@ -6,7 +6,7 @@ import {
   type ThreadId as ThreadIdValue,
   WorktreeId,
 } from "@zli-v2/contracts";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { Database } from "../db/Database.js";
 import { Engine } from "../orchestration/Engine.js";
@@ -30,6 +30,7 @@ const environment = {
 const worktreeId = WorktreeId.parse("00000000-0000-4000-8000-000000000a03");
 const threadId = ThreadId.parse("00000000-0000-4000-8000-000000000a04");
 const IDLE_STOP_MS = 30;
+const AGENT_PID = 9001;
 
 /** A provider whose sessions are processes: stopSession ends one, startSession starts another. */
 class ProcessAdapter implements ProviderAdapter {
@@ -68,6 +69,9 @@ class ProcessAdapter implements ProviderAdapter {
   hasSession(): boolean {
     return this.running;
   }
+  async processId(_input: { threadId: ThreadIdValue }): Promise<number | undefined> {
+    return AGENT_PID;
+  }
   async readThread(input: { threadId: ThreadIdValue }) {
     return { threadId: input.threadId, turns: [] };
   }
@@ -91,7 +95,11 @@ afterEach(() => {
   for (const database of databases.splice(0)) database.close();
 });
 
-async function setup(idleStopMs = IDLE_STOP_MS, failedStopMs?: number) {
+async function setup(
+  idleStopMs = IDLE_STOP_MS,
+  failedStopMs?: number,
+  options: ConstructorParameters<typeof ProviderReactor>[3] = {},
+) {
   const database = new Database({ path: ":memory:" });
   databases.push(database);
   const engine = new Engine({ database, environment });
@@ -100,6 +108,7 @@ async function setup(idleStopMs = IDLE_STOP_MS, failedStopMs?: number) {
   const reactor = new ProviderReactor(engine, service, undefined, {
     idleStopMs,
     ...(failedStopMs ? { failedStopMs } : {}),
+    ...options,
   });
   let sequence = 0;
   const dispatch = (command: Parameters<Engine["dispatchPromise"]>[0]["command"]) => {
@@ -163,6 +172,64 @@ describe("ProviderReactor idle stop", () => {
     await done();
   });
 
+  it("keeps an idle agent whose dev server still runs until that ends, unless the person stops the chat", async () => {
+    const agent = { pid: AGENT_PID, ppid: 1, pgid: AGENT_PID, commandLine: "codex app-server" };
+    const devServer = { pid: 9002, ppid: AGENT_PID, pgid: 9002, commandLine: "sh -c 'npm run dev'" };
+    let list = [agent, devServer];
+    const leftRunning = { processes: async () => list, listeners: async () => new Set<number>() };
+    const start = async () => {
+      const context = await setup(IDLE_STOP_MS, undefined, { leftRunning });
+      await context.dispatch({ type: "thread.send", threadId, text: "start the dev server" });
+      await context.reactor.waitForIdle();
+      context.adapter.emit({
+        type: "activity",
+        threadId,
+        turnId: "turn-1",
+        activity: { activityId: "s1", kind: "command", title: "npm run dev", status: "completed", background: true },
+      });
+      context.adapter.emit({ type: "turn.completed", threadId, turnId: "turn-1", status: "completed" });
+      await context.reactor.waitForIdle();
+      return context;
+    };
+    const first = await start();
+    await first.idleLongEnough();
+    expect(first.adapter.running).toBe(true);
+    list = [agent];
+    // The list read for the last check is shared for two seconds.
+    await vi.waitFor(() => expect(first.adapter.running).toBe(false), 4_000);
+    await first.done();
+
+    list = [agent, devServer];
+    const second = await start();
+    await second.dispatch({ type: "thread.stop", threadId });
+    await second.reactor.waitForIdle();
+    expect(second.adapter.running).toBe(false);
+    await second.done();
+  });
+
+  it("parks an agent in the end when what it left running can never be read", async () => {
+    let reads = 0;
+    const processes = async () => {
+      reads += 1;
+      throw new Error("ps failed");
+    };
+    const context = await setup(IDLE_STOP_MS, undefined, {
+      leftRunning: { processes, listeners: async () => new Set<number>() },
+    });
+    await context.dispatch({ type: "thread.send", threadId, text: "hi" });
+    await context.reactor.waitForIdle();
+    context.adapter.emit({
+      type: "activity",
+      threadId,
+      turnId: "turn-1",
+      activity: { activityId: "s1", kind: "command", title: "npm run dev", status: "completed", background: true },
+    });
+    context.adapter.emit({ type: "turn.completed", threadId, turnId: "turn-1", status: "completed" });
+    await vi.waitFor(() => expect(context.adapter.running).toBe(false), 2_000);
+    expect(reads).toBe(3);
+    await context.done();
+  });
+
   it("starts the process again on the same conversation for the next message", async () => {
     const { adapter, dispatch, reactor, thread, turn, idleLongEnough, done } = await setup();
     await turn("hi");
@@ -209,7 +276,12 @@ describe("ProviderReactor idle stop", () => {
 });
 
 /** Three chats each take one turn and go idle; resolves which still have their process. */
-async function threeIdleAgents(options: ConstructorParameters<typeof ProviderReactor>[3], settleMs = 0) {
+async function threeIdleAgents(
+  options: ConstructorParameters<typeof ProviderReactor>[3],
+  settleMs = 0,
+  /** What a command in every chat printed. */
+  printed?: string,
+) {
   const database = new Database({ path: ":memory:" });
   databases.push(database);
   const engine = new Engine({ database, environment });
@@ -225,6 +297,10 @@ async function threeIdleAgents(options: ConstructorParameters<typeof ProviderRea
     }
     override hasSession(input?: { threadId: ThreadIdValue }): boolean {
       return input ? adapters.get(input.threadId) === true : false;
+    }
+    /** 9001, 9002 and 9003, in the order the chats start. */
+    override async processId(input: { threadId: ThreadIdValue }): Promise<number | undefined> {
+      return AGENT_PID + [...adapters.keys()].indexOf(input.threadId);
     }
   })();
   const service = new ProviderService(new ProviderRegistry([adapter]));
@@ -263,6 +339,16 @@ async function threeIdleAgents(options: ConstructorParameters<typeof ProviderRea
     await reactor.waitForIdle();
     await dispatch({ type: "thread.send", threadId: id, text: "hi" });
     await reactor.waitForIdle();
+    if (printed) {
+      const activity = {
+        activityId: "s1",
+        kind: "command",
+        title: "Run",
+        detail: printed,
+        status: "completed",
+      } as const;
+      adapter.emit({ type: "activity", threadId: id, turnId: `turn-${adapter.turns}`, activity });
+    }
     adapter.emit({ type: "turn.completed", threadId: id, turnId: `turn-${adapter.turns}`, status: "completed" });
     await reactor.waitForIdle();
     await new Promise((resolve) => setTimeout(resolve, 5));
@@ -281,6 +367,26 @@ describe("ProviderReactor warm limit", () => {
     const { running, statuses } = await threeIdleAgents({ idleStopMs: 0, maxWarmAgents: 2 });
     expect(running).toEqual([false, true, true]);
     expect(statuses).toEqual(["idle", "idle", "idle"]);
+  });
+
+  it("keeps only the agent whose own server listens, when every chat printed the port", async () => {
+    let lookups = 0;
+    const leftRunning = {
+      processes: async () => [
+        ...[9001, 9002, 9003].map((pid) => ({ pid, ppid: 1, pgid: pid, commandLine: "codex app-server" })),
+        // Started with `&`: its shell ended, so only the group says which agent it belongs to.
+        { pid: 9100, ppid: 1, pgid: 9002, commandLine: "node vite" },
+      ],
+      listeners: async () => {
+        lookups += 1;
+        return new Set([9100]);
+      },
+    };
+    const options = { idleStopMs: 60_000, maxWarmAgents: 0, memoryLow: () => true, memorySweepMs: 40, leftRunning };
+    const { running } = await threeIdleAgents(options, 120, "  Local:   http://localhost:5173/");
+    // The third is the one used last, which a low-memory sweep keeps anyway.
+    expect(running.slice(0, 2)).toEqual([false, true]);
+    expect(lookups).toBe(1);
   });
 
   it("keeps only the agent used last running while the machine is short of memory", async () => {
