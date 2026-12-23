@@ -447,6 +447,34 @@ describe("authenticated local RPC server", () => {
     }
   });
 
+  it("does not let a client open an agent's session by its id", async () => {
+    const socket = await connected(await makeServer());
+    socket.send(
+      JSON.stringify({
+        type: "command",
+        request: {
+          protocolVersion: 1,
+          commandId: "00000000-0000-4000-8000-000000000191",
+          command: {
+            type: "thread.start",
+            threadId: "00000000-0000-4000-8000-000000000192",
+            worktreeId: "00000000-0000-4000-8000-000000000193",
+            provider: "claude-code",
+            cwd: tmpdir(),
+            carries: "00000000-0000-4000-8000-000000000194",
+          },
+        },
+      }),
+    );
+    await expect(nextMessage(socket)).resolves.toMatchObject({
+      response: {
+        accepted: false,
+        error: { message: "Only a chat that arrives from another machine brings its agent's session." },
+      },
+    });
+    socket.close();
+  });
+
   it("serves worktree files directly without recording file commands as events", async () => {
     const root = await mkdtemp(join(tmpdir(), "zli-rpc-files-"));
     try {

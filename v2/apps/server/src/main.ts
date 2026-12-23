@@ -57,17 +57,19 @@ import { McpSignIns } from "./mcp/signIn/McpSignIns.js";
 import { SignInBroker } from "./mcp/signIn/SignInBroker.js";
 import { sealSignIns } from "./mcp/signIn/tokenFile.js";
 import { projectionMetroEnv } from "./mobile/metroEnv.js";
+import { keepsSessionFiles } from "./move/agentSessions.js";
+import { MoveService } from "./move/MoveService.js";
 import { AgentMessageReactor } from "./orchestration/AgentMessageReactor.js";
 import { Engine } from "./orchestration/Engine.js";
 import { PluginStore } from "./plugins/PluginStore.js";
+import { AcpAgentStore } from "./providers/AcpAgentStore.js";
+import { AcpRegistryClient } from "./providers/AcpRegistryClient.js";
 import { AgentSettingsStore } from "./providers/AgentSettingsStore.js";
 import { ChatTitler, claudeTitleWriter } from "./providers/ChatTitler.js";
 import { createDefaultCliProbe, findAntigravityCli } from "./providers/discoverCliProviders.js";
 import { ProviderReactor } from "./providers/ProviderReactor.js";
 import { ProviderService } from "./providers/ProviderService.js";
 import { ReasoningMemory } from "./providers/ReasoningMemory.js";
-import { AcpAgentStore } from "./providers/AcpAgentStore.js";
-import { AcpRegistryClient } from "./providers/AcpRegistryClient.js";
 import { createDynamicAcpAdapter, createProviderRegistry } from "./providers/registerProviders.js";
 import { UsageLimitResumer } from "./providers/UsageLimitResumer.js";
 import { IN_HOST_BUNDLE, isMainModule } from "./remote/hostBundle.js";
@@ -426,6 +428,22 @@ export async function startRuntime(options: {
     ...(process.env.ZLI_AGENT_AUTO_RESUME === "0" ? { autoResume: false } : {}),
     attachmentsDir: join(dirname(databasePath), "attachments"),
   });
+  const moves = new MoveService({
+    engine,
+    git: new GitProcess({ maxOutputBytes: 64 * 1024 * 1024 }),
+    dir: join(dirname(databasePath), "moves"),
+    projectsDir: join(userHome, "zli-projects"),
+    attachmentsDir: join(dirname(databasePath), "attachments"),
+    agentHome: async (provider, accountId) => {
+      if (!keepsSessionFiles(provider)) return undefined;
+      const [variable, folder] =
+        provider === "codex" ? (["CODEX_HOME", ".codex"] as const) : (["CLAUDE_CONFIG_DIR", ".claude"] as const);
+      const account = await resolveAccount(provider, accountId);
+      return account?.env[variable] || process.env[variable]?.trim() || join(userHome, folder);
+    },
+    setup: (context) => worktreeSetup.run(context),
+  });
+  void moves.sweep().catch((error: unknown) => logger.record("warn", "Old moves were not cleared", {}, { error }));
   const agentMessageReactor = new AgentMessageReactor(engine);
   const diagnosticsReactor = new DiagnosticsReactor(engine, logger);
   const legacyImportReactor = new LegacyImportReactor(engine);
@@ -587,6 +605,7 @@ export async function startRuntime(options: {
     },
     attachmentsDir: join(dirname(databasePath), "attachments"),
     checkpoints,
+    moves,
     mcpServers,
     issues: { github: new GitHubIssues(), gitlab: new GitLabIssues(), linear: linearIssues },
     skills,

@@ -18,6 +18,7 @@ import {
   WorktreeId,
 } from "./ids.js";
 import { LegacyImportPreview } from "./import.js";
+import { ImportedChat } from "./importedChat.js";
 import { SetupDecision, WorktreeSetupProjection } from "./projectConfig.js";
 import { ProjectProjection, SupportBundleProjection, WorktreeProjection } from "./projections.js";
 import { ProjectNotes } from "./projectNotes.js";
@@ -36,6 +37,7 @@ import {
 } from "./provider.js";
 import { ReviewProjection } from "./review.js";
 import { TerminalActivity, TerminalProjection, TerminalStatus } from "./terminal.js";
+import { ThreadMove } from "./threadMove.js";
 
 export const RuntimeEvent = z.discriminatedUnion("type", [
   z.object({ type: z.literal("runtime.ready") }),
@@ -141,6 +143,8 @@ export const RuntimeEvent = z.discriminatedUnion("type", [
     steer: z.literal(true).optional(),
   }),
   z.object({ type: z.literal("thread.stop.requested"), threadId: ThreadId }),
+  z.object({ type: z.literal("thread.move.changed"), threadId: ThreadId, move: ThreadMove.optional() }),
+  z.object({ type: z.literal("thread.imported"), chat: ImportedChat }),
   /** No name means the name was cleared. */
   z.object({ type: z.literal("thread.renamed"), threadId: ThreadId, name: AgentName.optional() }),
   /** ZLI titled the chat from its first message. */

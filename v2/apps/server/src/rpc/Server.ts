@@ -87,6 +87,9 @@ import type { AgentHistoryScanner } from "../import/AgentHistoryScanner.js";
 import { defaultIssueSources, IssueError, type IssueSources, runIssueCommand } from "../issues/IssueService.js";
 import { McpRequestError } from "../mcp/McpServerStore.js";
 import { SignInError } from "../mcp/signIn/oauth.js";
+import { MoveError } from "../move/GitPackage.js";
+import { isMoveCommand, type MoveService } from "../move/MoveService.js";
+import { DomainError } from "../orchestration/decider.js";
 import type { Engine } from "../orchestration/Engine.js";
 import { isPluginError, type PluginStore } from "../plugins/PluginStore.js";
 import { runPluginCommand } from "../plugins/runPluginCommand.js";
@@ -145,6 +148,8 @@ type RpcServerOptions = {
   forges?: ForgeService;
   /** Turn diffs and restores. Without it, checkpoint commands are answered as unavailable. */
   checkpoints?: Pick<TurnCheckpoints, "run">;
+  /** Moves chats to and from other machines. Without it, those commands are answered as unavailable. */
+  moves?: Pick<MoveService, "run">;
   /** The MCP servers from Settings. Without it, MCP commands are answered as unavailable. */
   mcpServers?: McpServerCommands;
   /** The skills from Settings. Without it, skills commands are answered as unavailable. */
@@ -216,6 +221,7 @@ export class RpcServer {
   private readonly issues: IssueSources;
   private readonly forges: ForgeService;
   private readonly checkpoints: RpcServerOptions["checkpoints"];
+  private readonly moves: RpcServerOptions["moves"];
   private readonly mcpServers: RpcServerOptions["mcpServers"];
   private readonly skills: SkillStore | undefined;
   private readonly plugins: PluginStore | undefined;
@@ -263,6 +269,7 @@ export class RpcServer {
     this.issues = options.issues ?? defaultIssueSources();
     this.forges = options.forges ?? new ForgeService();
     this.checkpoints = options.checkpoints;
+    this.moves = options.moves;
     this.mcpServers = options.mcpServers;
     this.skills = options.skills;
     this.plugins = options.plugins;
@@ -1304,6 +1311,27 @@ export class RpcServer {
     return true;
   }
 
+  /** A chat's package goes chunk by chunk through these answers, so none of it reaches the event log. */
+  private async handleMoveCommand(client: WebSocket, request: RpcRequest): Promise<boolean> {
+    const { command, commandId } = request;
+    if (!isMoveCommand(command)) return false;
+    try {
+      if (!this.moves) throw new MoveError("This ZLI cannot move chats. Update it, then try again.");
+      const result = await this.moves.run(command);
+      send(client, { type: "response", response: { commandId, accepted: true, result } });
+    } catch (error) {
+      const known = error instanceof MoveError || error instanceof DomainError;
+      const message = known
+        ? error.message
+        : `The chat could not be moved: ${redactSecrets(error instanceof Error ? error.message : String(error))}`;
+      send(client, {
+        type: "response",
+        response: { commandId, accepted: false, error: { code: "invalid_request", message, retryable: !known } },
+      });
+    }
+    return true;
+  }
+
   /** Image bytes are written to disk before dispatch; the command that reaches the event log carries only paths. */
   private async storeAttachments(request: RpcRequest): Promise<RpcRequest> {
     const command = request.command;
@@ -1404,6 +1432,7 @@ export class RpcServer {
         if (await this.handleIssueCommand(client, message.data.request)) return;
         if (await this.handleForgeCommand(client, message.data.request)) return;
         if (await this.handleCheckpointCommand(client, message.data.request)) return;
+        if (await this.handleMoveCommand(client, message.data.request)) return;
         if (await this.handleProjectConfig(client, message.data.request)) return;
         if (await this.handleProjectBranch(client, message.data.request)) return;
         if (await this.handleThreadHistory(client, message.data.request)) return;
@@ -1437,13 +1466,16 @@ export class RpcServer {
           const scopeError =
             request.command.type === "thread.request" && isAppDraft(request.command.request.requestId)
               ? "App cards come only from ZLI's connected apps relay."
-              : request.command.type === "huddle.create" || request.command.type === "huddle.join"
-                ? huddleScopeError(
-                    await this.engine.projection(),
-                    request.command,
-                    this.mcpServers?.list().agentScope ?? "project",
-                  )
-                : undefined;
+              : request.command.type === "thread.start" && request.command.carries !== undefined
+                ? // It names an agent session on this computer, which may belong to a chat the client cannot see.
+                  "Only a chat that arrives from another machine brings its agent's session."
+                : request.command.type === "huddle.create" || request.command.type === "huddle.join"
+                  ? huddleScopeError(
+                      await this.engine.projection(),
+                      request.command,
+                      this.mcpServers?.list().agentScope ?? "project",
+                    )
+                  : undefined;
           if (scopeError) {
             send(client, {
               type: "response",

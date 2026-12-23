@@ -8,6 +8,11 @@ import {
   HostKeyScan,
   type MachineIdentity,
   MachineView,
+  MoveArrival,
+  MoveCheck,
+  MoveProgress,
+  type MoveRoute,
+  type MoveStart,
   PeerApproveInput,
   PeerHostStatus,
   PeerInvitePreview,
@@ -18,6 +23,7 @@ import {
   RemoteMachineId,
   RemoteMachineInput,
   SshDiscoveredHost,
+  ThreadId,
 } from "@zli-v2/contracts";
 import * as z from "zod";
 
@@ -96,6 +102,34 @@ export function createMachineApi(ipc: PreloadIpc, identity: MachineIdentity) {
         CloudActionResult.parse(await ipc.invoke("zli:machine:cloud:stop", CloudSandboxActionInput.parse(input))),
       delete: async (input: CloudSandboxActionInput) =>
         view(await ipc.invoke("zli:machine:cloud:delete", CloudSandboxActionInput.parse(input))),
+    },
+    move: {
+      list: async () => MoveProgress.array().parse(await ipc.invoke("zli:machine:move:list")),
+      onChange: (listener: (moves: MoveProgress[]) => void) =>
+        ipc.on("zli:machine:moves", (_event, value) => {
+          const parsed = MoveProgress.array().safeParse(value);
+          if (parsed.success) listener(parsed.data);
+        }),
+      check: async (route: MoveRoute) => MoveCheck.parse(await ipc.invoke("zli:machine:move:check", route)),
+      /** Undefined when the person said no to sending to this machine. */
+      start: async (input: MoveStart) =>
+        MoveProgress.optional().parse(await ipc.invoke("zli:machine:move:start", input)),
+      cancel: async (moveId: string) => {
+        await ipc.invoke("zli:machine:move:cancel", { moveId });
+      },
+      dismiss: async (moveId: string) => {
+        await ipc.invoke("zli:machine:move:dismiss", { moveId });
+      },
+      retry: async () => {
+        await ipc.invoke("zli:machine:move:retry");
+      },
+      find: async (moveId: string, on: string) =>
+        ThreadId.parse(await ipc.invoke("zli:machine:move:find", { moveId, on })),
+      /** Switches the window to the machine and opens the chat or page there. The window reloads. */
+      open: async (arrival: MoveArrival) =>
+        view(await ipc.invoke("zli:machine:move:open", { ...arrival, epoch: identity.epoch })),
+      /** What this page was switched here to show. Answered once. */
+      arrival: async () => MoveArrival.optional().parse(await ipc.invoke("zli:machine:move:arrival")),
     },
     peer: {
       hostStatus: async () => PeerHostStatus.parse(await ipc.invoke("zli:machine:peer:host:status")),

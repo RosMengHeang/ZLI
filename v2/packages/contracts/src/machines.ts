@@ -600,7 +600,7 @@ const REMOTE_ALLOWED_COMMANDS: ReadonlySet<string> = new Set([
   "forges.status",
 ]);
 
-const REMOTE_ALLOWED_PREFIXES = ["review.git.", "review.pr."] as const;
+const REMOTE_ALLOWED_PREFIXES = ["review.git.", "review.pr.", "machine.move."] as const;
 
 export type RemoteCommandVerdict = { allowed: true } | { allowed: false; reason: string };
 

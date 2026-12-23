@@ -52,6 +52,8 @@ export type MachineSwitcherOptions = {
   localPlatform: "windows" | "posix";
   /** Called with every saved machine after one is added or removed, so ZLI's own SSH config stays in step. */
   machinesChanged?(machines: readonly RemoteMachineConfig[]): Promise<void>;
+  /** Called before a machine is removed, while it can still be reached. */
+  beforeRemove?(machineId: MachineId): Promise<void>;
   /** Called after a saved machine is removed so companion secrets (e.g. peer credentials) can be cleared. */
   onRemoved?(machine: RemoteMachineConfig): Promise<void>;
   /** Adds ZLI's key to a host added by address, signing in with its password this once. */
@@ -95,6 +97,10 @@ export class MachineSwitcher {
 
   activeRemote(): ManagedRemoteMachine | undefined {
     return this.#active === LOCAL_MACHINE_ID ? undefined : this.#remotes.get(this.#active);
+  }
+
+  remote(machineId: string): ManagedRemoteMachine | undefined {
+    return this.#remotes.get(machineId);
   }
 
   isRemoteActive(): boolean {
@@ -242,6 +248,7 @@ export class MachineSwitcher {
       throw new Error("Switch to this computer before removing the machine you are viewing.");
     const remote = this.#remote(machineId);
     const removedConfig = remote.config;
+    await this.options.beforeRemove?.(removedConfig.machineId);
     remote.dispose();
     this.#remotes.delete(machineId);
     this.#connectApproved.delete(machineId);

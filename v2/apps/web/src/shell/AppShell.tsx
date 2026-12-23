@@ -138,6 +138,7 @@ import {
 } from "../settings/appSettings.js";
 import { ExpiredSignInNotice } from "../settings/ExpiredSignInNotice.js";
 import type { IntegrationsView } from "../settings/IntegrationsSection.js";
+import { type MoveRequest, onMoveRequest } from "../machines/move/moves.js";
 import { onSettingsRequest } from "../settings/openSettings.js";
 import type { SettingsSection } from "../settings/SettingsDialog.js";
 import { useAgentReach } from "../setup/agentReach.js";
@@ -180,6 +181,7 @@ import {
   DeleteAgentDialog,
   HandChatDialog,
   HandoffDialog,
+  MoveDialog,
   IssuesDialog,
   KeepRunDialog,
   LegacyImportDialog,
@@ -328,6 +330,9 @@ function WorkspaceApp() {
     key: string | undefined;
   }>();
   const [handoffRequest, setHandoffRequest] = useState<AgentSession>();
+  const [moveRequest, setMoveRequest] = useState<MoveRequest>();
+  /** The chat this page was switched here to show, until the projection has it. */
+  const [arrivingThreadId, setArrivingThreadId] = useState<string>();
   const [compareGroupId, setCompareGroupId] = useState<string>();
   const [keepRequest, setKeepRequest] = useState<{ group: RunGroup; session: AgentSession; parts?: KeepParts }>();
   const [version, setVersion] = useState<string>();
@@ -595,6 +600,25 @@ function WorkspaceApp() {
 
   const sessionsRef = useRef(sessions);
   sessionsRef.current = sessions;
+  useEffect(() => onMoveRequest(setMoveRequest), []);
+  useEffect(() => {
+    void bridge?.machine?.move?.arrival().then(
+      (arrival) => {
+        if (!arrival) return;
+        if ("threadId" in arrival.show) setArrivingThreadId(arrival.show.threadId);
+        else setSettingsSection(arrival.show.settings);
+      },
+      () => undefined,
+    );
+  }, [bridge]);
+  useEffect(() => {
+    const arrived = arrivingThreadId
+      ? sessions.find((session) => session.thread?.threadId === arrivingThreadId)
+      : undefined;
+    if (!arrived) return;
+    setArrivingThreadId(undefined);
+    focusSession(arrived);
+  }, [arrivingThreadId, sessions, focusSession]);
   const notifications = useAgentNotifications(
     bridge,
     useMemo(() => visibleTiles.map((session) => session.sessionId), [visibleTiles]),
@@ -1020,6 +1044,7 @@ function WorkspaceApp() {
       setDeleteRequest(undefined);
       setActionRequest(undefined);
       setHandoffRequest(undefined);
+      setMoveRequest(undefined);
       setCompareGroupId(undefined);
       setKeepRequest(undefined);
       setPromptManager(undefined);
@@ -1931,6 +1956,18 @@ function WorkspaceApp() {
     focusSession(kept);
     const discarded = keepRunCleanup(current, sessionsRef.current, group, kept.sessionId);
     await Promise.all(discarded.map(({ session, worktree }) => deleteSession(session, worktree !== undefined, true)));
+  };
+
+  const moveApi = bridge?.machine?.move;
+  const askMove = (session: AgentSession) => {
+    const from = bridge?.machine?.current().machineId;
+    if (!session.thread || !from) return;
+    setPaletteOpen(false);
+    setMoveRequest({
+      threadId: session.thread.threadId,
+      from,
+      title: sessionTitle(session, projection?.messages, projection?.providers),
+    });
   };
 
   const handoffTarget = (session: AgentSession | undefined) =>
@@ -3251,6 +3288,16 @@ function WorkspaceApp() {
           },
         ]
       : []),
+    ...(moveApi && activeSession?.thread && !activeSession.thread.move
+      ? [
+          {
+            label: "Move to another machine",
+            icon: "monitor" as const,
+            group: "Create" as const,
+            action: () => askMove(activeSession),
+          },
+        ]
+      : []),
     ...(contextWorktree?.status === "ready"
       ? [
           {
@@ -3478,6 +3525,7 @@ function WorkspaceApp() {
     handing !== undefined ||
     actionRequest !== undefined ||
     handoffRequest !== undefined ||
+    moveRequest !== undefined ||
     workbench.groups.some((group) => group.groupId === compareGroupId) ||
     keepRequest !== undefined ||
     promptManager !== undefined ||
@@ -3586,6 +3634,7 @@ function WorkspaceApp() {
               onDeleteSession={setDeleteRequest}
               onRenameSession={(session) => setRenameRequestId(session.sessionId)}
               onHandToBuddy={(session) => setHandRequestId(session.sessionId)}
+              onMoveToMachine={moveApi ? askMove : undefined}
               onSelectWorktree={(worktree) => {
                 setNotice(undefined);
                 if (worktree.projectId !== selectedProjectId) setSelectedProjectId(undefined);
@@ -4080,6 +4129,18 @@ function WorkspaceApp() {
                     worktree={handoffWorktree}
                     onClose={() => setHandoffRequest(undefined)}
                     onSubmit={(request) => submitHandoff(handoffSession, request)}
+                  />
+                </Suspense>
+              ) : null}
+
+              {moveRequest && bridge?.machine && moveApi ? (
+                <Suspense fallback={null}>
+                  <MoveDialog
+                    machine={bridge.machine}
+                    move={moveApi}
+                    request={moveRequest}
+                    providers={projection?.providers}
+                    onClose={() => setMoveRequest(undefined)}
                   />
                 </Suspense>
               ) : null}

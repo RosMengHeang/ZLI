@@ -16,6 +16,9 @@ export const FilesPane = lazy(() => import("../files/FilesPane.js").then((module
 export const HandoffDialog = lazy(() =>
   import("../sessions/HandoffDialog.js").then((module) => ({ default: module.HandoffDialog })),
 );
+export const MoveDialog = lazy(() =>
+  import("../machines/move/MoveDialog.js").then((module) => ({ default: module.MoveDialog })),
+);
 export const IssuesDialog = lazy(() =>
   import("../issues/IssuesDialog.js").then((module) => ({ default: module.IssuesDialog })),
 );

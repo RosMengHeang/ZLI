@@ -36,6 +36,11 @@ const PROJECTION_FETCH_TIMEOUT_MS = 15_000;
 const LONG_RUNNING_COMMANDS = new Set([
   "project.clone",
   "project.publish",
+  "machine.move.describe",
+  "machine.move.pack",
+  "machine.move.prepare",
+  "machine.move.depart",
+  "machine.move.activate",
   "worktree.create",
   "worktree.import",
   "worktree.retry",

@@ -184,6 +184,8 @@ type Props = {
   onRenameSession?: ((session: AgentSession) => void) | undefined;
   /** Hands a chat to a buddy or a group, which reads it and carries on. */
   onHandToBuddy?: ((session: AgentSession) => void) | undefined;
+  /** Absent where chats cannot go to another machine. */
+  onMoveToMachine?: ((session: AgentSession) => void) | undefined;
   onSelectWorktree(worktree: WorktreeProjection): void;
   onNewAgent(project?: ProjectProjection): void;
   /** Opens the issue picker for the project, to start a chat from an issue. */
@@ -264,6 +266,7 @@ export const Sidebar = memo(function Sidebar({
   onDeleteSession,
   onRenameSession,
   onHandToBuddy,
+  onMoveToMachine,
   onSelectWorktree,
   onNewAgent,
   onStartFromIssue,
@@ -1045,6 +1048,13 @@ export const Sidebar = memo(function Sidebar({
         icon: "users",
         title: "A buddy or group reads this chat and carries on",
         run: () => onHandToBuddy(session),
+      });
+    if (onMoveToMachine && session.thread && !session.thread.move)
+      items.push({
+        label: "Move to another machine",
+        icon: "monitor",
+        title: "The chat and its files go on there",
+        run: () => onMoveToMachine(session),
       });
     const pinned = layout.chatPinned(session.sessionId);
     items.push({

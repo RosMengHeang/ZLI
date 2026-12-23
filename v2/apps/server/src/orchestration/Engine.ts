@@ -9,6 +9,7 @@ import {
   RuntimeEventEnvelope,
   type RuntimeProjection,
   type ThreadHistoryResult,
+  type ThreadMessageProjection,
 } from "@zli-v2/contracts";
 import * as Effect from "effect/Effect";
 
@@ -272,6 +273,27 @@ export class Engine {
     await saved;
     for (const threadId of new Set(request.threadIds)) await this.messageHistory.recover(threadId, () => this.current);
     return this.commandQueue.then(() => this.messageHistory.read(this.readProjection(), request));
+  }
+
+  /**
+   * Stores the older messages of a chat that is arriving from another machine, before its import. What the
+   * import then adds reads as newer. Doing it again replaces the same rows.
+   */
+  async archiveMessages(messages: readonly ThreadMessageProjection[]): Promise<void> {
+    if (messages.length === 0) return;
+    const operation = this.commandQueue.then(() => {
+      const projection = this.readProjection();
+      this.transact(() => {
+        // Messages said since the last snapshot are numbered first, so they stay ahead of the arriving ones.
+        if (projection.lastSequence !== this.snapshotSequence) this.saveProjection(projection);
+      });
+      this.transact(() => this.entries.archive(messages));
+    });
+    this.commandQueue = operation.then(
+      () => undefined,
+      () => undefined,
+    );
+    await operation;
   }
 
   receipt(commandId: string): Promise<CommandReceipt | undefined> {

@@ -1,6 +1,7 @@
 import {
   CommandId,
   EnvironmentId,
+  MOVE_COMMAND_TYPES,
   ProjectId,
   RuntimeProjection,
   TerminalId,
@@ -347,5 +348,41 @@ describe("checkPeerMessage", () => {
     expect(checkPeerMessage({ type: "terminal.attach", terminalId: TERM_1, afterSequence: 0 }, grant, proj).kind).toBe(
       "forward",
     );
+  });
+});
+
+describe("moving chats", () => {
+  const command = { type: "machine.move.describe", threadId: THREAD_A };
+  const message = { type: "command", request: { protocolVersion: 1, commandId: CMD_1, command } };
+
+  it("is only for peers with full access, even inside a shared project", () => {
+    for (const permission of ["read", "collaborate"] as const)
+      expect(
+        checkPeerMessage(message, { mode: "projects", projectIds: [PROJ_A], permission }, sampleProjection()).kind,
+      ).toBe("reject");
+    expect(checkPeerMessage(message, { mode: "full" }, sampleProjection()).kind).toBe("forward");
+    for (const type of MOVE_COMMAND_TYPES)
+      expect(
+        checkPeerMessage(
+          { type: "command", request: { protocolVersion: 1, commandId: CMD_1, command: { type } } },
+          { mode: "projects", projectIds: [PROJ_A], permission: "collaborate" },
+          sampleProjection(),
+        ).kind,
+        type,
+      ).toBe("reject");
+  });
+
+  it("does not tell a project peer about chats that arrive in, or leave, another project", () => {
+    const grant = { mode: "projects" as const, projectIds: [PROJ_A], permission: "read" as const };
+    const sent = (event: unknown) =>
+      filterServerMessageForGrant(
+        { type: "event", envelope: { event } } as unknown as Parameters<typeof filterServerMessageForGrant>[0],
+        grant,
+        sampleProjection(),
+      );
+    expect(sent({ type: "thread.move.changed", threadId: THREAD_B })).toBeUndefined();
+    expect(sent({ type: "thread.move.changed", threadId: THREAD_A })).toBeDefined();
+    const chat = { threads: [{ threadId: THREAD_NEW, worktreeId: WT_B }], messages: [{ text: "secret" }] };
+    expect(sent({ type: "thread.imported", chat })).toBeUndefined();
   });
 });
