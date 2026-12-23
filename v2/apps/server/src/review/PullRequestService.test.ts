@@ -30,6 +30,9 @@ const PR_JSON = JSON.stringify({
   isDraft: true,
 });
 
+/** One command answers for the branch, its upstream, and the uncommitted files. */
+const STATUS = "git status --porcelain=v1 --branch --ahead-behind -z";
+
 /** A happy repository: branch feature/pr, clean, origin with main as default, two commits ahead, gh signed in. */
 function fakeRunner(overrides: Handler = () => undefined): { runner: ProcessRunner; calls: Call[] } {
   const calls: Call[] = [];
@@ -42,9 +45,10 @@ function fakeRunner(overrides: Handler = () => undefined): { runner: ProcessRunn
     const line = `${command} ${args.join(" ")}`;
     if (line === "git rev-parse --abbrev-ref HEAD") return ok("feature/pr\n");
     if (line === "git status --porcelain=v1") return ok("");
+    if (line === STATUS) return ok("## feature/pr\0");
+    if (line === "git remote -v") return ok("origin\t/srv/acme/app.git (fetch)\norigin\t/srv/acme/app.git (push)\n");
     if (line === "git remote get-url origin") return ok("https://user:secret@example.com/acme/app.git\n");
     if (line.startsWith("git symbolic-ref")) return ok("origin/main\n");
-    if (line === "git rev-parse --verify --quiet refs/remotes/origin/main") return ok("abc\n");
     if (line.startsWith("git log --reverse")) return ok("Add the button\nWire the dialog\n");
     if (line.startsWith("git push")) return ok();
     if (line === "gh --version") return ok("gh version 2.60.0\n");
@@ -218,11 +222,14 @@ describe("PullRequestService.status", () => {
 
   it("reports how the branch stands against its upstream", async () => {
     const { runner, calls } = fakeRunner(({ args }) =>
-      args[0] === "for-each-ref" ? ok("origin/feature/pr\0ahead 1, behind 3\n") : undefined,
+      args[0] === "status" ? ok("## feature/\u3000pr...origin/feature/pr [ahead 1, behind 3]\0") : undefined,
     );
     const status = await new PullRequestService(runner).status(INPUT);
+    // Git allows the ideographic space in a branch name, only not the ASCII one.
+    expect(status.branch).toBe("feature/\u3000pr");
     expect(status.upstream).toEqual({ name: "origin/feature/pr", ahead: 1, behind: 3 });
-    expect(calls.find((call) => call.args[0] === "for-each-ref")?.args.at(-1)).toBe("refs/heads/feature/pr");
+    // Every worktree is polled, and starting a process is slow on Windows, so the count is part of the contract.
+    expect(calls.filter((call) => call.command === "git")).toHaveLength(4);
   });
 
   it("reports an existing pull request for the branch", async () => {
@@ -294,16 +301,12 @@ describe("PullRequestService.status", () => {
   });
 
   it("uses the requested base and falls back to the local branch when origin lacks it", async () => {
-    const { runner, calls } = fakeRunner(({ args }) => {
-      if (args.join(" ") === "rev-parse --verify --quiet refs/remotes/origin/release") return fail("");
-      if (args.join(" ") === "rev-parse --verify --quiet refs/heads/release") return ok("def\n");
-      return undefined;
-    });
+    const { runner } = fakeRunner(({ args }) =>
+      args.includes("refs/remotes/origin/release..HEAD") ? fail("fatal: bad revision", 128) : undefined,
+    );
     const status = await new PullRequestService(runner).status(INPUT, "release");
     expect(status.defaults.base).toBe("release");
-    expect(calls.some((call) => call.args.join(" ") === "log --reverse --format=%s refs/heads/release..HEAD")).toBe(
-      true,
-    );
+    expect(status.commitsAhead).toBe(2);
   });
 
   it("explains that gh is missing", async () => {
@@ -323,7 +326,7 @@ describe("PullRequestService.status", () => {
 
   it("explains a missing origin without printing remote URLs", async () => {
     const { runner } = fakeRunner(({ args }) =>
-      args.join(" ") === "remote get-url origin" ? fail("error: No such remote 'origin'", 2) : undefined,
+      args.join(" ") === "remote -v" ? ok("backup\thttps://user:secret@example.com/app.git (fetch)\n") : undefined,
     );
     const status = await new PullRequestService(runner).status(INPUT);
     expect(status.problem?.code).toBe("no_origin");
@@ -331,16 +334,17 @@ describe("PullRequestService.status", () => {
   });
 
   it("explains a detached worktree", async () => {
-    const { runner } = fakeRunner(({ args }) =>
-      args.join(" ") === "rev-parse --abbrev-ref HEAD" ? ok("HEAD\n") : undefined,
-    );
+    const { runner } = fakeRunner(({ args }) => {
+      if (args[0] === "status") return ok("## HEAD (no branch)\0");
+      return args.join(" ") === "rev-parse --abbrev-ref HEAD" ? ok("HEAD\n") : undefined;
+    });
     const status = await new PullRequestService(runner).status(INPUT);
     expect(status).toMatchObject({ branch: "HEAD", problem: { code: "detached" } });
   });
 
   it("counts uncommitted files", async () => {
     const { runner } = fakeRunner(({ args }) =>
-      args[0] === "status" ? ok(" M src/app.ts\n?? notes.md\n") : undefined,
+      args[0] === "status" ? ok("## feature/pr\0 M src/app.ts\0?? notes.md\0") : undefined,
     );
     expect((await new PullRequestService(runner).status(INPUT)).uncommittedFiles).toBe(2);
   });
@@ -755,10 +759,10 @@ describe("PullRequestService.merge", () => {
 
 describe("PullRequestService branches, fetch, and pull", () => {
   const REFS = [
-    "refs/heads/feature/pr\0origin/feature/pr\0ahead 2, behind 1\0/repo/feature",
-    "refs/heads/main\0origin/main\0\0/repo/main",
-    "refs/heads/old\0origin/old\0gone\0",
-    "refs/remotes/origin/HEAD",
+    "refs/heads/feature/pr\0origin/feature/pr\0ahead 2, behind 1\0/repo/feature\0*\0",
+    "refs/heads/main\0origin/main\0\0/repo/main\0 \0",
+    "refs/heads/old\0origin/old\0gone\0\0 \0",
+    "refs/remotes/origin/HEAD\0\0\0\0 \0refs/remotes/origin/main",
     "refs/remotes/origin/main",
     "refs/remotes/origin/release/1.0",
     "refs/remotes/origin/-bad",
@@ -795,7 +799,6 @@ describe("PullRequestService branches, fetch, and pull", () => {
     );
     await expect(new PullRequestService(runner).branches(INPUT)).resolves.toEqual({
       current: "feature/pr",
-      defaultBranch: "main",
       local: ["main"],
       remote: ["main"],
     });
@@ -1281,10 +1284,8 @@ describe("PullRequestService on other forges", () => {
         : undefined,
     );
     const { driver } = fakeDriver();
-    const status = await new PullRequestService(runner, { knownHosts: noHosts, drivers: { gitlab: driver } }).status(
-      INPUT,
-    );
-    expect(status.forge?.kind).toBe("gitlab");
+    const service = new PullRequestService(runner, { knownHosts: noHosts, drivers: { gitlab: driver } });
+    expect((await service.list(INPUT, "open")).forge?.kind).toBe("gitlab");
   });
 });
 

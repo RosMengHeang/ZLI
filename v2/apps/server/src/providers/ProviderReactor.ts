@@ -17,6 +17,8 @@ import {
   ThreadId,
   type ThreadProjection,
   TurnId,
+  type ThreadSuggestion,
+  followUpsIn,
 } from "@zli-v2/contracts";
 import { isContentRefusal } from "../accounts/runProblems.js";
 import { AGENT_MCP_SERVER, BROWSER_MCP_SERVER, MOBILE_MCP_SERVER } from "../browser-tool/browserTool.js";
@@ -129,6 +131,9 @@ const RESTART_RESUME_NOTE =
 /** A turn cut off by a restart longer ago than this is left for the person, as their plans may have moved on. */
 const RESTART_RESUME_WINDOW_MS = 30 * 60_000;
 
+/** A longer guess is not something a person would have typed, and it would fill the message box. */
+const MAX_SUGGESTION = 300;
+
 /** An idle or failed thread whose agent process was ended to save memory. `stopped` settles once the process is gone. */
 type Parked = { stopped: Promise<void> };
 /** Events that mean the agent has work again, so its idle clock starts over. */
@@ -223,6 +228,8 @@ export class ProviderReactor {
       leftRunning?: LeftRunningHost;
       /** Off leaves a turn cut off by a crash or restart for the person to pick up. On unless set. */
       autoResume?: boolean;
+      /** Whether chats suggest the person's next message after a turn. On unless set. */
+      suggestPrompts?: () => boolean;
       /** Where chat attachments are kept, for images the mock agent shows. */
       attachmentsDir?: string;
     } = {},
@@ -1116,9 +1123,19 @@ ${prompt}`
       }
       if (this.takeovers.get(event.threadId)?.turnId === event.turnId) this.takeovers.delete(event.threadId);
       const capabilities = this.liveCapabilities(event.threadId);
+      const idle = this.status(event.threadId, "idle", {
+        turnId: event.turnId,
+        ...(capabilities ? { capabilities } : {}),
+      });
       this.track(
-        this.status(event.threadId, "idle", { turnId: event.turnId, ...(capabilities ? { capabilities } : {}) }),
+        event.status === "completed" && !event.errorMessage
+          ? idle.then(() => this.suggestNextStep(event.threadId))
+          : idle,
       );
+      return;
+    }
+    if (event.type === "prompt.suggested") {
+      if (!this.activeTurns.has(event.threadId)) this.track(this.suggest(event.threadId, event.text));
       return;
     }
     if (event.type === "approval.requested") {
@@ -1224,6 +1241,50 @@ ${prompt}`
       this.stoppedSends.delete(sendToken);
     }
     return true;
+  }
+
+  /** Offers a next message in the thread's message box, when someone is there to type one. */
+  private async suggest(threadId: string, suggested: string): Promise<void> {
+    const text = suggested.trim();
+    // A model with nothing to suggest sometimes answers with a lone dash or dots.
+    if (!/[\p{L}\p{N}]/u.test(text) || text.length > MAX_SUGGESTION) return;
+    if (this.deleted.has(threadId) || this.options.suggestPrompts?.() === false) return;
+    const thread = (await this.engine.projection()).threads.find((candidate) => candidate.threadId === threadId);
+    if (!thread || thread.unattended) return;
+    await this.dispatchSuggestion(threadId, { id: randomUUID(), text });
+  }
+
+  /** For agents that make no guess of their own: the first next step their reply lists. */
+  private async suggestNextStep(threadId: string): Promise<void> {
+    const projection = await this.engine.projection();
+    const thread = projection.threads.find((candidate) => candidate.threadId === threadId);
+    // Claude's guess arrives a moment later, and swapping one for the other could change what Tab puts in the box.
+    if (!thread || thread.provider === "claude-code") return;
+    const reply = projection.messages?.findLast((message) => message.threadId === threadId && !message.visual);
+    const step = reply?.role === "assistant" ? followUpsIn(reply.text)[0] : undefined;
+    if (step) await this.suggest(threadId, step);
+  }
+
+  /** Takes back every suggestion on offer, for when the person turns them off. */
+  async clearSuggestions(): Promise<void> {
+    const { threads } = await this.engine.projection();
+    await Promise.all(
+      threads
+        .filter((thread) => thread.suggestion)
+        .map((thread) => this.dispatchSuggestion(thread.threadId, undefined)),
+    );
+  }
+
+  private async dispatchSuggestion(threadId: string, suggestion: ThreadSuggestion | undefined): Promise<void> {
+    await this.engine.dispatchPromise({
+      protocolVersion: 1,
+      commandId: CommandId.parse(randomUUID()),
+      command: {
+        type: "thread.suggestion",
+        threadId: ThreadId.parse(threadId),
+        ...(suggestion ? { suggestion } : {}),
+      },
+    });
   }
 
   private turnEnded(threadId: string, turnId: string): boolean {

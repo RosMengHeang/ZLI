@@ -9,7 +9,8 @@ import {
   type WorktreeId,
 } from "@zli-v2/contracts";
 
-import { type GitProcess, GitProcessError } from "../git/GitProcess.js";
+import { type GitProcess, GitProcessError, type GitResult, QUIET_DIFF } from "../git/GitProcess.js";
+import { hidingEdits } from "../git/markedFiles.js";
 import { isConflict, parseStatusZ, type StatusEntry } from "./gitStatus.js";
 import { type DiffPart, partDiffArgs, splitPatch } from "./hunkPatch.js";
 
@@ -26,18 +27,15 @@ export class ReviewService {
 
   async refresh(input: ReviewServiceInput): Promise<ReviewProjectionValue> {
     assertRef(input.baseRef);
-    const [branchResult, statusResult, mergeBase] = await Promise.all([
+    const options = { cwd: input.worktreePath, maxOutputBytes: MAX_LIST_BYTES };
+    const [branchResult, statusResult, diffResult] = await Promise.all([
       this.git.run(["rev-parse", "--abbrev-ref", "HEAD"], { cwd: input.worktreePath }),
-      this.git.run(["status", "--porcelain=v1", "-z"], { cwd: input.worktreePath }),
-      this.mergeBase(input),
+      this.git.run(["status", "--porcelain=v1", "-z"], options),
+      this.sinceBase(input, ["--numstat", "--find-renames"]),
     ]);
-    // Against the working tree rather than `base...HEAD`, so uncommitted edits are counted too.
-    const diffResult = await this.git.run(["diff", "--numstat", "-z", "--find-renames", mergeBase], {
-      cwd: input.worktreePath,
-    });
     const statuses = parseStatusZ(statusResult.stdout);
     const stats = [
-      ...parseNumstat(diffResult.stdout),
+      ...(await this.withoutTouched(input, statuses, parseNumstat(diffResult.stdout))),
       ...(await countUntracked(
         input.worktreePath,
         statuses.filter((status) => status.xy === "??"),
@@ -68,7 +66,11 @@ export class ReviewService {
 
   async diff(input: ReviewServiceInput & { path: string }): Promise<ReviewProjectionValue> {
     assertRelativePath(input.path);
-    const review = await this.refresh(input);
+    // Read beside the refresh: nearly every file opened has uncommitted changes, and both walk the worktree.
+    const [review, workingTreeDiff] = await Promise.all([
+      this.refresh(input),
+      this.git.run(uncommittedDiffArgs(input.path), { cwd: input.worktreePath, maxOutputBytes: MAX_PATCH_BYTES }),
+    ]);
     const file = review.files.find((candidate) => candidate.path === input.path);
     if (!file) throw new Error(`The file is not part of the current review: ${input.path}`);
 
@@ -77,16 +79,18 @@ export class ReviewService {
     if (file.kind === "untracked") {
       patch = await readUntrackedPatch(input.worktreePath, file);
     } else {
-      const workingTreeDiff = await this.git.run(["diff", "--no-ext-diff", "--unified=3", "HEAD", "--", file.path], {
-        cwd: input.worktreePath,
-      });
       if (workingTreeDiff.stdout) {
         patch = workingTreeDiff.stdout;
-        if (file.kind !== "renamed" && !file.binary) parts = await this.diffParts(input.worktreePath, file.path);
+        const conflicted = review.conflictFiles.includes(file.path);
+        if (file.kind === "renamed" || file.binary) parts = {};
+        // With only one half changed, that half is the whole diff and the other is empty.
+        else if (!conflicted && file.staged !== file.unstaged) {
+          parts = usableParts(file.staged ? patch : "", file.staged ? "" : patch);
+        } else parts = await this.diffParts(input.worktreePath, file.path);
       } else {
         const committedDiff = await this.git.run(
-          ["diff", "--no-ext-diff", "--unified=3", `${input.baseRef}...HEAD`, "--", file.path],
-          { cwd: input.worktreePath },
+          ["--literal-pathspecs", "diff", "--no-ext-diff", "--unified=3", `${input.baseRef}...HEAD`, "--", file.path],
+          { cwd: input.worktreePath, maxOutputBytes: MAX_PATCH_BYTES },
         );
         patch = committedDiff.stdout;
       }
@@ -124,12 +128,17 @@ export class ReviewService {
     if (targetBranch.stdout.trim() !== input.targetRef) {
       throw new Error(`Target repository must be checked out at ${input.targetRef}.`);
     }
+    const args = ["merge", "--no-edit", "--no-ff", "--", input.branch];
     try {
-      await this.git.run(["merge", "--no-edit", "--no-ff", "--", input.branch], { cwd: input.repositoryPath });
+      const merge = () => this.git.run(args, { cwd: input.repositoryPath });
+      await hidingEdits(this.git, input.repositoryPath, merge, { merging: input.branch });
     } catch (error) {
       const conflict = await this.targetConflictProjection(input);
       if (!conflict) throw error;
-      return conflict;
+      // More than git's own word on the conflict: a file ZLI could not unhide.
+      return error instanceof GitProcessError || !(error instanceof Error)
+        ? conflict
+        : { ...conflict, errorMessage: error.message };
     }
     return this.refresh(input);
   }
@@ -156,7 +165,8 @@ export class ReviewService {
   }
 
   async abortMerge(input: ReviewServiceInput): Promise<ReviewProjectionValue> {
-    await this.git.run(["merge", "--abort"], { cwd: input.repositoryPath });
+    const abort = () => this.git.run(["merge", "--abort"], { cwd: input.repositoryPath });
+    await hidingEdits(this.git, input.repositoryPath, abort, { hide: false });
     return this.refresh(input);
   }
 
@@ -164,13 +174,47 @@ export class ReviewService {
   private async diffParts(worktreePath: string, path: string): Promise<Partial<Record<DiffPart, string>>> {
     const [staged, unstaged] = await Promise.all(
       (["staged", "unstaged"] as const).map(async (part) => {
-        const result = await this.git.run(partDiffArgs(part, path), { cwd: worktreePath });
+        const result = await this.git.run(partDiffArgs(part, path), {
+          cwd: worktreePath,
+          maxOutputBytes: MAX_PATCH_BYTES,
+        });
         return result.stdout;
       }),
     );
-    const usable = (value: string | undefined) =>
-      value !== undefined && value.length <= MAX_PATCH_CHARS && (!value || splitPatch(value) !== undefined);
-    return usable(staged) && usable(unstaged) ? { staged: staged ?? "", unstaged: unstaged ?? "" } : {};
+    return usableParts(staged ?? "", unstaged ?? "");
+  }
+
+  /**
+   * A diff against the merge base, uncommitted edits included. `--merge-base` finds the base in the same
+   * process; Git before 2.30 lacks it, and it refuses histories with several bases, so those take two.
+   */
+  private async sinceBase(input: ReviewServiceInput, format: readonly string[]): Promise<GitResult> {
+    const options = { cwd: input.worktreePath, maxOutputBytes: MAX_LIST_BYTES };
+    const args = [...QUIET_DIFF, "diff", ...format, "-z"];
+    try {
+      return await this.git.run([...args, "--merge-base", input.baseRef], options);
+    } catch (error) {
+      if (!(error instanceof GitProcessError)) throw error;
+      return this.git.run([...args, await this.mergeBase(input)], options);
+    }
+  }
+
+  /**
+   * Drops files whose time changed but not their content. QUIET_DIFF keeps git from checking that, so a binary one
+   * is listed without counts, like a binary file changed since the base; the index tells the two apart.
+   */
+  private async withoutTouched(
+    input: ReviewServiceInput,
+    statuses: StatusEntry[],
+    stats: NumstatEntry[],
+  ): Promise<NumstatEntry[]> {
+    const uncommitted = new Set(statuses.map((status) => status.path));
+    const unsure = (entry: NumstatEntry) =>
+      !entry.oldPath && entry.additions + entry.deletions === 0 && !uncommitted.has(entry.path);
+    if (!stats.some(unsure)) return stats;
+    const { stdout } = await this.sinceBase(input, ["--cached", "--name-only", "--no-renames"]);
+    const changed = new Set(stdout.split("\0"));
+    return stats.filter((entry) => !unsure(entry) || changed.has(entry.path));
   }
 
   private async mergeBase(input: ReviewServiceInput): Promise<string> {
@@ -186,7 +230,10 @@ export class ReviewService {
   }
 
   private async targetConflictProjection(input: ReviewServiceInput): Promise<ReviewProjectionValue | undefined> {
-    const result = await this.git.run(["status", "--porcelain=v1", "-z"], { cwd: input.repositoryPath });
+    const result = await this.git.run(["status", "--porcelain=v1", "-z"], {
+      cwd: input.repositoryPath,
+      maxOutputBytes: MAX_LIST_BYTES,
+    });
     const statuses = parseStatusZ(result.stdout);
     const conflictFiles = statuses.filter((status) => isConflict(status.xy)).map((status) => status.path);
     if (conflictFiles.length === 0) return undefined;
@@ -200,6 +247,22 @@ export class ReviewService {
       updatedAt: new Date().toISOString(),
     });
   }
+}
+
+/** Room for the paths of about 100,000 changed files; the default cuts the list off after a few thousand. */
+const MAX_LIST_BYTES = 16 * 1024 * 1024;
+const MAX_PATCH_CHARS = 200_000;
+/** A character takes up to four bytes, so a shorter read could cut a patch without it looking truncated. */
+const MAX_PATCH_BYTES = MAX_PATCH_CHARS * 4;
+
+/** The diff of HEAD against the working tree, in the form of the two halves so either can stand in for it. */
+function uncommittedDiffArgs(path: string): string[] {
+  return partDiffArgs("unstaged", path).flatMap((arg) => (arg === "--" ? ["HEAD", "--"] : [arg]));
+}
+
+function usableParts(staged: string, unstaged: string): Partial<Record<DiffPart, string>> {
+  const usable = (value: string) => value.length <= MAX_PATCH_CHARS && (!value || splitPatch(value) !== undefined);
+  return usable(staged) && usable(unstaged) ? { staged, unstaged } : {};
 }
 
 type NumstatEntry = { path: string; oldPath?: string; additions: number; deletions: number; binary: boolean };
@@ -236,35 +299,44 @@ export function parseNumstat(stdout: string): NumstatEntry[] {
 
 const MAX_COUNTED_BYTES = 2 * 1024 * 1024;
 
-/** Git has no numstat for untracked files, so their lines are counted from disk as additions. */
+const COUNT_CONCURRENCY = 16;
+
+/** Git has no numstat for untracked files, so their lines are counted from disk as additions, a few at a time. */
 async function countUntracked(worktreePath: string, untracked: StatusEntry[]): Promise<NumstatEntry[]> {
-  return Promise.all(
-    untracked
-      .filter((status) => !status.path.endsWith("/"))
-      .map(async (status): Promise<NumstatEntry> => {
-        const empty = { path: status.path, additions: 0, deletions: 0, binary: false };
-        try {
-          const candidate = join(worktreePath, status.path);
-          const info = await lstat(candidate);
-          if (!info.isFile() || info.size > MAX_COUNTED_BYTES) return empty;
-          const bytes = await readFile(candidate);
-          if (bytes.subarray(0, 8_000).includes(0)) return { ...empty, binary: true };
-          let lines = 0;
-          for (const byte of bytes) if (byte === 10) lines += 1;
-          if (bytes.length > 0 && bytes[bytes.length - 1] !== 10) lines += 1;
-          return { ...empty, additions: lines };
-        } catch {
-          return empty;
-        }
-      }),
-  );
+  const files = untracked.filter((status) => !status.path.endsWith("/"));
+  const counted: NumstatEntry[] = [];
+  for (let start = 0; start < files.length; start += COUNT_CONCURRENCY) {
+    const batch = files.slice(start, start + COUNT_CONCURRENCY);
+    counted.push(...(await Promise.all(batch.map((status) => countLines(worktreePath, status.path)))));
+  }
+  return counted;
+}
+
+async function countLines(worktreePath: string, path: string): Promise<NumstatEntry> {
+  const empty = { path, additions: 0, deletions: 0, binary: false };
+  try {
+    const candidate = join(worktreePath, path);
+    const info = await lstat(candidate);
+    if (!info.isFile() || info.size > MAX_COUNTED_BYTES) return empty;
+    const bytes = await readFile(candidate);
+    if (bytes.subarray(0, 8_000).includes(0)) return { ...empty, binary: true };
+    let lines = 0;
+    for (let at = bytes.indexOf(10); at !== -1; at = bytes.indexOf(10, at + 1)) lines += 1;
+    if (bytes.length > 0 && bytes[bytes.length - 1] !== 10) lines += 1;
+    return { ...empty, additions: lines };
+  } catch {
+    return empty;
+  }
 }
 
 function mergeFiles(statuses: StatusEntry[], stats: NumstatEntry[]): ReviewFileProjection[] {
   const byPath = new Map(stats.map((entry) => [entry.path, entry]));
+  // `git rm --cached` lists a file twice, as a staged deletion and then as untracked; the deletion counts.
+  const statusByPath = new Map<string, StatusEntry>();
+  for (const entry of statuses) if (!statusByPath.has(entry.path)) statusByPath.set(entry.path, entry);
   const paths = new Set([...statuses.map((entry) => entry.path), ...stats.map((entry) => entry.path)]);
   return [...paths].sort().map((path) => {
-    const status = statuses.find((entry) => entry.path === path);
+    const status = statusByPath.get(path);
     const stat = byPath.get(path);
     const xy = status?.xy ?? "  ";
     const kind =
@@ -318,8 +390,6 @@ function assertRelativePath(value: string): void {
     throw new Error(`Unsafe review path: ${value}`);
   }
 }
-
-const MAX_PATCH_CHARS = 200_000;
 
 function boundPatch(value: string): { patch: string; truncated: boolean } {
   return value.length <= MAX_PATCH_CHARS

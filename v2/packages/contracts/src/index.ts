@@ -13,6 +13,7 @@ export * from "./devServers.js";
 export * from "./diagnostics.js";
 export * from "./events.js";
 export * from "./files.js";
+export * from "./followUps.js";
 export * from "./forges.js";
 export * from "./gitChanges.js";
 export * from "./history.js";

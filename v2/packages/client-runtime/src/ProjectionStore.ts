@@ -24,6 +24,7 @@ import {
   upsertUsageRecord,
   withAgentName,
   withProjectNotes,
+  withSuggestion,
 } from "@zli-v2/contracts";
 
 function touchThread(
@@ -441,6 +442,15 @@ export class ProjectionStore {
           lastSequence: envelope.sequence,
         };
         break;
+      case "thread.suggestion.changed":
+        this.#projection = {
+          ...current,
+          threads: current.threads.map((thread) =>
+            thread.threadId === event.threadId ? withSuggestion(thread, event.suggestion) : thread,
+          ),
+          lastSequence: envelope.sequence,
+        };
+        break;
       case "terminal.activity.changed":
         this.#projection = {
           ...current,
@@ -470,7 +480,7 @@ export class ProjectionStore {
           threads: current.threads.map((thread) =>
             thread.threadId === event.threadId
               ? {
-                  ...thread,
+                  ...withSuggestion(thread, undefined),
                   ...(thread.status === "idle" ? { status: "working" as const, updatedAt: envelope.occurredAt } : {}),
                   ...(permissionMode ? { permissionMode } : {}),
                 }

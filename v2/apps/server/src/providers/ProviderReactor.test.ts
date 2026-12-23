@@ -2493,3 +2493,119 @@ describe("ProviderReactor reasoning", () => {
     reactor.stop();
   });
 });
+
+describe("ProviderReactor suggestions", () => {
+  const NEXT_STEPS = "Done.\n\n## Next steps\n- Write tests for the login page\n- Update the docs";
+
+  async function setup(input: { claude?: boolean; unattended?: boolean; suggestPrompts?: () => boolean } = {}) {
+    const database = new Database({ path: ":memory:" });
+    databases.push(database);
+    const engine = new Engine({ database, environment });
+    const provider = input.claude ? "claude-code" : "codex";
+    const adapter = new FakeAdapter();
+    Object.assign(adapter, { provider });
+    const service = new ProviderService(new ProviderRegistry([adapter]));
+    const reactor = new ProviderReactor(
+      engine,
+      service,
+      undefined,
+      input.suggestPrompts ? { suggestPrompts: input.suggestPrompts } : {},
+    );
+    const dispatch = (command: Parameters<Engine["dispatchPromise"]>[0]["command"]) =>
+      engine.dispatchPromise({ protocolVersion: 1, commandId: CommandId.parse(crypto.randomUUID()), command });
+    await dispatch({ type: "project.register", path: "C:\\workspace\\suggest" });
+    const project = (await engine.projection()).projects[0];
+    if (!project) throw new Error("Expected the registered project in the projection.");
+    const cwd = "C:\\workspace\\suggest-tree";
+    await dispatch({
+      type: "worktree.create",
+      worktreeId,
+      projectId: ProjectId.parse(project.projectId),
+      path: cwd,
+      workspaceRoot: "C:\\workspace",
+      branch: "feature/suggest",
+    });
+    await dispatch({
+      type: "thread.start",
+      threadId,
+      worktreeId,
+      provider,
+      cwd,
+      ...(input.unattended ? { unattended: true as const } : {}),
+    });
+    await reactor.waitForIdle();
+    const turn = async (turnId: string, reply: string, status = "completed") => {
+      await dispatch({ type: "thread.send", threadId, text: "Build the login page" });
+      await reactor.waitForIdle();
+      adapter.emit({ type: "turn.started", threadId, turnId });
+      adapter.emit({ type: "assistant.delta", threadId, turnId, text: reply });
+      adapter.emit({ type: "turn.completed", threadId, turnId, status });
+      await reactor.waitForIdle();
+    };
+    const guess = async (text: string) => {
+      adapter.emit({ type: "prompt.suggested", threadId, text });
+      await reactor.waitForIdle();
+    };
+    const offered = async () => (await engine.projection()).threads[0]?.suggestion?.text;
+    const stop = async () => {
+      reactor.stop();
+      await service.stopAll();
+      service.dispose();
+    };
+    return { adapter, reactor, dispatch, turn, guess, offered, stop };
+  }
+
+  it("offers the first next step a reply lists, until the next message", async () => {
+    const chat = await setup();
+    await chat.turn("t1", NEXT_STEPS);
+    expect(await chat.offered()).toBe("Write tests for the login page");
+    await chat.dispatch({ type: "thread.send", threadId, text: "No, something else" });
+    await chat.reactor.waitForIdle();
+    expect(await chat.offered()).toBeUndefined();
+    await chat.stop();
+  });
+
+  it("offers nothing when the reply lists no steps or the turn was stopped", async () => {
+    const chat = await setup();
+    await chat.turn("t1", "Done.");
+    expect(await chat.offered()).toBeUndefined();
+    await chat.turn("t2", NEXT_STEPS, "interrupted");
+    expect(await chat.offered()).toBeUndefined();
+    await chat.stop();
+  });
+
+  it("waits for Claude's own guess, and drops one with no words or one that comes late", async () => {
+    const chat = await setup({ claude: true });
+    await chat.turn("t1", NEXT_STEPS);
+    expect(await chat.offered()).toBeUndefined();
+    await chat.guess("...");
+    expect(await chat.offered()).toBeUndefined();
+    await chat.guess(" run the tests ");
+    expect(await chat.offered()).toBe("run the tests");
+    await chat.dispatch({ type: "thread.send", threadId, text: "Next" });
+    await chat.reactor.waitForIdle();
+    await chat.guess("too late");
+    expect(await chat.offered()).toBeUndefined();
+    await chat.stop();
+  });
+
+  it("offers nothing in an unattended chat", async () => {
+    const chat = await setup({ unattended: true });
+    await chat.turn("t1", NEXT_STEPS);
+    expect(await chat.offered()).toBeUndefined();
+    await chat.stop();
+  });
+
+  it("takes suggestions back and offers no more once they are turned off", async () => {
+    let on = true;
+    const chat = await setup({ suggestPrompts: () => on });
+    await chat.turn("t1", NEXT_STEPS);
+    expect(await chat.offered()).toBeDefined();
+    on = false;
+    await chat.reactor.clearSuggestions();
+    expect(await chat.offered()).toBeUndefined();
+    await chat.turn("t2", NEXT_STEPS);
+    expect(await chat.offered()).toBeUndefined();
+    await chat.stop();
+  });
+});
