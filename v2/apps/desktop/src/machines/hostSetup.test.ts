@@ -162,6 +162,18 @@ describe("probeProblem", () => {
     });
   });
 
+  it("refuses a first install on a musl host, and leaves a host ZLI is already on alone", () => {
+    const nodes = [{ version: "24.1.0", path: "/usr/bin/node" }];
+    const alpine = parseProbe(probeOutput(["os Linux", "machine aarch64", "libc musl", "node 24.1.0 /usr/bin/node"]));
+    expect(alpine).toMatchObject({ arch: "arm64", musl: true, nodes });
+    if (!alpine) return;
+    expect(probeProblem(alpine, ["linux-arm64"])).toMatchObject({
+      code: "unsupported-host",
+      message: expect.stringContaining("musl"),
+    });
+    expect(probeProblem({ ...alpine, installed: "0123456789abcdef" }, ["linux-arm64"])).toBeUndefined();
+  });
+
   it("says when this build lacks the host's add-on", () => {
     expect(probeProblem({ ...linux, arch: "arm64", nodes: [] }, ["x64"])?.message).toContain("ARM64");
   });

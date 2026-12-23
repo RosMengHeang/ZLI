@@ -1,4 +1,5 @@
-import { spawn as spawnChild } from "node:child_process";
+import { type ChildProcess, spawn as spawnChild } from "node:child_process";
+import { win32 } from "node:path";
 
 export type RunOptions = {
   readonly cwd?: string;
@@ -20,6 +21,8 @@ export type RunResult = {
 export type SpawnOptions = {
   readonly cwd?: string;
   readonly env?: NodeJS.ProcessEnv;
+  /** On Windows, kill() also ends what the command started. Batch files always get this. */
+  readonly killTree?: boolean;
 };
 
 /** A process that keeps running, such as the emulator or the scrcpy server. */
@@ -110,7 +113,32 @@ function resolveInvocation(
   return { command, args: [...args], verbatim: false };
 }
 
-export function createNodeProcessRunner(platform: NodeJS.Platform = process.platform): ProcessRunner {
+/** Ends a Windows process and everything it started. */
+function taskkillTree(child: ChildProcess): void {
+  const taskkill = win32.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe");
+  spawnChild(taskkill, ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" })
+    .on("error", () => child.kill())
+    .on("exit", (code) => {
+      if (code !== 0) child.kill();
+    });
+}
+
+export function createNodeProcessRunner(
+  platform: NodeJS.Platform = process.platform,
+  endTree: (child: ChildProcess) => void = taskkillTree,
+): ProcessRunner {
+  /**
+   * Windows ends only the process it is given. The rest, such as the java under sdkmanager.bat or the qemu under
+   * emulator.exe, would keep running and hold the output pipes open, so the command would never count as exited.
+   */
+  const ended = new WeakSet<ChildProcess>();
+  const end = (child: ChildProcess, tree: boolean) => {
+    // Output past the limit asks again with every chunk until the process is gone.
+    if (ended.has(child)) return;
+    ended.add(child);
+    if (tree && platform === "win32" && child.pid !== undefined) endTree(child);
+    else child.kill();
+  };
   return {
     run: (command, args, options = {}) =>
       new Promise((resolve, reject) => {
@@ -131,7 +159,7 @@ export function createNodeProcessRunner(platform: NodeJS.Platform = process.plat
         const collect = (target: Buffer[]) => (chunk: Buffer) => {
           size += chunk.length;
           if (size > limit) {
-            child.kill();
+            end(child, invocation.verbatim);
             return;
           }
           target.push(chunk);
@@ -143,9 +171,9 @@ export function createNodeProcessRunner(platform: NodeJS.Platform = process.plat
             ? undefined
             : setTimeout(() => {
                 timedOut = true;
-                child.kill();
+                end(child, invocation.verbatim);
               }, options.timeoutMs);
-        const abort = () => child.kill();
+        const abort = () => end(child, invocation.verbatim);
         options.signal?.addEventListener("abort", abort, { once: true });
         child.on("error", (error) => {
           if (settled) return;
@@ -197,7 +225,8 @@ export function createNodeProcessRunner(platform: NodeJS.Platform = process.plat
         },
         endInput: () => child.stdin.end(),
         kill: () => {
-          if (child.exitCode === null && child.signalCode === null) child.kill();
+          if (child.exitCode === null && child.signalCode === null)
+            end(child, invocation.verbatim || options.killTree === true);
         },
         exited,
       };

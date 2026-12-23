@@ -1,0 +1,11 @@
+/* A run's steps over time. Every run of a group shares the axis, so the lengths compare. */
+.run-track { display: flex; min-width: 0; height: 14px; align-items: flex-end; justify-content: space-between; overflow: hidden; }
+.run-track-slot { width: 2px; height: 5px; flex: 0 0 2px; background: var(--zli-tick-off); }
+.run-track-slot.is-after { background: transparent; }
+.run-track-slot.is-step { height: 9px; background: var(--zli-disabled); }
+.run-track-slot.is-edit { height: 14px; background: var(--zli-text); }
+.run-track-slot.is-passed { height: 14px; background: var(--zli-green); }
+.run-track-slot.is-failed { height: 14px; background: var(--zli-red); }
+.run-track-slot.is-now { height: 14px; background: var(--zli-working); }
+.run-track-legend { display: flex; flex-wrap: wrap; align-items: center; gap: var(--zli-space-1) var(--zli-space-3); margin: 0; padding: 0; color: var(--zli-dim); font-size: var(--zli-text-xs); list-style: none; }
+.run-track-legend li { display: inline-flex; align-items: center; gap: var(--zli-space-1-5); }

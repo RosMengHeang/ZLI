@@ -6,12 +6,16 @@ export type ElectronDebuggerLike = {
   removeListener(event: "message", listener: (event: unknown, method: string, params: unknown) => void): void;
 };
 
+export type CdpActivity = { readonly busy: boolean; readonly lastUsedAt: number };
+
 export class CdpSession {
   readonly #listeners = new Set<(method: string, params: unknown) => void>();
   readonly #messageListener = (_event: unknown, method: string, params: unknown) => {
     for (const listener of this.#listeners) listener(method, params);
   };
   #started = false;
+  #pending = 0;
+  #lastUsedAt = Date.now();
 
   constructor(private readonly debuggerLike: ElectronDebuggerLike) {}
 
@@ -24,8 +28,19 @@ export class CdpSession {
   }
 
   async send(method: string, params?: Record<string, unknown>): Promise<unknown> {
-    await this.start();
-    return this.debuggerLike.sendCommand(method, params);
+    this.#pending += 1;
+    try {
+      await this.start();
+      return await this.debuggerLike.sendCommand(method, params);
+    } finally {
+      this.#pending -= 1;
+      this.#lastUsedAt = Date.now();
+    }
+  }
+
+  /** Busy while a command runs, or while someone besides the tab's own automation listens. */
+  get activity(): CdpActivity {
+    return { busy: this.#pending > 0 || this.#listeners.size > 1, lastUsedAt: this.#lastUsedAt };
   }
 
   onMessage(listener: (method: string, params: unknown) => void): () => void {

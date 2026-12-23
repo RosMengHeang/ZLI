@@ -4,7 +4,7 @@ import { type KeyboardEvent, useCallback, useEffect, useId, useMemo, useRef, use
 import { useSavedAccounts } from "../accounts/accounts.js";
 import { pickableDiscoveries, useOffList } from "../agent/agentsOff.js";
 import { listedDiscoveries, providerDisplayName } from "../agent/providers.js";
-import { useRuntime, useRuntimeSelector } from "../runtime/RuntimeProvider.js";
+import { useRuntime, useRuntimeSelector, useThreadSteps } from "../runtime/RuntimeProvider.js";
 import { entriesForThread, shallowArrayEqual } from "../runtime/runtimeStore.js";
 import { Button } from "../ui/Button.js";
 import { ChoiceSegmented, FormSection, ProviderOptions } from "../ui/Choice.js";
@@ -64,6 +64,7 @@ export function HandoffDialog({
     () => (threadId ? (projection.messages ?? []).filter((message) => message.threadId === threadId) : []),
     [projection.messages, threadId],
   );
+  const stepsReady = useThreadSteps(threadId ? [threadId] : []);
   const activities = useRuntimeSelector(
     useCallback(
       (value: RuntimeProjection | undefined) => (threadId ? entriesForThread(value?.activities, threadId) : []),
@@ -124,7 +125,7 @@ export function HandoffDialog({
   const toName = provider ? providerDisplayName(provider, projection.providers) : "another agent";
 
   const submit = async () => {
-    if (!provider || submitting.current) return;
+    if (!provider || !stepsReady || submitting.current) return;
     submitting.current = true;
     setBusy(true);
     setError(undefined);
@@ -237,7 +238,7 @@ export function HandoffDialog({
             variant="primary"
             icon="handoff"
             loading={busy}
-            disabled={!provider}
+            disabled={!provider || !stepsReady}
             shortcut="Mod+Enter"
             onClick={() => void submit()}
           >

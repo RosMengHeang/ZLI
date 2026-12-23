@@ -33,6 +33,8 @@ export const LIMITS_FRESH_MS = 5 * 60_000;
 export const LIMITS_MIN_REFRESH_MS = 60_000;
 /** Transient errors retry quickly with exponential backoff up to LIMITS_FRESH_MS instead of sticking for 5 minutes. */
 export const LIMITS_ERROR_RETRY_MS = 15_000;
+/** Providers take a few seconds to count a turn that just ended. */
+const TURN_SETTLE_MS = 3_000;
 /** Providers take a few seconds to report a window that just reset as empty. */
 const RESET_GRACE_MS = 15_000;
 /**
@@ -59,6 +61,8 @@ type Cached = {
 export class PlanLimits {
   private readonly cache = new Map<string, Cached>();
   private readonly pending = new Map<string, Promise<PlanLimitReading>>();
+  /** Logins whose turn ended while their limits were being read, too late to be sure that read counts it. */
+  private readonly endedDuringRead = new Set<string>();
   private cacheLoad: Promise<void> | undefined;
   private saveTimer: ReturnType<typeof setTimeout> | undefined;
   private targetsInFlight: { seq: number; promise: Promise<LimitTarget[]>; stash: boolean } | undefined;
@@ -154,6 +158,19 @@ export class PlanLimits {
       if (cached) readings.push(cached.reading);
     }
     return hasPending ? { readings, pending: true } : { readings };
+  }
+
+  /**
+   * A turn ended on this login, so its reading is out of date: the next read asks the provider again, but never
+   * within a minute of the last time, nor before a wait the provider or a failure asked for is over.
+   */
+  noteTurnEnded(login: Pick<LimitTarget, "provider" | "accountId">): void {
+    const key = targetKey(login);
+    if (this.pending.has(key)) this.endedDuringRead.add(key);
+    const cached = this.cache.get(key);
+    if (cached?.reading.state !== "ok") return;
+    const due = Math.max(this.now() + TURN_SETTLE_MS, cached.readAt + LIMITS_MIN_REFRESH_MS, cached.backoffUntil);
+    cached.nextAt = Math.min(cached.nextAt, due);
   }
 
   private getTargets(fresh = false): { seq: number; promise: Promise<LimitTarget[]>; stash: boolean } {
@@ -275,6 +292,10 @@ export class PlanLimits {
       backoffUntil: retryAfterMs ? now + retryAfterMs : 0,
       failures,
     });
+    if (this.endedDuringRead.delete(key)) {
+      const settled = this.cache.get(key);
+      if (settled?.reading.state === "ok") settled.nextAt = Math.min(settled.nextAt, now + LIMITS_MIN_REFRESH_MS);
+    }
     if (
       read.state === "ok" ||
       read.state === "signed-out" ||

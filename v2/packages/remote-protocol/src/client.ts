@@ -6,6 +6,7 @@ import {
   REMOTE_PATH,
   RemoteCloseCode,
   ServerControl,
+  ServerUpdate,
   ServerWelcome,
 } from "./messages.js";
 import { unpackJson } from "./packed.js";
@@ -107,6 +108,8 @@ export interface RemoteTransport {
   send(message: unknown): void;
   close(): void;
   onMessage(listener: (message: unknown) => void): () => void;
+  /** Messages from the gateway itself, after it said it is ready. */
+  onUpdate?(listener: (update: ServerUpdate) => void): () => void;
   onClose(listener: (info: RemoteCloseInfo) => void): () => void;
   /** Gateway messages that come after gateway.ready. */
   onControl?(listener: (message: ServerControl) => void): () => void;
@@ -189,6 +192,7 @@ export function openRemoteSession(options: {
     let closed = false;
     let waiting = false;
     const messageListeners = new Set<(message: unknown) => void>();
+    const updateListeners = new Set<(update: ServerUpdate) => void>();
     const closeListeners = new Set<(info: RemoteCloseInfo) => void>();
     const controlListeners = new Set<(message: ServerControl) => void>();
 
@@ -237,6 +241,10 @@ export function openRemoteSession(options: {
       onMessage(listener) {
         messageListeners.add(listener);
         return () => messageListeners.delete(listener);
+      },
+      onUpdate(listener) {
+        updateListeners.add(listener);
+        return () => updateListeners.delete(listener);
       },
       onClose(listener) {
         closeListeners.add(listener);
@@ -296,7 +304,13 @@ export function openRemoteSession(options: {
       const type = (message as { type?: unknown } | null)?.type;
       if (isControlType(type)) {
         const control = ServerControl.safeParse(message);
-        if (!control.success) return fail("protocol");
+        if (!control.success) {
+          if (!settled) return fail("protocol");
+          // A newer desktop may say things this app does not know. They are skipped, not an error.
+          const update = ServerUpdate.safeParse(message);
+          if (update.success) for (const listener of updateListeners) listener(update.data);
+          return;
+        }
         if (control.data.type === "gateway.paired") {
           if (target.mode !== "pair" || paired) return fail("protocol");
           paired = { deviceId: control.data.deviceId, credential: control.data.credential };
@@ -319,7 +333,7 @@ export function openRemoteSession(options: {
           if (options.onWaiting && channel) options.onWaiting(confirmationCode(channel));
           return;
         }
-        if (control.data.type === "gateway.steps") {
+        if (control.data.type !== "gateway.ready") {
           if (!settled) return fail("protocol");
           for (const listener of controlListeners) listener(control.data);
           return;

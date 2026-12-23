@@ -1,6 +1,11 @@
 import {
   type RuntimeProjection,
+  USAGE_AGENTS,
   USAGE_LOG_PROVIDERS,
+  USUAL_LOGIN_ACCOUNT_ID,
+  type UsageAccountRow,
+  type UsageAgent,
+  type UsageFolder,
   type UsageLogProvider,
   type UsageModelPrice,
   type UsageModelRow,
@@ -9,12 +14,14 @@ import {
   type UsageRange,
   type UsageReport,
   type UsageSettings,
-  type UsageSourceRow,
+  usageFolderKey,
 } from "@zli-v2/contracts";
 
 import { useCallback, useEffect, useId, useState } from "react";
 
+import { accountLabel, USUAL_LOGIN_LABEL, useAccounts } from "../accounts/accounts.js";
 import { providerDisplayName } from "../agent/providers.js";
+import { limitKey, usePlanLimits } from "../limits/limits.js";
 import { useRuntime } from "../runtime/RuntimeProvider.js";
 import { Button } from "../ui/Button.js";
 import { Dialog } from "../ui/Dialog.js";
@@ -22,6 +29,7 @@ import { Field, Select } from "../ui/Field.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
 import { Segmented } from "../ui/Segmented.js";
 import { Switch } from "../ui/Switch.js";
+import { UsageNow } from "../usage/UsageNow.js";
 import { formatTokens } from "../usage/usage.js";
 import {
   type ChartBar,
@@ -92,11 +100,10 @@ export function UsageSection({ projection }: { projection: RuntimeProjection | u
   return (
     <>
       <SettingsPageHeader title="Usage">
-        Tokens and cost from Claude Code, Codex, Devin, Droid, and Mistral Vibe session logs on this computer. Cost is
-        an estimate at each model's API price, not a subscription bill. ZLI keeps what it has read, so use still counts
-        after an agent deletes its old logs. Droid and Mistral Vibe keep only a running total for each session, so each
-        of their sessions counts as one request, on the day it was last used.
+        Tokens and cost from the agents' own session logs on this computer, updated while this page is open. Cost is
+        what the same tokens would cost through each model's API. Use on a subscription is already paid for by the plan.
       </SettingsPageHeader>
+      {report ? <UsageNow report={report} /> : null}
       <div className="usage-report-controls">
         <Segmented<UsageRange> label="Range" value={range} options={USAGE_RANGE_OPTIONS} onChange={setRange} />
         <Segmented<Metric> label="Show" value={metric} options={METRICS} onChange={setMetric} />
@@ -122,10 +129,12 @@ export function UsageSection({ projection }: { projection: RuntimeProjection | u
               : "No agent use in this range."}
         </p>
       ) : (
+        // Dimmed only while another range loads; the reads that keep the page live change nothing but numbers.
         <div className="usage-report" aria-busy={state.status === "loading"}>
           <Totals report={report} metric={metric} />
           <DailyChart report={report} metric={metric} />
           <ProviderTable rows={report.providers} providers={providers} />
+          <AccountTable rows={report.accounts ?? []} providers={providers} />
           <ModelTable
             rows={report.models}
             providers={providers}
@@ -274,6 +283,14 @@ function Totals({ report, metric }: { report: UsageReport; metric: Metric }) {
     { label: "Cache read", value: formatTokens(tokens.cacheRead) },
     { label: "Cache write", value: formatTokens(tokens.cacheWrite) },
   ];
+  const oneHour = tokens.cacheWrite1h ?? 0;
+  if (oneHour > 0) {
+    // Split only when both kinds exist to tell apart, since each has its own price.
+    items.pop();
+    items.push({ label: "Cache write, 5 min", value: formatTokens(tokens.cacheWrite - oneHour) });
+    items.push({ label: "Cache write, 1 hour", value: formatTokens(oneHour) });
+  }
+  if (tokens.reasoning > 0) items.push({ label: "Thinking, in output", value: formatTokens(tokens.reasoning) });
   if (premiumUsd > 0) items.push({ label: "Fast mode extra", value: formatUsd(premiumUsd) });
   if (cacheSavingsUsd > 0) items.push({ label: "Saved by cache", value: formatUsd(cacheSavingsUsd) });
   // Say where saved history starts when the range reaches back further than it, so empty early days make sense.
@@ -285,7 +302,7 @@ function Totals({ report, metric }: { report: UsageReport; metric: Metric }) {
     <section className="usage-report-section" aria-label="Totals">
       <div className="usage-card">
         <p className="usage-card-big">
-          {headline} <small>{metric === "cost" ? "at API prices" : "tokens"}</small>
+          {headline} <small>{metric === "cost" ? "estimated at API prices" : "tokens"}</small>
         </p>
         {whole > 0 ? (
           <>
@@ -327,7 +344,7 @@ function Totals({ report, metric }: { report: UsageReport; metric: Metric }) {
       ) : null}
       {reportedUsd > 0 ? (
         <p className="usage-report-note">
-          {formatUsd(reportedUsd)} of the cost is the figure Claude Code wrote in its own logs, used as is.
+          {formatUsd(reportedUsd)} of the cost is the figure the agents wrote in their own logs, used as is.
         </p>
       ) : null}
       {report.savedFiles > 0 ? (
@@ -448,6 +465,82 @@ function ProviderTable({ rows, providers }: { rows: readonly UsageProviderRow[];
                 </td>
               </tr>
             ))}
+          </tbody>
+        </table>
+      </div>
+    </SettingsGroup>
+  );
+}
+
+const BILLING_LABEL: Record<NonNullable<UsageAccountRow["billing"]>, string> = {
+  plan: "On a plan, not billed per token",
+  key: "API key, billed per token",
+  endpoint: "Custom endpoint, billing unknown to ZLI",
+};
+
+/** The last part of a folder path, which tells two homes of one agent apart. */
+function folderName(dir: string): string {
+  return dir.split(/[\\/]/u).filter(Boolean).at(-1) ?? dir;
+}
+
+/** Use by login: a saved account, the usual login, or another home of the agent, and how each is paid for. */
+function AccountTable({ rows, providers }: { rows: readonly UsageAccountRow[]; providers: Providers }) {
+  const { accounts } = useAccounts();
+  const limits = usePlanLimits();
+  const readings = limits.status === "loading" ? [] : limits.readings;
+  if (rows.length === 0) return null;
+  return (
+    <SettingsGroup title="By account" bare>
+      <div className="usage-report-scroll">
+        <table className="usage-report-table">
+          <thead>
+            <tr>
+              <th scope="col">Account</th>
+              <th scope="col">Requests</th>
+              <th scope="col">Tokens</th>
+              <th scope="col">Cost at API prices</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row) => {
+              const saved = accountLabel(accounts, row.accountId);
+              const login = row.accountId ?? (row.origin === "default" ? USUAL_LOGIN_ACCOUNT_ID : undefined);
+              const reading = readings.find(
+                (candidate) =>
+                  limitKey(candidate.provider, candidate.accountId) === limitKey(row.provider, login ?? ""),
+              );
+              const kind = accounts.find((account) => account.id === row.accountId)?.kind;
+              // A login with limit windows is on a plan, whatever its logs leave unsaid.
+              const billing =
+                row.billing ??
+                (kind === "api-key" ? "key" : login && reading && reading.windows.length > 0 ? "plan" : undefined);
+              const name =
+                saved ??
+                (row.origin === "default"
+                  ? USUAL_LOGIN_LABEL
+                  : row.dir
+                    ? folderName(row.dir)
+                    : "Folder no longer read");
+              return (
+                <tr key={`${row.provider}:${row.dir ?? ""}`}>
+                  <th scope="row">
+                    <span className="usage-report-name" title={row.dir}>
+                      <ProviderMark provider={row.provider} size={14} />
+                      <span className="usage-report-model">
+                        {providerDisplayName(row.provider, providers)}, {name}
+                      </span>
+                    </span>
+                    {billing ? <span className="usage-report-mapped">{BILLING_LABEL[billing]}</span> : null}
+                  </th>
+                  <td>{row.requests.toLocaleString("en-US")}</td>
+                  <td>{formatTokens(totalTokens(row.tokens))}</td>
+                  <td>
+                    {formatUsd(row.costUsd)}
+                    {row.unpricedTokens > 0 ? <span className="usage-report-partial"> + unknown</span> : null}
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>
@@ -756,11 +849,16 @@ function historyChoice(days: UsageSettings["historyDays"]): HistoryChoice {
   return HISTORY_OPTIONS.find((option) => option.value === String(days))?.value ?? "unlimited";
 }
 
-const ORIGIN_LABEL: Record<UsageSourceRow["origin"], string> = {
+const ORIGIN_LABEL: Record<UsageFolder["origin"], string> = {
   default: "usual folder",
   account: "saved account",
+  detected: "found by ZLI",
   custom: "added by you",
 };
+
+function isLogProvider(agent: UsageAgent): agent is UsageLogProvider {
+  return USAGE_LOG_PROVIDERS.some((known) => known === agent);
+}
 
 /** Which agents and folders are read, folders the person adds, and how long use from deleted logs is kept. */
 function LogSources({
@@ -797,7 +895,12 @@ function LogSources({
     );
   }
   const settings = settingsState.settings;
-  const excluded = new Set(settings.excludedProviders);
+  const excluded = new Set<UsageAgent>([...settings.excludedProviders, ...(settings.excludedAgents ?? [])]);
+  const folders: readonly UsageFolder[] =
+    report?.folders ?? (report?.sources ?? []).map((source) => ({ ...source, on: true }));
+  const foldersOf = (agent: UsageAgent) => folders.filter((folder) => folder.provider === agent);
+  const listed = USAGE_AGENTS.filter((agent) => excluded.has(agent) || foldersOf(agent).length > 0);
+  const unused = USAGE_AGENTS.filter((agent) => !listed.includes(agent));
 
   const apply = async (next: UsageSettings) => {
     setBusy(true);
@@ -813,13 +916,30 @@ function LogSources({
     }
   };
 
-  const toggle = (name: UsageLogProvider, include: boolean) =>
-    void apply({
-      ...settings,
-      excludedProviders: include
-        ? settings.excludedProviders.filter((other) => other !== name)
-        : [...settings.excludedProviders, name],
-    });
+  const toggle = (name: UsageAgent, include: boolean) => {
+    const without = <Agent extends UsageAgent>(agents: readonly Agent[]) => agents.filter((other) => other !== name);
+    void apply(
+      isLogProvider(name)
+        ? {
+            ...settings,
+            excludedProviders: include
+              ? without(settings.excludedProviders)
+              : [...without(settings.excludedProviders), name],
+          }
+        : {
+            ...settings,
+            excludedAgents: include
+              ? without(settings.excludedAgents ?? [])
+              : [...without(settings.excludedAgents ?? []), name],
+          },
+    );
+  };
+
+  const toggleFolder = (folder: UsageFolder, include: boolean) => {
+    const key = usageFolderKey(folder);
+    const others = (settings.offFolders ?? []).filter((other) => other !== key);
+    void apply({ ...settings, offFolders: include ? others : [...others, key] });
+  };
 
   const addFolder = async () => {
     const path = dir.trim();
@@ -835,23 +955,37 @@ function LogSources({
   return (
     <SettingsGroup
       title="Logs read"
-      description="Turn an agent off to leave its use out. Add a folder when an agent runs with its own home, such as CLAUDE_CONFIG_DIR or CODEX_HOME."
+      description="ZLI looks in each agent's usual folder, in saved accounts, and in other Claude Code and Codex homes in your home folder. Turn an agent or a folder off to leave its use out."
     >
-      {USAGE_LOG_PROVIDERS.map((name) => {
+      {listed.map((name) => {
         const label = providerDisplayName(name, providers);
-        const rows = (report?.sources ?? []).filter((source) => source.provider === name);
+        const rows = foldersOf(name);
         const description = excluded.has(name) ? (
           "Left out. Its logs are not read, and its saved use is not counted."
-        ) : rows.length === 0 ? (
-          "No folders read yet."
         ) : (
           <span className="usage-source-list">
-            {rows.map((source) => (
-              <span key={source.dir} className="usage-source">
-                <span className="usage-source-dir">{source.dir}</span>
-                <span className="usage-source-meta">
-                  {plural(source.files, "file", "files")}, {ORIGIN_LABEL[source.origin]}
+            {rows.map((folder) => (
+              <span key={folder.dir} className="usage-source">
+                <span className="usage-source-copy">
+                  <span className="usage-source-dir">{folder.dir}</span>
+                  <span className="usage-source-meta">
+                    {folder.on ? `${plural(folder.files, "file", "files")}, ` : "Left out, "}
+                    {ORIGIN_LABEL[folder.origin]}
+                    {folder.partialFiles
+                      ? `. ${plural(folder.partialFiles, "session counts", "sessions count")} only the tokens on your own API keys`
+                      : ""}
+                  </span>
                 </span>
+                {rows.length > 1 || !folder.on ? (
+                  <Switch
+                    compact
+                    label={folder.on ? "Count this folder" : "Folder left out"}
+                    ariaLabel={`Count ${folder.dir}`}
+                    checked={folder.on}
+                    disabled={busy}
+                    onChange={(include) => toggleFolder(folder, include)}
+                  />
+                ) : null}
               </span>
             ))}
           </span>
@@ -868,6 +1002,20 @@ function LogSources({
           </SettingsRow>
         );
       })}
+      {report && unused.length > 0 ? (
+        <SettingsRow
+          label="No logs found"
+          description={`${unused.map((name) => providerDisplayName(name, providers)).join(", ")}. Their use shows here once they write logs on this computer.`}
+        >
+          {null}
+        </SettingsRow>
+      ) : null}
+      <SettingsRow
+        label="Cannot be counted"
+        description="ZLI knows of no local log with token counts for Cursor or for agents added from the ACP registry, so their use is missing from these totals."
+      >
+        {null}
+      </SettingsRow>
       {settings.extraDirs.map((extra, index) => (
         <SettingsRow
           key={`${extra.provider}:${extra.dir}`}
@@ -913,7 +1061,7 @@ function LogSources({
       </SettingsRow>
       <SettingsRow
         label="Keep use from deleted logs"
-        description="Agents delete old session logs (Claude Code after 30 days by default). ZLI keeps what it read for this long."
+        description="Agents delete old session logs (Claude Code after 30 days by default). ZLI keeps what it read for this long. Chats deleted inside an OpenCode or Goose database that is still there stay counted."
       >
         <Select<HistoryChoice>
           className="input-sm"

@@ -41,7 +41,18 @@ import {
 } from "../forges/ForgeDriver.js";
 import { GiteaDriver } from "../forges/GiteaDriver.js";
 import { GitLabDriver } from "../forges/GitLabDriver.js";
-import { CLI_HOSTS, type KnownHosts, readProjectRemotes } from "../forges/remotes.js";
+import {
+  CLI_HOSTS,
+  githubRepo,
+  type KnownHosts,
+  type ListedRemotes,
+  listRemotes,
+  type ProjectRemotes,
+  placeRemotes,
+  remoteHost,
+} from "../forges/remotes.js";
+import { GIT_BASE_ENV } from "../git/GitProcess.js";
+import { parseStatusZ } from "./gitStatus.js";
 import { assertRef } from "./ReviewService.js";
 
 export type ProcessResult = { code: number; stdout: string; stderr: string };
@@ -86,7 +97,8 @@ const MAX_REVIEWS = 30;
 const MAX_BRANCHES = 1_000;
 const MAX_COMMENT_CHARS = 20_000;
 const MAX_HUNK_LINES = 12;
-const BRANCH_FORMAT = "%(refname)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(worktreepath)";
+const BRANCH_FORMAT =
+  "%(refname)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(worktreepath)%00%(HEAD)%00%(symref)";
 const REVIEW_THREADS_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
@@ -126,6 +138,8 @@ const NO_ORIGIN = "This repository has no origin remote. Add one with git remote
 const DETACHED = "This worktree is not on a branch. Check out a branch to open a pull request from it.";
 const NO_PULL_REQUEST = "This branch has no pull request yet.";
 const UNREADABLE_PULL_REQUEST = "GitHub CLI returned a pull request ZLI could not read.";
+const OTHER_REPOSITORY =
+  "This check ran in another repository, so ZLI does not read its log here. Open the check on GitHub to see why it failed.";
 const NOT_ACTIONS = "ZLI can read logs only for GitHub Actions checks. Open the check on GitHub to see why it failed.";
 
 /** The forge a worktree's origin is on: GitHub through the code in this file, the others through a driver. */
@@ -181,10 +195,10 @@ export class PullRequestService {
    * Which forge the worktree's remotes point to. Anything ZLI cannot place but that may still be GitHub (a local
    * path, an SSH alias, no remote at all) stays with gh, as before forges existed.
    */
-  private async forgeTarget(cwd: string): Promise<ForgeTarget> {
-    let remotes: Awaited<ReturnType<typeof readProjectRemotes>>;
+  private async forgeTarget(cwd: string, listed?: ListedRemotes): Promise<ForgeTarget> {
+    let remotes: ProjectRemotes;
     try {
-      remotes = await readProjectRemotes(this.runner, cwd, this.knownHosts);
+      remotes = await placeRemotes(listed ?? (await listRemotes(this.runner, cwd)), this.knownHosts);
     } catch {
       return { kind: "github" };
     }
@@ -245,8 +259,12 @@ export class PullRequestService {
 
   async status(input: PullRequestInput, requestedBase?: string): Promise<PullRequestStatusResult> {
     const cwd = input.worktreePath;
-    const [branch, uncommittedFiles] = await Promise.all([this.currentBranch(cwd), this.uncommittedFiles(cwd)]);
-    const base = requestedBase ?? (await this.originDefaultBranch(cwd)) ?? input.fallbackBase;
+    const [{ branch, uncommittedFiles, upstream }, remotes, defaultBranch] = await Promise.all([
+      this.checkout(cwd),
+      listRemotes(this.runner, cwd),
+      requestedBase ? undefined : this.originDefaultBranch(cwd),
+    ]);
+    const base = requestedBase ?? defaultBranch ?? input.fallbackBase;
     assertRef(base);
     const result = (problem: PullRequestProblem | undefined, extra: Partial<PullRequestStatusResult> = {}) =>
       PullRequestStatusResult.parse({
@@ -257,9 +275,11 @@ export class PullRequestService {
         ...extra,
       });
     if (!branch) return result({ code: "detached", message: DETACHED });
-    if (!(await this.hasOrigin(cwd))) return result({ code: "no_origin", message: NO_ORIGIN });
+    if (!remotes.remotes.some((remote) => remote.name === "origin")) {
+      return result({ code: "no_origin", message: NO_ORIGIN });
+    }
 
-    const [subjects, upstream] = await Promise.all([this.subjectsSince(cwd, base), this.upstreamOf(cwd, branch)]);
+    const subjects = await this.subjectsSince(cwd, base);
     const defaults = {
       title: subjects?.at(-1) ?? branch,
       body: formatBody(subjects ?? []),
@@ -271,7 +291,7 @@ export class PullRequestService {
       ...(upstream ? { upstream } : {}),
     };
 
-    const target = await this.forgeTarget(cwd);
+    const target = await this.forgeTarget(cwd, remotes);
     if (target.kind === "unknown") return result({ code: "unknown_forge", message: unknownForge(target.host) }, extra);
     const forge = forgeInfo(target);
     const known = forge ? { ...extra, forge } : extra;
@@ -372,6 +392,7 @@ export class PullRequestService {
     await this.requireGitHub(cwd, "read check logs");
     const problem = await this.ghProblem(cwd);
     if (problem) throw new PullRequestError(problem.message);
+    if (!(await this.isProjectRepository(cwd, job.repo))) throw new PullRequestError(OTHER_REPOSITORY);
     const result = await this.gh(["run", "view", "--repo", job.repo, "--job", job.jobId, "--log-failed"], cwd, {
       timeoutMs: LOG_TIMEOUT_MS,
       maxOutputBytes: MAX_LOG_BYTES,
@@ -383,6 +404,27 @@ export class PullRequestService {
       throw new PullRequestError(ghFailure("could not read the check log", result));
     }
     return PullRequestCheckLogResult.parse(failedLogExcerpt(result.stdout));
+  }
+
+  /**
+   * Whether a repository is this project's: one of its remotes, or the one it was forked from, whose checks a fork's
+   * pull requests run. The link comes from the caller, and gh would read any repository the person can open.
+   */
+  private async isProjectRepository(cwd: string, repo: string): Promise<boolean> {
+    const wanted = githubRepo(`https://${repo}`);
+    const remotes = await this.git(["remote", "-v"], cwd);
+    const urls = remotes.stdout.split(/\r?\n/u).flatMap((line) => line.split(/\s+/u)[1] ?? []);
+    if (!wanted || remotes.code !== 0) return false;
+    if (urls.some((url) => githubRepo(url) === wanted)) return true;
+    // gh also knows a renamed repository's current name and which repository an SSH alias stands for.
+    const viewed = await this.gh(["repo", "view", "--json", "url,parent"], cwd);
+    const own = viewed.code === 0 ? parseJson(viewed.stdout) : undefined;
+    const url = pathIn(own, ["url"]);
+    if (typeof url !== "string") return false;
+    const owner = pathIn(own, ["parent", "owner", "login"]);
+    const name = pathIn(own, ["parent", "name"]);
+    const parent = owner && name ? githubRepo(`https://${remoteHost(url)}/${owner}/${name}`) : undefined;
+    return githubRepo(url) === wanted || parent === wanted;
   }
 
   /** Unresolved review threads and written review summaries of the branch's pull request. */
@@ -635,18 +677,23 @@ export class PullRequestService {
    */
   async branches(input: PullRequestInput): Promise<GitBranchesResult> {
     const cwd = input.worktreePath;
-    const current = await this.currentBranch(cwd);
-    const defaultBranch = await this.originDefaultBranch(cwd);
     const refs = await this.git(
       ["for-each-ref", "--sort=-committerdate", `--format=${BRANCH_FORMAT}`, "refs/heads", "refs/remotes/origin"],
       cwd,
     );
     if (refs.code !== 0) throw new PullRequestError(gitFailure("could not list the branches", refs));
+    const rows = refs.stdout.split(/\r?\n/u).map((line) => line.split("\0"));
+    const checkedOut = rows.find((row) => row[4] === "*")?.[0]?.slice("refs/heads/".length);
+    if (checkedOut) assertRef(checkedOut);
+    const current = checkedOut ?? (await this.currentBranch(cwd));
+    const originHead = rows.find((row) => row[0] === "refs/remotes/origin/HEAD")?.[5];
+    const defaultBranch = originHead?.startsWith("refs/remotes/origin/")
+      ? originHead.slice("refs/remotes/origin/".length)
+      : undefined;
     const local: string[] = [];
     const remote: string[] = [];
     const details: Record<string, GitLocalBranch> = {};
-    for (const line of refs.stdout.split(/\r?\n/u)) {
-      const [ref = "", upstreamName = "", track = "", worktreePath = ""] = line.trim().split("\0");
+    for (const [ref = "", upstreamName = "", track = "", worktreePath = ""] of rows) {
       const [list, name] = ref.startsWith("refs/heads/")
         ? [local, ref.slice("refs/heads/".length)]
         : ref.startsWith("refs/remotes/origin/")
@@ -794,17 +841,6 @@ export class PullRequestService {
 
   private async localBranchExists(cwd: string, name: string): Promise<boolean> {
     return (await this.git(["show-ref", "--verify", "--quiet", `refs/heads/${name}`], cwd)).code === 0;
-  }
-
-  /** How the branch stands against its upstream; undefined when it tracks nothing or Git cannot say. */
-  private async upstreamOf(cwd: string, branch: string): Promise<GitUpstream | undefined> {
-    const result = await this.git(
-      ["for-each-ref", "--format=%(upstream:short)%00%(upstream:track,nobracket)", `refs/heads/${branch}`],
-      cwd,
-    );
-    if (result.code !== 0) return undefined;
-    const [name = "", track = ""] = result.stdout.trim().split("\0");
-    return parseUpstream(name, track);
   }
 
   /**
@@ -996,6 +1032,30 @@ export class PullRequestService {
     return branch;
   }
 
+  /** The branch, how it stands against its upstream, and how many files are uncommitted, from one git status. */
+  private async checkout(
+    cwd: string,
+  ): Promise<{ branch?: string; upstream?: GitUpstream | undefined; uncommittedFiles: number }> {
+    const result = await this.runner("git", ["status", "--porcelain=v1", "--branch", "--ahead-behind", "-z"], {
+      cwd,
+      timeoutMs: GIT_TIMEOUT_MS,
+      maxOutputBytes: LIST_OUTPUT_BYTES,
+    });
+    if (result.code !== 0) throw new PullRequestError(gitFailure("could not read the current branch", result));
+    const end = result.stdout.indexOf("\0");
+    const uncommittedFiles = parseStatusZ(result.stdout.slice(end + 1)).length;
+    // "## feature...origin/feature [ahead 1, behind 2]"; other forms have a space where the name would end.
+    // Names cannot hold that space, but can hold others \s matches, such as U+3000.
+    const head = /^## ([^ ]+?)(?:\.\.\.([^ ]+)(?: \[(.+)\])?)?$/u.exec(result.stdout.slice(0, end));
+    if (!head?.[1]) {
+      // Detached, or a branch without commits, which rev-parse refuses with a message to show.
+      const branch = await this.currentBranch(cwd);
+      return { ...(branch ? { branch } : {}), uncommittedFiles };
+    }
+    assertRef(head[1]);
+    return { branch: head[1], upstream: parseUpstream(head[2] ?? "", head[3] ?? ""), uncommittedFiles };
+  }
+
   private async uncommittedFiles(cwd: string): Promise<number> {
     const result = await this.git(["status", "--porcelain=v1"], cwd);
     if (result.code !== 0) throw new PullRequestError(gitFailure("could not read the worktree status", result));
@@ -1016,10 +1076,8 @@ export class PullRequestService {
   /** Commit subjects on HEAD that `base` lacks, oldest first; undefined when `base` does not resolve. */
   private async subjectsSince(cwd: string, base: string): Promise<string[] | undefined> {
     for (const ref of [`refs/remotes/origin/${base}`, `refs/heads/${base}`]) {
-      const resolved = await this.git(["rev-parse", "--verify", "--quiet", ref], cwd);
-      if (resolved.code !== 0) continue;
-      const log = await this.git(["log", "--reverse", "--format=%s", `${ref}..HEAD`], cwd);
-      if (log.code !== 0) return undefined;
+      const log = await this.git(["log", "--reverse", "--format=%s", `${ref}..HEAD`, "--"], cwd);
+      if (log.code !== 0) continue;
       return log.stdout.split(/\r?\n/u).filter((line) => line.trim());
     }
     return undefined;
@@ -1352,7 +1410,8 @@ function graphqlArgs(
   return [
     "api",
     "graphql",
-    ...(host === "github.com" ? [] : ["--hostname", host]),
+    "--hostname",
+    host,
     "-f",
     `query=${query}`,
     ...variables.flatMap(([flag, name, value]) => [flag, `${name}=${value}`]),
@@ -1482,7 +1541,10 @@ function httpUrl(value: string | undefined): string | undefined {
 
 const REPO_PART = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/u;
 
-/** The repository and job of a GitHub Actions job link, or undefined for any other link. */
+/**
+ * The repository and job of a GitHub Actions job link, or undefined for any other link. The repository always has its
+ * host: gh looks a bare owner/repo up on GH_HOST or the Enterprise server it is signed in to.
+ */
 export function actionsJob(value: string): { repo: string; jobId: string } | undefined {
   let url: URL;
   try {
@@ -1496,7 +1558,7 @@ export function actionsJob(value: string): { repo: string; jobId: string } | und
   if (!owner || !repo || !jobId || !REPO_PART.test(owner) || !REPO_PART.test(repo)) return undefined;
   const host = url.hostname.toLowerCase();
   if (!/^[a-z0-9.-]+$/u.test(host)) return undefined;
-  return { repo: host === "github.com" ? `${owner}/${repo}` : `${host}/${owner}/${repo}`, jobId };
+  return { repo: `${host}/${owner}/${repo}`, jobId };
 }
 
 // `gh run view --log` lines are "job<TAB>step<TAB>timestamp text".
@@ -1697,6 +1759,7 @@ export function isMissingProgram(error: unknown): boolean {
 }
 
 const PROMPTLESS_ENV = {
+  ...GIT_BASE_ENV,
   GIT_TERMINAL_PROMPT: "0",
   GH_PROMPT_DISABLED: "1",
   GH_NO_UPDATE_NOTIFIER: "1",
@@ -1718,8 +1781,9 @@ export const runProcess: ProcessRunner = (command, args, options) =>
       child.stdin?.on("error", () => undefined);
       child.stdin?.end(options.input);
     }
-    let stdout = "";
-    let stderr = "";
+    // Joined as bytes before decoding, since a chunk can end in the middle of a non-ASCII character.
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
     let settled = false;
     const timer = setTimeout(() => {
       child.kill();
@@ -1738,14 +1802,24 @@ export const runProcess: ProcessRunner = (command, args, options) =>
       callback();
     };
     const limit = options.maxOutputBytes ?? MAX_OUTPUT_BYTES;
-    const append = (current: string, chunk: Buffer) =>
-      current.length >= limit ? current : current + chunk.toString("utf8");
-    child.stdout?.on("data", (chunk: Buffer) => {
-      stdout = append(stdout, chunk);
-    });
-    child.stderr?.on("data", (chunk: Buffer) => {
-      stderr = append(stderr, chunk);
-    });
+    const collect = (into: Buffer[]) => {
+      let bytes = 0;
+      return (chunk: Buffer) => {
+        if (bytes >= limit) return;
+        into.push(chunk);
+        bytes += chunk.length;
+      };
+    };
+    child.stdout?.on("data", collect(stdout));
+    child.stderr?.on("data", collect(stderr));
     child.once("error", (error) => finish(() => reject(error)));
-    child.once("close", (code) => finish(() => resolve({ code: code ?? -1, stdout, stderr })));
+    child.once("close", (code) =>
+      finish(() =>
+        resolve({
+          code: code ?? -1,
+          stdout: Buffer.concat(stdout).toString("utf8"),
+          stderr: Buffer.concat(stderr).toString("utf8"),
+        }),
+      ),
+    );
   });

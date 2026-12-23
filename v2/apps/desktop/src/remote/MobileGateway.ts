@@ -1,11 +1,14 @@
+import { randomUUID } from "node:crypto";
 import type { Duplex } from "node:stream";
-
 import {
+  type ChatSwitchAction,
+  type ChatSwitchAnswer,
+  type ChatSwitchSummary,
   ClientWireMessage,
   EnvironmentId,
-  type RuntimeCommand,
   type RuntimeProjection,
   type ThreadId,
+  ThreadStepsResult,
 } from "@zli-v2/contracts";
 import {
   acceptClientHello,
@@ -25,13 +28,16 @@ import {
   registeredPush,
   type SecureChannel,
   type ServerControl,
+  type ServerUpdate,
   toBase64Url,
 } from "@zli-v2/remote-protocol";
 import { type RawData, WebSocket, WebSocketServer } from "ws";
-
 import { AttemptLimiter } from "./AttemptLimiter.js";
+import type { BrowserStreamHost, BrowserStreamSession } from "./BrowserStreamHost.js";
 import type { MobileAccessStore } from "./MobileAccessStore.js";
 import type { PairingWindow } from "./PairingWindow.js";
+import { type PhoneDeviceHost, PhoneDevices } from "./PhoneDevices.js";
+import { type DialLoopback, PreviewTunnelSession } from "./PreviewTunnelHost.js";
 import { packJson, slimProjection } from "./slimFeed.js";
 
 export type UpstreamTarget = { url: string; token: string; environmentId: string };
@@ -49,9 +55,10 @@ export type ConnectionOrigin = { route: "lan"; address: string } | { route: "rel
 export type PairingApprovalRequest = { deviceName: string; route: "lan" | "relay"; code: string; signal: AbortSignal };
 
 export type GatewayProjection = Pick<RuntimeProjection, "projects" | "worktrees" | "reviews"> &
-  Partial<Pick<RuntimeProjection, "activities" | "lastSequence">>;
+  Partial<Pick<RuntimeProjection, "activities" | "lastSequence" | "parkedThreads">>;
 
 export interface MobileGatewayOptions {
+  devices?: () => PhoneDeviceHost | undefined;
   store: MobileAccessStore;
   pairing: PairingWindow;
   random: RandomBytes;
@@ -59,6 +66,11 @@ export interface MobileGatewayOptions {
   upstream: () => Promise<UpstreamTarget>;
   /** The phone policy checks commands against these: projects, worktrees, and the files each review lists. */
   projection: () => GatewayProjection | undefined;
+  /** The waiting agent switches, which the desktop window keeps and carries out. */
+  switches?: {
+    summary: () => ChatSwitchSummary[];
+    act: (action: ChatSwitchAction) => Promise<ChatSwitchAnswer>;
+  };
   desktopName: () => string;
   hosts: () => string[];
   /** Paired phones, live connections, or the open pairing code changed. */
@@ -72,6 +84,10 @@ export interface MobileGatewayOptions {
   relayRoute?: () => RelayRoute | undefined;
   /** Makes a chat picture smaller before it goes to a phone. Without it, pictures go as they are. */
   shrinkAttachment?: (result: unknown) => unknown;
+  /** Desktop browser tab streaming and control host. */
+  browser?: BrowserStreamHost;
+  /** Custom loopback dialer for tests. */
+  dialLoopback?: DialLoopback;
   now?: () => number;
   log?: (message: string, detail?: Record<string, unknown>) => void;
   createUpstreamSocket?: (url: string) => WebSocket;
@@ -120,8 +136,11 @@ export class MobileGateway {
   readonly #everyone = new Set<(code: number) => void>();
   /** Connections whose app said it left the screen. They stay open but show no alerts. */
   readonly #away = new Set<(code: number) => void>();
+  /** Connections that asked to see waiting agent switches. Phones made before them never do. */
+  readonly #followers = new Set<(message: ServerUpdate) => void>();
   /** Sockets the desktop dialed out to the relay. The server does not list them, so the heartbeat and stop use this. */
   readonly #relaySockets = new Set<WebSocket>();
+  readonly #tunnels = new Set<PreviewTunnelSession>();
   #server: WebSocketServer | undefined;
   #heartbeat: NodeJS.Timeout | undefined;
   #unauthenticated = 0;
@@ -202,6 +221,16 @@ export class MobileGateway {
     for (const close of [...(this.#byDevice.get(deviceId) ?? [])]) close(RemoteCloseCode.notPaired);
   }
 
+  /** Tells the phones that show waiting agent switches what they are now. */
+  publishSwitches(switches: ChatSwitchSummary[]): void {
+    for (const send of [...this.#followers]) send({ type: "gateway.switches", switches });
+  }
+
+  /** Closes all active loopback preview tunnels across connected phones. */
+  disablePreviewTunnels(): void {
+    for (const tunnel of this.#tunnels) tunnel.disableAll();
+  }
+
   /**
    * Takes a phone connection that did not come through the LAN server, such as one the relay handed over. Create the
    * socket with PHONE_SOCKET_OPTIONS: the gateway can only check a frame once it has arrived whole, so the frame cap has
@@ -268,6 +297,7 @@ export class MobileGateway {
     let channel: SecureChannel | undefined;
     let hello: ClientHello | undefined;
     let deviceId: string | undefined;
+    let viewer: PhoneDevices | undefined;
     let upstream: WebSocket | undefined;
     let upstreamHello: unknown;
     /** The chats whose steps this phone gets, once it asked for the light feed. */
@@ -276,8 +306,12 @@ export class MobileGateway {
     let forwarded = 0;
     /** Commands reading a chat's picture, whose answers are made smaller on their way to the phone. */
     const imageReads = new Set<string>();
+    /** Reads of a quiet chat's steps this gateway sent for the phone, by command id. */
+    const stepReads = new Map<string, ThreadId>();
     let environmentId: string | undefined;
     let approval: AbortController | undefined;
+    let browserSession: BrowserStreamSession | undefined;
+    let tunnelSession!: PreviewTunnelSession;
     let approvalRepeat: NodeJS.Timeout | undefined;
     let counted = true;
     this.#unauthenticated += 1;
@@ -292,6 +326,7 @@ export class MobileGateway {
     const close = (code: number) => {
       if (phase === "closed") return;
       phase = "closed";
+      viewer?.close();
       clearTimeout(timer);
       clearInterval(approvalRepeat);
       approval?.abort();
@@ -299,6 +334,7 @@ export class MobileGateway {
       this.#relaySockets.delete(socket);
       this.#everyone.delete(close);
       this.#away.delete(close);
+      this.#followers.delete(sendSealed);
       if (deviceId) {
         const closers = this.#byDevice.get(deviceId);
         closers?.delete(close);
@@ -308,6 +344,10 @@ export class MobileGateway {
           .catch(() => undefined)
           .finally(options.onChange);
       }
+      browserSession?.dispose();
+      browserSession = undefined;
+      this.#tunnels.delete(tunnelSession);
+      tunnelSession?.dispose();
       upstream?.close();
       upstream = undefined;
       if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) socket.close(code);
@@ -324,6 +364,13 @@ export class MobileGateway {
       }
       socket.send(slimThreads ? channel.seal(packJson(message)) : channel.sealJson(message));
     };
+    browserSession = options.browser?.createSession((msg) => sendSealed(msg));
+    tunnelSession = new PreviewTunnelSession({
+      send: (msg) => sendSealed(msg),
+      isEnabled: () => options.store.previewTunnel,
+      ...(options.dialLoopback ? { dial: options.dialLoopback } : {}),
+    });
+    this.#tunnels.add(tunnelSession);
 
     /** Passes on a runtime message, cut down for a phone on the light feed. */
     const forward = (message: unknown) => {
@@ -333,6 +380,14 @@ export class MobileGateway {
         envelope?: { sequence?: number };
         response?: { commandId?: string; accepted?: boolean; result?: unknown };
       };
+      const stepsOf = wire.type === "response" ? stepReads.get(wire.response?.commandId ?? "") : undefined;
+      if (stepsOf) {
+        stepReads.delete(wire.response?.commandId ?? "");
+        const read = ThreadStepsResult.safeParse(wire.response?.result);
+        // The runtime answers on the connection the phone's events come from, so these steps are level with them.
+        if (read.success) return sendSealed({ type: "gateway.steps", threadId: stepsOf, ...read.data });
+        return upstream?.send(JSON.stringify({ type: "projection.get" }));
+      }
       if (wire.type === "response" && imageReads.delete(wire.response?.commandId ?? "") && wire.response?.accepted) {
         const result = options.shrinkAttachment?.(wire.response.result) ?? wire.response.result;
         return sendSealed({ ...wire, response: { ...wire.response, result } });
@@ -351,6 +406,14 @@ export class MobileGateway {
      * it can trail what this phone already got; the phone can only take steps that are level with it or ahead.
      */
     const sendSteps = async (threadId: ThreadId) => {
+      // The desktop's own projection leaves out the steps of chats that went quiet, so the runtime is asked for them.
+      if (options.projection()?.parkedThreads?.includes(threadId) && upstream?.readyState === WebSocket.OPEN) {
+        const commandId = randomUUID();
+        stepReads.set(commandId, threadId);
+        const command = { type: "thread.steps", threadIds: [threadId] };
+        upstream.send(JSON.stringify({ type: "command", request: { protocolVersion: 1, commandId, command } }));
+        return;
+      }
       for (let waited = 0; waited < STEPS_WAIT_MS; waited += STEPS_POLL_MS) {
         if (phase !== "open") return;
         const projection = options.projection();
@@ -541,8 +604,12 @@ export class MobileGateway {
                 hosts: options.hosts(),
                 port: this.#port(),
                 push: true,
+                switches: options.switches !== undefined,
                 keepalive: true,
                 slim: true,
+                ...(options.devices?.() ? { devices: true } : {}),
+                browser: options.browser !== undefined,
+                previewTunnel: options.store.previewTunnel,
                 relay: options.relayRoute?.() ?? null,
               };
               sendSealed(ready);
@@ -574,6 +641,19 @@ export class MobileGateway {
         if (!control.success || !deviceId) return close(RemoteCloseCode.protocol);
         const id = deviceId;
         switch (control.data.type) {
+          case "gateway.devices": {
+            const host = options.devices?.();
+            const phone = options.store.device(id);
+            if (!host || !phone) return close(RemoteCloseCode.protocol);
+            viewer ??= new PhoneDevices(
+              host,
+              phone.name,
+              id,
+              (event) => sendSealed({ type: "gateway.devices", event }),
+              () => socket.bufferedAmount > 512 * 1024,
+            );
+            return viewer.receive(control.data.request);
+          }
           case "gateway.unpair":
             await options.store.removeDevice(id).catch(() => undefined);
             this.disconnect(id);
@@ -588,6 +668,19 @@ export class MobileGateway {
             if (control.data.away) this.#away.add(close);
             else this.#away.delete(close);
             return;
+          case "gateway.switches.follow":
+            if (!options.switches) return;
+            this.#followers.add(sendSealed);
+            sendSealed({ type: "gateway.switches", switches: options.switches.summary() } satisfies ServerUpdate);
+            return;
+          case "gateway.switch": {
+            const { requestId, request } = control.data;
+            const answer = (await options.switches?.act(request).catch(() => undefined)) ?? {
+              error: "ZLI on the computer did not answer. Try again in a moment.",
+            };
+            sendSealed({ type: "gateway.switch.answer", requestId, answer } satisfies ServerUpdate);
+            return;
+          }
           case "gateway.keepalive":
             // Its passing through the relay was the point.
             return;
@@ -598,6 +691,47 @@ export class MobileGateway {
             if (!slimThreads) return close(RemoteCloseCode.protocol);
             slimThreads.add(control.data.threadId);
             return sendSteps(control.data.threadId);
+          case "gateway.browser.list":
+            browserSession?.list(control.data.worktreeId);
+            return;
+          case "gateway.browser.open":
+            void browserSession?.open({
+              worktreeId: control.data.worktreeId,
+              ...(control.data.url ? { url: control.data.url } : {}),
+              ...(control.data.profileId ? { profileId: control.data.profileId } : {}),
+            });
+            return;
+          case "gateway.browser.close":
+            void browserSession?.closeTab(control.data.browserTabId);
+            return;
+          case "gateway.browser.navigate":
+            void browserSession?.navigate(control.data.browserTabId, control.data.url);
+            return;
+          case "gateway.browser.nav":
+            void browserSession?.nav(control.data.browserTabId, control.data.action);
+            return;
+          case "gateway.browser.subscribe":
+            void browserSession?.subscribe(control.data.browserTabId, {
+              ...(control.data.maxWidth !== undefined ? { maxWidth: control.data.maxWidth } : {}),
+              ...(control.data.maxHeight !== undefined ? { maxHeight: control.data.maxHeight } : {}),
+              ...(control.data.quality !== undefined ? { quality: control.data.quality } : {}),
+            });
+            return;
+          case "gateway.browser.unsubscribe":
+            browserSession?.unsubscribe(control.data.browserTabId);
+            return;
+          case "gateway.browser.input":
+            void browserSession?.input(control.data.browserTabId, control.data.event);
+            return;
+          case "gateway.tunnel.open":
+            tunnelSession.open(control.data.streamId, control.data.port);
+            return;
+          case "gateway.tunnel.data":
+            tunnelSession.write(control.data.streamId, control.data.data);
+            return;
+          case "gateway.tunnel.close":
+            tunnelSession.close(control.data.streamId);
+            return;
           default:
             return close(RemoteCloseCode.protocol);
         }

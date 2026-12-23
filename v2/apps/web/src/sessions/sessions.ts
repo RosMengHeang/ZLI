@@ -1,3 +1,4 @@
+import { conversationThreads } from "@zli-v2/client-runtime";
 import {
   AgentName,
   agentNameTaken,
@@ -17,6 +18,8 @@ import { shallowArrayEqual } from "../runtime/runtimeStore.js";
 import type { RunStart } from "./bestOf.js";
 import { customChatTitle } from "./chatTitles.js";
 import type { FirstMessageFile } from "./handoff.js";
+
+export { conversationThreads };
 
 export type SessionMode = "terminal" | "chat";
 
@@ -372,27 +375,6 @@ export const sessionStatusLabel: Record<SessionStatus, string> = {
   failed: "Failed",
 };
 
-/**
- * The threads of one chat, oldest first: the thread itself and the ones it carries on, from each time the
- * person moved the chat to another agent or model.
- */
-export function conversationThreads(
-  thread: ThreadProjection,
-  threads: readonly ThreadProjection[] | undefined,
-): ThreadProjection[] {
-  const chain = [thread];
-  const seen = new Set([thread.threadId]);
-  let current = thread;
-  while (current.continues && !seen.has(current.continues)) {
-    const earlier = threads?.find((candidate) => candidate.threadId === current.continues);
-    if (!earlier) break;
-    chain.unshift(earlier);
-    seen.add(earlier.threadId);
-    current = earlier;
-  }
-  return chain;
-}
-
 export function sessionTitle(
   session: Pick<AgentSession, "thread" | "provider" | "threads"> & { mode?: SessionMode | undefined },
   messages: readonly ThreadMessageProjection[] | undefined,
@@ -501,14 +483,13 @@ export function buildTimeline(
     }
   });
   const promptsHaveTime =
-    promptIndexes.length > 0 &&
-    promptIndexes.every((index) => Number.isFinite(timestampOf(messages[index]?.createdAt)));
+    promptIndexes.length > 0 && promptIndexes.every((index) => Number.isFinite(sentAt(messages[index])));
   const nextPromptTime = new Array<number>(messages.length).fill(Number.NaN);
   let upcomingPrompt = Number.NaN;
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     nextPromptTime[index] = upcomingPrompt;
     const message = messages[index];
-    if (message && isPromptMessage(message)) upcomingPrompt = timestampOf(message.createdAt);
+    if (message && isPromptMessage(message)) upcomingPrompt = sentAt(message);
   }
   const unanchoredBefore = placeUnanchoredTurns(byTurn, firstReply, promptIndexes, promptsHaveTime, messages.length);
   const filesByTurn = new Map<string, string[]>();
@@ -542,7 +523,7 @@ export function buildTimeline(
     }
     const group: ThreadActivityProjection[] = [];
     while (queue.length > 0) {
-      const started = timestampOf(queue[0]?.startedAt);
+      const started = startOf(queue[0]);
       if (Number.isFinite(started) && started > cutoff) break;
       group.push(queue.shift() as ThreadActivityProjection);
     }
@@ -556,16 +537,17 @@ export function buildTimeline(
       if (pending && pending.length > 0) pushWork(unanchored, pending.splice(0));
     }
     if (isPromptMessage(message)) {
-      const promptTime = timestampOf(message.createdAt);
+      const promptTime = sentAt(message);
       if (Number.isFinite(promptTime)) {
         for (const [turnId, queue] of byTurn) {
-          const firstStarted = timestampOf(queue[0]?.startedAt);
+          if (queue.length === 0) continue;
+          const firstStarted = startOf(queue[0]);
           if (!Number.isFinite(firstStarted) || firstStarted > promptTime) continue;
           const anchored = lastReply.has(turnId);
           const base = consumed.get(turnId) ?? 0;
           const group: ThreadActivityProjection[] = [];
           while (queue.length > 0) {
-            const started = timestampOf(queue[0]?.startedAt);
+            const started = startOf(queue[0]);
             if (Number.isFinite(started) && started > promptTime) break;
             if (anchored && placeOf(queue[0]) > base) break;
             group.push(queue.shift() as ThreadActivityProjection);
@@ -626,9 +608,24 @@ function isPromptMessage(message: ThreadMessageProjection): boolean {
   return message.role === "user" || (message.role === "agent" && message.prompted === true);
 }
 
-function timestampOf(iso: string | undefined): number {
-  return iso ? Date.parse(iso) : Number.NaN;
+const times = new WeakMap<object, number>();
+
+/**
+ * An entry's time in milliseconds, NaN without one, parsed once per entry. The timeline is built again on every
+ * streamed update and compares each prompt with each turn, so parsing there cost more than everything else.
+ */
+function timeOf(entry: object | undefined, iso: string | undefined): number {
+  if (!entry || !iso) return Number.NaN;
+  let time = times.get(entry);
+  if (time === undefined) {
+    time = Date.parse(iso);
+    times.set(entry, time);
+  }
+  return time;
 }
+
+const startOf = (activity: ThreadActivityProjection | undefined) => timeOf(activity, activity?.startedAt);
+const sentAt = (message: ThreadMessageProjection | undefined) => timeOf(message, message?.createdAt);
 
 function placeUnanchoredTurns(
   byTurn: ReadonlyMap<string, ThreadActivityProjection[]>,
@@ -667,7 +664,7 @@ function placeUnanchoredTurns(
     const availEnd = nextSlot - 1;
     run.forEach((id, offset) => {
       const list = byTurn.get(id);
-      if (promptsHaveTime && Number.isFinite(timestampOf(list?.[0]?.startedAt))) return;
+      if (promptsHaveTime && Number.isFinite(startOf(list?.[0]))) return;
       const targetSlot = availEnd < availStart ? prevSlot : Math.max(availStart, availEnd - (run.length - 1 - offset));
       const boundary = targetSlot + 1 < promptIndexes.length ? (promptIndexes[targetSlot + 1] as number) : messageCount;
       const bucket = before.get(boundary) ?? [];
@@ -684,7 +681,7 @@ function placeOf(activity: ThreadActivityProjection | undefined): number {
 
 /** Steps from before start times were kept count as earlier. */
 function startedBy(activity: ThreadActivityProjection | undefined, at: number): boolean {
-  const started = activity?.startedAt ? Date.parse(activity.startedAt) : Number.NaN;
+  const started = startOf(activity);
   return !Number.isFinite(started) || !Number.isFinite(at) || started <= at;
 }
 export function changedFiles(activities: readonly ThreadActivityProjection[]): string[] {
@@ -707,6 +704,25 @@ export function gridColumns(count: number): number {
 /** Narrower than this, a terminal wraps most lines and a chat reads one word per line. */
 export const MIN_TILE_WIDTH = 380;
 const GRID_GAP = 8;
+
+/** The least height of a row once there are several; past that the grid scrolls. */
+export const MIN_ROW_HEIGHT = 260;
+
+/**
+ * Whether a tile's header can sit under the sidebar switch at the top left and the window's own buttons at the
+ * top right, so only those headers keep room for them. In a grid that scrolls, any row can reach the top.
+ */
+export function tileCorners(
+  index: number,
+  { columns, tall }: { columns: number; tall: number },
+  scrolls: boolean,
+): { left: boolean; right: boolean } {
+  const firstRow = index < columns;
+  if (!firstRow && !scrolls) return { left: false, right: false };
+  // The second row starts after the tall tiles, which reach down into it.
+  const column = firstRow ? index : (index + tall) % columns;
+  return { left: column === 0, right: column === columns - 1 };
+}
 
 /**
  * Columns for n tiles in a grid `width` pixels wide. Tiles that would fall under the minimum width

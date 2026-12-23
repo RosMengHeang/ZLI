@@ -1,36 +1,28 @@
 /*
- * Buddies: a rounded square in the buddy's color with two dark bar eyes. Motion says what the agent is doing:
- * a hop when a task arrives, blinking cursor eyes while a step runs, hops when it needs the person and when a
- * turn ends, a shake when it fails. A resting buddy only breathes and looks around where it is large (40px and
- * up: chat header, empty chat); in lists it holds still and blinks once when pointed at. The Animate teammates
- * setting and reduced motion stop it all; the eyes still show the mood.
+ * Buddies: a pixel body with two eyes. The still SVG holds each mood's settled pose, so a buddy reads the same with
+ * motion off. While one moves, buddyStage.ts draws it on a canvas over the SVG; the rules here only place that canvas,
+ * and handle the corner flag and the blink of a buddy resting in a list.
  */
 .buddy-avatar { position: relative; display: inline-grid; place-items: center; flex: none; }
 .buddy-avatar-art { display: block; overflow: visible; }
-.buddy-root { transform-box: view-box; transform-origin: 16px 29px; }
+.buddy-avatar-image { display: block; width: 100%; height: 100%; border-radius: 28%; object-fit: cover; }
+.buddy-avatar-canvas { position: absolute; max-width: none; pointer-events: none; }
+.buddy-avatar[data-live=""] > :is(.buddy-avatar-art, .buddy-avatar-image) { visibility: hidden; }
+/* Small ones move the SVG itself, from the feet. */
+.buddy-avatar > :is(.buddy-avatar-art, .buddy-avatar-image) { transform-origin: 50% 93.75%; }
+.buddy-avatar[data-live="light"] > :is(.buddy-avatar-art, .buddy-avatar-image),
+.buddy-avatar[data-live="light"] .buddy-eyes { will-change: transform; }
+
+.buddy-avatar > :is(.buddy-avatar-art, .buddy-avatar-image, .buddy-avatar-canvas) { transition: opacity 300ms ease; }
+.buddy-avatar.is-stopped > :is(.buddy-avatar-art, .buddy-avatar-image, .buddy-avatar-canvas) { opacity: .7; }
+.buddy-avatar.is-failed > .buddy-avatar-image { filter: grayscale(1) brightness(.8); }
+
+/* Resting in a list: one blink when pointed at. */
 .buddy-eyes { transform-box: fill-box; transform-origin: center; }
-
-.buddy-avatar.is-failed .buddy-avatar-art { filter: grayscale(1); opacity: .55; }
-.buddy-avatar.is-stopped .buddy-avatar-art { opacity: .75; }
-
-/* Ready, large only: breathes, blinks, glances left and right now and then. */
-.buddy-avatar.is-large.is-idle .buddy-root { animation: buddy-breathe 3.4s ease-in-out infinite; }
-.buddy-avatar.is-large.is-idle .buddy-face { animation: buddy-glance 7s ease-in-out infinite; }
-.buddy-avatar.is-large.is-idle .buddy-eyes { animation: buddy-blink 5.2s infinite; }
-/* Ready in a list: one blink when pointed at. */
 .buddy-avatar.is-idle:not(.is-large):hover .buddy-eyes,
-:is(.session-row, .shelf-row, .room-person-chip, .teammate-color):hover .buddy-avatar.is-idle .buddy-eyes {
-  animation: buddy-blink-once 360ms ease-in-out 1;
+:is(.session-row, .room-person-chip, .teammate-color):hover .buddy-avatar.is-idle:not(.is-large) .buddy-eyes {
+  animation: buddy-blink-once 240ms ease-in-out 1;
 }
-
-/* Got a task, or a turn ended: one hop. */
-.buddy-avatar:is(.is-ack, .is-done) .buddy-root { animation: buddy-ack 600ms cubic-bezier(.3, 1.5, .5, 1) 1; }
-/* Working: the eyes blink like a cursor. */
-.buddy-avatar.is-working .buddy-eyes { animation: buddy-cursor 1s steps(1) infinite; }
-/* Needs you: two hops, then a pause. */
-.buddy-avatar.is-waiting .buddy-root { animation: buddy-call 1.8s ease-in-out infinite; }
-/* Failed: a quick shake, then it slumps. */
-.buddy-avatar.is-failed .buddy-root { animation: buddy-oops 700ms ease-in-out 1 forwards; }
 
 /* The empty chat: the one soft light on the screen sits behind the buddy, in its own color (--face). */
 .buddy-glow { position: relative; display: grid; place-items: center; width: 136px; height: 136px; }
@@ -47,15 +39,22 @@
   position: absolute;
   top: -2px;
   right: -2px;
-  width: 8px;
-  height: 8px;
+  display: grid;
+  width: var(--flag);
+  height: var(--flag);
   border-radius: 50%;
-  background: var(--zli-amber);
+  background: var(--zli-green);
   box-shadow: 0 0 0 2px var(--zli-sidebar, var(--zli-surface));
-  animation: buddy-pop 260ms ease-out;
+  transition: transform 220ms cubic-bezier(.3, 1.4, .5, 1), opacity 120ms ease;
 }
-.buddy-avatar-flag.is-done { background: var(--zli-green); }
+@starting-style {
+  .buddy-avatar-flag { opacity: 0; transform: scale(.6); }
+}
+.buddy-avatar-flag > svg { width: 100%; height: 100%; }
 .buddy-avatar-flag.is-failed { background: var(--zli-red); }
+/* Needs you: a block with a "!" where the others are dots. Dark on amber reads in every theme. */
+.buddy-avatar-flag.is-waiting { top: calc(var(--flag) * -.45); right: calc(var(--flag) * -.5); border-radius: 28%; background: var(--zli-amber); color: #16151a; }
+.buddy-avatar-flag.is-busy { border-radius: 28%; background: var(--zli-surface); color: var(--zli-working); }
 .buddy-avatar-mark {
   position: absolute;
   right: -3px;
@@ -68,47 +67,12 @@
   line-height: 0;
 }
 
-@keyframes buddy-breathe { 0%, 100% { transform: scale(1, 1); } 50% { transform: scale(1.015, .975); } }
-@keyframes buddy-glance {
-  0%, 36% { transform: translateX(0); }
-  42%, 56% { transform: translateX(1.2px); }
-  62%, 80% { transform: translateX(-2.3px); }
-  86%, 100% { transform: translateX(0); }
-}
-@keyframes buddy-blink { 0%, 92%, 100% { transform: scaleY(1); } 95% { transform: scaleY(.1); } }
 @keyframes buddy-blink-once { 0%, 100% { transform: scaleY(1); } 45%, 55% { transform: scaleY(.1); } }
-@keyframes buddy-ack {
-  0% { transform: translateY(0) scale(1, 1); }
-  20% { transform: translateY(0) scale(1.06, .92); }
-  50% { transform: translateY(-4.5px) scale(.94, 1.07); }
-  80% { transform: translateY(0) scale(1.06, .94); }
-  100% { transform: translateY(0) scale(1, 1); }
-}
-@keyframes buddy-cursor { 0% { opacity: 1; } 50% { opacity: .2; } }
-@keyframes buddy-call {
-  0%, 44%, 100% { transform: translateY(0) scale(1, 1); }
-  8% { transform: translateY(-3.4px) scale(.95, 1.06); }
-  16% { transform: translateY(0) scale(1.05, .95); }
-  24% { transform: translateY(-2px) scale(.97, 1.03); }
-  32% { transform: translateY(0) scale(1.03, .97); }
-}
-@keyframes buddy-oops {
-  0% { transform: translateX(0); }
-  15% { transform: translateX(-1.8px); }
-  30% { transform: translateX(1.8px); }
-  45% { transform: translateX(-1.3px); }
-  60% { transform: translateX(1px); }
-  100% { transform: translateX(0) scale(1.03, .93); }
-}
-@keyframes buddy-pop { from { transform: scale(.2); } to { transform: scale(1); } }
 
-/* Motion off: moods still show in the eyes, a failed buddy still slumps. */
+/* Motion off: the settled pose, the eyes and the flag still show every mood. */
 .buddy-avatar.is-still *,
-.buddy-avatar.is-still { animation: none !important; }
-.buddy-avatar.is-still.is-failed .buddy-root { transform: scale(1.03, .93); }
+.buddy-avatar.is-still { animation: none !important; transition: none !important; }
 @media (prefers-reduced-motion: reduce) {
   .buddy-avatar *,
-  .buddy-avatar { animation: none !important; }
-  .buddy-avatar.is-failed .buddy-root { transform: scale(1.03, .93); }
+  .buddy-avatar { animation: none !important; transition: none !important; }
 }
-.buddy-avatar-image { display: block; width: 100%; height: 100%; border-radius: 28%; object-fit: cover; }

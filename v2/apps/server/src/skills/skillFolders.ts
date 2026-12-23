@@ -1,10 +1,11 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { Dirent } from "node:fs";
-import { copyFile, lstat, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
 
 import { SKILL_FILE, skillNameProblem } from "@zli-v2/contracts";
 
+import { renameWithRetry } from "../browser-tool/browserTool.js";
 import { type ParsedSkillMarkdown, parseSkillMarkdown } from "./skillMarkdown.js";
 
 export const MAX_SKILL_FILES = 500;
@@ -113,16 +114,27 @@ export async function pathKind(path: string): Promise<"missing" | "directory" | 
 
 /**
  * Fills a temporary folder beside `target`, then swaps it in, so agents never read a half-written skill.
- * An existing folder or link at `target` is replaced.
+ * An existing folder or link at `target` is replaced, unless `mayReplace`, asked once the new one is ready, says no.
+ * Returns whether it was.
  */
-export async function replaceFolder(target: string, fill: (temp: string) => Promise<void>): Promise<void> {
+export async function replaceFolder(
+  target: string,
+  fill: (temp: string) => Promise<void>,
+  mayReplace: () => Promise<boolean> = async () => true,
+): Promise<boolean> {
   await mkdir(dirname(target), { recursive: true });
   const temp = join(dirname(target), `.zli-${randomBytes(6).toString("hex")}.tmp`);
   try {
     await mkdir(temp);
     await fill(temp);
-    await rm(target, { recursive: true, force: true });
-    await rename(temp, target);
+    if (!(await mayReplace())) {
+      await rm(temp, { recursive: true, force: true });
+      return false;
+    }
+    // Node retries a removal that meets a file Windows still holds open.
+    await rm(target, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    await renameWithRetry(temp, target);
+    return true;
   } catch (error) {
     await rm(temp, { recursive: true, force: true }).catch(() => undefined);
     throw error;

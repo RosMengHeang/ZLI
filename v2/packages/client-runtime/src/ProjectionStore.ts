@@ -6,6 +6,7 @@ import {
   deliverAgentMessage,
   deriveSharedProjectContexts,
   finishTurnActivities,
+  importChat,
   isBuddyEvent,
   isHuddleEvent,
   pruneDevServers,
@@ -16,12 +17,14 @@ import {
   recordTurnStatus,
   removeDevServer,
   removeSession,
+  setThreadMove,
   type ThreadActivityProjection,
   upsertDevServer,
   upsertThreadActivity,
   upsertUsageRecord,
   withAgentName,
   withProjectNotes,
+  withSuggestion,
 } from "@zli-v2/contracts";
 
 function touchThread(
@@ -335,6 +338,15 @@ export class ProjectionStore {
           lastSequence: envelope.sequence,
         };
         break;
+      case "thread.move.changed":
+        this.#projection = {
+          ...setThreadMove(current, event.threadId, event.move),
+          lastSequence: envelope.sequence,
+        };
+        break;
+      case "thread.imported":
+        this.#projection = { ...importChat(current, event.chat), lastSequence: envelope.sequence };
+        break;
       case "thread.fork.resolved":
         this.#projection = {
           ...current,
@@ -350,6 +362,17 @@ export class ProjectionStore {
           threads: current.threads.map((thread) =>
             thread.threadId === event.threadId ? { ...thread, providerSessionId: event.providerSessionId } : thread,
           ),
+          lastSequence: envelope.sequence,
+        };
+        break;
+      case "thread.served-model.recorded":
+        this.#projection = {
+          ...current,
+          threads: current.threads.map((thread) => {
+            if (thread.threadId !== event.threadId) return thread;
+            const { servedModel: _, ...rest } = thread;
+            return event.servedModel ? { ...rest, servedModel: event.servedModel } : rest;
+          }),
           lastSequence: envelope.sequence,
         };
         break;
@@ -419,6 +442,15 @@ export class ProjectionStore {
           lastSequence: envelope.sequence,
         };
         break;
+      case "thread.suggestion.changed":
+        this.#projection = {
+          ...current,
+          threads: current.threads.map((thread) =>
+            thread.threadId === event.threadId ? withSuggestion(thread, event.suggestion) : thread,
+          ),
+          lastSequence: envelope.sequence,
+        };
+        break;
       case "terminal.activity.changed":
         this.#projection = {
           ...current,
@@ -442,15 +474,16 @@ export class ProjectionStore {
         };
         break;
       case "thread.send.requested": {
-        const { permissionMode } = event;
+        const { permissionMode, reasoningEffort } = event;
         this.#projection = {
           ...current,
           threads: current.threads.map((thread) =>
             thread.threadId === event.threadId
               ? {
-                  ...thread,
+                  ...withSuggestion(thread, undefined),
                   ...(thread.status === "idle" ? { status: "working" as const, updatedAt: envelope.occurredAt } : {}),
                   ...(permissionMode ? { permissionMode } : {}),
+                  ...(reasoningEffort ? { reasoningEffort } : {}),
                 }
               : thread,
           ),

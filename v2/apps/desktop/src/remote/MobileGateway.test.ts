@@ -1,7 +1,9 @@
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-
+import { ChatSwitches } from "@zli-v2/client-runtime";
+import type { ChatSwitchAction, MobileStreamEvent } from "@zli-v2/contracts";
+import type { DeviceEvent, DeviceRequest } from "@zli-v2/remote-protocol";
 import {
   type CreateWebSocket,
   fromBase64Url,
@@ -12,12 +14,14 @@ import {
   type RemoteSession,
   webCryptoRandomBytes as random,
   remoteUrl,
+  type ServerUpdate,
   toBase64Url,
   type WebSocketLike,
 } from "@zli-v2/remote-protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type ClientOptions, type RawData, WebSocketServer, WebSocket as WsSocket } from "ws";
-
+import { DeviceManager } from "../mobile/DeviceManager.js";
+import { FakeDriver } from "../mobile/FakeDriver.js";
 import { MobileAccessStore, type SecretCodec } from "./MobileAccessStore.js";
 import {
   MobileGateway,
@@ -26,6 +30,7 @@ import {
   PHONE_SOCKET_OPTIONS,
 } from "./MobileGateway.js";
 import { PairingWindow } from "./PairingWindow.js";
+import { SwitchRelay } from "./SwitchRelay.js";
 
 const environmentId = "00000000-0000-4000-8000-000000000001";
 const projectId = "40000000-0000-4000-8000-000000000001";
@@ -49,9 +54,15 @@ async function fakeRuntime() {
   await new Promise<void>((resolve) => server.once("listening", () => resolve()));
   const received: unknown[] = [];
   const tokens: string[] = [];
+  /** What commands of a type are answered with. */
+  const results = new Map<string, unknown>();
   server.on("connection", (socket) => {
     socket.on("message", (data) => {
-      const message = JSON.parse(data.toString()) as { type: string; token?: string; request?: { commandId: string } };
+      const message = JSON.parse(data.toString()) as {
+        type: string;
+        token?: string;
+        request?: { commandId: string; command?: { type: string } };
+      };
       received.push(message);
       if (message.type === "hello") {
         tokens.push(message.token ?? "");
@@ -64,7 +75,14 @@ async function fakeRuntime() {
         );
       } else if (message.type === "command" && message.request) {
         socket.send(
-          JSON.stringify({ type: "response", response: { commandId: message.request.commandId, accepted: true } }),
+          JSON.stringify({
+            type: "response",
+            response: {
+              commandId: message.request.commandId,
+              accepted: true,
+              result: results.get(message.request.command?.type ?? ""),
+            },
+          }),
         );
       }
     });
@@ -74,6 +92,7 @@ async function fakeRuntime() {
   return {
     url: `ws://127.0.0.1:${port}/rpc`,
     received,
+    results,
     tokens,
     sendAll: (message: unknown) => {
       for (const client of server.clients) client.send(JSON.stringify(message));
@@ -187,6 +206,8 @@ describe("MobileGateway", () => {
   let store: MobileAccessStore;
   let pairing: PairingWindow;
   let gateway: MobileGateway;
+  /** What the desktop window keeps. */
+  let switches: ChatSwitches;
   let port: number;
   let relay: Awaited<ReturnType<typeof fakeRelay>>;
   let changes = 0;
@@ -209,7 +230,18 @@ describe("MobileGateway", () => {
     now = Date.now();
     pairing = new PairingWindow(random, () => now);
     changes = 0;
+    switches = new ChatSwitches();
+    const switchRelay = new SwitchRelay({
+      send: ({ requestId, action }) => {
+        switchRelay.answer({ requestId, answer: action.action === "context" ? {} : switches.act(action) });
+        return true;
+      },
+      projection: () => undefined,
+      onChange: (list) => gateway.publishSwitches(list),
+    });
+    switches.subscribe(() => switchRelay.publish({ switches: switches.summary() }));
     gatewayOptions = {
+      switches: switchRelay,
       store,
       pairing,
       random,
@@ -300,6 +332,103 @@ describe("MobileGateway", () => {
       createSocket,
     });
   }
+
+  it.each(["lan", "relay"])(
+    "limits %s device access to approved virtual devices and releases control on disconnect",
+    async (route) => {
+      const deviceId = "ios:test";
+      const ios = new FakeDriver("ios", [
+        { deviceId, name: "Test", kind: "simulator", state: "online", platform: "ios" },
+      ]);
+      const android = new FakeDriver("android", [
+        { deviceId: "android:phone", name: "Phone", kind: "physical", platform: "android", state: "online" },
+      ]);
+      let publish: ((event: MobileStreamEvent) => void) | undefined;
+      const manager = new DeviceManager({
+        android: android as never,
+        ios,
+        scrcpyServer: async () => "",
+        events: { stream: (event) => publish?.(event) },
+        sleep: () => new Promise(() => {}),
+      });
+      const approve = vi.fn(async () => false);
+      await restartGateway({
+        devices: () => ({
+          manager,
+          approve,
+          subscribe: (listener) => {
+            publish = listener;
+            return () => {
+              publish = undefined;
+            };
+          },
+          jpeg: () => "screen",
+        }),
+      });
+      const { session, phone } = await pairPhone();
+      const { deviceId: id = "", credential = "" } = session.paired ?? {};
+      const connect = () => resume(phone, id, credential, route === "relay" ? relay.phoneUrl("mobile") : undefined);
+      const events: DeviceEvent[] = [];
+      const open = async () => {
+        const viewer = await connect();
+        expect(viewer.ready.devices).toBe(true);
+        viewer.transport.onControl?.((message) => {
+          if (message.type === "gateway.devices") events.push(message.event);
+        });
+        const send = (request: DeviceRequest) => viewer.transport.send({ type: "gateway.devices", request });
+        send({ op: "list" });
+        return { viewer, send };
+      };
+      const denied = await open();
+      await until(() => events[0]?.kind === "error");
+      denied.viewer.transport.close();
+      approve.mockResolvedValue(true);
+      events.length = 0;
+      const { viewer, send } = await open();
+      await until(() => events[0]?.kind === "list");
+      expect(events[0]).toMatchObject({ devices: [{ deviceId }] });
+      send({ op: "watch", deviceId: "android:phone" });
+      await until(() => events[1]?.kind === "error");
+      manager.acquireForAgent(deviceId, { kind: "agent", ownerId: "agent", ownerLabel: "Agent" });
+      send({ op: "watch", deviceId });
+      await until(() => events.some((e) => e.kind === "still"));
+      const input = { type: "text", deviceId, text: "test" } as const;
+      const type = vi.spyOn(ios, "type");
+      send({ op: "input", input });
+      await until(() => events.filter((e) => e.kind === "error").length === 2);
+      expect(type).not.toHaveBeenCalled();
+      send({ op: "take", deviceId });
+      send({ op: "input", input });
+      await until(() => type.mock.calls.length === 1);
+      expect(manager.leases.get(deviceId)?.kind).toBe("person");
+      publish?.({ type: "config", deviceId, codec: "avc1.42001f", width: 320, height: 480 });
+      publish?.({ type: "frame", deviceId, key: false, timestamp: 1, data: new Uint8Array([1]) });
+      publish?.({ type: "frame", deviceId, key: true, timestamp: 2, data: new Uint8Array([2]) });
+      await until(() => events.some((event) => event.kind === "frame"));
+      expect(events.filter((event) => event.kind === "frame")).toEqual([
+        { kind: "frame", deviceId, key: true, timestamp: 2, data: "Ag==" },
+      ]);
+      for (const action of ["down", "move", "up"] as const)
+        send({ op: "input", input: { deviceId, type: "touch", action, x: action === "down" ? 10 : 100, y: 30 } });
+      await until(() => ios.actions.some((action) => action.startsWith("swipe ")));
+      send({ op: "release", deviceId });
+      await until(() => manager.leases.get(deviceId) === null);
+      send({ op: "take", deviceId });
+      send({ op: "shutdown", deviceId });
+      await until(() => events.some((e) => e.kind === "list" && e.devices[0]?.state === "shutdown"));
+      send({ op: "boot", deviceId });
+      await until(() => ios.actions.includes(`boot ${deviceId}`));
+      send({ op: "watch", deviceId });
+      send({ op: "take", deviceId });
+      await until(() => manager.leases.get(deviceId)?.kind === "person");
+      viewer.transport.close();
+      await until(() => manager.viewerCount(deviceId) === 0);
+      expect(manager.leases.get(deviceId)).toBeNull();
+      expect(publish).toBeUndefined();
+      session.transport.close();
+      await manager.dispose();
+    },
+  );
 
   function failure(promise: Promise<unknown>) {
     return promise.then(
@@ -554,6 +683,49 @@ describe("MobileGateway", () => {
     await code;
     await until(() => !gateway.connectedDeviceIds().has(deviceId));
     expect(gateway.attentiveDeviceIds().size).toBe(0);
+  });
+
+  it("keeps an agent switch a phone asked for after the phone is gone, and gives held files back on cancel", async () => {
+    const { session, phone } = await pairPhone();
+    expect(session.ready.switches).toBe(true);
+    const updates: ServerUpdate[] = [];
+    session.transport.onUpdate?.((update) => updates.push(update));
+    const ask = async (request: ChatSwitchAction, on = session, seen = updates) => {
+      const requestId = `${request.action}-${seen.length}`;
+      on.transport.send({ type: "gateway.switch", requestId, request });
+      const answer = () =>
+        seen.find((update) => update.type === "gateway.switch.answer" && update.requestId === requestId);
+      await until(() => answer() !== undefined);
+      return answer();
+    };
+    const files = [{ name: "a.jpg", mimeType: "image/jpeg" as const, dataBase64: "QUJD" }];
+    await ask({ action: "set", change: { threadId, provider: "codex", label: "Codex" } });
+    await ask({ action: "hold", threadId, message: { text: "Then add tests", files } });
+    // A phone that did not ask to follow, such as an older one, is not sent messages it does not know.
+    expect(updates.filter((update) => update.type === "gateway.switches")).toEqual([]);
+    session.transport.close();
+    await until(() => gateway.connectedDeviceIds().size === 0);
+    expect(switches.get(threadId)).toMatchObject({ provider: "codex", held: [{ text: "Then add tests", files }] });
+
+    const again = await resume(phone, session.paired?.deviceId ?? "", session.paired?.credential ?? "");
+    const later: ServerUpdate[] = [];
+    again.transport.onUpdate?.((update) => later.push(update));
+    again.transport.send({ type: "gateway.switches.follow" });
+    await until(() => later.length > 0);
+    expect(later[0]).toEqual({
+      type: "gateway.switches",
+      switches: [
+        { threadId, provider: "codex", label: "Codex", held: [{ text: "Then add tests", files: 1 }], running: false },
+      ],
+    });
+    // Changes made on the desktop reach the phone.
+    switches.update(threadId, { label: "Codex · High" });
+    await until(() => JSON.stringify(later).includes("Codex · High"));
+    expect(await ask({ action: "cancel", threadId }, again, later)).toMatchObject({
+      answer: { held: [{ text: "Then add tests", files }] },
+    });
+    expect(later.findLast((update) => update.type === "gateway.switches")).toMatchObject({ switches: [] });
+    again.transport.close();
   });
 
   it("takes a keepalive without answering it or closing the connection", async () => {
@@ -1156,6 +1328,30 @@ describe("MobileGateway", () => {
         sequence: 6,
         activities: [step(2, otherThread), step(3, otherThread, "running")],
       });
+      session.transport.close();
+    });
+
+    it("asks the runtime for the steps of a chat the desktop's projection leaves out", async () => {
+      await restartGateway({
+        projection: () => ({ ...gatewayOptions.projection(), ...full(), parkedThreads: [otherThread] }) as never,
+      });
+      const { session } = await pairPhone();
+      session.transport.send({ type: "gateway.slim", threads: [threadId] });
+      session.transport.send({ type: "subscribe", afterSequence: 0 });
+      await until(() => runtime.received.some((message) => (message as { type: string }).type === "subscribe"));
+      const result = { sequence: 7, activities: [step(2, otherThread)] };
+      runtime.results.set("thread.steps", result);
+      const steps: unknown[] = [];
+      session.transport.onControl?.((message) => steps.push(message));
+      session.transport.send({ type: "gateway.steps", threadId: otherThread });
+      await until(() => steps.length === 1);
+      expect(steps[0]).toEqual({ type: "gateway.steps", threadId: otherThread, ...result });
+      expect(runtime.received).toContainEqual(
+        expect.objectContaining({
+          type: "command",
+          request: expect.objectContaining({ command: { type: "thread.steps", threadIds: [otherThread] } }),
+        }),
+      );
       session.transport.close();
     });
 

@@ -5,15 +5,18 @@ import {
   CommandId,
   EnvironmentId,
   MAX_REASONING_TEXT,
+  type PermissionMode,
   ProjectId,
   ThreadId,
   type ThreadId as ThreadIdValue,
   WorktreeId,
 } from "@zli-v2/contracts";
+import { GrokBuildClient } from "@zli-v2/provider-cursor-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { Database } from "../db/Database.js";
 import { Engine } from "../orchestration/Engine.js";
+import { CursorAgentProviderAdapter } from "./CursorAgentProviderAdapter.js";
 import { CONTINUE_PROMPT, ProviderReactor, promptWithAttachments } from "./ProviderReactor.js";
 import {
   type ProviderAdapter,
@@ -330,7 +333,10 @@ describe("ProviderReactor", () => {
     service.dispose();
   });
 
-  it("interrupts a turn that was stopped while the provider was still accepting it", async () => {
+  it.each([
+    ["interrupts a turn that was stopped while the provider was still accepting it", false],
+    ["does not send a message that was stopped while its snapshot was taken", true],
+  ])("%s", async (_name, beforeSending) => {
     const database = new Database({ path: ":memory:" });
     databases.push(database);
     const engine = new Engine({ database, environment });
@@ -349,7 +355,14 @@ describe("ProviderReactor", () => {
       }
     })();
     const service = new ProviderService(new ProviderRegistry([adapter]));
-    const reactor = new ProviderReactor(engine, service);
+    const checkpoints = {
+      capture: () =>
+        new Promise<undefined>((resolve) => {
+          accept = () => resolve(undefined);
+        }),
+      record: async () => undefined,
+    };
+    const reactor = new ProviderReactor(engine, service, beforeSending ? checkpoints : undefined);
     let sequence = 0;
     const dispatch = (command: Parameters<Engine["dispatchPromise"]>[0]["command"]) => {
       sequence += 1;
@@ -381,11 +394,15 @@ describe("ProviderReactor", () => {
     await vi.waitFor(async () => expect(await status()).toBe("idle"));
     accept?.();
     await reactor.waitForIdle();
-    expect(adapter.interrupted.at(-1)).toBe("turn-1");
+    if (beforeSending) {
+      expect(adapter.turnInputs).toEqual([]);
+      const said = (await engine.projection()).messages?.at(-1);
+      expect(said).toMatchObject({ role: "system", text: "You pressed Stop before this message reached the agent." });
+    } else expect(adapter.interrupted.at(-1)).toBe("turn-1");
     expect(await status()).toBe("idle");
 
     // The provider's own start report for the stopped turn arrives late and must not revive it.
-    adapter.emit({ type: "turn.started", threadId, turnId: "turn-1" });
+    if (!beforeSending) adapter.emit({ type: "turn.started", threadId, turnId: "turn-1" });
     await reactor.waitForIdle();
     expect(await status()).toBe("idle");
 
@@ -1313,6 +1330,84 @@ describe("ProviderReactor resume", () => {
     await cleanup();
   });
 
+  const nextId = ThreadId.parse("00000000-0000-4000-8000-000000000906");
+  /** The chat goes on with an agent that brought its session from another machine. */
+  async function arrive(adapter: ForkingAdapter) {
+    const made = await setup(adapter);
+    await made.dispatch({
+      type: "thread.message",
+      message: { messageId: "old-1", threadId, role: "user", text: "SAID BEFORE THE MOVE" },
+    });
+    await made.dispatch({ type: "thread.stop", threadId });
+    await made.reactor.waitForIdle();
+    await made.dispatch({
+      type: "thread.start",
+      threadId: nextId,
+      worktreeId,
+      provider: "codex",
+      cwd: "C:\\workspace\\resume-tree",
+      continues: threadId,
+      carries: "carried-1",
+    });
+    await made.reactor.waitForIdle();
+    const next = async () => (await made.engine.projection()).threads.find((entry) => entry.threadId === nextId);
+    const ask = async () => {
+      await made.dispatch({
+        type: "thread.queue",
+        queueId: crypto.randomUUID(),
+        threadId: nextId,
+        text: "Go on",
+        context: "MOVED HERE",
+        forkContext: "CHAT AS TEXT",
+      });
+      await made.reactor.waitForIdle();
+      return adapter.turnInputs.at(-1)?.text ?? "";
+    };
+    return { ...made, next, ask };
+  }
+
+  it("starts a chat from another machine on the session it brought, also after a stop before its first turn", async () => {
+    const adapter = new ForkingAdapter();
+    const { next, ask, dispatch, reactor, cleanup } = await arrive(adapter);
+    expect(adapter.startInputs.at(-1)).toMatchObject({ threadId: nextId, forkSessionId: "carried-1" });
+    expect(await next()).toMatchObject({ forked: "native", status: "idle" });
+    // Agents write a copied session only once they answer in it, so there is nothing to resume yet.
+    await dispatch({ type: "thread.stop", threadId: nextId });
+    await reactor.waitForIdle();
+    const sent = await ask();
+    expect(adapter.startInputs.at(-1)).toMatchObject({ threadId: nextId, forkSessionId: "carried-1" });
+    expect(sent).toContain("MOVED HERE");
+    expect(sent).not.toContain("CHAT AS TEXT");
+    await cleanup();
+  });
+
+  it("reads the chat as text when the agent refuses the session it brought", async () => {
+    const adapter = new ForkingAdapter();
+    adapter.canFork = false;
+    const { next, ask, messages, cleanup } = await arrive(adapter);
+    expect(await next()).toMatchObject({ forked: "copy", status: "idle" });
+    expect((await messages()).at(-1)?.[1]).toContain("could not open its session from the other machine");
+    expect(await ask()).toContain("CHAT AS TEXT");
+    await cleanup();
+  });
+
+  it("gives the whole chat back when the brought session is refused on the first turn", async () => {
+    const adapter = new ForkingAdapter();
+    const { ask, cleanup } = await arrive(adapter);
+    const send = adapter.sendTurn.bind(adapter);
+    let refused = false;
+    adapter.sendTurn = async (input) => {
+      if (refused) return send(input);
+      refused = true;
+      throw new Error("No conversation found");
+    };
+    const sent = await ask();
+    expect(adapter.startInputs.at(-1)).not.toHaveProperty("forkSessionId");
+    expect(sent).toContain("SAID BEFORE THE MOVE");
+    expect(sent).toContain("Go on");
+    await cleanup();
+  });
+
   it("records the agent's conversation id and resumes it when an ended chat gets a message", async () => {
     const adapter = new IdentifiedAdapter();
     const { reactor, dispatch, thread, messages, cleanup } = await setup(adapter);
@@ -1974,6 +2069,7 @@ describe("ProviderReactor usage", () => {
           worktreePath: "C:\\workspace\\checkpoint-tree",
           tree: `tree-${id.slice(-1)}-${turns + 1}`,
           skipped: [],
+          marked: [],
         };
       },
       record: async (id: string, turnId: string, start: { tree: string }) => {
@@ -2284,5 +2380,232 @@ describe("ProviderReactor reasoning", () => {
     expect(activity?.text?.startsWith("ab")).toBe(true);
     expect(activity).toMatchObject({ truncated: true, status: "completed" });
     reactor.stop();
+  });
+
+  it("ends a message Grok Build refuses as failed with the reason, and runs the next one", async () => {
+    const database = new Database({ path: ":memory:" });
+    databases.push(database);
+    const engine = new Engine({ database, environment });
+    const ran: string[] = [];
+    let sandbox = true;
+    const adapter = new CursorAgentProviderAdapter({
+      createClient: async ({ cwd, permissionMode, resumeSessionId }) =>
+        new GrokBuildClient(
+          {
+            dir: cwd,
+            cwd,
+            apiKey: "fixture",
+            mcpServers: {},
+            ...(permissionMode ? { permissionMode } : {}),
+            ...(resumeSessionId ? { resumeSessionId } : {}),
+            files: {
+              cursorFiles: async () => [],
+              cursorVisible: async () => [],
+              read: async () => ({ binary: false }),
+              readData: async () => ({ dataBase64: "" }),
+            },
+          },
+          async (_options, id) => {
+            if (!sandbox) throw new Error("sandbox is missing");
+            return {
+              agentId: id ?? "session",
+              send: async (prompt, options) => {
+                ran.push(`${options?.local?.fs ? "read-only" : "full-access"}: ${String(prompt).split("\n").at(-1)}`);
+                return {
+                  stream: async function* () {},
+                  wait: async () => ({ status: "finished", result: "Done" }),
+                } as never;
+              },
+              close: () => undefined,
+            };
+          },
+        ),
+    });
+    const reactor = new ProviderReactor(engine, new ProviderService(new ProviderRegistry([adapter])));
+    let sequence = 0;
+    const dispatch = (command: Parameters<Engine["dispatchPromise"]>[0]["command"]) => {
+      sequence += 1;
+      return engine.dispatchPromise({
+        protocolVersion: 1,
+        commandId: CommandId.parse(`10000000-0000-4000-8000-0000000011${String(sequence).padStart(2, "0")}`),
+        command,
+      });
+    };
+    const thread = async () => (await engine.projection()).threads[0];
+    const say = async (text: string, permissionMode?: PermissionMode) => {
+      const receipt = await dispatch({
+        type: "thread.queue",
+        queueId: text,
+        threadId,
+        text,
+        model: "auto",
+        ...(permissionMode ? { permissionMode } : {}),
+      });
+      expect(receipt.status).toBe("accepted");
+    };
+    const refusal = "Grok Build can't ask before it runs commands. Choose Read only or Full access.";
+    const refused = async (errorMessage: string) => {
+      await vi.waitFor(async () => expect(await thread()).toMatchObject({ status: "failed", errorMessage }));
+      await reactor.waitForIdle();
+      expect(await thread()).toMatchObject({ status: "failed", errorMessage });
+    };
+
+    await dispatch({ type: "project.register", path: "C:\\workspace\\grok" });
+    const project = (await engine.projection()).projects[0];
+    if (!project) throw new Error("Expected the registered project in the projection.");
+    await dispatch({
+      type: "worktree.create",
+      worktreeId,
+      projectId: ProjectId.parse(project.projectId),
+      path: "C:\\workspace\\grok-tree",
+      workspaceRoot: "C:\\workspace",
+      branch: "main",
+    });
+    await dispatch({
+      type: "thread.start",
+      threadId,
+      worktreeId,
+      provider: "cursor-agent",
+      cwd: "C:\\workspace\\grok-tree",
+      permissionMode: "full-access",
+    });
+    await reactor.waitForIdle();
+    await say("one");
+    await vi.waitFor(async () =>
+      expect(await thread()).toMatchObject({ status: "idle", providerSessionId: "grok-build:session" }),
+    );
+
+    await say("two", "supervised");
+    await refused(refusal);
+    // The chat resumes for the next message, and a refusal then ends the same way.
+    await say("three");
+    await refused(refusal);
+    expect(ran).toEqual(["full-access: one"]);
+
+    await say("four", "read-only");
+    await vi.waitFor(() => expect(ran).toEqual(["full-access: one", "read-only: four"]));
+    await vi.waitFor(async () => expect((await thread())?.status).toBe("idle"));
+
+    // Every other failure at the very start of a message ends too.
+    sandbox = false;
+    await say("five", "full-access");
+    await refused("sandbox is missing");
+    reactor.stop();
+  });
+});
+
+describe("ProviderReactor suggestions", () => {
+  const NEXT_STEPS = "Done.\n\n## Next steps\n- Write tests for the login page\n- Update the docs";
+
+  async function setup(input: { claude?: boolean; unattended?: boolean; suggestPrompts?: () => boolean } = {}) {
+    const database = new Database({ path: ":memory:" });
+    databases.push(database);
+    const engine = new Engine({ database, environment });
+    const provider = input.claude ? "claude-code" : "codex";
+    const adapter = new FakeAdapter();
+    Object.assign(adapter, { provider });
+    const service = new ProviderService(new ProviderRegistry([adapter]));
+    const reactor = new ProviderReactor(
+      engine,
+      service,
+      undefined,
+      input.suggestPrompts ? { suggestPrompts: input.suggestPrompts } : {},
+    );
+    const dispatch = (command: Parameters<Engine["dispatchPromise"]>[0]["command"]) =>
+      engine.dispatchPromise({ protocolVersion: 1, commandId: CommandId.parse(crypto.randomUUID()), command });
+    await dispatch({ type: "project.register", path: "C:\\workspace\\suggest" });
+    const project = (await engine.projection()).projects[0];
+    if (!project) throw new Error("Expected the registered project in the projection.");
+    const cwd = "C:\\workspace\\suggest-tree";
+    await dispatch({
+      type: "worktree.create",
+      worktreeId,
+      projectId: ProjectId.parse(project.projectId),
+      path: cwd,
+      workspaceRoot: "C:\\workspace",
+      branch: "feature/suggest",
+    });
+    await dispatch({
+      type: "thread.start",
+      threadId,
+      worktreeId,
+      provider,
+      cwd,
+      ...(input.unattended ? { unattended: true as const } : {}),
+    });
+    await reactor.waitForIdle();
+    const turn = async (turnId: string, reply: string, status = "completed") => {
+      await dispatch({ type: "thread.send", threadId, text: "Build the login page" });
+      await reactor.waitForIdle();
+      adapter.emit({ type: "turn.started", threadId, turnId });
+      adapter.emit({ type: "assistant.delta", threadId, turnId, text: reply });
+      adapter.emit({ type: "turn.completed", threadId, turnId, status });
+      await reactor.waitForIdle();
+    };
+    const guess = async (text: string) => {
+      adapter.emit({ type: "prompt.suggested", threadId, text });
+      await reactor.waitForIdle();
+    };
+    const offered = async () => (await engine.projection()).threads[0]?.suggestion?.text;
+    const stop = async () => {
+      reactor.stop();
+      await service.stopAll();
+      service.dispose();
+    };
+    return { adapter, reactor, dispatch, turn, guess, offered, stop };
+  }
+
+  it("offers the first next step a reply lists, until the next message", async () => {
+    const chat = await setup();
+    await chat.turn("t1", NEXT_STEPS);
+    expect(await chat.offered()).toBe("Write tests for the login page");
+    await chat.dispatch({ type: "thread.send", threadId, text: "No, something else" });
+    await chat.reactor.waitForIdle();
+    expect(await chat.offered()).toBeUndefined();
+    await chat.stop();
+  });
+
+  it("offers nothing when the reply lists no steps or the turn was stopped", async () => {
+    const chat = await setup();
+    await chat.turn("t1", "Done.");
+    expect(await chat.offered()).toBeUndefined();
+    await chat.turn("t2", NEXT_STEPS, "interrupted");
+    expect(await chat.offered()).toBeUndefined();
+    await chat.stop();
+  });
+
+  it("waits for Claude's own guess, and drops one with no words or one that comes late", async () => {
+    const chat = await setup({ claude: true });
+    await chat.turn("t1", NEXT_STEPS);
+    expect(await chat.offered()).toBeUndefined();
+    await chat.guess("...");
+    expect(await chat.offered()).toBeUndefined();
+    await chat.guess(" run the tests ");
+    expect(await chat.offered()).toBe("run the tests");
+    await chat.dispatch({ type: "thread.send", threadId, text: "Next" });
+    await chat.reactor.waitForIdle();
+    await chat.guess("too late");
+    expect(await chat.offered()).toBeUndefined();
+    await chat.stop();
+  });
+
+  it("offers nothing in an unattended chat", async () => {
+    const chat = await setup({ unattended: true });
+    await chat.turn("t1", NEXT_STEPS);
+    expect(await chat.offered()).toBeUndefined();
+    await chat.stop();
+  });
+
+  it("takes suggestions back and offers no more once they are turned off", async () => {
+    let on = true;
+    const chat = await setup({ suggestPrompts: () => on });
+    await chat.turn("t1", NEXT_STEPS);
+    expect(await chat.offered()).toBeDefined();
+    on = false;
+    await chat.reactor.clearSuggestions();
+    expect(await chat.offered()).toBeUndefined();
+    await chat.turn("t2", NEXT_STEPS);
+    expect(await chat.offered()).toBeUndefined();
+    await chat.stop();
   });
 });

@@ -1,12 +1,22 @@
 import { randomUUID } from "node:crypto";
 
-import { CommandId, ReviewProjection, type RuntimeEventEnvelope, WorktreeId } from "@zli-v2/contracts";
+import {
+  CommandId,
+  ReviewProjection,
+  type RuntimeEventEnvelope,
+  WorktreeId,
+  type WorktreeProjection,
+} from "@zli-v2/contracts";
 
 import type { Engine } from "../orchestration/Engine.js";
 import type { ReviewService, ReviewServiceInput } from "./ReviewService.js";
 
+type Refresh = { running: Promise<void>; baseRef: string; next?: Promise<void> };
+
 export class ReviewReactor {
   private readonly tasks = new Set<Promise<void>>();
+  /** The refresh running per worktree, the base last asked for, and the refresh waiting to read it. */
+  private readonly refreshes = new Map<string, Refresh>();
   private readonly unsubscribe: () => void;
 
   constructor(
@@ -57,7 +67,7 @@ export class ReviewReactor {
     const worktreeId = projection.threads.find((thread) => thread.threadId === threadId)?.worktreeId;
     const review = projection.reviews?.find((candidate) => candidate.worktreeId === worktreeId);
     if (!worktreeId || !review) return;
-    this.start(worktreeId, () => this.runRefresh(worktreeId, review.baseRef));
+    this.start(worktreeId, async () => this.runRefresh(worktreeId, await this.baseRef(worktreeId)));
   }
 
   private start(worktreeId: string, taskFactory: () => Promise<void>): void {
@@ -72,7 +82,33 @@ export class ReviewReactor {
     );
   }
 
-  private async runRefresh(worktreeId: string, baseRef: string): Promise<void> {
+  /**
+   * One refresh of a worktree at a time, with at most one waiting behind it. Agents that finish together, and the
+   * screens showing them, ask at once; the waiting one starts after all of them, so it sees every edit. A worktree
+   * has one review, so the waiting one reads the base asked for last.
+   */
+  private runRefresh(worktreeId: string, baseRef: string): Promise<void> {
+    const active = this.refreshes.get(worktreeId);
+    if (active) {
+      active.baseRef = baseRef;
+      active.next ??= active.running
+        .catch(() => undefined)
+        .then(() => {
+          this.refreshes.delete(worktreeId);
+          return this.runRefresh(worktreeId, active.baseRef);
+        });
+      return active.next;
+    }
+    const entry: Refresh = { running: this.refreshNow(worktreeId, baseRef), baseRef };
+    this.refreshes.set(worktreeId, entry);
+    const done = () => {
+      if (!entry.next) this.refreshes.delete(worktreeId);
+    };
+    void entry.running.then(done, done);
+    return entry.running;
+  }
+
+  private async refreshNow(worktreeId: string, baseRef: string): Promise<void> {
     await this.dispatchUpdated(await this.service.refresh(await this.input(worktreeId, baseRef)));
   }
 
@@ -95,17 +131,7 @@ export class ReviewReactor {
 
   private async runMerge(worktreeId: string, targetRef: string, commitMessage: string | undefined): Promise<void> {
     const input = await this.input(worktreeId, await this.baseRef(worktreeId));
-    // The target branch may be checked out in another worktree of the project, such as a chat's own one: the
-    // merge runs there, since Git keeps a branch in one working copy at a time.
-    const projection = await this.engine.projection();
-    const source = projection.worktrees.find((candidate) => candidate.worktreeId === worktreeId);
-    const holder = projection.worktrees.find(
-      (candidate) =>
-        candidate.worktreeId !== worktreeId &&
-        candidate.projectId === source?.projectId &&
-        candidate.status === "ready" &&
-        candidate.branch === targetRef,
-    );
+    const holder = await this.holderOf(worktreeId, targetRef);
     let merged: ReviewProjection;
     try {
       merged = await this.service.merge({
@@ -121,30 +147,38 @@ export class ReviewReactor {
     await this.dispatchUpdated({ ...merged, mergedAt: new Date().toISOString() });
   }
 
+  /**
+   * The project's other worktree that has a branch checked out, such as a chat's own one. A merge into that branch
+   * runs there, since Git keeps a branch in one working copy at a time.
+   */
+  private async holderOf(worktreeId: string, branch: string): Promise<WorktreeProjection | undefined> {
+    const { worktrees } = await this.engine.projection();
+    const source = worktrees.find((candidate) => candidate.worktreeId === worktreeId);
+    return worktrees.find(
+      (candidate) =>
+        candidate.worktreeId !== worktreeId &&
+        candidate.projectId === source?.projectId &&
+        candidate.status === "ready" &&
+        candidate.branch === branch,
+    );
+  }
+
+  /**
+   * Aborts the merge of this worktree's branch where ZLI ran it, or else the one stopped in the worktree itself.
+   * Another merge under way in the project belongs to someone else and is left alone.
+   */
   private async runAbortMerge(worktreeId: string): Promise<void> {
     const input = await this.input(worktreeId, await this.baseRef(worktreeId));
-    // The merge may have run in another worktree that holds the target branch; abort it where it stopped. The
-    // project folder comes first, as before, then the project's other worktrees.
-    const projection = await this.engine.projection();
-    const source = projection.worktrees.find((candidate) => candidate.worktreeId === worktreeId);
-    const places = [
-      input.repositoryPath,
-      ...projection.worktrees
-        .filter(
-          (candidate) =>
-            candidate.worktreeId !== worktreeId &&
-            candidate.projectId === source?.projectId &&
-            candidate.status === "ready",
-        )
-        .map((candidate) => candidate.path),
-    ];
-    let repositoryPath = input.repositoryPath;
-    for (const place of places) {
-      if (await this.service.mergeInProgress(place)) {
-        repositoryPath = place;
-        break;
-      }
-    }
+    const target = (await this.engine.eventsOfTypes(["review.merge.requested"]))
+      .flatMap(({ event }) =>
+        event.type === "review.merge.requested" && event.worktreeId === worktreeId ? [event.targetRef] : [],
+      )
+      .at(-1);
+    const place = target && ((await this.holderOf(worktreeId, target))?.path ?? input.repositoryPath);
+    const repositoryPath =
+      place && (await this.service.mergeInProgress(place, input.branch)) ? place : input.worktreePath;
+    if (!(await this.service.mergeInProgress(repositoryPath)))
+      throw new Error(`No merge of ${input.branch} is under way.`);
     await this.dispatchUpdated(await this.service.abortMerge({ ...input, repositoryPath }));
   }
 
@@ -164,7 +198,10 @@ export class ReviewReactor {
     };
   }
 
+  /** The review's base, or the one the person has picked since, which is still being read. */
   private async baseRef(worktreeId: string): Promise<string> {
+    const picked = this.refreshes.get(worktreeId)?.baseRef;
+    if (picked) return picked;
     const projection = await this.engine.projection();
     return projection.reviews?.find((review) => review.worktreeId === worktreeId)?.baseRef ?? "main";
   }

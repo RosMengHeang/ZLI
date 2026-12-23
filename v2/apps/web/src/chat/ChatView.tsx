@@ -1,11 +1,17 @@
+import { heldText, switchText } from "@zli-v2/client-runtime";
 import {
   agentNameKey,
+  BUDDY_CHAT,
   contextCarry,
   contextCarryText,
   conversationHeadThread,
+  followUpsIn,
+  type HeldMessage,
+  movedNote,
   type PermissionMode,
   type RuntimeProjection,
   redactSecrets,
+  savedPermission,
   type ThreadActivityProjection,
   type ThreadAttachment,
   type ThreadCheckpoint,
@@ -14,10 +20,10 @@ import {
   type ThreadQueuedMessage,
   teamDefaults,
   type WorktreeProjection,
+  worksForBuddy,
 } from "@zli-v2/contracts";
 import {
   Fragment,
-  lazy,
   memo,
   type ReactNode,
   Suspense,
@@ -30,18 +36,21 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-import { useAccounts, useSavedAccounts } from "../accounts/accounts.js";
+import { launchAccountId, useAccounts, useSavedAccounts } from "../accounts/accounts.js";
 import { agentUsable, chatAgentStatus } from "../agent/agentStatus.js";
 import { pickableDiscoveries, useOffList } from "../agent/agentsOff.js";
-import { listedDiscoveries, providerDisplayName } from "../agent/providers.js";
+import { isSelectableProvider, listedDiscoveries, providerDisplayName } from "../agent/providers.js";
 import { teamStatus } from "../buddies/teamStatus.js";
 import { useRun } from "../buddies/useRun.js";
 import { type FileLinks, useFileIndexContext, useFileLinks } from "../files/FileIndex.js";
 import { useKnownPlanLimits } from "../limits/limits.js";
 import { makeCommandId } from "../runtime/commandId.js";
+import { MoveNotice } from "../machines/move/MoveNotice.js";
+import { currentPeerGrant } from "../runtime/machine.js";
 import { useRuntime, useRuntimeConnected, useRuntimeSelector } from "../runtime/RuntimeProvider.js";
 import { entriesForThread, entriesForThreads, entriesInOrder, shallowArrayEqual } from "../runtime/runtimeStore.js";
 import type { RunAgent, RunStart } from "../sessions/bestOf.js";
+import { chatSwitches, useChatSwitch } from "../sessions/chatSwitches.js";
 import { takeoverContext } from "../sessions/handoff.js";
 import type { ChatPlace } from "../sessions/launch.js";
 import { readProjectBranch } from "../sessions/projectBranch.js";
@@ -56,9 +65,11 @@ import { Button, IconButton } from "../ui/Button.js";
 import { Collapse } from "../ui/Collapse.js";
 import { Dialog } from "../ui/Dialog.js";
 import { Icon } from "../ui/Icon.js";
+import { lazyPane } from "../ui/lazyPane.js";
 import { LoadingState } from "../ui/Pane.js";
 import { Picker } from "../ui/Picker.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
+import { stepState } from "../ui/WorkingMatrix.js";
 import { latestContext } from "../usage/usage.js";
 import { discoverProviders } from "../welcome/welcomeClient.js";
 import { AgentModelPicker } from "./AgentModelPicker.js";
@@ -71,7 +82,6 @@ import type { BestOfAgentOption } from "./BestOfPopover.js";
 import {
   ContinueRow,
   FollowUps,
-  followUpsIn,
   type PlanApprovalAction,
   PlanCard,
   PullRequestStrip,
@@ -127,11 +137,12 @@ import { readDraft, sideDraftKey } from "./drafts.js";
 import { conversationMarkdown, downloadText, exportFileName } from "./exportChat.js";
 import { type GuestMode, guestModeOf } from "./guestWork.js";
 import { liveStepLabel } from "./liveStatus.js";
+import { createLiveTimeline } from "./liveTimeline.js";
 import { type OlderHistory, readHistory, useOlderHistory } from "./olderHistory.js";
-import { PermissionIcon, permissionOptionsFor, permissionText } from "./permissions.js";
+import { PermissionIcon, permissionChoicesFor, permissionText } from "./permissions.js";
 import { type PendingRequest, RequestPager } from "./RequestCard.js";
 import { type RoomPerson, RoomSpeaker } from "./RoomParts.js";
-import { fastFor, reasoningLevels, reasoningNoun, startingReasoningLevel } from "./reasoning.js";
+import { fastFor, reasoningLabel, reasoningLevels, reasoningNoun, startingReasoningLevel } from "./reasoning.js";
 import { loadReplaced, type ReplacedRange, replacedIndexes, replaceNote, saveReplaced } from "./replaced.js";
 import {
   descendantHelpers,
@@ -156,22 +167,23 @@ import { type Source, turnSources } from "./Sources.js";
 import { ErrorText } from "./StackTrace.js";
 import { buildSubAgents, NativeTaskView, type SubAgentItem, SubAgentsCard } from "./SubAgents.js";
 import { SwitchDivider } from "./SwitchDivider.js";
+import { SwitchLine } from "./SwitchLine.js";
 import { ScratchPlaceContext } from "./scratchPlace.js";
 import { flushScroll, readScroll, rememberScroll } from "./scrollMemory.js";
+import { chipModel, servedModelNote } from "./servedModel.js";
 import { isSideChat } from "./sideChats.js";
 import { groupSubAgents } from "./subAgentGroups.js";
 import { isSwitchNotice, modelName, switchNotice, switchSides } from "./switchNotice.js";
-import { durationLabel } from "./Thought.js";
 import { TurnChanges } from "./TurnChanges.js";
 import { scrollToTurn, TurnRail } from "./TurnRail.js";
 import { type ChatRow, groupTurns, trailSummary, workedFor } from "./turns.js";
 import { UsageLimitNote } from "./UsageLimitNote.js";
 import { useDockHeight } from "./useDockHeight.js";
-import { ChangedFiles, groupDuration, WorkSteps } from "./WorkLog.js";
+import { ChangedFiles, WorkSteps } from "./WorkLog.js";
 import { WorkspaceBar } from "./WorkspaceBar.js";
 import "./chat.css";
 
-const TeamView = lazy(() => import("../buddies/TeamView.js").then((module) => ({ default: module.TeamView })));
+const TeamView = lazyPane(() => import("../buddies/TeamView.js").then((module) => module.TeamView));
 
 export function ChatView({
   projection,
@@ -246,6 +258,8 @@ export function ChatView({
   active?: boolean;
 }) {
   const { bridge, dispatch } = useRuntime();
+  // Someone on a shared project reads a buddy's chat; the host refuses anything they would send it.
+  const hostsBuddy = currentPeerGrant(bridge)?.mode === "projects" && worksForBuddy(projection, thread.threadId);
   const connected = useRuntimeConnected();
   const [error, setError] = useState<string>();
   const [teamError, setTeamError] = useState<string>();
@@ -253,7 +267,23 @@ export function ChatView({
   const [teamPage, setTeamPage] = useState<string>();
   const [teamNext, setTeamNext] = useState<boolean>();
   const [model, setModel] = useState<string | undefined>(thread.model);
-  const threadMode = thread.permissionMode ?? "full-access";
+  // The model picked when the agent switched on its own. Turns still ask for the pick, so the agent's own
+  // switch back after a reset is never undone; the chip shows the model that runs until the person picks again.
+  const [modelBeforeSwitch, setModelBeforeSwitch] = useState<string | undefined>(() =>
+    thread.servedModel ? thread.model : undefined,
+  );
+  const modelRef = useRef(model);
+  modelRef.current = model;
+  const servedRef = useRef(thread.servedModel);
+  useEffect(() => {
+    if (servedRef.current === thread.servedModel) return;
+    const switching = !servedRef.current;
+    servedRef.current = thread.servedModel;
+    if (!thread.servedModel) setModelBeforeSwitch(undefined);
+    else if (switching) setModelBeforeSwitch(modelRef.current);
+  }, [thread.servedModel]);
+  const shownModel = chipModel(model, modelBeforeSwitch, thread.servedModel);
+  const threadMode = savedPermission(thread.provider, thread.permissionMode);
   const [permissionMode, setPermissionMode] = useState<PermissionMode>(threadMode);
   const permissionSwitch = thread.capabilities.permissionSwitch === "in-session";
   useEffect(() => setPermissionMode(threadMode), [threadMode]);
@@ -264,14 +294,18 @@ export function ChatView({
   useDockHeight(viewRef, dockRef, logRef);
   const stickToBottom = useRef(true);
   /** Scrolled up from the end of the chat, which offers the way back down. */
-  const [away, setAway] = useState(false);
-  const [unseen, setUnseen] = useState(false);
+  const [away, setAway] = useSteadyFlag();
+  const [unseen, setUnseen] = useSteadyFlag();
   const [openFolds, setOpenFolds] = useState<ReadonlySet<string>>(() => new Set());
   const displayName = thread.name ?? providerDisplayName(thread.provider, projection.providers);
   const discovery = projection.providers?.find((entry) => entry.provider === thread.provider);
   const models = discovery?.status === "found" ? discovery.models : undefined;
-  const [chosenReasoning, setChosenReasoning] = useState<string>();
-  const reasoning = reasoningLevels(models, model, thread.capabilities, discovery);
+  // A level picked along with a switch to this agent holds from its first message.
+  const [chosenReasoning, setChosenReasoning] = useState<string | undefined>(() =>
+    chatSwitches.levelFor(thread.threadId),
+  );
+  const { waiting: waitingSwitch, running: switchRunning } = useChatSwitch(thread.threadId);
+  const reasoning = reasoningLevels(models, shownModel, thread.capabilities, discovery);
   // A level the new model does not take falls back to the default instead of failing the turn.
   // A new chat starts on Medium when the model offers it; picking another level holds for the chat.
   const startingReasoning = startingReasoningLevel(reasoning.levels);
@@ -328,8 +362,8 @@ export function ChatView({
   );
   // An agent that leaves its window out of its report gets the model's known window, so the ring can fill.
   const context = useMemo(
-    () => withKnownWindow(latestContext(usage), model ?? thread.model),
-    [usage, model, thread.model],
+    () => withKnownWindow(latestContext(usage), shownModel ?? thread.model),
+    [usage, shownModel, thread.model],
   );
   // A chat that moved to another agent or model is one conversation across the threads it went through.
   const chain = useMemo(() => conversationThreads(thread, projection.threads), [thread, projection.threads]);
@@ -402,7 +436,7 @@ export function ChatView({
     ),
     shallowArrayEqual,
   );
-  const previousTimeline = useRef<readonly TimelineItem[]>([]);
+  const liveTimelines = useRef(new Map<string, ReturnType<typeof createLiveTimeline>>());
   const ownBuilt = useMemo(() => {
     const items: TimelineItem[] = [];
     const switches = new Map<string, { from: ThreadProjection; to: ThreadProjection }>();
@@ -421,13 +455,13 @@ export function ChatView({
         items.push({ kind: "message", message: notice });
       }
       if (own) items.push(...olderTimeline);
-      items.push(
-        ...buildTimeline(
-          foldCompactions(written).messages,
-          done.filter((step) => !step.subAgent),
-          previousTimeline.current,
-        ),
+      const timelineOf = liveTimelines.current.get(entry.threadId) ?? createLiveTimeline();
+      liveTimelines.current.set(entry.threadId, timelineOf);
+      const built = timelineOf(
+        foldCompactions(written).messages,
+        done.filter((step) => !step.subAgent),
       );
+      for (const item of built) items.push(item);
       before = entry;
       beforeCompacted = endsWithCompaction(written) && latestSummary(written) !== undefined;
     }
@@ -444,9 +478,6 @@ export function ChatView({
     projection.worktrees,
   ]);
   const ownTimeline = ownBuilt.items;
-  useEffect(() => {
-    previousTimeline.current = ownTimeline;
-  }, [ownTimeline]);
   const timeline = useMemo(() => {
     if (guests.length === 0) return ownTimeline;
     const order = new Map(roomMessages.map((message, index) => [message.messageId, index]));
@@ -644,16 +675,21 @@ export function ChatView({
     }
     return folded;
   }, [turns.rows]);
+  const lastSources = useRef<ReadonlyMap<string, Source[]>>(new Map());
   const sourcesByTurn = useMemo(() => {
     const byTurn = new Map<string, ThreadActivityProjection[]>();
     for (const item of timeline) {
-      if (item.kind === "work") byTurn.set(item.turnId, [...(byTurn.get(item.turnId) ?? []), ...item.activities]);
+      if (item.kind !== "work" || !item.activities.some((step) => step.kind === "web")) continue;
+      byTurn.set(item.turnId, [...(byTurn.get(item.turnId) ?? []), ...item.activities]);
     }
     const sources = new Map<string, Source[]>();
     for (const [turnId, list] of byTurn) {
       const found = turnSources(list);
-      if (found.length > 0) sources.set(turnId, found);
+      // The same pages keep their list, so the replies that cite them do not draw again on every streamed word.
+      const known = lastSources.current.get(turnId);
+      if (found.length > 0) sources.set(turnId, known && shallowArrayEqual(known, found) ? known : found);
     }
+    lastSources.current = sources;
     return sources;
   }, [timeline]);
   const fileLinks = useFileLinks(worktree?.worktreeId, messages.length);
@@ -680,8 +716,9 @@ export function ChatView({
     void reloadFiles(linkWorktreeId, turnRunning ? 3_000 : 0).catch(() => undefined);
   }, [reloadFiles, linkWorktreeId, turnRunning, stepCount]);
   // The agent's own conversation id lets the next message start it again where it left off.
-  const resumable = ended && Boolean(thread.providerSessionId) && worktree !== undefined;
-  const canSend = !ended || resumable;
+  const moved = thread.move !== undefined && thread.move.state !== "waiting";
+  const resumable = ended && !moved && Boolean(thread.providerSessionId) && worktree !== undefined;
+  const canSend = !moved && (!ended || resumable);
   const working = thread.status === "working" || thread.status === "waiting";
   const { busySend } = useAppSettings();
   // Only a running turn takes a steer; a message sent while the agent waits on you still queues.
@@ -765,7 +802,7 @@ export function ChatView({
   useEffect(() => {
     if (messageCount > seenCount.current && !stickToBottom.current) setUnseen(true);
     seenCount.current = messageCount;
-  }, [messageCount]);
+  }, [messageCount, setUnseen]);
 
   const jumpToLatest = () => {
     const log = logRef.current;
@@ -811,6 +848,7 @@ export function ChatView({
           ...compacted,
           branch: worktree?.branch ?? "the current branch",
           movedFrom,
+          byAnother: before !== undefined && before.provider !== thread.provider,
           kept: checkpointContext(checkpointBefore(compacted.requestId, earlierMessages, earlierActivities)),
           nameOf: (message) => {
             const writer = chain.find((entry) => entry.threadId === message.threadId);
@@ -884,8 +922,16 @@ export function ChatView({
     ]
       .filter(Boolean)
       .join("\n\n");
+    // An agent that came from another machine with its session only needs to know that it moved. The conversation goes
+    // as text beside that, for one that could not open its session.
+    const carried = takeover !== undefined && thread.carries !== undefined;
     const brief =
-      [options.note, recovery ? redactSecrets(recovery).text : undefined, roomContext, nativeKept]
+      [
+        options.note,
+        recovery ? redactSecrets(recovery).text : undefined,
+        carried ? movedNote(worktree?.branch ?? "the current branch") : roomContext,
+        nativeKept,
+      ]
         .filter(Boolean)
         .join("\n\n") || undefined;
     const mode = options.permissionMode ?? permissionMode;
@@ -907,6 +953,7 @@ export function ChatView({
             ...(permissionSwitch && mode !== threadMode ? { permissionMode: mode } : {}),
             ...(attachments.length > 0 ? { attachments } : {}),
             ...(brief ? { context: brief } : {}),
+            ...(carried ? { forkContext: takeover } : {}),
             ...(options.steer ? { steer: true } : {}),
           }),
         },
@@ -1031,20 +1078,14 @@ export function ChatView({
   // Until the first message, the chat is not tied to its agent yet, so the model list offers every agent.
   const fresh = messages.length === 0 && earlierMessages.length === 0 && queued.length === 0 && !ended;
   // A started chat can move too: the pick opens a new chat in the tile that carries the conversation so far.
-  // Not while the agent works, so a click in the model list never cuts off a reply. The other agents still
-  // show then, to browse, with the switch held until the reply ends.
+  // While the agent works the pick waits, so a click in the model list never cuts off a reply.
   const canSwitchAgent = onSwitchAgent !== undefined;
   const [switching, setSwitching] = useState(false);
   const nativeRunning = activities.some((step) => step.subAgent && step.status === "running");
-  const switchable = canSwitchAgent && !switching && !nativeRunning && !working && queued.length === 0;
-  const agentSwitchBlocked =
-    canSwitchAgent && !switchable
-      ? switching
-        ? "Switching agent"
-        : nativeRunning
-          ? "Wait for native tasks to finish before switching"
-          : "Switch agents once this reply finishes"
-      : undefined;
+  // One that waits or failed already is replaced instead, so the messages it holds go along.
+  const switchable =
+    canSwitchAgent && !switching && !nativeRunning && !working && queued.length === 0 && !waitingSwitch;
+  const agentSwitchBlocked = canSwitchAgent && (switching || switchRunning) ? "Switching agent" : undefined;
   const modelLocked = thread.capabilities.modelSwitch === "unsupported" && messages.length > 0;
   const readings = useKnownPlanLimits();
   // Every saved login is offered, this agent's other ones too, so an account added in Settings shows up here at
@@ -1063,6 +1104,7 @@ export function ChatView({
     [canSwitchAgent, pickable, projection.providers, thread.provider, thread.accountId, accounts, readings, off],
   );
   const agentName = providerDisplayName(thread.provider, projection.providers);
+  const servedNote = servedModelNote(thread, projection.providers, modelBeforeSwitch, model);
   const login = ownLogin(
     accounts,
     readings,
@@ -1101,6 +1143,92 @@ export function ChatView({
   const switchAgent = (provider: string, next: string | undefined, accountId?: string) => {
     const targetAccount = provider === thread.provider ? (accountId ?? thread.accountId) : accountId;
     void applySwitch(provider, next, targetAccount);
+  };
+
+  /** Moves the chat once the reply and the queue are done. */
+  const switchLater = (
+    provider: string,
+    next: string | undefined,
+    accountId?: string,
+    wanted: string | undefined = reasoningEffort,
+  ) => {
+    setError(undefined);
+    if (!isSelectableProvider(provider)) return;
+    if (switching || switchRunning) {
+      setError("The chat is switching already. Pick again when it is done.");
+      return;
+    }
+    const target = projection.providers?.find((entry) => entry.provider === provider);
+    const targetModels = target?.status === "found" ? target.models : undefined;
+    const offered = reasoningLevels(targetModels, next, {}, target).levels;
+    const level = wanted && offered.includes(wanted) ? wanted : undefined;
+    const account =
+      provider === thread.provider && !accountId
+        ? thread.accountId
+        : launchAccountId(accounts, provider, accountId, off.accounts);
+    chatSwitches.set({
+      threadId,
+      provider,
+      label: [
+        providerDisplayName(provider, projection.providers),
+        next ? (targetModels?.find((entry) => entry.id === next)?.label ?? next) : undefined,
+        level ? reasoningLabel(level) : undefined,
+      ]
+        .filter(Boolean)
+        .join(" · "),
+      ...(next ? { model: next } : {}),
+      ...(account ? { accountId: account } : {}),
+      ...(level ? { reasoningEffort: level } : {}),
+      ...(permissionMode !== threadMode ? { permissionMode } : {}),
+    });
+  };
+  const cancelSwitch = () => {
+    const held = chatSwitches.cancel(threadId);
+    if (held.length > 0) setInsertRequest({ text: "", nonce: Date.now(), held });
+  };
+  const pickModel = (next: string | undefined) => {
+    if (modelLocked && canSwitchAgent) {
+      (switchable ? switchAgent : switchLater)(thread.provider, next);
+      return;
+    }
+    // Back to the chat's own agent, so nothing is left to wait for.
+    if (waitingSwitch) cancelSwitch();
+    setModel(next);
+  };
+  // While a switch waits the next message goes to the new agent, so its levels are the ones to pick from.
+  const targetDiscovery =
+    waitingSwitch && !switchRunning
+      ? projection.providers?.find((entry) => entry.provider === waitingSwitch.provider)
+      : undefined;
+  const offeredReasoning = targetDiscovery
+    ? reasoningLevels(
+        targetDiscovery.status === "found" ? targetDiscovery.models : undefined,
+        waitingSwitch?.model,
+        {},
+        targetDiscovery,
+      )
+    : reasoning;
+  const offeredDefault = startingReasoningLevel(offeredReasoning.levels) ?? offeredReasoning.defaultLevel;
+  const pickReasoning = (picked: string | undefined) => {
+    // The picker reports its default as no level. Without one here the chat would keep the level it last sent.
+    const level = picked ?? offeredDefault;
+    setChosenReasoning(level);
+    if (waitingSwitch) switchLater(waitingSwitch.provider, waitingSwitch.model, waitingSwitch.accountId, level);
+  };
+  const pickPermission = (mode: PermissionMode) => {
+    setPermissionMode(mode);
+    chatSwitches.update(threadId, { permissionMode: mode });
+  };
+  // Reasoning and permission go out with the next message. Picked during a reply, they say so.
+  const nextPermission = queued.findLast((message) => message.permissionMode)?.permissionMode ?? threadMode;
+  const permissionPicked = permissionSwitch && permissionMode !== nextPermission;
+  const reasoningPicked = chosenReasoning !== undefined && reasoningEffort !== (sentReasoning ?? startingReasoning);
+  const settingsPicked = working && !waitingSwitch && (permissionPicked || reasoningPicked);
+  const applySettingsNow = async () => {
+    // A new permission mode always starts a new turn, ahead of the queue. Reasoning alone would join the running
+    // turn of an agent that reads messages mid-reply and change nothing, so it queues and the reply is stopped.
+    const steer = permissionPicked && thread.status === "working";
+    if (await sendToHost("Continue where you left off.", [], { steer })) if (!steer) stopTurn();
   };
 
   // The room: who is in this chat, the buddy each one wears, and how the person calls them.
@@ -1235,6 +1363,7 @@ export function ChatView({
     replace?: boolean;
     mention?: MentionOption;
     quote?: ChatQuote;
+    held?: readonly HeldMessage[];
   }>();
   // Agents working on their own copy, if any exist from earlier sessions.
   const guestCopies = guests.flatMap((guest) => {
@@ -1502,6 +1631,14 @@ export function ChatView({
       ...peers.map((peer) => nameOfThread(peer)),
     ]);
     if (names.length === 0) {
+      if (chatSwitches.hold(threadId, { text, ...(attachments.length > 0 ? { files: attachments } : {}) })) {
+        setEditing(undefined);
+        return true;
+      }
+      // Carrying on with this agent answers a failed switch, unless it still holds messages.
+      if (waitingSwitch?.failed && !waitingSwitch.held?.length) chatSwitches.cancel(threadId);
+    }
+    if (names.length === 0) {
       const edited = editing ? editedMessage(editing) : undefined;
       const older = edited && edited.index !== lastUserIndex ? edited : undefined;
       const lastSent = timeline[lastUserIndex];
@@ -1619,14 +1756,6 @@ export function ChatView({
   const planKey = plan ? `${plan.activityId}:${plan.todos?.filter((todo) => todo.status === "completed").length}` : "";
   const [hiddenPlan, setHiddenPlan] = useState<string>();
   const showPlan = plan?.todos && hiddenPlan !== planKey && (working || plan.turnId === lastTurnId(messages));
-  // The run card of the plan's turn shows "Step 2 of 4" and fills its progress line from the plan.
-  const planDone = plan?.todos?.filter((todo) => todo.status === "completed").length ?? 0;
-  const planTotal = plan?.todos?.length ?? 0;
-  const planTurn = plan?.turnId;
-  const planProgress = useMemo(
-    () => (planTurn && planTotal > 0 ? { turnId: planTurn, done: planDone, total: planTotal } : undefined),
-    [planTurn, planDone, planTotal],
-  );
 
   // The last thing in the conversation, which decides what is offered after it.
   const lastIndex = timeline.length - 1;
@@ -1653,6 +1782,11 @@ export function ChatView({
   );
   const settled = !working && queued.length === 0 && canSend;
   const followUps = useMemo(() => (settled && lastReply ? followUpsIn(lastReply) : []), [settled, lastReply]);
+  // A guest agent may have answered since, and then the guess is about an older reply.
+  const suggestion =
+    settled && pendingRequests.length === 0 && messages.at(-1)?.threadId === thread.threadId
+      ? thread.suggestion
+      : undefined;
   const findings = useMemo(
     () => (settled && lastReply && /\breview/iu.test(lastAsk) ? reviewFindings(lastReply) : []),
     [settled, lastReply, lastAsk],
@@ -2023,6 +2157,9 @@ export function ChatView({
   const summaryRequestId =
     pendingSummary && pendingSummary.after.length === 0 ? messages.findLast(isCompactionRequest)?.messageId : undefined;
   useEffect(() => {
+    // A switch to another agent that waits on this summary takes it along instead.
+    const change = chatSwitches.get(threadId);
+    if (change && !change.failed) return;
     if (!summaryRequestId || !onSwitchAgent || handedOff.current === summaryRequestId) return;
     handedOff.current = summaryRequestId;
     void onSwitchAgent(thread.provider, model ?? thread.model).then((failure) => {
@@ -2030,12 +2167,12 @@ export function ChatView({
       setHandoffFailed(summaryRequestId);
       setError(`The chat could not move to a fresh session. ${failure}`);
     });
-  }, [summaryRequestId, onSwitchAgent, thread.provider, thread.model, model]);
+  }, [summaryRequestId, onSwitchAgent, thread.provider, thread.model, model, threadId]);
   // After a turn that leaves the context nearly full, the chat compacts by itself, once per turn.
   const autoFor = useRef<string>(undefined);
   const latestUsageId = usage.at(-1)?.usageId;
   const autoDue = shouldAutoCompact({
-    enabled: autoCompact.enabled && !compactUnavailable,
+    enabled: autoCompact.enabled && !compactUnavailable && (!waitingSwitch || waitingSwitch.failed !== undefined),
     threshold: autoCompact.at,
     context,
     idle: threadStatus === "idle",
@@ -2125,8 +2262,6 @@ export function ChatView({
         {item.kind === "work" ? (
           <ChatWork
             item={item}
-            agent={personFor(item.activities[0]?.threadId ?? thread.threadId).name}
-            progress={item.turnId === planProgress?.turnId ? planProgress : undefined}
             showChangedFiles={!placedCheckpoints.turns.has(item.turnId)}
             onOpenDiff={openDiff}
             links={fileLinks}
@@ -2255,6 +2390,7 @@ export function ChatView({
     planToApprove && !request
       ? {
           canSwitch: permissionSwitch,
+          provider: thread.provider,
           onApprove: () => {
             setApprovedAt(lastIndex);
             if (permissionSwitch) setPermissionMode("full-access");
@@ -2266,9 +2402,41 @@ export function ChatView({
           },
         }
       : undefined;
+  const switchLine = waitingSwitch ? (
+    <SwitchLine
+      text={switchText(waitingSwitch, { running: switchRunning, queued: queued.length > 0 })}
+      detail={heldText(waitingSwitch.held, waitingSwitch.failed !== undefined)}
+      running={switchRunning}
+      failed={waitingSwitch.failed !== undefined}
+      onNow={() => (waitingSwitch.failed ? chatSwitches.retry(threadId) : chatSwitches.update(threadId, { now: true }))}
+      onCancel={cancelSwitch}
+    />
+  ) : settingsPicked ? (
+    <SwitchLine
+      text={`${[
+        permissionPicked ? permissionText(thread.provider, permissionMode).label : undefined,
+        reasoningPicked && reasoningEffort
+          ? `${reasoningLabel(reasoningEffort)} ${reasoningNoun(thread.provider).toLowerCase()}`
+          : undefined,
+      ]
+        .filter(Boolean)
+        .join(" and ")} from your next message`}
+      blocked={
+        !permissionPicked && queued.length > 0
+          ? "Queued messages go first, with the level they were sent with."
+          : undefined
+      }
+      onNow={() => void applySettingsNow()}
+      onCancel={() => {
+        setPermissionMode(threadMode);
+        setChosenReasoning(undefined);
+      }}
+    />
+  ) : null;
   const traySections =
-    planTodos || planApproval || planNext || teamChats.length || teamError ? (
+    planTodos || planApproval || planNext || teamChats.length || teamError || switchLine ? (
       <>
+        {switchLine}
         {teamError && !teamPage ? <p role="alert">{teamError}</p> : null}
         {planNext ? (
           <div className="tray-head">
@@ -2415,12 +2583,12 @@ export function ChatView({
                   ) : (
                     <Fragment key={row.key}>
                       <TurnFold
-                        summary={trailSummary(row.activities)}
+                        activities={row.activities}
                         time={worked.get(row.activities[0]?.turnId ?? "")}
                         open={openFolds.has(row.key)}
                         onToggle={() => toggleFold(row.key)}
                       >
-                        {row.indexes.map((index) => renderItem(index, false))}
+                        {() => row.indexes.map((index) => renderItem(index, false))}
                       </TurnFold>
                       {row.indexes.flatMap((index) => placedCheckpoints.after.get(index)?.map(turnChanges) ?? [])}
                     </Fragment>
@@ -2471,6 +2639,7 @@ export function ChatView({
                 <WorkingStatus
                   label={liveLabel}
                   live={!toolRunning && thread.status !== "waiting"}
+                  state={thread.status === "waiting" ? "waiting" : stepState(step?.kind)}
                   since={turnStartedAt}
                   connected={connected}
                   // Waiting on the person is not silence: the agent asked and is waiting for the answer.
@@ -2542,6 +2711,7 @@ export function ChatView({
               the messages waiting their turn, then one quiet line about the chat. The next shows as each clears. */}
           <DockSlot
             item={firstDockItem([
+              hostsBuddy && { key: "hosts-buddy", node: <p className="chat-note">{BUDDY_CHAT}</p> },
               pendingRequests.length > 0 && {
                 key: "requests",
                 node: (
@@ -2620,6 +2790,17 @@ export function ChatView({
                     />
                   ),
                 },
+              // The agent left the chat's model on its own: say why the chip names another model.
+              !(planToApprove && !request) &&
+                servedNote && {
+                  key: "served-model",
+                  node: (
+                    <div className="chat-note is-limit" role="status">
+                      <Icon name="alert" size={12} />
+                      <span className="chat-note-text">{servedNote}</span>
+                    </div>
+                  ),
+                },
               // A stopped chat needs no note: the next message picks up where it left off. A failure says why.
               !(planToApprove && !request) &&
                 resumable &&
@@ -2672,8 +2853,15 @@ export function ChatView({
                 },
             ])}
           />
+          <MoveNotice
+            machine={bridge?.machine}
+            thread={thread}
+            title={displayTitle(messages) || displayName}
+            onKeepHere={(moveId) => run({ type: "machine.move.undo", moveId })}
+            onCopy={onBranch && lastIndex >= 0 ? () => branchAt(lastIndex) : undefined}
+          />
           {ended && !resumable && traySections ? <div className="composer-tray is-loose">{traySections}</div> : null}
-          {ended && !resumable ? (
+          {ended && !resumable && !moved ? (
             <div className={`chat-ended${thread.status === "failed" ? " is-failed" : ""}`} role="status">
               <Icon name={thread.status === "failed" ? "alert" : "square"} size={13} />
               <span className="chat-ended-copy">
@@ -2704,7 +2892,7 @@ export function ChatView({
               </Button>
             </div>
           ) : null}
-          {ended && !resumable ? (
+          {moved || (ended && !resumable) ? (
             <div className="composer-below chat-ended-below">
               <PullRequestStrip
                 worktreeId={worktree?.worktreeId}
@@ -2712,7 +2900,7 @@ export function ChatView({
                 onAsk={canSend ? (text) => void send(text, []) : undefined}
               />
             </div>
-          ) : (
+          ) : hostsBuddy ? null : (
             <CompactActionContext.Provider value={compactAction}>
               <Composer
                 peopleItems={[
@@ -2747,7 +2935,7 @@ export function ChatView({
                 provider={thread.provider}
                 branch={worktree?.branch ?? "this worktree"}
                 // While a card above the box holds the agent up, the plan waits in its place.
-                tray={pendingRequests.length > 0 || connectorActivity?.connector ? undefined : traySections}
+                tray={pendingRequests.length > 0 || connectorActivity?.connector ? switchLine : traySections}
                 meter={context ? <ContextMeter context={context} session={sessionUsage} /> : undefined}
                 chips={
                   <PullRequestStrip
@@ -2775,10 +2963,10 @@ export function ChatView({
                 queues={busy}
                 steering={steering}
                 models={models}
-                model={model}
-                modelLocked={modelLocked && !switchable}
-                onModelChange={modelLocked && switchable ? (next) => switchAgent(thread.provider, next) : setModel}
-                carriesOver={switchable && !fresh}
+                model={shownModel}
+                modelLocked={modelLocked && !canSwitchAgent}
+                onModelChange={pickModel}
+                carriesOver={canSwitchAgent && !fresh}
                 agentName={agentName}
                 agentPlan={login?.plan ?? (discovery?.status === "found" ? accountPlan(discovery.login) : undefined)}
                 agentAccount={login}
@@ -2786,16 +2974,20 @@ export function ChatView({
                 otherAgents={others}
                 agentSwitchBlocked={agentSwitchBlocked}
                 onAgentChange={
-                  switchable ? (next, nextModel, accountId) => switchAgent(next, nextModel, accountId) : undefined
+                  switchable
+                    ? switchAgent
+                    : canSwitchAgent && !agentSwitchBlocked
+                      ? (next, nextModel, accountId) => switchLater(next, nextModel, accountId)
+                      : undefined
                 }
-                reasoningLevels={reasoning.levels}
-                defaultReasoning={startingReasoning ?? reasoning.defaultLevel}
-                reasoningEffort={reasoningEffort}
-                onReasoningEffortChange={setChosenReasoning}
+                reasoningLevels={offeredReasoning.levels}
+                defaultReasoning={offeredDefault}
+                reasoningEffort={targetDiscovery ? (waitingSwitch?.reasoningEffort ?? offeredDefault) : reasoningEffort}
+                onReasoningEffortChange={pickReasoning}
                 fast={fastValue ? fastOn : undefined}
                 onFastChange={setFastOn}
                 permissionMode={permissionMode}
-                onPermissionModeChange={permissionSwitch ? setPermissionMode : undefined}
+                onPermissionModeChange={permissionSwitch ? pickPermission : undefined}
                 projectId={worktree?.projectId}
                 worktreeId={worktree?.worktreeId}
                 commands={composerCommands}
@@ -2804,6 +2996,7 @@ export function ChatView({
                 onReferencesSent={() => clearCodeReferences(thread.threadId)}
                 onSubmit={send}
                 onStop={working ? stopTurn : undefined}
+                suggestion={suggestion}
                 bestOf={bestOf}
                 active={nativeTask ? false : active}
                 draftKey={thread.sessionId ?? thread.threadId}
@@ -2853,10 +3046,7 @@ function SidePermission({
   onChange(mode: PermissionMode): void;
 }) {
   const text = permissionText(provider, mode);
-  const options = useMemo(
-    () => permissionOptionsFor(provider).map(({ description: _, ...option }) => option),
-    [provider],
-  );
+  const options = useMemo(() => permissionChoicesFor(provider), [provider]);
   if (locked)
     return (
       <span
@@ -2978,27 +3168,13 @@ export function currentStep(timeline: readonly TimelineItem[]): ThreadActivityPr
   return running;
 }
 
-/** How far the agent's plan has got, for the run card of the turn in hand. */
-type RunProgress = { done: number; total: number };
-
-/**
- * One stretch of the agent's work as a run card: a header that names the agent and what it did, with a
- * working pill and a thin progress line while it runs; the steps in a white block; changed files in another;
- * and a mono footer with the step count and time taken.
- */
 const ChatWork = memo(function ChatWork({
   item,
-  agent,
-  progress,
   showChangedFiles,
   onOpenDiff,
   links,
 }: {
   item: Extract<TimelineItem, { kind: "work" }>;
-  /** Who did the work, for the card's header. */
-  agent: string;
-  /** The plan's progress, only on the card of the turn the plan belongs to. */
-  progress?: RunProgress | undefined;
   /** Off once the turn has a checkpoint, which lists the same files with their real diff. */
   showChangedFiles: boolean;
   onOpenDiff(path?: string): void;
@@ -3008,45 +3184,10 @@ const ChatWork = memo(function ChatWork({
   const steps = useMemo(() => item.activities.filter((activity) => !activity.todos), [item.activities]);
   const files = showChangedFiles ? item.changedFiles : [];
   if (steps.length === 0 && files.length === 0) return null;
-  const running = steps.some((activity) => activity.status === "running");
-  const time = running ? undefined : durationLabel(groupDuration(steps));
-  const share = progress && progress.total > 0 ? Math.min(1, progress.done / progress.total) : undefined;
-  const stepCount = steps.filter((activity) => activity.kind !== "reasoning").length;
   return (
-    <div className={`chat-work zli-well run-card${running ? " is-running" : ""}`}>
-      <header className="run-card-head">
-        <span className="run-card-dot" aria-hidden="true" />
-        <span className="run-card-agent">{agent}</span>
-        {steps.length > 0 ? <span className="run-card-task">{trailSummary(steps)}</span> : null}
-        {running ? (
-          <span className="zli-pill is-working run-card-pill">
-            {progress && progress.total > 0
-              ? `Step ${Math.min(progress.total, progress.done + 1)} of ${progress.total}`
-              : "Working"}
-          </span>
-        ) : null}
-        {running ? (
-          <span className={`run-card-line${share === undefined ? " is-unknown" : ""}`} aria-hidden="true">
-            <i style={share === undefined ? undefined : { width: `${Math.round(share * 100)}%` }} />
-          </span>
-        ) : null}
-      </header>
-      {steps.length > 0 ? (
-        <div className="zli-block run-card-block">
-          <WorkSteps activities={steps} onOpenFile={onOpenDiff} links={links} />
-        </div>
-      ) : null}
-      {files.length > 0 ? (
-        <div className="zli-block run-card-block">
-          <ChangedFiles files={files} onOpenDiff={onOpenDiff} />
-        </div>
-      ) : null}
-      {stepCount > 0 && !running ? (
-        <footer className="run-card-foot">
-          <span>{stepCount === 1 ? "1 step" : `${stepCount} steps`}</span>
-          {time ? <span>{time}</span> : null}
-        </footer>
-      ) : null}
+    <div className="chat-work">
+      {steps.length > 0 ? <WorkSteps activities={steps} onOpenFile={onOpenDiff} links={links} /> : null}
+      {files.length > 0 ? <ChangedFiles files={files} onOpenDiff={onOpenDiff} /> : null}
     </div>
   );
 });
@@ -3100,20 +3241,22 @@ export type StartRunsRequest = {
 };
 
 /** A folded turn opens to its steps and remarks; closed, one line says what the agent did. */
-function TurnFold({
-  summary,
+const TurnFold = memo(function TurnFold({
+  activities,
   time,
   open,
   onToggle,
   children,
 }: {
-  summary: string;
+  activities: readonly ThreadActivityProjection[];
   /** "Worked for 1m 05s", when the turn's times are known. */
   time?: string | undefined;
   open: boolean;
   onToggle(): void;
-  children: ReactNode;
+  /** Draws the steps. Called only while the fold shows them, so a closed one costs its one line. */
+  children(): ReactNode;
 }) {
+  const summary = useMemo(() => trailSummary(activities), [activities]);
   return (
     <section className={`turn-fold${open ? " is-open" : ""}`} aria-label="Steps of an earlier turn">
       <button type="button" className="turn-fold-row" aria-expanded={open} onClick={onToggle}>
@@ -3122,10 +3265,21 @@ function TurnFold({
         <Icon name="chevronRight" size={12} className="turn-fold-chevron" />
       </button>
       <Collapse open={open}>
-        <div className="turn-fold-body">{children}</div>
+        <FoldBody draw={children} />
       </Collapse>
     </section>
   );
+}, sameClosedFold);
+
+type FoldProps = { activities: readonly ThreadActivityProjection[]; time?: string | undefined; open: boolean };
+
+/** A closed fold shows one line, so only that line's content redraws it; an open one follows its steps. */
+function sameClosedFold(before: FoldProps, after: FoldProps): boolean {
+  return !before.open && !after.open && before.activities === after.activities && before.time === after.time;
+}
+
+function FoldBody({ draw }: { draw(): ReactNode }) {
+  return <div className="turn-fold-body">{draw()}</div>;
 }
 
 const ChatMessage = memo(function ChatMessage({
@@ -3282,6 +3436,21 @@ function rowIndexOf(
   return -1;
 }
 const AGENT_REFRESH_MS = 10_000;
+
+/**
+ * A flag, off at first, that ignores being set to what it is. React may draw the chat once more for such a set, and
+ * following a reply scrolls, which sets them, on every streamed word.
+ */
+function useSteadyFlag(): [boolean, (next: boolean) => void] {
+  const [flag, setFlag] = useState(false);
+  const latest = useRef(false);
+  const set = useCallback((next: boolean) => {
+    if (latest.current === next) return;
+    latest.current = next;
+    setFlag(next);
+  }, []);
+  return [flag, set];
+}
 
 /**
  * Above every held row: what is known about the chat's older messages. More stored ones load as the person

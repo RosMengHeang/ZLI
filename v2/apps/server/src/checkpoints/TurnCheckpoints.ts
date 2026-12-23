@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { copyFile, mkdtemp, rm, rmdir } from "node:fs/promises";
+import { copyFile, mkdtemp, rm, rmdir, stat, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
@@ -10,6 +10,7 @@ import {
   CheckpointRestoreResult,
   CommandId,
   MAX_CHECKPOINT_FILES,
+  MAX_MARKED_PATHS,
   MAX_SKIPPED_PATHS,
   type RuntimeProjection,
   type ThreadCheckpoint,
@@ -18,9 +19,11 @@ import {
   WorktreeId,
 } from "@zli-v2/contracts";
 
-import type { GitProcess } from "../git/GitProcess.js";
+import { folderInRepository } from "../git/folderInRepository.js";
+import { type GitProcess, GitProcessError } from "../git/GitProcess.js";
 import type { Engine } from "../orchestration/Engine.js";
 import { parseNumstat } from "../review/ReviewService.js";
+import { exposeHiddenEdits, markedFiles, SEE_ALL } from "./hiddenEdits.js";
 import {
   DEFAULT_UNTRACKED_LIMITS,
   excludePathspecs,
@@ -29,6 +32,8 @@ import {
   type UntrackedLimits,
 } from "./untrackedLimits.js";
 
+class SnapshotTooSlow extends Error {}
+
 /** A message the person can act on; anything else is reported as an unexpected failure. */
 export class CheckpointError extends Error {}
 
@@ -36,15 +41,20 @@ export class CheckpointError extends Error {}
  * The worktree's files as a Git tree, taken before the agent saw the message, and the untracked paths too big
  * to include in it.
  */
-export type TurnStart = { worktreeId: string; worktreePath: string; tree: string; skipped: string[] };
+export type TurnStart = { worktreeId: string; worktreePath: string } & Snapshot;
 
-/** A snapshot's tree and the untracked paths it left out. */
-type Snapshot = { tree: string; skipped: string[] };
+/** A snapshot's tree, the untracked paths it left out, and the files in it the person marked for git to ignore. */
+type Snapshot = { tree: string; skipped: string[]; marked: string[] };
 
 type NameStatus = { status: string; path: string; oldPath?: string };
 
 const REF_ROOT = "refs/zli/checkpoints";
 const SNAPSHOT_TIMEOUT_MS = 60_000;
+/** How long a message waits for the snapshot before its turn. */
+const CAPTURE_LIMIT_MS = 10_000;
+/** A folder whose snapshot took longer is not tried again for this long, so messages do not keep waiting. */
+const SLOW_FOLDER_MS = 10 * 60_000;
+const TOO_SLOW_NOTE = "This turn can't be restored: ZLI could not save the files in time.";
 const CHECKOUT_BATCH = 100;
 const MAX_PATCH_CHARS = 200_000;
 const MAX_TURN_ID = 200;
@@ -64,12 +74,18 @@ export class TurnCheckpoints {
   private readonly swept = new Set<string>();
   /** `git rev-parse --git-path` answers per worktree folder; they only change if the folder is moved. */
   private readonly pathsByFolder = new Map<string, Promise<string[]>>();
+  /** Worktree folders whose snapshot took too long, and when to try again. */
+  private readonly slowFolders = new Map<string, number>();
+  private readonly platform: NodeJS.Platform;
+  private readonly captureLimitMs: number;
 
   constructor(
     private readonly engine: Engine,
     private readonly git: Pick<GitProcess, "run">,
-    options: { limits?: UntrackedLimits } = {},
+    options: { limits?: UntrackedLimits; platform?: NodeJS.Platform; captureLimitMs?: number } = {},
   ) {
+    this.captureLimitMs = options.captureLimitMs ?? CAPTURE_LIMIT_MS;
+    this.platform = options.platform ?? process.platform;
     this.limits = options.limits ?? DEFAULT_UNTRACKED_LIMITS;
     this.unsubscribe = engine.subscribe((envelope) => {
       if (envelope.event.type === "session.deleted") this.track(this.dropRefs(envelope.event.threadIds));
@@ -84,18 +100,56 @@ export class TurnCheckpoints {
     while (this.tasks.size > 0) await Promise.all([...this.tasks]);
   }
 
-  /** Never throws: a turn without a starting snapshot simply gets no checkpoint. */
+  /** Never throws, and gives up after a while: a turn without a starting snapshot simply gets no checkpoint. */
   async capture(threadId: string): Promise<TurnStart | undefined> {
     try {
       const projection = await this.engine.projection();
       const thread = projection.threads.find((candidate) => candidate.threadId === threadId);
       const worktree = projection.worktrees.find((candidate) => candidate.worktreeId === thread?.worktreeId);
       if (worktree?.status !== "ready") return undefined;
-      const { tree, skipped } = await this.snapshot(worktree.path);
-      return { worktreeId: worktree.worktreeId, worktreePath: worktree.path, tree, skipped };
-    } catch {
+      const snapshot = await this.quickSnapshot(worktree.path);
+      return { worktreeId: worktree.worktreeId, worktreePath: worktree.path, ...snapshot };
+    } catch (error) {
+      if (tookTooLong(error)) await this.noteTooSlow(threadId);
       return undefined;
     }
+  }
+
+  private async quickSnapshot(cwd: string): Promise<Snapshot> {
+    if (Date.now() < (this.slowFolders.get(cwd) ?? 0)) throw new SnapshotTooSlow();
+    const controller = new AbortController();
+    let timer: NodeJS.Timeout | undefined;
+    const limit = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        remember(this.slowFolders, cwd, Date.now() + SLOW_FOLDER_MS);
+        controller.abort();
+        reject(new SnapshotTooSlow());
+      }, this.captureLimitMs);
+    });
+    try {
+      return await Promise.race([this.snapshot(cwd, [], controller.signal), limit]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** Says once per chat why a turn has no restore. */
+  private async noteTooSlow(threadId: string): Promise<void> {
+    try {
+      const { messages = [] } = await this.engine.projection();
+      if (messages.some((message) => message.threadId === threadId && message.text === TOO_SLOW_NOTE)) return;
+      await this.systemMessage(ThreadId.parse(threadId), TOO_SLOW_NOTE);
+    } catch {
+      // The session may have been deleted meanwhile.
+    }
+  }
+
+  private systemMessage(threadId: ThreadId, text: string): Promise<unknown> {
+    return this.engine.dispatchPromise({
+      protocolVersion: 1,
+      commandId: CommandId.parse(randomUUID()),
+      command: { type: "thread.message", message: { messageId: randomUUID(), threadId, role: "system", text } },
+    });
   }
 
   /** Records the turn when its files differ from the starting snapshot. Never throws. */
@@ -109,6 +163,8 @@ export class TurnCheckpoints {
       if (end === startTree) return;
       const { files, fileCount, additions, deletions } = await this.changes(cwd, startTree, end);
       if (fileCount === 0) return;
+      // With those marked during the turn, whose earlier text the start tree holds.
+      const marked = [...new Set([...start.marked, ...ended.marked])].sort();
       const checkpointId = randomUUID();
       const refs = `${REF_ROOT}/${threadId}/${checkpointId}`;
       await this.git.run(["update-ref", `${refs}/start`, startTree], { cwd });
@@ -121,6 +177,9 @@ export class TurnCheckpoints {
         startTree,
         endTree: end,
         ...(ended.skipped.length > 0 ? { skippedPaths: ended.skipped.slice(0, MAX_SKIPPED_PATHS) } : {}),
+        includesMarkedFiles: true,
+        ...(marked.length <= MAX_MARKED_PATHS ? { markedPaths: marked } : {}),
+        folder: await folderInRepository(this.git, cwd),
         files,
         fileCount,
         additions,
@@ -131,8 +190,9 @@ export class TurnCheckpoints {
         commandId: CommandId.parse(randomUUID()),
         command: { type: "thread.checkpoint", checkpoint },
       });
-    } catch {
-      // The session may have been deleted mid-turn, or the folder is no longer a Git checkout.
+    } catch (error) {
+      // Otherwise the session was deleted mid-turn, or the folder is no longer a Git checkout.
+      if (tookTooLong(error)) await this.noteTooSlow(threadId);
     }
   }
 
@@ -160,10 +220,13 @@ export class TurnCheckpoints {
       .flatMap((entry) => entry.files)
       .find((candidate) => candidate.path === path || candidate.oldPath === path);
     if (!file) throw new CheckpointError("That file did not change in this turn.");
-    const paths = file.oldPath ? [file.oldPath, file.path] : [file.path];
+    // The listed paths start at the top of the repository, wherever in it the project is.
+    const paths = [...(file.oldPath ? [file.oldPath] : []), file.path].map((entry) => `:(top,literal)${entry}`);
     const result = await this.readTrees(() =>
       this.git.run(
         [
+          "-c",
+          "diff.relative=false",
           "diff",
           "--no-ext-diff",
           "--no-color",
@@ -190,38 +253,77 @@ export class TurnCheckpoints {
   /**
    * Puts every file back to how it was when the turn started, including later turns' changes and
    * the person's own edits. The files as they were just before the restore are kept under a ref.
+   *
+   * In a project below the top of its repository, only the project's folder is restored. A turn's trees see the rest of
+   * the repository only as it was staged or committed, so what else the turn changed there cannot be put back.
    */
   async restore(checkpointId: string): Promise<CheckpointRestoreResult> {
     const { checkpoint, worktreePath: cwd, projection } = await this.lookup(checkpointId);
     if (worktreeBusy(projection, checkpoint.worktreeId)) {
       throw new CheckpointError("An agent is working in this worktree. Wait for its turn to end, then restore.");
     }
-    const { current, target } = await this.alike(cwd, checkpoint.startTree, checkpoint.skippedPaths ?? []);
+    const folder = await folderInRepository(this.git, cwd);
+    await this.assertSameProject(cwd, folder, checkpoint);
+    const { current, target } = await this.alike(
+      cwd,
+      checkpoint.startTree,
+      checkpoint.skippedPaths ?? [],
+      checkpoint.includesMarkedFiles ? [] : await markedFiles(this.git, cwd),
+    );
     if (current === target) return { changedFiles: 0 };
     await this.git.run(["update-ref", `${REF_ROOT}/${checkpoint.threadId}/${checkpointId}/before-restore`, current], {
       cwd,
     });
     const count = await this.writeTree(cwd, current, target);
-    await this.engine.dispatchPromise({
-      protocolVersion: 1,
-      commandId: CommandId.parse(randomUUID()),
-      command: {
-        type: "thread.message",
-        message: {
-          messageId: randomUUID(),
-          threadId: checkpoint.threadId,
-          role: "system",
-          text: `Restored ${count} ${count === 1 ? "file" : "files"} to how they were before an earlier turn. The agent was not told.`,
-        },
-      },
-    });
+    const outside = await this.changedOutside(cwd, folder, checkpoint);
+    if (count === 0 && outside === 0) return { changedFiles: 0 };
+    const note =
+      outside > 0
+        ? ` ${outside} ${outside === 1 ? "file" : "files"} outside the project folder also changed in that turn and ${outside === 1 ? "was" : "were"} left alone.`
+        : "";
+    await this.systemMessage(
+      checkpoint.threadId,
+      `Restored ${count} ${count === 1 ? "file" : "files"} to how they were before an earlier turn.${note} The agent was not told.`,
+    );
     return CheckpointRestoreResult.parse({ changedFiles: count });
+  }
+
+  /**
+   * Refuses a checkpoint that does not know the project where it is now. A repository can become part of a larger
+   * one; the trees saved before that hold nothing below the project's new folder, and restoring one would delete
+   * every file there. One saved before folders were cannot tell: its `app/x` may be this project's, or an inner folder
+   * of a project called app.
+   */
+  private async assertSameProject(cwd: string, folder: string, checkpoint: ThreadCheckpoint): Promise<void> {
+    const here = (path: string | undefined) => path?.startsWith(folder) === true;
+    if ((checkpoint.folder ?? "") !== folder) {
+      throw new CheckpointError(
+        checkpoint.folder === undefined
+          ? "This turn was saved before ZLI could restore a project inside a larger repository."
+          : "This project has moved inside its repository since that turn, so its files can't be restored from it.",
+      );
+    }
+    const saved = await this.readTrees(() => this.git.run(["ls-tree", "--name-only", checkpoint.startTree], { cwd }));
+    if (saved.stdout.trim()) return;
+    // Truly empty before the turn only when the turn found no file to change, delete or move there.
+    const found = checkpoint.files.some((file) =>
+      file.kind === "renamed" ? here(file.oldPath) : file.kind !== "added" && here(file.path),
+    );
+    if (found || !checkpoint.files.some((file) => here(file.path))) {
+      throw new CheckpointError(
+        "That turn has no saved files for this project, so restoring it would delete them all.",
+      );
+    }
   }
 
   /**
    * Copies files into a new worktree from another worktree as it is now (including changes that are
    * not committed) or from the start of a saved turn. Git worktrees of one project share their
-   * objects, so a tree saved in one can be written out in another.
+   * objects, so a tree saved in one can be written out in another. Files the person marked for git to ignore stay
+   * behind: the marks do not come along, so the next commit in the new worktree would take in what they hide.
+   *
+   * A project can be a folder of its repository while its new worktree is the whole repository. Only the project's
+   * folder is copied then, to the same place.
    */
   async fork(command: Extract<CheckpointCommand, { type: "checkpoint.fork" }>): Promise<CheckpointForkResult> {
     const projection = await this.engine.projection();
@@ -233,37 +335,83 @@ export class TurnCheckpoints {
     }
     let tree: string;
     let skipped: readonly string[];
+    let marked: readonly string[];
+    let folder: string;
     if (command.from.kind === "checkpoint") {
       const { checkpointId } = command.from;
       const checkpoint = projection.checkpoints?.find((candidate) => candidate.checkpointId === checkpointId);
       if (!checkpoint) throw new CheckpointError("This turn's changes are no longer saved.");
       tree = checkpoint.startTree;
       skipped = checkpoint.skippedPaths ?? [];
+      if (checkpoint.includesMarkedFiles && !checkpoint.markedPaths) {
+        throw new CheckpointError(
+          "Too many files were marked assume-unchanged or skip-worktree in that turn, so ZLI can't leave them out of a copy.",
+        );
+      }
+      marked = checkpoint.markedPaths ?? (await markedFiles(this.git, target.path));
+      const home = projection.worktrees.find((candidate) => candidate.worktreeId === checkpoint.worktreeId);
+      // An older checkpoint does not say, and its worktree may be gone. Most projects are at the top.
+      folder = checkpoint.folder ?? (home ? await folderInRepository(this.git, home.path).catch(() => "") : "");
     } else {
       const { worktreeId } = command.from;
       const source = projection.worktrees.find((candidate) => candidate.worktreeId === worktreeId);
       if (!source) throw new CheckpointError("The worktree to copy from was removed.");
       if (source.status !== "ready") throw new CheckpointError("The worktree to copy from is not ready.");
-      ({ tree, skipped } = await this.snapshot(source.path));
+      ({ tree, skipped, marked } = await this.snapshot(source.path));
+      folder = await folderInRepository(this.git, source.path);
     }
-    const compared = await this.alike(target.path, tree, skipped);
+    const into = await folderInRepository(this.git, target.path);
+    if (!folder.startsWith(into) && !into.startsWith(folder)) {
+      throw new CheckpointError("The new worktree is a different folder of the repository.");
+    }
+    // The target lies in a folder too big to have been saved, so there is nothing to copy into it.
+    if (skipped.some((path) => into.startsWith(`${folder}${path}/`))) return { changedFiles: 0 };
+    const skippedThere = skipped
+      .map((path) => `${folder}${path}`)
+      .filter((path) => path.startsWith(into))
+      .map((path) => path.slice(into.length));
+    const compared = await this.alike(target.path, tree, skippedThere, marked);
     if (compared.current === compared.target) return { changedFiles: 0 };
     return CheckpointForkResult.parse({
-      changedFiles: await this.writeTree(target.path, compared.current, compared.target),
+      changedFiles: await this.writeTree(
+        target.path,
+        compared.current,
+        compared.target,
+        // The project's folder as seen from the target: "" when the target is that folder, or inside it.
+        folder.slice(into.length),
+      ),
     });
   }
 
   /**
    * The files in `cwd` now, and `tree`, both leaving out the same untracked paths: the ones `tree` left out
-   * and the ones too big now. A path left out on either side is never written or deleted.
+   * and the ones too big now. A path left out on either side is never written or deleted, and neither are
+   * the `marked` files, given from the top of the repository.
    */
   private async alike(
     cwd: string,
     tree: string,
     skipped: readonly string[],
+    marked: readonly string[],
   ): Promise<{ current: string; target: string }> {
     const now = await this.snapshot(cwd, skipped);
-    return { current: now.tree, target: await this.withoutPaths(cwd, tree, newPaths(now.skipped, skipped)) };
+    const target = await this.withoutPaths(cwd, tree, newPaths(now.skipped, skipped));
+    return {
+      current: await this.withoutFiles(cwd, now.tree, marked),
+      target: await this.withoutFiles(cwd, target, marked),
+    };
+  }
+
+  /** `tree` without `files`, given from the top of the repository, of which a sparse checkout can have more than fit a command line. */
+  private async withoutFiles(cwd: string, tree: string, files: readonly string[]): Promise<string> {
+    if (files.length === 0) return tree;
+    return this.withIndex(async (env) => {
+      await this.readTrees(() => this.git.run(["read-tree", tree], { cwd, env }));
+      // Mode 0 removes an entry. Unlike --force-remove, this reads paths from the top wherever `cwd` is.
+      const input = files.map((file) => `0 ${"0".repeat(tree.length)}\t${file}\0`).join("");
+      await this.git.run(["update-index", "-z", "--index-info"], { cwd, env, input });
+      return (await this.git.run(["write-tree"], { cwd, env })).stdout.trim();
+    });
   }
 
   /** `tree` without `paths` (files or whole folders). */
@@ -279,12 +427,16 @@ export class TurnCheckpoints {
     });
   }
 
-  /** Makes the files in `cwd` (snapshot `current`) match `tree`. Returns how many files changed. */
-  private async writeTree(cwd: string, current: string, tree: string): Promise<number> {
+  /**
+   * Makes the files in `cwd` (snapshot `current`) match `tree`, or only those in its folder `within`. Returns how many
+   * files changed. Git gives paths from the top of the repository; --relative leaves out the files outside `cwd` and
+   * gives the others from there.
+   */
+  private async writeTree(cwd: string, current: string, tree: string, within = ""): Promise<number> {
     const diff = await this.readTrees(() =>
-      this.git.run(["diff-tree", "-r", "-z", "--no-renames", "--name-status", current, tree], { cwd }),
+      this.git.run(["diff-tree", "-r", "-z", "--relative", "--no-renames", "--name-status", current, tree], { cwd }),
     );
-    const changes = parseNameStatus(diff.stdout);
+    const changes = parseNameStatus(diff.stdout).filter((entry) => entry.path.startsWith(within));
     for (const change of changes.filter((entry) => entry.status === "D")) {
       await rm(join(cwd, change.path), { force: true });
       await removeEmptyParents(cwd, change.path);
@@ -317,14 +469,20 @@ export class TurnCheckpoints {
   }
 
   /**
-   * `git add --all` into a copy of the real index, so unchanged files are not hashed again. Untracked files and
+   * `git add --all` into a copy of the real index, so files that cannot have changed are not read again. The copy,
+   * rather than an empty index, also keeps ignored files the person added by force. Untracked files and
    * folders over the limits (build output missing from .gitignore) are left out of both ends of every turn.
    */
-  private async snapshot(cwd: string, alsoSkip: readonly string[] = []): Promise<Snapshot> {
+  private async snapshot(
+    cwd: string,
+    alsoSkip: readonly string[] = [],
+    signal: AbortSignal | undefined = undefined,
+  ): Promise<Snapshot> {
     // Every Git start costs tens of milliseconds on Windows, so the repository's paths are looked up once per
     // folder and the untracked-file scan runs beside that lookup.
-    const [paths, found] = await Promise.all([
+    const [paths, folder, found] = await Promise.all([
       this.gitPaths(cwd),
+      folderInRepository(this.git, cwd),
       oversizedUntracked(this.git, cwd, this.limits).catch(() => [] as string[]),
     ]);
     const indexPath = paths[0] ?? "index";
@@ -335,16 +493,15 @@ export class TurnCheckpoints {
     }
     const skipped = [...new Set([...alsoSkip, ...found])].sort();
     return this.withIndex(async (env) => {
+      const marked = (await copyIndex(resolve(cwd, indexPath), env.GIT_INDEX_FILE))
+        ? await exposeHiddenEdits(this.git, cwd, folder, env, { platform: this.platform, signal })
+        : this.forgetPaths(cwd);
       try {
-        await copyFile(resolve(cwd, indexPath), env.GIT_INDEX_FILE);
-      } catch {
-        // A repository without commits or staged files has no index yet.
-      }
-      try {
-        await this.git.run(["add", "--all", "--", ".", ...excludePathspecs(skipped)], {
+        await this.git.run([...SEE_ALL, "add", "--all", "--", ".", ...excludePathspecs(skipped)], {
           cwd,
           env,
           timeoutMs: SNAPSHOT_TIMEOUT_MS,
+          ...(signal ? { signal } : {}),
         });
       } catch (error) {
         // A timed-out add is killed mid-write and leaves its temp objects behind. Another Git writer sharing these
@@ -357,10 +514,30 @@ export class TurnCheckpoints {
       // copied index; it is taken out, so a restore never deletes it.
       for (let index = 0; index < skipped.length; index += CHECKOUT_BATCH) {
         const batch = skipped.slice(index, index + CHECKOUT_BATCH).map((path) => `:(literal)${path}`);
-        await this.git.run(["rm", "--cached", "-r", "-q", "--ignore-unmatch", "--", ...batch], { cwd, env });
+        await this.git.run([...SEE_ALL, "rm", "--cached", "-r", "-q", "--ignore-unmatch", "--", ...batch], {
+          cwd,
+          env,
+        });
       }
-      return { tree: (await this.git.run(["write-tree"], { cwd, env })).stdout.trim(), skipped };
+      const tree = (await this.git.run([...SEE_ALL, "write-tree"], { cwd, env })).stdout.trim();
+      return { tree, skipped, marked };
     });
+  }
+
+  /** How many files a turn changed outside the project's folder, of those its trees could see. */
+  private async changedOutside(cwd: string, folder: string, checkpoint: ThreadCheckpoint): Promise<number> {
+    if (!folder) return 0;
+    const { stdout } = await this.git.run(
+      ["diff-tree", "-r", "-z", "--no-renames", "--name-only", checkpoint.startTree, checkpoint.endTree],
+      { cwd },
+    );
+    return stdout.split("\0").filter((path) => path && !path.startsWith(folder)).length;
+  }
+
+  /** With no index where it was, the repository may have moved, so the next snapshot looks its paths up again. */
+  private forgetPaths(cwd: string): string[] {
+    this.pathsByFolder.delete(cwd);
+    return [];
   }
 
   private gitPaths(cwd: string): Promise<string[]> {
@@ -371,11 +548,7 @@ export class TurnCheckpoints {
       .then((result) => result.stdout.trim().split(/\r?\n/u));
     // A failed lookup is not kept, so the next snapshot asks again.
     lookup.catch(() => this.pathsByFolder.delete(cwd));
-    this.pathsByFolder.set(cwd, lookup);
-    if (this.pathsByFolder.size > 500) {
-      const oldest = this.pathsByFolder.keys().next().value;
-      if (oldest !== undefined) this.pathsByFolder.delete(oldest);
-    }
+    remember(this.pathsByFolder, cwd, lookup);
     return lookup;
   }
 
@@ -454,6 +627,37 @@ export class TurnCheckpoints {
       () => this.tasks.delete(task),
       () => this.tasks.delete(task),
     );
+  }
+}
+
+function tookTooLong(error: unknown): boolean {
+  return error instanceof SnapshotTooSlow || (error instanceof GitProcessError && /timed out/u.test(error.message));
+}
+
+/** Keeps `value` for a folder, dropping the folder kept longest once there are too many. */
+function remember<T>(byFolder: Map<string, T>, folder: string, value: T): void {
+  byFolder.delete(folder);
+  byFolder.set(folder, value);
+  if (byFolder.size <= 500) return;
+  const oldest = byFolder.keys().next().value;
+  if (oldest !== undefined) byFolder.delete(oldest);
+}
+
+/**
+ * Copies the real index with its time, which git needs to tell which files could have changed since. False when
+ * there is none: a repository without commits or staged files.
+ */
+async function copyIndex(from: string, to: string): Promise<boolean> {
+  try {
+    // Read before the copy, so an index replaced in between only looks older than it is.
+    const { mtimeMs } = await stat(from);
+    await copyFile(from, to);
+    const seconds = Math.floor(mtimeMs / 1_000);
+    await utimes(to, seconds, seconds);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
   }
 }
 

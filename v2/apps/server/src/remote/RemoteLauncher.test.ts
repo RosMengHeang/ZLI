@@ -1,10 +1,19 @@
+import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { isLoopbackUrl, type LauncherDeps, RemoteLauncher, remotePaths } from "./RemoteLauncher.js";
+import {
+  isLoopbackUrl,
+  type LauncherDeps,
+  LauncherError,
+  type OwnsRuntimeDeps,
+  ownsRuntime,
+  RemoteLauncher,
+  remotePaths,
+} from "./RemoteLauncher.js";
 
 const dirs: string[] = [];
 afterEach(async () => {
@@ -138,5 +147,86 @@ describe("isLoopbackUrl", () => {
     expect(isLoopbackUrl("ws://0.0.0.0:1234/rpc")).toBe(false);
     expect(isLoopbackUrl("ws://10.0.0.2:1234/rpc")).toBe(false);
     expect(isLoopbackUrl("http://127.0.0.1:1234")).toBe(false);
+  });
+});
+
+describe("ownsRuntime", () => {
+  const token = "ab".repeat(32);
+  const mac = (ps: OwnsRuntimeDeps["ps"]): OwnsRuntimeDeps => ({
+    platform: "darwin",
+    readFile: async () => {
+      throw new Error("macOS has no /proc");
+    },
+    ps,
+  });
+  const linux = (readFile: OwnsRuntimeDeps["readFile"]): OwnsRuntimeDeps => ({
+    platform: "linux",
+    readFile,
+    ps: async () => {
+      throw new Error("Linux reads /proc");
+    },
+  });
+  const failing = (code: string) => async () => {
+    throw Object.assign(new Error(code), { code });
+  };
+
+  it("accepts on macOS only the process whose environment holds the whole token", async () => {
+    const command = "/usr/local/bin/node /opt/zli/server-entry.js HOME=/Users/a b";
+    const asks = (output: string) =>
+      ownsRuntime(
+        42,
+        token,
+        mac(async () => output),
+      );
+    await expect(asks(`${command} ZLI_RUNTIME_TOKEN=${token} PATH=/bin\n`)).resolves.toBe(true);
+    await expect(asks(`${command} ZLI_RUNTIME_TOKEN=${"cd".repeat(32)}\n`)).resolves.toBe(false);
+    await expect(asks(`${command} ZLI_RUNTIME_TOKEN=${token}00\n`)).resolves.toBe(false);
+    await expect(asks(`${command} OLD_ZLI_RUNTIME_TOKEN=${token}\n`)).resolves.toBe(false);
+    // Another user's process shows its command only, and a process that is gone shows nothing.
+    await expect(asks("/sbin/launchd\n")).resolves.toBe(false);
+    await expect(asks("")).resolves.toBe(false);
+  });
+
+  it("refuses to guess when the process cannot be read", async () => {
+    await expect(ownsRuntime(42, token, mac(failing("EPERM")))).rejects.toThrow(LauncherError);
+    await expect(ownsRuntime(42, token, linux(failing("EACCES")))).rejects.toThrow(LauncherError);
+  });
+
+  it("reads /proc on Linux", async () => {
+    const environ = `HOME=/home/a\0ZLI_RUNTIME_TOKEN=${token}\0`;
+    await expect(
+      ownsRuntime(
+        42,
+        token,
+        linux(async () => environ),
+      ),
+    ).resolves.toBe(true);
+    await expect(
+      ownsRuntime(
+        42,
+        "other",
+        linux(async () => environ),
+      ),
+    ).resolves.toBe(false);
+    await expect(ownsRuntime(42, token, linux(failing("ENOENT")))).resolves.toBe(false);
+  });
+
+  it.skipIf(process.platform === "win32")("recognizes a real process that cleared its token", async () => {
+    const script = "delete process.env.ZLI_RUNTIME_TOKEN; console.log('up'); setInterval(() => {}, 1000)";
+    const child = spawn(process.execPath, ["-e", script], {
+      env: { ...process.env, ZLI_RUNTIME_TOKEN: token },
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const exited = new Promise((resolve) => child.once("exit", resolve));
+    const pid = child.pid as number;
+    try {
+      await new Promise((resolve) => child.stdout.once("data", resolve));
+      await expect(ownsRuntime(pid, token)).resolves.toBe(true);
+      await expect(ownsRuntime(pid, "cd".repeat(32))).resolves.toBe(false);
+    } finally {
+      child.kill("SIGKILL");
+      await exited;
+    }
+    await expect(ownsRuntime(pid, token)).resolves.toBe(false);
   });
 });

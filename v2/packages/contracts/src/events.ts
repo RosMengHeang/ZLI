@@ -18,6 +18,7 @@ import {
   WorktreeId,
 } from "./ids.js";
 import { LegacyImportPreview } from "./import.js";
+import { ImportedChat } from "./importedChat.js";
 import { SetupDecision, WorktreeSetupProjection } from "./projectConfig.js";
 import { ProjectProjection, SupportBundleProjection, WorktreeProjection } from "./projections.js";
 import { ProjectNotes } from "./projectNotes.js";
@@ -33,9 +34,11 @@ import {
   ThreadRequestProjection,
   ThreadUsageRecord,
   UsageLimitStop,
+  ThreadSuggestion,
 } from "./provider.js";
 import { ReviewProjection } from "./review.js";
 import { TerminalActivity, TerminalProjection, TerminalStatus } from "./terminal.js";
+import { ThreadMove } from "./threadMove.js";
 
 export const RuntimeEvent = z.discriminatedUnion("type", [
   z.object({ type: z.literal("runtime.ready") }),
@@ -141,11 +144,19 @@ export const RuntimeEvent = z.discriminatedUnion("type", [
     steer: z.literal(true).optional(),
   }),
   z.object({ type: z.literal("thread.stop.requested"), threadId: ThreadId }),
+  z.object({ type: z.literal("thread.move.changed"), threadId: ThreadId, move: ThreadMove.optional() }),
+  z.object({ type: z.literal("thread.imported"), chat: ImportedChat }),
   /** No name means the name was cleared. */
   z.object({ type: z.literal("thread.renamed"), threadId: ThreadId, name: AgentName.optional() }),
   /** ZLI titled the chat from its first message. */
   z.object({ type: z.literal("thread.titled"), threadId: ThreadId, title: z.string().min(1).max(80) }),
   /** A message reached an ended chat that knows its agent's conversation id, so the agent is started again on it. */
+  /** Without a suggestion, the thread stops offering one. */
+  z.object({
+    type: z.literal("thread.suggestion.changed"),
+    threadId: ThreadId,
+    suggestion: ThreadSuggestion.optional(),
+  }),
   z.object({ type: z.literal("thread.resume.requested"), threadId: ThreadId, cwd: z.string().min(1) }),
   z.object({
     type: z.literal("session.deleted"),
@@ -175,6 +186,11 @@ export const RuntimeEvent = z.discriminatedUnion("type", [
     type: z.literal("thread.provider-session.recorded"),
     threadId: ThreadId,
     providerSessionId: ThreadProjection.shape.providerSessionId.unwrap(),
+  }),
+  z.object({
+    type: z.literal("thread.served-model.recorded"),
+    threadId: ThreadId,
+    servedModel: ThreadProjection.shape.servedModel,
   }),
   z.object({ type: z.literal("thread.request.requested"), request: ThreadRequestProjection }),
   z.object({ type: z.literal("thread.activity.updated"), activity: ThreadActivityProjection }),

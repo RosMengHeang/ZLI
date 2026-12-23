@@ -133,6 +133,19 @@ export function compactionRequestId(notice: ThreadMessageProjection): string {
   return notice.messageId.slice(NOTICE_PREFIX.length);
 }
 
+const requests = new WeakMap<ThreadMessageProjection, boolean>();
+
+/** Asked of every kept message on each streamed word, so each message is read once. */
+function asksToCompact(message: ThreadMessageProjection): boolean {
+  if (message.role !== "user") return false;
+  let known = requests.get(message);
+  if (known === undefined) {
+    known = isCompactionRequest(message);
+    requests.set(message, known);
+  }
+  return known;
+}
+
 /**
  * The thread's messages as the chat shows them: each compaction request becomes a divider, and the reply that
  * answered it (the summary, or what the agent said while compacting natively) moves into that divider.
@@ -141,7 +154,7 @@ export function foldCompactions(messages: readonly ThreadMessageProjection[]): {
   messages: readonly ThreadMessageProjection[];
   compactions: ReadonlyMap<string, Compaction>;
 } {
-  if (!messages.some(isCompactionRequest)) return { messages, compactions: new Map() };
+  if (!messages.some(asksToCompact)) return { messages, compactions: new Map() };
   const shown: ThreadMessageProjection[] = [];
   const compactions = new Map<string, Compaction>();
   let replyTo: Compaction | undefined;
@@ -201,6 +214,8 @@ export function summaryContext(input: {
   /** The branch the chat was on before the person moved it to this folder. */
   movedFrom?: string | undefined;
   nameOf(message: ThreadMessageProjection): string;
+  /** Another agent wrote the summary, before the chat moved to this one. */
+  byAnother?: boolean | undefined;
   /** What ZLI kept word for word from before the compaction, see `checkpointContext`. */
   kept?: string | undefined;
 }): string {
@@ -223,7 +238,7 @@ export function summaryContext(input: {
     room -= part.length;
   }
   return [
-    `This chat was compacted to save context. You wrote the summary below in an earlier session. You now work ${movedText(input.branch, input.movedFrom)} Carry on from it. Files may have changed since, so check them before you rely on it. Then answer the person's new message, which follows.`,
+    `This chat was compacted to save context. ${input.byAnother ? "The agent before you wrote the summary below." : "You wrote the summary below in an earlier session."} You now work ${movedText(input.branch, input.movedFrom)} Carry on from it. Files may have changed since, so check them before you rely on it. Then answer the person's new message, which follows.`,
     `<summary>\n${input.summary}\n</summary>`,
     ...(input.kept ? [input.kept] : []),
     ...(later.length > 0 ? [`<since-the-summary>\n${later.join("\n\n")}\n</since-the-summary>`] : []),

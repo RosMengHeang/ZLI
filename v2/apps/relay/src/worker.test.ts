@@ -34,9 +34,20 @@ beforeAll(async () => {
     },
     dev: { server: { hostname: "127.0.0.1", port: 0 }, inspector: false, persist: false },
   });
-  await worker.ready;
-  base = (await worker.url).href;
+  base = await started(worker);
 }, 120_000);
+
+/**
+ * The worker's address, once it answers. `ready` settles before the server has started, which can take over five
+ * seconds on a busy runner, so the first connection waits for it here and not in a test.
+ */
+async function started(starting: Worker): Promise<string> {
+  await starting.ready;
+  const at = (await starting.url).href;
+  address = "192.0.2.254";
+  await connect(`/v1/phone/${toBase64Url(new Uint8Array(16))}`, at).closed;
+  return at;
+}
 
 afterAll(async () => {
   await worker?.dispose();
@@ -225,11 +236,26 @@ describe("relay worker", () => {
   });
 
   it("answers 429 once an address passes 30 requests a minute", async () => {
-    const limited = { "CF-Connecting-IP": "198.51.100.30" };
-    for (let i = 0; i < 30; i += 1) expect(await rawStatus("/", "GET", null, limited)).toBe(404);
-    expect(await rawStatus("/", "GET", null, limited)).toBe(429);
     const room = toBase64Url(new Uint8Array(16));
-    expect(await rawStatus(`/v1/phone/${room}`, "GET", "websocket", limited)).toBe(429);
+    /** What one new address gets: 31 plain requests, then a phone's. */
+    const visit = async (ip: string) => {
+      const limited = { "CF-Connecting-IP": ip };
+      const statuses: number[] = [];
+      for (let i = 0; i < 31; i += 1) statuses.push(await rawStatus("/", "GET", null, limited));
+      statuses.push(await rawStatus(`/v1/phone/${room}`, "GET", "websocket", limited));
+      return statuses;
+    };
+    // workerd counts by the minute on the clock and starts over at each one. A visit that crossed into the next
+    // minute says nothing about the limit, so another address goes again, early in that minute.
+    const minute = () => Math.floor(Date.now() / 60_000);
+    let began = minute();
+    let statuses = await visit("198.51.100.30");
+    if (minute() !== began) {
+      began = minute();
+      statuses = await visit("198.51.100.32");
+    }
+    expect(minute()).toBe(began);
+    expect(statuses).toEqual([...Array(30).fill(404), 429, 429]);
     expect(await rawStatus("/", "GET", null, { "CF-Connecting-IP": "198.51.100.31" })).toBe(404);
   });
 
@@ -339,8 +365,7 @@ describe("relay worker with a daily cap", () => {
       bindings: { RELAY_DAILY_FRAMES: { type: "plain_text", value: String(CAP) } },
       dev: { server: { hostname: "127.0.0.1", port: 0 }, inspector: false, persist: false },
     });
-    await capped.ready;
-    cappedBase = (await capped.url).href;
+    cappedBase = await started(capped);
   }, 120_000);
 
   afterAll(async () => {
@@ -398,8 +423,7 @@ describe("relay worker across hibernation", () => {
       },
       dev: { server: { hostname: "127.0.0.1", port: 0 }, inspector: false, persist: false },
     });
-    await sleepy.ready;
-    sleepyBase = (await sleepy.url).href;
+    sleepyBase = await started(sleepy);
   }, 120_000);
 
   afterAll(async () => {

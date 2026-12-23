@@ -1,4 +1,17 @@
-import { EnvironmentId, ThreadActivityProjection, ThreadId } from "@zli-v2/contracts";
+import {
+  BrowserProfileId,
+  BrowserTabId,
+  BrowserTabProjection,
+  ChatSwitchAction,
+  ChatSwitchAnswer,
+  ChatSwitchSummary,
+  EnvironmentId,
+  MobileDevice,
+  MobilePanelInput,
+  ThreadActivityProjection,
+  ThreadId,
+  WorktreeId,
+} from "@zli-v2/contracts";
 import * as z from "zod";
 
 export const REMOTE_PROTOCOL_VERSION = 1 as const;
@@ -95,6 +108,43 @@ export function notificationPreview(
   };
 }
 
+/** Pointer, scroll, and keyboard events forwarded from a phone to a streamed desktop browser tab. */
+export const BrowserInputEvent = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.enum(["mouseDown", "mouseMove", "mouseUp"]),
+    x: z.number().min(0).max(16_384),
+    y: z.number().min(0).max(16_384),
+    button: z.enum(["left", "right", "middle"]).default("left"),
+    clickCount: z.number().int().min(0).max(4).default(1),
+  }),
+  z.object({
+    kind: z.literal("wheel"),
+    x: z.number().min(0).max(16_384),
+    y: z.number().min(0).max(16_384),
+    deltaX: z.number().min(-10_000).max(10_000),
+    deltaY: z.number().min(-10_000).max(10_000),
+  }),
+  z.object({
+    kind: z.literal("text"),
+    text: z.string().min(1).max(4_096),
+  }),
+  z.object({
+    kind: z.enum(["keyDown", "keyUp"]),
+    key: z.string().min(1).max(64),
+    code: z.string().max(64).optional(),
+  }),
+]);
+export type BrowserInputEvent = z.infer<typeof BrowserInputEvent>;
+
+/** Why a loopback preview tunnel stream closed. */
+export const TunnelCloseReason = z.enum(["eof", "port-refused", "disabled", "limit", "error"]);
+export type TunnelCloseReason = z.infer<typeof TunnelCloseReason>;
+
+/** Identifier for one tunneled TCP stream inside a mobile session. */
+export const TunnelStreamId = z.string().min(1).max(64);
+/** Base64-encoded TCP payload chunk (up to ~64 KiB raw). */
+export const TunnelChunk = z.string().max(90_000);
+
 /** Encrypted messages from the phone that the gateway answers itself instead of passing on. */
 export const ClientControl = z.discriminatedUnion("type", [
   z.object({ type: z.literal("gateway.pair"), deviceName: DeviceName }),
@@ -114,6 +164,10 @@ export const ClientControl = z.discriminatedUnion("type", [
    * alerts even though it may look open for a while longer.
    */
   z.object({ type: z.literal("gateway.away"), away: z.boolean() }),
+  /** The phone shows waiting agent switches, so the desktop keeps it posted from now on. */
+  z.object({ type: z.literal("gateway.switches.follow") }),
+  /** Makes, changes or drops a waiting agent switch. The desktop answers with gateway.switch.answer. */
+  z.object({ type: z.literal("gateway.switch"), requestId: z.string().min(1).max(200), request: ChatSwitchAction }),
   /**
    * Sent now and then over the relay while the phone is online, so the relay sees the phone is still there. The gateway
    * reads it and answers nothing. Only sent to a desktop whose gateway.ready says `keepalive`.
@@ -126,6 +180,63 @@ export const ClientControl = z.discriminatedUnion("type", [
   z.object({ type: z.literal("gateway.slim"), threads: z.array(ThreadId).max(8) }),
   /** The phone opened a chat and needs its steps. Answered with gateway.steps. Only on the light feed. */
   z.object({ type: z.literal("gateway.steps"), threadId: ThreadId }),
+  z.object({
+    type: z.literal("gateway.devices"),
+    request: z.discriminatedUnion("op", [
+      z.object({ op: z.literal("list") }),
+      z.object({ op: z.literal("stop") }),
+      z.object({
+        op: z.enum(["boot", "shutdown", "watch", "take", "release", "stills"]),
+        deviceId: MobileDevice.shape.deviceId,
+      }),
+      z.object({ op: z.literal("input"), input: MobilePanelInput }),
+    ]),
+  }),
+  /** Lists desktop browser tabs (all or for one worktree) and subscribes to tab updates. */
+  z.object({ type: z.literal("gateway.browser.list"), worktreeId: WorktreeId.optional() }),
+  /** Opens a new browser tab on the desktop for a worktree. */
+  z.object({
+    type: z.literal("gateway.browser.open"),
+    worktreeId: WorktreeId,
+    url: z.string().url().max(4_096).optional(),
+    profileId: BrowserProfileId.optional(),
+  }),
+  /** Closes a desktop browser tab. */
+  z.object({ type: z.literal("gateway.browser.close"), browserTabId: BrowserTabId }),
+  /** Navigates a desktop browser tab to a URL. */
+  z.object({
+    type: z.literal("gateway.browser.navigate"),
+    browserTabId: BrowserTabId,
+    url: z.string().url().max(4_096),
+  }),
+  /** Runs a history or reload action on a desktop browser tab. */
+  z.object({
+    type: z.literal("gateway.browser.nav"),
+    browserTabId: BrowserTabId,
+    action: z.enum(["back", "forward", "reload", "stop"]),
+  }),
+  /** Starts streaming screencast JPEG frames for one desktop browser tab. */
+  z.object({
+    type: z.literal("gateway.browser.subscribe"),
+    browserTabId: BrowserTabId,
+    maxWidth: z.number().int().min(200).max(1920).optional(),
+    maxHeight: z.number().int().min(200).max(1920).optional(),
+    quality: z.number().int().min(20).max(95).optional(),
+  }),
+  /** Stops streaming frames for a desktop browser tab. */
+  z.object({ type: z.literal("gateway.browser.unsubscribe"), browserTabId: BrowserTabId }),
+  /** Forwards a pointer, scroll, or keyboard event to a desktop browser tab. */
+  z.object({ type: z.literal("gateway.browser.input"), browserTabId: BrowserTabId, event: BrowserInputEvent }),
+  /** Opens a raw TCP tunnel to 127.0.0.1:<port> (fallback ::1) on the desktop. */
+  z.object({
+    type: z.literal("gateway.tunnel.open"),
+    streamId: TunnelStreamId,
+    port: z.number().int().min(1).max(65_535),
+  }),
+  /** Sends raw TCP bytes (base64) into an open loopback preview tunnel stream. */
+  z.object({ type: z.literal("gateway.tunnel.data"), streamId: TunnelStreamId, data: TunnelChunk }),
+  /** Closes an open loopback preview tunnel stream. */
+  z.object({ type: z.literal("gateway.tunnel.close"), streamId: TunnelStreamId }),
 ]);
 export type ClientControl = z.infer<typeof ClientControl>;
 
@@ -137,6 +248,35 @@ export function registeredPush(control: Extract<ClientControl, { type: "gateway.
 }
 
 export const ServerControl = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("gateway.devices"),
+    event: z.discriminatedUnion("kind", [
+      z.object({ kind: z.literal("list"), devices: z.array(MobileDevice) }),
+      z.object({ kind: z.literal("error"), message: z.string() }),
+      z.object({
+        kind: z.literal("video"),
+        deviceId: z.string(),
+        codec: z.string(),
+        width: z.number(),
+        height: z.number(),
+      }),
+      z.object({
+        kind: z.literal("frame"),
+        deviceId: z.string(),
+        data: z.string(),
+        key: z.boolean(),
+        timestamp: z.number(),
+      }),
+      z.object({
+        kind: z.literal("still"),
+        deviceId: z.string(),
+        data: z.string(),
+        width: z.number(),
+        height: z.number(),
+      }),
+      z.object({ kind: z.literal("ended"), deviceId: z.string(), reason: z.string() }),
+    ]),
+  }),
   z.object({ type: z.literal("gateway.paired"), deviceId: Id16, credential: Key32 }),
   /**
    * The desktop holds a pairing that came through the relay until the person there allows it. Sent again now and then
@@ -162,10 +302,17 @@ export const ServerControl = z.discriminatedUnion("type", [
     port: z.number().int().min(1).max(65_535),
     /** The gateway takes gateway.push and gateway.away. Older desktops close the connection on them. */
     push: z.boolean().optional(),
+    /** The gateway takes gateway.switch and gateway.switches.follow. Older desktops close the connection on them. */
+    switches: z.boolean().optional(),
     /** The gateway takes gateway.keepalive. Older desktops close the connection on it. */
     keepalive: z.boolean().optional(),
     /** The gateway takes gateway.slim and gateway.steps. Older desktops close the connection on them. */
     slim: z.boolean().optional(),
+    devices: z.boolean().optional(),
+    /** The gateway supports gateway.browser.* tab listing, control, and CDP screencast streaming. */
+    browser: z.boolean().optional(),
+    /** The gateway supports gateway.tunnel.* and loopback preview tunneling is enabled on this host. */
+    previewTunnel: z.boolean().optional(),
     /**
      * Where the phone reaches this desktop through the relay, so a phone paired before the relay was on (or before its
      * room changed) learns the route. Null means the relay is off. Older desktops leave it out, and the phone keeps what
@@ -180,8 +327,56 @@ export const ServerControl = z.discriminatedUnion("type", [
     sequence: z.number().int().nonnegative(),
     activities: z.array(ThreadActivityProjection),
   }),
+  /** Current desktop browser tabs. */
+  z.object({
+    type: z.literal("gateway.browser.tabs"),
+    tabs: z.array(BrowserTabProjection),
+  }),
+  /** One JPEG frame from a streamed desktop browser tab. */
+  z.object({
+    type: z.literal("gateway.browser.frame"),
+    browserTabId: BrowserTabId,
+    data: z.string(),
+    mimeType: z.literal("image/jpeg"),
+    width: z.number().int().positive(),
+    height: z.number().int().positive(),
+    seq: z.number().int().nonnegative(),
+  }),
+  /** A browser control or stream error on the desktop. */
+  z.object({
+    type: z.literal("gateway.browser.error"),
+    browserTabId: BrowserTabId.optional(),
+    message: z.string().min(1).max(500),
+  }),
+  /** The desktop established the loopback TCP tunnel stream. */
+  z.object({ type: z.literal("gateway.tunnel.opened"), streamId: TunnelStreamId }),
+  /** Raw TCP bytes (base64) read from the desktop loopback service. */
+  z.object({ type: z.literal("gateway.tunnel.data"), streamId: TunnelStreamId, data: TunnelChunk }),
+  /** The desktop loopback TCP tunnel stream closed or was refused. */
+  z.object({
+    type: z.literal("gateway.tunnel.closed"),
+    streamId: TunnelStreamId,
+    reason: TunnelCloseReason.optional(),
+    message: z.string().max(300).optional(),
+  }),
 ]);
 export type ServerControl = z.infer<typeof ServerControl>;
+export type DeviceRequest = Extract<ClientControl, { type: "gateway.devices" }>["request"];
+export type DeviceEvent = Extract<ServerControl, { type: "gateway.devices" }>["event"];
+
+/**
+ * What the gateway sends a phone after gateway.ready, and only to one that asked: phones made before these messages
+ * close the connection on them.
+ */
+export const ServerUpdate = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("gateway.switches"), switches: z.array(ChatSwitchSummary) }),
+  z.object({
+    type: z.literal("gateway.switch.answer"),
+    requestId: z.string().min(1).max(200),
+    answer: ChatSwitchAnswer,
+  }),
+]);
+export type ServerUpdate = z.infer<typeof ServerUpdate>;
 
 export function isControlType(type: unknown): boolean {
   return typeof type === "string" && type.startsWith("gateway.");

@@ -99,6 +99,22 @@ export async function clickProjectAction(row: Locator, button: Locator): Promise
   }).toPass({ timeout: 30_000 });
 }
 
+/**
+ * Opens a sub-agent from its starter's menu: the folder view gives sub-agents no row of their own. The menu lists
+ * what the app knew when it opened, so one opened too early is closed and opened again.
+ */
+export async function openSubAgent(page: Page, starter: Locator, name: string | RegExp): Promise<void> {
+  const item = page.getByRole("menuitem", { name }).first();
+  await expect(async () => {
+    if (!(await item.isVisible())) {
+      await page.keyboard.press("Escape");
+      await starter.hover({ timeout: 2_000 });
+      await starter.getByRole("button", { name: "Agent actions" }).first().click({ timeout: 2_000 });
+    }
+    await item.click({ timeout: 2_000 });
+  }).toPass({ timeout: 20_000 });
+}
+
 /** Opens the Create worktree dialog from the command palette, where New worktree lives since the project menu was trimmed. */
 /**
  * Waits for a worktree made from the Create worktree dialog to finish setting up. The app opens a new worktree

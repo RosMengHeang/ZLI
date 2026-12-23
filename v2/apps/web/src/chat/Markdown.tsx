@@ -1,10 +1,11 @@
-import { Fragment, memo, type ReactNode, useContext, useMemo } from "react";
+import { Fragment, memo, type ReactNode, useContext, useMemo, useRef } from "react";
 
 import type { FileLinks } from "../files/FileIndex.js";
 import { Icon } from "../ui/Icon.js";
 import { ChatImage, isAbsolutePath, isImagePath } from "./ChatImage.js";
+import { ChatVideo, isVideoPath } from "./ChatVideo.js";
 import { CodeBlock } from "./CodeBlock.js";
-import { CitationChip, CitationContext, sourceKey, useOpenWebLink } from "./Sources.js";
+import { CitationChip, CitationContext, hostOf, linkLabel, SiteIcon, sourceKey, useOpenWebLink } from "./Sources.js";
 
 export type ListItem = { text: string; checked?: boolean; children: ListBlock[] };
 export type ListBlock = { kind: "list"; ordered: boolean; start?: number; items: ListItem[] };
@@ -202,9 +203,28 @@ export function parseMarkdown(source: string): Block[] {
 }
 
 const INLINE =
-  /(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\[[^\]\n]+\]\([^)\s]+\))|(\*[^*\s][^*\n]*\*)|(!\[[^\]\n]*\]\([^)\s]+\))|(~~[^~\n]+~~)|(https?:\/\/[^\s<>`]+)/gu;
+  /(`[^`\n]+`)|(\*\*(?:`[^`\n]+`|[^*`\n]+|\*(?!\*)|`)+\*\*)|(\[[^\]\n]+\]\((?:<[^<>\n]+>|[^)\s]+)\))|(\*(?!\s)(?:`[^`\n]+`|[^*`\n]+)+(?<!\s)\*)|(!\[[^\]\n]*\]\((?:<[^<>\n]+>|[^)\s]+)\))|(~~[^~\n]+~~)|(https?:\/\/[^\s<>`]+)/gu;
 const DATA_IMAGE = /^data:image\/(?:png|jpe?g|gif|webp|avif|bmp);base64,[a-z0-9+/=]+$/iu;
 const WEB_URL = /^https?:\/\/[^\s]+$/iu;
+
+/** The label and address of a `[label](address)` token. Addresses with spaces come in angle brackets. */
+function linkParts(token: string): { label: string; href: string } {
+  const split = token.indexOf("](");
+  const href = token.slice(split + 2, -1);
+  return {
+    label: token.slice(token.startsWith("!") ? 2 : 1, split),
+    href: href.startsWith("<") && href.endsWith(">") ? href.slice(1, -1).trim() : href,
+  };
+}
+
+/** A path as it is on disk: links often write its spaces as %20. */
+function decodePath(path: string): string {
+  try {
+    return decodeURIComponent(path);
+  } catch {
+    return path;
+  }
+}
 
 /** A bare web address without the sentence punctuation that follows it. */
 export function trimUrl(raw: string): string {
@@ -221,11 +241,23 @@ function imagePath(href: string, links: FileLinks | undefined): string | undefin
 }
 
 /**
+ * The video file a link or an embed points to. One the file list leaves out, such as a video Git ignores, is
+ * still returned, and the app checks the path before it plays.
+ */
+function videoPath(href: string, links: FileLinks | undefined): string | undefined {
+  const listed = links?.resolve(href) ?? links?.resolve(decodePath(href));
+  if (listed) return isVideoPath(listed.path) ? listed.path : undefined;
+  if (/^[a-z][a-z0-9+.-]*:/iu.test(href) && !isAbsolutePath(href)) return undefined;
+  const path = decodePath(href).replace(/^\.\//u, "");
+  return isVideoPath(path) ? path : undefined;
+}
+
+/**
  * A web link. It opens in the system browser, never in the app window, and its address shows on
  * hover so the label cannot hide where it goes. A link to a page the turn searched becomes a
  * numbered citation after its words; a bare address of one is the number alone.
  */
-function WebLink({ href, children }: { href: string; children: ReactNode }) {
+export function WebLink({ href, children }: { href: string; children: ReactNode }) {
   const open = useOpenWebLink();
   const citation = useContext(CitationContext)?.get(sourceKey(href));
   if (!WEB_URL.test(href)) {
@@ -245,7 +277,8 @@ function WebLink({ href, children }: { href: string; children: ReactNode }) {
   }
   return (
     <button className="md-link" type="button" title={`Open ${href} in your browser`} onClick={() => open(href)}>
-      {children}
+      <SiteIcon host={hostOf(href)} />
+      {children === href ? linkLabel(href) : children}
     </button>
   );
 }
@@ -254,6 +287,8 @@ function renderImage(alt: string, href: string, key: string, links: FileLinks | 
   if (DATA_IMAGE.test(href)) return <ChatImage key={key} source={{ url: href, name: alt || "image" }} alt={alt} />;
   const path = imagePath(href, links);
   if (path) return <ChatImage key={key} source={{ path }} alt={alt} />;
+  const video = videoPath(href, links);
+  if (video) return <ChatVideo key={key} path={video} />;
   return (
     <WebLink key={key} href={href}>
       {alt || href}
@@ -268,7 +303,7 @@ function fileLink(
   children: ReactNode,
   chip = false,
 ): ReactNode | undefined {
-  const location = links.resolve(target);
+  const location = links.resolve(target) ?? links.resolve(decodePath(target));
   if (!location) return undefined;
   const suffix = location.line ? `:${location.line}${location.column ? `:${location.column}` : ""}` : "";
   return (
@@ -279,7 +314,9 @@ function fileLink(
       title={`Open ${location.path}${suffix}`}
       onClick={() => links.open(location)}
     >
-      {chip ? <Icon name={isImagePath(location.path) ? "image" : "file"} size={11} /> : null}
+      {chip ? (
+        <Icon name={isImagePath(location.path) ? "image" : isVideoPath(location.path) ? "play" : "file"} size={11} />
+      ) : null}
       {children}
     </button>
   );
@@ -326,9 +363,7 @@ export function renderInline(text: string, links?: FileLinks): ReactNode[] {
       nodes.push((links && fileLink(links, code, key, <code>{code}</code>, true)) ?? element);
     } else if (match[2]) nodes.push(<strong key={key}>{renderInline(token.slice(2, -2), links)}</strong>);
     else if (match[3]) {
-      const split = token.indexOf("](");
-      const label = token.slice(1, split);
-      const href = token.slice(split + 2, -1);
+      const { label, href } = linkParts(token);
       nodes.push(
         (links && fileLink(links, href, key, label)) ?? (
           <WebLink key={key} href={href}>
@@ -337,8 +372,8 @@ export function renderInline(text: string, links?: FileLinks): ReactNode[] {
         ),
       );
     } else if (match[5]) {
-      const split = token.indexOf("](");
-      nodes.push(renderImage(token.slice(2, split), token.slice(split + 2, -1), key, links));
+      const { label, href } = linkParts(token);
+      nodes.push(renderImage(label, href, key, links));
     } else if (match[6]) nodes.push(<del key={key}>{renderInline(token.slice(2, -2), links)}</del>);
     else if (match[7]) {
       token = trimUrl(token);
@@ -395,111 +430,146 @@ function listTexts(block: ListBlock): string[] {
   return block.items.flatMap((item) => [item.text, ...item.children.flatMap(listTexts)]);
 }
 
+function isMediaPath(path: string): boolean {
+  return isImagePath(path) || isVideoPath(path);
+}
+
 /**
- * Image files a reply names without Markdown image syntax, such as "Saved it to assets/logo.png".
+ * Image and video files a reply names or links without embedding them, such as "Saved it to assets/logo.png".
  * Code blocks are skipped, since paths there are usually part of a command or a listing.
  */
-function mentionedImages(blocks: readonly Block[], links: FileLinks | undefined): string[] {
+function mentionedMedia(blocks: readonly Block[], links: FileLinks | undefined): string[] {
   if (!links) return [];
   const embedded = new Set<string>();
-  const found: string[] = [];
+  const found = new Set<string>();
   for (const block of blocks) {
-    if (block.kind === "code" || block.kind === "rule") continue;
-    const texts =
-      block.kind === "list"
-        ? listTexts(block)
-        : block.kind === "table"
-          ? [...block.head, ...block.rows.flat()]
-          : [block.text];
-    for (const text of texts) {
-      for (const match of text.matchAll(INLINE)) {
-        if (match[5]) {
-          const href = match[5].slice(match[5].indexOf("](") + 2, -1);
-          const path = imagePath(href, links);
-          if (path) embedded.add(path);
-        } else if (match[1]) {
-          const code = match[1].slice(1, -1);
-          // A screenshot an agent saved outside the worktree, such as in the temp folder, is named by full path.
-          const path = links.resolve(code)?.path ?? (isAbsolutePath(code) ? code : undefined);
-          if (path && isImagePath(path)) found.push(path);
-        }
-      }
-      for (const reference of links.find(text)) {
-        if (isImagePath(reference.location.path)) found.push(reference.location.path);
+    const media = blockMedia(block, links);
+    for (const path of media.embedded) embedded.add(path);
+    for (const path of media.found) found.add(path);
+  }
+  return [...found].filter((path) => !embedded.has(path)).slice(0, 8);
+}
+
+type BlockMedia = { links: FileLinks; embedded: string[]; found: string[] };
+/** Read once per block and file list, since a streaming reply asks for all of them on every word. */
+const mediaByBlock = new WeakMap<Block, BlockMedia>();
+
+function blockMedia(block: Block, links: FileLinks): BlockMedia {
+  const known = mediaByBlock.get(block);
+  if (known?.links === links) return known;
+  const media: BlockMedia = { links, embedded: [], found: [] };
+  mediaByBlock.set(block, media);
+  if (block.kind === "code" || block.kind === "rule") return media;
+  const texts =
+    block.kind === "list"
+      ? listTexts(block)
+      : block.kind === "table"
+        ? [...block.head, ...block.rows.flat()]
+        : [block.text];
+  for (const text of texts) {
+    for (const match of text.matchAll(INLINE)) {
+      if (match[5]) {
+        const { href } = linkParts(match[5]);
+        const path = imagePath(href, links) ?? videoPath(href, links);
+        if (path) media.embedded.push(path);
+      } else if (match[3]) {
+        const path = videoPath(linkParts(match[3]).href, links);
+        if (path) media.found.push(path);
+      } else if (match[1]) {
+        const code = match[1].slice(1, -1);
+        // A screenshot an agent saved outside the worktree, such as in the temp folder, is named by full path.
+        const path = links.resolve(code)?.path ?? (isAbsolutePath(code) ? code : undefined);
+        if (path && isMediaPath(path)) media.found.push(path);
       }
     }
+    for (const reference of links.find(text)) {
+      if (isMediaPath(reference.location.path)) media.found.push(reference.location.path);
+    }
   }
-  return [...new Set(found)].filter((path) => !embedded.has(path)).slice(0, 8);
+  return media;
 }
+
+/** The start of a growing reply whose blocks are complete, with those blocks. */
+type SettledMarkdown = { text: string; blocks: readonly Block[] };
+
+/**
+ * Where the complete blocks of `text` end: after a blank line outside a code fence whose next line is whole and
+ * starts a new block. A list goes on over a blank line, so an item or an indented line is no place to split.
+ */
+function settledEnd(text: string, from: number): number {
+  let end = from;
+  let fence: string | undefined;
+  let blank = false;
+  for (let start = from; ; ) {
+    const newline = text.indexOf("\n", start);
+    if (newline === -1) return end;
+    const line = text.slice(start, newline);
+    if (fence) {
+      if (closesFence(line, fence)) fence = undefined;
+    } else {
+      if (blank && /^\S/u.test(line) && !ITEM.test(line)) end = start;
+      fence = openFence(line)?.marker;
+      // Inside a table this line would be a row, not a fence.
+      if (fence && line.includes("|")) return end;
+    }
+    blank = !fence && line.trim() === "";
+    start = newline + 1;
+  }
+}
+
+/**
+ * The blocks of a reply that may still be growing. The complete ones are read once and stay the same objects, so
+ * a streamed word reads and draws only the block it lands in.
+ */
+export function parseGrowing(source: string, known: SettledMarkdown): { blocks: Block[]; settled: SettledMarkdown } {
+  const text = source.includes("\r") ? source.replace(/\r\n?/gu, "\n") : source;
+  let settled = text.startsWith(known.text) ? known : NOTHING_SETTLED;
+  const from = settled.text.length;
+  const end = settledEnd(text, from);
+  if (end > from) {
+    // A slice keeps the whole string it came from, so without a copy each block would hold one more old version
+    // of the reply in memory.
+    const added = ` ${text.slice(from, end)}`.slice(1);
+    settled = { text: settled.text + added, blocks: [...settled.blocks, ...parseMarkdown(added)] };
+  }
+  return { blocks: [...settled.blocks, ...parseMarkdown(text.slice(end))], settled };
+}
+
+const NOTHING_SETTLED: SettledMarkdown = { text: "", blocks: [] };
 
 /**
  * Renders agent replies as React elements. No HTML from the agent reaches the app's DOM; HTML and
  * SVG blocks preview inside a sandboxed frame with scripts and network requests off. With
- * `showImages`, image files the reply names show below it.
+ * `showMedia`, image and video files the reply names show below it.
  */
 export const Markdown = memo(function Markdown({
   text,
   links,
-  showImages = false,
+  showMedia = false,
 }: {
   text: string;
   links?: FileLinks | undefined;
-  showImages?: boolean;
+  showMedia?: boolean;
 }) {
-  const blocks = useMemo(() => parseMarkdown(text), [text]);
-  const images = useMemo(() => (showImages ? mentionedImages(blocks, links) : []), [showImages, blocks, links]);
+  const settled = useRef<SettledMarkdown>(undefined);
+  const blocks = useMemo(() => {
+    // Most replies are drawn once, whole. Only one that grows is worth keeping its complete blocks for.
+    if (!settled.current) {
+      settled.current = NOTHING_SETTLED;
+      return parseMarkdown(text);
+    }
+    const parsed = parseGrowing(text, settled.current);
+    settled.current = parsed.settled;
+    return parsed.blocks;
+  }, [text]);
+  const media = useMemo(() => (showMedia ? mentionedMedia(blocks, links) : []), [showMedia, blocks, links]);
+  const images = media.filter(isImagePath);
+  const videos = media.filter(isVideoPath);
   return (
     <div className="markdown">
       {blocks.map((block, index) => {
         const key = `${block.kind}-${index}`;
-        switch (block.kind) {
-          case "code":
-            return <CodeBlock key={key} lang={block.lang} text={block.text} />;
-          case "heading":
-            return (
-              <p className={`md-heading md-h${Math.min(block.level, 3)}`} key={key}>
-                {renderInline(block.text, links)}
-              </p>
-            );
-          case "list":
-            return renderList(block, key, links);
-          case "table":
-            return (
-              <div className="md-table-wrap" key={key}>
-                <table className="md-table">
-                  <thead>
-                    <tr>
-                      {block.head.map((cell, column) => (
-                        <th key={`${key}-h${column.toString()}`} style={{ textAlign: block.align[column] }}>
-                          {renderInline(cell, links)}
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {block.rows.map((row, rowIndex) => (
-                      <tr key={`${key}-r${rowIndex.toString()}`}>
-                        {row.map((cell, column) => (
-                          <td
-                            key={`${key}-r${rowIndex.toString()}-${column.toString()}`}
-                            style={{ textAlign: block.align[column] }}
-                          >
-                            {renderInline(cell, links)}
-                          </td>
-                        ))}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            );
-          case "rule":
-            return <hr className="md-rule" key={key} />;
-          case "quote":
-            return <blockquote key={key}>{renderLines(block.text, key, links)}</blockquote>;
-          default:
-            return <p key={key}>{renderLines(block.text, key, links)}</p>;
-        }
+        return <MarkdownBlock key={key} id={key} block={block} links={links} />;
       })}
       {images.length > 0 ? (
         <div className="chat-image-gallery">
@@ -508,6 +578,66 @@ export const Markdown = memo(function Markdown({
           ))}
         </div>
       ) : null}
+      {videos.map((path) => (
+        <ChatVideo key={path} path={path} mentioned />
+      ))}
     </div>
   );
+});
+
+/** One block of a reply. A finished one keeps its object while the reply grows, so it is not drawn again. */
+const MarkdownBlock = memo(function MarkdownBlock({
+  block,
+  id,
+  links,
+}: {
+  block: Block;
+  /** Its kind and place, which name the parts inside it. */
+  id: string;
+  links: FileLinks | undefined;
+}) {
+  switch (block.kind) {
+    case "code":
+      return <CodeBlock lang={block.lang} text={block.text} />;
+    case "heading":
+      return <p className={`md-heading md-h${Math.min(block.level, 3)}`}>{renderInline(block.text, links)}</p>;
+    case "list":
+      return renderList(block, id, links);
+    case "table":
+      return (
+        <div className="md-table-wrap">
+          <table className="md-table">
+            <thead>
+              <tr>
+                {block.head.map((cell, column) => (
+                  <th key={`${id}-h${column.toString()}`} style={{ textAlign: block.align[column] }}>
+                    {renderInline(cell, links)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {block.rows.map((row, rowIndex) => (
+                <tr key={`${id}-r${rowIndex.toString()}`}>
+                  {row.map((cell, column) => (
+                    <td
+                      key={`${id}-r${rowIndex.toString()}-${column.toString()}`}
+                      style={{ textAlign: block.align[column] }}
+                    >
+                      {renderInline(cell, links)}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
+    case "rule":
+      return <hr className="md-rule" />;
+    case "quote":
+      return <blockquote>{renderLines(block.text, id, links)}</blockquote>;
+    default:
+      return <p>{renderLines(block.text, id, links)}</p>;
+  }
 });

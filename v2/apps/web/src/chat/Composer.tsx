@@ -1,9 +1,17 @@
-import type { AttachmentMimeType, ImageMimeType, PermissionMode, ProviderModelOption } from "@zli-v2/contracts";
+import {
+  type AttachmentMimeType,
+  type HeldFile,
+  type HeldMessage,
+  type ImageMimeType,
+  type PermissionMode,
+  type ProviderModelOption,
+  permissionProblem,
+  type ThreadSuggestion,
+} from "@zli-v2/contracts";
 import {
   type ClipboardEvent,
   type DragEvent,
   type FormEvent,
-  lazy,
   type ReactNode,
   Suspense,
   useEffect,
@@ -24,6 +32,7 @@ import type { RunAgent } from "../sessions/bestOf.js";
 import { BuddyAvatar } from "../teammates/BuddyAvatar.js";
 import { Button, IconButton } from "../ui/Button.js";
 import { Icon } from "../ui/Icon.js";
+import { lazyPane } from "../ui/lazyPane.js";
 import { MenuButton, type MenuEntry } from "../ui/Menu.js";
 import { DEFAULT_MODEL, modelOptions } from "../ui/ModelMark.js";
 import { Picker } from "../ui/Picker.js";
@@ -49,6 +58,7 @@ import {
   withPersonChips,
 } from "./composerTriggers.js";
 import { rebuildPendingCommands } from "./delivery.js";
+import { dismissSuggestion, isDismissed } from "./dismissedSuggestions.js";
 import {
   type KeptAttachment,
   moveDraft,
@@ -60,6 +70,7 @@ import {
 } from "./drafts.js";
 import { FileBadge } from "./FileBadge.js";
 import "./composerChips.css";
+import { ComposerLinks } from "./LinkedText.js";
 import {
   attachmentOnlyMessage,
   isLongPaste,
@@ -68,7 +79,7 @@ import {
   textBase64,
   textByteLength,
 } from "./pastedText.js";
-import { PermissionIcon, permissionOptionsFor, permissionText } from "./permissions.js";
+import { PermissionIcon, permissionChoicesFor, permissionText } from "./permissions.js";
 import { reasoningNoun } from "./reasoning.js";
 import {
   discardUnsent,
@@ -117,7 +128,7 @@ function sendTooltip(name: string, queues: boolean, steering: { byDefault: boole
     : `Queue. ${queue}. ${other} steers instead`;
 }
 
-const CapturePicker = lazy(() => import("./CapturePicker.js").then((module) => ({ default: module.CapturePicker })));
+const CapturePicker = lazyPane(() => import("./CapturePicker.js").then((module) => module.CapturePicker));
 
 export type ComposerAttachment = { name: string; mimeType: AttachmentMimeType; dataBase64: string };
 
@@ -185,6 +196,29 @@ export function readBase64(file: Blob): Promise<string> {
   });
 }
 
+function restoredFile({ name, mimeType, dataBase64 }: HeldFile): Draft {
+  const id = `${name}-${Math.random().toString(36).slice(2)}`;
+  const bytes = Uint8Array.from(atob(dataBase64), (char) => char.charCodeAt(0));
+  if (!isImageType(mimeType)) {
+    const text = new TextDecoder().decode(bytes);
+    return { kind: "text", id, name, text, lines: lineCount(text) };
+  }
+  const file = new File([bytes], name, { type: mimeType });
+  const previewUrl = typeof URL.createObjectURL === "function" ? URL.createObjectURL(file) : "";
+  return { kind: "image", id, file, mimeType, previewUrl };
+}
+
+/**
+ * Images and chips not sent yet, by chat. A chat that moves to another agent opens a new message box, which takes
+ * them over. In memory only, unlike the text, files and pasted text in drafts.ts.
+ */
+const keptBoxes = new Map<string, { images: Draft[]; picks: ComposerChip[] }>();
+
+/** Forgets them, so tests start clean. */
+export function resetKeptBoxesForTests(): void {
+  keptBoxes.clear();
+}
+
 const NO_MENTIONS: readonly MentionOption[] = [];
 const NO_COMMANDS: readonly ComposerCommand[] = [];
 
@@ -236,7 +270,10 @@ export function Composer({
   issueRequest,
   worktreeId,
   commands = NO_COMMANDS,
+  suggestion,
 }: {
+  /** A guess at the next message, shown in the empty box until the person takes it, dismisses it, or types. */
+  suggestion?: ThreadSuggestion | undefined;
   /** Who "@" offers: the chat's other members and the buddies. Empty turns the list off. */
   mentions?: readonly MentionOption[] | undefined;
   /**
@@ -244,7 +281,15 @@ export function Composer({
    * editing a sent message does. With `mention` or `quote`, it goes in as a removable chip instead.
    */
   insertRequest?:
-    | { text: string; nonce: number; replace?: boolean; mention?: MentionOption; quote?: ChatQuote }
+    | {
+        text: string;
+        nonce: number;
+        replace?: boolean;
+        mention?: MentionOption;
+        quote?: ChatQuote;
+        /** Messages that were not sent after all: their text goes before the draft, their files next to its files. */
+        held?: readonly HeldMessage[];
+      }
     | undefined;
   displayName: string;
   /** The agent's provider. Its mark stands for the default model. */
@@ -278,8 +323,8 @@ export function Composer({
   /** The plan of the account the agent is signed in to, such as Max or Plus. */
   agentPlan?: string | undefined;
   /**
-   * Other installed agents, listed under the chat's own so the chat can move to any of them. Empty while
-   * the agent works.
+   * Other installed agents, listed under the chat's own so the chat can move to any of them. While the agent
+   * works, the move waits for its reply.
    */
   /** The chat's own login, once its agent has saved accounts. */
   agentAccount?: { id: string; label: string; tag: string } | undefined;
@@ -377,6 +422,7 @@ export function Composer({
   const picksRef = useRef(picks);
   picksRef.current = picks;
   const [editingQuoteKey, setEditingQuoteKey] = useState<string>();
+  const [dismissed, setDismissed] = useState<string>();
   const [error, setError] = useState<string>();
   const [sending, setSending] = useState(false);
   const sendingNow = useRef(false);
@@ -434,10 +480,12 @@ export function Composer({
     if (!insertRequest) return;
     const mention = insertRequest.mention;
     if (mention) setPicks((current) => addChip(current, personChip(mention)));
-    const quote = insertRequest.quote;
+    const { quote, text, held } = insertRequest;
     if (quote) setPicks((current) => addChip(current, quoteChip(quote)));
-    const text = insertRequest.text;
-    if (text || insertRequest.replace)
+    if (held) {
+      setDraft((current) => [...held.map((message) => message.text), current].filter(Boolean).join("\n\n"));
+      setImages((current) => [...current, ...held.flatMap((message) => (message.files ?? []).map(restoredFile))]);
+    } else if (text || insertRequest.replace)
       setDraft((current) => (insertRequest.replace ? text : text + current.replace(/^@\S+\s*/u, "")));
     requestAnimationFrame(() => {
       const textarea = textareaRef.current;
@@ -456,18 +504,26 @@ export function Composer({
   );
   const permission = permissionText(provider, permissionMode);
   // One line per level: the name and its icon. What each one allows is in the button's tooltip.
-  const permissionChoices = useMemo(
-    () => permissionOptionsFor(provider).map(({ description: _, ...option }) => option),
-    [provider],
-  );
+  const permissionChoices = useMemo(() => permissionChoicesFor(provider), [provider]);
   const noun = reasoningNoun(provider);
 
-  useEffect(
-    () => () => {
-      for (const image of imagesRef.current) if (image.kind === "image") URL.revokeObjectURL(image.previewUrl);
-    },
-    [],
-  );
+  useEffect(() => {
+    const kept = savedUnder.current ? keptBoxes.get(savedUnder.current) : undefined;
+    if (savedUnder.current) keptBoxes.delete(savedUnder.current);
+    if (kept) {
+      setImages((current) => [...kept.images, ...current]);
+      setPicks((current) => [...kept.picks, ...current]);
+    }
+    return () => {
+      const left = { images: imagesRef.current.filter((entry) => entry.kind === "image"), picks: picksRef.current };
+      // A box that closes while its message goes out has nothing left to keep.
+      if (savedUnder.current && !sendingNow.current) {
+        if (left.images.length > 0 || left.picks.length > 0) keptBoxes.set(savedUnder.current, left);
+        return;
+      }
+      for (const image of left.images) URL.revokeObjectURL(image.previewUrl);
+    };
+  }, []);
 
   const addFiles = (files: readonly File[]) => {
     setError(undefined);
@@ -576,6 +632,11 @@ export function Composer({
       sendingNow.current
     )
       return;
+    // Held messages given back can bring more than one message takes.
+    if (images.filter(isUpload).length > MAX_ATTACHMENTS) {
+      setError(`Attach up to ${MAX_ATTACHMENTS} files per message.`);
+      return;
+    }
     sendingNow.current = true;
     setSending(true);
     setError(undefined);
@@ -875,7 +936,7 @@ export function Composer({
     ...(onPermissionModeChange && permissionMode !== "read-only"
       ? [{ name: "plan", description: `${plan.label}. ${plan.hint}`, run: () => onPermissionModeChange("read-only") }]
       : []),
-    ...(onPermissionModeChange && permissionMode !== "supervised"
+    ...(onPermissionModeChange && permissionMode !== "supervised" && !permissionProblem(provider, "supervised")
       ? [
           {
             name: "default",
@@ -937,6 +998,25 @@ export function Composer({
       </Button>
     ),
   });
+  // Only an empty box shows it: with a file or a pick waiting, the person has already begun a message.
+  const offered =
+    suggestion &&
+    !isDismissed(suggestion.id) &&
+    dismissed !== suggestion.id &&
+    draft === "" &&
+    images.length === 0 &&
+    picks.length === 0 &&
+    references.length === 0 &&
+    !sending &&
+    !disabled &&
+    !blocked
+      ? suggestion
+      : undefined;
+  const takeSuggestion = (text: string) => {
+    setDraft(text);
+    textareaRef.current?.focus();
+  };
+
   // The keys that open the menu, named in the placeholder.
   const keyHints = [
     worktreeId ? "@ files" : mentions.length > 0 ? "@ buddies" : undefined,
@@ -1083,7 +1163,7 @@ export function Composer({
       <div className="composer-well">
         <form
           ref={formRef}
-          className={`composer prompt-anchor${dragging ? " is-dragging" : ""}`}
+          className={`composer prompt-anchor${dragging ? " is-dragging" : ""}${offered ? " has-suggestion" : ""}`}
           onSubmit={(event) => void submit(event)}
           onDragEnter={(event) => {
             if (!carriesFiles(event)) return;
@@ -1112,6 +1192,8 @@ export function Composer({
             <BestOfPopover
               agents={bestOf.agents}
               current={bestOf.current}
+              projectId={projectId}
+              permissionMode={permissionMode}
               starting={bestOfStarting}
               error={bestOfError}
               onStart={(runs) => void startBestOf(runs)}
@@ -1224,6 +1306,7 @@ export function Composer({
             </ul>
           ) : null}
           {menu.list}
+          <ComposerLinks text={draft} />
           {picks.length > 0 ? (
             <>
               <ul className="composer-chips" aria-label="Picked for this message">
@@ -1299,55 +1382,94 @@ export function Composer({
               })()}
             </>
           ) : null}
-          <textarea
-            ref={textareaRef}
-            value={draft}
-            onChange={(event) => {
-              setDraft(event.target.value);
-              menu.trackCaret(event);
-            }}
-            onSelect={menu.trackCaret}
-            onPaste={onPaste}
-            {...menu.inputProps}
-            onKeyDown={(event) => {
-              if (menu.onKeyDown(event)) return;
-              // The chips sit before the text, so Backspace at its start takes the last one off.
-              if (
-                event.key === "Backspace" &&
-                picks.length > 0 &&
-                event.currentTarget.selectionStart === 0 &&
-                event.currentTarget.selectionEnd === 0 &&
-                !event.nativeEvent.isComposing
-              ) {
-                event.preventDefault();
-                setPicks((current) => current.slice(0, -1));
-                return;
+          <div className="composer-input">
+            <textarea
+              ref={textareaRef}
+              value={draft}
+              onChange={(event) => {
+                setDraft(event.target.value);
+                menu.trackCaret(event);
+              }}
+              onSelect={menu.trackCaret}
+              onPaste={onPaste}
+              {...menu.inputProps}
+              onKeyDown={(event) => {
+                if (menu.onKeyDown(event)) return;
+                const plainKey =
+                  !event.shiftKey &&
+                  !event.altKey &&
+                  !event.ctrlKey &&
+                  !event.metaKey &&
+                  !event.nativeEvent.isComposing;
+                if (offered && plainKey && (event.key === "Tab" || event.key === "ArrowRight")) {
+                  event.preventDefault();
+                  takeSuggestion(offered.text);
+                  return;
+                }
+                if (offered && plainKey && event.key === "Escape") {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  dismissSuggestion(offered.id);
+                  setDismissed(offered.id);
+                  return;
+                }
+                // The chips sit before the text, so Backspace at its start takes the last one off.
+                if (
+                  event.key === "Backspace" &&
+                  picks.length > 0 &&
+                  event.currentTarget.selectionStart === 0 &&
+                  event.currentTarget.selectionEnd === 0 &&
+                  !event.nativeEvent.isComposing
+                ) {
+                  event.preventDefault();
+                  setPicks((current) => current.slice(0, -1));
+                  return;
+                }
+                if (
+                  bestOf &&
+                  event.key === "Enter" &&
+                  event.shiftKey &&
+                  (event.metaKey || event.ctrlKey) &&
+                  !event.nativeEvent.isComposing
+                ) {
+                  event.preventDefault();
+                  openBestOf();
+                  return;
+                }
+                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  flipNext.current = steering !== undefined && (event.ctrlKey || event.metaKey);
+                  event.currentTarget.form?.requestSubmit();
+                }
+              }}
+              placeholder={
+                offered?.text ??
+                (workspace || mentions.length > 0
+                  ? `Ask ${displayName} anything. ${keyHints}`
+                  : `Ask ${displayName} to change ${branch}. ${keyHints}`)
               }
-              if (
-                bestOf &&
-                event.key === "Enter" &&
-                event.shiftKey &&
-                (event.metaKey || event.ctrlKey) &&
-                !event.nativeEvent.isComposing
-              ) {
-                event.preventDefault();
-                openBestOf();
-                return;
-              }
-              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-                event.preventDefault();
-                flipNext.current = steering !== undefined && (event.ctrlKey || event.metaKey);
-                event.currentTarget.form?.requestSubmit();
-              }
-            }}
-            placeholder={
-              workspace || mentions.length > 0
-                ? `Ask ${displayName} anything. ${keyHints}`
-                : `Ask ${displayName} to change ${branch}. ${keyHints}`
-            }
-            aria-label={`Message ${displayName}`}
-            rows={2}
-          />
+              aria-label={`Message ${displayName}`}
+              rows={2}
+            />
+            {offered ? (
+              // Drawn over the box, because a placeholder cannot hold a button. The placeholder stays for screen readers.
+              <div className="composer-suggestion">
+                <span aria-hidden="true">{offered.text}</span>{" "}
+                {/* Out of the tab order, because Tab in the box already does this. */}
+                <button
+                  type="button"
+                  className="composer-suggestion-take"
+                  tabIndex={-1}
+                  aria-label={`Use suggested message: ${offered.text}`}
+                  title="Use suggested message (Esc to dismiss)"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => takeSuggestion(offered.text)}
+                >
+                  Tab
+                </button>
+              </div>
+            ) : null}
+          </div>
           <div className="composer-footer">
             {addItems.length > 1 ? (
               <MenuButton
@@ -1453,14 +1575,14 @@ export function Composer({
                 modelLocked
                   ? `${modelLabel}. ${displayName} keeps its model for the whole session.`
                   : carriesOver
-                    ? "Pick an agent and model. The conversation so far goes with your next message."
-                    : agentSwitchBlocked
-                      ? `${modelLabel || displayName}. ${agentSwitchBlocked}.`
-                      : others.length > 0
-                        ? "Pick the agent and model before you send"
-                        : model
-                          ? `${modelLabel}. Applies from your next message.`
-                          : `The model ${displayName} is set to use. Pick another for your next message.`
+                    ? queues
+                      ? "Pick an agent and model. A new agent takes over when this reply is done."
+                      : "Pick an agent and model. The conversation so far goes with your next message."
+                    : others.length > 0
+                      ? "Pick the agent and model before you send"
+                      : model
+                        ? `${modelLabel}. Applies from your next message.`
+                        : `The model ${displayName} is set to use. Pick another for your next message.`
               }
               onModelChange={onModelChange}
               onAgentChange={(next, nextModel, accountId) => onAgentChange?.(next, nextModel, accountId)}

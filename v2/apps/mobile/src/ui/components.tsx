@@ -623,6 +623,16 @@ export function Segmented<T extends string>({
   );
 }
 
+/** A screen that ends where the keyboard starts. The inner view shrinks too, which a dock pinned to the bottom needs. */
+export function AboveKeyboard({ children }: { children: ReactNode }) {
+  const palette = usePalette();
+  return (
+    <KeyboardAvoidingView behavior="padding" style={{ flex: 1, backgroundColor: palette.canvas }}>
+      <View style={{ flex: 1 }}>{children}</View>
+    </KeyboardAvoidingView>
+  );
+}
+
 export function EmptyState({
   icon,
   title,

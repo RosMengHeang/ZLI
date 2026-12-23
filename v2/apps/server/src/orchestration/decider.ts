@@ -20,6 +20,7 @@ import {
   type RuntimeEvent,
   type RuntimeProjection,
   redactSecrets,
+  savedPermission,
   type ThreadAttachment,
   type ThreadAttachmentUpload,
   type ThreadId,
@@ -151,13 +152,17 @@ export type DomainDecision = Extract<
       | "thread.a2a.delivered"
       | "thread.interrupt.requested"
       | "thread.stop.requested"
+      | "thread.move.changed"
+      | "thread.imported"
       | "thread.renamed"
       | "thread.titled"
+      | "thread.suggestion.changed"
       | "thread.resume.requested"
       | "session.deleted"
       | "thread.status.changed"
       | "thread.message.appended"
       | "thread.provider-session.recorded"
+      | "thread.served-model.recorded"
       | "thread.fork.resolved"
       | "thread.limit.resume.changed"
       | "thread.request.requested"
@@ -179,7 +184,45 @@ export type DomainDecision = Extract<
 
 const busyWorktreeStatuses = new Set<string>(["queued", "fetching", "creating", "bootstrapping", "cancelling"]);
 
+/** What a chat does not do while it is leaving for another machine, or once it lives there. */
+const REFUSED_WHILE_MOVED = new Set<string>([
+  "thread.send",
+  "thread.queue",
+  "thread.steer",
+  "thread.queue.flush",
+  "thread.wake",
+  "thread.limit.resume",
+]);
+
+function assertNotMoved(projection: RuntimeProjection, command: RuntimeCommand): void {
+  const threadId =
+    command.type === "thread.start"
+      ? command.continues
+      : REFUSED_WHILE_MOVED.has(command.type) && "threadId" in command
+        ? command.threadId
+        : undefined;
+  if (threadId === undefined) {
+    if (command.type !== "session.delete") return;
+    // Deleting a chat halfway through a move would leave the other machine without its source.
+    const moving = projection.threads.some(
+      (thread) => (thread.sessionId ?? thread.threadId) === command.sessionId && thread.move?.state === "locked",
+    );
+    if (moving)
+      throw new DomainError("unsupported_command", "This chat is moving to another machine. Cancel that first.");
+    return;
+  }
+  const move = projection.threads.find((thread) => thread.threadId === threadId)?.move;
+  if (!move || move.state === "waiting") return;
+  throw new DomainError(
+    "unsupported_command",
+    move.state === "departed"
+      ? `This chat is on ${move.machineLabel} now.`
+      : `This chat is moving to ${move.machineLabel}.`,
+  );
+}
+
 export function decide(projection: RuntimeProjection, command: RuntimeCommand): DomainDecision[] {
+  assertNotMoved(projection, command);
   switch (command.type) {
     case "project.register": {
       const path = canonicalPath(command.path);
@@ -513,6 +556,7 @@ export function decide(projection: RuntimeProjection, command: RuntimeCommand): 
             ...(command.continues !== undefined ? { continues: command.continues } : {}),
             ...(command.joins !== undefined ? { joins: command.joins } : {}),
             ...(command.forkOf !== undefined ? { forkOf: command.forkOf } : {}),
+            ...(command.carries !== undefined ? { carries: command.carries } : {}),
           },
         },
         ...(native
@@ -691,6 +735,25 @@ export function decide(projection: RuntimeProjection, command: RuntimeCommand): 
           ...(command.turnId ? { turnId: command.turnId } : {}),
         },
       ];
+    case "thread.move.set": {
+      const thread = requireThread(projection, command.threadId);
+      // The lock and the check that nothing runs are one step, so no message slips in between them.
+      if (
+        command.move !== undefined &&
+        command.move.state !== "waiting" &&
+        ["starting", "working", "waiting"].includes(thread.status)
+      )
+        throw new DomainError("unsupported_command", "Wait for the agent to finish, then move the chat.");
+      return [
+        {
+          type: "thread.move.changed",
+          threadId: command.threadId,
+          ...(command.move ? { move: command.move } : {}),
+        },
+      ];
+    }
+    case "thread.import":
+      return [{ type: "thread.imported", chat: command.chat }];
     case "thread.stop":
       assertThread(projection, command.threadId);
       return [{ type: "thread.stop.requested", threadId: command.threadId }];
@@ -714,6 +777,18 @@ export function decide(projection: RuntimeProjection, command: RuntimeCommand): 
     case "thread.title":
       assertThread(projection, command.threadId);
       return [{ type: "thread.titled", threadId: command.threadId, title: command.title }];
+    case "thread.suggestion": {
+      const thread = requireThread(projection, command.threadId);
+      // A guess that arrives once the next turn began, or after the chat stopped, is about a past moment.
+      if (command.suggestion ? thread.status !== "idle" : !thread.suggestion) return [];
+      return [
+        {
+          type: "thread.suggestion.changed",
+          threadId: command.threadId,
+          ...(command.suggestion ? { suggestion: command.suggestion } : {}),
+        },
+      ];
+    }
     case "session.delete": {
       // The session's drawer shells go with it. Agent records from before sessions existed are
       // their own session, keyed by their own id.
@@ -769,7 +844,7 @@ export function decide(projection: RuntimeProjection, command: RuntimeCommand): 
       ];
     case "thread.fork.resolved": {
       const thread = requireThread(projection, command.threadId);
-      if (!thread.forkOf || thread.forked === command.forked) return [];
+      if ((!thread.forkOf && !thread.carries) || thread.forked === command.forked) return [];
       return [{ type: "thread.fork.resolved", threadId: command.threadId, forked: command.forked }];
     }
     case "thread.provider-session": {
@@ -780,6 +855,17 @@ export function decide(projection: RuntimeProjection, command: RuntimeCommand): 
           type: "thread.provider-session.recorded",
           threadId: command.threadId,
           providerSessionId: command.providerSessionId,
+        },
+      ];
+    }
+    case "thread.served-model": {
+      const thread = requireThread(projection, command.threadId);
+      if (thread.servedModel === command.servedModel) return [];
+      return [
+        {
+          type: "thread.served-model.recorded",
+          threadId: command.threadId,
+          ...(command.servedModel ? { servedModel: command.servedModel } : {}),
         },
       ];
     }
@@ -810,11 +896,11 @@ export function decide(projection: RuntimeProjection, command: RuntimeCommand): 
     }
     case "thread.request.resolved":
       assertThread(projection, command.threadId);
-      assertRequest(projection, command.requestId);
+      assertRequest(projection, command);
       return [{ type: "thread.request.resolved", threadId: command.threadId, requestId: command.requestId }];
     case "thread.respond":
       assertThread(projection, command.threadId);
-      assertRequest(projection, command.requestId);
+      assertRequest(projection, command);
       return [
         {
           type: "thread.respond.requested",
@@ -825,7 +911,7 @@ export function decide(projection: RuntimeProjection, command: RuntimeCommand): 
       ];
     case "thread.user-input":
       assertThread(projection, command.threadId);
-      assertRequest(projection, command.requestId);
+      assertRequest(projection, command);
       return [
         {
           type: "thread.user-input.requested",
@@ -1211,6 +1297,8 @@ function queuedFor(projection: RuntimeProjection, threadId: string): ThreadQueue
 function readyForNext(projection: RuntimeProjection, thread: ThreadProjection): boolean {
   return (
     thread.status === "idle" &&
+    // A chat about to leave starts nothing new: what is queued goes with it.
+    !thread.move &&
     !(projection.requests ?? []).some(
       (request) => request.threadId === thread.threadId && !isZliCard(request.requestId),
     )
@@ -1238,7 +1326,7 @@ function expiredRequests(
 }
 
 function permissionChanged(thread: ThreadProjection | undefined, mode: PermissionMode | undefined): boolean {
-  return mode !== undefined && mode !== (thread?.permissionMode ?? "full-access");
+  return mode !== undefined && mode !== savedPermission(thread?.provider, thread?.permissionMode);
 }
 
 function assertPermissionChange(thread: ThreadProjection | undefined, mode: PermissionMode | undefined): void {
@@ -1381,8 +1469,11 @@ function assertThread(projection: RuntimeProjection, threadId: string): void {
   }
 }
 
-function assertRequest(projection: RuntimeProjection, requestId: string): void {
-  if (!(projection.requests ?? []).some((request) => request.requestId === requestId)) {
+function assertRequest(
+  projection: RuntimeProjection,
+  { threadId, requestId }: { threadId: string; requestId: string },
+): void {
+  if (!(projection.requests ?? []).some((entry) => entry.requestId === requestId && entry.threadId === threadId)) {
     throw new DomainError("thread_missing", `Thread request does not exist: ${requestId}`);
   }
 }

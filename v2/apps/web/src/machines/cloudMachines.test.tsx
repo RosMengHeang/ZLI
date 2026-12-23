@@ -20,6 +20,8 @@ afterEach(() => {
 });
 
 async function flush(): Promise<void> {
+  // The Add machine window loads on first use.
+  await act(() => vi.dynamicImportSettled());
   await act(async () => {
     for (let turn = 0; turn < 12; turn++) await Promise.resolve();
   });
@@ -213,7 +215,7 @@ describe("MachinesSection guided SSH & cloud setup", () => {
     );
     expect(addBtn).toBeTruthy();
     act(() => addBtn?.click());
-    await flush();
+    await act(() => vi.dynamicImportSettled());
 
     // Discovered SSH host chip fills Server field
     const chip = [...document.querySelectorAll<HTMLButtonElement>("button.ssh-chip")].find(

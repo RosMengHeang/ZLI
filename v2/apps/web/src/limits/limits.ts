@@ -7,13 +7,14 @@ import {
   PlanLimitsResult,
   type PlanLimitWindow,
   type RpcResponse,
+  type RuntimeProjection,
   USUAL_LOGIN_ACCOUNT_ID,
   WEEKLY_WINDOW,
 } from "@zli-v2/contracts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 
 import { makeCommandId } from "../runtime/commandId.js";
-import { useRuntime } from "../runtime/RuntimeProvider.js";
+import { useRuntime, useRuntimeSelector } from "../runtime/RuntimeProvider.js";
 
 type Dispatch = (request: unknown) => Promise<RpcResponse | undefined>;
 
@@ -52,6 +53,16 @@ export async function readPlanLimits(dispatch: Dispatch, refresh = false): Promi
   return (await readPlanLimitsResult(dispatch, refresh, false)).readings;
 }
 
+/** Past two polls and a minute, a reading no longer says how much is used now. */
+const LIMITS_OLD_MS = 2 * LIMITS_POLL_MS + 60_000;
+
+/** Whether a reading's numbers are from an earlier time: its last read failed, or it was not read for a while. */
+export function isOldReading(reading: PlanLimitReading, now: number): boolean {
+  if (reading.state !== "ok") return true;
+  const checkedAt = reading.checkedAt ? Date.parse(reading.checkedAt) : Number.NaN;
+  return Number.isFinite(checkedAt) && now - checkedAt > LIMITS_OLD_MS;
+}
+
 /** The key that matches a reading to the agent using that login. */
 export function limitKey(provider: string, accountId: string | undefined): string {
   return `${provider}:${accountId ?? USUAL_LOGIN_ACCOUNT_ID}`;
@@ -79,12 +90,19 @@ export function limitProviders(readings: readonly PlanLimitReading[]): PlanLimit
  * The windows a row shows, shortest first. Every whole-plan window the provider reports shows, and
  * only those: a weekly-only plan gets one circle, not an empty 5-hour one. A model limit shows when
  * it is the one that will stop the agent, or always when the plan is limited only per model, as
- * Gemini is. A paid monthly cap shows only when the plan has no windows.
+ * Gemini is. A paid monthly cap shows only when the plan has no windows. A fallback pool, such as
+ * Droid Core, shows its fullest window once a plan window is used up, next to the one that ran out,
+ * since the agent now runs on it; before then only when it is nearly full itself.
  */
 export function visibleWindows(reading: Pick<PlanLimitReading, "windows">): PlanLimitWindow[] {
   const plan = reading.windows
-    .filter((window) => window.kind !== "spend" && !window.scope)
+    .filter((window) => window.kind !== "spend" && window.kind !== "fallback" && !window.scope)
     .sort((left, right) => (left.durationMinutes ?? 0) - (right.durationMinutes ?? 0));
+  const fallback = reading.windows
+    .filter((window) => window.kind === "fallback")
+    .sort((left, right) => right.usedPercent - left.usedPercent)[0];
+  const usedUp = plan.find((window) => window.usedPercent >= 100);
+  if (usedUp && fallback) return [usedUp, fallback];
   const weekly = Math.max(
     0,
     ...plan.filter((window) => (window.durationMinutes ?? 0) >= WEEKLY_WINDOW).map((window) => window.usedPercent),
@@ -93,17 +111,64 @@ export function visibleWindows(reading: Pick<PlanLimitReading, "windows">): Plan
     .filter(
       (window) =>
         window.kind !== "spend" &&
+        window.kind !== "fallback" &&
         window.scope &&
         (plan.length === 0 || window.usedPercent >= LIMIT_WARN_PERCENT || window.usedPercent > weekly),
     )
     .sort((left, right) => right.usedPercent - left.usedPercent);
+  const nearlyFull = fallback && fallback.usedPercent >= LIMIT_WARN_PERCENT ? [fallback] : [];
   const spend = plan.length === 0 ? reading.windows.filter((window) => window.kind === "spend") : [];
-  return [...plan, ...scoped, ...spend].slice(0, MAX_WINDOWS);
+  // A nearly full fallback pool takes the last circle, so it is not cut behind the plan's windows.
+  const shown = [...plan, ...scoped].slice(0, MAX_WINDOWS - nearlyFull.length);
+  return [...shown, ...nearlyFull, ...spend].slice(0, MAX_WINDOWS);
 }
 
-/** A short name for a circle: "5h", "Day", "Week", "Month", a model name, or "Extra" for a paid cap. */
+/**
+ * The windows a login's card and its Settings block list: what the row shows, plus every window of a
+ * fallback pool such as Droid Core, after the plan's own, so all of that pool is in view.
+ */
+export function detailWindows(reading: Pick<PlanLimitReading, "windows">): PlanLimitWindow[] {
+  const fallback = reading.windows
+    .filter((window) => window.kind === "fallback")
+    .sort((left, right) => (left.durationMinutes ?? 0) - (right.durationMinutes ?? 0));
+  if (fallback.length === 0) return visibleWindows(reading);
+  return [...visibleWindows({ windows: reading.windows.filter((window) => window.kind !== "fallback") }), ...fallback];
+}
+
+/**
+ * A list's windows split for display: the plan's own and other limits first, then one group per fallback
+ * pool, which a list shows under the pool's name with plain "5h", "Week", "Month" labels.
+ */
+export function windowGroups(windows: readonly PlanLimitWindow[]): {
+  own: PlanLimitWindow[];
+  pools: Array<{ scope: string; windows: PlanLimitWindow[] }>;
+} {
+  const own: PlanLimitWindow[] = [];
+  const pools: Array<{ scope: string; windows: PlanLimitWindow[] }> = [];
+  for (const window of windows) {
+    if (window.kind !== "fallback" || !window.scope) {
+      own.push(window);
+      continue;
+    }
+    const pool = pools.find((entry) => entry.scope === window.scope);
+    if (pool) pool.windows.push(window);
+    else pools.push({ scope: window.scope, windows: [window] });
+  }
+  return { own, pools };
+}
+
+/** "5h", "Week", "Month": a window named by its length alone, for a list that already names its pool. */
+export function windowLengthLabel(window: PlanLimitWindow): string {
+  return lengthLabel(window.durationMinutes);
+}
+
+/**
+ * A short name for a circle: "5h", "Day", "Week", "Month", a model name, or "Extra" for a paid cap. A
+ * fallback pool has one window per length, so its name carries the length: "Droid Core 5h".
+ */
 export function windowLabel(window: PlanLimitWindow): string {
   if (window.kind === "spend") return "Extra";
+  if (window.kind === "fallback" && window.scope) return `${window.scope} ${lengthLabel(window.durationMinutes)}`;
   return window.scope ?? lengthLabel(window.durationMinutes);
 }
 
@@ -144,6 +209,24 @@ export function formatResetIn(resetsAt: string | undefined, now: number): string
   return hours % 24 ? `${days}d ${hours % 24}h` : `${days}d`;
 }
 
+const formatters = new Map<string, Intl.DateTimeFormat>();
+
+/**
+ * Formatters are kept and reused. Each one holds native memory the garbage collector cannot see, and the sidebar
+ * asks for these times on every update, so making them anew grew the window by hundreds of MB while an agent
+ * streamed. The offset is in the key so a change of the computer's time zone is picked up.
+ */
+function dateFormat(locale: string | undefined, options: Intl.DateTimeFormatOptions, at: number): Intl.DateTimeFormat {
+  const zone = options.timeZone ?? new Date(at).getTimezoneOffset();
+  const key = `${locale ?? ""} ${zone} ${JSON.stringify(options)}`;
+  let formatter = formatters.get(key);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(locale, options);
+    formatters.set(key, formatter);
+  }
+  return formatter;
+}
+
 /**
  * The local time of a reset: "3:40 PM" within a day, "Tue 9:00 AM" this week, "Nov 3" later. It is
  * always read with the countdown, which already says whether a time within a day is today or tomorrow.
@@ -152,14 +235,14 @@ export function formatResetClock(resetsAt: string, now: number, timeZone?: strin
   const at = Date.parse(resetsAt);
   if (Number.isNaN(at)) return undefined;
   const zone = timeZone ? { timeZone } : {};
-  const day = (value: number) => new Intl.DateTimeFormat("en-CA", { ...zone, dateStyle: "short" }).format(value);
+  const day = (value: number) => dateFormat("en-CA", { ...zone, dateStyle: "short" }, value).format(value);
   // Always with minutes, "9:00 AM" and never "9 AM", so every reset reads the same way.
-  const time = new Intl.DateTimeFormat(undefined, { ...zone, hour: "numeric", minute: "2-digit" }).format(at);
+  const time = dateFormat(undefined, { ...zone, hour: "numeric", minute: "2-digit" }, at).format(at);
   if (day(at) === day(now) || at - now < 86_400_000) return time;
   if (at - now < 6 * 86_400_000) {
-    return `${new Intl.DateTimeFormat(undefined, { ...zone, weekday: "short" }).format(at)} ${time}`;
+    return `${dateFormat(undefined, { ...zone, weekday: "short" }, at).format(at)} ${time}`;
   }
-  return new Intl.DateTimeFormat(undefined, { ...zone, month: "short", day: "numeric" }).format(at);
+  return dateFormat(undefined, { ...zone, month: "short", day: "numeric" }, at).format(at);
 }
 
 /**
@@ -431,8 +514,53 @@ function syncScheduler(): boolean {
   return true;
 }
 
+/** The provider takes a moment to count a finished turn; the runtime waits this long too, and a little less. */
+const TURN_SETTLE_MS = 4_000;
+const turnTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+/**
+ * Asks for a login's limits once its turn has ended, or as soon after as the runtime's minimum between reads allows,
+ * and `again` a minute later: the first answer can come from a read that began before the turn ended, and nothing in
+ * it says so. The runtime decides which logins to read; this only makes sure it is asked in time.
+ */
+function readAfterTurn(dispatch: Dispatch, key: string, again = true): void {
+  const reading =
+    shared.status === "loading"
+      ? undefined
+      : shared.readings.find((candidate) => limitKey(candidate.provider, candidate.accountId) === key);
+  if (!reading) return;
+  const now = Date.now();
+  const checkedAt = reading.checkedAt ? Date.parse(reading.checkedAt) : Number.NaN;
+  const allowedAt = Number.isFinite(checkedAt) ? checkedAt + LIMITS_MIN_SERVER_REFRESH_MS + 1_000 : now;
+  clearTimeout(turnTimers.get(key));
+  turnTimers.set(
+    key,
+    setTimeout(
+      () => {
+        turnTimers.delete(key);
+        if (activeConsumers.size === 0) return;
+        void load(dispatch, false).then((outcome) => {
+          // While a slow provider is still answering, these are the readings from before it was asked.
+          if (again || outcome.pending) readAfterTurn(dispatch, key, again && outcome.pending);
+        });
+      },
+      Math.max(TURN_SETTLE_MS, allowedAt - now),
+    ),
+  );
+}
+
+/** The chats in the middle of a turn and the login each runs on, as one string so it compares by value. */
+function chatsInTurn(projection: RuntimeProjection | undefined): string {
+  return (projection?.threads ?? [])
+    .filter((thread) => thread.status === "working" || thread.status === "waiting")
+    .map((thread) => `${thread.threadId} ${limitKey(thread.provider, thread.accountId)}`)
+    .join("\n");
+}
+
 /** Forgets the shared readings, for tests that start a new runtime. */
 export function resetPlanLimitsStore(): void {
+  for (const timer of turnTimers.values()) clearTimeout(timer);
+  turnTimers.clear();
   activeScheduler?.stop();
   activeScheduler = undefined;
   activeConsumers.clear();
@@ -490,13 +618,23 @@ export function nextPollDelay(outcome: LoadOutcome, errorStreak: number, now: nu
 }
 
 /**
- * Plan limits for every login, read when the window opens, every few minutes, when ZLI comes back to
- * the front, after system sleep/wake or network reconnect, and when `reloadKey` changes.
+ * Plan limits for every login, read when the window opens, every few minutes, just after a turn ends or a window
+ * resets, when ZLI comes back to the front, after system sleep/wake or network reconnect, and when `reloadKey`
+ * changes.
  */
 export function usePlanLimits(reloadKey?: string): PlanLimitsState {
   const { bridge, dispatch } = useRuntime();
   const state = useSyncExternalStore(subscribe, () => shared);
   const lastReloadKey = useRef(reloadKey);
+  const inTurn = useRuntimeSelector(chatsInTurn);
+  const lastInTurn = useRef(inTurn);
+
+  useEffect(() => {
+    const current = new Set(inTurn.split("\n"));
+    const ended = lastInTurn.current.split("\n").filter((chat) => chat && !current.has(chat));
+    lastInTurn.current = inTurn;
+    for (const chat of ended) readAfterTurn(dispatch, chat.slice(chat.indexOf(" ") + 1));
+  }, [dispatch, inTurn]);
 
   useEffect(() => {
     const consumer: Consumer = { bridge, dispatch };

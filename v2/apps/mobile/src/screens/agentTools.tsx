@@ -21,6 +21,11 @@ export type QuickTools = {
         onPress: () => void;
       }
     | undefined;
+  browser?:
+    | {
+        onPress: () => void;
+      }
+    | undefined;
 };
 
 /**
@@ -80,6 +85,13 @@ export function useAgentQuickTools(threadId: string, onError: (message: string |
           },
         }
       : {}),
+    ...(online
+      ? {
+          browser: {
+            onPress: () => navigation.push({ name: "browser", worktreeId: worktree.worktreeId, threadId }),
+          },
+        }
+      : {}),
   };
 }
 
@@ -120,6 +132,16 @@ export function useAgentTools(threadId: string, onError: (message: string | unde
             icon: "terminal" as const,
             description: shell ? `${shell.title || "Shell"} is running` : "Start a shell in this worktree",
             onPress: quick.terminal.onPress,
+          },
+        ]
+      : []),
+    ...(quick.browser
+      ? [
+          {
+            label: "Browser",
+            icon: "monitor" as const,
+            description: "View desktop browser tabs or open localhost on this device",
+            onPress: quick.browser.onPress,
           },
         ]
       : []),

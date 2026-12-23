@@ -108,6 +108,22 @@ describe("runBridge", () => {
     await expect(done).resolves.toBe(BRIDGE_EXIT.runtimeClosed);
   });
 
+  it("puts together lines that arrive in pieces, and splits chunks that hold several", async () => {
+    const { io, listeners: ioListeners } = fakeIo();
+    const { socket, sent, listeners } = fakeSocket();
+    const done = runBridge({ state, io, openSocket: () => socket });
+    listeners.open?.();
+    const subscribe = JSON.stringify({ type: "subscribe" });
+    ioListeners.input?.(subscribe.slice(0, 5));
+    ioListeners.input?.(subscribe.slice(5, 9));
+    expect(sent).toEqual([]);
+    ioListeners.input?.(`${subscribe.slice(9)}\r\n${subscribe}\n${subscribe.slice(0, 3)}`);
+    ioListeners.input?.(`${subscribe.slice(3)}\n`);
+    expect(sent).toEqual([subscribe, subscribe, subscribe]);
+    ioListeners.end?.();
+    await done;
+  });
+
   it("exits 0 when the desktop side ends", async () => {
     const { io, listeners: ioListeners } = fakeIo();
     const { socket, listeners } = fakeSocket();

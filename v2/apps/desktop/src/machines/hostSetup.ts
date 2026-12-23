@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { access, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 
@@ -43,6 +43,8 @@ export type HostProbe = {
   installed: string | undefined;
   /** What ZLI's own launcher there says about its runtime, as it printed it. */
   runtime?: string | undefined;
+  /** The host's C library is musl, as on Alpine. ZLI's Linux terminal add-on needs glibc. */
+  musl?: boolean;
 };
 
 /** The files to install on one kind of host, and the version they make up. */
@@ -78,6 +80,10 @@ export const PROBE_SCRIPT = `set +e
 echo ${PROBE_START}
 echo "os $(uname -s 2>/dev/null)"
 echo "machine $(uname -m 2>/dev/null)"
+case "$(getconf GNU_LIBC_VERSION 2>/dev/null)" in
+  glibc*) ;;
+  *) for loader in /lib/ld-musl-*; do [ -e "$loader" ] && echo "libc musl"; done ;;
+esac
 for candidate in "$(command -v node 2>/dev/null)" \\
   "$HOME"/.zli/node/*/bin/node \\
   "$HOME"/.nvm/versions/node/*/bin/node \\
@@ -117,6 +123,7 @@ export function parseProbe(stdout: string): HostProbe | undefined {
     const value = space < 0 ? "" : line.slice(space + 1).trim();
     if (key === "os") probe.os = value.slice(0, 40);
     else if (key === "machine") probe.machine = value.slice(0, 40);
+    else if (key === "libc" && value === "musl") probe.musl = true;
     else if (key === "installed" && HOST_VERSION.test(value)) probe.installed = value;
     else if (key === "runtime") probe.runtime = value.slice(0, 1_000);
     else if (key === "node") {
@@ -201,6 +208,14 @@ export function probeProblem(
       message: `ZLI installs itself over SSH on Linux and macOS hosts with x64 or ARM64 processors. This host reports ${reported}.`,
     };
   }
+  // A host ZLI is already on keeps working as it did: chats run there, only terminals cannot start.
+  if (probe.musl && !probe.installed) {
+    return {
+      code: "unsupported-host",
+      message:
+        "This host uses musl instead of glibc, as Alpine Linux does, and ZLI's terminal add-on needs glibc. Use a host with glibc, such as Debian, Ubuntu, or Fedora.",
+    };
+  }
   const availableSet = normalizeAvailable(available);
   if (!availableSet.has(target)) {
     const archLabel = probe.arch === "arm64" ? "ARM64" : "x64";
@@ -265,7 +280,7 @@ export async function availableTargets(hostDir: string): Promise<HostTarget[]> {
   const found: HostTarget[] = [];
   for (const target of ALL_TARGETS) {
     if (
-      await readFile(join(hostDir, target, "pty.node")).then(
+      await access(join(hostDir, target, "pty.node")).then(
         () => true,
         () => false,
       )

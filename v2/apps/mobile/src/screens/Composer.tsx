@@ -1,29 +1,53 @@
-import { reasoningLevels, startingReasoningLevel } from "@zli-v2/client-runtime";
-import type { PermissionMode, ProviderDiscovery, ThreadProjection } from "@zli-v2/contracts";
+import {
+  heldText,
+  reasoningLabel,
+  reasoningLevels,
+  reasoningNoun,
+  startingReasoningLevel,
+  switchText,
+} from "@zli-v2/client-runtime";
+import {
+  type ChatSwitchAction,
+  type ChatSwitchSummary,
+  type PermissionMode,
+  type ProviderDiscovery,
+  savedPermission,
+  startingPermission,
+  type ThreadProjection,
+  type ThreadQueuedMessage,
+} from "@zli-v2/contracts";
 import { useEffect, useMemo, useState } from "react";
 import { ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 
 import { useLink } from "../LinkContext.js";
-import { attachmentUploads, MAX_ATTACHMENTS } from "../lib/attachments.js";
-import { useDraft } from "../lib/drafts.js";
+import { attachmentUploads, heldPhotos, MAX_ATTACHMENTS } from "../lib/attachments.js";
+import { readDraft, useDraft } from "../lib/drafts.js";
 import { type CommandOutcome, sendCommand } from "../lib/launch.js";
 import { type FoundProvider, type ProviderAccountOption, providerAccountsFromReadings } from "../lib/models.js";
+import { permissionOption } from "../lib/permissions.js";
 import type { SideQuestion } from "../lib/sideChat.js";
 import { usePrefs } from "../PrefsContext.js";
 import { newId } from "../platform.js";
 import { radius, space, TAP, type, usePalette } from "../theme.js";
 import { PasteImageButton, PhotoStrip, useClipboardImage, usePhotoDrafts } from "../ui/AttachPhotos.js";
-import { IconButton, Tappable } from "../ui/components.js";
+import { Button, IconButton, Tappable } from "../ui/components.js";
 import { Icon } from "../ui/Icon.js";
 import { ModelChip, ModelPicker } from "../ui/ModelPicker.js";
 
+const NO_MESSAGES: readonly ThreadQueuedMessage[] = [];
+
 /**
  * The desktop composer on a phone: the message, then one row with + for photos, one Model chip (model, reasoning
- * and permissions), and Send. While the agent works and nothing is typed, Send's place holds a red Stop.
+ * and permissions), and Send. While the agent works and nothing is typed, Send's place holds a red Stop. Another
+ * agent picked under Model takes the chat over once the reply is done.
  */
 export function Composer({
   thread,
   name,
+  queued = NO_MESSAGES,
+  waiting,
+  movesChats = false,
+  needsContext = false,
   draftKey = thread.threadId,
   placeholder = `Message ${name}`,
   provider,
@@ -39,6 +63,13 @@ export function Composer({
 }: {
   thread: ThreadProjection;
   name: string;
+  queued?: readonly ThreadQueuedMessage[];
+  /** The switch to another agent this chat waits for. */
+  waiting?: ChatSwitchSummary | undefined;
+  /** Whether the desktop moves a chat to another agent itself, also in the middle of a reply. */
+  movesChats?: boolean;
+  /** Whether the agent took the chat over and has not read the conversation yet. */
+  needsContext?: boolean;
   /** What the unsent words are kept under, when that is not this chat. */
   draftKey?: string;
   placeholder?: string;
@@ -59,7 +90,7 @@ export function Composer({
   const link = useLink();
   const palette = usePalette();
   const [draft, setDraft] = useDraft(draftKey);
-  const drafts = usePhotoDrafts(onError);
+  const drafts = usePhotoDrafts(onError, draftKey);
   const [sending, setSending] = useState<"queue" | "steer">();
   const [focused, setFocused] = useState(false);
   const [picking, setPicking] = useState(false);
@@ -86,12 +117,16 @@ export function Composer({
       active = false;
     };
   }, [picking, online, link]);
-  const threadMode: PermissionMode = thread.permissionMode ?? "full-access";
+  const threadMode = savedPermission(thread.provider, thread.permissionMode);
   const [permissionMode, setPermissionMode] = useState<PermissionMode>(threadMode);
   useEffect(() => setPermissionMode(threadMode), [threadMode]);
   const clipboardImage = useClipboardImage(focused);
 
-  const [chosenReasoning, setChosenReasoning] = useState<string | null>();
+  const switching = waiting?.running === true;
+  // A level picked along with a switch to this agent holds from its first message.
+  const [chosenReasoning, setChosenReasoning] = useState<string | null | undefined>(() =>
+    waiting?.startedThreadId === thread.threadId ? waiting.reasoningEffort : undefined,
+  );
 
   const models = provider?.status === "found" ? (provider.models ?? []) : [];
   const reasoning = reasoningLevels(models, model, thread.capabilities, provider);
@@ -108,6 +143,122 @@ export function Composer({
   const modelLocked = thread.capabilities.modelSwitch === "unsupported" && hasMessages;
   const permissionSwitch = thread.capabilities.permissionSwitch === "in-session";
   const photos = drafts.photos;
+
+  /** Asks the desktop, which keeps the waiting switch. True when it did. */
+  const ask = async (action: ChatSwitchAction): Promise<boolean> => {
+    onError(undefined);
+    const { error, held } = await link.switchAgent(action);
+    if (error) onError(error);
+    if (held?.length) {
+      setDraft([...held.map((message) => message.text), readDraft(draftKey)].filter(Boolean).join("\n\n"));
+      drafts.restore(heldPhotos(held, newId));
+    }
+    return error === undefined;
+  };
+  const switchTo = (
+    entry: FoundProvider,
+    next: string | undefined,
+    accountId: string | undefined,
+    level = reasoningEffort,
+    mode = permissionMode,
+  ) => {
+    const offered = reasoningLevels(entry.models, next, {}, entry).levels;
+    const kept = level && offered.includes(level) ? level : undefined;
+    const label = next ? (entry.models?.find((candidate) => candidate.id === next)?.label ?? next) : undefined;
+    const account = accountId && accountId !== "usual" ? accountId : undefined;
+    void ask({
+      action: "set",
+      change: {
+        threadId: thread.threadId,
+        provider: entry.provider,
+        label: [entry.displayName, label, kept ? reasoningLabel(kept) : undefined].filter(Boolean).join(" · "),
+        ...(next ? { model: next } : {}),
+        ...(account ? { accountId: account } : {}),
+        ...(kept ? { reasoningEffort: kept } : {}),
+        ...(mode !== threadMode ? { permissionMode: mode } : {}),
+      },
+    });
+  };
+  const cancelSwitch = () => {
+    if (waiting && !switching) void ask({ action: "cancel", threadId: thread.threadId });
+  };
+  // While a switch waits the next message goes to the new agent, so the picker shows that one and its levels.
+  const target =
+    waiting && !switching && waiting.startedThreadId !== thread.threadId
+      ? availableProviders.find((entry) => entry.provider === waiting.provider)
+      : undefined;
+  const offered = target ? reasoningLevels(target.models, waiting?.model, {}, target) : reasoning;
+  const offeredDefault = startingReasoningLevel(offered.levels) ?? offered.defaultLevel;
+  const shown = target
+    ? {
+        provider: target.provider,
+        model: waiting?.model,
+        accountId: waiting?.accountId,
+        effort: waiting?.reasoningEffort ?? offeredDefault,
+        permission: startingPermission(target.provider, waiting?.permissionMode ?? permissionMode),
+      }
+    : {
+        provider: thread.provider,
+        model,
+        accountId: thread.accountId,
+        effort: reasoningEffort,
+        permission: permissionMode,
+      };
+  const shownLabel = target
+    ? (target.models?.find((candidate) => candidate.id === shown.model)?.label ?? shown.model ?? "Default model")
+    : modelLabel;
+
+  // Reasoning and permission go out with the next message. Picked during a reply, they say so.
+  const busy = running || thread.status === "waiting";
+  const sentPermission = queued.findLast((message) => message.permissionMode)?.permissionMode ?? threadMode;
+  const sentReasoning =
+    queued.findLast((message) => message.reasoningEffort)?.reasoningEffort ??
+    thread.reasoningEffort ??
+    startingReasoning;
+  const permissionPicked = permissionSwitch && permissionMode !== sentPermission;
+  const reasoningPicked = chosenReasoning !== undefined && reasoningEffort !== sentReasoning;
+  const settingsPicked = busy && !submit && !waiting && (permissionPicked || reasoningPicked);
+  const applyBlocked =
+    !waiting && !permissionPicked && queued.length > 0
+      ? "Queued messages go first, with the level they were sent with."
+      : undefined;
+  const changeText = waiting
+    ? switchText(waiting, { running: switching, queued: queued.length > 0 })
+    : `${[
+        permissionPicked ? permissionOption(permissionMode)?.label : undefined,
+        reasoningPicked
+          ? `${reasoningEffort ? reasoningLabel(reasoningEffort) : "Default"} ${reasoningNoun(thread.provider).toLowerCase()}`
+          : undefined,
+      ]
+        .filter(Boolean)
+        .join(" and ")} from your next message`;
+  const changeDetail = waiting ? heldText(waiting.held, waiting.failed !== undefined) : applyBlocked;
+
+  const applySettingsNow = async () => {
+    onError(undefined);
+    // A new permission mode always starts a new turn, ahead of the queue. Reasoning alone would join the running
+    // turn of an agent that reads messages mid-reply and change nothing, so it queues and the reply is stopped.
+    const steer = permissionPicked && running;
+    const outcome = await sendCommand(
+      link,
+      {
+        type: "thread.queue",
+        threadId: thread.threadId,
+        queueId: newId(),
+        text: "Continue where you left off.",
+        ...(model ? { model } : {}),
+        ...(reasoningEffort ? { reasoningEffort } : {}),
+        ...(permissionPicked ? { permissionMode } : {}),
+        ...(steer ? { steer: true } : {}),
+      },
+      "The change did not reach the desktop.",
+    );
+    if (!outcome.ok) onError(outcome.error);
+    else if (!steer) onInterrupt();
+  };
+  // A message for the new agent waits with the switch, so there is nothing to steer or queue.
+  const holds = waiting !== undefined && !waiting.failed;
+  const queues = running && !holds;
   // While the agent works, Send does what the person picked in Settings; the other button does the rest.
   const steerFirst = usePrefs().prefs.whileWorking === "steer";
   // Something to send: words or photos. Until then, a running agent's button stops it.
@@ -118,8 +269,34 @@ export function Composer({
   const send = async (steer = false) => {
     const text = draft.trim() || (photos.length > 0 ? "Look at these photos." : "");
     if (!text) return;
+    if (photos.length > MAX_ATTACHMENTS) {
+      onError(`A message takes up to ${MAX_ATTACHMENTS} photos. Remove some first.`);
+      return;
+    }
     setSending(steer ? "steer" : "queue");
     onError(undefined);
+    if (holds) {
+      const files = attachmentUploads(photos);
+      const message = { text, ...(files.length > 0 ? { files } : {}) };
+      if (await ask({ action: "hold", threadId: thread.threadId, message })) {
+        setDraft("");
+        drafts.clear();
+      }
+      setSending(undefined);
+      return;
+    }
+    // Carrying on with this agent answers a failed switch, unless it still holds messages.
+    if (waiting?.failed && waiting.held.length === 0) cancelSwitch();
+    let context: string | undefined;
+    if (movesChats && needsContext) {
+      const answer = await link.switchAgent({ action: "context", threadId: thread.threadId });
+      if (answer.error) {
+        onError(answer.error);
+        setSending(undefined);
+        return;
+      }
+      context = answer.context;
+    }
     const outcome = submit
       ? await submit({
           text,
@@ -141,6 +318,7 @@ export function Composer({
             ...(permissionSwitch && permissionMode !== threadMode ? { permissionMode } : {}),
             ...(photos.length > 0 ? { attachments: attachmentUploads(photos) } : {}),
             ...(steer ? { steer: true } : {}),
+            ...(context ? { context } : {}),
           },
           "The message did not reach the desktop.",
         );
@@ -164,6 +342,41 @@ export function Composer({
           { backgroundColor: palette.surface, borderColor: focused ? palette.accent : palette.border },
         ]}
       >
+        {waiting || settingsPicked ? (
+          <View style={[local.change, { borderBottomColor: palette.border }]}>
+            <Text style={[local.changeText, { color: palette.text }]} accessibilityLiveRegion="polite">
+              {changeText}
+            </Text>
+            {changeDetail ? (
+              <Text style={[local.changeDetail, { color: palette.muted }]} numberOfLines={3}>
+                {changeDetail}
+              </Text>
+            ) : null}
+            {switching ? null : (
+              <View style={local.changeActions}>
+                <Button
+                  label={waiting?.failed ? "Try again" : "Switch now"}
+                  disabled={!online || applyBlocked !== undefined}
+                  onPress={() =>
+                    void (waiting
+                      ? ask({ action: waiting.failed ? "retry" : "now", threadId: thread.threadId })
+                      : applySettingsNow())
+                  }
+                />
+                <Button
+                  label="Cancel"
+                  variant="quiet"
+                  disabled={waiting !== undefined && !online}
+                  onPress={() => {
+                    if (waiting) return cancelSwitch();
+                    setPermissionMode(threadMode);
+                    setChosenReasoning(undefined);
+                  }}
+                />
+              </View>
+            )}
+          </View>
+        ) : null}
         <PhotoStrip photos={photos} attaching={drafts.attaching} onRemove={drafts.remove} />
         <TextInput
           accessibilityLabel={`Message to ${name}`}
@@ -174,7 +387,7 @@ export function Composer({
           placeholder={
             photos.length > 0
               ? "Add a note for the photos…"
-              : running
+              : queues
                 ? steerFirst
                   ? "Steer now, or queue…"
                   : "Queue or steer a message…"
@@ -204,16 +417,16 @@ export function Composer({
               onPress={drafts.openSheet}
             />
             <ModelChip
-              model={model}
-              label={modelLabel}
-              levels={reasoning.levels}
-              effort={reasoningEffort}
-              permission={permissionMode}
+              model={shown.model}
+              label={shownLabel}
+              levels={offered.levels}
+              effort={shown.effort}
+              permission={shown.permission}
               onPress={() => setPicking(true)}
             />
           </ScrollView>
           <View style={local.sendGroup}>
-            {running && typed ? (
+            {queues && typed ? (
               <Tappable
                 accessibilityRole="button"
                 accessibilityLabel={steerFirst ? "Queue for after this turn" : "Steer: stop this turn and send now"}
@@ -245,12 +458,12 @@ export function Composer({
               />
             ) : (
               <IconButton
-                icon={running && steerFirst ? "steer" : "arrowUp"}
-                label={running ? (steerFirst ? "Steer: send now" : "Queue message") : "Send"}
+                icon={queues && steerFirst ? "steer" : "arrowUp"}
+                label={queues ? (steerFirst ? "Steer: send now" : "Queue message") : "Send"}
                 variant="primary"
-                busy={sending === (running && steerFirst ? "steer" : "queue")}
+                busy={sending === (queues && steerFirst ? "steer" : "queue")}
                 disabled={!canSend}
-                onPress={() => void send(running && steerFirst)}
+                onPress={() => void send(queues && steerFirst)}
               />
             )}
           </View>
@@ -263,13 +476,20 @@ export function Composer({
         onClose={() => setPicking(false)}
         providers={availableProviders}
         accounts={accounts}
-        value={{ provider: thread.provider, model, ...(thread.accountId ? { accountId: thread.accountId } : {}) }}
+        value={{ provider: shown.provider, model: shown.model, accountId: shown.accountId }}
         agentSwitchBlocked={
-          onSwitchAgent
-            ? running
-              ? "Finish this turn to switch provider or account."
+          movesChats && onSwitchAgent
+            ? switching
+              ? "The chat is switching already."
               : undefined
-            : "Start a new chat to switch provider."
+            : onSwitchAgent
+              ? running
+                ? "Finish this turn to switch provider or account."
+                : undefined
+              : "Start a new chat to switch provider."
+        }
+        agentSwitchNote={
+          busy ? "Takes over when this reply is done, with the conversation so far." : "Gets the conversation so far."
         }
         onModel={
           modelLocked && !onSwitchAgent
@@ -278,7 +498,13 @@ export function Composer({
                 const sameProvider = next.provider === thread.provider;
                 const sameAccount = (next.accountId ?? "usual") === (thread.accountId ?? "usual");
                 if (sameProvider && sameAccount) {
+                  cancelSwitch();
                   if (!modelLocked) setModel(next.model);
+                } else if (movesChats && onSwitchAgent) {
+                  const entry = availableProviders.find((candidate) => candidate.provider === next.provider);
+                  if (!entry || switching) return;
+                  setPicking(false);
+                  switchTo(entry, next.model, next.accountId);
                 } else if (onSwitchAgent && !running) {
                   setPicking(false);
                   void onSwitchAgent(next.provider, next.model, next.accountId);
@@ -288,12 +514,21 @@ export function Composer({
         modelNote={
           modelLocked ? `${name} keeps its model for the whole chat. Switch provider or start a new chat.` : undefined
         }
-        levels={reasoning.levels}
-        defaultLevel={reasoning.defaultLevel}
-        effort={reasoningEffort}
-        onEffort={setChosenReasoning}
-        permission={permissionMode}
-        onPermission={permissionSwitch ? setPermissionMode : undefined}
+        levels={offered.levels}
+        defaultLevel={offered.defaultLevel}
+        effort={shown.effort}
+        onEffort={(level) => {
+          setChosenReasoning(level);
+          if (target) switchTo(target, shown.model, shown.accountId, level ?? offeredDefault);
+        }}
+        permission={shown.permission}
+        onPermission={
+          target
+            ? (mode) => switchTo(target, shown.model, shown.accountId, shown.effort, mode)
+            : permissionSwitch
+              ? setPermissionMode
+              : undefined
+        }
         permissionNote={`${name} keeps the permissions it started with.`}
       />
     </View>
@@ -301,6 +536,16 @@ export function Composer({
 }
 
 const local = StyleSheet.create({
+  change: {
+    gap: space.xs,
+    paddingHorizontal: space.md,
+    paddingTop: space.sm,
+    paddingBottom: space.sm,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  changeText: { ...type.footnote },
+  changeDetail: { ...type.caption },
+  changeActions: { flexDirection: "row", flexWrap: "wrap", gap: space.sm },
   wrap: { gap: space.sm },
   composer: {
     paddingHorizontal: space.xs + 2,

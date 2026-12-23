@@ -1,12 +1,19 @@
-import { ProjectionStore } from "@zli-v2/client-runtime";
+import { ProjectionStore, ThreadSteps } from "@zli-v2/client-runtime";
 import { isBuddyHome, type RuntimeProjection } from "@zli-v2/contracts";
 
 import type { ZliBridge } from "./bridge.js";
+import { createStepHolds, readThreadSteps, type StepHolds } from "./threadSteps.js";
 
 export type RuntimeStore = {
   getSnapshot(): RuntimeProjection | undefined;
   subscribe(listener: () => void): () => void;
+  /** Keeps these chats' steps in the projection until the returned function is called. */
+  holdSteps(threadIds: readonly string[]): () => void;
+  /** Keeps updates coming while the window is hidden, as in the tray, until the returned function is called. */
+  followHidden(): () => void;
 };
+
+const HIDDEN_UPDATE_MS = 250;
 
 /**
  * Holds the latest projection outside React so components can subscribe to the parts they read.
@@ -16,6 +23,7 @@ export type RuntimeStore = {
 export function createRuntimeStore(bridge: ZliBridge | undefined): RuntimeStore & { start(): () => void } {
   let projection: RuntimeProjection | undefined;
   const listeners = new Set<() => void>();
+  const stepHolds = createStepHolds();
   const publish = (raw: RuntimeProjection) => {
     const incoming = withoutBuddyHomes(raw);
     const next = projection ? shareUnchanged(projection, incoming) : incoming;
@@ -24,15 +32,28 @@ export function createRuntimeStore(bridge: ZliBridge | undefined): RuntimeStore 
     for (const listener of listeners) listener();
   };
   // Folded updates are published at most once per frame; a streaming reply can fold many events in one.
+  // A hidden window draws no frames, so work that goes on without the person asks for a timer as well.
   let frame: number | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let following = 0;
+  const follow = () => {
+    if (following > 0 && pending) timer ??= setTimeout(() => flushFolded(), HIDDEN_UPDATE_MS);
+  };
+  const cancelFlush = () => {
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    clearTimeout(timer);
+    frame = undefined;
+    timer = undefined;
+  };
   let pending: RuntimeProjection | undefined;
   const setFolded = (next: RuntimeProjection) => {
     pending = next;
     if (typeof requestAnimationFrame !== "function") return flushFolded();
     frame ??= requestAnimationFrame(flushFolded);
+    follow();
   };
   const flushFolded = () => {
-    frame = undefined;
+    cancelFlush();
     const next = pending;
     pending = undefined;
     if (!next) return;
@@ -41,6 +62,17 @@ export function createRuntimeStore(bridge: ZliBridge | undefined): RuntimeStore 
   };
   return {
     getSnapshot: () => projection,
+    holdSteps: stepHolds.hold,
+    followHidden() {
+      following += 1;
+      let released = false;
+      // What a hidden window had not shown yet counts from now on.
+      if (pending) flushFolded();
+      return () => {
+        if (!released) following -= 1;
+        released = true;
+      };
+    },
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -48,11 +80,10 @@ export function createRuntimeStore(bridge: ZliBridge | undefined): RuntimeStore 
     start() {
       if (!bridge) return () => undefined;
       if (bridge.runtime.onProjectionChange) {
-        const stopFolding = startFolding(bridge, (next) => setFolded(next));
+        const stopFolding = startFolding(bridge, stepHolds, (next) => setFolded(next));
         return () => {
           stopFolding();
-          if (frame !== undefined) cancelAnimationFrame(frame);
-          frame = undefined;
+          cancelFlush();
           pending = undefined;
         };
       }
@@ -80,8 +111,14 @@ export function createRuntimeStore(bridge: ZliBridge | undefined): RuntimeStore 
  * Keeps the page's own copy of the projection by folding each event the shell forwards. Entries an event
  * did not touch keep their objects, so nothing has to be compared to find what changed.
  */
-function startFolding(bridge: ZliBridge, publish: (projection: RuntimeProjection) => void): () => void {
+function startFolding(
+  bridge: ZliBridge,
+  stepHolds: StepHolds,
+  publish: (projection: RuntimeProjection) => void,
+): () => void {
   const store = new ProjectionStore();
+  const steps = new ThreadSteps(store, (threadId) => readThreadSteps(bridge, threadId));
+  const detachHolds = stepHolds.attach(steps);
   let active = true;
   let fetching = false;
   let missedThrough = 0;
@@ -95,8 +132,8 @@ function startFolding(bridge: ZliBridge, publish: (projection: RuntimeProjection
         const fetched = await bridge.runtime.getProjection();
         if (!active || !fetched) return;
         const current = store.current();
-        if (!current) store.replaceValidated(fetched);
-        else if (fetched.lastSequence > current.lastSequence) store.replaceValidated(shareUnchanged(current, fetched));
+        if (!current) steps.replace(fetched);
+        else if (fetched.lastSequence > current.lastSequence) steps.replace(shareUnchanged(current, fetched));
         if ((store.current()?.lastSequence ?? 0) >= missedThrough) return;
       }
     } catch {
@@ -113,7 +150,7 @@ function startFolding(bridge: ZliBridge, publish: (projection: RuntimeProjection
     if (change.kind === "replace") {
       // A replaced projection is a fresh copy; parts equal to the page's copy keep their objects.
       const current = store.current();
-      store.replaceValidated(current ? shareUnchanged(current, change.projection) : change.projection);
+      steps.replace(current ? shareUnchanged(current, change.projection) : change.projection);
     }
     // An event that does not follow the page's copy means one was missed: fetch the whole projection again.
     else if (store.applyValidated(change.envelope) === "gap") {
@@ -124,6 +161,8 @@ function startFolding(bridge: ZliBridge, publish: (projection: RuntimeProjection
   void fetch();
   return () => {
     active = false;
+    detachHolds();
+    steps.stop();
     unsubscribeStore();
     unsubscribe?.();
   };
@@ -223,8 +262,6 @@ const EMPTY: readonly never[] = [];
 /** Lists indexed most recently, so the next version of one can reuse its index. */
 const recentlyIndexed: WeakRef<readonly Keyed[]>[] = [];
 const RECENT_LISTS = 4;
-/** Past this many changed threads, indexing the whole list again is as cheap as patching it. */
-const MAX_PATCHED_THREADS = 4;
 
 /**
  * The entries of one thread, from a list indexed once per projection update and shared by every chat.
@@ -271,13 +308,23 @@ function patchedIndex(entries: readonly Keyed[]): ThreadIndex | undefined {
     if (start === 0 && shorter > 0) continue;
     let end = 0;
     while (end < shorter - start && before[before.length - 1 - end] === entries[entries.length - 1 - end]) end += 1;
-    const touched = new Set<string>();
-    for (let at = start; at < before.length - end; at += 1) touched.add((before[at] as Keyed).threadId);
-    for (let at = start; at < entries.length - end; at += 1) touched.add((entries[at] as Keyed).threadId);
-    if (touched.size > MAX_PATCHED_THREADS) return undefined;
+    const removed = groupByThread(before.slice(start, before.length - end));
+    const added = groupByThread(entries.slice(start, entries.length - end));
+    // Each touched thread keeps its entries around the changed stretch, so only the kept end has to be counted.
+    const kept = new Map<string, number>();
+    for (let at = entries.length - end; at < entries.length; at += 1) {
+      const { threadId } = entries[at] as Keyed;
+      kept.set(threadId, (kept.get(threadId) ?? 0) + 1);
+    }
     const index = new Map(byThreadCache.get(before));
-    for (const threadId of touched) {
-      const list = entries.filter((entry) => entry.threadId === threadId);
+    for (const threadId of new Set([...removed.keys(), ...added.keys()])) {
+      const old = index.get(threadId) ?? [];
+      const gone = removed.get(threadId) ?? EMPTY;
+      const fresh = added.get(threadId) ?? EMPTY;
+      // Entries that only sat between the changed ones leave their thread as it was.
+      if (shallowArrayEqual(gone, fresh)) continue;
+      const tail = old.length - (kept.get(threadId) ?? 0);
+      const list = [...old.slice(0, tail - gone.length), ...fresh, ...old.slice(tail)];
       if (list.length > 0) index.set(threadId, list);
       else index.delete(threadId);
     }
@@ -292,6 +339,7 @@ export function entriesForThreads<T extends { threadId: string }>(
   threadIds: string,
 ): readonly T[] {
   if (!threadIds) return EMPTY;
+  if (!threadIds.includes(" ")) return entriesForThread(entries, threadIds);
   return threadIds.split(" ").flatMap((threadId) => entriesForThread(entries, threadId));
 }
 
@@ -306,6 +354,7 @@ export function entriesInOrder<T extends { threadId: string }>(
   threadIds: string,
 ): readonly T[] {
   if (!entries || entries.length === 0 || !threadIds) return EMPTY;
+  if (!threadIds.includes(" ")) return entriesForThread(entries, threadIds);
   let byKey = orderedCache.get(entries);
   if (!byKey) {
     byKey = new Map();

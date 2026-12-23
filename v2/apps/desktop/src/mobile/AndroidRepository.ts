@@ -130,7 +130,7 @@ export function archiveUrl(archive: RepositoryArchive, base = ANDROID_REPOSITORY
   return /^https:\/\//u.test(archive.url) ? archive.url : new URL(archive.url, base).toString();
 }
 
-/** arm64 Macs and Linux boards run arm64 images natively; everything else runs x86_64 images. */
+/** Apple silicon runs arm64 images natively; every other computer the emulator runs on takes x86_64 images. */
 export function systemImagePackage(arch: HostArch, api = DEFAULT_SYSTEM_IMAGE_API): string {
   return `system-images;android-${api};google_apis;${arch === "arm64" ? "arm64-v8a" : "x86_64"}`;
 }
@@ -191,8 +191,9 @@ export function planAndroidSetup(input: {
   readonly repository: Repository;
   readonly systemImages: Repository;
   readonly java?: JavaDownload;
+  readonly avdName?: string;
 }): AndroidSetupPlanDetails {
-  const { os, arch, needs, repository } = input;
+  const { os, arch, needs, repository, avdName = DEFAULT_AVD_NAME } = input;
   const systemImage = systemImagePackage(arch);
   const steps: MobileSetupStep[] = [];
   const licenseIds = new Set<string>();
@@ -225,7 +226,7 @@ export function planAndroidSetup(input: {
   addSdkPackage("platform-tools", needs.platformTools, repository);
   addSdkPackage("emulator", needs.emulator, repository);
   addSdkPackage(systemImage, needs.systemImage, input.systemImages);
-  if (needs.avd) steps.push({ id: "avd", label: `Virtual device ${DEFAULT_AVD_NAME.replaceAll("_", " ")}` });
+  if (needs.avd) steps.push({ id: "avd", label: `Virtual device ${avdName.replaceAll("_", " ")}` });
 
   const licenses: MobileLicense[] = [...licenseIds].sort().map((id) => {
     const text =
@@ -267,7 +268,8 @@ export function parseAdoptiumRelease(value: unknown): JavaDownload {
 
 export function adoptiumReleaseUrl(os: HostOs, arch: HostArch): string {
   const query = new URLSearchParams({
-    architecture: arch === "arm64" ? "aarch64" : "x64",
+    // Adoptium has no Java 17 for Windows on ARM, which runs the x64 build.
+    architecture: arch === "arm64" && os !== "windows" ? "aarch64" : "x64",
     image_type: "jre",
     os: os === "macos" ? "mac" : os,
     vendor: "eclipse",

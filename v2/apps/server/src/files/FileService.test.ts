@@ -1,12 +1,13 @@
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { MAX_EDITABLE_FILE_BYTES, MAX_PREVIEW_FILE_BYTES } from "@zli-v2/contracts";
-import { afterEach, describe, expect, it } from "vitest";
+import { MAX_EDITABLE_FILE_BYTES, MAX_PREVIEW_FILE_BYTES, WorktreeId } from "@zli-v2/contracts";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { GitProcess } from "../git/GitProcess.js";
-import { FileService, FileServiceError } from "./FileService.js";
+import { ReviewService } from "../review/ReviewService.js";
+import { FileService, FileServiceError, parseStatus } from "./FileService.js";
 
 const directories: string[] = [];
 
@@ -52,6 +53,18 @@ describe("FileService in a folder without Git", () => {
       files: [{ path: "index.html" }, { path: "src/app.js" }],
       truncated: false,
     });
+  });
+
+  // Only a git with its translations installed fails without the fix; Git for Windows and Linux packages have them.
+  it("lists the folder when the system language makes git answer in German", async () => {
+    const root = await plainFolder();
+    vi.stubEnv("LANGUAGE", "de");
+    vi.stubEnv("LC_ALL", "en_US.UTF-8");
+    try {
+      expect((await new FileService().list(root)).files).toHaveLength(2);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("searches the folder's files", async () => {
@@ -415,5 +428,161 @@ describe("FileService.search", () => {
     expect(match?.column).toBe(1_001);
     expect(match?.preview).toContain("target");
     expect(match?.preview.length).toBeLessThanOrEqual(202);
+  });
+});
+
+describe("FileService line counts", () => {
+  it("counts a changed file again after another edit, and not files that stopped changing", async () => {
+    const root = await repository();
+    const service = new FileService();
+    const counts = async () => (await service.list(root)).files.filter((file) => file.status === "modified");
+    await writeFile(join(root, "README.md"), "# Demo\nHello World\nmore\n");
+    const first = [{ path: "README.md", status: "modified", additions: 1, deletions: 0 }];
+    expect(await counts()).toEqual(first);
+    expect(await counts()).toEqual(first);
+    // As many bytes as before, so only the time on disk tells.
+    await writeFile(join(root, "README.md"), "# Demo\nHello World\na\nb\n\n");
+    expect(await counts()).toEqual([{ path: "README.md", status: "modified", additions: 3, deletions: 0 }]);
+    // Attributes decide what counts as text without touching the file itself.
+    await writeFile(join(root, ".gitattributes"), "*.md binary\n");
+    expect(await counts()).toEqual([{ path: "README.md", status: "modified" }]);
+    await rm(join(root, ".gitattributes"));
+    await writeFile(join(root, "README.md"), "# Demo\nHello World\n");
+    expect(await counts()).toEqual([]);
+  });
+});
+
+describe("FileService polling", () => {
+  it("leaves the index lock alone, even for a branch without commits", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "zli-files-unborn-"));
+    directories.push(directory);
+    const git = new GitProcess();
+    await git.run(["init", "-q"], { cwd: directory });
+    await writeFile(join(directory, "a.txt"), "a\n");
+    await git.run(["add", "a.txt"], { cwd: directory });
+    // A stale time on disk is what makes git want to write the index back.
+    await utimes(join(directory, "a.txt"), 1, 1);
+    const before = await readFile(join(directory, ".git", "index"));
+    await new FileService().list(directory);
+    expect((await readFile(join(directory, ".git", "index"))).equals(before)).toBe(true);
+  });
+
+  it("leaves the index lock alone while counting and diffing, when only a file's time changed", async () => {
+    const root = await repository();
+    const index = () => readFile(join(root, ".git", "index"));
+    const git = new GitProcess();
+    await writeFile(join(root, "logo.png"), Buffer.from([0, 1, 2]));
+    await git.run(["add", "logo.png"], { cwd: root });
+    await git.run(["commit", "-q", "-m", "logo"], { cwd: root });
+    await utimes(join(root, "logo.png"), 1, 1);
+    await writeFile(join(root, "README.md"), "# Changed\n");
+    await utimes(join(root, "src", "app.ts"), 1, 1);
+    const before = await index();
+    const service = new FileService();
+    expect((await service.list(root)).files.filter((file) => file.status)).toMatchObject([{ path: "README.md" }]);
+    expect((await service.diff(root, "src/app.ts")).patch).toBe("");
+    expect((await service.diff(root, "README.md")).patch).toContain("+# Changed");
+    const review = new ReviewService(git);
+    const input = {
+      worktreeId: WorktreeId.parse("00000000-0000-4000-8000-000000000001"),
+      worktreePath: root,
+      repositoryPath: root,
+      branch: "main",
+      baseRef: "HEAD",
+    };
+    const { files } = await review.diff({ ...input, path: "README.md" });
+    expect(files.map((file) => file.path)).toEqual(["README.md"]);
+    expect((await index()).equals(before)).toBe(true);
+  });
+});
+
+describe("parseStatus", () => {
+  it("reads porcelain v2 entries below the worktree folder", () => {
+    const sha = "0".repeat(40);
+    const { statuses, folders, tracked } = parseStatus(
+      [
+        `1 .M N... 100644 100644 100644 ${sha} ${sha} app/a b.ts`,
+        `1 A. N... 000000 100644 100644 ${sha} ${sha} app/ü.ts`,
+        `1 .D N... 100644 100644 000000 ${sha} ${sha} app/gone.ts`,
+        `u UU N... 100644 100644 100644 100644 ${sha} ${sha} ${sha} app/both.ts`,
+        "? app/new file.ts",
+        "? app/nested/",
+        `1 .M N... 100644 100644 100644 ${sha} ${sha} other/a.ts`,
+      ],
+      "app/",
+    );
+    expect(Object.fromEntries(statuses)).toEqual({
+      "a b.ts": "modified",
+      "ü.ts": "added",
+      "gone.ts": "deleted",
+      "both.ts": "conflicted",
+      "new file.ts": "untracked",
+    });
+    expect(folders).toEqual(["nested/"]);
+    expect([...tracked.keys()]).toEqual(["a b.ts", "ü.ts", "gone.ts", "both.ts"]);
+  });
+});
+
+describe("cursorVisible", () => {
+  const links = it.skipIf(process.platform === "win32");
+
+  links("refuses the hidden file a link, a casing, or a new rule leads to, and ZLI's own files", async () => {
+    const root = await repository();
+    await writeFile(join(root, ".cursorignore"), "secret/\n");
+    await mkdir(join(root, "secret"));
+    await writeFile(join(root, "secret", "key.txt"), "hush");
+    await symlink("secret/key.txt", join(root, "file-link"));
+    await symlink("secret", join(root, "folder-link"));
+    await mkdir(join(root, "data"));
+    await writeFile(join(root, "data", "secrets-key.bin"), "key");
+    const files = new FileService({ privateDir: join(root, "data") });
+    const refused = [
+      "secret/key.txt",
+      "SECRET/Key.txt",
+      "file-link",
+      "folder-link/key.txt",
+      "data/secrets-key.bin",
+      "",
+    ];
+    expect(await files.cursorVisible(root, [...refused, "src/app.ts"])).toEqual([
+      ...refused.map(() => undefined),
+      "src/app.ts",
+    ]);
+
+    await writeFile(join(root, ".cursorignore"), "secret/\nsrc/\n");
+    expect(await files.cursorVisible(root, ["src/app.ts"])).toEqual([undefined]);
+  });
+
+  it("refuses files a rule may cover where Git cannot read it: in a nested repository or a plain folder", async () => {
+    const root = await repository();
+    await mkdir(join(root, "nested"));
+    await new GitProcess().run(["init", "-q"], { cwd: join(root, "nested") });
+    await writeFile(join(root, "nested", "a.txt"), "a");
+    const files = new FileService();
+    expect(await files.cursorVisible(root, ["nested/a.txt"])).toEqual(["nested/a.txt"]);
+    await writeFile(join(root, ".cursorignore"), "*.key\n");
+    expect(await files.cursorVisible(root, ["nested/a.txt", "README.md"])).toEqual([undefined, "README.md"]);
+
+    const plain = await plainFolder();
+    await writeFile(join(plain, "src", ".cursorignore"), "x\n");
+    await writeFile(join(plain, "src", "b.txt"), "b");
+    await writeFile(join(plain, "top.txt"), "t");
+    expect(await files.cursorVisible(plain, ["src/b.txt", "top.txt"])).toEqual([undefined, "top.txt"]);
+    expect(await files.cursorFiles(plain)).toEqual(["index.html", "top.txt"]);
+  });
+
+  links("refuses files whose rules are a link, and a tracked file whose casing changed", async () => {
+    const root = await repository();
+    await writeFile(join(root, "rules"), "app.ts\n");
+    await symlink("../rules", join(root, "src", ".cursorignore"));
+    const files = new FileService();
+    expect(await files.cursorVisible(root, ["src/app.ts", "README.md"])).toEqual([undefined, "README.md"]);
+    expect(await files.cursorFiles(root)).toEqual([".gitignore", "README.md", "rules"]);
+
+    await rm(join(root, "src", ".cursorignore"));
+    await writeFile(join(root, ".cursorignore"), "README.md\n");
+    await rename(join(root, "README.md"), join(root, "moved"));
+    await rename(join(root, "moved"), join(root, "readme.md"));
+    expect(await files.cursorVisible(root, ["readme.md", "src/app.ts"])).toEqual([undefined, "src/app.ts"]);
   });
 });

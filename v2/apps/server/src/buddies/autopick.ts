@@ -1,13 +1,14 @@
-import type {
-  BuddyProjection,
-  BuddyQuality,
-  EnginePick,
-  JobKind,
-  JobProfile,
-  PermissionMode,
-  ProviderDiscovery,
-  ProviderKind,
-  TaskProjection,
+import {
+  type BuddyProjection,
+  type BuddyQuality,
+  type EnginePick,
+  type JobKind,
+  type JobProfile,
+  type PermissionMode,
+  type ProviderDiscovery,
+  type ProviderKind,
+  permissionProblem,
+  type TaskProjection,
 } from "@zli-v2/contracts";
 
 /**
@@ -197,6 +198,11 @@ export function scoreCandidates(input: PickInput): Scored[] {
   const scored: Scored[] = [];
   for (const candidate of input.candidates) {
     if (input.exclude?.(candidate)) continue;
+    // Auto leaves out an agent that would only refuse the job. An agent the person chose stays, and says why.
+    const permission = permissionFor(input.profile, input.buddy.permissionMode);
+    if (input.buddy.engine.mode === "auto" && !input.override && permissionProblem(candidate.provider, permission)) {
+      continue;
+    }
     const tier = modelTier(candidate.model);
     if (input.minTier !== undefined && tier <= input.minTier) continue;
     const used = input.used?.get(candidate.provider) ?? 0;

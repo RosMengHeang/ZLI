@@ -18,7 +18,7 @@ import type { SavedPrompt } from "../prompts/prompts.js";
 import type { ZliBridge } from "../runtime/bridge.js";
 import { RuntimeProvider } from "../runtime/RuntimeProvider.js";
 import type { Buddy } from "../teammates/buddies.js";
-import { Composer } from "./Composer.js";
+import { Composer, resetKeptBoxesForTests } from "./Composer.js";
 import { resetComposerSkillCache, useComposerMenu } from "./ComposerMenu.js";
 import type { ComposerCommand, MentionOption } from "./composerTriggers.js";
 import { resetContextSourceCache } from "./contextSources.js";
@@ -61,6 +61,7 @@ afterEach(() => {
   requests = [];
   resetComposerSkillCache();
   resetContextSourceCache();
+  resetKeptBoxesForTests();
   document.body.replaceChildren();
 });
 

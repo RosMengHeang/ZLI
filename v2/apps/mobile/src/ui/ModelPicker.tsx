@@ -1,5 +1,5 @@
 import { reasoningHint, reasoningLabel } from "@zli-v2/client-runtime";
-import type { PermissionMode } from "@zli-v2/contracts";
+import { type PermissionMode, permissionProblem } from "@zli-v2/contracts";
 import { useEffect, useMemo, useState } from "react";
 import { FlatList, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from "react-native";
 
@@ -48,6 +48,7 @@ export function ModelPicker({
   onModel,
   modelNote,
   agentSwitchBlocked,
+  agentSwitchNote,
   levels,
   defaultLevel,
   effort,
@@ -67,6 +68,8 @@ export function ModelPicker({
   modelNote?: string | undefined;
   /** When set, lets the user browse other providers/accounts but holds switching until the turn finishes. */
   agentSwitchBlocked?: string | undefined;
+  /** What picking another provider or account does, shown while one is open. */
+  agentSwitchNote?: string | undefined;
   levels: readonly string[];
   defaultLevel?: string | undefined;
   effort: string | undefined;
@@ -245,13 +248,15 @@ export function ModelPicker({
         <View style={local.subBody}>
           {PERMISSIONS.map((option) => {
             const on = option.mode === permission;
+            const problem = permissionProblem(value.provider, option.mode);
+            const locked = !onPermission || problem !== undefined;
             return (
               <Tappable
                 key={option.mode}
                 accessibilityRole="radio"
-                accessibilityState={{ checked: on, disabled: !onPermission }}
+                accessibilityState={{ checked: on, disabled: locked }}
                 accessibilityLabel={option.label}
-                disabled={!onPermission}
+                disabled={locked}
                 onPress={() => {
                   onPermission?.(option.mode);
                   setSubView("models");
@@ -262,7 +267,7 @@ export function ModelPicker({
                   {
                     backgroundColor: on ? palette.well : pressed ? palette.raised : "transparent",
                     borderColor: on ? palette.borderStrong : palette.border,
-                    opacity: onPermission ? 1 : 0.5,
+                    opacity: locked ? 0.5 : 1,
                   },
                 ]}
               >
@@ -271,7 +276,7 @@ export function ModelPicker({
                   <Text style={[local.optionTitle, { color: palette.text, fontWeight: on ? "600" : "500" }]}>
                     {option.label}
                   </Text>
-                  <Text style={[local.optionSub, { color: palette.dim }]}>{option.description}</Text>
+                  <Text style={[local.optionSub, { color: palette.dim }]}>{problem ?? option.description}</Text>
                 </View>
                 <View style={local.check}>
                   {on ? <Icon name="check" size={17} color={palette.accent} strokeWidth={2.5} /> : null}
@@ -279,6 +284,11 @@ export function ModelPicker({
               </Tappable>
             );
           })}
+          {permissionProblem(value.provider, "supervised") ? (
+            <Text style={[local.note, { color: palette.dim }]}>
+              New chats start in Read only when your default is a level this agent lacks.
+            </Text>
+          ) : null}
           {!onPermission && permissionNote ? (
             <Text style={[local.note, { color: palette.dim }]}>{permissionNote}</Text>
           ) : null}
@@ -396,6 +406,8 @@ export function ModelPicker({
 
           {viewingOtherAgent && agentSwitchBlocked ? (
             <Text style={[local.blockedNote, { color: palette.tones.amber.ink }]}>{agentSwitchBlocked}</Text>
+          ) : viewingOtherAgent && agentSwitchNote ? (
+            <Text style={[local.blockedNote, { color: palette.dim }]}>{agentSwitchNote}</Text>
           ) : null}
 
           <FlatList

@@ -90,10 +90,9 @@ import { type MessageMatch, newestMatches } from "./chatSearch.js";
 import { DraftCard } from "./DraftCard.js";
 import { ProjectMark } from "./ProjectMark.js";
 import { ProjectRail } from "./ProjectRail.js";
-import { SessionDot } from "./SessionDot.js";
 import { SidebarToolbar, shownTools } from "./SidebarToolbar.js";
 import { SidebarPlanLimits } from "./SidebarUsageStrip.js";
-import { AskLine, LiveStep, ReplyPreview } from "./sessionLines.js";
+import { AskLine, LiveMark, LiveStep, ReplyPreview } from "./sessionLines.js";
 import {
   SIDEBAR_STYLE,
   type SidebarStyle,
@@ -184,6 +183,8 @@ type Props = {
   onRenameSession?: ((session: AgentSession) => void) | undefined;
   /** Hands a chat to a buddy or a group, which reads it and carries on. */
   onHandToBuddy?: ((session: AgentSession) => void) | undefined;
+  /** Absent where chats cannot go to another machine. */
+  onMoveToMachine?: ((session: AgentSession) => void) | undefined;
   onSelectWorktree(worktree: WorktreeProjection): void;
   onNewAgent(project?: ProjectProjection): void;
   /** Opens the issue picker for the project, to start a chat from an issue. */
@@ -249,7 +250,7 @@ const RECENT_CHATS = 5;
 const noOlder: ReadonlySet<string> = new Set();
 
 /** Every chat row the keyboard walks, in the order they show: the list, Working included, then the Done row. */
-const chatRows = ".sidebar-scroll .session-row, .sidebar-scroll .shelf-row, .sidebar-settled .session-row";
+const chatRows = ".sidebar-scroll .session-row, .sidebar-settled .session-row";
 
 export const Sidebar = memo(function Sidebar({
   projection: givenProjection,
@@ -264,6 +265,7 @@ export const Sidebar = memo(function Sidebar({
   onDeleteSession,
   onRenameSession,
   onHandToBuddy,
+  onMoveToMachine,
   onSelectWorktree,
   onNewAgent,
   onStartFromIssue,
@@ -405,7 +407,7 @@ export const Sidebar = memo(function Sidebar({
       ? cachedChatPullRequests(
           session.worktreeId,
           chatLinksIn(
-            linksPerThread,
+            (threadId) => linksPerThread.get(threadId),
             conversationThreads(session.thread, session.threads).map((thread) => thread.threadId),
           ),
         )
@@ -546,6 +548,19 @@ export const Sidebar = memo(function Sidebar({
     if (!parent || runIds.has(session.sessionId)) continue;
     subAgentsOf.set(parent.sessionId, [...(subAgentsOf.get(parent.sessionId) ?? []), session]);
   }
+  /** Every agent a chat started, and the ones those started. Agents brought into a chat talk inside it. */
+  const agentsUnder = (session: AgentSession): AgentSession[] => {
+    const found = new Map<string, AgentSession>();
+    const collect = (sessionId: string) => {
+      for (const child of subAgentsOf.get(sessionId) ?? []) {
+        if (child.sessionId === session.sessionId || child.thread?.joins || found.has(child.sessionId)) continue;
+        found.set(child.sessionId, child);
+        collect(child.sessionId);
+      }
+    };
+    collect(session.sessionId);
+    return [...found.values()];
+  };
 
   // Once several projects sit empty beside ones in use, as after setup adds every folder found, the empty
   // ones fold into one row. Pinned and selected projects stay listed; a short list is left as it is.
@@ -638,9 +653,15 @@ export const Sidebar = memo(function Sidebar({
               Compare
             </Button>
           ) : (
-            <span className="run-group-progress">
+            <Button
+              variant="ghost"
+              size="xs"
+              className="run-group-progress"
+              aria-label={`Watch the runs, ${doneCount} of ${count} done`}
+              onClick={() => onCompareRuns(group)}
+            >
               {doneCount} of {count} done
-            </span>
+            </Button>
           )}
         </div>
         <ul className="session-list run-list">
@@ -1046,6 +1067,13 @@ export const Sidebar = memo(function Sidebar({
         title: "A buddy or group reads this chat and carries on",
         run: () => onHandToBuddy(session),
       });
+    if (onMoveToMachine && session.thread && !session.thread.move)
+      items.push({
+        label: "Move to another machine",
+        icon: "monitor",
+        title: "The chat and its files go on there",
+        run: () => onMoveToMachine(session),
+      });
     const pinned = layout.chatPinned(session.sessionId);
     items.push({
       label: pinned ? "Unpin chat" : "Pin chat",
@@ -1149,8 +1177,11 @@ export const Sidebar = memo(function Sidebar({
     const shownStatus = displayStatus(session);
     const status = runStatus ? runStateLabel[runStatus] : sessionStatusLabel[shownStatus];
     const showWorking = shownStatus === "working" && workingTree.has(session.sessionId);
-    const delegatedStatus = attentionLabel(session) ? (
-      <span className="session-status is-waiting">{attentionLabel(session)}</span>
+    const attention =
+      attentionLabel(session) ??
+      (sidebarStyle === "tree" && runIndex === undefined && session.status === "waiting" ? "Needs input" : undefined);
+    const delegatedStatus = attention ? (
+      <span className="session-status is-waiting">{attention}</span>
     ) : showWorking ? (
       <span className="session-status is-working">Working</span>
     ) : null;
@@ -1185,6 +1216,26 @@ export const Sidebar = memo(function Sidebar({
     // In Branches a sub-agent on another branch is that branch's row, so it nests only on its own branch.
     const nestedAgents =
       sidebarStyle === "branches" ? helpers.filter((child) => child.worktreeId === session.worktreeId) : helpers;
+    // The folder view lists no sub-agents. Their chat's row speaks for them: it says when one works or needs the
+    // person, opens the one that does, and lists them all in its menu.
+    const folderView = sidebarStyle === "tree" && sidebarView === "projects" && !withProject;
+    const hidden = folderView && runIndex === undefined ? agentsUnder(session) : [];
+    const asking =
+      session.status === "waiting"
+        ? undefined
+        : hidden.find((child) => child.status === "waiting" || child.thread?.usageLimit || needsLogin(child.thread));
+    const lit = active || hidden.some((child) => child.sessionId === activeSessionId);
+    const agentTitle = (child: AgentSession) =>
+      sessionAgentName(child) ?? sessionTitle(child, projection?.messages, projection?.providers);
+    const rowMenu = (): MenuItem[] => [
+      ...hidden.map((child) => ({
+        label: `Open ${agentTitle(child)}`,
+        title: sessionStatusLabel[child.status],
+        run: () => onSelectSession(child),
+      })),
+      ...(hidden.length > 0 ? [{ separator: true } as const] : []),
+      ...sessionMenuItems(session, runIndex === undefined ? worktree : undefined),
+    ];
     const note = sidebarStyle === "rail" && runIndex === undefined && !live && !failure ? noteOf(session) : undefined;
     // The card's second line says what matters now: what the chat is doing, what it asks, why it failed, or
     // the last thing it said.
@@ -1213,11 +1264,11 @@ export const Sidebar = memo(function Sidebar({
     return (
       <li className={`session-entry${runIndex === undefined ? "" : " is-run"}`} key={session.sessionId}>
         <button
-          className={`session-row${twoLine ? " is-two-line" : runIndex === undefined ? " is-one-line" : ""}${meta ? " has-meta" : ""}${active ? " is-active" : ""}${isUnread ? " is-unread" : ""}`}
+          className={`session-row${twoLine ? " is-two-line" : runIndex === undefined ? " is-one-line" : ""}${meta ? " has-meta" : ""}${lit ? " is-active" : ""}${isUnread ? " is-unread" : ""}`}
           type="button"
-          aria-label={`${name}, ${providerName}, ${note?.text ?? status}${background ? ", in the background" : ""}${isUnread ? ", unread" : ""}${holdsDraft(session) ? ", unsent draft" : ""}`}
+          aria-label={`${name}, ${providerName}, ${note?.text ?? status}${asking ? `, opens ${agentTitle(asking)}, which needs you` : ""}${background ? ", in the background" : ""}${isUnread ? ", unread" : ""}${holdsDraft(session) ? ", unsent draft" : ""}`}
           aria-current={active ? "true" : undefined}
-          onClick={() => onSelectSession(session)}
+          onClick={() => onSelectSession(asking && asking.sessionId !== activeSessionId ? asking : session)}
           // A chat dragged onto a message box goes along with the next message as context.
           draggable={session.mode === "chat" && session.thread ? true : undefined}
           onDragStart={
@@ -1238,15 +1289,15 @@ export const Sidebar = memo(function Sidebar({
                 }
               : undefined
           }
-          onContextMenu={(event) =>
-            openContextMenu(event, "Agent actions", () =>
-              sessionMenuItems(session, runIndex === undefined ? worktree : undefined),
-            )
-          }
+          onContextMenu={(event) => openContextMenu(event, "Agent actions", rowMenu)}
           title={`${agentName ? `${agentName}\n` : ""}${worktree ? `${title}\n${worktree.branch} · ${worktree.path}` : title}${account ? `\nAccount: ${account}` : ""}${parentName ? `\nStarted by ${parentName}` : ""}${failure ? `\n${failure}` : ""}`}
         >
           <span className="session-face">
-            <SessionDot session={{ status: shownStatus }} unread={isUnread} quietStart={session.mode === "chat"} />
+            <LiveMark
+              session={{ status: asking ? "waiting" : shownStatus, thread: session.thread }}
+              unread={isUnread}
+              quietStart={session.mode === "chat"}
+            />
           </span>
           <span className="session-copy">
             <span className="session-line">
@@ -1365,12 +1416,7 @@ export const Sidebar = memo(function Sidebar({
           )}
         </button>
         <span className="row-more">
-          <MenuButton
-            label="Agent actions"
-            tooltip="More"
-            size="xs"
-            items={() => sessionMenuItems(session, runIndex === undefined ? worktree : undefined)}
-          />
+          <MenuButton label="Agent actions" tooltip="More" size="xs" items={rowMenu} />
         </span>{" "}
         {showWorktreeAlert && worktree && info?.needsAttention ? (
           <div className="session-worktree-alert">
@@ -1381,7 +1427,7 @@ export const Sidebar = memo(function Sidebar({
         {groups?.map((group) => (
           <div key={group.groupId}>{renderGroup(group, projectWorktrees)}</div>
         ))}
-        {nestedAgents.length > 0 ? (
+        {!folderView && nestedAgents.length > 0 ? (
           <ul className="session-list sub-agent-list" aria-label={`Sub-agents of ${agentName ?? title}`}>
             {nestedAgents.map((child) =>
               renderSession(child, projectWorktrees, groupsBySource.get(child.sessionId), undefined, false, below),
@@ -1586,6 +1632,18 @@ export const Sidebar = memo(function Sidebar({
           <span className="sidebar-scope-label">Projects</span>
         </span>
       )}
+      {sidebarView === "projects" &&
+      sessions.some((entry) => unread.has(entry.sessionId) && !parents.has(entry.sessionId)) ? (
+        <Button
+          variant="ghost"
+          size="xs"
+          className="sidebar-mark-read"
+          tooltip="Clear the finished and failed marks"
+          onClick={clearUnread}
+        >
+          Mark all read
+        </Button>
+      ) : null}
       <fieldset className="sidebar-view-switch" aria-label="List chats">
         <button
           type="button"
@@ -1654,7 +1712,7 @@ export const Sidebar = memo(function Sidebar({
                 <span className="activity-state is-waiting">{attentionLabel(session)}</span>
               ) : (
                 <ActivityState
-                  session={{ status: displayStatus(session) }}
+                  session={{ status: displayStatus(session), thread: session.thread }}
                   unread={isUnread}
                   time={withTime ? relativeTime(session.updatedAt, now) : ""}
                 />
@@ -1893,85 +1951,18 @@ export const Sidebar = memo(function Sidebar({
   const moveBetweenChats = (event: KeyboardEvent<HTMLElement>) => {
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
     const target = event.target as HTMLElement;
-    if (!target.matches(".session-row, .shelf-row")) return;
+    if (!target.matches(".session-row")) return;
     // The list, the Working row and the Done row are one run of chats for the keyboard.
     const all = [...(asideRef.current ?? event.currentTarget).querySelectorAll<HTMLButtonElement>(chatRows)];
     const rows = all.includes(target as HTMLButtonElement)
       ? all
-      : [...event.currentTarget.querySelectorAll<HTMLButtonElement>(".session-row, .shelf-row")];
+      : [...event.currentTarget.querySelectorAll<HTMLButtonElement>(".session-row")];
     const index = rows.indexOf(target as HTMLButtonElement);
     const next = rows[event.key === "ArrowDown" ? index + 1 : index - 1];
     event.preventDefault();
     if (next) next.focus();
     else if (event.key === "ArrowUp") searchRef.current?.focus();
   };
-
-  // Agents that asked for something, and chats that finished or failed out of view, from every project.
-  const shelf = sessions
-    .filter((session) => session.status === "waiting" || unread.has(session.sessionId))
-    .sort(
-      (left, right) =>
-        Number(right.status === "waiting") - Number(left.status === "waiting") ||
-        (right.updatedAt ?? "").localeCompare(left.updatedAt ?? ""),
-    );
-  const renderShelf = () => (
-    <section className="sidebar-shelf" aria-label="Waiting on you">
-      <div className="shelf-head">
-        <h2 className="shelf-heading">Waiting on you</h2>
-        <span className="shelf-count">{shelf.length}</span>
-        {unread.size > 0 ? (
-          <Button
-            variant="ghost"
-            size="xs"
-            className="shelf-clear"
-            tooltip="Mark finished chats as seen"
-            onClick={clearUnread}
-          >
-            Clear
-          </Button>
-        ) : null}
-      </div>
-      <ul className="shelf-list">
-        {shelf.map((session) => {
-          const worktree = worktrees.find((entry) => entry.worktreeId === session.worktreeId);
-          const project = projects.find((entry) => entry.projectId === worktree?.projectId);
-          const title = sessionAgentName(session) ?? sessionTitle(session, projection?.messages, projection?.providers);
-          const tone = session.status === "waiting" ? "waiting" : session.status === "failed" ? "failed" : "done";
-          const said = { waiting: "needs your answer", failed: "failed", done: "finished" }[tone];
-          const threadId = session.thread?.threadId;
-          return (
-            <li key={session.sessionId}>
-              <button
-                className={`shelf-row is-${tone}${session.sessionId === activeSessionId ? " is-active" : ""}`}
-                type="button"
-                aria-label={`${title}, ${said}${project ? `, in ${project.name}` : ""}`}
-                onClick={() => onSelectSession(session)}
-              >
-                <SessionDot session={session} />
-                <span className="shelf-copy">
-                  <span className="shelf-line">
-                    <span className="shelf-title">{title}</span>
-                    {project ? <span className="shelf-project">{project.name}</span> : null}
-                  </span>
-                  <span className="shelf-reason">
-                    {tone === "waiting" && threadId ? (
-                      <AskLine threadId={threadId} provider={session.provider} />
-                    ) : tone === "failed" ? (
-                      (session.thread?.errorMessage ?? session.pending?.errorMessage ?? "Failed")
-                    ) : threadId ? (
-                      <ReplyPreview threadId={threadId} />
-                    ) : (
-                      "Finished"
-                    )}
-                  </span>
-                </span>
-              </button>
-            </li>
-          );
-        })}
-      </ul>
-    </section>
-  );
 
   if (sidebarStyle === "rail") {
     // A worktree's fix shows once, under the first of its agents in the list.
@@ -2189,8 +2180,6 @@ export const Sidebar = memo(function Sidebar({
             <>
               {/* Under the team, so the two lists read as two things. */}
               {listHead}
-              {/* With one project every chat is already in view, so the shelf would only repeat it. */}
-              {shelf.length > 0 && listedProjects.length > 1 ? renderShelf() : null}
               {listedProjects.map((project) => {
                 const projectWorktrees = worktrees.filter((worktree) => worktree.projectId === project.projectId);
                 const worktreeIds = new Set<string>(projectWorktrees.map((worktree) => worktree.worktreeId));
@@ -2232,7 +2221,9 @@ export const Sidebar = memo(function Sidebar({
                     session.sessionId !== activeSessionId &&
                     !layout.chatPinned(session.sessionId) &&
                     !unread.has(session.sessionId) &&
-                    !subAgentsOf.has(session.sessionId) &&
+                    !workingTree.has(session.sessionId) &&
+                    !blockedTree.has(session.sessionId) &&
+                    !agentsUnder(session).some((child) => child.sessionId === activeSessionId) &&
                     !groupsBySource.has(session.sessionId),
                 );
                 const olderShown = olderOpen.has(project.projectId);

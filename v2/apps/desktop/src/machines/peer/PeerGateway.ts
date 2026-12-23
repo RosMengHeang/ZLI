@@ -16,7 +16,6 @@ import {
   decodePeerFrame,
   encodePeerFrame,
   equalBytes,
-  filterProjectionForGrant,
   filterServerMessageForGrant,
   fromBase64Url,
   HandshakeError,
@@ -536,13 +535,9 @@ export class PeerGateway {
         sendGrantUpdated: (nextGrant) => {
           grant = nextGrant;
           sendSealed({ type: "peer.grant.updated", grant: nextGrant } satisfies PeerServerControl);
-          const currentProjection = options.projection();
-          if (currentProjection && phase === "open") {
-            sendSealed({
-              type: "projection",
-              projection: filterProjectionForGrant(currentProjection, nextGrant),
-            });
-          }
+          // From the runtime, which sends every step: the desktop's own projection leaves out quiet chats' steps.
+          if (phase === "open" && upstream?.readyState === WebSocket.OPEN)
+            upstream.send(JSON.stringify({ type: "projection.get" }));
         },
         sendRevoked: (reason) => {
           sendSealed({ type: "peer.revoked", reason } satisfies PeerServerControl);

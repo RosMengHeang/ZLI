@@ -10,6 +10,7 @@ import { memo, useCallback, useContext, useEffect, useRef, useState } from "reac
 
 import { providerDisplayName } from "../agent/providers.js";
 import { ChatBackdrop } from "../chat/ChatBackdrop.js";
+import { ChatSteps } from "../chat/ChatSteps.js";
 import { ChatStart, ChatView, type GuestRequest, type SideStart, type StartRunsRequest } from "../chat/ChatView.js";
 import { type DraftChange, DraftChat, type DraftMessage } from "../chat/DraftChat.js";
 import type { SideChatPanel } from "../chat/SideChat.js";
@@ -30,7 +31,7 @@ import { customChatTitle, setChatTitle, useChatTitlesVersion } from "./chatTitle
 import { COMPUTER_OVERLAY_WIDTH, setComputerColumnShown, useComputerColumnShown } from "./computerColumn.js";
 import { EnvironmentButton } from "./EnvironmentButton.js";
 import type { ChatPlace } from "./launch.js";
-import { RunsCard } from "./RunsCard.js";
+import { RunsCard, type RunsCardProps } from "./RunsCard.js";
 import {
   type AgentSession,
   chatStatusLabel,
@@ -115,6 +116,7 @@ export const AgentTile = memo(function AgentTile({
   onNewChat,
   canCarryContext = false,
   onOpenChat,
+  corners = { left: true, right: true },
   tall = false,
   onRename,
   startedBy,
@@ -162,7 +164,7 @@ export const AgentTile = memo(function AgentTile({
   /** Where this agent sits in a best-of run that is still being compared. */
   run?: RunPosition | undefined;
   /** Best-of runs started from this chat: how many finished, and a way to compare them. */
-  runsCard?: { done: number; count: number; onCompare(): void } | undefined;
+  runsCard?: RunsCardProps | undefined;
   onStartRuns?: ((request: StartRunsRequest) => Promise<string | undefined>) | undefined;
   /** Starts another agent inside this tile's chat. */
   onBringIn?: ((request: GuestRequest) => Promise<{ threadId: string } | { error: string }>) | undefined;
@@ -189,6 +191,8 @@ export const AgentTile = memo(function AgentTile({
   canCarryContext?: boolean | undefined;
   /** Shows one of this session's earlier chats in the tile. */
   onOpenChat?: ((threadId: string) => void) | undefined;
+  /** Which of the window's top corners the header sits under, so it keeps clear of the buttons there. */
+  corners?: { left: boolean; right: boolean } | undefined;
   /** Spans two grid rows to fill the space a short last row leaves. */
   tall?: boolean | undefined;
   /** Opens the dialog that names or renames a terminal agent. Absent until the agent has started. */
@@ -389,7 +393,7 @@ export const AgentTile = memo(function AgentTile({
   return (
     <section
       ref={setTileElement}
-      className={`agent-tile${active ? " is-active" : ""}${tall ? " is-tall" : ""}`}
+      className={`agent-tile${active ? " is-active" : ""}${tall ? " is-tall" : ""}${corners.left ? " is-top-left" : ""}${corners.right ? " is-top-right" : ""}`}
       data-session-id={session.sessionId}
       aria-label={agentName ? `${agentName}, ${title}, ${displayName}` : `${title}, ${displayName}`}
       onFocusCapture={onFocus}
@@ -690,32 +694,33 @@ export const AgentTile = memo(function AgentTile({
           ) : thread ? (
             <>
               {runsCard ? <RunsCard {...runsCard} /> : null}
-              <ChatView
-                key={thread.threadId}
-                projection={projection}
-                thread={thread}
-                worktree={worktree}
-                onOpenDiff={onOpenDiff}
-                onRestart={() => void start("chat")}
-                onSwitchAgent={onSwitchAgent}
-                onMoveChat={onMoveChat}
-                onSwitchBranch={onSwitchBranch}
-                onAddFolder={onAddFolder}
-                onOpenConnectors={onOpenConnectors}
-                onStartRuns={onStartRuns}
-                onBringIn={onBringIn}
-                onDiscardGuest={onDiscardGuest}
-                onRemoveGuest={onRemoveGuest}
-                onOpenAgent={onOpenAgent}
-                subAgentHost={subAgentHost}
-                onSubAgentSelect={() => setOverlayOpen(false)}
-                onBranch={onBranch}
-                onNewChatWithPrompt={onNewChatWithPrompt}
-                onAskAside={onAskAside}
-                onCloseAside={onCloseAside}
-                sideChatPanel={sideChatPanel}
-                active={active}
-              />
+              <ChatSteps key={thread.threadId} thread={thread} projection={projection}>
+                <ChatView
+                  projection={projection}
+                  thread={thread}
+                  worktree={worktree}
+                  onOpenDiff={onOpenDiff}
+                  onRestart={() => void start("chat")}
+                  onSwitchAgent={onSwitchAgent}
+                  onMoveChat={onMoveChat}
+                  onSwitchBranch={onSwitchBranch}
+                  onAddFolder={onAddFolder}
+                  onOpenConnectors={onOpenConnectors}
+                  onStartRuns={onStartRuns}
+                  onBringIn={onBringIn}
+                  onDiscardGuest={onDiscardGuest}
+                  onRemoveGuest={onRemoveGuest}
+                  onOpenAgent={onOpenAgent}
+                  subAgentHost={subAgentHost}
+                  onSubAgentSelect={() => setOverlayOpen(false)}
+                  onBranch={onBranch}
+                  onNewChatWithPrompt={onNewChatWithPrompt}
+                  onAskAside={onAskAside}
+                  onCloseAside={onCloseAside}
+                  sideChatPanel={sideChatPanel}
+                  active={active}
+                />
+              </ChatSteps>
             </>
           ) : (
             <EmptyState

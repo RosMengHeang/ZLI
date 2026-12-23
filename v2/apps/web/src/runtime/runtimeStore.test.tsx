@@ -159,6 +159,25 @@ describe("createRuntimeStore folding events", () => {
     expect(after?.projects).toBe(before?.projects);
   });
 
+  it("goes on in a hidden window, which draws no frames, while something follows it", async () => {
+    const frames = vi.spyOn(globalThis, "requestAnimationFrame").mockReturnValue(1);
+    try {
+      const fake = foldingBridge(projection(1));
+      const store = createRuntimeStore(fake.bridge);
+      const stop = store.start();
+      await vi.waitFor(() => expect(frames).toHaveBeenCalled());
+      expect(store.getSnapshot()).toBeUndefined();
+      const release = store.followHidden();
+      expect(store.getSnapshot()?.lastSequence).toBe(1);
+      fake.send({ kind: "event", envelope: appended(2, "Followed") });
+      await vi.waitFor(() => expect(store.getSnapshot()?.lastSequence).toBe(2));
+      release();
+      stop();
+    } finally {
+      frames.mockRestore();
+    }
+  });
+
   it("catches up when an event overtakes the initial fetch", async () => {
     const fake = foldingBridge(projection(1));
     const fetch = vi
@@ -226,6 +245,28 @@ describe("entriesForThread after a streamed update", () => {
     expect(entriesForThread(next, "added").map((entry) => entry.text)).toEqual(["New"]);
     expect(entriesForThread(next, "other")).toEqual([]);
     expect(entriesForThread(next, threadId).map((entry) => entry.text)).toEqual(["One"]);
+  });
+});
+
+describe("entriesForThread while many agents stream", () => {
+  it("finds the same entries as reading the whole list, and keeps untouched threads' arrays", () => {
+    const ids = ["t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "quiet"];
+    const entry = (id: string, text: string) => ({ ...message(text), threadId: id });
+    let entries = ids.flatMap((id) => [entry(id, "One"), entry(id, "Two")]);
+    const quiet = entriesForThread(entries, "quiet");
+    for (let round = 0; round < 30; round += 1) {
+      // Eight replies grow at once, some gain a message, and now and then the oldest of one is dropped.
+      entries = entries.map((item) =>
+        item.threadId !== "quiet" && item.text.startsWith("Two") ? { ...item, text: `${item.text}.` } : item,
+      );
+      if (round % 3 === 0) entries = [...entries, entry(ids[round % 8] as string, `New ${round}`)];
+      if (round % 7 === 6) {
+        const oldest = entries.findIndex((item) => item.threadId === ids[round % 8]);
+        entries = entries.filter((_, index) => index !== oldest);
+      }
+      for (const id of ids) expect(entriesForThread(entries, id)).toEqual(entries.filter((e) => e.threadId === id));
+      if (round < 6) expect(entriesForThread(entries, "quiet")).toBe(quiet);
+    }
   });
 });
 

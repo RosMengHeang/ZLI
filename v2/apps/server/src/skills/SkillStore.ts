@@ -1,12 +1,12 @@
-import { readFile, rename, rm } from "node:fs/promises";
+import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 
 import {
   AGENT_SKILL_DIRS,
   agentsReading,
+  BuiltInProviderKind,
   type FoundSkill,
   PROJECT_SKILLS_DIR,
-  BuiltInProviderKind,
   type ProjectId,
   SKILL_FILE,
   type SkillDocument,
@@ -17,7 +17,7 @@ import {
   type SkillSyncOutcome,
 } from "@zli-v2/contracts";
 
-import { isPlainObject, writeFileAtomic } from "../browser-tool/browserTool.js";
+import { isPlainObject, renameWithRetry, writeFileAtomic } from "../browser-tool/browserTool.js";
 import {
   fetchGithubSkills,
   type GithubSkillSource,
@@ -207,7 +207,7 @@ export class SkillStore {
       if (renaming) {
         const from = join(root, previousName);
         if ((await pathKind(from)) === "missing") throw new SkillError(`There is no skill named ${previousName}.`);
-        await rename(from, target);
+        await renameWithRetry(from, target);
         if (scope.kind === "user") this.renameState(previousName, draft.name);
       }
       let previous: ReturnType<typeof parseSkillMarkdown> | undefined;

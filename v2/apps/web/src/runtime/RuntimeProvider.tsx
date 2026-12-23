@@ -45,6 +45,11 @@ export function useRuntime(): Pick<RuntimeContextValue, "bridge" | "dispatch"> {
   return useMemo(() => ({ bridge, dispatch }), [bridge, dispatch]);
 }
 
+/** The store itself, for work that follows the runtime outside of rendering. */
+export function useRuntimeStore(): RuntimeStore {
+  return useRuntimeContext().store;
+}
+
 /**
  * Subscribes to the part of the projection that `selector` returns. The component re-renders only
  * when that result changes, compared with `isEqual`, which must be a stable function.
@@ -87,6 +92,17 @@ export function useRuntimeConnected(): boolean {
     };
   }, [bridge]);
   return connected;
+}
+
+/**
+ * Keeps these chats' steps in the projection while the component is mounted, and says whether they are all there.
+ * The runtime leaves quiet chats' steps out until something shows them.
+ */
+export function useThreadSteps(threadIds: readonly string[]): boolean {
+  const { store } = useRuntimeContext();
+  const key = threadIds.join(" ");
+  useEffect(() => (key ? store.holdSteps(key.split(" ")) : undefined), [store, key]);
+  return useRuntimeSelector((projection) => !projection?.parkedThreads?.some((id) => key.includes(id)));
 }
 
 const whole = (projection: RuntimeProjection | undefined) => projection;
