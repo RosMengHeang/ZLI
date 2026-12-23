@@ -14,6 +14,8 @@
   transition: box-shadow var(--zli-duration-base) var(--zli-ease);
 }
 .app-shell.is-columns .agent-tile, .app-shell.is-columns .agent-grid-region:has(> :is(.empty-state, .start-chat)) { box-shadow: none; }
+/* A tile waiting its turn to open shows only its title. */
+.agent-tile.is-waiting .tile-header { color: var(--zli-muted); }
 .agent-tile.is-tall { grid-row: span 2; }
 /* The selected agent is the one place a tile carries the accent: it is where typing goes. */
 /* A quiet hairline edge; the accent marks the active chat only when several share the screen. */

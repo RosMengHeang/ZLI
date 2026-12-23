@@ -699,7 +699,7 @@ function GeneralSettings({
       <SettingsGroup title="Chats">
         <Switch
           label="Show several chats at once"
-          hint="Open chats share the screen side by side. Off shows one chat at a time."
+          hint="Chats you open from the sidebar share the screen side by side. Off shows one chat at a time."
           checked={settings.severalChats}
           onChange={(checked) => updateAppSettings((current) => ({ ...current, severalChats: checked }))}
         />

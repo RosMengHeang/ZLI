@@ -723,6 +723,25 @@ export function gridColumns(count: number): number {
 export const MIN_TILE_WIDTH = 380;
 const GRID_GAP = 8;
 
+/** The least height of a row once there are several; past that the grid scrolls. */
+export const MIN_ROW_HEIGHT = 260;
+
+/**
+ * Whether a tile's header can sit under the sidebar switch at the top left and the window's own buttons at the
+ * top right, so only those headers keep room for them. In a grid that scrolls, any row can reach the top.
+ */
+export function tileCorners(
+  index: number,
+  { columns, tall }: { columns: number; tall: number },
+  scrolls: boolean,
+): { left: boolean; right: boolean } {
+  const firstRow = index < columns;
+  if (!firstRow && !scrolls) return { left: false, right: false };
+  // The second row starts after the tall tiles, which reach down into it.
+  const column = firstRow ? index : (index + tall) % columns;
+  return { left: column === 0, right: column === columns - 1 };
+}
+
 /**
  * Columns for n tiles in a grid `width` pixels wide. Tiles that would fall under the minimum width
  * stack into more rows instead, so opening a side panel does not squeeze every agent into a sliver.

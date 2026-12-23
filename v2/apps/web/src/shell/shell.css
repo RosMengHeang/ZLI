@@ -252,11 +252,12 @@
 .app-shell .agent-grid-region { position: relative; }
 .app-shell .agent-grid-region::before { position: absolute; top: 0; right: 0; left: 0; height: var(--zli-bar-height); content: ""; pointer-events: none; -webkit-app-region: drag; }
 .app-shell .agent-grid-region :is(button, a, input, select, textarea, [role="menu"], [role="tab"]) { -webkit-app-region: no-drag; }
-.app-shell:not(.has-panel) .tile-header { padding-right: calc(var(--zli-topbar-width, 0px) + 2px); }
+/* Only the tile in the corner sits under the bar; the others put their buttons at their own right edge. */
+.app-shell:not(.has-panel) .agent-tile.is-top-right .tile-header { padding-right: calc(var(--zli-topbar-width, 0px) + 2px); }
 .app-shell .panel-tabs { padding-right: calc(var(--zli-topbar-width, 0px) + var(--zli-space-1-5)); }
 /* With the sidebar hidden, Show sidebar sits at the left end of the header row, before the chat's title. */
 .columns-lead { position: absolute; top: 0; left: 0; z-index: 5; display: flex; align-items: center; height: var(--zli-bar-height); padding-left: max(var(--zli-space-2), env(titlebar-area-x, 0px)); gap: 2px; -webkit-app-region: no-drag; }
-.app-shell.is-sidebar-hidden .tile-header { padding-left: calc(max(var(--zli-space-2), env(titlebar-area-x, 0px)) + 64px); }
+.app-shell.is-sidebar-hidden .agent-tile.is-top-left .tile-header { padding-left: calc(max(var(--zli-space-2), env(titlebar-area-x, 0px)) + 64px); }
 /*
  * Classic: the work area is one white card, inset from the window on three sides and flush with the sidebar on the
  * fourth. The floating bar sits inside the card's top-right corner, beside the window's own buttons, and the canvas
@@ -298,7 +299,7 @@
 
 /* The sidebar's switch lives in the main panel's top-left corner; the chat's header keeps room for it. */
 .columns-lead:not(.is-sidebar-hidden) { padding-left: var(--zli-space-2); }
-.app-shell:not(.is-sidebar-hidden) .tile-header { padding-left: 44px; }
+.app-shell:not(.is-sidebar-hidden) .agent-tile.is-top-left .tile-header { padding-left: 44px; }
 .app-shell.is-columns:not(.is-sidebar-hidden) .columns-lead { left: 0; }
 
 /* ---------- Pages in the main panel ---------- */

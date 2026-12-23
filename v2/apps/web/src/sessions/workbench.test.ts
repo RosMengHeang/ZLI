@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   closeProjectAgents,
+  endBoard,
   focusProject,
   forgetSession,
   forgetStaleBoards,
@@ -12,6 +13,7 @@ import {
   parseWorkbenchState,
   roomBesideGrid,
   sessionProjects,
+  startBoard,
   type WorkbenchState,
 } from "./workbench.js";
 
@@ -26,6 +28,30 @@ const projectOf = new Map([
 ]);
 const open = (current: WorkbenchState) =>
   ["a1", "a2", "a3", "b1", "loose"].filter((id) => !current.closed.includes(id));
+
+describe("several chats at once", () => {
+  const all = ["a1", "a2", "a3", "b1", "loose"];
+
+  it("starts with the chat on screen and gives the others back when turned off", () => {
+    const before = state({ closed: ["a3"], boards: { A: ["a1", "a2"] }, activeSessionId: "a2" });
+    const board = startBoard(before, all, "a2");
+    expect(open(board)).toEqual(["a2"]);
+    expect(board.boards).toEqual({});
+    const after = endBoard(board);
+    expect(after.closed).toEqual(["a3"]);
+    expect(after.setAside).toBeUndefined();
+    expect(endBoard(after)).toBe(after);
+  });
+
+  it("keeps every closed chat closed after a restart, however many there are", () => {
+    const many = Array.from({ length: 1200 }, (_, index) => `s${index}`);
+    const loaded = parseWorkbenchState(JSON.stringify(startBoard(state(), many, "s1199")));
+    expect(loaded.closed).toHaveLength(1199);
+    expect(loaded.setAside).toHaveLength(1199);
+    // An empty list still says the board was started.
+    expect(parseWorkbenchState(JSON.stringify(startBoard(state(), [], undefined))).setAside).toEqual([]);
+  });
+});
 
 describe("project boards", () => {
   it("reads saved layouts from before boards existed without losing anything", () => {
@@ -64,9 +90,9 @@ describe("project boards", () => {
     expect(onA.closed).toEqual(["a2", "b1"]);
   });
 
-  it("opens all of a project's agents when it has nothing open or remembered", () => {
+  it("opens a project's newest agent when it has nothing open or remembered", () => {
     const next = focusProject(state({ closed: ["a1", "a2", "a3"] }), projectOf, "A");
-    expect(open(next)).toEqual(["a1", "a2", "a3", "loose"]);
+    expect(open(next)).toEqual(["a3", "loose"]);
   });
 
   it("adds tiles opened one by one to what the project remembers", () => {
