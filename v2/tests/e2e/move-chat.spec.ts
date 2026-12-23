@@ -145,7 +145,10 @@ test("a chat moves to another desktop with its files, works there, and comes hom
     await expect(page.getByRole("region", { name: "Queued messages" })).toContainText("Then tidy up");
 
     // Home again, from the old copy.
-    await page.evaluate(() => window.zli?.machine?.switchTo("local"));
+    // Switching reloads the window, so its reply may never reach this page.
+    await page.evaluate(() => {
+      void window.zli?.machine?.switchTo("local");
+    });
     await expect(notice).toContainText("This chat is on", { timeout: 30_000 });
     await notice.getByRole("button", { name: "Bring back" }).click();
     const back = page.getByRole("dialog", { name: "Move chat" });
