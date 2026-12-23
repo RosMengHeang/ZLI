@@ -1,11 +1,11 @@
 import type { TeamDiff } from "@zli-v2/contracts";
 
 import { type GitProcess, GitProcessError } from "../git/GitProcess.js";
+import { hidingEdits } from "../git/markedFiles.js";
+import { whenUnlocked } from "../git/whenUnlocked.js";
 
 /** Used for a commit only when the repository has no name or email set, so the merge can still go through. */
 const FALLBACK_IDENTITY = ["-c", "user.name=ZLI", "-c", "user.email=zli@localhost"] as const;
-/** Tries of a command that writes the index while another git process holds index.lock. */
-const LOCK_ATTEMPTS = 6;
 
 export type MergeOutcome =
   | { kind: "merged" }
@@ -43,6 +43,14 @@ export class TeamGit {
    * clean, and the conflicting files are named.
    */
   async merge(cwd: string, branch: string, message: string): Promise<MergeOutcome> {
+    try {
+      return await hidingEdits(this.git, cwd, () => this.tryMerge(cwd, branch, message), { merging: branch });
+    } catch (error) {
+      return { kind: "failed", message: messageOf(error) };
+    }
+  }
+
+  private async tryMerge(cwd: string, branch: string, message: string): Promise<MergeOutcome> {
     try {
       await this.withIdentity(["merge", "--no-ff", "--no-edit", "-m", message, branch], cwd);
       return { kind: "merged" };
@@ -95,22 +103,8 @@ export class TeamGit {
     }
   }
 
-  /**
-   * Runs a command that writes the index. ZLI reads each worktree's status in the background, and git status
-   * holds index.lock while it refreshes, so a write that lands at that moment fails at once. It is tried again
-   * a few times, for about four seconds in all, before the failure is reported.
-   */
   private async runWhenUnlocked(args: readonly string[], cwd: string): Promise<void> {
-    for (let attempt = 1; ; attempt += 1) {
-      try {
-        await this.git.run(args, { cwd });
-        return;
-      } catch (error) {
-        const locked = error instanceof GitProcessError && /index\.lock'?: File exists/iu.test(error.stderr);
-        if (!locked || attempt >= LOCK_ATTEMPTS) throw error;
-        await new Promise((resolve) => setTimeout(resolve, this.options.lockRetryMs * attempt));
-      }
-    }
+    await whenUnlocked(() => this.git.run(args, { cwd }), this.options.lockRetryMs);
   }
 }
 
@@ -124,6 +118,8 @@ export function parseShortstat(text: string): TeamDiff {
 }
 
 function messageOf(error: unknown): string {
-  const text = error instanceof GitProcessError ? error.stderr.trim() || error.message : String(error);
-  return text.split(/\r?\n/u)[0]?.slice(0, 200) || "git could not merge it";
+  if (!(error instanceof GitProcessError)) return error instanceof Error ? error.message : String(error);
+  // "…would be overwritten by merge:" names the file on the next line.
+  const [first = "", second = ""] = (error.stderr.trim() || error.message).split(/\r?\n/u);
+  return `${first}${first.endsWith(":") ? ` ${second.trim()}` : ""}`.slice(0, 300) || "git could not merge it";
 }

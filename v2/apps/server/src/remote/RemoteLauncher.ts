@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { chmod, mkdir, open, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createConnection } from "node:net";
@@ -269,17 +269,48 @@ async function writePrivate(path: string, contents: string): Promise<void> {
   await chmod(path, 0o600).catch(() => undefined);
 }
 
+export type OwnsRuntimeDeps = {
+  platform: NodeJS.Platform;
+  readFile(path: string): Promise<string>;
+  /** What macOS's ps prints for one process: its command line, then its environment. Empty when it is gone. */
+  ps(pid: number): Promise<string>;
+};
+
+const ownsRuntimeDeps: OwnsRuntimeDeps = {
+  platform: process.platform,
+  readFile: (path) => readFile(path, "utf8"),
+  ps: (pid) =>
+    new Promise((resolvePromise, reject) => {
+      // By its full path, so nothing earlier on PATH can answer for it.
+      const args = ["-E", "-ww", "-o", "command=", "-p", String(pid)];
+      execFile("/bin/ps", args, { maxBuffer: 4 * 1024 * 1024, timeout: 5_000 }, (error, stdout, stderr) => {
+        // ps exits 1 and says nothing when no process has that id.
+        if (error && !(error.code === 1 && !stdout && !stderr)) reject(error);
+        else resolvePromise(stdout);
+      });
+    }),
+};
+
+/**
+ * Whether `pid` is the runtime started with `token`. Only the launch environment proves it: the token is random and
+ * known to that process alone, while a process id is reused. Linux and macOS both keep showing the environment a
+ * process started with, even after the runtime clears its launch token, and only to the same user.
+ */
+export async function ownsRuntime(pid: number, token: string, deps = ownsRuntimeDeps): Promise<boolean> {
+  const entry = `ZLI_RUNTIME_TOKEN=${token}`;
+  try {
+    // ps separates entries with spaces; the token has none, so its entry still stands alone.
+    if (deps.platform === "darwin") return (await deps.ps(pid)).split(/\s+/u).includes(entry);
+    return (await deps.readFile(`/proc/${pid}/environ`)).split("\0").includes(entry);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT" || (error as NodeJS.ErrnoException).code === "ESRCH")
+      return false;
+    throw new LauncherError("Could not verify the runtime process on this host.");
+  }
+}
+
 const defaultDeps: LauncherDeps = {
-  async ownsRuntime(pid, token) {
-    // Linux exposes the process's initial environment here, even after the runtime clears its launch token.
-    try {
-      return (await readFile(`/proc/${pid}/environ`, "utf8")).split("\0").includes(`ZLI_RUNTIME_TOKEN=${token}`);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT" || (error as NodeJS.ErrnoException).code === "ESRCH")
-        return false;
-      throw new LauncherError("Could not verify the runtime process on this host.");
-    }
-  },
+  ownsRuntime,
   async spawnRuntime({ serverEntry, serverArgs, env, logPath }) {
     const log = await open(logPath, "a", 0o600);
     try {

@@ -22,6 +22,8 @@ export const AgentSettings = z.object({
    * chats and their messages are kept either way. Missing keeps the whole log.
    */
   historyRetentionDays: z.literal(HISTORY_RETENTION_DAYS).optional(),
+  /** Whether a chat suggests the person's next message after a turn. Missing means it does. */
+  suggestPrompts: z.boolean().optional(),
 });
 export type AgentSettings = z.infer<typeof AgentSettings>;
 
