@@ -6,6 +6,10 @@ import {
   HostKeyTrustInput,
   MachineId,
   MachineSignInInput,
+  MoveArrival,
+  MoveId,
+  MoveRoute,
+  MoveStart,
   PeerApproveInput,
   PeerJoinInput,
   PeerRelayConfigInput,
@@ -20,6 +24,7 @@ import * as z from "zod";
 import type { CloudMachineManager } from "./cloud/CloudMachineManager.js";
 import type { HostKeyTrust } from "./hostKeys.js";
 import { MachineEpochError, type MachineSwitcher } from "./MachineSwitcher.js";
+import type { MoveCoordinator } from "./move/MoveCoordinator.js";
 import type { PeerClientManager } from "./peer/PeerClientManager.js";
 import type { PeerHostManager } from "./peer/PeerHostManager.js";
 
@@ -89,7 +94,12 @@ export type MachineIpcExtras = {
   cloud?: CloudMachineManager;
   peerHost?: PeerHostManager;
   peerClient?: PeerClientManager;
+  moves?: MoveCoordinator;
 };
+
+const MoveOpenInput = MoveArrival.extend({ epoch: z.number().int().nonnegative() });
+const MoveIdInput = z.object({ moveId: MoveId });
+const MoveFindInput = z.object({ moveId: MoveId, on: MachineId });
 
 export function registerMachineIpc(
   ipcMain: IpcMainLike & { on(channel: string, listener: (event: IpcEvent & { returnValue: unknown }) => void): void },
@@ -161,6 +171,34 @@ export function registerMachineIpc(
     if (!extras.cloud) throw new Error("Cloud providers are not available.");
     return extras.cloud.deleteSandbox(CloudSandboxActionInput.parse(input));
   });
+  const { moves } = extras;
+  if (moves) {
+    // Held here because each machine's page keeps its own storage, and switching replaces the page.
+    let arrival: MoveArrival | undefined;
+    ipcMain.handle("zli:machine:move:open", (event, input) => {
+      if (!isMainWindow(event.sender)) throw new Error("Only the main window switches machines.");
+      const { epoch, ...next } = MoveOpenInput.parse(input);
+      const view = machines.switchTo(next.machineId, epoch);
+      arrival = next;
+      return view;
+    });
+    ipcMain.handle("zli:machine:move:arrival", (event) => {
+      if (!isMainWindow(event.sender) || arrival?.machineId !== machines.activeId()) return undefined;
+      const taken = arrival;
+      arrival = undefined;
+      return taken;
+    });
+    ipcMain.handle("zli:machine:move:list", () => moves.list());
+    ipcMain.handle("zli:machine:move:check", (_event, input) => moves.check(MoveRoute.parse(input)));
+    ipcMain.handle("zli:machine:move:start", (_event, input) => moves.start(MoveStart.parse(input)));
+    ipcMain.handle("zli:machine:move:cancel", (_event, input) => moves.cancel(MoveIdInput.parse(input).moveId));
+    ipcMain.handle("zli:machine:move:dismiss", (_event, input) => moves.dismiss(MoveIdInput.parse(input).moveId));
+    ipcMain.handle("zli:machine:move:retry", () => moves.recover());
+    ipcMain.handle("zli:machine:move:find", (_event, input) => {
+      const { moveId, on } = MoveFindInput.parse(input);
+      return moves.find(moveId, on);
+    });
+  }
   ipcMain.handle("zli:machine:peer:host:status", () => {
     if (!extras.peerHost) throw new Error("Desktop sharing is not available.");
     return extras.peerHost.status();

@@ -27,9 +27,11 @@ import {
   WorktreeId,
 } from "./ids.js";
 import { LegacyImportPreview } from "./import.js";
+import { ImportedChat } from "./importedChat.js";
 import { IssueCommand } from "./issues.js";
 import { LimitsCommand } from "./limits.js";
 import { McpCommand } from "./mcp.js";
+import { MoveCommand } from "./move.js";
 import { PluginCommand } from "./plugins.js";
 import { SetupDecision, WorktreeSetupProjection } from "./projectConfig.js";
 import {
@@ -66,6 +68,7 @@ import {
   TerminalProjection,
   TerminalStreamMessage,
 } from "./terminal.js";
+import { ThreadMove } from "./threadMove.js";
 import { UsageCommand } from "./usage.js";
 
 export const RUNTIME_PROTOCOL_VERSION = 1 as const;
@@ -189,6 +192,8 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
     joins: ThreadId.optional(),
     /** Starts from a copy of this chat's conversation. It must be a chat on the same worktree. */
     forkOf: ThreadId.optional(),
+    /** Set by the runtime when a chat arrives from another machine with its agent's session. */
+    carries: ThreadProjection.shape.carries,
   }),
   z.object({
     type: z.literal("thread.send"),
@@ -411,6 +416,11 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
   ...PullRequestCommand.options,
   ...GitChangesCommand.options,
   ...CheckpointCommand.options,
+  ...MoveCommand.options,
+  /** Set by the runtime as a chat leaves for another machine. No `move` lets the chat go on here. */
+  z.object({ type: z.literal("thread.move.set"), threadId: ThreadId, move: ThreadMove.optional() }),
+  /** Set by the runtime when a chat arrives from another machine. */
+  z.object({ type: z.literal("thread.import"), chat: ImportedChat }),
   ...McpCommand.options,
   ...IssueCommand.options,
   ...ForgeCommand.options,

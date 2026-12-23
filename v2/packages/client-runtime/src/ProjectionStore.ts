@@ -6,6 +6,7 @@ import {
   deliverAgentMessage,
   deriveSharedProjectContexts,
   finishTurnActivities,
+  importChat,
   isBuddyEvent,
   isHuddleEvent,
   pruneDevServers,
@@ -16,6 +17,7 @@ import {
   recordTurnStatus,
   removeDevServer,
   removeSession,
+  setThreadMove,
   type ThreadActivityProjection,
   upsertDevServer,
   upsertThreadActivity,
@@ -335,6 +337,15 @@ export class ProjectionStore {
           ),
           lastSequence: envelope.sequence,
         };
+        break;
+      case "thread.move.changed":
+        this.#projection = {
+          ...setThreadMove(current, event.threadId, event.move),
+          lastSequence: envelope.sequence,
+        };
+        break;
+      case "thread.imported":
+        this.#projection = { ...importChat(current, event.chat), lastSequence: envelope.sequence };
         break;
       case "thread.fork.resolved":
         this.#projection = {

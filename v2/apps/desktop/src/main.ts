@@ -79,8 +79,11 @@ import { CloudSecretStore } from "./machines/cloud/CloudSecretStore.js";
 import { InstaboxProvider } from "./machines/cloud/InstaboxProvider.js";
 import { HostKeyTrust } from "./machines/hostKeys.js";
 import { MachineStore } from "./machines/MachineStore.js";
-import { MachineSwitcher } from "./machines/MachineSwitcher.js";
+import { localMachineLabel, MachineSwitcher } from "./machines/MachineSwitcher.js";
 import { installMachineIpcGuard, registerMachineIpc } from "./machines/machineIpc.js";
+import { MoveCoordinator } from "./machines/move/MoveCoordinator.js";
+import { MoveJournal } from "./machines/move/MoveJournal.js";
+import { localMoveMachine, remoteMoveMachine } from "./machines/move/moveMachines.js";
 import { PeerClientManager } from "./machines/peer/PeerClientManager.js";
 import { PeerHostManager } from "./machines/peer/PeerHostManager.js";
 import { PeerMachine } from "./machines/peer/PeerMachine.js";
@@ -912,6 +915,20 @@ function registerMachines(dataDir: string, keychain: KeychainCodec): void {
   };
   const peerSecrets = new PeerSecretStore(join(dataDir, "peer-client.json"), peerCodec, peerRandom);
   let cloudManager: CloudMachineManager | undefined;
+  const moveJournal = new MoveJournal(join(dataDir, "chat-moves.json"));
+  const moves = new MoveCoordinator({
+    journal: moveJournal,
+    machine: (machineId) =>
+      machineId === LOCAL_MACHINE_ID
+        ? localMoveMachine(localMachineLabel(), runtime)
+        : remoteMoveMachine(machines?.remote(machineId)),
+    connected: (machineId) =>
+      machineId === LOCAL_MACHINE_ID
+        ? runtime?.connected() === true
+        : machines?.remote(machineId)?.summary().link === "connected",
+    confirm: confirmAction,
+    changed: (list) => send("zli:machine:moves", list),
+  });
   machines = new MachineSwitcher({
     store,
     makeRemote: (config) =>
@@ -933,6 +950,7 @@ function registerMachines(dataDir: string, keychain: KeychainCodec): void {
             prepareSsh: () => cloudManager?.refreshSshBeforeReconnect(config.machineId) ?? Promise.resolve(),
           }),
     machinesChanged: (list) => zliSsh.writeConfig(list),
+    beforeRemove: (machineId) => moves.forget(machineId),
     onRemoved: async (removed) => {
       if (removed.peer) await peerSecrets.removeCredential(removed.peer.peerId);
     },
@@ -972,6 +990,17 @@ function registerMachines(dataDir: string, keychain: KeychainCodec): void {
     localPlatform: process.platform === "win32" ? "windows" : "posix",
   });
   machines.onView((view) => send("zli:machine:view", view));
+  // A machine that connects again may hold one half of a move that was cut off.
+  let connectedBefore = "";
+  machines.onView((view) => {
+    const connected = view.machines
+      .filter((machine) => machine.link === "connected")
+      .map((machine) => machine.machineId)
+      .join();
+    if (connected === connectedBefore) return;
+    connectedBefore = connected;
+    void moves.recover();
+  });
   cloudManager = new CloudMachineManager({
     secrets: new CloudSecretStore(join(dataDir, "cloud-keys.json"), keychain),
     providers: {
@@ -1019,6 +1048,7 @@ function registerMachines(dataDir: string, keychain: KeychainCodec): void {
       cloud: cloudManager,
       peerHost,
       peerClient,
+      moves,
     },
   );
   // Closing ZLI ends the SSH links only; runtimes on hosts keep running.

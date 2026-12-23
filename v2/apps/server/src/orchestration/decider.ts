@@ -152,6 +152,8 @@ export type DomainDecision = Extract<
       | "thread.a2a.delivered"
       | "thread.interrupt.requested"
       | "thread.stop.requested"
+      | "thread.move.changed"
+      | "thread.imported"
       | "thread.renamed"
       | "thread.titled"
       | "thread.suggestion.changed"
@@ -182,7 +184,45 @@ export type DomainDecision = Extract<
 
 const busyWorktreeStatuses = new Set<string>(["queued", "fetching", "creating", "bootstrapping", "cancelling"]);
 
+/** What a chat does not do while it is leaving for another machine, or once it lives there. */
+const REFUSED_WHILE_MOVED = new Set<string>([
+  "thread.send",
+  "thread.queue",
+  "thread.steer",
+  "thread.queue.flush",
+  "thread.wake",
+  "thread.limit.resume",
+]);
+
+function assertNotMoved(projection: RuntimeProjection, command: RuntimeCommand): void {
+  const threadId =
+    command.type === "thread.start"
+      ? command.continues
+      : REFUSED_WHILE_MOVED.has(command.type) && "threadId" in command
+        ? command.threadId
+        : undefined;
+  if (threadId === undefined) {
+    if (command.type !== "session.delete") return;
+    // Deleting a chat halfway through a move would leave the other machine without its source.
+    const moving = projection.threads.some(
+      (thread) => (thread.sessionId ?? thread.threadId) === command.sessionId && thread.move?.state === "locked",
+    );
+    if (moving)
+      throw new DomainError("unsupported_command", "This chat is moving to another machine. Cancel that first.");
+    return;
+  }
+  const move = projection.threads.find((thread) => thread.threadId === threadId)?.move;
+  if (!move || move.state === "waiting") return;
+  throw new DomainError(
+    "unsupported_command",
+    move.state === "departed"
+      ? `This chat is on ${move.machineLabel} now.`
+      : `This chat is moving to ${move.machineLabel}.`,
+  );
+}
+
 export function decide(projection: RuntimeProjection, command: RuntimeCommand): DomainDecision[] {
+  assertNotMoved(projection, command);
   switch (command.type) {
     case "project.register": {
       const path = canonicalPath(command.path);
@@ -516,6 +556,7 @@ export function decide(projection: RuntimeProjection, command: RuntimeCommand): 
             ...(command.continues !== undefined ? { continues: command.continues } : {}),
             ...(command.joins !== undefined ? { joins: command.joins } : {}),
             ...(command.forkOf !== undefined ? { forkOf: command.forkOf } : {}),
+            ...(command.carries !== undefined ? { carries: command.carries } : {}),
           },
         },
         ...(native
@@ -694,6 +735,25 @@ export function decide(projection: RuntimeProjection, command: RuntimeCommand): 
           ...(command.turnId ? { turnId: command.turnId } : {}),
         },
       ];
+    case "thread.move.set": {
+      const thread = requireThread(projection, command.threadId);
+      // The lock and the check that nothing runs are one step, so no message slips in between them.
+      if (
+        command.move !== undefined &&
+        command.move.state !== "waiting" &&
+        ["starting", "working", "waiting"].includes(thread.status)
+      )
+        throw new DomainError("unsupported_command", "Wait for the agent to finish, then move the chat.");
+      return [
+        {
+          type: "thread.move.changed",
+          threadId: command.threadId,
+          ...(command.move ? { move: command.move } : {}),
+        },
+      ];
+    }
+    case "thread.import":
+      return [{ type: "thread.imported", chat: command.chat }];
     case "thread.stop":
       assertThread(projection, command.threadId);
       return [{ type: "thread.stop.requested", threadId: command.threadId }];
@@ -784,7 +844,7 @@ export function decide(projection: RuntimeProjection, command: RuntimeCommand): 
       ];
     case "thread.fork.resolved": {
       const thread = requireThread(projection, command.threadId);
-      if (!thread.forkOf || thread.forked === command.forked) return [];
+      if ((!thread.forkOf && !thread.carries) || thread.forked === command.forked) return [];
       return [{ type: "thread.fork.resolved", threadId: command.threadId, forked: command.forked }];
     }
     case "thread.provider-session": {
@@ -1237,6 +1297,8 @@ function queuedFor(projection: RuntimeProjection, threadId: string): ThreadQueue
 function readyForNext(projection: RuntimeProjection, thread: ThreadProjection): boolean {
   return (
     thread.status === "idle" &&
+    // A chat about to leave starts nothing new: what is queued goes with it.
+    !thread.move &&
     !(projection.requests ?? []).some(
       (request) => request.threadId === thread.threadId && !isZliCard(request.requestId),
     )
