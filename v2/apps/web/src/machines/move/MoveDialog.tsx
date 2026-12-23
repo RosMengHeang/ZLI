@@ -21,7 +21,7 @@ import { Dialog } from "../../ui/Dialog.js";
 import { Select } from "../../ui/Field.js";
 import { Icon } from "../../ui/Icon.js";
 import { ProviderMark } from "../../ui/ProviderMark.js";
-import { useMachineView } from "../MachineSwitcher.js";
+import { useMachineView } from "../useMachineView.js";
 import { machineStatus } from "../machineStatus.js";
 import type { MoveApi, MoveRequest } from "./moves.js";
 import "./move.css";

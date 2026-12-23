@@ -29,7 +29,7 @@ export function machineOwner(config: RemoteMachineConfig): { title: string; mess
     const company = CLOUD_PROVIDER_PLANS[config.cloud.provider].displayName;
     return {
       title,
-      message: `${config.label} is a sandbox run by ${company}. Your code is stored on their computers.`,
+      message: `${config.label} is a ${CLOUD_PROVIDER_PLANS[config.cloud.provider].kind} run by ${company}. Your code is stored on their computers.`,
     };
   }
   if (config.peer)

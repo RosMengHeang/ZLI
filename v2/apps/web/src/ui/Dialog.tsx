@@ -52,6 +52,22 @@ export function Dialog({
     };
   }, [initialFocusRef]);
 
+  // When the focused button goes away, focus falls to the page and the key never passes through the dialog.
+  const close = useRef(onClose);
+  close.current = onClose;
+  useEffect(() => {
+    if (!stacked) return;
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.target !== document.body) return;
+      if ([...document.querySelectorAll('[role="dialog"]')].at(-1) !== ref.current) return;
+      event.preventDefault();
+      event.stopPropagation();
+      close.current();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [stacked]);
+
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (stacked && event.key === "Escape") {
       event.preventDefault();

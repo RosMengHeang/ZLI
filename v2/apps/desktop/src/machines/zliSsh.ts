@@ -1,9 +1,15 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { chmod, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join } from "node:path";
 
-import { PASSWORD_REJECTED, type RemoteMachineConfig, type SshDirectTarget, SshHostAlias } from "@zli-v2/contracts";
+import {
+  CLOUD_PROVIDER_PLANS,
+  PASSWORD_REJECTED,
+  type RemoteMachineConfig,
+  type SshDirectTarget,
+  SshHostAlias,
+} from "@zli-v2/contracts";
 import type { ConnectConfig } from "ssh2";
 
 import { fingerprintOf, knownHostsName, parseKeyscan } from "./hostKeys.js";
@@ -48,13 +54,40 @@ export class ZliSsh {
     return existsSync(this.certificatePath(host));
   }
 
+  /**
+   * The sign-in name a provider issued for one host when that name is itself the secret, as with Daytona's access
+   * token. It lives here, next to ZLI's private key, and never in machines.json.
+   */
+  loginName(host: string): string | undefined {
+    try {
+      return readFileSync(this.#loginPath(host), "utf8").trim() || undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  async writeLoginName(host: string, name: string): Promise<void> {
+    if (!LOGIN_NAME.test(name)) throw new Error("Provider returned a malformed SSH access token.");
+    await mkdir(this.certsDir, { recursive: true, mode: 0o700 });
+    const path = this.#loginPath(host);
+    await writeFile(`${path}.tmp`, `${name}\n`, { encoding: "utf8", mode: 0o600 });
+    await rename(`${path}.tmp`, path);
+  }
+
+  #loginPath(host: string): string {
+    return join(this.certsDir, `${SshHostAlias.parse(host)}-login`);
+  }
+
   /** Rewrites ZLI's SSH config from the machines added by address, binding each machine's own CertificateFile. */
   async writeConfig(machines: readonly RemoteMachineConfig[]): Promise<void> {
     await mkdir(this.dir, { recursive: true, mode: 0o700 });
     await this.pruneCertificates(machines);
     const temporary = `${this.configPath}.tmp`;
-    const text = sshConfigText(machines, this.keyPath, (machine) =>
-      this.hasCertificate(machine.host) ? this.certificatePath(machine.host) : undefined,
+    const text = sshConfigText(
+      machines,
+      this.keyPath,
+      (machine) => (this.hasCertificate(machine.host) ? this.certificatePath(machine.host) : undefined),
+      (machine) => (machine.cloud ? this.loginName(machine.host) : undefined),
     );
     await writeFile(temporary, text, { encoding: "utf8", mode: 0o600 });
     await rename(temporary, this.configPath);
@@ -76,13 +109,13 @@ export class ZliSsh {
     return certPath;
   }
 
-  /** Removes certificate files belonging to hosts that are no longer configured. */
+  /** Removes certificates and sign-in names belonging to hosts that are no longer configured. */
   async pruneCertificates(machines: readonly RemoteMachineConfig[]): Promise<void> {
     if (!existsSync(this.certsDir)) return;
-    const keep = new Set(machines.map((machine) => `${machine.host}-cert.pub`));
+    const keep = new Set(machines.flatMap((machine) => [`${machine.host}-cert.pub`, `${machine.host}-login`]));
     const entries = await readdir(this.certsDir).catch(() => []);
     for (const entry of entries) {
-      if (entry.endsWith("-cert.pub") && !keep.has(entry)) {
+      if ((entry.endsWith("-cert.pub") || entry.endsWith("-login")) && !keep.has(entry)) {
         await rm(join(this.certsDir, entry), { force: true }).catch(() => undefined);
       }
     }
@@ -167,6 +200,8 @@ export function hostKeyAlgorithms(keys: readonly TrustedKey[]): string[] {
   return [...new Set(algorithms)];
 }
 
+/** No space, quote, or `%`, which ssh_config would read as more than a name. */
+const LOGIN_NAME = /^[A-Za-z0-9][A-Za-z0-9._~+/=:-]{7,1023}$/u;
 const PUBLIC_KEY = /^ssh-ed25519 [A-Za-z0-9+/]+={0,2}(?: [A-Za-z0-9@._-]{1,100})?$/u;
 
 function keyComment(): string {
@@ -252,10 +287,17 @@ function parsePinnedHostKey(line: string): { host: string; type: string; base64:
   return { host, type, base64 };
 }
 
+function hasOwnKeyName({ cloud }: RemoteMachineConfig): boolean {
+  if (!cloud) return false;
+  const { sshAccess, kind } = CLOUD_PROVIDER_PLANS[cloud.provider];
+  return sshAccess === "tunnel" || kind === "server";
+}
+
 export function sshConfigText(
   machines: readonly RemoteMachineConfig[],
   keyPath: string,
   certPathFor?: (machine: RemoteMachineConfig) => string | undefined,
+  loginNameFor?: (machine: RemoteMachineConfig) => string | undefined,
 ): string {
   const blocks = machines.flatMap((machine) => {
     if (!machine.direct) return [];
@@ -264,8 +306,10 @@ export function sshConfigText(
       [
         `Host ${machine.host}`,
         `  HostName ${machine.direct.hostName}`,
-        `  User ${machine.direct.user}`,
+        `  User ${loginNameFor?.(machine) ?? machine.direct.user}`,
         `  Port ${machine.direct.port}`,
+        // A tunnel's port and a server's address can belong to another machine later; the alias cannot.
+        ...(hasOwnKeyName(machine) ? [`  HostKeyAlias ${machine.host}`] : []),
         `  IdentityFile ${configPath(keyPath)}`,
         ...(certPath ? [`  CertificateFile ${configPath(certPath)}`] : []),
         // Keep ssh-agent keys from consuming MaxAuthTries before ZLI's provisioned key/cert is offered.

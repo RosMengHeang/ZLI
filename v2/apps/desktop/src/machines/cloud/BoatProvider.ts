@@ -3,11 +3,18 @@ import { randomUUID } from "node:crypto";
 import type { CloudMachineState, CloudProviderUsage, CloudSandboxInfo } from "@zli-v2/contracts";
 
 import { formatKnownHostsKeyLine } from "../zliSsh.js";
-import { CloudProviderError, type CloudProviderClient, type CloudSshAccess, type FetchLike } from "./CloudProvider.js";
+import {
+  CLOUD_REQUEST_TIMEOUT_MS,
+  type CloudProviderClient,
+  CloudProviderError,
+  type CloudSshAccess,
+  type FetchLike,
+} from "./CloudProvider.js";
 import { redactCloudSecrets } from "./redact.js";
 
 export const DEFAULT_BOAT_API_URL = "https://boat.dev/api/v1";
-const MAX_READY_POLLS = 20;
+/** With the default interval, three minutes: a restored snapshot can take a while to boot. */
+const MAX_READY_POLLS = 90;
 
 export type BoatProviderOptions = {
   apiUrl?: string;
@@ -57,7 +64,7 @@ export class BoatProvider implements CloudProviderClient {
     this.apiUrl = (options.apiUrl || DEFAULT_BOAT_API_URL).replace(/\/+$/u, "");
     this.#fetch = options.fetch ?? (globalThis.fetch as unknown as FetchLike);
     this.#idempotencyKey = options.idempotencyKey ?? (() => randomUUID());
-    this.#pollIntervalMs = options.pollIntervalMs ?? 0;
+    this.#pollIntervalMs = options.pollIntervalMs ?? 2_000;
   }
 
   validateKeyFormat(apiKey: string): void {
@@ -85,9 +92,32 @@ export class BoatProvider implements CloudProviderClient {
   }
 
   async listSandboxes(apiKey: string): Promise<CloudSandboxInfo[]> {
-    const data = await this.#request<{ sandboxes?: BoatSandboxRaw[] }>(apiKey, "GET", "/sandboxes");
-    const items = Array.isArray(data.sandboxes) ? data.sandboxes : [];
-    return items.map((item) => mapBoatSandbox(item)).filter((item): item is CloudSandboxInfo => item !== undefined);
+    const found: CloudSandboxInfo[] = [];
+    let cursor: string | undefined;
+    do {
+      const data = await this.#request<{
+        sandboxes?: BoatSandboxRaw[];
+        pageInfo?: { nextCursor?: string | null; hasMore?: boolean };
+      }>(apiKey, "GET", `/sandboxes${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`);
+      for (const item of Array.isArray(data.sandboxes) ? data.sandboxes : []) {
+        const mapped = mapBoatSandbox(item);
+        if (mapped) found.push(mapped);
+      }
+      const next = data.pageInfo?.hasMore === false ? undefined : data.pageInfo?.nextCursor || undefined;
+      cursor = next === cursor ? undefined : next;
+    } while (cursor);
+    return found;
+  }
+
+  async getSandbox(apiKey: string, remoteId: string): Promise<CloudSandboxInfo> {
+    const data = await this.#request<{ sandbox?: BoatSandboxRaw }>(
+      apiKey,
+      "GET",
+      `/sandboxes/${encodeURIComponent(remoteId)}`,
+    );
+    const mapped = data.sandbox ? mapBoatSandbox(data.sandbox) : undefined;
+    if (!mapped) throw new CloudProviderError("boat", "invalid_response", "Boat.dev returned an unreadable sandbox.");
+    return mapped;
   }
 
   async createSandbox(apiKey: string, input: { name?: string }): Promise<CloudSandboxInfo> {
@@ -185,14 +215,9 @@ export class BoatProvider implements CloudProviderClient {
         throw new CloudProviderError("boat", "sandbox_error", "Boat.dev sandbox entered an error state.");
       }
       if (this.#pollIntervalMs > 0) await delay(this.#pollIntervalMs);
-      const data = await this.#request<{ sandbox?: BoatSandboxRaw }>(
-        apiKey,
-        "GET",
-        `/sandboxes/${encodeURIComponent(remoteId)}`,
-      );
-      current = data.sandbox ? mapBoatSandbox(data.sandbox) : undefined;
+      current = await this.getSandbox(apiKey, remoteId);
     }
-    if (current) return current;
+    if (current?.state === "running") return current;
     throw new CloudProviderError(
       "boat",
       "sandbox_starting",
@@ -219,6 +244,7 @@ export class BoatProvider implements CloudProviderClient {
       response = await this.#fetch(`${this.apiUrl}${path}`, {
         method,
         headers,
+        signal: AbortSignal.timeout(CLOUD_REQUEST_TIMEOUT_MS),
         ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
       });
     } catch (error) {

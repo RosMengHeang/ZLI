@@ -134,153 +134,182 @@
   outline-offset: 1px;
 }
 
-/* Cloud provider setup inside AddMachineDialog */
+/* Cloud sandboxes in the Add machine dialog */
 .cloud-pane {
   display: flex;
   flex-direction: column;
   gap: var(--zli-space-3);
 }
 
-.cloud-plan-box {
-  display: flex;
-  flex-direction: column;
-  gap: var(--zli-space-1);
-  padding: var(--zli-space-3);
-  border: 1px solid var(--zli-border);
-  border-radius: var(--zli-radius-sm);
-  background: var(--zli-well);
-}
-
-.cloud-plan-head {
+.cloud-head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: var(--zli-space-2);
 }
 
-.cloud-plan-name {
+.cloud-head-title {
   color: var(--zli-text);
   font-size: var(--zli-text-sm);
-  font-weight: 600;
+  font-weight: 500;
 }
 
-.cloud-plan-specs {
-  margin: 0;
-  color: var(--zli-text);
-  font-family: var(--zli-mono);
+.cloud-head-count {
+  color: var(--zli-dim);
   font-size: var(--zli-text-xs);
 }
 
-.cloud-key-form,
-.cloud-create-form,
-.cloud-section {
-  display: flex;
-  flex-direction: column;
-  gap: var(--zli-space-2);
+.cloud-spacer {
+  flex: 1;
 }
 
-.cloud-section-title {
-  color: var(--zli-muted);
-  font-size: var(--zli-text-xs);
-  font-weight: 600;
+/* An account can hold many sandboxes; the list scrolls and the buttons below stay in view. */
+.cloud-list {
+  max-height: min(400px, 48vh);
+  overflow-y: auto;
 }
 
-.cloud-account-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--zli-space-2);
-  padding: var(--zli-space-2) var(--zli-space-3);
-  border: 1px solid var(--zli-border);
-  border-radius: var(--zli-radius-xs);
-  background: var(--zli-card);
+.cloud-list > .forge-row {
+  flex-shrink: 0;
 }
 
-.cloud-account-meta,
-.cloud-account-actions,
-.cloud-sandbox-actions,
-.cloud-inline-actions {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--zli-space-2);
+.cloud-list .forge-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.cloud-key-hint,
-.cloud-usage-count {
-  color: var(--zli-muted);
-  font-family: var(--zli-mono);
-  font-size: var(--zli-text-xs);
-}
-
-.cloud-sandbox-list {
-  display: flex;
-  flex-direction: column;
-  gap: var(--zli-space-2);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.cloud-sandbox-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: var(--zli-space-2);
-  padding: var(--zli-space-2) var(--zli-space-3);
-  border: 1px solid var(--zli-border);
-  border-radius: var(--zli-radius-xs);
-  background: var(--zli-card);
-}
-
-.cloud-sandbox-copy {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  gap: 2px;
-}
-
-.cloud-sandbox-name {
-  color: var(--zli-text);
-  font-size: var(--zli-text-xs);
-  font-weight: 600;
-}
-
-.cloud-sandbox-meta {
-  color: var(--zli-muted);
-  font-family: var(--zli-mono);
-  font-size: var(--zli-text-2xs);
-}
-
-.cloud-consent {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--zli-space-2);
-  color: var(--zli-text);
-  font-size: var(--zli-text-xs);
-  line-height: 1.45;
-  cursor: pointer;
-}
-
-.cloud-consent input {
-  margin-top: 2px;
+.cloud-logo {
+  display: inline-flex;
   flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  padding: 4px;
+  border-radius: 7px;
+  background: #fff;
+  box-shadow: 0 0 0 1px var(--zli-border);
+  /* A mark that changes with the color scheme uses its version for a light background. */
+  color-scheme: light;
 }
 
-.cloud-notice {
+.cloud-logo.is-small {
+  padding: 1px;
+  border-radius: 4px;
+}
+
+.cloud-logo.is-filled {
+  padding: 0;
+  overflow: hidden;
+}
+
+.cloud-logo > img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.cloud-key-head {
   display: flex;
+  align-items: center;
+  gap: var(--zli-space-3);
+}
+
+.cloud-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--zli-space-2);
+}
+
+.cloud-group-title {
+  margin: 0;
+  color: var(--zli-muted);
+  font-size: var(--zli-text-xs);
+  font-weight: 500;
+}
+
+/* The two groups scroll as one, so the servers are not a second list inside the first. */
+.cloud-groups {
+  display: flex;
+  max-height: min(440px, 52vh);
+  flex-direction: column;
+  gap: var(--zli-space-4);
+  padding: 1px;
+  overflow-y: auto;
+}
+
+.cloud-groups .cloud-list {
+  max-height: none;
+  flex-shrink: 0;
+  overflow: visible;
+}
+
+.cloud-search {
+  display: flex;
+  align-items: center;
+  gap: var(--zli-space-1-5);
+  width: 180px;
+  height: 28px;
+  padding: 0 var(--zli-space-2-5);
+  border-radius: 8px;
+  box-shadow: 0 0 0 1px var(--zli-border-strong);
+  color: var(--zli-dim);
+}
+
+.cloud-search:focus-within {
+  box-shadow: 0 0 0 1px var(--zli-text);
+}
+
+.cloud-search input {
+  min-width: 0;
+  flex: 1;
+  border: 0;
+  background: transparent;
+  color: var(--zli-text);
+  font: inherit;
+  font-size: var(--zli-text-xs);
+  outline: none;
+}
+
+.cloud-account-error {
+  display: flex;
+  align-items: center;
+  gap: var(--zli-space-2);
+  color: var(--zli-red-ink);
+  font-size: var(--zli-text-xs);
+}
+
+.cloud-account-error > span {
+  min-width: 0;
+  flex: 1;
+}
+
+.cloud-empty {
+  margin: 0;
+  padding: var(--zli-space-4);
+  color: var(--zli-muted);
+  font-size: var(--zli-text-xs);
+  text-align: center;
+}
+
+.cloud-command {
+  display: flex;
+  flex-direction: column;
   align-items: flex-start;
   gap: var(--zli-space-2);
+}
+
+.cloud-command > pre {
+  width: 100%;
+  margin: 0;
   padding: var(--zli-space-2) var(--zli-space-3);
   border: 1px solid var(--zli-border);
   border-radius: var(--zli-radius-xs);
   background: var(--zli-well);
-}
-
-.cloud-footer {
-  padding: var(--zli-space-2) 0 0;
-  border-top: 0;
+  color: var(--zli-text);
+  font-family: var(--zli-mono);
+  font-size: var(--zli-text-xs);
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
 }
 
 /* Guided setup checklist and New Agent machine bar */

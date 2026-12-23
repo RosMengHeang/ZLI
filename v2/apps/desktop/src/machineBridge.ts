@@ -47,7 +47,19 @@ const PeerJoinStateEvent = z.object({
 import type { PreloadIpc } from "./mobile/dev/preloadIpc.js";
 
 /** What the page can do with machines. Every call runs in the main process, which asks before acting on a host. */
-export function createMachineApi(ipc: PreloadIpc, identity: MachineIdentity) {
+export function createMachineApi(rawIpc: PreloadIpc, identity: MachineIdentity) {
+  const ipc: PreloadIpc = {
+    ...rawIpc,
+    // Electron puts "Error invoking remote method …" before every message; people should read only the message.
+    invoke: async (...args: Parameters<PreloadIpc["invoke"]>) => {
+      try {
+        return await rawIpc.invoke(...args);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        throw new Error(message.replace(/^Error invoking remote method '[^']*': (?:[A-Za-z]*Error: )?/u, ""));
+      }
+    },
+  };
   const view = async (value: unknown) => MachineView.parse(value);
   return {
     /** The machine this page was loaded for. It never changes: switching reloads the page. */

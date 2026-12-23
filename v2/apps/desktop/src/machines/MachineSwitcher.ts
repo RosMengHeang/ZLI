@@ -18,6 +18,7 @@ import {
 } from "@zli-v2/contracts";
 import type { PeerSession } from "@zli-v2/remote-protocol";
 
+import { type HostPlan, SANDBOX_NODE } from "./hostSetup.js";
 import type { MachineStore } from "./MachineStore.js";
 import type { PeerMachine } from "./peer/PeerMachine.js";
 import type { RemoteMachine } from "./RemoteMachine.js";
@@ -58,9 +59,16 @@ export type MachineSwitcherOptions = {
   onRemoved?(machine: RemoteMachineConfig): Promise<void>;
   /** Adds ZLI's key to a host added by address, signing in with its password this once. */
   authorizeKey?(machine: RemoteMachineConfig, password: string): Promise<void>;
-  /** Optional hook run before connect/start (for refreshing expiring cloud SSH certificates). */
-  beforeConnect?(machine: RemoteMachineConfig): Promise<RemoteMachineConfig | undefined>;
+  /**
+   * Gets a cloud sandbox running and its SSH access valid before ZLI connects. `renew` asks for new access even
+   * when the saved one looks valid, after the sandbox refused it.
+   */
+  beforeConnect?(machine: RemoteMachineConfig, renew: boolean): Promise<RemoteMachineConfig | undefined>;
+  /** Waits between tries while a sandbox that just woke does not answer SSH yet. */
+  sandboxRetryDelaysMs?: readonly number[];
 };
+
+const SANDBOX_RETRY_DELAYS_MS: readonly number[] = [2_000, 4_000, 8_000];
 
 export class MachineEpochError extends Error {
   constructor() {
@@ -81,6 +89,8 @@ export class MachineSwitcher {
   readonly #remotes = new Map<string, ManagedRemoteMachine>();
   /** Hosts the person allowed ZLI to connect to in this run of the app. */
   readonly #connectApproved = new Set<string>();
+  /** Cloud sandboxes whose first setup the person already allowed when opening or creating them. */
+  readonly #setupApproved = new Set<string>();
   readonly #viewListeners = new Set<(view: MachineView) => void>();
 
   constructor(private readonly options: MachineSwitcherOptions) {
@@ -181,9 +191,9 @@ export class MachineSwitcher {
     return this.view();
   }
 
-  /** Marks a machine as approved to connect in this run (used after explicit cloud Create/Resume confirmation). */
-  approveConnect(machineId: string): void {
-    this.#connectApproved.add(machineId);
+  /** Records that the person allowed ZLI to install itself on this sandbox when they opened or created it. */
+  approveSetup(machineId: string): void {
+    this.#setupApproved.add(machineId);
   }
 
   /** Updates a cloud or peer machine's saved config in place without disposing an active connection. */
@@ -252,6 +262,7 @@ export class MachineSwitcher {
     remote.dispose();
     this.#remotes.delete(machineId);
     this.#connectApproved.delete(machineId);
+    this.#setupApproved.delete(machineId);
     await this.options.store.remove(machineId);
     await this.options.onRemoved?.(removedConfig);
     await this.options.machinesChanged?.(this.options.store.list());
@@ -259,14 +270,18 @@ export class MachineSwitcher {
     return this.view();
   }
 
-  /** Connects to a runtime already running on the host. SSH hosts ask once per run; paired peers connect directly. */
+  /**
+   * Connects to a runtime already running on the host. SSH hosts ask once per run; paired peers connect directly.
+   * A cloud sandbox is the person's own, opened with their API key, so connecting also wakes it and starts ZLI
+   * there: a sandbox that was stopped comes back with nothing running.
+   */
   async connect(machineId: string): Promise<MachineView> {
     const remote = this.#remote(machineId);
     if (isPeerMachine(remote)) {
       await remote.connect();
       return this.view();
     }
-    if (!this.#connectApproved.has(machineId)) {
+    if (!remote.config.cloud && !this.#connectApproved.has(machineId)) {
       const approved = await this.options.confirm({
         title: `Connect to ${remote.config.label}?`,
         message: `ZLI signs in to ${remote.config.host} with your SSH config and talks to the ZLI runtime there. Nothing from this computer is copied to the host, and agent forwarding stays off.`,
@@ -285,13 +300,44 @@ export class MachineSwitcher {
     await this.#runBeforeConnect(remote);
     if ((await this.#prepareHost(remote)) === "declined") return this.view();
     await remote.connect();
+    if (remote.config.cloud && remote.summary().runtime === "stopped") {
+      await remote.start();
+      await remote.connect();
+    }
     return this.view();
   }
 
-  async #runBeforeConnect(remote: RemoteMachine): Promise<void> {
-    const updated = await this.options.beforeConnect?.(remote.config);
-    if (updated) {
-      await this.updateCloudConfig(updated);
+  async #runBeforeConnect(remote: RemoteMachine, renew = false): Promise<void> {
+    if (!remote.config.cloud) return;
+    remote.waking();
+    try {
+      const updated = await this.options.beforeConnect?.(remote.config, renew);
+      if (updated) await this.updateCloudConfig(updated);
+    } catch (error) {
+      remote.wakeFailed(error instanceof Error ? error.message : String(error));
+      throw error;
+    }
+  }
+
+  /** A sandbox that just woke may refuse SSH for a few seconds, or refuse access issued before it slept. */
+  async #planSetup(remote: RemoteMachine): Promise<HostPlan> {
+    const delays = remote.config.cloud ? (this.options.sandboxRetryDelaysMs ?? SANDBOX_RETRY_DELAYS_MS) : [];
+    let attempt = 0;
+    let renewed = !remote.config.cloud;
+    for (;;) {
+      try {
+        return await remote.planSetup();
+      } catch (error) {
+        const code = remote.summary().problem?.code;
+        if (code === "auth-failed" && !renewed) {
+          renewed = true;
+          await this.#runBeforeConnect(remote, true);
+          continue;
+        }
+        const delay = code === "unreachable" ? delays[attempt++] : undefined;
+        if (delay === undefined) throw error;
+        await new Promise((resolve) => setTimeout(resolve, delay));
+      }
     }
   }
 
@@ -302,17 +348,26 @@ export class MachineSwitcher {
    */
   async #prepareHost(remote: RemoteMachine): Promise<"ready" | "declined"> {
     if (!remote.managed) return "ready";
-    const plan = await remote.planSetup();
+    const plan = await this.#planSetup(remote);
     if (plan.state === "current") return "ready";
     if (plan.state === "outdated") {
       await remote.install(plan);
       return "ready";
     }
+    if (this.#setupApproved.delete(remote.config.machineId)) {
+      await remote.install(plan);
+      await remote.start();
+      return "ready";
+    }
+    const node = plan.node ?? { version: SANDBOX_NODE.version, path: `~/.zli/node/v${SANDBOX_NODE.version}` };
+    const download = plan.node
+      ? "nothing is downloaded on the host"
+      : `the host downloads only Node.js ${node.version}, from nodejs.org, and checks its SHA-256`;
     const osLabel = plan.pkg.platform === "darwin" ? "macOS" : "Linux";
     const approved = await this.options.confirm({
       title: `Install ZLI on ${remote.config.label}?`,
-      message: `ZLI copies two files to ${remote.config.host} and runs them with Node.js ${plan.node.version} as your user. Nothing runs as root and nothing is downloaded on the host. The host checks each file's SHA-256 against this computer's copy before using it. ZLI then starts there and keeps running after you disconnect, until you stop it. Agents on the host use the sign-ins saved on the host.`,
-      detail: `~/.zli/host/${plan.pkg.version}/zli-host.js\n~/.zli/host/${plan.pkg.version}/build/Release/pty.node (${osLabel} ${plan.pkg.arch} terminal add-on)\n~/.zli/bin/zli-remote (runs ${plan.node.path})`,
+      message: `ZLI copies two files to ${remote.config.host} and runs them with Node.js ${node.version} as your user. Nothing runs as root, and ${download}. The host checks each file's SHA-256 against this computer's copy before using it. ZLI then starts there and keeps running after you disconnect, until you stop it. Agents on the host use the sign-ins saved on the host.`,
+      detail: `~/.zli/host/${plan.pkg.version}/zli-host.js\n~/.zli/host/${plan.pkg.version}/build/Release/pty.node (${osLabel} ${plan.pkg.arch} terminal add-on)\n~/.zli/bin/zli-remote (runs ${node.path})`,
       confirmLabel: "Install and start",
     });
     if (!approved) return "declined";
@@ -327,7 +382,7 @@ export class MachineSwitcher {
    */
   async signIn(machineId: string, password: string): Promise<MachineView> {
     const remote = this.#remote(machineId);
-    if (isPeerMachine(remote) || !remote.config.direct || !this.options.authorizeKey) {
+    if (isPeerMachine(remote) || !remote.config.direct || remote.config.cloud || !this.options.authorizeKey) {
       throw new Error("Only machines added by address sign in with a password. Use your SSH config for this one.");
     }
     await this.options.authorizeKey(remote.config, password);
