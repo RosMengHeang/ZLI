@@ -211,6 +211,31 @@ export async function startAccountSignIn(
   }
 }
 
+/** Opens a terminal tile where Claude Code, signed in to one account, runs its own /limit-reset. */
+export async function startClaudeReset(
+  dispatch: Dispatch,
+  {
+    accountId,
+    ...place
+  }: { accountId: string; terminalId: string; sessionId: string; worktreeId: string; cwd: string },
+): Promise<string | undefined> {
+  const command = {
+    type: "terminal.create",
+    ...place,
+    shell: shellForPlatform(),
+    title: "Claude free reset",
+    cols: 120,
+    rows: 32,
+    agent: { provider: "claude-code", accountId, freeReset: true },
+  };
+  try {
+    const response = await dispatch({ protocolVersion: 1, commandId: makeCommandId(), command });
+    return response?.accepted === false ? response.error.message : undefined;
+  } catch (cause) {
+    return cause instanceof Error ? cause.message : "Claude Code could not start.";
+  }
+}
+
 /** Starts the agent for a session in a worktree that is ready. */
 export async function startSessionAgent(
   dispatch: Dispatch,

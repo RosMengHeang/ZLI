@@ -865,7 +865,7 @@ span.room-person-chip { color: var(--zli-muted); }
 .trace-copy { position: absolute; top: -2px; right: 0; opacity: 0; transition: opacity var(--zli-duration-fast) var(--zli-ease); }
 
 /* Context meter: a small ring that fills with the context window (green, amber from 80%, red when full) and the
-   share beside it in tiny mono. Its popup is frosted glass with the share in big type and a tick bar under it. */
+   share beside it in tiny mono. Its popup is frosted glass with the share in big type and a bar under it. */
 .composer-context { display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: center; gap: 5px; height: 22px; margin-left: 4px; padding: 0 6px 0 4px; border: 0; border-radius: var(--zli-radius-pill); background: none; color: var(--zli-muted); cursor: default; font-family: var(--zli-mono); font-size: 10.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .composer-context:hover, .composer-context:focus-visible, .composer-context[aria-expanded="true"] { background: var(--zli-hover); color: var(--zli-text); }
 .composer-context:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: 0; }
@@ -1407,7 +1407,7 @@ button.chat-context-tag:hover, button.chat-context-tag[aria-expanded="true"] { b
 .review-card-title { font-size: 12.5px; }
 .review-card-file { border-radius: 10px; background: var(--zli-card); box-shadow: var(--zli-shadow-block); }
 .review-card-file + .review-card-file { margin-top: 4px; border-top: 0; }
-/* The plan in the tray: its progress as ticks, the count in mono. */
+/* The plan in the tray: its progress as a bar, the count in mono. */
 .plan-card-steps { width: 56px; }
 .plan-step-mark { width: 15px; height: 15px; margin-top: 2.5px; }
 .plan-step.is-completed .plan-step-mark { background: var(--zli-green); color: var(--zli-card); }

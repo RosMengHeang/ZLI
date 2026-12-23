@@ -74,7 +74,7 @@ function inFilter(pullRequest: PullRequestInfo, filter: PullRequestFilter): bool
 /** Standings worth a word on a row: a failed check to fix, a draft, an approval. The rest show in the icon's color. */
 const WORDED = new Set(["failed", "draft", "approved"]);
 
-/** How many checks passed out of the ones that count, and the tick bar's fill and color. */
+/** How many checks passed out of the ones that count, and the bar's fill and color. */
 export function checkTicks(
   pullRequest: PullRequestInfo,
 ): { text: string; short: string; style: CSSProperties } | undefined {

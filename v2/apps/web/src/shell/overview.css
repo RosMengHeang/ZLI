@@ -100,9 +100,9 @@
 .ov-commit .input { width: 100%; }
 .ov-commit-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--zli-space-1-5); }
 
-/* What is not committed: the totals row, a tick bar of added against deleted lines, then the most changed files. */
+/* What is not committed: the totals row, a bar of added against deleted lines, then the most changed files. */
 .ov-local { display: flex; min-width: 0; flex-direction: column; gap: 4px; }
-.ov-diff-ticks { --c: var(--zli-green); margin: 0 var(--zli-space-2) 2px; background: repeating-linear-gradient(90deg, color-mix(in srgb, var(--zli-red) 70%, transparent) 0 2px, transparent 2px 4px); }
+.ov-diff-ticks { --c: var(--zli-green); margin: 0 var(--zli-space-2) 2px; background: color-mix(in srgb, var(--zli-red) 70%, transparent); }
 .ov-files { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0 var(--zli-space-2) 4px; list-style: none; }
 .ov-file { display: flex; min-width: 0; align-items: center; gap: var(--zli-space-2); color: var(--zli-muted); font-family: var(--zli-mono); font-size: var(--zli-text-2xs); font-variant-numeric: tabular-nums; }
 .ov-file-name { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

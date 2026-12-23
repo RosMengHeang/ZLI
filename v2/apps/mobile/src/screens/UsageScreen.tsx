@@ -135,6 +135,7 @@ export function UsageScreen() {
 function LimitCard({ reading, name }: { reading: PlanLimitReading; name: string }) {
   const palette = usePalette();
   const now = Date.now();
+  const freeResets = reading.state === "ok" ? (reading.freeResets?.available ?? 0) : 0;
   return (
     <Card>
       <View style={local.limitHead}>
@@ -177,6 +178,11 @@ function LimitCard({ reading, name }: { reading: PlanLimitReading; name: string 
           </View>
         );
       })}
+      {freeResets > 0 ? (
+        <Text style={[local.reset, { color: palette.muted }]}>
+          {`${freeResets === 1 ? "1 free reset" : `${freeResets} free resets`}. Use ${freeResets === 1 ? "it" : "them"} in ZLI on your computer, under Settings, Providers.`}
+        </Text>
+      ) : null}
     </Card>
   );
 }

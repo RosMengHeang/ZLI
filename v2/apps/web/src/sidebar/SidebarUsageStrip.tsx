@@ -559,7 +559,7 @@ function UsageCard({
             {formatPercent(used)}
             <small>{name ? `of the ${name} limit` : "of the limit"}</small>
           </span>
-          <TickBar percent={used} stale={lead.stale} />
+          <UsageBar percent={used} stale={lead.stale} />
         </div>
       ) : null}
       <div className="usage-strip-list">
@@ -581,13 +581,41 @@ function UsageCard({
   );
 }
 
-/** How full the limit is, as a segmented tick bar: green, amber from the warning share, red when spent. */
-export function TickBar({ percent, stale = false }: { percent: number; stale?: boolean }) {
+/** How full the limit is, as a thin bar: green, amber from the warning share, red when spent. */
+function UsageBar({ percent, stale = false }: { percent: number; stale?: boolean }) {
   return (
     <span
       className={`usage-strip-bar zli-ticks zli-ticks-sm${stale ? " is-stale" : tone(percent)}`}
       style={{ "--p": `${percent}%` } as CSSProperties}
     />
+  );
+}
+
+const CIRCLE_RADIUS = 13;
+const CIRCLE_LENGTH = 2 * Math.PI * CIRCLE_RADIUS;
+
+/** How full one limit is, as a ring in the footer rings' look and colors. */
+export function UsageCircle({ percent }: { percent: number }) {
+  return (
+    <svg
+      className={`usage-circle usage-ring-circle${tone(percent)}`}
+      viewBox="0 0 32 32"
+      width="32"
+      height="32"
+      aria-hidden="true"
+    >
+      <circle className="usage-ring-off" cx="16" cy="16" r={CIRCLE_RADIUS} />
+      {percent > 0 ? (
+        <circle
+          className="usage-ring-fill"
+          cx="16"
+          cy="16"
+          r={CIRCLE_RADIUS}
+          strokeDasharray={`${(percent / 100) * CIRCLE_LENGTH} ${CIRCLE_LENGTH}`}
+          transform="rotate(-90 16 16)"
+        />
+      ) : null}
+    </svg>
   );
 }
 

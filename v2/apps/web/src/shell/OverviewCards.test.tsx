@@ -171,7 +171,7 @@ describe("OverviewCards", () => {
     expect(dispatched).toContainEqual({ type: "devserver.stopBackground", threadId: "th1", activityId: "b1" });
   });
 
-  it("lists the most changed files under the totals with a tick bar of added against deleted lines", async () => {
+  it("lists the most changed files under the totals with a bar of added against deleted lines", async () => {
     const container = await render(<OverviewCards data={full} onOpen={noop} />);
     const files = [...container.querySelectorAll('[aria-label="Most changed files"] .ov-file')];
     expect(files.map((file) => file.textContent)).toEqual(["Panel.tsx+9−3", "panel.css+3−1"]);

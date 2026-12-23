@@ -1,6 +1,14 @@
+import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 
-import type { PlanLimitProvider, PlanLimitReading, PlanLimitsResult, PlanLimitWindow } from "@zli-v2/contracts";
+import type {
+  FreeResets,
+  PlanLimitProvider,
+  PlanLimitReading,
+  PlanLimitsResult,
+  PlanLimitWindow,
+  UseResetResult,
+} from "@zli-v2/contracts";
 import {
   FIVE_HOUR_WINDOW,
   MONTHLY_WINDOW,
@@ -17,6 +25,7 @@ export type LimitRead = {
   windows: PlanLimitWindow[];
   message?: string;
   plan?: string;
+  freeResets?: FreeResets;
   retryAfterMs?: number;
   /** Distinguishes a local CLI timeout backoff from a provider HTTP 429 Retry-After backoff. */
   retryAfterKind?: "rate-limit" | "timeout";
@@ -26,6 +35,14 @@ export type LimitRead = {
 export type LimitTarget = { provider: PlanLimitProvider; accountId: string; configDir?: string };
 
 export type LimitReader = (target: LimitTarget) => Promise<LimitRead>;
+
+export type ResetOutcome = UseResetResult["outcome"];
+
+/**
+ * Spends one free reset, or resolves undefined when ZLI cannot use one for this provider. A throw means
+ * it may or may not have been spent; the same key then finds out without spending another.
+ */
+export type ResetUser = (target: LimitTarget, idempotencyKey: string) => Promise<ResetOutcome | undefined>;
 
 /** How long a reading is reused without asking the provider again. */
 export const LIMITS_FRESH_MS = 5 * 60_000;
@@ -65,6 +82,9 @@ export class PlanLimits {
   private readonly pending = new Map<string, Promise<PlanLimitReading>>();
   /** Logins whose turn ended while their limits were being read, too late to be sure that read counts it. */
   private readonly endedDuringRead = new Set<string>();
+  private readonly resetsInFlight = new Map<string, Promise<UseResetResult | undefined>>();
+  /** Keys of resets whose answer never came, kept so the next try cannot spend a second one. */
+  private readonly unsettledResets = new Map<string, string>();
   private cacheLoad: Promise<void> | undefined;
   private saveTimer: ReturnType<typeof setTimeout> | undefined;
   private targetsInFlight: { seq: number; promise: Promise<LimitTarget[]>; stash: boolean } | undefined;
@@ -77,6 +97,7 @@ export class PlanLimits {
     private readonly options: {
       targets(): Promise<LimitTarget[]>;
       read: LimitReader;
+      useReset?: ResetUser;
       now?: () => number;
       /**
        * Soft wait budget used only when a caller opts in with `partial: true`. Fast targets settle
@@ -193,6 +214,34 @@ export class PlanLimits {
     cached.nextAt = Math.min(cached.nextAt, due);
   }
 
+  /**
+   * Spends one of a login's free resets, then reads its limits again. Resolves undefined when the login is
+   * gone or its provider has no way to do it. Two requests at once, as from two windows, spend one reset.
+   */
+  useReset(login: { provider: string; accountId: string }): Promise<UseResetResult | undefined> {
+    const key = `${login.provider}:${login.accountId}`;
+    const running = this.resetsInFlight.get(key);
+    if (running) return running;
+    const work = this.spendReset(key).finally(() => this.resetsInFlight.delete(key));
+    this.resetsInFlight.set(key, work);
+    return work;
+  }
+
+  private async spendReset(key: string): Promise<UseResetResult | undefined> {
+    const target = (await this.options.targets()).find((candidate) => targetKey(candidate) === key);
+    if (!target || !this.options.useReset) return undefined;
+    const idempotencyKey = this.unsettledResets.get(key) ?? randomUUID();
+    this.unsettledResets.set(key, idempotencyKey);
+    const outcome = await this.options.useReset(target, idempotencyKey);
+    this.unsettledResets.delete(key);
+    if (!outcome) return undefined;
+    // A read that began before the reset may still carry the old numbers.
+    await this.pending.get(key);
+    const cached = this.cache.get(key);
+    if (cached) cached.nextAt = 0;
+    return { outcome, reading: await this.readOne(target, false) };
+  }
+
   private getTargets(fresh = false): { seq: number; promise: Promise<LimitTarget[]>; stash: boolean } {
     if (fresh) {
       this.unconsumedTargets = undefined;
@@ -284,7 +333,13 @@ export class PlanLimits {
       read.state === "error" && read.retryAfterKind === "timeout" && now - startedAt > SLEEP_INTERRUPTED_MS;
     const retryAfterMs = sleepInterruptedTimeout ? undefined : read.retryAfterMs;
     const plan = read.plan ?? previous?.plan;
-    const base = { provider: target.provider, accountId: target.accountId, ...(plan ? { plan } : {}) };
+    const freeResets = read.state === "ok" ? read.freeResets : previous?.freeResets;
+    const base = {
+      provider: target.provider,
+      accountId: target.accountId,
+      ...(plan ? { plan } : {}),
+      ...(freeResets ? { freeResets } : {}),
+    };
     const reading: PlanLimitReading =
       read.state === "ok"
         ? { ...base, state: "ok", windows: read.windows, checkedAt: new Date(now).toISOString() }
@@ -470,6 +525,7 @@ export function mockLimitRead(target: LimitTarget, now = Date.now()): LimitRead 
         state: "ok",
         plan: "plus",
         windows: [window(FIVE_HOUR_WINDOW, 34, 130), window(WEEKLY_WINDOW, 12, 4 * 1_440)],
+        freeResets: { available: 2, expiresAt: new Date(now + 9 * 1_440 * 60_000).toISOString() },
       };
     case "gemini":
     case "antigravity":
@@ -502,4 +558,29 @@ export function mockLimitRead(target: LimitTarget, now = Date.now()): LimitRead 
     case "devin":
       return { state: "ok", plan: "Max", windows: [window(WEEKLY_WINDOW, 19, 5 * 1_440)] };
   }
+}
+
+/** The harness's plans with their free resets, so using one there empties the windows and lowers the count. */
+export function mockLimits(): { read: LimitReader; useReset: ResetUser } {
+  const used = new Map<string, number>();
+  return {
+    read: async (target) => {
+      const read = mockLimitRead(target);
+      const spent = used.get(targetKey(target)) ?? 0;
+      if (!read.freeResets || spent === 0) return read;
+      return {
+        ...read,
+        windows: read.windows.map((window) => ({ ...window, usedPercent: 0 })),
+        freeResets: { ...read.freeResets, available: Math.max(0, read.freeResets.available - spent) },
+      };
+    },
+    useReset: async (target) => {
+      const total = mockLimitRead(target).freeResets?.available;
+      if (total === undefined) return undefined;
+      const spent = used.get(targetKey(target)) ?? 0;
+      if (spent >= total) return "none-left";
+      used.set(targetKey(target), spent + 1);
+      return "reset";
+    },
+  };
 }

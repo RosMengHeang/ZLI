@@ -60,9 +60,9 @@
 .providers-head-switch .switch-label { color: var(--zli-muted); font-size: 12px; white-space: nowrap; }
 
 /*
- * Accounts: every login is a compact white block in the group's well, stacked full width. The first line says
- * who it is and its state, with the switch and the "…" menu at the end; the email or key and plan sit under it in
- * mono, then the login's plan limits as tick bars. Adding an account is a slim dashed row at the bottom.
+ * Accounts: every login is a short white block in the group's well, stacked full width, so many fit at once. Who it
+ * is sits over its email or key and plan, with its free resets, the switch, and the "…" menu at the end; its plan
+ * limits sit side by side under that as rings. Adding an account is a slim dashed row at the bottom.
  */
 .account-list { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; list-style: none; }
 .account-list > .zli-block + .zli-block { margin-top: 0; }
@@ -76,42 +76,39 @@
 .account-row.is-off .account-row-name,
 .account-row.is-off .account-row-detail,
 .account-row.is-off .account-row-limits { opacity: .55; }
-.account-row-top { display: flex; min-width: 0; align-items: center; gap: var(--zli-space-2-5); }
+/* It wraps only for the line that says how using a free reset went. */
+.account-row-top { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: 4px var(--zli-space-2-5); }
 .account-row-avatar {
   display: grid; width: 28px; height: 28px; flex: 0 0 auto; place-items: center; border-radius: 8px;
   background: var(--zli-raised); box-shadow: inset 0 0 0 1px var(--zli-border);
   color: var(--zli-text); font-size: 11px; font-weight: 600; letter-spacing: .02em;
 }
-.account-row-title { display: flex; min-width: 0; flex: 1; flex-wrap: wrap; align-items: center; gap: 6px; }
+.account-row-title { display: flex; min-width: 0; flex: 1; flex-wrap: wrap; align-items: center; gap: 0 5px; }
 .account-row-name { overflow: hidden; min-width: 0; max-width: 100%; color: var(--zli-text); font-size: 13px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
-.account-row-kind {
-  display: inline-flex; height: 20px; align-items: center; padding: 0 7px; border-radius: var(--zli-radius-pill);
-  box-shadow: inset 0 0 0 1px var(--zli-border-strong); color: var(--zli-muted); font-size: 11px; white-space: nowrap;
-}
-.account-row-status.zli-pill { height: 20px; padding: 0 8px; font-size: 11px; }
-.account-row-default {
-  display: inline-flex; height: 20px; align-items: center; padding: 0 8px; border-radius: var(--zli-radius-pill);
-  background: var(--zli-primary); color: var(--zli-primary-ink); font-size: 11px; font-weight: 500; white-space: nowrap;
-}
+.account-row-status.zli-pill { height: 18px; padding: 0 6px; font-size: 11px; }
+.account-row-status.zli-pill.is-dot { gap: 0; padding: 0 2px; background: none; }
+.account-row-default { color: var(--zli-muted); font-size: 11.5px; white-space: nowrap; }
 .account-row-info { display: inline-flex; color: var(--zli-dim); }
 .account-row-info:hover { color: var(--zli-text); }
 .account-row-controls { display: inline-flex; flex: 0 0 auto; align-items: center; gap: var(--zli-space-2); }
 .account-row-menu-space { width: var(--zli-control-xs); }
-.account-row-detail {
-  overflow: hidden; padding-left: 38px; color: var(--zli-dim); font-family: var(--zli-mono); font-size: 11px;
-  text-overflow: ellipsis; white-space: nowrap;
-}
-.account-row-limits { display: flex; flex-direction: column; gap: 4px; padding: 2px 0 0 38px; }
-.account-limit {
-  display: grid; grid-template-columns: 44px minmax(48px, 1fr) 36px minmax(0, max-content); align-items: center;
-  gap: var(--zli-space-2-5); color: var(--zli-muted); font-family: var(--zli-mono); font-size: 11px; font-variant-numeric: tabular-nums;
-}
-/* A fallback pool, such as Droid Core: its name over its own 5h, Week, and Month lines. */
-.account-limit-pool { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
-.account-limit-pool-name { color: var(--zli-muted); font-size: var(--zli-text-xs); }
-.account-limit-label { overflow: hidden; color: var(--zli-text); text-overflow: ellipsis; white-space: nowrap; }
-.account-limit-percent { color: var(--zli-text); text-align: right; }
-.account-limit-reset { overflow: hidden; color: var(--zli-dim); text-overflow: ellipsis; white-space: nowrap; }
+.account-row-detail { overflow: hidden; flex: 1 0 100%; color: var(--zli-muted); font-size: 11.5px; text-overflow: ellipsis; white-space: nowrap; }
+/* Three to a line, so 5h, Week, and Month share one and line up from login to login. A narrow panel wraps them. */
+.account-row-limits, .account-limit-pool { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 10px 12px; }
+.account-row-limits { padding: 4px 0 2px 38px; }
+.account-limit { display: flex; min-width: 0; align-items: center; gap: 9px; font-variant-numeric: tabular-nums; }
+.account-limit > .usage-circle { flex: 0 0 auto; }
+.account-limit .usage-ring-off, .account-limit .usage-ring-fill { stroke-width: 3.5; }
+.account-limit-text { display: flex; min-width: 0; flex-direction: column; line-height: 1.25; }
+.account-limit-share { display: flex; min-width: 0; align-items: baseline; gap: 5px; }
+.account-limit-percent { color: var(--zli-text); font-size: 14px; font-weight: 600; }
+.account-limit-label { overflow: hidden; color: var(--zli-muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.account-limit-reset { display: flex; min-width: 0; align-items: center; gap: 4px; color: var(--zli-dim); font-size: 11.5px; }
+.account-limit-reset > svg { flex: 0 0 auto; }
+.account-limit-reset > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A fallback pool, such as Droid Core: its name over its own 5h, Week, and Month limits. */
+.account-limit-pool { grid-column: 1 / -1; }
+.account-limit-pool-name { grid-column: 1 / -1; color: var(--zli-muted); font-size: var(--zli-text-xs); }
 .account-row-note { margin: 0; padding-left: 38px; color: var(--zli-muted); font-size: var(--zli-text-xs); line-height: var(--zli-leading-normal); overflow-wrap: anywhere; }
 .account-row-note.is-warning { color: var(--zli-amber); }
 .account-row-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--zli-space-1); }
@@ -155,7 +152,5 @@
   .providers-tab-copy { max-width: 150px; }
   .providers-detail { overflow: visible; }
   .providers-head { flex-wrap: wrap; }
-  .account-row-detail, .account-row-limits, .account-row-note, .account-row-ask { padding-left: 0; }
-  .account-limit { grid-template-columns: 40px minmax(40px, 1fr) 34px; }
-  .account-limit-reset { grid-column: 1 / -1; }
+  .account-row-limits, .account-row-note, .account-row-ask { padding-left: 0; }
 }

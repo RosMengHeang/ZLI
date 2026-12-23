@@ -48,8 +48,8 @@ import { LegacyImportReactor } from "./import/LegacyImportReactor.js";
 import { GitHubIssues } from "./issues/GitHubIssues.js";
 import { GitLabIssues } from "./issues/GitLabIssues.js";
 import { LinearIssues } from "./issues/LinearIssues.js";
-import { type LimitTarget, mockLimitRead, PlanLimits } from "./limits/PlanLimits.js";
-import { planLimitReader } from "./limits/readers.js";
+import { type LimitTarget, mockLimits as mockPlanLimits, PlanLimits } from "./limits/PlanLimits.js";
+import { freeResetUser, planLimitReader } from "./limits/readers.js";
 import { followTurns } from "./limits/turnLimits.js";
 import { AppsProxy } from "./mcp/AppsProxy.js";
 import { ConnectedApps } from "./mcp/ConnectedApps.js";
@@ -467,14 +467,17 @@ export async function startRuntime(options: {
   const linearIssues = new LinearIssues({ keyPath: join(dirname(databasePath), "linear-key.json") });
   const mockLimits = process.env.ZLI_TEST_PROVIDER === "mock";
   const resolveAntigravity = async () => findAntigravityCli(createDefaultCliProbe());
+  const connectCodex = (command: string, codexHome: string | undefined) =>
+    CodexAppServerClient.connect({ command, ...(codexHome ? { env: { CODEX_HOME: codexHome } } : {}) });
   const readLimits = planLimitReader({
     home: userHome,
     grokBuildDir,
     resolveCli: resolveAgentCli,
     resolveAntigravity,
-    connectCodex: (command, codexHome) =>
-      CodexAppServerClient.connect({ command, ...(codexHome ? { env: { CODEX_HOME: codexHome } } : {}) }),
+    connectCodex,
   });
+  const mock = mockLimits ? mockPlanLimits() : undefined;
+  let usageLimitResumer: UsageLimitResumer | undefined;
   const planLimits = new PlanLimits({
     // The usual login shows only when its provider is available; the harness has no real CLIs, so it shows all.
     targets: async (): Promise<LimitTarget[]> => {
@@ -486,7 +489,8 @@ export async function startRuntime(options: {
       );
       return [...usual, ...accounts.limitTargets()];
     },
-    read: (target) => (mockLimits ? Promise.resolve(mockLimitRead(target)) : readLimits(target)),
+    read: mock?.read ?? readLimits,
+    useReset: mock?.useReset ?? freeResetUser({ resolveCli: resolveAgentCli, connectCodex }),
     ...(mockLimits ? {} : { cachePath: join(dirname(databasePath), "plan-limits-cache.json"), waitMs: 1_500 }),
   });
   const unfollowTurns = followTurns(engine, planLimits);
@@ -606,6 +610,7 @@ export async function startRuntime(options: {
     accounts,
     accountSignIns,
     limits: planLimits,
+    onLimitsReset: (login) => void usageLimitResumer?.limitsReset(login).catch(() => undefined),
     usage: {
       read: (range, timeZone) => usageLog.read(range, timeZone),
       readSettings: () => usageSettings.read(),
@@ -648,7 +653,7 @@ export async function startRuntime(options: {
   await server.start();
   await terminalReactor.restore();
   await providerReactor.reconcileOrphanedThreads();
-  const usageLimitResumer = new UsageLimitResumer(engine);
+  usageLimitResumer = new UsageLimitResumer(engine);
   const chatTitler = new ChatTitler(
     engine,
     claudeTitleWriter(() => providerService.discoverProviders()),
@@ -747,7 +752,7 @@ export async function startRuntime(options: {
       await appsProxy.stop();
       await signInBroker.stop();
       providerReactor.stop();
-      usageLimitResumer.stop();
+      usageLimitResumer?.stop();
       unfollowTurns();
       chatTitler.stop();
       checkpoints.stop();

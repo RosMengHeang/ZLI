@@ -7,11 +7,9 @@ import {
   type AccountCommand,
   type AccountDraft,
   type AccountListResult,
-  type AcpRegistryListResult,
-  type DynamicAcpProviderId,
-  type SavedAcpAgent,
   type AccountSignIn,
   type AccountSignInResult,
+  type AcpRegistryListResult,
   AGENT_SETTINGS_COMMAND_TYPES,
   type AgentSettings,
   type AgentSettingsCommand,
@@ -22,6 +20,7 @@ import {
   ClientWireMessage,
   CommandId,
   type ConnectedAppsStatus,
+  type DynamicAcpProviderId,
   type EnvironmentDescriptor,
   FILE_COMMAND_TYPES,
   type FileCommand,
@@ -61,6 +60,7 @@ import {
   type PullRequestCommand,
   type RpcRequest,
   type RuntimeError,
+  type SavedAcpAgent,
   SKILL_COMMAND_TYPES,
   type SkillCommand,
   TerminalId,
@@ -70,6 +70,7 @@ import {
   type UsageRange,
   type UsageReport,
   type UsageSettings,
+  type UseResetResult,
 } from "@zli-v2/contracts";
 import { type RawData, WebSocket, WebSocketServer } from "ws";
 
@@ -173,7 +174,12 @@ type RpcServerOptions = {
     cancel(accountId: string): AccountSignIn | undefined;
   };
   /** Plan limits per login. Without it, limits commands are answered as unavailable. */
-  limits?: { read(refresh?: boolean, options?: { partial?: boolean }): Promise<PlanLimitsResult> };
+  limits?: {
+    read(refresh?: boolean, options?: { partial?: boolean }): Promise<PlanLimitsResult>;
+    useReset?(login: { provider: string; accountId: string }): Promise<UseResetResult | undefined>;
+  };
+  /** Called after a free reset emptied a login's limits. */
+  onLimitsReset?(login: { provider: string; accountId: string }): void;
   /** Tokens and cost from the agents' session logs. Without it, usage commands are answered as unavailable. */
   usage?: {
     read(range: UsageRange, timeZone?: string): Promise<UsageReport>;
@@ -235,6 +241,7 @@ export class RpcServer {
   private readonly stopProvidersWatch: (() => void) | undefined;
   private readonly acpAgents: RpcServerOptions["acpAgents"];
   private readonly limits: RpcServerOptions["limits"];
+  private readonly onLimitsReset: RpcServerOptions["onLimitsReset"];
   private readonly usage: RpcServerOptions["usage"];
   private readonly agentSettings: RpcServerOptions["agentSettings"];
   private readonly host: string;
@@ -284,6 +291,7 @@ export class RpcServer {
     this.accounts = options.accounts;
     this.accountSignIns = options.accountSignIns;
     this.limits = options.limits;
+    this.onLimitsReset = options.onLimitsReset;
     this.usage = options.usage;
     this.agentSettings = options.agentSettings;
     this.host = options.host ?? "127.0.0.1";
@@ -1004,6 +1012,26 @@ export class RpcServer {
       send(client, { type: "response", response: { commandId: request.commandId, accepted: false, error } });
     if (!this.limits) {
       reject({ code: "unavailable", message: "Plan limits are not available here.", retryable: false });
+      return true;
+    }
+    if (command.type === "limits.useReset") {
+      try {
+        const result = await this.limits.useReset?.(command);
+        if (!result) {
+          reject({ code: "unavailable", message: "ZLI cannot use a free reset for this login.", retryable: false });
+          return true;
+        }
+        if (result.outcome === "reset") {
+          this.onLimitsReset?.({ provider: command.provider, accountId: command.accountId });
+        }
+        send(client, { type: "response", response: { commandId: request.commandId, accepted: true, result } });
+      } catch {
+        reject({
+          code: "internal",
+          message: "The reset was not confirmed. Try again: it will not use a second one.",
+          retryable: true,
+        });
+      }
       return true;
     }
     try {

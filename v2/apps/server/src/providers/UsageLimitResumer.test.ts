@@ -49,6 +49,17 @@ function fakeEngine(thread: Partial<ThreadProjection>, refuse = 0, queued = 0) {
 afterEach(() => vi.useRealTimers());
 
 describe("UsageLimitResumer", () => {
+  it("goes on early when a free reset was used on the chat's login, and only then", async () => {
+    const { engine, sent } = fakeEngine({ usageLimit: { resetsAt: new Date(reset).toISOString(), autoResume: true } });
+    const resumer = new UsageLimitResumer(engine, { now: () => reset - 3_600_000 });
+    await resumer.limitsReset({ provider: "codex", accountId: "usual" });
+    await resumer.limitsReset({ provider: "claude-code", accountId: "work" });
+    expect(sent).toEqual([]);
+    await resumer.limitsReset({ provider: "claude-code", accountId: "usual" });
+    expect(sent).toHaveLength(1);
+    resumer.stop();
+  });
+
   it("does not spend on a previous account after switching", async () => {
     const { engine, sent } = fakeEngine({ usageLimit: { resetsAt: new Date(reset).toISOString(), autoResume: true } });
     const state = await engine.projection();

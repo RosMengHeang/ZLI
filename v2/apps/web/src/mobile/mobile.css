@@ -136,11 +136,11 @@
 .mobile-setup-steps li > span:first-child { min-width: 0; flex: 1; overflow-wrap: anywhere; }
 .mobile-setup-size { color: var(--zli-dim); font-family: var(--zli-mono); font-size: var(--zli-text-xs); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .mobile-setup-actions { display: flex; flex-wrap: wrap; gap: var(--zli-space-2); }
-/* Download progress in the app's tick style: orange ticks over gray ones. */
-.mobile-setup-progress { width: 100%; height: 8px; border: 0; border-radius: 0; background: repeating-linear-gradient(90deg, var(--zli-tick-off) 0 2px, transparent 2px 4px); appearance: none; }
+/* Download progress as the app's thin bar, orange over gray. */
+.mobile-setup-progress { width: 100%; height: 4px; overflow: hidden; border: 0; border-radius: var(--zli-radius-pill); background: var(--zli-tick-off); appearance: none; }
 .mobile-setup-progress::-webkit-progress-bar { background: transparent; }
-.mobile-setup-progress::-webkit-progress-value { background: repeating-linear-gradient(90deg, var(--zli-working) 0 2px, transparent 2px 4px); }
-.mobile-setup-progress::-moz-progress-bar { background: repeating-linear-gradient(90deg, var(--zli-working) 0 2px, transparent 2px 4px); }
+.mobile-setup-progress::-webkit-progress-value { border-radius: var(--zli-radius-pill); background: var(--zli-working); }
+.mobile-setup-progress::-moz-progress-bar { border-radius: var(--zli-radius-pill); background: var(--zli-working); }
 .mobile-avd-list { display: flex; flex-direction: column; margin: 0; padding: 0; border: 0; border-radius: 10px; background: var(--zli-card); box-shadow: var(--zli-shadow-block), 0 0 0 1px var(--zli-border); list-style: none; }
 .mobile-avd { display: flex; flex-wrap: wrap; align-items: center; gap: var(--zli-space-2) var(--zli-space-3); padding: 10px 12px; }
 .mobile-avd + .mobile-avd { border-top: 1px solid var(--zli-border); }

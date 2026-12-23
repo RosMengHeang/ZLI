@@ -6,6 +6,7 @@ import {
   type RuntimeEventEnvelope,
   ThreadId,
   type ThreadProjection,
+  USUAL_LOGIN_ACCOUNT_ID,
 } from "@zli-v2/contracts";
 
 import type { Engine } from "../orchestration/Engine.js";
@@ -28,6 +29,8 @@ export class UsageLimitResumer {
   private readonly unsubscribe: () => void;
   private readonly now: () => number;
   private readonly sent = new Set<string>();
+  /** Chats whose login was reset early, so they need not wait for the time their provider gave. */
+  private readonly freed = new Set<string>();
   private timer: ReturnType<typeof setTimeout> | undefined;
   private stopped = false;
 
@@ -46,6 +49,17 @@ export class UsageLimitResumer {
     if (this.timer) clearTimeout(this.timer);
   }
 
+  /** The person used a free reset on this login: its chats waiting on a limit go on now. */
+  async limitsReset(login: { provider: string; accountId: string }): Promise<void> {
+    const { threads } = await this.engine.projection();
+    for (const thread of threads) {
+      if (thread.provider !== login.provider) continue;
+      if ((thread.accountId ?? USUAL_LOGIN_ACCOUNT_ID) !== login.accountId) continue;
+      if (resumeDueAt(thread) !== undefined) this.freed.add(thread.threadId);
+    }
+    await this.check();
+  }
+
   /** Resumes every chat whose reset has passed and waits for the next one. Exposed for tests. */
   async check(): Promise<void> {
     if (this.stopped) return;
@@ -62,9 +76,10 @@ export class UsageLimitResumer {
         conversationHeadThread(projection.threads, thread.threadId) !== thread
       ) {
         this.sent.delete(thread.threadId);
+        this.freed.delete(thread.threadId);
         continue;
       }
-      if (dueAt > now) {
+      if (dueAt > now && !this.freed.has(thread.threadId)) {
         next = Math.min(next, dueAt);
         continue;
       }

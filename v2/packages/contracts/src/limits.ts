@@ -49,6 +49,14 @@ export const PlanLimitWindow = z.object({
 });
 export type PlanLimitWindow = z.infer<typeof PlanLimitWindow>;
 
+/** Free resets the provider gave this login, which the person can use to empty the plan's windows early. */
+export const FreeResets = z.object({
+  available: z.number().int().min(0),
+  /** ISO time the first of them expires, when the provider says. */
+  expiresAt: z.string().optional(),
+});
+export type FreeResets = z.infer<typeof FreeResets>;
+
 export const PlanLimitReading = z.object({
   provider: ListedProviderKind,
   /** The saved account, or "usual" for the person's own login. */
@@ -62,6 +70,8 @@ export const PlanLimitReading = z.object({
   /** The plan name the provider reports, such as "pro" or "max". */
   plan: z.string().max(60).optional(),
   windows: z.array(PlanLimitWindow).max(8),
+  /** Missing when the provider does not say, which is not the same as none. */
+  freeResets: FreeResets.optional(),
   /** ISO time of the last successful read. */
   checkedAt: z.string().optional(),
 });
@@ -71,12 +81,26 @@ export type PlanLimitReading = z.infer<typeof PlanLimitReading>;
 export const LimitsCommand = z.discriminatedUnion("type", [
   /** Without refresh, readings younger than a few minutes come from the runtime's cache. */
   z.object({ type: z.literal("limits.read"), refresh: z.boolean().optional(), partial: z.boolean().optional() }),
+  /** Spends one of the login's free resets. It cannot be taken back, so only the person sends it. */
+  z.object({
+    type: z.literal("limits.useReset"),
+    provider: ListedProviderKind,
+    accountId: z.string().min(1).max(100),
+  }),
 ]);
 export type LimitsCommand = z.infer<typeof LimitsCommand>;
-export const LIMITS_COMMAND_TYPES = ["limits.read"] as const;
+export const LIMITS_COMMAND_TYPES = ["limits.read", "limits.useReset"] as const;
 
 export const PlanLimitsResult = z.object({
   readings: z.array(PlanLimitReading),
   pending: z.boolean().optional(),
 });
 export type PlanLimitsResult = z.infer<typeof PlanLimitsResult>;
+
+export const UseResetResult = z.object({
+  /** "nothing-to-reset" and "none-left" spend nothing. */
+  outcome: z.enum(["reset", "nothing-to-reset", "none-left"]),
+  /** The login's limits as read right after. */
+  reading: PlanLimitReading,
+});
+export type UseResetResult = z.infer<typeof UseResetResult>;

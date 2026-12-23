@@ -29,6 +29,8 @@ export const TerminalAgentLaunch = z.object({
   accountId: AccountId.optional(),
   /** Runs the CLI's sign-in command for the account instead of the agent. */
   login: z.boolean().optional(),
+  /** Starts Claude Code on its own /limit-reset, which uses one of the account's free resets. */
+  freeReset: z.literal(true).optional(),
 });
 export type TerminalAgentLaunch = z.infer<typeof TerminalAgentLaunch>;
 

@@ -52,7 +52,7 @@ describe("ContextMeter", () => {
     expect(ringFill(full)).toBe(1);
   });
 
-  it("shows the share, the counts, a tick bar, and the last turn's breakdown on hover", () => {
+  it("shows the share, the counts, a bar, and the last turn's breakdown on hover", () => {
     const meter = render({ tokens: 180_000, window: 200_000, turn: { input: 12_000, cached: 9_000, output: 800 } });
     act(() => meter?.dispatchEvent(new MouseEvent("pointerover", { bubbles: true })));
     const popup = document.querySelector('[role="tooltip"].context-popup');

@@ -791,6 +791,16 @@ describe("CodexAppServerClient plan limits", () => {
     await client.readRateLimits();
     expect(peer.requests.at(-1)).toEqual({ method: "account/rateLimits/read", params: undefined });
   });
+
+  it("spends a free reset under the caller's key", async () => {
+    const peer = new FakePeer();
+    const client = await CodexAppServerClient.connect({ peer });
+    await client.consumeRateLimitReset("key-1");
+    expect(peer.requests.at(-1)).toEqual({
+      method: "account/rateLimitResetCredit/consume",
+      params: { idempotencyKey: "key-1" },
+    });
+  });
 });
 
 describe("Codex start failures", () => {
