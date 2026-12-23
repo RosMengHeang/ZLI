@@ -1,7 +1,15 @@
 import { useEffect, useRef, useSyncExternalStore } from "react";
 
 import { type ChatBackdrop as ChatBackdropSettings, useAppSettings } from "../settings/appSettings.js";
-import { type BackdropPlace, drawBackdrop, hexToRgb, isAnimatedStyle, parseColor, type Rgb } from "./backdrop.js";
+import {
+  type BackdropPlace,
+  drawBackdrop,
+  fillsChat,
+  hexToRgb,
+  isAnimatedStyle,
+  parseColor,
+  type Rgb,
+} from "./backdrop.js";
 import { useBackdropImage } from "./backdropImage.js";
 import "./backdrop.css";
 
@@ -11,7 +19,7 @@ const TAU = Math.PI * 2;
 const LOOP_SECONDS = 24;
 const SPEED = TAU / LOOP_SECONDS;
 /** The looks drawn cell by cell redraw less often than the smooth ones. */
-const FRAME_SECONDS: Record<string, number> = { dither: 1 / 18, wave: 1 / 20 };
+const FRAME_SECONDS: Record<string, number> = { dither: 1 / 18, orbit: 1 / 18, sea: 1 / 18 };
 const DEFAULT_FRAME_SECONDS = 1 / 30;
 
 const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
@@ -212,6 +220,7 @@ export function BackdropCanvas({
 export function ChatBackdrop({ place = "chat", working = false }: { place?: BackdropPlace; working?: boolean } = {}) {
   const { chatBackdrop } = useAppSettings();
   if (chatBackdrop.style === "off") return null;
+  if (place === "sidebar" && fillsChat(chatBackdrop.style)) return null;
   return (
     <div
       className="chat-backdrop"

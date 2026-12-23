@@ -116,6 +116,7 @@ export const AgentTile = memo(function AgentTile({
   onNewChat,
   canCarryContext = false,
   onOpenChat,
+  corners = { left: true, right: true },
   tall = false,
   onRename,
   startedBy,
@@ -190,6 +191,8 @@ export const AgentTile = memo(function AgentTile({
   canCarryContext?: boolean | undefined;
   /** Shows one of this session's earlier chats in the tile. */
   onOpenChat?: ((threadId: string) => void) | undefined;
+  /** Which of the window's top corners the header sits under, so it keeps clear of the buttons there. */
+  corners?: { left: boolean; right: boolean } | undefined;
   /** Spans two grid rows to fill the space a short last row leaves. */
   tall?: boolean | undefined;
   /** Opens the dialog that names or renames a terminal agent. Absent until the agent has started. */
@@ -390,7 +393,7 @@ export const AgentTile = memo(function AgentTile({
   return (
     <section
       ref={setTileElement}
-      className={`agent-tile${active ? " is-active" : ""}${tall ? " is-tall" : ""}`}
+      className={`agent-tile${active ? " is-active" : ""}${tall ? " is-tall" : ""}${corners.left ? " is-top-left" : ""}${corners.right ? " is-top-right" : ""}`}
       data-session-id={session.sessionId}
       aria-label={agentName ? `${agentName}, ${title}, ${displayName}` : `${title}, ${displayName}`}
       onFocusCapture={onFocus}
