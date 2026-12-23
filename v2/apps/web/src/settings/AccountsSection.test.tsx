@@ -144,25 +144,24 @@ describe("AccountsSection", () => {
 
   it("says what each agent is signed in as, in its own detail, and shows uninstalled CLIs in Add agent", async () => {
     const { container } = await render(() => ({ providers: PROVIDERS }));
-    // The usual login's block: its state on a pill, how it signs in, and the email and plan in the line under it.
+    // The usual login's block: its state, and how it signs in or its email and plan in the line under it.
     const usual = async (name: string) => {
       const row = (await detailOf(container, name))?.querySelector(".account-row.accounts-usual");
       return {
         name: row?.querySelector(".account-row-name")?.textContent,
-        kind: row?.querySelector(".account-row-kind")?.textContent,
-        status: row?.querySelector(".account-row-status")?.textContent,
+        // A working login is a dot, whose words go on to say what the info mark says for the others.
+        status: row?.querySelector(".account-row-status")?.textContent?.split(". ")[0],
         detail: row?.querySelector(".account-row-detail")?.textContent,
       };
     };
-    const signIn = { name: "Your sign-in", kind: undefined };
+    const signIn = { name: "Your sign-in" };
     expect(await usual("Codex")).toEqual({ ...signIn, status: "Signed in", detail: "kim@example.com · Plus" });
     expect(await usual("Claude Code")).toEqual({ ...signIn, status: "Not signed in", detail: undefined });
     expect(await usual("Cursor")).toEqual({ ...signIn, status: "No active plan", detail: "kim@example.com" });
     expect(await usual("Droid")).toEqual({
       name: "Your sign-in",
-      kind: "API key",
       status: "Signed in",
-      detail: undefined,
+      detail: "API key",
     });
     expect(await usual("OpenCode")).toEqual({ ...signIn, status: "Sign-in unknown", detail: undefined });
     // The long explanation sits behind the info mark, read aloud in place.
@@ -302,18 +301,17 @@ describe("AccountsSection", () => {
     ]);
     const work = rows[1] as HTMLElement;
     expect(work.querySelector(".account-row-avatar")?.textContent).toBe("WK");
-    expect(work.querySelector(".account-row-kind")?.textContent).toBe("API key");
-    expect(work.querySelector(".account-row-status")?.textContent).toBe("Key saved");
-    expect(work.querySelector(".account-row-detail")?.textContent).toBe("•••• 9876 · Pro");
+    expect(work.querySelector(".account-row-status")?.textContent).toMatch(/^Key saved\./u);
+    expect(work.querySelector(".account-row-detail")?.textContent).toBe("API key · •••• 9876 · Pro");
     // Its plan limits sit on its own block now; the separate Plan limits group is gone.
     const limits = [...work.querySelectorAll(".account-limit")].map((limit) => ({
       label: limit.querySelector(".account-limit-label")?.textContent,
       percent: limit.querySelector(".account-limit-percent")?.textContent,
-      ticks: limit.querySelector(".zli-ticks") !== null,
+      ring: limit.querySelector(".usage-ring-fill") !== null,
     }));
     expect(limits).toEqual([
-      { label: "5h", percent: "34%", ticks: true },
-      { label: "Week", percent: "12%", ticks: true },
+      { label: "5h", percent: "34%", ring: true },
+      { label: "Week", percent: "12%", ring: true },
     ]);
     expect(work.querySelector(".account-limit-reset")?.textContent).toMatch(/^Resets in /u);
     expect(container.querySelector('[aria-label="Codex plan limits"]')).toBeNull();

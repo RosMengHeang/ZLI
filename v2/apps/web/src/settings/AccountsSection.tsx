@@ -36,8 +36,10 @@ import { InstallAgentButton } from "../agent/InstallAgent.js";
 import { listedDiscoveries, planLabel, providerDisplayName, signInCommand } from "../agent/providers.js";
 import { AddAgentDialog } from "./AddAgentDialog.js";
 import { accountTag, OWN_LOGIN_LABEL } from "../chat/agentModels.js";
+import { FreeResets } from "../limits/FreeResets.js";
 import {
   formatPercent,
+  formatResetIn,
   reloadPlanLimits,
   resetText,
   useKnownPlanLimits,
@@ -50,7 +52,7 @@ import {
 import { useCopyFeedback } from "../review/links.js";
 import { runtimeOnWindows } from "../runtime/machine.js";
 import { useRuntime } from "../runtime/RuntimeProvider.js";
-import { TickBar } from "../sidebar/SidebarUsageStrip.js";
+import { UsageCircle } from "../sidebar/SidebarUsageStrip.js";
 import { Button, IconButton } from "../ui/Button.js";
 import { Field, Select } from "../ui/Field.js";
 import { Icon } from "../ui/Icon.js";
@@ -822,6 +824,7 @@ export function AccountsSection({
                     : undefined
               }
               windows={windowsOf(USUAL_LOGIN_ACCOUNT_ID)}
+              resets={<FreeResets reading={usualReading} name={name} now={now} />}
               now={now}
               menu={canAdd && !usualIsDefault ? [defaultItem(USUAL_LOGIN_ACCOUNT_ID, USUAL_LOGIN_LABEL)] : []}
             />
@@ -869,7 +872,7 @@ export function AccountsSection({
                   key={account.id}
                   avatar={accountTag(account.label)}
                   name={account.label}
-                  kind={accountKindLabel[account.kind]}
+                  kind={account.kind === "sign-in" ? undefined : accountKindLabel[account.kind]}
                   state={savedLoginState(account, reading)}
                   isDefault={startsWith === account.id}
                   on={!loginOff(off, provider, account.id)}
@@ -885,6 +888,7 @@ export function AccountsSection({
                   warning={reading?.state === "expired" ? reading.message : undefined}
                   progress={progress ? <SignInProgress signIn={progress} /> : undefined}
                   windows={windowsOf(account.id)}
+                  resets={<FreeResets reading={reading} name={account.label} now={now} />}
                   now={now}
                   menu={confirmDelete === account.id ? [] : menu}
                   actions={
@@ -1187,8 +1191,8 @@ function savedLoginState(account: Account, reading: PlanLimitReading | undefined
 }
 
 /**
- * One login as a compact block: who it is and its state on the first line, the email or key and plan under it,
- * then how much of each plan limit it has used. The switch and the "…" menu sit at the end of the first line.
+ * One login as a compact block, short enough to list many: who it is over its email or key and plan, with its free
+ * resets, the switch, and the "…" menu at the end, then how much of each plan limit it has used, side by side.
  * A login switched off stays listed, dimmed, so it can be switched back on.
  */
 function AccountRow({
@@ -1206,6 +1210,7 @@ function AccountRow({
   warning,
   progress,
   windows,
+  resets,
   now,
   menu,
   actions,
@@ -1226,11 +1231,16 @@ function AccountRow({
   warning?: string | undefined;
   progress?: ReactNode;
   windows: readonly PlanLimitWindow[];
+  /** Its free resets, shown only while the login is on. */
+  resets?: ReactNode;
   now: number;
   menu: readonly MenuItem[];
   actions?: ReactNode;
 }) {
-  const shown = details.filter((detail): detail is string => Boolean(detail));
+  const shown = [kind, ...details].filter((detail): detail is string => Boolean(detail));
+  // A login that works needs only a dot; words are kept for the ones that need a look.
+  const fine = on && state.tone === "ok";
+  const about = info ? `${state.text}. ${info}` : state.text;
   const limitGroups = windowGroups(windows);
   return (
     <li className={`account-row zli-block${on ? "" : " is-off"}${className ? ` ${className}` : ""}`}>
@@ -1240,18 +1250,22 @@ function AccountRow({
         </span>
         <span className="account-row-title">
           <strong className="account-row-name">{name}</strong>
-          {kind ? <span className="account-row-kind">{kind}</span> : null}
-          <span className={`zli-pill account-row-status${pillTone[on ? state.tone : "off"]}`}>
-            {on ? state.text : "Off"}
+          <span
+            className={`zli-pill account-row-status${pillTone[on ? state.tone : "off"]}${fine ? " is-dot" : ""}`}
+            data-tooltip={fine ? about : undefined}
+          >
+            {fine ? <span className="sr-only">{about}</span> : on ? state.text : "Off"}
           </span>
           {on && isDefault ? <span className="account-row-default">Default</span> : null}
-          {info ? (
+          {info && !fine ? (
             <span className="account-row-info" data-tooltip={info}>
               <Icon name="info" size={13} aria-hidden="true" />
               <span className="sr-only">{info}</span>
             </span>
           ) : null}
+          {shown.length > 0 ? <span className="account-row-detail">{shown.join(" · ")}</span> : null}
         </span>
+        {on ? resets : null}
         <span className="account-row-controls">
           <Switch
             compact
@@ -1267,7 +1281,6 @@ function AccountRow({
           )}
         </span>
       </div>
-      {shown.length > 0 ? <div className="account-row-detail">{shown.join(" · ")}</div> : null}
       {windows.length > 0 ? (
         <div className="account-row-limits">
           {limitGroups.own.map((window) => (
@@ -1299,7 +1312,7 @@ function AccountRow({
   );
 }
 
-/** One plan limit on a login's block: its label, a tick bar, the share used, and when it resets. */
+/** One plan limit on a login's block: a ring of the share used, with the share, its name, and the time to its reset. */
 function AccountLimit({
   window,
   label = windowLabel(window),
@@ -1313,13 +1326,22 @@ function AccountLimit({
   const used = reset.passed ? 0 : Math.min(100, Math.max(0, window.usedPercent));
   return (
     <span className="account-limit">
-      <span className="account-limit-label" data-tooltip={sentence(`${windowName(window)} limit`.trim())}>
-        {label}
-      </span>
-      <TickBar percent={used} />
-      <span className="account-limit-percent">{reset.passed ? "–" : formatPercent(used)}</span>
-      <span className="account-limit-reset" data-tooltip={reset.clock ? `${reset.text}, at ${reset.clock}` : undefined}>
-        {reset.text}
+      <UsageCircle percent={used} />
+      <span className="account-limit-text">
+        <span className="account-limit-share">
+          <span className="account-limit-percent">{reset.passed ? "–" : formatPercent(used)}</span>
+          <span className="account-limit-label" data-tooltip={sentence(`${windowName(window)} limit`.trim())}>
+            {label}
+          </span>
+        </span>
+        <span
+          className="account-limit-reset"
+          data-tooltip={reset.clock ? `${reset.text}, at ${reset.clock}` : reset.text}
+        >
+          <span className="sr-only">{reset.text}</span>
+          {reset.clock ? <Icon name="rotate" size={10} aria-hidden="true" /> : null}
+          <span aria-hidden="true">{reset.clock ? formatResetIn(window.resetsAt, now) : reset.text}</span>
+        </span>
       </span>
     </span>
   );

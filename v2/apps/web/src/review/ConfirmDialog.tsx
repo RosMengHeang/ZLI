@@ -3,12 +3,13 @@ import { type KeyboardEvent, type ReactNode, useRef } from "react";
 import { Button } from "../ui/Button.js";
 import { Dialog } from "../ui/Dialog.js";
 
-/** Asks before a Git change that cannot be taken back, such as discarding edits or dropping a stash. */
+/** Asks before something that cannot be taken back, such as discarding edits or dropping a stash. */
 export function ConfirmDialog({
   label,
   title,
   detail,
   confirmLabel,
+  confirmVariant = "danger",
   busy = false,
   onConfirm,
   onCancel,
@@ -17,6 +18,8 @@ export function ConfirmDialog({
   title: string;
   detail: ReactNode;
   confirmLabel: string;
+  /** "primary" when nothing is lost by confirming. */
+  confirmVariant?: "danger" | "primary";
   busy?: boolean;
   onConfirm(): void;
   onCancel(): void;
@@ -44,7 +47,7 @@ export function ConfirmDialog({
           <Button ref={cancelRef} disabled={busy} onClick={onCancel}>
             Cancel
           </Button>
-          <Button variant="danger" loading={busy} onClick={onConfirm}>
+          <Button variant={confirmVariant} loading={busy} onClick={onConfirm}>
             {confirmLabel}
           </Button>
         </div>

@@ -58,6 +58,8 @@ import { filesWorktreeFor } from "../files/filesWorktree.js";
 import { QuickOpen } from "../files/QuickOpen.js";
 import { type IssueRequest, onIssueRequest } from "../issues/issueRequest.js";
 import { type IssueLink, issuePrompt, rememberIssueLink } from "../issues/issueStart.js";
+import { ClaudeResetContext } from "../limits/FreeResets.js";
+import { reloadPlanLimits } from "../limits/limits.js";
 import { MachineFolderPrompt } from "../machines/MachineSwitcher.js";
 import type { MobileReveal } from "../mobile/MobilePane.js";
 import { useAgentNotifications } from "../notifications/useAgentNotifications.js";
@@ -96,6 +98,7 @@ import {
   isCheckoutWorktree,
   samePath,
   startAccountSignIn,
+  startClaudeReset,
   startSessionAgent,
   worktreeOnBranch,
 } from "../sessions/launch.js";
@@ -229,19 +232,23 @@ import "./AppShell.css";
 import "./shell.css";
 import "../files/files.css";
 
-/** What every part of the shell reads without props: how to install an agent, and the No project folder. */
+/** What every part of the shell reads without props: how to run an agent's own commands, and the No project folder. */
 function ShellContexts({
   installAgent,
+  resetClaude,
   scratch,
   children,
 }: {
   installAgent: ComponentProps<typeof AgentInstallContext.Provider>["value"];
+  resetClaude: ComponentProps<typeof ClaudeResetContext.Provider>["value"];
   scratch: ScratchPlace | undefined;
   children: ReactNode;
 }) {
   return (
     <AgentInstallContext.Provider value={installAgent}>
-      <ScratchPlaceContext.Provider value={scratch}>{children}</ScratchPlaceContext.Provider>
+      <ClaudeResetContext.Provider value={resetClaude}>
+        <ScratchPlaceContext.Provider value={scratch}>{children}</ScratchPlaceContext.Provider>
+      </ClaudeResetContext.Provider>
     </AgentInstallContext.Provider>
   );
 }
@@ -2238,6 +2245,39 @@ function WorkspaceApp() {
     return undefined;
   };
 
+  /** Claude Code terminals opened to use a free reset; when one ends, the limits are read again. */
+  const resetTerminals = useRef(new Set<string>());
+  useEffect(() => {
+    const pending = resetTerminals.current;
+    if (pending.size === 0 || !projection) return;
+    for (const terminal of projection.terminals) {
+      if (!pending.has(terminal.terminalId) || (terminal.status !== "exited" && terminal.status !== "failed")) continue;
+      pending.delete(terminal.terminalId);
+      void reloadPlanLimits(dispatch);
+    }
+  }, [projection, dispatch]);
+
+  /** Runs Claude Code's own /limit-reset in a tile, in the worktree in focus. */
+  const resetClaude = async (accountId: string): Promise<string | undefined> => {
+    const worktree = contextWorktree?.status === "ready" ? contextWorktree : undefined;
+    if (!worktree) return "Open a project first. Claude Code runs in a terminal in one of its folders.";
+    const sessionId = makeCommandId();
+    const terminalId = makeCommandId();
+    const failure = await startClaudeReset(dispatch, {
+      accountId,
+      terminalId,
+      sessionId,
+      worktreeId: worktree.worktreeId,
+      cwd: worktree.path,
+    });
+    if (failure) return failure;
+    resetTerminals.current.add(terminalId);
+    setSettingsSection(undefined);
+    setSelectedWorktreeId(worktree.worktreeId);
+    updateWorkbench((state) => ({ ...state, activeSessionId: sessionId, maximizedSessionId: undefined }));
+    return undefined;
+  };
+
   const startInSession = (session: AgentSession, mode: SessionMode): Promise<string | undefined> => {
     const worktree = findWorktree(session.worktreeId);
     if (!projection || !worktree) return Promise.resolve("The worktree for this agent is gone.");
@@ -3645,7 +3685,7 @@ function WorkspaceApp() {
   );
 
   return (
-    <ShellContexts installAgent={installAgent} scratch={scratchPlace}>
+    <ShellContexts installAgent={installAgent} resetClaude={resetClaude} scratch={scratchPlace}>
       <FileIndexProvider onOpenFile={openFile}>
         <div
           className={`app-shell${sidebarOpen ? "" : " is-sidebar-hidden"}${columnsLayout ? " is-columns" : ""}${sidePane ? " has-panel" : ""}`}

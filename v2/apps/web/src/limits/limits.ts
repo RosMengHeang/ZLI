@@ -9,6 +9,7 @@ import {
   type RpcResponse,
   type RuntimeProjection,
   USUAL_LOGIN_ACCOUNT_ID,
+  UseResetResult,
   WEEKLY_WINDOW,
 } from "@zli-v2/contracts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
@@ -386,6 +387,33 @@ export async function reloadPlanLimits(dispatch: Dispatch): Promise<void> {
   if (explicitPendingDispatch === dispatch && outcomeListeners.size === 0 && !inFlight) {
     scheduleHeadlessPoll(dispatch);
   }
+}
+
+/** Spends one of the login's free resets and shows its new limits at once. Throws with what to tell the person. */
+export async function spendFreeReset(
+  dispatch: Dispatch,
+  login: Pick<PlanLimitReading, "provider" | "accountId">,
+): Promise<UseResetResult["outcome"]> {
+  const response = await dispatch({
+    protocolVersion: 1,
+    commandId: makeCommandId(),
+    command: { type: "limits.useReset", provider: login.provider, accountId: login.accountId },
+  });
+  if (!response) throw new Error("ZLI is not connected to its runtime.");
+  if (!response.accepted) throw new Error(response.error.message);
+  const parsed = UseResetResult.safeParse(response.result);
+  if (!parsed.success) throw new Error("The runtime sent an unexpected reply.");
+  // A read sent before the reset would put the old numbers back.
+  await inFlight;
+  const { outcome, reading } = parsed.data;
+  const key = limitKey(reading.provider, reading.accountId);
+  if (shared.status !== "loading") {
+    publish({
+      ...shared,
+      readings: shared.readings.map((known) => (limitKey(known.provider, known.accountId) === key ? reading : known)),
+    });
+  }
+  return outcome;
 }
 
 type RuntimeBridge = ReturnType<typeof useRuntime>["bridge"];

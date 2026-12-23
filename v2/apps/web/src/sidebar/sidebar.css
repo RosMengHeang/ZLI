@@ -172,7 +172,7 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .sidebar-foot-row > .btn-icon:hover { color: var(--zli-text); }
 .sidebar-usage-open { height: 26px; padding: 0 8px; border-radius: 8px; color: var(--zli-muted); font-size: var(--zli-text-xs); }
 .sidebar-bottom { display: flex; flex: 0 0 auto; flex-direction: column; }
-/* Unfolded, the limits are a small floating card above the line: the share large, a tick bar, then one legend row
+/* Unfolded, the limits are a small floating card above the line: the share large, a bar, then one legend row
    per login with a ring for each limit and its numbers in mono. Limits are a reading, not news, so it stays quiet. */
 .sidebar-usage-strip {
   display: flex; flex-direction: column; gap: 10px; margin: 0 var(--zli-space-2) var(--zli-space-1-5); padding: 12px;
@@ -184,7 +184,7 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 @keyframes sidebar-usage-in { from { opacity: 0; transform: translateY(4px); } }
 @media (prefers-reduced-motion: reduce) { .sidebar-usage-strip { animation: none; } }
 /*
- * The folded line: "Codex, 5h" and the share in mono on one line, a tick bar under it. The summary's own box steps
+ * The folded line: "Codex, 5h" and the share in mono on one line, a bar under it. The summary's own box steps
  * aside (display: contents) so its mark, numbers and bar line up with the name and chevron in one wrapping row.
  */
 .usage-strip-toggle {
@@ -514,7 +514,7 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .rail-heading { margin: var(--zli-space-4) 0 2px; padding: 0 var(--zli-space-2); font-size: var(--zli-text-sm); }
 .rail-panel-foot { display: flex; flex: 0 0 auto; flex-direction: column; padding: 0 var(--zli-space-2) var(--zli-space-2); color: var(--zli-dim); font-size: var(--zli-text-sm); }
 .rail-panel-foot .usage-strip-toggle { flex: 0 0 auto; }
-/* The tick bar under the folded line; in the rail's narrow foot it gives way to the numbers. */
+/* The bar under the folded line; in the rail's narrow foot it gives way to the numbers. */
 .rail-panel-foot .usage-strip-bar { display: none; }
 .rail-panel-foot .sidebar-usage-strip { margin: 0 0 var(--zli-space-1); }
 

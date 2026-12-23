@@ -74,6 +74,17 @@ test("shows a chat's context use, plan limits in the sidebar, and the Usage page
     await settings.getByRole("tab", { name: "Usage", exact: true }).click();
     await expect(settings.getByRole("tab", { name: "Usage", exact: true })).toHaveAttribute("aria-selected", "true");
     await expect(settings.locator(".settings-page-title")).toHaveText("Usage");
+    // Free resets are used on the login's own block in Providers, after asking, and the limits start over at once.
+    await settings.getByRole("tab", { name: "Providers", exact: true }).click();
+    await settings.getByRole("tab", { name: /^Codex/u }).click();
+    const login = settings.locator(".account-row").first();
+    await login.getByRole("button", { name: "2 resets for Codex, use one" }).click();
+    const ask = page.getByRole("dialog", { name: "Use a reset for Codex" });
+    await expect(ask).toContainText("5h 34%, Week 12%");
+    await ask.getByRole("button", { name: "Use reset" }).click();
+    await expect(login).toContainText("Reset used.");
+    await expect(login.getByRole("button", { name: "1 reset for Codex, use one" })).toBeVisible();
+    await expect(login.locator(".account-limit-percent").first()).toHaveText("0%");
     await page.keyboard.press("Escape");
     await expect(settings).toHaveCount(0);
   } finally {
