@@ -1,6 +1,6 @@
 import type { MobileAndroidStatus, MobileToolProbe } from "@zli-v2/contracts";
 
-import { executableName, findOnPath, type HostOs, type MobileFileSystem, pathFor } from "./host.js";
+import { executableName, findOnPath, type HostArch, type HostOs, type MobileFileSystem, pathFor } from "./host.js";
 import type { ProcessRunner } from "./ProcessRunner.js";
 
 export type AndroidSdkSource = MobileAndroidStatus["sdkSource"];
@@ -16,6 +16,7 @@ export type AndroidSdkLayout = {
 
 export type AndroidSdkDetectOptions = {
   readonly os: HostOs;
+  readonly arch: HostArch;
   readonly env: NodeJS.ProcessEnv;
   readonly home: string;
   /** Where ZLI installs an SDK of its own when the person has none. */
@@ -58,7 +59,10 @@ export async function detectAndroidSdk(options: AndroidSdkDetectOptions): Promis
   const path = pathFor(os);
   const adbInSdk = path.join(root, "platform-tools", executableName("adb", os));
   const emulator = path.join(root, "emulator", executableName("emulator", os));
-  const adb = (await fs.exists(adbInSdk)) ? adbInSdk : await findOnPath("adb", env, os, fs);
+  const adb =
+    sdkAdbRunsOn(os, options.arch) && (await fs.exists(adbInSdk))
+      ? adbInSdk
+      : await findOnPath("adb", adbSearchEnv(env, os, options.arch), os, fs);
   const sdkmanager = await findCmdlineTool(root, "sdkmanager", os, fs);
   const avdmanager = await findCmdlineTool(root, "avdmanager", os, fs);
   return {
@@ -69,6 +73,22 @@ export async function detectAndroidSdk(options: AndroidSdkDetectOptions): Promis
     ...(sdkmanager ? { sdkmanager } : {}),
     ...(avdmanager ? { avdmanager } : {}),
   };
+}
+
+/** Google's adb for Linux is an x64 program, which Linux on ARM cannot run. */
+export function sdkAdbRunsOn(os: HostOs, arch: HostArch): boolean {
+  return os !== "linux" || arch === "x64";
+}
+
+/**
+ * Where to look for an adb outside the SDK. Apps opened from the macOS Finder get a short PATH without Homebrew, which is
+ * in /opt/homebrew on Apple silicon and /usr/local on Intel. An SDK's platform-tools on PATH is no use on ARM Linux.
+ */
+function adbSearchEnv(env: NodeJS.ProcessEnv, os: HostOs, arch: HostArch): NodeJS.ProcessEnv {
+  if (os === "macos") return { PATH: `${env.PATH ?? ""}:/opt/homebrew/bin:/usr/local/bin` };
+  if (sdkAdbRunsOn(os, arch)) return env;
+  const dirs = (env.PATH ?? "").split(":").filter((dir) => !/\/platform-tools\/*$/u.test(dir));
+  return { PATH: dirs.join(":") };
 }
 
 async function looksLikeSdk(root: string, os: HostOs, fs: MobileFileSystem): Promise<boolean> {
@@ -206,7 +226,12 @@ export async function javaCandidates(options: Omit<JavaDetectOptions, "runner">)
     candidates.push(path.join(options.zliJreRoot, entry, "Contents", "Home", "bin", java));
   }
   if (os === "macos") {
-    candidates.push("/Applications/Android Studio.app/Contents/jbr/Contents/Home/bin/java");
+    candidates.push(
+      "/Applications/Android Studio.app/Contents/jbr/Contents/Home/bin/java",
+      // Homebrew keeps its Java off PATH.
+      "/opt/homebrew/opt/openjdk/bin/java",
+      "/usr/local/opt/openjdk/bin/java",
+    );
   } else if (os === "windows") {
     const programFiles = env.ProgramFiles?.trim() || "C:\\Program Files";
     candidates.push(path.join(programFiles, "Android", "Android Studio", "jbr", "bin", java));
@@ -247,6 +272,48 @@ export function parseJavaVersion(output: string): { version: string; major: numb
   return Number.isFinite(major) ? { version, major } : undefined;
 }
 
+/** Google builds the emulator for x64 computers and Apple silicon, not for Windows or Linux on ARM. */
+export function emulatorRunsOn(os: HostOs, arch: HostArch): boolean {
+  return arch === "x64" || os === "macos";
+}
+
+export function noEmulatorMessage(os: HostOs, hasAdb: boolean): string {
+  if (os === "linux" && !hasAdb)
+    return "Google does not make adb or the Android Emulator for Linux on ARM. Install adb from your distribution, for example with sudo apt install adb, then connect an Android phone over USB or Wi-Fi.";
+  const name = os === "windows" ? "Windows" : "Linux";
+  return `Google does not make the Android Emulator for ${name} on ARM. Connect an Android phone over USB or Wi-Fi instead.`;
+}
+
+/** Why guided setup has nothing to install on this computer, or undefined when it can help. */
+export function setupUnavailable(
+  os: HostOs,
+  arch: HostArch,
+  found: { readonly adb: boolean; readonly emulator: boolean },
+): string | undefined {
+  const helps = found.adb ? found.emulator || emulatorRunsOn(os, arch) : sdkAdbRunsOn(os, arch);
+  return helps ? undefined : noEmulatorMessage(os, found.adb);
+}
+
+/** The emulator boots only images for the computer's own processor. */
+export function imageRunsOn(systemImage: string, arch: HostArch): boolean {
+  const abi = systemImage.split(";").at(-1) ?? "";
+  return arch === "arm64" ? abi === "arm64-v8a" : abi.startsWith("x86");
+}
+
+/**
+ * The AVDs whose image is installed and runs here. An AVD outlives its SDK, and one copied from an Intel Mac points at an
+ * image Apple silicon cannot boot. An AVD that names no image counts, since only booting it can tell.
+ */
+export function bootableAvds(
+  avds: readonly AvdInfo[],
+  systemImages: readonly string[],
+  arch: HostArch,
+): readonly AvdInfo[] {
+  return avds.filter(
+    ({ systemImage }) => !systemImage || (systemImages.includes(systemImage) && imageRunsOn(systemImage, arch)),
+  );
+}
+
 export type AccelerationCheck = MobileAndroidStatus["acceleration"];
 
 /** `emulator -accel-check` exits 0 only when KVM, the Hypervisor framework, WHPX, or AEHD is usable. */
@@ -281,6 +348,8 @@ export function toolProbe(path: string | undefined, version?: string): MobileToo
 }
 
 export type AndroidStatusInput = {
+  readonly os: HostOs;
+  readonly arch: HostArch;
   readonly layout: AndroidSdkLayout;
   readonly java: JavaRuntime | undefined;
   readonly systemImages: readonly string[];
@@ -291,13 +360,21 @@ export type AndroidStatusInput = {
 export function androidStatus(input: AndroidStatusInput): MobileAndroidStatus {
   const { layout, java } = input;
   const missing: string[] = [];
-  if (!layout.adb) missing.push("Android platform tools (adb)");
-  if (!layout.emulator) missing.push("Android Emulator");
-  if (input.systemImages.length === 0) missing.push("An Android system image");
-  if (input.avds.length === 0) missing.push("A virtual device (AVD)");
+  const canEmulate = Boolean(layout.emulator) || emulatorRunsOn(input.os, input.arch);
+  // On ARM Linux adb comes from the distribution, not from Google's tools, and the message below says so.
+  const needsOwnAdb = !layout.adb && !sdkAdbRunsOn(input.os, input.arch);
+  // The panel offers setup until one of these can boot, so only those that can are reported.
+  const avds = bootableAvds(input.avds, input.systemImages, input.arch);
+  if (!layout.adb && !needsOwnAdb) missing.push("Android platform tools (adb)");
+  if (canEmulate) {
+    if (!layout.emulator) missing.push("Android Emulator");
+    if (!input.systemImages.some((image) => imageRunsOn(image, input.arch))) missing.push("An Android system image");
+    if (avds.length === 0) missing.push("A virtual device (AVD)");
+  }
   if (missing.length > 0 && !layout.sdkmanager) missing.push("Android SDK command-line tools");
   const javaUsable = java !== undefined && java.major >= MIN_JAVA_MAJOR;
   if (missing.length > 0 && !javaUsable) missing.push(`Java ${MIN_JAVA_MAJOR} or newer, which the SDK tools run on`);
+  if (!canEmulate || needsOwnAdb) missing.push(noEmulatorMessage(input.os, Boolean(layout.adb)));
   if (input.acceleration.checked && !input.acceleration.usable) missing.push("Hardware acceleration for the emulator");
   return {
     ...(layout.source === "none" ? {} : { sdkRoot: layout.root }),
@@ -308,7 +385,7 @@ export function androidStatus(input: AndroidStatusInput): MobileAndroidStatus {
     avdmanager: toolProbe(layout.avdmanager),
     java: java ? { found: javaUsable, path: java.path, version: java.version } : { found: false },
     systemImages: [...input.systemImages],
-    avds: input.avds.map((avd) => avd.name),
+    avds: avds.map((avd) => avd.name),
     acceleration: input.acceleration,
     missing,
   };

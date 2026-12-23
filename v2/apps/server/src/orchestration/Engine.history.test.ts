@@ -1,8 +1,8 @@
-import { CommandId, EnvironmentId } from "@zli-v2/contracts";
+import { CommandId, EnvironmentId, type ProjectId, type RuntimeCommand, WorktreeId } from "@zli-v2/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { Database } from "../db/Database.js";
-import { HistoryRetention } from "../db/HistoryRetention.js";
+import { HistoryRetention, KEPT_EVENT_TYPES } from "../db/HistoryRetention.js";
 import { Engine } from "./Engine.js";
 
 const environment = {
@@ -67,6 +67,27 @@ describe("Engine history", () => {
     const { engine, events } = await engineWithProjects(4);
     await engine.trimHistory(new Date(Date.now() + 60_000), ["project.registered"]);
     expect(events()).toBe((await engine.eventsOfTypes(["project.registered"])).length);
+  });
+
+  it("keeps where a merge ran, so a conflict older than a short history can still be aborted", async () => {
+    const { engine } = await engineWithProjects(1);
+    const worktreeId = WorktreeId.parse("00000000-0000-4000-8000-000000000b02");
+    const projectId = (await engine.projection()).projects[0]?.projectId as ProjectId;
+    const path = "C:\\workspace\\p1";
+    for (const [index, command] of (
+      [
+        { type: "worktree.import", worktreeId, projectId, path, branch: "feature" },
+        { type: "review.merge", worktreeId, targetRef: "main" },
+        { type: "project.register", path: "C:\\workspace\\later" },
+      ] as RuntimeCommand[]
+    ).entries()) {
+      const commandId = CommandId.parse(`30000000-0000-4000-8000-00000000010${index}`);
+      expect((await engine.dispatchPromise({ protocolVersion: 1, commandId, command })).status).toBe("accepted");
+    }
+    await engine.trimHistory(new Date(Date.now() + 60_000), KEPT_EVENT_TYPES);
+    expect((await engine.eventsOfTypes(["review.merge.requested"])).map(({ event }) => event)).toMatchObject([
+      { worktreeId, targetRef: "main" },
+    ]);
   });
 
   it("deletes nothing newer than the cutoff", async () => {

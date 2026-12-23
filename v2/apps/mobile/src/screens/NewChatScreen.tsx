@@ -1,5 +1,5 @@
 import { reasoningLevels } from "@zli-v2/client-runtime";
-import type { GitBranchesResult, PermissionMode } from "@zli-v2/contracts";
+import { type GitBranchesResult, type PermissionMode, startingPermission } from "@zli-v2/contracts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -83,7 +83,7 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
   const [chosenReasoning, setReasoning] = useState<string | null>();
   const { prefs, setPref } = usePrefs();
   const remembered = prefs.newChat;
-  const [permissionMode, setPermissionMode] = useState<PermissionMode>(remembered.permissionMode);
+  const [pickedPermission, setPermissionMode] = useState<PermissionMode>(remembered.permissionMode);
   const [draft, setDraft] = useState("");
   const [focused, setFocused] = useState(false);
   const [sheet, setSheet] = useState<SheetKind>();
@@ -140,6 +140,8 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
   const providerEntry = providers.find((candidate) => candidate.provider === choice?.provider);
   const models = providerEntry?.models ?? [];
   const modelEntry = models.find((candidate) => candidate.id === choice?.model);
+  // The saved default stays as picked. An agent that lacks it starts in Read only, and the picker says why.
+  const permissionMode = startingPermission(providerEntry?.provider, pickedPermission);
   const modelLabel = modelEntry?.label ?? (providerEntry ? `${providerEntry.displayName} default` : "No agent");
   const reasoning = reasoningLevels(models, choice?.model, {}, providerEntry);
   const reasoningEffort =
@@ -223,7 +225,7 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
       "The agent started, but the message did not reach it.",
     );
     setStep(undefined);
-    setPref("newChat", { provider: choice.provider, model: choice.model, permissionMode });
+    setPref("newChat", { provider: choice.provider, model: choice.model, permissionMode: pickedPermission });
     navigation.replace({ name: "agent", threadId: outcome.threadId });
     if (!sent.ok) setError(sent.error);
   };

@@ -8,7 +8,7 @@ import { ListedProviderKind, PermissionMode } from "./provider.js";
  * The terminal daemon outlives the app, so a newer app would otherwise adopt an older daemon that
  * rejects requests it does not understand. Bump this whenever daemon request handling changes.
  */
-export const TERMINAL_DAEMON_VERSION = "zli-v2-daemon/8";
+export const TERMINAL_DAEMON_VERSION = "zli-v2-daemon/9";
 
 export const TerminalStatus = z.enum(["starting", "running", "exited", "failed"]);
 export type TerminalStatus = z.infer<typeof TerminalStatus>;
@@ -44,6 +44,8 @@ export const TerminalProjection = z.object({
   /** The name the person gave this terminal's agent. Only agent terminals have one. */
   name: AgentName.optional(),
   startedBy: StartedBy.optional(),
+  /** Set when the buddy or helper that started this agent is deleted, so it still counts as the buddy's. */
+  forBuddy: z.literal(true).optional(),
   originPromptId: z.string().min(1).optional(),
   sessionId: SessionId.optional(),
   /** Agent terminals only, and only while the process runs. Absent means nothing has been seen yet. */

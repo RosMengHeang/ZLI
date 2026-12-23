@@ -61,7 +61,6 @@ import {
   type PullRequestCommand,
   type RpcRequest,
   type RuntimeError,
-  type RuntimeProjection,
   SKILL_COMMAND_TYPES,
   type SkillCommand,
   TerminalId,
@@ -75,6 +74,7 @@ import {
 import { type RawData, WebSocket, WebSocketServer } from "ws";
 
 import { CheckpointError, type TurnCheckpoints } from "../checkpoints/TurnCheckpoints.js";
+import { parkableThreads } from "../db/StepParking.js";
 import { findAgentServers } from "../devservers/agentServers.js";
 import { findBackgroundCommands, stopBackgroundCommand } from "../devservers/backgroundCommands.js";
 import { errorCode, FileService, FileServiceError } from "../files/FileService.js";
@@ -129,6 +129,8 @@ const HELLO_TIMEOUT_MS = 5_000;
  * client gets a fresh projection once discovery finishes.
  */
 const PROVIDER_DISCOVERY_WAIT_MS = 250;
+/** Terminal output held in a client's socket before its terminals wait for it to catch up. */
+const MAX_TERMINAL_BUFFERED_BYTES = 1024 * 1024;
 
 type RpcServerOptions = {
   engine: Engine;
@@ -245,6 +247,12 @@ export class RpcServer {
   private readonly updatingProviders = new Set<string>();
   private readonly clients = new Set<WebSocket>();
   private readonly pendingClients = new Set<WebSocket>();
+  /** Clients that read quiet chats' steps when they need them, with the chats whose steps each was not sent. */
+  private readonly parkedStepsClients = new WeakMap<WebSocket, Set<string>>();
+  /** The agents each client was last sent, so discovering the same ones again does not resend its projection. */
+  private readonly sentProviders = new WeakMap<WebSocket, string>();
+  /** Terminals whose snapshot is still in the client's socket. */
+  private readonly unsentSnapshots = new WeakMap<WebSocket, Set<string>>();
   private readonly clientCleanup = new Map<WebSocket, () => void>();
 
   constructor(options: RpcServerOptions) {
@@ -331,13 +339,38 @@ export class RpcServer {
   }
 
   /** `onLateProviders` runs when discovery outlasts the wait, once fresh providers are available. */
-  private async projectionSnapshot(
-    onLateProviders?: (providers: ProviderDiscovery[]) => void,
-  ): Promise<RuntimeProjection> {
-    const providers = await this.providersWithinWait(onLateProviders);
+  private async sendSnapshot(client: WebSocket): Promise<number> {
+    const providers = await this.providersWithinWait((late) => void this.sendWithProviders(client, late));
     // Read after discovery so the snapshot is not older than the events sent while it ran.
-    const projection = await this.engine.projection();
-    return providers ? { ...projection, providers } : projection;
+    return this.sendProjection(client, providers);
+  }
+
+  /** Sends the projection, whole unless the client asked for quiet chats' steps to be left out. */
+  private async sendProjection(client: WebSocket, providers: ProviderDiscovery[] | undefined): Promise<number> {
+    const extra = providers ? { providers } : {};
+    if (providers) this.sentProviders.set(client, JSON.stringify(providers));
+    if (this.parkedStepsClients.has(client)) {
+      // Quiet chats go without their steps even before they are parked, as on the first start after an update.
+      const { projection, parkedThreads } = await this.engine.projectionAndParked((current) =>
+        parkableThreads(current, Date.now()),
+      );
+      this.parkedStepsClients.set(client, new Set(parkedThreads));
+      send(client, { type: "projection", projection: { ...projection, ...extra, parkedThreads } });
+      return projection.lastSequence;
+    }
+    const { json, lastSequence } = await this.engine.projectionJson(extra);
+    if (client.readyState === WebSocket.OPEN) client.send(`{"type":"projection","projection":${json}}`);
+    return lastSequence;
+  }
+
+  /** Has clients that leave quiet chats' steps to the runtime drop the ones parked since their last projection. */
+  async sendParkedSteps(): Promise<void> {
+    const { parkedThreads } = await this.engine.projectionAndParked();
+    for (const client of this.clients) {
+      const without = this.parkedStepsClients.get(client);
+      if (without && parkedThreads.some((threadId) => !without.has(threadId)))
+        void this.sendProjection(client, this.lastProviders).catch(() => undefined);
+    }
   }
 
   private async providersWithinWait(
@@ -367,8 +400,9 @@ export class RpcServer {
 
   private async sendWithProviders(client: WebSocket, providers: ProviderDiscovery[]): Promise<void> {
     if (client.readyState !== WebSocket.OPEN) return;
+    if (this.sentProviders.get(client) === JSON.stringify(providers)) return;
     try {
-      send(client, { type: "projection", projection: { ...(await this.engine.projection()), providers } });
+      await this.sendProjection(client, providers);
     } catch {
       // The client asks for a projection again when it notices a gap.
     }
@@ -607,6 +641,32 @@ export class RpcServer {
           error: {
             code: "internal",
             message: error instanceof Error ? error.message : "Older messages could not be read.",
+            retryable: true,
+          },
+        },
+      });
+    }
+    return true;
+  }
+
+  /** The steps of chats the client's projection left out. Reading them records nothing. */
+  private async handleThreadSteps(client: WebSocket, request: RpcRequest): Promise<boolean> {
+    const command = request.command;
+    if (command.type !== "thread.steps") return false;
+    try {
+      // Sent from inside the read, so no later event reaches the client before the steps it adds to.
+      await this.engine.threadSteps(command.threadIds, (result) =>
+        send(client, { type: "response", response: { commandId: request.commandId, accepted: true, result } }),
+      );
+    } catch (error) {
+      send(client, {
+        type: "response",
+        response: {
+          commandId: request.commandId,
+          accepted: false,
+          error: {
+            code: "internal",
+            message: error instanceof Error ? error.message : "The chat's steps could not be read.",
             retryable: true,
           },
         },
@@ -1082,7 +1142,7 @@ export class RpcServer {
     if (command.type === "devserver.stopBackground") return this.handleStopBackground(client, request, command);
     if (command.type !== "devserver.agentServers") return false;
     try {
-      const projection = await this.engine.projection();
+      const projection = await this.engine.threadSteps(command.threadIds);
       const [servers, background] = await Promise.all([
         findAgentServers(projection, command.threadIds),
         // A machine whose process list cannot be read still shows the servers.
@@ -1111,7 +1171,11 @@ export class RpcServer {
     command: { threadId: string; activityId: string },
   ): Promise<boolean> {
     try {
-      const stopped = await stopBackgroundCommand(await this.engine.projection(), command.threadId, command.activityId);
+      const stopped = await stopBackgroundCommand(
+        await this.engine.threadSteps([command.threadId]),
+        command.threadId,
+        command.activityId,
+      );
       send(client, {
         type: "response",
         response: stopped
@@ -1436,6 +1500,7 @@ export class RpcServer {
         if (await this.handleProjectConfig(client, message.data.request)) return;
         if (await this.handleProjectBranch(client, message.data.request)) return;
         if (await this.handleThreadHistory(client, message.data.request)) return;
+        if (await this.handleThreadSteps(client, message.data.request)) return;
         if (await this.handleMcpCommand(client, message.data.request)) return;
         if (await this.handleSkillCommand(client, message.data.request)) return;
         if (await this.handlePluginCommand(client, message.data.request)) return;
@@ -1520,16 +1585,20 @@ export class RpcServer {
         }
         return;
       case "subscribe": {
-        const unsubscribe = this.engine.subscribe((event) => send(client, { type: "event", envelope: event }));
+        if (message.data.parkedSteps) this.parkedStepsClients.set(client, new Set());
+        else this.parkedStepsClients.delete(client);
+        const unsubscribe = this.engine.subscribe((envelope) => {
+          // The client folds this step in, so it holds some of the chat's steps from here on.
+          if (envelope.event.type === "thread.activity.updated")
+            this.parkedStepsClients.get(client)?.delete(envelope.event.activity.threadId);
+          send(client, { type: "event", envelope });
+        });
         setUnsubscribe(unsubscribe);
         try {
-          const projection = await this.projectionSnapshot(
-            (providers) => void this.sendWithProviders(client, providers),
-          );
-          send(client, { type: "projection", projection });
+          const lastSequence = await this.sendSnapshot(client);
           // The snapshot already folds in every event up to its lastSequence; replaying those would make
           // a first subscribe send the whole event log for the client to discard as duplicates.
-          const after = Math.max(message.data.afterSequence, projection.lastSequence);
+          const after = Math.max(message.data.afterSequence, lastSequence);
           for (const event of await this.engine.eventsAfter(after)) {
             send(client, { type: "event", envelope: event });
           }
@@ -1543,10 +1612,7 @@ export class RpcServer {
         return;
       }
       case "projection.get":
-        send(client, {
-          type: "projection",
-          projection: await this.projectionSnapshot((providers) => void this.sendWithProviders(client, providers)),
-        });
+        await this.sendSnapshot(client);
         return;
       case "terminal.attach": {
         if (!this.terminalService) {
@@ -1554,12 +1620,20 @@ export class RpcServer {
           return;
         }
         const key = message.data.terminalId as string;
+        const unsent = this.unsentSnapshots.get(client) ?? new Set();
+        this.unsentSnapshots.set(client, unsent);
+        // A client that reads slowly asks again until the snapshot arrives. Each one can be the whole scrollback,
+        // so another is not queued behind the one on its way.
+        if (unsent.has(key)) return;
         terminalSubscriptions.get(key)?.close();
         try {
           const attachment = this.terminalService.attach(TerminalId.parse(key), message.data.afterSequence);
           terminalSubscriptions.set(key, attachment.subscription);
-          send(client, { type: "terminal.snapshot", snapshot: attachment.snapshot });
-          void pumpTerminal(client, key, attachment.subscription, terminalSubscriptions);
+          unsent.add(key);
+          void send(client, { type: "terminal.snapshot", snapshot: attachment.snapshot }).then(() =>
+            unsent.delete(key),
+          );
+          void pumpTerminal(client, key, attachment.subscription, terminalSubscriptions, unsent);
         } catch (error) {
           sendError(client, {
             code: "unavailable",
@@ -1786,8 +1860,10 @@ function secureEqual(left: string, right: string): boolean {
   return leftBytes.length === rightBytes.length && timingSafeEqual(leftBytes, rightBytes);
 }
 
-function send(client: WebSocket, message: unknown): void {
-  if (client.readyState === WebSocket.OPEN) client.send(JSON.stringify(message));
+/** Resolves once the message left this process, or the socket closed. */
+function send(client: WebSocket, message: unknown): Promise<void> {
+  if (client.readyState !== WebSocket.OPEN) return Promise.resolve();
+  return new Promise((resolve) => client.send(JSON.stringify(message), () => resolve()));
 }
 
 function sendError(client: WebSocket, error: RuntimeError): void {
@@ -1799,13 +1875,22 @@ async function pumpTerminal(
   terminalId: string,
   subscription: TerminalSubscription,
   subscriptions: Map<string, TerminalSubscription>,
+  unsentSnapshots: Set<string>,
 ): Promise<void> {
   try {
     while (subscriptions.get(terminalId) === subscription) {
       const message = await subscription.next();
       if (!message) return;
-      send(client, { type: "terminal.stream", message });
-      if (message.kind === "exit") return;
+      // A client that reads slower than the terminal prints: the rest waits in the subscription, which is bounded
+      // and has the client read the scrollback again when it overflows, instead of piling up in the socket.
+      const behind = client.bufferedAmount > MAX_TERMINAL_BUFFERED_BYTES;
+      // The client attaches once more when it reads this, and that attach must be answered.
+      if (message.kind === "snapshot_required") unsentSnapshots.delete(terminalId);
+      const written = send(client, { type: "terminal.stream", message });
+      // After snapshot_required output is missing here, so nothing may follow it: the client attaches again and gets
+      // the rest from there, the exit last.
+      if (message.kind !== "chunk") return;
+      if (behind) await written;
     }
   } finally {
     if (subscriptions.get(terminalId) === subscription) subscriptions.delete(terminalId);

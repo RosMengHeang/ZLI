@@ -21,6 +21,7 @@ import {
 import { isContentRefusal } from "../accounts/runProblems.js";
 import { AGENT_MCP_SERVER, BROWSER_MCP_SERVER, MOBILE_MCP_SERVER } from "../browser-tool/browserTool.js";
 import type { TurnCheckpoints, TurnStart } from "../checkpoints/TurnCheckpoints.js";
+import { LeftRunning, type LeftRunningHost } from "../devservers/leftRunning.js";
 import type { AppsCall, AppsRunResult, AppsVerdict } from "../mcp/AppsProxy.js";
 import { appsCallEmail, describeAppsCall, withEmailEdits } from "../mcp/appsPolicy.js";
 import { CONNECTED_APPS_SERVER } from "../mcp/ConnectedApps.js";
@@ -116,6 +117,9 @@ export function systemMemoryLow(): boolean {
  */
 export const FAILED_STOP_MS = 60_000;
 
+/** Failed tries to see what an idle agent left running before it is parked anyway, so none is kept for good. */
+const MAX_LOOKUPS = 3;
+
 /** What ZLI sends for the person when it starts an agent again after its turn was cut off. */
 export const CONTINUE_PROMPT = "Your last turn was cut off before it finished. Continue where you left off.";
 const CRASH_RESUME_NOTE =
@@ -183,6 +187,9 @@ export class ProviderReactor {
   /** When each idle agent that still has its process went idle, oldest first to give back. */
   private readonly idleSince = new Map<string, number>();
   private readonly maxWarmAgents: number;
+  private readonly leftRunning: LeftRunning;
+  /** Times in a row that what a thread's agent left running could not be read. */
+  private readonly lookupFailures = new Map<string, number>();
   /** Threads ZLI already started again after a cut-off turn, until one of their turns finishes. */
   private readonly autoContinued = new Set<string>();
   private readonly autoResume: boolean;
@@ -212,6 +219,8 @@ export class ProviderReactor {
       memoryLow?: () => boolean;
       /** How often memory is checked. Tests set it. */
       memorySweepMs?: number;
+      /** Where to read what an agent left running. Tests set it. */
+      leftRunning?: LeftRunningHost;
       /** Off leaves a turn cut off by a crash or restart for the person to pick up. On unless set. */
       autoResume?: boolean;
       /** Where chat attachments are kept, for images the mock agent shows. */
@@ -220,6 +229,7 @@ export class ProviderReactor {
   ) {
     this.idleStopMs = options.idleStopMs ?? DEFAULT_IDLE_STOP_MS;
     this.maxWarmAgents = options.maxWarmAgents ?? DEFAULT_MAX_WARM_AGENTS;
+    this.leftRunning = new LeftRunning(options.leftRunning);
     this.autoResume = options.autoResume ?? true;
     this.unsubscribe = engine.subscribe((envelope) => this.onEvent(envelope));
     // App cards nobody answered within a day go away, so an old one is never sent by a late click.
@@ -578,6 +588,21 @@ export class ProviderReactor {
     this.idleTimers.set(threadId, timer);
   }
 
+  /** Tries again after another idle time. Not counted as warm, which would make the other idle agents give way. */
+  private parkLater(threadId: string, failed: boolean): void {
+    if (failed) {
+      this.armFailedStop(threadId, "late");
+      return;
+    }
+    if (this.idleStopMs <= 0) return;
+    const timer = setTimeout(() => {
+      this.idleTimers.delete(threadId);
+      this.track(this.park(threadId));
+    }, this.idleStopMs);
+    timer.unref?.();
+    this.idleTimers.set(threadId, timer);
+  }
+
   private clearIdleStop(threadId: string): void {
     this.failedStops.delete(threadId);
     const timer = this.idleTimers.get(threadId);
@@ -630,8 +655,21 @@ export class ProviderReactor {
     if ((projection.requests ?? []).some((request) => request.threadId === threadId)) return;
     // Messages queued behind a failure wait for the chat to resume, which starts a new process.
     if (!failed && (projection.queuedMessages ?? []).some((queued) => queued.threadId === threadId)) return;
-    // Checked again after the read: a send that arrived meanwhile keeps the process.
-    if (this.sending.has(threadId) || this.idleTimers.has(threadId)) return;
+    // Ending the agent ends what it started, and the person may be using the dev server it left running.
+    const agent = await this.service.agentProcess(id).catch(() => undefined);
+    const inUse =
+      agent !== undefined && (await this.leftRunning.check(projection, threadId, agent).catch(() => "unknown"));
+    // Checked again after the reads: a send or a stop that arrived meanwhile decides.
+    if (this.sending.has(threadId) || this.idleTimers.has(threadId) || !this.service.hasSession(id)) return;
+    if (failed ? !this.failedStops.has(threadId) : this.activeTurns.has(threadId)) return;
+    const failures = inUse === "unknown" ? (this.lookupFailures.get(threadId) ?? 0) + 1 : 0;
+    if (inUse === true || (failures > 0 && failures < MAX_LOOKUPS && this.idleStopMs > 0)) {
+      if (failures > 0) this.lookupFailures.set(threadId, failures);
+      else this.lookupFailures.delete(threadId);
+      this.parkLater(threadId, failed);
+      return;
+    }
+    this.lookupFailures.delete(threadId);
     if (failed) {
       const when = this.failedStops.get(threadId);
       if (!when) return;
@@ -888,6 +926,13 @@ ${prompt}`
     const { threadId, text, model, reasoningEffort, fast, permissionMode } = intent;
     // Taken before the provider sees the message, so none of the turn's edits can land first.
     const start = await this.checkpoints?.capture(threadId);
+    if (this.stoppedSends.has(sendToken)) {
+      // Stop already set the chat to idle, so a resumed conversation must not send this message again either.
+      const resuming = this.resuming.get(threadId);
+      if (resuming?.retry === intent) delete resuming.retry;
+      await this.message(threadId, "system", "You pressed Stop before this message reached the agent.");
+      return;
+    }
     if (intent.context && !this.takeovers.has(threadId)) this.takeovers.set(threadId, { intent });
     try {
       const opening = await this.sessionOpening(threadId, text);

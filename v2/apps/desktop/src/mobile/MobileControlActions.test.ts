@@ -35,13 +35,13 @@ const worktrees = [
   { worktreeId: "wt-2", path: "/repo/other", status: "ready" },
 ];
 
-const status = {
+const ready = {
   host: { os: "linux", arch: "x64" },
   android: { missing: [] },
   ios: { supported: false, missing: ["Xcode"] },
 } as unknown as MobileSetupStatus;
 
-function setup(dev?: MobileDevExtension) {
+function setup(dev?: MobileDevExtension, status = ready) {
   const android = new FakeDriver("android", [pixel, tablet]);
   const ios = new FakeDriver("ios", []);
   const devices = new DeviceManager({
@@ -87,6 +87,19 @@ describe("mobile control actions", () => {
     ]);
     expect(listed.android.ready).toBe(true);
     expect(listed.ios).toEqual({ ready: false, missing: ["iOS Simulator needs a Mac with Xcode."] });
+  });
+
+  it("asks for Android setup only where setup can install something", async () => {
+    const hint = async (os: string, arch: string, adb: boolean) => {
+      const android = { missing: ["Something"], adb: { found: adb }, emulator: { found: false } };
+      const status = { ...ready, host: { os, arch }, android } as unknown as MobileSetupStatus;
+      return ((await setup(undefined, status).dispatch("mobiledevices", inApp)) as { setup?: string }).setup;
+    };
+    expect(await hint("linux", "x64", true)).toContain("accept the SDK licenses");
+    expect(await hint("linux", "arm64", true)).toBeUndefined();
+    expect(await hint("windows", "arm64", true)).toBeUndefined();
+    // Setup can still install adb there, for a phone.
+    expect(await hint("windows", "arm64", false)).toContain("accept the SDK licenses");
   });
 
   it("gives each worktree its own device and refuses a device another agent holds", async () => {

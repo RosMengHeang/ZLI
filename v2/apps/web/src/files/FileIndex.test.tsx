@@ -14,7 +14,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { ZliBridge } from "../runtime/bridge.js";
 import { RuntimeProvider } from "../runtime/RuntimeProvider.js";
-import { FileIndexProvider, useFileIndexContext } from "./FileIndex.js";
+import { FileIndexProvider, useFileIndex, useFileIndexContext } from "./FileIndex.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -167,6 +167,51 @@ describe("FileIndexProvider", () => {
     });
     expect(context?.indexes.get(otherId)?.entries).toEqual([{ path: "back.md" }]);
     expect(context?.indexes.get(worktreeId)).toBe(kept);
+    await act(async () => root.unmount());
+  });
+
+  it("keeps the lists on screen and only a few others, so visiting many chats does not hold every folder's list", async () => {
+    const ids = Array.from({ length: 8 }, (_, at) => WorktreeId.parse(`00000000-0000-4000-8000-0000000001${at}0`));
+    const many: RuntimeProjection = {
+      ...projection,
+      worktrees: ids.map((id) => ({ worktreeId: id, projectId, path: `C:/${id}`, branch: id, status: "ready" })),
+    };
+    const bridge = {
+      runtime: {
+        getProjection: async () => many,
+        onProjection: () => () => undefined,
+        dispatch: async () => ({
+          commandId: CommandId.parse("00000000-0000-4000-8000-000000000099"),
+          accepted: true,
+          result: { files: [{ path: "README.md" }], truncated: false },
+        }),
+      },
+    } as unknown as ZliBridge;
+    let context: ReturnType<typeof useFileIndexContext>;
+    function Probe() {
+      context = useFileIndexContext();
+      useFileIndex(ids[0]);
+      return null;
+    }
+    const root = createRoot(document.createElement("div"));
+    await act(async () => {
+      root.render(
+        <RuntimeProvider bridge={bridge}>
+          <FileIndexProvider onOpenFile={() => undefined}>
+            <Probe />
+          </FileIndexProvider>
+        </RuntimeProvider>,
+      );
+    });
+    await vi.waitFor(() => expect(context?.indexes.has(ids[0] ?? "")).toBe(true));
+    for (const id of ids.slice(1)) {
+      await act(async () => {
+        await context?.refresh(id);
+      });
+      expect(context?.indexes.has(id)).toBe(true);
+    }
+    expect(context?.indexes.has(ids[0] ?? "")).toBe(true);
+    expect(context?.indexes.size).toBeLessThanOrEqual(5);
     await act(async () => root.unmount());
   });
 });

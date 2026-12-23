@@ -5,6 +5,7 @@ asar: true
 npmRebuild: false
 directories:
   output: release
+beforePack: ./scripts/before-pack.mjs
 afterPack: ./scripts/after-pack.mjs
 # Electron fuses, flipped in the packaged binary. runAsNode stays on: the runtime, the terminal daemon, and the
 # connect bridge all run as ZLI with ELECTRON_RUN_AS_NODE=1. The rest close ways for another program on the computer
@@ -17,11 +18,34 @@ electronFuses:
   enableNodeCliInspectArguments: false
   enableEmbeddedAsarIntegrityValidation: true
   onlyLoadAppFromAsar: true
+  # Flipping fuses edits Electron Framework, which breaks the signature it came with, and Apple silicon kills an app
+  # whose signature is broken when it starts. This signs the bundle again ad hoc. A Developer ID build signs after it.
+  resetAdHocDarwinSignature: true
 files:
   - dist/**
   - renderer/**
   # The window icon on Windows and Linux.
   - build/icon-square.png
+  # Nothing reads source maps in the packaged app.
+  - "!**/*.map"
+  # scripts/build.mjs bundles these into dist, so the app never loads them from node_modules.
+  - "!node_modules/{@zli-v2,@noble}/**"
+  - "!node_modules/fflate/**"
+  # Sources for optional add-ons that are never compiled here. ssh2 runs without its CPU check.
+  - "!node_modules/{cpu-features,buildcheck,nan,node-addon-api}/**"
+  # The app imports the SDK's ES modules. These are two more copies of the same code.
+  - "!node_modules/@cursor/sdk/dist/{bundled,cjs}/**"
+  - "!node_modules/zod/src/**"
+  # node-pty's sources, and the add-on its install compiled for the build machine. The app loads prebuilds/ instead.
+  - "!node_modules/node-pty/{build,deps,scripts,src,third_party}/**"
+  # Each installer carries only its own native files. ${platform} is the machine running the build, so each OS is
+  # packaged on itself. Keep these here: under win, mac, or linux, a list of only exclusions starts from every file
+  # in this folder and would ship src/ too.
+  - "!node_modules/node-pty/prebuilds/!(${platform}-${arch})/**"
+  - "!node_modules/@cursor/sdk-!(${platform}-${arch}|win32-x64)/**"
+  # Cursor publishes no package for Windows on ARM. That app keeps only ripgrep from the x64 one, which Windows runs.
+  - "!node_modules/@cursor/sdk-win32-!(${arch})/!(bin){,/**}"
+  - "!node_modules/@cursor/sdk-win32-!(${arch})/bin/!(rg.exe)"
 # The release workflow creates a draft release for the tag first; each platform build uploads its
 # installer and update files (latest*.yml, .blockmap) into it, and the workflow publishes it last.
 publish:
@@ -38,6 +62,8 @@ win:
     - nsis
   requestedExecutionLevel: asInvoker
 nsis:
+  # One installer per architecture. The default adds a third with both inside, and lists it first in latest.yml.
+  buildUniversalInstaller: false
   # Refreshes Windows' icon cache so an update's new icon shows on the taskbar.
   include: build/installer.nsh
 mac:

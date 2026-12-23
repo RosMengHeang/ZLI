@@ -133,6 +133,19 @@ export function compactionRequestId(notice: ThreadMessageProjection): string {
   return notice.messageId.slice(NOTICE_PREFIX.length);
 }
 
+const requests = new WeakMap<ThreadMessageProjection, boolean>();
+
+/** Asked of every kept message on each streamed word, so each message is read once. */
+function asksToCompact(message: ThreadMessageProjection): boolean {
+  if (message.role !== "user") return false;
+  let known = requests.get(message);
+  if (known === undefined) {
+    known = isCompactionRequest(message);
+    requests.set(message, known);
+  }
+  return known;
+}
+
 /**
  * The thread's messages as the chat shows them: each compaction request becomes a divider, and the reply that
  * answered it (the summary, or what the agent said while compacting natively) moves into that divider.
@@ -141,7 +154,7 @@ export function foldCompactions(messages: readonly ThreadMessageProjection[]): {
   messages: readonly ThreadMessageProjection[];
   compactions: ReadonlyMap<string, Compaction>;
 } {
-  if (!messages.some(isCompactionRequest)) return { messages, compactions: new Map() };
+  if (!messages.some(asksToCompact)) return { messages, compactions: new Map() };
   const shown: ThreadMessageProjection[] = [];
   const compactions = new Map<string, Compaction>();
   let replyTo: Compaction | undefined;

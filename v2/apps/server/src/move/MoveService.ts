@@ -127,7 +127,7 @@ const MoveState = z.discriminatedUnion("role", [SourceState, TargetState]);
 type MoveState = z.infer<typeof MoveState>;
 
 export type MoveServiceOptions = {
-  engine: Pick<Engine, "dispatchPromise" | "projection" | "history" | "archiveMessages">;
+  engine: Pick<Engine, "dispatchPromise" | "projection" | "history" | "threadSteps" | "archiveMessages">;
   /** Its output limit has to hold a whole project's file list. */
   git: GitProcess;
   /** Holds each move's state and, while it runs, its package. */
@@ -334,6 +334,12 @@ export class MoveService {
     return (await this.options.engine.history({ threadIds, window: true })).messages;
   }
 
+  /** Every step of the chat. The projection leaves out those of a chat that has been quiet for a while. */
+  async #steps(projection: RuntimeProjection, threadId: string) {
+    const threadIds = chatThreads(projection, threadId).map((thread) => thread.threadId);
+    return (await this.options.engine.threadSteps(threadIds)).activities;
+  }
+
   async #sessionFile(projection: RuntimeProjection, thread: ThreadProjection): Promise<string | undefined> {
     const { provider, accountId, providerSessionId, carries } = thread;
     if (!keepsSessionFiles(provider)) return undefined;
@@ -358,10 +364,11 @@ export class MoveService {
     const sessionPath = this.#file(moveId, "session");
     await rm(bundlePath, { force: true });
     try {
-      const [source, work, messages, session] = await Promise.all([
+      const [source, work, messages, steps, session] = await Promise.all([
         this.describe(state.threadId, moveId),
         packWork(git, cwd, { moveId, bundlePath, have }),
         this.#messages(projection, state.threadId),
+        this.#steps(projection, state.threadId),
         command.memory ? this.#packSession(projection, thread, sessionPath) : undefined,
       ]);
       const attached = await collectFiles([...messages, ...(projection.queuedMessages ?? [])]);
@@ -372,7 +379,7 @@ export class MoveService {
           return readFile(join(cwd, path));
         }),
       );
-      const chat = Buffer.from(JSON.stringify(exportChat(projection, state.threadId, messages, attached.names)));
+      const chat = Buffer.from(JSON.stringify(exportChat(projection, state.threadId, messages, steps, attached.names)));
       const info = await writePackage(
         this.#file(moveId, "package"),
         {

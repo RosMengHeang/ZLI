@@ -290,6 +290,8 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
     limit: z.number().int().min(1).max(MAX_HISTORY_PAGE).optional(),
     window: z.literal(true).optional(),
   }),
+  /** Reads every kept step of these chats. Answered by the server; never stored in the event log. */
+  z.object({ type: z.literal("thread.steps"), threadIds: z.array(ThreadId).min(1).max(50) }),
   /**
    * Shows a page or an image in the chat, from an agent's show_html or show_image call. It lands in the
    * thread's running turn. The image bytes are stored before the command is recorded, as with thread.send.
@@ -493,7 +495,12 @@ export const ClientWireMessage = z.discriminatedUnion("type", [
     environmentId: EnvironmentId,
   }),
   z.object({ type: z.literal("command"), request: RpcRequest }),
-  z.object({ type: z.literal("subscribe"), afterSequence: z.number().int().nonnegative() }),
+  z.object({
+    type: z.literal("subscribe"),
+    afterSequence: z.number().int().nonnegative(),
+    /** The client reads quiet chats' steps with `thread.steps`, so its projections leave them out. */
+    parkedSteps: z.literal(true).optional(),
+  }),
   z.object({ type: z.literal("projection.get") }),
   z.object({
     type: z.literal("terminal.attach"),
@@ -533,6 +540,13 @@ export const ProjectBranchResult = z.object({
   commit: z.string().min(1).optional(),
 });
 export type ProjectBranchResult = z.infer<typeof ProjectBranchResult>;
+
+/** Answer to `thread.steps`: the steps as they were right after the event `sequence`. */
+export const ThreadStepsResult = z.object({
+  sequence: z.number().int().nonnegative(),
+  activities: z.array(ThreadActivityProjection),
+});
+export type ThreadStepsResult = z.infer<typeof ThreadStepsResult>;
 
 /** Answer to `thread.history`. `lost` means older messages existed but are no longer stored anywhere. */
 export const ThreadHistoryResult = z.object({

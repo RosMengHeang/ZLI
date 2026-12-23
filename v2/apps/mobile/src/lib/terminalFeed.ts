@@ -89,17 +89,27 @@ export class TerminalFeed {
     // The desktop accepts terminal.create before its process exists; reading earlier fails with "does not exist".
     if (snapshot.projection && (!known || known.status === "starting")) return;
     this.#generation = snapshot.generation;
+    if (this.#attach(this.#sequence ?? known?.lastSequence ?? 0)) void this.#read();
+  }
+
+  /** False when the link is down; the next connection attaches again. */
+  #attach(afterSequence: number): boolean {
     try {
-      this.#link.attachTerminal(this.#terminalId, this.#sequence ?? known?.lastSequence ?? 0);
+      this.#link.attachTerminal(this.#terminalId, afterSequence);
+      return true;
     } catch {
-      return;
+      return false;
     }
-    void this.#read();
   }
 
   #onTerminal(message: TerminalClientMessage): void {
     const terminalId = message.kind === "snapshot" ? message.snapshot.terminalId : terminalOf(message.message);
     if (terminalId !== this.#terminalId) return;
+    if (message.kind === "stream" && message.message.kind === "snapshot_required") {
+      // The desktop skipped output and sends no more until the phone attaches again.
+      this.#attach(this.#sequence ?? 0);
+      return;
+    }
     if (message.kind === "snapshot") this.#sequence = message.snapshot.nextSequence;
     else if (message.message.kind === "chunk") this.#sequence = message.message.chunk.sequence;
     else if (message.message.kind === "exit") this.#set({ exited: true });

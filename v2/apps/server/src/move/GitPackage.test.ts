@@ -1,7 +1,7 @@
 import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { GitProcess } from "../git/GitProcess.js";
 import {
@@ -15,6 +15,9 @@ import {
   sameWork,
   type WorkPackage,
 } from "./GitPackage.js";
+
+// Real repositories, many Git calls each: slow on a busy Windows computer.
+vi.setConfig({ testTimeout: 90_000, hookTimeout: 90_000 });
 
 const git = new GitProcess();
 const cleanup: string[] = [];

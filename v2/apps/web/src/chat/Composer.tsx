@@ -1,9 +1,14 @@
-import type { AttachmentMimeType, ImageMimeType, PermissionMode, ProviderModelOption } from "@zli-v2/contracts";
+import {
+  type AttachmentMimeType,
+  type ImageMimeType,
+  type PermissionMode,
+  type ProviderModelOption,
+  permissionProblem,
+} from "@zli-v2/contracts";
 import {
   type ClipboardEvent,
   type DragEvent,
   type FormEvent,
-  lazy,
   type ReactNode,
   Suspense,
   useEffect,
@@ -24,6 +29,7 @@ import type { RunAgent } from "../sessions/bestOf.js";
 import { BuddyAvatar } from "../teammates/BuddyAvatar.js";
 import { Button, IconButton } from "../ui/Button.js";
 import { Icon } from "../ui/Icon.js";
+import { lazyPane } from "../ui/lazyPane.js";
 import { MenuButton, type MenuEntry } from "../ui/Menu.js";
 import { DEFAULT_MODEL, modelOptions } from "../ui/ModelMark.js";
 import { Picker } from "../ui/Picker.js";
@@ -68,7 +74,7 @@ import {
   textBase64,
   textByteLength,
 } from "./pastedText.js";
-import { PermissionIcon, permissionOptionsFor, permissionText } from "./permissions.js";
+import { PermissionIcon, permissionChoicesFor, permissionText } from "./permissions.js";
 import { reasoningNoun } from "./reasoning.js";
 import {
   discardUnsent,
@@ -117,7 +123,7 @@ function sendTooltip(name: string, queues: boolean, steering: { byDefault: boole
     : `Queue. ${queue}. ${other} steers instead`;
 }
 
-const CapturePicker = lazy(() => import("./CapturePicker.js").then((module) => ({ default: module.CapturePicker })));
+const CapturePicker = lazyPane(() => import("./CapturePicker.js").then((module) => module.CapturePicker));
 
 export type ComposerAttachment = { name: string; mimeType: AttachmentMimeType; dataBase64: string };
 
@@ -456,10 +462,7 @@ export function Composer({
   );
   const permission = permissionText(provider, permissionMode);
   // One line per level: the name and its icon. What each one allows is in the button's tooltip.
-  const permissionChoices = useMemo(
-    () => permissionOptionsFor(provider).map(({ description: _, ...option }) => option),
-    [provider],
-  );
+  const permissionChoices = useMemo(() => permissionChoicesFor(provider), [provider]);
   const noun = reasoningNoun(provider);
 
   useEffect(
@@ -875,7 +878,7 @@ export function Composer({
     ...(onPermissionModeChange && permissionMode !== "read-only"
       ? [{ name: "plan", description: `${plan.label}. ${plan.hint}`, run: () => onPermissionModeChange("read-only") }]
       : []),
-    ...(onPermissionModeChange && permissionMode !== "supervised"
+    ...(onPermissionModeChange && permissionMode !== "supervised" && !permissionProblem(provider, "supervised")
       ? [
           {
             name: "default",
@@ -1112,6 +1115,7 @@ export function Composer({
             <BestOfPopover
               agents={bestOf.agents}
               current={bestOf.current}
+              permissionMode={permissionMode}
               starting={bestOfStarting}
               error={bestOfError}
               onStart={(runs) => void startBestOf(runs)}

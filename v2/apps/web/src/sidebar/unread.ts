@@ -62,12 +62,15 @@ export function useUnread(
     if (!loaded) return;
     const before = previous.current;
     previous.current = new Map(sessions.map((session) => [session.sessionId, session.status]));
+    // The session list is a new array on most renders. Setting state for each one, even to the same marks, leaves
+    // React an update after every render, and a quick run of renders then fails as an endless loop (error #185).
+    if (nextUnread(unread, before, sessions, activeSessionId) === unread) return;
     setUnread((current) => {
       const next = nextUnread(current, before, sessions, activeSessionId);
       if (next !== current) write(next);
       return next;
     });
-  }, [sessions, activeSessionId, loaded]);
+  }, [sessions, activeSessionId, loaded, unread]);
   const clear = useCallback(() => {
     setUnread((current) => {
       if (current.size === 0) return current;

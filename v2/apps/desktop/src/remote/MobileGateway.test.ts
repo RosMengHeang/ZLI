@@ -51,9 +51,15 @@ async function fakeRuntime() {
   await new Promise<void>((resolve) => server.once("listening", () => resolve()));
   const received: unknown[] = [];
   const tokens: string[] = [];
+  /** What commands of a type are answered with. */
+  const results = new Map<string, unknown>();
   server.on("connection", (socket) => {
     socket.on("message", (data) => {
-      const message = JSON.parse(data.toString()) as { type: string; token?: string; request?: { commandId: string } };
+      const message = JSON.parse(data.toString()) as {
+        type: string;
+        token?: string;
+        request?: { commandId: string; command?: { type: string } };
+      };
       received.push(message);
       if (message.type === "hello") {
         tokens.push(message.token ?? "");
@@ -66,7 +72,14 @@ async function fakeRuntime() {
         );
       } else if (message.type === "command" && message.request) {
         socket.send(
-          JSON.stringify({ type: "response", response: { commandId: message.request.commandId, accepted: true } }),
+          JSON.stringify({
+            type: "response",
+            response: {
+              commandId: message.request.commandId,
+              accepted: true,
+              result: results.get(message.request.command?.type ?? ""),
+            },
+          }),
         );
       }
     });
@@ -76,6 +89,7 @@ async function fakeRuntime() {
   return {
     url: `ws://127.0.0.1:${port}/rpc`,
     received,
+    results,
     tokens,
     sendAll: (message: unknown) => {
       for (const client of server.clients) client.send(JSON.stringify(message));
@@ -1255,6 +1269,30 @@ describe("MobileGateway", () => {
         sequence: 6,
         activities: [step(2, otherThread), step(3, otherThread, "running")],
       });
+      session.transport.close();
+    });
+
+    it("asks the runtime for the steps of a chat the desktop's projection leaves out", async () => {
+      await restartGateway({
+        projection: () => ({ ...gatewayOptions.projection(), ...full(), parkedThreads: [otherThread] }) as never,
+      });
+      const { session } = await pairPhone();
+      session.transport.send({ type: "gateway.slim", threads: [threadId] });
+      session.transport.send({ type: "subscribe", afterSequence: 0 });
+      await until(() => runtime.received.some((message) => (message as { type: string }).type === "subscribe"));
+      const result = { sequence: 7, activities: [step(2, otherThread)] };
+      runtime.results.set("thread.steps", result);
+      const steps: unknown[] = [];
+      session.transport.onControl?.((message) => steps.push(message));
+      session.transport.send({ type: "gateway.steps", threadId: otherThread });
+      await until(() => steps.length === 1);
+      expect(steps[0]).toEqual({ type: "gateway.steps", threadId: otherThread, ...result });
+      expect(runtime.received).toContainEqual(
+        expect.objectContaining({
+          type: "command",
+          request: expect.objectContaining({ command: { type: "thread.steps", threadIds: [otherThread] } }),
+        }),
+      );
       session.transport.close();
     });
 

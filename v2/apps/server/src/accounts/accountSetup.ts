@@ -1,4 +1,4 @@
-import { cp, lstat, mkdir, symlink, copyFile } from "node:fs/promises";
+import { copyFile, cp, lstat, mkdir, realpath, stat, symlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import type { ListedProviderKind } from "@zli-v2/contracts";
@@ -93,7 +93,8 @@ async function linkOnce(
     // A junction needs no rights on Windows and stays a folder for every tool that walks it.
     await link(source, target, platform === "win32" ? "junction" : "dir");
   } catch {
-    await cp(source, target, { recursive: true }).catch(() => undefined);
+    // The real folder: copying a link would need the same rights the link did.
+    await cp(await realpath(source), target, { recursive: true }).catch(() => undefined);
   }
 }
 
@@ -103,15 +104,16 @@ async function copyOnce(source: string, target: string): Promise<void> {
   await copyFile(source, target).catch(() => undefined);
 }
 
+/** Follows links: people keep these folders and files in a dotfiles repository and link them into place. */
 async function isDirectory(path: string): Promise<boolean> {
-  return lstat(path).then(
+  return stat(path).then(
     (info) => info.isDirectory(),
     () => false,
   );
 }
 
 async function isFile(path: string): Promise<boolean> {
-  return lstat(path).then(
+  return stat(path).then(
     (info) => info.isFile(),
     () => false,
   );

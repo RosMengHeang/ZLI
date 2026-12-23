@@ -69,6 +69,8 @@ function machine(root: string, name: string) {
     projection: () => engine.projection(),
     /** Every message of these agents, stored ones included. */
     history: async (threadIds: string[]) => (await engine.history({ threadIds, window: true })).messages,
+    /** Leaves a chat's steps on disk, as the runtime does with one that has been quiet for a while. */
+    park: (threadId: string) => engine.parkSteps(() => [threadId]),
     dispatch: (command: RuntimeCommand) =>
       engine.dispatchPromise({ protocolVersion: 1, commandId: crypto.randomUUID() as never, command }),
     /** A new process on the same data. */
@@ -539,6 +541,21 @@ describe("moving a chat", () => {
     expect(await read()).toEqual(texts);
     expect((await there.projection()).messages?.filter((message) => message.threadId === second)).toHaveLength(1_000);
   }, 60_000);
+
+  it("brings the steps of a chat that has been quiet for a while", async () => {
+    const activity = {
+      activityId: "s1",
+      threadId: CHAT,
+      turnId: "t1",
+      kind: "command",
+      title: "Run the tests",
+    } as const;
+    await here.dispatch({ type: "thread.activity", activity: { ...activity, status: "completed" } });
+    expect(await here.park(CHAT)).toBe(1);
+    expect((await here.projection()).activities).toEqual([]);
+    await move(here, there, CHAT, MOVE);
+    expect((await there.projection()).activities).toMatchObject([{ title: "Run the tests", status: "completed" }]);
+  });
 
   it.each([
     ["an attachment with other content", (text: string) => text.replace("PICTURE", "PICTUR3")],

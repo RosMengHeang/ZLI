@@ -1,4 +1,6 @@
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { win32 } from "node:path";
 
 /** The parts of a child process the machine code uses, so tests can stand in for OpenSSH. */
 export type SshChild = {
@@ -20,7 +22,29 @@ export type SshSpawner = (tool: SshTool, args: readonly string[], env: NodeJS.Pr
 
 /** Runs the system OpenSSH tools. On Windows that is the OpenSSH client that ships with Windows. */
 export const spawnSystemSsh: SshSpawner = (tool, args, env) =>
-  spawn(tool, [...args], { env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true, shell: false });
+  spawn(sshToolPath(tool, env), [...args], {
+    env,
+    stdio: ["pipe", "pipe", "pipe"],
+    windowsHide: true,
+    shell: false,
+  });
+
+/**
+ * The tool's name, for PATH to resolve, or on Windows the full path of the OpenSSH client when PATH lacks it: apps
+ * opened before the OpenSSH feature was added keep the old PATH until the person signs in again.
+ */
+export function sshToolPath(
+  tool: SshTool,
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform,
+  exists: (path: string) => boolean = existsSync,
+): string {
+  if (platform !== "win32") return tool;
+  const path = Object.entries(env).find(([key]) => key.toUpperCase() === "PATH")?.[1] ?? "";
+  if (path.split(";").some((dir) => dir && exists(win32.join(dir, `${tool}.exe`)))) return tool;
+  const builtIn = win32.join(env.SystemRoot ?? env.SYSTEMROOT ?? "C:\\Windows", "System32", "OpenSSH", `${tool}.exe`);
+  return exists(builtIn) ? builtIn : tool;
+}
 
 export type RunResult = { code: number | null; stdout: string; stderr: string };
 

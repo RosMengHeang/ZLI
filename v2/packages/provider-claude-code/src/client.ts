@@ -64,6 +64,8 @@ export type ClaudeTurnResult = { providerTurnId: string };
 export type ClaudeTranscriptTurn = { providerTurnId: string; text: string; status: string };
 
 export type ClaudePeer = {
+  /** Undefined for a peer that is not a process. */
+  readonly pid?: number | undefined;
   write(line: string): void;
   onMessage(listener: (message: unknown) => void): () => void;
   onClose(listener: (error?: Error) => void): () => void;
@@ -71,6 +73,7 @@ export type ClaudePeer = {
 };
 
 export type ClaudeChild = {
+  readonly pid?: number | undefined;
   stdin: {
     write(data: string): boolean;
     readonly destroyed?: boolean;
@@ -127,6 +130,9 @@ export type ClaudeCodeClientOptions = {
   /** ZLI's data folder, whose own files an unattended agent's file tools may not touch. */
   privateDir?: string;
 };
+
+/** Finished turns a session keeps. ZLI stores every message itself, so a long chat need not be held twice. */
+const MAX_TRANSCRIPT_TURNS = 20;
 
 export class ClaudeProviderError extends Error {
   constructor(
@@ -355,6 +361,11 @@ export class ClaudeCodeClient {
     this.write(allowToolRequest(requestId, { ...pending.input, answers: byText }));
   }
 
+  /** The process that close() ends. */
+  get processId(): number | undefined {
+    return this.peer.pid;
+  }
+
   async close(): Promise<void> {
     if (this.closed) return;
     this.failAgents("Claude Code session closed.");
@@ -567,6 +578,7 @@ export class ClaudeCodeClient {
     this.active = undefined;
     this.pendingApprovals.clear();
     this.pendingQuestions.clear();
+    if (this.completed.length >= MAX_TRANSCRIPT_TURNS) this.completed.shift();
     if (errorMessage) {
       this.completed.push({ providerTurnId: active.id, text: errorMessage, status });
       this.emit({
@@ -976,6 +988,10 @@ class JsonlClaudePeer implements ClaudePeer {
   private failError: Error | undefined;
   private isClosed = false;
 
+  get pid(): number | undefined {
+    return this.child.pid;
+  }
+
   constructor(private readonly child: ClaudeChild) {
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
@@ -1021,8 +1037,11 @@ class JsonlClaudePeer implements ClaudePeer {
   }
 
   private consume(chunk: string | Buffer): void {
-    this.buffer += typeof chunk === "string" ? chunk : chunk.toString("utf8");
-    if (this.buffer.length > MAX_CLAUDE_LINE_CHARS && !this.buffer.includes("\n")) {
+    const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
+    this.buffer += text;
+    // Only the new part can end the line. Searching the whole buffer each time makes a long line's cost quadratic.
+    if (!text.includes("\n")) {
+      if (this.buffer.length <= MAX_CLAUDE_LINE_CHARS) return;
       this.buffer = "";
       this.deliver(undefined);
       return;

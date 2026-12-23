@@ -6,6 +6,7 @@ import {
   type PermissionMode,
   type RuntimeProjection,
   SessionId,
+  type ThreadActivityProjection,
   type ThreadAttachment,
   ThreadMessageProjection,
   type ThreadProjection,
@@ -68,11 +69,12 @@ function portable(thread: ThreadProjection, sessionId: string, worktreeId: strin
   };
 }
 
-/** `messages` is the whole conversation, with what the projection no longer keeps. */
+/** `messages` and `steps` are all of them, with what the projection no longer keeps. */
 export function exportChat(
   projection: RuntimeProjection,
   threadId: string,
   messages: readonly ThreadMessageProjection[],
+  steps: readonly ThreadActivityProjection[],
   names: ReadonlyMap<string, string>,
 ): PackedChat {
   const threads = chatThreads(projection, threadId).slice(-MAX_IMPORTED_THREADS);
@@ -86,7 +88,7 @@ export function exportChat(
     messages: messages
       .filter((message) => ids.has(message.threadId))
       .map(({ sourceThreadId: _, ...message }) => renameFiles(message, nameOf)),
-    activities: (projection.activities ?? []).filter((step) => ids.has(step.threadId)),
+    activities: steps.filter((step) => ids.has(step.threadId)),
     queued: (projection.queuedMessages ?? [])
       .filter((message) => message.threadId === threadId)
       .map(({ fromThreadId: _, ...message }) => renameFiles(message, nameOf)),

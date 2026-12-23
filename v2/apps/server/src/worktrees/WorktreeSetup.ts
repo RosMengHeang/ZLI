@@ -11,6 +11,8 @@ import {
   type WorktreeSetupProjection,
 } from "@zli-v2/contracts";
 
+import { folderInRepository } from "../git/folderInRepository.js";
+import { GitProcess } from "../git/GitProcess.js";
 import type { Engine } from "../orchestration/Engine.js";
 import type { TerminalService } from "../terminal/TerminalService.js";
 import { copyIntoWorktree } from "./WorktreeCopy.js";
@@ -57,6 +59,7 @@ export class WorktreeSetupRunner {
   private readonly controllers = new Map<string, AbortController>();
   private readonly unsubscribe: () => void;
   private readonly unsubscribeExit: () => void;
+  private readonly git = new GitProcess();
 
   constructor(
     private readonly engine: Engine,
@@ -160,6 +163,7 @@ export class WorktreeSetupRunner {
         const copy = await copyIntoWorktree({
           repoPath: context.repoPath,
           worktreePath: context.worktreePath,
+          folder: await folderInRepository(this.git, context.repoPath),
           patterns,
         });
         setup = { ...setup, copied: copy.copied, skipped: copy.skipped, copyDone: true };
@@ -286,6 +290,7 @@ export class WorktreeSetupRunner {
           const copy = await copyIntoWorktree({
             repoPath: context.repoPath,
             worktreePath: context.worktreePath,
+            folder: await folderInRepository(this.git, context.repoPath),
             patterns,
           });
           setup = {

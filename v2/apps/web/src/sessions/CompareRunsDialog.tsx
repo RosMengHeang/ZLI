@@ -6,7 +6,7 @@ import { readCheckpointDiff } from "../chat/checkpointClient.js";
 import { Markdown } from "../chat/Markdown.js";
 import { DiffView } from "../review/DiffView.js";
 import { makeCommandId } from "../runtime/commandId.js";
-import { useProjection, useRuntime } from "../runtime/RuntimeProvider.js";
+import { useProjection, useRuntime, useThreadSteps } from "../runtime/RuntimeProvider.js";
 import { Badge, type BadgeTone } from "../ui/Badge.js";
 import { Button, IconButton } from "../ui/Button.js";
 import { Dialog } from "../ui/Dialog.js";
@@ -132,6 +132,11 @@ export function CompareRunsDialog({
 }) {
   // The shell projection skips chat-only updates; activities and usage here must be current.
   const projection = useProjection();
+  useThreadSteps(
+    sessions.flatMap((session) =>
+      session.thread && group.sessionIds.includes(session.sessionId) ? [session.thread.threadId] : [],
+    ),
+  );
   const { dispatch } = useRuntime();
   const closeRef = useRef<HTMLButtonElement>(null);
   const runs = useMemo(() => (projection ? runViews(projection, group, sessions) : []), [projection, group, sessions]);

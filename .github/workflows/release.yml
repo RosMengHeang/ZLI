@@ -61,7 +61,6 @@ jobs:
     needs: version
     permissions:
       contents: read
-      actions: write
     uses: ./.github/workflows/v2-desktop.yml
     with:
       release_version: ${{ needs.version.outputs.skip != 'true' && needs.version.outputs.version || '' }}
@@ -87,19 +86,44 @@ jobs:
           pattern: installers-*
           merge-multiple: true
           path: installers
+      # Each update file must list exactly the installers below for its OS. electron-updater picks from that list by
+      # architecture, so one missing entry would leave those people without the update or offer them the wrong file.
       - name: Check the installers and update files are all there
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
-          files="$(ls installers)"
-          echo "$files"
-          missing=0
-          for pattern in '^latest\.yml$' '^latest-mac\.yml$' '^latest-linux\.yml$' '\.exe$' '\.exe\.blockmap$' \
-            '\.dmg$' '-mac-.*\.zip$' '\.AppImage$' '\.deb$' '\.rpm$'; do
-            if ! grep -Eq -- "$pattern" <<< "$files"; then
-              echo "::error::No release file matches $pattern"
-              missing=1
+          set -euo pipefail
+          cd installers
+          ls
+          failed=0
+          check() {
+            local update_file="$1" listed
+            shift
+            for file in "$update_file" "$@"; do
+              if [ ! -s "$file" ]; then
+                echo "::error::The release has no $file"
+                failed=1
+              fi
+            done
+            listed="$(sed -n 's/^ *- url: //p' "$update_file" 2>/dev/null | sort || true)"
+            if [ "$listed" != "$(printf '%s\n' "$@" | sort)" ]; then
+              echo "::error::$update_file does not list exactly: $*"
+              failed=1
+            fi
+          }
+          app="ZLI-$VERSION"
+          check latest.yml "$app-win-x64.exe" "$app-win-arm64.exe"
+          check latest-mac.yml "$app-mac-x64.zip" "$app-mac-arm64.zip" "$app-mac-x64.dmg" "$app-mac-arm64.dmg"
+          check latest-linux.yml "$app-linux-x86_64.AppImage" "$app-linux-amd64.deb" "$app-linux-x86_64.rpm"
+          check latest-linux-arm64.yml "$app-linux-arm64.AppImage" "$app-linux-arm64.deb" "$app-linux-aarch64.rpm"
+          # Without its blockmap an update downloads the whole file instead of what changed.
+          for file in "$app"-win-{x64,arm64}.exe "$app"-mac-{x64,arm64}.zip; do
+            if [ ! -s "$file.blockmap" ]; then
+              echo "::error::The release has no $file.blockmap"
+              failed=1
             fi
           done
-          exit "$missing"
+          exit "$failed"
       # GitHub's API sometimes answers 500 for a moment (v0.1.16 was lost to one), so each call gets four tries.
       # Its warnings go to stderr: callers capture stdout as the command's result.
       - name: Write the retry helper

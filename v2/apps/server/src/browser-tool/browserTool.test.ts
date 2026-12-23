@@ -21,6 +21,7 @@ import {
   opencodeConfigContent,
   pathKey,
   prependPath,
+  renameWithRetry,
   toolCallerKey,
   writeAgentMcpConfig,
   writeMcpConfigFile,
@@ -279,6 +280,32 @@ describe("Codex -c overrides", () => {
     expect(codexServerConfig({ name: "github", command: "npx", args: ["-y"], env: { TOKEN: "t" } })).toEqual({
       "mcp_servers.github": { command: "npx", args: ["-y"], env: { TOKEN: "t" } },
     });
+  });
+});
+
+describe("renameWithRetry", () => {
+  const locked = Object.assign(new Error("locked"), { code: "EPERM" });
+
+  it("waits out a short lock on Windows", async () => {
+    let calls = 0;
+    const rename = async () => {
+      calls += 1;
+      if (calls < 3) throw locked;
+    };
+    await renameWithRetry("a", "b", { platform: "win32", rename });
+    expect(calls).toBe(3);
+  });
+
+  it("throws at once elsewhere, and for other errors on Windows", async () => {
+    let calls = 0;
+    const failing = (error: Error) => async () => {
+      calls += 1;
+      throw error;
+    };
+    await expect(renameWithRetry("a", "b", { platform: "linux", rename: failing(locked) })).rejects.toBe(locked);
+    const missing = Object.assign(new Error("gone"), { code: "ENOENT" });
+    await expect(renameWithRetry("a", "b", { platform: "win32", rename: failing(missing) })).rejects.toBe(missing);
+    expect(calls).toBe(2);
   });
 });
 

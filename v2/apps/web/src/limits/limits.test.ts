@@ -6,6 +6,7 @@ import {
   formatPercent,
   formatResetClock,
   formatResetIn,
+  isOldReading,
   limitKey,
   limitProviders,
   nextPollDelay,
@@ -363,6 +364,22 @@ describe("reloadPlanLimits", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("isOldReading", () => {
+  it("does not call a reading current after its last check failed or once nobody has checked for a while", () => {
+    const now = Date.parse("2026-03-02T10:00:00.000Z");
+    const reading = (state: "ok" | "error", minutes: number) => ({
+      provider: "codex" as const,
+      accountId: "usual",
+      state,
+      windows: [],
+      checkedAt: new Date(now - minutes * 60_000).toISOString(),
+    });
+    expect(isOldReading(reading("ok", 6), now)).toBe(false);
+    expect(isOldReading(reading("ok", 12), now)).toBe(true);
+    expect(isOldReading(reading("error", 0), now)).toBe(true);
   });
 });
 
