@@ -35,6 +35,7 @@ import {
   type RpcResponse,
   type RuntimeProjection,
   SERVICE_TOOL_ACTIONS,
+  savedPermission,
   stricterAccess,
   TerminalReadResult,
   teamDefaults,
@@ -187,7 +188,7 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
   const liveModes = (state: Pick<RuntimeProjection, "threads" | "terminals">, worktreeId: string): PermissionMode[] => [
     ...state.threads
       .filter((thread) => thread.worktreeId === worktreeId && LIVE_THREAD.includes(thread.status))
-      .map((thread) => thread.permissionMode ?? "full-access"),
+      .map((thread) => savedPermission(thread.provider, thread.permissionMode)),
     ...state.terminals
       .filter(
         (terminal) =>
@@ -195,7 +196,7 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
           terminal.kind === "agent" &&
           (terminal.status === "running" || terminal.status === "starting"),
       )
-      .map((terminal) => terminal.agent?.permissionMode ?? "full-access"),
+      .map((terminal) => savedPermission(terminal.agent?.provider, terminal.agent?.permissionMode)),
   ];
 
   // An unsigned `as` names a sender but cannot authorize a more permissive mode.
@@ -205,7 +206,7 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
         (t) => t.threadId === verifiedId && t.worktreeId === worktreeId && LIVE_THREAD.includes(t.status),
       );
       if (!thread) throw new BrowserControlError("The parent chat is no longer active in this worktree.", 409);
-      return thread.permissionMode ?? "full-access";
+      return savedPermission(thread.provider, thread.permissionMode);
     }
     const modes = liveModes(state, worktreeId);
     return STRICTEST_FIRST.find((mode) => modes.includes(mode)) ?? "supervised";

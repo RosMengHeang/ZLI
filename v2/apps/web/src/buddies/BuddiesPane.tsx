@@ -30,7 +30,7 @@ import { Dialog } from "../ui/Dialog.js";
 import { Select } from "../ui/Field.js";
 import { Icon } from "../ui/Icon.js";
 import { Segmented } from "../ui/Segmented.js";
-import { AccessOffer, StarterAccess } from "./AccessOffer.js";
+import { AccessOffer } from "./AccessOffer.js";
 import { BuddyScreen } from "./BuddyAutonomy.js";
 import { BuddyChat } from "./BuddyChat.js";
 import { BuddyList } from "./BuddyList.js";
@@ -170,7 +170,6 @@ export function BuddiesPane(props: BuddiesPaneProps) {
     <section className="buddies-main is-split" aria-label="Buddies">
       <BuddyList projection={projection} team={team} selectedId={shownId} run={run} onSelect={props.onSelect} />
       <div className="buddies-detail">
-        <StarterAccess team={team} />
         <AccessOffer team={team} run={run} />
         {group ? (
           <GroupPage
@@ -261,7 +260,7 @@ function Welcome({ run, projection }: { run: Run; projection: RuntimeProjection 
         Give a job by typing <kbd>@Builder</kbd> and what you need in any chat. ZLI picks the agent and model for each
         job, and tells you why.
       </p>
-      <p className="buddies-hint">All three start with full access. {FULL_ACCESS_WARNING}</p>
+      <p className="buddies-hint">All three ask you before they edit files or run commands.</p>
       <div className="buddies-welcome-actions">
         <Button variant="primary" loading={busy} onClick={() => void start()}>
           Start with these three

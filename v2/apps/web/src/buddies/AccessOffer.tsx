@@ -6,42 +6,6 @@ import { Icon } from "../ui/Icon.js";
 import type { Run } from "./useRun.js";
 
 const OFFERED_KEY = "zli.buddies.full-access-offered";
-const STARTERS_KEY = "zli.buddies.starter-access-unread";
-
-/** The starter buddies were made without anyone pressing a button, so the Buddies page says what they may do. */
-export function noteStarterAccess(): void {
-  try {
-    window.localStorage.setItem(STARTERS_KEY, "1");
-  } catch {
-    // Storage can be unavailable; each buddy's Settings tab still shows its access and the warning.
-  }
-}
-
-/** Says once that the starter buddies have full access, until the person closes it. */
-export function StarterAccess({ team }: { team: readonly BuddyProjection[] }) {
-  const [unread, setUnread] = useState(() => stored(STARTERS_KEY));
-  if (!unread || !team.some((buddy) => buddy.permissionMode === "full-access")) return null;
-  const close = () => {
-    setUnread(false);
-    try {
-      window.localStorage.removeItem(STARTERS_KEY);
-    } catch {
-      // As above.
-    }
-  };
-  return (
-    <section className="banner banner-info access-offer" aria-label="What your buddies may do">
-      <Icon name="lockOpen" size={14} />
-      <div className="banner-message">
-        <p>Your buddies start with full access. You can change it in each buddy's Settings.</p>
-        <p className="access-offer-warning">{FULL_ACCESS_WARNING}</p>
-      </div>
-      <div className="banner-actions">
-        <IconButton icon="x" size="sm" label="Close" onClick={close} />
-      </div>
-    </section>
-  );
-}
 
 function stored(key: string): boolean {
   try {
@@ -59,8 +23,8 @@ function names(buddies: readonly BuddyProjection[]): string {
 }
 
 /**
- * New buddies have full access; ones made before that keep Ask first, since ZLI cannot tell a choice from the old
- * default. This offers to move them all at once. Answered either way, it does not come back.
+ * Buddies start on Ask first, so they stop for approval. This offers to give them all full access at once. Answered
+ * either way, it does not come back.
  */
 export function AccessOffer({ team, run }: { team: readonly BuddyProjection[]; run: Run }) {
   const [offered, setOffered] = useState(() => stored(OFFERED_KEY));

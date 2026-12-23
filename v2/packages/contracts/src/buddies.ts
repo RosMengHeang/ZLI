@@ -1446,7 +1446,7 @@ export function findBuddy(state: Pick<BuddyState, "buddies">, buddyId: string): 
 }
 
 /** What a buddy the person makes on this version may do unless they pick something else. Older ones keep theirs. */
-export const DEFAULT_BUDDY_ACCESS: PermissionMode = "full-access";
+export const DEFAULT_BUDDY_ACCESS: PermissionMode = "supervised";
 
 /**
  * Shown wherever a buddy has full access or is offered it. Buddies read web pages, issues, and files other people

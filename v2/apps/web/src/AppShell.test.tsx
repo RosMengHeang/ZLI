@@ -1293,6 +1293,7 @@ describe("Updates", () => {
   const withUpdates = (base: ZliBridge, status: UpdateStatus, whatsNew?: WhatsNew) => {
     const calls: string[] = [];
     let listener: ((next: UpdateStatus) => void) | undefined;
+    let showUpdates: (() => void) | undefined;
     const bridge: ZliBridge = {
       ...base,
       updates: {
@@ -1302,6 +1303,10 @@ describe("Updates", () => {
           return () => {
             listener = undefined;
           };
+        },
+        onShow: (listener) => {
+          showUpdates = listener;
+          return () => undefined;
         },
         check: async () => {
           calls.push("check");
@@ -1328,9 +1333,16 @@ describe("Updates", () => {
         },
       },
     };
-    return { bridge, calls, push: (next: UpdateStatus) => listener?.(next) };
+    return { bridge, calls, push: (next: UpdateStatus) => listener?.(next), show: () => showUpdates?.() };
   };
   const dialog = (name: string) => document.querySelector<HTMLElement>(`[role="dialog"][aria-label="${name}"]`);
+
+  it("opens Settings at Updates when Check for Updates is picked in the app's menu", async () => {
+    const { bridge, show } = withUpdates(makeBridge(working), ready);
+    await render(bridge);
+    await act(async () => show());
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Install updates automatically"));
+  });
 
   it("restarts into a downloaded update from the sidebar, asking first while an agent works", async () => {
     const { bridge, calls } = withUpdates(makeBridge(working), ready);

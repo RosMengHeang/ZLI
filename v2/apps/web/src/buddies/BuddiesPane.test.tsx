@@ -11,7 +11,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { readDraft } from "../chat/drafts.js";
 import { cleanupRuntimeRenders, renderWithRuntime, typeInto } from "../review/testRuntime.js";
 import { DEFAULT_SETTINGS, readAppSettings, updateAppSettings } from "../settings/appSettings.js";
-import { noteStarterAccess } from "./AccessOffer.js";
 import { BuddiesPane } from "./BuddiesPane.js";
 import { buddyTranscript } from "./BuddyChat.js";
 import { useTeammatesToBuddies } from "./buddyStartup.js";
@@ -97,7 +96,7 @@ describe("BuddiesPane", () => {
     expect(sent(commands)).toEqual(["buddy.create", "buddy.create", "buddy.create", "buddy.handoff.set"]);
     const names = commands.slice(0, 3).map((entry) => (entry as { buddy: { name: string } }).buddy.name);
     expect(names).toEqual(["Primary", "Builder", "Tester"]);
-    expect(commands.slice(0, 3)).toMatchObject(Array(3).fill({ buddy: { permissionMode: "full-access" } }));
+    expect(commands.slice(0, 3)).toMatchObject(Array(3).fill({ buddy: { permissionMode: "supervised" } }));
   });
 
   it("offers to give every buddy on Ask first full access, once", async () => {
@@ -147,18 +146,6 @@ describe("BuddiesPane", () => {
     await act(async () => buttonNamed("Give Nova full access").click());
     const changes = { permissionMode: "full-access" };
     expect(commands.at(-1)).toEqual({ type: "buddy.update", buddyId: made.buddy.buddyId, changes });
-  });
-
-  it("says once what the starter buddies may do", async () => {
-    window.localStorage.clear();
-    noteStarterAccess();
-    const state = projection({ buddies: [buddy("b1", "Primary", 0)] });
-    await render(state, "b1");
-    expect(document.body.textContent).toContain("Your buddies start with full access.");
-    await act(async () => buttonNamed("Close").click());
-    await cleanupRuntimeRenders();
-    await render(state, "b1");
-    expect(document.body.textContent).not.toContain("Your buddies start with full access.");
   });
 
   it("does not offer full access again after it was closed, and changes nothing", async () => {
@@ -467,12 +454,14 @@ describe("NewBuddyDialog", () => {
       <NewBuddyDialog projection={projection()} onClose={vi.fn()} onCreated={vi.fn()} />,
       accept,
     );
-    expect(document.body.textContent).toContain(FULL_ACCESS_WARNING);
-    await typeInput(document.querySelector('[placeholder="Such as Nova"]') as HTMLInputElement, "Nova");
-    await act(async () => buttonNamed("Ask first").click());
+    // Ask first unless the person picks something else.
+    expect(buttonNamed("Ask first").getAttribute("aria-pressed")).toBe("true");
     expect(document.body.textContent).not.toContain(FULL_ACCESS_WARNING);
+    await typeInput(document.querySelector('[placeholder="Such as Nova"]') as HTMLInputElement, "Nova");
+    await act(async () => buttonNamed("Full access").click());
+    expect(document.body.textContent).toContain(FULL_ACCESS_WARNING);
     await act(async () => buttonNamed("Create").click());
-    expect(commands[0]).toMatchObject({ type: "buddy.create", buddy: { permissionMode: "supervised" } });
+    expect(commands[0]).toMatchObject({ type: "buddy.create", buddy: { permissionMode: "full-access" } });
   });
 });
 
@@ -518,7 +507,7 @@ describe("BuddyList", () => {
     expect(made.buddy).toMatchObject({
       name: "Nova",
       color: "rose",
-      permissionMode: "full-access",
+      permissionMode: "supervised",
       role: "buddy",
       engine: { mode: "auto", quality: "balanced" },
     });

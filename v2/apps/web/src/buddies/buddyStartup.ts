@@ -3,7 +3,6 @@ import { useEffect, useRef } from "react";
 
 import { makeCommandId } from "../runtime/commandId.js";
 import { updateAppSettings, useAppSettings } from "../settings/appSettings.js";
-import { noteStarterAccess } from "./AccessOffer.js";
 import { starterTeam } from "./team.js";
 import { type Run, useRun } from "./useRun.js";
 
@@ -41,9 +40,7 @@ export function useStarterTeam(projection: RuntimeProjection | undefined): void 
     if (!missing || !projection || started.current) return;
     started.current = true;
     const taken = new Set((projection.buddies ?? []).map((buddy) => buddy.name.toLowerCase()));
-    void startTeam(run, taken).then((made) => {
-      if (made) noteStarterAccess();
-    });
+    void startTeam(run, taken);
   }, [missing, projection, run]);
 }
 

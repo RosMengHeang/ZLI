@@ -1,8 +1,9 @@
 import { existsSync } from "node:fs";
 import { dirname } from "node:path";
 import { UpdateAutoInstallInput } from "@zli-v2/contracts";
-import { app, type BrowserWindow, ipcMain } from "electron";
+import { app, type BrowserWindow, ipcMain, Menu } from "electron";
 
+import { macAppMenu } from "../app/appMenu.js";
 import { ensureUpdateConfigPath } from "./fallbackUpdateConfig.js";
 import { type UpdaterLike, UpdateService } from "./UpdateService.js";
 import { UpdateSettingsStore } from "./UpdateSettingsStore.js";
@@ -20,6 +21,9 @@ import {
  */
 declare const __ZLI_MAC_SIGNED__: boolean | undefined;
 
+/** Checks now and shows the answer in Settings > Updates, for "Check for Updates…" in the menus. */
+export type ShowUpdates = () => void;
+
 /**
  * Starts the update checks and wires the renderer's update controls. Call once the main window
  * exists and before the renderer loads.
@@ -29,8 +33,9 @@ export async function registerUpdates(options: {
   settingsPath: string;
   openExternal(url: string): Promise<unknown>;
   prepareToInstall(): Promise<void>;
+  showWindow(): void;
   log(level: "info" | "warn" | "error", message: string): void;
-}): Promise<UpdateService> {
+}): Promise<ShowUpdates> {
   const { window } = options;
   const settings = new UpdateSettingsStore(options.settingsPath);
   await settings.load();
@@ -110,6 +115,13 @@ export async function registerUpdates(options: {
     service.stop();
   });
 
+  const showUpdates = () => {
+    options.showWindow();
+    if (!window.isDestroyed()) window.webContents.send("zli:updates:show");
+    void service.check();
+  };
+  if (process.platform === "darwin") Menu.setApplicationMenu(Menu.buildFromTemplate(macAppMenu(showUpdates)));
+
   service.start();
-  return service;
+  return showUpdates;
 }

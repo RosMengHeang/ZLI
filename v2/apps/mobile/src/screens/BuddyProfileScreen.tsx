@@ -9,6 +9,7 @@ import {
   FULL_ACCESS_WARNING,
   isOpenTask,
   type PermissionMode,
+  permissionProblem,
   type RoutineProjection,
   type RuntimeProjection,
 } from "@zli-v2/contracts";
@@ -575,6 +576,7 @@ function SettingsTab({
     run({ type: "buddy.update", buddyId: buddy.buddyId, changes }, "The change was not saved.");
   const engine = buddy.engine;
   const engineKey = engine.mode === "auto" ? "auto" : engine.provider;
+  const agent = engine.mode === "auto" ? undefined : engine.provider;
   const budgetNumber = Number(budget.replace(",", "."));
   const budgetValid =
     budget.trim() === "" || (Number.isFinite(budgetNumber) && budgetNumber >= 0 && budgetNumber <= 100_000);
@@ -667,13 +669,22 @@ function SettingsTab({
         label="Most it may do"
         value={buddy.permissionMode}
         onChange={(permissionMode) => void update({ permissionMode })}
-        options={BUDDY_ACCESS.map((entry) => ({ value: entry.value, label: entry.label }))}
+        options={BUDDY_ACCESS.map((entry) => ({
+          value: entry.value,
+          label: entry.label,
+          disabled: permissionProblem(agent, entry.value) !== undefined,
+        }))}
       />
       <Text style={[local.empty, { color: palette.muted }]}>
         {BUDDY_ACCESS.find((entry) => entry.value === buddy.permissionMode)?.description}
       </Text>
       {buddy.permissionMode === "full-access" ? (
         <Text style={[local.empty, { color: palette.tones.amber.ink }]}>{FULL_ACCESS_WARNING}</Text>
+      ) : null}
+      {permissionProblem(agent, "supervised") ? (
+        <Text style={[local.empty, { color: palette.muted }]}>
+          {permissionProblem(agent, "supervised")} Choose Read only or Full access.
+        </Text>
       ) : null}
 
       <Text style={[local.heading, { color: palette.muted }]}>Personality</Text>
