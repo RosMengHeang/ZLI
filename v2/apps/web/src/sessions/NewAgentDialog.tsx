@@ -157,6 +157,18 @@ export function NewAgentDialog({
     projectWorktrees.find((worktree) => worktree.worktreeId === initialWorktreeId)?.worktreeId ??
       projectWorktrees[0]?.worktreeId,
   );
+  // A worktree made a moment ago can reach this window after the dialog opens. It is still the one in view, so
+  // the dialog moves to it when it arrives, unless the person has already picked a place.
+  const [awaitedWorktreeId, setAwaitedWorktreeId] = useState(() =>
+    !prefill && !projection.worktrees.some((worktree) => worktree.worktreeId === initialWorktreeId)
+      ? initialWorktreeId
+      : undefined,
+  );
+  if (awaitedWorktreeId && projectWorktrees.some((worktree) => worktree.worktreeId === awaitedWorktreeId)) {
+    setAwaitedWorktreeId(undefined);
+    setPlacementKind("existing");
+    setExistingId(awaitedWorktreeId);
+  }
   // A worktree picked before switching projects belongs to the old project, so it gives way to this one's.
   const existingId = projectWorktrees.some((worktree) => worktree.worktreeId === pickedExistingId)
     ? pickedExistingId
@@ -532,7 +544,10 @@ export function NewAgentDialog({
                 label="Workspace"
                 value={placementKind}
                 options={placementOptions}
-                onChange={setPlacementKind}
+                onChange={(kind) => {
+                  setAwaitedWorktreeId(undefined);
+                  setPlacementKind(kind);
+                }}
               />
               <div className="workspace-detail">
                 {placementKind === "new" ? (

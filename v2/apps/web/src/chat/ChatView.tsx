@@ -17,6 +17,7 @@ import {
   teamDefaults,
   type WorktreeProjection,
   worksForBuddy,
+  followUpsIn,
 } from "@zli-v2/contracts";
 import {
   Fragment,
@@ -76,7 +77,6 @@ import type { BestOfAgentOption } from "./BestOfPopover.js";
 import {
   ContinueRow,
   FollowUps,
-  followUpsIn,
   type PlanApprovalAction,
   PlanCard,
   PullRequestStrip,
@@ -1672,6 +1672,11 @@ export function ChatView({
   );
   const settled = !working && queued.length === 0 && canSend;
   const followUps = useMemo(() => (settled && lastReply ? followUpsIn(lastReply) : []), [settled, lastReply]);
+  // A guest agent may have answered since, and then the guess is about an older reply.
+  const suggestion =
+    settled && pendingRequests.length === 0 && messages.at(-1)?.threadId === thread.threadId
+      ? thread.suggestion
+      : undefined;
   const findings = useMemo(
     () => (settled && lastReply && /\breview/iu.test(lastAsk) ? reviewFindings(lastReply) : []),
     [settled, lastReply, lastAsk],
@@ -2835,6 +2840,7 @@ export function ChatView({
                 onReferencesSent={() => clearCodeReferences(thread.threadId)}
                 onSubmit={send}
                 onStop={working ? stopTurn : undefined}
+                suggestion={suggestion}
                 bestOf={bestOf}
                 active={nativeTask ? false : active}
                 draftKey={thread.sessionId ?? thread.threadId}

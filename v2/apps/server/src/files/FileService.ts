@@ -22,8 +22,11 @@ import {
   MAX_SEARCH_RESULTS,
   previewMimeType,
   WorktreeFilePath,
+  withoutPrivateEnv,
 } from "@zli-v2/contracts";
 import { isPrivateFile } from "@zli-v2/shared";
+
+import { GIT_BASE_ENV, QUIET_DIFF } from "../git/GitProcess.js";
 
 /** Sent as `expectedVersion` to create a file, and returned as a conflict version when the file is gone. */
 export const NEW_FILE_VERSION = "new";
@@ -33,6 +36,9 @@ const LIST_TIMEOUT_MS = 30_000;
 const MAX_LIST_OUTPUT_BYTES = 64 * 1024 * 1024;
 const BINARY_SNIFF_BYTES = 8 * 1024;
 const PREVIEW_CHARS = 200;
+/** Worktrees whose line counts are kept. The Files panel polls the open ones; the rest are counted again. */
+const MAX_COUNTED_ROOTS = 8;
+const MAX_COUNT_AGE_MS = 60_000;
 const UTF8_BOM = Buffer.from([0xef, 0xbb, 0xbf]);
 const WINDOWS_DEVICE_NAME = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$/iu;
 
@@ -55,6 +61,8 @@ export type FileWriteInput = {
 
 export class FileService {
   private readonly writeQueues = new Map<string, Promise<unknown>>();
+  /** Each worktree's last line counts and what they were counted from, the most recently listed last. */
+  private readonly counted = new Map<string, { key: string; counts: LineCounts; countedAt: number }>();
 
   /** `privateDir` is ZLI's data folder, for a service that reads for an agent: cursorVisible refuses ZLI's own files. */
   constructor(private readonly options: { searchTimeoutMs?: number; privateDir?: string } = {}) {}
@@ -73,30 +81,17 @@ export class FileService {
     // allSettled, not all: an early failure must still wait for the other git processes. On Windows a running
     // process holds its working folder open, so returning early leaves the folder locked.
     const settled = await Promise.allSettled([
-      runGitNullList(root, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]),
-      runGitNullList(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames", "--", "."]),
-      runGitNullList(root, ["rev-parse", "--show-prefix"]),
-      // A repository without commits has no HEAD to count against; the files still list without counts.
-      runGitNullList(root, [
-        "diff",
-        "--numstat",
-        "-z",
-        "--no-renames",
-        "--no-ext-diff",
-        "--relative",
-        "HEAD",
-        "--",
-        ".",
-      ]).catch(() => ({ entries: [], truncated: false })),
+      runGitNullList(root, ["ls-files", "-z", "--cached"]),
+      runGitNullList(root, ["status", "--porcelain=v2", "-z", "--untracked-files=all", "--no-renames", "--", "."]),
+      gitPrefix(root),
     ]);
-    const failed = settled.find((result) => result.status === "rejected");
-    if (failed) throw failed.reason;
-    const [listed, changes, prefix, numstat] = settled.map((result) =>
-      result.status === "fulfilled" ? result.value : { entries: [], truncated: false },
-    ) as [GitNullList, GitNullList, GitNullList, GitNullList];
-    const statuses = parseStatus(changes.entries, prefix.entries[0]?.trim() ?? "");
-    const counts = parseNumstat(numstat.entries);
-    const paths = [...new Set([...listed.entries, ...statuses.keys()])].sort(comparePaths);
+    const [listed, changes, prefix] = settled;
+    if (listed.status === "rejected") throw listed.reason;
+    if (changes.status === "rejected") throw changes.reason;
+    if (prefix.status === "rejected") throw prefix.reason;
+    const { statuses, folders, tracked } = parseStatus(changes.value.entries, prefix.value);
+    const counts = await this.lineCounts(root, prefix.value, tracked);
+    const paths = [...new Set([...listed.value.entries, ...statuses.keys(), ...folders])].sort(comparePaths);
     return {
       files: paths.slice(0, MAX_LISTED_FILES).map((path): FileListEntry => {
         const status = statuses.get(path);
@@ -104,8 +99,59 @@ export class FileService {
         const count = counts.get(path);
         return count ? { path, status, ...count } : { path, status };
       }),
-      truncated: listed.truncated || changes.truncated || paths.length > MAX_LISTED_FILES,
+      truncated: listed.value.truncated || changes.value.truncated || paths.length > MAX_LISTED_FILES,
     };
+  }
+
+  /**
+   * Added and removed lines per changed file. Counting reads both versions of every changed file, so the last
+   * answer is reused until a file's versions in git or its size or time on disk change, or a .gitattributes that
+   * applies to it does. Git settings can change the counts too and are not watched, so an answer lasts a minute.
+   */
+  private async lineCounts(root: string, prefix: string, tracked: ReadonlyMap<string, string>): Promise<LineCounts> {
+    const hash = createHash("sha256");
+    const files = [...tracked, ...attributeFiles(prefix, tracked.keys()).map((path) => [path, path] as const)];
+    for (let start = 0; start < files.length; start += STAT_CONCURRENCY) {
+      const batch = files.slice(start, start + STAT_CONCURRENCY);
+      const stats = await Promise.all(batch.map(([path]) => lstat(join(root, path)).catch(() => undefined)));
+      batch.forEach(([, entry], index) => {
+        const info = stats[index];
+        hash.update(`${entry}\0${info?.size}\0${info?.mtimeMs}\0${info?.ctimeMs}\0`);
+      });
+    }
+    const key = hash.digest("hex");
+    const known = this.counted.get(root);
+    const fresh = known?.key === key && Date.now() - known.countedAt < MAX_COUNT_AGE_MS;
+    const countedAt = fresh ? known.countedAt : Date.now();
+    let counts = fresh ? known.counts : undefined;
+    if (!counts && tracked.size > 0) {
+      try {
+        const args = [
+          ...QUIET_DIFF,
+          "diff",
+          "--numstat",
+          "-z",
+          "--no-renames",
+          "--no-ext-diff",
+          "--relative",
+          "HEAD",
+          "--",
+          ".",
+        ];
+        counts = parseNumstat((await runGitNullList(root, args)).entries);
+      } catch {
+        // A repository without commits has no HEAD to count against; the files still list without counts.
+        return new Map();
+      }
+    }
+    counts ??= new Map();
+    this.counted.delete(root);
+    this.counted.set(root, { key, counts, countedAt });
+    for (const oldest of this.counted.keys()) {
+      if (this.counted.size <= MAX_COUNTED_ROOTS) break;
+      this.counted.delete(oldest);
+    }
+    return counts;
   }
 
   /** The names one of Cursor's agents may list. cursorVisible guards the reads. */
@@ -272,6 +318,7 @@ export class FileService {
   async diff(root: string, path: string): Promise<FileDiffResult> {
     assertSafePath(path);
     const tracked = await runGitText(root, [
+      ...QUIET_DIFF,
       "--literal-pathspecs",
       "diff",
       "--no-ext-diff",
@@ -663,9 +710,13 @@ function searchFailure(stderr: string, regex: boolean): string {
   return `Search failed${detail ? `: ${detail.slice(0, 200)}` : "."}`;
 }
 
+type LineCounts = Map<string, { additions: number; deletions: number }>;
+
+const STAT_CONCURRENCY = 64;
+
 /** Reads `git diff --numstat -z --no-renames` output. Binary files report "-" and get no counts. */
-export function parseNumstat(entries: readonly string[]): Map<string, { additions: number; deletions: number }> {
-  const counts = new Map<string, { additions: number; deletions: number }>();
+export function parseNumstat(entries: readonly string[]): LineCounts {
+  const counts: LineCounts = new Map();
   for (const entry of entries) {
     const match = /^(\d+)\t(\d+)\t(.+)$/su.exec(entry);
     if (match?.[3]) counts.set(match[3], { additions: Number(match[1]), deletions: Number(match[2]) });
@@ -673,31 +724,66 @@ export function parseNumstat(entries: readonly string[]): Map<string, { addition
   return counts;
 }
 
-const CONFLICT_CODES = new Set(["DD", "AU", "UD", "UA", "DU", "AA", "UU"]);
+/**
+ * Where `root` sits inside its repository, such as "packages/app/", or "" at the top. The usual worktree or
+ * checkout has its own .git, which answers without starting a process.
+ */
+async function gitPrefix(root: string): Promise<string> {
+  const marker = join(root, ".git");
+  const info = await lstat(marker).catch(() => undefined);
+  if (info?.isFile() || (info && (await stat(join(marker, "HEAD")).catch(() => undefined)))) return "";
+  const { entries } = await runGitNullList(root, ["rev-parse", "--show-prefix"]);
+  return entries[0]?.replace(/\r?\n$/u, "") ?? "";
+}
+
+/** Where git looks for .gitattributes for these files: their folders, up through `prefix` to the repository's top. */
+function attributeFiles(prefix: string, paths: Iterable<string>): string[] {
+  const folders = new Set<string>();
+  for (const path of paths) {
+    for (let end = path.lastIndexOf("/"); end > 0; end = path.lastIndexOf("/", end - 1)) {
+      const folder = path.slice(0, end + 1);
+      if (folders.has(folder)) break;
+      folders.add(folder);
+    }
+  }
+  const above = prefix.split("/").map((_, depth) => "../".repeat(depth));
+  return [...above, ...folders].map((folder) => `${folder}.gitattributes`);
+}
+
+export type ParsedStatus = {
+  statuses: Map<string, FileChangeStatus>;
+  /** Untracked folders git lists whole, such as a repository inside this one. */
+  folders: string[];
+  /** Changed tracked files with their raw entry, which names the file's versions in HEAD and the index. */
+  tracked: Map<string, string>;
+};
 
 /**
- * Reads `git status --porcelain=v1 -z --no-renames` output. Status paths are relative to the repository
+ * Reads `git status --porcelain=v2 -z --no-renames` output. Status paths are relative to the repository
  * root, so `prefix` (from `git rev-parse --show-prefix`) maps them onto the worktree folder.
  */
-export function parseStatus(entries: readonly string[], prefix: string): Map<string, FileChangeStatus> {
-  const statuses = new Map<string, FileChangeStatus>();
+export function parseStatus(entries: readonly string[], prefix: string): ParsedStatus {
+  const parsed: ParsedStatus = { statuses: new Map(), folders: [], tracked: new Map() };
   for (const entry of entries) {
-    if (entry.length < 4) continue;
-    const code = entry.slice(0, 2);
-    let path = entry.slice(3);
-    if (prefix) {
-      if (!path.startsWith(prefix)) continue;
-      path = path.slice(prefix.length);
+    // "1 XY sub mH mI mW hH hI path", "u XY sub m1 m2 m3 mW h1 h2 h3 path", or "? path".
+    const match = /^(?:1 (..)(?: \S+){6}|u (..)(?: \S+){8}|\?) (.+)$/su.exec(entry);
+    let path = match?.[3];
+    if (!match || !path?.startsWith(prefix)) continue;
+    path = path.slice(prefix.length);
+    if (!path) continue;
+    const code = match[1] ?? match[2] ?? "??";
+    if (path.endsWith("/")) {
+      if (code === "??") parsed.folders.push(path);
+      continue;
     }
-    if (!path || path.endsWith("/")) continue;
-    statuses.set(path, statusFromCode(code));
+    parsed.statuses.set(path, match[2] ? "conflicted" : statusFromCode(code));
+    if (code !== "??") parsed.tracked.set(path, entry);
   }
-  return statuses;
+  return parsed;
 }
 
 function statusFromCode(code: string): FileChangeStatus {
   if (code === "??") return "untracked";
-  if (CONFLICT_CODES.has(code)) return "conflicted";
   if (code.includes("D")) return "deleted";
   if (code[0] === "R") return "renamed";
   if (code[0] === "A" || code[0] === "C") return "added";
@@ -759,7 +845,13 @@ function runGit(
   options: { timeoutMs: number; onStdout: (chunk: Buffer) => boolean },
 ): Promise<GitStreamResult> {
   return new Promise((resolve, reject) => {
-    const child = spawn("git", args, { cwd, windowsHide: true, shell: false, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn("git", args, {
+      cwd,
+      env: { ...withoutPrivateEnv(process.env), ...GIT_BASE_ENV },
+      windowsHide: true,
+      shell: false,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
     let stderr = "";
     let stopped = false;
     let timedOut = false;

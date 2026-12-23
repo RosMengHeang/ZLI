@@ -14,6 +14,10 @@ export type ClaudeInbound =
     }
   /** Where a user message sent with a uuid stands: queued, started, completed, or dropped unread. */
   | { kind: "prompt_state"; promptId: string; state: string }
+  /** Claude's guess at the person's next message, sent after a turn's result. */
+  | { kind: "prompt_suggestion"; text: string }
+  /** How many commands and subagents Claude has running in the background. */
+  | { kind: "background_tasks"; running: number }
   | {
       kind: "control_request";
       requestId: string;
@@ -62,15 +66,22 @@ export function userTurnMessage(
   };
 }
 
-export function initializeRequest(requestId: string): {
+export function initializeRequest(
+  requestId: string,
+  options: { promptSuggestions?: boolean } = {},
+): {
   type: "control_request";
   request_id: string;
-  request: { subtype: "initialize"; hooks: null };
+  request: { subtype: "initialize"; hooks: null; promptSuggestions?: true };
 } {
   return {
     type: "control_request",
     request_id: requestId,
-    request: { subtype: "initialize", hooks: null },
+    request: {
+      subtype: "initialize",
+      hooks: null,
+      ...(options.promptSuggestions ? { promptSuggestions: true as const } : {}),
+    },
   };
 }
 
@@ -276,6 +287,9 @@ export function classifyClaudeMessage(value: unknown): ClaudeInbound {
       ? { kind: "init", sessionId: record.session_id }
       : { kind: "invalid", reason: "init" };
   }
+  if (record.type === "system" && record.subtype === "background_tasks_changed" && Array.isArray(record.tasks)) {
+    return { kind: "background_tasks", running: record.tasks.length };
+  }
   if (record.type === "stream_event") {
     const text = textDelta(record.event);
     return text === undefined
@@ -307,6 +321,11 @@ export function classifyClaudeMessage(value: unknown): ClaudeInbound {
   if (record.type === "command_lifecycle") {
     return typeof record.command_uuid === "string" && typeof record.state === "string"
       ? { kind: "prompt_state", promptId: record.command_uuid, state: record.state }
+      : { kind: "ignore" };
+  }
+  if (record.type === "prompt_suggestion") {
+    return typeof record.suggestion === "string"
+      ? { kind: "prompt_suggestion", text: record.suggestion }
       : { kind: "ignore" };
   }
   if (record.type === "control_request") return classifyControlRequest(record);

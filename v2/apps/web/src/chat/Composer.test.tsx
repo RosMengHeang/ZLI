@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act } from "react";
+import { act, type ComponentProps } from "react";
 import { afterEach, describe, expect, it, type Mock, vi } from "vitest";
 
 import { cleanupRuntimeRenders, renderWithRuntime, typeInto } from "../review/testRuntime.js";
@@ -23,7 +23,10 @@ type Submit = (
   options?: { flip?: boolean; messageId?: string },
 ) => Promise<boolean>;
 
-async function renderComposer(onSubmit: Mock<Submit> = vi.fn<Submit>(async () => true)) {
+async function renderComposer(
+  onSubmit: Mock<Submit> = vi.fn<Submit>(async () => true),
+  extra: Partial<ComponentProps<typeof Composer>> = {},
+) {
   await renderWithRuntime(
     <Composer
       displayName="Droid"
@@ -36,6 +39,7 @@ async function renderComposer(onSubmit: Mock<Submit> = vi.fn<Submit>(async () =>
       permissionMode="full-access"
       projectId="00000000-0000-4000-8000-000000000010"
       onSubmit={onSubmit}
+      {...extra}
     />,
     () => ({ result: {} }),
   );
@@ -398,3 +402,62 @@ async function renderComposerKeyed(onSubmit: Mock<Submit>, draftKey: string) {
   const textarea = document.querySelector("textarea") as HTMLTextAreaElement;
   return { onSubmit, textarea };
 }
+
+describe("Composer suggestion", () => {
+  let offers = 0;
+  const render = async (extra: Partial<ComponentProps<typeof Composer>> = {}) => {
+    offers += 1;
+    const suggestion = { id: `offer-${offers}`, text: "run the tests" };
+    return { suggestion, ...(await renderComposer(undefined, { suggestion, ...extra })) };
+  };
+  const press = async (textarea: HTMLTextAreaElement, init: KeyboardEventInit) => {
+    const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
+    await act(async () => {
+      textarea.dispatchEvent(event);
+    });
+    return event;
+  };
+  const hint = () => document.querySelector<HTMLButtonElement>(".composer-suggestion-take");
+
+  it.each(["Tab", "ArrowRight"])("fills the box on %s without sending", async (key) => {
+    const { textarea, onSubmit } = await render();
+    expect(textarea.placeholder).toBe("run the tests");
+    expect((await press(textarea, { key })).defaultPrevented).toBe(true);
+    expect(textarea.value).toBe("run the tests");
+    expect(hint()).toBeNull();
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("fills the box when the hint is clicked", async () => {
+    const { textarea, onSubmit } = await render();
+    await act(async () => hint()?.click());
+    expect(textarea.value).toBe("run the tests");
+    expect(document.activeElement).toBe(textarea);
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("stays away after Escape, also when the box is opened again", async () => {
+    const { textarea, suggestion } = await render();
+    await press(textarea, { key: "Escape" });
+    expect(textarea.placeholder).toContain("Ask Droid");
+    await cleanupRuntimeRenders();
+    const again = await renderComposer(undefined, { suggestion });
+    expect(again.textarea.placeholder).toContain("Ask Droid");
+  });
+
+  it("leaves Tab alone with a modifier, during composition, and once something is typed", async () => {
+    const { textarea } = await render();
+    expect((await press(textarea, { key: "Tab", shiftKey: true })).defaultPrevented).toBe(false);
+    expect((await press(textarea, { key: "Tab", isComposing: true })).defaultPrevented).toBe(false);
+    await typeInto(textarea, "my own words");
+    expect(hint()).toBeNull();
+    expect((await press(textarea, { key: "Tab" })).defaultPrevented).toBe(false);
+    expect(textarea.value).toBe("my own words");
+  });
+
+  it("gives way to an attached file", async () => {
+    await render();
+    await dropFiles([new File(["x"], "shot.png", { type: "image/png" })]);
+    expect(hint()).toBeNull();
+  });
+});

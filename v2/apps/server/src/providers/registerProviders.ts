@@ -233,6 +233,8 @@ export type ProviderRegistryOptions = {
   claudeAutoCompactTokens?: () => number | undefined;
   /** Saved dynamic ACP agents (from the ACP Registry or custom configs) to register on startup. */
   acpAgents?: readonly SavedAcpAgent[];
+  /** Whether Claude guesses the person's next message after each turn. Read each time a Claude chat starts. */
+  suggestPrompts?: () => boolean;
 };
 
 export type { MetroEnvSource };
@@ -416,6 +418,8 @@ export function createProviderRegistry(
           ...(title ? { name: title } : {}),
           ...(autoCompactTokens !== undefined ? { autoCompactTokens } : {}),
           ...(options.privateDir ? { privateDir: options.privateDir } : {}),
+          // Nobody types in an unattended chat, so a guess there would only cost tokens.
+          ...(!input.unattended && options.suggestPrompts?.() ? { promptSuggestions: true } : {}),
         });
       },
     }),

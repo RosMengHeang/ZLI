@@ -50,6 +50,7 @@ export class ForgeError extends Error {}
 /** Runs a forge CLI and keeps track of when it was last seen working. */
 export class ForgeCliRunner {
   private readyUntil = 0;
+  private checking: ReturnType<typeof checkForgeCli> | undefined;
   readonly info: ForgeCliInfo;
 
   constructor(
@@ -72,7 +73,11 @@ export class ForgeCliRunner {
 
   async problem(): Promise<PullRequestProblem | undefined> {
     if (Date.now() < this.readyUntil) return undefined;
-    const status = await checkForgeCli(this.info, this.runner, this.teaHosts);
+    // Every worktree asks at once at start-up; they share one check, which runs the CLI twice.
+    this.checking ??= checkForgeCli(this.info, this.runner, this.teaHosts).finally(() => {
+      this.checking = undefined;
+    });
+    const status = await this.checking;
     const { cli, label, signInCommand, minimumVersion } = this.info;
     switch (status.state) {
       case "ready":

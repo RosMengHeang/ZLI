@@ -110,7 +110,7 @@ export async function nearestExistingAncestor(path: string, stopAt: string): Pro
   return stopAt;
 }
 
-function isWithin(root: string, target: string, allowRoot = false): boolean {
+export function isWithin(root: string, target: string, allowRoot = false): boolean {
   const child = relative(root, target);
   if (child === "") return allowRoot;
   return child !== ".." && !child.startsWith(`..${sep}`) && !isAbsolute(child);

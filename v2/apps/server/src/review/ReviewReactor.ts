@@ -11,8 +11,12 @@ import {
 import type { Engine } from "../orchestration/Engine.js";
 import type { ReviewService, ReviewServiceInput } from "./ReviewService.js";
 
+type Refresh = { running: Promise<void>; baseRef: string; next?: Promise<void> };
+
 export class ReviewReactor {
   private readonly tasks = new Set<Promise<void>>();
+  /** The refresh running per worktree, the base last asked for, and the refresh waiting to read it. */
+  private readonly refreshes = new Map<string, Refresh>();
   private readonly unsubscribe: () => void;
 
   constructor(
@@ -63,7 +67,7 @@ export class ReviewReactor {
     const worktreeId = projection.threads.find((thread) => thread.threadId === threadId)?.worktreeId;
     const review = projection.reviews?.find((candidate) => candidate.worktreeId === worktreeId);
     if (!worktreeId || !review) return;
-    this.start(worktreeId, () => this.runRefresh(worktreeId, review.baseRef));
+    this.start(worktreeId, async () => this.runRefresh(worktreeId, await this.baseRef(worktreeId)));
   }
 
   private start(worktreeId: string, taskFactory: () => Promise<void>): void {
@@ -78,7 +82,33 @@ export class ReviewReactor {
     );
   }
 
-  private async runRefresh(worktreeId: string, baseRef: string): Promise<void> {
+  /**
+   * One refresh of a worktree at a time, with at most one waiting behind it. Agents that finish together, and the
+   * screens showing them, ask at once; the waiting one starts after all of them, so it sees every edit. A worktree
+   * has one review, so the waiting one reads the base asked for last.
+   */
+  private runRefresh(worktreeId: string, baseRef: string): Promise<void> {
+    const active = this.refreshes.get(worktreeId);
+    if (active) {
+      active.baseRef = baseRef;
+      active.next ??= active.running
+        .catch(() => undefined)
+        .then(() => {
+          this.refreshes.delete(worktreeId);
+          return this.runRefresh(worktreeId, active.baseRef);
+        });
+      return active.next;
+    }
+    const entry: Refresh = { running: this.refreshNow(worktreeId, baseRef), baseRef };
+    this.refreshes.set(worktreeId, entry);
+    const done = () => {
+      if (!entry.next) this.refreshes.delete(worktreeId);
+    };
+    void entry.running.then(done, done);
+    return entry.running;
+  }
+
+  private async refreshNow(worktreeId: string, baseRef: string): Promise<void> {
     await this.dispatchUpdated(await this.service.refresh(await this.input(worktreeId, baseRef)));
   }
 
@@ -168,7 +198,10 @@ export class ReviewReactor {
     };
   }
 
+  /** The review's base, or the one the person has picked since, which is still being read. */
   private async baseRef(worktreeId: string): Promise<string> {
+    const picked = this.refreshes.get(worktreeId)?.baseRef;
+    if (picked) return picked;
     const projection = await this.engine.projection();
     return projection.reviews?.find((review) => review.worktreeId === worktreeId)?.baseRef ?? "main";
   }

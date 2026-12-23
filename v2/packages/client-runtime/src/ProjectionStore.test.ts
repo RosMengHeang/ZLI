@@ -52,6 +52,23 @@ describe("ProjectionStore", () => {
     expect(store.current()?.terminals[0]?.name).toBe("John");
     expect(store.current()?.lastSequence).toBe(2);
   });
+  it("offers a suggested message until it is taken back or a message is sent", () => {
+    const store = new ProjectionStore();
+    const threadId = id("21");
+    store.replace({
+      ...projection(),
+      threads: [{ threadId, worktreeId: id("22"), provider: "codex", status: "idle", capabilities: {} }],
+    });
+    const suggestion = { id: "s1", text: "run the tests" };
+    const offer = { type: "thread.suggestion.changed", threadId, suggestion };
+    store.apply(envelope(1, offer));
+    expect(store.current()?.threads[0]?.suggestion).toEqual(suggestion);
+    store.apply(envelope(2, { type: "thread.suggestion.changed", threadId }));
+    expect(store.current()?.threads[0]).not.toHaveProperty("suggestion");
+    store.apply(envelope(3, offer));
+    expect(store.apply(envelope(4, { type: "thread.send.requested", threadId, text: "hi" }))).toBe("applied");
+    expect(store.current()?.threads[0]).not.toHaveProperty("suggestion");
+  });
   it("applies terminal activity, and drops it once the terminal stops", () => {
     const store = new ProjectionStore();
     store.replace({

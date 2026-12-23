@@ -74,6 +74,17 @@ export class GitProcess {
   }
 }
 
+/**
+ * Set for every git ZLI starts. ZLI reads some of git's messages, and git translates them to the system language, so
+ * they are asked for in English; LC_ALL would do that too, but it also changes the text encoding hooks see. Without
+ * GIT_OPTIONAL_LOCKS=0, `git status` holds index.lock to save what it learned, and an agent's `git add` in that
+ * moment fails. `git diff` ignores that variable; see QUIET_DIFF.
+ */
+export const GIT_BASE_ENV = { LANGUAGE: "en", GIT_OPTIONAL_LOCKS: "0" } as const;
+
+/** Goes before `diff` when it reads the working tree, which otherwise takes index.lock once a file's time changed. */
+export const QUIET_DIFF = ["-c", "diff.autoRefreshIndex=false"] as const;
+
 /** Git subcommands that run user hooks, network transfers, or large checkouts and must not be killed at 60s. */
 const UNBOUNDED_GIT_SUBCOMMANDS = new Set([
   "commit",
@@ -116,6 +127,7 @@ async function executeGit(args: readonly string[], options: GitRunOptions): Prom
       shell: false,
       env: {
         ...withoutPrivateEnv(process.env),
+        ...GIT_BASE_ENV,
         GIT_TERMINAL_PROMPT: "0",
         GIT_SSH_COMMAND: process.env.GIT_SSH_COMMAND || "ssh -o BatchMode=yes",
         ...(options.env ?? {}),
