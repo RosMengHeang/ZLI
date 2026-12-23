@@ -6,6 +6,7 @@ import { type AttachedContext, attachedText, splitAttachedContext } from "../lib
 import { fileName, splitAttachedFiles } from "../lib/attachedFiles.js";
 import { listTime } from "../lib/buddies.js";
 import { lastTurns, type TranscriptItem, turnEnds, turnStarts } from "../lib/transcript.js";
+import { isSwitchLine } from "../lib/views.js";
 import { mono, radius, space, type, useChatText, usePalette } from "../theme.js";
 import { ChatFiles } from "../ui/ChatFiles.js";
 import { IconButton, ShimmerText, Tappable } from "../ui/components.js";
@@ -404,7 +405,7 @@ const Message = memo(function Message({
   if (message.role === "system") {
     return (
       <View style={[local.system, { backgroundColor: palette.well, borderColor: palette.border }]}>
-        <Icon name="alert" size={14} color={palette.muted} />
+        {isSwitchLine(message) ? null : <Icon name="alert" size={14} color={palette.muted} />}
         <Text selectable style={[local.meta, local.systemText, { color: palette.muted }]}>
           {text ?? "Attached files."}
         </Text>

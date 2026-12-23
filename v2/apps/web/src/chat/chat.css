@@ -662,6 +662,11 @@ span.room-person-chip { color: var(--zli-muted); }
 .tray-title { flex: 0 0 auto; color: var(--zli-text); font-size: var(--zli-text-sm); font-weight: 500; }
 .tray-meta { min-width: 0; flex: 1; overflow: hidden; color: var(--zli-dim); font-size: var(--zli-text-xs); text-overflow: ellipsis; white-space: nowrap; }
 
+/* ---------- A change that waits for the reply ---------- */
+.switch-line .tray-head { padding: 4px 6px 4px 14px; }
+.switch-line-text { min-width: 0; flex: 1; margin: 0; color: var(--zli-text); font-size: var(--zli-text-sm); overflow-wrap: anywhere; }
+.switch-line-detail { display: -webkit-box; margin: 0; padding: 0 14px 8px; overflow: hidden; color: var(--zli-muted); font-size: var(--zli-text-xs); overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+
 /* ---------- The agent's plan ---------- */
 /* One tick per step on the right shows how far it is at a glance, the way a progress bar would without the
    bar. Open, the steps read as a plain checklist: a check when done, a turning ring on the step in hand, an

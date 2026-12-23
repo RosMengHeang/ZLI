@@ -2,6 +2,9 @@ import {
   BrowserProfileId,
   BrowserTabId,
   BrowserTabProjection,
+  ChatSwitchAction,
+  ChatSwitchAnswer,
+  ChatSwitchSummary,
   EnvironmentId,
   MobileDevice,
   MobilePanelInput,
@@ -161,6 +164,10 @@ export const ClientControl = z.discriminatedUnion("type", [
    * alerts even though it may look open for a while longer.
    */
   z.object({ type: z.literal("gateway.away"), away: z.boolean() }),
+  /** The phone shows waiting agent switches, so the desktop keeps it posted from now on. */
+  z.object({ type: z.literal("gateway.switches.follow") }),
+  /** Makes, changes or drops a waiting agent switch. The desktop answers with gateway.switch.answer. */
+  z.object({ type: z.literal("gateway.switch"), requestId: z.string().min(1).max(200), request: ChatSwitchAction }),
   /**
    * Sent now and then over the relay while the phone is online, so the relay sees the phone is still there. The gateway
    * reads it and answers nothing. Only sent to a desktop whose gateway.ready says `keepalive`.
@@ -295,6 +302,8 @@ export const ServerControl = z.discriminatedUnion("type", [
     port: z.number().int().min(1).max(65_535),
     /** The gateway takes gateway.push and gateway.away. Older desktops close the connection on them. */
     push: z.boolean().optional(),
+    /** The gateway takes gateway.switch and gateway.switches.follow. Older desktops close the connection on them. */
+    switches: z.boolean().optional(),
     /** The gateway takes gateway.keepalive. Older desktops close the connection on it. */
     keepalive: z.boolean().optional(),
     /** The gateway takes gateway.slim and gateway.steps. Older desktops close the connection on them. */
@@ -354,6 +363,20 @@ export const ServerControl = z.discriminatedUnion("type", [
 export type ServerControl = z.infer<typeof ServerControl>;
 export type DeviceRequest = Extract<ClientControl, { type: "gateway.devices" }>["request"];
 export type DeviceEvent = Extract<ServerControl, { type: "gateway.devices" }>["event"];
+
+/**
+ * What the gateway sends a phone after gateway.ready, and only to one that asked: phones made before these messages
+ * close the connection on them.
+ */
+export const ServerUpdate = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("gateway.switches"), switches: z.array(ChatSwitchSummary) }),
+  z.object({
+    type: z.literal("gateway.switch.answer"),
+    requestId: z.string().min(1).max(200),
+    answer: ChatSwitchAnswer,
+  }),
+]);
+export type ServerUpdate = z.infer<typeof ServerUpdate>;
 
 export function isControlType(type: unknown): boolean {
   return typeof type === "string" && type.startsWith("gateway.");

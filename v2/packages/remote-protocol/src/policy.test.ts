@@ -56,6 +56,20 @@ function decide(body: Record<string, unknown>) {
 }
 
 describe("phone message policy", () => {
+  it("lets a phone move a chat to another agent", () => {
+    const cwd = "/home/sam/app-worktrees/fix";
+    const next = "60000000-0000-4000-8000-000000000002";
+    expect(decide({ type: "thread.interrupt", threadId })).toBe("forward");
+    expect(decide({ type: "thread.stop", threadId })).toBe("forward");
+    expect(
+      decide({ type: "thread.start", threadId: next, worktreeId, provider: "codex", cwd, continues: threadId }),
+    ).toBe("forward");
+    expect(decide({ type: "thread.queue", threadId: next, queueId: "q1", text: "Go on", context: "So far" })).toBe(
+      "forward",
+    );
+    expect(decide({ type: "thread.queue.remove", threadId, queueId: "q1" })).toBe("forward");
+  });
+
   it("forwards reads: subscribe, projection.get, and terminal.attach", () => {
     expect(checkPhoneMessage({ type: "subscribe", afterSequence: 4 }, projection).kind).toBe("forward");
     expect(checkPhoneMessage({ type: "projection.get" }, projection).kind).toBe("forward");
