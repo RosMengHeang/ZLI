@@ -2,7 +2,7 @@
 .agent-grid-region { display: flex; min-height: min(160px, 50%); flex: 1; flex-direction: column; }
 /* An empty board is still a work surface, so it keeps the island shape the tiles would have. */
 .agent-grid-region:has(> :is(.empty-state, .start-chat)) { border-radius: var(--zli-radius-card); background: var(--zli-card); box-shadow: var(--zli-shadow-card); }
-.agent-grid { display: grid; height: 100%; min-height: 0; gap: var(--zli-gutter); overflow-y: auto; }
+.agent-grid { position: relative; display: grid; height: 100%; min-height: 0; gap: var(--zli-gutter); overflow-y: auto; }
 /* Drawn like the notices above the workspace; the grid below takes the space that is left. */
 .board-project-notice { margin-bottom: var(--zli-gutter); border: 0; border-radius: var(--zli-radius-card); box-shadow: var(--zli-shadow-card); }
 .board-project-notice + .agent-grid { height: auto; flex: 1; }
@@ -17,6 +17,15 @@
 /* A tile waiting its turn to open shows only its title. */
 .agent-tile.is-waiting .tile-header { color: var(--zli-muted); }
 .agent-tile.is-tall { grid-row: span 2; }
+/* The lines between chats drag to resize them. Out of the flow, so they never take a chat's place in the grid. */
+.board-divider { position: absolute; z-index: 4; touch-action: none; -webkit-app-region: no-drag; }
+.board-divider.is-upright { top: 0; right: -4px; bottom: 0; width: 7px; cursor: col-resize; }
+.board-divider.is-level { right: 0; bottom: -4px; left: 0; height: 7px; cursor: row-resize; }
+.board-divider::after { position: absolute; background: transparent; content: ""; transition: background-color var(--zli-duration-fast) var(--zli-ease); }
+.board-divider.is-upright::after { top: 0; bottom: 0; left: 2px; width: 3px; }
+.board-divider.is-level::after { top: 2px; right: 0; left: 0; height: 3px; }
+.board-divider:is(:hover, :focus-visible, .is-dragging)::after { background: var(--zli-border-hover); }
+.board-divider:focus-visible { outline: none; }
 /* The selected agent is the one place a tile carries the accent: it is where typing goes. */
 /* A quiet hairline edge; the accent marks the active chat only when several share the screen. */
 .agent-grid:has(> .agent-tile + .agent-tile) .agent-tile.is-active { box-shadow: 0 0 0 1px var(--zli-border-hover), var(--zli-shadow-card); }

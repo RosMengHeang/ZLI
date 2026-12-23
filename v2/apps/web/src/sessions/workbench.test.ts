@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { boardTracks, moveLine } from "./BoardDividers.js";
 import {
   closeProjectAgents,
   endBoard,
@@ -50,6 +51,29 @@ describe("several chats at once", () => {
     expect(loaded.setAside).toHaveLength(1199);
     // An empty list still says the board was started.
     expect(parseWorkbenchState(JSON.stringify(startBoard(state(), [], undefined))).setAside).toEqual([]);
+  });
+});
+
+describe("board sizes", () => {
+  it("moves space between two neighbours and stops at the minimum", () => {
+    expect(moveLine([400, 400, 400], 0, 50, 280)).toEqual([450, 350, 400]);
+    expect(moveLine([400, 400, 400], 1, 500, 280)).toEqual([400, 520, 280]);
+    expect(moveLine([400, 400], 0, -500, 280)).toEqual([280, 520]);
+    expect(moveLine([200, 400], 0, -50, 280)).toEqual([200, 400]);
+  });
+
+  it("uses equal tracks unless the sizes fit the arrangement", () => {
+    expect(boardTracks(2, undefined, 0)).toBe("repeat(2, minmax(0px, 1fr))");
+    expect(boardTracks(2, [1, 2, 3], 0)).toBe("repeat(2, minmax(0px, 1fr))");
+    expect(boardTracks(2, [500, 300], 260)).toBe("minmax(260px, 500fr) minmax(260px, 300fr)");
+  });
+
+  it("remembers sizes for each arrangement and drops broken ones", () => {
+    const sizes = { "2x1": { columns: [700, 300] }, "2x2": { columns: [1, -1], rows: "x" } };
+    expect(parseWorkbenchState(JSON.stringify({ boardSizes: sizes })).boardSizes).toEqual({
+      "2x1": { columns: [700, 300] },
+      "2x2": {},
+    });
   });
 });
 

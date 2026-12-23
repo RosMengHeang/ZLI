@@ -124,11 +124,31 @@ for (const mode of ["terminal", "chat"] as const) {
       await page.getByRole("button", { name: "Hide sidebar" }).click();
       await expect.poll(headers).toEqual(expected);
       await page.getByRole("button", { name: "Show sidebar" }).click();
+      // Dragging the line between two chats resizes both, and the sizes last.
+      const widths = async () => {
+        const boxes = await Promise.all((await tiles.all()).map((tile) => tile.boundingBox()));
+        return boxes.map((box) => Math.round(box?.width ?? 0));
+      };
+      const [even = 0] = await widths();
+      const line = await page.getByRole("separator", { name: "Resize column 1" }).boundingBox();
+      if (!line) throw new Error("There is no line between the chats.");
+      // On the header row, where the window would otherwise take the drag to move itself.
+      await page.mouse.move(line.x + 3, line.y + 20);
+      await page.mouse.down();
+      await page.mouse.move(line.x + 153, line.y + 20, { steps: 5 });
+      await page.mouse.up();
+      await expect.poll(async () => Math.abs(((await widths())[0] ?? 0) - even - 150)).toBeLessThan(3);
+      const [wide = 0] = await widths();
+
       // The board is the same after a restart of the window.
       await page.reload();
       await expect(rows).toHaveCount(EACH, { timeout: 30_000 });
       await expect(tiles).toHaveCount(2);
       await expect(page.locator(".agent-tile.is-waiting")).toHaveCount(0);
+
+      await expect.poll(async () => Math.abs(((await widths())[0] ?? 0) - wide)).toBeLessThan(3);
+      await page.getByRole("separator", { name: "Resize column 1" }).dblclick();
+      await expect.poll(async () => Math.abs(((await widths())[0] ?? 0) - even)).toBeLessThan(3);
 
       await setSeveral();
       await expect(tiles).toHaveCount(1);

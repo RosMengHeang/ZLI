@@ -705,6 +705,17 @@ describe("AppShell", () => {
   });
 });
 
+describe("Chat + terminal", () => {
+  afterEach(() => updateAppSettings(() => DEFAULT_SETTINGS));
+  it("asks for the agent on New chat and leaves the terminal drawer closed", async () => {
+    updateAppSettings((current) => ({ ...current, defaults: { mode: "chat", withTerminal: true } }));
+    const container = await render(makeBridge(discovered));
+    await act(async () => button(container, "New chat")?.click());
+    expect(container.querySelector('[role="dialog"][aria-label="New agent"]')).not.toBeNull();
+    expect(container.querySelector(".terminal-drawer")).toBeNull();
+  });
+});
+
 describe("Project boards", () => {
   // Boards put several agents on screen at once.
   beforeEach(() => {

@@ -13,6 +13,9 @@ export type FirstMessage = {
   after?: string[];
 };
 
+/** How the board's space is shared out, as fr values, one per column and per row. Unset is equal. */
+export type BoardSizes = { columns?: number[] | undefined; rows?: number[] | undefined };
+
 export type WorkbenchState = {
   /** Sessions removed from the grid. They stay in the sidebar and keep running. */
   closed: string[];
@@ -21,6 +24,8 @@ export type WorkbenchState = {
    * off gives them back.
    */
   setAside?: string[] | undefined;
+  /** The sizes the person dragged the board to, for each arrangement of columns and rows, such as "2x2". */
+  boardSizes?: Record<string, BoardSizes> | undefined;
   /**
    * The tiles each project had open when its agents last left the board, by project id. Showing only that
    * project brings them back.
@@ -317,6 +322,19 @@ function boardChoices(value: unknown): Record<string, string[]> {
   return boards;
 }
 
+function parseBoardSizes(value: unknown): Record<string, BoardSizes> {
+  if (typeof value !== "object" || value === null) return {};
+  const shares = (entry: unknown) =>
+    Array.isArray(entry) && entry.every((share) => typeof share === "number" && Number.isFinite(share) && share > 0)
+      ? (entry as number[])
+      : undefined;
+  return Object.fromEntries(
+    Object.entries(value)
+      .slice(0, 100)
+      .map(([shape, sizes]) => [shape, { columns: shares(sizes?.columns), rows: shares(sizes?.rows) }]),
+  );
+}
+
 export function parseWorkbenchState(raw: string | null): WorkbenchState {
   if (!raw) return initialState;
   try {
@@ -340,6 +358,7 @@ export function parseWorkbenchState(raw: string | null): WorkbenchState {
     return {
       // Never cut short: an id dropped from here would put that chat back on the board.
       closed: [...new Set(allStrings(value.closed))],
+      ...(value.boardSizes ? { boardSizes: parseBoardSizes(value.boardSizes) } : {}),
       ...(Array.isArray(value.setAside) ? { setAside: allStrings(value.setAside) } : {}),
       boards: boardChoices(value.boards),
       pending,

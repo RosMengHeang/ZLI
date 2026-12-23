@@ -81,6 +81,7 @@ import { makeCommandId } from "../runtime/commandId.js";
 import { isRemoteMachine } from "../runtime/machine.js";
 import { RuntimeProvider, useRuntime, useShellProjection } from "../runtime/RuntimeProvider.js";
 import { AgentTile } from "../sessions/AgentTile.js";
+import { BoardDividers, boardTracks } from "../sessions/BoardDividers.js";
 import { keepRunCleanup, planRuns, type RunGroup, runPosition, withoutRun } from "../sessions/bestOf.js";
 import { branchTarget, chatBranchName, folderBusy, freshBranchName } from "../sessions/branchMove.js";
 import type { KeepParts } from "../sessions/CompareRunsDialog.js";
@@ -1594,17 +1595,11 @@ function WorkspaceApp() {
     if (issueStart) {
       rememberIssueLink(worktreeId, { ...issueStart.link, sessionId: launch.sessionId, linkedAt: launch.createdAt });
     }
-    // Chat + terminal puts a shell under a new chat.
-    const withTerminal =
-      request.mode === "chat" &&
-      resolveLaunchDefaults(readAppSettings(), request.project.projectId).withTerminal === true;
-    if (withTerminal) setDrawerAutoStart(true);
     updateWorkbench((state) => ({
       ...state,
       pending: [...state.pending, launch],
       activeSessionId: launch.sessionId,
       maximizedSessionId: undefined,
-      ...(withTerminal ? { drawerOpen: true } : {}),
     }));
     setSelectedWorktreeId(worktreeId);
     setNewAgentProject(undefined);
@@ -1660,9 +1655,9 @@ function WorkspaceApp() {
       (choice?.provider
         ? projection.providers?.find((entry) => entry.provider === choice.provider && entry.status === "found")
         : undefined) ?? defaultAgent(pickableProviders(projection.providers) ?? [], defaults.provider);
-    // New chat is a chat. Only someone who chose Terminal in Settings, or has no agent installed yet, gets the
-    // dialog; the dialog with every option is also in the palette as New agent with options.
-    if (!target || defaults.mode === "terminal" || !agent) {
+    // New chat is a chat. Someone who chose Terminal or Chat + terminal in Settings, or has no agent installed yet,
+    // gets the dialog to pick from, unless they already typed the first message; the dialog with every option is also in the palette as New agent with options.
+    if (!target || defaults.mode === "terminal" || (defaults.withTerminal && !typed?.trim()) || !agent) {
       openNewAgentDialog(project);
       return;
     }
@@ -3536,6 +3531,8 @@ function WorkspaceApp() {
     reachRequest !== undefined ||
     whatsNew !== undefined;
   const { columns, rows, tall } = gridLayout(visibleTiles.length, gridWidth);
+  const boardShape = `${columns}x${rows}`;
+  const boardSizes = workbench.boardSizes?.[boardShape];
   const gridHeight = workspaceSpace && workspaceSpace.height - (workbench.drawerOpen ? shownDrawerHeight : 0);
   const gridScrolls = rows > 1 && gridHeight !== undefined && rows * MIN_ROW_HEIGHT + rows - 1 > gridHeight;
   const handoffSession = handoffRequest
@@ -3770,9 +3767,9 @@ function WorkspaceApp() {
                         <div
                           className="agent-grid"
                           style={{
-                            gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
+                            gridTemplateColumns: boardTracks(columns, boardSizes?.columns, 0),
                             // Rows keep a usable height; past that the grid scrolls.
-                            gridTemplateRows: `repeat(${rows}, minmax(${rows > 1 ? MIN_ROW_HEIGHT : 0}px, 1fr))`,
+                            gridTemplateRows: boardTracks(rows, boardSizes?.rows, rows > 1 ? MIN_ROW_HEIGHT : 0),
                           }}
                         >
                           {visibleTiles.map((session, index) => (
@@ -3885,6 +3882,22 @@ function WorkspaceApp() {
                               )}
                             </DeferredTile>
                           ))}
+                          <BoardDividers
+                            columns={columns}
+                            rows={rows}
+                            tall={tall}
+                            scrolls={gridScrolls}
+                            sizes={boardSizes}
+                            onResize={(change) =>
+                              updateWorkbench((state) => ({
+                                ...state,
+                                boardSizes: {
+                                  ...state.boardSizes,
+                                  [boardShape]: { ...state.boardSizes?.[boardShape], ...change },
+                                },
+                              }))
+                            }
+                          />
                         </div>
                       </>
                     )}
