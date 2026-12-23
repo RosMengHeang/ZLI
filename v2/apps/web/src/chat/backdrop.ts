@@ -2,18 +2,20 @@
  * The chat background. Four drawn looks share one color (the theme accent unless the person picks one):
  * a moon over dark water (Sea), ordered-dither ridges (Dither), a tick ring in the corner (Dial), and a
  * ringed planet among stars (Orbit). Dial keeps the reading column clear; the others cover the whole panel
- * and only grow quieter there. A fifth look shows the person's own picture as a photo, blurred, dithered, or in
- * halftone. The canvas stays transparent outside its marks, so the theme's surface shows through.
+ * and only grow quieter there. A fifth look shows the person's own picture as a photo, blurred, dithered, in
+ * halftone, or in ASCII characters. The canvas stays transparent outside its marks, so the theme's surface
+ * shows through.
  *
  * The drawn looks can move while the agent works. Every movement is a function of `phase`, which runs from
- * 0 to 2π and loops, and every look at phase 0 is its still frame, so motion can come to rest on it.
+ * 0 to 2π and loops, and every look at phase 0 is its still frame, so motion can come to rest on it. A
+ * picture in ASCII ripples around the pointer instead (`paintAsciiRipple`).
  */
 
 export type BackdropStyle = "sea" | "dither" | "dial" | "orbit" | "image" | "off";
-export type ImageEffect = "photo" | "blur" | "dither" | "halftone";
+export type ImageEffect = "photo" | "blur" | "dither" | "halftone" | "ascii";
 
 export const BACKDROP_STYLES: readonly BackdropStyle[] = ["sea", "dither", "dial", "orbit", "image", "off"];
-export const IMAGE_EFFECTS: readonly ImageEffect[] = ["photo", "blur", "dither", "halftone"];
+export const IMAGE_EFFECTS: readonly ImageEffect[] = ["photo", "blur", "dither", "halftone", "ascii"];
 export const DEFAULT_BACKDROP_STYLE: BackdropStyle = "off";
 export const DEFAULT_IMAGE_EFFECT: ImageEffect = "photo";
 export const DEFAULT_BACKDROP_INTENSITY = 60;
@@ -32,6 +34,7 @@ export const IMAGE_EFFECT_NAMES: Record<ImageEffect, string> = {
   blur: "Blur",
   dither: "Dither",
   halftone: "Halftone",
+  ascii: "ASCII",
 };
 
 /** Colors offered next to "Theme" in Settings. Each reads on both dark and light surfaces. */
@@ -880,17 +883,18 @@ function sample(
   width: number,
   height: number,
   cell: number,
+  cellHeight = cell,
 ) {
   const cols = Math.max(1, Math.ceil(width / cell));
-  const rows = Math.max(1, Math.ceil(height / cell));
+  const rows = Math.max(1, Math.ceil(height / cellHeight));
   const small = document.createElement("canvas");
   small.width = cols;
   small.height = rows;
   const ctx = small.getContext("2d", { willReadFrequently: true });
   if (!ctx) return undefined;
   ctx.imageSmoothingQuality = "high";
-  const rect = coverRect(image.width, image.height, cols, rows);
-  ctx.drawImage(image, rect.x, rect.y, rect.w, rect.h);
+  const rect = coverRect(image.width, image.height, cols * cell, rows * cellHeight);
+  ctx.drawImage(image, rect.x / cell, rect.y / cellHeight, rect.w / cell, rect.h / cellHeight);
   return { cols, rows, data: ctx.getImageData(0, 0, cols, rows).data };
 }
 
@@ -990,6 +994,200 @@ function drawDitheredImage(
   ctx.restore();
 }
 
+/** ASCII: the characters a cell can show, from no ink to the most. */
+const ASCII_RAMP = " .:-=+*#%@";
+/** One character's cell in CSS pixels, about the shape of a monospace character. */
+const ASCII_CELL_WIDTH = 7;
+const ASCII_CELL_HEIGHT = 12;
+/** How far from the pointer characters ripple, in CSS pixels. */
+export const RIPPLE_RADIUS = 150;
+
+/** What the last full drawing worked out, kept so a ripple repaints a few cells without reading the picture again. */
+type AsciiScene = {
+  cols: number;
+  rows: number;
+  /** A cell in whole device pixels, so characters stay sharp and cells meet without seams. */
+  cellWidth: number;
+  cellHeight: number;
+  /** Device pixels per CSS pixel. */
+  scale: number;
+  opacity: number;
+  /** How much ink each cell holds at rest, 0 to 1. */
+  levels: Float32Array;
+  /** Every character of the ramp in a row, used as a stencil. */
+  glyphs: HTMLCanvasElement;
+  /** One pixel per cell, in the cell's color and as clear as the picture is there. */
+  colors: HTMLCanvasElement;
+};
+const asciiScenes = new WeakMap<CanvasRenderingContext2D, AsciiScene>();
+
+export type Point = { x: number; y: number };
+/** Rings of heavier and lighter characters around a point, in CSS pixels. `strength` runs from 0 to 1. */
+export type Ripple = Point & { time: number; strength: number };
+
+/** The place in the ramp for an amount of ink. Out of range values take the closest end. */
+export function asciiIndex(level: number): number {
+  return Math.round(Math.min(1, Math.max(0, level)) * (ASCII_RAMP.length - 1));
+}
+
+/** How much ink a ripple adds or takes away this far from the pointer, `time` seconds in. */
+export function rippleLift(distance: number, time: number): number {
+  if (distance >= RIPPLE_RADIUS) return 0;
+  const falloff = (1 - (distance / RIPPLE_RADIUS) ** 2) ** 2;
+  return falloff * (0.14 + 0.55 * Math.sin(distance * 0.1 - time * 5));
+}
+
+function asciiGlyphs(cellWidth: number, cellHeight: number): HTMLCanvasElement | undefined {
+  const canvas = document.createElement("canvas");
+  canvas.width = ASCII_RAMP.length * cellWidth;
+  canvas.height = cellHeight;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return undefined;
+  ctx.font = `${cellHeight * 0.92}px ui-monospace, Menlo, Consolas, monospace`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  for (let i = 0; i < ASCII_RAMP.length; i++) {
+    ctx.fillText(ASCII_RAMP.charAt(i), (i + 0.5) * cellWidth, cellHeight / 2, cellWidth);
+  }
+  return canvas;
+}
+
+/**
+ * The darkest and brightest a picture gets, leaving out the odd speck, so a dim or washed-out picture still
+ * uses the whole ramp. A nearly flat picture keeps a minimum range, or its noise would be all that shows.
+ */
+export function lightRange(lights: Float32Array): { low: number; range: number } {
+  const sorted = lights.slice().sort();
+  const low = sorted[Math.floor((sorted.length - 1) * 0.03)] ?? 0;
+  const high = sorted[Math.floor((sorted.length - 1) * 0.97)] ?? 1;
+  return { low, range: Math.max(0.2, high - low) };
+}
+
+/**
+ * ASCII: the picture as characters in its own colors. On a dark surface bright parts get the heavy
+ * characters; on a light surface dark parts do, in deeper colors, so the picture is never a negative.
+ */
+function drawAsciiImage(ctx: CanvasRenderingContext2D, image: HTMLImageElement, opacity: number, dark: boolean) {
+  const scale = ctx.getTransform().a;
+  const cellWidth = Math.max(1, Math.round(ASCII_CELL_WIDTH * scale));
+  const cellHeight = Math.max(1, Math.round(ASCII_CELL_HEIGHT * scale));
+  const sampled = sample(image, ctx.canvas.width, ctx.canvas.height, cellWidth, cellHeight);
+  const glyphs = asciiGlyphs(cellWidth, cellHeight);
+  const colors = document.createElement("canvas");
+  const colorCtx = colors.getContext("2d");
+  if (!sampled || !glyphs || !colorCtx) return;
+  const { cols, rows, data } = sampled;
+  colors.width = cols;
+  colors.height = rows;
+  const pixels = colorCtx.createImageData(cols, rows);
+  const lights = new Float32Array(cols * rows);
+  for (let cell = 0; cell < lights.length; cell++) {
+    const i = cell * 4;
+    lights[cell] = (0.2126 * (data[i] ?? 0) + 0.7152 * (data[i + 1] ?? 0) + 0.0722 * (data[i + 2] ?? 0)) / 255;
+  }
+  const { low, range } = lightRange(lights);
+  const levels = new Float32Array(lights.length);
+  for (let row = 0; row < rows; row++) {
+    for (let col = 0; col < cols; col++) {
+      const cell = row * cols + col;
+      const i = cell * 4;
+      const color: Rgb = [data[i] ?? 0, data[i + 1] ?? 0, data[i + 2] ?? 0];
+      const light = lights[cell] ?? 0;
+      const bright = Math.min(1, Math.max(0, (light - low) / range));
+      // The heaviest character is left for the ripple, so it still has somewhere to go.
+      levels[cell] = 0.88 * (dark ? bright ** 0.75 : 1 - bright);
+      // A thin character covers little of its cell, so its color goes further from the surface than a dot's would.
+      const ink = dark
+        ? Math.min(6, Math.max(1, (130 + 125 * bright) / Math.max(1, ...color)))
+        : Math.min(1, 0.42 / Math.max(light, 0.01));
+      pixels.data.set(saturate([color[0] * ink, color[1] * ink, color[2] * ink]), i);
+      pixels.data[i + 3] = 255 * imageFade(col / cols, row / rows);
+    }
+  }
+  colorCtx.putImageData(pixels, 0, 0);
+  const scene = { cols, rows, cellWidth, cellHeight, scale, opacity, levels, glyphs, colors };
+  asciiScenes.set(ctx, scene);
+  paintAsciiCells(ctx, scene, 0, 0, cols, rows);
+}
+
+/** Paints a block of cells: the characters as a stencil first, then their colors over all of them at once. */
+function paintAsciiCells(
+  ctx: CanvasRenderingContext2D,
+  scene: AsciiScene,
+  left: number,
+  top: number,
+  right: number,
+  bottom: number,
+  ripple?: Ripple,
+) {
+  if (right <= left || bottom <= top) return;
+  const { cols, cellWidth, cellHeight, scale, levels, glyphs } = scene;
+  const x = left * cellWidth;
+  const y = top * cellHeight;
+  const width = (right - left) * cellWidth;
+  const height = (bottom - top) * cellHeight;
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.beginPath();
+  ctx.rect(x, y, width, height);
+  ctx.clip();
+  ctx.clearRect(x, y, width, height);
+  for (let row = top; row < bottom; row++) {
+    for (let col = left; col < right; col++) {
+      const cell = row * cols + col;
+      let level = levels[cell] ?? 0;
+      if (ripple) {
+        const dx = ((col + 0.5) * cellWidth) / scale - ripple.x;
+        const dy = ((row + 0.5) * cellHeight) / scale - ripple.y;
+        level += rippleLift(Math.hypot(dx, dy), ripple.time) * ripple.strength;
+      }
+      const index = asciiIndex(level);
+      if (index === 0) continue;
+      ctx.drawImage(
+        glyphs,
+        index * cellWidth,
+        0,
+        cellWidth,
+        cellHeight,
+        col * cellWidth,
+        row * cellHeight,
+        cellWidth,
+        cellHeight,
+      );
+    }
+  }
+  ctx.globalCompositeOperation = "source-in";
+  ctx.globalAlpha = scene.opacity;
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(scene.colors, left, top, right - left, bottom - top, x, y, width, height);
+  ctx.restore();
+}
+
+/**
+ * One frame of a ripple over a picture already drawn in ASCII. Only the cells within reach of the pointer
+ * are painted, and of where it was a frame ago, so a frame costs the same in a small chat and a large one.
+ */
+export function paintAsciiRipple(ctx: CanvasRenderingContext2D, ripple: Ripple, previous?: Point) {
+  const scene = asciiScenes.get(ctx);
+  if (!scene) return;
+  const { cols, rows, cellWidth, cellHeight, scale } = scene;
+  const around = ({ x, y }: Point) => {
+    const cell = (at: number, size: number, count: number) =>
+      Math.min(count, Math.max(0, Math.floor((at * scale) / size)));
+    paintAsciiCells(
+      ctx,
+      scene,
+      cell(x - RIPPLE_RADIUS, cellWidth, cols),
+      cell(y - RIPPLE_RADIUS, cellHeight, rows),
+      cell(x + RIPPLE_RADIUS + cellWidth / scale, cellWidth, cols),
+      cell(y + RIPPLE_RADIUS + cellHeight / scale, cellHeight, rows),
+      ripple,
+    );
+  };
+  if (previous && (previous.x !== ripple.x || previous.y !== ripple.y)) around(previous);
+  around(ripple);
+}
+
 function drawImage(
   ctx: CanvasRenderingContext2D,
   width: number,
@@ -997,9 +1195,14 @@ function drawImage(
   image: HTMLImageElement,
   effect: ImageEffect,
   strength: number,
+  dark = true,
 ) {
   if (!image.complete || image.naturalWidth === 0) return;
   const opacity = Math.min(1, 0.3 + 0.7 * strength);
+  if (effect === "ascii") {
+    drawAsciiImage(ctx, image, opacity, dark);
+    return;
+  }
   if (effect === "photo" || effect === "blur") {
     const rect = coverRect(image.naturalWidth, image.naturalHeight, width, height);
     ctx.save();
@@ -1149,6 +1352,7 @@ function drawSidebarBackdrop(paint: Paint, drawing: BackdropDrawing) {
  */
 export function drawBackdrop(ctx: CanvasRenderingContext2D, width: number, height: number, drawing: BackdropDrawing) {
   ctx.clearRect(0, 0, width, height);
+  asciiScenes.delete(ctx);
   const { style } = drawing;
   if (style === "off" || width <= 0 || height <= 0) return;
   const strength = 0.25 + (clampIntensity(drawing.intensity) / 100) * 1.1;
@@ -1166,8 +1370,10 @@ export function drawBackdrop(ctx: CanvasRenderingContext2D, width: number, heigh
     return;
   }
   if (style === "image") {
-    if (drawing.image)
-      drawImage(ctx, width, height, drawing.image, drawing.imageEffect ?? DEFAULT_IMAGE_EFFECT, strength);
+    if (drawing.image) {
+      const effect = drawing.imageEffect ?? DEFAULT_IMAGE_EFFECT;
+      drawImage(ctx, width, height, drawing.image, effect, strength, paint.dark);
+    }
     return;
   }
   if (style === "sea") drawSea(paint);
