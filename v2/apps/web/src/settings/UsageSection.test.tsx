@@ -318,30 +318,34 @@ describe("Usage page", () => {
     }
   });
 
-  it("shows what is left on a plan and when it resets, and marks numbers from a failed check as old", async () => {
-    const reading = (overrides: Partial<PlanLimitReading>): PlanLimitReading => ({
-      provider: "claude-code",
-      accountId: "usual",
-      state: "ok",
-      plan: "max",
-      windows: [
-        { durationMinutes: 300, usedPercent: 62, resetsAt: new Date(Date.now() + 2 * 60 * 60_000).toISOString() },
-      ],
-      checkedAt: new Date().toISOString(),
-      ...overrides,
-    });
-    const { container } = await render(() => ({ accepted: true, result: report() }), {
-      readings: [
-        reading({}),
-        reading({ provider: "codex", state: "error", checkedAt: new Date(Date.now() - 20 * 60_000).toISOString() }),
-      ],
-    });
-    const [claude, codex] = [...container.querySelectorAll(".plan-left")];
-    expect(claude?.textContent).toContain("38% left");
-    expect(claude?.textContent).toContain("Resets in 2h");
-    expect(claude?.textContent).toContain("Checked just now");
-    expect(codex?.classList.contains("is-old")).toBe(true);
-    expect(codex?.textContent).toContain("Old numbers, checked 20m ago");
+  it("marks a login with plan limits as on a plan, and leaves the limits themselves to Providers", async () => {
+    const row = { tokens: tokens(5, 0), costUsd: 1, unpricedTokens: 0, requests: 1, ...extra };
+    const { container } = await render(
+      () => ({
+        accepted: true,
+        result: report({
+          accounts: [{ provider: "claude-code", dir: "/home/dev/.claude", origin: "default", ...row }],
+        }),
+      }),
+      {
+        readings: [
+          {
+            provider: "claude-code",
+            accountId: "usual",
+            state: "ok",
+            plan: "max",
+            windows: [{ durationMinutes: 300, usedPercent: 62 }],
+            checkedAt: new Date().toISOString(),
+          },
+        ],
+      },
+    );
+    const table = [...container.querySelectorAll(".usage-report-table")][1];
+    expect(table?.querySelector("tbody th")?.textContent).toBe(
+      "Claude Code, Usual loginOn a plan, not billed per token",
+    );
+    expect(container.textContent).not.toContain("Left on each plan");
+    expect(container.textContent).not.toContain("38% left");
   });
 
   it("lists every folder and home, turns one off, and names agents it cannot count", async () => {

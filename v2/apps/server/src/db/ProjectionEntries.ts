@@ -82,6 +82,8 @@ export class ProjectionEntries {
         }
       }
       state.nextOrdinal = this.#afterLast(name);
+      // The archive may hold newer numbers than any kept message, as when ZLI closed while a chat was arriving.
+      if (name === "messages") state.nextOrdinal = Math.max(state.nextOrdinal, this.#archivedAfter());
       this.#lists.set(name, state);
       filled[name] = entries;
     }
@@ -137,19 +139,27 @@ export class ProjectionEntries {
   #archive(projection: RuntimeProjection, removed: readonly Dropped[]): void {
     if (removed.length === 0) return;
     const threads = new Set<string>(projection.threads.map((thread) => thread.threadId));
-    const insert = this.database.raw.prepare(
-      "INSERT INTO message_archive (thread_id, message_id, ordinal, message_json) VALUES (?, ?, ?, ?) ON CONFLICT(thread_id, message_id) DO UPDATE SET ordinal = excluded.ordinal, message_json = excluded.message_json",
-    );
     const gone = new Set<string>();
-    for (const { entry, ordinal } of removed) {
-      const message = entry as { threadId: string; messageId: string };
-      if (threads.has(message.threadId))
-        insert.run(message.threadId, message.messageId, ordinal, packJson(JSON.stringify(entry)));
-      else gone.add(message.threadId);
+    const kept: Dropped[] = [];
+    for (const saved of removed) {
+      const { threadId } = saved.entry as { threadId: string };
+      if (threads.has(threadId)) kept.push(saved);
+      else gone.add(threadId);
     }
+    this.#insertArchived(kept);
     for (const threadId of gone) {
       this.database.execute("DELETE FROM message_archive WHERE thread_id = ?", [threadId]);
       this.database.execute("DELETE FROM message_history_gaps WHERE thread_id = ?", [threadId]);
+    }
+  }
+
+  #insertArchived(messages: readonly Dropped[]): void {
+    const insert = this.database.raw.prepare(
+      "INSERT INTO message_archive (thread_id, message_id, ordinal, message_json) VALUES (?, ?, ?, ?) ON CONFLICT(thread_id, message_id) DO UPDATE SET ordinal = excluded.ordinal, message_json = excluded.message_json",
+    );
+    for (const { entry, ordinal } of messages) {
+      const { threadId, messageId } = entry as { threadId: string; messageId: string };
+      insert.run(threadId, messageId, ordinal, packJson(JSON.stringify(entry)));
     }
   }
 
@@ -230,6 +240,19 @@ export class ProjectionEntries {
     const state: ListState = { entries: [], ordinals: new Map(), nextOrdinal: 0 };
     this.#staged.push({ list: name, state, entries, writes, deletes: [], renumber: true });
     return true;
+  }
+
+  /**
+   * Adds messages of chats that are not here yet to the archive, oldest first. Their numbers come after every
+   * stored message, and what is saved next comes after them. Runs inside the caller's transaction.
+   */
+  archive(messages: readonly { threadId: string; messageId: string }[]): void {
+    // With no saved list, the next save writes a whole one, numbered after the archive.
+    const state = this.#lists.get("messages");
+    const base = Math.max(state?.nextOrdinal ?? 0, this.#archivedAfter());
+    this.#insertArchived(messages.map((entry, index) => ({ entry, ordinal: base + index })));
+    // Numbers may be skipped, so a rolled back transaction needs nothing undone here.
+    if (state) state.nextOrdinal = base + messages.length;
   }
 
   /** The ordinal after the newest archived message, or 0 with none. */

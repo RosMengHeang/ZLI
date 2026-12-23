@@ -4,7 +4,7 @@ import { Alert, KeyboardAvoidingView, StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useLink, useLinkSnapshot } from "../LinkContext.js";
-import { addToDraft } from "../lib/drafts.js";
+import { addToDraft, chatDraftKey } from "../lib/drafts.js";
 import {
   askSideChat,
   endSideChat,
@@ -139,7 +139,7 @@ export function SideChatScreen({ mainId }: { mainId: string }) {
         useReply={{
           label: "Use in chat",
           onPress: (text) => {
-            addToDraft(mainId, text);
+            addToDraft(chatDraftKey(main, projection.threads), text);
             navigation.back();
           },
         }}

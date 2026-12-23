@@ -99,6 +99,13 @@ describe("run groups", () => {
     expect(withoutRun([group], "source")).toEqual([group]);
   });
 
+  it("keeps approaches and a verdict, and drops the verdict when a run goes", () => {
+    const judged = { ...group, approaches: { a: "tests" }, verdict: { text: "Keep run 2", pickedSessionId: "b" } };
+    expect(parseRunGroups([judged])).toEqual([judged]);
+    expect(parseRunGroups([{ ...group, approaches: 4, verdict: { text: 1 } }])).toEqual([group]);
+    expect(withoutRun([judged], "c")[0]?.verdict).toBeUndefined();
+  });
+
   it("parses only well-formed groups", () => {
     expect(
       parseRunGroups([

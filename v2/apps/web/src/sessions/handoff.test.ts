@@ -169,6 +169,14 @@ describe("workRecord", () => {
     expect(workRecord([step({ kind: "file-read", title: "Read a.ts" }), step({ command: "ls" })])).toBeUndefined();
   });
 
+  it("names the step that was still running when the agent was cut off", () => {
+    const running = step({ command: "npm run migrate", status: "running" });
+    expect(workRecord([running])).toContain(
+      "Not finished when it stopped, so check what it left behind: `npm run migrate`.",
+    );
+    expect(workRecord([running, step({ command: "ls" })])).toBeUndefined();
+  });
+
   it("goes into the takeover context after the conversation", () => {
     const context = takeoverContext({
       branch: "main",

@@ -1,6 +1,6 @@
 import type { BuddyProjection, RuntimeProjection } from "@zli-v2/contracts";
 import { useMemo, useState } from "react";
-import { Alert, FlatList, KeyboardAvoidingView, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { Alert, FlatList, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useLink, useLinkSnapshot } from "../LinkContext.js";
@@ -21,7 +21,17 @@ import { newId } from "../platform.js";
 import { radius, space, TAP, type, useChatText, usePalette } from "../theme.js";
 import { PasteImageButton, PhotoStrip, useClipboardImage, usePhotoDrafts } from "../ui/AttachPhotos.js";
 import { BuddyFace, moodFor } from "../ui/BuddyFace.js";
-import { EmptyState, Header, IconButton, Notice, Sheet, SheetOption, ShimmerText, Tappable } from "../ui/components.js";
+import {
+  AboveKeyboard,
+  EmptyState,
+  Header,
+  IconButton,
+  Notice,
+  Sheet,
+  SheetOption,
+  ShimmerText,
+  Tappable,
+} from "../ui/components.js";
 import { Icon } from "../ui/Icon.js";
 import { Markdown } from "../ui/Markdown.js";
 import { BuddyRequests } from "./BuddyRequests.js";
@@ -126,7 +136,7 @@ export function GroupChatScreen({ groupId }: { groupId: string }) {
   const shownMembers = members.slice(0, 3);
 
   return (
-    <KeyboardAvoidingView behavior="padding" style={[local.screen, { backgroundColor: palette.canvas }]}>
+    <AboveKeyboard>
       {lines.length === 0 ? (
         <ScrollView
           contentContainerStyle={[local.empty, { paddingTop: topPad, paddingBottom: bottomPad }]}
@@ -380,7 +390,7 @@ export function GroupChatScreen({ groupId }: { groupId: string }) {
         />
       </Sheet>
       {drafts.sheet}
-    </KeyboardAvoidingView>
+    </AboveKeyboard>
   );
 }
 

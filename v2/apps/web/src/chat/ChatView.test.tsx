@@ -14,10 +14,12 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { onIssueRequest } from "../issues/issueRequest.js";
 import type { ZliBridge } from "../runtime/bridge.js";
 import { RuntimeProvider } from "../runtime/RuntimeProvider.js";
+import { chatSwitches } from "../sessions/chatSwitches.js";
 import { updateAppSettings } from "../settings/appSettings.js";
 import { ChatView } from "./ChatView.js";
+import { resetKeptBoxesForTests } from "./Composer.js";
 import { addCodeReference } from "./codeReferences.js";
-import { readDraft, writeDraft } from "./drafts.js";
+import { readDraft, resetDraftsForTests, writeDraft } from "./drafts.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -126,6 +128,9 @@ afterEach(() => {
   act(() => {
     for (const root of roots.splice(0)) root.unmount();
   });
+  localStorage.clear();
+  resetDraftsForTests();
+  resetKeptBoxesForTests();
   document.body.replaceChildren();
 });
 
@@ -209,7 +214,7 @@ describe("ChatView", () => {
     expect(onSwitchAgent).toHaveBeenCalledWith("claude-code", "opus", undefined);
   });
 
-  it("offers other agents in a started chat once the agent is idle, and shows them held while it works", async () => {
+  it("moves an idle chat to the agent picked at once, and waits for the reply while the agent works", async () => {
     const providers = [
       { provider: "droid", displayName: "Droid", status: "found", path: "droid" },
       {
@@ -256,30 +261,122 @@ describe("ChatView", () => {
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(onSwitchAgent).toHaveBeenCalledWith("claude-code", "opus", undefined);
 
-    const switchWhileBusy = vi.fn(async () => undefined);
     const busy = await render(
       projectionWith({ threads: [{ ...thread, status: "working" }], providers, messages }),
       vi.fn(),
       () => undefined,
       false,
       {},
-      switchWhileBusy,
+      onSwitchAgent,
     );
+    onTestFinished(() => void chatSwitches.cancel(threadId));
+    onSwitchAgent.mockClear();
     await act(async () => busy.container.querySelector<HTMLButtonElement>(".composer-model")?.click());
-    // While it works the other agents still show, to browse, but picking one waits for the reply to end.
-    expect(agentNames()).toEqual(["Droid", "Claude Code"]);
     await act(async () =>
       [...document.querySelectorAll<HTMLButtonElement>('[role="option"]')]
         .find((option) => option.dataset.agent === "claude-code:")
         ?.focus(),
     );
-    const opus = [...document.querySelectorAll<HTMLButtonElement>('[role="option"]')].find(
-      (option) => option.dataset.label === "Opus",
+    await act(async () =>
+      [...document.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+        .find((option) => option.dataset.label === "Opus")
+        ?.click(),
     );
-    expect(opus?.getAttribute("aria-disabled")).toBe("true");
-    expect(opus?.dataset.tooltip).toBe("Switch agents once this reply finishes");
-    await act(async () => opus?.click());
-    expect(switchWhileBusy).not.toHaveBeenCalled();
+    expect(onSwitchAgent).not.toHaveBeenCalled();
+    const line = () => busy.container.querySelector(".switch-line");
+    expect(line()?.textContent).toContain("Switches to Claude Code · Opus when this reply is done");
+
+    // Text sent meanwhile is for the new agent, so the current one never gets it.
+    await typeDraft(busy.container, "Then add tests");
+    await act(async () => busy.container.querySelector<HTMLButtonElement>(".send-button")?.click());
+    expect(busy.dispatched.filter(({ command }) => command.type === "thread.queue")).toEqual([]);
+    expect(line()?.textContent).toContain("Then sends: Then add tests");
+
+    await act(async () => button(busy.container, "Switch now")?.click());
+    expect(chatSwitches.get(threadId)).toMatchObject({ provider: "claude-code", model: "opus", now: true });
+    chatSwitches.update(threadId, { now: undefined });
+    await act(async () => button(busy.container, "Cancel")?.click());
+    expect(line()).toBeNull();
+    expect(busy.container.querySelector("textarea")?.value).toContain("Then add tests");
+  });
+
+  it("says a permission picked during a reply waits, and applies it at once when asked", async () => {
+    const { container, dispatched } = await render(
+      projectionWith({
+        threads: [
+          { ...thread, status: "working", capabilities: { permissionSwitch: "in-session" } } as ThreadProjection,
+        ],
+      }),
+    );
+    expect(container.querySelector(".switch-line")).toBeNull();
+    await act(async () => button(container, "Permissions: Edit files")?.click());
+    await act(async () => document.querySelectorAll<HTMLButtonElement>('[role="listbox"] [role="option"]')[0]?.click());
+    expect(container.querySelector(".switch-line")?.textContent).toContain("Read only from your next message");
+    await act(async () => button(container, "Switch now")?.click());
+    expect(
+      dispatched.map(({ command }) => command).filter((command) => String(command.type).startsWith("thread.")),
+    ).toEqual([expect.objectContaining({ type: "thread.queue", permissionMode: "read-only", steer: true })]);
+  });
+
+  it("stops the reply for a new reasoning level, since a steer would keep the old one", async () => {
+    const { container, dispatched } = await render(
+      projectionWith({
+        threads: [
+          {
+            ...thread,
+            status: "working",
+            reasoningEffort: "medium",
+            capabilities: { steering: "native", reasoningEfforts: ["low", "medium", "high"] },
+          } as ThreadProjection,
+        ],
+      }),
+    );
+    await act(async () => container.querySelector<HTMLButtonElement>(".composer-model")?.click());
+    await act(async () =>
+      [...document.querySelectorAll<HTMLButtonElement>(".agent-model-thinking button")]
+        .find((option) => option.textContent?.trim() === "High")
+        ?.click(),
+    );
+    expect(container.querySelector(".switch-line")?.textContent).toContain("High reasoning from your next message");
+    await act(async () => button(container, "Switch now")?.click());
+    const sent = dispatched
+      .map(({ command }) => command)
+      .filter((command) => String(command.type).startsWith("thread."));
+    expect(sent.map((command) => command.type)).toEqual(["thread.queue", "thread.interrupt"]);
+    expect(sent[0]).toMatchObject({ reasoningEffort: "high" });
+    expect(sent[0]?.steer).toBeUndefined();
+  });
+
+  it("shows why a switch failed, and keeps the unsent message until the person decides", async () => {
+    const file = { name: "shot.png", mimeType: "image/png" as const, dataBase64: "QUJD" };
+    chatSwitches.set({
+      threadId,
+      provider: "codex",
+      label: "Codex",
+      held: [{ text: "Then add tests", files: [file] }],
+    });
+    chatSwitches.fail(threadId, "Codex did not start.");
+    const { container } = await render(
+      projectionWith({ threads: [{ ...thread, status: "stopped", providerSessionId: "p" } as ThreadProjection] }),
+    );
+    const line = () => container.querySelector(".switch-line")?.textContent;
+    expect(line()).toContain("Could not switch to Codex. Codex did not start.");
+    expect(line()).toContain("Not sent yet: Then add tests (1 file)");
+    await act(async () => button(container, "Try again")?.click());
+    expect(chatSwitches.get(threadId)?.failed).toBeUndefined();
+    expect(line()).toContain("Switches to Codex");
+
+    // Cancel puts the text and the file back in the message box.
+    await act(async () => button(container, "Cancel")?.click());
+    expect(container.querySelector("textarea")?.value).toBe("Then add tests");
+    expect(container.querySelectorAll(".composer-attachments > li")).toHaveLength(1);
+    expect(chatSwitches.get(threadId)).toBeUndefined();
+
+    // Moving to another agent opens a new message box for the chat, which still has both.
+    await act(async () => roots.splice(0)[0]?.unmount());
+    const moved = await render(projectionWith({ threads: [{ ...thread, status: "idle" }] }));
+    expect(moved.container.querySelector("textarea")?.value).toBe("Then add tests");
+    expect(moved.container.querySelectorAll(".composer-attachments > li")).toHaveLength(1);
   });
 
   it("tells the person to sign in when the chat's agent is signed out", async () => {

@@ -13,6 +13,7 @@ import {
   openBrowserPage,
   openCreateWorktree,
   openNewAgentOptions,
+  openSubAgent,
   togglePanel,
   V2_ROOT,
   waitForWorktreeReady,
@@ -222,8 +223,8 @@ test("annotates the page, sends the annotations to a chat agent in one message, 
       designPath,
     ]);
     expect(started.stderr).toBe("");
-    // The helper runs beside its starter and opens from its row in the sidebar.
-    await page.locator(".session-row", { hasText: "Helper" }).first().click({ timeout: 20_000 });
+    // The helper runs beside its starter and opens from the menu of its starter's row in the sidebar.
+    await openSubAgent(page, page.locator(".sidebar-project .session-entry").first(), "Open Helper");
     await expect(
       page
         .locator(".chat-log")

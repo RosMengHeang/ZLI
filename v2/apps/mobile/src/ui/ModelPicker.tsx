@@ -48,6 +48,7 @@ export function ModelPicker({
   onModel,
   modelNote,
   agentSwitchBlocked,
+  agentSwitchNote,
   levels,
   defaultLevel,
   effort,
@@ -67,6 +68,8 @@ export function ModelPicker({
   modelNote?: string | undefined;
   /** When set, lets the user browse other providers/accounts but holds switching until the turn finishes. */
   agentSwitchBlocked?: string | undefined;
+  /** What picking another provider or account does, shown while one is open. */
+  agentSwitchNote?: string | undefined;
   levels: readonly string[];
   defaultLevel?: string | undefined;
   effort: string | undefined;
@@ -403,6 +406,8 @@ export function ModelPicker({
 
           {viewingOtherAgent && agentSwitchBlocked ? (
             <Text style={[local.blockedNote, { color: palette.tones.amber.ink }]}>{agentSwitchBlocked}</Text>
+          ) : viewingOtherAgent && agentSwitchNote ? (
+            <Text style={[local.blockedNote, { color: palette.dim }]}>{agentSwitchNote}</Text>
           ) : null}
 
           <FlatList

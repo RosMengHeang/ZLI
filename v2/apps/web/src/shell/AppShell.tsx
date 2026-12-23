@@ -1,4 +1,4 @@
-import { buddyPageOf } from "@zli-v2/client-runtime";
+import { buddyPageOf, ChatSwitchRunner } from "@zli-v2/client-runtime";
 import {
   type Account,
   buddyWorkRule,
@@ -61,6 +61,7 @@ import { QuickOpen } from "../files/QuickOpen.js";
 import { type IssueRequest, onIssueRequest } from "../issues/issueRequest.js";
 import { type IssueLink, issuePrompt, rememberIssueLink } from "../issues/issueStart.js";
 import { MachineFolderPrompt } from "../machines/MachineSwitcher.js";
+import { type MoveRequest, onMoveRequest } from "../machines/move/moves.js";
 import type { MobileReveal } from "../mobile/MobilePane.js";
 import { buddyPageOnScreen } from "../notifications/buddyPages.js";
 import { useAgentNotifications } from "../notifications/useAgentNotifications.js";
@@ -81,12 +82,22 @@ import type { SentNotice } from "../review/SendToAgentButton.js";
 import { recordShippedPullRequest, shippedPullRequestOf } from "../review/shippedPullRequests.js";
 import { getBridge, type ZliBridge } from "../runtime/bridge.js";
 import { makeCommandId } from "../runtime/commandId.js";
-import { isRemoteMachine } from "../runtime/machine.js";
-import { RuntimeProvider, useRuntime, useShellProjection } from "../runtime/RuntimeProvider.js";
+import { currentMachine, isRemoteMachine } from "../runtime/machine.js";
+import { RuntimeProvider, useRuntime, useRuntimeStore, useShellProjection } from "../runtime/RuntimeProvider.js";
 import { AgentTile } from "../sessions/AgentTile.js";
-import { keepRunCleanup, planRuns, type RunGroup, runPosition, withoutRun } from "../sessions/bestOf.js";
+import { BoardDividers, boardColumns, boardTracks } from "../sessions/BoardDividers.js";
+import {
+  keepRunCleanup,
+  planRuns,
+  type RunGroup,
+  type RunVerdict,
+  runPosition,
+  withoutRun,
+} from "../sessions/bestOf.js";
 import { branchTarget, chatBranchName, folderBusy, freshBranchName } from "../sessions/branchMove.js";
 import type { KeepParts } from "../sessions/CompareRunsDialog.js";
+import { chatSwitchContext, chatSwitches } from "../sessions/chatSwitches.js";
+import { DeferredTile } from "../sessions/DeferredTile.js";
 import { firstMessageStep, TERMINAL_FIRST_MESSAGE_DELAY_MS, terminalFirstMessage } from "../sessions/firstMessage.js";
 import type { HandoffRequest } from "../sessions/HandoffDialog.js";
 import { canHandOff, inlineFirstMessage, recentContextMessage } from "../sessions/handoff.js";
@@ -101,6 +112,7 @@ import {
   worktreeOnBranch,
 } from "../sessions/launch.js";
 import type { NewAgentPrefill, NewAgentRequest } from "../sessions/NewAgentDialog.js";
+import { recordRunResult, runPrompt } from "../sessions/runLineups.js";
 import {
   type AgentSession,
   agentNameProblem,
@@ -109,6 +121,7 @@ import {
   deriveSessions,
   gridLayout,
   isUnsentDraft,
+  MIN_ROW_HEIGHT,
   type PendingLaunch,
   type SessionMode,
   sessionAgentName,
@@ -117,10 +130,12 @@ import {
   sessionStartedBy,
   sessionStopCommands,
   sessionTitle,
+  tileCorners,
 } from "../sessions/sessions.js";
 import { groupFinished, useRunStates } from "../sessions/useRunStates.js";
 import {
   closeProjectAgents,
+  endBoard,
   focusProject,
   forgetSession,
   forgetStaleBoards,
@@ -131,6 +146,7 @@ import {
   openProjectAgents,
   roomBesideGrid,
   sessionProjects,
+  startBoard,
   useWorkbenchState,
   type WorkbenchState,
 } from "../sessions/workbench.js";
@@ -188,6 +204,7 @@ import {
   IssuesDialog,
   KeepRunDialog,
   LegacyImportDialog,
+  MoveDialog,
   NewAgentDialog,
   PluginActionDialog,
   PromptsDialog,
@@ -333,6 +350,9 @@ function WorkspaceApp() {
     key: string | undefined;
   }>();
   const [handoffRequest, setHandoffRequest] = useState<AgentSession>();
+  const [moveRequest, setMoveRequest] = useState<MoveRequest>();
+  /** The chat this page was switched here to show, until the projection has it. */
+  const [arrivingThreadId, setArrivingThreadId] = useState<string>();
   const [compareGroupId, setCompareGroupId] = useState<string>();
   const [keepRequest, setKeepRequest] = useState<{ group: RunGroup; session: AgentSession; parts?: KeepParts }>();
   const [version, setVersion] = useState<string>();
@@ -358,6 +378,82 @@ function WorkspaceApp() {
   const sentDrafts = useRef(new Set<string>());
   const projectionRef = useRef(projection);
   projectionRef.current = projection;
+  // Agent switches picked during a reply. They run here, above the chats, so one happens even when its chat is
+  // not on screen.
+  const runtimeStore = useRuntimeStore();
+  useEffect(
+    () =>
+      new ChatSwitchRunner(chatSwitches, {
+        projection: runtimeStore.getSnapshot,
+        subscribe: runtimeStore.subscribe,
+        newId: makeCommandId,
+        readFile: async (threadId, file) => getBridge()?.chatSwitches?.readFile(threadId, file.path),
+        context: (threadId) => chatSwitchContext(runtimeStore, dispatch, threadId),
+        send: async (command) => {
+          const response = await dispatch({ protocolVersion: 1, commandId: makeCommandId(), command });
+          if (!response) return "ZLI's background service didn't answer. Restart ZLI, then try again.";
+          return response.accepted ? undefined : response.error.message;
+        },
+        onSwitched: ({ provider, model }, from) => {
+          updateWorkbench((state) => {
+            const { [from.sessionId ?? from.threadId]: _shown, ...chats } = state.chats;
+            return { ...state, chats };
+          });
+          updateAppSettings((settings) => {
+            const { model: _previous, ...defaults } = settings.defaults;
+            return { ...settings, defaults: { ...defaults, provider, ...(model ? { model } : {}) } };
+          });
+        },
+        onFailed: (_change, from) =>
+          updateWorkbench((state) => ({
+            ...state,
+            chats: { ...state.chats, [from.sessionId ?? from.threadId]: from.threadId },
+          })),
+      }).start(),
+    [runtimeStore, dispatch, updateWorkbench],
+  );
+  // A switch goes on while the window is hidden in the tray, so the chats have to be followed there too.
+  useEffect(() => {
+    let release: (() => void) | undefined;
+    const follow = () => {
+      const waiting = chatSwitches.all().some((change) => !change.failed);
+      if (waiting) release ??= runtimeStore.followHidden();
+      else {
+        release?.();
+        release = undefined;
+      }
+    };
+    const stop = chatSwitches.subscribe(follow);
+    follow();
+    return () => {
+      stop();
+      release?.();
+    };
+  }, [runtimeStore]);
+  // Paired phones see the same waiting switches and change them here, so one happens with the phone put away.
+  useEffect(() => {
+    const phones = getBridge()?.chatSwitches;
+    if (!phones) return;
+    // Phones show this computer's chats, whichever machine the window shows.
+    if (isRemoteMachine())
+      return phones.onRequest(() => ({
+        error: "ZLI on the computer is showing another machine. Switch it back to this computer, then try again.",
+      }));
+    const publish = () => void phones.publish(chatSwitches.summary()).catch(() => undefined);
+    const stops = [
+      phones.onRequest(async (action) => {
+        if (action.action !== "context") return chatSwitches.act(action);
+        const thread = runtimeStore.getSnapshot()?.threads.find((entry) => entry.threadId === action.threadId);
+        const context = thread?.continues && (await chatSwitchContext(runtimeStore, dispatch, thread.continues));
+        return context ? { context } : {};
+      }),
+      chatSwitches.subscribe(publish),
+    ];
+    publish();
+    return () => {
+      for (const stop of stops) stop();
+    };
+  }, [runtimeStore, dispatch]);
   // A worktree that failed to be made, with no chat in it, has nothing to show: ZLI forgets it instead of
   // keeping a Failed row in the sidebar. Forgetting touches nothing on disk. A chat whose worktree failed
   // keeps it, so its tile can say why and try again. The short wait lets whoever asked for the worktree read
@@ -479,23 +575,31 @@ function WorkspaceApp() {
   }, [projection, sessions, pullRequests]);
   // The board holds what the sidebar lists as chats. Buddies' jobs, agents brought into a
   // chat, and sub-agent chats stay off it unless the person opens one. Sub-agents in a terminal stay.
-  const tiles = useMemo(() => {
+  const listed = useMemo(() => {
     const parents = sessionParents(sessions);
     const isBuddyWork = buddyWorkRule(projection?.buddies);
     return sessions.filter(
       (session) =>
-        !workbench.closed.includes(session.sessionId) &&
-        (session.sessionId === workbench.activeSessionId ||
-          !(
-            sessionMatches(session, isBuddyWork) ||
-            session.thread?.joins ||
-            (session.mode === "chat" && parents.has(session.sessionId))
-          )),
+        session.sessionId === workbench.activeSessionId ||
+        !(
+          sessionMatches(session, isBuddyWork) ||
+          session.thread?.joins ||
+          (session.mode === "chat" && parents.has(session.sessionId))
+        ),
     );
-  }, [sessions, workbench.closed, workbench.activeSessionId, projection?.buddies]);
+  }, [sessions, workbench.activeSessionId, projection?.buddies]);
+  const tiles = useMemo(() => {
+    const closed = new Set(workbench.closed);
+    return listed.filter((session) => !closed.has(session.sessionId));
+  }, [listed, workbench.closed]);
   const projectOf = useMemo(
     () => sessionProjects(sessions, projection?.worktrees ?? []),
     [sessions, projection?.worktrees],
+  );
+  /** The agents a project's board can hold, for the actions that open and close tiles in bulk. */
+  const boardProjectOf = useMemo(
+    () => sessionProjects(listed, projection?.worktrees ?? []),
+    [listed, projection?.worktrees],
   );
   const backgroundSessionIds = useMemo(
     () =>
@@ -512,9 +616,20 @@ function WorkspaceApp() {
   // One chat fills the board unless the person asked for several side by side; the sidebar switches between them.
   // Terminal work keeps its board of agents.
   // Only the "several chats at once" setting puts more than one on screen; the work style never does.
-  const severalOnScreen = settings.severalChats;
+  // Until the board has been started, the chat already on screen stays alone.
+  const machineId = currentMachine(bridge)?.machineId ?? "local";
+  const boardStarted = workbench.boardMachines?.includes(machineId) === true;
+  const severalOnScreen = settings.severalChats && boardStarted;
   const shownAlone = severalOnScreen ? undefined : (activeSession ?? tiles.at(-1));
   const visibleTiles = maximized ? [maximized] : shownAlone ? [shownAlone] : tiles;
+  const shownId = visibleTiles[0]?.sessionId;
+  useEffect(() => {
+    if (!projection || settings.severalChats === boardStarted) return;
+    const sessionIds = sessions.map((session) => session.sessionId);
+    updateWorkbench((state) =>
+      settings.severalChats ? startBoard(state, machineId, sessionIds, shownId) : endBoard(state),
+    );
+  }, [projection, machineId, settings.severalChats, boardStarted, sessions, shownId, updateWorkbench]);
   const findWorktree = useCallback(
     (worktreeId: string | undefined) => projection?.worktrees.find((worktree) => worktree.worktreeId === worktreeId),
     [projection?.worktrees],
@@ -597,6 +712,25 @@ function WorkspaceApp() {
 
   const sessionsRef = useRef(sessions);
   sessionsRef.current = sessions;
+  useEffect(() => onMoveRequest(setMoveRequest), []);
+  useEffect(() => {
+    void bridge?.machine?.move?.arrival().then(
+      (arrival) => {
+        if (!arrival) return;
+        if ("threadId" in arrival.show) setArrivingThreadId(arrival.show.threadId);
+        else setSettingsSection(arrival.show.settings);
+      },
+      () => undefined,
+    );
+  }, [bridge]);
+  useEffect(() => {
+    const arrived = arrivingThreadId
+      ? sessions.find((session) => session.thread?.threadId === arrivingThreadId)
+      : undefined;
+    if (!arrived) return;
+    setArrivingThreadId(undefined);
+    focusSession(arrived);
+  }, [arrivingThreadId, sessions, focusSession]);
   const notifications = useAgentNotifications(
     bridge,
     // The pull requests page and Buddies cover the tiles.
@@ -990,7 +1124,7 @@ function WorkspaceApp() {
   );
   const openUsage = () => {
     setPaletteOpen(false);
-    // Usage and cost live in Settings now, beside the plan limits, rather than in a window of their own.
+    // Usage and cost live in Settings now, rather than in a window of their own.
     setSettingsSection("usage");
   };
   const shortcuts = useShortcuts();
@@ -1032,6 +1166,7 @@ function WorkspaceApp() {
       setDeleteRequest(undefined);
       setActionRequest(undefined);
       setHandoffRequest(undefined);
+      setMoveRequest(undefined);
       setCompareGroupId(undefined);
       setKeepRequest(undefined);
       setPromptManager(undefined);
@@ -1583,17 +1718,11 @@ function WorkspaceApp() {
     if (issueStart) {
       rememberIssueLink(worktreeId, { ...issueStart.link, sessionId: launch.sessionId, linkedAt: launch.createdAt });
     }
-    // Chat + terminal puts a shell under a new chat.
-    const withTerminal =
-      request.mode === "chat" &&
-      resolveLaunchDefaults(readAppSettings(), request.project.projectId).withTerminal === true;
-    if (withTerminal) setDrawerAutoStart(true);
     updateWorkbench((state) => ({
       ...state,
       pending: [...state.pending, launch],
       activeSessionId: launch.sessionId,
       maximizedSessionId: undefined,
-      ...(withTerminal ? { drawerOpen: true } : {}),
     }));
     setSelectedWorktreeId(worktreeId);
     setNewAgentProject(undefined);
@@ -1649,9 +1778,10 @@ function WorkspaceApp() {
       (choice?.provider
         ? projection.providers?.find((entry) => entry.provider === choice.provider && entry.status === "found")
         : undefined) ?? defaultAgent(pickableProviders(projection.providers) ?? [], defaults.provider);
-    // New chat is a chat. Only someone who chose Terminal in Settings, or has no agent installed yet, gets the
-    // dialog; the dialog with every option is also in the palette as New agent with options.
-    if (!target || defaults.mode === "terminal" || !agent) {
+    // New chat is a chat. Someone who chose Terminal or Chat + terminal in Settings, or has no agent installed yet,
+    // gets the dialog to pick from, unless they already typed
+    // the first message. The dialog with every option is also in the palette as New agent with options.
+    if (!target || defaults.mode === "terminal" || (defaults.withTerminal && !typed?.trim()) || !agent) {
       openNewAgentDialog(project);
       return;
     }
@@ -1897,17 +2027,24 @@ function WorkspaceApp() {
         permissionMode: request.permissionMode,
         ...(run.agent.model ? { model: run.agent.model } : {}),
         ...(accountId ? { accountId } : {}),
-        prompt: request.prompt,
+        prompt: runPrompt(request.prompt, run.agent.approach),
         fork: request.from,
         createdAt,
       };
     });
+    const approaches = Object.fromEntries(
+      launches.flatMap((launch, index) => {
+        const approach = plan[index]?.agent.approach;
+        return approach ? [[launch.sessionId, approach]] : [];
+      }),
+    );
     const group: RunGroup = {
       groupId: makeCommandId(),
       sourceSessionId: source.sessionId,
       label: sourceWorktree.branch === "HEAD" ? "this chat" : sourceWorktree.branch,
       prompt: request.prompt,
       sessionIds: launches.map((launch) => launch.sessionId),
+      ...(Object.keys(approaches).length > 0 ? { approaches } : {}),
       createdAt,
     };
     updateWorkbench((state) => ({
@@ -1920,12 +2057,33 @@ function WorkspaceApp() {
     return undefined;
   };
 
-  /** The newest best-of group started from this chat, for the line at the top of the chat. */
+  /** The newest best-of group started from this chat, for the live lanes at the top of the chat. */
   const runsCardFor = (sessionId: string) => {
     const group = workbench.groups.filter((entry) => entry.sourceSessionId === sessionId).at(-1);
     if (!group) return undefined;
-    const done = group.sessionIds.filter((id) => (runStates.get(id) ?? "running") !== "running").length;
-    return { done, count: group.sessionIds.length, onCompare: () => setCompareGroupId(group.groupId) };
+    return { group, sessions, onOpenRun: focusSession, onCompare: () => setCompareGroupId(group.groupId) };
+  };
+
+  const saveVerdict = (groupId: string, verdict: RunVerdict) =>
+    updateWorkbench((state) => ({
+      ...state,
+      groups: state.groups.map((entry) => (entry.groupId === groupId ? { ...entry, verdict } : entry)),
+    }));
+
+  /** Remembers which run was kept, so the next Best of N can say how often each agent was. */
+  const recordKept = (group: RunGroup, kept: AgentSession) => {
+    const projectId = findWorktree(kept.worktreeId)?.projectId;
+    const members = group.sessionIds.flatMap((id) => sessionsRef.current.find((entry) => entry.sessionId === id) ?? []);
+    const position = members.findIndex((entry) => entry.sessionId === kept.sessionId);
+    if (!projectId || position < 0) return;
+    recordRunResult({
+      projectId,
+      kept: position,
+      runs: members.map(({ sessionId, provider, thread }) => {
+        const approach = group.approaches?.[sessionId];
+        return { provider, ...(thread?.model ? { model: thread.model } : {}), ...(approach ? { approach } : {}) };
+      }),
+    });
   };
 
   const keepRun = async (group: RunGroup, kept: AgentSession, parts: KeepParts = []) => {
@@ -1942,10 +2100,35 @@ function WorkspaceApp() {
     setCompareGroupId(undefined);
     const current = projectionRef.current;
     if (!current) return;
+    recordKept(group, kept);
     updateWorkbench((state) => ({ ...state, groups: state.groups.filter((entry) => entry.groupId !== group.groupId) }));
     focusSession(kept);
     const discarded = keepRunCleanup(current, sessionsRef.current, group, kept.sessionId);
+    // Previews and checks still running in a discarded folder would keep Windows from deleting it.
+    const removed = new Set(discarded.flatMap(({ worktree }) => (worktree ? [worktree.worktreeId] : [])));
+    const running = () =>
+      (projectionRef.current?.terminals ?? []).filter(
+        (terminal) =>
+          terminal.kind !== "agent" &&
+          removed.has(terminal.worktreeId) &&
+          (terminal.status === "running" || terminal.status === "starting"),
+      );
+    await Promise.all(running().map(({ terminalId }) => send({ type: "terminal.stop", terminalId })));
+    const deadline = Date.now() + 8000;
+    while (running().length > 0 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 100));
     await Promise.all(discarded.map(({ session, worktree }) => deleteSession(session, worktree !== undefined, true)));
+  };
+
+  const moveApi = bridge?.machine?.move;
+  const askMove = (session: AgentSession) => {
+    const from = bridge?.machine?.current().machineId;
+    if (!session.thread || !from) return;
+    setPaletteOpen(false);
+    setMoveRequest({
+      threadId: session.thread.threadId,
+      from,
+      title: sessionTitle(session, projection?.messages, projection?.providers),
+    });
   };
 
   const handoffTarget = (session: AgentSession | undefined) =>
@@ -2333,9 +2516,8 @@ function WorkspaceApp() {
     // The chat keeps the name the person gave it. The old agent is only asked to stop, so it still holds the
     // name until it has; it lets go first, or the new agent would be refused for taking a name in use.
     const name = thread?.name;
-    if (thread && name !== undefined && thread.status !== "stopped") {
-      await send({ type: "thread.rename", threadId: thread.threadId, name: null });
-    }
+    const handsOver = thread && name !== undefined && thread.status !== "stopped";
+    if (handsOver) await send({ type: "thread.rename", threadId: thread.threadId, name: null });
     // A sub-agent switched to another model, account, or provider stays its parent's sub-agent.
     const startedBy = sessionStartedBy(session);
     const failure = await startSessionAgent(dispatch, current, {
@@ -2355,7 +2537,10 @@ function WorkspaceApp() {
       worktreeId: worktree.worktreeId,
       cwd: worktree.path,
     });
-    if (failure) return failure;
+    if (failure) {
+      if (handsOver) await send({ type: "thread.rename", threadId: thread.threadId, name });
+      return failure;
+    }
     updateWorkbench((state) => {
       const { [session.sessionId]: _shown, ...chats } = state.chats;
       return { ...state, chats };
@@ -2558,12 +2743,13 @@ function WorkspaceApp() {
    */
   /**
    * Starts a side chat: a fork of the session's chat on the same worktree. The server copies the chat's own agent
-   * session where the agent can fork one; otherwise the first question carries the conversation as text.
+   * session where the agent can fork one; otherwise the first question carries the conversation as text. Without
+   * `forkContext` it is no fork: the agent starts knowing only the question and its context.
    */
   const askAside = async (
     session: AgentSession,
     question: string,
-    start: SideStart,
+    start: Omit<SideStart, "forkContext"> & { forkContext?: string },
   ): Promise<{ threadId: string } | { error: string }> => {
     const current = projectionRef.current;
     const worktree = findWorktree(session.worktreeId);
@@ -2585,7 +2771,7 @@ function WorkspaceApp() {
       permissionMode: start.permissionMode ?? "read-only",
       ...(sideModel ? { model: sideModel } : {}),
       ...(accountId ? { accountId } : {}),
-      ...(session.thread ? { forkOf: session.thread.threadId } : {}),
+      ...(session.thread && start.forkContext !== undefined ? { forkOf: session.thread.threadId } : {}),
       sessionId,
       threadId,
       worktreeId: worktree.worktreeId,
@@ -2606,7 +2792,7 @@ function WorkspaceApp() {
         ...(start.reasoningEffort ? { reasoningEffort: start.reasoningEffort } : {}),
         ...(start.attachments && start.attachments.length > 0 ? { attachments: start.attachments } : {}),
         context: start.context,
-        forkContext: start.forkContext,
+        ...(start.forkContext !== undefined ? { forkContext: start.forkContext } : {}),
       },
     }).catch((cause: unknown) => ({
       accepted: false as const,
@@ -3074,22 +3260,22 @@ function WorkspaceApp() {
    * agent it focuses.
    */
   const showOnlyProject = (projectId: string) => {
-    const next = focusProject(workbench, projectOf, projectId);
+    const next = focusProject(workbench, boardProjectOf, projectId);
     if (next === workbench) return;
-    updateWorkbench((state) => focusProject(state, projectOf, projectId));
+    updateWorkbench((state) => focusProject(state, boardProjectOf, projectId));
     const focused = sessions.find((session) => session.sessionId === next.activeSessionId);
     if (focused) setSelectedWorktreeId(focused.worktreeId);
   };
   /** Bulk tile changes for one project. None of them stops an agent, so none asks first. */
   const projectAgentActions = (projectId: string): ProjectAgentActions => {
-    const changes = (change: typeof focusProject) => change(workbench, projectOf, projectId) !== workbench;
+    const changes = (change: typeof focusProject) => change(workbench, boardProjectOf, projectId) !== workbench;
     return {
       focus: changes(focusProject) ? () => showOnlyProject(projectId) : undefined,
       open: changes(openProjectAgents)
-        ? () => updateWorkbench((state) => openProjectAgents(state, projectOf, projectId))
+        ? () => updateWorkbench((state) => openProjectAgents(state, boardProjectOf, projectId))
         : undefined,
       close: changes(closeProjectAgents)
-        ? () => updateWorkbench((state) => closeProjectAgents(state, projectOf, projectId))
+        ? () => updateWorkbench((state) => closeProjectAgents(state, boardProjectOf, projectId))
         : undefined,
     };
   };
@@ -3273,6 +3459,16 @@ function WorkspaceApp() {
           },
         ]
       : []),
+    ...(moveApi && activeSession?.thread && !activeSession.thread.move
+      ? [
+          {
+            label: "Move to another machine",
+            icon: "monitor" as const,
+            group: "Create" as const,
+            action: () => askMove(activeSession),
+          },
+        ]
+      : []),
     ...(contextWorktree?.status === "ready"
       ? [
           {
@@ -3297,7 +3493,7 @@ function WorkspaceApp() {
       group: "Go to",
       action: () => setPromptManager({ projectId: contextProject?.projectId }),
     },
-    ...(contextProject && focusProject(workbench, projectOf, contextProject.projectId) !== workbench
+    ...(contextProject && focusProject(workbench, boardProjectOf, contextProject.projectId) !== workbench
       ? [
           {
             label: "Show only this project",
@@ -3500,6 +3696,7 @@ function WorkspaceApp() {
     handing !== undefined ||
     actionRequest !== undefined ||
     handoffRequest !== undefined ||
+    moveRequest !== undefined ||
     workbench.groups.some((group) => group.groupId === compareGroupId) ||
     keepRequest !== undefined ||
     promptManager !== undefined ||
@@ -3525,11 +3722,16 @@ function WorkspaceApp() {
     reachRequest !== undefined ||
     whatsNew !== undefined;
   const { columns, rows, tall } = gridLayout(visibleTiles.length, gridWidth);
+  const boardShape = `${columns}x${rows}`;
+  const boardSizes = workbench.boardSizes?.[boardShape];
+  const gridHeight = workspaceSpace && workspaceSpace.height - (workbench.drawerOpen ? shownDrawerHeight : 0);
+  const gridScrolls = rows > 1 && gridHeight !== undefined && rows * MIN_ROW_HEIGHT + rows - 1 > gridHeight;
   const handoffSession = handoffRequest
     ? sessions.find((session) => session.sessionId === handoffRequest.sessionId)
     : undefined;
   const handoffWorktree = handoffSession ? findWorktree(handoffSession.worktreeId) : undefined;
   const compareGroup = workbench.groups.find((group) => group.groupId === compareGroupId);
+  const compareSource = sessions.find((session) => session.sessionId === compareGroup?.sourceSessionId);
 
   // A new chat stays off the sidebar until its first message is sent: until then it is only a draft.
   const listedSessions = sessions.filter((session) => !isUnsentDraft(session));
@@ -3608,6 +3810,7 @@ function WorkspaceApp() {
               onDeleteSession={setDeleteRequest}
               onRenameSession={(session) => setRenameRequestId(session.sessionId)}
               onHandToBuddy={(session) => setHandRequestId(session.sessionId)}
+              onMoveToMachine={moveApi ? askMove : undefined}
               onSelectWorktree={(worktree) => {
                 setNotice(undefined);
                 if (worktree.projectId !== selectedProjectId) setSelectedProjectId(undefined);
@@ -3757,109 +3960,137 @@ function WorkspaceApp() {
                         <div
                           className="agent-grid"
                           style={{
-                            gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
+                            gridTemplateColumns: boardColumns(columns, boardSizes?.columns),
                             // Rows keep a usable height; past that the grid scrolls.
-                            gridTemplateRows: `repeat(${rows}, minmax(${rows > 1 ? 260 : 0}px, 1fr))`,
+                            gridTemplateRows: boardTracks(rows, boardSizes?.rows, rows > 1 ? MIN_ROW_HEIGHT : 0),
                           }}
                         >
                           {visibleTiles.map((session, index) => (
-                            <AgentTile
+                            <DeferredTile
                               key={session.sessionId}
-                              projection={projection}
-                              session={session}
+                              sessionId={session.sessionId}
+                              title={sessionTitle(session, projection.messages, projection.providers)}
                               tall={index < tall}
-                              accountLabel={accountLabel(loadedAccounts, sessionAccountId(session))}
-                              worktree={findWorktree(session.worktreeId)}
-                              active={session.sessionId === activeSession?.sessionId}
-                              maximized={maximized?.sessionId === session.sessionId}
-                              canMaximize={severalOnScreen && tiles.length > 1}
-                              closable={severalOnScreen || session.mode !== "chat"}
-                              onFocus={() => focusSession(session)}
-                              onToggleMaximize={() =>
-                                updateWorkbench((state) => ({
-                                  ...state,
-                                  maximizedSessionId:
-                                    state.maximizedSessionId === session.sessionId ? undefined : session.sessionId,
-                                }))
-                              }
-                              onStop={() => void stopSession(session)}
-                              onClose={() => closeTile(session)}
-                              onRename={
-                                sessionRenameCommand(session, null)
-                                  ? () => setRenameRequestId(session.sessionId)
-                                  : undefined
-                              }
-                              startedBy={parentChip(session)}
-                              onOpenUrl={(url) => {
-                                focusSession(session);
-                                setBrowserOpen({ url, worktreeId: session.worktreeId, key: Date.now() });
-                                setSidePane("browser");
-                              }}
-                              onOpenPullRequest={() => {
-                                focusSession(session);
-                                setSidePane("pullRequest");
-                              }}
-                              onOpenDiff={(path) => {
-                                focusSession(session);
-                                setSidePane("review");
-                                setReviewFocus(path ? { path, nonce: Date.now() } : undefined);
-                              }}
-                              onStart={(mode) => startInSession(session, mode)}
-                              onRetryPending={() => retryPending(session)}
-                              onDismissPending={() => closeTileNow(session)}
-                              onReviewSetup={() => reviewSetup(session.worktreeId)}
-                              onShowSetupOutput={() => showSetupOutput(session.worktreeId)}
-                              onRetrySetup={() => void retrySetup(session.worktreeId)}
-                              onContinueSetup={() => void continueSetup(session.worktreeId)}
-                              onSwitchAgent={
-                                newChatTarget(session)
-                                  ? (provider, model, accountId) => switchChatAgent(session, provider, model, accountId)
-                                  : undefined
-                              }
-                              onDraftChange={(change) => changeDraft(session.sessionId, change)}
-                              onDraftMove={(place) => moveDraft(session.sessionId, place)}
-                              onAddFolder={bridge ? addChatFolder : undefined}
-                              onDraftSend={(message) => sendDraft(session, message)}
-                              onMoveChat={
-                                newChatTarget(session) &&
-                                !sentDrafts.current.has(session.sessionId) &&
-                                !sessionHasMessages(session, projection.messages)
-                                  ? (place) => moveChat(session, place)
-                                  : undefined
-                              }
-                              onSwitchBranch={
-                                newChatTarget(session) && session.thread
-                                  ? (place) => switchChatBranch(session, place)
-                                  : undefined
-                              }
-                              onNewChat={newChatTarget(session) ? () => newChatOnBranch(session, true) : undefined}
-                              canCarryContext={canHandOff(session, projection.messages)}
-                              onOpenChat={(threadId) => void openChat(session, threadId)}
-                              onOpenConnectors={openConnectors}
-                              run={runPosition(workbench.groups, session.sessionId)}
-                              runsCard={runsCardFor(session.sessionId)}
-                              onStartRuns={
-                                runPosition(workbench.groups, session.sessionId)
-                                  ? undefined
-                                  : (request) => startRuns(session, request)
-                              }
-                              onBringIn={session.thread ? (request) => bringIntoChat(session, request) : undefined}
-                              onDiscardGuest={discardGuest}
-                              onRemoveGuest={removeGuest}
-                              onOpenAgent={openAgent}
-                              onBranch={(branch) => branchChat(session, branch)}
-                              onNewChatWithPrompt={(text) => newChatWithPrompt(session, text)}
-                              onAskAside={(question, start) => askAside(session, question, start)}
-                              onCloseAside={closeAside}
-                              sideChatPanel={{
-                                host: sideChatHost,
-                                // Only once the panel holds this chat's tabs, not the chat focus just left.
-                                tabOpen: panelOwner.current === session.sessionId && panelTabs.includes("sideChat"),
-                                onShow: () => setSidePane("sideChat"),
-                                onHide: () => closePanelTab("sideChat"),
-                              }}
-                            />
+                              corners={tileCorners(index, { columns, tall }, gridScrolls)}
+                              now={visibleTiles.length === 1 || session.sessionId === activeSession?.sessionId}
+                            >
+                              {() => (
+                                <AgentTile
+                                  projection={projection}
+                                  session={session}
+                                  tall={index < tall}
+                                  corners={tileCorners(index, { columns, tall }, gridScrolls)}
+                                  accountLabel={accountLabel(loadedAccounts, sessionAccountId(session))}
+                                  worktree={findWorktree(session.worktreeId)}
+                                  active={session.sessionId === activeSession?.sessionId}
+                                  maximized={maximized?.sessionId === session.sessionId}
+                                  canMaximize={severalOnScreen && tiles.length > 1}
+                                  closable={severalOnScreen || session.mode !== "chat"}
+                                  onFocus={() => focusSession(session)}
+                                  onToggleMaximize={() =>
+                                    updateWorkbench((state) => ({
+                                      ...state,
+                                      maximizedSessionId:
+                                        state.maximizedSessionId === session.sessionId ? undefined : session.sessionId,
+                                    }))
+                                  }
+                                  onStop={() => void stopSession(session)}
+                                  onClose={() => closeTile(session)}
+                                  onRename={
+                                    sessionRenameCommand(session, null)
+                                      ? () => setRenameRequestId(session.sessionId)
+                                      : undefined
+                                  }
+                                  startedBy={parentChip(session)}
+                                  onOpenUrl={(url) => {
+                                    focusSession(session);
+                                    setBrowserOpen({ url, worktreeId: session.worktreeId, key: Date.now() });
+                                    setSidePane("browser");
+                                  }}
+                                  onOpenPullRequest={() => {
+                                    focusSession(session);
+                                    setSidePane("pullRequest");
+                                  }}
+                                  onOpenDiff={(path) => {
+                                    focusSession(session);
+                                    setSidePane("review");
+                                    setReviewFocus(path ? { path, nonce: Date.now() } : undefined);
+                                  }}
+                                  onStart={(mode) => startInSession(session, mode)}
+                                  onRetryPending={() => retryPending(session)}
+                                  onDismissPending={() => closeTileNow(session)}
+                                  onReviewSetup={() => reviewSetup(session.worktreeId)}
+                                  onShowSetupOutput={() => showSetupOutput(session.worktreeId)}
+                                  onRetrySetup={() => void retrySetup(session.worktreeId)}
+                                  onContinueSetup={() => void continueSetup(session.worktreeId)}
+                                  onSwitchAgent={
+                                    newChatTarget(session)
+                                      ? (provider, model, accountId) =>
+                                          switchChatAgent(session, provider, model, accountId)
+                                      : undefined
+                                  }
+                                  onDraftChange={(change) => changeDraft(session.sessionId, change)}
+                                  onDraftMove={(place) => moveDraft(session.sessionId, place)}
+                                  onAddFolder={bridge ? addChatFolder : undefined}
+                                  onDraftSend={(message) => sendDraft(session, message)}
+                                  onMoveChat={
+                                    newChatTarget(session) &&
+                                    !sentDrafts.current.has(session.sessionId) &&
+                                    !sessionHasMessages(session, projection.messages)
+                                      ? (place) => moveChat(session, place)
+                                      : undefined
+                                  }
+                                  onSwitchBranch={
+                                    newChatTarget(session) && session.thread
+                                      ? (place) => switchChatBranch(session, place)
+                                      : undefined
+                                  }
+                                  onNewChat={newChatTarget(session) ? () => newChatOnBranch(session, true) : undefined}
+                                  canCarryContext={canHandOff(session, projection.messages)}
+                                  onOpenChat={(threadId) => void openChat(session, threadId)}
+                                  onOpenConnectors={openConnectors}
+                                  run={runPosition(workbench.groups, session.sessionId)}
+                                  runsCard={runsCardFor(session.sessionId)}
+                                  onStartRuns={
+                                    runPosition(workbench.groups, session.sessionId)
+                                      ? undefined
+                                      : (request) => startRuns(session, request)
+                                  }
+                                  onBringIn={session.thread ? (request) => bringIntoChat(session, request) : undefined}
+                                  onDiscardGuest={discardGuest}
+                                  onRemoveGuest={removeGuest}
+                                  onOpenAgent={openAgent}
+                                  onBranch={(branch) => branchChat(session, branch)}
+                                  onNewChatWithPrompt={(text) => newChatWithPrompt(session, text)}
+                                  onAskAside={(question, start) => askAside(session, question, start)}
+                                  onCloseAside={closeAside}
+                                  sideChatPanel={{
+                                    host: sideChatHost,
+                                    // Only once the panel holds this chat's tabs, not the chat focus just left.
+                                    tabOpen: panelOwner.current === session.sessionId && panelTabs.includes("sideChat"),
+                                    onShow: () => setSidePane("sideChat"),
+                                    onHide: () => closePanelTab("sideChat"),
+                                  }}
+                                />
+                              )}
+                            </DeferredTile>
                           ))}
+                          <BoardDividers
+                            columns={columns}
+                            rows={rows}
+                            tall={tall}
+                            scrolls={gridScrolls}
+                            sizes={boardSizes}
+                            onResize={(change) =>
+                              updateWorkbench((state) => ({
+                                ...state,
+                                boardSizes: {
+                                  ...state.boardSizes,
+                                  [boardShape]: { ...state.boardSizes?.[boardShape], ...change },
+                                },
+                              }))
+                            }
+                          />
                         </div>
                       </>
                     )}
@@ -4106,6 +4337,18 @@ function WorkspaceApp() {
                 </Suspense>
               ) : null}
 
+              {moveRequest && bridge?.machine && moveApi ? (
+                <Suspense fallback={null}>
+                  <MoveDialog
+                    machine={bridge.machine}
+                    move={moveApi}
+                    request={moveRequest}
+                    providers={projection?.providers}
+                    onClose={() => setMoveRequest(undefined)}
+                  />
+                </Suspense>
+              ) : null}
+
               {compareGroup ? (
                 <ErrorBoundary label="Compare runs">
                   <Suspense fallback={null}>
@@ -4118,6 +4361,19 @@ function WorkspaceApp() {
                         setSidePane("review");
                         setReviewFocus(undefined);
                       }}
+                      onOpenChat={(session) => {
+                        setCompareGroupId(undefined);
+                        focusSession(session);
+                      }}
+                      onStop={(session) => void stopSession(session)}
+                      onAskReviewer={
+                        compareSource
+                          ? (question, context) =>
+                              askAside(compareSource, question, { threadId: makeCommandId(), context })
+                          : undefined
+                      }
+                      onReviewerDone={closeAside}
+                      onVerdict={(verdict) => saveVerdict(compareGroup.groupId, verdict)}
                       onKeep={(session) => setKeepRequest({ group: compareGroup, session })}
                       onKeepParts={(session, parts) => setKeepRequest({ group: compareGroup, session, parts })}
                       onOpenPreview={(session, url) => {

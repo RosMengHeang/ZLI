@@ -723,50 +723,81 @@ describe("Sidebar projects", () => {
     expect(toggle?.textContent).toBe("Hide older chats");
   });
 
-  it("gathers agents that asked for something and chats that finished out of view, from every project", async () => {
+  it("marks a chat that needs the person on its own row, and clears finished marks from the head", async () => {
     window.localStorage.setItem("zli.sidebar.unread", JSON.stringify(["done"]));
-    const onSelectSession = vi.fn();
     const base = { ...agent(checkoutId), mode: "chat" as const };
-    const current = projection([
-      { worktreeId: checkoutId, projectId, path: "/work/repo", branch: "main", status: "ready", kind: "checkout" },
-    ]);
-    // With one project every chat is in view already, so the shelf shows once there are two.
-    current.projects = [
-      ...current.projects,
-      { projectId: ProjectId.parse("00000000-0000-4000-8000-000000000020"), path: "/work/api", name: "api" },
-    ];
-    current.worktrees = [
-      ...current.worktrees,
+    const { container } = await mount(
+      projection([
+        { worktreeId: checkoutId, projectId, path: "/work/repo", branch: "main", status: "ready", kind: "checkout" },
+      ]),
       {
-        worktreeId: WorktreeId.parse("00000000-0000-4000-8000-000000000021"),
-        projectId: ProjectId.parse("00000000-0000-4000-8000-000000000020"),
-        path: "/work/api",
-        branch: "main",
-        status: "ready",
-        kind: "checkout",
-      } as (typeof current.worktrees)[number],
-    ];
-    const { container } = await mount(current, {
-      sessions: [
-        { ...agent(WorktreeId.parse("00000000-0000-4000-8000-000000000021")), sessionId: "api-chat", status: "ready" },
-        { ...base, sessionId: "done", status: "ready" },
-        { ...base, sessionId: "asks", status: "waiting" },
-        { ...base, sessionId: "busy", status: "working" },
-      ],
-      onSelectSession,
-    });
-    const shelf = container.querySelector('[aria-label="Waiting on you"]') as HTMLElement;
-    expect([...shelf.querySelectorAll(".shelf-row")].map((row) => row.getAttribute("aria-label"))).toEqual([
-      "New chat, needs your answer, in repo",
-      "New chat, finished, in repo",
-    ]);
-    expect(shelf.querySelector(".shelf-count")?.textContent).toBe("2");
-    await act(async () => shelf.querySelector<HTMLButtonElement>(".shelf-row.is-done")?.click());
-    expect(onSelectSession).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "done" }));
-    // Clear marks finished chats as seen; the agent that asked still waits.
-    await act(async () => button(shelf, "Clear").click());
-    expect(shelf.querySelectorAll(".shelf-row")).toHaveLength(1);
+        sessions: [
+          { ...base, sessionId: "done", status: "ready" },
+          { ...base, sessionId: "asks", status: "waiting" },
+        ],
+      },
+    );
+    expect(container.querySelectorAll(".session-row")).toHaveLength(2);
+    expect(container.querySelectorAll(".session-status.is-waiting")).toHaveLength(1);
+    expect(container.querySelectorAll(".session-row.is-unread")).toHaveLength(1);
+    await act(async () => button(container, "Mark all read").click());
+    expect(container.querySelectorAll(".session-row.is-unread")).toHaveLength(0);
+    expect(container.querySelectorAll(".session-status.is-waiting")).toHaveLength(1);
+    expect(has(container, "Mark all read")).toBe(false);
     expect(window.localStorage.getItem("zli.sidebar.unread")).toBe("[]");
+  });
+
+  it("lists no sub-agents: their chat says when one needs the person, opens it, and has them all in its menu", async () => {
+    window.localStorage.setItem("zli.sidebar.unread", JSON.stringify(["broke"]));
+    const onSelectSession = vi.fn();
+    const lead = {
+      ...agent(checkoutId),
+      sessionId: "lead",
+      mode: "chat",
+      status: "ready",
+      thread: { threadId: "thread-lead", worktreeId: checkoutId, name: "Lead" },
+    } as unknown as AgentSession;
+    const helper = (sessionId: string, status: AgentSession["status"], startedBy = "thread-lead") =>
+      ({
+        ...agent(checkoutId),
+        sessionId,
+        mode: "chat",
+        status,
+        thread: { threadId: `thread-${sessionId}`, worktreeId: checkoutId, name: sessionId, startedBy },
+      }) as unknown as AgentSession;
+    const { container } = await mount(
+      projection([
+        { worktreeId: checkoutId, projectId, path: "/work/repo", branch: "main", status: "ready", kind: "checkout" },
+      ]),
+      {
+        sessions: [
+          lead,
+          helper("passed", "ready"),
+          helper("broke", "failed"),
+          helper("asks", "waiting"),
+          helper("relay", "ready"),
+          helper("deep", "working", "thread-relay"),
+        ],
+        onSelectSession,
+      },
+    );
+    const rows = container.querySelectorAll<HTMLButtonElement>(".sidebar-project .session-row");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.getAttribute("aria-label")).toContain("opens asks, which needs you");
+    expect(rows[0]?.querySelector(".session-status")?.textContent).toContain("Needs");
+    expect(rows[0]?.querySelector(".working-matrix.is-waiting")).not.toBeNull();
+    // A finished mark on a row that is not listed gives the head nothing to clear.
+    expect(has(container, "Mark all read")).toBe(false);
+    await act(async () => rows[0]?.click());
+    expect(onSelectSession).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "asks" }));
+    const items = await openMenu(container, "Agent actions");
+    expect(items.filter((item) => item.startsWith("Open ")).sort()).toEqual([
+      "Open asks",
+      "Open broke",
+      "Open deep",
+      "Open passed",
+      "Open relay",
+    ]);
   });
 
   it("finds chats across projects as the person types, and Escape brings the list back", async () => {
@@ -855,16 +886,6 @@ describe("Sidebar projects", () => {
     expect(container.querySelector('[aria-label="Pinned chats"]')).toBeNull();
     expect(container.querySelectorAll(".sidebar-project .session-pin")).toHaveLength(1);
     expect(parseSidebarCollapsed(window.localStorage.getItem("zli.sidebar.collapsed")).chats).toEqual(["session-1"]);
-  });
-
-  it("leaves the shelf out when nothing waits", async () => {
-    const { container } = await mount(
-      projection([
-        { worktreeId: checkoutId, projectId, path: "/work/repo", branch: "main", status: "ready", kind: "checkout" },
-      ]),
-      { sessions: [{ ...agent(checkoutId), status: "ready" }] },
-    );
-    expect(container.querySelector(".sidebar-shelf")).toBeNull();
   });
 
   it("puts the fix for a failed worktree under its agent", async () => {
@@ -1025,11 +1046,12 @@ describe("Sidebar projects", () => {
     );
     expect(container.querySelector(".sidebar-project .session-row .session-status")?.textContent).toBe(label);
   });
-  it("lists a sub-agent under the agent that started it", async () => {
+
+  it("shows a chat whose sub-agent runs as running, without a row for the sub-agent", async () => {
     const lead: AgentSession = {
       ...agent(featureId),
-      status: "ready",
       mode: "chat",
+      status: "ready",
       thread: { threadId: "thread-lead", worktreeId: featureId, name: "Lead" } as unknown as NonNullable<
         AgentSession["thread"]
       >,
@@ -1055,15 +1077,10 @@ describe("Sidebar projects", () => {
       ]),
       { sessions: [helper, lead] },
     );
-    const top = [...container.querySelectorAll(".sidebar-project .session-row")].filter(
-      (row) => !row.closest(".sub-agent-list"),
-    );
-    expect(top.map((row) => row.querySelector(".session-name")?.textContent)).toEqual(["Lead"]);
-    const nested = container.querySelector('[aria-label="Sub-agents of Lead"]');
-    expect(top[0]?.querySelector(".session-status")?.textContent).toBe("Working");
-    expect(nested?.querySelector(".session-status")?.textContent).toBe("Working");
-    expect(nested?.querySelector(".session-name")?.textContent).toBe("Helper");
-    expect(nested?.querySelector(".session-row")?.getAttribute("title")).toMatch(/Started by Lead$/u);
+    const rows = [...container.querySelectorAll(".sidebar-project .session-row")];
+    expect(rows.map((row) => row.querySelector(".session-name")?.textContent)).toEqual(["Lead"]);
+    expect(rows[0]?.querySelector(".working-matrix.is-working")).not.toBeNull();
+    expect(await openMenu(container, "Agent actions")).toContain("Open Helper");
   });
 
   it("lets a stuck checkout be removed, but only cancels a worktree still being created", async () => {

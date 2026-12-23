@@ -562,6 +562,76 @@ describe("AppShell", () => {
     );
   });
 
+  it("keeps a chat's name when another agent takes over, and gives it back if that agent can't start", async () => {
+    const named = "00000000-0000-4000-8000-000000000404";
+    const chats: RuntimeProjection = {
+      ...discovered,
+      projects: discovered.projects.map((project) => ({ ...project, agentsTrusted: true })),
+      providers: [
+        ...(discovered.providers ?? []).filter((provider) => provider.provider !== "codex"),
+        {
+          provider: "droid",
+          displayName: "Droid",
+          status: "found",
+          path: "droid",
+          login: { status: "signed-in", method: "api-key" },
+        },
+      ],
+      threads: [
+        {
+          threadId: named,
+          worktreeId,
+          provider: "claude-code",
+          status: "idle",
+          name: "Login",
+          capabilities: {},
+          sessionId: agentSessionId,
+          createdAt: "2026-01-01T09:00:00.000Z",
+        },
+      ] as RuntimeProjection["threads"],
+      messages: [
+        { messageId: "m1", threadId: named, role: "user", text: "Fix the login form" },
+      ] as RuntimeProjection["messages"],
+    };
+    const switchToDroid = async (container: HTMLElement) => {
+      await act(async () =>
+        container.querySelector<HTMLButtonElement>('.agent-tile button[aria-label^="Model: "]')?.click(),
+      );
+      const option = (list: string, label: string) =>
+        [...document.querySelectorAll<HTMLButtonElement>(`${list} [role="option"]`)].find(
+          (candidate) => candidate.dataset.label === label,
+        );
+      await act(async () => option('[aria-label="Agent"]', "Droid")?.focus());
+      await act(async () => option('[aria-label$=" models"]', "Auto")?.click());
+    };
+    const sent = (dispatched: unknown[]) =>
+      (commands(dispatched) as Record<string, unknown>[]).filter((command) =>
+        ["thread.stop", "thread.rename", "thread.start"].includes(String(command.type)),
+      );
+
+    const dispatched: unknown[] = [];
+    await switchToDroid(await render(makeBridge(chats, dispatched)));
+    // The runtime frees a name only once its agent has stopped, so the old agent has to give it up first.
+    expect(sent(dispatched)).toEqual([
+      { type: "thread.stop", threadId: named },
+      { type: "thread.rename", threadId: named, name: null },
+      expect.objectContaining({ type: "thread.start", provider: "droid", name: "Login", continues: named }),
+    ]);
+    document.body.replaceChildren();
+
+    const refused: unknown[] = [];
+    const bridge = makeBridge(chats, refused);
+    const accept = bridge.runtime.dispatch;
+    bridge.runtime.dispatch = async (request) => {
+      const answer = await accept(request);
+      return (request as { command: { type: string } }).command.type === "thread.start"
+        ? ({ ...answer, accepted: false, error: { code: "internal", message: "No.", retryable: false } } as const)
+        : answer;
+    };
+    await switchToDroid(await render(bridge));
+    expect(sent(refused).at(-1)).toEqual({ type: "thread.rename", threadId: named, name: "Login" });
+  });
+
   it("continues a chat in a new one and opens an earlier one from its history", async () => {
     const dispatched: unknown[] = [];
     const olderId = "00000000-0000-4000-8000-000000000402";
@@ -705,9 +775,24 @@ describe("AppShell", () => {
   });
 });
 
+describe("Chat + terminal", () => {
+  afterEach(() => updateAppSettings(() => DEFAULT_SETTINGS));
+  it("asks for the agent on New chat and leaves the terminal drawer closed", async () => {
+    updateAppSettings((current) => ({ ...current, defaults: { mode: "chat", withTerminal: true } }));
+    const container = await render(makeBridge(discovered));
+    await act(async () => button(container, "New chat")?.click());
+    expect(container.querySelector('[role="dialog"][aria-label="New agent"]')).not.toBeNull();
+    expect(container.querySelector(".terminal-drawer")).toBeNull();
+  });
+});
+
 describe("Project boards", () => {
   // Boards put several agents on screen at once.
-  beforeEach(() => updateAppSettings((current) => ({ ...current, severalChats: true })));
+  beforeEach(() => {
+    updateAppSettings((current) => ({ ...current, severalChats: true }));
+    // A board that was started before these agents were, so each of them opened on it.
+    window.localStorage.setItem("zli.workbench.v1", JSON.stringify({ setAside: [], boardMachines: ["local"] }));
+  });
   const shopId = ProjectId.parse("00000000-0000-4000-8000-000000000020");
   const shopWorktreeId = WorktreeId.parse("00000000-0000-4000-8000-000000000021");
   const ids = {
@@ -748,6 +833,47 @@ describe("Project boards", () => {
     if (!item) throw new Error(`The ${project} menu has no ${label}.`);
     await act(async () => item.click());
   };
+
+  for (const mode of ["terminal", "chat"] as const) {
+    it(`turning on several chats keeps the one ${mode} on screen and adds only what is opened`, async () => {
+      window.localStorage.removeItem("zli.workbench.v1");
+      updateAppSettings((current) => ({ ...current, severalChats: false }));
+      const many = Array.from(
+        { length: 30 },
+        (_, index) => `00000000-0000-4000-8000-0000000004${String(index).padStart(2, "0")}`,
+      );
+      const chat = (sessionId: string) =>
+        ({
+          threadId: sessionId,
+          worktreeId,
+          sessionId,
+          provider: "claude-code",
+          status: "ready",
+          permissionMode: "full-access",
+          capabilities: {},
+        }) as unknown as RuntimeProjection["threads"][number];
+      const container = await render(
+        makeBridge({
+          ...discovered,
+          terminals: mode === "terminal" ? many.map((id) => ({ ...bob(id, worktreeId), terminalId: id }) as never) : [],
+          threads: mode === "chat" ? many.map(chat) : [],
+        }),
+      );
+      const [first] = shown(container);
+      expect(shown(container)).toHaveLength(1);
+
+      await act(async () => updateAppSettings((current) => ({ ...current, severalChats: true })));
+      expect(shown(container)).toEqual([first]);
+
+      const row = container.querySelector<HTMLButtonElement>(".session-row:not(.is-active)");
+      await act(async () => row?.click());
+      expect(shown(container)).toHaveLength(2);
+
+      await act(async () => updateAppSettings((current) => ({ ...current, severalChats: false })));
+      expect(shown(container)).toHaveLength(1);
+      expect(JSON.parse(window.localStorage.getItem("zli.workbench.v1") ?? "{}").closed).toEqual([]);
+    });
+  }
 
   it("swaps one project's agents for another's and back, without stopping any agent", async () => {
     const dispatched: unknown[] = [];

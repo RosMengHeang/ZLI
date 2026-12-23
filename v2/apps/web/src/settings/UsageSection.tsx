@@ -21,8 +21,7 @@ import { useCallback, useEffect, useId, useState } from "react";
 
 import { accountLabel, USUAL_LOGIN_LABEL, useAccounts } from "../accounts/accounts.js";
 import { providerDisplayName } from "../agent/providers.js";
-import { limitKey, useKnownPlanLimits } from "../limits/limits.js";
-import { PlansLeft } from "../limits/PlansLeft.js";
+import { limitKey, usePlanLimits } from "../limits/limits.js";
 import { useRuntime } from "../runtime/RuntimeProvider.js";
 import { Button } from "../ui/Button.js";
 import { Dialog } from "../ui/Dialog.js";
@@ -105,7 +104,6 @@ export function UsageSection({ projection }: { projection: RuntimeProjection | u
         what the same tokens would cost through each model's API. Use on a subscription is already paid for by the plan.
       </SettingsPageHeader>
       {report ? <UsageNow report={report} /> : null}
-      <PlansLeft providers={providers} />
       <div className="usage-report-controls">
         <Segmented<UsageRange> label="Range" value={range} options={USAGE_RANGE_OPTIONS} onChange={setRange} />
         <Segmented<Metric> label="Show" value={metric} options={METRICS} onChange={setMetric} />
@@ -488,7 +486,8 @@ function folderName(dir: string): string {
 /** Use by login: a saved account, the usual login, or another home of the agent, and how each is paid for. */
 function AccountTable({ rows, providers }: { rows: readonly UsageAccountRow[]; providers: Providers }) {
   const { accounts } = useAccounts();
-  const readings = useKnownPlanLimits();
+  const limits = usePlanLimits();
+  const readings = limits.status === "loading" ? [] : limits.readings;
   if (rows.length === 0) return null;
   return (
     <SettingsGroup title="By account" bare>

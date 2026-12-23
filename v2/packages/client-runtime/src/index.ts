@@ -1,5 +1,7 @@
 export * from "./agentAlerts.js";
+export * from "./agentFit.js";
 export * from "./buddyConversations.js";
+export * from "./chatSwitch.js";
 export * from "./chatView.js";
 export * from "./modelMaker.js";
 export * from "./ProjectionStore.js";

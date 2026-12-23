@@ -3,8 +3,9 @@ import { Fragment, memo, type ReactNode, useContext, useMemo, useRef } from "rea
 import type { FileLinks } from "../files/FileIndex.js";
 import { Icon } from "../ui/Icon.js";
 import { ChatImage, isAbsolutePath, isImagePath } from "./ChatImage.js";
+import { ChatVideo, isVideoPath } from "./ChatVideo.js";
 import { CodeBlock } from "./CodeBlock.js";
-import { CitationChip, CitationContext, sourceKey, useOpenWebLink } from "./Sources.js";
+import { CitationChip, CitationContext, hostOf, linkLabel, SiteIcon, sourceKey, useOpenWebLink } from "./Sources.js";
 
 export type ListItem = { text: string; checked?: boolean; children: ListBlock[] };
 export type ListBlock = { kind: "list"; ordered: boolean; start?: number; items: ListItem[] };
@@ -202,9 +203,28 @@ export function parseMarkdown(source: string): Block[] {
 }
 
 const INLINE =
-  /(`[^`\n]+`)|(\*\*(?:`[^`\n]+`|[^*`\n]+|\*(?!\*)|`)+\*\*)|(\[[^\]\n]+\]\([^)\s]+\))|(\*(?!\s)(?:`[^`\n]+`|[^*`\n]+)+(?<!\s)\*)|(!\[[^\]\n]*\]\([^)\s]+\))|(~~[^~\n]+~~)|(https?:\/\/[^\s<>`]+)/gu;
+  /(`[^`\n]+`)|(\*\*(?:`[^`\n]+`|[^*`\n]+|\*(?!\*)|`)+\*\*)|(\[[^\]\n]+\]\((?:<[^<>\n]+>|[^)\s]+)\))|(\*(?!\s)(?:`[^`\n]+`|[^*`\n]+)+(?<!\s)\*)|(!\[[^\]\n]*\]\((?:<[^<>\n]+>|[^)\s]+)\))|(~~[^~\n]+~~)|(https?:\/\/[^\s<>`]+)/gu;
 const DATA_IMAGE = /^data:image\/(?:png|jpe?g|gif|webp|avif|bmp);base64,[a-z0-9+/=]+$/iu;
 const WEB_URL = /^https?:\/\/[^\s]+$/iu;
+
+/** The label and address of a `[label](address)` token. Addresses with spaces come in angle brackets. */
+function linkParts(token: string): { label: string; href: string } {
+  const split = token.indexOf("](");
+  const href = token.slice(split + 2, -1);
+  return {
+    label: token.slice(token.startsWith("!") ? 2 : 1, split),
+    href: href.startsWith("<") && href.endsWith(">") ? href.slice(1, -1).trim() : href,
+  };
+}
+
+/** A path as it is on disk: links often write its spaces as %20. */
+function decodePath(path: string): string {
+  try {
+    return decodeURIComponent(path);
+  } catch {
+    return path;
+  }
+}
 
 /** A bare web address without the sentence punctuation that follows it. */
 export function trimUrl(raw: string): string {
@@ -221,11 +241,23 @@ function imagePath(href: string, links: FileLinks | undefined): string | undefin
 }
 
 /**
+ * The video file a link or an embed points to. One the file list leaves out, such as a video Git ignores, is
+ * still returned, and the app checks the path before it plays.
+ */
+function videoPath(href: string, links: FileLinks | undefined): string | undefined {
+  const listed = links?.resolve(href) ?? links?.resolve(decodePath(href));
+  if (listed) return isVideoPath(listed.path) ? listed.path : undefined;
+  if (/^[a-z][a-z0-9+.-]*:/iu.test(href) && !isAbsolutePath(href)) return undefined;
+  const path = decodePath(href).replace(/^\.\//u, "");
+  return isVideoPath(path) ? path : undefined;
+}
+
+/**
  * A web link. It opens in the system browser, never in the app window, and its address shows on
  * hover so the label cannot hide where it goes. A link to a page the turn searched becomes a
  * numbered citation after its words; a bare address of one is the number alone.
  */
-function WebLink({ href, children }: { href: string; children: ReactNode }) {
+export function WebLink({ href, children }: { href: string; children: ReactNode }) {
   const open = useOpenWebLink();
   const citation = useContext(CitationContext)?.get(sourceKey(href));
   if (!WEB_URL.test(href)) {
@@ -245,7 +277,8 @@ function WebLink({ href, children }: { href: string; children: ReactNode }) {
   }
   return (
     <button className="md-link" type="button" title={`Open ${href} in your browser`} onClick={() => open(href)}>
-      {children}
+      <SiteIcon host={hostOf(href)} />
+      {children === href ? linkLabel(href) : children}
     </button>
   );
 }
@@ -254,6 +287,8 @@ function renderImage(alt: string, href: string, key: string, links: FileLinks | 
   if (DATA_IMAGE.test(href)) return <ChatImage key={key} source={{ url: href, name: alt || "image" }} alt={alt} />;
   const path = imagePath(href, links);
   if (path) return <ChatImage key={key} source={{ path }} alt={alt} />;
+  const video = videoPath(href, links);
+  if (video) return <ChatVideo key={key} path={video} />;
   return (
     <WebLink key={key} href={href}>
       {alt || href}
@@ -268,7 +303,7 @@ function fileLink(
   children: ReactNode,
   chip = false,
 ): ReactNode | undefined {
-  const location = links.resolve(target);
+  const location = links.resolve(target) ?? links.resolve(decodePath(target));
   if (!location) return undefined;
   const suffix = location.line ? `:${location.line}${location.column ? `:${location.column}` : ""}` : "";
   return (
@@ -279,7 +314,9 @@ function fileLink(
       title={`Open ${location.path}${suffix}`}
       onClick={() => links.open(location)}
     >
-      {chip ? <Icon name={isImagePath(location.path) ? "image" : "file"} size={11} /> : null}
+      {chip ? (
+        <Icon name={isImagePath(location.path) ? "image" : isVideoPath(location.path) ? "play" : "file"} size={11} />
+      ) : null}
       {children}
     </button>
   );
@@ -326,9 +363,7 @@ export function renderInline(text: string, links?: FileLinks): ReactNode[] {
       nodes.push((links && fileLink(links, code, key, <code>{code}</code>, true)) ?? element);
     } else if (match[2]) nodes.push(<strong key={key}>{renderInline(token.slice(2, -2), links)}</strong>);
     else if (match[3]) {
-      const split = token.indexOf("](");
-      const label = token.slice(1, split);
-      const href = token.slice(split + 2, -1);
+      const { label, href } = linkParts(token);
       nodes.push(
         (links && fileLink(links, href, key, label)) ?? (
           <WebLink key={key} href={href}>
@@ -337,8 +372,8 @@ export function renderInline(text: string, links?: FileLinks): ReactNode[] {
         ),
       );
     } else if (match[5]) {
-      const split = token.indexOf("](");
-      nodes.push(renderImage(token.slice(2, split), token.slice(split + 2, -1), key, links));
+      const { label, href } = linkParts(token);
+      nodes.push(renderImage(label, href, key, links));
     } else if (match[6]) nodes.push(<del key={key}>{renderInline(token.slice(2, -2), links)}</del>);
     else if (match[7]) {
       token = trimUrl(token);
@@ -395,32 +430,36 @@ function listTexts(block: ListBlock): string[] {
   return block.items.flatMap((item) => [item.text, ...item.children.flatMap(listTexts)]);
 }
 
+function isMediaPath(path: string): boolean {
+  return isImagePath(path) || isVideoPath(path);
+}
+
 /**
- * Image files a reply names without Markdown image syntax, such as "Saved it to assets/logo.png".
+ * Image and video files a reply names or links without embedding them, such as "Saved it to assets/logo.png".
  * Code blocks are skipped, since paths there are usually part of a command or a listing.
  */
-function mentionedImages(blocks: readonly Block[], links: FileLinks | undefined): string[] {
+function mentionedMedia(blocks: readonly Block[], links: FileLinks | undefined): string[] {
   if (!links) return [];
   const embedded = new Set<string>();
   const found = new Set<string>();
   for (const block of blocks) {
-    const images = blockImages(block, links);
-    for (const path of images.embedded) embedded.add(path);
-    for (const path of images.found) found.add(path);
+    const media = blockMedia(block, links);
+    for (const path of media.embedded) embedded.add(path);
+    for (const path of media.found) found.add(path);
   }
   return [...found].filter((path) => !embedded.has(path)).slice(0, 8);
 }
 
-type BlockImages = { links: FileLinks; embedded: string[]; found: string[] };
+type BlockMedia = { links: FileLinks; embedded: string[]; found: string[] };
 /** Read once per block and file list, since a streaming reply asks for all of them on every word. */
-const imagesByBlock = new WeakMap<Block, BlockImages>();
+const mediaByBlock = new WeakMap<Block, BlockMedia>();
 
-function blockImages(block: Block, links: FileLinks): BlockImages {
-  const known = imagesByBlock.get(block);
+function blockMedia(block: Block, links: FileLinks): BlockMedia {
+  const known = mediaByBlock.get(block);
   if (known?.links === links) return known;
-  const images: BlockImages = { links, embedded: [], found: [] };
-  imagesByBlock.set(block, images);
-  if (block.kind === "code" || block.kind === "rule") return images;
+  const media: BlockMedia = { links, embedded: [], found: [] };
+  mediaByBlock.set(block, media);
+  if (block.kind === "code" || block.kind === "rule") return media;
   const texts =
     block.kind === "list"
       ? listTexts(block)
@@ -430,21 +469,24 @@ function blockImages(block: Block, links: FileLinks): BlockImages {
   for (const text of texts) {
     for (const match of text.matchAll(INLINE)) {
       if (match[5]) {
-        const href = match[5].slice(match[5].indexOf("](") + 2, -1);
-        const path = imagePath(href, links);
-        if (path) images.embedded.push(path);
+        const { href } = linkParts(match[5]);
+        const path = imagePath(href, links) ?? videoPath(href, links);
+        if (path) media.embedded.push(path);
+      } else if (match[3]) {
+        const path = videoPath(linkParts(match[3]).href, links);
+        if (path) media.found.push(path);
       } else if (match[1]) {
         const code = match[1].slice(1, -1);
         // A screenshot an agent saved outside the worktree, such as in the temp folder, is named by full path.
         const path = links.resolve(code)?.path ?? (isAbsolutePath(code) ? code : undefined);
-        if (path && isImagePath(path)) images.found.push(path);
+        if (path && isMediaPath(path)) media.found.push(path);
       }
     }
     for (const reference of links.find(text)) {
-      if (isImagePath(reference.location.path)) images.found.push(reference.location.path);
+      if (isMediaPath(reference.location.path)) media.found.push(reference.location.path);
     }
   }
-  return images;
+  return media;
 }
 
 /** The start of a growing reply whose blocks are complete, with those blocks. */
@@ -498,16 +540,16 @@ const NOTHING_SETTLED: SettledMarkdown = { text: "", blocks: [] };
 /**
  * Renders agent replies as React elements. No HTML from the agent reaches the app's DOM; HTML and
  * SVG blocks preview inside a sandboxed frame with scripts and network requests off. With
- * `showImages`, image files the reply names show below it.
+ * `showMedia`, image and video files the reply names show below it.
  */
 export const Markdown = memo(function Markdown({
   text,
   links,
-  showImages = false,
+  showMedia = false,
 }: {
   text: string;
   links?: FileLinks | undefined;
-  showImages?: boolean;
+  showMedia?: boolean;
 }) {
   const settled = useRef<SettledMarkdown>(undefined);
   const blocks = useMemo(() => {
@@ -520,7 +562,9 @@ export const Markdown = memo(function Markdown({
     settled.current = parsed.settled;
     return parsed.blocks;
   }, [text]);
-  const images = useMemo(() => (showImages ? mentionedImages(blocks, links) : []), [showImages, blocks, links]);
+  const media = useMemo(() => (showMedia ? mentionedMedia(blocks, links) : []), [showMedia, blocks, links]);
+  const images = media.filter(isImagePath);
+  const videos = media.filter(isVideoPath);
   return (
     <div className="markdown">
       {blocks.map((block, index) => {
@@ -534,6 +578,9 @@ export const Markdown = memo(function Markdown({
           ))}
         </div>
       ) : null}
+      {videos.map((path) => (
+        <ChatVideo key={path} path={path} mentioned />
+      ))}
     </div>
   );
 });

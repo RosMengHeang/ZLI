@@ -1,3 +1,4 @@
+import { conversationThreads } from "@zli-v2/client-runtime";
 import {
   AgentName,
   agentNameTaken,
@@ -17,6 +18,8 @@ import { shallowArrayEqual } from "../runtime/runtimeStore.js";
 import type { RunStart } from "./bestOf.js";
 import { customChatTitle } from "./chatTitles.js";
 import type { FirstMessageFile } from "./handoff.js";
+
+export { conversationThreads };
 
 export type SessionMode = "terminal" | "chat";
 
@@ -372,27 +375,6 @@ export const sessionStatusLabel: Record<SessionStatus, string> = {
   failed: "Failed",
 };
 
-/**
- * The threads of one chat, oldest first: the thread itself and the ones it carries on, from each time the
- * person moved the chat to another agent or model.
- */
-export function conversationThreads(
-  thread: ThreadProjection,
-  threads: readonly ThreadProjection[] | undefined,
-): ThreadProjection[] {
-  const chain = [thread];
-  const seen = new Set([thread.threadId]);
-  let current = thread;
-  while (current.continues && !seen.has(current.continues)) {
-    const earlier = threads?.find((candidate) => candidate.threadId === current.continues);
-    if (!earlier) break;
-    chain.unshift(earlier);
-    seen.add(earlier.threadId);
-    current = earlier;
-  }
-  return chain;
-}
-
 export function sessionTitle(
   session: Pick<AgentSession, "thread" | "provider" | "threads"> & { mode?: SessionMode | undefined },
   messages: readonly ThreadMessageProjection[] | undefined,
@@ -722,6 +704,25 @@ export function gridColumns(count: number): number {
 /** Narrower than this, a terminal wraps most lines and a chat reads one word per line. */
 export const MIN_TILE_WIDTH = 380;
 const GRID_GAP = 8;
+
+/** The least height of a row once there are several; past that the grid scrolls. */
+export const MIN_ROW_HEIGHT = 260;
+
+/**
+ * Whether a tile's header can sit under the sidebar switch at the top left and the window's own buttons at the
+ * top right, so only those headers keep room for them. In a grid that scrolls, any row can reach the top.
+ */
+export function tileCorners(
+  index: number,
+  { columns, tall }: { columns: number; tall: number },
+  scrolls: boolean,
+): { left: boolean; right: boolean } {
+  const firstRow = index < columns;
+  if (!firstRow && !scrolls) return { left: false, right: false };
+  // The second row starts after the tall tiles, which reach down into it.
+  const column = firstRow ? index : (index + tall) % columns;
+  return { left: column === 0, right: column === columns - 1 };
+}
 
 /**
  * Columns for n tiles in a grid `width` pixels wide. Tiles that would fall under the minimum width

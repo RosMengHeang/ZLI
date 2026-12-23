@@ -18,7 +18,6 @@ import {
   projectNotesContext,
   type RuntimeEventEnvelope,
   type RuntimeProjection,
-  redactSecrets,
   requestGroup,
   requestMessage,
   type ThreadAttachment,
@@ -38,10 +37,12 @@ import { LeftRunning, type LeftRunningHost } from "../devservers/leftRunning.js"
 import type { AppsCall, AppsRunResult, AppsVerdict } from "../mcp/AppsProxy.js";
 import { appsCallEmail, describeAppsCall, withEmailEdits } from "../mcp/appsPolicy.js";
 import { CONNECTED_APPS_SERVER } from "../mcp/ConnectedApps.js";
+import { chatThreads } from "../move/ChatPackage.js";
 import type { Engine } from "../orchestration/Engine.js";
 import { storeThreadAttachments } from "../rpc/attachments.js";
 import { trustedProject } from "../terminal/agentTrust.js";
 import { approvalAllowed } from "./ClaudeCodeProviderAdapter.js";
+import { conversationRecap } from "./conversationRecap.js";
 import type {
   ProviderAccount,
   ProviderEvent,
@@ -91,11 +92,10 @@ const MAX_ENDED_TURNS = 20;
 const TAKEOVER_RETRY_BRIEF =
   "This chat was moved to you from another agent in ZLI, in the same folder. Its earlier conversation was left out of this message.";
 const MAX_PROVIDER_SESSION_ID = 500;
+const CARRY_LOST_NOTE =
+  "The agent could not open its session from the other machine, so it starts a new one. It reads this chat with your next message.";
 const FRESH_START_NOTE =
   "The earlier conversation could not be resumed, so the agent started over. ZLI gives it the end of the messages above with your next message.";
-/** Room for the recap a fresh session gets when the agent could not reopen its conversation. */
-const RECAP_CHAR_BUDGET = 30_000;
-const RECAP_MESSAGE_CHARS = 6_000;
 /**
  * How long an agent can sit idle before ZLI ends its process. Each idle CLI holds 100 MB or more, so a
  * long list of chats would otherwise keep all of them in memory. The chat stays idle, keeps its name,
@@ -408,6 +408,10 @@ export class ProviderReactor {
       case "thread.status.changed":
         if (envelope.event.status === "idle") this.track(this.flushQueue(envelope.event.threadId));
         return;
+      case "thread.move.changed":
+        // A move that was called off held these messages back.
+        if (!envelope.event.move) this.track(this.flushQueue(envelope.event.threadId));
+        return;
       case "thread.respond.requested":
         this.track(this.respond(envelope.event.threadId, envelope.event.requestId, envelope.event.decision));
         return;
@@ -463,9 +467,12 @@ export class ProviderReactor {
   private async start(intent: StartIntent): Promise<void> {
     try {
       const input = await this.sessionInput(intent.thread, intent.cwd);
-      const session = intent.thread.forkOf
-        ? await this.startFork(input, intent.thread.forkOf)
-        : await this.service.startSession(input);
+      const { forkOf, carries } = intent.thread;
+      const session = forkOf
+        ? await this.startFork(input, forkOf)
+        : carries
+          ? await this.startCarried(input, carries)
+          : await this.service.startSession(input);
       if (this.deleted.has(intent.thread.threadId)) {
         await this.forget(intent.thread.threadId);
         return;
@@ -473,7 +480,7 @@ export class ProviderReactor {
       await this.recordProviderSession(intent.thread.threadId, session.providerSessionId);
       // Settled before the agent goes idle, which sends its first message: that message reads the conversation
       // as text only when the agent could not copy its own session.
-      if (intent.thread.forkOf) await this.resolveFork(intent.thread.threadId, session.forked ? "native" : "copy");
+      if (forkOf || carries) await this.resolveFork(intent.thread.threadId, session.forked ? "native" : "copy");
       await this.status(intent.thread.threadId, "idle", { capabilities: this.sessionCapabilities(session) });
     } catch (error) {
       await this.fail(intent.thread.threadId, error, "Provider session failed to start.");
@@ -495,6 +502,39 @@ export class ProviderReactor {
       }
     }
     return this.service.startSession(input);
+  }
+
+  /**
+   * Starts the agent of a chat from another machine on a copy of the session that came with it. An agent that
+   * refuses the session starts empty and reads the chat as text. Some refuse only on the first turn, so that
+   * turn's message is kept to send again, as for a resume.
+   */
+  private async startCarried(input: SessionInput, carries: string): Promise<ProviderSession> {
+    try {
+      const session = await this.service.startSession({ ...input, forkSessionId: carries });
+      if (session.forked) this.resuming.set(input.threadId, {});
+      return session;
+    } catch {
+      const session = await this.service.startSession(input);
+      await this.message(input.threadId, "system", CARRY_LOST_NOTE);
+      return session;
+    }
+  }
+
+  /**
+   * How to pick a chat's conversation up again. A copy of a carried session may exist only once the agent has
+   * answered in it, so until the first message the copy is made again.
+   */
+  private async reopening(
+    thread: ThreadProjection,
+  ): Promise<{ forkSessionId: string } | { resumeSessionId: string } | undefined> {
+    const { carries, providerSessionId, threadId } = thread;
+    if (carries && thread.forked === "native") {
+      const { messages = [] } = await this.engine.projection();
+      const answered = messages.some((message) => message.threadId === threadId && message.role === "assistant");
+      if (!answered) return { forkSessionId: carries };
+    }
+    return providerSessionId ? { resumeSessionId: providerSessionId } : undefined;
   }
 
   private resolveFork(threadId: string, forked: "native" | "copy"): Promise<void> {
@@ -522,9 +562,10 @@ export class ProviderReactor {
       await this.fail(threadId, error, "Provider session failed to start.");
       return;
     }
-    if (thread.providerSessionId) {
+    const reopening = await this.reopening(thread);
+    if (reopening) {
       try {
-        const session = await this.service.startSession({ ...input, resumeSessionId: thread.providerSessionId });
+        const session = await this.service.startSession({ ...input, ...reopening });
         if (this.deleted.has(threadId)) {
           await this.forget(threadId);
           return;
@@ -691,9 +732,10 @@ export class ProviderReactor {
       const cwd = projection.worktrees.find((worktree) => worktree.worktreeId === thread?.worktreeId)?.path;
       if (!thread || !cwd) throw new Error("This chat's worktree is gone. Start a new chat.");
       const input = await this.sessionInput(thread, cwd);
-      if (thread.providerSessionId) {
+      const reopening = await this.reopening(thread);
+      if (reopening) {
         try {
-          const session = await this.service.startSession({ ...input, resumeSessionId: thread.providerSessionId });
+          const session = await this.service.startSession({ ...input, ...reopening });
           // Some CLIs only refuse an old conversation on its first turn; this keeps that turn's message to retry.
           this.resuming.set(threadId, {});
           await this.recordProviderSession(threadId, session.providerSessionId);
@@ -899,7 +941,9 @@ ${prompt}`
     const lost = this.lostConversation.delete(threadId);
     const fresh = said.length <= 1 || lost;
     const notes = fresh && project?.notes ? projectNotesContext(project.notes) : undefined;
-    const recap = lost ? conversationRecap(projection.messages ?? [], threadId, text) : undefined;
+    const recap = lost
+      ? conversationRecap(projection.messages ?? [], recapThreads(projection, thread, threadId), text)
+      : undefined;
     return [notes, recap].filter((part): part is string => !!part);
   }
 
@@ -2056,39 +2100,11 @@ function hasOpenRequest(
   return (projection.requests ?? []).some((request) => request.threadId === threadId && !isZliCard(request.requestId));
 }
 
-/**
- * The end of a chat's conversation, for an agent that started over without it. The message about to be sent
- * is left out, as it follows on its own.
- */
-export function conversationRecap(
-  messages: readonly { threadId: string; role: string; text: string }[],
+/** An agent that brought its session along lost the whole chat with it, not only what was said to it here. */
+function recapThreads(
+  projection: RuntimeProjection,
+  thread: ThreadProjection | undefined,
   threadId: string,
-  sending: string,
-): string | undefined {
-  const own = messages.filter(
-    (message) =>
-      message.threadId === threadId &&
-      (message.role === "user" || message.role === "assistant" || message.role === "agent") &&
-      message.text.trim(),
-  );
-  if (own.at(-1)?.role === "user" && own.at(-1)?.text === sending) own.pop();
-  const parts: string[] = [];
-  let room = RECAP_CHAR_BUDGET;
-  for (let index = own.length - 1; index >= 0 && room > 0; index -= 1) {
-    const message = own[index];
-    if (!message) continue;
-    const who = message.role === "user" ? "User" : message.role === "agent" ? "Message from another agent" : "You";
-    const body = message.text.trim();
-    const clipped = body.length > RECAP_MESSAGE_CHARS ? `${body.slice(0, RECAP_MESSAGE_CHARS)}…` : body;
-    const part = `## ${who}\n\n${redactSecrets(clipped).text}`;
-    if (parts.length > 0 && part.length > room) break;
-    parts.unshift(part);
-    room -= part.length;
-  }
-  if (parts.length === 0) return undefined;
-  const left = own.length - parts.length;
-  return [
-    "Your earlier session in this chat could not be reopened, so you start without it. Here is the end of that conversation, oldest first. Files may have changed since, so check them before you rely on it.",
-    `<earlier-conversation>\n${left > 0 ? `(${left} earlier ${left === 1 ? "message" : "messages"} left out)\n\n` : ""}${parts.join("\n\n")}\n</earlier-conversation>`,
-  ].join("\n\n");
+): ReadonlySet<string> {
+  return new Set(thread?.carries ? chatThreads(projection, threadId).map((entry) => entry.threadId) : [threadId]);
 }

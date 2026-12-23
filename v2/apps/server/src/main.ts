@@ -59,6 +59,8 @@ import { McpSignIns } from "./mcp/signIn/McpSignIns.js";
 import { SignInBroker } from "./mcp/signIn/SignInBroker.js";
 import { sealSignIns } from "./mcp/signIn/tokenFile.js";
 import { projectionMetroEnv } from "./mobile/metroEnv.js";
+import { keepsSessionFiles } from "./move/agentSessions.js";
+import { MoveService } from "./move/MoveService.js";
 import { AgentMessageReactor } from "./orchestration/AgentMessageReactor.js";
 import { Engine } from "./orchestration/Engine.js";
 import { PluginStore } from "./plugins/PluginStore.js";
@@ -441,6 +443,22 @@ export async function startRuntime(options: {
     attachmentsDir: join(dirname(databasePath), "attachments"),
     suggestPrompts,
   });
+  const moves = new MoveService({
+    engine,
+    git: new GitProcess({ maxOutputBytes: 64 * 1024 * 1024 }),
+    dir: join(dirname(databasePath), "moves"),
+    projectsDir: join(userHome, "zli-projects"),
+    attachmentsDir: join(dirname(databasePath), "attachments"),
+    agentHome: async (provider, accountId) => {
+      if (!keepsSessionFiles(provider)) return undefined;
+      const [variable, folder] =
+        provider === "codex" ? (["CODEX_HOME", ".codex"] as const) : (["CLAUDE_CONFIG_DIR", ".claude"] as const);
+      const account = await resolveAccount(provider, accountId);
+      return account?.env[variable] || process.env[variable]?.trim() || join(userHome, folder);
+    },
+    setup: (context) => worktreeSetup.run(context),
+  });
+  void moves.sweep().catch((error: unknown) => logger.record("warn", "Old moves were not cleared", {}, { error }));
   const agentMessageReactor = new AgentMessageReactor(engine);
   const diagnosticsReactor = new DiagnosticsReactor(engine, logger);
   const legacyImportReactor = new LegacyImportReactor(engine);
@@ -580,6 +598,7 @@ export async function startRuntime(options: {
     },
     attachmentsDir: join(dirname(databasePath), "attachments"),
     checkpoints,
+    moves,
     mcpServers,
     issues: { github: new GitHubIssues(), gitlab: new GitLabIssues(), linear: linearIssues },
     skills,

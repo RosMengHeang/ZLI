@@ -13,8 +13,8 @@ export const MIN_RUNS = 2;
 export const MAX_RUNS = 4;
 export const DEFAULT_RUNS = 3;
 
-/** The agent and model one run uses. No model means the agent's default. */
-export type RunAgent = { provider: string; model?: string | undefined };
+/** The agent, model, and approach one run uses. No model means the agent's default; no approach, the message as written. */
+export type RunAgent = { provider: string; model?: string | undefined; approach?: string | undefined };
 
 /** Where a run's files come from: another worktree as it is now, or the start of a saved turn. */
 export type RunStart = { kind: "worktree"; worktreeId: string } | { kind: "checkpoint"; checkpointId: string };
@@ -29,9 +29,15 @@ export type RunGroup = {
   prompt: string;
   sessionIds: string[];
   createdAt: string;
+  /** The approach a run was asked to take, by session. Runs that got the message as written are not listed. */
+  approaches?: Record<string, string> | undefined;
+  /** What the blind reviewer said, and the run it picked, if it picked one. */
+  verdict?: RunVerdict | undefined;
   /** Set once every run finished and the person was told. */
   notified?: boolean | undefined;
 };
+
+export type RunVerdict = { text: string; pickedSessionId?: string | undefined };
 
 export type RunState = "running" | "done" | "failed";
 
@@ -81,7 +87,9 @@ export function withoutRun(groups: readonly RunGroup[], sessionId: string): RunG
   return groups.flatMap((group) => {
     if (!group.sessionIds.includes(sessionId)) return [group];
     const sessionIds = group.sessionIds.filter((id) => id !== sessionId);
-    return sessionIds.length > 1 ? [{ ...group, sessionIds }] : [];
+    // The verdict names runs by number, and the numbers move when one goes.
+    const { verdict: _verdict, ...rest } = group;
+    return sessionIds.length > 1 ? [{ ...rest, sessionIds }] : [];
   });
 }
 
@@ -109,8 +117,23 @@ export function parseRunGroups(value: unknown): RunGroup[] {
       prompt: entry.prompt,
       sessionIds: entry.sessionIds.slice(0, MAX_RUNS),
       createdAt: entry.createdAt,
+      ...parsedApproaches(entry.approaches),
+      ...parsedVerdict(entry.verdict),
       ...(entry.notified === true ? { notified: true } : {}),
     }));
+}
+
+function parsedApproaches(value: unknown): Pick<RunGroup, "approaches"> {
+  if (typeof value !== "object" || value === null) return {};
+  const entries = Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === "string");
+  return entries.length > 0 ? { approaches: Object.fromEntries(entries) } : {};
+}
+
+function parsedVerdict(value: unknown): Pick<RunGroup, "verdict"> {
+  if (typeof value !== "object" || value === null) return {};
+  const { text, pickedSessionId } = value as { text?: unknown; pickedSessionId?: unknown };
+  if (typeof text !== "string" || !text) return {};
+  return { verdict: { text, ...(typeof pickedSessionId === "string" ? { pickedSessionId } : {}) } };
 }
 
 /** The agent answered the first message: a reply or an error came after it. */

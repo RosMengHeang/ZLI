@@ -1,8 +1,9 @@
 import * as Clipboard from "expo-clipboard";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { AppState, Image, ScrollView, StyleSheet, Text, View } from "react-native";
 
 import { MAX_ATTACHMENTS, type PhotoDraft } from "../lib/attachments.js";
+import { changePhotoDraft, usePhotoDraft } from "../lib/drafts.js";
 import { radius, space, type, usePalette } from "../theme.js";
 import { Sheet, SheetOption, Tappable } from "./components.js";
 import { Icon } from "./Icon.js";
@@ -12,13 +13,19 @@ type Source = "library" | "camera" | "paste";
 
 /**
  * Photos picked for one message, and the sheet that adds more from the library, the camera, or the clipboard. A
- * text box cannot take a pasted image on a phone, so a copied image comes in through Paste instead.
+ * text box cannot take a pasted image on a phone, so a copied image comes in through Paste instead. With `draftKey`
+ * they stay when the screen closes, like the words typed there.
  */
-export function usePhotoDrafts(onError: (message: string | undefined) => void) {
-  const [photos, setPhotos] = useState<PhotoDraft[]>([]);
+export function usePhotoDrafts(onError: (message: string | undefined) => void, draftKey?: string) {
+  const own = useId();
+  const key = draftKey ?? own;
+  const photos = usePhotoDraft(key);
+  const setPhotos = (change: (current: readonly PhotoDraft[]) => readonly PhotoDraft[]) =>
+    changePhotoDraft(key, change);
+  useEffect(() => () => changePhotoDraft(own, () => []), [own]);
   const [attaching, setAttaching] = useState(false);
   const [open, setOpen] = useState(false);
-  const room = MAX_ATTACHMENTS - photos.length;
+  const room = Math.max(0, MAX_ATTACHMENTS - photos.length);
   const attach = async (source: Source) => {
     setOpen(false);
     setAttaching(true);
@@ -40,7 +47,9 @@ export function usePhotoDrafts(onError: (message: string | undefined) => void) {
     attaching,
     room,
     remove: (id: string) => setPhotos((current) => current.filter((photo) => photo.id !== id)),
-    clear: () => setPhotos([]),
+    clear: () => setPhotos(() => []),
+    /** Puts files back that a message was going to carry, ahead of the ones picked since. */
+    restore: (files: readonly PhotoDraft[]) => setPhotos((current) => [...files, ...current]),
     openSheet: () => setOpen(true),
     paste: () => void attach("paste"),
     sheet: (
@@ -152,11 +161,19 @@ export function PhotoStrip({
     >
       {photos.map((photo) => (
         <View key={photo.id} style={local.photo}>
-          <Image
-            source={{ uri: photo.uri }}
-            style={[local.thumb, { backgroundColor: palette.well }]}
-            accessibilityLabel={photo.name}
-          />
+          {photo.mimeType === "text/plain" ? (
+            <View style={[local.thumb, local.file, { backgroundColor: palette.well }]}>
+              <Text style={[local.fileName, { color: palette.muted }]} numberOfLines={3}>
+                {photo.name}
+              </Text>
+            </View>
+          ) : (
+            <Image
+              source={{ uri: photo.uri }}
+              style={[local.thumb, { backgroundColor: palette.well }]}
+              accessibilityLabel={photo.name}
+            />
+          )}
           <Tappable
             accessibilityRole="button"
             accessibilityLabel={`Remove ${photo.name}`}
@@ -196,6 +213,8 @@ const local = StyleSheet.create({
   photos: { gap: space.sm, paddingHorizontal: space.xs, paddingTop: space.xs, paddingBottom: space.xs },
   photo: { paddingTop: 6, paddingRight: 6 },
   thumb: { width: 60, height: 60, borderRadius: radius.sm + 2 },
+  file: { justifyContent: "center", padding: space.xs },
+  fileName: { ...type.caption },
   loading: { alignItems: "center", justifyContent: "center", marginTop: 6 },
   remove: {
     position: "absolute",

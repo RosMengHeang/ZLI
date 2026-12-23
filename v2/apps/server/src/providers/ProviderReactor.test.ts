@@ -1509,6 +1509,84 @@ describe("ProviderReactor resume", () => {
     await cleanup();
   });
 
+  const nextId = ThreadId.parse("00000000-0000-4000-8000-000000000906");
+  /** The chat goes on with an agent that brought its session from another machine. */
+  async function arrive(adapter: ForkingAdapter) {
+    const made = await setup(adapter);
+    await made.dispatch({
+      type: "thread.message",
+      message: { messageId: "old-1", threadId, role: "user", text: "SAID BEFORE THE MOVE" },
+    });
+    await made.dispatch({ type: "thread.stop", threadId });
+    await made.reactor.waitForIdle();
+    await made.dispatch({
+      type: "thread.start",
+      threadId: nextId,
+      worktreeId,
+      provider: "codex",
+      cwd: "C:\\workspace\\resume-tree",
+      continues: threadId,
+      carries: "carried-1",
+    });
+    await made.reactor.waitForIdle();
+    const next = async () => (await made.engine.projection()).threads.find((entry) => entry.threadId === nextId);
+    const ask = async () => {
+      await made.dispatch({
+        type: "thread.queue",
+        queueId: crypto.randomUUID(),
+        threadId: nextId,
+        text: "Go on",
+        context: "MOVED HERE",
+        forkContext: "CHAT AS TEXT",
+      });
+      await made.reactor.waitForIdle();
+      return adapter.turnInputs.at(-1)?.text ?? "";
+    };
+    return { ...made, next, ask };
+  }
+
+  it("starts a chat from another machine on the session it brought, also after a stop before its first turn", async () => {
+    const adapter = new ForkingAdapter();
+    const { next, ask, dispatch, reactor, cleanup } = await arrive(adapter);
+    expect(adapter.startInputs.at(-1)).toMatchObject({ threadId: nextId, forkSessionId: "carried-1" });
+    expect(await next()).toMatchObject({ forked: "native", status: "idle" });
+    // Agents write a copied session only once they answer in it, so there is nothing to resume yet.
+    await dispatch({ type: "thread.stop", threadId: nextId });
+    await reactor.waitForIdle();
+    const sent = await ask();
+    expect(adapter.startInputs.at(-1)).toMatchObject({ threadId: nextId, forkSessionId: "carried-1" });
+    expect(sent).toContain("MOVED HERE");
+    expect(sent).not.toContain("CHAT AS TEXT");
+    await cleanup();
+  });
+
+  it("reads the chat as text when the agent refuses the session it brought", async () => {
+    const adapter = new ForkingAdapter();
+    adapter.canFork = false;
+    const { next, ask, messages, cleanup } = await arrive(adapter);
+    expect(await next()).toMatchObject({ forked: "copy", status: "idle" });
+    expect((await messages()).at(-1)?.[1]).toContain("could not open its session from the other machine");
+    expect(await ask()).toContain("CHAT AS TEXT");
+    await cleanup();
+  });
+
+  it("gives the whole chat back when the brought session is refused on the first turn", async () => {
+    const adapter = new ForkingAdapter();
+    const { ask, cleanup } = await arrive(adapter);
+    const send = adapter.sendTurn.bind(adapter);
+    let refused = false;
+    adapter.sendTurn = async (input) => {
+      if (refused) return send(input);
+      refused = true;
+      throw new Error("No conversation found");
+    };
+    const sent = await ask();
+    expect(adapter.startInputs.at(-1)).not.toHaveProperty("forkSessionId");
+    expect(sent).toContain("SAID BEFORE THE MOVE");
+    expect(sent).toContain("Go on");
+    await cleanup();
+  });
+
   it("records the agent's conversation id and resumes it when an ended chat gets a message", async () => {
     const adapter = new IdentifiedAdapter();
     const { reactor, dispatch, thread, messages, cleanup } = await setup(adapter);

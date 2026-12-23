@@ -3,6 +3,9 @@ import type {
   AgentReachRequest,
   BrowserTabProjection,
   BrowserViewport,
+  ChatSwitchAction,
+  ChatSwitchAnswer,
+  ChatSwitchSummary,
   CloudCreateInput,
   CloudProviderId,
   CloudProviderStatus,
@@ -35,6 +38,11 @@ import type {
   MobileWifiPairInput,
   MobileWifiQrPairInput,
   MobileWifiResult,
+  MoveArrival,
+  MoveCheck,
+  MoveProgress,
+  MoveRoute,
+  MoveStart,
   OpenInApp,
   PeerApproveInput,
   PeerHostStatus,
@@ -44,11 +52,13 @@ import type {
   RemoteFeature,
   RemoteMachineId,
   RpcResponse,
+  RunPreview,
   RuntimeEventEnvelope,
   RuntimeProjection,
   SshDiscoveredHost,
   TerminalAttachSnapshot,
   TerminalStreamMessage,
+  ThreadId,
   UpdateStatus,
   WhatsNew,
 } from "@zli-v2/contracts";
@@ -82,6 +92,13 @@ export type ZliBridge = {
           | { kind: "stream"; message: TerminalStreamMessage },
       ) => void,
     ): () => void;
+  };
+  /** Missing outside the desktop app. */
+  previews?: {
+    /** Shows exactly these pages; one left out is closed. */
+    set(input: { previews: readonly (Omit<RunPreview, "worktreeId"> & { worktreeId: string })[] }): Promise<void>;
+    reload(worktreeId: string): Promise<void>;
+    freePorts(count: number): Promise<number[]>;
   };
   browser: {
     create(input: unknown): Promise<BrowserTabProjection>;
@@ -188,6 +205,14 @@ export type ZliBridge = {
     respondToPairing(id: string, allow: boolean): Promise<MobileAccessStatus>;
     onStatus(listener: (status: MobileAccessStatus) => void): () => void;
   };
+  /** Present in the desktop app. Shares the waiting agent switches with the paired phones. */
+  chatSwitches?: {
+    publish(switches: ChatSwitchSummary[]): Promise<void>;
+    /** What a phone asked for. The listener does it and answers. */
+    onRequest(listener: (action: ChatSwitchAction) => ChatSwitchAnswer | Promise<ChatSwitchAnswer>): () => void;
+    /** The bytes of a queued message's file as base64, or undefined when it cannot be read. */
+    readFile(threadId: string, path: string): Promise<string | undefined>;
+  };
   /** Present in the desktop app: which machine the window shows, and the remote host beside this computer. */
   machine?: MachineBridge;
   /** Present in the desktop app. Questions from agents that want to reach other projects. */
@@ -247,6 +272,23 @@ export type MachineBridge = {
     pause(input: CloudSandboxActionInput): Promise<{ sandbox: CloudSandboxInfo; view: MachineView }>;
     stop(input: CloudSandboxActionInput): Promise<{ sandbox: CloudSandboxInfo; view: MachineView }>;
     delete(input: CloudSandboxActionInput): Promise<MachineView>;
+  };
+  /** Moving chats between machines. Missing on older shells. */
+  move?: {
+    list(): Promise<MoveProgress[]>;
+    onChange(listener: (moves: MoveProgress[]) => void): () => void;
+    check(route: MoveRoute): Promise<MoveCheck>;
+    /** Undefined when the person said no to sending to this machine. */
+    start(input: MoveStart): Promise<MoveProgress | undefined>;
+    cancel(moveId: string): Promise<void>;
+    dismiss(moveId: string): Promise<void>;
+    retry(): Promise<void>;
+    /** The agent that carries a moved chat on over there. */
+    find(moveId: string, on: string): Promise<ThreadId>;
+    /** Switches the window to the machine and opens the chat or page there. The window reloads. */
+    open(arrival: MoveArrival): Promise<MachineView>;
+    /** What this page was switched here to show. Answered once. */
+    arrival(): Promise<MoveArrival | undefined>;
   };
   /** ZLI-to-ZLI desktop peer sharing (host sharing + client joining over LAN or E2E relay). */
   peer?: {
