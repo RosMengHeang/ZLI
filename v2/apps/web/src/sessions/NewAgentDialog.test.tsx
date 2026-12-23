@@ -84,6 +84,57 @@ describe("NewAgentDialog workspace", () => {
   });
 });
 
+describe("NewAgentDialog with a worktree made a moment ago", () => {
+  const worktreeId = "00000000-0000-4000-8000-000000000020";
+
+  async function openBeforeItArrives() {
+    const before = projectionFor(true);
+    const after = {
+      ...before,
+      worktrees: [
+        { worktreeId, projectId, path: "D:/worktrees/design", branch: "design", status: "ready", kind: "worktree" },
+      ],
+    } as unknown as RuntimeProjection;
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    const show = (projection: RuntimeProjection) =>
+      act(async () => {
+        root.render(
+          <NewAgentDialog
+            projection={projection}
+            initialProject={projection.projects[0]}
+            initialWorktreeId={worktreeId}
+            onClose={() => undefined}
+            onSubmit={async () => undefined}
+          />,
+        );
+      });
+    await show(before);
+    return { arrive: () => show(after) };
+  }
+
+  const placement = (value: string) =>
+    document.querySelector<HTMLInputElement>(`input[name="agent-placement"][value="${value}"]`);
+
+  it("moves to the worktree when it arrives after the dialog opened", async () => {
+    const { arrive } = await openBeforeItArrives();
+    expect(placement("new")?.checked).toBe(true);
+
+    await arrive();
+    expect(placement("existing")?.checked).toBe(true);
+  });
+
+  it("keeps the place the person picked while it was on its way", async () => {
+    const { arrive } = await openBeforeItArrives();
+    await act(async () => placement("checkout")?.click());
+
+    await arrive();
+    expect(placement("checkout")?.checked).toBe(true);
+  });
+});
+
 describe("NewAgentDialog branch", () => {
   it("reads the branch of a folder that has no checkout yet and shows it", async () => {
     const dispatch = vi.fn(
