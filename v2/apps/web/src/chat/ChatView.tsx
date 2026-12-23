@@ -7,6 +7,7 @@ import {
   conversationHeadThread,
   followUpsIn,
   type HeldMessage,
+  movedNote,
   type PermissionMode,
   type RuntimeProjection,
   redactSecrets,
@@ -44,6 +45,7 @@ import { useRun } from "../buddies/useRun.js";
 import { type FileLinks, useFileIndexContext, useFileLinks } from "../files/FileIndex.js";
 import { useKnownPlanLimits } from "../limits/limits.js";
 import { makeCommandId } from "../runtime/commandId.js";
+import { MoveNotice } from "../machines/move/MoveNotice.js";
 import { currentPeerGrant } from "../runtime/machine.js";
 import { useRuntime, useRuntimeConnected, useRuntimeSelector } from "../runtime/RuntimeProvider.js";
 import { entriesForThread, entriesForThreads, entriesInOrder, shallowArrayEqual } from "../runtime/runtimeStore.js";
@@ -714,8 +716,9 @@ export function ChatView({
     void reloadFiles(linkWorktreeId, turnRunning ? 3_000 : 0).catch(() => undefined);
   }, [reloadFiles, linkWorktreeId, turnRunning, stepCount]);
   // The agent's own conversation id lets the next message start it again where it left off.
-  const resumable = ended && Boolean(thread.providerSessionId) && worktree !== undefined;
-  const canSend = !ended || resumable;
+  const moved = thread.move !== undefined && thread.move.state !== "waiting";
+  const resumable = ended && !moved && Boolean(thread.providerSessionId) && worktree !== undefined;
+  const canSend = !moved && (!ended || resumable);
   const working = thread.status === "working" || thread.status === "waiting";
   const { busySend } = useAppSettings();
   // Only a running turn takes a steer; a message sent while the agent waits on you still queues.
@@ -919,8 +922,16 @@ export function ChatView({
     ]
       .filter(Boolean)
       .join("\n\n");
+    // An agent that came from another machine with its session only needs to know that it moved. The conversation goes
+    // as text beside that, for one that could not open its session.
+    const carried = takeover !== undefined && thread.carries !== undefined;
     const brief =
-      [options.note, recovery ? redactSecrets(recovery).text : undefined, roomContext, nativeKept]
+      [
+        options.note,
+        recovery ? redactSecrets(recovery).text : undefined,
+        carried ? movedNote(worktree?.branch ?? "the current branch") : roomContext,
+        nativeKept,
+      ]
         .filter(Boolean)
         .join("\n\n") || undefined;
     const mode = options.permissionMode ?? permissionMode;
@@ -942,6 +953,7 @@ export function ChatView({
             ...(permissionSwitch && mode !== threadMode ? { permissionMode: mode } : {}),
             ...(attachments.length > 0 ? { attachments } : {}),
             ...(brief ? { context: brief } : {}),
+            ...(carried ? { forkContext: takeover } : {}),
             ...(options.steer ? { steer: true } : {}),
           }),
         },
@@ -2841,8 +2853,15 @@ export function ChatView({
                 },
             ])}
           />
+          <MoveNotice
+            machine={bridge?.machine}
+            thread={thread}
+            title={displayTitle(messages) || displayName}
+            onKeepHere={(moveId) => run({ type: "machine.move.undo", moveId })}
+            onCopy={onBranch && lastIndex >= 0 ? () => branchAt(lastIndex) : undefined}
+          />
           {ended && !resumable && traySections ? <div className="composer-tray is-loose">{traySections}</div> : null}
-          {ended && !resumable ? (
+          {ended && !resumable && !moved ? (
             <div className={`chat-ended${thread.status === "failed" ? " is-failed" : ""}`} role="status">
               <Icon name={thread.status === "failed" ? "alert" : "square"} size={13} />
               <span className="chat-ended-copy">
@@ -2873,7 +2892,7 @@ export function ChatView({
               </Button>
             </div>
           ) : null}
-          {ended && !resumable ? (
+          {moved || (ended && !resumable) ? (
             <div className="composer-below chat-ended-below">
               <PullRequestStrip
                 worktreeId={worktree?.worktreeId}

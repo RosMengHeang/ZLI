@@ -38,6 +38,11 @@ import type {
   MobileWifiPairInput,
   MobileWifiQrPairInput,
   MobileWifiResult,
+  MoveArrival,
+  MoveCheck,
+  MoveProgress,
+  MoveRoute,
+  MoveStart,
   OpenInApp,
   PeerApproveInput,
   PeerHostStatus,
@@ -52,6 +57,7 @@ import type {
   SshDiscoveredHost,
   TerminalAttachSnapshot,
   TerminalStreamMessage,
+  ThreadId,
   UpdateStatus,
   WhatsNew,
 } from "@zli-v2/contracts";
@@ -258,6 +264,23 @@ export type MachineBridge = {
     pause(input: CloudSandboxActionInput): Promise<{ sandbox: CloudSandboxInfo; view: MachineView }>;
     stop(input: CloudSandboxActionInput): Promise<{ sandbox: CloudSandboxInfo; view: MachineView }>;
     delete(input: CloudSandboxActionInput): Promise<MachineView>;
+  };
+  /** Moving chats between machines. Missing on older shells. */
+  move?: {
+    list(): Promise<MoveProgress[]>;
+    onChange(listener: (moves: MoveProgress[]) => void): () => void;
+    check(route: MoveRoute): Promise<MoveCheck>;
+    /** Undefined when the person said no to sending to this machine. */
+    start(input: MoveStart): Promise<MoveProgress | undefined>;
+    cancel(moveId: string): Promise<void>;
+    dismiss(moveId: string): Promise<void>;
+    retry(): Promise<void>;
+    /** The agent that carries a moved chat on over there. */
+    find(moveId: string, on: string): Promise<ThreadId>;
+    /** Switches the window to the machine and opens the chat or page there. The window reloads. */
+    open(arrival: MoveArrival): Promise<MachineView>;
+    /** What this page was switched here to show. Answered once. */
+    arrival(): Promise<MoveArrival | undefined>;
   };
   /** ZLI-to-ZLI desktop peer sharing (host sharing + client joining over LAN or E2E relay). */
   peer?: {

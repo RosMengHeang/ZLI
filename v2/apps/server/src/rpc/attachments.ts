@@ -11,7 +11,7 @@ import type {
 
 export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 
-const EXTENSIONS: Record<AttachmentMimeType, string> = {
+export const ATTACHMENT_EXTENSIONS: Record<AttachmentMimeType, string> = {
   "image/png": "png",
   "image/jpeg": "jpg",
   "image/gif": "gif",
@@ -88,7 +88,10 @@ async function storeUpload(
     throw new AttachmentError(mismatch(name, mimeType));
   }
   await mkdir(directory, { recursive: true });
-  const path = join(directory, `${createHash("sha256").update(bytes).digest("hex")}.${EXTENSIONS[mimeType]}`);
+  const path = join(
+    directory,
+    `${createHash("sha256").update(bytes).digest("hex")}.${ATTACHMENT_EXTENSIONS[mimeType]}`,
+  );
   try {
     await writeFile(path, bytes, { flag: "wx" });
   } catch (error) {

@@ -72,6 +72,7 @@ A pick made during a reply shows a line above the message box:
 - A failed switch stays above the message box with the reason, the messages it holds, **Try again** and **Cancel**. Cancel puts the messages and files back in the message box of the device it was pressed on. The person can also carry on with the current agent.
 - If the new agent runs but a message could not be sent, trying again sends only what is left.
 - A switch that is under way cannot be cancelled.
+- A chat that moves to another machine keeps its agent. A waiting switch stops with that reason and keeps its messages.
 - Each step checks that the chat is still on the agent the switch was made for. If another device already switched it, the waiting change is dropped.
 
 ## Handoff

@@ -136,6 +136,33 @@ describe("ChatSwitchRunner", () => {
     expect(fake.host.onSwitched).toHaveBeenCalledOnce();
   });
 
+  it("leaves a chat that moves to another machine with its agent, and keeps the held messages", async () => {
+    const move = { moveId: "m", state: "waiting", machineId: "b", machineLabel: "Studio" };
+    const fake = runtime();
+    const switches = run(fake);
+    switches.set(change({ held: [{ text: "Then add tests" }] }));
+    fake.setThread("old", { status: "idle", move });
+    await settle();
+    expect(fake.sent).toEqual([]);
+    expect(switches.get("old")).toMatchObject({
+      failed: "This chat is moving to Studio.",
+      held: [{ text: "Then add tests" }],
+    });
+    // The move was called off, so trying again works.
+    fake.setThread("old", { move: undefined });
+    switches.retry("old");
+    await settle();
+    expect(fake.types()).toEqual(["thread.stop", "thread.start", "thread.queue"]);
+
+    const departed = runtime({ threads: [thread({ status: "stopped", move: { ...move, state: "departed" } })] });
+    stop?.();
+    const gone = run(departed);
+    gone.set(change());
+    await settle();
+    expect(departed.sent).toEqual([]);
+    expect(gone.get("old")).toBeUndefined();
+  });
+
   it("keeps the name the person gave the chat, unless another agent took it", async () => {
     const named = runtime({ threads: [thread({ name: "Fix login", status: "idle" })] });
     run(named).set(change());

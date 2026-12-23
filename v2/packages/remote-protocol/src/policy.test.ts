@@ -1,4 +1,4 @@
-import { ProjectId, type RuntimeProjection, WorktreeId } from "@zli-v2/contracts";
+import { MOVE_COMMAND_TYPES, ProjectId, type RuntimeProjection, WorktreeId } from "@zli-v2/contracts";
 import { describe, expect, it } from "vitest";
 
 import { checkPhoneMessage, isPhoneCommand, PHONE_COMMANDS, worktreeRoot } from "./policy.js";
@@ -145,6 +145,11 @@ describe("phone message policy", () => {
     expect(decide({ type: "task.cancel", taskId: "t1" })).toBe("forward");
     expect(decide({ type: "goal.stop", goalId: "g1" })).toBe("forward");
     expect(decide({ type: "task.retry", taskId: "t1" })).toBe("forward");
+  });
+
+  it("cannot move chats between machines, or mark one as moved", () => {
+    for (const type of [...MOVE_COMMAND_TYPES, "thread.move.set", "thread.import"])
+      expect(isPhoneCommand(type), type).toBe(false);
   });
 
   it("only lists real runtime commands", () => {

@@ -1,4 +1,4 @@
-import { conversationThreads, latestThread } from "@zli-v2/client-runtime";
+import { conversationThreads, latestThread, movedText } from "@zli-v2/client-runtime";
 import { savedPermission, startingPermission } from "@zli-v2/contracts";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Linking, StyleSheet, Text, View } from "react-native";
@@ -132,7 +132,8 @@ function ChatScreen({ threadId: openedId }: { threadId: string }) {
     (change) => change.threadId === threadId || change.startedThreadId === threadId,
   );
   // The desktop starts a stopped agent again when a message arrives, if the agent kept its conversation.
-  const over = ended && thread.providerSessionId === undefined && !waiting;
+  const moved = thread.move && thread.move.state !== "waiting" ? thread.move : undefined;
+  const over = moved !== undefined || (ended && thread.providerSessionId === undefined && !waiting);
   // An agent that took the chat over reads the conversation so far with its first message.
   const needsContext = thread.continues !== undefined && !said && queued.length === 0;
   const hasSide = sideChatOf(projection, threadId) !== undefined;
@@ -312,8 +313,9 @@ function ChatScreen({ threadId: openedId }: { threadId: string }) {
         {over ? (
           <View style={[local.ended, { backgroundColor: palette.surface, borderColor: palette.border }]}>
             <Text style={[local.endedText, { color: palette.muted }]}>
-              {thread.status === "failed" ? "This agent failed." : "This agent stopped."} Start a new chat to keep
-              working.
+              {moved
+                ? movedText(moved)
+                : `${thread.status === "failed" ? "This agent failed." : "This agent stopped."} Start a new chat to keep working.`}
             </Text>
             <Button
               label="New chat"

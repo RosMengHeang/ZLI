@@ -9,6 +9,7 @@ import {
   type RuntimeProjection,
   savedPermission,
   startingPermission,
+  type ThreadMove,
   type ThreadProjection,
   type ThreadQueuedMessage,
   worktreeHasLiveThread,
@@ -236,6 +237,13 @@ export class ChatSwitches {
   }
 }
 
+/** Why a chat that leaves for another machine, or lives there now, does not change here. */
+export function movedText(move: ThreadMove): string {
+  return move.state === "departed"
+    ? `This chat is on ${move.machineLabel} now.`
+    : `This chat is moving to ${move.machineLabel}.`;
+}
+
 export type ChatSwitchHost = {
   /** The latest projection, or undefined while the runtime cannot be reached. */
   projection(): RuntimeProjection | undefined;
@@ -288,9 +296,16 @@ export class ChatSwitchRunner {
       if (change.failed) {
         // It stays with the chat when that moves some other way, so the messages it holds are never out of sight.
         const now = latestThread(projection.threads, threadId);
-        if (!now) this.switches.cancel(threadId);
+        if (!now || (now.move?.state === "departed" && !change.held?.length)) this.switches.cancel(threadId);
         else if (now.threadId !== threadId && now.threadId !== change.startedThreadId)
           this.switches.update(threadId, { threadId: now.threadId, startedThreadId: undefined });
+        continue;
+      }
+      // A chat on its way to another machine goes there with the agent it has.
+      const move = projection.threads.find((thread) => thread.threadId === threadId)?.move;
+      if (move && !change.startedThreadId) {
+        this.#unschedule(threadId);
+        this.switches.fail(threadId, movedText(move));
         continue;
       }
       const state = switchState(projection, change);

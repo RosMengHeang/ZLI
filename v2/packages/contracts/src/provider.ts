@@ -2,6 +2,7 @@ import * as z from "zod";
 
 import { AgentName, StartedBy } from "./agentName.js";
 import { AccountId, ProjectId, SessionId, ThreadId, TurnId, WorktreeId } from "./ids.js";
+import { ThreadMove } from "./threadMove.js";
 
 export const BuiltInProviderKind = z.enum([
   "codex",
@@ -246,6 +247,13 @@ export const ThreadProjection = z.object({
   forkOf: ThreadId.optional(),
   /** How the fork got the conversation, once its agent started: its own session copy, or the text. */
   forked: z.enum(["native", "copy"]).optional(),
+  /**
+   * An agent session brought from another machine. The agent starts on a copy of it, as a fork does, and `forked`
+   * says whether that worked.
+   */
+  carries: z.string().min(1).max(500).optional(),
+  /** The chat is moving to another machine, or lives there now. It takes no messages here. */
+  move: ThreadMove.optional(),
   createdAt: z.string().datetime({ offset: true }).optional(),
   updatedAt: z.string().datetime({ offset: true }).optional(),
 });
