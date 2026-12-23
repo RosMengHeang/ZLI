@@ -78,7 +78,7 @@ import type { SentNotice } from "../review/SendToAgentButton.js";
 import { recordShippedPullRequest, shippedPullRequestOf } from "../review/shippedPullRequests.js";
 import { getBridge, type ZliBridge } from "../runtime/bridge.js";
 import { makeCommandId } from "../runtime/commandId.js";
-import { isRemoteMachine } from "../runtime/machine.js";
+import { currentMachine, isRemoteMachine } from "../runtime/machine.js";
 import { RuntimeProvider, useRuntime, useShellProjection } from "../runtime/RuntimeProvider.js";
 import { AgentTile } from "../sessions/AgentTile.js";
 import { BoardDividers, boardTracks } from "../sessions/BoardDividers.js";
@@ -527,16 +527,19 @@ function WorkspaceApp() {
   // Terminal work keeps its board of agents.
   // Only the "several chats at once" setting puts more than one on screen; the work style never does.
   // Until the board has been started, the chat already on screen stays alone.
-  const severalOnScreen = settings.severalChats && workbench.setAside !== undefined;
+  const machineId = currentMachine(bridge)?.machineId ?? "local";
+  const boardStarted = workbench.boardMachines?.includes(machineId) === true;
+  const severalOnScreen = settings.severalChats && boardStarted;
   const shownAlone = severalOnScreen ? undefined : (activeSession ?? tiles.at(-1));
   const visibleTiles = maximized ? [maximized] : shownAlone ? [shownAlone] : tiles;
   const shownId = visibleTiles[0]?.sessionId;
-  const boardStarted = workbench.setAside !== undefined;
   useEffect(() => {
     if (!projection || settings.severalChats === boardStarted) return;
     const sessionIds = sessions.map((session) => session.sessionId);
-    updateWorkbench((state) => (settings.severalChats ? startBoard(state, sessionIds, shownId) : endBoard(state)));
-  }, [projection, settings.severalChats, boardStarted, sessions, shownId, updateWorkbench]);
+    updateWorkbench((state) =>
+      settings.severalChats ? startBoard(state, machineId, sessionIds, shownId) : endBoard(state),
+    );
+  }, [projection, machineId, settings.severalChats, boardStarted, sessions, shownId, updateWorkbench]);
   const findWorktree = useCallback(
     (worktreeId: string | undefined) => projection?.worktrees.find((worktree) => worktree.worktreeId === worktreeId),
     [projection?.worktrees],
@@ -1656,7 +1659,8 @@ function WorkspaceApp() {
         ? projection.providers?.find((entry) => entry.provider === choice.provider && entry.status === "found")
         : undefined) ?? defaultAgent(pickableProviders(projection.providers) ?? [], defaults.provider);
     // New chat is a chat. Someone who chose Terminal or Chat + terminal in Settings, or has no agent installed yet,
-    // gets the dialog to pick from, unless they already typed the first message; the dialog with every option is also in the palette as New agent with options.
+    // gets the dialog to pick from, unless they already typed
+    // the first message. The dialog with every option is also in the palette as New agent with options.
     if (!target || defaults.mode === "terminal" || (defaults.withTerminal && !typed?.trim()) || !agent) {
       openNewAgentDialog(project);
       return;

@@ -157,3 +157,31 @@ for (const mode of ["terminal", "chat"] as const) {
     }
   });
 }
+
+test("Chat + terminal asks for the agent on New chat and opens no terminal", async () => {
+  test.skip(process.env.ZLI_RUN_E2E !== "1", "Electron integration tests run explicitly in CI.");
+  const { root, repo } = await createGitFixture();
+  let fixture: DesktopFixture | undefined;
+  try {
+    fixture = await launchDesktop(repo, root);
+    const { page } = fixture;
+    await page.evaluate(() => {
+      const key = "zli.settings.v1";
+      const settings = JSON.parse(window.localStorage.getItem(key) ?? "{}") as Record<string, unknown>;
+      const defaults = { mode: "chat", withTerminal: true };
+      window.localStorage.setItem(key, JSON.stringify({ ...settings, defaults }));
+      window.dispatchEvent(new StorageEvent("storage", { key }));
+    });
+    await page.getByRole("button", { name: "New chat", exact: true }).first().click();
+    const dialog = page.getByRole("dialog", { name: "New agent" });
+    await expect(dialog).toBeVisible();
+    await dialog.getByText("Codex", { exact: true }).click();
+    await dialog.getByText("Chat", { exact: true }).click();
+    await dialog.getByRole("button", { name: "Start agent" }).click();
+    await expect(page.locator(".agent-tile")).toHaveCount(1);
+    await expect(page.getByRole("textbox", { name: /^Message / })).toBeEnabled({ timeout: 30_000 });
+    await expect(page.locator(".terminal-drawer")).toHaveCount(0);
+  } finally {
+    if (fixture) await closeDesktop(fixture);
+  }
+});

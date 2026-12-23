@@ -24,6 +24,8 @@ export type WorkbenchState = {
    * off gives them back.
    */
   setAside?: string[] | undefined;
+  /** The machines whose chats that was done for. Another machine brings its own history, so it starts once too. */
+  boardMachines?: string[] | undefined;
   /** The sizes the person dragged the board to, for each arrangement of columns and rows, such as "2x2". */
   boardSizes?: Record<string, BoardSizes> | undefined;
   /**
@@ -96,6 +98,7 @@ export function forgetSession(state: WorkbenchState, sessionId: string): Workben
  */
 export function startBoard(
   state: WorkbenchState,
+  machineId: string,
   sessionIds: readonly string[],
   shownId: string | undefined,
 ): WorkbenchState {
@@ -104,7 +107,8 @@ export function startBoard(
   return {
     ...state,
     closed: [...closed, ...setAside],
-    setAside,
+    setAside: [...(state.setAside ?? []), ...setAside],
+    boardMachines: [...(state.boardMachines ?? []), machineId],
     // Boards remembered from before would bring the same crowd back.
     boards: {},
     activeSessionId: shownId,
@@ -116,7 +120,12 @@ export function startBoard(
 export function endBoard(state: WorkbenchState): WorkbenchState {
   if (!state.setAside) return state;
   const setAside = new Set(state.setAside);
-  return { ...state, closed: state.closed.filter((id) => !setAside.has(id)), setAside: undefined };
+  return {
+    ...state,
+    closed: state.closed.filter((id) => !setAside.has(id)),
+    setAside: undefined,
+    boardMachines: undefined,
+  };
 }
 
 /** The project of each session whose worktree is known, in session order. Sub-agents belong to their worktree's project. */
@@ -359,6 +368,7 @@ export function parseWorkbenchState(raw: string | null): WorkbenchState {
       // Never cut short: an id dropped from here would put that chat back on the board.
       closed: [...new Set(allStrings(value.closed))],
       ...(value.boardSizes ? { boardSizes: parseBoardSizes(value.boardSizes) } : {}),
+      ...(Array.isArray(value.boardMachines) ? { boardMachines: strings(value.boardMachines) } : {}),
       ...(Array.isArray(value.setAside) ? { setAside: allStrings(value.setAside) } : {}),
       boards: boardChoices(value.boards),
       pending,

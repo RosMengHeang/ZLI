@@ -35,7 +35,7 @@ describe("several chats at once", () => {
 
   it("starts with the chat on screen and gives the others back when turned off", () => {
     const before = state({ closed: ["a3"], boards: { A: ["a1", "a2"] }, activeSessionId: "a2" });
-    const board = startBoard(before, all, "a2");
+    const board = startBoard(before, "local", all, "a2");
     expect(open(board)).toEqual(["a2"]);
     expect(board.boards).toEqual({});
     const after = endBoard(board);
@@ -44,13 +44,22 @@ describe("several chats at once", () => {
     expect(endBoard(after)).toBe(after);
   });
 
+  it("sets another machine's chats aside too, and gives both back", () => {
+    const local = startBoard(state(), "local", ["a1", "a2"], "a1");
+    const both = startBoard(local, "server", ["b1", "loose"], "b1");
+    expect(both.closed).toEqual(["a2", "loose"]);
+    expect(both.boardMachines).toEqual(["local", "server"]);
+    expect(endBoard(both).closed).toEqual([]);
+  });
+
   it("keeps every closed chat closed after a restart, however many there are", () => {
     const many = Array.from({ length: 1200 }, (_, index) => `s${index}`);
-    const loaded = parseWorkbenchState(JSON.stringify(startBoard(state(), many, "s1199")));
+    const loaded = parseWorkbenchState(JSON.stringify(startBoard(state(), "local", many, "s1199")));
     expect(loaded.closed).toHaveLength(1199);
     expect(loaded.setAside).toHaveLength(1199);
-    // An empty list still says the board was started.
-    expect(parseWorkbenchState(JSON.stringify(startBoard(state(), [], undefined))).setAside).toEqual([]);
+    expect(parseWorkbenchState(JSON.stringify(startBoard(state(), "local", [], undefined))).boardMachines).toEqual([
+      "local",
+    ]);
   });
 });
 

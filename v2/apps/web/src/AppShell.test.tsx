@@ -721,7 +721,7 @@ describe("Project boards", () => {
   beforeEach(() => {
     updateAppSettings((current) => ({ ...current, severalChats: true }));
     // A board that was started before these agents were, so each of them opened on it.
-    window.localStorage.setItem("zli.workbench.v1", JSON.stringify({ setAside: [] }));
+    window.localStorage.setItem("zli.workbench.v1", JSON.stringify({ setAside: [], boardMachines: ["local"] }));
   });
   const shopId = ProjectId.parse("00000000-0000-4000-8000-000000000020");
   const shopWorktreeId = WorktreeId.parse("00000000-0000-4000-8000-000000000021");
