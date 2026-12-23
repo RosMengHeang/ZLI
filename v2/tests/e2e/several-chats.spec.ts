@@ -143,11 +143,20 @@ for (const mode of ["terminal", "chat"] as const) {
       // As far as it goes, the chat in the corner still keeps its buttons clear of the window's.
       await page.mouse.move(line.x + 43, line.y + 20);
       await page.mouse.down();
-      await page.mouse.move(line.x + 600, line.y + 20, { steps: 5 });
+      // Let go inside the window: a made-up release outside it may never reach the page.
+      const edge = await page.evaluate(() => window.innerWidth - 10);
+      await page.mouse.move(edge, line.y + 20, { steps: 5 });
       await page.mouse.up();
       await expect.poll(async () => (await widths())[0] ?? 0).toBeGreaterThan(even + 45);
       await expect.poll(headers).toEqual(expected);
       const [wide = 0] = await widths();
+      // The chats already have this width during the drag. It is saved only once the line is let go.
+      const saved = () =>
+        page.evaluate(() => {
+          const board = JSON.parse(window.localStorage.getItem("zli.workbench.v1") ?? "{}");
+          return Number(board.boardSizes?.["2x1"]?.columns?.[0] ?? 0);
+        });
+      await expect.poll(async () => Math.abs((await saved()) - wide)).toBeLessThan(3);
 
       // The board is the same after a restart of the window.
       await page.reload();
