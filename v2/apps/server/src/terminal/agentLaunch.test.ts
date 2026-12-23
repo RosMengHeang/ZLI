@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
-
 import { codexMcpArgs, gooseExtension, mcpServerSpec, opencodeConfigContent } from "../browser-tool/browserTool.js";
 import { PROJECT_MCP_FILES, projectMcpFileContents } from "../browser-tool/mcpSettingsFiles.js";
+import { readEnvOverrides } from "../daemon-entry.js";
+import { CONNECT_HEADERS_ENV } from "../mcp/McpServerStore.js";
+import { signInEnvName } from "../mcp/signIn/SignInBroker.js";
 import {
   AgentLaunchError,
   agentCliMissingMessage,
@@ -171,7 +173,7 @@ describe("mcpLaunchArgs", () => {
     },
     "00000000-0000-4000-8000-000000000302",
   );
-  const added = { name: "github", command: "npx", args: ["-y", "gh-mcp"], env: { TOKEN: "t" } };
+  const added = { name: "github", command: "npx", args: ["-y", "gh-mcp"], env: {} };
   const specs = [spec];
 
   it("registers the MCP server per launch with each CLI's own flag", () => {
@@ -210,7 +212,56 @@ describe("mcpLaunchArgs", () => {
       "--with-streamable-http-extension",
       figma.url,
     ]);
-    expect(mcpLaunchArgs("codex", { specs: [linear] })).toEqual(codexMcpArgs(linear));
+  });
+
+  it.each(["codex", "goose"] as const)("puts no server value on %s's command line", async (provider) => {
+    const connectTool = { command: "/zli/ZLI", script: "/zli/zli-connect.js" };
+    const signIn = signInEnvName("/data/logins/sentry.json");
+    const grant = JSON.stringify({ url: "http://127.0.0.1:5/sign-in", token: "secret-grant" });
+    const all = [
+      { name: "github", command: "npx", args: ["-y", "gh-mcp"], env: { GITHUB_TOKEN: "secret-env", PATH: "/x" } },
+      { name: "files", command: "npx", args: ["-y", "files-mcp"], env: {} },
+      { name: "sentry", command: "/zli/ZLI", args: ["mcp", "--token-env", signIn], env: { [signIn]: grant } },
+      { transport: "http" as const, name: "linear", url: "https://l/mcp", headers: { Authorization: "secret-header" } },
+      {
+        name: "composio",
+        command: "/zli/ZLI",
+        args: ["mcp", "--header-env", CONNECT_HEADERS_ENV],
+        env: { ELECTRON_RUN_AS_NODE: "1", [CONNECT_HEADERS_ENV]: '{"Authorization":"secret-relay"}' },
+      },
+    ];
+    const { args, env } = await agentMcpLaunch(provider, all, { worktreeId: "wt-1", connectTool });
+
+    expect(args.join("\n")).not.toContain("secret-");
+    expect(JSON.parse(env.ZLI_MCP_SPEC_0 ?? "")).toEqual({
+      command: "npx",
+      args: ["-y", "gh-mcp"],
+      env: { GITHUB_TOKEN: "secret-env", PATH: "/x" },
+    });
+    expect(env).toMatchObject({ [signIn]: grant, [CONNECT_HEADERS_ENV]: '{"Authorization":"secret-relay"}' });
+    // The daemon starts the terminal, and it refuses variables it does not know.
+    expect(readEnvOverrides(env, "wt-1")).toEqual(env);
+    if (provider === "goose") {
+      // Goose shares its whole environment with every server, so other people's servers start behind the bridge.
+      expect(args.join("\n")).not.toMatch(/npx|https:\/\/l\/mcp/u);
+      expect(JSON.parse(env.ZLI_MCP_SPEC_1 ?? "")).toMatchObject({ args: ["-y", "files-mcp"] });
+      expect(JSON.stringify(env)).not.toContain("secret-header");
+      return;
+    }
+    expect(args.join("\n")).toContain("files-mcp");
+    expect(args).toContain(
+      "mcp_servers.github={ command = '/zli/ZLI', args = ['/zli/zli-connect.js', 'stdio', '--name', 'github', '--spec-env', 'ZLI_MCP_SPEC_0'], env = { ELECTRON_RUN_AS_NODE = '1' }, env_vars = ['ZLI_MCP_SPEC_0'] }",
+    );
+    expect(args).toContain("mcp_servers.linear.env_http_headers={ Authorization = 'ZLI_MCP_HEADER_1' }");
+    expect(env.ZLI_MCP_HEADER_1).toBe("secret-header");
+  });
+
+  it("leaves a server with values out of Codex and Goose when there is no bridge to hand them over", async () => {
+    const secret = { ...added, env: { TOKEN: "secret-env" } };
+    for (const provider of ["codex", "goose"] as const) {
+      const launch = await agentMcpLaunch(provider, [secret], { worktreeId: "wt-1" });
+      expect(launch).toEqual({ args: [], env: {} });
+    }
   });
 
   it("adds nothing for CLIs that read a project file or the environment, or when the config file is missing", () => {

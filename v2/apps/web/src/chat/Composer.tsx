@@ -9,7 +9,6 @@ import {
   type ClipboardEvent,
   type DragEvent,
   type FormEvent,
-  lazy,
   type ReactNode,
   Suspense,
   useEffect,
@@ -30,6 +29,7 @@ import type { RunAgent } from "../sessions/bestOf.js";
 import { BuddyAvatar } from "../teammates/BuddyAvatar.js";
 import { Button, IconButton } from "../ui/Button.js";
 import { Icon } from "../ui/Icon.js";
+import { lazyPane } from "../ui/lazyPane.js";
 import { MenuButton, type MenuEntry } from "../ui/Menu.js";
 import { DEFAULT_MODEL, modelOptions } from "../ui/ModelMark.js";
 import { Picker } from "../ui/Picker.js";
@@ -123,7 +123,7 @@ function sendTooltip(name: string, queues: boolean, steering: { byDefault: boole
     : `Queue. ${queue}. ${other} steers instead`;
 }
 
-const CapturePicker = lazy(() => import("./CapturePicker.js").then((module) => ({ default: module.CapturePicker })));
+const CapturePicker = lazyPane(() => import("./CapturePicker.js").then((module) => module.CapturePicker));
 
 export type ComposerAttachment = { name: string; mimeType: AttachmentMimeType; dataBase64: string };
 

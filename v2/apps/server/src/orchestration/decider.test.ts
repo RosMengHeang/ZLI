@@ -676,6 +676,13 @@ describe("queued messages", () => {
       ).toThrow(/does not exist/u);
     }
 
+    // A request is answered only through its own chat: a peer may name a chat it can use and another one's request.
+    for (const answer of [
+      { type: "thread.respond", threadId, requestId: "r2", decision: { approved: true } },
+      { type: "thread.user-input", threadId, requestId: "r2", answers: {} },
+    ] as const)
+      expect(() => decide(waiting, answer), answer.type).toThrow(/does not exist/u);
+
     const idle = apply(waiting, { type: "thread.status", threadId, status: "idle" });
     expect(decide(idle, { type: "thread.queue.flush", threadId })).toEqual([
       { type: "thread.queue.removed", threadId, queueId: "q1" },

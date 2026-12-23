@@ -47,7 +47,9 @@ export function runStdioRelay(options: StdioRelayOptions): Promise<number> {
   const filter = createToolFilter(options.name, options.hiddenTools ?? []);
   let child: ChildProcess;
   try {
-    child = (options.spawn ?? ((spec) => spawnMcpServer(spec, ["pipe", "pipe", "inherit"])))(options.spec);
+    child = (options.spawn ?? ((spec) => spawnMcpServer(spec, ["pipe", "pipe", "inherit"], { detached: false })))(
+      options.spec,
+    );
   } catch (error) {
     log(startProblem(options.spec.command, error));
     return Promise.resolve(1);

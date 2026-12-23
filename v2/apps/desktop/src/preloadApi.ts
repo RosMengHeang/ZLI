@@ -328,7 +328,7 @@ export function createAppApi(ipc: PreloadIpc) {
     quit: () => ipc.invoke("zli:app:quit"),
     zoom: (zoom: "in" | "out" | "reset") => ipc.invoke("zli:app:zoom", { zoom }),
     openExternal: (url: string) => ipc.invoke("zli:app:open-external", { url }),
-    setChrome: (colors: { background: string; symbols: string; controls?: string }) =>
+    setChrome: (colors: { background: string; symbols: string; controls?: string; draft?: boolean }) =>
       ipc.invoke("zli:app:set-chrome", colors),
   };
 }

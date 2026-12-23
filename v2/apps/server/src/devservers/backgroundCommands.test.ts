@@ -47,6 +47,12 @@ describe("normalizeCommand", () => {
     expect(normalizeCommand(`S="C:/tmp"  pnpm run 'dev'`)).toBe("S=C:/tmp pnpm run dev");
     expect(normalizeCommand(`S=\\"C:/tmp\\" pnpm`)).toBe("S=C:/tmp pnpm");
   });
+
+  it("matches a command of several lines, as ps shows it on macOS and Linux", () => {
+    const command = "cd app\n\tvite --open '/é?x'";
+    expect(normalizeCommand("cd app\\012\\011vite --open '/é?x'")).toBe(normalizeCommand(command));
+    expect(normalizeCommand("cd app??vite --open '/é?x'")).toBe(normalizeCommand(command));
+  });
 });
 
 describe("matchBackgroundCommands", () => {
@@ -112,15 +118,25 @@ describe("process lists", () => {
     expect(parseCim('{"ProcessId":4,"ParentProcessId":0,"CommandLine":null}')).toEqual([
       { pid: 4, ppid: 0, commandLine: "" },
     ]);
-    expect(parseCim('[{"ProcessId":5,"ParentProcessId":4,"CommandLine":"a b"}]')).toEqual([
-      { pid: 5, ppid: 4, commandLine: "a b" },
-    ]);
+    expect(
+      parseCim('[{"ProcessId":5,"ParentProcessId":4,"CommandLine":"a b","CreationDate":"\\/Date(1766412345678)\\/"}]'),
+    ).toEqual([{ pid: 5, ppid: 4, started: 1766412345678, commandLine: "a b" }]);
   });
 
   it("reads ps output", () => {
-    expect(parsePs("    1     0 /sbin/init splash\n  42     1 sleep 3600\n")).toEqual([
-      { pid: 1, ppid: 0, commandLine: "/sbin/init splash" },
-      { pid: 42, ppid: 1, commandLine: "sleep 3600" },
+    expect(
+      parsePs(
+        "    1     0     1 Tue Dec 22 09:01:51 2026     /sbin/init splash\n  42     1    40 Tue Dec  1 22:01:51 2026 sleep 3600\n",
+      ),
+    ).toEqual([
+      {
+        pid: 1,
+        ppid: 0,
+        pgid: 1,
+        started: Date.UTC(2026, 11, 22, 9, 1, 51),
+        commandLine: "/sbin/init splash",
+      },
+      { pid: 42, ppid: 1, pgid: 40, started: Date.UTC(2026, 11, 1, 22, 1, 51), commandLine: "sleep 3600" },
     ]);
   });
 });

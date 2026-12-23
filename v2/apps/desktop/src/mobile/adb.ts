@@ -159,13 +159,15 @@ export function pngSize(data: Buffer): { width: number; height: number } | undef
 export function repairScreencap(data: Buffer): Buffer {
   if (data.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return data;
   if (data.subarray(0, 9).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0d, 0x0a, 0x1a, 0x0d]))) {
-    const bytes: number[] = [];
+    const repaired = Buffer.allocUnsafe(data.length);
+    let length = 0;
     for (let index = 0; index < data.length; index += 1) {
       const byte = data[index] as number;
       if (byte === 0x0d && data[index + 1] === 0x0a) continue;
-      bytes.push(byte);
+      repaired[length] = byte;
+      length += 1;
     }
-    return Buffer.from(bytes);
+    return repaired.subarray(0, length);
   }
   return data;
 }

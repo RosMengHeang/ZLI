@@ -104,7 +104,16 @@ export function BuddyLookEditor({ buddy, mood, run }: { buddy: BuddyProjection; 
         aria-expanded={open}
         onClick={() => setOpen((shown) => !shown)}
       >
-        <BuddyAvatar buddy={buddy.color} look={look} image={buddy.image} size={72} mood={mood} name={buddy.name} />
+        {/* With the editor open below it, a resting buddy looks down at what is being picked for it. */}
+        <BuddyAvatar
+          buddy={buddy.color}
+          look={look}
+          image={buddy.image}
+          size={72}
+          mood={mood}
+          name={buddy.name}
+          attentive={open}
+        />
         <span className="buddy-look-pencil" aria-hidden="true">
           <Icon name="pencil" size={16} />
         </span>

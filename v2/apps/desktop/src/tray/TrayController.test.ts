@@ -20,9 +20,9 @@ function setup() {
   let menu: readonly TrayMenuItem[] = [];
   const tray = {
     setToolTip: vi.fn(),
-    setMenu: (items: readonly TrayMenuItem[]) => {
+    setMenu: vi.fn((items: readonly TrayMenuItem[]) => {
       menu = items;
-    },
+    }),
     onClick: vi.fn(),
     notify: vi.fn(),
     destroy: vi.fn(),
@@ -72,6 +72,15 @@ describe("TrayController", () => {
     expect(controller.active).toBe(true);
     expect(tray.destroy).not.toHaveBeenCalled();
     expect(tray.setToolTip).toHaveBeenLastCalledWith("ZLI");
+  });
+
+  it("replaces the menu only when it would read differently", () => {
+    const { controller, tray } = setup();
+    controller.update(state(false));
+    controller.update(state(false));
+    expect(tray.setMenu).toHaveBeenCalledOnce();
+    controller.update(state(true));
+    expect(tray.setMenu).toHaveBeenCalledTimes(2);
   });
 
   it("opens, checks for updates and quits from the tray menu", () => {

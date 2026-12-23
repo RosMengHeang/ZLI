@@ -49,6 +49,7 @@ describe("Android SDK detection", () => {
     });
     const layout = await detectAndroidSdk({
       os: "linux",
+      arch: "x64",
       env: { ANDROID_HOME: "/opt/sdk" },
       home: HOME,
       zliSdkRoot: ZLI,
@@ -72,6 +73,7 @@ describe("Android SDK detection", () => {
     });
     const layout = await detectAndroidSdk({
       os: "linux",
+      arch: "x64",
       env: { PATH: "/usr/local/bin:/usr/bin" },
       home: HOME,
       zliSdkRoot: ZLI,
@@ -95,6 +97,7 @@ describe("Android SDK detection", () => {
     );
     const layout = await detectAndroidSdk({
       os: "windows",
+      arch: "x64",
       env: { LOCALAPPDATA: "C:\\Users\\dev\\AppData\\Local" },
       home: "C:\\Users\\dev",
       zliSdkRoot: "C:\\Users\\dev\\AppData\\Roaming\\ZLI\\mobile\\android-sdk",
@@ -108,12 +111,41 @@ describe("Android SDK detection", () => {
   it("falls back to ZLI's own SDK folder when there is none", async () => {
     const layout = await detectAndroidSdk({
       os: "macos",
+      arch: "x64",
       env: {},
       home: "/Users/dev",
       zliSdkRoot: ZLI,
       fs: memoryFs({}),
     });
     expect(layout).toEqual({ root: ZLI, source: "none" });
+  });
+
+  it("finds Homebrew's adb, which the PATH of an app opened from the Finder leaves out", async () => {
+    for (const adb of ["/opt/homebrew/bin/adb", "/usr/local/bin/adb"]) {
+      const layout = await detectAndroidSdk({
+        os: "macos",
+        arch: "arm64",
+        env: { PATH: "/usr/bin:/bin" },
+        home: "/Users/dev",
+        zliSdkRoot: ZLI,
+        fs: memoryFs({ [adb]: "" }),
+      });
+      expect(layout.adb).toBe(adb);
+    }
+  });
+
+  it("uses the distribution's adb on ARM Linux, where the SDK's x64 one cannot run", async () => {
+    const options = {
+      os: "linux",
+      env: { PATH: "/home/dev/Android/Sdk/platform-tools/:/usr/bin" },
+      home: HOME,
+      zliSdkRoot: ZLI,
+      fs: memoryFs({ "/home/dev/Android/Sdk/platform-tools/adb": "", "/usr/bin/adb": "" }),
+    } as const;
+    const sdkOnly = memoryFs({ "/home/dev/Android/Sdk/platform-tools/adb": "" });
+    expect((await detectAndroidSdk({ ...options, fs: sdkOnly, arch: "arm64" })).adb).toBeUndefined();
+    expect((await detectAndroidSdk({ ...options, arch: "arm64" })).adb).toBe("/usr/bin/adb");
+    expect((await detectAndroidSdk({ ...options, arch: "x64" })).adb).toBe("/home/dev/Android/Sdk/platform-tools/adb");
   });
 
   it("lists installed system images and AVDs", async () => {
@@ -167,6 +199,8 @@ describe("Android status", () => {
 
   it("lists what is missing in plain words", () => {
     const status = androidStatus({
+      os: "linux",
+      arch: "x64",
       layout: { root: ZLI, source: "none" },
       java: { path: "/usr/bin/java", version: "11.0.2", major: 11 },
       systemImages: [],
@@ -184,5 +218,48 @@ describe("Android status", () => {
     ]);
     expect(status.sdkRoot).toBeUndefined();
     expect(status.java).toEqual({ found: false, path: "/usr/bin/java", version: "11.0.2" });
+  });
+
+  it("reports only virtual devices that can boot, so the panel offers setup when none can", () => {
+    const image = (abi: string) => `system-images;android-35;google_apis;${abi}`;
+    const avds = [
+      { name: "Intel", displayName: "Intel", systemImage: image("x86_64") },
+      { name: "Gone", displayName: "Gone", systemImage: "system-images;android-30;google_apis;arm64-v8a" },
+    ];
+    const status = (systemImages: string[], more: typeof avds = []) =>
+      androidStatus({
+        os: "macos",
+        arch: "arm64",
+        layout: { root: "/sdk", source: "default", adb: "/sdk/adb", emulator: "/sdk/emulator", sdkmanager: "/sdk/m" },
+        java: { path: "/usr/bin/java", version: "17.0.12", major: 17 },
+        systemImages,
+        avds: [...avds, ...more],
+        acceleration: { checked: true, usable: true, detail: "" },
+      });
+    expect(status([image("x86_64")])).toMatchObject({
+      avds: [],
+      missing: ["An Android system image", "A virtual device (AVD)"],
+    });
+    const own = { name: "Own", displayName: "Own", systemImage: image("arm64-v8a") };
+    expect(status([image("arm64-v8a")], [own])).toMatchObject({ avds: ["Own"], missing: [] });
+  });
+
+  it("says plainly that ARM Windows and Linux have no emulator, and asks for nothing it would need", () => {
+    const on = (os: "windows" | "linux" | "macos", adb?: string) =>
+      androidStatus({
+        os,
+        arch: "arm64",
+        layout: { root: ZLI, source: "none", ...(adb ? { adb } : {}) },
+        java: { path: "/usr/bin/java", version: "17.0.12", major: 17 },
+        systemImages: ["system-images;android-35;google_apis;x86_64"],
+        avds: [],
+        acceleration: { checked: false, usable: false, detail: "" },
+      }).missing;
+    expect(on("windows", "adb.exe")).toEqual([
+      "Google does not make the Android Emulator for Windows on ARM. Connect an Android phone over USB or Wi-Fi instead.",
+    ]);
+    expect(on("linux")).toEqual([expect.stringContaining("sudo apt install adb")]);
+    // Apple silicon has an emulator, but it cannot boot an x86_64 image.
+    expect(on("macos", "/sdk/adb")).toEqual(expect.arrayContaining(["Android Emulator", "An Android system image"]));
   });
 });

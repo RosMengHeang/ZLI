@@ -36,6 +36,20 @@ function absolute(path: string, cwd: string | undefined): string | undefined {
   return `${slashed(cwd).replace(/\/+$/u, "")}/${value}`;
 }
 
+/**
+ * Other spellings Windows opens as the same file: Git Bash and WSL drive folders (`/c/Users`, `/mnt/c/Users`), a
+ * path from the drive's root (`\Users`), a stream name on a file or folder (`x.bin::$DATA`), and dots or spaces
+ * after a name.
+ */
+function windowsPath(path: string, drive: string): string {
+  const full = /^\/(?:mnt\/|cygdrive\/)?[A-Za-z]\//u.test(path)
+    ? path.replace(/^\/(?:mnt\/|cygdrive\/)?([A-Za-z])\//u, "$1:/")
+    : path.startsWith("/") && !path.startsWith("//")
+      ? `${drive}${path}`
+      : path;
+  return full.replace(/(?<=\/[^/:]*):[^/]*/gu, "").replace(/(?<=[^./ ])[. ]+(?=\/|$)/gu, "");
+}
+
 /** Drops `.` and `..` segments, so `data/../ZLI/x` cannot slip past the folder check. */
 function normalized(path: string): string {
   const lead = /^\/\/[^/]/u.test(path) ? "//" : path.startsWith("/") ? "/" : "";
@@ -66,7 +80,11 @@ export function isPrivateFile(privateDir: string, path: string, cwd?: string): b
   const full = absolute(path, cwd);
   if (!full) return false;
   const root = normalized(slashed(privateDir)).toLowerCase();
-  const target = normalized(full);
+  const drive = /^[a-z]:(?=\/)/iu;
+  const rootDrive = drive.exec(root)?.[0];
+  // A path from the drive's root is on the drive the agent works on.
+  const here = (cwd && drive.exec(slashed(cwd))?.[0]) || rootDrive;
+  const target = normalized(rootDrive && here ? windowsPath(full, here) : full);
   if (!target.toLowerCase().startsWith(`${root}/`)) return false;
   const inside = target.slice(root.length + 1);
   return PATTERN_REGEXES.some((regex) => regex.test(inside));

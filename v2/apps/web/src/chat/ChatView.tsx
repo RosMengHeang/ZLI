@@ -1,5 +1,6 @@
 import {
   agentNameKey,
+  BUDDY_CHAT,
   contextCarry,
   contextCarryText,
   conversationHeadThread,
@@ -15,10 +16,10 @@ import {
   type ThreadQueuedMessage,
   teamDefaults,
   type WorktreeProjection,
+  worksForBuddy,
 } from "@zli-v2/contracts";
 import {
   Fragment,
-  lazy,
   memo,
   type ReactNode,
   Suspense,
@@ -40,6 +41,7 @@ import { useRun } from "../buddies/useRun.js";
 import { type FileLinks, useFileIndexContext, useFileLinks } from "../files/FileIndex.js";
 import { useKnownPlanLimits } from "../limits/limits.js";
 import { makeCommandId } from "../runtime/commandId.js";
+import { currentPeerGrant } from "../runtime/machine.js";
 import { useRuntime, useRuntimeConnected, useRuntimeSelector } from "../runtime/RuntimeProvider.js";
 import { entriesForThread, entriesForThreads, entriesInOrder, shallowArrayEqual } from "../runtime/runtimeStore.js";
 import type { RunAgent, RunStart } from "../sessions/bestOf.js";
@@ -57,9 +59,11 @@ import { Button, IconButton } from "../ui/Button.js";
 import { Collapse } from "../ui/Collapse.js";
 import { Dialog } from "../ui/Dialog.js";
 import { Icon } from "../ui/Icon.js";
+import { lazyPane } from "../ui/lazyPane.js";
 import { LoadingState } from "../ui/Pane.js";
 import { Picker } from "../ui/Picker.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
+import { stepState } from "../ui/WorkingMatrix.js";
 import { latestContext } from "../usage/usage.js";
 import { discoverProviders } from "../welcome/welcomeClient.js";
 import { AgentModelPicker } from "./AgentModelPicker.js";
@@ -128,6 +132,7 @@ import { readDraft, sideDraftKey } from "./drafts.js";
 import { conversationMarkdown, downloadText, exportFileName } from "./exportChat.js";
 import { type GuestMode, guestModeOf } from "./guestWork.js";
 import { liveStepLabel } from "./liveStatus.js";
+import { createLiveTimeline } from "./liveTimeline.js";
 import { type OlderHistory, readHistory, useOlderHistory } from "./olderHistory.js";
 import { PermissionIcon, permissionChoicesFor, permissionText } from "./permissions.js";
 import { type PendingRequest, RequestPager } from "./RequestCard.js";
@@ -172,7 +177,7 @@ import { ChangedFiles, WorkSteps } from "./WorkLog.js";
 import { WorkspaceBar } from "./WorkspaceBar.js";
 import "./chat.css";
 
-const TeamView = lazy(() => import("../buddies/TeamView.js").then((module) => ({ default: module.TeamView })));
+const TeamView = lazyPane(() => import("../buddies/TeamView.js").then((module) => module.TeamView));
 
 export function ChatView({
   projection,
@@ -247,6 +252,8 @@ export function ChatView({
   active?: boolean;
 }) {
   const { bridge, dispatch } = useRuntime();
+  // Someone on a shared project reads a buddy's chat; the host refuses anything they would send it.
+  const hostsBuddy = currentPeerGrant(bridge)?.mode === "projects" && worksForBuddy(projection, thread.threadId);
   const connected = useRuntimeConnected();
   const [error, setError] = useState<string>();
   const [teamError, setTeamError] = useState<string>();
@@ -281,8 +288,8 @@ export function ChatView({
   useDockHeight(viewRef, dockRef, logRef);
   const stickToBottom = useRef(true);
   /** Scrolled up from the end of the chat, which offers the way back down. */
-  const [away, setAway] = useState(false);
-  const [unseen, setUnseen] = useState(false);
+  const [away, setAway] = useSteadyFlag();
+  const [unseen, setUnseen] = useSteadyFlag();
   const [openFolds, setOpenFolds] = useState<ReadonlySet<string>>(() => new Set());
   const displayName = thread.name ?? providerDisplayName(thread.provider, projection.providers);
   const discovery = projection.providers?.find((entry) => entry.provider === thread.provider);
@@ -419,7 +426,7 @@ export function ChatView({
     ),
     shallowArrayEqual,
   );
-  const previousTimeline = useRef<readonly TimelineItem[]>([]);
+  const liveTimelines = useRef(new Map<string, ReturnType<typeof createLiveTimeline>>());
   const ownBuilt = useMemo(() => {
     const items: TimelineItem[] = [];
     const switches = new Map<string, { from: ThreadProjection; to: ThreadProjection }>();
@@ -438,13 +445,13 @@ export function ChatView({
         items.push({ kind: "message", message: notice });
       }
       if (own) items.push(...olderTimeline);
-      items.push(
-        ...buildTimeline(
-          foldCompactions(written).messages,
-          done.filter((step) => !step.subAgent),
-          previousTimeline.current,
-        ),
+      const timelineOf = liveTimelines.current.get(entry.threadId) ?? createLiveTimeline();
+      liveTimelines.current.set(entry.threadId, timelineOf);
+      const built = timelineOf(
+        foldCompactions(written).messages,
+        done.filter((step) => !step.subAgent),
       );
+      for (const item of built) items.push(item);
       before = entry;
       beforeCompacted = endsWithCompaction(written) && latestSummary(written) !== undefined;
     }
@@ -461,9 +468,6 @@ export function ChatView({
     projection.worktrees,
   ]);
   const ownTimeline = ownBuilt.items;
-  useEffect(() => {
-    previousTimeline.current = ownTimeline;
-  }, [ownTimeline]);
   const timeline = useMemo(() => {
     if (guests.length === 0) return ownTimeline;
     const order = new Map(roomMessages.map((message, index) => [message.messageId, index]));
@@ -661,16 +665,21 @@ export function ChatView({
     }
     return folded;
   }, [turns.rows]);
+  const lastSources = useRef<ReadonlyMap<string, Source[]>>(new Map());
   const sourcesByTurn = useMemo(() => {
     const byTurn = new Map<string, ThreadActivityProjection[]>();
     for (const item of timeline) {
-      if (item.kind === "work") byTurn.set(item.turnId, [...(byTurn.get(item.turnId) ?? []), ...item.activities]);
+      if (item.kind !== "work" || !item.activities.some((step) => step.kind === "web")) continue;
+      byTurn.set(item.turnId, [...(byTurn.get(item.turnId) ?? []), ...item.activities]);
     }
     const sources = new Map<string, Source[]>();
     for (const [turnId, list] of byTurn) {
       const found = turnSources(list);
-      if (found.length > 0) sources.set(turnId, found);
+      // The same pages keep their list, so the replies that cite them do not draw again on every streamed word.
+      const known = lastSources.current.get(turnId);
+      if (found.length > 0) sources.set(turnId, known && shallowArrayEqual(known, found) ? known : found);
     }
+    lastSources.current = sources;
     return sources;
   }, [timeline]);
   const fileLinks = useFileLinks(worktree?.worktreeId, messages.length);
@@ -782,7 +791,7 @@ export function ChatView({
   useEffect(() => {
     if (messageCount > seenCount.current && !stickToBottom.current) setUnseen(true);
     seenCount.current = messageCount;
-  }, [messageCount]);
+  }, [messageCount, setUnseen]);
 
   const jumpToLatest = () => {
     const log = logRef.current;
@@ -2424,12 +2433,12 @@ export function ChatView({
                   ) : (
                     <Fragment key={row.key}>
                       <TurnFold
-                        summary={trailSummary(row.activities)}
+                        activities={row.activities}
                         time={worked.get(row.activities[0]?.turnId ?? "")}
                         open={openFolds.has(row.key)}
                         onToggle={() => toggleFold(row.key)}
                       >
-                        {row.indexes.map((index) => renderItem(index, false))}
+                        {() => row.indexes.map((index) => renderItem(index, false))}
                       </TurnFold>
                       {row.indexes.flatMap((index) => placedCheckpoints.after.get(index)?.map(turnChanges) ?? [])}
                     </Fragment>
@@ -2480,6 +2489,7 @@ export function ChatView({
                 <WorkingStatus
                   label={liveLabel}
                   live={!toolRunning && thread.status !== "waiting"}
+                  state={thread.status === "waiting" ? "waiting" : stepState(step?.kind)}
                   since={turnStartedAt}
                   connected={connected}
                   // Waiting on the person is not silence: the agent asked and is waiting for the answer.
@@ -2551,6 +2561,7 @@ export function ChatView({
               the messages waiting their turn, then one quiet line about the chat. The next shows as each clears. */}
           <DockSlot
             item={firstDockItem([
+              hostsBuddy && { key: "hosts-buddy", node: <p className="chat-note">{BUDDY_CHAT}</p> },
               pendingRequests.length > 0 && {
                 key: "requests",
                 node: (
@@ -2732,7 +2743,7 @@ export function ChatView({
                 onAsk={canSend ? (text) => void send(text, []) : undefined}
               />
             </div>
-          ) : (
+          ) : hostsBuddy ? null : (
             <CompactActionContext.Provider value={compactAction}>
               <Composer
                 peopleItems={[
@@ -3068,20 +3079,22 @@ export type StartRunsRequest = {
 };
 
 /** A folded turn opens to its steps and remarks; closed, one line says what the agent did. */
-function TurnFold({
-  summary,
+const TurnFold = memo(function TurnFold({
+  activities,
   time,
   open,
   onToggle,
   children,
 }: {
-  summary: string;
+  activities: readonly ThreadActivityProjection[];
   /** "Worked for 1m 05s", when the turn's times are known. */
   time?: string | undefined;
   open: boolean;
   onToggle(): void;
-  children: ReactNode;
+  /** Draws the steps. Called only while the fold shows them, so a closed one costs its one line. */
+  children(): ReactNode;
 }) {
+  const summary = useMemo(() => trailSummary(activities), [activities]);
   return (
     <section className={`turn-fold${open ? " is-open" : ""}`} aria-label="Steps of an earlier turn">
       <button type="button" className="turn-fold-row" aria-expanded={open} onClick={onToggle}>
@@ -3090,10 +3103,21 @@ function TurnFold({
         <Icon name="chevronRight" size={12} className="turn-fold-chevron" />
       </button>
       <Collapse open={open}>
-        <div className="turn-fold-body">{children}</div>
+        <FoldBody draw={children} />
       </Collapse>
     </section>
   );
+}, sameClosedFold);
+
+type FoldProps = { activities: readonly ThreadActivityProjection[]; time?: string | undefined; open: boolean };
+
+/** A closed fold shows one line, so only that line's content redraws it; an open one follows its steps. */
+function sameClosedFold(before: FoldProps, after: FoldProps): boolean {
+  return !before.open && !after.open && before.activities === after.activities && before.time === after.time;
+}
+
+function FoldBody({ draw }: { draw(): ReactNode }) {
+  return <div className="turn-fold-body">{draw()}</div>;
 }
 
 const ChatMessage = memo(function ChatMessage({
@@ -3250,6 +3274,21 @@ function rowIndexOf(
   return -1;
 }
 const AGENT_REFRESH_MS = 10_000;
+
+/**
+ * A flag, off at first, that ignores being set to what it is. React may draw the chat once more for such a set, and
+ * following a reply scrolls, which sets them, on every streamed word.
+ */
+function useSteadyFlag(): [boolean, (next: boolean) => void] {
+  const [flag, setFlag] = useState(false);
+  const latest = useRef(false);
+  const set = useCallback((next: boolean) => {
+    if (latest.current === next) return;
+    latest.current = next;
+    setFlag(next);
+  }, []);
+  return [flag, set];
+}
 
 /**
  * Above every held row: what is known about the chat's older messages. More stored ones load as the person

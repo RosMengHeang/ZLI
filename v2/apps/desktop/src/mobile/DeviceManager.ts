@@ -2,6 +2,7 @@ import {
   METRO_DEFAULT_PORT,
   type MobileDevice,
   type MobilePanelInput,
+  type MobilePlatform,
   type MobileStreamEvent,
   type MobileStreamInfo,
 } from "@zli-v2/contracts";
@@ -42,7 +43,8 @@ export type IosVideoStarter = (
 
 export type DeviceManagerEvents = {
   readonly devices?: (devices: MobileDevice[]) => void;
-  readonly stream?: (message: MobileStreamMessage) => void;
+  /** `viewers` are the windows showing the stream; no other window needs its frames. */
+  readonly stream?: (message: MobileStreamMessage, viewers: ReadonlySet<string>) => void;
 };
 
 export type DeviceManagerDeps = {
@@ -78,6 +80,10 @@ type Stream = {
   activeUntil: number;
   /** Ends the wait between screenshots early. */
   wake?: (() => void) | undefined;
+  /** The screenshot viewers have, so an unchanged screen is not sent again. */
+  lastStill?: Buffer | undefined;
+  /** Tap units per screenshot pixel, for the screenshot size it was measured at. */
+  scale?: { width: number; height: number; x: number; y: number };
   /** Where a stills-mode touch started, to tell a tap from a swipe on release. */
   touchStart?: { x: number; y: number; at: number } | undefined;
 };
@@ -97,8 +103,9 @@ export class DeviceManager {
   readonly #deps: DeviceManagerDeps;
   readonly leases: DeviceLeases;
   readonly #streams = new Map<string, Stream>();
-  #devices: MobileDevice[] = [];
+  #devices: DriverDevice[] = [];
   #listing: Promise<MobileDevice[]> | undefined;
+  readonly #refreshing = new Map<MobilePlatform, Promise<void>>();
   /** Devices whose boot was stopped by a shutdown, so the boot reports a cancel instead of a failure. */
   readonly #cancelledBoots = new Set<string>();
   /** The 8081 mapping each device carries, with the lease holder who set it, so it can be undone on handover. */
@@ -122,9 +129,7 @@ export class DeviceManager {
   list(): Promise<MobileDevice[]> {
     this.#listing ??= (async () => {
       try {
-        const lists = await Promise.all(this.drivers.map((driver) => driver.list().catch((): DriverDevice[] => [])));
-        this.#devices = lists.flat().map((device) => ({ ...device, lease: this.leases.get(device.deviceId) }));
-        this.#publish();
+        await Promise.all(this.drivers.map((driver) => this.#refresh(driver)));
         return this.cached();
       } finally {
         this.#listing = undefined;
@@ -133,10 +138,44 @@ export class DeviceManager {
     return this.#listing;
   }
 
+  /** Reads one platform's devices again, and tells the windows only when something about them changed. */
+  #refresh(driver: MobileDriver): Promise<void> {
+    const running = this.#refreshing.get(driver.platform);
+    if (running) return running;
+    const refresh = (async () => {
+      try {
+        const listed = await driver.list().catch((): DriverDevice[] => []);
+        const known = this.#devices.filter((device) => device.platform === driver.platform);
+        if (JSON.stringify(listed) === JSON.stringify(known)) return;
+        this.#devices = this.drivers.flatMap(({ platform }) =>
+          platform === driver.platform ? listed : this.#devices.filter((device) => device.platform === platform),
+        );
+        this.#publish();
+      } finally {
+        this.#refreshing.delete(driver.platform);
+      }
+    })();
+    this.#refreshing.set(driver.platform, refresh);
+    return refresh;
+  }
+
+  /** One device, read again. Only its own platform is listed, so an Android tap never waits for a Mac over SSH. */
+  async lookup(deviceId: string): Promise<MobileDevice | undefined> {
+    await this.#refresh(deviceId.startsWith("ios:") ? this.#deps.ios : this.#deps.android);
+    return this.cached().find((candidate) => candidate.deviceId === deviceId);
+  }
+
   async find(deviceId: string): Promise<MobileDevice> {
-    const device = (await this.list()).find((candidate) => candidate.deviceId === deviceId);
+    const device = await this.lookup(deviceId);
     if (!device) throw new MobileDriverError(`No device ${deviceId}. List devices with mobile_devices.`, 404);
     return device;
+  }
+
+  /** The device behind a running stream. The stream ends when the device goes away, so it needs no new listing. */
+  #streamed(deviceId: string): MobileDevice | undefined {
+    const stream = this.#streams.get(deviceId);
+    if (!stream?.started || stream.stopped) return undefined;
+    return this.cached().find((device) => device.deviceId === deviceId && device.state === "online");
   }
 
   driverFor(device: Pick<MobileDevice, "platform">): MobileDriver {
@@ -194,7 +233,7 @@ export class DeviceManager {
   }
 
   async screenshot(deviceId: string): Promise<Screenshot> {
-    const device = await this.find(deviceId);
+    const device = this.#streamed(deviceId) ?? (await this.find(deviceId));
     return this.driverFor(device).screenshot(device);
   }
 
@@ -206,16 +245,23 @@ export class DeviceManager {
   async startStream(deviceId: string, viewer: string = PANEL_VIEWER): Promise<MobileStreamInfo> {
     const existing = this.#streams.get(deviceId);
     if (existing && !existing.stopped) {
-      const joining = !existing.viewers.has(viewer);
       const wasStarted = existing.started;
       existing.viewers.add(viewer);
       const info = existing.ready ? await existing.ready : this.#info(existing);
+      // It stopped showing the device while waiting, and must not start it again.
+      if (!existing.viewers.has(viewer)) return info;
       if (this.#streams.get(deviceId) !== existing) return this.startStream(deviceId, viewer);
-      if (!joining || !wasStarted || info.mode !== "video") return info;
-      // A decoder that joins running video has missed the codec config and would wait for the next key frame,
-      // which can be seconds away, so the video starts over for every viewer.
-      await this.#close(existing, "Another window started showing this device.");
-      return this.#open(deviceId, existing.viewers);
+      if (!wasStarted) return info;
+      // A window that joins, or that reloaded under the same viewer, has none of what the others already got.
+      if (info.mode !== "video") {
+        if (existing.lastStill) this.#sendStill(existing, existing.lastStill, new Set([viewer]));
+        return info;
+      }
+      // Its decoder has missed the codec config and would wait for the next key frame, which can be seconds away,
+      // so the video starts over for every viewer. The new stream takes the old one's place at once, so a window
+      // that stops meanwhile is still taken off it.
+      const closing = this.#close(existing, "Another window started showing this device.");
+      return this.#open(deviceId, existing.viewers, closing);
     }
     return this.#open(deviceId, new Set([viewer]));
   }
@@ -231,6 +277,8 @@ export class DeviceManager {
       stream.viewers.delete(viewer);
       if (stream.viewers.size > 0) return;
     }
+    // A window still waiting for the stream to start sees that it was taken off, and does not start it again.
+    stream.viewers.clear();
     await this.#close(stream, "The panel stopped showing this device.");
   }
 
@@ -248,7 +296,8 @@ export class DeviceManager {
     await stream.video?.close(reason);
   }
 
-  #open(deviceId: string, viewers: Set<string>): Promise<MobileStreamInfo> {
+  /** `previous` is the stream this one replaces, which has to let go of the device first. */
+  #open(deviceId: string, viewers: Set<string>, previous?: Promise<void>): Promise<MobileStreamInfo> {
     const stream: Stream = {
       deviceId,
       viewers,
@@ -260,7 +309,7 @@ export class DeviceManager {
       activeUntil: 0,
     };
     this.#streams.set(deviceId, stream);
-    const ready = this.#start(stream).finally(() => {
+    const ready = this.#start(stream, previous).finally(() => {
       stream.started = true;
     });
     stream.ready = ready;
@@ -271,7 +320,8 @@ export class DeviceManager {
     return ready;
   }
 
-  async #start(stream: Stream): Promise<MobileStreamInfo> {
+  async #start(stream: Stream, previous?: Promise<void>): Promise<MobileStreamInfo> {
+    await previous;
     const device = await this.find(stream.deviceId);
     if (device.state !== "online") throw new MobileDriverError(`${device.name} is not running.`, 409);
     let fallbackReason: string | undefined;
@@ -294,7 +344,7 @@ export class DeviceManager {
     }
     if (stream.mode === "stills") void this.#pollStills(device, stream);
     const info = { ...this.#info(stream), ...(fallbackReason ? { fallbackReason: fallbackReason.slice(0, 500) } : {}) };
-    this.#deps.events?.stream?.({ type: "info", info });
+    this.#deps.events?.stream?.({ type: "info", info }, stream.viewers);
     return info;
   }
 
@@ -307,12 +357,16 @@ export class DeviceManager {
       for (const message of scrcpyMessagesFor(input, stream)) session.send(message);
       return;
     }
-    const device = await this.find(input.deviceId);
+    if (input.type === "touch" && input.action !== "up") {
+      this.#stillsPress(stream, input);
+      return;
+    }
+    const device = this.#streamed(input.deviceId) ?? (await this.find(input.deviceId));
     const driver = this.driverFor(device);
     try {
       switch (input.type) {
         case "touch":
-          await this.#stillsTouch(device, driver, stream, input);
+          await this.#stillsRelease(device, driver, stream, input);
           return;
         case "text":
           await driver.type(device, input.text);
@@ -325,7 +379,7 @@ export class DeviceManager {
           return;
       }
     } finally {
-      if (input.type !== "touch" || input.action === "up") this.#markActive(device);
+      this.#markActive(device);
     }
   }
 
@@ -410,6 +464,7 @@ export class DeviceManager {
   async #startVideo(device: MobileDevice, stream: Stream): Promise<void> {
     const connection = await this.#deps.android.connection(device);
     const serverPath = await this.#deps.scrcpyServer();
+    if (stream.stopped) return;
     const start = this.#deps.startScrcpy ?? ScrcpySession.start;
     stream.session = await start({
       ...connection,
@@ -417,6 +472,10 @@ export class DeviceManager {
       onVideo: this.#videoEvents(device, stream),
       onClose: (reason) => this.#videoEnded(device, stream, reason),
     });
+    if (stream.stopped) {
+      await stream.session.close();
+      return;
+    }
     stream.mode = "video";
   }
 
@@ -443,7 +502,7 @@ export class DeviceManager {
     if (stream.stopped) return;
     stream.stopped = true;
     this.#streams.delete(device.deviceId);
-    this.#deps.events?.stream?.({ type: "ended", deviceId: device.deviceId, reason });
+    this.#deps.events?.stream?.({ type: "ended", deviceId: device.deviceId, reason }, stream.viewers);
   }
 
   /** Turns scrcpy's or idb's frames into the config and frame events the panel decodes. */
@@ -455,13 +514,16 @@ export class DeviceManager {
         stream.width = event.width;
         stream.height = event.height;
         if (codec)
-          this.#deps.events?.stream?.({
-            type: "config",
-            deviceId: device.deviceId,
-            codec,
-            width: event.width,
-            height: event.height,
-          });
+          this.#deps.events?.stream?.(
+            {
+              type: "config",
+              deviceId: device.deviceId,
+              codec,
+              width: event.width,
+              height: event.height,
+            },
+            stream.viewers,
+          );
         return;
       }
       if (event.type !== "frame") return;
@@ -469,23 +531,29 @@ export class DeviceManager {
         const next = h264CodecString(event.config);
         if (next) {
           codec = next;
-          this.#deps.events?.stream?.({
-            type: "config",
-            deviceId: device.deviceId,
-            codec,
-            width: stream.width,
-            height: stream.height,
-          });
+          this.#deps.events?.stream?.(
+            {
+              type: "config",
+              deviceId: device.deviceId,
+              codec,
+              width: stream.width,
+              height: stream.height,
+            },
+            stream.viewers,
+          );
         }
       }
-      this.#deps.events?.stream?.({
-        type: "frame",
-        deviceId: device.deviceId,
-        key: event.key,
-        timestamp: Number(event.pts),
-        // A copy, because IPC clones a view's whole backing buffer, and small Buffers share an 8 KiB pool.
-        data: new Uint8Array(event.data),
-      });
+      this.#deps.events?.stream?.(
+        {
+          type: "frame",
+          deviceId: device.deviceId,
+          key: event.key,
+          timestamp: Number(event.pts),
+          // A copy, because IPC clones a view's whole backing buffer, and small Buffers share an 8 KiB pool.
+          data: new Uint8Array(event.data),
+        },
+        stream.viewers,
+      );
     };
   }
 
@@ -501,23 +569,23 @@ export class DeviceManager {
         stream.width = shot.width;
         stream.height = shot.height;
         failures = 0;
-        this.#deps.events?.stream?.({
-          type: "still",
-          deviceId: device.deviceId,
-          data: shot.data.toString("base64"),
-          width: shot.width,
-          height: shot.height,
-        });
+        if (!stream.lastStill?.equals(shot.data)) {
+          stream.lastStill = shot.data;
+          this.#sendStill(stream, shot.data, stream.viewers);
+        }
       } catch (cause) {
         failures += 1;
         if (failures >= 3) {
           stream.stopped = true;
           this.#streams.delete(device.deviceId);
-          this.#deps.events?.stream?.({
-            type: "ended",
-            deviceId: device.deviceId,
-            reason: `Screenshots stopped working: ${cause instanceof Error ? cause.message : String(cause)}`,
-          });
+          this.#deps.events?.stream?.(
+            {
+              type: "ended",
+              deviceId: device.deviceId,
+              reason: `Screenshots stopped working: ${cause instanceof Error ? cause.message : String(cause)}`,
+            },
+            stream.viewers,
+          );
           break;
         }
       }
@@ -534,6 +602,11 @@ export class DeviceManager {
     }
   }
 
+  #sendStill(stream: Stream, still: Buffer, viewers: ReadonlySet<string>): void {
+    const { deviceId, width, height } = stream;
+    this.#deps.events?.stream?.({ type: "still", deviceId, data: still.toString("base64"), width, height }, viewers);
+  }
+
   /** After input on a simulator shown as screenshots, the next one comes now and the following ones faster. */
   #markActive(device: MobileDevice): void {
     const stream = this.#streams.get(device.deviceId);
@@ -546,18 +619,19 @@ export class DeviceManager {
     return this.#deps.now?.() ?? Date.now();
   }
 
-  async #stillsTouch(
+  #stillsPress(stream: Stream | undefined, input: Extract<MobilePanelInput, { type: "touch" }>): void {
+    if (!stream) throw new MobileDriverError("Open the device in the Mobile panel first.", 409);
+    if (input.action === "down") stream.touchStart = { x: input.x, y: input.y, at: Date.now() };
+  }
+
+  async #stillsRelease(
     device: MobileDevice,
     driver: MobileDriver,
     stream: Stream | undefined,
     input: Extract<MobilePanelInput, { type: "touch" }>,
   ): Promise<void> {
     if (!stream) throw new MobileDriverError("Open the device in the Mobile panel first.", 409);
-    if (input.action === "down") {
-      stream.touchStart = { x: input.x, y: input.y, at: Date.now() };
-      return;
-    }
-    if (input.action !== "up" || !stream.touchStart) return;
+    if (!stream.touchStart) return;
     const start = stream.touchStart;
     stream.touchStart = undefined;
     const scale = await this.#stillScale(device, driver, stream);
@@ -572,8 +646,16 @@ export class DeviceManager {
   /** Screenshots are in pixels; iOS taps are in points, so stills coordinates are scaled to the driver's unit. */
   async #stillScale(device: MobileDevice, driver: MobileDriver, stream: Stream): Promise<{ x: number; y: number }> {
     if (device.platform === "android" || stream.width === 0) return { x: 1, y: 1 };
+    const { width, height, scale } = stream;
+    if (scale?.width === width && scale.height === height) return scale;
     const size = await driver.screenSize(device);
-    return { x: size.width / stream.width, y: size.height / stream.height };
+    const measured = { width, height, x: size.width / width, y: size.height / height };
+    // Reading the size takes idb a whole screen description, so a good one is kept. A point is 2 or 3 pixels on every
+    // simulator. Anything else is a description without the full screen, or the screenshot's own size when idb had none.
+    const fits = (pixels: number) =>
+      Math.abs(measured.x * pixels - 1) < 0.01 && Math.abs(measured.y * pixels - 1) < 0.01;
+    if (fits(2) || fits(3)) stream.scale = measured;
+    return measured;
   }
 
   #refuseWhileAgentHolds(deviceId: string): void {

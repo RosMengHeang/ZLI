@@ -1,6 +1,7 @@
 import type { PullRequestInfo, ThreadMessageProjection } from "@zli-v2/contracts";
 import { useEffect, useSyncExternalStore } from "react";
 
+import { shareUnchanged } from "../runtime/runtimeStore.js";
 import { type Dispatch, lookupPullRequests } from "./pullRequestClient.js";
 
 /** A pull request link as an agent writes it in a reply. */
@@ -9,15 +10,20 @@ const MOST = 30;
 /** How long a lookup stays fresh; the views read it again after that while they show. */
 const FRESH_MS = 90_000;
 
-/**
- * The pull requests a chat's agents linked in their replies, newest first, each once. A chat that opened a stack of
- * pull requests on several branches lists them all, not only the one on its own branch.
- */
-export function chatPullRequestLinks(
-  messages: readonly ThreadMessageProjection[] | undefined,
-  threadIds: ReadonlySet<string>,
-): string[] {
-  return chatLinksIn(linksByThread(messages), threadIds);
+const linksInMessage = new WeakMap<ThreadMessageProjection, readonly string[]>();
+const NO_LINKS: readonly string[] = [];
+
+/** The pull request links in one reply. Kept per message: a message object never changes, and most have none. */
+function messageLinks(message: ThreadMessageProjection): readonly string[] {
+  if (message.role !== "assistant" && message.role !== "agent") return NO_LINKS;
+  let links = linksInMessage.get(message);
+  if (!links) {
+    links = message.text.includes("/pull/")
+      ? Array.from(message.text.matchAll(PULL_REQUEST_LINK), (match) => match[0])
+      : NO_LINKS;
+    linksInMessage.set(message, links);
+  }
+  return links;
 }
 
 /** Every thread's pull request links in the order its agents wrote them, read once for many chats. */
@@ -26,20 +32,37 @@ export function linksByThread(
 ): ReadonlyMap<string, readonly string[]> {
   const byThread = new Map<string, string[]>();
   for (const message of messages ?? []) {
-    if (message.role !== "assistant" && message.role !== "agent") continue;
-    for (const match of message.text.matchAll(PULL_REQUEST_LINK)) {
-      const links = byThread.get(message.threadId);
-      if (links) links.push(match[0]);
-      else byThread.set(message.threadId, [match[0]]);
-    }
+    const found = messageLinks(message);
+    if (found.length === 0) continue;
+    const links = byThread.get(message.threadId);
+    if (links) links.push(...found);
+    else byThread.set(message.threadId, [...found]);
   }
   return byThread;
 }
 
-/** A chat's links, newest first and each once, from its threads oldest first. */
-export function chatLinksIn(byThread: ReadonlyMap<string, readonly string[]>, threadIds: Iterable<string>): string[] {
+const linksInThread = new WeakMap<readonly ThreadMessageProjection[], readonly string[]>();
+
+/** One thread's links in the order its agents wrote them, for `messages` holding only that thread's messages. */
+export function threadLinks(messages: readonly ThreadMessageProjection[]): readonly string[] {
+  let links = linksInThread.get(messages);
+  if (!links) {
+    links = messages.flatMap(messageLinks);
+    linksInThread.set(messages, links);
+  }
+  return links;
+}
+
+/**
+ * The pull requests a chat's agents linked in their replies, newest first, each once, from its threads oldest first.
+ * A chat that opened a stack of pull requests on several branches lists them all, not only the one on its own branch.
+ */
+export function chatLinksIn(
+  linksOf: (threadId: string) => readonly string[] | undefined,
+  threadIds: Iterable<string>,
+): string[] {
   const links: string[] = [];
-  for (const threadId of threadIds) links.push(...(byThread.get(threadId) ?? []));
+  for (const threadId of threadIds) links.push(...(linksOf(threadId) ?? []));
   const seen = new Set<string>();
   const newest: string[] = [];
   for (const link of links.reverse()) {
@@ -92,19 +115,17 @@ function subscribe(listener: () => void): () => void {
 function refresh(dispatch: Dispatch, worktreeId: string, links: readonly string[], key: string): void {
   const current = entries.get(key);
   if (current?.checking || (current && Date.now() - current.checkedAt < FRESH_MS)) return;
-  entries.set(key, {
-    pullRequests: current?.pullRequests ?? EMPTY,
-    checkedAt: current?.checkedAt ?? 0,
-    checking: true,
-  });
-  void lookupPullRequests(dispatch, worktreeId, links)
-    .then((result) => {
-      entries.set(key, { pullRequests: result.pullRequests, checkedAt: Date.now(), checking: false });
-    })
-    .catch(() => {
-      entries.set(key, { pullRequests: current?.pullRequests ?? EMPTY, checkedAt: Date.now(), checking: false });
-    })
-    .finally(notify);
+  const known = current?.pullRequests ?? EMPTY;
+  const settle = (pullRequests: readonly PullRequestInfo[]) => {
+    entries.set(key, { pullRequests, checkedAt: Date.now(), checking: false });
+    // The same answer again changes nothing on screen, so the sidebar is not told to render.
+    if (pullRequests !== known) notify();
+  };
+  entries.set(key, { pullRequests: known, checkedAt: current?.checkedAt ?? 0, checking: true });
+  void lookupPullRequests(dispatch, worktreeId, links).then(
+    (result) => settle(shareUnchanged(known, result.pullRequests)),
+    () => settle(known),
+  );
 }
 
 /** The chat's linked pull requests with their state and checks, read again every minute and a half while shown. */

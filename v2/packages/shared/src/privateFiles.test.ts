@@ -19,6 +19,22 @@ describe("isPrivateFile", () => {
     expect(isPrivateFile(DIR, "../ZLI/secrets-key.bin", "C:/Users/me/AppData/Roaming/work")).toBe(true);
   });
 
+  it("knows the other spellings Windows opens as the same file", () => {
+    for (const path of [
+      "/c/Users/me/AppData/Roaming/ZLI/secrets-key.bin",
+      "/mnt/c/Users/me/AppData/Roaming/ZLI/secrets-key.bin",
+      "\\Users\\me\\AppData\\Roaming\\ZLI\\secrets-key.bin",
+      `${DIR}\\secrets-key.bin::$DATA`,
+      `${DIR}::$INDEX_ALLOCATION\\secrets-key.bin`,
+      `${DIR}\\secrets-key.bin. `,
+      `${DIR}.\\connected-apps.json`,
+    ])
+      expect(isPrivateFile(DIR, path), path).toBe(true);
+    expect(isPrivateFile(DIR, "\\Users\\me\\AppData\\Roaming\\ZLI\\secrets-key.bin", "D:\\work")).toBe(false);
+    expect(isPrivateFile("/home/me/.config/ZLI", "/c/home/me/.config/ZLI/secrets-key.bin")).toBe(false);
+    expect(isPrivateFile("/home/me/.config/ZLI", "/home/me/.config/ZLI/secrets-key.bin")).toBe(true);
+  });
+
   it("leaves the buddy's home and other folders alone", () => {
     expect(isPrivateFile(DIR, `${DIR}\\buddies\\ada\\notes.json`)).toBe(false);
     expect(isPrivateFile(DIR, "D:\\repo\\package.json")).toBe(false);

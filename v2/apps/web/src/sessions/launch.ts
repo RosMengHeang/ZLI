@@ -55,7 +55,7 @@ export type LaunchOptions = {
 };
 
 export function shellForPlatform(): string {
-  // The shell of the machine the runtime runs on: a remote host is Linux even from a Windows desktop.
+  // The runtime replaces this with its own computer's shell, which this window cannot know. See interactiveShell.
   return runtimeOnWindows() ? "powershell.exe" : "/bin/bash";
 }
 

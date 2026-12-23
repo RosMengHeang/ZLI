@@ -6,7 +6,7 @@ import {
   UsageSettings,
   type UsageTokens,
 } from "@zli-v2/contracts";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import { makeCommandId } from "../runtime/commandId.js";
 import { useRuntime } from "../runtime/RuntimeProvider.js";
@@ -67,32 +67,89 @@ export type UsageReportState =
   | { status: "ready"; report: UsageReport }
   | { status: "error"; message: string; report?: UsageReport | undefined };
 
-/** The report for a range, read when the range changes and on `reload`. The last report stays shown while the next loads. */
+/** How soon an open page asks again. ZLI then reads only what the logs gained. */
+export const USAGE_LIVE_MS = 2_000;
+const USAGE_RETRY_MS = 10_000;
+
+/**
+ * The report for a range, kept up to date while the page is mounted and the window is in view. The last report stays
+ * shown while another range loads and when a read fails.
+ */
 export function useUsageReport(range: UsageRange): { state: UsageReportState; reload: () => void } {
   const { dispatch } = useRuntime();
   const [state, setState] = useState<UsageReportState>({ status: "loading" });
   const [attempt, setAttempt] = useState(0);
-  const latest = useRef(0);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: attempt only triggers a fresh read.
   useEffect(() => {
-    const id = ++latest.current;
+    let live = true;
+    let reading = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const next = (delay: number) => {
+      clearTimeout(timer);
+      if (live && document.visibilityState !== "hidden") timer = setTimeout(read, delay);
+    };
+    const read = () => {
+      if (reading) return;
+      reading = true;
+      readUsageReport(dispatch, range).then(
+        (report) => {
+          reading = false;
+          if (!live) return;
+          setState({ status: "ready", report });
+          next(USAGE_LIVE_MS);
+        },
+        (error: unknown) => {
+          reading = false;
+          if (!live) return;
+          const message = error instanceof Error ? error.message : String(error);
+          setState((current) => ({ status: "error", message, report: current.report }));
+          next(USAGE_RETRY_MS);
+        },
+      );
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") clearTimeout(timer);
+      else read();
+    };
     setState((current) => ({ status: "loading", report: current.report }));
-    readUsageReport(dispatch, range).then(
-      (report) => {
-        if (id === latest.current) setState({ status: "ready", report });
-      },
-      (error: unknown) => {
-        if (id !== latest.current) return;
-        const message = error instanceof Error ? error.message : String(error);
-        setState((current) => ({ status: "error", message, report: current.report }));
-      },
-    );
+    read();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, [dispatch, range, attempt]);
 
   const reload = useCallback(() => setAttempt((value) => value + 1), []);
   return { state, reload };
 }
+
+/** The time now, moving once a second while mounted, for ages that count up on screen. */
+export function useSecondClock(): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1_000);
+    return () => clearInterval(timer);
+  }, []);
+  return now;
+}
+
+/** "just now", "12s ago", "4m ago", "3h ago", or "2d ago". Undefined for a time that cannot be read. */
+export function formatAge(iso: string | undefined, now: number): string | undefined {
+  const at = iso ? Date.parse(iso) : Number.NaN;
+  if (Number.isNaN(at)) return undefined;
+  const seconds = Math.max(0, Math.floor((now - at) / 1_000));
+  if (seconds < 5) return "just now";
+  if (seconds < 60) return `${seconds}s ago`;
+  if (seconds < 3_600) return `${Math.floor(seconds / 60)}m ago`;
+  if (seconds < 86_400) return `${Math.floor(seconds / 3_600)}h ago`;
+  return `${Math.floor(seconds / 86_400)}d ago`;
+}
+
+/** A page that asks every 2 seconds and has heard nothing for this long is not showing current numbers. */
+export const USAGE_OLD_MS = 15_000;
 
 /** Every billed token: input, output, and cache reads and writes. Reasoning is already in output. */
 export function totalTokens(tokens: UsageTokens): number {

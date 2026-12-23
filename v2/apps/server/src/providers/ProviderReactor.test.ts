@@ -333,7 +333,10 @@ describe("ProviderReactor", () => {
     service.dispose();
   });
 
-  it("interrupts a turn that was stopped while the provider was still accepting it", async () => {
+  it.each([
+    ["interrupts a turn that was stopped while the provider was still accepting it", false],
+    ["does not send a message that was stopped while its snapshot was taken", true],
+  ])("%s", async (_name, beforeSending) => {
     const database = new Database({ path: ":memory:" });
     databases.push(database);
     const engine = new Engine({ database, environment });
@@ -352,7 +355,14 @@ describe("ProviderReactor", () => {
       }
     })();
     const service = new ProviderService(new ProviderRegistry([adapter]));
-    const reactor = new ProviderReactor(engine, service);
+    const checkpoints = {
+      capture: () =>
+        new Promise<undefined>((resolve) => {
+          accept = () => resolve(undefined);
+        }),
+      record: async () => undefined,
+    };
+    const reactor = new ProviderReactor(engine, service, beforeSending ? checkpoints : undefined);
     let sequence = 0;
     const dispatch = (command: Parameters<Engine["dispatchPromise"]>[0]["command"]) => {
       sequence += 1;
@@ -384,11 +394,15 @@ describe("ProviderReactor", () => {
     await vi.waitFor(async () => expect(await status()).toBe("idle"));
     accept?.();
     await reactor.waitForIdle();
-    expect(adapter.interrupted.at(-1)).toBe("turn-1");
+    if (beforeSending) {
+      expect(adapter.turnInputs).toEqual([]);
+      const said = (await engine.projection()).messages?.at(-1);
+      expect(said).toMatchObject({ role: "system", text: "You pressed Stop before this message reached the agent." });
+    } else expect(adapter.interrupted.at(-1)).toBe("turn-1");
     expect(await status()).toBe("idle");
 
     // The provider's own start report for the stopped turn arrives late and must not revive it.
-    adapter.emit({ type: "turn.started", threadId, turnId: "turn-1" });
+    if (!beforeSending) adapter.emit({ type: "turn.started", threadId, turnId: "turn-1" });
     await reactor.waitForIdle();
     expect(await status()).toBe("idle");
 
@@ -1977,6 +1991,7 @@ describe("ProviderReactor usage", () => {
           worktreePath: "C:\\workspace\\checkpoint-tree",
           tree: `tree-${id.slice(-1)}-${turns + 1}`,
           skipped: [],
+          marked: [],
         };
       },
       record: async (id: string, turnId: string, start: { tree: string }) => {

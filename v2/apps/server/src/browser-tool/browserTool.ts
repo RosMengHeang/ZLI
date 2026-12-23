@@ -377,6 +377,30 @@ export function isPlainObject(value: unknown): value is Record<string, unknown> 
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+const LOCKED_CODES = new Set(["EPERM", "EACCES", "EBUSY"]);
+
+/**
+ * Renames, waiting out a short lock on Windows: antivirus and the search indexer hold new files for a moment, and
+ * an agent reading the old file blocks replacing it. Elsewhere these errors are final and thrown at once.
+ */
+export async function renameWithRetry(
+  from: string,
+  to: string,
+  options: { platform?: NodeJS.Platform; rename?: typeof rename } = {},
+): Promise<void> {
+  const move = options.rename ?? rename;
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await move(from, to);
+      return;
+    } catch (error) {
+      const code = isPlainObject(error) && typeof error.code === "string" ? error.code : "";
+      if ((options.platform ?? process.platform) !== "win32" || attempt >= 10 || !LOCKED_CODES.has(code)) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 20 * attempt));
+    }
+  }
+}
+
 /** Writes through a temp file and rename so a reader never sees a half-written file. */
 export async function writeFileAtomic(path: string, contents: string, options: { mode?: number } = {}): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
@@ -386,7 +410,7 @@ export async function writeFileAtomic(path: string, contents: string, options: {
       encoding: "utf8",
       ...(options.mode === undefined ? {} : { mode: options.mode }),
     });
-    await rename(temp, path);
+    await renameWithRetry(temp, path);
   } catch (error) {
     await rm(temp, { force: true }).catch(() => undefined);
     throw error;
