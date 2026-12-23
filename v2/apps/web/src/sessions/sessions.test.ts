@@ -21,6 +21,7 @@ import {
   sessionRenameCommand,
   sessionStopCommands,
   sessionTitle,
+  tileCorners,
 } from "./sessions.js";
 import { forgetSession, keepPendingLaunch, parseWorkbenchState } from "./workbench.js";
 
@@ -372,6 +373,22 @@ describe("helpers", () => {
 
   it("chooses grid columns by tile count", () => {
     expect([1, 2, 4, 5, 9, 12].map(gridColumns)).toEqual([1, 2, 2, 3, 3, 4]);
+  });
+
+  it("keeps room for the window buttons only on the tiles under them", () => {
+    const sides = (count: number, scrolls = false) => {
+      const layout = gridLayout(count, 1200);
+      return Array.from({ length: count }, (_, index) => {
+        const { left, right } = tileCorners(index, layout, scrolls);
+        return `${left ? "L" : ""}${right ? "R" : ""}`;
+      });
+    };
+    expect(sides(1)).toEqual(["LR"]);
+    expect(sides(2)).toEqual(["L", "R"]);
+    // One tall tile, then two stacked: only the upper one is in the corner until the grid scrolls.
+    expect(sides(3)).toEqual(["L", "R", ""]);
+    expect(sides(3, true)).toEqual(["L", "R", "R"]);
+    expect(sides(4, true)).toEqual(["L", "R", "L", "R"]);
   });
 
   it("stacks tiles into rows when the grid is too narrow for them side by side", () => {

@@ -13,9 +13,21 @@ export type FirstMessage = {
   after?: string[];
 };
 
+/** How the board's space is shared out, as fr values, one per column and per row. Unset is equal. */
+export type BoardSizes = { columns?: number[] | undefined; rows?: number[] | undefined };
+
 export type WorkbenchState = {
   /** Sessions removed from the grid. They stay in the sidebar and keep running. */
   closed: string[];
+  /**
+   * Set while several chats share the screen: the chats taken off the board when that was turned on. Turning it
+   * off gives them back.
+   */
+  setAside?: string[] | undefined;
+  /** The machines whose chats that was done for. Another machine brings its own history, so it starts once too. */
+  boardMachines?: string[] | undefined;
+  /** The sizes the person dragged the board to, for each arrangement of columns and rows, such as "2x2". */
+  boardSizes?: Record<string, BoardSizes> | undefined;
   /**
    * The tiles each project had open when its agents last left the board, by project id. Showing only that
    * project brings them back.
@@ -72,10 +84,47 @@ export function forgetSession(state: WorkbenchState, sessionId: string): Workben
     chats,
     groups: withoutRun(state.groups, sessionId),
     closed: state.closed.filter((id) => id !== sessionId),
+    ...(state.setAside ? { setAside: state.setAside.filter((id) => id !== sessionId) } : {}),
     boards: pruneBoards(state.boards, (id) => id !== sessionId),
     pending: state.pending.filter((entry) => entry.sessionId !== sessionId),
     activeSessionId: state.activeSessionId === sessionId ? undefined : state.activeSessionId,
     maximizedSessionId: state.maximizedSessionId === sessionId ? undefined : state.maximizedSessionId,
+  };
+}
+
+/**
+ * Starts the board for several chats with only the chat on screen. One at a time, chats are never closed, so
+ * without this every chat ever started would open at once.
+ */
+export function startBoard(
+  state: WorkbenchState,
+  machineId: string,
+  sessionIds: readonly string[],
+  shownId: string | undefined,
+): WorkbenchState {
+  const closed = new Set(state.closed);
+  const setAside = sessionIds.filter((id) => id !== shownId && !closed.has(id));
+  return {
+    ...state,
+    closed: [...closed, ...setAside],
+    setAside: [...(state.setAside ?? []), ...setAside],
+    boardMachines: [...(state.boardMachines ?? []), machineId],
+    // Boards remembered from before would bring the same crowd back.
+    boards: {},
+    activeSessionId: shownId,
+    maximizedSessionId: undefined,
+  };
+}
+
+/** Goes back to one chat at a time, undoing what `startBoard` closed. */
+export function endBoard(state: WorkbenchState): WorkbenchState {
+  if (!state.setAside) return state;
+  const setAside = new Set(state.setAside);
+  return {
+    ...state,
+    closed: state.closed.filter((id) => !setAside.has(id)),
+    setAside: undefined,
+    boardMachines: undefined,
   };
 }
 
@@ -185,7 +234,7 @@ export function closeProjectAgents(
 
 /**
  * Shows only the project's agents. Other projects' tiles leave the board and are remembered per project;
- * this project gets back the tiles it had open when it last left, or all of its agents when nothing is
+ * this project gets back the tiles it had open when it last left, or its newest agent when nothing is
  * remembered. Sessions without a project stay as they are. Returns `state` itself when nothing changes.
  */
 export function focusProject(
@@ -197,7 +246,7 @@ export function focusProject(
   const closed = new Set(state.closed);
   const remembered = new Set(state.boards[projectId] ?? []);
   const kept = own.filter((id) => !closed.has(id) || remembered.has(id));
-  const shown = new Set(kept.length > 0 ? kept : own);
+  const shown = new Set(kept.length > 0 ? kept : own.slice(-1));
   if (shown.size === 0) return state;
   const hiddenBy = new Map<string, string[]>();
   for (const [sessionId, owner] of projectOf) {
@@ -255,8 +304,12 @@ function parseFirstMessage(value: unknown): FirstMessage | undefined {
   };
 }
 
+function allStrings(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : [];
+}
+
 function strings(value: unknown): string[] {
-  return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string").slice(-500) : [];
+  return allStrings(value).slice(-500);
 }
 
 function chatChoices(value: unknown): Record<string, string> {
@@ -276,6 +329,19 @@ function boardChoices(value: unknown): Record<string, string[]> {
     if (kept.length > 0) boards[projectId] = kept;
   }
   return boards;
+}
+
+function parseBoardSizes(value: unknown): Record<string, BoardSizes> {
+  if (typeof value !== "object" || value === null) return {};
+  const shares = (entry: unknown) =>
+    Array.isArray(entry) && entry.every((share) => typeof share === "number" && Number.isFinite(share) && share > 0)
+      ? (entry as number[])
+      : undefined;
+  return Object.fromEntries(
+    Object.entries(value)
+      .slice(0, 100)
+      .map(([shape, sizes]) => [shape, { columns: shares(sizes?.columns), rows: shares(sizes?.rows) }]),
+  );
 }
 
 export function parseWorkbenchState(raw: string | null): WorkbenchState {
@@ -299,7 +365,11 @@ export function parseWorkbenchState(raw: string | null): WorkbenchState {
       if (message) firstMessages[key] = message;
     }
     return {
-      closed: strings(value.closed),
+      // Never cut short: an id dropped from here would put that chat back on the board.
+      closed: [...new Set(allStrings(value.closed))],
+      ...(value.boardSizes ? { boardSizes: parseBoardSizes(value.boardSizes) } : {}),
+      ...(Array.isArray(value.boardMachines) ? { boardMachines: strings(value.boardMachines) } : {}),
+      ...(Array.isArray(value.setAside) ? { setAside: allStrings(value.setAside) } : {}),
       boards: boardChoices(value.boards),
       pending,
       firstMessages,

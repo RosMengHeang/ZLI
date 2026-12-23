@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 
+import { boardTracks, moveLine } from "./BoardDividers.js";
 import {
   closeProjectAgents,
+  endBoard,
   focusProject,
   forgetSession,
   forgetStaleBoards,
@@ -12,6 +14,7 @@ import {
   parseWorkbenchState,
   roomBesideGrid,
   sessionProjects,
+  startBoard,
   type WorkbenchState,
 } from "./workbench.js";
 
@@ -26,6 +29,64 @@ const projectOf = new Map([
 ]);
 const open = (current: WorkbenchState) =>
   ["a1", "a2", "a3", "b1", "loose"].filter((id) => !current.closed.includes(id));
+
+describe("several chats at once", () => {
+  const all = ["a1", "a2", "a3", "b1", "loose"];
+
+  it("starts with the chat on screen and gives the others back when turned off", () => {
+    const before = state({ closed: ["a3"], boards: { A: ["a1", "a2"] }, activeSessionId: "a2" });
+    const board = startBoard(before, "local", all, "a2");
+    expect(open(board)).toEqual(["a2"]);
+    expect(board.boards).toEqual({});
+    const after = endBoard(board);
+    expect(after.closed).toEqual(["a3"]);
+    expect(after.setAside).toBeUndefined();
+    expect(endBoard(after)).toBe(after);
+  });
+
+  it("sets another machine's chats aside too, and gives both back", () => {
+    const local = startBoard(state(), "local", ["a1", "a2"], "a1");
+    const both = startBoard(local, "server", ["b1", "loose"], "b1");
+    expect(both.closed).toEqual(["a2", "loose"]);
+    expect(both.boardMachines).toEqual(["local", "server"]);
+    expect(endBoard(both).closed).toEqual([]);
+  });
+
+  it("keeps every closed chat closed after a restart, however many there are", () => {
+    const many = Array.from({ length: 1200 }, (_, index) => `s${index}`);
+    const loaded = parseWorkbenchState(JSON.stringify(startBoard(state(), "local", many, "s1199")));
+    expect(loaded.closed).toHaveLength(1199);
+    expect(loaded.setAside).toHaveLength(1199);
+    expect(parseWorkbenchState(JSON.stringify(startBoard(state(), "local", [], undefined))).boardMachines).toEqual([
+      "local",
+    ]);
+  });
+});
+
+describe("board sizes", () => {
+  it("moves space between two neighbours and stops at the minimum", () => {
+    expect(moveLine([400, 400, 400], 0, 50, 280)).toEqual([450, 350, 400]);
+    expect(moveLine([400, 400, 400], 1, 500, 280)).toEqual([400, 520, 280]);
+    expect(moveLine([400, 400], 0, -500, 280)).toEqual([280, 520]);
+    expect(moveLine([200, 400], 0, -50, 280)).toEqual([200, 400]);
+    // The last column keeps more, for the window's buttons over its header.
+    expect(moveLine([400, 400], 0, 500, 280, 340)).toEqual([460, 340]);
+  });
+
+  it("uses equal tracks unless the sizes fit the arrangement", () => {
+    expect(boardTracks(2, undefined, 0)).toBe("repeat(2, minmax(0px, 1fr))");
+    expect(boardTracks(2, [1, 2, 3], 0)).toBe("repeat(2, minmax(0px, 1fr))");
+    expect(boardTracks(2, [500, 300], 260)).toBe("minmax(260px, 500fr) minmax(260px, 300fr)");
+  });
+
+  it("remembers sizes for each arrangement and drops broken ones", () => {
+    const sizes = { "2x1": { columns: [700, 300] }, "2x2": { columns: [1, -1], rows: "x" } };
+    expect(parseWorkbenchState(JSON.stringify({ boardSizes: sizes })).boardSizes).toEqual({
+      "2x1": { columns: [700, 300] },
+      "2x2": {},
+    });
+  });
+});
 
 describe("project boards", () => {
   it("reads saved layouts from before boards existed without losing anything", () => {
@@ -64,9 +125,9 @@ describe("project boards", () => {
     expect(onA.closed).toEqual(["a2", "b1"]);
   });
 
-  it("opens all of a project's agents when it has nothing open or remembered", () => {
+  it("opens a project's newest agent when it has nothing open or remembered", () => {
     const next = focusProject(state({ closed: ["a1", "a2", "a3"] }), projectOf, "A");
-    expect(open(next)).toEqual(["a1", "a2", "a3", "loose"]);
+    expect(open(next)).toEqual(["a3", "loose"]);
   });
 
   it("adds tiles opened one by one to what the project remembers", () => {

@@ -38,7 +38,7 @@ export type LaunchDefaults = {
   mode?: SessionMode;
   permissionMode?: PermissionMode;
   model?: string;
-  /** With the chat view, also opens the terminal drawer so a shell sits under the chat. */
+  /** Works with both views: New chat opens the dialog, which asks for the agent, the model and Chat or Terminal. */
   withTerminal?: boolean;
 };
 
