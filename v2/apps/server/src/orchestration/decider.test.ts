@@ -453,6 +453,15 @@ describe("permission mode changes", () => {
     expect(decide(withThread("unsupported"), send("full-access"))).toEqual([
       { type: "thread.send.requested", threadId, text: "next" },
     ]);
+    // Grok Build's chat saved without a level never ran with full access, so picking it is a change.
+    const state = withThread("in-session");
+    const threads = state.threads.map(({ permissionMode: _none, ...thread }) => ({
+      ...thread,
+      provider: "cursor-agent",
+    }));
+    expect(decide({ ...state, threads }, send("full-access"))).toEqual([
+      { type: "thread.send.requested", threadId, text: "next", permissionMode: "full-access" },
+    ]);
     expect(() => decide(withThread("unsupported"), send("supervised"))).toThrow(DomainError);
     expect(() => decide(withThread(), send("supervised"))).toThrow(/keeps its permission mode/u);
   });
@@ -666,6 +675,13 @@ describe("queued messages", () => {
         decide(ended, { type: "thread.respond", threadId, requestId: "r1", decision: { approved: true } }),
       ).toThrow(/does not exist/u);
     }
+
+    // A request is answered only through its own chat: a peer may name a chat it can use and another one's request.
+    for (const answer of [
+      { type: "thread.respond", threadId, requestId: "r2", decision: { approved: true } },
+      { type: "thread.user-input", threadId, requestId: "r2", answers: {} },
+    ] as const)
+      expect(() => decide(waiting, answer), answer.type).toThrow(/does not exist/u);
 
     const idle = apply(waiting, { type: "thread.status", threadId, status: "idle" });
     expect(decide(idle, { type: "thread.queue.flush", threadId })).toEqual([

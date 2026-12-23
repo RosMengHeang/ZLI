@@ -9,6 +9,12 @@ export type BrowserSessionLike = {
   setPermissionCheckHandler(handler: (webContents: unknown, permission: string) => boolean): void;
   clearStorageData(options?: unknown): Promise<void>;
   clearCache(): Promise<void>;
+  webRequest?: {
+    onBeforeRequest(
+      filter: { urls: string[] },
+      listener: (details: { webContents?: object }, callback: (response: object) => void) => void,
+    ): void;
+  };
   on?(event: "will-download", listener: (event: unknown, item: unknown, webContents: unknown) => void): void;
   cookies?: {
     get(filter: Record<string, unknown>): Promise<readonly BrowserCookie[]>;

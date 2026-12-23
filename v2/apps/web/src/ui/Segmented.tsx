@@ -7,6 +7,8 @@ export type SegmentedOption<T extends string> = {
   /** Accessible name when the visible label can be hidden at narrow widths. */
   ariaLabel?: string;
   tooltip?: string;
+  /** Shown so the person sees it exists, but cannot be picked. The tooltip says why. */
+  disabled?: boolean;
 };
 
 /** A small set of mutually exclusive choices, shown as a group of pressed buttons. */
@@ -33,8 +35,11 @@ export function Segmented<T extends string>({
           type="button"
           aria-pressed={option.value === value}
           aria-label={option.ariaLabel}
+          aria-disabled={option.disabled || undefined}
           data-tooltip={option.tooltip}
-          onClick={() => onChange(option.value)}
+          onClick={() => {
+            if (!option.disabled) onChange(option.value);
+          }}
         >
           {option.icon ? <Icon name={option.icon} size={12} /> : null}
           <span className="segmented-label">{option.label}</span>

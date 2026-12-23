@@ -1,4 +1,4 @@
-import { Fragment, memo, type ReactNode, useContext, useMemo } from "react";
+import { Fragment, memo, type ReactNode, useContext, useMemo, useRef } from "react";
 
 import type { FileLinks } from "../files/FileIndex.js";
 import { Icon } from "../ui/Icon.js";
@@ -402,35 +402,98 @@ function listTexts(block: ListBlock): string[] {
 function mentionedImages(blocks: readonly Block[], links: FileLinks | undefined): string[] {
   if (!links) return [];
   const embedded = new Set<string>();
-  const found: string[] = [];
+  const found = new Set<string>();
   for (const block of blocks) {
-    if (block.kind === "code" || block.kind === "rule") continue;
-    const texts =
-      block.kind === "list"
-        ? listTexts(block)
-        : block.kind === "table"
-          ? [...block.head, ...block.rows.flat()]
-          : [block.text];
-    for (const text of texts) {
-      for (const match of text.matchAll(INLINE)) {
-        if (match[5]) {
-          const href = match[5].slice(match[5].indexOf("](") + 2, -1);
-          const path = imagePath(href, links);
-          if (path) embedded.add(path);
-        } else if (match[1]) {
-          const code = match[1].slice(1, -1);
-          // A screenshot an agent saved outside the worktree, such as in the temp folder, is named by full path.
-          const path = links.resolve(code)?.path ?? (isAbsolutePath(code) ? code : undefined);
-          if (path && isImagePath(path)) found.push(path);
-        }
-      }
-      for (const reference of links.find(text)) {
-        if (isImagePath(reference.location.path)) found.push(reference.location.path);
+    const images = blockImages(block, links);
+    for (const path of images.embedded) embedded.add(path);
+    for (const path of images.found) found.add(path);
+  }
+  return [...found].filter((path) => !embedded.has(path)).slice(0, 8);
+}
+
+type BlockImages = { links: FileLinks; embedded: string[]; found: string[] };
+/** Read once per block and file list, since a streaming reply asks for all of them on every word. */
+const imagesByBlock = new WeakMap<Block, BlockImages>();
+
+function blockImages(block: Block, links: FileLinks): BlockImages {
+  const known = imagesByBlock.get(block);
+  if (known?.links === links) return known;
+  const images: BlockImages = { links, embedded: [], found: [] };
+  imagesByBlock.set(block, images);
+  if (block.kind === "code" || block.kind === "rule") return images;
+  const texts =
+    block.kind === "list"
+      ? listTexts(block)
+      : block.kind === "table"
+        ? [...block.head, ...block.rows.flat()]
+        : [block.text];
+  for (const text of texts) {
+    for (const match of text.matchAll(INLINE)) {
+      if (match[5]) {
+        const href = match[5].slice(match[5].indexOf("](") + 2, -1);
+        const path = imagePath(href, links);
+        if (path) images.embedded.push(path);
+      } else if (match[1]) {
+        const code = match[1].slice(1, -1);
+        // A screenshot an agent saved outside the worktree, such as in the temp folder, is named by full path.
+        const path = links.resolve(code)?.path ?? (isAbsolutePath(code) ? code : undefined);
+        if (path && isImagePath(path)) images.found.push(path);
       }
     }
+    for (const reference of links.find(text)) {
+      if (isImagePath(reference.location.path)) images.found.push(reference.location.path);
+    }
   }
-  return [...new Set(found)].filter((path) => !embedded.has(path)).slice(0, 8);
+  return images;
 }
+
+/** The start of a growing reply whose blocks are complete, with those blocks. */
+type SettledMarkdown = { text: string; blocks: readonly Block[] };
+
+/**
+ * Where the complete blocks of `text` end: after a blank line outside a code fence whose next line is whole and
+ * starts a new block. A list goes on over a blank line, so an item or an indented line is no place to split.
+ */
+function settledEnd(text: string, from: number): number {
+  let end = from;
+  let fence: string | undefined;
+  let blank = false;
+  for (let start = from; ; ) {
+    const newline = text.indexOf("\n", start);
+    if (newline === -1) return end;
+    const line = text.slice(start, newline);
+    if (fence) {
+      if (closesFence(line, fence)) fence = undefined;
+    } else {
+      if (blank && /^\S/u.test(line) && !ITEM.test(line)) end = start;
+      fence = openFence(line)?.marker;
+      // Inside a table this line would be a row, not a fence.
+      if (fence && line.includes("|")) return end;
+    }
+    blank = !fence && line.trim() === "";
+    start = newline + 1;
+  }
+}
+
+/**
+ * The blocks of a reply that may still be growing. The complete ones are read once and stay the same objects, so
+ * a streamed word reads and draws only the block it lands in.
+ */
+export function parseGrowing(source: string, known: SettledMarkdown): { blocks: Block[]; settled: SettledMarkdown } {
+  const text = source.includes("\r") ? source.replace(/\r\n?/gu, "\n") : source;
+  let settled = text.startsWith(known.text) ? known : NOTHING_SETTLED;
+  const from = settled.text.length;
+  const end = settledEnd(text, from);
+  if (end > from) {
+    // A slice keeps the whole string it came from, so without a copy each block would hold one more old version
+    // of the reply in memory.
+    const added = ` ${text.slice(from, end)}`.slice(1);
+    settled = { text: settled.text + added, blocks: [...settled.blocks, ...parseMarkdown(added)] };
+  }
+  return { blocks: [...settled.blocks, ...parseMarkdown(text.slice(end))], settled };
+}
+
+const NOTHING_SETTLED: SettledMarkdown = { text: "", blocks: [] };
 
 /**
  * Renders agent replies as React elements. No HTML from the agent reaches the app's DOM; HTML and
@@ -446,60 +509,23 @@ export const Markdown = memo(function Markdown({
   links?: FileLinks | undefined;
   showImages?: boolean;
 }) {
-  const blocks = useMemo(() => parseMarkdown(text), [text]);
+  const settled = useRef<SettledMarkdown>(undefined);
+  const blocks = useMemo(() => {
+    // Most replies are drawn once, whole. Only one that grows is worth keeping its complete blocks for.
+    if (!settled.current) {
+      settled.current = NOTHING_SETTLED;
+      return parseMarkdown(text);
+    }
+    const parsed = parseGrowing(text, settled.current);
+    settled.current = parsed.settled;
+    return parsed.blocks;
+  }, [text]);
   const images = useMemo(() => (showImages ? mentionedImages(blocks, links) : []), [showImages, blocks, links]);
   return (
     <div className="markdown">
       {blocks.map((block, index) => {
         const key = `${block.kind}-${index}`;
-        switch (block.kind) {
-          case "code":
-            return <CodeBlock key={key} lang={block.lang} text={block.text} />;
-          case "heading":
-            return (
-              <p className={`md-heading md-h${Math.min(block.level, 3)}`} key={key}>
-                {renderInline(block.text, links)}
-              </p>
-            );
-          case "list":
-            return renderList(block, key, links);
-          case "table":
-            return (
-              <div className="md-table-wrap" key={key}>
-                <table className="md-table">
-                  <thead>
-                    <tr>
-                      {block.head.map((cell, column) => (
-                        <th key={`${key}-h${column.toString()}`} style={{ textAlign: block.align[column] }}>
-                          {renderInline(cell, links)}
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {block.rows.map((row, rowIndex) => (
-                      <tr key={`${key}-r${rowIndex.toString()}`}>
-                        {row.map((cell, column) => (
-                          <td
-                            key={`${key}-r${rowIndex.toString()}-${column.toString()}`}
-                            style={{ textAlign: block.align[column] }}
-                          >
-                            {renderInline(cell, links)}
-                          </td>
-                        ))}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            );
-          case "rule":
-            return <hr className="md-rule" key={key} />;
-          case "quote":
-            return <blockquote key={key}>{renderLines(block.text, key, links)}</blockquote>;
-          default:
-            return <p key={key}>{renderLines(block.text, key, links)}</p>;
-        }
+        return <MarkdownBlock key={key} id={key} block={block} links={links} />;
       })}
       {images.length > 0 ? (
         <div className="chat-image-gallery">
@@ -510,4 +536,61 @@ export const Markdown = memo(function Markdown({
       ) : null}
     </div>
   );
+});
+
+/** One block of a reply. A finished one keeps its object while the reply grows, so it is not drawn again. */
+const MarkdownBlock = memo(function MarkdownBlock({
+  block,
+  id,
+  links,
+}: {
+  block: Block;
+  /** Its kind and place, which name the parts inside it. */
+  id: string;
+  links: FileLinks | undefined;
+}) {
+  switch (block.kind) {
+    case "code":
+      return <CodeBlock lang={block.lang} text={block.text} />;
+    case "heading":
+      return <p className={`md-heading md-h${Math.min(block.level, 3)}`}>{renderInline(block.text, links)}</p>;
+    case "list":
+      return renderList(block, id, links);
+    case "table":
+      return (
+        <div className="md-table-wrap">
+          <table className="md-table">
+            <thead>
+              <tr>
+                {block.head.map((cell, column) => (
+                  <th key={`${id}-h${column.toString()}`} style={{ textAlign: block.align[column] }}>
+                    {renderInline(cell, links)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {block.rows.map((row, rowIndex) => (
+                <tr key={`${id}-r${rowIndex.toString()}`}>
+                  {row.map((cell, column) => (
+                    <td
+                      key={`${id}-r${rowIndex.toString()}-${column.toString()}`}
+                      style={{ textAlign: block.align[column] }}
+                    >
+                      {renderInline(cell, links)}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
+    case "rule":
+      return <hr className="md-rule" />;
+    case "quote":
+      return <blockquote>{renderLines(block.text, id, links)}</blockquote>;
+    default:
+      return <p>{renderLines(block.text, id, links)}</p>;
+  }
 });

@@ -32,7 +32,7 @@ function videoPreamble(): Buffer {
   return Buffer.concat([Buffer.from([0]), name, codec, session]);
 }
 
-function setup() {
+function setup(preamble = videoPreamble()) {
   const runner = new FakeProcessRunner((_command, args) =>
     args[2] === "forward" && args[3] === "tcp:0" ? { stdout: "27183\n" } : undefined,
   );
@@ -46,7 +46,7 @@ function setup() {
     queueMicrotask(() => {
       // The first connection is the one adb accepts before the server listens, so it drops at once.
       if (sockets.length === 1) socket.emit("close");
-      else if (sockets.length === 2) socket.emit("data", videoPreamble());
+      else if (sockets.length === 2) socket.emit("data", preamble);
     });
     return socket;
   };
@@ -94,6 +94,18 @@ describe("scrcpy session", () => {
     expect(sockets[2]?.destroyed).toBe(true);
     expect(runner.argsOf("adb").at(-1)).toEqual(["-s", "emulator-5554", "forward", "--remove", "tcp:27183"]);
     expect(closes).toEqual(["The panel stopped showing this device."]);
+  });
+
+  it("rejects with the reason, without onClose, when the device cannot encode video", async () => {
+    const refused = videoPreamble().subarray(0, 69);
+    refused.writeUInt32BE(1, 65);
+    const { sockets, closes, start } = setup(refused);
+    await expect(start()).rejects.toThrow("The device could not configure its video encoder.");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(closes).toEqual([]);
+    // No control connection was opened for a session that is already over.
+    expect(sockets).toHaveLength(2);
+    expect(sockets[1]?.destroyed).toBe(true);
   });
 
   it("ends the session with the server's output when the server exits", async () => {

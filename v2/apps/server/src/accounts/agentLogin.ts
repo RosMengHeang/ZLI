@@ -301,7 +301,8 @@ async function readJson(path: string): Promise<Record<string, unknown> | undefin
   const contents = await readFile(path, "utf8").catch(() => undefined);
   if (contents === undefined) return undefined;
   try {
-    return record(JSON.parse(contents));
+    // PowerShell and some Windows editors save UTF-8 with a byte order mark.
+    return record(JSON.parse(contents.replace(/^\uFEFF/u, "")));
   } catch {
     return undefined;
   }

@@ -31,4 +31,28 @@ describe("CdpSession", () => {
     await session.send("Page.enable");
     expect(commands).toEqual(["Browser.getVersion", "Page.enable"]);
   });
+
+  it("is busy while a command runs and while a second listener watches", async () => {
+    let answer: (value: unknown) => void = () => undefined;
+    const session = new CdpSession({
+      attach: () => undefined,
+      detach: () => undefined,
+      sendCommand: (method) =>
+        method === "Page.enable" ? new Promise((resolve) => (answer = resolve)) : Promise.resolve({}),
+      on: () => undefined,
+      removeListener: () => undefined,
+    });
+    session.onMessage(() => undefined);
+    await session.start();
+    const command = session.send("Page.enable");
+    await Promise.resolve();
+    expect(session.activity.busy).toBe(true);
+    answer({});
+    await command;
+    expect(session.activity.busy).toBe(false);
+    const stop = session.onMessage(() => undefined);
+    expect(session.activity.busy).toBe(true);
+    stop();
+    expect(session.activity.busy).toBe(false);
+  });
 });

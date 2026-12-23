@@ -20,6 +20,7 @@ import {
   type RuntimeEvent,
   type RuntimeProjection,
   redactSecrets,
+  savedPermission,
   type ThreadAttachment,
   type ThreadAttachmentUpload,
   type ThreadId,
@@ -822,11 +823,11 @@ export function decide(projection: RuntimeProjection, command: RuntimeCommand): 
     }
     case "thread.request.resolved":
       assertThread(projection, command.threadId);
-      assertRequest(projection, command.requestId);
+      assertRequest(projection, command);
       return [{ type: "thread.request.resolved", threadId: command.threadId, requestId: command.requestId }];
     case "thread.respond":
       assertThread(projection, command.threadId);
-      assertRequest(projection, command.requestId);
+      assertRequest(projection, command);
       return [
         {
           type: "thread.respond.requested",
@@ -837,7 +838,7 @@ export function decide(projection: RuntimeProjection, command: RuntimeCommand): 
       ];
     case "thread.user-input":
       assertThread(projection, command.threadId);
-      assertRequest(projection, command.requestId);
+      assertRequest(projection, command);
       return [
         {
           type: "thread.user-input.requested",
@@ -1250,7 +1251,7 @@ function expiredRequests(
 }
 
 function permissionChanged(thread: ThreadProjection | undefined, mode: PermissionMode | undefined): boolean {
-  return mode !== undefined && mode !== (thread?.permissionMode ?? "full-access");
+  return mode !== undefined && mode !== savedPermission(thread?.provider, thread?.permissionMode);
 }
 
 function assertPermissionChange(thread: ThreadProjection | undefined, mode: PermissionMode | undefined): void {
@@ -1393,8 +1394,11 @@ function assertThread(projection: RuntimeProjection, threadId: string): void {
   }
 }
 
-function assertRequest(projection: RuntimeProjection, requestId: string): void {
-  if (!(projection.requests ?? []).some((request) => request.requestId === requestId)) {
+function assertRequest(
+  projection: RuntimeProjection,
+  { threadId, requestId }: { threadId: string; requestId: string },
+): void {
+  if (!(projection.requests ?? []).some((entry) => entry.requestId === requestId && entry.threadId === threadId)) {
     throw new DomainError("thread_missing", `Thread request does not exist: ${requestId}`);
   }
 }

@@ -442,6 +442,29 @@ describe("readSse", () => {
   });
 });
 
+describe("readSse chunk splits", () => {
+  it("reads the same events wherever the chunks are cut", async () => {
+    const text = "event: a\r\ndata: one\r\n\r\ndata: two\rdata: three\r\rdata: é\n\n";
+    const bytes = new TextEncoder().encode(text);
+    const expected = [
+      { event: "a", data: "one" },
+      { event: "message", data: "two\nthree" },
+      { event: "message", data: "é" },
+    ];
+    for (let size = 1; size <= bytes.length; size += 1) {
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (let at = 0; at < bytes.length; at += size) controller.enqueue(bytes.subarray(at, at + size));
+          controller.close();
+        },
+      });
+      const events = [];
+      for await (const event of readSse(body)) events.push(event);
+      expect(events).toEqual(expected);
+    }
+  });
+});
+
 describe("runMcpBridge extras", () => {
   it("hides turned-off tools from lists and refuses calls to them without asking the server", async () => {
     const bridge = harness(

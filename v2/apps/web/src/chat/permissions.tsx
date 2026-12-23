@@ -1,4 +1,4 @@
-import type { PermissionMode } from "@zli-v2/contracts";
+import { type PermissionMode, permissionProblem } from "@zli-v2/contracts";
 
 import { Icon, type IconName } from "../ui/Icon.js";
 import type { PickerOption } from "../ui/Picker.js";
@@ -43,6 +43,17 @@ const AGENT_PERMISSIONS: Partial<Record<string, Record<PermissionMode, Permissio
     supervised: { label: "Auto", hint: "Works inside this folder on its own. Asks to go outside it or online." },
     "full-access": { label: "Full access", hint: "Edits, runs commands, and goes online without asking." },
   },
+  "cursor-agent": {
+    "read-only": {
+      label: permissionLabel["read-only"],
+      hint: "Reads and plans, never changes files. New chats start here when your default is Edit files, because Grok Build can't ask before it runs commands.",
+    },
+    supervised: {
+      label: permissionLabel.supervised,
+      hint: "Grok Build can't ask before it runs commands. Choose Read only or Full access.",
+    },
+    "full-access": { label: permissionLabel["full-access"], hint: permissionHint["full-access"] },
+  },
 };
 
 export function permissionText(provider: string | undefined, mode: PermissionMode): PermissionText {
@@ -62,13 +73,22 @@ export function PermissionIcon({ mode, size = 14 }: { mode: PermissionMode; size
 export function permissionOptionsFor(provider: string | undefined): PickerOption<PermissionMode>[] {
   return permissionModes.map((mode) => {
     const text = permissionText(provider, mode);
+    const problem = permissionProblem(provider, mode);
     return {
       value: mode,
       label: text.label,
-      description: text.hint,
+      description: problem ?? text.hint,
       icon: <PermissionIcon mode={mode} size={15} />,
+      ...(problem ? { disabled: true } : {}),
     };
   });
+}
+
+/** One line per level, for a message box. Only a level the agent lacks says more: why it cannot be picked. */
+export function permissionChoicesFor(provider: string | undefined): PickerOption<PermissionMode>[] {
+  return permissionOptionsFor(provider).map(({ description, ...option }) =>
+    option.disabled ? { ...option, description } : option,
+  );
 }
 
 export const permissionOptions: readonly PickerOption<PermissionMode>[] = permissionOptionsFor(undefined);

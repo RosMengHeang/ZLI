@@ -392,6 +392,12 @@ describe("phone message policy", () => {
   });
 });
 
+describe("reading a chat's steps", () => {
+  it("is refused on the runtime's own channel, since phones get steps from the gateway", () => {
+    expect(decide({ type: "thread.steps", threadIds: ["00000000-0000-4000-8000-0000000000c1"] })).toBe("reject");
+  });
+});
+
 describe("terminal input over the relay", () => {
   const create = {
     type: "terminal.create",

@@ -171,12 +171,33 @@ warm_up() {
   adb shell am force-stop "$PACKAGE" || true
 }
 
+# Answers "System UI isn't responding" when the box came up while the emulator was still booting. Only that one: a box
+# about ZLI itself has to fail the flow.
+answer_system_box() {
+  local _ box windows
+  for _ in 1 2 3; do
+    windows="$(adb shell dumpsys window windows 2> /dev/null || true)"
+    if [[ "$windows" != *"Application Not Responding: com.android.systemui"* ]]; then return 0; fi
+    echo "System UI stopped responding, so its box is answered with Wait"
+    adb shell uiautomator dump /sdcard/window.xml > /dev/null 2>&1 || true
+    box="$(adb exec-out cat /sdcard/window.xml 2> /dev/null | tr '>' '\n' | grep 'android:id/aerr_wait' \
+      | sed -nE 's/.*bounds="\[([0-9]+),([0-9]+)\]\[([0-9]+),([0-9]+)\]".*/\1 \2 \3 \4/p' | head -n 1)" || true
+    if [ -n "$box" ]; then
+      # shellcheck disable=SC2086
+      set -- $box
+      adb shell input tap $((($1 + $3) / 2)) $((($2 + $4) / 2)) || true
+    fi
+    sleep 3
+  done
+}
+
 # Maestro keeps screenshots inside its own output folder, so they are copied out once the flow ends.
 # An emulator sometimes drops input or starts the app slowly, so a failed flow runs once more.
 flow() {
   local dir="$OUT/maestro/$1-$2" status=0 attempt
   for attempt in 1 2; do
     status=0
+    answer_system_box
     maestro test -e THEME="$2" --test-output-dir "$dir" "$HERE/flows/$1.yaml" || status=$?
     [ "$status" -eq 0 ] && break
     echo "Flow $1 ($2) failed on attempt $attempt"
@@ -229,7 +250,12 @@ live_status() {
 capture() {
   local failed=0
   adb wait-for-device
+  # A busy emulator can say "System UI isn't responding" over the app, and that box stays until someone answers it.
+  # Without it Android restarts what hung. If that is ZLI, its screen is gone and the flow still fails.
+  # This stops new boxes only, so it is set as early as it can be, and again once the system is steady.
+  adb shell settings put global hide_error_dialogs 1 || true
   settle
+  adb shell settings put global hide_error_dialogs 1
   log "Installing $APK"
   # The package service can still drop installs for a while after the emulator reports it has booted.
   local attempt

@@ -127,6 +127,7 @@ function fakeManager() {
         Buffer.alloc(8),
       ]).toString("base64"),
     }),
+    wake: async () => undefined,
     setViewport: async (browserTabId: string, viewport: unknown) => {
       calls.push(`viewport ${JSON.stringify(viewport)}`);
       return { ...tabs.find((tab) => tab.browserTabId === browserTabId), ...(viewport ? { viewport } : {}) };

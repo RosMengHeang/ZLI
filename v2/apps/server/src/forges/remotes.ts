@@ -148,6 +148,18 @@ export function remoteHost(url: string): string | undefined {
   return host && host.length > 1 ? host.toLowerCase() : undefined;
 }
 
+/**
+ * The GitHub repository a Git remote or web link points to, as "host/owner/repo" in lowercase, since GitHub ignores
+ * case. Undefined when it does not name one.
+ */
+export function githubRepo(url: string): string | undefined {
+  const host = remoteHost(url);
+  const path =
+    /^[a-z][a-z0-9+.-]*:\/\/[^/]*\/(.+)$/iu.exec(url.trim())?.[1] ?? /^[^:/\\]+:(.+)$/u.exec(url.trim())?.[1];
+  const repo = /^\/*([^/\s]+\/[^/\s]+?)(?:\.git)?\/*$/u.exec(path ?? "")?.[1];
+  return host && repo ? `${GITHUB_HOSTS.has(host) ? "github.com" : host}/${repo.toLowerCase()}` : undefined;
+}
+
 const YAML_KEY = /^["']?([^\s"'#:][^"':]*)["']?:\s*$/u;
 
 /** Hosts the GitHub CLI is signed in to, from GH_HOST and its hosts.yml. */

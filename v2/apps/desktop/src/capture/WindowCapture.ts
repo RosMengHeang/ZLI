@@ -3,7 +3,12 @@ export type CaptureSourceKind = "window" | "screen";
 /** A window or screen the person can attach a picture of. */
 export type CaptureSource = { id: string; name: string; kind: CaptureSourceKind; thumbnail?: string };
 
-type NativeImageLike = { isEmpty(): boolean; toDataURL(): string; toPNG(): Uint8Array };
+type NativeImageLike = {
+  isEmpty(): boolean;
+  toDataURL(): string;
+  toPNG(): Uint8Array;
+  resize(options: { width: number }): { toDataURL(): string };
+};
 type DesktopSourceLike = { id: string; name: string; thumbnail: NativeImageLike };
 
 export type CaptureDependencies = {
@@ -15,6 +20,16 @@ export type CaptureDependencies = {
   /** The largest display in device pixels, which bounds how sharp a full capture can be. */
   largestDisplay(): { width: number; height: number };
 };
+
+export type WindowCapture = {
+  list(): Promise<CaptureSource[]>;
+  take(id: string): Promise<{ name: string; dataBase64: string }>;
+};
+
+/** Chromium's own test for a Wayland session, where the system's picker chooses what may be captured. */
+export function hasSystemPicker(platform: NodeJS.Platform, env: Record<string, string | undefined>): boolean {
+  return platform === "linux" && env.XDG_SESSION_TYPE?.startsWith("wayland") === true && Boolean(env.WAYLAND_DISPLAY);
+}
 
 const THUMBNAIL = { width: 320, height: 200 };
 const MAX_SIDE = 3_840;
@@ -69,4 +84,36 @@ export async function captureSource(
   const source = sources.find((candidate) => candidate.id === id);
   if (!source || source.thumbnail.isEmpty()) throw new Error("That window is closed or hidden. Pick another one.");
   return { name: source.name.trim() || "window", dataBase64: Buffer.from(source.thumbnail.toPNG()).toString("base64") };
+}
+
+/**
+ * Lists windows and captures one. On Wayland every listing opens the system's picker and names its one source anew, so
+ * a second listing to capture would ask again and never find the id. The picture is taken with the listing there.
+ */
+export function createWindowCapture(deps: CaptureDependencies, systemPicker: boolean): WindowCapture {
+  if (!systemPicker) return { list: () => listCaptureSources(deps), take: (id) => captureSource(deps, id) };
+  let picked: { id: string; name: string; png: Uint8Array } | undefined;
+  return {
+    async list() {
+      picked = undefined;
+      const [source] = await deps.getSources({
+        types: ["window", "screen"],
+        thumbnailSize: captureSize(deps.largestDisplay()),
+        fetchWindowIcons: false,
+      });
+      if (!source || source.thumbnail.isEmpty()) return [];
+      const kind = sourceKind(source.id);
+      const name = source.name.trim() || (kind === "screen" ? "Screen" : "Untitled window");
+      picked = { id: source.id, name, png: source.thumbnail.toPNG() };
+      return [
+        { id: source.id, name, kind, thumbnail: source.thumbnail.resize({ width: THUMBNAIL.width }).toDataURL() },
+      ];
+    },
+    async take(id) {
+      if (picked?.id !== id) throw new Error("That window is closed or hidden. Pick another one.");
+      const { name, png } = picked;
+      picked = undefined;
+      return { name, dataBase64: Buffer.from(png).toString("base64") };
+    },
+  };
 }

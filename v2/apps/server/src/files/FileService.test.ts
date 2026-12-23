@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -520,5 +520,69 @@ describe("parseStatus", () => {
     });
     expect(folders).toEqual(["nested/"]);
     expect([...tracked.keys()]).toEqual(["a b.ts", "ü.ts", "gone.ts", "both.ts"]);
+  });
+});
+
+describe("cursorVisible", () => {
+  const links = it.skipIf(process.platform === "win32");
+
+  links("refuses the hidden file a link, a casing, or a new rule leads to, and ZLI's own files", async () => {
+    const root = await repository();
+    await writeFile(join(root, ".cursorignore"), "secret/\n");
+    await mkdir(join(root, "secret"));
+    await writeFile(join(root, "secret", "key.txt"), "hush");
+    await symlink("secret/key.txt", join(root, "file-link"));
+    await symlink("secret", join(root, "folder-link"));
+    await mkdir(join(root, "data"));
+    await writeFile(join(root, "data", "secrets-key.bin"), "key");
+    const files = new FileService({ privateDir: join(root, "data") });
+    const refused = [
+      "secret/key.txt",
+      "SECRET/Key.txt",
+      "file-link",
+      "folder-link/key.txt",
+      "data/secrets-key.bin",
+      "",
+    ];
+    expect(await files.cursorVisible(root, [...refused, "src/app.ts"])).toEqual([
+      ...refused.map(() => undefined),
+      "src/app.ts",
+    ]);
+
+    await writeFile(join(root, ".cursorignore"), "secret/\nsrc/\n");
+    expect(await files.cursorVisible(root, ["src/app.ts"])).toEqual([undefined]);
+  });
+
+  it("refuses files a rule may cover where Git cannot read it: in a nested repository or a plain folder", async () => {
+    const root = await repository();
+    await mkdir(join(root, "nested"));
+    await new GitProcess().run(["init", "-q"], { cwd: join(root, "nested") });
+    await writeFile(join(root, "nested", "a.txt"), "a");
+    const files = new FileService();
+    expect(await files.cursorVisible(root, ["nested/a.txt"])).toEqual(["nested/a.txt"]);
+    await writeFile(join(root, ".cursorignore"), "*.key\n");
+    expect(await files.cursorVisible(root, ["nested/a.txt", "README.md"])).toEqual([undefined, "README.md"]);
+
+    const plain = await plainFolder();
+    await writeFile(join(plain, "src", ".cursorignore"), "x\n");
+    await writeFile(join(plain, "src", "b.txt"), "b");
+    await writeFile(join(plain, "top.txt"), "t");
+    expect(await files.cursorVisible(plain, ["src/b.txt", "top.txt"])).toEqual([undefined, "top.txt"]);
+    expect(await files.cursorFiles(plain)).toEqual(["index.html", "top.txt"]);
+  });
+
+  links("refuses files whose rules are a link, and a tracked file whose casing changed", async () => {
+    const root = await repository();
+    await writeFile(join(root, "rules"), "app.ts\n");
+    await symlink("../rules", join(root, "src", ".cursorignore"));
+    const files = new FileService();
+    expect(await files.cursorVisible(root, ["src/app.ts", "README.md"])).toEqual([undefined, "README.md"]);
+    expect(await files.cursorFiles(root)).toEqual([".gitignore", "README.md", "rules"]);
+
+    await rm(join(root, "src", ".cursorignore"));
+    await writeFile(join(root, ".cursorignore"), "README.md\n");
+    await rename(join(root, "README.md"), join(root, "moved"));
+    await rename(join(root, "moved"), join(root, "readme.md"));
+    expect(await files.cursorVisible(root, ["readme.md", "src/app.ts"])).toEqual([undefined, "src/app.ts"]);
   });
 });

@@ -58,6 +58,8 @@ describe("partDiffArgs", () => {
     expect(partDiffArgs("staged", "a.ts")).toEqual([
       "-c",
       "diff.autoRefreshIndex=false",
+      "-c",
+      "diff.relative=false",
       "--literal-pathspecs",
       "diff",
       "--no-ext-diff",

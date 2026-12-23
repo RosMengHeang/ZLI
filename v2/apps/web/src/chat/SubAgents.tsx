@@ -11,6 +11,7 @@ import { providerDisplayName } from "../agent/providers.js";
 import { Button, IconButton } from "../ui/Button.js";
 import { Icon } from "../ui/Icon.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
+import { type MatrixState, stepState, WorkingMatrix } from "../ui/WorkingMatrix.js";
 import { liveStepLabel } from "./liveStatus.js";
 import { type RoomHelper, runningStep } from "./room.js";
 import { elapsedLabel } from "./WorkLog.js";
@@ -43,6 +44,8 @@ export type SubAgentItem = {
   accountId?: string | undefined;
   accountLabel?: string | undefined;
   status: SubAgentStatus;
+  /** The kind of step a chat is on, when it reports one. */
+  step?: ThreadActivityProjection["kind"];
   detail: string;
   native?: boolean;
   prompt?: string | undefined;
@@ -216,6 +219,7 @@ export function buildSubAgents(input: {
           accountId: thread.accountId,
           accountLabel: thread.accountId ? accountLabels?.get(thread.accountId) : undefined,
           status,
+          ...(step ? { step: step.kind } : {}),
           detail,
           startedAt,
           finishedAt,
@@ -378,13 +382,19 @@ function useLiveClock(active: boolean): number {
   return now;
 }
 
-function StatusMark({ status }: { status: SubAgentStatus }) {
-  if (status === "done") return <Icon name="check" size={12} className="sub-agent-mark is-done" />;
-  if (status === "failed" || status === "stopped")
-    return <Icon name="x" size={12} className="sub-agent-mark is-failed" />;
-  if (status === "waiting" || status === "limited" || status === "login")
-    return <span className="sub-agent-dot is-waiting" aria-hidden="true" />;
-  return <span className="sub-agent-dot is-working" aria-hidden="true" />;
+const statusStates: Record<Exclude<SubAgentStatus, "working">, MatrixState> = {
+  starting: "starting",
+  waiting: "waiting",
+  limited: "waiting",
+  login: "waiting",
+  done: "done",
+  failed: "failed",
+  stopped: "stopped",
+};
+
+function StatusMark({ item }: { item: SubAgentItem }) {
+  const working = item.step || item.detail !== "Thinking" ? stepState(item.step) : "thinking";
+  return <WorkingMatrix state={item.status === "working" ? working : statusStates[item.status]} />;
 }
 
 const chatStatus: Record<SubAgentStatus, string> = {
@@ -428,7 +438,7 @@ function SubAgentRow({
         aria-label={`Open ${item.name}`}
         onClick={() => onOpen?.(item.id)}
       >
-        {history ? <StatusMark status={item.status} /> : null}
+        {history ? <StatusMark item={item} /> : null}
         {item.provider ? (
           <ProviderMark provider={item.provider} size={13} className="sub-agent-logo" />
         ) : (
@@ -509,7 +519,7 @@ export function NativeTaskView({
         </div>
         <div className="chat-message chat-message-assistant">
           <div className="chat-message-label">
-            <StatusMark status={item.status} />
+            <StatusMark item={item} />
             {item.agent} · {item.detail}
           </div>
           {item.report ? <p>{item.report}</p> : null}

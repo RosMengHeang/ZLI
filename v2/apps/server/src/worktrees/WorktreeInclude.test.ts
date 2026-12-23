@@ -114,4 +114,35 @@ describe(".worktreeinclude", () => {
     ]);
     await expect(lstat(join(worktreePath, "node_modules", "lib"))).rejects.toMatchObject({ code: "ENOENT" });
   });
+
+  it("points a subfolder project's junctions into the same folder of the worktree", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "zli-include-folder-links-")));
+    roots.push(root);
+    const repoPath = join(root, "repo", "packages", "app");
+    const worktreePath = join(root, "worktree");
+    const store = join(repoPath, "node_modules", ".pnpm", "dep");
+    await mkdir(store, { recursive: true });
+    await mkdir(worktreePath);
+    await writeFile(join(store, "index.js"), "dep\n");
+    await symlink(store, join(repoPath, "node_modules", "dep"), "junction");
+    await writeFile(join(repoPath, ".worktreeinclude"), "node_modules\n");
+    const git = {
+      run: async (args: readonly string[]) => {
+        if (args[0] === "ls-files") throw new Error("not tracked");
+        return { code: 0, stdout: "", stderr: "" };
+      },
+    } as Pick<GitProcess, "run">;
+
+    const report = await applyWorktreeInclude({
+      repoPath,
+      worktreePath,
+      folder: "packages/app/",
+      git,
+      platform: "win32",
+    });
+
+    expect(report).toEqual({ copied: ["node_modules"], skipped: [] });
+    const modules = join(worktreePath, "packages", "app", "node_modules");
+    await expect(realpath(join(modules, "dep"))).resolves.toBe(join(modules, ".pnpm", "dep"));
+  });
 });

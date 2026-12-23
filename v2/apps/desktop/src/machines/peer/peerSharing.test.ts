@@ -547,6 +547,64 @@ describe("ZLI-to-ZLI desktop peer sharing", () => {
     await expect(switcher.connect(machineId)).rejects.toThrow(/revoked/iu);
   });
 
+  it("sends every step the new grant covers when a grant changes, also ones the desktop itself leaves out", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "zli-peer-steps-"));
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    const step = (threadId: string) => ({
+      activityId: `step-${threadId}`,
+      threadId,
+      kind: "command",
+      title: "pnpm test",
+      status: "completed",
+    });
+    const projection = {
+      ...hostProjection(),
+      activities: [step(THREAD_ALPHA), step(THREAD_SECRET)],
+    } as unknown as RuntimeProjection;
+    const desktops = {
+      ...projection,
+      activities: [],
+      parkedThreads: [THREAD_ALPHA, THREAD_SECRET],
+    } as unknown as RuntimeProjection;
+    const upstream = await startFakeUpstream(projection);
+    cleanups.push(() => upstream.stop());
+    const host = new PeerHostManager({
+      settingsPath: join(dir, "peer-host.json"),
+      codec: testCodec,
+      upstream: async () => ({ url: upstream.url, token: upstream.token, environmentId: HOST_ENV }),
+      projection: () => desktops,
+      hostName: () => "Mac mini",
+      hostPlatform: "macos",
+      hosts: () => ["127.0.0.1"],
+      bindHost: "127.0.0.1",
+      preferredPort: 0,
+      random,
+    });
+    cleanups.push(() => host.stop());
+    await host.setEnabled(true);
+    const inviteCode = (await host.createInvite()).invite?.code ?? "";
+    const { switcher, clientManager } = await createClientPeerStack(dir);
+    const joinPromise = clientManager.join({ inviteCode });
+    const pending = await waitFor(async () => (await host.status()).pending[0]);
+    const grant = { mode: "projects" as const, permission: "read" as const };
+    await host.approve(pending.requestId, { ...grant, projectIds: [PROJ_ALPHA] });
+    const { machineId } = await joinPromise;
+    switcher.switchTo(machineId, switcher.epoch);
+    const stepsOf = (current: RuntimeProjection | undefined) => current?.activities?.map((entry) => entry.threadId);
+    expect(stepsOf(await waitFor(() => switcher.remoteProjection()))).toEqual([THREAD_ALPHA]);
+
+    const peerId = (await host.status()).peers[0]?.peerId ?? "";
+    const covering = (count: number) =>
+      waitFor(() => {
+        const current = switcher.remoteProjection();
+        return current?.projects.length === count ? current : undefined;
+      });
+    await host.updateGrant(peerId, { ...grant, projectIds: [PROJ_ALPHA, PROJ_SECRET] });
+    expect(stepsOf(await covering(2))).toEqual([THREAD_ALPHA, THREAD_SECRET]);
+    await host.updateGrant(peerId, { ...grant, projectIds: [PROJ_ALPHA] });
+    expect(stepsOf(await covering(1))).toEqual([THREAD_ALPHA]);
+  });
+
   it("allows terminals and full project access only when host explicitly grants trusted full control", async () => {
     const dir = await mkdtemp(join(tmpdir(), "zli-peer-full-"));
     cleanups.push(() => rm(dir, { recursive: true, force: true }));

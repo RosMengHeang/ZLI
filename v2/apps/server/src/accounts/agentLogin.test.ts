@@ -31,6 +31,11 @@ describe("readAgentLogin", () => {
     expect(JSON.stringify(login)).not.toContain("secret");
   });
 
+  it("reads a file saved with a byte order mark, as PowerShell does", async () => {
+    await writeFile(join(home, ".claude.json"), `\uFEFF${JSON.stringify({ primaryApiKey: "k" })}`);
+    expect(await readAgentLogin("claude-code", { home, env: {} })).toEqual({ status: "signed-in", method: "api-key" });
+  });
+
   it("takes an Anthropic API key as signed in", async () => {
     expect(await readAgentLogin("claude-code", { home, env: { ANTHROPIC_API_KEY: "k" } })).toEqual({
       status: "signed-in",
