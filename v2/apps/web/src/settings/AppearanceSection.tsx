@@ -204,7 +204,7 @@ const backdropHints: Record<BackdropStyle, string> = {
   dither: "A glow from the bottom and the top-right corner, in small square pixels of two shades.",
   dial: "A large ring of ticks in the bottom-right corner, part of it lit.",
   wave: "A wave of round dots along the bottom that grow with the swell.",
-  image: "Your own picture, as a photo, blurred, dithered, or in halftone.",
+  image: "Your own picture, as a photo, blurred, dithered, in halftone, or in ASCII characters.",
   off: "The plain surface, with no background.",
 };
 
@@ -380,7 +380,7 @@ function ChatBackgroundSettings({ name }: { name: string }) {
               </SettingsRow>
               <SettingsRow
                 label="Effect"
-                description="Photo shows it as it is. Blur, Dither, and Halftone turn it into a texture."
+                description="Photo shows it as it is. Blur, Dither, and Halftone turn it into a texture. ASCII draws it with characters."
               >
                 <Segmented<ImageEffect>
                   label="Picture effect"
@@ -421,6 +421,14 @@ function ChatBackgroundSettings({ name }: { name: string }) {
             <Switch
               label="Animate while the agent works"
               hint="The background drifts slowly while an agent is working and comes to rest when it stops. Off keeps it still. It also stays still when your system asks for less motion."
+              checked={chatBackdrop.animate}
+              onChange={(animate) => setBackdrop({ animate })}
+            />
+          ) : null}
+          {style === "image" && chatBackdrop.imageEffect === "ascii" ? (
+            <Switch
+              label="Animate on hover"
+              hint="The characters ripple around the pointer as it moves over a chat, and settle when it rests. Off keeps them still. They also stay still when your system asks for less motion."
               checked={chatBackdrop.animate}
               onChange={(animate) => setBackdrop({ animate })}
             />

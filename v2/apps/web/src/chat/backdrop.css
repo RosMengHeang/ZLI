@@ -33,6 +33,10 @@
 .chat-backdrop[data-style="image"]:is([data-effect="dither"], [data-effect="halftone"]) .chat-backdrop-veil {
   background: var(--veil-top), var(--veil-bottom), color-mix(in srgb, var(--zli-surface) 18%, transparent);
 }
+/* Characters behind words are harder to read past than dots, so ASCII keeps the wash behind the column too. */
+.chat-backdrop[data-style="image"][data-effect="ascii"] .chat-backdrop-veil {
+  background: var(--veil-top), var(--veil-bottom), var(--veil-column), color-mix(in srgb, var(--zli-surface) 18%, transparent);
+}
 
 /* No line under the header: the wash above separates it from the chat instead. */
 .agent-tile:has(> .chat-backdrop) > .tile-header { border-bottom-color: transparent; box-shadow: none; }

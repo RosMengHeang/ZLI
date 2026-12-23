@@ -1,7 +1,16 @@
 import { useEffect, useRef, useSyncExternalStore } from "react";
 
 import { type ChatBackdrop as ChatBackdropSettings, useAppSettings } from "../settings/appSettings.js";
-import { type BackdropPlace, drawBackdrop, hexToRgb, isAnimatedStyle, parseColor, type Rgb } from "./backdrop.js";
+import {
+  type BackdropPlace,
+  drawBackdrop,
+  hexToRgb,
+  isAnimatedStyle,
+  type Point,
+  paintAsciiRipple,
+  parseColor,
+  type Rgb,
+} from "./backdrop.js";
 import { useBackdropImage } from "./backdropImage.js";
 import "./backdrop.css";
 
@@ -13,6 +22,9 @@ const SPEED = TAU / LOOP_SECONDS;
 /** The looks drawn cell by cell redraw less often than the smooth ones. */
 const FRAME_SECONDS: Record<string, number> = { dither: 1 / 18, wave: 1 / 20 };
 const DEFAULT_FRAME_SECONDS = 1 / 30;
+const RIPPLE_FRAME_SECONDS = 1 / 24;
+/** A pointer left in place this long counts as resting, so reading a chat costs nothing. */
+const RIPPLE_REST_MS = 2500;
 
 const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
 
@@ -36,7 +48,7 @@ function useReducedMotion(): boolean {
  * Draws a background on a canvas that fills its positioned parent. The color is the one picked in
  * Settings, or the theme's accent. It redraws when the parent resizes and when anything it draws changes.
  * With `working`, a drawn look moves slowly; when work stops it finishes its loop and rests on the still
- * frame.
+ * frame. A picture in ASCII ripples around the pointer while it moves over the panel.
  */
 export function BackdropCanvas({
   backdrop,
@@ -62,6 +74,8 @@ export function BackdropCanvas({
   const phase = useRef(0);
   const moving =
     working && backdrop.animate && !reducedMotion && place === "chat" && isAnimatedStyle(style) && !frameWidth;
+  const rippling =
+    backdrop.animate && !reducedMotion && place === "chat" && style === "image" && imageEffect === "ascii";
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: the theme is read from CSS, so a theme change must redraw.
   useEffect(() => {
@@ -203,6 +217,76 @@ export function BackdropCanvas({
       if (raf) cancelAnimationFrame(raf);
     };
   }, [moving, style]);
+
+  // The ripple: follows the pointer over the panel, and stops drawing once the pointer rests or leaves.
+  useEffect(() => {
+    const canvas = ref.current;
+    // The layer itself lets the pointer through to the chat, so the panel around it is what is hovered.
+    const panel = canvas?.closest(".chat-backdrop")?.parentElement ?? canvas?.parentElement;
+    if (!rippling || !canvas || !panel) return;
+    let raf = 0;
+    let last = 0;
+    let time = 0;
+    let strength = 0;
+    let over = false;
+    let movedAt = 0;
+    let clientX = Number.NaN;
+    let clientY = Number.NaN;
+    let spot: Point | undefined;
+    const tick = (now: number) => {
+      raf = 0;
+      if (last && now - last < RIPPLE_FRAME_SECONDS * 1000 - 2) {
+        raf = requestAnimationFrame(tick);
+        return;
+      }
+      const dt = last ? Math.min(0.1, (now - last) / 1000) : 0;
+      last = now;
+      time += dt;
+      const active = over && now - movedAt < RIPPLE_REST_MS;
+      strength += ((active ? 1 : 0) - strength) * Math.min(1, dt * (active ? 8 : 4));
+      if (!active && strength < 0.02) strength = 0;
+      const box = canvas.getBoundingClientRect();
+      const scale = frameWidth && box.width > 0 ? box.width / frameWidth : 1;
+      const x = (clientX - box.left) / scale;
+      const y = (clientY - box.top) / scale;
+      const previous = spot;
+      // It trails the pointer a little, so a quick move reads as a sweep and not a jump.
+      const follow = Math.min(1, dt * 14);
+      spot = previous
+        ? { x: previous.x + (x - previous.x) * follow, y: previous.y + (y - previous.y) * follow }
+        : { x, y };
+      const ctx = canvas.getContext("2d");
+      if (ctx) paintAsciiRipple(ctx, { ...spot, time, strength }, previous);
+      if (active || strength > 0) {
+        raf = requestAnimationFrame(tick);
+        return;
+      }
+      spot = undefined;
+      last = 0;
+    };
+    const onMove = (event: PointerEvent) => {
+      // Chat text streaming under a still pointer also sends moves, from the same place.
+      if (event.pointerType === "touch" || (event.clientX === clientX && event.clientY === clientY)) return;
+      over = true;
+      movedAt = event.timeStamp;
+      clientX = event.clientX;
+      clientY = event.clientY;
+      if (!raf) raf = requestAnimationFrame(tick);
+    };
+    const onLeave = () => {
+      over = false;
+    };
+    panel.addEventListener("pointermove", onMove, { passive: true });
+    panel.addEventListener("pointerleave", onLeave);
+    return () => {
+      panel.removeEventListener("pointermove", onMove);
+      panel.removeEventListener("pointerleave", onLeave);
+      if (raf) cancelAnimationFrame(raf);
+      // Switched off mid-ripple: put the characters back.
+      const ctx = canvas.getContext("2d");
+      if (ctx && spot) paintAsciiRipple(ctx, { ...spot, time, strength: 0 });
+    };
+  }, [rippling, frameWidth]);
 
   if (style === "off") return null;
   return <canvas ref={ref} className="backdrop-canvas" />;

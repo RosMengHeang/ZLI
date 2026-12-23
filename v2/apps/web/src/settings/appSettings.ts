@@ -180,7 +180,7 @@ export type ChatBackdrop = {
   intensity: number;
   color?: string;
   imageEffect: ImageEffect;
-  /** The drawn looks move gently while the agent works, then come to rest. */
+  /** The drawn looks move gently while the agent works, then come to rest. A picture in ASCII ripples on hover. */
   animate: boolean;
 };
 
