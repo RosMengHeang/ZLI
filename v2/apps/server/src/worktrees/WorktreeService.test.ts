@@ -1,5 +1,6 @@
-import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -171,6 +172,32 @@ describe("worktree lifecycle", () => {
     await expect(
       execFileAsync("git", ["show-ref", "--verify", "refs/heads/feature/preserve"], { cwd: repoPath }),
     ).resolves.toBeDefined();
+  });
+
+  it("waits for a process that is just leaving the folder, which Windows keeps locked until then", async () => {
+    const { repoPath, worktreesPath } = await createRepository();
+    const service = new WorktreeService(new GitProcess());
+    const target = join(worktreesPath, "still-busy");
+    await service.create({
+      jobId: "job-busy",
+      repoPath,
+      workspaceRoot: worktreesPath,
+      worktreePath: target,
+      branch: "busy",
+    }).promise;
+    const child = spawn(process.execPath, ["-e", "console.log('in'); setTimeout(() => {}, 4000)"], { cwd: target });
+    await once(child.stdout, "data");
+    await expect(
+      service.remove({
+        repoPath,
+        workspaceRoot: worktreesPath,
+        worktreePath: target,
+        branch: "busy",
+        force: true,
+        deleteBranch: true,
+      }),
+    ).resolves.toEqual({ removed: true, branchDeleted: true });
+    await expect(access(target)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("treats a worktree git never created as removed, and keeps unknown folders on disk", async () => {

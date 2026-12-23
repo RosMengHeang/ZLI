@@ -29,6 +29,7 @@ import type {
   MobileWifiResult,
   OpenInApp,
   RpcResponse,
+  RunPreview,
   RuntimeProjection,
   TerminalAttachSnapshot,
   TerminalStreamMessage,
@@ -51,6 +52,13 @@ export type ZliBridge = {
           | { kind: "stream"; message: TerminalStreamMessage },
       ) => void,
     ): () => void;
+  };
+  /** Missing outside the desktop app. */
+  previews?: {
+    /** Shows exactly these pages; one left out is closed. */
+    set(input: { previews: readonly (Omit<RunPreview, "worktreeId"> & { worktreeId: string })[] }): Promise<void>;
+    reload(worktreeId: string): Promise<void>;
+    freePorts(count: number): Promise<number[]>;
   };
   browser: {
     create(input: unknown): Promise<BrowserTabProjection>;

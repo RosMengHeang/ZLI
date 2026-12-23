@@ -1,200 +1,284 @@
-import type { CheckpointDiffResult, RuntimeProjection, WorktreeProjection } from "@zli-v2/contracts";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { providerDisplayName } from "../agent/providers.js";
-import { readCheckpointDiff } from "../chat/checkpointClient.js";
 import { Markdown } from "../chat/Markdown.js";
-import { DiffView } from "../review/DiffView.js";
 import { makeCommandId } from "../runtime/commandId.js";
 import { useProjection, useRuntime } from "../runtime/RuntimeProvider.js";
-import { Badge, type BadgeTone } from "../ui/Badge.js";
-import { Button, IconButton } from "../ui/Button.js";
+import { Button } from "../ui/Button.js";
 import { Dialog } from "../ui/Dialog.js";
 import { Field } from "../ui/Field.js";
-import { Icon } from "../ui/Icon.js";
-import { ModelMark } from "../ui/ModelMark.js";
-import { ProviderMark } from "../ui/ProviderMark.js";
-import { formatCost, formatTokens } from "../usage/usage.js";
+import { Segmented } from "../ui/Segmented.js";
+import type { RunGroup, RunVerdict } from "./bestOf.js";
+import { fileMatrix, partsToBring } from "./compareRuns.js";
+import { RunRow } from "./RunBoard.js";
+import { FileMatrix, RunDiffs } from "./RunFiles.js";
+import { plural } from "./RunNumbers.js";
+import { RunPreviews } from "./RunPreviews.js";
+import { RunTrackLegend, useNow } from "./RunTrack.js";
+import { runLeads, runSpan, sharedAxis } from "./raceTrack.js";
+import { checkTerminalCommand, readTerminal, useCheckStates } from "./runChecks.js";
 import {
-  type RunGroup,
-  type RunState,
-  type RunSummary,
-  runReplied,
-  runState,
-  runStateLabel,
-  runSummary,
-} from "./bestOf.js";
-import {
-  type FileMatrixRow,
-  fileMatrix,
-  finalReply,
-  type PartPicks,
-  partsToBring,
-  type RunFile,
-  runFiles,
-  runTokens,
-} from "./compareRuns.js";
-import {
-  detectDevCommand,
+  detectRunCommand,
+  namesPort,
   type PreviewState,
+  portTaken,
   previewState,
   previewTerminalCommand,
-  savedPreviewCommand,
-  savePreviewCommand,
+  type RunCommandKind,
+  savedRunCommand,
+  saveRunCommand,
 } from "./runPreview.js";
+import { type RunView, runViews } from "./runView.js";
 import type { AgentSession } from "./sessions.js";
+import { type AskReviewer, useRunReview } from "./useRunReview.js";
 import "./compare.css";
-
-const stateTone: Record<RunState, BadgeTone> = { running: "info", done: "success", failed: "danger" };
-
-export function formatDuration(ms: number): string {
-  const seconds = Math.max(0, Math.round(ms / 1000));
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m ${seconds % 60}s`;
-  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
-}
-
-function checksText(summary: RunSummary): string | undefined {
-  const checks = summary.checks;
-  if (!checks) return undefined;
-  if (checks.failed === 0) return `${checks.passed} passed`;
-  if (checks.passed === 0) return `${checks.failed} failed`;
-  return `${checks.passed} passed, ${checks.failed} failed`;
-}
-
-function plural(count: number, word: string): string {
-  return `${count} ${word}${count === 1 ? "" : "s"}`;
-}
 
 /** Files from other runs to copy into the kept run before the others are deleted. */
 export type KeepParts = { from: AgentSession; paths: string[] }[];
 
-type RunView = {
-  index: number;
-  session: AgentSession | undefined;
-  state: RunState;
-  summary: RunSummary;
-  files: RunFile[];
-  worktree: WorktreeProjection | undefined;
-  name: string;
-  model: string | undefined;
-  modelLabel: string;
-  reply: string | undefined;
-  tokens: number | undefined;
-};
+type View = "code" | "answers" | "previews";
 
-function runViews(projection: RuntimeProjection, group: RunGroup, sessions: readonly AgentSession[]): RunView[] {
-  return group.sessionIds.map((sessionId, position) => {
-    const session = sessions.find((entry) => entry.sessionId === sessionId);
-    const threadId = session?.thread?.threadId;
-    const discovery = projection.providers?.find((entry) => entry.provider === session?.provider);
-    const listed = discovery?.status === "found" ? discovery.models : undefined;
-    const model = session?.thread?.model;
-    return {
-      index: position + 1,
-      session,
-      state: runState(session, runReplied(projection.messages, threadId)),
-      summary: runSummary(projection, threadId),
-      files: runFiles(projection.checkpoints, threadId),
-      worktree: projection.worktrees.find((entry) => entry.worktreeId === session?.worktreeId),
-      name: session ? providerDisplayName(session.provider, projection.providers) : "Deleted",
-      model,
-      modelLabel: model ? (listed?.find((entry) => entry.id === model)?.label ?? model) : "Auto",
-      reply: finalReply(projection.messages, threadId),
-      tokens: runTokens(projection.usage, threadId),
-    };
-  });
-}
+const viewLabel: Record<View, string> = { code: "Files changed", answers: "Answers", previews: "Previews" };
 
-type Selection = { runIndex: number; path: string };
+/** Asking for a command: to run it in these runs right away, or only to change the saved one. */
+type CommandRequest = { kind: RunCommandKind; initial: string; runs?: readonly RunView[] };
 
 /**
- * The runs of one best-of group side by side, with a table of the files each one changed. One run can be kept
- * as it is, or kept with files brought in from the others.
+ * The runs of one best-of group: a row of numbers each, then the code or the answers side by side. It opens while
+ * runs still work, and follows them live. One run can be kept as it is, or with files brought in from the others.
  */
 export function CompareRunsDialog({
   group,
   sessions,
   onViewDiff,
+  onOpenChat,
+  onStop,
   onKeep,
   onKeepParts,
   onOpenPreview,
+  onAskReviewer,
+  onReviewerDone,
+  onVerdict,
   onClose,
 }: {
   group: RunGroup;
   sessions: readonly AgentSession[];
   onViewDiff(session: AgentSession): void;
+  onOpenChat(session: AgentSession): void;
+  onStop(session: AgentSession): void;
   onKeep(session: AgentSession): void;
   onKeepParts(session: AgentSession, parts: KeepParts): void;
   onOpenPreview(session: AgentSession, url: string): void;
+  /** Starts a read-only agent on a question. Absent when the chat the runs came from is gone. */
+  onAskReviewer?: AskReviewer | undefined;
+  /** The reviewer's chat is no longer needed. */
+  onReviewerDone(threadId: string): void;
+  onVerdict(verdict: RunVerdict): void;
   onClose(): void;
 }) {
   // The shell projection skips chat-only updates; activities and usage here must be current.
   const projection = useProjection();
-  const { dispatch } = useRuntime();
+  const { bridge, dispatch } = useRuntime();
   const closeRef = useRef<HTMLButtonElement>(null);
   const runs = useMemo(() => (projection ? runViews(projection, group, sessions) : []), [projection, group, sessions]);
   const rows = useMemo(() => fileMatrix(runs.map((run) => run.files)), [runs]);
-  const [selected, setSelected] = useState<Selection>();
+  const leads = useMemo(() => runLeads(runs), [runs]);
+  const [chosenView, setView] = useState<View>();
+  const [chosenPath, setPath] = useState<string>();
   const [parts, setParts] = useState<{ keptIndex: number; picks: Map<string, number> }>();
+  const [hideAgents, setHideAgents] = useState(false);
+  const [outputOf, setOutputOf] = useState<number>();
   const [previewTerminals, setPreviewTerminals] = useState<ReadonlyMap<number, string>>(new Map());
   const [previewErrors, setPreviewErrors] = useState<ReadonlyMap<number, string>>(new Map());
-  /** Asking for the preview command: to start a run's preview, or only to change the saved command. */
-  const [askCommand, setAskCommand] = useState<{ run?: RunView; initial: string }>();
+  const [checkError, setCheckError] = useState<string>();
+  const [askCommand, setAskCommand] = useState<CommandRequest>();
+  const [chosenCommands, setCommands] = useState<Partial<Record<RunCommandKind, string>>>({});
+
+  const working = runs.some((run) => run.state === "running");
+  const now = useNow(working);
+  const spans = runs.map((run) => (projection ? runSpan(projection, run.threadId, run.state, now) : undefined));
+  const axis = sharedAxis(spans);
+  const checks = useCheckStates(
+    projection,
+    runs.map((run) => run.worktree?.worktreeId),
+    dispatch,
+  );
+
   const projectId = runs.find((run) => run.worktree)?.worktree?.projectId;
-  const [chosenCommand, setCommand] = useState<string>();
-  const command = chosenCommand ?? (projectId ? savedPreviewCommand(projectId) : undefined);
+  const commandFor = (kind: RunCommandKind) =>
+    chosenCommands[kind] ?? (projectId ? savedRunCommand(kind, projectId) : undefined);
+  const saveCommand = (kind: RunCommandKind, text: string) => {
+    if (projectId) saveRunCommand(kind, projectId, text);
+    setCommands((current) => ({ ...current, [kind]: text }));
+  };
 
-  // A run's preview starts once at a time: a second click during the command lookup or the start is ignored, so two
+  // A command starts once at a time in a run: a second click during the lookup or the start is ignored, so two
   // installs never race in one worktree.
-  const starting = useRef(new Set<number>());
-  const [startingRuns, setStartingRuns] = useState<ReadonlySet<number>>(new Set());
-  const markStarting = (index: number, on: boolean) => {
-    if (on) starting.current.add(index);
-    else starting.current.delete(index);
-    setStartingRuns(new Set(starting.current));
+  const starting = useRef(new Set<string>());
+  /** Preview terminals ZLI gave no port, by id. */
+  const onUsualPort = useRef(new Set<string>());
+  const [startingKeys, setStartingKeys] = useState<ReadonlySet<string>>(new Set());
+  const markStarting = (key: string, on: boolean) => {
+    if (on) starting.current.add(key);
+    else starting.current.delete(key);
+    setStartingKeys(new Set(starting.current));
   };
 
-  const startPreview = async (run: RunView, chosen?: string) => {
-    if (starting.current.has(run.index)) return;
-    markStarting(run.index, true);
-    try {
-      await launchPreview(run, chosen);
-    } finally {
-      markStarting(run.index, false);
-    }
+  /** The command to run, or nothing when the person has to name it first; asking then carries on with `targets`. */
+  const resolveCommand = async (kind: RunCommandKind, targets: readonly RunView[], chosen?: string) => {
+    const from = targets[0]?.worktree?.worktreeId;
+    const text = chosen ?? commandFor(kind) ?? (from ? await detectRunCommand(kind, dispatch, from) : undefined);
+    if (text) saveCommand(kind, text);
+    else setAskCommand({ kind, initial: "", runs: targets });
+    return text;
   };
 
-  const launchPreview = async (run: RunView, chosen?: string) => {
-    const worktree = run.worktree;
-    if (worktree?.status !== "ready") return;
-    setPreviewErrors((current) => without(current, run.index));
-    let text = chosen ?? command ?? savedPreviewCommand(worktree.projectId);
-    if (!text) text = await detectDevCommand(dispatch, worktree.worktreeId);
-    if (!text) {
-      setAskCommand({ run, initial: "" });
-      return;
+  const createTerminal = async (command: ReturnType<typeof previewTerminalCommand>): Promise<string> => {
+    const response = await dispatch({ protocolVersion: 1, commandId: makeCommandId(), command });
+    if (!response) throw new Error("The runtime is not connected.");
+    if (!response.accepted) throw new Error(response.error.message);
+    return command.terminalId;
+  };
+
+  const previews = runs.map(
+    (run): PreviewState =>
+      projection
+        ? previewState(
+            projection.devServers,
+            projection.terminals,
+            run.worktree?.worktreeId,
+            previewTerminals.get(run.index),
+          )
+        : { kind: "idle" },
+  );
+
+  /**
+   * A port for each preview about to start, where two apps could want the same one. The only app running keeps the
+   * project's usual port, since a project may have more than one server reading PORT.
+   */
+  const previewPorts = async (count: number, text: string, freePort: boolean): Promise<(number | undefined)[]> => {
+    const taken =
+      freePort ||
+      (projection?.devServers ?? []).length > 0 ||
+      previews.some((preview) => preview.kind === "starting") ||
+      namesPort(text);
+    const needed = taken ? count : count - 1;
+    const ports = needed > 0 ? ((await bridge?.previews?.freePorts(needed)) ?? []) : [];
+    return taken ? ports : [undefined, ...ports];
+  };
+
+  const startPreviews = async (targets: readonly RunView[], chosen?: string, freePort = false) => {
+    const key = (run: RunView) => `preview ${run.index}`;
+    const ready = targets.filter((run) => run.worktree?.status === "ready" && !starting.current.has(key(run)));
+    if (ready.length === 0) return;
+    for (const run of ready) {
+      markStarting(key(run), true);
+      setPreviewErrors((current) => without(current, run.index));
     }
-    savePreviewCommand(worktree.projectId, text);
-    setCommand(text);
-    const request = previewTerminalCommand(text, worktree, `Preview, run ${run.index}`);
-    try {
-      const response = await dispatch({ protocolVersion: 1, commandId: makeCommandId(), command: request });
-      if (!response) throw new Error("The runtime is not connected.");
-      if (!response.accepted) throw new Error(response.error.message);
-      setPreviewTerminals((current) => new Map(current).set(run.index, request.terminalId));
-    } catch (cause) {
+    const fail = (run: RunView, cause: unknown) => {
       const message = cause instanceof Error ? cause.message : "The preview could not start.";
       setPreviewErrors((current) => new Map(current).set(run.index, message));
+    };
+    try {
+      const text = await resolveCommand("preview", ready, chosen);
+      if (!text) return;
+      const ports = await previewPorts(ready.length, text, freePort);
+      if (namesPort(text) && ports.some((port) => port === undefined)) {
+        throw new Error("ZLI could not find a free port for {port} in the preview command.");
+      }
+      await Promise.all(
+        ready.map(async (run, position) => {
+          if (!run.worktree) return;
+          try {
+            const title = `Preview, run ${run.index}`;
+            const terminalId = await createTerminal(previewTerminalCommand(text, run.worktree, title, ports[position]));
+            if (ports[position] === undefined) onUsualPort.current.add(terminalId);
+            setPreviewTerminals((current) => new Map(current).set(run.index, terminalId));
+          } catch (cause) {
+            fail(run, cause);
+          }
+        }),
+      );
+    } catch (cause) {
+      for (const run of ready) fail(run, cause);
+    } finally {
+      for (const run of ready) markStarting(key(run), false);
     }
   };
+
+  // Something outside ZLI can hold the project's usual port, so a preview that stops over it moves to a free one.
+  const moveIfPortTaken = useRef((_index: number, _terminalId: string) => {});
+  moveIfPortTaken.current = (index, terminalId) => {
+    const run = runs.find((entry) => entry.index === index);
+    if (!run || !bridge?.previews || !onUsualPort.current.delete(terminalId)) return;
+    void readTerminal(dispatch, terminalId).then(
+      (output) => {
+        if (portTaken(output)) void startPreviews([run], undefined, true);
+      },
+      () => undefined,
+    );
+  };
+  const stopped = runs.flatMap((run, position) => {
+    const terminalId = previewTerminals.get(run.index);
+    return terminalId && previews[position]?.kind === "failed" ? [`${run.index} ${terminalId}`] : [];
+  });
+  const stoppedKey = stopped.join(",");
+  useEffect(() => {
+    for (const entry of stoppedKey.split(",").filter(Boolean)) {
+      const [index, terminalId = ""] = entry.split(" ");
+      moveIfPortTaken.current(Number(index), terminalId);
+    }
+  }, [stoppedKey]);
+
+  const checkOf = (run: RunView) => checks.get(run.worktree?.worktreeId ?? "") ?? { kind: "idle" as const };
+  const checkable = runs.filter(
+    (run) => run.state !== "running" && run.worktree?.status === "ready" && checkOf(run).kind !== "running",
+  );
+  const startChecks = async (targets: readonly RunView[], chosen?: string) => {
+    if (targets.length === 0 || starting.current.has("check")) return;
+    markStarting("check", true);
+    setCheckError(undefined);
+    setOutputOf(undefined);
+    try {
+      const text = await resolveCommand("check", targets, chosen);
+      if (!text) return;
+      await Promise.all(
+        targets.map((run) => run.worktree && createTerminal(checkTerminalCommand(text, run.worktree, run.index))),
+      );
+    } catch (cause) {
+      setCheckError(cause instanceof Error ? cause.message : "The check could not start.");
+    } finally {
+      markStarting("check", false);
+    }
+  };
+
+  const review = useRunReview({
+    projection,
+    dispatch,
+    prompt: group.prompt,
+    runs,
+    checks,
+    onAsk: onAskReviewer,
+    onDone: onReviewerDone,
+    onVerdict,
+  });
 
   const keptRun = parts ? runs[parts.keptIndex - 1] : undefined;
   const bring = parts ? partsToBring(parts.picks, parts.keptIndex) : [];
   const bringCount = bring.reduce((sum, entry) => sum + entry.paths.length, 0);
   const pick = (path: string, runIndex: number) =>
     setParts((current) => current && { ...current, picks: new Map(current.picks).set(path, runIndex) });
+
+  const view: View = parts ? "code" : (chosenView ?? (rows.length > 0 ? "code" : "answers"));
+  // A file several runs changed is where they can be compared, so the first one opens.
+  const path =
+    chosenPath && rows.some((row) => row.path === chosenPath)
+      ? chosenPath
+      : (rows.find((row) => row.touchedBy > 1) ?? rows[0])?.path;
+  const reviewable = rows.length > 0 || runs.some((run) => run.reply);
+  const saved = (["check", "preview"] as const).flatMap((kind) => {
+    const text = commandFor(kind);
+    return text ? [{ kind, text }] : [];
+  });
 
   return (
     <Dialog
@@ -206,67 +290,157 @@ export function CompareRunsDialog({
       initialFocusRef={closeRef}
       onClose={onClose}
     >
-      <div className="dialog-body runs-compare-body">
-        <ol className="runs-compare-columns" aria-label="Runs">
-          {runs.map((run) => (
-            <RunColumn
-              key={run.index}
-              run={run}
-              preview={
-                projection
-                  ? previewState(
-                      projection.devServers,
-                      projection.terminals,
-                      run.worktree?.worktreeId,
-                      previewTerminals.get(run.index),
-                    )
-                  : { kind: "idle" }
-              }
-              previewError={previewErrors.get(run.index)}
-              previewStarting={startingRuns.has(run.index)}
-              selectedPath={selected?.runIndex === run.index ? selected.path : undefined}
-              partsMode={parts !== undefined}
-              onSelectFile={(path) => setSelected({ runIndex: run.index, path })}
-              onPreview={() => void startPreview(run)}
-              onOpenPreview={(url) => run.session && onOpenPreview(run.session, url)}
-              onViewDiff={() => run.session && onViewDiff(run.session)}
-              onKeep={() => run.session && onKeep(run.session)}
-              onKeepParts={() => {
-                setSelected(undefined);
-                setParts({ keptIndex: run.index, picks: new Map() });
-              }}
-            />
-          ))}
-        </ol>
-
-        <section className="runs-compare-section" aria-labelledby="runs-compare-files">
-          <h3 id="runs-compare-files" className="runs-compare-heading">
-            Files changed
-          </h3>
-          {parts && keptRun ? (
-            <p className="runs-compare-hint">
-              Keeping run {keptRun.index}. For each file, pick the run whose version to keep.
+      <div className={`dialog-body runs-compare-body${view === "previews" ? " is-previews" : ""}`}>
+        <section className="runs-compare-section" aria-label="Results" hidden={view === "previews"}>
+          <div className="runs-compare-bar">
+            <RunTrackLegend />
+            <Button size="sm" variant="ghost" aria-pressed={hideAgents} onClick={() => setHideAgents(!hideAgents)}>
+              {hideAgents ? "Show agents" : "Hide agents"}
+            </Button>
+            <Button
+              size="sm"
+              icon="check"
+              loading={startingKeys.has("check")}
+              disabled={checkable.length === 0 || parts !== undefined}
+              tooltip="Run one command, such as your tests, in every finished run"
+              onClick={() => void startChecks(checkable)}
+            >
+              Run the same check
+            </Button>
+            {review.state.kind === "asking" ? (
+              <Button size="sm" icon="x" onClick={review.cancel}>
+                Stop the reviewer
+              </Button>
+            ) : (
+              <Button
+                size="sm"
+                icon="eye"
+                disabled={!onAskReviewer || working || !reviewable || parts !== undefined}
+                tooltip={
+                  onAskReviewer
+                    ? "A separate agent reads every run without knowing who made it, and says which to keep"
+                    : "The chat these runs came from is gone"
+                }
+                onClick={review.ask}
+              >
+                Ask a blind reviewer
+              </Button>
+            )}
+          </div>
+          <ol className="runs-board" aria-label="Runs">
+            {runs.map((run, position) => (
+              <RunRow
+                key={run.sessionId}
+                run={run}
+                span={spans[position]}
+                axis={axis}
+                activities={projection?.activities}
+                leads={leads}
+                check={checkOf(run)}
+                outputShown={outputOf === run.index}
+                preview={previews[position] ?? { kind: "idle" }}
+                previewError={previewErrors.get(run.index)}
+                previewStarting={startingKeys.has(`preview ${run.index}`)}
+                partsMode={parts !== undefined}
+                picked={group.verdict?.pickedSessionId === run.sessionId}
+                hideAgent={hideAgents}
+                onToggleOutput={() => setOutputOf(outputOf === run.index ? undefined : run.index)}
+                onPreview={() => void startPreviews([run])}
+                onOpenPreview={(url) => run.session && onOpenPreview(run.session, url)}
+                onViewDiff={() => run.session && onViewDiff(run.session)}
+                onOpenChat={() => run.session && onOpenChat(run.session)}
+                onStop={() => run.session && onStop(run.session)}
+                onKeep={() => run.session && onKeep(run.session)}
+                onKeepParts={() => setParts({ keptIndex: run.index, picks: new Map() })}
+              />
+            ))}
+          </ol>
+          {checkError ? (
+            <p className="runs-compare-error" role="alert">
+              {checkError}
             </p>
-          ) : rows.length > 0 ? (
-            <p className="runs-compare-hint">Pick a cell to see that run's diff of the file.</p>
           ) : null}
-          {rows.length === 0 ? (
-            <p className="runs-compare-empty">No run has changed any files yet.</p>
-          ) : (
-            <FileMatrix
-              runs={runs}
-              rows={rows}
-              selected={selected}
-              parts={parts}
-              onSelect={setSelected}
-              onPick={pick}
-            />
-          )}
         </section>
 
-        {selected && !parts ? (
-          <RunDiff run={runs[selected.runIndex - 1]} path={selected.path} onClose={() => setSelected(undefined)} />
+        {view === "previews" ? null : review.state.kind === "asking" ? (
+          <p className="runs-compare-hint" role="status">
+            The reviewer is reading the runs. Closing this window stops it.
+          </p>
+        ) : review.state.kind === "error" ? (
+          <p className="runs-compare-error" role="alert">
+            {review.state.message}
+          </p>
+        ) : group.verdict ? (
+          <section className="runs-verdict" aria-label="What the reviewer said">
+            <h3 className="runs-compare-heading">What the reviewer said</h3>
+            <Markdown text={group.verdict.text} />
+          </section>
         ) : null}
+
+        <section className="runs-compare-section" aria-label={viewLabel[view]}>
+          <div className="runs-compare-view">
+            {parts ? null : (
+              <Segmented<View>
+                label="Compare"
+                value={view}
+                options={[
+                  { value: "code", label: "Code" },
+                  { value: "answers", label: "Answers" },
+                  { value: "previews", label: "Previews" },
+                ]}
+                onChange={setView}
+              />
+            )}
+            {parts && keptRun ? (
+              <p className="runs-compare-hint">
+                Keeping run {keptRun.index}. For each file, pick the run whose version to keep.
+              </p>
+            ) : null}
+          </div>
+          {view === "previews" ? (
+            <RunPreviews
+              bridge={bridge?.previews}
+              runs={runs}
+              previews={previews}
+              terminals={previewTerminals}
+              dispatch={dispatch}
+              errors={previewErrors}
+              starting={new Set(runs.flatMap((run) => (startingKeys.has(`preview ${run.index}`) ? [run.index] : [])))}
+              hideAgents={hideAgents}
+              onStart={(targets) => void startPreviews(targets)}
+              onOpen={(run, url) => run.session && onOpenPreview(run.session, url)}
+              onKeep={(run) => run.session && onKeep(run.session)}
+            />
+          ) : view === "answers" ? (
+            <ol className="runs-answers" aria-label="Answers">
+              {runs.map((run) => (
+                <li key={run.sessionId} aria-label={`Run ${run.index}'s answer`}>
+                  <h4 className="runs-diff-title">Run {run.index}</h4>
+                  {run.reply ? (
+                    <Markdown text={run.reply} />
+                  ) : (
+                    <p className="runs-compare-empty">{run.state === "running" ? "No reply yet." : "No reply."}</p>
+                  )}
+                </li>
+              ))}
+            </ol>
+          ) : rows.length === 0 ? (
+            <p className="runs-compare-empty">No run has changed any files yet.</p>
+          ) : (
+            <>
+              <FileMatrix
+                runs={runs}
+                rows={rows}
+                selected={path}
+                parts={parts}
+                hideAgents={hideAgents}
+                onSelect={setPath}
+                onPick={pick}
+              />
+              {path ? <RunDiffs key={path} runs={runs} path={path} hideAgents={hideAgents} /> : null}
+            </>
+          )}
+        </section>
       </div>
       <div className="dialog-footer runs-compare-footer">
         {parts && keptRun ? (
@@ -300,20 +474,21 @@ export function CompareRunsDialog({
         ) : (
           <>
             <span className="runs-compare-note">
-              {command ? (
-                <>
-                  Preview runs <code>{command}</code>.{" "}
-                  <button
-                    type="button"
-                    className="runs-compare-link"
-                    onClick={() => setAskCommand({ initial: command })}
-                  >
-                    Change
-                  </button>
-                </>
-              ) : (
-                "Keeping one deletes the other runs, with their worktrees and branches."
-              )}
+              {saved.length === 0
+                ? "Keeping one deletes the other runs, with their worktrees and branches."
+                : saved.map(({ kind, text }) => (
+                    <span key={kind}>
+                      {kind === "check" ? "Check" : "Preview"} runs <code>{text}</code>.{" "}
+                      <button
+                        type="button"
+                        className="runs-compare-link"
+                        aria-label={`Change the ${kind} command`}
+                        onClick={() => setAskCommand({ kind, initial: text })}
+                      >
+                        Change
+                      </button>
+                    </span>
+                  ))}
             </span>
             <Button ref={closeRef} onClick={onClose}>
               Close
@@ -322,17 +497,17 @@ export function CompareRunsDialog({
         )}
       </div>
       {askCommand ? (
-        <PreviewCommandDialog
+        <RunCommandDialog
+          kind={askCommand.kind}
           initial={askCommand.initial}
+          starts={askCommand.runs !== undefined}
           onCancel={() => setAskCommand(undefined)}
           onSubmit={(text) => {
-            const run = askCommand.run;
+            const { kind, runs: targets } = askCommand;
             setAskCommand(undefined);
-            if (run) void startPreview(run, text);
-            else if (projectId) {
-              savePreviewCommand(projectId, text);
-              setCommand(text);
-            }
+            if (!targets) saveCommand(kind, text);
+            else if (kind === "check") void startChecks(targets, text);
+            else void startPreviews(targets, text);
           }}
         />
       ) : null}
@@ -347,356 +522,51 @@ function without<T>(map: ReadonlyMap<number, T>, key: number): ReadonlyMap<numbe
   return next;
 }
 
-function Lines({ additions, deletions }: { additions: number; deletions: number }) {
-  return (
-    <span className="runs-compare-lines">
-      <span className="is-add">+{additions}</span>
-      <span className="is-del">−{deletions}</span>
-    </span>
-  );
-}
+const commandCopy: Record<
+  RunCommandKind,
+  { label: string; title: string; subtitle: string; hint: string; placeholder: string; start: string }
+> = {
+  preview: {
+    label: "Preview command",
+    title: "How does this project start?",
+    subtitle: "ZLI runs this in each run's worktree and opens the address it prints. It is saved for this project.",
+    hint: "Start with the install step, since a new worktree has no packages yet. If your runs clash on one port, write {port} where the port goes.",
+    placeholder: "npm install && npm run dev",
+    start: "Start preview",
+  },
+  check: {
+    label: "Check command",
+    title: "How do you check this project?",
+    subtitle: "ZLI runs this in every run's worktree and shows which ones pass. It is saved for this project.",
+    hint: "Start with the install step, since a new worktree has no packages yet.",
+    placeholder: "npm install && npm test",
+    start: "Run check",
+  },
+};
 
-function RunColumn({
-  run,
-  preview,
-  previewError,
-  previewStarting,
-  selectedPath,
-  partsMode,
-  onSelectFile,
-  onPreview,
-  onOpenPreview,
-  onViewDiff,
-  onKeep,
-  onKeepParts,
-}: {
-  run: RunView;
-  preview: PreviewState;
-  previewError: string | undefined;
-  /** Its preview command is being looked up or started. */
-  previewStarting: boolean;
-  selectedPath: string | undefined;
-  partsMode: boolean;
-  onSelectFile(path: string): void;
-  onPreview(): void;
-  onOpenPreview(url: string): void;
-  onViewDiff(): void;
-  onKeep(): void;
-  onKeepParts(): void;
-}) {
-  const { session, state, summary, worktree } = run;
-  const checks = checksText(summary);
-  const running = state === "running";
-  const ready = worktree?.status === "ready";
-  const failedMessage = previewError ?? (preview.kind === "failed" ? preview.message : undefined);
-  return (
-    <li className="runs-compare-run" aria-label={`Run ${run.index}`}>
-      <div className="runs-compare-run-head">
-        <span className="runs-compare-run-number">Run {run.index}</span>
-        <Badge tone={stateTone[state]} dot={!running} spinner={running}>
-          {running ? "Working" : runStateLabel[state]}
-        </Badge>
-      </div>
-      <div className="runs-compare-agent">
-        {session ? <ProviderMark provider={session.provider} size={14} /> : null}
-        <span>{run.name}</span>
-        <span className="runs-compare-sep" aria-hidden="true">
-          ·
-        </span>
-        <ModelMark id={run.model} label={run.modelLabel} agent={session?.provider} size={12} />
-        <span className="runs-compare-model">{run.modelLabel}</span>
-      </div>
-      {worktree ? (
-        <div className="runs-compare-branch" title={worktree.path}>
-          <Icon name="branch" size={11} />
-          <span>{worktree.branch}</span>
-        </div>
-      ) : null}
-      <dl className="runs-compare-stats">
-        <div>
-          <dt>Time</dt>
-          <dd>{summary.durationMs === undefined ? "Unknown" : formatDuration(summary.durationMs)}</dd>
-        </div>
-        <div>
-          <dt>Cost</dt>
-          <dd>{summary.costUsd === undefined ? "Not reported" : formatCost(summary.costUsd)}</dd>
-        </div>
-        <div>
-          <dt>Tokens</dt>
-          <dd>{run.tokens === undefined ? "Not reported" : formatTokens(run.tokens)}</dd>
-        </div>
-        <div>
-          <dt>Changes</dt>
-          <dd>
-            {plural(summary.files, "file")}
-            <Lines additions={summary.additions} deletions={summary.deletions} />
-          </dd>
-        </div>
-        {checks ? (
-          <div>
-            <dt>Checks</dt>
-            <dd className={summary.checks?.failed ? "is-failed" : "is-passed"}>{checks}</dd>
-          </div>
-        ) : null}
-      </dl>
-      <section className="runs-compare-summary" aria-label={`Run ${run.index} summary`}>
-        {run.reply ? (
-          <Markdown text={run.reply} />
-        ) : (
-          <p className="runs-compare-empty">{running ? "No reply yet." : "No reply."}</p>
-        )}
-      </section>
-      {run.files.length > 0 ? (
-        <ul className="runs-compare-files" aria-label={`Files run ${run.index} changed`}>
-          {run.files.map((file) => (
-            <li key={file.path}>
-              <button
-                type="button"
-                className={`runs-compare-file${selectedPath === file.path ? " is-selected" : ""}`}
-                title={file.path}
-                disabled={partsMode}
-                onClick={() => onSelectFile(file.path)}
-              >
-                <span className="runs-compare-file-path">{file.path}</span>
-                {file.binary ? (
-                  <span className="runs-compare-file-kind">binary</span>
-                ) : (
-                  <Lines additions={file.additions} deletions={file.deletions} />
-                )}
-              </button>
-            </li>
-          ))}
-        </ul>
-      ) : null}
-      {failedMessage ? (
-        <p className="runs-compare-error" role="alert">
-          {failedMessage}
-        </p>
-      ) : null}
-      <div className="runs-compare-actions">
-        {preview.kind === "ready" ? (
-          <Button size="sm" icon="globe" tooltip={preview.url} onClick={() => onOpenPreview(preview.url)}>
-            Open preview
-          </Button>
-        ) : (
-          <Button
-            size="sm"
-            icon="play"
-            variant="ghost"
-            loading={preview.kind === "starting" || previewStarting}
-            disabled={!session || !ready || partsMode || previewStarting}
-            tooltip="Start this run's app in its worktree"
-            onClick={onPreview}
-          >
-            {preview.kind === "starting" || previewStarting ? "Starting" : "Preview"}
-          </Button>
-        )}
-        <Button size="sm" variant="ghost" icon="diff" disabled={!session || !worktree} onClick={onViewDiff}>
-          Review
-        </Button>
-        <Button
-          size="sm"
-          variant="ghost"
-          disabled={!session || running || partsMode}
-          tooltip={running ? "Wait for this run to finish" : "Keep this run and bring in files from the others"}
-          onClick={onKeepParts}
-        >
-          Keep parts
-        </Button>
-        <Button
-          variant="primary"
-          size="sm"
-          icon="check"
-          disabled={!session || running || partsMode}
-          tooltip={running ? "Wait for this run to finish" : undefined}
-          onClick={onKeep}
-        >
-          Keep this one
-        </Button>
-      </div>
-    </li>
-  );
-}
-
-function cellLabel(file: RunFile | undefined): string {
-  if (!file) return "not changed";
-  if (file.binary) return `${file.kind}, binary`;
-  return `${file.additions} added, ${file.deletions} removed`;
-}
-
-function FileMatrix({
-  runs,
-  rows,
-  selected,
-  parts,
-  onSelect,
-  onPick,
-}: {
-  runs: readonly RunView[];
-  rows: readonly FileMatrixRow[];
-  selected: Selection | undefined;
-  parts: { keptIndex: number; picks: PartPicks } | undefined;
-  onSelect(selection: Selection): void;
-  onPick(path: string, runIndex: number): void;
-}) {
-  return (
-    <div className="runs-compare-matrix-scroll">
-      <table className="runs-compare-matrix">
-        <thead>
-          <tr>
-            <th scope="col">File</th>
-            {runs.map((run) => (
-              <th key={run.index} scope="col" className={parts?.keptIndex === run.index ? "is-kept" : undefined}>
-                <span className="runs-compare-matrix-run">Run {run.index}</span>
-                <span className="runs-compare-matrix-agent">{run.name}</span>
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row) => (
-            <tr key={row.path} className={row.touchedBy > 1 ? "is-shared" : undefined}>
-              <th scope="row" title={row.path}>
-                <span className="runs-compare-matrix-path">{row.path}</span>
-              </th>
-              {row.cells.map((file, position) => {
-                const run = runs[position];
-                if (!run) return null;
-                const label = `Run ${run.index}, ${row.path}: ${cellLabel(file)}`;
-                if (parts) {
-                  const picked = (parts.picks.get(row.path) ?? parts.keptIndex) === run.index;
-                  const kept = run.index === parts.keptIndex;
-                  const canPick = kept || (file !== undefined && run.state !== "running" && run.session !== undefined);
-                  return (
-                    <td key={run.index} className={kept ? "is-kept" : undefined}>
-                      {canPick ? (
-                        <label className={`runs-compare-pick${picked ? " is-picked" : ""}`}>
-                          <input
-                            type="radio"
-                            name={`pick-${row.path}`}
-                            checked={picked}
-                            aria-label={kept ? `Keep run ${run.index}'s ${row.path}` : `Use ${label}`}
-                            onChange={() => onPick(row.path, run.index)}
-                          />
-                          {file ? (
-                            <Lines additions={file.additions} deletions={file.deletions} />
-                          ) : (
-                            <span className="runs-compare-cell-none">as is</span>
-                          )}
-                        </label>
-                      ) : (
-                        <span className="runs-compare-cell-none" title={label}>
-                          <span aria-hidden="true">–</span>
-                          <span className="runs-compare-sr">{label}</span>
-                        </span>
-                      )}
-                    </td>
-                  );
-                }
-                const isSelected = selected?.runIndex === run.index && selected.path === row.path;
-                return (
-                  <td key={run.index}>
-                    {file ? (
-                      <button
-                        type="button"
-                        className={`runs-compare-cell${isSelected ? " is-selected" : ""}`}
-                        aria-label={label}
-                        aria-pressed={isSelected}
-                        onClick={() => onSelect({ runIndex: run.index, path: row.path })}
-                      >
-                        {file.binary ? (
-                          <span className="runs-compare-file-kind">binary</span>
-                        ) : (
-                          <Lines additions={file.additions} deletions={file.deletions} />
-                        )}
-                      </button>
-                    ) : (
-                      <span className="runs-compare-cell-none" title={label}>
-                        <span aria-hidden="true">–</span>
-                        <span className="runs-compare-sr">{label}</span>
-                      </span>
-                    )}
-                  </td>
-                );
-              })}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-type DiffLoad =
-  | { state: "loading" }
-  | { state: "ready"; diff: CheckpointDiffResult }
-  | { state: "error"; message: string };
-
-/** One run's diff of one file, across every turn of the run that changed it. */
-function RunDiff({ run, path, onClose }: { run: RunView | undefined; path: string; onClose(): void }) {
-  const { dispatch } = useRuntime();
-  const file = run?.files.find((entry) => entry.path === path);
-  const [load, setLoad] = useState<DiffLoad>({ state: "loading" });
-  const ref = useRef<HTMLElement>(null);
-  const first = file?.firstCheckpointId;
-  const last = file?.lastCheckpointId;
-  useEffect(() => {
-    if (!first) return;
-    let current = true;
-    setLoad({ state: "loading" });
-    readCheckpointDiff(dispatch, first, path, last)
-      .then((diff) => current && setLoad({ state: "ready", diff }))
-      .catch(
-        (cause) =>
-          current &&
-          setLoad({ state: "error", message: cause instanceof Error ? cause.message : "The diff could not load." }),
-      );
-    return () => {
-      current = false;
-    };
-  }, [dispatch, first, last, path]);
-  useEffect(() => {
-    ref.current?.scrollIntoView?.({ block: "nearest" });
-  }, []);
-  if (!run || !file) return null;
-  return (
-    <section ref={ref} className="runs-compare-section runs-compare-diff" aria-label={`Run ${run.index} diff`}>
-      <div className="runs-compare-diff-head">
-        <h3 className="runs-compare-heading">
-          Run {run.index} · {run.name}
-        </h3>
-        <IconButton label="Close diff" icon="x" size="sm" onClick={onClose} />
-      </div>
-      {load.state === "loading" ? (
-        <p className="runs-compare-empty">Loading the diff.</p>
-      ) : load.state === "error" ? (
-        <p className="runs-compare-error" role="alert">
-          {load.message}
-        </p>
-      ) : (
-        <DiffView worktreeId={run.worktree?.worktreeId ?? ""} diff={load.diff} />
-      )}
-    </section>
-  );
-}
-
-function PreviewCommandDialog({
+function RunCommandDialog({
+  kind,
   initial,
+  starts,
   onCancel,
   onSubmit,
 }: {
+  kind: RunCommandKind;
   initial: string;
+  /** Submitting also runs the command, instead of only saving it. */
+  starts: boolean;
   onCancel(): void;
   onSubmit(command: string): void;
 }) {
+  const copy = commandCopy[kind];
   const [value, setValue] = useState(initial);
   const inputRef = useRef<HTMLInputElement>(null);
   return (
     <Dialog
-      label="Preview command"
+      label={copy.label}
       size="sm"
-      title="How does this project start?"
-      subtitle="ZLI runs this in each run's worktree and opens the address it prints. It is saved for this project."
+      title={copy.title}
+      subtitle={copy.subtitle}
       initialFocusRef={inputRef}
       stacked
       onClose={onCancel}
@@ -709,12 +579,12 @@ function PreviewCommandDialog({
         }}
       >
         <div className="dialog-body">
-          <Field label="Command" hint="Start with the install step, since a new worktree has no packages yet.">
+          <Field label="Command" hint={copy.hint}>
             <input
               ref={inputRef}
               className="input"
               value={value}
-              placeholder="npm install && npm run dev"
+              placeholder={copy.placeholder}
               spellCheck={false}
               onChange={(event) => setValue(event.target.value)}
             />
@@ -723,7 +593,7 @@ function PreviewCommandDialog({
         <div className="dialog-footer">
           <Button onClick={onCancel}>Cancel</Button>
           <Button variant="primary" type="submit" disabled={!value.trim()}>
-            Start preview
+            {starts ? copy.start : "Save"}
           </Button>
         </div>
       </form>

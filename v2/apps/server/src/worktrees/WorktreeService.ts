@@ -1,4 +1,4 @@
-import { lstat, mkdir } from "node:fs/promises";
+import { lstat, mkdir, rm } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 
 import { type GitProcess, GitProcessError } from "../git/GitProcess.js";
@@ -123,7 +123,10 @@ export class WorktreeService {
       // Git has no worktree to remove here: the folder is not a repository, creation never finished, or the
       // folder is gone. The record can go; files git does not know about stay on disk.
       if (isNotGitRepository(error)) return { removed: true, branchDeleted: false };
-      if (!isUnknownWorktree(error) && (await pathExists(worktreePath))) throw error;
+      if (!isUnknownWorktree(error) && (await pathExists(worktreePath))) {
+        if (!isPartlyDeleted(error)) throw error;
+        await finishDelete(worktreePath, error);
+      }
       await this.git.run(["worktree", "prune"], { cwd: repoPath }).catch(() => undefined);
     }
 
@@ -316,6 +319,23 @@ export function isNotGitRepository(error: unknown): boolean {
 
 function isUnknownWorktree(error: GitProcessError): boolean {
   return /is not a working tree|does not exist/iu.test(error.stderr);
+}
+
+/** Git passed its own checks and was deleting the folder when something in it turned out to be in use. */
+function isPartlyDeleted(error: GitProcessError): boolean {
+  return /failed to delete/iu.test(error.stderr);
+}
+
+/**
+ * Deletes what Git left of a worktree it was removing. Windows locks a folder until every process in it is gone,
+ * which can be a moment after its terminal reports that it ended, so this tries again for about five seconds.
+ */
+async function finishDelete(worktreePath: string, cause: GitProcessError): Promise<void> {
+  try {
+    await rm(worktreePath, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  } catch {
+    throw cause;
+  }
 }
 
 async function assertSafeWorktreePath(workspaceRootInput: string, worktreePathInput: string): Promise<string> {

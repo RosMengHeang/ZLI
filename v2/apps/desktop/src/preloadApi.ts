@@ -22,6 +22,8 @@ import {
   BrowserTabProjection,
   type BrowserViewport,
   BrowserWaitForNetworkIdleInput,
+  FreePorts,
+  FreePortsInput,
   MobileAccessStatus,
   MobileAvdCreateInput,
   MobileAvdDeleteInput,
@@ -60,6 +62,8 @@ import {
   OpenInRequest,
   RpcRequest,
   RpcResponse,
+  RunPreviewReloadInput,
+  RunPreviewsInput,
   RuntimeEventEnvelope,
   RuntimeProjection,
   TerminalAttachSnapshot,
@@ -352,6 +356,17 @@ export function createPreloadApi(ipc: PreloadIpc, options: { testMode?: boolean 
           const parsed = RuntimeEventEnvelope.safeParse(value);
           if (parsed.success) listener(parsed.data);
         }),
+    },
+    /** The runs' apps shown side by side in Compare. */
+    previews: {
+      set: async (input: unknown) => {
+        await ipc.invoke("zli:previews:set", RunPreviewsInput.parse(input));
+      },
+      reload: async (worktreeId: string) => {
+        await ipc.invoke("zli:previews:reload", RunPreviewReloadInput.parse({ worktreeId }));
+      },
+      freePorts: async (count: number) =>
+        FreePorts.parse(await ipc.invoke("zli:previews:free-ports", FreePortsInput.parse({ count }))),
     },
     browser: {
       create: async (input: unknown) =>

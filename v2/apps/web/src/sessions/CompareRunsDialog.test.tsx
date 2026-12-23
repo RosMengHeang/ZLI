@@ -119,11 +119,16 @@ type Respond = (command: Record<string, unknown>) => { result: unknown } | { err
 
 const roots: Root[] = [];
 
-async function render(respond: Respond, props: Partial<Parameters<typeof CompareRunsDialog>[0]> = {}) {
+async function render(
+  respond: Respond,
+  props: Partial<Parameters<typeof CompareRunsDialog>[0]> = {},
+  previews?: ZliBridge["previews"],
+) {
   const commands: Record<string, unknown>[] = [];
   let projection = baseProjection();
   let listener: ((next: RuntimeProjection) => void) | undefined;
   const bridge = {
+    ...(previews ? { previews } : {}),
     runtime: {
       dispatch: async (request: { command: Record<string, unknown> }) => {
         commands.push(request.command);
@@ -142,6 +147,10 @@ async function render(respond: Respond, props: Partial<Parameters<typeof Compare
   } as unknown as ZliBridge;
   const handlers = {
     onViewDiff: vi.fn(),
+    onOpenChat: vi.fn(),
+    onStop: vi.fn(),
+    onReviewerDone: vi.fn(),
+    onVerdict: vi.fn(),
     onKeep: vi.fn(),
     onKeepParts: vi.fn(),
     onOpenPreview: vi.fn(),
@@ -193,12 +202,17 @@ describe("CompareRunsDialog", () => {
     expect(first?.textContent).toContain("15k");
     expect(first?.textContent).toContain("2 files");
     expect(first?.textContent).toContain("1 passed");
-    expect(first?.textContent).toContain("Added the page and two tests.");
+    // Only one run reported a cost, so nobody is the cheapest; run 1 took less time.
+    expect(first?.textContent).toContain("Fastest");
+    expect(document.body.textContent).not.toContain("Cheapest");
     expect(second?.textContent).toContain("sonnet");
     expect(second?.textContent).toContain("Not reported");
-    // No check commands ran in run 2, so the row is left out instead of guessed.
-    expect(second?.textContent).not.toContain("Checks");
-    expect(second?.textContent).toContain("Built the form.");
+    // No check commands ran in run 2, so the number is left out instead of guessed.
+    expect(first?.textContent).toContain("Its own checks");
+    expect(second?.textContent).not.toContain("Its own checks");
+    await click(button("Answers"));
+    expect(byLabel("Run 1's answer")?.textContent).toContain("Added the page and two tests.");
+    expect(byLabel("Run 2's answer")?.textContent).toContain("Built the form.");
   });
 
   it("puts every changed file in one table with what each run did to it", async () => {
@@ -209,38 +223,133 @@ describe("CompareRunsDialog", () => {
       "src/form.css",
       "src/login.tsx",
     ]);
-    expect(byLabel("Run 1, src/login.tsx: 40 added, 0 removed")?.tagName).toBe("BUTTON");
     // Run 2 changed login.tsx in two turns; the cell adds them up.
-    expect(byLabel("Run 2, src/login.tsx: 35 added, 2 removed")?.tagName).toBe("BUTTON");
-    expect(document.querySelector('[title="Run 2, src/app.tsx: not changed"]')?.tagName).toBe("SPAN");
-    expect(rows[2]?.className).toContain("is-shared");
+    expect(rows[2]?.textContent).toContain("Run 1, src/login.tsx: 40 added, 0 removed");
+    expect(rows[2]?.textContent).toContain("Run 2, src/login.tsx: 35 added, 2 removed");
+    expect(document.querySelector('[title="Run 2, src/app.tsx: not changed"]')).not.toBeNull();
+    // The file both runs changed opens first, since that is where they can be compared.
+    expect(button("src/login.tsx")?.getAttribute("aria-pressed")).toBe("true");
   });
 
-  it("opens a run's diff of a file across all of its turns from a cell", async () => {
-    const { commands } = await render((command) =>
+  const diffOf =
+    (patchFor: (command: Record<string, unknown>) => string): Respond =>
+    (command) =>
       command.type === "checkpoint.diff"
-        ? {
-            result: {
-              path: "src/login.tsx",
-              binary: false,
-              truncated: false,
-              patch: "diff --git a/src/login.tsx b/src/login.tsx\n@@ -1 +1 @@\n-old\n+new\n",
-            },
-          }
-        : { result: {} },
+        ? { result: { path: command.path, binary: false, truncated: false, patch: patchFor(command) } }
+        : { result: {} };
+  const patch = (line: string) => `diff --git a/a b/a\n@@ -1 +1 @@\n-old\n+${line}\n`;
+
+  it("shows a file from every run side by side, across all of a run's turns", async () => {
+    const { commands } = await render(
+      diffOf((command) => patch(command.checkpointId === checkpointIds[0] ? "from one" : "from two")),
     );
-    await click(byLabel("Run 2, src/login.tsx: 35 added, 2 removed"));
     await flush();
-    expect(commands.find((command) => command.type === "checkpoint.diff")).toEqual({
+    expect(byLabel("Run 1 diff")?.textContent).toContain("from one");
+    expect(byLabel("Run 2 diff")?.textContent).toContain("from two");
+    expect(commands).toContainEqual({
       type: "checkpoint.diff",
       checkpointId: checkpointIds[1],
       path: "src/login.tsx",
       throughCheckpointId: checkpointIds[2],
     });
-    const diff = byLabel("Run 2 diff");
-    expect(diff?.textContent).toContain("new");
-    await click(byLabel("Close diff"));
-    expect(byLabel("Run 2 diff")).toBeNull();
+    await click(button("src/form.css"));
+    await flush();
+    expect(byLabel("Run 1 diff")).toBeNull();
+    expect(document.body.textContent).toContain("Run 1 did not change this file.");
+  });
+
+  it("folds runs that made the same change into one column", async () => {
+    await render(diffOf(() => patch("same")));
+    await flush();
+    expect(byLabel("Run 1 and 2 diff")?.textContent).toContain("Runs 1 and 2 made the same change");
+  });
+
+  it("hides which agent made each run", async () => {
+    await render(() => ({ result: {} }));
+    await click(button("Hide agents"));
+    expect(byLabel("Run 1")?.textContent).toContain("Agent hidden");
+    expect(byLabel("Run 2")?.textContent).not.toContain("sonnet");
+    expect(document.querySelector(".runs-compare-matrix-agent")).toBeNull();
+  });
+
+  it("runs one check in every run and shows how each ended", async () => {
+    const outputs = ["2 tests ok\nZLI_CHECK_PASSED\n", "1 test failed\nZLI_CHECK_FAILED\n"];
+    localStorage.setItem(`zli.checkCommand.${projectId}`, "npm test");
+    const terminals: Record<string, unknown>[] = [];
+    const { commands, update } = await render((command) => {
+      if (command.type === "terminal.read") {
+        const index = terminals.findIndex((terminal) => terminal.terminalId === command.terminalId);
+        return { result: { terminalId: command.terminalId, text: outputs[index], truncated: false } };
+      }
+      return { result: {} };
+    });
+    await click(button("Run the same check"));
+    await flush();
+    const started = commands.filter((command) => command.type === "terminal.create");
+    expect(started.map((command) => command.worktreeId)).toEqual(worktreeIds);
+    terminals.push(...started);
+    const project = (status: string) => (current: RuntimeProjection) =>
+      ({
+        ...current,
+        terminals: terminals.map(({ terminalId, worktreeId, title }) => ({
+          terminalId,
+          worktreeId,
+          title,
+          status,
+          lastSequence: 1,
+        })),
+      }) as unknown as RuntimeProjection;
+    await update(project("running"));
+    expect(byLabel("Run 1")?.textContent).toContain("Same checkRunning");
+    await update(project("exited"));
+    await flush();
+    expect(byLabel("Passed, output of run 1's check")).not.toBeNull();
+    await click(byLabel("Failed, output of run 2's check"));
+    expect(byLabel("Run 2")?.querySelector("pre")?.textContent).toBe("1 test failed");
+  });
+
+  it("asks a reviewer that never sees the agents' names, then saves its pick and closes its chat", async () => {
+    const reviewer = "00000000-0000-4000-8000-000000000900";
+    const onAskReviewer = vi.fn(async (_question: string, _context: string) => ({ threadId: reviewer }));
+    const { handlers, update } = await render(
+      diffOf(() => patch("x")),
+      { onAskReviewer },
+    );
+    await click(button("Ask a blind reviewer"));
+    await flush();
+    const context = onAskReviewer.mock.calls[0]?.[1] ?? "";
+    expect(context).toContain("## Run 2");
+    expect(context).toContain("+x");
+    expect(context).not.toMatch(/codex|claude|sonnet/iu);
+    const answered = (status: string) => (current: RuntimeProjection) =>
+      ({
+        ...current,
+        threads: [...current.threads.slice(0, 2), { threadId: reviewer, status }],
+        messages: [
+          ...(current.messages ?? []).slice(0, 4),
+          { messageId: "r", threadId: reviewer, role: "assistant", text: "Keep run 2\nIt has tests." },
+        ],
+      }) as unknown as RuntimeProjection;
+    await update(answered("working"));
+    expect(handlers.onVerdict).not.toHaveBeenCalled();
+    await update(answered("idle"));
+    expect(handlers.onVerdict).toHaveBeenCalledExactlyOnceWith({
+      text: "Keep run 2\nIt has tests.",
+      pickedSessionId: "s2",
+    });
+    expect(handlers.onReviewerDone).toHaveBeenCalledExactlyOnceWith(reviewer);
+  });
+
+  it("closes the reviewer's chat when Compare closes first", async () => {
+    const { handlers } = await render(
+      diffOf(() => patch("x")),
+      { onAskReviewer: async () => ({ threadId: "t9" }) },
+    );
+    await click(button("Ask a blind reviewer"));
+    await flush();
+    await act(async () => roots.pop()?.unmount());
+    expect(handlers.onReviewerDone).toHaveBeenCalledExactlyOnceWith("t9");
+    expect(handlers.onVerdict).not.toHaveBeenCalled();
   });
 
   it("keeps one run with files picked from another", async () => {
@@ -317,6 +426,96 @@ describe("CompareRunsDialog", () => {
     expect(handlers.onOpenPreview).toHaveBeenCalledWith(sessions[1], "http://localhost:5174/");
     // Run 1 has its own worktree and no server yet.
     expect(button("Preview", byLabel("Run 1") ?? document)).toBeDefined();
+  });
+
+  it("starts every run's app on its own port and shows them side by side", async () => {
+    localStorage.setItem(`zli.previewCommand.${projectId}`, "npm run dev");
+    const previews = {
+      set: vi.fn(async (_input: { previews: readonly { worktreeId: string; url: string }[] }) => undefined),
+      reload: vi.fn(async () => undefined),
+      freePorts: vi.fn(async (count: number) => Array.from({ length: count }, (_, index) => 4100 + index)),
+    };
+    const { commands, update } = await render(() => ({ result: {} }), {}, previews);
+    await click(button("Previews"));
+    await click(button("Start all previews"));
+    await flush();
+    const started = commands.filter((command) => command.type === "terminal.create");
+    expect(started.map((command) => command.worktreeId)).toEqual(worktreeIds);
+    // The first keeps the project's usual port, so only the second needs one of its own.
+    expect(JSON.stringify(started[0]?.args)).not.toContain("PORT");
+    expect(JSON.stringify(started[1]?.args)).toContain("PORT=4100");
+    await update(
+      (current) =>
+        ({
+          ...current,
+          devServers: started.map(({ worktreeId, terminalId }, index) => ({
+            worktreeId,
+            terminalId,
+            url: `http://localhost:${4000 + index * 100}/`,
+            port: 4000 + index * 100,
+            detectedAt: "2026-11-01T10:05:00.000Z",
+          })),
+        }) as unknown as RuntimeProjection,
+    );
+    expect(previews.set.mock.lastCall?.[0].previews.map(({ url }) => url)).toEqual([
+      "http://localhost:4000/",
+      "http://localhost:4100/",
+    ]);
+    await click(button("Code"));
+    expect(previews.set.mock.lastCall?.[0]).toEqual({ previews: [] });
+  });
+
+  it("moves a preview to a free port once when something else holds the project's port", async () => {
+    localStorage.setItem(`zli.previewCommand.${projectId}`, "npm run dev");
+    const previews = {
+      set: vi.fn(async () => undefined),
+      reload: vi.fn(async () => undefined),
+      freePorts: vi.fn(async () => [4100]),
+    };
+    const { commands, update } = await render(
+      (command) => ({
+        result:
+          command.type === "terminal.read"
+            ? { terminalId: command.terminalId, text: "Error: listen EADDRINUSE :::3000", truncated: false }
+            : {},
+      }),
+      {},
+      previews,
+    );
+    const started = () => commands.filter((command) => command.type === "terminal.create");
+    const stopLast = () =>
+      update(
+        (current) =>
+          ({
+            ...current,
+            terminals: started().map(({ terminalId, worktreeId, title }) => ({
+              terminalId,
+              worktreeId,
+              title,
+              status: "exited",
+            })),
+          }) as unknown as RuntimeProjection,
+      );
+    await click(button("Preview", byLabel("Run 1") ?? document));
+    await flush();
+    expect(JSON.stringify(started()[0]?.args)).not.toContain("PORT");
+    await stopLast();
+    await flush();
+    expect(started()).toHaveLength(2);
+    expect(started()[1]?.worktreeId).toBe(worktreeIds[0]);
+    expect(JSON.stringify(started()[1]?.args)).toContain("PORT=4100");
+    await stopLast();
+    await flush();
+    expect(started()).toHaveLength(2);
+  });
+
+  it("asks the reviewer about written answers when no run changed a file", async () => {
+    const onAskReviewer = vi.fn(async (_question: string, _context: string) => ({ threadId: "t9" }));
+    const { update } = await render(() => ({ result: {} }), { onAskReviewer });
+    await update((current) => ({ ...current, checkpoints: [] }));
+    await click(button("Ask a blind reviewer"));
+    await flush();
+    expect(onAskReviewer.mock.calls[0]?.[1]).toContain("Its answer:\nBuilt the form.");
   });
 
   it("asks once for the command when the project names none, then remembers it", async () => {

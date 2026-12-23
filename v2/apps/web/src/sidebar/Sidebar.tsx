@@ -9,8 +9,8 @@ import { threadOccupiesWorktree } from "@zli-v2/contracts";
 import {
   type CSSProperties,
   type KeyboardEvent,
-  memo,
   type MouseEvent,
+  memo,
   type ReactNode,
   useEffect,
   useMemo,
@@ -463,9 +463,15 @@ export const Sidebar = memo(function Sidebar({
               Compare
             </Button>
           ) : (
-            <span className="run-group-progress">
+            <Button
+              variant="ghost"
+              size="xs"
+              className="run-group-progress"
+              aria-label={`Watch the runs, ${doneCount} of ${count} done`}
+              onClick={() => onCompareRuns(group)}
+            >
               {doneCount} of {count} done
-            </span>
+            </Button>
           )}
         </div>
         <ul className="session-list run-list">

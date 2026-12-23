@@ -805,6 +805,7 @@ export function Composer({
             <BestOfPopover
               agents={bestOf.agents}
               current={bestOf.current}
+              projectId={projectId}
               starting={bestOfStarting}
               error={bestOfError}
               onStart={(runs) => void startBestOf(runs)}
