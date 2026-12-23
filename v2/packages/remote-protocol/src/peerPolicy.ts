@@ -438,7 +438,8 @@ function commandRejection(
       return holdsBuddy(wid) ? BUDDY_WORKTREE : undefined;
     }
 
-    case "files.write": {
+    case "files.write":
+    case "review.abortMerge": {
       const wid = String(command.worktreeId ?? "");
       if (!worktreeById(wid)) return "You do not have access to that project's worktree.";
       return buddyWorktree(wid) ? BUDDY_WORKTREE : undefined;
@@ -467,7 +468,6 @@ function commandRejection(
     case "review.refresh":
     case "review.diff":
     case "review.commit":
-    case "review.abortMerge":
     case "review.archive":
     case "review.git.branches":
     case "review.pr.status":
@@ -506,6 +506,23 @@ function commandRejection(
       if (session) return session;
       if (command.permissionMode === "full-access") {
         return "Full-access agent mode is not allowed under a project-scoped share. Use Supervised or Read-only, or ask the host for trusted full control.";
+      }
+      // The runtime starts an agent with no mode named on full access.
+      if (command.permissionMode === undefined) {
+        return "Name a permission mode for agents started on a shared project: Supervised or Read-only.";
+      }
+      // The host's saved logins are the person's own: a shared project gets the ones its agents already run on.
+      if (
+        command.accountId !== undefined &&
+        !projection?.threads.some(
+          (thread) =>
+            thread.accountId === command.accountId &&
+            thread.provider === command.provider &&
+            worktreeById(thread.worktreeId)?.projectId === worktree.projectId &&
+            !buddyChat(thread.threadId),
+        )
+      ) {
+        return "Agents on a shared project run on the host's default login. Only the host can pick another one.";
       }
       return undefined;
     }

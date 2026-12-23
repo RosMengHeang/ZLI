@@ -20,6 +20,7 @@ import { type BrowserToolConfig, codexMcpArgs } from "../browser-tool/browserToo
 import { Database } from "../db/Database.js";
 import { Engine } from "../orchestration/Engine.js";
 import { WorktreeAgentFiles } from "../worktrees/WorktreeAgentFiles.js";
+import { interactiveShell } from "./defaultShell.js";
 import { TerminalReactor, type TerminalReactorOptions } from "./TerminalReactor.js";
 import { type PtyFactory, type PtyProcess, type PtySpawnInput, TerminalService } from "./TerminalService.js";
 
@@ -130,6 +131,30 @@ describe("TerminalReactor", () => {
     } finally {
       restored.stop();
     }
+  });
+
+  it("records a terminal that had already ended as exited, not running", async () => {
+    const pty = new FakePty();
+    const ended: PtyProcess = Object.assign(pty, {
+      onExit: (listener: (event: { code: number; signal: number | null }) => void) => {
+        listener({ code: 2, signal: null });
+        return () => undefined;
+      },
+    });
+    const { engine, reactor, worktreeId } = await setup({ spawn: async () => ended });
+    await engine.dispatchPromise(
+      command("terminal.create", {
+        terminalId: TerminalId.parse("00000000-0000-4000-8000-000000000307"),
+        worktreeId,
+        cwd: "C:/workspace/project-tree",
+        shell: "powershell.exe",
+        title: "PowerShell",
+        cols: 120,
+        rows: 32,
+      }),
+    );
+    await reactor.waitForIdle();
+    expect((await engine.projection()).terminals[0]?.status).toBe("exited");
   });
 
   it("materializes a terminal intent and forwards runtime commands to the PTY", async () => {
@@ -391,7 +416,7 @@ describe("TerminalReactor", () => {
 
     const browserEnv = { ZLI_BROWSER_CONTROL_FILE: browserTool.controlFile, ZLI_WORKTREE_ID: worktreeId };
     expect(spawned[0]).toMatchObject({
-      shell: "powershell.exe",
+      shell: interactiveShell("powershell.exe"),
       envOverrides: browserEnv,
       pathPrepend: browserTool.shimDir,
     });
@@ -472,7 +497,7 @@ describe("TerminalReactor", () => {
   it("hands MCP servers from Settings to agents even without the browser tool", async () => {
     const spawned: PtySpawnInput[] = [];
     const written: Array<{ dir: string; kind: string; names: string[] }> = [];
-    const github = { name: "github", command: "npx", args: ["-y", "gh-mcp"], env: { TOKEN: "t" } };
+    const github = { name: "github", command: "npx", args: ["-y", "gh-mcp"], env: {} };
     let servers = [github];
     const asked: unknown[] = [];
     const { engine, reactor, worktreeId } = await setup(

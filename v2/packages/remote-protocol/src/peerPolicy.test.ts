@@ -219,30 +219,7 @@ describe("checkPeerMessage", () => {
   it("enforces collaborate project grant while blocking terminals, arbitrary paths, full-access agents, and other projects", () => {
     const grant = { mode: "projects" as const, projectIds: [PROJ_A], permission: "collaborate" as const };
 
-    expect(
-      checkPeerMessage(
-        {
-          type: "command",
-          request: {
-            protocolVersion: 1,
-            commandId: CMD_1,
-            command: {
-              type: "thread.start",
-              threadId: THREAD_NEW,
-              worktreeId: WT_A,
-              cwd: "/Users/dev/alpha-app",
-              provider: "codex",
-              permissionMode: "supervised",
-            },
-          },
-        },
-        grant,
-        proj,
-      ).kind,
-    ).toBe("forward");
-
-    // Full-access agent mode blocked under project grant
-    expect(
+    const start = (permissionMode?: string) =>
       checkPeerMessage(
         {
           type: "command",
@@ -255,14 +232,17 @@ describe("checkPeerMessage", () => {
               worktreeId: WT_A,
               cwd: "/Users/dev/alpha-app",
               provider: "codex",
-              permissionMode: "full-access",
+              ...(permissionMode ? { permissionMode } : {}),
             },
           },
         },
         grant,
         proj,
-      ),
-    ).toMatchObject({ kind: "reject", commandId: CMD_2 });
+      );
+    expect(start("supervised").kind).toBe("forward");
+    expect(start("full-access")).toMatchObject({ kind: "reject", commandId: CMD_2 });
+    // With no mode named, the runtime would start the agent with full access.
+    expect(start()).toMatchObject({ kind: "reject", commandId: CMD_2 });
 
     // Terminal creation & attach blocked
     expect(
@@ -319,6 +299,60 @@ describe("checkPeerMessage", () => {
         proj,
       ),
     ).toMatchObject({ kind: "reject", commandId: CMD_5 });
+  });
+
+  it("refuses to read steps by chat id for every grant, since a peer's projection already has the ones it may see", () => {
+    const read = {
+      type: "command",
+      request: { protocolVersion: 1, commandId: CMD_1, command: { type: "thread.steps", threadIds: [WT_B] } },
+    };
+    for (const grant of [
+      { mode: "projects" as const, projectIds: [PROJ_A], permission: "read" as const },
+      { mode: "projects" as const, projectIds: [PROJ_A], permission: "collaborate" as const },
+      { mode: "full" as const },
+    ])
+      expect(checkPeerMessage(read, grant, proj)).toMatchObject({ kind: "reject", commandId: CMD_1 });
+  });
+
+  it("starts agents on a saved login only when the project's agents already run on it", () => {
+    const grant = { mode: "projects" as const, projectIds: [PROJ_A], permission: "collaborate" as const };
+    const accountId = (id: string) => ({ accountId: id });
+    const host = RuntimeProjection.parse({
+      ...proj,
+      threads: proj.threads.map((thread) => ({
+        ...thread,
+        ...accountId(thread.threadId === THREAD_A ? "shared" : "private"),
+      })),
+    });
+    const start = (extra: Record<string, unknown>, by: PeerGrant = grant) =>
+      checkPeerMessage(
+        {
+          type: "command",
+          request: {
+            protocolVersion: 1,
+            commandId: CMD_1,
+            command: {
+              type: "thread.start",
+              threadId: THREAD_NEW,
+              worktreeId: WT_A,
+              cwd: "/Users/dev/alpha-app",
+              provider: "codex",
+              permissionMode: "supervised",
+              ...extra,
+            },
+          },
+        },
+        by,
+        host,
+      ).kind;
+    expect(start({})).toBe("forward");
+    // Switching a chat's model sends the login it runs on.
+    expect(start(accountId("shared"))).toBe("forward");
+    // One the host saved, one another project runs on, and the project's own for another agent.
+    expect(start(accountId("saved"))).toBe("reject");
+    expect(start(accountId("private"))).toBe("reject");
+    expect(start({ ...accountId("shared"), provider: "claude-code" })).toBe("reject");
+    expect(start(accountId("saved"), { mode: "full" })).toBe("forward");
   });
 
   describe("under a collaborate share, a buddy's work", () => {
@@ -464,6 +498,14 @@ describe("checkPeerMessage", () => {
       const orphan = { ...host, threads: [...host.threads, past] } as RuntimeProjection;
       expect(send({ ...start, sessionId: SESSION, continues: OLD }, shared, orphan)).toBe("reject");
       expect(send({ type: "session.delete", sessionId: SESSION }, shared, orphan)).toBe("reject");
+    });
+
+    it("does not open the buddy's saved login, or its merge, to the peer", () => {
+      const threads = host.threads.map((entry) =>
+        entry.threadId === BUDDY ? { ...entry, worktreeId: WT_A, accountId: "buddy" } : entry,
+      );
+      expect(send({ ...start, accountId: "buddy" }, shared, { ...host, threads } as RuntimeProjection)).toBe("reject");
+      expect(send({ type: "review.abortMerge", worktreeId: WT_BUDDY, branch: "feature" })).toBe("reject");
     });
 
     it("counts folders without a chat, and chats that carry on from a buddy's", () => {

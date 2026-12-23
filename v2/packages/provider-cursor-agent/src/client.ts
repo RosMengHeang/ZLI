@@ -75,6 +75,9 @@ export type CursorAgentClientOptions = {
   spawnProcess?: (command: string, args: readonly string[], options: CursorSpawnOptions) => CursorChild;
 };
 
+/** Finished turns a session keeps. ZLI stores every message itself, so a long chat need not be held twice. */
+const MAX_TRANSCRIPT_TURNS = 20;
+
 export class CursorProviderError extends Error {
   constructor(
     readonly code: "cli_missing" | "invalid_response" | "request_failed" | "closed" | "unsupported",
@@ -343,6 +346,7 @@ export class CursorAgentClient {
         tool: { ...task, status: "failed", output: errorMessage ?? "Ended with its turn" },
       });
     const sessionId = this.sessionId;
+    if (this.completed.length >= MAX_TRANSCRIPT_TURNS) this.completed.shift();
     if (errorMessage) {
       this.completed.push({
         providerTurnId: active.id,
@@ -644,8 +648,11 @@ class JsonlCursorPeer implements CursorPeer {
   }
 
   private consume(chunk: string | Buffer): void {
-    this.buffer += typeof chunk === "string" ? chunk : chunk.toString("utf8");
-    if (this.buffer.length > MAX_CURSOR_LINE_CHARS && !this.buffer.includes("\n")) {
+    const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
+    this.buffer += text;
+    // Only the new part can end the line. Searching the whole buffer each time makes a long line's cost quadratic.
+    if (!text.includes("\n")) {
+      if (this.buffer.length <= MAX_CURSOR_LINE_CHARS) return;
       this.buffer = "";
       this.deliver(undefined);
       return;

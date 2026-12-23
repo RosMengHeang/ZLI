@@ -1,11 +1,12 @@
-import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
-import { ProviderDiscovery } from "@zli-v2/contracts";
-import { describe, expect, it } from "vitest";
+import { ProviderDiscovery, type ProviderModelOption } from "@zli-v2/contracts";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   ACP_MODEL_ARGS,
+  askCliJson,
   CLAUDE_CODE_MODELS,
   type CliProbe,
   createDefaultCliProbe,
@@ -27,6 +28,7 @@ import {
   parseOpenCodeModels,
   parseOpenCodeVerboseModels,
   readCachedCliModels,
+  readCachedCliVersion,
   readCliModels,
   readCliVersion,
   vibeAcpCommand,
@@ -394,6 +396,44 @@ describe("discoverCliProviders", () => {
     ]);
   });
 
+  it.each([
+    ["claude-code", "C:\\Users\\dev\\AppData\\Local\\Microsoft\\WinGet\\Links\\claude.exe"],
+    ["codex", "C:\\Users\\dev\\AppData\\Local\\pnpm\\codex.cmd"],
+    ["gemini", "C:\\Users\\dev\\AppData\\Local\\Volta\\bin\\gemini.exe"],
+    ["opencode", "C:\\Users\\dev\\scoop\\shims\\opencode.exe"],
+    ["codex", "C:\\Users\\dev\\AppData\\Roaming\\npm\\codex.cmd"],
+  ] as const)("finds %s installed while ZLI was open on Windows at %s", async (provider, path) => {
+    const [entry] = await discoverCliProviders(
+      probe({
+        platform: "win32",
+        homeDir: "C:\\Users\\dev",
+        localAppData: "C:\\Users\\dev\\AppData\\Local",
+        appData: "C:\\Users\\dev\\AppData\\Roaming",
+        fileExists: (filePath) => filePath === path,
+      }),
+      { only: provider },
+    );
+    expect(entry).toMatchObject({ status: "found", path });
+  });
+
+  it("looks for CLIs only once the login shell's PATH is in place", async () => {
+    let entries: string[] = [];
+    const found = await discoverCliProviders(
+      {
+        ready: async () => {
+          entries = ["/home/dev/.nvm/versions/node/v24/bin"];
+        },
+        get pathEntries() {
+          return entries;
+        },
+        platform: "linux",
+        fileExists: (filePath) => filePath === "/home/dev/.nvm/versions/node/v24/bin/codex",
+      },
+      { only: "codex" },
+    );
+    expect(found[0]).toMatchObject({ status: "found", path: "/home/dev/.nvm/versions/node/v24/bin/codex" });
+  });
+
   it("finds OpenCode in its own installer directory on unix", async () => {
     const discovery = await discoverCliProviders(
       probe({ homeDir: "/home/dev", fileExists: (filePath) => filePath === "/home/dev/.opencode/bin/opencode" }),
@@ -482,6 +522,16 @@ describe("CLI probe helpers", () => {
     chmodSync(bin, 0o755);
     expect(fileLooksExecutable(bin, "linux")).toBe(true);
     expect(fileLooksExecutable(join(dir, "missing"), "linux")).toBe(false);
+  });
+
+  it.skipIf(process.platform === "win32")("stops what a CLI shim started along with the shim", async () => {
+    const pidFile = join(mkdtempSync(join(tmpdir(), "zli-cli-")), "pid");
+    const shim = `const child = require("child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "inherit" });
+      require("fs").writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));
+      console.log("ready");`;
+    await askCliJson(process.execPath, ["-e", `${shim}console.log("{}");`], [], () => true, { timeoutMs: 4_000 });
+    const pid = Number(readFileSync(pidFile, "utf8"));
+    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(/ESRCH/u));
   });
 
   it("reads the first version line and stops a probe that does not exit", async () => {
@@ -900,6 +950,81 @@ describe("model discovery", () => {
 
     forgetCachedCliModels("claude-code");
     expect(readCachedCliModels("claude-code", "/cache-test/claude", clock)).not.toBe(first);
+  });
+});
+
+describe("discovery caches", () => {
+  const install = (name: string) => {
+    const file = join(mkdtempSync(join(tmpdir(), "zli-cli-")), name);
+    writeFileSync(file, "build 1");
+    return file;
+  };
+
+  it("asks a CLI for its version once per installed build", async () => {
+    const codex = install("codex");
+    let now = 1_000;
+    let asked = 0;
+    const version = () =>
+      readCachedCliVersion(
+        codex,
+        () => now,
+        async () => `codex ${++asked}`,
+      );
+    await expect(version()).resolves.toBe("codex 1");
+    await expect(version()).resolves.toBe("codex 1");
+
+    writeFileSync(codex, "build number 2");
+    await expect(version()).resolves.toBe("codex 2");
+
+    // A Volta or mise shim stays the same file when the CLI behind it updates.
+    now += 11 * 60_000;
+    await expect(version()).resolves.toBe("codex 3");
+    forgetCachedCliModels("codex");
+    await expect(version()).resolves.toBe("codex 4");
+  });
+
+  it("asks again a minute after a version read that failed", async () => {
+    const codex = install("codex");
+    let now = 1_000;
+    const version = (answer: string | undefined) =>
+      readCachedCliVersion(
+        codex,
+        () => now,
+        async () => answer,
+      );
+    await expect(version(undefined)).resolves.toBeUndefined();
+    await expect(version("codex 2")).resolves.toBeUndefined();
+    now += 61_000;
+    await expect(version("codex 2")).resolves.toBe("codex 2");
+  });
+
+  it("answers with an expired model list while the next one loads, but not after an update", async () => {
+    const codex = install("codex");
+    let now = 1_000;
+    const lists: Array<(models: ProviderModelOption[]) => void> = [];
+    const models = () =>
+      readCachedCliModels(
+        "codex",
+        codex,
+        () => now,
+        () => new Promise((resolve) => lists.push(resolve)),
+      );
+    const first = models();
+    lists[0]?.([{ id: "old", label: "Old" }]);
+    await first;
+
+    now += 11 * 60_000;
+    await expect(models()).resolves.toEqual([{ id: "old", label: "Old" }]);
+    expect(lists).toHaveLength(2);
+    lists[1]?.([{ id: "new", label: "New" }]);
+    await new Promise((resolve) => setImmediate(resolve));
+    await expect(models()).resolves.toEqual([{ id: "new", label: "New" }]);
+    expect(lists).toHaveLength(2);
+
+    writeFileSync(codex, "build number 2");
+    const updated = models();
+    lists[2]?.([{ id: "newest", label: "Newest" }]);
+    await expect(updated).resolves.toEqual([{ id: "newest", label: "Newest" }]);
   });
 });
 

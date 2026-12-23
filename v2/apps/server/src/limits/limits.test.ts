@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { CLAUDE_BACKOFF_MS, type ClaudeLimitDeps, claudeLimitRead, readClaudeLimits } from "./claudeLimits.js";
 import { codexLimitRead, readCodexLimits } from "./codexLimits.js";
@@ -15,6 +15,18 @@ import {
   type LimitTarget,
   PlanLimits,
 } from "./PlanLimits.js";
+import { followTurns } from "./turnLimits.js";
+
+/** Waits until the cache file holds exactly these logins. It is written half a second after a read, or later on a busy machine. */
+async function savedLogins(cachePath: string, providers: string[]): Promise<void> {
+  await vi.waitFor(
+    async () => {
+      const saved = JSON.parse(await readFile(cachePath, "utf8")) as Array<{ provider: string }>;
+      expect(saved.map((entry) => entry.provider).sort()).toEqual(providers);
+    },
+    { timeout: 4_000 },
+  );
+}
 
 describe("codexLimitRead", () => {
   it("reads the current camelCase answer, sorted by window length", () => {
@@ -344,6 +356,55 @@ describe("PlanLimits", () => {
     expect(calls()).toBe(1);
   });
 
+  it("asks again after a turn ends, but not within a minute or a wait the provider asked for", async () => {
+    const { limits, calls, advance } = service([ok(10), ok(20), { ...ok(30), retryAfterMs: 10 * 60_000 }, ok(40)]);
+    await limits.read();
+    advance(10_000);
+    limits.noteTurnEnded(usual);
+    await limits.read();
+    expect(calls()).toBe(1);
+    advance(LIMITS_MIN_REFRESH_MS);
+    expect((await limits.read()).readings[0]?.windows[0]?.usedPercent).toBe(20);
+    advance(LIMITS_MIN_REFRESH_MS);
+    limits.noteTurnEnded({ provider: "codex", accountId: "other" });
+    await limits.read();
+    expect(calls()).toBe(2);
+    limits.noteTurnEnded(usual);
+    advance(5_000);
+    await limits.read();
+    limits.noteTurnEnded(usual);
+    advance(LIMITS_MIN_REFRESH_MS * 2);
+    await limits.read();
+    expect(calls()).toBe(3);
+  });
+
+  it("follows the turns of the login a chat runs on", async () => {
+    let publish: (envelope: never) => void = () => undefined;
+    const ended: unknown[] = [];
+    const stop = vi.fn();
+    const threads = [
+      { threadId: "t1", provider: "codex", accountId: "acc" },
+      { threadId: "t2", provider: "copilot" },
+    ];
+    followTurns(
+      {
+        subscribe: (listener: (envelope: never) => void) => {
+          publish = listener;
+          return stop;
+        },
+        projection: async () => ({ threads }),
+      } as never,
+      { noteTurnEnded: (login) => void ended.push(login) },
+    );
+    for (const [threadId, status] of [
+      ["t1", "working"],
+      ["t2", "idle"],
+      ["t1", "idle"],
+    ])
+      publish({ event: { type: "thread.status.changed", threadId, status } } as never);
+    await vi.waitFor(() => expect(ended).toEqual([{ provider: "codex", accountId: "acc" }]));
+  });
+
   it("shares one read between callers and survives a reader that throws", async () => {
     let calls = 0;
     const limits = new PlanLimits({
@@ -653,13 +714,10 @@ describe("PlanLimits", () => {
         read: async () => (calls++ === 0 ? ok(33) : { state: "expired", message: "Stale.", windows: [] }),
       });
       await limits.read();
-      await new Promise((resolve) => setTimeout(resolve, 600));
-      expect(JSON.parse(await readFile(cachePath, "utf8")) as unknown[]).toHaveLength(1);
+      await savedLogins(cachePath, ["codex"]);
       clock += 5 * 60_000;
       await limits.read();
-      await new Promise((resolve) => setTimeout(resolve, 600));
-      const saved = JSON.parse(await readFile(cachePath, "utf8")) as unknown[];
-      expect(saved).toEqual([]);
+      await savedLogins(cachePath, []);
       // A restarted instance must not restore the expired login from disk.
       const restarted = new PlanLimits({
         targets: async () => [usual],
@@ -760,13 +818,14 @@ describe("PlanLimits", () => {
         },
       });
       await limits.read();
-      await new Promise((resolve) => setTimeout(resolve, 600));
+      await savedLogins(cachePath, ["claude-code", "codex"]);
 
       // Start a refresh for codex, then remove codex from targets while that fetch is still in flight.
       await limits.read(true, { partial: true });
       active = [claude];
       const pruned = await limits.read();
       expect(pruned.readings.map((r) => r.provider)).toEqual(["claude-code"]);
+      await savedLogins(cachePath, ["claude-code"]);
       // Let the removed codex fetch resolve; it must not repopulate the cache.
       finishRemovedCodex?.(ok(55));
       await new Promise((resolve) => setTimeout(resolve, 600));

@@ -8,3 +8,4 @@ export * from "./reasoning.js";
 export * from "./requestView.js";
 export * from "./schedule.js";
 export * from "./sideChat.js";
+export * from "./threadSteps.js";

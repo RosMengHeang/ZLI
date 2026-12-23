@@ -299,8 +299,7 @@ describe("Droid session settings", () => {
       inclusiveTokenUsage: { inputTokens: 9_999_999, outputTokens: 9_999_999 },
     });
 
-  it("reads the session's own running total as one request at the given time", () => {
-    const at = Date.parse("2026-11-21T09:00:00Z");
+  it("reads the session's own running total", () => {
     const contents = settings({
       inputTokens: 647,
       outputTokens: 11_119,
@@ -309,10 +308,9 @@ describe("Droid session settings", () => {
       thinkingTokens: 2_626,
       factoryCredits: 554_446,
     });
-    expect(parseDroidSettings(contents, "675939f8", at)).toEqual([
+    expect(parseDroidSettings(contents).totals).toEqual([
       {
         provider: "droid",
-        at,
         model: "claude-opus-5-5",
         input: 647,
         output: 11_119,
@@ -321,16 +319,33 @@ describe("Droid session settings", () => {
         cacheWrite1h: 0,
         reasoning: 2_626,
         fast: false,
-        key: "droid:675939f8",
       },
     ]);
   });
 
+  it("splits the total by model, and gives what the split leaves out to the current model", () => {
+    const contents = JSON.stringify({
+      model: "claude-opus-5-5",
+      tokenUsage: {
+        inputTokens: 100,
+        outputTokens: 30,
+        byModel: { "gpt-6.3-astra": { inputTokens: 60, outputTokens: 10 }, "claude-opus-5-5": { inputTokens: 20 } },
+        tokenCountsScope: "byok_only",
+      },
+    });
+    const { totals, partial } = parseDroidSettings(contents);
+    expect(totals.map(({ model, input, output }) => [model, input, output])).toEqual([
+      ["gpt-6.3-astra", 60, 10],
+      ["claude-opus-5-5", 40, 20],
+    ]);
+    expect(partial).toBe(true);
+  });
+
   it("skips empty sessions, missing models, and bad JSON", () => {
     const zero = { inputTokens: 0, outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0, thinkingTokens: 0 };
-    expect(parseDroidSettings(settings(zero), "s", NOW)).toEqual([]);
-    expect(parseDroidSettings(JSON.stringify({ tokenUsage: { inputTokens: 5 } }), "s", NOW)).toEqual([]);
-    expect(parseDroidSettings("{not json", "s", NOW)).toEqual([]);
+    expect(parseDroidSettings(settings(zero)).totals).toEqual([]);
+    expect(parseDroidSettings(JSON.stringify({ tokenUsage: { inputTokens: 5 } })).totals).toEqual([]);
+    expect(parseDroidSettings("{not json").totals).toEqual([]);
   });
 });
 
@@ -429,6 +444,7 @@ describe("UsageLog", () => {
       output: 1_100,
       cacheRead: 100_800,
       cacheWrite: 2_000,
+      cacheWrite1h: 1_000,
       reasoning: 50,
     });
     expect(first.totals.costUsd).toBeCloseTo(0.05304 + 0.000078, 10);
@@ -512,8 +528,9 @@ describe("UsageLog", () => {
     // The chat log and Droid's backup copy beside it hold no counts and are not read.
     await writeFile(join(project, "2837e6fe.jsonl"), `${JSON.stringify({ type: "message" })}\n`);
     await writeFile(join(project, "2837e6fe.settings.json.bak"), await readFile(file, "utf8"));
+    let now = NOW;
     const log = new UsageLog({
-      now: () => NOW,
+      now: () => now,
       // Listed twice, as when a saved account shares the usual home; read once.
       sources: () => [
         { provider: "droid", dir: root },
@@ -540,9 +557,11 @@ describe("UsageLog", () => {
     expect(second.totals.requests).toBe(1);
     expect(second.totals.tokens.output).toBe(1_500);
 
-    // A session last used before the range is left out.
-    await write(1_500, "2026-11-01T11:00:00Z");
-    expect((await log.read("7d", "UTC")).totals.requests).toBe(0);
+    // Carried on the next day, only what was added counts then; yesterday's use stays where it was.
+    await write(1_800, "2026-11-22T11:00:00Z");
+    now = NOW + 24 * 60 * 60 * 1000;
+    const third = await log.read("7d", "UTC");
+    expect(third.days.slice(-2).map((day) => day.tokens)).toEqual([10 + 1_500 + 2_000 + 100_000, 300]);
   });
 
   it("reads Mistral Vibe session folders and picks up a turn finished after the checkpoint", async () => {

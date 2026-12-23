@@ -12,6 +12,7 @@ import {
   type AcpSessionModes,
   type AcpToolUpdate,
 } from "@zli-v2/provider-acp";
+import { processTreesStopped, windowsTreesStopped } from "@zli-v2/shared";
 
 import {
   acpMcpServer,
@@ -76,7 +77,7 @@ type AcpSessionClient = Pick<
   AcpClient,
   "sendTurn" | "interruptTurn" | "respondToPermission" | "transcript" | "subscribe" | "close"
 > &
-  Partial<Pick<AcpClient, "reasoningEfforts" | "reasoningEffort" | "modelId" | "agentSessionId">>;
+  Partial<Pick<AcpClient, "reasoningEfforts" | "reasoningEffort" | "modelId" | "agentSessionId" | "processId">>;
 type ClientStart = Pick<
   ProviderSessionStart,
   | "cwd"
@@ -271,6 +272,7 @@ export class AcpProviderAdapter implements ProviderAdapter {
     this.sessions.delete(input.threadId);
     context.unsubscribe();
     await context.client.close();
+    await windowsTreesStopped();
   }
 
   listSessions(): ReadonlyArray<ProviderSession> {
@@ -279,6 +281,10 @@ export class AcpProviderAdapter implements ProviderAdapter {
 
   hasSession(input: { threadId: ThreadId }): boolean {
     return this.sessions.has(input.threadId);
+  }
+
+  async processId(input: { threadId: ThreadId }): Promise<number | undefined> {
+    return this.sessions.get(input.threadId)?.client.processId;
   }
 
   async readThread(input: { threadId: ThreadId }): Promise<{ threadId: ThreadId; turns: ReadonlyArray<unknown> }> {
@@ -306,6 +312,8 @@ export class AcpProviderAdapter implements ProviderAdapter {
         await context.client.close();
       }),
     );
+    // ZLI may exit next, so the CLIs get their time to end here.
+    await processTreesStopped();
   }
 
   subscribe(listener: (event: ProviderEvent) => void): () => void {

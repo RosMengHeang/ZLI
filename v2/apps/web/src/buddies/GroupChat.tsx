@@ -252,7 +252,7 @@ export function GroupChat({
                 onClick={() => onSelect(teamPageId(line.work.goalId))}
               >
                 <span className="group-work-icon" aria-hidden="true">
-                  <Icon name="users" size={15} />
+                  <Icon name="board" size={15} />
                 </span>
                 <span className="group-work-text">
                   <span className="group-work-title">{line.work.text}</span>

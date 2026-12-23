@@ -19,7 +19,7 @@ import { Icon } from "../ui/Icon.js";
 import { Menu, type MenuRequest } from "../ui/Menu.js";
 import { buddyStatus, buddyStyle, statusMood, TeamSettingsDialog } from "./BuddiesPane.js";
 import { ConnectedAppsDialog } from "./ConnectedAppsDialog.js";
-import { GroupDialog, GroupFaces, groupPageId, groupStatus, memberLine } from "./Groups.js";
+import { GroupDialog, GroupMark, groupPageId, groupStatus, memberLine } from "./Groups.js";
 import { NewBuddyDialog } from "./NewBuddyDialog.js";
 import { teamPageId, teamStatus } from "./TeamView.js";
 import { moveBuddy } from "./team.js";
@@ -296,23 +296,31 @@ export function BuddyList({
                   <li key={group.groupId}>
                     <button
                       type="button"
-                      className={`buddy-list-row buddy-group-row is-group${active ? " is-active" : ""}`}
+                      className={`buddy-list-row buddies-row-main is-group${active ? " is-active" : ""}`}
                       aria-current={active ? "page" : undefined}
                       title={memberLine(members)}
                       onClick={() => onSelect(page)}
                     >
-                      <GroupFaces members={members} projection={projection} size={20} />
-                      <span className="buddy-list-group-name">{group.name}</span>
-                      {status.tone === "is-warn" ? (
-                        <span className="buddy-tile-dot is-inline is-warn" title="Needs you" />
-                      ) : null}
+                      <GroupMark members={members} projection={projection} />
+                      <span className="buddy-list-text">
+                        <span className="buddy-list-name buddies-row-name">
+                          <span className="buddy-list-group-name">{group.name}</span>
+                          {status.tone === "is-warn" ? <span className="buddy-needs">Needs you</span> : null}
+                        </span>
+                      </span>
                     </button>
                   </li>
                 );
               })}
             </ul>
-            <button type="button" className="buddy-group-row is-new" onClick={() => setGrouping(true)}>
-              <Icon name="plus" size={13} />
+            <button
+              type="button"
+              className="buddy-list-row buddies-row-main is-new-group"
+              onClick={() => setGrouping(true)}
+            >
+              <span className="group-mark is-new" aria-hidden="true">
+                <Icon name="plus" size={16} />
+              </span>
               <span>New group</span>
             </button>
           </section>
@@ -329,15 +337,15 @@ export function BuddyList({
                 <button
                   key={entry.goalId}
                   type="button"
-                  className={`buddy-list-row is-team${selectedId === page ? " is-active" : ""}`}
+                  className={`buddy-list-row buddies-row-main is-team${selectedId === page ? " is-active" : ""}`}
                   aria-current={selectedId === page ? "page" : undefined}
                   onClick={() => onSelect(page)}
                 >
                   <span className="buddy-list-board" aria-hidden="true">
-                    <Icon name="users" size={16} />
+                    <Icon name="board" size={16} />
                   </span>
                   <span className="buddy-list-text">
-                    <span className="buddy-list-name">{entry.text}</span>
+                    <span className="buddy-list-name buddies-row-name">{entry.text}</span>
                     <span className="buddy-list-line">{teamStatus(entry)}</span>
                   </span>
                 </button>

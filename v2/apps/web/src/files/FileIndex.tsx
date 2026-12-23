@@ -40,12 +40,30 @@ type FileIndexContextValue = {
    * always reflects disk as of the call, even when an earlier load is still running.
    */
   refresh(worktreeId: string, maxAgeMs?: number): Promise<FileIndex | undefined>;
+  /** Keeps a worktree's list while something on screen reads it. Returns the release. */
+  retain(worktreeId: string): () => void;
   openFile(request: OpenFileRequest): void;
   /** Open tabs and unsaved text for a worktree; the same object every call. */
   session(worktreeId: string): FilesSession;
   /** Changes when worktree folders become known, so lists requested too early load again. */
   rootsKey: string;
 };
+
+/** Lists kept once nothing on screen reads them. A large repository's list takes megabytes, and each chat has one. */
+const MAX_IDLE_INDEXES = 3;
+
+/** `indexes` without the least recently loaded lists past the limit; lists in `inUse` always stay. */
+function withoutIdle(
+  indexes: ReadonlyMap<string, FileIndex>,
+  inUse: ReadonlyMap<string, number>,
+): ReadonlyMap<string, FileIndex> {
+  const idle = [...indexes.values()].filter((index) => !inUse.has(index.worktreeId));
+  if (idle.length <= MAX_IDLE_INDEXES) return indexes;
+  const kept = new Map(indexes);
+  idle.sort((left, right) => left.loadedAt - right.loadedAt);
+  for (const index of idle.slice(0, idle.length - MAX_IDLE_INDEXES)) kept.delete(index.worktreeId);
+  return kept;
+}
 
 const FileIndexContext = createContext<FileIndexContextValue | undefined>(undefined);
 
@@ -65,6 +83,7 @@ export function FileIndexProvider({
   const queued = useRef(new Map<string, Promise<FileIndex | undefined>>());
   const rootsRef = useRef(new Map<string, string>());
   rootsRef.current = new Map((worktrees ?? []).map((worktree) => [worktree.worktreeId, worktree.path]));
+  const inUse = useRef(new Map<string, number>());
   const onOpenFileRef = useRef(onOpenFile);
   onOpenFileRef.current = onOpenFile;
 
@@ -113,7 +132,7 @@ export function FileIndexProvider({
             }
             const next = new Map(current);
             next.set(worktreeId, index);
-            return next;
+            return withoutIdle(next, new Map(inUse.current).set(worktreeId, 1));
           });
           return index;
         })
@@ -141,6 +160,16 @@ export function FileIndexProvider({
     });
   }, [worktrees]);
 
+  const retain = useCallback((worktreeId: string) => {
+    const users = inUse.current;
+    users.set(worktreeId, (users.get(worktreeId) ?? 0) + 1);
+    return () => {
+      const left = (users.get(worktreeId) ?? 1) - 1;
+      if (left > 0) users.set(worktreeId, left);
+      else users.delete(worktreeId);
+    };
+  }, []);
+
   const openFile = useCallback((request: OpenFileRequest) => onOpenFileRef.current(request), []);
   const sessions = useRef(new Map<string, FilesSession>());
   const session = useCallback((worktreeId: string) => {
@@ -153,8 +182,8 @@ export function FileIndexProvider({
   }, []);
   const rootsKey = [...rootsRef.current.entries()].map(([id, path]) => `${id}=${path}`).join("\n");
   const value = useMemo(
-    () => ({ indexes, refresh, openFile, session, rootsKey }),
-    [indexes, refresh, openFile, session, rootsKey],
+    () => ({ indexes, refresh, retain, openFile, session, rootsKey }),
+    [indexes, refresh, retain, openFile, session, rootsKey],
   );
   return <FileIndexContext.Provider value={value}>{children}</FileIndexContext.Provider>;
 }
@@ -181,6 +210,8 @@ export function useFileIndex(
   const context = useContext(FileIndexContext);
   const maxAgeMs = options.maxAgeMs ?? 15_000;
   const refreshKey = options.refreshKey;
+  const retain = context?.retain;
+  useEffect(() => (worktreeId ? retain?.(worktreeId) : undefined), [retain, worktreeId]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: refreshKey only signals that a reload may be due.
   useEffect(() => {
     if (!context || !worktreeId) return;
@@ -203,13 +234,16 @@ export type FileLinks = {
 export function useFileLinks(worktreeId: string | undefined, refreshKey?: unknown): FileLinks | undefined {
   const context = useContext(FileIndexContext);
   const index = useFileIndex(worktreeId, { refreshKey });
+  // The context changes with every worktree's list; a chat's links change only with its own.
+  const openFile = context?.openFile;
+  const refresh = context?.refresh;
   return useMemo(() => {
-    if (!context || !worktreeId || !index) return undefined;
+    if (!openFile || !refresh || !worktreeId || !index) return undefined;
     return {
       find: (text) => findFileReferences(text, index.root, index.paths, index.basenames),
       resolve: (text) => parseFileReference(text, index.root, index.paths, index.basenames),
-      open: (location) => context.openFile({ worktreeId, ...location }),
-      touch: () => void context.refresh(worktreeId, 15_000).catch(() => undefined),
+      open: (location) => openFile({ worktreeId, ...location }),
+      touch: () => void refresh(worktreeId, 15_000).catch(() => undefined),
     };
-  }, [context, worktreeId, index]);
+  }, [openFile, refresh, worktreeId, index]);
 }

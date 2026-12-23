@@ -12,8 +12,8 @@ import {
   ChatRowLines,
   WorktreePrBadge,
 } from "../sidebar/ChatRow.js";
-import { SessionDot } from "../sidebar/SessionDot.js";
 import { SidebarToolbar } from "../sidebar/SidebarToolbar.js";
+import { LiveMark } from "../sidebar/sessionLines.js";
 import { sidebarLookClass, sidebarLookStyle } from "../sidebar/sidebarLook.js";
 import { useActiveTheme } from "../theme/applyTheme.js";
 import { Icon } from "../ui/Icon.js";
@@ -149,7 +149,7 @@ export function SidebarPreview() {
           className={`session-row is-one-line${below.length > 0 ? " has-meta" : ""}${chat.title === openTitle ? " is-active" : ""}`}
         >
           <span className="session-face">
-            <SessionDot session={chat} unread={false} quietStart />
+            <LiveMark session={chat} quietStart />
           </span>
           <span className="session-copy">
             <span className="session-line">

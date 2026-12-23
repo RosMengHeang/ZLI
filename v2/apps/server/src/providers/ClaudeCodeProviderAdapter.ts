@@ -1,6 +1,7 @@
 import type { ProviderCapabilities, ThreadId } from "@zli-v2/contracts";
 import type { ClaudeCodeClient, ClaudeProviderEvent } from "@zli-v2/provider-claude-code";
 import { ClaudeProviderError } from "@zli-v2/provider-claude-code";
+import { processTreesStopped, windowsTreesStopped } from "@zli-v2/shared";
 
 import type {
   ProviderAdapter,
@@ -13,7 +14,7 @@ import type {
 import { toolActivity } from "./toolActivity.js";
 
 type ClaudeClient = Pick<ClaudeCodeClient, "sendTurn" | "interruptTurn" | "transcript" | "subscribe" | "close"> &
-  Partial<Pick<ClaudeCodeClient, "respondToApproval" | "respondToQuestions" | "sessionId" | "steerTurn">>;
+  Partial<Pick<ClaudeCodeClient, "processId" | "respondToApproval" | "respondToQuestions" | "sessionId" | "steerTurn">>;
 type ClientStart = Pick<
   ProviderSessionStart,
   | "cwd"
@@ -139,6 +140,7 @@ export class ClaudeCodeProviderAdapter implements ProviderAdapter {
     this.sessions.delete(input.threadId);
     context.unsubscribe();
     await context.client.close();
+    await windowsTreesStopped();
   }
 
   listSessions(): ReadonlyArray<ProviderSession> {
@@ -147,6 +149,10 @@ export class ClaudeCodeProviderAdapter implements ProviderAdapter {
 
   hasSession(input: { threadId: ThreadId }): boolean {
     return this.sessions.has(input.threadId);
+  }
+
+  async processId(input: { threadId: ThreadId }): Promise<number | undefined> {
+    return this.sessions.get(input.threadId)?.client.processId;
   }
 
   async readThread(input: { threadId: ThreadId }): Promise<{ threadId: ThreadId; turns: ReadonlyArray<unknown> }> {
@@ -171,6 +177,8 @@ export class ClaudeCodeProviderAdapter implements ProviderAdapter {
         await context.client.close();
       }),
     );
+    // ZLI may exit next, so the CLIs get their time to end here.
+    await processTreesStopped();
   }
 
   subscribe(listener: (event: ProviderEvent) => void): () => void {

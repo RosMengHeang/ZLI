@@ -59,6 +59,8 @@ export interface RuntimeClientOptions {
   readonly reconnectDelaysMs?: readonly number[];
   readonly handshakeTimeoutMs?: number;
   readonly commandTimeoutMs?: number;
+  /** Leaves quiet chats' steps out of the projection. Whoever shows such a chat reads them with `thread.steps`. */
+  readonly parkedSteps?: boolean;
 }
 
 interface PendingCommand {
@@ -96,6 +98,7 @@ export class RuntimeClient {
   readonly #keepReconnecting;
   readonly #handshakeTimeoutMs;
   readonly #commandTimeoutMs;
+  readonly #parkedSteps;
   readonly #store = new ProjectionStore();
   readonly #terminalListeners = new Set<(message: TerminalClientMessage) => void>();
   readonly #connectionListeners = new Set<(connected: boolean) => void>();
@@ -123,6 +126,7 @@ export class RuntimeClient {
     this.#reconnectDelaysMs = options.reconnectDelaysMs ?? DEFAULT_RECONNECT_DELAYS_MS;
     this.#keepReconnecting = options.reconnectDelaysMs === undefined;
     this.#handshakeTimeoutMs = options.handshakeTimeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT_MS;
+    this.#parkedSteps = options.parkedSteps === true;
     this.#commandTimeoutMs = options.commandTimeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS;
   }
 
@@ -262,6 +266,7 @@ export class RuntimeClient {
       ClientWireMessage.parse({
         type: "subscribe",
         afterSequence: this.#store.current()?.lastSequence ?? 0,
+        ...(this.#parkedSteps ? { parkedSteps: true } : {}),
       }),
     );
     if (this.#terminalAttachments.size > 0) void this.#reattachTerminals(transport);

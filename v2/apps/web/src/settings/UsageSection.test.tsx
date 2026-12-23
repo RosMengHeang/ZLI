@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
 
-import { DEFAULT_USAGE_SETTINGS, type UsageReport, type UsageSettings } from "@zli-v2/contracts";
+import { DEFAULT_USAGE_SETTINGS, type PlanLimitReading, type UsageReport, type UsageSettings } from "@zli-v2/contracts";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-
+import { resetPlanLimitsStore } from "../limits/limits.js";
 import type { ZliBridge } from "../runtime/bridge.js";
 import { RuntimeProvider } from "../runtime/RuntimeProvider.js";
-import { chartBars, formatUsd, shortDate } from "../usage/usageReport.js";
+import { chartBars, formatAge, formatUsd, shortDate, USAGE_LIVE_MS } from "../usage/usageReport.js";
 import { UsageSection } from "./UsageSection.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -18,6 +18,7 @@ afterEach(() => {
   act(() => root?.unmount());
   root = undefined;
   document.body.replaceChildren();
+  act(() => resetPlanLimitsStore());
 });
 
 const tokens = (input: number, output: number, cacheRead = 0, cacheWrite = 0) => ({
@@ -112,7 +113,7 @@ type SentCommand = { type: string; range: string; timeZone?: string; settings?: 
 
 async function render(
   reply: (command: { type: string; range: string }) => Reply | Promise<Reply>,
-  options: { settings?: UsageSettings } = {},
+  options: { settings?: UsageSettings; readings?: PlanLimitReading[] } = {},
 ) {
   const sent: SentCommand[] = [];
   const saved: UsageSettings[] = [];
@@ -126,6 +127,10 @@ async function render(
       saved.push(settings);
       return { commandId: request.commandId, accepted: true, result: settings };
     }
+    if (command.type === "limits.read")
+      return { commandId: request.commandId, accepted: true, result: { readings: options.readings ?? [] } };
+    if (command.type === "accounts.list")
+      return { commandId: request.commandId, accepted: true, result: { accounts: [], defaults: {} } };
     sent.push(command);
     return { commandId: request.commandId, ...(await reply(command)) };
   });
@@ -223,7 +228,7 @@ describe("Usage page", () => {
       }),
     }));
     expect(totals(container)).toMatchObject({ "Fast mode extra": "$1.25", "Saved by cache": "$9.00" });
-    expect(container.textContent).toContain("$2.00 of the cost is the figure Claude Code wrote in its own logs");
+    expect(container.textContent).toContain("$2.00 of the cost is the figure the agents wrote in their own logs");
     expect(container.textContent).toContain("Includes use from 3 log files that the agents have since deleted.");
     expect(container.textContent).toContain("Saved history on this computer starts Nov 20.");
     expect(container.textContent).toContain("Prices come from LiteLLM's public price list, fetched Nov 21.");
@@ -252,8 +257,131 @@ describe("Usage page", () => {
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
+  it("answers today, this week, and this month first, and says how fresh they are", async () => {
+    const spend = (costUsd: number) => ({
+      tokens: tokens(1_000, 0),
+      costUsd,
+      unpricedTokens: 0,
+      requests: 2,
+      ...extra,
+    });
+    const now = new Date();
+    const { container } = await render(() => ({
+      accepted: true,
+      result: report({
+        generatedAt: now.toISOString(),
+        lastRequestAt: new Date(now.getTime() - 90_000).toISOString(),
+        glance: {
+          today: { from: "2026-11-21", ...spend(1) },
+          week: { from: "2026-11-16", ...spend(2) },
+          month: { from: "2026-11-01", ...spend(3) },
+        },
+      }),
+    }));
+    const costs = [...container.querySelectorAll(".usage-now-cost")].map((cost) => cost.textContent);
+    expect(costs).toEqual(["$1.00", "$2.00", "$3.00"]);
+    expect(container.querySelector(".usage-now-fresh")?.textContent).toBe(
+      "Checked just now. Newest request 1m ago. Cost is an estimate at API list prices.",
+    );
+  });
+
+  it("keeps reading while in view, stops when hidden, and says when its numbers went old", async () => {
+    vi.useFakeTimers({ now: Date.parse("2026-11-21T12:00:00.000Z") });
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    try {
+      const spend = { tokens: tokens(1, 0), costUsd: 1, unpricedTokens: 0, requests: 1, ...extra };
+      const period = { from: "2026-11-21", ...spend };
+      const { container, sent } = await render(() => ({
+        accepted: true,
+        result: report({
+          glance: { today: period, week: period, month: period },
+          generatedAt: new Date().toISOString(),
+        }),
+      }));
+      expect(sent).toHaveLength(1);
+      await act(async () => vi.advanceTimersByTimeAsync(USAGE_LIVE_MS));
+      expect(sent).toHaveLength(2);
+      visibility.mockReturnValue("hidden");
+      document.dispatchEvent(new Event("visibilitychange"));
+      await act(async () => vi.advanceTimersByTimeAsync(60_000));
+      expect(sent).toHaveLength(2);
+      expect(container.querySelector(".usage-now-fresh")?.textContent).toContain("Not updating.");
+      visibility.mockReturnValue("visible");
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+        await vi.advanceTimersByTimeAsync(1_000);
+      });
+      expect(container.querySelector(".usage-now-fresh")?.textContent).toContain("Checked just now.");
+    } finally {
+      visibility.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows what is left on a plan and when it resets, and marks numbers from a failed check as old", async () => {
+    const reading = (overrides: Partial<PlanLimitReading>): PlanLimitReading => ({
+      provider: "claude-code",
+      accountId: "usual",
+      state: "ok",
+      plan: "max",
+      windows: [
+        { durationMinutes: 300, usedPercent: 62, resetsAt: new Date(Date.now() + 2 * 60 * 60_000).toISOString() },
+      ],
+      checkedAt: new Date().toISOString(),
+      ...overrides,
+    });
+    const { container } = await render(() => ({ accepted: true, result: report() }), {
+      readings: [
+        reading({}),
+        reading({ provider: "codex", state: "error", checkedAt: new Date(Date.now() - 20 * 60_000).toISOString() }),
+      ],
+    });
+    const [claude, codex] = [...container.querySelectorAll(".plan-left")];
+    expect(claude?.textContent).toContain("38% left");
+    expect(claude?.textContent).toContain("Resets in 2h");
+    expect(claude?.textContent).toContain("Checked just now");
+    expect(codex?.classList.contains("is-old")).toBe(true);
+    expect(codex?.textContent).toContain("Old numbers, checked 20m ago");
+  });
+
+  it("lists every folder and home, turns one off, and names agents it cannot count", async () => {
+    const row = { tokens: tokens(5, 0), costUsd: 1, unpricedTokens: 0, requests: 1, ...extra };
+    const { container, saved } = await render(() => ({
+      accepted: true,
+      result: report({
+        folders: [
+          { provider: "claude-code", dir: "/home/dev/.claude", origin: "default", files: 2, on: true },
+          { provider: "claude-code", dir: "/home/dev/.work", origin: "detected", files: 3, on: true },
+          { provider: "gemini", dir: "/home/dev/.gemini", origin: "default", files: 1, on: true },
+        ],
+        accounts: [
+          { provider: "claude-code", dir: "/home/dev/.claude", origin: "default", billing: "plan", ...row },
+          { provider: "claude-code", dir: "/home/dev/.work", origin: "detected", billing: "endpoint", ...row },
+        ],
+      }),
+    }));
+    const table = [...container.querySelectorAll(".usage-report-table")][1];
+    expect([...(table?.querySelectorAll("tbody th") ?? [])].map((cell) => cell.textContent)).toEqual([
+      "Claude Code, Usual loginOn a plan, not billed per token",
+      "Claude Code, .workCustom endpoint, billing unknown to ZLI",
+    ]);
+    expect(container.textContent).toContain("3 files, found by ZLI");
+    expect(container.textContent).toContain("no local log with token counts for Cursor");
+    const folder = container.querySelector<HTMLInputElement>('[aria-label="Count /home/dev/.work"]');
+    await act(async () => folder?.click());
+    expect(saved.at(-1)?.offFolders).toEqual(["claude-code:/home/dev/.work"]);
+    const gemini = container.querySelector<HTMLInputElement>('[aria-label="Count Gemini"]');
+    await act(async () => gemini?.click());
+    expect(saved.at(-1)).toMatchObject({ excludedProviders: [], excludedAgents: ["gemini"] });
+  });
+
   it("leaves an agent out and adds a folder to read", async () => {
-    const { container, saved } = await render(() => ({ accepted: true, result: report() }));
+    const { container, saved } = await render(() => ({
+      accepted: true,
+      result: report({
+        sources: [{ provider: "codex", dir: "/home/dev/.codex/sessions", origin: "default", files: 1 }],
+      }),
+    }));
     const codex = container.querySelector<HTMLInputElement>('[aria-label="Count Codex"]');
     await act(async () => codex?.click());
     expect(saved.at(-1)?.excludedProviders).toEqual(["codex"]);
@@ -276,7 +404,7 @@ describe("Usage page", () => {
     await press(container, "7 days");
     expect(sent.at(-1)).toMatchObject({ range: "7d" });
     await press(container, "Tokens");
-    expect(container.querySelector(".settings-group-title")?.textContent).toBe("Daily tokens");
+    expect(container.querySelector(".usage-report .settings-group-title")?.textContent).toBe("Daily tokens");
     const bar = container.querySelectorAll<HTMLButtonElement>(".usage-chart-bar")[1];
     expect(bar?.getAttribute("aria-label")).toBe("Nov 21: 2.1M");
   });
@@ -317,6 +445,7 @@ describe("usage report helpers", () => {
     expect(formatUsd(0.004)).toBe("under $0.01");
     expect(formatUsd(443.734)).toBe("$443.73");
     expect(formatUsd(3_442.1)).toBe("$3,442");
+    expect(formatAge("2026-01-05T10:00:00.000Z", Date.parse("2026-01-05T10:00:41.000Z"))).toBe("41s ago");
     expect(shortDate("2026-01-05")).toBe("Jan 5");
     expect(shortDate("2026-01-05T14")).toBe("Jan 5, 2 PM");
   });
