@@ -1,12 +1,11 @@
-import { conversationThreads, workRecord } from "@zli-v2/client-runtime";
-import type { ListedProviderKind, RuntimeProjection, WorktreeProjection } from "@zli-v2/contracts";
-import { type KeyboardEvent, useCallback, useId, useMemo, useRef, useState } from "react";
+import type { ListedProviderKind, ProjectBranchResult, RuntimeProjection, WorktreeProjection } from "@zli-v2/contracts";
+import { type KeyboardEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { useSavedAccounts } from "../accounts/accounts.js";
 import { pickableDiscoveries, useOffList } from "../agent/agentsOff.js";
 import { listedDiscoveries, providerDisplayName } from "../agent/providers.js";
-import { useRuntimeSelector } from "../runtime/RuntimeProvider.js";
-import { entriesForThreads, shallowArrayEqual } from "../runtime/runtimeStore.js";
+import { useRuntime, useRuntimeSelector, useThreadSteps } from "../runtime/RuntimeProvider.js";
+import { entriesForThread, shallowArrayEqual } from "../runtime/runtimeStore.js";
 import { Button } from "../ui/Button.js";
 import { ChoiceSegmented, FormSection, ProviderOptions } from "../ui/Choice.js";
 import { Dialog } from "../ui/Dialog.js";
@@ -14,7 +13,8 @@ import { Icon } from "../ui/Icon.js";
 import { Switch } from "../ui/Switch.js";
 import { type HandoffMessage, handoffMessage } from "./handoff.js";
 import { viewHint, viewOptions } from "./NewAgentDialog.js";
-import { type AgentSession, type SessionMode, sessionStopCommands, sessionTitle } from "./sessions.js";
+import { readProjectBranch } from "./projectBranch.js";
+import { type AgentSession, type SessionMode, sessionStarter, sessionStopCommands, sessionTitle } from "./sessions.js";
 
 export type HandoffRequest = {
   provider: ListedProviderKind;
@@ -64,17 +64,31 @@ export function HandoffDialog({
     () => (threadId ? (projection.messages ?? []).filter((message) => message.threadId === threadId) : []),
     [projection.messages, threadId],
   );
-  const chainKey = session.thread
-    ? conversationThreads(session.thread, projection.threads)
-        .map((thread) => thread.threadId)
-        .join(" ")
-    : "";
+  const stepsReady = useThreadSteps(threadId ? [threadId] : []);
   const activities = useRuntimeSelector(
-    useCallback((value: RuntimeProjection | undefined) => entriesForThreads(value?.activities, chainKey), [chainKey]),
+    useCallback(
+      (value: RuntimeProjection | undefined) => (threadId ? entriesForThread(value?.activities, threadId) : []),
+      [threadId],
+    ),
     shallowArrayEqual,
   );
-  const review = projection.reviews?.find((entry) => entry.worktreeId === worktree.worktreeId);
-  const record = useMemo(() => workRecord({ activities, review }), [activities, review]);
+  // The branch and commit as git has them now, for the brief. The brief says so when git could not be read.
+  const { dispatch } = useRuntime();
+  const [git, setGit] = useState<ProjectBranchResult>();
+  useEffect(() => {
+    let live = true;
+    void readProjectBranch(dispatch, worktree.projectId, worktree.worktreeId).then((result) => {
+      if (live) setGit(result);
+    });
+    return () => {
+      live = false;
+    };
+  }, [dispatch, worktree.projectId, worktree.worktreeId]);
+  // A sub-agent handed to another agent stays its parent's sub-agent, so the new one knows who to report to.
+  const starter = useMemo(
+    () => sessionStarter(session, { threads: projection.threads, terminals: projection.terminals }),
+    [session, projection.threads, projection.terminals],
+  );
   const message = useMemo(
     () =>
       handoffMessage({
@@ -82,15 +96,36 @@ export function HandoffDialog({
         fromName,
         branch: worktree.branch,
         messages,
-        record,
+        activities,
         note,
+        git,
+        ...(starter
+          ? {
+              subAgent: {
+                parentId: starter.id,
+                ...(starter.name ? { parentName: starter.name } : {}),
+                selfName: session.thread?.name ?? fromName,
+              },
+            }
+          : {}),
       }),
-    [session, projection.messages, projection.providers, fromName, worktree.branch, messages, record, note],
+    [
+      session,
+      projection.messages,
+      projection.providers,
+      fromName,
+      worktree.branch,
+      messages,
+      activities,
+      note,
+      git,
+      starter,
+    ],
   );
   const toName = provider ? providerDisplayName(provider, projection.providers) : "another agent";
 
   const submit = async () => {
-    if (!provider || submitting.current) return;
+    if (!provider || !stepsReady || submitting.current) return;
     submitting.current = true;
     setBusy(true);
     setError(undefined);
@@ -171,7 +206,6 @@ export function HandoffDialog({
               <Icon name="fileText" size={13} />
               <span className="handoff-file-name">{message.transcript.name}</span>
               <span className="handoff-file-meta">
-                {record ? "Work so far, and " : ""}
                 {message.omitted > 0 ? `${carried}, ${message.omitted.toLocaleString()} older left out` : carried}
               </span>
             </p>
@@ -204,7 +238,7 @@ export function HandoffDialog({
             variant="primary"
             icon="handoff"
             loading={busy}
-            disabled={!provider}
+            disabled={!provider || !stepsReady}
             shortcut="Mod+Enter"
             onClick={() => void submit()}
           >

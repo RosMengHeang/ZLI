@@ -1,0 +1,29 @@
+/* The release notes: group names on the left, their changes on the right, pull request numbers at the edge. */
+.whats-new-dialog { width: min(720px, 100%); }
+.whats-new-dialog .dialog-header { padding: var(--zli-space-6) var(--zli-space-6) var(--zli-space-5) var(--zli-space-8); }
+.whats-new-dialog .dialog-title { display: flex; align-items: center; gap: var(--zli-space-3); font-size: var(--zli-text-xl); letter-spacing: -.02em; }
+.whats-new-dialog .dialog-title > svg { flex: 0 0 auto; }
+.whats-new-dialog .dialog-footer { padding-left: var(--zli-space-8); }
+.dialog-body.whats-new-body { max-height: min(60vh, 560px); padding: 0 var(--zli-space-8) var(--zli-space-6); }
+
+.whats-new-group { display: grid; grid-template-columns: 128px minmax(0, 1fr); gap: var(--zli-space-6); padding: var(--zli-space-5) 0; border-top: 1px solid var(--zli-border); }
+.whats-new-group > h3 { position: sticky; top: var(--zli-space-5); align-self: start; margin: 0; color: var(--zli-text); font-size: var(--zli-text-sm); font-weight: 500; line-height: var(--zli-leading-normal); }
+.whats-new-group > ul { display: flex; flex-direction: column; gap: var(--zli-space-3); margin: 0; padding: 0; list-style: none; }
+.whats-new-group li { display: flex; align-items: baseline; gap: var(--zli-space-4); font-size: var(--zli-text-sm); line-height: var(--zli-leading-normal); }
+.whats-new-change { min-width: 0; flex: 1; color: var(--zli-text); overflow-wrap: anywhere; text-wrap: pretty; }
+.whats-new-change code { padding: 1px 5px; border-radius: var(--zli-radius-xs); background: var(--zli-active); font-family: var(--zli-mono); font-size: .9em; }
+.whats-new-group li > a { flex: 0 0 auto; border-radius: var(--zli-radius-xs); color: var(--zli-dim); font-family: var(--zli-mono); font-size: var(--zli-text-xs); font-variant-numeric: tabular-nums; text-decoration: none; }
+.whats-new-group li > a:hover { color: var(--zli-text); text-decoration: underline; text-underline-offset: 3px; }
+
+.file-md.whats-new-rest { max-width: none; margin: 0; padding: var(--zli-space-5) 0 0; border-top: 1px solid var(--zli-border); font-size: var(--zli-text-sm); }
+.whats-new-rest > :last-child { margin-bottom: 0; }
+.whats-new-rest :is(h1, h2, h3, h4) { margin: var(--zli-space-5) 0 var(--zli-space-2); font-size: var(--zli-text-base); font-weight: 500; }
+.whats-new-empty { margin: 0; color: var(--zli-muted); font-size: var(--zli-text-sm); line-height: var(--zli-leading-normal); }
+
+@media (max-width: 600px) {
+  .whats-new-dialog .dialog-header { padding: var(--zli-space-5) var(--zli-space-4) var(--zli-space-4) var(--zli-space-5); }
+  .whats-new-dialog .dialog-footer { padding-left: var(--zli-space-5); }
+  .dialog-body.whats-new-body { padding: 0 var(--zli-space-5) var(--zli-space-5); }
+  .whats-new-group { grid-template-columns: minmax(0, 1fr); gap: var(--zli-space-3); }
+  .whats-new-group > h3 { position: static; }
+}

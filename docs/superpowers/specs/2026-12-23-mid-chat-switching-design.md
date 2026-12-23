@@ -1,6 +1,6 @@
 # Switch agent, reasoning and permission mid-chat, with a better handoff
 
-Status: approved 2026-12-23. Revised the same day to remove two limits: the desktop now keeps every waiting switch, and files move with it.
+Status: approved 2026-12-23. Revised the same day: the desktop now keeps every waiting switch, files move with it, and the handoff text is the one `main` gained in the meantime.
 
 ## Intent
 
@@ -12,8 +12,8 @@ The person asked for: a better handoff when switching agent; agent, reasoning an
 
 - Desktop: other agents are offered only when the chat is idle with nothing queued (`switchable` in `ChatView.tsx`).
 - Desktop and phone: reasoning and permission can be picked during a reply. They go out with the next message, and nothing says so.
-- Phone: it cannot change a chat's agent. It also treats each agent's part of a switched chat as a separate conversation.
-- Handoff: `takeoverContext` sends up to 40,000 characters of chat text. Commands, results, changed files and plan steps are left out.
+- Phone: it treats each agent's part of a switched chat as a separate conversation.
+- Phone on `main`: a chat that is idle can move, but the new agent starts without the conversation and the old one keeps running.
 
 ## Goals
 
@@ -76,27 +76,19 @@ A pick made during a reply shows a line above the message box:
 
 ## Handoff
 
-The new agent reads this ahead of the person's message, in order:
+The new agent reads the handoff that a switch in an idle chat already sends (`takeoverContext` in `web/src/sessions/handoff.ts`): the branch and its Git state, the conversation, the files changed and the commands that still fail, with secrets removed. A chat compacted into a summary hands over the summary and what came after it.
 
-1. Who worked before, the folder and the branch.
-2. The first request.
-3. **Work record**, up to 12,000 characters:
-   - open and finished plan steps, from the latest plan
-   - files changed, from the review when there is one, otherwise from edit steps
-   - the last 15 commands, each passed, failed or cut off
-   - the end of the output for the latest 3 failures
-   - the step that was running if the reply was cut off
-4. The chat text, newest kept, up to 40,000 characters as today.
-5. A note to check the files, since the record may be out of date.
+Two things are new:
 
-The record covers every agent in the chat, not only the last. The separate "Continue with another agent" dialog uses the same record. Command output is limited to failures because the text goes to a different provider.
+- When the reply was cut off, the record names the step that was running, so the next agent checks what it left behind.
+- A phone cannot write this text itself, since it does not have every step. It asks the desktop for it before the first message to an agent that took a chat over.
 
 ## Structure
 
-- `client-runtime/src/handoff.ts`: the text functions from `web/src/sessions/handoff.ts`, plus `workRecord`. The web file re-exports them.
 - `client-runtime/src/chatSwitch.ts`: the waiting switches and the runner that carries them out.
 - `contracts/src/chatSwitch.ts`: the shapes the window, the desktop's main process and the phone exchange.
-- The desktop window keeps every waiting switch, the phones' ones too, in IndexedDB, and runs them above the chats, so one happens even when its chat is not on screen.
+- The desktop window keeps every waiting switch, the phones' ones too, in IndexedDB, and runs them above the chats, so one happens even when its chat is not on screen. Each machine the window can show has its own list.
+- A window hidden in the tray draws no frames, so `runtimeStore.followHidden` keeps updates coming while a switch waits.
 - `desktop/src/remote/SwitchRelay.ts` passes a phone's request to the window and the window's list to the phones. It also reads the files of a queued message, and only paths the runtime recorded on one.
 - The phone gateway takes `gateway.switch` and `gateway.switches.follow`. It says so when a phone connects, and sends its own messages only to phones that asked, because older phones close the connection on messages they do not know. Phones now skip those instead.
 - A reasoning or permission pick is not saved. It lives in the message box until the next message, as before.
@@ -105,12 +97,13 @@ The record covers every agent in the chat, not only the last. The separate "Cont
 ## Limits
 
 - The desktop app has to be running, as for any agent. A switch still waiting when it quits happens when it is next opened.
-- A phone on an older desktop is not offered other agents for a chat. The rest works as before.
+- Switches wait while the window shows another machine. A phone that asks for one then is told so.
+- A phone on an older desktop keeps the switch it had: only while the chat is idle, and without the conversation.
 - With messages queued, a reasoning-only change waits for them.
 
 ## Checks
 
-- Unit tests for the work record: budgets, failures, cut-off steps, several agents, no Git.
+- Unit tests for the cut-off step in the work record.
 - Unit tests for each switch step: waiting, queued messages, approval open, failed start, reload, another device switching first.
 - Component tests for the waiting line on desktop.
 - The phone command policy accepts every command the switch sends.

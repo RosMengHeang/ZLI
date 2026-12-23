@@ -348,7 +348,10 @@ describe("UpdateService downloads", () => {
     expect(installUnsignedMac).toHaveBeenCalledWith("/tmp/ZLI-0.2.0-mac-arm64.zip", { reopen: true });
   });
 
-  it("opens the release page when the macOS release has no zip for this Mac", async () => {
+  it.each([
+    ["No files provided", "ERR_UPDATER_NO_FILES_PROVIDED"],
+    ["ZIP file not provided: []", "ERR_UPDATER_ZIP_FILE_NOT_FOUND"],
+  ])("opens the release page when the macOS release has no zip for this Mac (%s)", async (message, code) => {
     const { service, updater, opened } = createService({
       platform: "darwin",
       installUnsignedMac: () => {
@@ -357,7 +360,7 @@ describe("UpdateService downloads", () => {
     });
     updater.available = { version: "0.2.0", releaseNotes: "Notes" };
     updater.downloadUpdate = async () => {
-      throw Object.assign(new Error("ZIP file not provided: []"), { code: "ERR_UPDATER_ZIP_FILE_NOT_FOUND" });
+      throw Object.assign(new Error(message), { code });
     };
 
     await service.check();
@@ -531,5 +534,43 @@ describe("What's new", () => {
       releaseUrl: "https://github.com/RosMengHeang/ZLI/releases/tag/v0.1.4",
     });
     service.stop();
+  });
+
+  it("turns a missing app-update.yml ENOENT error into an actionable message", async () => {
+    const { service, updater } = createService({ platform: "darwin" });
+    updater.checkForUpdates = async () => {
+      throw new Error(
+        "ENOENT: no such file or directory, open '/Applications/ZLI.app/Contents/Resources/app-update.yml'",
+      );
+    };
+
+    await service.check();
+    expect(service.status().state).toEqual({
+      status: "error",
+      message: "Update configuration is missing from this copy of ZLI. Download the latest release from GitHub.",
+    });
+  });
+
+  it("falls back to the release page when the macOS app bundle was moved or removed", async () => {
+    const installUnsignedMac = vi.fn();
+    const { service, updater, opened } = createService({
+      platform: "darwin",
+      installUnsignedMac,
+      isBundleAvailable: () => false,
+    });
+    updater.available = { version: "0.2.0" };
+
+    await service.check();
+    expect(updater.downloads).toBe(0);
+    expect(service.status().state).toEqual({
+      status: "available",
+      version: "0.2.0",
+      releaseUrl: "https://github.com/RosMengHeang/ZLI/releases/tag/v0.2.0",
+      canAutoInstall: false,
+    });
+
+    await service.download();
+    expect(opened).toEqual(["https://github.com/RosMengHeang/ZLI/releases/tag/v0.2.0"]);
+    expect(installUnsignedMac).not.toHaveBeenCalled();
   });
 });

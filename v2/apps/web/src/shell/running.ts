@@ -1,14 +1,16 @@
 import {
   type AgentServer,
   AgentServersResult,
+  type BackgroundCommand,
   type DevServerProjection,
+  type RpcResponse,
   type RuntimeProjection,
   type TerminalProjection,
   type ThreadActivityProjection,
   type ThreadProjection,
   worktreeDevServers,
 } from "@zli-v2/contracts";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { makeCommandId } from "../runtime/commandId.js";
 import { useRuntime, useRuntimeSelector } from "../runtime/RuntimeProvider.js";
@@ -26,12 +28,12 @@ export type RunningEntry = {
   status: "starting" | "running" | "exited";
   /** The ZLI terminal that runs it, which ZLI can stop. Absent when the agent owns the process. */
   terminalId?: string | undefined;
+  /** The agent's step that left it running in the background, which ZLI found and can stop. */
+  background?: { threadId: string; activityId: string } | undefined;
 };
 
 /** A command shorter than this is a quick step, not something left running. */
 export const LONG_COMMAND_MS = 5_000;
-/** How long something that stopped stays on the card, marked as exited. */
-export const EXITED_SHOWN_MS = 10_000;
 /** How often the agent's own servers are checked while the card shows. */
 const AGENT_SERVER_POLL_MS = 4_000;
 
@@ -53,22 +55,29 @@ function commandIcon(command: string): IconName {
   return APP_COMMAND.test(command) ? "monitor" : "terminal";
 }
 
-/** True when a chat step printed a local address, so its agent may have started a server worth checking. */
+/**
+ * True when a chat step printed a local address or was left running in the background, so its agent may have
+ * something running worth checking.
+ */
 export function mayHaveAgentServer(activities: readonly ThreadActivityProjection[]): boolean {
   return activities.some(
-    (activity) => activity.kind === "command" && !!activity.detail && LOCAL_ADDRESS.test(activity.detail),
+    (activity) =>
+      activity.kind === "command" &&
+      (activity.background === true || (!!activity.detail && LOCAL_ADDRESS.test(activity.detail))),
   );
 }
 
 /**
- * What runs for the chat right now, from three real sources: servers ZLI's own terminals in the worktree
+ * What runs for the chat right now, from four real sources: servers ZLI's own terminals in the worktree
  * announced (checked by the runtime and stoppable), servers the chat's agent started from its shell tool and
- * that still answer, and the agent's commands that have run for a while and not finished.
+ * that still answer, commands the agent left running in the background (found by the runtime and stoppable),
+ * and the agent's commands that have run for a while and not finished.
  */
 export function runningEntries({
   devServers,
   terminals,
   agentServers,
+  background = NO_BACKGROUND,
   activities,
   threadStatus,
   now,
@@ -76,6 +85,7 @@ export function runningEntries({
   devServers: readonly DevServerProjection[];
   terminals: readonly TerminalProjection[];
   agentServers: readonly AgentServer[];
+  background?: readonly BackgroundCommand[];
   activities: readonly ThreadActivityProjection[];
   threadStatus: ThreadProjection["status"] | undefined;
   now: number;
@@ -96,10 +106,12 @@ export function runningEntries({
     });
   }
   const serving = new Set<string>();
+  const stoppable = new Map(background.map((command) => [command.activityId, command]));
   for (const server of agentServers) {
     if (ports.has(server.port)) continue;
     ports.add(server.port);
     serving.add(server.activityId);
+    const owner = stoppable.get(server.activityId);
     entries.push({
       id: `agent:${server.port}`,
       icon: server.command && APP_COMMAND.test(server.command) ? "monitor" : "globe",
@@ -107,6 +119,18 @@ export function runningEntries({
       detail: server.command ?? server.title,
       url: server.url,
       status: "running",
+      ...(owner ? { background: { threadId: owner.threadId, activityId: owner.activityId } } : {}),
+    });
+  }
+  for (const command of background) {
+    if (serving.has(command.activityId)) continue;
+    serving.add(command.activityId);
+    entries.push({
+      id: `background:${command.activityId}`,
+      icon: commandIcon(command.command),
+      name: command.command,
+      status: "running",
+      background: { threadId: command.threadId, activityId: command.activityId },
     });
   }
   // A step still marked running after its agent stopped did not finish; it was cut off with the turn.
@@ -129,20 +153,46 @@ export function runningEntries({
   return entries;
 }
 
-const EMPTY_SERVERS: readonly AgentServer[] = [];
+/**
+ * Stops what an entry runs: its ZLI terminal, or the background command the runtime found. Throws with the
+ * runtime's reason when it refuses, so the Stop button can come back.
+ */
+export async function stopRunningEntry(
+  dispatch: (request: unknown) => Promise<RpcResponse | undefined>,
+  entry: RunningEntry,
+): Promise<void> {
+  const command = entry.terminalId
+    ? { type: "terminal.stop" as const, terminalId: entry.terminalId }
+    : entry.background
+      ? { type: "devserver.stopBackground" as const, ...entry.background }
+      : undefined;
+  if (!command) return;
+  const response = await dispatch({ protocolVersion: 1, commandId: makeCommandId(), command });
+  if (response && !response.accepted) throw new Error(response.error?.message ?? "Could not stop it.");
+}
 
-/** The servers the chat's agent started itself, checked while the card shows and the chat printed an address. */
-function useAgentServers(threadIds: string, enabled: boolean): readonly AgentServer[] {
+const EMPTY_SERVERS: readonly AgentServer[] = [];
+const NO_BACKGROUND: readonly BackgroundCommand[] = [];
+type AgentRunning = { servers: readonly AgentServer[]; background: readonly BackgroundCommand[] };
+const NOTHING_RUNNING: AgentRunning = { servers: EMPTY_SERVERS, background: NO_BACKGROUND };
+
+/**
+ * The servers the chat's agent started itself and the commands it left running in the background, checked
+ * while the card shows and the chat printed an address or backgrounded a command. Once the chat is idle and
+ * nothing is running, polling pauses until the chat works again or adds another matching step.
+ */
+function useAgentServers(threadIds: string, signalKey: string, active: boolean): AgentRunning {
   const { dispatch } = useRuntime();
-  const [servers, setServers] = useState<readonly AgentServer[]>(EMPTY_SERVERS);
+  const [servers, setServers] = useState<AgentRunning>(NOTHING_RUNNING);
   useEffect(() => {
-    if (!enabled || !threadIds) {
-      setServers(EMPTY_SERVERS);
+    if (!signalKey || !threadIds) {
+      setServers(NOTHING_RUNNING);
       return;
     }
     let live = true;
     let timer: number | undefined;
     const check = async () => {
+      let hasRunning = false;
       try {
         const response = await dispatch({
           protocolVersion: 1,
@@ -152,19 +202,28 @@ function useAgentServers(threadIds: string, enabled: boolean): readonly AgentSer
         if (!live) return;
         const parsed = response?.accepted ? AgentServersResult.safeParse(response.result) : undefined;
         // A runtime that cannot answer shows nothing rather than a guess.
-        const next = parsed?.success ? parsed.data.servers : EMPTY_SERVERS;
-        setServers((current) => (sameServers(current, next) ? current : next));
+        const next: AgentRunning = parsed?.success
+          ? { servers: parsed.data.servers, background: parsed.data.background ?? NO_BACKGROUND }
+          : NOTHING_RUNNING;
+        hasRunning = next.servers.length > 0 || next.background.length > 0;
+        setServers((current) =>
+          sameServers(current.servers, next.servers) && sameBackground(current.background, next.background)
+            ? current
+            : next,
+        );
       } catch {
-        if (live) setServers(EMPTY_SERVERS);
+        if (live) setServers(NOTHING_RUNNING);
       }
-      if (live) timer = window.setTimeout(() => void check(), AGENT_SERVER_POLL_MS);
+      if (live && (hasRunning || active)) {
+        timer = window.setTimeout(() => void check(), AGENT_SERVER_POLL_MS);
+      }
     };
     void check();
     return () => {
       live = false;
       window.clearTimeout(timer);
     };
-  }, [dispatch, threadIds, enabled]);
+  }, [dispatch, threadIds, signalKey, active]);
   return servers;
 }
 
@@ -172,6 +231,12 @@ function sameServers(left: readonly AgentServer[], right: readonly AgentServer[]
   return (
     left.length === right.length &&
     left.every((server, index) => server.url === right[index]?.url && server.activityId === right[index]?.activityId)
+  );
+}
+
+function sameBackground(left: readonly BackgroundCommand[], right: readonly BackgroundCommand[]): boolean {
+  return (
+    left.length === right.length && left.every((command, index) => command.activityId === right[index]?.activityId)
   );
 }
 
@@ -200,22 +265,24 @@ export function useRunning({
     useCallback((value: RuntimeProjection | undefined) => value?.terminals ?? EMPTY_TERMINALS, []),
   );
   const devServers = useMemo(() => worktreeDevServers(allDevServers, worktreeId), [allDevServers, worktreeId]);
-  const agentServers = useAgentServers(chainKey, mayHaveAgentServer(activities));
+  const signalKey = useMemo(
+    () =>
+      activities
+        .filter(
+          (activity) =>
+            activity.kind === "command" &&
+            (activity.background === true || (!!activity.detail && LOCAL_ADDRESS.test(activity.detail))),
+        )
+        .map((activity) => activity.activityId)
+        .join(" "),
+    [activities],
+  );
+  const threadActive = threadStatus === "working" || threadStatus === "starting" || threadStatus === "waiting";
+  const { servers: agentServers, background } = useAgentServers(chainKey, signalKey, threadActive);
   const [now, setNow] = useState(() => Date.now());
-  const current = runningEntries({ devServers, terminals, agentServers, activities, threadStatus, now });
+  const current = runningEntries({ devServers, terminals, agentServers, background, activities, threadStatus, now });
 
-  // Entries that stopped since the last render, with when they stopped.
-  const gone = useRef(new Map<string, { entry: RunningEntry; at: number }>());
-  const seen = useRef(new Map<string, RunningEntry>());
-  const ids = new Set(current.map((entry) => entry.id));
-  for (const [id, entry] of seen.current) {
-    if (!ids.has(id) && !gone.current.has(id)) gone.current.set(id, { entry: { ...entry, status: "exited" }, at: now });
-  }
-  for (const entry of current) gone.current.delete(entry.id);
-  seen.current = new Map(current.map((entry) => [entry.id, entry]));
-  for (const [id, { at }] of gone.current) if (now - at >= EXITED_SHOWN_MS) gone.current.delete(id);
-
-  // A command crosses the long-running line, or an exited entry is due to go: render again then.
+  // A command crosses the long-running line: render again then.
   const waitingCommand =
     (threadStatus === "working" || threadStatus === "starting" || threadStatus === "waiting") &&
     activities.some(
@@ -225,12 +292,11 @@ export function useRunning({
         activity.startedAt !== undefined &&
         now - Date.parse(activity.startedAt) < LONG_COMMAND_MS,
     );
-  const hasGone = gone.current.size > 0;
   useEffect(() => {
-    if (!waitingCommand && !hasGone) return;
+    if (!waitingCommand) return;
     const timer = window.setTimeout(() => setNow(Date.now()), 1_000);
     return () => window.clearTimeout(timer);
   });
 
-  return [...current, ...[...gone.current.values()].map((item) => item.entry)];
+  return current;
 }

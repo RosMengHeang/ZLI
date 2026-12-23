@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 import { BrowserTabProjection } from "./browser.js";
 import {
   BuddyGroup,
@@ -14,10 +14,12 @@ import { DevServerProjection } from "./devServers.js";
 import { dropHuddleMembers, HuddlePost, HuddleProjection } from "./huddles.js";
 import { EnvironmentId, ProjectId, ThreadId, WorktreeId } from "./ids.js";
 import { LegacyImportProjection } from "./import.js";
+import { worksForBuddy } from "./machines.js";
 import { SetupTrustProjection, WorktreeSetupProjection } from "./projectConfig.js";
+import { ProjectNotes } from "./projectNotes.js";
 import {
   MAX_REASONING_TEXT,
-  ProviderDiscovery,
+  ProviderDiscoveryList,
   ThreadActivityProjection,
   ThreadMessageProjection,
   ThreadProjection,
@@ -54,6 +56,8 @@ export const ProjectProjection = z.object({
   git: z.boolean().optional(),
   /** The person let agents work in this folder, so ZLI answers each agent CLI's own "trust this folder?" question. */
   agentsTrusted: z.boolean().optional(),
+  /** What the person keeps about this project for its agents. Only agents working in this project read it. */
+  notes: ProjectNotes.optional(),
 });
 export type ProjectProjection = z.infer<typeof ProjectProjection>;
 
@@ -128,13 +132,15 @@ export const RuntimeProjection = z.object({
   projectContexts: z.array(SharedProjectContext).optional(),
   worktrees: z.array(WorktreeProjection),
   threads: z.array(ThreadProjection),
-  providers: z.array(ProviderDiscovery).optional(),
+  providers: ProviderDiscoveryList.optional(),
   messages: z.array(ThreadMessageProjection).optional(),
   requests: z.array(ThreadRequestProjection).optional(),
   queuedMessages: z.array(ThreadQueuedMessage).optional(),
   usage: z.array(ThreadUsageRecord).optional(),
   checkpoints: z.array(ThreadCheckpoint).optional(),
   activities: z.array(ThreadActivityProjection).optional(),
+  /** Chats whose steps `activities` leaves out, for a client that subscribed with `parkedSteps`. */
+  parkedThreads: z.array(ThreadId).optional(),
   turns: z.array(ThreadTurnProjection).optional(),
   terminals: z.array(TerminalProjection),
   browserTabs: z.array(BrowserTabProjection),
@@ -163,7 +169,25 @@ export type RuntimeProjection = z.infer<typeof RuntimeProjection>;
  * chat's messages out of the projection.
  */
 export const MAX_MESSAGES_PER_THREAD = 1_000;
+/** Older messages are stored on disk and read back this many at a time at most, see `thread.history`. */
+export const MAX_HISTORY_PAGE = 1_000;
 export const MAX_ACTIVITIES_PER_THREAD = 2_000;
+
+/** Follow replacements within one session, never a separate chat copied from it. */
+export function conversationHeadThread(threads: readonly ThreadProjection[], threadId: string) {
+  let current = threads.find((thread) => thread.threadId === threadId);
+  const seen = new Set<string>();
+  while (current?.sessionId && !seen.has(current.threadId)) {
+    seen.add(current.threadId);
+    const prior = current;
+    const next = threads.findLast(
+      (thread) => thread.continues === prior.threadId && thread.sessionId === prior.sessionId,
+    );
+    if (!next) break;
+    current = next;
+  }
+  return current;
+}
 export const MAX_CHECKPOINTS_PER_THREAD = 200;
 export const MAX_USAGE_PER_THREAD = 1_000;
 export const MAX_TURNS_PER_THREAD = 1_000;
@@ -183,7 +207,17 @@ export function trimThread<T extends { threadId: string }>(items: T[], threadId:
   });
 }
 
-/** Drops a deleted session's terminals and threads, and everything recorded for those threads. */
+/** A copy with one entry swapped. Runs for every streamed event over thousands of entries, so it copies once. */
+function replaceAt<T>(items: readonly T[], index: number, item: T): T[] {
+  const next = items.slice();
+  next[index] = item;
+  return next;
+}
+
+/**
+ * Drops a deleted session's terminals and threads, and everything recorded for those threads. What a buddy's deleted
+ * agent started keeps running, so it is marked as the buddy's before the link to it goes.
+ */
 export function removeSession(
   projection: RuntimeProjection,
   terminalIds: readonly string[],
@@ -191,14 +225,26 @@ export function removeSession(
 ): RuntimeProjection {
   const terminals = new Set(terminalIds);
   const threads = new Set(threadIds);
+  const dropped = new Set<string>([...terminalIds, ...threadIds]);
+  const keepLink = <T extends { startedBy?: string | undefined; continues?: string | undefined }>(
+    id: string,
+    agent: T,
+  ) =>
+    [agent.startedBy, agent.continues].some((from) => from && dropped.has(from)) && worksForBuddy(projection, id)
+      ? { ...agent, forBuddy: true as const }
+      : agent;
   const requests = projection.requests ?? [];
   const removedRequests = new Set(
     requests.filter((request) => threads.has(request.threadId)).map((request) => `thread-request:${request.requestId}`),
   );
   return {
     ...dropHuddleMembers(projection, [...terminalIds, ...threadIds]),
-    terminals: projection.terminals.filter((terminal) => !terminals.has(terminal.terminalId)),
-    threads: projection.threads.filter((thread) => !threads.has(thread.threadId)),
+    terminals: projection.terminals
+      .filter((terminal) => !terminals.has(terminal.terminalId))
+      .map((terminal) => keepLink(terminal.terminalId, terminal)),
+    threads: projection.threads
+      .filter((thread) => !threads.has(thread.threadId))
+      .map((thread) => keepLink(thread.threadId, thread)),
     ...(projection.messages
       ? { messages: projection.messages.filter((message) => !threads.has(message.threadId)) }
       : {}),
@@ -224,20 +270,22 @@ export function removeSession(
 export function appendThreadMessage(
   messages: readonly ThreadMessageProjection[],
   message: ThreadMessageProjection,
+  at?: string,
 ): ThreadMessageProjection[] {
   if (message.role === "assistant" && message.turnId && !message.visual) {
     for (let index = messages.length - 1; index >= 0; index -= 1) {
       const candidate = messages[index];
       if (!candidate || candidate.threadId !== message.threadId) continue;
       if (candidate.role === "assistant" && candidate.turnId === message.turnId && !candidate.visual) {
-        const merged = { ...candidate, text: candidate.text + message.text };
-        return [...messages.slice(0, index), merged, ...messages.slice(index + 1)];
+        return replaceAt(messages, index, { ...candidate, text: candidate.text + message.text });
       }
       break;
     }
   }
+  const createdAt = message.createdAt ?? at;
+  const stamped = createdAt && !message.createdAt ? { ...message, createdAt } : message;
   return trimThread(
-    [...messages.filter((candidate) => candidate.messageId !== message.messageId), message],
+    [...messages.filter((candidate) => candidate.messageId !== message.messageId), stamped],
     message.threadId,
     MAX_MESSAGES_PER_THREAD,
   );
@@ -247,9 +295,12 @@ export function appendThreadMessage(
 export function deliverAgentMessage(
   messages: readonly ThreadMessageProjection[],
   message: ThreadMessageProjection,
+  at?: string,
 ): ThreadMessageProjection[] {
+  const createdAt = message.createdAt ?? at;
+  const stamped = createdAt && !message.createdAt ? { ...message, createdAt } : message;
   return trimThread(
-    [...messages.filter((candidate) => candidate.messageId !== message.messageId), message],
+    [...messages.filter((candidate) => candidate.messageId !== message.messageId), stamped],
     message.threadId,
     MAX_MESSAGES_PER_THREAD,
   );
@@ -273,7 +324,7 @@ export function upsertUsageRecord(
 ): ThreadUsageRecord[] {
   const index = records.findIndex((candidate) => candidate.usageId === record.usageId);
   if (index === -1) return trimThread([...records, record], record.threadId, MAX_USAGE_PER_THREAD);
-  return [...records.slice(0, index), record, ...records.slice(index + 1)];
+  return replaceAt(records, index, record);
 }
 
 /**
@@ -286,7 +337,8 @@ export function upsertThreadActivity(
   activity: ThreadActivityProjection,
   at?: string,
 ): ThreadActivityProjection[] {
-  const index = activities.findIndex((candidate) => candidate.activityId === activity.activityId);
+  // Ids are unique and the step being updated is almost always among the newest, so this looks from the end.
+  const index = activities.findLastIndex((candidate) => candidate.activityId === activity.activityId);
   const previous = index === -1 ? undefined : activities[index];
   const startedAt = previous?.startedAt ?? activity.startedAt ?? at;
   const completedAt = activity.status === "running" ? undefined : (previous?.completedAt ?? activity.completedAt ?? at);
@@ -308,7 +360,7 @@ export function upsertThreadActivity(
     // A call keeps its place in the reply when later updates report it again.
     ...(previous.textOffset !== undefined ? { textOffset: previous.textOffset } : {}),
   };
-  return [...activities.slice(0, index), merged, ...activities.slice(index + 1)];
+  return replaceAt(activities, index, merged);
 }
 
 function reasoningText(
@@ -361,6 +413,37 @@ export function recordTurnStatus(
       ? { ...turn, completedAt: at, status: ended }
       : turn,
   );
+}
+
+export function finishTurnActivities(
+  activities: readonly ThreadActivityProjection[],
+  change: {
+    threadId: ThreadId;
+    status: ThreadProjection["status"];
+    turnId?: string | undefined;
+    providerTurnId?: string | undefined;
+  },
+  at: string,
+): ThreadActivityProjection[] {
+  if (change.status !== "idle" && change.status !== "failed" && change.status !== "stopped") return [...activities];
+  const named = change.providerTurnId ?? change.turnId;
+  const closedStatus = change.status === "failed" ? ("failed" as const) : ("completed" as const);
+  let changed = false;
+  const next = activities.map((activity) => {
+    if (
+      activity.threadId !== change.threadId ||
+      activity.status !== "running" ||
+      (activity.subAgent && change.status === "idle") ||
+      (named && activity.turnId !== named)
+    ) {
+      return activity;
+    }
+    changed = true;
+    if (activity.subAgent && change.status === "stopped")
+      return { ...activity, status: "failed" as const, detail: "Stopped", completedAt: at };
+    return { ...activity, status: closedStatus, completedAt: activity.completedAt ?? at };
+  });
+  return changed ? next : (activities as ThreadActivityProjection[]);
 }
 
 const retiredWorktreeStatuses = new Set<WorktreeProjection["status"]>(["cancelled"]);

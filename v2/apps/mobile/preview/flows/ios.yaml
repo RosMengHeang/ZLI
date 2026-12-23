@@ -1,0 +1,6 @@
+# Runs the screen walkthrough and Live Activity capture in a single Maestro invocation per theme,
+# avoiding a second cold start of Maestro's JVM and XCTest driver.
+appId: dev.zli.remote
+---
+- runFlow: screens.yaml
+- runFlow: live-ios.yaml

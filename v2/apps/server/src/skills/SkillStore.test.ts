@@ -9,7 +9,13 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { runSkillCommand } from "./runSkillCommand.js";
 import { SkillStore } from "./SkillStore.js";
-import { type SkillOwnership, syncSkillCopies, worktreeRootOf, worktreeSkillDirs } from "./skillCopies.js";
+import {
+  type SkillOwnership,
+  syncSkillCopies,
+  userSkillsPath,
+  worktreeRootOf,
+  worktreeSkillDirs,
+} from "./skillCopies.js";
 import { fakeFetch, githubTarball } from "./testTarball.js";
 
 const execFileAsync = promisify(execFile);
@@ -94,8 +100,28 @@ describe("skill copy targets", () => {
       "goose",
       "grok",
       "devin",
+      "antigravity",
+      "vibe",
     ]);
     expect(dirs[1]?.agents).toEqual(["claude-code"]);
+  });
+});
+
+describe("userSkillsPath", () => {
+  it("finds the config folder each system uses", () => {
+    const windows = { APPDATA: "C:\\Users\\kim\\AppData\\Roaming" };
+    expect(userSkillsPath(".config/devin/skills", "C:\\Users\\kim", windows, "win32")).toBe(
+      "C:\\Users\\kim\\AppData\\Roaming\\devin\\skills",
+    );
+    expect(userSkillsPath(".config/opencode/skills", "C:\\Users\\kim", windows, "win32")).toBe(
+      "C:\\Users\\kim\\.config\\opencode\\skills",
+    );
+    const xdg = { XDG_CONFIG_HOME: "/home/kim/etc" };
+    expect(userSkillsPath(".config/devin/skills", "/home/kim", xdg, "linux")).toBe("/home/kim/etc/devin/skills");
+    expect(userSkillsPath(".config/opencode/skills", "/home/kim", {}, "darwin")).toBe(
+      "/home/kim/.config/opencode/skills",
+    );
+    expect(userSkillsPath(".claude/skills", "/home/kim", xdg, "linux")).toBe("/home/kim/.claude/skills");
   });
 });
 
@@ -246,6 +272,25 @@ describe("SkillStore", () => {
     await store.removeCopies();
     expect(await readFile(shared, "utf8")).toContain("My edit.");
     expect(await readdir(join(worktree, ".claude", "skills"))).toEqual([]);
+  });
+
+  it("keeps an edit made while the update is on its way", async () => {
+    const { data, store, worktree } = await setup();
+    const file = join(worktree, ".agents", "skills", "review", "SKILL.md");
+    await store.save({ kind: "user" }, undefined, review);
+    const skills = [{ name: "review", path: join(data, "skills", "review") }];
+    const sync = (owned: SkillOwnership, prepare?: () => Promise<void>) =>
+      syncSkillCopies(skills, owned, [
+        { path: join(worktree, ".agents", "skills"), agents: [], root: worktree, ...(prepare ? { prepare } : {}) },
+      ]);
+    await rm(join(worktree, ".agents"), { recursive: true });
+    const { owned } = await sync({});
+    await writeFile(join(data, "skills", "review", "SKILL.md"), reviewFile.replace("Read the diff.", "Read it twice."));
+
+    const { outcomes } = await sync(owned, () => writeFile(file, "My edit."));
+
+    expect(await readFile(file, "utf8")).toBe("My edit.");
+    expect(outcomes).toMatchObject([{ status: "unchanged", conflicts: ["review"] }]);
   });
 
   it("leaves the repository's version alone after a branch switch replaces ZLI's copy", async () => {

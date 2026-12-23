@@ -13,6 +13,8 @@ export type DroidNotification =
   | { type: "text_delta"; messageId: string; blockIndex: number; text: string }
   | { type: "assistant_message"; messageId: string; texts: string[]; toolUses: DroidToolUse[] }
   | { type: "tool_call"; tool: DroidToolUse }
+  | { type: "task_progress"; callId: string; label: string }
+  | { type: "task_finished"; results: { taskId: string; isError: boolean; output: string }[] }
   | { type: "tool_result"; callId: string; isError: boolean; output?: string }
   | { type: "turn_completed"; turnId?: string; reason: string; usage?: ProviderUsage }
   | { type: "error"; message: string }
@@ -79,6 +81,26 @@ function classifyNotification(record: Record<string, unknown>): DroidNotificatio
     }
     case "create_message": {
       const message = asRecord(record.message);
+      if (message?.role === "user" && Array.isArray(message.content)) {
+        const results = [];
+        for (const entry of message.content) {
+          const block = asRecord(entry);
+          if (block?.type !== "text" || typeof block.text !== "string") continue;
+          const match =
+            /^Background task (completed|failed|cancelled|canceled|stopped|killed|timed out)\.\r?\ntask_id: ([\w-]+)(?=\s|$)/i.exec(
+              block.text,
+            );
+          if (match?.[2]) {
+            const output = /^output:\s*([\s\S]*)/im.exec(block.text)?.[1]?.trim();
+            results.push({
+              taskId: match[2],
+              isError: match[1]?.toLowerCase() !== "completed",
+              output: output || block.text,
+            });
+          }
+        }
+        if (results.length) return { type: "task_finished", results };
+      }
       const messageId = textValue(message?.id);
       if (!message || !messageId || message.role !== "assistant") return { type: "ignore" };
       const blocks = Array.isArray(message.content) ? message.content.map(asRecord) : [];
@@ -98,6 +120,14 @@ function classifyNotification(record: Record<string, unknown>): DroidNotificatio
     case "tool_call": {
       const tool = toolUse(asRecord(record.toolUse));
       return tool ? { type: "tool_call", tool } : { type: "ignore" };
+    }
+    case "tool_progress_update": {
+      const callId = textValue(record.toolUseId);
+      const update = asRecord(record.update);
+      const label = textValue(update?.toolName) ?? textValue(update?.status);
+      return record.toolName === "Task" && callId && label
+        ? { type: "task_progress", callId, label }
+        : { type: "ignore" };
     }
     case "tool_result": {
       const callId = textValue(record.toolUseId);

@@ -1,4 +1,12 @@
-import type { BuddyColor, BuddyEngine, BuddyLook, PermissionMode, RuntimeProjection } from "@zli-v2/contracts";
+import {
+  type BuddyColor,
+  type BuddyEngine,
+  type BuddyLook,
+  type PermissionMode,
+  permissionProblem,
+  type RuntimeProjection,
+  startingPermission,
+} from "@zli-v2/contracts";
 import { type FormEvent, useRef, useState } from "react";
 
 import { listedDiscoveries } from "../agent/providers.js";
@@ -52,8 +60,11 @@ export function NewBuddyDialog({
   const [name, setName] = useState("");
   const [color, setColor] = useState<BuddyColor>(() => freeColor(projection));
   const [look, setLook] = useState<BuddyLook>(() => freeLook(projection));
-  const [access, setAccess] = useState<PermissionMode>("supervised");
+  const [pickedAccess, setAccess] = useState<PermissionMode>("supervised");
   const [engine, setEngine] = useState<BuddyEngine>({ mode: "auto", quality: teamQuality });
+  const agent = engine.mode === "auto" ? undefined : engine.provider;
+  const access = startingPermission(agent, pickedAccess);
+  const accessProblem = permissionProblem(agent, "supervised");
   const touched = useRef({ color: false });
   const nameRef = useRef<HTMLInputElement>(null);
   const trimmed = name.trim();
@@ -61,36 +72,46 @@ export function NewBuddyDialog({
     (buddy) => !buddy.archived && buddy.name.toLowerCase() === trimmed.toLowerCase(),
   );
   const [tried, setTried] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const submitting = useRef(false);
   const nameProblem = !trimmed ? "Give it a name." : taken ? `Another buddy is already called ${trimmed}.` : undefined;
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    if (submitting.current) return;
     setTried(true);
     if (nameProblem) {
       nameRef.current?.focus();
       return;
     }
-    const buddyId = makeCommandId();
-    const buddy = {
-      buddyId,
-      name: trimmed,
-      color,
-      look,
-      role: "buddy" as const,
-      engine,
-      permissionMode: access,
-      maxActiveJobs: 2,
-      handoffs: [],
-    };
-    if (!(await run({ type: "buddy.create", buddy }))) return;
-    // Its first words ask what it is for; the chat offers answers under the question.
-    await run({
-      type: "buddy.chat.reply",
-      buddyId,
-      messageId: makeCommandId(),
-      text: focusQuestion(trimmed),
-      asks: "focus",
-    });
-    onCreated(buddyId);
+    submitting.current = true;
+    setBusy(true);
+    try {
+      const buddyId = makeCommandId();
+      const buddy = {
+        buddyId,
+        name: trimmed,
+        color,
+        look,
+        role: "buddy" as const,
+        engine,
+        permissionMode: access,
+        maxActiveJobs: 2,
+        handoffs: [],
+      };
+      if (!(await run({ type: "buddy.create", buddy }))) return;
+      // Its first words ask what it is for; the chat offers answers under the question.
+      await run({
+        type: "buddy.chat.reply",
+        buddyId,
+        messageId: makeCommandId(),
+        text: focusQuestion(trimmed),
+        asks: "focus",
+      });
+      onCreated(buddyId);
+    } finally {
+      submitting.current = false;
+      setBusy(false);
+    }
   };
 
   return (
@@ -139,8 +160,18 @@ export function NewBuddyDialog({
 
           <div className="new-buddy-field">
             <span className="new-buddy-label">Most it may do</span>
-            <Segmented<PermissionMode> label="Most it may do" value={access} options={ACCESS} onChange={setAccess} />
-            <span className="new-buddy-hint">{ACCESS.find((entry) => entry.value === access)?.tooltip}.</span>
+            <Segmented<PermissionMode>
+              label="Most it may do"
+              value={access}
+              options={ACCESS.map((entry) => {
+                const problem = permissionProblem(agent, entry.value);
+                return problem ? { ...entry, tooltip: problem, disabled: true } : entry;
+              })}
+              onChange={setAccess}
+            />
+            <span className="new-buddy-hint">
+              {ACCESS.find((entry) => entry.value === access)?.tooltip}.{accessProblem ? ` ${accessProblem}` : ""}
+            </span>
             {access === "full-access" ? (
               <span className="new-buddy-hint is-warning" role="note">
                 {FULL_ACCESS_WARNING}
@@ -195,7 +226,7 @@ export function NewBuddyDialog({
         </div>
         <div className="dialog-footer">
           <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" type="submit">
+          <Button variant="primary" type="submit" disabled={busy}>
             Create
           </Button>
         </div>

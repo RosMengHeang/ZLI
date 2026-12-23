@@ -4,7 +4,7 @@ import { useLink, useLinkSnapshot } from "../LinkContext.js";
 import { space } from "../theme.js";
 import { Notice } from "../ui/components.js";
 
-/** Says when the screen may be stale, and offers to retry at once. */
+/** Says when the screen may be stale and offers to retry at once. */
 export function ConnectionBanner() {
   const link = useLink();
   const snapshot = useLinkSnapshot();

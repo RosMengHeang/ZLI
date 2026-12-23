@@ -184,6 +184,7 @@ describe("shared project context projection", () => {
         role: "agent",
         text: note,
         sourceThreadId: threadA,
+        createdAt: "2026-09-23T12:00:00.000Z",
       },
     ]);
     expect(delivered.projectContexts).toEqual(seeded.projectContexts);

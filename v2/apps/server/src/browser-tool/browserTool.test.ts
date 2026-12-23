@@ -13,7 +13,6 @@ import {
   claudeMcpConfig,
   codexMcpArgs,
   codexServerConfig,
-  codexThreadConfig,
   copilotMcpConfig,
   gooseExtension,
   gooseMcpArgs,
@@ -22,6 +21,7 @@ import {
   opencodeConfigContent,
   pathKey,
   prependPath,
+  renameWithRetry,
   toolCallerKey,
   writeAgentMcpConfig,
   writeMcpConfigFile,
@@ -264,12 +264,14 @@ describe("Codex -c overrides", () => {
     ]);
   });
 
-  it("overrides only the env table per thread", () => {
-    expect(codexThreadConfig(mcpServerSpec(config, WORKTREE))).toEqual({
-      "mcp_servers.zli-browser.env": {
-        ELECTRON_RUN_AS_NODE: "1",
-        ZLI_BROWSER_CONTROL_FILE: config.controlFile,
-        ZLI_WORKTREE_ID: WORKTREE,
+  it("keeps the worktree in the full per-thread stdio fallback", () => {
+    expect(codexServerConfig(mcpServerSpec(config, WORKTREE))).toMatchObject({
+      "mcp_servers.zli-browser": {
+        env: {
+          ELECTRON_RUN_AS_NODE: "1",
+          ZLI_BROWSER_CONTROL_FILE: config.controlFile,
+          ZLI_WORKTREE_ID: WORKTREE,
+        },
       },
     });
   });
@@ -278,6 +280,32 @@ describe("Codex -c overrides", () => {
     expect(codexServerConfig({ name: "github", command: "npx", args: ["-y"], env: { TOKEN: "t" } })).toEqual({
       "mcp_servers.github": { command: "npx", args: ["-y"], env: { TOKEN: "t" } },
     });
+  });
+});
+
+describe("renameWithRetry", () => {
+  const locked = Object.assign(new Error("locked"), { code: "EPERM" });
+
+  it("waits out a short lock on Windows", async () => {
+    let calls = 0;
+    const rename = async () => {
+      calls += 1;
+      if (calls < 3) throw locked;
+    };
+    await renameWithRetry("a", "b", { platform: "win32", rename });
+    expect(calls).toBe(3);
+  });
+
+  it("throws at once elsewhere, and for other errors on Windows", async () => {
+    let calls = 0;
+    const failing = (error: Error) => async () => {
+      calls += 1;
+      throw error;
+    };
+    await expect(renameWithRetry("a", "b", { platform: "linux", rename: failing(locked) })).rejects.toBe(locked);
+    const missing = Object.assign(new Error("gone"), { code: "ENOENT" });
+    await expect(renameWithRetry("a", "b", { platform: "win32", rename: failing(missing) })).rejects.toBe(missing);
+    expect(calls).toBe(2);
   });
 });
 
@@ -445,19 +473,19 @@ describe("agentZliMcpServerSpecs", () => {
     mcpConfigDir: "C:zlimcp",
   };
 
-  it("keeps the stdio servers while no tool host runs", () => {
-    expect(agentZliMcpServerSpecs(config, "w-1", "C:\repo")).toEqual(zliMcpServerSpecs(config, "w-1"));
+  it("keeps the stdio servers while no tool host runs", async () => {
+    expect(await agentZliMcpServerSpecs(config, "w-1", "C:\\repo")).toEqual(zliMcpServerSpecs(config, "w-1"));
   });
 
-  it("keeps the stdio servers for an agent with no worktree, which find theirs from the folder", () => {
-    const hosted = { ...config, toolHost: { endpoint: () => ({ url: "http://127.0.0.1:9", token: "t" }) } };
-    expect(agentZliMcpServerSpecs(hosted, undefined, "C:\repo")).toEqual(zliMcpServerSpecs(hosted));
+  it("keeps the stdio servers for an agent with no worktree, which find theirs from the folder", async () => {
+    const hosted = { ...config, toolHost: { endpoint: async () => ({ url: "http://127.0.0.1:9", token: "t" }) } };
+    expect(await agentZliMcpServerSpecs(hosted, undefined, "C:\\repo")).toEqual(zliMcpServerSpecs(hosted));
   });
 
-  it("names every server on the shared host with the agent's worktree and folder", () => {
-    const hosted = { ...config, toolHost: { endpoint: () => ({ url: "http://127.0.0.1:9", token: "t" }) } };
-    const specs = agentZliMcpServerSpecs(hosted, "w-1", "C:\repo");
-    const key = toolCallerKey({ worktreeId: "w-1", cwd: "C:\repo" });
+  it("names every server on the shared host with the agent's worktree and folder", async () => {
+    const hosted = { ...config, toolHost: { endpoint: async () => ({ url: "http://127.0.0.1:9", token: "t" }) } };
+    const specs = await agentZliMcpServerSpecs(hosted, "w-1", "C:\\repo");
+    const key = toolCallerKey({ worktreeId: "w-1", cwd: "C:\\repo" });
     expect(specs).toEqual(
       ["zli-browser", "zli", "zli-mobile"].map((name) => ({
         transport: "http",
@@ -466,6 +494,6 @@ describe("agentZliMcpServerSpecs", () => {
         headers: { Authorization: "Bearer t" },
       })),
     );
-    expect(JSON.parse(Buffer.from(key, "base64url").toString("utf8"))).toEqual({ w: "w-1", c: "C:\repo" });
+    expect(JSON.parse(Buffer.from(key, "base64url").toString("utf8"))).toEqual({ w: "w-1", c: "C:\\repo" });
   });
 });

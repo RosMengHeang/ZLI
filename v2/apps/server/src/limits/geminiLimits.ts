@@ -57,11 +57,12 @@ export async function readGeminiLimits(cliHome: string | undefined, deps: Gemini
   if (!credentials) return SIGNED_OUT;
 
   let token = await accessToken(path, credentials, deps, false);
-  if (!token) return EXPIRED;
-  let read = await readQuota(token, deps);
+  if (!token.ok) return tokenError(token);
+  let read = await readQuota(token.token, deps);
   if (read === "unauthorized") {
     token = await accessToken(path, credentials, deps, true);
-    read = token ? await readQuota(token, deps) : "unauthorized";
+    if (!token.ok) return tokenError(token);
+    read = await readQuota(token.token, deps);
   }
   return read === "unauthorized" ? EXPIRED : read;
 }
@@ -190,22 +191,43 @@ function parseCredentials(raw: string): Credentials | undefined {
   };
 }
 
+type TokenResult =
+  | { ok: true; token: string }
+  | { ok: false; kind: "network-error" | "expired" }
+  | { ok: false; kind: "rate-limited"; retryAfterMs: number };
+
+function tokenError(result: Exclude<TokenResult, { ok: true }>): LimitRead {
+  if (result.kind === "network-error") return UNREACHABLE;
+  if (result.kind === "rate-limited") {
+    return {
+      state: "error",
+      message: "Google is limiting quota checks. ZLI will try again later.",
+      windows: [],
+      retryAfterMs: result.retryAfterMs,
+    };
+  }
+  return EXPIRED;
+}
+
 async function accessToken(
   path: string,
   credentials: Credentials,
   deps: GeminiLimitDeps,
   force: boolean,
-): Promise<string | undefined> {
+): Promise<TokenResult> {
   const now = deps.now();
   const alive = (expiresAt: number | undefined) => expiresAt === undefined || expiresAt - EXPIRY_SKEW_MS > now;
-  if (!force && credentials.accessToken && alive(credentials.expiresAt)) return credentials.accessToken;
+  if (!force && credentials.accessToken && alive(credentials.expiresAt)) {
+    return { ok: true, token: credentials.accessToken };
+  }
   const kept = refreshed.get(path);
-  if (!force && kept && kept.refreshToken === credentials.refreshToken && alive(kept.expiresAt))
-    return kept.accessToken;
+  if (!force && kept && kept.refreshToken === credentials.refreshToken && alive(kept.expiresAt)) {
+    return { ok: true, token: kept.accessToken };
+  }
   refreshed.delete(path);
-  if (!credentials.refreshToken) return undefined;
+  if (!credentials.refreshToken) return { ok: false, kind: "expired" };
   const client = await deps.oauthClient().catch(() => undefined);
-  if (!client) return undefined;
+  if (!client) return { ok: false, kind: "expired" };
   const response = await send(deps, GOOGLE_TOKEN_URL, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
@@ -216,13 +238,24 @@ async function accessToken(
       grant_type: "refresh_token",
     }).toString(),
   });
-  if (!response?.ok) return undefined;
-  const answer = record(await jsonBody(response));
+  if (!response || response.status >= 500) return { ok: false, kind: "network-error" };
+  if (response.status === 429) {
+    return {
+      ok: false,
+      kind: "rate-limited",
+      retryAfterMs: retryAfterMs(response.headers.get("retry-after"), deps.now()),
+    };
+  }
+  if (!response.ok) return { ok: false, kind: "expired" };
+  // A body that arrives interrupted is a transient failure, not a sign-in that needs refreshing.
+  const body = await response.text().catch(() => undefined);
+  if (body === undefined) return { ok: false, kind: "network-error" };
+  const answer = record(parseJson(body));
   const token = secret(answer?.access_token);
-  if (!token) return undefined;
+  if (!token) return { ok: false, kind: "expired" };
   const lifetime = number(answer?.expires_in) ?? 3_600;
   refreshed.set(path, { refreshToken: credentials.refreshToken, accessToken: token, expiresAt: now + lifetime * 1000 });
-  return token;
+  return { ok: true, token };
 }
 
 const OAUTH2_FILE = join("dist", "src", "code_assist", "oauth2.js");

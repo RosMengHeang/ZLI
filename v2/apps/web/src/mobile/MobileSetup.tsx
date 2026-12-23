@@ -327,7 +327,7 @@ function AndroidInstall({
         <p className="mobile-setup-text">
           {situation === "install"
             ? "The Android emulator needs a few things this computer does not have yet. ZLI can download and install them for you, after showing what it will download and the licenses that come with it."
-            : "The Android SDK is installed, but it has no virtual device yet. ZLI can create one, and shows what it needs to download first."}
+            : "The Android SDK is installed, but it has no virtual device that can start on this computer. ZLI can create one, and shows what it needs to download first."}
         </p>
         {missing.length > 0 ? (
           <ul className="mobile-setup-list">
@@ -391,7 +391,9 @@ function AndroidInstall({
           </li>
         ))}
       </ul>
-      <p className="mobile-setup-text">It then creates the virtual device {plan.avdName}.</p>
+      {plan.steps.some((step) => step.id === "avd") ? (
+        <p className="mobile-setup-text">It then creates the virtual device {plan.avdName}.</p>
+      ) : null}
       {plan.licenses.map((license) => (
         <div className="mobile-license" key={license.id}>
           <details>

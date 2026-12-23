@@ -54,7 +54,7 @@ test("hands a chat to another agent, starts a scratch chat, and attaches a windo
     const commands = page.getByRole("dialog", { name: "Command palette" });
     await commands.getByRole("textbox", { name: "Search commands" }).fill("scratch");
     await commands.getByRole("textbox", { name: "Search commands" }).press("Enter");
-    await expect(page.locator(".project-label", { hasText: "Scratch" })).toBeVisible({ timeout: 30_000 });
+    await expect(page.locator(".project-label", { hasText: "No project" })).toBeVisible({ timeout: 30_000 });
     await expect(page.locator(".agent-tile")).toHaveCount(2);
     // The scratch tile shows a placeholder until its chat starts, so its composer is looked up inside it.
     const scratchTile = page.locator(".agent-tile").last();
@@ -79,8 +79,7 @@ test("hands a chat to another agent, starts a scratch chat, and attaches a windo
       await page.getByRole("menuitem", { name: /^A window/u }).click();
       const picker = scratchTile.getByRole("region", { name: "Attach a window" });
       // The whole screen is always there; a window in the list may have closed since it was read.
-      // It is called "Entire screen" with one monitor and "Screen 1", "Screen 2" with several.
-      const source = picker.locator(".capture-source", { hasText: /Entire screen|Screen \d/u }).first();
+      const source = picker.getByRole("button", { name: /^(?:Entire screen|Screen \d+)$/u }).first();
       await expect(source).toBeVisible({ timeout: 20_000 });
       await source.click();
       await expect(picker).toHaveCount(0, { timeout: 20_000 });

@@ -12,6 +12,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { listedDiscoveries } from "../agent/providers.js";
 import { forgesStatus, rescanForges } from "../forges/forgesClient.js";
 import { openExternalLink } from "../review/links.js";
+import { runtimeOnWindows } from "../runtime/machine.js";
 import { useRuntime } from "../runtime/RuntimeProvider.js";
 import { BranchStatus } from "../sessions/BranchStatus.js";
 import { samePath } from "../sessions/launch.js";
@@ -39,7 +40,6 @@ import {
   defaultAgent,
   failedFoldersMessage,
   installCommand,
-  installPlatform,
   introStatus,
   landingPath,
   planLabel,
@@ -483,7 +483,7 @@ function AgentsStep({
   const [checking, setChecking] = useState(false);
   const [checkError, setCheckError] = useState<string>();
   const { shown, more } = welcomeAgents(providers);
-  const platform = installPlatform(typeof navigator === "undefined" ? "" : navigator.userAgent);
+  const platform = runtimeOnWindows() ? "windows" : "posix";
   const checkAgain = async () => {
     setChecking(true);
     setCheckError(undefined);

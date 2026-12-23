@@ -14,7 +14,7 @@ import { useRuntime } from "../runtime/RuntimeProvider.js";
 import { Button } from "../ui/Button.js";
 import { Icon } from "../ui/Icon.js";
 import { ConnectorLogo, hasConnectorLogo } from "./connectorLogos.js";
-import { TextLink } from "./SettingsLayout.js";
+import { SettingsSkeleton, TextLink } from "./SettingsLayout.js";
 import "./connectors.css";
 import "../plugins/plugins.css";
 
@@ -206,12 +206,7 @@ export function PluginGallery({
           </div>
         );
       case "loading":
-        return (
-          <p className="loading-line">
-            <span className="spinner" aria-hidden="true" />
-            Loading Anthropic's plugin directory
-          </p>
-        );
+        return <SettingsSkeleton label="Loading Anthropic's plugin directory" variant="cards" count={6} />;
       case "error":
         return (
           <>

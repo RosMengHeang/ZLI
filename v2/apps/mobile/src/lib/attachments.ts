@@ -47,17 +47,9 @@ export function attachmentUploads(photos: readonly PhotoDraft[]): HeldFile[] {
   }));
 }
 
-/** What a message box holds: the draft and the files picked for it. */
-export type BoxContent = { text: string; photos: PhotoDraft[] };
-
-/** Puts messages that were not sent after all back in the box, before what is there. */
-export function withHeld(box: BoxContent, held: readonly HeldMessage[], newId: () => string): BoxContent {
-  const files = held.flatMap((message) => message.files ?? []);
-  return {
-    text: [...held.map((message) => message.text), box.text].filter(Boolean).join("\n\n"),
-    photos: [
-      ...files.map((file) => ({ id: newId(), uri: `data:${file.mimeType};base64,${file.dataBase64}`, ...file })),
-      ...box.photos,
-    ],
-  };
+/** The files messages were going to carry, back as photos of the message box. */
+export function heldPhotos(held: readonly HeldMessage[], newId: () => string): PhotoDraft[] {
+  return held
+    .flatMap((message) => message.files ?? [])
+    .map((file) => ({ id: newId(), uri: `data:${file.mimeType};base64,${file.dataBase64}`, ...file }));
 }

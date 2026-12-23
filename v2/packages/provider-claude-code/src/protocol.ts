@@ -94,6 +94,8 @@ export function claudeSessionArgs(
     model?: string;
     sessionId?: string;
     resumeSessionId?: string;
+    /** A conversation to copy into a new one with `sessionId` as its id. The original is left as it was. */
+    forkSessionId?: string;
     mcpConfig?: string;
     /** The session's display name. Naming it up front saves the request Claude Code otherwise makes to name it. */
     name?: string;
@@ -123,7 +125,10 @@ export function claudeSessionArgs(
   // A buddy works on its own brief: only the project's settings load, not the person's own plugins and hooks.
   if (input.unattended) args.push("--setting-sources", "project");
   if (input.model) args.push("--model", input.model);
-  if (input.resumeSessionId) args.push("--resume", input.resumeSessionId);
+  if (input.forkSessionId) {
+    args.push("--resume", input.forkSessionId, "--fork-session");
+    if (input.sessionId) args.push("--session-id", input.sessionId);
+  } else if (input.resumeSessionId) args.push("--resume", input.resumeSessionId);
   else if (input.sessionId) args.push("--session-id", input.sessionId);
   if (input.name?.trim()) args.push("--name", input.name.trim());
   if (input.autoCompactTokens !== undefined) args.push("--autocompact", String(input.autoCompactTokens));

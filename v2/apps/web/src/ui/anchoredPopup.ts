@@ -1,4 +1,37 @@
-import { type RefObject, useLayoutEffect, useState } from "react";
+import { type RefObject, useCallback, useLayoutEffect, useState, useSyncExternalStore } from "react";
+
+type Rect = { left: number; top: number; right: number; bottom: number };
+
+/**
+ * Where every open anchored popup sits. The Browser panel's page is a native view drawn over the whole web
+ * page, so no z-index lifts a popup above it; the page steps aside while a popup overlaps it.
+ */
+const floating = new Map<object, Rect>();
+const floatingListeners = new Set<() => void>();
+
+function setFloating(owner: object, rect: Rect | undefined) {
+  if (rect) floating.set(owner, rect);
+  else if (!floating.delete(owner)) return;
+  for (const listener of floatingListeners) listener();
+}
+
+/** Whether an open anchored popup overlaps `target`, so a native view drawn there must step aside. */
+export function usePopupOver(target: RefObject<HTMLElement | null>): boolean {
+  const subscribe = useCallback((listener: () => void) => {
+    floatingListeners.add(listener);
+    return () => floatingListeners.delete(listener);
+  }, []);
+  const snapshot = () => {
+    const node = target.current;
+    if (!node || floating.size === 0) return false;
+    const box = node.getBoundingClientRect();
+    for (const rect of floating.values()) {
+      if (rect.left < box.right && rect.right > box.left && rect.top < box.bottom && rect.bottom > box.top) return true;
+    }
+    return false;
+  };
+  return useSyncExternalStore(subscribe, snapshot, () => false);
+}
 
 /** Where a popup sits next to its trigger, as fixed-position styles. */
 export type AnchoredPlacement = { left: number; maxHeight: number; minWidth?: number } & (
@@ -65,12 +98,18 @@ export function useAnchoredPlacement(
           : { top: anchor.bottom + gap, maxHeight: below }),
       };
       setPlacement((current) => (current && samePlacement(current, next) ? current : next));
+      const shown = Math.min(height, next.maxHeight);
+      const top = "top" in next ? next.top : window.innerHeight - next.bottom - shown;
+      setFloating(owner, { left, top, right: left + width, bottom: top + shown });
     };
+    const owner = {};
     place();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(place);
-    observer.observe(popup);
-    return () => observer.disconnect();
+    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(place);
+    observer?.observe(popup);
+    return () => {
+      observer?.disconnect();
+      setFloating(owner, undefined);
+    };
   }, [open, triggerRef, popupRef, prefer, align, gap, edge, matchWidth]);
 
   return placement;

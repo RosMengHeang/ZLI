@@ -108,6 +108,7 @@ export function Button({
       disabled={inactive}
       onPress={onPress}
       hitSlop={4}
+      focusRadius={size === "lg" ? 26 : TAP / 2}
       style={({ pressed }) => [
         styles.button,
         size === "lg" ? styles.buttonLarge : null,
@@ -130,7 +131,7 @@ export function Button({
 function buttonColors(palette: Palette, variant: ButtonVariant) {
   switch (variant) {
     case "primary":
-      return { fill: palette.accent, pressed: palette.accentPressed, ink: palette.accentInk };
+      return { fill: palette.primary, pressed: palette.primaryPressed, ink: palette.primaryInk };
     case "danger":
       return { fill: palette.raised, pressed: palette.overlay, ink: palette.tones.red.ink };
     case "secondary":
@@ -153,16 +154,30 @@ export function IconButton({
   icon: IconName;
   label: string;
   onPress: () => void;
-  variant?: "raised" | "plain" | "primary";
+  /** `danger` is the red round button that stops a running agent. */
+  variant?: "raised" | "plain" | "primary" | "danger";
   disabled?: boolean;
   busy?: boolean;
   accessibilityHint?: string;
 }) {
   const palette = usePalette();
-  const fill = variant === "primary" ? palette.accent : variant === "raised" ? palette.raised : "transparent";
+  const fill =
+    variant === "primary"
+      ? palette.primary
+      : variant === "danger"
+        ? palette.danger
+        : variant === "raised"
+          ? palette.raised
+          : "transparent";
   const pressedFill =
-    variant === "primary" ? palette.accentPressed : variant === "raised" ? palette.overlay : palette.raised;
-  const ink = variant === "primary" ? palette.accentInk : palette.text;
+    variant === "primary"
+      ? palette.primaryPressed
+      : variant === "danger"
+        ? palette.dangerPressed
+        : variant === "raised"
+          ? palette.overlay
+          : palette.raised;
+  const ink = variant === "primary" ? palette.primaryInk : variant === "danger" ? palette.dangerInk : palette.text;
   const inactive = disabled || busy;
   return (
     <Tappable
@@ -254,11 +269,11 @@ export function StatusDot({ tone }: { tone: Tone }) {
   return <View style={[styles.statusDot, { backgroundColor: palette.tones[tone].ink }]} />;
 }
 
-/** A process or connection state: a dot and a word in the state's color. */
+/** A process or connection state: a dot pill, as on the desktop, with the word in the state's color. */
 export function StatusText({ label, tone }: { label: string; tone: Tone }) {
   const palette = usePalette();
   return (
-    <View style={styles.status}>
+    <View style={[styles.status, { backgroundColor: palette.tones[tone].soft }]}>
       <StatusDot tone={tone} />
       <Text style={[styles.statusLabel, { color: palette.tones[tone].ink }]} numberOfLines={1}>
         {label}
@@ -394,7 +409,12 @@ export function Section({
         </View>
       ) : null}
       {items.length > 0 ? (
-        <View style={[styles.island, { backgroundColor: tone === "well" ? palette.well : palette.surface }]}>
+        <View
+          style={[
+            styles.island,
+            { backgroundColor: tone === "well" ? palette.well : palette.surface, borderColor: palette.border },
+          ]}
+        >
           {items.map((child, index) => (
             <Fragment key={isValidElement(child) && child.key !== null ? child.key : index}>
               {index > 0 ? <View style={[styles.divider, { backgroundColor: palette.separator }]} /> : null}
@@ -542,24 +562,26 @@ export function ChoiceRow({
   );
 }
 
-/** Two or three options side by side. The picked one gets a neutral raised fill, as on the desktop. */
+/** Two or three options side by side. The picked one gets a neutral surface fill, as on the desktop. */
 export function Segmented<T extends string>({
   options,
   value,
   onChange,
   label,
+  compact = false,
 }: {
   options: readonly { value: T; label: string; disabled?: boolean }[];
   value: T;
   onChange: (value: T) => void;
   label: string;
+  compact?: boolean;
 }) {
   const palette = usePalette();
   return (
     <View
       accessibilityRole="radiogroup"
       accessibilityLabel={label}
-      style={[styles.segmented, { backgroundColor: palette.well }]}
+      style={[styles.segmented, compact ? styles.segmentedCompact : null, { backgroundColor: palette.well }]}
     >
       {options.map((option) => {
         const selected = option.value === value;
@@ -571,19 +593,43 @@ export function Segmented<T extends string>({
             accessibilityLabel={option.label}
             disabled={option.disabled}
             onPress={() => onChange(option.value)}
-            focusRadius={radius.sm}
+            hitSlop={compact ? { top: 4, bottom: 4 } : undefined}
+            focusRadius={compact ? 9 : (TAP - 2) / 2}
             style={[
               styles.segment,
-              { backgroundColor: selected ? palette.overlay : "transparent", opacity: option.disabled ? 0.45 : 1 },
+              compact ? styles.segmentCompact : null,
+              selected ? styles.segmentSelected : null,
+              {
+                backgroundColor: selected ? palette.surface : "transparent",
+                borderColor: selected ? palette.border : "transparent",
+                opacity: option.disabled ? 0.45 : 1,
+              },
             ]}
           >
-            <Text style={[styles.segmentLabel, { color: selected ? palette.text : palette.muted }]} numberOfLines={1}>
+            <Text
+              style={[
+                styles.segmentLabel,
+                compact ? styles.segmentLabelCompact : null,
+                { color: selected ? palette.text : palette.muted },
+              ]}
+              numberOfLines={1}
+            >
               {option.label}
             </Text>
           </Tappable>
         );
       })}
     </View>
+  );
+}
+
+/** A screen that ends where the keyboard starts. The inner view shrinks too, which a dock pinned to the bottom needs. */
+export function AboveKeyboard({ children }: { children: ReactNode }) {
+  const palette = usePalette();
+  return (
+    <KeyboardAvoidingView behavior="padding" style={{ flex: 1, backgroundColor: palette.canvas }}>
+      <View style={{ flex: 1 }}>{children}</View>
+    </KeyboardAvoidingView>
   );
 }
 
@@ -635,7 +681,11 @@ export function Card({
     <View
       style={[
         styles.card,
-        { backgroundColor: palette.surface, borderColor: edge ?? "transparent", borderWidth: edge ? 1 : 0 },
+        {
+          backgroundColor: palette.surface,
+          borderColor: edge ?? palette.border,
+          borderWidth: edge ? 1.5 : StyleSheet.hairlineWidth,
+        },
         style,
       ]}
     >
@@ -800,12 +850,14 @@ export function Sheet({
   visible,
   title,
   subtitle,
+  headerRight,
   onClose,
   children,
 }: {
   visible: boolean;
   title?: string | undefined;
   subtitle?: string | undefined;
+  headerRight?: ReactNode;
   onClose: () => void;
   children: ReactNode;
 }) {
@@ -846,7 +898,7 @@ export function Sheet({
           style={[
             styles.sheet,
             {
-              backgroundColor: palette.raised,
+              backgroundColor: palette.surface,
               borderColor: palette.border,
               paddingBottom: insets.bottom + space.md,
               opacity: rise,
@@ -855,16 +907,25 @@ export function Sheet({
           ]}
         >
           <View style={[styles.sheetHandle, { backgroundColor: palette.borderStrong }]} />
-          {title ? (
-            <View style={styles.sheetHead}>
-              <Text accessibilityRole="header" style={[styles.sheetTitle, { color: palette.text }]} numberOfLines={1}>
-                {title}
-              </Text>
-              {subtitle ? (
-                <Text style={[styles.meta, { color: palette.muted }]} numberOfLines={2}>
-                  {subtitle}
-                </Text>
-              ) : null}
+          {title || headerRight ? (
+            <View style={styles.sheetHeadRow}>
+              <View style={styles.sheetHeadText}>
+                {title ? (
+                  <Text
+                    accessibilityRole="header"
+                    style={[styles.sheetTitle, { color: palette.text }]}
+                    numberOfLines={1}
+                  >
+                    {title}
+                  </Text>
+                ) : null}
+                {subtitle ? (
+                  <Text style={[styles.meta, { color: palette.muted }]} numberOfLines={2}>
+                    {subtitle}
+                  </Text>
+                ) : null}
+              </View>
+              {headerRight}
             </View>
           ) : null}
           <View style={styles.sheetBody}>{children}</View>
@@ -1120,13 +1181,13 @@ export const styles = StyleSheet.create({
     minHeight: TAP,
     minWidth: TAP,
     paddingHorizontal: space.lg,
-    borderRadius: radius.md,
+    borderRadius: TAP / 2,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
     gap: space.sm,
   },
-  buttonLarge: { minHeight: 52, paddingHorizontal: space.xl },
+  buttonLarge: { minHeight: 52, paddingHorizontal: space.xl, borderRadius: 26 },
   buttonLabel: { ...type.body, fontWeight: "600" },
   shimmer: { flexDirection: "row", flexShrink: 1, minWidth: 0, overflow: "hidden" },
   iconButton: {
@@ -1145,19 +1206,36 @@ export const styles = StyleSheet.create({
   },
   largeHeader: {
     flexDirection: "row",
-    alignItems: "flex-start",
+    alignItems: "center",
     gap: space.md,
     paddingHorizontal: space.lg,
-    paddingBottom: space.md,
+    paddingBottom: space.sm,
   },
   headerLeading: { paddingLeft: space.xs, paddingRight: space.xxs },
   headerText: { flex: 1, minHeight: TAP, justifyContent: "center", gap: 1, paddingHorizontal: space.xs },
   headerTitle: { ...type.headline, fontWeight: "600" },
   largeTitle: { ...type.largeTitle, fontWeight: "700", letterSpacing: -0.4 },
   headerActions: { flexDirection: "row", alignItems: "center", gap: space.sm },
-  status: { flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1 },
-  statusDot: { width: 7, height: 7, borderRadius: 4 },
-  statusLabel: { ...type.meta, fontWeight: "600" },
+  status: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    alignSelf: "center",
+    gap: 6,
+    flexShrink: 1,
+    height: 22,
+    paddingHorizontal: space.sm + 1,
+    borderRadius: radius.round,
+  },
+  statusDot: { width: 6, height: 6, borderRadius: 3 },
+  // Android pads text above and below by default, which sat the word off center in the pill.
+  statusLabel: {
+    fontSize: 12,
+    lineHeight: 15,
+    fontWeight: "600",
+    includeFontPadding: false,
+    textAlignVertical: "center",
+  },
   notice: {
     flexDirection: "row",
     gap: space.md,
@@ -1192,7 +1270,7 @@ export const styles = StyleSheet.create({
   },
   sectionTitle: { flex: 1, ...type.footnote, fontWeight: "600" },
   sectionFooter: { ...type.meta, paddingHorizontal: space.xs },
-  island: { borderRadius: radius.island, overflow: "hidden" },
+  island: { borderRadius: radius.island, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
   divider: { height: StyleSheet.hairlineWidth, marginLeft: space.lg },
   row: {
     minHeight: 56,
@@ -1202,20 +1280,31 @@ export const styles = StyleSheet.create({
     paddingHorizontal: space.lg,
     paddingVertical: space.md,
   },
-  rowLeading: { width: 24, alignItems: "center", justifyContent: "center" },
+  rowLeading: { minWidth: 24, alignItems: "center", justifyContent: "center" },
   rowText: { flex: 1, minWidth: 0, gap: 2 },
   rowTitle: { ...type.body, fontWeight: "500" },
   check: { width: 24, alignItems: "center" },
-  segmented: { flexDirection: "row", padding: 3, borderRadius: radius.md, gap: 3 },
+  segmented: { flexDirection: "row", padding: 3, borderRadius: radius.round, gap: 3 },
+  segmentedCompact: { padding: 3, borderRadius: 11, gap: 2 },
   segment: {
     flex: 1,
-    minHeight: TAP - 2,
-    borderRadius: radius.sm + 1,
+    minHeight: TAP - 4,
+    borderRadius: radius.round,
+    borderWidth: StyleSheet.hairlineWidth,
     alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: space.sm,
   },
+  segmentCompact: { minHeight: 34, borderRadius: 8 },
+  segmentSelected: {
+    shadowColor: "#000",
+    shadowOpacity: 0.06,
+    shadowRadius: 3,
+    shadowOffset: { width: 0, height: 1 },
+    elevation: 1,
+  },
   segmentLabel: { ...type.footnote, fontWeight: "600" },
+  segmentLabelCompact: { ...type.meta, fontWeight: "600" },
   empty: { alignItems: "center", justifyContent: "center", gap: space.sm, padding: space.xl, flexGrow: 1 },
   emptyTitle: { ...type.headline, fontWeight: "600", textAlign: "center", marginTop: space.xs },
   emptyMessage: { ...type.footnote, textAlign: "center", maxWidth: 320 },
@@ -1225,14 +1314,22 @@ export const styles = StyleSheet.create({
   sheetRoot: { flex: 1, justifyContent: "flex-end" },
   scrim: { ...StyleSheet.absoluteFill, backgroundColor: "rgba(0, 0, 0, 0.55)" },
   sheet: {
-    borderTopLeftRadius: radius.island + 4,
-    borderTopRightRadius: radius.island + 4,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
     borderTopWidth: StyleSheet.hairlineWidth,
     paddingTop: space.sm,
     gap: space.xs,
   },
   sheetHandle: { alignSelf: "center", width: 36, height: 4, borderRadius: 2, marginBottom: space.xs },
-  sheetHead: { paddingHorizontal: space.xl, paddingTop: space.xs, paddingBottom: space.sm, gap: 2 },
+  sheetHeadRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.md,
+    paddingHorizontal: space.lg,
+    paddingTop: space.xs,
+    paddingBottom: space.sm,
+  },
+  sheetHeadText: { flex: 1, minWidth: 0, gap: 2 },
   sheetTitle: { ...type.headline, fontWeight: "600" },
   sheetBody: { paddingHorizontal: space.sm },
   sheetOption: {
@@ -1259,4 +1356,69 @@ export const styles = StyleSheet.create({
     minWidth: 0,
   },
   chipLabel: { ...type.meta, fontWeight: "500", flexShrink: 1 },
+});
+
+/**
+ * An on/off switch in the app's own look: a rounded track that fills with the accent when on, and a white knob
+ * that slides across. The whole row it sits in is the tap target; this is what it shows.
+ */
+export function Toggle({
+  value,
+  label,
+  onChange,
+  disabled = false,
+}: {
+  value: boolean;
+  label: string;
+  onChange: (value: boolean) => void;
+  disabled?: boolean;
+}) {
+  const palette = usePalette();
+  const reduced = useReducedMotion();
+  const slide = useRef(new Animated.Value(value ? 1 : 0)).current;
+  useEffect(() => {
+    if (reduced) {
+      slide.setValue(value ? 1 : 0);
+      return;
+    }
+    Animated.timing(slide, {
+      toValue: value ? 1 : 0,
+      duration: 140,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start();
+  }, [value, reduced, slide]);
+  const translateX = slide.interpolate({ inputRange: [0, 1], outputRange: [0, 20] });
+  return (
+    <Tappable
+      accessibilityRole="switch"
+      accessibilityLabel={label}
+      accessibilityState={{ checked: value, disabled }}
+      disabled={disabled}
+      onPress={() => onChange(!value)}
+      hitSlop={10}
+      focusRadius={16}
+      style={[
+        toggleStyles.track,
+        { backgroundColor: value ? palette.accent : palette.overlay, opacity: disabled ? 0.45 : 1 },
+      ]}
+    >
+      <Animated.View style={[toggleStyles.knob, { transform: [{ translateX }] }]} />
+    </Tappable>
+  );
+}
+
+const toggleStyles = StyleSheet.create({
+  track: { width: 48, height: 28, borderRadius: 14, padding: 3, justifyContent: "center" },
+  knob: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: "#ffffff",
+    shadowColor: "#000",
+    shadowOpacity: 0.2,
+    shadowRadius: 2,
+    shadowOffset: { width: 0, height: 1 },
+    elevation: 2,
+  },
 });

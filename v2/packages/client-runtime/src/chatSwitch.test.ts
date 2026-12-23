@@ -85,6 +85,7 @@ function runtime(over: Partial<RuntimeProjection> = {}, starts: "idle" | "failed
       }
       return undefined;
     },
+    context: async (threadId: string) => `Handoff of ${threadId}`,
     readFile: vi.fn(
       async (_threadId: string, file: { path: string }): Promise<string | undefined> => `bytes:${file.path}`,
     ),
@@ -149,6 +150,28 @@ describe("ChatSwitchRunner", () => {
     expect(taken.sent[1]?.name).toBeUndefined();
   });
 
+  it("keeps a sub-agent with its parent, and starts another agent on a level it has", async () => {
+    const fake = runtime({
+      threads: [thread({ status: "idle", startedBy: "parent", permissionMode: "supervised" })],
+      providers: [{ provider: "cursor-agent", displayName: "Grok Build", status: "found", path: "grok" }],
+    } as unknown as Partial<RuntimeProjection>);
+    run(fake).set(change({ provider: "cursor-agent" }));
+    await settle();
+    expect(fake.sent[1]).toMatchObject({ type: "thread.start", startedBy: "parent", permissionMode: "read-only" });
+  });
+
+  it("waits for the agent's own running tasks", async () => {
+    const step = { threadId: "old", kind: "tool", title: "Task", subAgent: { name: "Explore" } };
+    const tasks = (status: string) => ({ activities: [{ ...step, status }] }) as unknown as Partial<RuntimeProjection>;
+    const fake = runtime({ threads: [thread({ status: "idle" })], ...tasks("running") });
+    run(fake).set(change());
+    await settle();
+    expect(fake.sent).toEqual([]);
+    fake.change(tasks("completed"));
+    await settle();
+    expect(fake.types()).toEqual(["thread.stop", "thread.start"]);
+  });
+
   it("does not switch in the instant between two queued messages", async () => {
     const fake = runtime({ queuedMessages: [queued("q1")] });
     const switches = run(fake);
@@ -170,7 +193,7 @@ describe("ChatSwitchRunner", () => {
     await settle();
     expect(fake.types()).toEqual(["thread.stop", "thread.start", "thread.queue"]);
     expect(fake.sent[2]).toMatchObject({ threadId: "id1", text: CONTINUE_TEXT });
-    expect(String(fake.sent[2]?.context)).toContain("Fix login");
+    expect(String(fake.sent[2]?.context)).toContain("Handoff of old");
   });
 
   it("moves queued messages in order, then the held text, with the handoff on the first only", async () => {
@@ -185,7 +208,7 @@ describe("ChatSwitchRunner", () => {
     const messages = fake.sent.filter((command) => command.type === "thread.queue");
     expect(messages.map((command) => command.text)).toEqual(["one", "two", "three", "four"]);
     expect(messages[2]?.attachments).toEqual([file]);
-    expect(String(messages[0]?.context).startsWith("room\n\nYou are taking over")).toBe(true);
+    expect(messages[0]?.context).toBe("room\n\nHandoff of old");
     expect(messages[1]?.context).toBeUndefined();
     expect(fake.types().filter((type) => type === "thread.queue.remove")).toHaveLength(2);
   });
@@ -312,14 +335,14 @@ describe("ChatSwitches", () => {
     expect(switches.get("old")).toBeUndefined();
   });
 
-  it("shows phones no file bytes and no account", () => {
+  it("shows phones no file bytes", () => {
     const switches = new ChatSwitches();
     const files = [{ name: "a.png", mimeType: "image/png" as const, dataBase64: "QUJD" }];
     switches.set(change({ accountId: "work", held: [{ text: "x".repeat(900), files }] }));
     const [summary] = switches.summary();
-    expect(summary).toMatchObject({ running: false, held: [{ files: 1 }] });
+    expect(summary).toMatchObject({ running: false, accountId: "work", held: [{ files: 1 }] });
     expect(summary?.held[0]?.text.length).toBeLessThanOrEqual(501);
-    expect(JSON.stringify(summary)).not.toMatch(/QUJD|work/u);
+    expect(JSON.stringify(summary)).not.toMatch(/QUJD/u);
   });
 
   it("says what is held and whether it went out", () => {

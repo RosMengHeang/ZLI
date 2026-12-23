@@ -7,6 +7,9 @@ import {
   type AccountCommand,
   type AccountDraft,
   type AccountListResult,
+  type AcpRegistryListResult,
+  type DynamicAcpProviderId,
+  type SavedAcpAgent,
   type AccountSignIn,
   type AccountSignInResult,
   AGENT_SETTINGS_COMMAND_TYPES,
@@ -58,7 +61,6 @@ import {
   type PullRequestCommand,
   type RpcRequest,
   type RuntimeError,
-  type RuntimeProjection,
   SKILL_COMMAND_TYPES,
   type SkillCommand,
   TerminalId,
@@ -67,11 +69,14 @@ import {
   type UsageCommand,
   type UsageRange,
   type UsageReport,
+  type UsageSettings,
 } from "@zli-v2/contracts";
 import { type RawData, WebSocket, WebSocketServer } from "ws";
 
 import { CheckpointError, type TurnCheckpoints } from "../checkpoints/TurnCheckpoints.js";
+import { parkableThreads } from "../db/StepParking.js";
 import { findAgentServers } from "../devservers/agentServers.js";
+import { findBackgroundCommands, stopBackgroundCommand } from "../devservers/backgroundCommands.js";
 import { errorCode, FileService, FileServiceError } from "../files/FileService.js";
 import { CloneError, cloneRepository } from "../forges/clone.js";
 import { ForgeService } from "../forges/ForgeService.js";
@@ -89,8 +94,8 @@ import { forgetCachedCliModels, unavailableProviderDiscovery } from "../provider
 import {
   checkProviderUpdates,
   forgetLatestVersions,
+  installedUpdatePlan,
   parseVersion,
-  planProviderUpdate,
   runUpdateCommand,
 } from "../providers/providerUpdates.js";
 import { GitChangesError, GitChangesService, runGitChangesCommand } from "../review/GitChangesService.js";
@@ -107,7 +112,7 @@ import { SkillError } from "../skills/skillFolders.js";
 import type { TerminalService, TerminalSubscription } from "../terminal/TerminalService.js";
 import { readableTerminalText } from "../terminal/terminalText.js";
 import { readZliConfig } from "../worktrees/zliConfig.js";
-import { AttachmentError, readThreadAttachment, storeThreadAttachments } from "./attachments.js";
+import { AttachmentError, readThreadAttachment, storeThreadAttachments, withAttachedPaths } from "./attachments.js";
 
 /** Fits thread.send or thread.queue with eight 10 MiB images as base64 (about 112 MB) plus the JSON envelope. */
 const MAX_FRAME_BYTES = 128 * 1024 * 1024;
@@ -121,6 +126,8 @@ const HELLO_TIMEOUT_MS = 5_000;
  * client gets a fresh projection once discovery finishes.
  */
 const PROVIDER_DISCOVERY_WAIT_MS = 250;
+/** Terminal output held in a client's socket before its terminals wait for it to catch up. */
+const MAX_TERMINAL_BUFFERED_BYTES = 1024 * 1024;
 
 type RpcServerOptions = {
   engine: Engine;
@@ -155,14 +162,19 @@ type RpcServerOptions = {
   };
   /** Background sign-ins for saved accounts. Without it, Sign in answers that it runs in a terminal. */
   accountSignIns?: {
+    signOut?(accountId: string): Promise<void>;
     start(accountId: string): Promise<AccountSignIn | undefined>;
     status(accountId: string): AccountSignIn | undefined;
     cancel(accountId: string): AccountSignIn | undefined;
   };
   /** Plan limits per login. Without it, limits commands are answered as unavailable. */
-  limits?: { read(refresh?: boolean): Promise<PlanLimitsResult> };
+  limits?: { read(refresh?: boolean, options?: { partial?: boolean }): Promise<PlanLimitsResult> };
   /** Tokens and cost from the agents' session logs. Without it, usage commands are answered as unavailable. */
-  usage?: { read(range: UsageRange, timeZone?: string): Promise<UsageReport> };
+  usage?: {
+    read(range: UsageRange, timeZone?: string): Promise<UsageReport>;
+    readSettings?(): Promise<UsageSettings>;
+    saveSettings?(settings: UsageSettings): Promise<UsageSettings>;
+  };
   /** Settings applied when chat agents start. Without it, agent settings commands are answered as unavailable. */
   agentSettings?: { read(): AgentSettings; save(settings: AgentSettings): Promise<AgentSettings> };
   /** Folders found in past Claude Code and Codex sessions. Without it, the scan is answered as unavailable. */
@@ -173,6 +185,21 @@ type RpcServerOptions = {
   clearProviderProblem?: (provider: ListedProviderKind) => void;
   /** Called when what discovery reports changes without a new scan, such as a run failing for want of a plan. */
   onProvidersChanged?: (listener: () => void) => () => void;
+  /** Official ACP Registry + user-defined custom ACP agents. */
+  acpAgents?: {
+    listRegistry(refresh?: boolean): Promise<AcpRegistryListResult>;
+    list(): Promise<readonly SavedAcpAgent[]>;
+    addRegistry(registryId: string): Promise<SavedAcpAgent>;
+    saveCustom(input: {
+      id?: DynamicAcpProviderId;
+      name: string;
+      command: string;
+      args: string[];
+      env?: Record<string, string>;
+      description?: string;
+    }): Promise<SavedAcpAgent>;
+    remove(id: DynamicAcpProviderId): Promise<boolean>;
+  };
   host?: string;
   port?: number;
 };
@@ -200,6 +227,7 @@ export class RpcServer {
   private readonly refreshProviders: RpcServerOptions["refreshProviders"];
   private readonly clearProviderProblem: RpcServerOptions["clearProviderProblem"];
   private readonly stopProvidersWatch: (() => void) | undefined;
+  private readonly acpAgents: RpcServerOptions["acpAgents"];
   private readonly limits: RpcServerOptions["limits"];
   private readonly usage: RpcServerOptions["usage"];
   private readonly agentSettings: RpcServerOptions["agentSettings"];
@@ -213,6 +241,12 @@ export class RpcServer {
   private readonly updatingProviders = new Set<string>();
   private readonly clients = new Set<WebSocket>();
   private readonly pendingClients = new Set<WebSocket>();
+  /** Clients that read quiet chats' steps when they need them, with the chats whose steps each was not sent. */
+  private readonly parkedStepsClients = new WeakMap<WebSocket, Set<string>>();
+  /** The agents each client was last sent, so discovering the same ones again does not resend its projection. */
+  private readonly sentProviders = new WeakMap<WebSocket, string>();
+  /** Terminals whose snapshot is still in the client's socket. */
+  private readonly unsentSnapshots = new WeakMap<WebSocket, Set<string>>();
   private readonly clientCleanup = new Map<WebSocket, () => void>();
 
   constructor(options: RpcServerOptions) {
@@ -230,6 +264,7 @@ export class RpcServer {
     this.refreshProviders = options.refreshProviders;
     this.clearProviderProblem = options.clearProviderProblem;
     this.stopProvidersWatch = options.onProvidersChanged?.(() => void this.broadcastProviders());
+    this.acpAgents = options.acpAgents;
     this.attachmentsDir = options.attachmentsDir;
     this.pullRequestService = options.pullRequestService ?? new PullRequestService();
     this.gitChangesService = options.gitChangesService ?? new GitChangesService();
@@ -297,13 +332,38 @@ export class RpcServer {
   }
 
   /** `onLateProviders` runs when discovery outlasts the wait, once fresh providers are available. */
-  private async projectionSnapshot(
-    onLateProviders?: (providers: ProviderDiscovery[]) => void,
-  ): Promise<RuntimeProjection> {
-    const providers = await this.providersWithinWait(onLateProviders);
+  private async sendSnapshot(client: WebSocket): Promise<number> {
+    const providers = await this.providersWithinWait((late) => void this.sendWithProviders(client, late));
     // Read after discovery so the snapshot is not older than the events sent while it ran.
-    const projection = await this.engine.projection();
-    return providers ? { ...projection, providers } : projection;
+    return this.sendProjection(client, providers);
+  }
+
+  /** Sends the projection, whole unless the client asked for quiet chats' steps to be left out. */
+  private async sendProjection(client: WebSocket, providers: ProviderDiscovery[] | undefined): Promise<number> {
+    const extra = providers ? { providers } : {};
+    if (providers) this.sentProviders.set(client, JSON.stringify(providers));
+    if (this.parkedStepsClients.has(client)) {
+      // Quiet chats go without their steps even before they are parked, as on the first start after an update.
+      const { projection, parkedThreads } = await this.engine.projectionAndParked((current) =>
+        parkableThreads(current, Date.now()),
+      );
+      this.parkedStepsClients.set(client, new Set(parkedThreads));
+      send(client, { type: "projection", projection: { ...projection, ...extra, parkedThreads } });
+      return projection.lastSequence;
+    }
+    const { json, lastSequence } = await this.engine.projectionJson(extra);
+    if (client.readyState === WebSocket.OPEN) client.send(`{"type":"projection","projection":${json}}`);
+    return lastSequence;
+  }
+
+  /** Has clients that leave quiet chats' steps to the runtime drop the ones parked since their last projection. */
+  async sendParkedSteps(): Promise<void> {
+    const { parkedThreads } = await this.engine.projectionAndParked();
+    for (const client of this.clients) {
+      const without = this.parkedStepsClients.get(client);
+      if (without && parkedThreads.some((threadId) => !without.has(threadId)))
+        void this.sendProjection(client, this.lastProviders).catch(() => undefined);
+    }
   }
 
   private async providersWithinWait(
@@ -333,8 +393,9 @@ export class RpcServer {
 
   private async sendWithProviders(client: WebSocket, providers: ProviderDiscovery[]): Promise<void> {
     if (client.readyState !== WebSocket.OPEN) return;
+    if (this.sentProviders.get(client) === JSON.stringify(providers)) return;
     try {
-      send(client, { type: "projection", projection: { ...(await this.engine.projection()), providers } });
+      await this.sendProjection(client, providers);
     } catch {
       // The client asks for a projection again when it notices a gap.
     }
@@ -538,11 +599,71 @@ export class RpcServer {
       reject("Project does not exist.", false);
       return true;
     }
+    // A worktree of this project only: a worktree id from another project is refused, not read.
+    const worktree = command.worktreeId
+      ? projection.worktrees.find(
+          (candidate) => candidate.worktreeId === command.worktreeId && candidate.projectId === project.projectId,
+        )
+      : undefined;
+    if (command.worktreeId && !worktree) {
+      reject("That worktree is not part of this project.", false);
+      return true;
+    }
     try {
-      const result = await this.gitChangesService.checkedOutBranch(project.path);
+      const result = await this.gitChangesService.checkedOutBranch(worktree?.path ?? project.path);
       send(client, { type: "response", response: { commandId: request.commandId, accepted: true, result } });
     } catch (error) {
       reject(error instanceof GitChangesError ? error.message : "The project's branch could not be read.", true);
+    }
+    return true;
+  }
+
+  /** A chat's older messages come from the database a page at a time; reading them records nothing. */
+  private async handleThreadHistory(client: WebSocket, request: RpcRequest): Promise<boolean> {
+    const command = request.command;
+    if (command.type !== "thread.history") return false;
+    try {
+      const result = await this.engine.history(command);
+      send(client, { type: "response", response: { commandId: request.commandId, accepted: true, result } });
+    } catch (error) {
+      send(client, {
+        type: "response",
+        response: {
+          commandId: request.commandId,
+          accepted: false,
+          error: {
+            code: "internal",
+            message: error instanceof Error ? error.message : "Older messages could not be read.",
+            retryable: true,
+          },
+        },
+      });
+    }
+    return true;
+  }
+
+  /** The steps of chats the client's projection left out. Reading them records nothing. */
+  private async handleThreadSteps(client: WebSocket, request: RpcRequest): Promise<boolean> {
+    const command = request.command;
+    if (command.type !== "thread.steps") return false;
+    try {
+      // Sent from inside the read, so no later event reaches the client before the steps it adds to.
+      await this.engine.threadSteps(command.threadIds, (result) =>
+        send(client, { type: "response", response: { commandId: request.commandId, accepted: true, result } }),
+      );
+    } catch (error) {
+      send(client, {
+        type: "response",
+        response: {
+          commandId: request.commandId,
+          accepted: false,
+          error: {
+            code: "internal",
+            message: error instanceof Error ? error.message : "The chat's steps could not be read.",
+            retryable: true,
+          },
+        },
+      });
     }
     return true;
   }
@@ -668,8 +789,13 @@ export class RpcServer {
         send(client, { type: "response", response: { commandId: request.commandId, accepted: true, result } });
         return true;
       }
+      if (command.type === "accounts.signOut") {
+        if (!this.accountSignIns?.signOut) throw new Error("Sign out is not available here.");
+        await this.accountSignIns.signOut(command.accountId);
+      }
+      if (command.type === "accounts.delete") this.accountSignIns?.cancel(command.accountId);
       const result =
-        command.type === "accounts.list"
+        command.type === "accounts.list" || command.type === "accounts.signOut"
           ? await store.list()
           : command.type === "accounts.save"
             ? await store.save(command.account)
@@ -688,6 +814,68 @@ export class RpcServer {
    * Setup asks for agents again and for the folders past agent sessions ran in; neither writes anything.
    * Settings checks agent CLIs for new versions and updates one when the person asks.
    */
+  private async handleAcpCommand(client: WebSocket, request: RpcRequest): Promise<boolean> {
+    const command = request.command;
+    if (
+      command.type !== "acp.registry.list" &&
+      command.type !== "acp.agents.list" &&
+      command.type !== "acp.agents.addRegistry" &&
+      command.type !== "acp.agents.saveCustom" &&
+      command.type !== "acp.agents.remove"
+    ) {
+      return false;
+    }
+    const respond = (result: unknown) =>
+      send(client, { type: "response", response: { commandId: request.commandId, accepted: true, result } });
+    const reject = (error: RuntimeError) =>
+      send(client, { type: "response", response: { commandId: request.commandId, accepted: false, error } });
+    if (!this.acpAgents) {
+      reject({ code: "unavailable", message: "ACP agents are not available here.", retryable: false });
+      return true;
+    }
+    const discover = this.refreshProviders ?? this.discoverProviders;
+    const refreshAndBroadcast = async () => {
+      const providers = discover ? [...(await discover())] : [];
+      this.lastProviders = providers;
+      for (const other of this.clients) void this.sendWithProviders(other, providers);
+      return providers;
+    };
+    try {
+      if (command.type === "acp.registry.list") {
+        respond(await this.acpAgents.listRegistry(command.refresh));
+      } else if (command.type === "acp.agents.list") {
+        respond({ agents: await this.acpAgents.list() });
+      } else if (command.type === "acp.agents.addRegistry") {
+        const agent = await this.acpAgents.addRegistry(command.registryId);
+        const providers = await refreshAndBroadcast();
+        respond({ agent, providers });
+      } else if (command.type === "acp.agents.saveCustom") {
+        const draft = command.agent;
+        const agent = await this.acpAgents.saveCustom({
+          ...(draft.id ? { id: draft.id } : {}),
+          name: draft.name,
+          command: draft.command,
+          args: draft.args ?? [],
+          ...(draft.env ? { env: draft.env } : {}),
+          ...(draft.description ? { description: draft.description } : {}),
+        });
+        const providers = await refreshAndBroadcast();
+        respond({ agent, providers });
+      } else {
+        const removed = await this.acpAgents.remove(command.id);
+        const providers = await refreshAndBroadcast();
+        respond({ removed, providers });
+      }
+    } catch (error) {
+      reject({
+        code: "invalid_request",
+        message: error instanceof Error ? error.message : "ACP agent request failed.",
+        retryable: false,
+      });
+    }
+    return true;
+  }
+
   private async handleHistoryCommand(client: WebSocket, request: RpcRequest): Promise<boolean> {
     const command = request.command;
     if (!isHistoryCommand(command)) return false;
@@ -712,6 +900,7 @@ export class RpcServer {
       }
       return true;
     }
+
     if (command.type === "providers.checkUpdates" || command.type === "providers.update") {
       const discover = this.refreshProviders ?? this.discoverProviders;
       if (!discover) {
@@ -722,6 +911,8 @@ export class RpcServer {
         try {
           const providers = [...(await discover())];
           this.lastProviders = providers;
+          for (const other of this.clients) void this.sendWithProviders(other, providers);
+          forgetLatestVersions();
           respond({ updates: await checkProviderUpdates(providers) });
         } catch {
           reject({ code: "internal", message: "ZLI could not check for agent updates. Try again.", retryable: true });
@@ -740,7 +931,11 @@ export class RpcServer {
           reject({ code: "invalid_request", message: "This agent is not installed.", retryable: false });
           return true;
         }
-        const plan = planProviderUpdate(provider, before.path);
+        if (before.bundled) {
+          reject({ code: "invalid_request", message: "Grok Build updates with ZLI.", retryable: false });
+          return true;
+        }
+        const plan = installedUpdatePlan(before);
         if (!plan.command || !plan.args) {
           reject({
             code: "invalid_request",
@@ -759,17 +954,20 @@ export class RpcServer {
         const oldVersion = parseVersion(before.version);
         const newVersion = after?.status === "found" ? parseVersion(after.version) : undefined;
         const moved = newVersion !== undefined && newVersion !== oldVersion;
+        const updates = await checkProviderUpdates(providers);
+        const stillBehind = updates.some((entry) => entry.provider === provider && entry.status === "behind");
         const name = before.displayName;
         respond({
           provider,
-          outcome: !run.ok ? "failed" : moved ? "updated" : "unchanged",
-          message: !run.ok
-            ? `${name} did not update.`
-            : moved
-              ? `${name} is now on ${newVersion}.`
-              : `${name} is already up to date${newVersion ? ` on ${newVersion}` : ""}.`,
+          outcome: !run.ok || stillBehind ? "failed" : moved ? "updated" : "unchanged",
+          message:
+            !run.ok || stillBehind
+              ? `${name} did not update.`
+              : moved
+                ? `${name} is now on ${newVersion}.`
+                : `${name} is already up to date${newVersion ? ` on ${newVersion}` : ""}.`,
           ...(!run.ok && run.output ? { output: run.output } : {}),
-          updates: await checkProviderUpdates(providers),
+          updates,
         });
       } catch {
         reject({ code: "internal", message: "The update could not start. Try again.", retryable: true });
@@ -802,7 +1000,7 @@ export class RpcServer {
       return true;
     }
     try {
-      const result = await this.limits.read(command.refresh === true);
+      const result = await this.limits.read(command.refresh === true, { partial: command.partial === true });
       send(client, { type: "response", response: { commandId: request.commandId, accepted: true, result } });
     } catch {
       reject({ code: "internal", message: "Plan limits could not be read.", retryable: true });
@@ -820,11 +1018,26 @@ export class RpcServer {
       reject({ code: "unavailable", message: "Usage is not available here.", retryable: false });
       return true;
     }
-    try {
-      const result = await this.usage.read(command.range, command.timeZone);
-      send(client, { type: "response", response: { commandId: request.commandId, accepted: true, result } });
-    } catch {
-      reject({ code: "internal", message: "Usage could not be read.", retryable: true });
+    const usage = this.usage;
+    const answer = async (work: () => Promise<unknown> | undefined, failure: string) => {
+      const pending = work();
+      if (!pending) {
+        reject({ code: "unavailable", message: "Usage settings are not available here.", retryable: false });
+        return;
+      }
+      try {
+        const result = await pending;
+        send(client, { type: "response", response: { commandId: request.commandId, accepted: true, result } });
+      } catch {
+        reject({ code: "internal", message: failure, retryable: true });
+      }
+    };
+    if (command.type === "usage.settings.read") {
+      await answer(() => usage.readSettings?.(), "Usage settings could not be read.");
+    } else if (command.type === "usage.settings.save") {
+      await answer(() => usage.saveSettings?.(command.settings), "Usage settings could not be saved.");
+    } else {
+      await answer(() => usage.read(command.range, command.timeZone), "Usage could not be read.");
     }
     return true;
   }
@@ -913,15 +1126,24 @@ export class RpcServer {
     return true;
   }
 
-  /** The local servers chat agents started themselves, read from their steps and a port check. */
+  /**
+   * The local servers chat agents started themselves, read from their steps and a port check, and the
+   * commands they left running in the background, found among ZLI's own processes.
+   */
   private async handleAgentServers(client: WebSocket, request: RpcRequest): Promise<boolean> {
     const command = request.command;
+    if (command.type === "devserver.stopBackground") return this.handleStopBackground(client, request, command);
     if (command.type !== "devserver.agentServers") return false;
     try {
-      const servers = await findAgentServers(await this.engine.projection(), command.threadIds);
+      const projection = await this.engine.threadSteps(command.threadIds);
+      const [servers, background] = await Promise.all([
+        findAgentServers(projection, command.threadIds),
+        // A machine whose process list cannot be read still shows the servers.
+        findBackgroundCommands(projection, command.threadIds).catch(() => []),
+      ]);
       send(client, {
         type: "response",
-        response: { commandId: request.commandId, accepted: true, result: { servers } },
+        response: { commandId: request.commandId, accepted: true, result: { servers, background } },
       });
     } catch {
       send(client, {
@@ -930,6 +1152,40 @@ export class RpcServer {
           commandId: request.commandId,
           accepted: false,
           error: { code: "internal", message: "ZLI could not check the agent's servers.", retryable: true },
+        },
+      });
+    }
+    return true;
+  }
+
+  private async handleStopBackground(
+    client: WebSocket,
+    request: RpcRequest,
+    command: { threadId: string; activityId: string },
+  ): Promise<boolean> {
+    try {
+      const stopped = await stopBackgroundCommand(
+        await this.engine.threadSteps([command.threadId]),
+        command.threadId,
+        command.activityId,
+      );
+      send(client, {
+        type: "response",
+        response: stopped
+          ? { commandId: request.commandId, accepted: true, result: { stopped } }
+          : {
+              commandId: request.commandId,
+              accepted: false,
+              error: { code: "invalid_request", message: "That command is no longer running.", retryable: false },
+            },
+      });
+    } catch {
+      send(client, {
+        type: "response",
+        response: {
+          commandId: request.commandId,
+          accepted: false,
+          error: { code: "internal", message: "ZLI could not stop the command.", retryable: true },
         },
       });
     }
@@ -1120,6 +1376,18 @@ export class RpcServer {
       const [image] = await storeThreadAttachments(this.attachmentsDir, command.threadId, [command.image]);
       return { ...request, command: { ...command, image } };
     }
+    if (command.type === "buddy.chat.send" || command.type === "buddies.team.send") {
+      if (!command.attachments || command.attachments.length === 0) return request;
+      const folder =
+        command.type === "buddy.chat.send" ? `buddy-${command.buddyId}` : `group-${command.groupId ?? "team"}`;
+      const stored = await storeThreadAttachments(this.attachmentsDir, folder, command.attachments);
+      const { attachments: _uploads, ...rest } = command;
+      const text = withAttachedPaths(
+        stored.map((file) => file.path),
+        command.text,
+      );
+      return { ...request, command: { ...rest, text } };
+    }
     if (command.type !== "thread.send" && command.type !== "thread.queue") return request;
     if (!command.attachments || command.attachments.length === 0) return request;
     const attachments = await storeThreadAttachments(this.attachmentsDir, command.threadId, command.attachments);
@@ -1202,6 +1470,8 @@ export class RpcServer {
         if (await this.handleCheckpointCommand(client, message.data.request)) return;
         if (await this.handleProjectConfig(client, message.data.request)) return;
         if (await this.handleProjectBranch(client, message.data.request)) return;
+        if (await this.handleThreadHistory(client, message.data.request)) return;
+        if (await this.handleThreadSteps(client, message.data.request)) return;
         if (await this.handleMcpCommand(client, message.data.request)) return;
         if (await this.handleSkillCommand(client, message.data.request)) return;
         if (await this.handlePluginCommand(client, message.data.request)) return;
@@ -1209,6 +1479,7 @@ export class RpcServer {
         if (await this.handleLimitsCommand(client, message.data.request)) return;
         if (await this.handleUsageCommand(client, message.data.request)) return;
         if (await this.handleAgentSettingsCommand(client, message.data.request)) return;
+        if (await this.handleAcpCommand(client, message.data.request)) return;
         if (await this.handleHistoryCommand(client, message.data.request)) return;
         try {
           let request: RpcRequest;
@@ -1282,16 +1553,20 @@ export class RpcServer {
         }
         return;
       case "subscribe": {
-        const unsubscribe = this.engine.subscribe((event) => send(client, { type: "event", envelope: event }));
+        if (message.data.parkedSteps) this.parkedStepsClients.set(client, new Set());
+        else this.parkedStepsClients.delete(client);
+        const unsubscribe = this.engine.subscribe((envelope) => {
+          // The client folds this step in, so it holds some of the chat's steps from here on.
+          if (envelope.event.type === "thread.activity.updated")
+            this.parkedStepsClients.get(client)?.delete(envelope.event.activity.threadId);
+          send(client, { type: "event", envelope });
+        });
         setUnsubscribe(unsubscribe);
         try {
-          const projection = await this.projectionSnapshot(
-            (providers) => void this.sendWithProviders(client, providers),
-          );
-          send(client, { type: "projection", projection });
+          const lastSequence = await this.sendSnapshot(client);
           // The snapshot already folds in every event up to its lastSequence; replaying those would make
           // a first subscribe send the whole event log for the client to discard as duplicates.
-          const after = Math.max(message.data.afterSequence, projection.lastSequence);
+          const after = Math.max(message.data.afterSequence, lastSequence);
           for (const event of await this.engine.eventsAfter(after)) {
             send(client, { type: "event", envelope: event });
           }
@@ -1305,10 +1580,7 @@ export class RpcServer {
         return;
       }
       case "projection.get":
-        send(client, {
-          type: "projection",
-          projection: await this.projectionSnapshot((providers) => void this.sendWithProviders(client, providers)),
-        });
+        await this.sendSnapshot(client);
         return;
       case "terminal.attach": {
         if (!this.terminalService) {
@@ -1316,12 +1588,20 @@ export class RpcServer {
           return;
         }
         const key = message.data.terminalId as string;
+        const unsent = this.unsentSnapshots.get(client) ?? new Set();
+        this.unsentSnapshots.set(client, unsent);
+        // A client that reads slowly asks again until the snapshot arrives. Each one can be the whole scrollback,
+        // so another is not queued behind the one on its way.
+        if (unsent.has(key)) return;
         terminalSubscriptions.get(key)?.close();
         try {
           const attachment = this.terminalService.attach(TerminalId.parse(key), message.data.afterSequence);
           terminalSubscriptions.set(key, attachment.subscription);
-          send(client, { type: "terminal.snapshot", snapshot: attachment.snapshot });
-          void pumpTerminal(client, key, attachment.subscription, terminalSubscriptions);
+          unsent.add(key);
+          void send(client, { type: "terminal.snapshot", snapshot: attachment.snapshot }).then(() =>
+            unsent.delete(key),
+          );
+          void pumpTerminal(client, key, attachment.subscription, terminalSubscriptions, unsent);
         } catch (error) {
           sendError(client, {
             code: "unavailable",
@@ -1548,8 +1828,10 @@ function secureEqual(left: string, right: string): boolean {
   return leftBytes.length === rightBytes.length && timingSafeEqual(leftBytes, rightBytes);
 }
 
-function send(client: WebSocket, message: unknown): void {
-  if (client.readyState === WebSocket.OPEN) client.send(JSON.stringify(message));
+/** Resolves once the message left this process, or the socket closed. */
+function send(client: WebSocket, message: unknown): Promise<void> {
+  if (client.readyState !== WebSocket.OPEN) return Promise.resolve();
+  return new Promise((resolve) => client.send(JSON.stringify(message), () => resolve()));
 }
 
 function sendError(client: WebSocket, error: RuntimeError): void {
@@ -1561,13 +1843,22 @@ async function pumpTerminal(
   terminalId: string,
   subscription: TerminalSubscription,
   subscriptions: Map<string, TerminalSubscription>,
+  unsentSnapshots: Set<string>,
 ): Promise<void> {
   try {
     while (subscriptions.get(terminalId) === subscription) {
       const message = await subscription.next();
       if (!message) return;
-      send(client, { type: "terminal.stream", message });
-      if (message.kind === "exit") return;
+      // A client that reads slower than the terminal prints: the rest waits in the subscription, which is bounded
+      // and has the client read the scrollback again when it overflows, instead of piling up in the socket.
+      const behind = client.bufferedAmount > MAX_TERMINAL_BUFFERED_BYTES;
+      // The client attaches once more when it reads this, and that attach must be answered.
+      if (message.kind === "snapshot_required") unsentSnapshots.delete(terminalId);
+      const written = send(client, { type: "terminal.stream", message });
+      // After snapshot_required output is missing here, so nothing may follow it: the client attaches again and gets
+      // the rest from there, the exit last.
+      if (message.kind !== "chunk") return;
+      if (behind) await written;
     }
   } finally {
     if (subscriptions.get(terminalId) === subscription) subscriptions.delete(terminalId);

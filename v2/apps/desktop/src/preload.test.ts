@@ -31,8 +31,11 @@ describe("preload API", () => {
       "dispatch",
       "getProjection",
       "onProjection",
+      "onProjectionChange",
       "attachTerminal",
       "onTerminal",
+      "connected",
+      "onConnection",
       "onEvent",
     ]);
     expect("send" in api).toBe(false);
@@ -105,6 +108,35 @@ describe("preload API", () => {
     unsubscribe();
     expect(listeners.has("zli:runtime:projection")).toBe(false);
     expect(listeners.has("zli:runtime:projection-event")).toBe(false);
+  });
+
+  it("forwards validated changes without keeping or refetching a second projection", async () => {
+    const listeners = new Map<string, (event: unknown, value: unknown) => void>();
+    const invoke = vi.fn(async () => null);
+    const api = createPreloadApi({
+      invoke,
+      on: (channel, listener) => {
+        listeners.set(channel, listener);
+        return () => listeners.delete(channel);
+      },
+    });
+    const seen = vi.fn();
+    const stop = api.runtime.onProjectionChange(seen);
+    const envelope = {
+      protocolVersion: 1,
+      sequence: 12,
+      eventId: "00000000-0000-4000-8000-000000000912",
+      occurredAt: "2026-09-21T00:00:00.000Z",
+      event: { type: "browser.closed", browserTabId: "00000000-0000-4000-8000-000000000010" },
+    };
+    listeners.get("zli:runtime:projection-event")?.({}, {});
+    listeners.get("zli:runtime:projection")?.({}, {});
+    listeners.get("zli:runtime:projection-event")?.({}, envelope);
+    expect(seen).toHaveBeenCalledTimes(1);
+    expect(seen).toHaveBeenCalledWith({ kind: "event", envelope });
+    expect(invoke).not.toHaveBeenCalled();
+    stop();
+    expect(listeners.size).toBe(0);
   });
 
   it("folds events onto the projection the renderer fetched first", async () => {
@@ -314,8 +346,18 @@ describe("preload API", () => {
       hosts: ["192.168.1.20"],
       port: 47321,
       devices: [
-        { deviceId: "d1", name: "Pixel 9", pairedAt: "2026-01-02T03:04:05.000Z", connected: true, push: false },
+        {
+          deviceId: "d1",
+          name: "Pixel 9",
+          pairedAt: "2026-01-02T03:04:05.000Z",
+          connected: true,
+          push: false,
+          lastRoute: "relay",
+        },
       ],
+      previewTunnel: true,
+      relay: { available: true, enabled: true, state: "online", remoteTerminalInput: false },
+      pairingRequest: { id: "req-1", deviceName: "Pixel 9", code: "042917", expiresAt: "2026-01-02T03:06:05.000Z" },
     };
     const api = createPreloadApi({
       invoke: async (channel, payload) => {
@@ -332,11 +374,25 @@ describe("preload API", () => {
     await api.mobileAccess.setEnabled("yes" as never);
     await api.mobileAccess.startPairing();
     await api.mobileAccess.revoke("d1");
+    await api.mobileAccess.setRelayEnabled("yes" as never);
+    await api.mobileAccess.setRelayEnabled(true);
+    await api.mobileAccess.setRemoteTerminalInput(1 as never);
+    await api.mobileAccess.retryRelay();
+    await api.mobileAccess.respondToPairing("req-1", true);
+    await api.mobileAccess.respondToPairing("req-1", "yes" as never);
+    await api.mobileAccess.respondToPairing(7 as never, true);
     expect(calls).toEqual([
       { channel: "zli:remote:get-status", payload: undefined },
       { channel: "zli:remote:set-enabled", payload: { enabled: false } },
       { channel: "zli:remote:start-pairing", payload: undefined },
       { channel: "zli:remote:revoke", payload: { deviceId: "d1" } },
+      { channel: "zli:remote:set-relay-enabled", payload: { enabled: false } },
+      { channel: "zli:remote:set-relay-enabled", payload: { enabled: true } },
+      { channel: "zli:remote:set-remote-terminal-input", payload: { enabled: false } },
+      { channel: "zli:remote:retry-relay", payload: undefined },
+      { channel: "zli:remote:respond-to-pairing", payload: { id: "req-1", allow: true } },
+      { channel: "zli:remote:respond-to-pairing", payload: { id: "req-1", allow: false } },
+      { channel: "zli:remote:respond-to-pairing", payload: { id: "7", allow: true } },
     ]);
 
     const received: unknown[] = [];

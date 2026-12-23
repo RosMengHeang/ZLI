@@ -16,7 +16,9 @@ type Layout = { folder: string; executable: string };
 function layouts(platform: NodeJS.Platform): Layout[] {
   if (platform === "win32") return [{ folder: "win-unpacked", executable: "win-unpacked/ZLI.exe" }];
   if (platform === "darwin") {
-    return ["mac", "mac-arm64", "mac-x64"].map((dir) => ({
+    // A package of both architectures leaves two apps. Test the one this Mac runs without Rosetta.
+    const dirs = process.arch === "arm64" ? ["mac-arm64", "mac"] : ["mac", "mac-x64", "mac-arm64"];
+    return dirs.map((dir) => ({
       folder: `${dir}/ZLI.app`,
       executable: `${dir}/ZLI.app/Contents/MacOS/ZLI`,
     }));

@@ -4,7 +4,7 @@ import type { RuntimeProjection } from "@zli-v2/contracts";
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { PullRequestPane } from "./PullRequestPane.js";
+import { PullRequestPane, updatedPhrase } from "./PullRequestPane.js";
 import { resetPullRequestStoreForTests } from "./pullRequestStore.js";
 import { buttonByLabel, buttonByText, cleanupRuntimeRenders, renderWithRuntime, worktree } from "./testRuntime.js";
 
@@ -18,6 +18,15 @@ const status = (pullRequest?: Record<string, unknown>) => ({
   uncommittedFiles: 0,
   defaults: { title: "", body: "", base: "main" },
   ...(pullRequest ? { pullRequest } : {}),
+});
+
+describe("updatedPhrase", () => {
+  it("says ago only after a duration, never after now or a date", () => {
+    const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+    expect(updatedPhrase(minutesAgo(0))).toBe("updated just now");
+    expect(updatedPhrase(minutesAgo(5))).toBe("updated 5m ago");
+    expect(updatedPhrase(minutesAgo(60 * 24 * 30))).not.toMatch(/ago$/u);
+  });
 });
 
 describe("PullRequestPane", () => {

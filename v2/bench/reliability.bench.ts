@@ -13,6 +13,7 @@ import {
   openNewAgentOptions,
 } from "../tests/e2e/desktop-fixtures.js";
 import { sampleTree } from "./processes.js";
+import { failedChecks, type Outcome } from "./reliabilityGrade.js";
 import { type ReplayServer, startReplayServer } from "./replayServer.js";
 
 /**
@@ -32,8 +33,6 @@ const AT_MS = 10_000;
 const LONG_TURN_MS = 40_000;
 /** How long the model API stays unreachable in C5. */
 const BLOCK_MS = 15_000;
-
-type Outcome = Record<string, unknown>;
 
 type Chat = { fixture: DesktopFixture; replay: ReplayServer; root: string; repo: string };
 
@@ -168,7 +167,7 @@ async function survival(chat: Chat, requestsAtFault: number, messagesBefore: num
   };
 }
 
-async function c2MessageDelivery(): Promise<Outcome> {
+async function c2MessageDelivery(queue: boolean): Promise<Outcome> {
   const chat = await openChat();
   try {
     await longTurn(chat, "start a long task");
@@ -176,10 +175,12 @@ async function c2MessageDelivery(): Promise<Outcome> {
     const sent = ["follow-up one", "follow-up two", "follow-up three"];
     for (const text of sent) {
       await page.waitForTimeout(2_000);
-      await type(page, text);
+      await composer(page).fill(text);
+      await composer(page).press(queue ? "ControlOrMeta+Enter" : "Enter");
+      if (queue) await expect(page.getByRole("region", { name: "Queued messages" })).toContainText(text);
     }
     chat.replay.setStreamMs(0);
-    // The long turn ends by itself; then every queued message must reach the model, once each, in order.
+    // A provider can batch steers in one request, but queued turns must arrive separately.
     await waitStatus(page, ["idle"], LONG_TURN_MS + 60_000);
     await expect
       .poll(() => sent.every((text) => chat.replay.requests.some((request) => request.lastUserText.includes(text))), {
@@ -188,17 +189,24 @@ async function c2MessageDelivery(): Promise<Outcome> {
       .toBe(true)
       .catch(() => undefined);
     await waitStatus(page, ["idle"], 60_000);
-    const reached = sent.map(
-      (text) => chat.replay.requests.filter((request) => request.lastUserText.includes(text)).length,
+    const reached = sent.map((text) =>
+      chat.replay.requests.reduce((count, request) => count + request.lastUserText.split(text).length - 1, 0),
     );
     const order = sent.map((text) => chat.replay.requests.findIndex((request) => request.lastUserText.includes(text)));
+    const positions = sent.map((text, i) => chat.replay.requests[order[i] ?? -1]?.lastUserText.indexOf(text) ?? -1);
     const inOrder = order.every(
-      (index, position) => index >= 0 && (position === 0 || index > (order[position - 1] ?? -1)),
+      (index, position) =>
+        index >= 0 &&
+        (position === 0 ||
+          index > (order[position - 1] ?? -1) ||
+          (!queue && index === order[position - 1] && (positions[position] ?? -1) > (positions[position - 1] ?? -1))),
     );
     const state = await thread(page);
     return {
-      pass: reached.every((count) => count >= 1) && inOrder,
+      pass: reached.every((count) => count === 1) && inOrder && state.queued === 0 && state.status === "idle",
       deliveredPerMessage: reached,
+      order,
+      positions,
       inOrder,
       userMessagesInChat: state.messages.filter((entry) => entry.role === "user").length,
       status: state.status,
@@ -244,18 +252,27 @@ async function c4AgentKilled(): Promise<Outcome> {
     const started = await longTurn(chat, "start a long task");
     const page = chat.fixture.page;
     await page.waitForTimeout(Math.max(0, AT_MS - (Date.now() - started)));
+    const sessionBefore = (await thread(page)).providerSessionId;
     const pids = await agentPids(chat);
     const killedAt = Date.now();
-    for (const pid of pids) await execFileAsync("taskkill", ["/F", "/T", "/PID", String(pid)]).catch(() => undefined);
+    let killedProcesses = 0;
+    for (const pid of pids) {
+      try {
+        await execFileAsync("taskkill", ["/F", "/T", "/PID", String(pid)]);
+        killedProcesses++;
+      } catch {
+        // Killing a parent may already have stopped its children.
+      }
+    }
+    if (killedProcesses === 0) throw new Error("No Claude process was stopped during the test.");
     const requestsAtFault = chat.replay.requests.length;
     const messagesBefore = (await thread(page)).messages.length;
     const noticedMs = await waitStatus(page, ["stopped", "failed", "idle"], 60_000);
-    const sessionBefore = (await thread(page)).providerSessionId;
     const graded = await survival(chat, requestsAtFault, messagesBefore);
     const final = await thread(page);
     return {
       ...graded,
-      killedProcesses: pids.length,
+      killedProcesses,
       statusNoticedAfterMs: noticedMs,
       sameConversation: final.providerSessionId === sessionBefore,
       totalMs: Date.now() - killedAt,
@@ -357,7 +374,8 @@ test("ADEMark reliability tests against ZLI", async () => {
     }
     console.log(name, JSON.stringify(results[name]));
   };
-  await run("C2 message delivery", c2MessageDelivery);
+  await run("C2 message delivery", () => c2MessageDelivery(false));
+  await run("C2 queued delivery", () => c2MessageDelivery(true));
   await run("C3 chat lock", c3ChatLock);
   await run("C4 agent killed", c4AgentKilled);
   await run("C5 model API blocked", c5ApiBlocked);
@@ -365,4 +383,6 @@ test("ADEMark reliability tests against ZLI", async () => {
   const folder = join(import.meta.dirname, "results");
   await mkdir(folder, { recursive: true });
   await writeFile(join(folder, "reliability.json"), `${JSON.stringify(results, null, 2)}\n`, "utf8");
+  // The results are written first so a failing run still leaves its evidence behind.
+  expect(failedChecks(results), "Reliability checks failed; see bench/results/reliability.json").toEqual([]);
 });

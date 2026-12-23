@@ -1,7 +1,7 @@
-import { z } from "zod";
+import * as z from "zod";
 import { keepNotes } from "./memoryGuard.js";
 
-import { PermissionMode, ProviderKind } from "./provider.js";
+import { PermissionMode, ProviderKind, ThreadAttachmentUpload } from "./provider.js";
 
 /**
  * Buddies are named helpers that take jobs. Each job runs as its own chat in its own worktree; the
@@ -373,6 +373,8 @@ export const TaskOrigin = z.object({
   ruleId: Id.optional(),
   /** The goal the job is part of: a lead's planning turn, or a job the lead gave out. */
   goalId: Id.optional(),
+  /** The group whose chat started it. */
+  groupId: Id.optional(),
 });
 export type TaskOrigin = z.infer<typeof TaskOrigin>;
 
@@ -393,7 +395,21 @@ export const TaskReview = z.object({
 });
 export type TaskReview = z.infer<typeof TaskReview>;
 
+const TaskEvidence = z.object({
+  checks: z
+    .array(z.object({ command: z.string().trim().min(1).max(500), passed: z.boolean() }))
+    .max(20)
+    .optional(),
+  remaining: z.string().trim().max(1000).optional(),
+});
+
 export const TaskResult = z.object({
+  ...TaskEvidence.shape,
+  commit: z
+    .string()
+    .regex(/^[a-f0-9]{40,64}$/u)
+    .optional(),
+  paths: z.array(z.string().max(4000)).max(100).optional(),
   summary: z.string().min(1).max(2_000),
   files: z.number().int().nonnegative(),
   insertions: z.number().int().nonnegative(),
@@ -401,6 +417,11 @@ export const TaskResult = z.object({
   screenshots: z.array(z.string().min(1).max(4_000)).max(8),
   costUsd: z.number().nonnegative().optional(),
   durationMs: z.number().int().nonnegative(),
+  /** The check commands ZLI saw the job's chats run, with how the last run of each ended. */
+  ran: z
+    .array(z.object({ command: z.string().trim().min(1).max(500), passed: z.boolean() }))
+    .max(20)
+    .optional(),
   /** Other open jobs in the project that changed the same files. */
   overlaps: z.array(z.object({ taskId: Id, paths: z.array(z.string().max(4_000)).max(20) })).max(10),
   prUrl: z.string().url().max(2_000).optional(),
@@ -441,7 +462,11 @@ export const TaskProjection = z.object({
   reviews: z.array(TaskReview).max(10),
   /** The buddy called task_done with this. */
   finished: z
-    .object({ summary: z.string().min(1).max(2_000), screenshots: z.array(z.string().max(4_000)).max(8) })
+    .object({
+      ...TaskEvidence.shape,
+      summary: z.string().min(1).max(2_000),
+      screenshots: z.array(z.string().max(4_000)).max(8),
+    })
     .optional(),
   result: TaskResult.optional(),
   /** The job ended idle without task_done once and got a nudge. */
@@ -484,9 +509,12 @@ export type RoutineProjection = z.infer<typeof RoutineProjection>;
 
 /** The most tasks one team plan holds. */
 export const MAX_TEAM_TASKS = 12;
+/** The highest spending limit one team task can have. */
+export const MAX_TASK_BUDGET = 10_000;
 
 /** One task of a team's plan: what to do, who does it, and the job made from it once the plan goes. */
 export const TeamPlanTask = z.object({
+  dependsOn: z.array(Id).max(MAX_TEAM_TASKS).optional(),
   planTaskId: Id,
   title: z.string().trim().min(1, "Say what the task is.").max(200),
   /** Left out: the lead's pick when the plan goes. */
@@ -496,6 +524,11 @@ export const TeamPlanTask = z.object({
   taskId: Id.optional(),
   /** The person took its work as it is, past the reviewer's notes. */
   accepted: z.literal(true).optional(),
+  /**
+   * The most this task's job may cost, in US dollars. ZLI stops the job's turn once its agent reports spending
+   * past it; an agent that reports no cost cannot be held to it.
+   */
+  budgetUsd: z.number().positive().max(MAX_TASK_BUDGET).optional(),
 });
 export type TeamPlanTask = z.infer<typeof TeamPlanTask>;
 
@@ -508,6 +541,7 @@ export const TeamPhase = z.enum(["planning", "plan_ready", "working", "combining
 export type TeamPhase = z.infer<typeof TeamPhase>;
 
 export const TeamDiff = z.object({
+  checked: z.literal(true).optional(),
   files: z.number().int().nonnegative(),
   insertions: z.number().int().nonnegative(),
   deletions: z.number().int().nonnegative(),
@@ -547,6 +581,10 @@ export const TeamState = z.object({
 export type TeamState = z.infer<typeof TeamState>;
 
 export const TeamDefaults = z.object({
+  mode: z.enum(["solo", "auto", "team"]).optional(),
+  maxDepth: z.number().int().min(1).max(5).optional(),
+  retries: z.number().int().min(0).max(3).optional(),
+  budgetUsd: z.number().positive().max(100000).optional(),
   /** Start the plan at once, or let the person check it first. */
   autoStart: z.boolean(),
   /** Team jobs running at the same time, per team. */
@@ -554,9 +592,19 @@ export const TeamDefaults = z.object({
   reviewRounds: z.number().int().min(0).max(5),
 });
 export type TeamDefaults = z.infer<typeof TeamDefaults>;
-export const DEFAULT_TEAM_DEFAULTS: TeamDefaults = { autoStart: false, maxParallel: 3, reviewRounds: 1 };
+export const DEFAULT_TEAM_DEFAULTS: TeamDefaults = { autoStart: false, maxParallel: 4, reviewRounds: 1 };
 
 export const MAX_GROUPS = 24;
+export const MAX_GROUP_NOTES = 2_000;
+export const GroupNotes = z.string().trim().max(MAX_GROUP_NOTES, `Keep the notes under ${MAX_GROUP_NOTES} characters.`);
+export const GroupStandup = z.object({
+  /** When it runs, as a cron line in local time. */
+  cron: z.string().trim().min(1).max(100),
+  on: z.boolean(),
+  /** When it was last turned on: slots before this never run. */
+  since: Time,
+});
+export type GroupStandup = z.infer<typeof GroupStandup>;
 export const GroupName = z.string().trim().min(1, "Name the group.").max(60, "Keep the name under 60 characters.");
 
 /**
@@ -572,6 +620,16 @@ export const BuddyGroup = z.object({
   leadId: Id,
   /** Where its work goes when a message does not say. */
   projectId: Id.optional(),
+  /** What every member keeps in mind for the group's work: its rules and the facts it shares. */
+  notes: GroupNotes.optional(),
+  /** Review rounds a member's work gets from another member before it reaches the person. 0 turns it off. */
+  reviewRounds: z.number().int().min(0).max(3).optional(),
+  /** A standup at set times: every member says what it did, what is next and what blocks it; the lead sums up. */
+  standup: GroupStandup.optional(),
+  /** Paused: the group's chat takes no messages and its work waits in the queue until it resumes. */
+  paused: z.boolean().optional(),
+  /** The most the group's work may cost in 7 days. Past it, its new work waits. 0 or left out: no limit. */
+  budgetUsd: z.number().min(0).max(100_000).optional(),
   createdAt: Time,
   updatedAt: Time,
 });
@@ -588,6 +646,11 @@ export const GroupChanges = z
     leadId: Id,
     /** Null takes the project off. */
     projectId: Id.nullable(),
+    notes: GroupNotes,
+    reviewRounds: z.number().int().min(0).max(3),
+    standup: GroupStandup,
+    paused: z.boolean(),
+    budgetUsd: z.number().min(0).max(100_000),
   })
   .partial();
 export type GroupChanges = z.infer<typeof GroupChanges>;
@@ -601,6 +664,7 @@ export const MAX_GOALS_KEPT = 100;
  * each time all of those jobs have ended, until it says the goal is done.
  */
 export const GoalProjection = z.object({
+  sourceThreadId: Id.optional(),
   goalId: Id,
   /** The buddy that plans the goal and hands out its jobs. */
   buddyId: Id,
@@ -797,6 +861,7 @@ const NewTask = z.object({
 const NewRoutine = RoutineProjection.omit({ failuresInRow: true, seen: true, lastRunAt: true, createdAt: true });
 
 const NewGoal = z.object({
+  sourceThreadId: Id.optional(),
   goalId: Id,
   buddyId: Id,
   text: z.string().trim().min(1, "Say what the goal is.").max(MAX_GOAL),
@@ -849,6 +914,13 @@ export const BuddyCommand = z.discriminatedUnion("type", [
     text: z.string().trim().min(1, "Say something.").max(MAX_GOAL),
     /** Set when another buddy sends it. */
     from: Id.optional(),
+    /** Internal: it belongs to this team chat message, so the answer shows there, as when the lead sums up @all. */
+    team: Id.optional(),
+    /**
+     * Files sent with the message, such as photos from a phone. The runtime saves them and lists their paths at the
+     * end of the text, as the desktop's buddy chat attaches files, so the stored message never holds file data.
+     */
+    attachments: z.array(ThreadAttachmentUpload).max(8).optional(),
   }),
   /** A message in the team chat. It reaches the buddies it @mentions, or the Primary when it names nobody. */
   z.object({
@@ -857,6 +929,8 @@ export const BuddyCommand = z.discriminatedUnion("type", [
     text: z.string().trim().min(1, "Say something.").max(MAX_GOAL),
     /** Sent in this group: it reaches the members it @mentions, or the group's lead. */
     groupId: Id.optional(),
+    /** Files sent with it, such as photos from a phone; the runtime saves them and lists their paths after the text. */
+    attachments: z.array(ThreadAttachmentUpload).max(8).optional(),
   }),
   z.object({ type: z.literal("buddies.group.create"), group: NewGroup }),
   z.object({ type: z.literal("buddies.group.update"), groupId: Id, changes: GroupChanges }),
@@ -920,6 +994,7 @@ export const BuddyCommand = z.discriminatedUnion("type", [
   }),
   z.object({
     type: z.literal("task.finish"),
+    ...TaskEvidence.shape,
     taskId: Id,
     summary: z.string().trim().min(1).max(2_000),
     screenshots: z.array(z.string().min(1).max(4_000)).max(8).optional(),
@@ -976,8 +1051,18 @@ export const BuddyCommand = z.discriminatedUnion("type", [
   z.object({ type: z.literal("goal.task.add"), goalId: Id, task: NewPlanTask }),
   /** The person takes a task's work as it is, past the reviewer's notes. */
   z.object({ type: z.literal("goal.task.accept"), goalId: Id, taskId: Id }),
-  /** The person drops a task from the plan: a running job stops, and it is left out of the merge. */
-  z.object({ type: z.literal("goal.task.drop"), goalId: Id, taskId: Id }),
+  /**
+   * The person drops a task from the plan: a running job stops, and it is left out of the merge. With cascade,
+   * the tasks that wait on it are dropped with it; without, a task others wait on cannot be dropped.
+   */
+  z.object({ type: z.literal("goal.task.drop"), goalId: Id, taskId: Id, cascade: z.literal(true).optional() }),
+  /** The person sets a task's spending limit. 0 takes it off. A job stopped at its limit goes on under a higher one. */
+  z.object({
+    type: z.literal("goal.task.budget"),
+    goalId: Id,
+    taskId: Id,
+    budgetUsd: z.number().min(0).max(MAX_TASK_BUDGET),
+  }),
   /** Internal: every task is approved; merging starts on the team branch. */
   z.object({
     type: z.literal("goal.combine"),
@@ -1092,6 +1177,7 @@ export const BuddyEvent = z.discriminatedUnion("type", [
   }),
   z.object({
     type: z.literal("task.finished"),
+    ...TaskEvidence.shape,
     taskId: Id,
     summary: z.string().min(1).max(2_000),
     screenshots: z.array(z.string().min(1).max(4_000)).max(8),
@@ -1145,6 +1231,12 @@ export const BuddyEvent = z.discriminatedUnion("type", [
   z.object({ type: z.literal("goal.task.added"), goalId: Id, task: TeamPlanTask }),
   z.object({ type: z.literal("goal.task.accepted"), goalId: Id, taskId: Id }),
   z.object({ type: z.literal("goal.task.dropped"), goalId: Id, taskId: Id }),
+  z.object({
+    type: z.literal("goal.task.budget.set"),
+    goalId: Id,
+    taskId: Id,
+    budgetUsd: z.number().min(0).max(MAX_TASK_BUDGET),
+  }),
   z.object({
     type: z.literal("goal.combining"),
     goalId: Id,
@@ -1249,6 +1341,61 @@ export function groupMembers(
   return group.buddyIds.flatMap((id) => live.get(id) ?? []);
 }
 
+/** The words a buddy or group gets with a chat handed to it, so it reads the chat before it acts. */
+export function handChatText(chat: { id: string; title: string; project: string | undefined }, note: string): string {
+  const where = chat.project ? ` in ${chat.project}` : "";
+  const ask = note.trim() || "Carry on with what it was doing, and tell me what you did.";
+  return `Take over this chat: "${chat.title}"${where} (agent id ${chat.id}). Read it with read_agent first. ${ask}`;
+}
+
+/**
+ * The lead's request to sum up an @all message: tied to the group message by `team` but sent by ZLI, not the person,
+ * so it is not shown as theirs and its answer starts nothing.
+ */
+export function isGroupSumUp(message: Pick<BuddyMessage, "role" | "team" | "group" | "from">): boolean {
+  return message.role === "you" && message.team !== undefined && message.group === undefined && !message.from;
+}
+
+/** "@all" or "@everyone" in a group message reaches every member, and the lead sums up their answers. */
+export function asksEveryone(text: string): boolean {
+  return /(^|[^\w@])@(all|everyone)(?![\w])/iu.test(text);
+}
+
+/** The group a job belongs to: the one whose chat started it, or the one its goal was started in. */
+export function taskGroup(
+  state: Pick<BuddyState, "buddyGroups" | "goals">,
+  task: Pick<TaskProjection, "origin">,
+): BuddyGroup | undefined {
+  const goalGroup = task.origin.goalId
+    ? (state.goals ?? []).find((goal) => goal.goalId === task.origin.goalId)?.groupId
+    : undefined;
+  const groupId = task.origin.groupId ?? goalGroup;
+  return groupId ? (state.buddyGroups ?? []).find((group) => group.groupId === groupId) : undefined;
+}
+
+/** What a group's work cost in the last 7 days. */
+export function groupSpentThisWeek(
+  state: Pick<BuddyState, "buddyGroups" | "goals" | "tasks">,
+  groupId: string,
+  now: Date,
+): number {
+  const since = new Date(now.getTime() - WEEK_MS).toISOString();
+  return (state.tasks ?? [])
+    .filter((task) => (task.endedAt ?? task.updatedAt) >= since && taskGroup(state, task)?.groupId === groupId)
+    .reduce((sum, task) => sum + (task.result?.costUsd ?? 0), 0);
+}
+
+/** Why a group's new work waits: it is paused, or it spent its weekly budget. */
+export function groupHold(
+  state: Pick<BuddyState, "buddyGroups" | "goals" | "tasks">,
+  group: BuddyGroup,
+  now: Date,
+): "paused" | "budget" | undefined {
+  if (group.paused) return "paused";
+  if (group.budgetUsd && groupSpentThisWeek(state, group.groupId, now) >= group.budgetUsd) return "budget";
+  return undefined;
+}
+
 /** Who a group message reaches: the members it @mentions, or the group's lead when it names none. */
 export function groupTargets(
   state: Pick<BuddyState, "buddies">,
@@ -1256,6 +1403,7 @@ export function groupTargets(
   text: string,
 ): BuddyProjection[] {
   const members = groupMembers(state, group);
+  if (asksEveryone(text)) return members;
   // Without a Primary among them, teamTargets returns only the names it found.
   const named = teamTargets({ buddies: members.map((buddy) => ({ ...buddy, role: "buddy" as const })) }, text);
   const picked = members.filter((buddy) => named.some((entry) => entry.buddyId === buddy.buddyId));
@@ -1647,7 +1795,12 @@ export function applyBuddyEvent(state: BuddyState, event: BuddyEvent, at: string
     case "task.finished":
       updateTask(event.taskId, (task) => ({
         ...task,
-        finished: { summary: event.summary, screenshots: event.screenshots },
+        finished: {
+          summary: event.summary,
+          screenshots: event.screenshots,
+          ...(event.checks ? { checks: event.checks } : {}),
+          ...(event.remaining ? { remaining: event.remaining } : {}),
+        },
       }));
       break;
     case "task.result.recorded":
@@ -1899,6 +2052,16 @@ export function applyBuddyEvent(state: BuddyState, event: BuddyEvent, at: string
       updateTeam(event.goalId, (team) => ({
         ...team,
         plan: team.plan.filter((item) => item.taskId !== event.taskId && item.planTaskId !== event.taskId),
+      }));
+      break;
+    case "goal.task.budget.set":
+      updateTeam(event.goalId, (team) => ({
+        ...team,
+        plan: team.plan.map((item) => {
+          if (item.taskId !== event.taskId && item.planTaskId !== event.taskId) return item;
+          const { budgetUsd: _old, ...rest } = item;
+          return event.budgetUsd > 0 ? { ...rest, budgetUsd: event.budgetUsd } : rest;
+        }),
       }));
       break;
     case "goal.combining":

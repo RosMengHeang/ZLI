@@ -1,3 +1,4 @@
+import { scheduleLabel } from "@zli-v2/client-runtime";
 import {
   type BuddyColor,
   type BuddyEngine,
@@ -9,7 +10,7 @@ import {
   RoutineTrigger,
   type TaskProjection,
 } from "@zli-v2/contracts";
-import { z } from "zod";
+import * as z from "zod";
 
 /** What a buddy is for, with instructions that make it good at it. */
 export type BuddyTemplate = {
@@ -262,7 +263,7 @@ export const SCHEDULES: readonly { cron: string; label: string }[] = [
 export function triggerLabel(trigger: RoutineProjection["trigger"]): string {
   switch (trigger.kind) {
     case "schedule":
-      return SCHEDULES.find((entry) => entry.cron === trigger.cron)?.label ?? `On schedule ${trigger.cron}`;
+      return scheduleLabel(trigger.cron);
     case "ci_failed":
       return `When CI fails on ${trigger.branch}`;
     case "review_requested":

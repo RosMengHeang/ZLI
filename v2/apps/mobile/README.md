@@ -1,12 +1,46 @@
 # ZLI Remote
 
-The phone app for ZLI. It pairs with the ZLI desktop app over the local network and lets you
+The phone app for ZLI. It pairs with the ZLI desktop app and lets you
 follow agents, answer their approvals and questions, send them messages, start new ones, and use a
 shell in a worktree.
 
 The phone never talks to the runtime directly. It connects to the desktop's Phone access gateway,
 which is off until you turn it on, over a channel encrypted with keys that stay on the two devices.
 The gateway forwards only an allowlist of commands; see `packages/remote-protocol/src/policy.ts`.
+
+## Control a virtual device
+
+Open an agent chat, open its menu and choose **Devices**. Approve the request on the desktop.
+For use away from your desk, check **Remember** before you leave. Quitting ZLI or turning off
+phone access clears that permission. A new phone build is required for the native WebView.
+
+Boot a virtual device if needed, then choose **View**. You can watch an agent without interrupting it.
+**Take control** lets you tap, drag, type, rotate or shut down the device. **Release** lets the agent
+use it again. Leaving the viewer or disconnecting also releases control. Physical phones aren't listed.
+
+The viewer opens a separate encrypted connection over the LAN or relay. It uses H.264 when available
+and screenshots otherwise. Android runs on the desktop's emulator. iOS requires a Mac with Xcode
+and idb for input. Configure the devices and agent permissions in desktop Mobile settings.
+
+## How the phone reaches the desktop
+
+The phone tries the desktop's addresses on the local network first. If you turned on Connect from
+anywhere on the desktop, the pairing code also carries a relay route, and the phone tries it after
+a 1.5 s head start for the local network (at once if the relay worked last time, or if every local
+address already failed). The first connection that completes the encrypted handshake wins.
+
+The badge under the header says which one is in use while the phone is online: Same network or
+Remote. Offline, the app shows the usual out-of-reach message instead. Settings shows the same
+word under Connected by.
+
+The relay is a small server, on your own machine or Cloudflare, that passes bytes between the two sides; see `apps/relay`. The
+phone and the desktop encrypt and authenticate every frame with keys that never reach it, so it
+cannot read, change, or invent traffic, and it cannot pair a device. It does see the room id, when
+each side connects, how large the frames are, and both sides' network addresses. A "not paired"
+answer that comes only through the relay is shown but never makes the phone forget its pairing.
+
+The relay URL is not configured in this app. It comes from the pairing code, which the desktop
+takes from its own setup, so the mobile build needs no relay setting.
 
 ## Run it
 
@@ -27,6 +61,55 @@ try it.
 Set `EXPO_PUBLIC_ZLI_DEMO=1` to run the app against a demo desktop inside it
 (`src/lib/demoDesktop.ts`) instead of a paired one. It shows the sample agents and accepts every
 command. The flag is read at build time, so never set it for a build people install.
+
+## Builds and updates
+
+Expo's cloud builds the app installs from the `zli-remote` project on Expo (`eas.json`). From this
+folder, signed in with `eas login` or an `EXPO_TOKEN`:
+
+```sh
+npx eas-cli build --platform android --profile preview    # an APK to install from a link
+node scripts/release.mjs "What changed"                   # next version, over the air
+```
+
+`scripts/release.mjs` raises the version in `app.json` by one patch step (0.1.1 → 0.1.2), then runs
+`eas update` for the `preview` channel and for Expo Go. Commit `app.json` after it so the next release
+counts up from there. Settings → About shows the new number once the phone has applied the update.
+
+`eas update` sends new JavaScript and images to installed builds on that channel. The app looks for an
+update each time it comes to the screen and switches to it the next time it leaves the screen
+(`src/useAppUpdates.ts`). An update only reaches builds with the same native code: a new native module,
+a changed plugin or permission in `app.json`, or a new app icon needs a new build, which people
+install over the old one.
+
+## iPhone testers: Expo Go
+
+An iPhone build needs a paid Apple Developer account. Until there is one, invited testers can run ZLI
+Remote inside Expo Go. Expo Go only opens the project for people signed in to an Expo account that is a
+member of the account owning it (`taxzygg`); anyone else gets "not viewable in Expo Go". So this is for
+testers, not for handing out to the public.
+
+1. An admin of the `taxzygg` Expo account invites the tester's Expo account as a member.
+2. The tester installs [Expo Go](https://apps.apple.com/app/expo-go/id982107779) from the App Store
+   and signs in to it with that account.
+3. Scan this QR code with the Camera app, or open the link on the phone:
+   [exp://u.expo.dev/292d0ddf-5427-4c1d-a649-375100c5980e?runtime-version=exposdk%3A58.0.0&channel-name=expo-go](exp://u.expo.dev/292d0ddf-5427-4c1d-a649-375100c5980e?runtime-version=exposdk%3A58.0.0&channel-name=expo-go)
+
+   ![QR code that opens ZLI Remote in Expo Go](https://qr.expo.dev/eas-update?slug=exp&projectId=292d0ddf-5427-4c1d-a649-375100c5980e&channel=expo-go&runtimeVersion=exposdk:58.0.0)
+
+4. Pair with the desktop as usual.
+
+Inside Expo Go there is no Dynamic Island live status or widget, alerts arrive only while the app is
+open, and the ZLI icon shows only inside Expo Go. Expo Go runs one SDK at a time: when it moves to a
+newer SDK than the app's (`expo` in `package.json`), the link stops opening until the app upgrades and
+a new update is published.
+
+Publish to Expo Go from this folder. `ZLI_EXPO_GO=1` makes `app.config.ts` give the update the SDK
+runtime version Expo Go asks for, while builds and their updates keep the fingerprint one:
+
+```sh
+ZLI_EXPO_GO=1 npx eas-cli update --channel expo-go --environment preview --message "What changed"
+```
 
 ## Phone preview on pull requests
 
@@ -61,9 +144,17 @@ bash apps/mobile/preview/ios.sh capture /tmp/preview
 3. In ZLI Remote, scan the code, or copy it on the desktop and paste it into the app.
 4. Name the phone and choose Pair. The phone shows up under Paired phones on the desktop.
 
-The phone and the desktop need to be on the same network, and the desktop's firewall has to allow
-the gateway's port (47321 unless it was taken). To remove a phone, revoke it on the desktop or
-choose Forget in the app's settings.
+To pair on the local network, the phone and the desktop need to be on the same network, and the
+desktop's firewall has to allow the gateway's port (47321 unless it was taken). Pairing through the
+relay needs a click on Allow in the desktop app within 120 s, and only works when Connect from
+anywhere was on when the code was made. To remove a phone, revoke it on the desktop or choose
+Forget in the app's settings.
+
+Connect from anywhere is off by default, as is Allow terminal input from anywhere. Without the
+second one, a phone that is away can read terminals but cannot open one or type into it. They use the
+public relay unless the desktop has its own; see `apps/relay/README.md`. Turning Connect from
+anywhere off and on again makes a new room, so phones paired before need to pair again to use the
+relay. The local network keeps working for them.
 
 ## Notifications
 
@@ -122,7 +213,11 @@ phone's own X25519 key, and the device credential the desktop issued.
 
 ## Limits
 
-- Local network only. There is no relay, so the phone cannot reach the desktop from elsewhere.
+- Away from home the phone needs the relay, which the desktop owner has to run and turn on. Without
+  it the phone only reaches the desktop on the same network. If the relay has no desktop, the app
+  says the PC is unreachable.
+- A phone sees the relay's close codes, not the desktop's. A desktop that is off shows up as 4404,
+  and a relay that is busy or restarting as 1013.
 - Without push set up (see Push notifications), the phone posts its own notifications and live
   status, so they only change while it is connected. Push carries the alerts, not the live status.
 - On Android the foreground service keeps the connection open in the background while an agent is
@@ -130,6 +225,6 @@ phone's own X25519 key, and the device credential the desktop issued.
   the Live Activity then says to open the app, and a button press reconnects for a few seconds to
   send the answer.
 - The Android `specialUse` foreground service has to be explained in the Play Console before release.
-- Messages are plain text. Markdown, diffs, and attachments stay on the desktop.
+- Pictures and pasted text open in the chat, and Markdown is drawn. Interactive pages an agent shows are named, and open on the desktop only.
 - The terminal shows recent output as text and sends typed lines and a few keys. Full-screen
   programs such as editors do not render on the phone.

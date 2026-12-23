@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 
 import { MobileControlDeviceInput } from "./mobile.js";
 import { MobileProjectFactsCore, PROPOSAL_FILES } from "./mobileDev.js";

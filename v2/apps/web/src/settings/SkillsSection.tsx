@@ -15,7 +15,7 @@ import { Button, IconButton } from "../ui/Button.js";
 import { Field, Select } from "../ui/Field.js";
 import { Icon } from "../ui/Icon.js";
 import { Segmented } from "../ui/Segmented.js";
-import { SettingsPageHeader } from "./SettingsLayout.js";
+import { SettingsPageHeader, SettingsSkeleton } from "./SettingsLayout.js";
 import {
   agentNames,
   deleteSkill,
@@ -97,10 +97,7 @@ export function SkillsSection({
     return (
       <>
         {header}
-        <p className="loading-line">
-          <span className="spinner" aria-hidden="true" />
-          Loading skills
-        </p>
+        <SettingsSkeleton label="Loading skills" count={3} />
       </>
     );
   }

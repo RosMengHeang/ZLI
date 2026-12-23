@@ -13,6 +13,7 @@ import {
   sendChatMessage,
   togglePanel,
   waitForWorktreeReady,
+  worktreeFolderOf,
 } from "./desktop-fixtures.js";
 
 test("browses, edits, finds, and searches files in a worktree", async () => {
@@ -28,7 +29,7 @@ test("browses, edits, finds, and searches files in a worktree", async () => {
     await dialog.getByLabel("Branch").fill("files");
     await dialog.getByRole("button", { name: "Create worktree" }).click();
     await waitForWorktreeReady(page, "files");
-    const worktreePath = join(`${repo}-worktrees`, "files");
+    const worktreePath = await worktreeFolderOf(page, "files");
     await mkdir(join(worktreePath, "src"), { recursive: true });
     await writeFile(join(worktreePath, "src", "app.ts"), "export const greeting = 'hello fixture';\n", "utf8");
 

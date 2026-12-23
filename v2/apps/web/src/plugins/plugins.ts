@@ -13,6 +13,7 @@ import {
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 
 import { makeCommandId } from "../runtime/commandId.js";
+import { runtimeOnWindows } from "../runtime/machine.js";
 import { useRuntime } from "../runtime/RuntimeProvider.js";
 
 type Dispatch = (request: unknown) => Promise<RpcResponse | undefined>;
@@ -258,7 +259,7 @@ export function usePluginContributions(refreshKey: unknown = undefined): PluginC
 export function actionTerminalCommand(
   action: Pick<PluginAction, "name" | "command">,
   worktree: { worktreeId: string; path: string },
-  windows = typeof navigator !== "undefined" && navigator.userAgent.includes("Windows"),
+  windows = runtimeOnWindows(),
 ) {
   return {
     type: "terminal.create" as const,

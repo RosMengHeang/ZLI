@@ -52,7 +52,7 @@ export function classifyRunError(message: string | undefined): Kind | undefined 
 const SIGN_IN_HINTS: Partial<Record<ListedProviderKind, string>> = {
   "claude-code": "Sign in to Claude Code in a terminal (run `claude`, then `/login`), then try again.",
   codex: "Sign in to Codex in a terminal (run `codex login`), then try again.",
-  "cursor-agent": "Sign in to Cursor in a terminal (run `cursor-agent login`), then try again.",
+  "cursor-agent": "Sign in to Grok Build in Settings > Providers, then try again.",
   droid:
     "Sign in to Droid in a terminal (run `droid` and sign in through your browser), or set FACTORY_API_KEY, then try again.",
 };
@@ -62,6 +62,26 @@ export function withSignInHint(provider: ListedProviderKind, message: string): s
   const hint = SIGN_IN_HINTS[provider];
   if (!hint || classifyRunError(message) !== "signed-out" || message.includes(hint)) return message;
   return `${message.trim()} ${hint}`;
+}
+
+const REFUSED = [
+  /\bcontent (?:moderation|filter|safety) polic/iu,
+  /\bcontent_filter\b/iu,
+  /\bflagged by (?:the )?moderation\b/iu,
+];
+
+const REFUSED_HINT =
+  "The model's safety filter reads the whole chat sent with your message, including what earlier agents wrote, so rewording your message may not help. Pick another model, or start a new chat.";
+
+/** Whether the error is a model's content-filter refusal. */
+export function isContentRefusal(message: string | undefined): boolean {
+  return !!message && REFUSED.some((pattern) => pattern.test(message));
+}
+
+/** A model's content-filter refusal, with what to do when the trigger sits in the chat so far rather than the last message. */
+export function withRefusalHint(message: string): string {
+  if (!isContentRefusal(message) || message.includes(REFUSED_HINT)) return message;
+  return `${message.trim()} ${REFUSED_HINT}`;
 }
 
 /** The agent's message, one line, short, and without anything shaped like a key or token. */

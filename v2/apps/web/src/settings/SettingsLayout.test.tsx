@@ -3,7 +3,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
-import { SettingsGroup, SettingsPageHeader, SettingsRow } from "./SettingsLayout.js";
+import { SettingsGroup, SettingsPageHeader, SettingsRow, SettingsSkeleton } from "./SettingsLayout.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -89,5 +89,20 @@ describe("Settings primitives", () => {
       </SettingsGroup>,
     );
     expect(container.querySelector("section.settings-group")?.classList.contains("is-danger")).toBe(true);
+  });
+
+  it("renders accessible row, card, and line skeletons", () => {
+    const rows = render(<SettingsSkeleton label="Loading items" count={3} icon />);
+    const group = rows.querySelector('[role="status"]');
+    expect(group?.getAttribute("aria-busy")).toBe("true");
+    expect(group?.textContent).toBe("Loading items");
+    expect(rows.querySelectorAll(".settings-skel-row")).toHaveLength(3);
+    expect(rows.querySelectorAll(".settings-skel-icon")).toHaveLength(3);
+
+    const cards = render(<SettingsSkeleton label="Loading catalog" variant="cards" count={4} />);
+    expect(cards.querySelectorAll(".settings-skel-card")).toHaveLength(4);
+
+    const lines = render(<SettingsSkeleton label="Checking details" variant="lines" count={2} />);
+    expect(lines.querySelectorAll(".settings-skel-line")).toHaveLength(2);
   });
 });

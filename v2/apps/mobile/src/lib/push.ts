@@ -1,7 +1,17 @@
-import type { PushPlatform } from "@zli-v2/remote-protocol";
+import type { ClientControl, NotificationContent, PushPlatform } from "@zli-v2/remote-protocol";
 
 /** What the phone tells the desktop about push: a token, or null when notifications are off. */
-export type PushRegistration = { token: string | null; platform: PushPlatform };
+export type PushRegistration = Omit<Extract<ClientControl, { type: "gateway.push" }>, "type">;
+
+export function registrationFor(
+  platform: PushPlatform,
+  token: string | null,
+  content: NotificationContent,
+): PushRegistration {
+  if (!token || content === "off") return { platform, token: null, content: "off" };
+  if (content === "detailed") return { platform, token, content };
+  return { platform, token: null, privateToken: token, content: "private" };
+}
 
 function projectIdOf(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;

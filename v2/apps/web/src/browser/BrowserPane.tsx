@@ -13,6 +13,7 @@ import { SendToAgentButton, type SentNotice } from "../review/SendToAgentButton.
 import type { OtherWorktrees } from "../review/sendToAgent.js";
 import { useRuntime, useRuntimeSelector } from "../runtime/RuntimeProvider.js";
 import type { SessionMode } from "../sessions/sessions.js";
+import { usePopupOver } from "../ui/anchoredPopup.js";
 import { Button, cx, IconButton } from "../ui/Button.js";
 import { Icon } from "../ui/Icon.js";
 import { EmptyState } from "../ui/Pane.js";
@@ -34,6 +35,7 @@ import {
   parseDesignInspection,
   parseDesignPickResult,
 } from "./designMode.js";
+import { type NativeViewPlace, takeNativeViewPlace } from "./nativeView.js";
 import "./browser.css";
 
 const DEFAULT_PROFILE_ID = "00000000-0000-4000-8000-000000000002";
@@ -69,9 +71,22 @@ type Props = {
 const selectBrowserTabs = (projection: RuntimeProjection | undefined) => projection?.browserTabs;
 const selectDevServers = (projection: RuntimeProjection | undefined) => projection?.devServers;
 
+/** The tab each worktree showed last, per desktop bridge, so a pane opened again shows it at once. */
+const shownTabs = new WeakMap<object, Map<string, string>>();
+
+function lastShownTab(
+  bridge: object | undefined,
+  worktreeId: string | undefined,
+  tabs: readonly BrowserTabProjection[] | undefined,
+): BrowserTabProjection | undefined {
+  if (!bridge || !worktreeId) return undefined;
+  const browserTabId = shownTabs.get(bridge)?.get(worktreeId);
+  return tabs?.find((candidate) => candidate.browserTabId === browserTabId && candidate.worktreeId === worktreeId);
+}
+
 export function BrowserPane({
   worktree,
-  obscured: obscuredByApp = false,
+  obscured: obscuredByDialog = false,
   reveal,
   openRequest,
   onShowAgent,
@@ -85,11 +100,21 @@ export function BrowserPane({
   const browserTabs = useRuntimeSelector(selectBrowserTabs);
   const allDevServers = useRuntimeSelector(selectDevServers);
   const surfaceRef = useRef<HTMLDivElement>(null);
+  const popupOver = usePopupOver(surfaceRef);
+  const obscuredByApp = obscuredByDialog || popupOver;
   const urlInputRef = useRef<HTMLInputElement>(null);
   const urlEditedRef = useRef(false);
   const obscuredRef = useRef(obscuredByApp);
-  const [tab, setTab] = useState<BrowserTabProjection>();
-  const [url, setUrlState] = useState("");
+  // A tab the agent or a dev server asks for wins over the one shown last.
+  const [seeded] = useState(() =>
+    reveal?.worktreeId === worktree?.worktreeId || openRequest?.worktreeId === worktree?.worktreeId
+      ? undefined
+      : lastShownTab(bridge, worktree?.worktreeId, browserTabs),
+  );
+  const seededIdRef = useRef(seeded?.browserTabId);
+  const [tab, setTab] = useState<BrowserTabProjection | undefined>(seeded);
+  const [url, setUrlState] = useState(() => (!seeded || seeded.url === "about:blank" ? "" : seeded.url));
+  const placeRef = useRef<NativeViewPlace | undefined>(undefined);
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [annotating, setAnnotating] = useState(false);
@@ -174,7 +199,9 @@ export function BrowserPane({
       if (!bridge) throw new Error("The desktop bridge is unavailable.");
       if (surfaceRef.current) await bridge.browser.setBounds(browserTabId, measureBounds(surfaceRef.current));
       const active = await bridge.browser.activate(browserTabId);
-      if (obscuredRef.current) await bridge.browser.hide();
+      const place = placeRef.current;
+      if (place && (obscuredRef.current || !place.leading())) place.settle();
+      else if (!place && obscuredRef.current) await bridge.browser.hide();
       return active;
     },
     [bridge],
@@ -221,18 +248,40 @@ export function BrowserPane({
     };
   }, [activateInSurface, bridge, pendingOpen, pendingReveal, restoredTab, showUrl, tab, worktreeId]);
 
-  const visibleTabId = tab && !obscured ? tab.browserTabId : undefined;
+  useEffect(() => {
+    if (!bridge || !worktreeId || !tab) return;
+    let worktrees = shownTabs.get(bridge);
+    if (!worktrees) {
+      worktrees = new Map();
+      shownTabs.set(bridge, worktrees);
+    }
+    worktrees.set(worktreeId, tab.browserTabId);
+  }, [bridge, worktreeId, tab]);
+
   useEffect(() => {
     if (!bridge) return;
-    const hide = () => void bridge.browser.hide().catch(() => undefined);
+    const place = takeNativeViewPlace(bridge);
+    placeRef.current = place;
+    return () => {
+      if (placeRef.current === place) placeRef.current = undefined;
+      place.release();
+    };
+  }, [bridge]);
+
+  const visibleTabId = tab && !obscured ? tab.browserTabId : undefined;
+  useEffect(() => {
+    const place = placeRef.current;
+    if (!bridge || !place) return;
     const surface = surfaceRef.current;
     if (!visibleTabId || !surface) {
-      hide();
+      place.want(undefined);
       return;
     }
     let lastKey: string | undefined;
     let frame: number | undefined;
     const sync = () => {
+      // Only the pane in front places the page; another pane's surface would pull it out from under it.
+      if (!place.leading()) return;
       const bounds = measureBounds(surface);
       const key = `${bounds.x},${bounds.y},${bounds.width},${bounds.height}`;
       if (key === lastKey) return;
@@ -252,8 +301,17 @@ export function BrowserPane({
         sync();
       }
     };
-    sync();
-    void bridge.browser.activate(visibleTabId).catch(() => undefined);
+    const show = () => {
+      lastKey = undefined;
+      sync();
+      void bridge.browser.activate(visibleTabId).catch(() => {
+        // The tab shown last can be gone from the desktop; restore it from the projection instead.
+        if (seededIdRef.current !== visibleTabId) return;
+        seededIdRef.current = undefined;
+        setTab(undefined);
+      });
+    };
+    place.want(show);
     const resizeObserver = typeof ResizeObserver === "function" ? new ResizeObserver(scheduleSync) : undefined;
     resizeObserver?.observe(surface);
     if (surface.parentElement) resizeObserver?.observe(surface.parentElement);
@@ -276,7 +334,7 @@ export function BrowserPane({
       window.removeEventListener("resize", scheduleSync);
       window.removeEventListener("scroll", scheduleSync, true);
       window.removeEventListener("transitionend", scheduleSync, true);
-      hide();
+      place.want(undefined);
     };
   }, [bridge, visibleTabId]);
 
@@ -438,6 +496,8 @@ export function BrowserPane({
     try {
       const closingShown = candidate.browserTabId === tab?.browserTabId;
       setClosedIds((current) => new Set([...current, candidate.browserTabId]));
+      const worktrees = shownTabs.get(bridge);
+      if (worktrees?.get(candidate.worktreeId) === candidate.browserTabId) worktrees.delete(candidate.worktreeId);
       // The page steps aside first, so nothing moves or shows a tab that is going away.
       if (closingShown) setTab(undefined);
       await bridge.browser.close(candidate.browserTabId);
@@ -954,7 +1014,11 @@ export function BrowserPane({
           <span className="banner-message">{error ?? tab?.loadError}</span>
         </div>
       )}
-      <div className={`browser-surface${tab ? " has-tab" : ""}`} ref={surfaceRef}>
+      <div
+        className={`browser-surface${tab ? " has-tab" : ""}`}
+        ref={surfaceRef}
+        data-native-view={visibleTabId ? "" : undefined}
+      >
         {((chrome && (covered || sitesOpen)) || appCovered) && frozen && tab ? (
           <img className="browser-frozen" src={frozen} alt="" />
         ) : null}

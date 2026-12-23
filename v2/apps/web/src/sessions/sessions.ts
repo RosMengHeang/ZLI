@@ -2,12 +2,14 @@ import { conversationThreads } from "@zli-v2/client-runtime";
 import {
   AgentName,
   agentNameTaken,
+  conversationHeadThread,
   type PermissionMode,
   type RuntimeProjection,
   type TerminalProjection,
   type ThreadActivityProjection,
   type ThreadMessageProjection,
   type ThreadProjection,
+  type WorktreeProjection,
 } from "@zli-v2/contracts";
 
 import { providerDisplayName } from "../agent/providers.js";
@@ -51,6 +53,10 @@ export type PendingLaunch = {
   promptFile?: FirstMessageFile;
   /** A best-of run copies these files into its new worktree before the agent starts. */
   fork?: RunStart;
+  /** The thread of the chat this one carries on, so the conversation stays one across a switch. */
+  continues?: string;
+  /** The agent that started this one, kept across switches so a sub-agent stays linked to its parent. */
+  startedBy?: string;
 };
 
 export type AgentSession = {
@@ -77,6 +83,20 @@ export type AgentSession = {
 /** A chat opened but never sent: no agent has run in it yet. */
 export function isUnsentDraft(session: AgentSession): boolean {
   return Boolean(session.pending?.draft) && !session.thread && !session.terminal;
+}
+
+/** A worktree that only this session uses, which deleting the agent may also delete. */
+export function deletableWorktree(
+  projection: RuntimeProjection,
+  sessions: readonly AgentSession[],
+  session: AgentSession,
+): WorktreeProjection | undefined {
+  const worktree = projection.worktrees.find((entry) => entry.worktreeId === session.worktreeId);
+  if (!worktree || worktree.kind === "checkout") return undefined;
+  const shared = sessions.some(
+    (other) => other.sessionId !== session.sessionId && other.worktreeId === session.worktreeId,
+  );
+  return shared ? undefined : worktree;
 }
 
 type Builder = Omit<AgentSession, "status" | "mode" | "threads"> & {
@@ -167,7 +187,9 @@ export function sessionChats(
   providers: RuntimeProjection["providers"],
 ): SessionChat[] {
   const said = new Set(
-    (messages ?? []).filter((message) => message.role === "user" && message.text.trim()).map((m) => m.threadId),
+    (messages ?? [])
+      .filter((message) => (message.role === "user" || message.role === "agent") && message.text.trim())
+      .map((m) => m.threadId),
   );
   // A chat that ended before anything was said, such as one moved to another agent, has nothing to go back to.
   const empty = (thread: ThreadProjection) =>
@@ -268,6 +290,26 @@ export function sessionStartedBy(session: Pick<AgentSession, "terminal" | "threa
 }
 
 /**
+ * The agent that started a session, as it is now: the thread or terminal that started it, following a
+ * chat it has since moved to another agent or model. Undefined when nothing started it, or when its
+ * record is gone from the workspace.
+ */
+export function sessionStarter(
+  session: Pick<AgentSession, "terminal" | "thread" | "threads">,
+  projection: Pick<RuntimeProjection, "threads" | "terminals">,
+): { id: string; name: string | undefined } | undefined {
+  const starterId = sessionStartedBy(session);
+  if (!starterId) return undefined;
+  const thread = projection.threads.find((entry) => entry.threadId === starterId);
+  if (thread) {
+    const head = conversationHeadThread(projection.threads, starterId) ?? thread;
+    return { id: head.threadId, name: head.name };
+  }
+  const terminal = projection.terminals.find((entry) => entry.terminalId === starterId);
+  return terminal ? { id: terminal.terminalId, name: terminal.name } : undefined;
+}
+
+/**
  * The session each sub-agent's starter lives in, by sub-agent session id. A starter that is gone
  * leaves its sub-agents out of the map.
  */
@@ -348,7 +390,10 @@ export function sessionTitle(
   if (made) return made;
   const chain = threads ? new Set(threads.map((t) => t.threadId)) : undefined;
   const first = chain
-    ? messages?.find((message) => chain.has(message.threadId) && message.role === "user" && message.text.trim())
+    ? messages?.find(
+        (message) =>
+          chain.has(message.threadId) && (message.role === "user" || message.role === "agent") && message.text.trim(),
+      )
     : undefined;
   if (first) {
     // Blocks attached with "#" are not what the chat is about; with nothing typed, the first one names it.
@@ -427,11 +472,26 @@ export function buildTimeline(
     list.push(activity);
     byTurn.set(key, list);
   }
+  const firstReply = new Map<string, number>();
   const lastReply = new Map<string, number>();
+  const promptIndexes: number[] = [];
   messages.forEach((message, index) => {
-    if (message.role === "assistant" && message.turnId && byTurn.has(message.turnId))
+    if (isPromptMessage(message)) promptIndexes.push(index);
+    if (message.role === "assistant" && message.turnId && byTurn.has(message.turnId)) {
+      if (!firstReply.has(message.turnId)) firstReply.set(message.turnId, index);
       lastReply.set(message.turnId, index);
+    }
   });
+  const promptsHaveTime =
+    promptIndexes.length > 0 && promptIndexes.every((index) => Number.isFinite(sentAt(messages[index])));
+  const nextPromptTime = new Array<number>(messages.length).fill(Number.NaN);
+  let upcomingPrompt = Number.NaN;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    nextPromptTime[index] = upcomingPrompt;
+    const message = messages[index];
+    if (message && isPromptMessage(message)) upcomingPrompt = sentAt(message);
+  }
+  const unanchoredBefore = placeUnanchoredTurns(byTurn, firstReply, promptIndexes, promptsHaveTime, messages.length);
   const filesByTurn = new Map<string, string[]>();
   for (const [turnId, list] of byTurn) filesByTurn.set(turnId, changedFiles(list));
   const lastGroup = new Map<string, number>();
@@ -455,9 +515,47 @@ export function buildTimeline(
     if (earlier && earlier.message.text === text) items.push(earlier);
     else items.push({ kind: "message", message: { ...message, text }, key });
   };
+  const drainTurnEnd = (turnId: string, queue: ThreadActivityProjection[], index: number) => {
+    const cutoff = nextPromptTime[index] ?? Number.NaN;
+    if (!Number.isFinite(cutoff)) {
+      pushWork(turnId, queue.splice(0));
+      return;
+    }
+    const group: ThreadActivityProjection[] = [];
+    while (queue.length > 0) {
+      const started = startOf(queue[0]);
+      if (Number.isFinite(started) && started > cutoff) break;
+      group.push(queue.shift() as ThreadActivityProjection);
+    }
+    pushWork(turnId, group);
+  };
   /** Reply text already placed per turn. A turn's reply can arrive as more than one message. */
   const consumed = new Map<string, number>();
   messages.forEach((message, index) => {
+    for (const unanchored of unanchoredBefore.get(index) ?? []) {
+      const pending = byTurn.get(unanchored);
+      if (pending && pending.length > 0) pushWork(unanchored, pending.splice(0));
+    }
+    if (isPromptMessage(message)) {
+      const promptTime = sentAt(message);
+      if (Number.isFinite(promptTime)) {
+        for (const [turnId, queue] of byTurn) {
+          if (queue.length === 0) continue;
+          const firstStarted = startOf(queue[0]);
+          if (!Number.isFinite(firstStarted) || firstStarted > promptTime) continue;
+          const anchored = lastReply.has(turnId);
+          const base = consumed.get(turnId) ?? 0;
+          const group: ThreadActivityProjection[] = [];
+          while (queue.length > 0) {
+            const started = startOf(queue[0]);
+            if (Number.isFinite(started) && started > promptTime) break;
+            if (anchored && placeOf(queue[0]) > base) break;
+            group.push(queue.shift() as ThreadActivityProjection);
+          }
+          pushWork(turnId, group);
+        }
+      }
+    }
     const turnId = message.role === "assistant" ? message.turnId : undefined;
     const queue = turnId ? byTurn.get(turnId) : undefined;
     if (!turnId || !queue) {
@@ -474,7 +572,7 @@ export function buildTimeline(
         group.push(queue.shift() as ThreadActivityProjection);
       pushWork(turnId, group);
       items.push(previousMessages.get(message) ?? { kind: "message", message });
-      if (lastReply.get(turnId) === index) pushWork(turnId, queue.splice(0));
+      if (lastReply.get(turnId) === index) drainTurnEnd(turnId, queue, index);
       return;
     }
     const base = consumed.get(turnId) ?? 0;
@@ -490,7 +588,7 @@ export function buildTimeline(
     }
     pushPart(message, cursor - base, end - base);
     consumed.set(turnId, end);
-    if (lastReply.get(turnId) === index) pushWork(turnId, queue.splice(0));
+    if (lastReply.get(turnId) === index) drainTurnEnd(turnId, queue, index);
   });
   for (const [turnId, queue] of byTurn) pushWork(turnId, queue.splice(0));
   items.forEach((item, index) => {
@@ -506,13 +604,84 @@ export function buildTimeline(
   return items;
 }
 
+function isPromptMessage(message: ThreadMessageProjection): boolean {
+  return message.role === "user" || (message.role === "agent" && message.prompted === true);
+}
+
+const times = new WeakMap<object, number>();
+
+/**
+ * An entry's time in milliseconds, NaN without one, parsed once per entry. The timeline is built again on every
+ * streamed update and compares each prompt with each turn, so parsing there cost more than everything else.
+ */
+function timeOf(entry: object | undefined, iso: string | undefined): number {
+  if (!entry || !iso) return Number.NaN;
+  let time = times.get(entry);
+  if (time === undefined) {
+    time = Date.parse(iso);
+    times.set(entry, time);
+  }
+  return time;
+}
+
+const startOf = (activity: ThreadActivityProjection | undefined) => timeOf(activity, activity?.startedAt);
+const sentAt = (message: ThreadMessageProjection | undefined) => timeOf(message, message?.createdAt);
+
+function placeUnanchoredTurns(
+  byTurn: ReadonlyMap<string, ThreadActivityProjection[]>,
+  firstReply: ReadonlyMap<string, number>,
+  promptIndexes: readonly number[],
+  promptsHaveTime: boolean,
+  messageCount: number,
+): Map<number, string[]> {
+  const before = new Map<number, string[]>();
+  if (promptIndexes.length === 0) return before;
+  const slotOf = (messageIndex: number): number => {
+    let slot = -1;
+    for (let index = 0; index < promptIndexes.length; index += 1) {
+      if ((promptIndexes[index] as number) <= messageIndex) slot = index;
+      else break;
+    }
+    return slot;
+  };
+  const order = [...byTurn.keys()];
+  const anchorSlot = new Map<string, number>();
+  for (const [turnId, messageIndex] of firstReply) anchorSlot.set(turnId, slotOf(messageIndex));
+  let index = 0;
+  while (index < order.length) {
+    const turnId = order[index] as string;
+    if (anchorSlot.has(turnId)) {
+      index += 1;
+      continue;
+    }
+    const runStart = index;
+    while (index < order.length && !anchorSlot.has(order[index] as string)) index += 1;
+    const run = order.slice(runStart, index);
+    const prevSlot = runStart > 0 ? (anchorSlot.get(order[runStart - 1] as string) ?? -1) : -1;
+    const nextSlot =
+      index < order.length ? (anchorSlot.get(order[index] as string) ?? promptIndexes.length) : promptIndexes.length;
+    const availStart = prevSlot + 1;
+    const availEnd = nextSlot - 1;
+    run.forEach((id, offset) => {
+      const list = byTurn.get(id);
+      if (promptsHaveTime && Number.isFinite(startOf(list?.[0]))) return;
+      const targetSlot = availEnd < availStart ? prevSlot : Math.max(availStart, availEnd - (run.length - 1 - offset));
+      const boundary = targetSlot + 1 < promptIndexes.length ? (promptIndexes[targetSlot + 1] as number) : messageCount;
+      const bucket = before.get(boundary) ?? [];
+      bucket.push(id);
+      before.set(boundary, bucket);
+    });
+  }
+  return before;
+}
+
 function placeOf(activity: ThreadActivityProjection | undefined): number {
   return activity?.textOffset ?? 0;
 }
 
 /** Steps from before start times were kept count as earlier. */
 function startedBy(activity: ThreadActivityProjection | undefined, at: number): boolean {
-  const started = activity?.startedAt ? Date.parse(activity.startedAt) : Number.NaN;
+  const started = startOf(activity);
   return !Number.isFinite(started) || !Number.isFinite(at) || started <= at;
 }
 export function changedFiles(activities: readonly ThreadActivityProjection[]): string[] {

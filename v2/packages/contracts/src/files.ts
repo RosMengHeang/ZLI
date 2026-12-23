@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 
 import { WorktreeId } from "./ids.js";
 
@@ -59,6 +59,31 @@ export function previewMimeType(path: string): PreviewMimeType | undefined {
     ? PREVIEW_MIME_TYPES[extension as keyof typeof PREVIEW_MIME_TYPES]
     : undefined;
 }
+
+/** Video types the app's player opens, by lowercase extension. */
+const VIDEO_MIME_TYPES: ReadonlyMap<string, string> = new Map([
+  ["mp4", "video/mp4"],
+  ["m4v", "video/mp4"],
+  ["mov", "video/quicktime"],
+  ["webm", "video/webm"],
+  ["mkv", "video/x-matroska"],
+  ["ogv", "video/ogg"],
+]);
+
+/** The video type for a path with either kind of slash, or undefined when it is not a video ZLI plays. */
+export function videoMimeType(path: string): string | undefined {
+  const extension = /\.([a-z0-9]+)$/iu.exec(path)?.[1];
+  return extension ? VIDEO_MIME_TYPES.get(extension.toLowerCase()) : undefined;
+}
+
+/** Where the desktop app streams videos from, so the player can seek without the whole file in memory. */
+export const VIDEO_URL = "zli-v2://media/video";
+
+/** The player's address for a video in a worktree, by relative path, or by absolute path. */
+export function videoUrl(worktreeId: string, path: string): string {
+  return `${VIDEO_URL}?${new URLSearchParams({ worktree: worktreeId, path }).toString()}`;
+}
+
 export const MAX_SEARCH_RESULTS = 2_000;
 
 /** Handled directly by the runtime server; none of these reach the event log. */

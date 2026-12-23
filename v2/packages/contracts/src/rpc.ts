@@ -1,5 +1,6 @@
-import { z } from "zod";
+import * as z from "zod";
 import { AccountCommand } from "./accounts.js";
+import { AcpAgentCommand } from "./acpAgents.js";
 import { AgentName, StartedBy } from "./agentName.js";
 import { AgentSettingsCommand } from "./agentSettings.js";
 import { BrowserTabProjection } from "./browser.js";
@@ -33,10 +34,12 @@ import { PluginCommand } from "./plugins.js";
 import { SetupDecision, WorktreeSetupProjection } from "./projectConfig.js";
 import {
   EnvironmentDescriptor,
+  MAX_HISTORY_PAGE,
   RuntimeProjection,
   SupportBundleProjection,
   WorktreeProjection,
 } from "./projections.js";
+import { ProjectNotes } from "./projectNotes.js";
 import {
   PermissionMode,
   ProviderCapabilities,
@@ -51,6 +54,7 @@ import {
   ThreadVisual,
   TurnUsage,
   UsageLimitStop,
+  ThreadSuggestion,
 } from "./provider.js";
 import { PullRequestCommand } from "./pullRequest.js";
 import { ReviewProjection } from "./review.js";
@@ -72,6 +76,8 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
   z.object({ type: z.literal("project.git"), projectId: ProjectId, git: z.boolean() }),
   z.object({ type: z.literal("project.agents"), projectId: ProjectId, trusted: z.boolean() }),
   z.object({ type: z.literal("project.rename"), projectId: ProjectId, name: z.string().trim().min(1) }),
+  /** Replaces the project notes as a whole. Blank sections are dropped. */
+  z.object({ type: z.literal("project.notes.set"), projectId: ProjectId, notes: ProjectNotes }),
   z.object({
     type: z.literal("worktree.create"),
     worktreeId: WorktreeId,
@@ -80,6 +86,7 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
     workspaceRoot: z.string().min(1),
     branch: z.string().min(1),
     baseRef: z.string().min(1).optional(),
+    snapshotOf: WorktreeId.optional(),
     checkoutExistingBranch: z.boolean().optional(),
     /** Fetch the base branch first and start from its remote copy, falling back to the local branch. */
     fromRemote: z.boolean().optional(),
@@ -177,8 +184,11 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
     accountId: AccountId.optional(),
     /** The thread of the same chat this one carries on, when the chat moves to another agent or model. */
     continues: ThreadId.optional(),
+    nativeTaskId: z.string().min(1).max(200).optional(),
     /** The chat this agent joins at the person's request. It must be a chat in the same project. */
     joins: ThreadId.optional(),
+    /** Starts from a copy of this chat's conversation. It must be a chat on the same worktree. */
+    forkOf: ThreadId.optional(),
   }),
   z.object({
     type: z.literal("thread.send"),
@@ -192,6 +202,8 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
     /** Applies from this turn on. Only providers with permissionSwitch "in-session" accept a change. */
     permissionMode: PermissionMode.optional(),
     attachments: z.array(ThreadAttachmentUpload).max(8).optional(),
+    /** Another agent sent it, not the person: the chat shows it as that agent's message. */
+    fromThreadId: ThreadId.optional(),
   }),
   /** Sends when the agent finishes its turn and has no open request. Sent right away when it is idle. */
   z.object({
@@ -209,8 +221,17 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
      * before the message; the chat shows only the message.
      */
     context: z.string().min(1).max(200_000).optional(),
+    /**
+     * For a fork: the conversation it came from as text. Read before the message only when the agent could not
+     * fork its own session, so a native fork does not read the conversation twice.
+     */
+    forkContext: z.string().min(1).max(200_000).optional(),
     /** While the agent works, stop its turn so this message goes next, as thread.steer does. */
     steer: z.boolean().optional(),
+    /** Another agent sent it, not the person: the chat shows it as that agent's message. */
+    fromThreadId: ThreadId.optional(),
+    /** ZLI picking up cut-off work by itself: refused once the person has stopped the agent. */
+    unlessStopped: z.literal(true).optional(),
   }),
   z.object({ type: z.literal("thread.queue.remove"), threadId: ThreadId, queueId: z.string().min(1).max(200) }),
   /** Moves a queued message to the front and interrupts the running turn so it goes next. */
@@ -252,6 +273,22 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
   z.object({ type: z.literal("thread.wake"), threadId: ThreadId }),
   z.object({ type: z.literal("thread.message"), message: ThreadMessageProjection }),
   /**
+   * Reads messages older than the ones the projection keeps, oldest first. Answered by the server; never
+   * stored in the event log. With `window`, the kept messages come too, so the answer is the whole stored
+   * conversation of those threads in the order it was said.
+   */
+  z.object({
+    type: z.literal("thread.history"),
+    threadIds: z.array(ThreadId).min(1).max(50),
+    /** Only messages said before this one. Absent: from the newest stored message. */
+    before: z.string().min(1).max(200).optional(),
+    /** The newest this many of them. Absent: all of them. */
+    limit: z.number().int().min(1).max(MAX_HISTORY_PAGE).optional(),
+    window: z.literal(true).optional(),
+  }),
+  /** Reads every kept step of these chats. Answered by the server; never stored in the event log. */
+  z.object({ type: z.literal("thread.steps"), threadIds: z.array(ThreadId).min(1).max(50) }),
+  /**
    * Shows a page or an image in the chat, from an agent's show_html or show_image call. It lands in the
    * thread's running turn. The image bytes are stored before the command is recorded, as with thread.send.
    */
@@ -262,11 +299,23 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
     visual: ThreadVisual,
     image: ThreadAttachmentUpload.optional(),
   }),
+  /** Reported by the runtime once a fork's agent started: with its own copy of the session, or empty. */
+  z.object({
+    type: z.literal("thread.fork.resolved"),
+    threadId: ThreadId,
+    forked: ThreadProjection.shape.forked.unwrap(),
+  }),
   /** Reported by the runtime once the agent CLI names its own session, so a later process can resume it. */
   z.object({
     type: z.literal("thread.provider-session"),
     threadId: ThreadId,
     providerSessionId: ThreadProjection.shape.providerSessionId.unwrap(),
+  }),
+  /** Reported by the runtime when the agent switches models on its own, or back. No model: it is back. */
+  z.object({
+    type: z.literal("thread.served-model"),
+    threadId: ThreadId,
+    servedModel: ThreadProjection.shape.servedModel,
   }),
   /** Reported by the runtime as a provider counts a turn's tokens. */
   z.object({
@@ -275,6 +324,8 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
     turnId: z.string().min(1).max(200),
     usage: TurnUsage,
   }),
+  /** Reported by the runtime after a turn, with a guess at the next message. Without one, clears the last guess. */
+  z.object({ type: z.literal("thread.suggestion"), threadId: ThreadId, suggestion: ThreadSuggestion.optional() }),
   /** Reported by the runtime when a turn that changed files ends. */
   z.object({ type: z.literal("thread.checkpoint"), checkpoint: ThreadCheckpoint.omit({ recordedAt: true }) }),
   z.object({ type: z.literal("thread.request"), request: ThreadRequestProjection }),
@@ -349,6 +400,12 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
    * directly from the chats' steps and a port check; nothing is recorded.
    */
   z.object({ type: z.literal("devserver.agentServers"), threadIds: z.array(ThreadId).min(1).max(20) }),
+  /** Ends a command the chat's agent left running in the background, with every process it started. */
+  z.object({
+    type: z.literal("devserver.stopBackground"),
+    threadId: ThreadId,
+    activityId: z.string().min(1).max(200),
+  }),
   ThreadAttachmentReadCommand,
   ...FileCommand.options,
   ...PullRequestCommand.options,
@@ -360,6 +417,7 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
   ...SkillCommand.options,
   ...PluginCommand.options,
   ...AccountCommand.options,
+  ...AcpAgentCommand.options,
   ...LimitsCommand.options,
   ...UsageCommand.options,
   ...AgentSettingsCommand.options,
@@ -375,10 +433,15 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
     commandsHash: z.string().min(1).max(200),
     decision: SetupDecision,
   }),
+  /** Retries or resumes a failed or interrupted zli.json setup from its saved step. */
+  z.object({ type: z.literal("worktree.setup.retry"), worktreeId: WorktreeId }),
+  /** Releases queued agents on a worktree whose setup failed or was interrupted without rerunning setup. */
+  z.object({ type: z.literal("worktree.setup.continue"), worktreeId: WorktreeId }),
   /** Reads zli.json from the project folder. Answered by the server; never stored in the event log. */
   z.object({ type: z.literal("project.config"), projectId: ProjectId }),
   /** Reads the branch checked out in the project folder. Answered by the server; never stored in the event log. */
-  z.object({ type: z.literal("project.branch"), projectId: ProjectId }),
+  /** With worktreeId, the branch and commit of that worktree of the project instead of the project folder. */
+  z.object({ type: z.literal("project.branch"), projectId: ProjectId, worktreeId: WorktreeId.optional() }),
 ]);
 export type RuntimeCommand = z.infer<typeof RuntimeCommand>;
 
@@ -425,7 +488,12 @@ export const ClientWireMessage = z.discriminatedUnion("type", [
     environmentId: EnvironmentId,
   }),
   z.object({ type: z.literal("command"), request: RpcRequest }),
-  z.object({ type: z.literal("subscribe"), afterSequence: z.number().int().nonnegative() }),
+  z.object({
+    type: z.literal("subscribe"),
+    afterSequence: z.number().int().nonnegative(),
+    /** The client reads quiet chats' steps with `thread.steps`, so its projections leave them out. */
+    parkedSteps: z.literal(true).optional(),
+  }),
   z.object({ type: z.literal("projection.get") }),
   z.object({
     type: z.literal("terminal.attach"),
@@ -461,5 +529,23 @@ export const ProjectBranchResult = z.object({
   git: z.boolean(),
   branch: z.string().min(1).optional(),
   detachedAt: z.string().min(1).optional(),
+  /** The short commit HEAD points at. Unset in a repository without commits. */
+  commit: z.string().min(1).optional(),
 });
 export type ProjectBranchResult = z.infer<typeof ProjectBranchResult>;
+
+/** Answer to `thread.steps`: the steps as they were right after the event `sequence`. */
+export const ThreadStepsResult = z.object({
+  sequence: z.number().int().nonnegative(),
+  activities: z.array(ThreadActivityProjection),
+});
+export type ThreadStepsResult = z.infer<typeof ThreadStepsResult>;
+
+/** Answer to `thread.history`. `lost` means older messages existed but are no longer stored anywhere. */
+export const ThreadHistoryResult = z.object({
+  messages: z.array(ThreadMessageProjection),
+  /** Older stored messages remain past the oldest one returned. */
+  more: z.boolean(),
+  lost: z.boolean(),
+});
+export type ThreadHistoryResult = z.infer<typeof ThreadHistoryResult>;

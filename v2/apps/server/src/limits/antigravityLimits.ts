@@ -1,6 +1,6 @@
 import { FIVE_HOUR_WINDOW, type PlanLimitWindow, WEEKLY_WINDOW } from "@zli-v2/contracts";
 
-import { clamp, number, parseJson, RATE_LIMIT_BACKOFF_MS, record, text } from "./answerFields.js";
+import { clamp, number, parseJson, record, text } from "./answerFields.js";
 import type { LimitRead } from "./PlanLimits.js";
 
 /** What one run of agy printed, or undefined when it could not start. */
@@ -17,8 +17,9 @@ const UNREACHABLE: LimitRead = {
   message: "Antigravity did not report the quota. ZLI will try again.",
   windows: [],
 };
-/** A hung agy holds a process until it is killed, so ZLI waits longer before starting another. */
-const HUNG: LimitRead = { ...UNREACHABLE, retryAfterMs: RATE_LIMIT_BACKOFF_MS };
+/** A hung agy holds a process until it is killed, so ZLI waits a bit before starting another. */
+const HUNG_BACKOFF_MS = 2 * 60_000;
+const HUNG: LimitRead = { ...UNREACHABLE, retryAfterMs: HUNG_BACKOFF_MS, retryAfterKind: "timeout" };
 const SIGNED_OUT: LimitRead = { state: "signed-out", message: "Not signed in to Antigravity CLI.", windows: [] };
 const API_KEY: LimitRead = {
   state: "unavailable",
@@ -61,7 +62,22 @@ export async function readGoogleLogin(
   const agy = await fromAgy();
   if (agy.state === "ok") return agy;
   const geminiCli = await fromGeminiCli();
-  return geminiCli.state === "ok" ? geminiCli : agy;
+  if (geminiCli.state === "ok") return geminiCli;
+  // Both failed: a backoff Google asked for over HTTP is authoritative for the shared login, so it
+  // wins over agy's local timeout backoff (and over a shorter 429), which would retry against the
+  // same limit far too soon.
+  const serverAsked = (read: LimitRead) =>
+    read.state === "error" && read.retryAfterKind !== "timeout" && read.retryAfterMs !== undefined;
+  if (serverAsked(geminiCli) && (!serverAsked(agy) || (geminiCli.retryAfterMs ?? 0) > (agy.retryAfterMs ?? 0))) {
+    return geminiCli;
+  }
+  if (
+    (agy.state === "signed-out" || agy.state === "unavailable") &&
+    (geminiCli.state === "error" || geminiCli.state === "expired")
+  ) {
+    return geminiCli;
+  }
+  return agy;
 }
 
 /**

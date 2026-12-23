@@ -1,0 +1,153 @@
+import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import { appendFile, mkdir } from "node:fs/promises";
+import { dirname } from "node:path";
+
+import { type HostKeyScan, type HostKeyTrustInput, SshHostAlias } from "@zli-v2/contracts";
+
+import { sshEnvironment } from "./sshCommand.js";
+import { runToEnd, type SshSpawner } from "./sshProcess.js";
+
+export type ResolvedHost = { hostName: string; port: number; keyAlias?: string };
+
+const HOST_NAME = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,252}$/u;
+
+/** Reads `ssh -G <alias>`: what the person's config resolves the alias to. Nothing connects. */
+export function parseSshConfigDump(output: string): ResolvedHost {
+  const values = new Map<string, string>();
+  for (const line of output.split(/\r?\n/u)) {
+    const space = line.indexOf(" ");
+    if (space > 0) values.set(line.slice(0, space).toLowerCase(), line.slice(space + 1).trim());
+  }
+  const hostName = values.get("hostname") ?? "";
+  const port = Number(values.get("port") ?? "22");
+  if (!HOST_NAME.test(hostName) || !Number.isInteger(port) || port < 1 || port > 65_535) {
+    throw new Error("SSH could not resolve this host from your config.");
+  }
+  const keyAlias = values.get("hostkeyalias");
+  return { hostName, port, ...(keyAlias && keyAlias !== "none" && HOST_NAME.test(keyAlias) ? { keyAlias } : {}) };
+}
+
+/** The name ssh looks the host up by in known_hosts. */
+export function knownHostsName(host: ResolvedHost): string {
+  if (host.keyAlias) return host.keyAlias;
+  return host.port === 22 ? host.hostName : `[${host.hostName}]:${host.port}`;
+}
+
+export type ScannedKey = { type: string; base64: string; fingerprint: string };
+
+/** SHA256 fingerprint as `ssh-keygen -l` prints it. */
+export function fingerprintOf(base64: string): string {
+  return `SHA256:${createHash("sha256").update(Buffer.from(base64, "base64")).digest("base64").replace(/=+$/u, "")}`;
+}
+
+export function parseKeyscan(output: string): ScannedKey[] {
+  const keys: ScannedKey[] = [];
+  for (const line of output.split(/\r?\n/u)) {
+    if (!line || line.startsWith("#")) continue;
+    const [, type, base64] = line.trim().split(/\s+/u);
+    if (!type || !base64 || !/^[A-Za-z0-9@._-]+$/u.test(type) || !/^[A-Za-z0-9+/]+={0,2}$/u.test(base64)) continue;
+    if (keys.some((key) => key.base64 === base64)) continue;
+    keys.push({ type, base64, fingerprint: fingerprintOf(base64) });
+  }
+  return keys;
+}
+
+/** Accepts `SHA256:abc`, `abc`, or a pasted `256 SHA256:abc host (ED25519)` line. */
+export function normalizeFingerprint(input: string): string | undefined {
+  const match = /(?:SHA256:)?([A-Za-z0-9+/]{43})=?/u.exec(input.trim());
+  return match ? `SHA256:${match[1]}` : undefined;
+}
+
+export class HostKeyTrust {
+  constructor(
+    private readonly options: {
+      spawner: SshSpawner;
+      env: NodeJS.ProcessEnv;
+      userKnownHosts: readonly string[];
+      zliKnownHosts: string;
+      /** ZLI's own SSH config for a host added by address, or undefined for one from the person's config. */
+      configFor?: (host: string) => string | undefined;
+    },
+  ) {}
+
+  private async resolve(host: string): Promise<ResolvedHost> {
+    const alias = SshHostAlias.parse(host);
+    const configFile = this.options.configFor?.(alias);
+    const result = await runToEnd(
+      this.options.spawner,
+      "ssh",
+      [...(configFile ? ["-F", configFile] : []), "-G", "--", alias],
+      sshEnvironment(this.options.env),
+    );
+    if (result.code !== 0) throw new Error(result.stderr.trim() || "SSH could not read your config for this host.");
+    return parseSshConfigDump(result.stdout);
+  }
+
+  private async keys(resolved: ResolvedHost): Promise<ScannedKey[]> {
+    const result = await runToEnd(
+      this.options.spawner,
+      "ssh-keyscan",
+      ["-T", "10", "-p", String(resolved.port), "-t", "ed25519,ecdsa,rsa", "--", resolved.hostName],
+      sshEnvironment(this.options.env),
+    );
+    const keys = parseKeyscan(result.stdout);
+    if (keys.length === 0) throw new Error("The host did not offer a key. Check that it is running SSH.");
+    return keys;
+  }
+
+  /** Whether any known_hosts file already names this host. ZLI never replaces a key that is there. */
+  private async alreadyKnown(name: string): Promise<boolean> {
+    for (const file of [...this.options.userKnownHosts, this.options.zliKnownHosts]) {
+      if (!existsSync(file)) continue;
+      const result = await runToEnd(
+        this.options.spawner,
+        "ssh-keygen",
+        ["-F", name, "-f", file],
+        sshEnvironment(this.options.env),
+      );
+      if (result.code === 0 && result.stdout.trim()) return true;
+    }
+    return false;
+  }
+
+  /** Fetches the host's keys so the person can compare a fingerprint. Trusts nothing. */
+  async scan(host: string): Promise<HostKeyScan> {
+    const resolved = await this.resolve(host);
+    const keys = await this.keys(resolved);
+    return {
+      host: SshHostAlias.parse(host),
+      hostName: resolved.hostName,
+      port: resolved.port,
+      keys: keys.map(({ type, fingerprint }) => ({ type, fingerprint })),
+    };
+  }
+
+  /**
+   * Adds the host's key to ZLI's own known_hosts, only when the fingerprint the person checked on the host
+   * matches a key the host offers now, and only when no known_hosts file names the host yet.
+   */
+  async trust(input: HostKeyTrustInput): Promise<{ type: string; fingerprint: string }> {
+    const wanted = normalizeFingerprint(input.fingerprint);
+    if (!wanted) throw new Error("That is not a SHA256 fingerprint. It looks like SHA256: and 43 more characters.");
+    const resolved = await this.resolve(input.host);
+    const name = knownHostsName(resolved);
+    if (await this.alreadyKnown(name)) {
+      throw new Error(
+        "A key for this host is already in known_hosts. ZLI does not replace keys; if it changed, fix known_hosts yourself.",
+      );
+    }
+    const match = (await this.keys(resolved)).find((key) => key.fingerprint === wanted);
+    if (!match) {
+      throw new Error(
+        "The host offered no key with that fingerprint. Nothing was trusted. Check the fingerprint on the host.",
+      );
+    }
+    await mkdir(dirname(this.options.zliKnownHosts), { recursive: true });
+    await appendFile(this.options.zliKnownHosts, `${name} ${match.type} ${match.base64}\n`, {
+      encoding: "utf8",
+      mode: 0o600,
+    });
+    return { type: match.type, fingerprint: match.fingerprint };
+  }
+}

@@ -7,7 +7,7 @@ import {
   type RuntimeProjection,
   ThreadId,
 } from "@zli-v2/contracts";
-import { z } from "zod";
+import * as z from "zod";
 
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
 

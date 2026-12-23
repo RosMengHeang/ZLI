@@ -1,13 +1,13 @@
-import { readFile, rename, rm } from "node:fs/promises";
+import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 
 import {
   AGENT_SKILL_DIRS,
   agentsReading,
+  BuiltInProviderKind,
   type FoundSkill,
   PROJECT_SKILLS_DIR,
   type ProjectId,
-  ProviderKind,
   SKILL_FILE,
   type SkillDocument,
   SkillDraft,
@@ -17,7 +17,7 @@ import {
   type SkillSyncOutcome,
 } from "@zli-v2/contracts";
 
-import { isPlainObject, writeFileAtomic } from "../browser-tool/browserTool.js";
+import { isPlainObject, renameWithRetry, writeFileAtomic } from "../browser-tool/browserTool.js";
 import {
   fetchGithubSkills,
   type GithubSkillSource,
@@ -207,7 +207,7 @@ export class SkillStore {
       if (renaming) {
         const from = join(root, previousName);
         if ((await pathKind(from)) === "missing") throw new SkillError(`There is no skill named ${previousName}.`);
-        await rename(from, target);
+        await renameWithRetry(from, target);
         if (scope.kind === "user") this.renameState(previousName, draft.name);
       }
       let previous: ReturnType<typeof parseSkillMarkdown> | undefined;
@@ -335,10 +335,10 @@ export class SkillStore {
   private async found(project: ProjectRef | undefined): Promise<FoundSkill[]> {
     const home = this.options.home;
     const env = this.options.env ?? process.env;
-    const userDirs = unique(ProviderKind.options.flatMap((provider) => AGENT_SKILL_DIRS[provider].user));
-    const projectDirs = unique(ProviderKind.options.flatMap((provider) => AGENT_SKILL_DIRS[provider].project)).filter(
-      (dir) => dir !== PROJECT_SKILLS_DIR,
-    );
+    const userDirs = unique(BuiltInProviderKind.options.flatMap((provider) => AGENT_SKILL_DIRS[provider].user));
+    const projectDirs = unique(
+      BuiltInProviderKind.options.flatMap((provider) => AGENT_SKILL_DIRS[provider].project),
+    ).filter((dir) => dir !== PROJECT_SKILLS_DIR);
     const scans = [
       ...userDirs.map((dir) => ({ scope: "user" as const, dir, path: userSkillsPath(dir, home, env) })),
       ...(project

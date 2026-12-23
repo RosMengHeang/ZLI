@@ -25,6 +25,7 @@ import {
   ChatSwitchAction,
   type ChatSwitchAnswer,
   type ChatSwitchSummary,
+  type MachineIdentity,
   MobileAccessStatus,
   MobileAvdCreateInput,
   MobileAvdDeleteInput,
@@ -71,6 +72,7 @@ import {
   WhatsNew,
 } from "@zli-v2/contracts";
 
+import { createMachineApi, remoteBridge } from "./machineBridge.js";
 import { listenParsed, type PreloadIpc } from "./mobile/dev/preloadIpc.js";
 import { createMobileDevApi } from "./mobileDevApi.js";
 import {
@@ -80,7 +82,7 @@ import {
 } from "./notifications/notificationSettings.js";
 import { parsePresenceStatus } from "./security/presenceStatus.js";
 
-function createMobileApi(ipc: PreloadIpc) {
+export function createMobileApi(ipc: PreloadIpc) {
   const device = (deviceId: string) => MobileDeviceIdInput.parse({ deviceId });
   return {
     status: async (options: { recheckAcceleration?: boolean } = {}) =>
@@ -185,12 +187,13 @@ function createMobileApi(ipc: PreloadIpc) {
   };
 }
 
-/**
- * Keeps a copy of the main process projection by folding the events main forwards, so a streaming
- * agent costs one small IPC message per event instead of a structured clone and full validation of
- * the whole projection. Main sends the whole projection only when its own copy was replaced.
- */
-function createProjectionMirror(ipc: PreloadIpc) {
+/** What the page folds itself: a whole projection when main's copy was replaced, otherwise one event. */
+export type ProjectionChangeMessage =
+  | { kind: "replace"; projection: RuntimeProjection }
+  | { kind: "event"; envelope: RuntimeEventEnvelope };
+
+/** Only legacy onProjection subscribers need a full copy in preload. */
+function createProjectionMirror(ipc: PreloadIpc, onEmpty: () => void) {
   const store = new ProjectionStore();
   const listeners = new Set<(projection: RuntimeProjection) => void>();
   let detach: (() => void) | undefined;
@@ -288,16 +291,17 @@ function createProjectionMirror(ipc: PreloadIpc) {
       if (!detach) return projection;
       const current = store.current();
       if (current && current.lastSequence >= projection.lastSequence) return current;
-      return store.replace(projection);
+      return store.replaceValidated(projection);
     },
     subscribe(listener: (projection: RuntimeProjection) => void): () => void {
       listeners.add(listener);
       detach ??= attach();
       return () => {
-        listeners.delete(listener);
+        if (!listeners.delete(listener)) return;
         if (listeners.size === 0) {
           detach?.();
           detach = undefined;
+          onEmpty();
         }
       };
     },
@@ -321,8 +325,22 @@ function parseCapture(value: unknown): { name: string; dataBase64: string } {
   return { name, dataBase64 };
 }
 
-export function createPreloadApi(ipc: PreloadIpc, options: { testMode?: boolean } = {}) {
-  const projections = createProjectionMirror(ipc);
+export function createAppApi(ipc: PreloadIpc) {
+  return {
+    getVersion: () => ipc.invoke("zli:app:version"),
+    quit: () => ipc.invoke("zli:app:quit"),
+    zoom: (zoom: "in" | "out" | "reset") => ipc.invoke("zli:app:zoom", { zoom }),
+    openExternal: (url: string) => ipc.invoke("zli:app:open-external", { url }),
+    setChrome: (colors: { background: string; symbols: string; controls?: string; draft?: boolean }) =>
+      ipc.invoke("zli:app:set-chrome", colors),
+  };
+}
+
+export function createPreloadApi(
+  ipc: PreloadIpc,
+  options: { testMode?: boolean; machine?: MachineIdentity | undefined } = {},
+) {
+  let projections: ReturnType<typeof createProjectionMirror> | undefined;
   const bridge = {
     runtime: {
       dispatch: async (request: unknown) => {
@@ -331,9 +349,33 @@ export function createPreloadApi(ipc: PreloadIpc, options: { testMode?: boolean 
       },
       getProjection: async () => {
         const projection = await ipc.invoke("zli:runtime:projection");
-        return projection === null ? undefined : projections.offer(RuntimeProjection.parse(projection));
+        if (projection === null) return undefined;
+        const parsed = RuntimeProjection.parse(projection);
+        return projections?.offer(parsed) ?? parsed;
       },
-      onProjection: (listener: (projection: RuntimeProjection) => void) => projections.subscribe(listener),
+      onProjection: (listener: (projection: RuntimeProjection) => void) => {
+        projections ??= createProjectionMirror(ipc, () => {
+          projections = undefined;
+        });
+        return projections.subscribe(listener);
+      },
+      /** Each change as it happens, for a page that keeps its own copy of the projection. */
+      onProjectionChange: (listener: (change: ProjectionChangeMessage) => void) => {
+        const offProjection = listenParsed(
+          ipc,
+          "zli:runtime:projection",
+          RuntimeProjection,
+        )((projection) => listener({ kind: "replace", projection }));
+        const offEvent = listenParsed(
+          ipc,
+          "zli:runtime:projection-event",
+          RuntimeEventEnvelope,
+        )((envelope) => listener({ kind: "event", envelope }));
+        return () => {
+          offProjection();
+          offEvent();
+        };
+      },
       attachTerminal: (terminalId: string, afterSequence = 0) =>
         ipc.invoke("zli:runtime:terminal:attach", { terminalId, afterSequence }),
       onTerminal: (
@@ -349,6 +391,11 @@ export function createPreloadApi(ipc: PreloadIpc, options: { testMode?: boolean 
             const parsed = TerminalStreamMessage.safeParse(message.message);
             if (parsed.success) listener({ kind: "stream", message: parsed.data });
           }
+        }),
+      connected: async () => (await ipc.invoke("zli:runtime:connected")) !== false,
+      onConnection: (listener: (connected: boolean) => void) =>
+        ipc.on("zli:runtime:connection", (_event, value) => {
+          if (typeof value === "boolean") listener(value);
         }),
       onEvent: (listener: (event: RuntimeEventEnvelope) => void) =>
         ipc.on("zli:runtime:event", (_event, value) => {
@@ -468,14 +515,7 @@ export function createPreloadApi(ipc: PreloadIpc, options: { testMode?: boolean 
     menu: {
       trigger: (command: string) => ipc.invoke("zli:menu:trigger", { command }),
     },
-    app: {
-      getVersion: () => ipc.invoke("zli:app:version"),
-      quit: () => ipc.invoke("zli:app:quit"),
-      zoom: (zoom: "in" | "out" | "reset") => ipc.invoke("zli:app:zoom", { zoom }),
-      openExternal: (url: string) => ipc.invoke("zli:app:open-external", { url }),
-      setChrome: (colors: { background: string; symbols: string; controls?: string }) =>
-        ipc.invoke("zli:app:set-chrome", colors),
-    },
+    app: createAppApi(ipc),
     /** "Unlock connected apps with Windows Hello". Only the status and an error come back, never key material. */
     security: {
       presenceStatus: async () => parsePresenceStatus(await ipc.invoke("zli:security:presence-status")),
@@ -532,6 +572,22 @@ export function createPreloadApi(ipc: PreloadIpc, options: { testMode?: boolean 
       /** Forgets a paired phone and closes its connections. */
       revoke: async (deviceId: string) =>
         MobileAccessStatus.parse(await ipc.invoke("zli:remote:revoke", { deviceId: String(deviceId).slice(0, 100) })),
+      /** Connect from anywhere. Turning it off ends the relay room, so phones need a new code to use the relay again. */
+      setRelayEnabled: async (enabled: boolean) =>
+        MobileAccessStatus.parse(await ipc.invoke("zli:remote:set-relay-enabled", { enabled: enabled === true })),
+      setRemoteTerminalInput: async (enabled: boolean) =>
+        MobileAccessStatus.parse(
+          await ipc.invoke("zli:remote:set-remote-terminal-input", { enabled: enabled === true }),
+        ),
+      setPreviewTunnel: async (enabled: boolean) =>
+        MobileAccessStatus.parse(await ipc.invoke("zli:remote:set-preview-tunnel", { enabled: enabled === true })),
+      /** Dials the relay again, for example after another PC took the room. */
+      retryRelay: async () => MobileAccessStatus.parse(await ipc.invoke("zli:remote:retry-relay")),
+      /** Answers a pairing that came through the relay. Only `true` allows it. */
+      respondToPairing: async (id: string, allow: boolean) =>
+        MobileAccessStatus.parse(
+          await ipc.invoke("zli:remote:respond-to-pairing", { id: String(id).slice(0, 100), allow: allow === true }),
+        ),
       onStatus: (listener: (status: MobileAccessStatus) => void) =>
         ipc.on("zli:remote:status", (_event, value) => {
           const parsed = MobileAccessStatus.safeParse(value);
@@ -543,12 +599,14 @@ export function createPreloadApi(ipc: PreloadIpc, options: { testMode?: boolean 
       publish: async (switches: ChatSwitchSummary[]) => {
         await ipc.invoke("zli:switches:publish", { switches });
       },
-      onRequest: (listener: (action: ChatSwitchAction) => ChatSwitchAnswer) =>
+      onRequest: (listener: (action: ChatSwitchAction) => ChatSwitchAnswer | Promise<ChatSwitchAnswer>) =>
         ipc.on("zli:switches:request", (_event, value) => {
           const { requestId, action } = (value ?? {}) as { requestId?: unknown; action?: unknown };
           const parsed = ChatSwitchAction.safeParse(action);
           if (typeof requestId !== "number" || !parsed.success) return;
-          void ipc.invoke("zli:switches:answer", { requestId, answer: listener(parsed.data) });
+          void Promise.resolve(listener(parsed.data)).then((answer) =>
+            ipc.invoke("zli:switches:answer", { requestId, answer }),
+          );
         }),
       /** The bytes of a queued message's file as base64, or undefined when it cannot be read. */
       readFile: async (threadId: string, path: string) => {
@@ -583,6 +641,8 @@ export function createPreloadApi(ipc: PreloadIpc, options: { testMode?: boolean 
           const parsed = UpdateStatus.safeParse(value);
           if (parsed.success) listener(parsed.data);
         }),
+      /** "Check for Updates…" was picked in the app's menu or the tray's. */
+      onShow: (listener: () => void) => ipc.on("zli:updates:show", () => listener()),
       check: async () => UpdateStatus.parse(await ipc.invoke("zli:updates:check")),
       /** Downloads the offered update, or opens its release page where ZLI cannot install it. */
       download: async () => UpdateStatus.parse(await ipc.invoke("zli:updates:download")),
@@ -603,9 +663,17 @@ export function createPreloadApi(ipc: PreloadIpc, options: { testMode?: boolean 
       },
     },
   };
+  const machine = options.machine;
+  // A remote page lacks the members that act on this computer; the page already treats them as optional.
+  const shown: typeof bridge & { machine?: ReturnType<typeof createMachineApi> } = machine
+    ? {
+        ...(machine.kind !== "local" ? (remoteBridge(bridge) as unknown as typeof bridge) : bridge),
+        machine: createMachineApi(ipc, machine),
+      }
+    : bridge;
   return options.testMode
     ? {
-        ...bridge,
+        ...shown,
         test: {
           restartRuntime: () => ipc.invoke("zli:test:restart-runtime"),
           crashMain: () => ipc.invoke("zli:test:crash-main"),
@@ -615,5 +683,5 @@ export function createPreloadApi(ipc: PreloadIpc, options: { testMode?: boolean 
           mobile: (op: string, input?: unknown) => ipc.invoke("zli:test:mobile", { op, input }),
         },
       }
-    : bridge;
+    : shown;
 }

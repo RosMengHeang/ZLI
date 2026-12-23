@@ -1,12 +1,16 @@
-import type {
-  ThreadMessageProjection,
-  ThreadProjection,
-  ThreadTurnProjection,
-  ThreadUsageRecord,
+import { COMPACT_PATTERN, isCompactCommand, isCompactionRequest, SUMMARY_REQUEST_HEAD } from "@zli-v2/client-runtime";
+import {
+  contextCarry,
+  type ThreadMessageProjection,
+  type ThreadProjection,
+  type ThreadTurnProjection,
+  type ThreadUsageRecord,
 } from "@zli-v2/contracts";
 
 import { movedText } from "../sessions/handoff.js";
 import type { ContextUsage } from "../usage/usage.js";
+
+export { isCompactCommand, isCompactionRequest, SUMMARY_REQUEST_HEAD } from "@zli-v2/client-runtime";
 
 /**
  * Compacting a chat: the agent swaps the conversation it carries for a short summary, so the next turns
@@ -20,7 +24,8 @@ import type { ContextUsage } from "../usage/usage.js";
  *   agent                    native command   focus text after it
  *   claude-code              /compact         yes
  *   codex                    /compact         no (thread/compact/start)
- *   copilot, kimi            /compact         yes
+ *   copilot, kimi,           /compact         yes
+ *   antigravity, vibe
  *   qwen                     /compress        yes (the server sends /compress)
  *   grok, goose, opencode,   /compact         no
  *   devin
@@ -33,9 +38,6 @@ export const COMPACT_COMMAND = "/compact";
 
 /** The focus automatic compacting asks for, where the agent takes one. */
 export const DEFAULT_COMPACT_FOCUS = "Keep the current task, decisions made, files changed and open questions.";
-
-/** The first line of ZLI's summary request. It marks the request so the chat shows a divider instead. */
-export const SUMMARY_REQUEST_HEAD = "Compact this conversation:";
 
 export const SUMMARY_REQUEST = [
   `${SUMMARY_REQUEST_HEAD} write a summary that a fresh session of you can continue from, without the messages above.`,
@@ -50,14 +52,7 @@ export const AUTO_COMPACT_AT_CHOICES: readonly number[] = [0.7, 0.8, 0.85, 0.9];
 export type CompactionMode = "native" | "summary";
 
 export function compactionMode(thread: Pick<ThreadProjection, "capabilities">): CompactionMode {
-  return thread.capabilities.compaction === "native" ? "native" : "summary";
-}
-
-const COMPACT_PATTERN = /^\/compact(?:\s+([\s\S]*))?$/iu;
-
-/** "/compact", alone or with focus text after it. */
-export function isCompactCommand(text: string): boolean {
-  return COMPACT_PATTERN.test(text.trim());
+  return contextCarry(thread.capabilities).compaction;
 }
 
 /** The focus text after "/compact", if any. */
@@ -67,7 +62,7 @@ export function compactFocus(text: string): string | undefined {
 
 /** Whether this chat's way of compacting can carry focus text. ZLI's own summary request always can. */
 export function takesCompactFocus(thread: Pick<ThreadProjection, "capabilities">): boolean {
-  return compactionMode(thread) === "summary" || thread.capabilities.compactionInstructions === true;
+  return contextCarry(thread.capabilities).compactionFocus;
 }
 
 /** What the chat sends to compact: the agent's "/compact" or ZLI's summary request, with the focus where it fits. */
@@ -77,13 +72,6 @@ export function compactRequestText(thread: Pick<ThreadProjection, "capabilities"
     return kept ? `${SUMMARY_REQUEST}\n\nPay most attention to this: ${kept}` : SUMMARY_REQUEST;
   }
   return kept ? `${COMPACT_COMMAND} ${kept}` : COMPACT_COMMAND;
-}
-
-export function isCompactionRequest(message: ThreadMessageProjection): boolean {
-  return (
-    message.role === "user" &&
-    (isCompactCommand(message.text) || message.text.trimStart().startsWith(SUMMARY_REQUEST_HEAD))
-  );
 }
 
 /** One compaction in a chat, as the divider in its place shows it. */
@@ -145,6 +133,19 @@ export function compactionRequestId(notice: ThreadMessageProjection): string {
   return notice.messageId.slice(NOTICE_PREFIX.length);
 }
 
+const requests = new WeakMap<ThreadMessageProjection, boolean>();
+
+/** Asked of every kept message on each streamed word, so each message is read once. */
+function asksToCompact(message: ThreadMessageProjection): boolean {
+  if (message.role !== "user") return false;
+  let known = requests.get(message);
+  if (known === undefined) {
+    known = isCompactionRequest(message);
+    requests.set(message, known);
+  }
+  return known;
+}
+
 /**
  * The thread's messages as the chat shows them: each compaction request becomes a divider, and the reply that
  * answered it (the summary, or what the agent said while compacting natively) moves into that divider.
@@ -153,7 +154,7 @@ export function foldCompactions(messages: readonly ThreadMessageProjection[]): {
   messages: readonly ThreadMessageProjection[];
   compactions: ReadonlyMap<string, Compaction>;
 } {
-  if (!messages.some(isCompactionRequest)) return { messages, compactions: new Map() };
+  if (!messages.some(asksToCompact)) return { messages, compactions: new Map() };
   const shown: ThreadMessageProjection[] = [];
   const compactions = new Map<string, Compaction>();
   let replyTo: Compaction | undefined;
@@ -186,7 +187,7 @@ export function foldCompactions(messages: readonly ThreadMessageProjection[]): {
 /** The latest summary in a chat's earlier threads, and the messages written after it, oldest first. */
 export function latestSummary(
   messages: readonly ThreadMessageProjection[],
-): { summary: string; after: readonly ThreadMessageProjection[] } | undefined {
+): { summary: string; after: readonly ThreadMessageProjection[]; requestId: string } | undefined {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
     if (message?.role !== "user" || !message.text.trimStart().startsWith(SUMMARY_REQUEST_HEAD)) continue;
@@ -198,7 +199,7 @@ export function latestSummary(
     }
     const summary = parts.join("\n\n").trim();
     if (!summary) return undefined;
-    return { summary, after: messages.slice(end) };
+    return { summary, after: messages.slice(end), requestId: message.messageId };
   }
   return undefined;
 }
@@ -213,12 +214,21 @@ export function summaryContext(input: {
   /** The branch the chat was on before the person moved it to this folder. */
   movedFrom?: string | undefined;
   nameOf(message: ThreadMessageProjection): string;
-  /** What the agents did, from workRecord, for an agent that was not there. */
-  record?: string | undefined;
+  /** Another agent wrote the summary, before the chat moved to this one. */
+  byAnother?: boolean | undefined;
+  /** What ZLI kept word for word from before the compaction, see `checkpointContext`. */
+  kept?: string | undefined;
 }): string {
+  // A sub-agent's report is part of the conversation too, so a fresh session still reads it.
   const said = input.after
-    .filter((message) => (message.role === "user" || message.role === "assistant") && message.text.trim())
-    .map((message) => `## ${message.role === "user" ? "User" : input.nameOf(message)}\n\n${message.text.trim()}`);
+    .filter(
+      (message) =>
+        (message.role === "user" || message.role === "assistant" || message.role === "agent") && message.text.trim(),
+    )
+    .map(
+      (message) =>
+        `## ${message.role === "user" ? "User" : message.role === "agent" ? "Message from another agent" : input.nameOf(message)}\n\n${message.text.trim()}`,
+    );
   // The newest messages since the summary, within the same room a takeover gets.
   const later: string[] = [];
   let room = SINCE_SUMMARY_CHAR_BUDGET;
@@ -228,9 +238,9 @@ export function summaryContext(input: {
     room -= part.length;
   }
   return [
-    `This chat was compacted to save context. ${input.record ? "The agent before you wrote the summary below." : "You wrote the summary below in an earlier session."} You now work ${movedText(input.branch, input.movedFrom)} Carry on from it. Files may have changed since, so check them before you rely on it. Then answer the person's new message, which follows.`,
-    ...(input.record ? [`<work-so-far>\n${input.record}\n</work-so-far>`] : []),
+    `This chat was compacted to save context. ${input.byAnother ? "The agent before you wrote the summary below." : "You wrote the summary below in an earlier session."} You now work ${movedText(input.branch, input.movedFrom)} Carry on from it. Files may have changed since, so check them before you rely on it. Then answer the person's new message, which follows.`,
     `<summary>\n${input.summary}\n</summary>`,
+    ...(input.kept ? [input.kept] : []),
     ...(later.length > 0 ? [`<since-the-summary>\n${later.join("\n\n")}\n</since-the-summary>`] : []),
     "The person's new message:",
   ].join("\n\n");
@@ -277,6 +287,32 @@ export function shouldAutoCompact(input: {
   const { context } = input;
   if (!input.enabled || !input.idle || input.busy || input.justCompacted || !context?.window) return false;
   return context.tokens / context.window >= input.threshold;
+}
+
+/** From this share of the window the chat says the context is running low, as the meter turns amber. */
+export const CONTEXT_LOW_AT = 0.8;
+
+/**
+ * What the chat says once the context is running low, or undefined. Quiet while a compaction is under way or
+ * just done, and when the agent does not report a window to measure against.
+ */
+export function contextLowNote(input: {
+  context: ContextUsage | undefined;
+  /** The share automatic compacting starts at, when it is on. */
+  autoAt: number | undefined;
+  /** Compacting is under way, or the chat was just compacted. */
+  quiet: boolean;
+}): string | undefined {
+  const { context } = input;
+  if (input.quiet || !context?.window) return undefined;
+  const share = context.tokens / context.window;
+  if (share < CONTEXT_LOW_AT) return undefined;
+  const percent = Math.min(100, Math.round(share * 100));
+  const next =
+    input.autoAt !== undefined && input.autoAt > share
+      ? `It compacts by itself at ${Math.round(input.autoAt * 100)}% after a turn ends.`
+      : "Compact it to keep room for the work.";
+  return `Context is ${percent}% full. ${next} Your requests, instructions and the files you pointed at are kept word for word, and the messages here stay.`;
 }
 
 /** The latest request or reply in the thread is a compaction, so another one would compact nothing. */

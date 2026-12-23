@@ -99,6 +99,7 @@ describe.skipIf(!RUN)("agent CLIs find the connectors ZLI hands them", () => {
     await mkdir(project, { recursive: true });
     await run("git", ["init", "-q"], { cwd: project, env: cliEnv(home, {}) });
     const connectScript = join(root, "zli-connect.js");
+    const connectTool = { command: process.execPath, script: connectScript };
     await build({
       entryPoints: [join(V2_ROOT, "apps/server/src/connect-entry.ts")],
       outfile: connectScript,
@@ -156,8 +157,10 @@ describe.skipIf(!RUN)("agent CLIs find the connectors ZLI hands them", () => {
       reload: async () => undefined,
     } as unknown as McpSignIns;
     const store = new McpServerStore({
+      // On demand, agents reach these servers through ZLI's own and are handed none of them.
+      toolLoading: "upfront",
       path: join(root, "zli", "mcp-servers.json"),
-      connectTool: { command: process.execPath, script: connectScript },
+      connectTool,
       signIns,
     });
     await store.load();
@@ -196,8 +199,16 @@ describe.skipIf(!RUN)("agent CLIs find the connectors ZLI hands them", () => {
           worktreePath: project,
           writeWorktreeFile: (worktreePath, relPath, contents) => agentFiles.writeFile(worktreePath, relPath, contents),
           env: {},
+          connectTool,
         });
         const env = cliEnv(home, launch.env);
+        for (const value of [FIXTURE_TOKEN.header, FIXTURE_TOKEN.signIn, "zli-check-placeholder"]) {
+          // A few catalog servers take their key as an argument or in their address, so it shows there either way.
+          if (JSON.stringify([...expected.values()].map(withoutValues)).includes(value)) continue;
+          if (launch.args.some((arg) => arg.includes(value))) {
+            result.problems.push(`${provider}'s command line shows ${value}.`);
+          }
+        }
         try {
           result.entries = await readBack(provider, { command, args: launch.args, env, project }, expected);
         } catch (error) {
@@ -239,7 +250,8 @@ describe.skipIf(!RUN)("agent CLIs find the connectors ZLI hands them", () => {
         const result = results.get(provider);
         expect(result?.problems ?? []).toEqual([]);
         for (const spec of specs) {
-          expect(result?.entries.get(spec.name), `${spec.name} as ${provider} receives it`).toEqual(entryOf(spec));
+          const entry = result?.entries.get(spec.name);
+          expect(entry && throughBridge(entry), `${spec.name} as ${provider} receives it`).toEqual(entryOf(spec));
         }
       });
 
@@ -284,6 +296,21 @@ function entryOf(spec: McpServerSpec): Entry {
     : { kind: "stdio", command: spec.command, args: [...spec.args], env: { ...spec.env } };
 }
 
+/** The part of a server that stays on the command line of an agent that takes servers there. */
+function withoutValues(entry: Entry): unknown {
+  return entry.kind === "http" ? entry.url : [entry.command, entry.args];
+}
+
+/**
+ * The server an agent reaches. Codex and Goose get one with values of its own as `zli-connect stdio --spec-env`,
+ * with the server itself in that variable.
+ */
+function throughBridge(entry: Entry): Entry {
+  if (entry.kind === "http") return entry;
+  const spec = entry.env[entry.args[entry.args.indexOf("--spec-env") + 1] ?? ""];
+  return spec && entry.args.includes("--spec-env") ? { kind: "stdio", ...JSON.parse(spec) } : entry;
+}
+
 function specConfig(name: string, entry: Entry): McpServerConfig {
   return entry.kind === "http"
     ? { name, enabled: true, transport: "http", url: entry.url, headers: entry.headers, oauth: false }
@@ -317,7 +344,7 @@ async function readBack(
         cwd: context.project,
         env: context.env,
       });
-      return codexEntries(JSON.parse(stdout) as unknown[]);
+      return codexEntries(JSON.parse(stdout) as unknown[], context.env);
     }
     case "claude-code":
     case "copilot": {
@@ -329,13 +356,14 @@ async function readBack(
     case "opencode":
       return opencodeEntries(JSON.parse(context.env.OPENCODE_CONFIG_CONTENT ?? "{}"));
     case "goose":
-      return gooseEntries(context.args, expected);
+      return gooseEntries(context.args, expected, context.env);
     case "cursor-agent":
     case "droid":
     case "gemini":
     case "kimi":
     case "qwen":
-    case "devin": {
+    case "devin":
+    case "antigravity": {
       const file = projectMcpFile(provider);
       if (!file) throw new Error("No project MCP file.");
       return settingsEntries(JSON.parse(await readFile(join(context.project, ...file.split("/")), "utf8")));
@@ -348,6 +376,10 @@ async function readBack(
       });
       return grokEntries(JSON.parse(stdout) as unknown[]);
     }
+    case "vibe":
+      throw new Error("Mistral Vibe gets MCP servers only in chats, not in terminals.");
+    default:
+      throw new Error(`Unsupported provider: ${provider}`);
   }
 }
 
@@ -376,7 +408,7 @@ function settingsEntries(parsed: unknown): Map<string, Entry> {
   const entries = new Map<string, Entry>();
   for (const [name, raw] of Object.entries(servers)) {
     const server = record(raw);
-    const url = server.url ?? server.httpUrl;
+    const url = server.url ?? server.httpUrl ?? server.serverUrl;
     entries.set(
       name,
       typeof url === "string"
@@ -392,7 +424,10 @@ function settingsEntries(parsed: unknown): Map<string, Entry> {
   return entries;
 }
 
-function codexEntries(list: unknown[]): Map<string, Entry> {
+/** Codex names the variables a server needs, and passes on only those. */
+function codexEntries(list: unknown[], agentEnv: NodeJS.ProcessEnv): Map<string, Entry> {
+  const named = (names: Record<string, string>) =>
+    strings(Object.fromEntries(Object.entries(names).map(([key, variable]) => [key, agentEnv[variable]])));
   const entries = new Map<string, Entry>();
   for (const raw of list) {
     const server = record(raw);
@@ -400,12 +435,21 @@ function codexEntries(list: unknown[]): Map<string, Entry> {
     entries.set(
       String(server.name),
       transport.type === "streamable_http"
-        ? { kind: "http", url: String(transport.url), headers: strings(transport.http_headers) }
+        ? {
+            kind: "http",
+            url: String(transport.url),
+            headers: { ...strings(transport.http_headers), ...named(strings(transport.env_http_headers)) },
+          }
         : {
             kind: "stdio",
             command: String(transport.command),
             args: Array.isArray(transport.args) ? transport.args.map(String) : [],
-            env: strings(transport.env),
+            env: {
+              ...strings(transport.env),
+              ...named(
+                Object.fromEntries((transport.env_vars as string[] | undefined)?.map((name) => [name, name]) ?? []),
+              ),
+            },
           },
     );
   }
@@ -427,7 +471,11 @@ function opencodeEntries(parsed: unknown): Map<string, Entry> {
 }
 
 /** Goose extensions carry no name, so each one is matched to the server with the same command line or URL. */
-function gooseEntries(args: readonly string[], expected: ReadonlyMap<string, Entry>): Map<string, Entry> {
+function gooseEntries(
+  args: readonly string[],
+  expected: ReadonlyMap<string, Entry>,
+  agentEnv: NodeJS.ProcessEnv,
+): Map<string, Entry> {
   const found: Entry[] = [];
   for (let index = 0; index < args.length; index += 1) {
     const value = args[index + 1] ?? "";
@@ -440,11 +488,15 @@ function gooseEntries(args: readonly string[], expected: ReadonlyMap<string, Ent
       env[word.slice(0, word.indexOf("="))] = word.slice(word.indexOf("=") + 1);
     }
     const [command = "", ...rest] = words;
+    // Its extensions inherit its environment, so what they read from there needs no mention in the flag.
+    const variable = rest[rest.indexOf("--spec-env") + 1] ?? "";
+    if (rest.includes("--spec-env")) Object.assign(env, strings({ [variable]: agentEnv[variable] }));
     found.push({ kind: "stdio", command, args: rest, env });
   }
   const entries = new Map<string, Entry>();
   for (const entry of found) {
-    const key = JSON.stringify(entry.kind === "http" ? [entry.url] : [entry.command, entry.args]);
+    const reached = throughBridge(entry);
+    const key = JSON.stringify(reached.kind === "http" ? [reached.url] : [reached.command, reached.args]);
     for (const [name, wanted] of expected) {
       const wantedKey = JSON.stringify(wanted.kind === "http" ? [wanted.url] : [wanted.command, wanted.args]);
       if (wantedKey === key && !entries.has(name)) entries.set(name, entry);

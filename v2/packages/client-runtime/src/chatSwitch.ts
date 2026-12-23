@@ -7,12 +7,12 @@ import {
   type HeldFile,
   type HeldMessage,
   type RuntimeProjection,
+  savedPermission,
+  startingPermission,
   type ThreadProjection,
   type ThreadQueuedMessage,
   worktreeHasLiveThread,
 } from "@zli-v2/contracts";
-
-import { conversationThreads, takeoverContext, workRecord } from "./handoff.js";
 
 export const CONTINUE_TEXT = "Continue from where the last agent stopped.";
 
@@ -36,27 +36,25 @@ export function latestThread(threads: readonly ThreadProjection[], threadId: str
   return current;
 }
 
-/** The conversation and the work so far, for the agent that takes the chat over from `threadId`. */
-export function switchContext(projection: RuntimeProjection, threadId: string): string | undefined {
-  const thread = projection.threads.find((candidate) => candidate.threadId === threadId);
-  if (!thread) return undefined;
-  const chain = conversationThreads(thread, projection.threads);
-  const ids = new Set<string>(chain.map((entry) => entry.threadId));
-  const review = projection.reviews?.find((entry) => entry.worktreeId === thread.worktreeId);
-  return takeoverContext({
-    branch:
-      projection.worktrees.find((entry) => entry.worktreeId === thread.worktreeId)?.branch ?? "the current branch",
-    messages: (projection.messages ?? []).filter((message) => ids.has(message.threadId)),
-    nameOf: (message) => {
-      const writer = chain.find((entry) => entry.threadId === message.threadId);
-      const provider = projection.providers?.find((entry) => entry.provider === writer?.provider);
-      return writer?.name ?? provider?.displayName ?? writer?.provider ?? "Agent";
-    },
-    record: workRecord({
-      activities: (projection.activities ?? []).filter((activity) => ids.has(activity.threadId)),
-      review,
-    }),
-  });
+/**
+ * The threads of one chat, oldest first: the thread itself and the ones it carries on, from each time the
+ * person moved the chat to another agent or model.
+ */
+export function conversationThreads(
+  thread: ThreadProjection,
+  threads: readonly ThreadProjection[] | undefined,
+): ThreadProjection[] {
+  const chain = [thread];
+  const seen = new Set([thread.threadId]);
+  let current = thread;
+  while (current.continues && !seen.has(current.continues)) {
+    const earlier = threads?.find((candidate) => candidate.threadId === current.continues);
+    if (!earlier) break;
+    chain.unshift(earlier);
+    seen.add(earlier.threadId);
+    current = earlier;
+  }
+  return chain;
 }
 
 const SUMMARY_CHARS = 500;
@@ -201,7 +199,7 @@ export class ChatSwitches {
 
   /** What the phones are shown. */
   summary(): ChatSwitchSummary[] {
-    return this.all().map(({ accountId: _account, held, ...change }) => ({
+    return this.all().map(({ held, ...change }) => ({
       ...change,
       held: (held ?? []).map(({ text, files }) => ({
         text: text.length > SUMMARY_CHARS ? `${text.slice(0, SUMMARY_CHARS)}…` : text,
@@ -211,8 +209,8 @@ export class ChatSwitches {
     }));
   }
 
-  /** Does what a phone asked for. */
-  act(action: ChatSwitchAction): ChatSwitchAnswer {
+  /** Does what a phone asked for. `context` is not about a waiting switch, so whoever has the chats answers it. */
+  act(action: Exclude<ChatSwitchAction, { action: "context" }>): ChatSwitchAnswer {
     if (action.action === "set") {
       if (this.isRunning(action.change.threadId)) return { error: "The chat is switching already." };
       this.set(action.change);
@@ -247,8 +245,8 @@ export type ChatSwitchHost = {
   newId(): string;
   /** The bytes of a queued message's file, as base64. Undefined when it cannot be read. */
   readFile(threadId: string, file: { name: string; path: string }): Promise<string | undefined>;
-  /** What the new agent reads first. Left out, switchContext writes it. */
-  context?(projection: RuntimeProjection, threadId: string): string | undefined;
+  /** What the agent that takes the chat over from `threadId` reads first. */
+  context(threadId: string): Promise<string | undefined>;
   onSwitched?(change: ChatSwitch, from: ThreadProjection, threadId: string): void;
   /** The new agent failed after it was asked to start, so the chat goes back to `from`. */
   onFailed?(change: ChatSwitch, from: ThreadProjection): void;
@@ -391,6 +389,9 @@ export class ChatSwitchRunner {
       const latest = this.host.projection() ?? projection;
       // The name the person gave stays with the chat. A stopped agent gives it up, so another may hold it by now.
       const { name } = from;
+      const mode = change.permissionMode ?? savedPermission(from.provider, from.permissionMode);
+      // A sub-agent that moves to another agent stays its parent's sub-agent.
+      const startedBy = conversationThreads(from, latest.threads).find((entry) => entry.startedBy)?.startedBy;
       const keepsName = name && !agentNameTaken(latest, { projectId: worktree.projectId, name });
       const refused = await this.host.send({
         type: "thread.start",
@@ -399,9 +400,11 @@ export class ChatSwitchRunner {
         provider: change.provider,
         cwd: worktree.path,
         sessionId: from.sessionId ?? from.threadId,
-        permissionMode: change.permissionMode ?? from.permissionMode ?? "full-access",
+        // The same agent keeps the level it had, even one it lacks, and says so. Another agent starts on one it has.
+        permissionMode: change.provider === from.provider ? mode : startingPermission(change.provider, mode),
         continues: from.threadId,
         ...(keepsName ? { name } : {}),
+        ...(startedBy ? { startedBy } : {}),
         ...(change.model ? { model: change.model } : {}),
         ...(change.accountId ? { accountId: change.accountId } : {}),
         ...(worktreeHasLiveThread(latest.threads, from.worktreeId) ? { shareWorktree: true } : {}),
@@ -425,7 +428,7 @@ export class ChatSwitchRunner {
     const projection = this.host.projection();
     const change = this.switches.get(threadId);
     if (!projection || !change) return "This chat is gone.";
-    let context = this.host.context ? this.host.context(projection, threadId) : switchContext(projection, threadId);
+    let context: string | undefined;
     const send = async (text: string, files: readonly HeldFile[] = [], own?: string) => {
       const together = [own, context].filter(Boolean).join("\n\n");
       const refused = await this.host.send({
@@ -441,6 +444,10 @@ export class ChatSwitchRunner {
       return refused;
     };
     const queued = (projection.queuedMessages ?? []).filter((message) => message.threadId === threadId);
+    const held = () => this.switches.get(threadId)?.held ?? [];
+    // With nothing to send, the person's next message brings the conversation along instead.
+    if (queued.length === 0 && held().length === 0 && !change.now) return undefined;
+    context = await this.host.context(threadId);
     for (const message of queued) {
       const files = await this.#files(message);
       if (typeof files === "string") return files;
@@ -448,7 +455,6 @@ export class ChatSwitchRunner {
       if (refused) return refused;
       await this.host.send({ type: "thread.queue.remove", threadId, queueId: message.queueId });
     }
-    const held = () => this.switches.get(threadId)?.held ?? [];
     if (held().length === 0 && change.now && queued.length === 0) {
       const refused = await send(CONTINUE_TEXT);
       if (refused) return refused;
@@ -501,5 +507,9 @@ function switchState(projection: RuntimeProjection, change: ChatSwitch): "wait" 
   if (!thread || successor(threads, change.threadId)) return "gone";
   if (change.now || isEnded(thread)) return "run";
   const queued = (projection.queuedMessages ?? []).some((message) => message.threadId === change.threadId);
-  return thread.status === "idle" && !queued ? "settle" : "wait";
+  // An idle agent can still have tasks of its own running, which end with it.
+  const tasks = (projection.activities ?? []).some(
+    (step) => step.threadId === change.threadId && step.subAgent && step.status === "running",
+  );
+  return thread.status === "idle" && !queued && !tasks ? "settle" : "wait";
 }

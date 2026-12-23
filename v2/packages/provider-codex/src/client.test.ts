@@ -22,6 +22,8 @@ class FakePeer implements CodexPeer {
         return { thread: { id: "provider-thread-1" } };
       case "thread/resume":
         return { thread: { id: (params as { threadId: string }).threadId, turns: [{ id: "old-turn", items: [] }] } };
+      case "thread/fork":
+        return { thread: { id: "forked-thread", turns: [{ id: "old-turn", items: [] }] } };
       case "turn/start":
         return { turn: { id: "provider-turn-1" } };
       case "thread/read":
@@ -643,6 +645,17 @@ describe("CodexAppServerClient resume", () => {
     jsonrpc: "2.0",
     method: "thread/tokenUsage/updated",
     params: { threadId, turnId, tokenUsage: { total, last: total } },
+  });
+
+  it("forks a thread into a new one with thread/fork and the same per-thread settings", async () => {
+    const peer = new FakePeer();
+    const client = await CodexAppServerClient.connect({ peer });
+    await expect(
+      client.forkSession({ providerThreadId: "main-thread", cwd: "/work", sandboxPolicy: "read-only" }),
+    ).resolves.toEqual({ providerThreadId: "forked-thread" });
+    expect(peer.requests.slice(1)).toEqual([
+      { method: "thread/fork", params: { threadId: "main-thread", cwd: "/work", sandbox: "read-only" } },
+    ]);
   });
 
   it("continues a thread with thread/resume and the same per-thread settings as thread/start", async () => {

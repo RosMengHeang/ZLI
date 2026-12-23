@@ -1,12 +1,14 @@
 import { ThreadId } from "@zli-v2/contracts";
 import {
+  AcpClient,
   type AcpPermissionAnswer,
   AcpProviderError,
   type AcpProviderEvent,
   type AcpTranscriptTurn,
 } from "@zli-v2/provider-acp";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
+import { toolCallerKey } from "../browser-tool/browserTool.js";
 import { AcpProviderAdapter, type AcpProviderConfig, acpActivity, acpCompactText } from "./AcpProviderAdapter.js";
 import { type ProviderEvent, ProviderRegistry, ProviderService } from "./ProviderService.js";
 
@@ -59,6 +61,50 @@ class FakeClient {
 }
 
 describe("AcpProviderAdapter", () => {
+  it("shares all three built-in tools when possible and preserves user servers and stdio fallback", async () => {
+    const start = vi.spyOn(AcpClient, "start").mockResolvedValue(new FakeClient() as unknown as AcpClient);
+    const endpoint = { url: "http://127.0.0.1:1234", token: "test" };
+    const cwd = "C:\\repo with spaces";
+    const worktreeId = "wt-1";
+    const added = { name: "extra", command: "custom", args: [], env: {} };
+    const adapter = new AcpProviderAdapter({
+      ...config,
+      provider: "devin",
+      browserTool: {
+        command: "ZLI.exe",
+        script: "browser.js",
+        agentScript: "agent.js",
+        mobileScript: "mobile.js",
+        controlFile: "control",
+        shimDir: "bin",
+        mcpConfigDir: "mcp",
+        toolHost: { endpoint: async () => endpoint },
+      },
+      mcpServers: async () => [added],
+    });
+    try {
+      await adapter.startSession({ threadId, cwd, worktreeId });
+      const servers = start.mock.lastCall?.[0].mcpServers;
+      if (typeof servers !== "function") throw new Error("Expected capability negotiation");
+      const names = ["zli-browser", "zli", "zli-mobile"];
+      expect(await servers(true)).toEqual([
+        ...names.map((name) => ({
+          name,
+          type: "http",
+          url: `${endpoint.url}/mcp/${name}/${toolCallerKey({ worktreeId, cwd })}`,
+          headers: [{ name: "Authorization", value: "Bearer test" }],
+        })),
+        { ...added, env: [] },
+      ]);
+      expect(await servers(false)).toMatchObject([
+        ...names.map((name) => ({ name, command: "ZLI.exe" })),
+        { ...added, env: [] },
+      ]);
+    } finally {
+      start.mockRestore();
+    }
+  });
+
   it("reports its provider and capabilities and forwards session options", async () => {
     const client = new FakeClient();
     const starts: unknown[] = [];

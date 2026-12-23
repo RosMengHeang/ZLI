@@ -10,6 +10,7 @@ import {
   launchDesktop,
   openCreateWorktree,
   waitForWorktreeReady,
+  worktreeFolderOf,
 } from "./desktop-fixtures.js";
 
 /** The fake mobile service scripts every probe and network answer, so the project check never runs real tools. */
@@ -34,7 +35,7 @@ test("the project check finds a removed New Architecture opt-out and writes agen
     fixture = await launchDesktop(repo, root, { env: FAKE_MOBILE });
     const { page } = fixture;
     await openWorktree(page, "legacy");
-    const folder = join(`${repo}-worktrees`, "legacy");
+    const folder = await worktreeFolderOf(page, "legacy");
     await writeApp(folder);
     const mobile = await openMobilePanel(page);
     await mobile.getByRole("button", { name: "Project check" }).click();
@@ -76,7 +77,7 @@ test("a package check warns about an unmaintained package and proposes the insta
     fixture = await launchDesktop(repo, root, { env: FAKE_MOBILE });
     const { page } = fixture;
     await openWorktree(page, "packages");
-    await writeApp(join(`${repo}-worktrees`, "packages"));
+    await writeApp(await worktreeFolderOf(page, "packages"));
     await mobileTest(page, "fetch-answer", {
       url: "https://reactnative.directory/api/libraries/check?packages=react-native-fs",
       status: 200,

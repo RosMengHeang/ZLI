@@ -20,13 +20,17 @@ import {
   type AvdInfo,
   androidStatus,
   avdHome,
+  bootableAvds,
   checkAcceleration,
   detectAndroidSdk,
   detectJava,
+  emulatorRunsOn,
   type JavaRuntime,
   listAvds,
   listSystemImages,
   MIN_JAVA_MAJOR,
+  sdkAdbRunsOn,
+  setupUnavailable,
 } from "./AndroidSdk.js";
 import { downloadVerified, type FetchLike } from "./download.js";
 import { type HostArch, type HostOs, type MobileFileSystem, pathFor } from "./host.js";
@@ -61,10 +65,12 @@ export function zliJreRoot(deps: Pick<AndroidEnvironmentDeps, "os" | "mobileDir"
   return pathFor(deps.os).join(deps.mobileDir, "jre");
 }
 
-/** Environment for SDK tools: the SDK root they act on and the Java they run with. */
+/**
+ * Environment for SDK tools: the SDK root they act on, where AVDs live, and the Java they run with. avdmanager and the
+ * emulator pick different AVD folders on their own, on Linux when XDG_CONFIG_HOME is set, so both are told.
+ */
 export function sdkToolEnv(
-  base: NodeJS.ProcessEnv,
-  os: HostOs,
+  { env: base, os, home }: Pick<AndroidEnvironmentDeps, "env" | "os" | "home">,
   sdkRoot: string,
   java: JavaRuntime | undefined,
 ): NodeJS.ProcessEnv {
@@ -73,6 +79,7 @@ export function sdkToolEnv(
     ...base,
     ANDROID_HOME: sdkRoot,
     ANDROID_SDK_ROOT: sdkRoot,
+    ANDROID_AVD_HOME: avdHome(os, home, base),
     ...(java ? { JAVA_HOME: path.dirname(path.dirname(java.path)) } : {}),
   };
 }
@@ -93,28 +100,27 @@ export class AndroidEnvironment {
     const deps = this.#deps;
     const layout = await detectAndroidSdk({
       os: deps.os,
+      arch: deps.arch,
       env: deps.env,
       home: deps.home,
       zliSdkRoot: zliSdkRoot(deps),
       fs: deps.fs,
     });
-    const [java, systemImages, avds] = await Promise.all([
+    const known = layout.emulator ? this.#acceleration.get(layout.emulator) : undefined;
+    const [java, systemImages, avds, acceleration] = await Promise.all([
       detectJava({ os: deps.os, env: deps.env, zliJreRoot: zliJreRoot(deps), fs: deps.fs, runner: deps.runner }),
       listSystemImages(layout.root, deps.os, deps.fs),
       listAvds(avdHome(deps.os, deps.home, deps.env), deps.os, deps.fs),
+      known && !options.recheckAcceleration ? known : checkAcceleration(deps.runner, layout.emulator),
     ]);
-    let acceleration = layout.emulator ? this.#acceleration.get(layout.emulator) : undefined;
-    if (!acceleration || options.recheckAcceleration) {
-      acceleration = await checkAcceleration(deps.runner, layout.emulator);
-      if (layout.emulator) this.#acceleration.set(layout.emulator, acceleration);
-    }
+    if (layout.emulator) this.#acceleration.set(layout.emulator, acceleration);
     return {
       layout,
       java,
       systemImages,
       avds,
       acceleration,
-      status: androidStatus({ layout, java, systemImages, avds, acceleration }),
+      status: androidStatus({ os: deps.os, arch: deps.arch, layout, java, systemImages, avds, acceleration }),
     };
   }
 }
@@ -162,13 +168,17 @@ export class AndroidSetup {
     const { os, arch } = this.#deps.environment.deps;
     const { layout, java, systemImages, avds } = inspection;
     const plannedImage = systemImagePackage(arch);
+    const bootable = bootableAvds(avds, systemImages, arch).length > 0;
+    const canEmulate = Boolean(layout.emulator) || emulatorRunsOn(os, arch);
+    const unavailable = setupUnavailable(os, arch, { adb: Boolean(layout.adb), emulator: Boolean(layout.emulator) });
+    if (unavailable) throw new Error(unavailable);
     const needs = {
       cmdlineTools: !layout.sdkmanager || !layout.avdmanager,
       java: !java || java.major < MIN_JAVA_MAJOR,
-      platformTools: !layout.adb?.startsWith(layout.root),
-      emulator: !layout.emulator,
-      systemImage: !systemImages.includes(plannedImage) && avds.length === 0,
-      avd: avds.length === 0,
+      platformTools: sdkAdbRunsOn(os, arch) && !layout.adb?.startsWith(layout.root),
+      emulator: canEmulate && !layout.emulator,
+      systemImage: canEmulate && !systemImages.includes(plannedImage) && !bootable,
+      avd: canEmulate && !bootable && !avds.some((avd) => avd.systemImage === plannedImage),
     };
     const anySdkPackage = needs.platformTools || needs.emulator || needs.systemImage || needs.avd;
     const effectiveNeeds = {
@@ -181,7 +191,9 @@ export class AndroidSetup {
       effectiveNeeds.systemImage ? this.#fetchText(GOOGLE_APIS_SYSTEM_IMAGES_URL) : Promise.resolve(""),
       effectiveNeeds.java ? this.#fetchJson(adoptiumReleaseUrl(os, arch)) : Promise.resolve(undefined),
     ]);
+    const avdName = freeAvdName(avds);
     const details = planAndroidSetup({
+      avdName,
       os,
       arch,
       needs: effectiveNeeds,
@@ -194,7 +206,7 @@ export class AndroidSetup {
       steps: details.steps,
       licenses: details.licenses,
       systemImage: details.systemImage,
-      avdName: DEFAULT_AVD_NAME,
+      avdName,
     };
     this.#plan = { public: plan, details };
     return plan;
@@ -217,7 +229,13 @@ export class AndroidSetup {
     this.#abort = abort;
     try {
       await this.#install(plan, accepted, abort.signal);
-      this.#report({ state: "done", message: "Android is ready. Boot the virtual device to start." });
+      const { os, arch } = this.#deps.environment.deps;
+      this.#report({
+        state: "done",
+        message: emulatorRunsOn(os, arch)
+          ? "Android is ready. Boot the virtual device to start."
+          : "adb is ready. Connect an Android phone over USB or Wi-Fi to start.",
+      });
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : String(cause);
       this.#report(
@@ -292,7 +310,7 @@ export class AndroidSetup {
     }
 
     const inspection = await environment.inspect();
-    const env = sdkToolEnv(deps.env, deps.os, sdkRoot, inspection.java);
+    const env = sdkToolEnv(deps, sdkRoot, inspection.java);
     if (details.sdkPackages.length > 0) {
       if (!inspection.layout.sdkmanager)
         throw new Error("sdkmanager is missing after installing the command-line tools.");
@@ -303,6 +321,8 @@ export class AndroidSetup {
       const after = await environment.inspect();
       if (!after.layout.avdmanager) throw new Error("avdmanager is missing after installing the command-line tools.");
       this.#report({ state: "running", stepId: "avd", message: `Creating the virtual device ${plan.public.avdName}` });
+      // The tools ignore an AVD folder that does not exist yet.
+      await mkdir(avdHome(deps.os, deps.home, deps.env), { recursive: true });
       await runChecked(
         deps.runner,
         after.layout.avdmanager,
@@ -381,6 +401,14 @@ export class AndroidSetup {
   async #fetchJson(url: string): Promise<unknown> {
     return JSON.parse(await this.#fetchText(url)) as unknown;
   }
+}
+
+/** A name for the new virtual device. One that is already there keeps its name and its data, even if it cannot boot. */
+function freeAvdName(avds: readonly AvdInfo[]): string {
+  const taken = new Set(avds.map((avd) => avd.name.toLowerCase()));
+  let name = DEFAULT_AVD_NAME;
+  for (let number = 2; taken.has(name.toLowerCase()); number += 1) name = `${DEFAULT_AVD_NAME}_${number}`;
+  return name;
 }
 
 export function sdkmanagerInstallArgs(sdkRoot: string, packages: readonly string[]): string[] {

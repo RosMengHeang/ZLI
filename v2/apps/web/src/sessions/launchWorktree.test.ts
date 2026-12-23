@@ -42,7 +42,7 @@ describe("worktree settings", () => {
       command: {
         type: "worktree.create",
         workspaceRoot: "D:/wt/web",
-        path: "D:/wt/web/zli-claude-k3f9",
+        path: expect.stringMatching(/^D:\/wt\/web\/zli-claude-k3f9-[0-9a-f]{6}$/u),
         baseRef: "main",
         fromRemote: true,
       },
@@ -50,6 +50,18 @@ describe("worktree settings", () => {
     // Checking out a branch that already exists never fetches a base.
     await createWorktree(dispatch as never, project, "feature", "", true);
     expect(dispatch.mock.calls[1]?.[0]).not.toHaveProperty("command.fromRemote");
+  });
+
+  it("starts from the remote when the caller asks, whatever the setting says", async () => {
+    const dispatch = vi.fn(async (request: { commandId: string }) => ({
+      commandId: request.commandId,
+      accepted: true,
+    }));
+    await createWorktree(dispatch as never, project, "zli/chat-abc123", "main", false, { fromRemote: true });
+    expect(dispatch.mock.calls[0]?.[0]).toMatchObject({
+      command: { branch: "zli/chat-abc123", baseRef: "main", fromRemote: true },
+    });
+    expect(dispatch.mock.calls[0]?.[0]).not.toHaveProperty("command.checkoutExistingBranch");
   });
 });
 

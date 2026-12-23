@@ -171,4 +171,50 @@ describe("readGoogleLogin", () => {
       ),
     ).toBe(signedOut);
   });
+
+  it("keeps a 429 Google asked for over agy's local timeout backoff", async () => {
+    const hung: LimitRead = {
+      state: "error",
+      message: "Antigravity did not report the quota. ZLI will try again.",
+      windows: [],
+      retryAfterMs: 2 * 60_000,
+      retryAfterKind: "timeout",
+    };
+    const limited: LimitRead = {
+      state: "error",
+      message: "Google is limiting quota checks. ZLI will try again later.",
+      windows: [],
+      retryAfterMs: 30 * 60_000,
+    };
+    expect(
+      await readGoogleLogin(
+        async () => hung,
+        async () => limited,
+      ),
+    ).toBe(limited);
+    // Without a backoff Google asked for, agy's own answer stands.
+    expect(
+      await readGoogleLogin(
+        async () => hung,
+        async () => ({ state: "error", message: "Offline.", windows: [] }),
+      ),
+    ).toBe(hung);
+  });
+
+  it("does not mask transient Gemini CLI errors or expired logins behind a signed-out agy", async () => {
+    const transient: LimitRead = { state: "error", message: "Offline.", windows: [] };
+    const expired: LimitRead = { state: "expired", message: "Sign in again.", windows: [] };
+    expect(
+      await readGoogleLogin(
+        async () => signedOut,
+        async () => transient,
+      ),
+    ).toBe(transient);
+    expect(
+      await readGoogleLogin(
+        async () => signedOut,
+        async () => expired,
+      ),
+    ).toBe(expired);
+  });
 });

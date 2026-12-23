@@ -1,6 +1,7 @@
 import type { ProviderCapabilities, ThreadId } from "@zli-v2/contracts";
 import type { DroidClient, DroidProviderEvent } from "@zli-v2/provider-droid";
 import { DroidProviderError } from "@zli-v2/provider-droid";
+import { processTreesStopped, windowsTreesStopped } from "@zli-v2/shared";
 
 import { approvalAllowed, approvalForSession } from "./ClaudeCodeProviderAdapter.js";
 import type {
@@ -13,11 +14,11 @@ import type {
 import { toolActivity } from "./toolActivity.js";
 
 type DroidSessionClient = Pick<DroidClient, "sendTurn" | "interruptTurn" | "transcript" | "subscribe" | "close"> &
-  Partial<Pick<DroidClient, "respondToApproval" | "respondToUserInput">>;
+  Partial<Pick<DroidClient, "respondToApproval" | "respondToUserInput" | "processId">>;
 type ClientStart = Pick<
   ProviderSessionStart,
   "cwd" | "permissionMode" | "model" | "worktreeId" | "account" | "resumeSessionId" | "trustedProjectPath"
->;
+> & { callerThreadId?: string };
 
 export class DroidProviderAdapter implements ProviderAdapter {
   readonly provider = "droid" as const;
@@ -43,7 +44,7 @@ export class DroidProviderAdapter implements ProviderAdapter {
       cwd: input.cwd,
       ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
       ...(input.model ? { model: input.model } : {}),
-      ...(input.worktreeId ? { worktreeId: input.worktreeId } : {}),
+      ...(input.worktreeId ? { worktreeId: input.worktreeId, callerThreadId: input.threadId } : {}),
       ...(input.account ? { account: input.account } : {}),
       ...(input.resumeSessionId ? { resumeSessionId: input.resumeSessionId } : {}),
       ...(input.trustedProjectPath ? { trustedProjectPath: input.trustedProjectPath } : {}),
@@ -103,6 +104,7 @@ export class DroidProviderAdapter implements ProviderAdapter {
     this.sessions.delete(input.threadId);
     context.unsubscribe();
     await context.client.close();
+    await windowsTreesStopped();
   }
 
   listSessions(): ReadonlyArray<ProviderSession> {
@@ -111,6 +113,10 @@ export class DroidProviderAdapter implements ProviderAdapter {
 
   hasSession(input: { threadId: ThreadId }): boolean {
     return this.sessions.has(input.threadId);
+  }
+
+  async processId(input: { threadId: ThreadId }): Promise<number | undefined> {
+    return this.sessions.get(input.threadId)?.client.processId;
   }
 
   async readThread(input: { threadId: ThreadId }): Promise<{ threadId: ThreadId; turns: ReadonlyArray<unknown> }> {
@@ -135,6 +141,8 @@ export class DroidProviderAdapter implements ProviderAdapter {
         await context.client.close();
       }),
     );
+    // ZLI may exit next, so the CLIs get their time to end here.
+    await processTreesStopped();
   }
 
   subscribe(listener: (event: ProviderEvent) => void): () => void {
@@ -163,9 +171,14 @@ export class DroidProviderAdapter implements ProviderAdapter {
       case "turn.completed":
         this.emit({ type: "turn.completed", threadId, turnId: event.providerTurnId, status: event.status });
         return;
-      case "turn.failed":
-        this.emit({ type: "provider.error", threadId, message: event.message });
+      case "turn.failed": {
+        const limited =
+          /\b(?:(?:usage|plan|monthly|weekly|daily|token|credit) limit (?:has been )?(?:exceeded|reached)|(?:hit|reached|exceeded) (?:your |the )?(?:usage|plan|monthly|weekly|daily|token|credit) limit|out of (?:credits|tokens)|insufficient credits|quota exceeded)\b/iu.test(
+            event.message,
+          );
+        this.emit({ type: "provider.error", threadId, message: event.message, ...(limited ? { usageLimit: {} } : {}) });
         return;
+      }
       case "usage.updated":
         this.emit({ type: "usage", threadId, turnId: event.providerTurnId, usage: event.usage });
         return;
@@ -189,6 +202,9 @@ export class DroidProviderAdapter implements ProviderAdapter {
         this.emit({ type: "session.identified", threadId, providerSessionId: event.sessionId });
         return;
       }
+      case "model.served":
+        this.emit({ type: "model.served", threadId, ...(event.modelId ? { model: event.modelId } : {}) });
+        return;
       case "session.closed":
         this.dropSession(threadId);
         this.emit({ type: "session.closed", threadId, reason: event.reason });

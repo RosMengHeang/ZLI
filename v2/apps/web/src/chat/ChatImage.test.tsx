@@ -78,7 +78,7 @@ describe("images in replies", () => {
           "Here is the logo:\n\n![ZLI logo](logo.png)\n\nThe chart is in assets/chart.png. ![remote](https://example.com/a.png)"
         }
         links={links()}
-        showImages
+        showMedia
       />,
     );
     const images = [...container.querySelectorAll<HTMLImageElement>(".chat-image img")];

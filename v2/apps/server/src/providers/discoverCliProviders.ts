@@ -1,24 +1,28 @@
 import type { ChildProcess } from "node:child_process";
-import { statSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { posix, win32 } from "node:path";
 
 import {
   type AgentLogin,
+  type BuiltInProviderKind,
   installHint,
+  isBuiltInProvider,
   type ListedProviderKind,
   type ProviderDiscovery,
   type ProviderModelOption,
   ReasoningEffort,
+  type SavedAcpAgent,
 } from "@zli-v2/contracts";
 import { spawnCli } from "@zli-v2/shared";
 
 import { parseCursorStatus, readAgentLogin } from "../accounts/agentLogin.js";
+import { applyLoginShellPath } from "./loginShellPath.js";
 
 const LISTED = [
   { provider: "codex", displayName: "Codex", binary: "codex" },
   { provider: "claude-code", displayName: "Claude Code", binary: "claude" },
-  { provider: "cursor-agent", displayName: "Cursor", binary: "cursor-agent" },
+  { provider: "cursor-agent", displayName: "Grok Build", binary: "cursor-agent" },
   { provider: "droid", displayName: "Droid", binary: "droid" },
   { provider: "opencode", displayName: "OpenCode", binary: "opencode" },
   { provider: "gemini", displayName: "Gemini", binary: "gemini" },
@@ -28,10 +32,19 @@ const LISTED = [
   { provider: "goose", displayName: "Goose", binary: "goose" },
   { provider: "grok", displayName: "Grok", binary: "grok" },
   { provider: "devin", displayName: "Devin", binary: "devin" },
-] as const satisfies ReadonlyArray<{ provider: ListedProviderKind; displayName: string; binary: string }>;
+  { provider: "antigravity", displayName: "Antigravity", binary: "agy" },
+  { provider: "vibe", displayName: "Mistral Vibe", binary: "vibe" },
+] as const satisfies ReadonlyArray<{ provider: BuiltInProviderKind; displayName: string; binary: string }>;
 
 /** CLIs distributed through npm or bun, whose global shims land outside PATH on some machines. */
-const PACKAGE_MANAGER_CLIS: ReadonlySet<ListedProviderKind> = new Set(["opencode", "gemini", "copilot", "qwen"]);
+const PACKAGE_MANAGER_CLIS: ReadonlySet<BuiltInProviderKind> = new Set([
+  "codex",
+  "claude-code",
+  "opencode",
+  "gemini",
+  "copilot",
+  "qwen",
+]);
 
 /** Model ids a terminal launch accepts; OpenRouter aliases such as "openrouter/~x/y" are left out. */
 const LAUNCHABLE_MODEL_ID = /^[A-Za-z0-9._:/[\]=,-]+$/u;
@@ -39,6 +52,11 @@ const LAUNCHABLE_MODEL_ID = /^[A-Za-z0-9._:/[\]=,-]+$/u;
 type ListedSpec = (typeof LISTED)[number];
 
 export type CliProbe = {
+  grokBuild?: () => Promise<ProviderDiscovery>;
+  grokModelOutput?: (command: string) => Promise<string | undefined>;
+  legacyGrok?: boolean;
+  /** Settles once `pathEntries` is complete. */
+  ready?: () => Promise<void>;
   pathEntries: readonly string[];
   homeDir?: string;
   localAppData?: string;
@@ -49,19 +67,19 @@ export type CliProbe = {
   readVersion?(command: string): Promise<string | undefined>;
   /** Models the CLI offers. Undefined means unknown, never "no models". */
   readModels?(provider: ListedProviderKind, command: string): Promise<readonly ProviderModelOption[] | undefined>;
-  /** Who the CLI is signed in as. Undefined means unknown. */
   /** Who the CLI is signed in as. Most agents say so in their files; Cursor only through its own command. */
   readLogin?(provider: ListedProviderKind, command: string): Promise<AgentLogin | undefined>;
+  /** Dynamic ACP agents saved by the person from the ACP Registry or custom configuration. */
+  savedAcpAgents?: () => readonly SavedAcpAgent[];
 };
 
-const VERSION_TIMEOUT_MS = 1_000;
+const VERSION_TIMEOUT_MS = 5_000;
 const MODEL_TIMEOUT_MS = 10_000;
 /** Starting a Claude Code or Codex session to ask for its models takes longer than a plain listing. */
 const SESSION_MODEL_TIMEOUT_MS = 25_000;
 /** Model lists change rarely and listing them spawns the CLI, so they outlive the 20 s discovery cache. */
 const MODEL_CACHE_MS = 10 * 60_000;
 const MODEL_FAILURE_CACHE_MS = 60_000;
-const MAX_MODELS = 400;
 const MAX_MODEL_OUTPUT_CHARS = 256_000;
 /** `opencode models --verbose` prints a JSON block per model, several hundred kilobytes for every provider. */
 const MAX_VERBOSE_MODEL_OUTPUT_CHARS = 2_000_000;
@@ -92,25 +110,39 @@ export function createDefaultCliProbe(
   const localAppData = env.LOCALAPPDATA;
   const appData = platform === "win32" ? env.APPDATA : undefined;
   return {
-    pathEntries: (env.PATH ?? "").split(api.delimiter).filter((entry) => entry.length > 0),
+    ...(env === process.env ? { ready: applyLoginShellPath } : {}),
+    // Read each time: the login shell's PATH arrives after the probe is made.
+    get pathEntries() {
+      return (env.PATH ?? "").split(api.delimiter).filter((entry) => entry.length > 0);
+    },
     ...(homeDir ? { homeDir } : {}),
     ...(localAppData ? { localAppData } : {}),
     ...(appData ? { appData } : {}),
     platform,
     fileExists: (filePath) => fileLooksExecutable(filePath, platform),
-    readVersion: (command) => readCliVersion(command),
+    readVersion: (command) => readCachedCliVersion(command),
+    grokModelOutput: (command) =>
+      readCliOutput(command, ["models"], { timeoutMs: MODEL_TIMEOUT_MS, maxChars: MAX_MODEL_OUTPUT_CHARS }),
     readModels: (provider, command) => readCachedCliModels(provider, command),
     ...(homeDir
       ? {
-          readLogin: async (provider: ListedProviderKind, command: string) =>
-            provider === "cursor-agent"
-              ? parseCursorStatus(
-                  await readCliOutput(command, ["status"], {
-                    timeoutMs: MODEL_TIMEOUT_MS,
-                    maxChars: MAX_MODEL_OUTPUT_CHARS,
-                  }).catch(() => undefined),
-                )
-              : readAgentLogin(provider, { home: homeDir, env }),
+          readLogin: async (provider: ListedProviderKind, command: string) => {
+            if (!isBuiltInProvider(provider)) return undefined;
+            const options = { timeoutMs: MODEL_TIMEOUT_MS, maxChars: MAX_MODEL_OUTPUT_CHARS };
+            if (provider === "cursor-agent") {
+              const status = await readCliOutput(command, ["status", "--format", "json"], options);
+              if (
+                status &&
+                /(?:unknown|unrecognized|unexpected|invalid) (?:option|argument).*--format/iu.test(status)
+              ) {
+                return parseCursorStatus(await readCliOutput(command, ["status"], options));
+              }
+              return parseCursorStatus(status);
+            }
+            const login = await readAgentLogin(provider, { home: homeDir, env });
+            if (provider !== "grok" || login?.status !== "signed-out") return login;
+            return parseGrokLogin(await readCliOutput(command, ["models"], options)) ?? login;
+          },
         }
       : {}),
   };
@@ -163,19 +195,75 @@ export async function discoverCliProviders(
     only?: ListedProviderKind;
   } = {},
 ): Promise<ProviderDiscovery[]> {
+  await probe.ready?.();
   const includeModels = options.models ?? true;
   const includeVersion = options.version ?? true;
-  const specs = options.only ? LISTED.filter((spec) => spec.provider === options.only) : LISTED;
-  const found = await Promise.all(specs.map((spec) => discoverOne(spec, probe, includeModels, includeVersion)));
+  const specs = LISTED.filter((spec) =>
+    options.only ? spec.provider === options.only : !probe.grokBuild || probe.legacyGrok || spec.provider !== "grok",
+  );
+  const found = await Promise.all(
+    specs.map((spec) =>
+      spec.provider === "cursor-agent" && probe.grokBuild
+        ? discoverGrokBuild(probe, probe.grokBuild)
+        : discoverOne(spec, probe, includeModels, includeVersion),
+    ),
+  );
   // Fable runs only on Claude plans that include it. When the person's Claude login says theirs does not, every
   // agent's Fable models go, OpenCode's and Copilot's routes to it too, so none is offered and then refused.
   const claude = found.find((entry) => entry.provider === "claude-code");
   const claudePlan = claude?.status === "found" && claude.login?.status === "signed-in" ? claude.login.plan : undefined;
-  return found.map((entry) => {
+  const builtIn = found.map((entry) => {
     if (entry.status !== "found" || !entry.models) return entry;
     const models = modelsForPlan(entry.models, claudePlan);
     return models === entry.models ? entry : { ...entry, models: [...models] };
   });
+  const savedAcp = (probe.savedAcpAgents?.() ?? [])
+    .filter((agent) => !options.only || options.only === agent.id)
+    .map(
+      (agent): ProviderDiscovery => ({
+        provider: agent.id,
+        displayName: agent.name,
+        status: "found",
+        path: [agent.command, ...agent.args].join(" "),
+        ...(agent.version ? { version: agent.version } : {}),
+        acpSource: agent.source,
+        ...(isHttpUrl(agent.iconUrl) ? { iconUrl: agent.iconUrl } : {}),
+        ...(agent.description ? { description: agent.description } : {}),
+        chatOnly: true,
+      }),
+    );
+  return [...builtIn, ...savedAcp];
+}
+
+/** Resolves a bare executable name against PATH (including Windows .cmd/.exe/.bat/.ps1 shims). */
+export function resolveBareCommand(
+  command: string,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  if (/[\\/]/u.test(command)) return command;
+  const api = platform === "win32" ? win32 : posix;
+  const rawPath = env.PATH ?? env.Path ?? "";
+  const entries = rawPath.split(api.delimiter).filter((entry) => entry.length > 0);
+  const hasExt = platform === "win32" && /\.[a-z0-9]+$/iu.test(command);
+  const suffixes = platform === "win32" ? (hasExt ? [""] : [".exe", ".cmd", ".bat", ".ps1", ""]) : [""];
+  for (const dir of entries) {
+    for (const suffix of suffixes) {
+      const candidate = api.join(dir, `${command}${suffix}`);
+      if (fileLooksExecutable(candidate, platform)) return candidate;
+    }
+  }
+  return command;
+}
+
+function isHttpUrl(raw: string | undefined): raw is string {
+  if (!raw) return false;
+  try {
+    const protocol = new URL(raw).protocol;
+    return protocol === "http:" || protocol === "https:";
+  } catch {
+    return false;
+  }
 }
 
 /** Bounded `--version` read. This does not start an agent session. */
@@ -217,7 +305,7 @@ export function readCliOutput(
       resolve(value);
     };
     const timer = setTimeout(() => {
-      killChild(child);
+      child.kill("SIGKILL");
       finish(options.keepPartial ? output : undefined);
     }, options.timeoutMs);
     const collect = (chunk: Buffer | string) => {
@@ -240,12 +328,57 @@ export const ACP_MODEL_ARGS = {
   goose: ["acp"],
   grok: ["agent", "stdio"],
   devin: ["acp"],
-} as const satisfies Partial<Record<ListedProviderKind, readonly string[]>>;
+  antigravity: ["acp"],
+  vibe: [],
+} as const satisfies Partial<Record<BuiltInProviderKind, readonly string[]>>;
 
-const modelCache = new Map<string, { expiresAt: number; value: Promise<readonly ProviderModelOption[] | undefined> }>();
+type CliModels = Promise<readonly ProviderModelOption[] | undefined>;
+type CachedModels = {
+  build: string | undefined;
+  expiresAt: number;
+  value: CliModels;
+  /** `value` holds models, so it can stand in while a newer listing loads. */
+  listed: boolean;
+};
+const modelCache = new Map<string, CachedModels>();
+const versionCache = new Map<string, { build: string; expiresAt: number; value: Promise<string | undefined> }>();
 
-/** Drops cached model listings so the next discovery asks the CLI for its latest models. */
+/**
+ * Which build a command runs, read from the file behind its links. An installer replaces that file, so this
+ * changes with an update. Shims from Volta, mise, asdf, and Scoop stay the same, which is why caches expire too.
+ */
+function cliBuild(command: string): string | undefined {
+  try {
+    const path = realpathSync(command);
+    const { ino, size, mtimeMs, ctimeMs } = statSync(path);
+    return [path, ino, size, mtimeMs, ctimeMs].join("\u0000");
+  } catch {
+    return undefined;
+  }
+}
+
+/** The CLI's version, asked once per installed build: every discovery needs it, and asking starts the CLI. */
+export function readCachedCliVersion(
+  command: string,
+  now: () => number = Date.now,
+  read: (command: string) => Promise<string | undefined> = readCliVersion,
+): Promise<string | undefined> {
+  const build = cliBuild(command);
+  if (build === undefined) return read(command);
+  const cached = versionCache.get(command);
+  if (cached && cached.build === build && cached.expiresAt > now()) return cached.value;
+  const entry = { build, expiresAt: now() + MODEL_CACHE_MS, value: read(command).catch(() => undefined) };
+  versionCache.set(command, entry);
+  void entry.value.then((version) => {
+    // Asked again soon, but not by every discovery: a CLI that hangs takes the whole timeout each time.
+    if (version === undefined) entry.expiresAt = now() + MODEL_FAILURE_CACHE_MS;
+  });
+  return entry.value;
+}
+
+/** Drops cached versions and model listings so the next discovery asks the CLIs again. */
 export function forgetCachedCliModels(provider?: ListedProviderKind): void {
+  versionCache.clear();
   if (!provider) {
     modelCache.clear();
     return;
@@ -256,22 +389,37 @@ export function forgetCachedCliModels(provider?: ListedProviderKind): void {
   }
 }
 
-/** Shared across probes so session starts and discovery refreshes reuse one listing. */
+/**
+ * Shared across probes so session starts and discovery refreshes reuse one listing. A listing that expired is
+ * still answered with while the next one loads: listing starts the CLI and can take many seconds, and opening an
+ * agent terminal waits for discovery.
+ */
 export function readCachedCliModels(
   provider: ListedProviderKind,
   command: string,
   now: () => number = Date.now,
-): Promise<readonly ProviderModelOption[] | undefined> {
+  read: (provider: ListedProviderKind, command: string) => CliModels = readCliModels,
+): CliModels {
+  if (!isBuiltInProvider(provider)) return Promise.resolve(undefined);
   const key = `${provider}\u0000${command}`;
+  const build = cliBuild(command);
   const cached = modelCache.get(key);
-  if (cached && cached.expiresAt > now()) return cached.value;
-  const value = readCliModels(provider, command).catch(() => undefined);
-  const entry = { expiresAt: now() + MODEL_CACHE_MS, value };
+  const known = cached?.build === build ? cached : undefined;
+  if (known && known.expiresAt > now()) return known.value;
+  const listing = read(provider, command).catch(() => undefined);
+  const entry = {
+    build,
+    expiresAt: now() + MODEL_CACHE_MS,
+    value: known?.listed ? known.value : listing,
+    listed: known?.listed ?? false,
+  };
   modelCache.set(key, entry);
-  void value.then((models) => {
-    if (!models && modelCache.get(key) === entry) entry.expiresAt = now() + MODEL_FAILURE_CACHE_MS;
+  void listing.then((models) => {
+    entry.value = listing;
+    entry.listed = models !== undefined;
+    if (!models) entry.expiresAt = now() + MODEL_FAILURE_CACHE_MS;
   });
-  return value;
+  return entry.value;
 }
 
 export async function readCliModels(
@@ -330,6 +478,15 @@ export async function readCliModels(
     case "goose":
     case "devin":
       return readAcpSessionModels(command, ACP_MODEL_ARGS[provider]);
+    case "antigravity":
+      return (
+        (await readAcpSessionModels(command, ACP_MODEL_ARGS.antigravity)) ??
+        parseAntigravityModels(
+          await readCliOutput(command, ["models"], { timeoutMs: MODEL_TIMEOUT_MS, maxChars: MAX_MODEL_OUTPUT_CHARS }),
+        )
+      );
+    case "vibe":
+      return readAcpSessionModels(vibeAcpCommand(command), ACP_MODEL_ARGS.vibe);
     default:
       return undefined;
   }
@@ -365,7 +522,7 @@ export function askCliJson<T>(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      killChild(child);
+      child.kill("SIGKILL");
       resolve(value);
     };
     const timer = setTimeout(() => finish(undefined), options.timeoutMs);
@@ -375,7 +532,9 @@ export function askCliJson<T>(
         finish(undefined);
         return;
       }
-      buffer += chunk.toString();
+      const text = chunk.toString();
+      buffer += text;
+      if (!text.includes("\n")) return;
       let newline = buffer.indexOf("\n");
       while (newline >= 0) {
         const line = buffer.slice(0, newline).trim();
@@ -551,6 +710,16 @@ export function parseDroidSessionModels(result: unknown): ProviderModelOption[] 
   return models.length > 0 ? models : undefined;
 }
 
+/**
+ * Mistral Vibe serves ACP from its own `vibe-acp` executable, which every install method puts beside `vibe`.
+ * The extension is kept, so `vibe.exe` gives `vibe-acp.exe`.
+ */
+export function vibeAcpCommand(vibePath: string): string {
+  const cut = Math.max(vibePath.lastIndexOf("/"), vibePath.lastIndexOf("\\")) + 1;
+  const name = vibePath.slice(cut).replace(/^vibe(?=\.[A-Za-z0-9]+$|$)/iu, "vibe-acp");
+  return `${vibePath.slice(0, cut)}${name}`;
+}
+
 /** Opens an ACP session just long enough to read its model and thought_level config options. No turn runs. */
 async function readAcpSessionModels(
   command: string,
@@ -628,7 +797,8 @@ export function parseAcpModelOption(result: unknown): ProviderModelOption[] | un
       const added = models.length > before ? models[before] : undefined;
       if (added && entry.value === option.currentValue) added.isDefault = true;
     }
-  } else if (Array.isArray(record.models?.availableModels)) {
+  }
+  if (models.length === 0 && Array.isArray(record.models?.availableModels)) {
     const currentModelId = typeof record.models.currentModelId === "string" ? record.models.currentModelId : undefined;
     for (const entry of record.models.availableModels as { modelId?: unknown; name?: unknown }[]) {
       if (typeof entry?.modelId !== "string" || !LAUNCHABLE_MODEL_ID.test(entry.modelId)) continue;
@@ -794,6 +964,8 @@ function providerReasoningEfforts(
     case "goose":
     case "grok":
     case "devin":
+    case "antigravity":
+    case "vibe":
       return (
         models?.find((model) => model.isDefault)?.reasoningEfforts ??
         models?.find((model) => model.reasoningEfforts && model.reasoningEfforts.length > 0)?.reasoningEfforts
@@ -883,9 +1055,52 @@ export function parseGrokModels(output: string | undefined): ProviderModelOption
   return models.length > 0 ? models : undefined;
 }
 
+/**
+ * `agy models` prints "Fetching available models...", then one "id<TAB>label" row per model, such as
+ * "gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)". Each effort level is its own model id.
+ */
+export function parseAntigravityModels(output: string | undefined): ProviderModelOption[] | undefined {
+  if (!output) return undefined;
+  const models: ProviderModelOption[] = [];
+  for (const line of cleanLines(output)) {
+    const [id, label] = line.split("\t");
+    if (!id || label === undefined || !LAUNCHABLE_MODEL_ID.test(id)) continue;
+    pushModel(models, id, label || id);
+  }
+  return models.length > 0 ? models : undefined;
+}
+
+export function parseGrokLogin(output: string | undefined): AgentLogin | undefined {
+  if (!output || /\bnot authenticated\b/iu.test(output)) return undefined;
+  if (cleanLines(output).some((line) => /^you are logged in with (?:grok|cursor)\.com\.?$/iu.test(line))) {
+    return { status: "signed-in", method: "subscription" };
+  }
+  return undefined;
+}
+
+const UNIFIED_GROK = /^(?:grok\s+)?v?2\.|\[unified\]/iu;
+
+async function discoverGrokBuild(probe: CliProbe, sdk: () => Promise<ProviderDiscovery>): Promise<ProviderDiscovery> {
+  const entry = await sdk();
+  if (entry.status !== "found" || entry.login?.status !== "signed-out" || probe.legacyGrok || !probe.grokModelOutput) {
+    return entry;
+  }
+  const grok = LISTED.find((spec) => spec.provider === "grok");
+  const path = grok && firstExisting(grok, probe);
+  if (!path) return entry;
+  const version = await readFoundVersion(probe, path);
+  if (!version || !UNIFIED_GROK.test(version)) return entry;
+  // A signed-out CLI still returns a default model. Require the same invocation to confirm both.
+  const output = await probe.grokModelOutput(path).catch(() => undefined);
+  const login = parseGrokLogin(output);
+  const models = parseGrokModels(output);
+  if (!login || !models) return entry;
+  return { ...entry, grokCli: true, path, version, login, models };
+}
+
 function pushModel(models: ProviderModelOption[], id: string, label: string): void {
   const cleanLabel = label.replace(/\s+/gu, " ").trim();
-  if (models.length >= MAX_MODELS || id.length > 200 || !cleanLabel) return;
+  if (id.length > 200 || !cleanLabel) return;
   if (models.some((model) => model.id === id)) return;
   models.push({ id, label: cleanLabel.slice(0, 200) });
 }
@@ -944,9 +1159,11 @@ async function discoverOne(
   ]);
   const reasoningEfforts =
     includeModels && probe.readModels ? providerReasoningEfforts(spec.provider, models) : undefined;
+  const unified = spec.provider === "grok" && UNIFIED_GROK.test(version ?? "");
   return {
     provider: spec.provider,
-    displayName: spec.displayName,
+    displayName:
+      spec.provider === "grok" && probe.grokBuild ? "Grok CLI (legacy)" : unified ? "Grok Build" : spec.displayName,
     status: "found",
     path,
     ...(version ? { version } : {}),
@@ -980,7 +1197,7 @@ async function readFoundModels(
   if (!probe.readModels) return undefined;
   try {
     const models = await probe.readModels(provider, command);
-    return models && models.length > 0 ? models.slice(0, MAX_MODELS).map((model) => ({ ...model })) : undefined;
+    return models && models.length > 0 ? models.map((model) => ({ ...model })) : undefined;
   } catch {
     return undefined;
   }
@@ -1056,7 +1273,9 @@ function installDirs(spec: ListedSpec, probe: CliProbe, api: typeof posix | type
     if (spec.provider === "opencode") dirs.push(api.join(probe.homeDir, ".opencode", "bin"));
     if (spec.provider === "kimi") dirs.push(api.join(probe.homeDir, ".kimi-code", "bin"));
     if (spec.provider === "grok") dirs.push(api.join(probe.homeDir, ".grok", "bin"));
+    if (spec.provider === "antigravity") dirs.push(api.join(probe.homeDir, ".gemini", "bin"));
     if (PACKAGE_MANAGER_CLIS.has(spec.provider)) dirs.push(api.join(probe.homeDir, ".bun", "bin"));
+    if (probe.platform === "win32") dirs.push(api.join(probe.homeDir, "scoop", "shims"));
   }
   if (probe.platform === "win32" && probe.localAppData && spec.provider === "cursor-agent") {
     dirs.push(api.join(probe.localAppData, "cursor-agent"));
@@ -1064,8 +1283,18 @@ function installDirs(spec: ListedSpec, probe: CliProbe, api: typeof posix | type
   if (probe.platform === "win32" && probe.localAppData && spec.provider === "devin") {
     dirs.push(api.join(probe.localAppData, "devin", "cli", "bin"));
   }
+  if (probe.platform === "win32" && probe.localAppData && spec.provider === "antigravity") {
+    dirs.push(api.join(probe.localAppData, "agy", "bin"));
+  }
   if (probe.platform === "win32" && probe.appData && PACKAGE_MANAGER_CLIS.has(spec.provider)) {
     dirs.push(api.join(probe.appData, "npm"));
+  }
+  if (probe.platform === "win32" && probe.localAppData) {
+    // On PATH once installed, but an app that was already open keeps the PATH it started with.
+    dirs.push(api.join(probe.localAppData, "Microsoft", "WinGet", "Links"));
+    if (PACKAGE_MANAGER_CLIS.has(spec.provider)) {
+      dirs.push(api.join(probe.localAppData, "pnpm"), api.join(probe.localAppData, "Volta", "bin"));
+    }
   }
   if (probe.platform !== "win32") dirs.push("/usr/local/bin", "/opt/homebrew/bin");
   return dirs;
@@ -1095,13 +1324,5 @@ async function readFoundVersion(probe: CliProbe, command: string): Promise<strin
     return sanitizeVersion(await probe.readVersion(command));
   } catch {
     return undefined;
-  }
-}
-
-function killChild(child: ChildProcess): void {
-  try {
-    child.kill("SIGKILL");
-  } catch {
-    child.kill();
   }
 }

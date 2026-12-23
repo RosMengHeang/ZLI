@@ -2,19 +2,18 @@
 
 **Goal:** Change agent, reasoning and permission during a reply on desktop and phone, and hand the next agent a work record.
 
-**Architecture:** `v2/packages/client-runtime` holds the handoff text, the saved waiting switches and the runner. The desktop window keeps and runs them; phones ask it through the gateway. Nothing in `v2/apps/server` changes.
+**Architecture:** `v2/packages/client-runtime` holds the saved waiting switches and the runner. The desktop window keeps and runs them and writes the handoff text; phones ask it through the gateway. Nothing in `v2/apps/server` changes.
 
 **Spec:** `docs/superpowers/specs/2026-12-23-mid-chat-switching-design.md`
 
 ## Constraints
 
-- Work record up to 12,000 characters; chat text up to 40,000; last 15 commands; output for the latest 3 failures only.
 - A permission mode never becomes looser on its own.
 - Interface text follows antislop and `DESIGN.md`: no em dashes, plain words, visible focus, 44px touch targets on the phone.
 
 ## Tasks
 
-- [x] **1. Handoff text.** Move `handoffTranscript`, `takeoverContext`, `movedText` and `conversationThreads` to client-runtime; the web files re-export them. Add `workRecord({ activities, review })`. Tests: plan, files, commands, failures, cut-off step, budget, nothing to report.
+- [x] **1. Handoff text.** Use the window's `takeoverContext` and `workRecord` for waiting switches and phones too, and name the step that was cut off. Move `conversationThreads` to client-runtime.
 - [x] **2. Switch store and runner.** `ChatSwitches` (saved switches, held text, failures) and `ChatSwitchRunner` (wait, stop, start, queue). Tests: waits for reply and queue, switch now, queued messages move in order, files block, failed start, start refused, reload after start, another device switched first, idle flicker between queued messages.
 - [x] **3. Desktop.** Runner above the chats, waiting line in the tray, picker open during a reply, held text, settings line with Switch now, record in every handoff. Component tests.
 - [x] **4. Phone.** Runner in the link provider, agent list in the Model sheet, waiting line, one conversation per chat, resume after a failed switch. Policy test for every command the runner sends.

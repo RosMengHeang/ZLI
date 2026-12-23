@@ -14,6 +14,8 @@ import {
 } from "./schema.js";
 
 export type CodexPeer = {
+  /** Undefined for a peer that is not a process. */
+  readonly pid?: number | undefined;
   request(method: string, params?: unknown): Promise<unknown>;
   notify?(method: string, params?: unknown): Promise<void>;
   respond(requestId: JsonRpcId, result: unknown): Promise<void>;
@@ -195,6 +197,18 @@ export class CodexAppServerClient {
     }
   }
 
+  /**
+   * A new thread that starts from a copy of another one's conversation, which is left as it was. Like a resumed
+   * thread, it carries the past turns as history, and Codex replays their usage total as a baseline.
+   */
+  async forkSession(input: CodexSessionResumeInput): Promise<CodexSessionStarted> {
+    const result = ThreadStartResponse.parse(
+      await this.request("thread/fork", { threadId: input.providerThreadId, ...threadSettings(input) }),
+    );
+    this.restoring.add(result.thread.id);
+    return started(result);
+  }
+
   async sendTurn(input: CodexTurnInput): Promise<CodexTurnResult> {
     const result = TurnStartResponse.parse(
       await this.request("turn/start", {
@@ -297,6 +311,11 @@ export class CodexAppServerClient {
   /** The signed-in plan's usage windows. Sent with no params, which every app server since 0.48 accepts. */
   async readRateLimits(): Promise<unknown> {
     return this.request("account/rateLimits/read", undefined);
+  }
+
+  /** The process that close() ends. */
+  get processId(): number | undefined {
+    return this.peer.pid;
   }
 
   async close(): Promise<void> {
@@ -501,7 +520,7 @@ async function spawnCodexPeer(options: CodexAppServerClientOptions): Promise<Spa
 const STDERR_TAIL_CHARS = 4_000;
 const REQUEST_TIMEOUT_MS = 60_000;
 const SLOW_REQUEST_TIMEOUT_MS = 300_000;
-const SLOW_CODEX_METHODS = new Set(["thread/resume", "thread/compact/start"]);
+const SLOW_CODEX_METHODS = new Set(["thread/resume", "thread/fork", "thread/compact/start"]);
 const MAX_JSONL_LINE_CHARS = 16 * 1024 * 1024;
 
 /** The last few non-empty lines of a process's stderr, on one line. */
@@ -527,6 +546,10 @@ class JsonlCodexPeer implements SpawnedPeer {
   private isClosed = false;
   /** The end of what the process wrote to stderr, to say why it exited. */
   private stderrTail = "";
+
+  get pid(): number | undefined {
+    return this.child.pid;
+  }
 
   constructor(private readonly child: ChildProcessWithoutNullStreams) {
     child.stdin.on("error", (error) => this.fail(error));
@@ -608,7 +631,9 @@ class JsonlCodexPeer implements SpawnedPeer {
 
   private consume(chunk: string): void {
     this.buffer += chunk;
-    if (this.buffer.length > MAX_JSONL_LINE_CHARS && !this.buffer.includes("\n")) {
+    // Only the new part can end the line. Searching the whole buffer each time makes a long line's cost quadratic.
+    if (!chunk.includes("\n")) {
+      if (this.buffer.length <= MAX_JSONL_LINE_CHARS) return;
       this.buffer = "";
       this.child.kill();
       this.fail(new CodexProviderError("invalid_response", "Codex output line exceeded the maximum size."));

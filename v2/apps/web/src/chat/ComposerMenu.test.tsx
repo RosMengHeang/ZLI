@@ -18,7 +18,7 @@ import type { SavedPrompt } from "../prompts/prompts.js";
 import type { ZliBridge } from "../runtime/bridge.js";
 import { RuntimeProvider } from "../runtime/RuntimeProvider.js";
 import type { Buddy } from "../teammates/buddies.js";
-import { Composer, resetUnsentForTests } from "./Composer.js";
+import { Composer, resetKeptBoxesForTests } from "./Composer.js";
 import { resetComposerSkillCache, useComposerMenu } from "./ComposerMenu.js";
 import type { ComposerCommand, MentionOption } from "./composerTriggers.js";
 import { resetContextSourceCache } from "./contextSources.js";
@@ -61,7 +61,7 @@ afterEach(() => {
   requests = [];
   resetComposerSkillCache();
   resetContextSourceCache();
-  resetUnsentForTests();
+  resetKeptBoxesForTests();
   document.body.replaceChildren();
 });
 
@@ -354,6 +354,7 @@ describe("Composer with the menu", () => {
     expect(onSubmit).toHaveBeenCalledWith(
       '$review the diff\n\n<zli-context kind="mentions">\nUse the review skill.\n</zli-context>',
       [],
+      { messageId: expect.any(String) },
     );
   });
 });

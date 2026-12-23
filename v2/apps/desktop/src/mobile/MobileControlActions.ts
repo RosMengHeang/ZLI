@@ -25,6 +25,7 @@ import {
   type BrowserControlWorktree,
   resolveBrowserControlWorktree,
 } from "../browser/BrowserControlActions.js";
+import { setupUnavailable } from "./AndroidSdk.js";
 import { DeviceBusyError, type LeaseOwner } from "./DeviceLeases.js";
 import type { DeviceManager } from "./DeviceManager.js";
 import type { MobileDev } from "./dev/index.js";
@@ -56,7 +57,7 @@ export type MobileControlHost = {
   settings(): Promise<MobileSettings>;
   status(): Promise<MobileSetupStatus>;
   /** Shows the Mobile panel with this device. */
-  reveal(event: { deviceId: string }): void;
+  reveal(event: { deviceId: string; worktreeId?: string }): void;
   readonly platform?: NodeJS.Platform;
   /** How long mobile_boot waits before answering that the device is still booting. Agent requests time out near three minutes. */
   readonly bootWaitMs?: number;
@@ -103,14 +104,14 @@ export function createMobileControlActions(host: MobileControlHost): BrowserCont
     owner: LeaseOwner,
     options: { needOnline: boolean; platform?: MobileDevice["platform"] },
   ): Promise<MobileDevice> => {
-    const devices = await manager().list();
     const requested = input.deviceId ?? lastDevice.get(owner.ownerId);
     if (requested) {
-      const device = devices.find((candidate) => candidate.deviceId === requested);
+      const device = await manager().lookup(requested);
       if (device) return device;
       if (input.deviceId)
         throw new BrowserControlError(`No device ${input.deviceId}. Call mobile_devices to list them.`, 404);
     }
+    const devices = await manager().list();
     const eligible = devices.filter(
       (device) =>
         (!options.platform || device.platform === options.platform) &&
@@ -202,7 +203,11 @@ export function createMobileControlActions(host: MobileControlHost): BrowserCont
             ready: status.ios.supported && status.ios.missing.length === 0,
             missing: status.ios.supported ? status.ios.missing : ["iOS Simulator needs a Mac with Xcode."],
           },
-          ...(status.android.missing.length > 0
+          ...(status.android.missing.length > 0 &&
+          !setupUnavailable(status.host.os, status.host.arch, {
+            adb: status.android.adb.found,
+            emulator: status.android.emulator.found,
+          })
             ? {
                 setup: "Android setup needs the person: ask them to open the Mobile panel and accept the SDK licenses.",
               }
@@ -217,7 +222,7 @@ export function createMobileControlActions(host: MobileControlHost): BrowserCont
           ...(parsed.platform ? { platform: parsed.platform } : {}),
         });
         lease(device, owner);
-        host.reveal({ deviceId: device.deviceId });
+        host.reveal({ deviceId: device.deviceId, worktreeId: worktreeFor(parsed).worktreeId });
         const preferredPort = emulatorPortFor(worktreeFor(parsed).worktreeId, host.worktrees());
         const boot = manager().boot(device.deviceId, {
           ...(parsed.window !== undefined ? { window: parsed.window } : {}),
@@ -255,7 +260,7 @@ export function createMobileControlActions(host: MobileControlHost): BrowserCont
         const parsed = MobileControlLaunchInput.parse(input);
         const { device, driver } = await online(parsed);
         await driver.launch(device, parsed.appId, parsed.stop ? { stop: true } : {});
-        host.reveal({ deviceId: device.deviceId });
+        host.reveal({ deviceId: device.deviceId, worktreeId: worktreeFor(parsed).worktreeId });
         return { deviceId: device.deviceId, launched: parsed.appId };
       }
       case "mobileopenurl": {
@@ -264,7 +269,7 @@ export function createMobileControlActions(host: MobileControlHost): BrowserCont
         const metroPort = metroPortFor(worktreeFor(parsed).worktreeId, host.worktrees());
         const mapped8081To = await manager().mapMetro(device, parsed.url, metroPort);
         const result = await driver.openUrl(device, parsed.url);
-        host.reveal({ deviceId: device.deviceId });
+        host.reveal({ deviceId: device.deviceId, worktreeId: worktreeFor(parsed).worktreeId });
         return { deviceId: device.deviceId, opened: parsed.url, ...result, ...(mapped8081To ? { mapped8081To } : {}) };
       }
       case "mobilesnapshot": {

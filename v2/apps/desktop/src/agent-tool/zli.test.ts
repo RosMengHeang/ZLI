@@ -58,6 +58,13 @@ describe("zli command", () => {
       action: "agentstart",
       input: { provider: "codex", prompt: "Review auth", name: "John" },
     });
+    expect(
+      parseZliArgs(["start", "droid", "Test", "it", "--model=opus", "--reasoning=medium", "--account", "taxzygg"]),
+    ).toEqual({
+      kind: "call",
+      action: "agentstart",
+      input: { provider: "droid", prompt: "Test it", model: "opus", reasoning: "medium", account: "taxzygg" },
+    });
     expect(parseZliArgs(["--help"])).toEqual({ kind: "help" });
     expect(parseZliArgs(["mcp"])).toEqual({ kind: "mcp" });
   });

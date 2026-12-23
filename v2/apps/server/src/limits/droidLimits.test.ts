@@ -42,6 +42,17 @@ const standardWindows = [
   { durationMinutes: 43200, usedPercent: 70, resetsAt: "2026-01-15T00:00:00.000Z" },
 ];
 
+const coreWindows = [
+  { durationMinutes: 300, usedPercent: 0, kind: "fallback", scope: "Droid Core" },
+  {
+    durationMinutes: 43200,
+    usedPercent: 10,
+    resetsAt: "2026-02-01T00:00:00.000Z",
+    kind: "fallback",
+    scope: "Droid Core",
+  },
+];
+
 type Reply = { status?: number; body?: unknown; headers?: Record<string, string> };
 
 function fakeDeps(options: {
@@ -90,10 +101,10 @@ const keyFile = (token: string) => ({
 });
 
 describe("readDroidLimits", () => {
-  it("reads the standard pool with the login Droid saved in auth.v2.file", async () => {
+  it("reads the standard and Droid Core pools with the login Droid saved in auth.v2.file", async () => {
     const token = jwt(NOW + 3_600_000);
     const { deps, calls, refreshes } = fakeDeps({ files: keyFile(token) });
-    expect(await readDroidLimits(deps)).toEqual({ state: "ok", windows: standardWindows });
+    expect(await readDroidLimits(deps)).toEqual({ state: "ok", windows: [...standardWindows, ...coreWindows] });
     expect(calls).toEqual([{ url: URL, token }]);
     expect(refreshes()).toBe(0);
   });
@@ -106,6 +117,50 @@ describe("readDroidLimits", () => {
     });
     expect((await readDroidLimits(deps)).state).toBe("ok");
     expect(calls[0]?.token).toBe(token);
+  });
+
+  it("refreshes a stale cached Windows keyring secret when decryption fails after key rotation", async () => {
+    const token = jwt(NOW + 3_600_000);
+    const staleKey = randomBytes(32).toString("base64");
+    const freshKey = key.toString("base64");
+    const { deps, calls } = fakeDeps({
+      files: { "/home/me/.factory/auth.v2.keyring": seal({ access_token: token, refresh_token: "r" }, key) },
+    });
+    deps.platform = "win32";
+    const refreshFlags: boolean[] = [];
+    deps.secretStore = async (_service, _account, options) => {
+      refreshFlags.push(options?.refresh === true);
+      return options?.refresh ? freshKey : staleKey;
+    };
+    expect((await readDroidLimits(deps)).state).toBe("ok");
+    expect(refreshFlags).toEqual([false, true]);
+    expect(calls[0]?.token).toBe(token);
+  });
+
+  it("does not repeat keyring lookups on uncached platforms or when no key exists", async () => {
+    const sealed = seal({ access_token: jwt(NOW + 3_600_000), refresh_token: "r" }, key);
+    const wrongKey = randomBytes(32).toString("base64");
+
+    // Non-Windows platform with wrong key: no refresh retry.
+    const linux = fakeDeps({ files: { "/home/me/.factory/auth.v2.keyring": sealed } });
+    const linuxFlags: boolean[] = [];
+    linux.deps.secretStore = async (_service, _account, options) => {
+      linuxFlags.push(options?.refresh === true);
+      return wrongKey;
+    };
+    expect((await readDroidLimits(linux.deps)).state).toBe("unavailable");
+    expect(linuxFlags).toEqual([false]);
+
+    // Windows platform with missing key: no refresh retry.
+    const win = fakeDeps({ files: { "/home/me/.factory/auth.v2.keyring": sealed } });
+    win.deps.platform = "win32";
+    const winFlags: boolean[] = [];
+    win.deps.secretStore = async (_service, _account, options) => {
+      winFlags.push(options?.refresh === true);
+      return undefined;
+    };
+    expect((await readDroidLimits(win.deps)).state).toBe("unavailable");
+    expect(winFlags).toEqual([false]);
   });
 
   it("uses FACTORY_API_KEY over the saved login, as Droid does", async () => {
@@ -190,6 +245,13 @@ describe("droidLimitRead", () => {
     expect(droidLimitRead({ limits: { standard: { weekly: { usedPercent: 130, windowEnd: null } } } })).toEqual({
       state: "ok",
       windows: [{ durationMinutes: 10080, usedPercent: 100 }],
+    });
+  });
+
+  it("reads Droid Core alone when Factory reports no standard pool", () => {
+    expect(droidLimitRead({ limits: { core: { monthly: { usedPercent: 40, windowEnd: null } } } })).toEqual({
+      state: "ok",
+      windows: [{ durationMinutes: 43200, usedPercent: 40, kind: "fallback", scope: "Droid Core" }],
     });
   });
 });

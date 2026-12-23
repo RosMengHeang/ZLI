@@ -4,12 +4,14 @@ import { useCallback, useEffect, useState } from "react";
 import { View } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 
+import { AppLock } from "./AppLock.js";
 import { demoMode } from "./demo.js";
 import { LinkProvider } from "./LinkContext.js";
 import { demoPairing } from "./lib/demoDesktop.js";
 import { PairError } from "./lib/pairing.js";
 import type { StoredPairing } from "./lib/pairingRecord.js";
 import { Navigator } from "./Navigator.js";
+import { PrefsProvider } from "./PrefsContext.js";
 import { clearPairing, loadPairing, savePairing } from "./platform.js";
 import { PairScreen } from "./screens/PairScreen.js";
 import { usePalette } from "./theme.js";
@@ -25,9 +27,13 @@ type Boot =
 export function App() {
   return (
     <SafeAreaProvider>
-      <ErrorBoundary>
-        <Root />
-      </ErrorBoundary>
+      <PrefsProvider>
+        <ErrorBoundary>
+          <AppLock>
+            <Root />
+          </AppLock>
+        </ErrorBoundary>
+      </PrefsProvider>
     </SafeAreaProvider>
   );
 }

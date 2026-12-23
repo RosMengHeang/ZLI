@@ -30,6 +30,9 @@ const PR_JSON = JSON.stringify({
   isDraft: true,
 });
 
+/** One command answers for the branch, its upstream, and the uncommitted files. */
+const STATUS = "git status --porcelain=v1 --branch --ahead-behind -z";
+
 /** A happy repository: branch feature/pr, clean, origin with main as default, two commits ahead, gh signed in. */
 function fakeRunner(overrides: Handler = () => undefined): { runner: ProcessRunner; calls: Call[] } {
   const calls: Call[] = [];
@@ -42,9 +45,10 @@ function fakeRunner(overrides: Handler = () => undefined): { runner: ProcessRunn
     const line = `${command} ${args.join(" ")}`;
     if (line === "git rev-parse --abbrev-ref HEAD") return ok("feature/pr\n");
     if (line === "git status --porcelain=v1") return ok("");
+    if (line === STATUS) return ok("## feature/pr\0");
+    if (line === "git remote -v") return ok("origin\t/srv/acme/app.git (fetch)\norigin\t/srv/acme/app.git (push)\n");
     if (line === "git remote get-url origin") return ok("https://user:secret@example.com/acme/app.git\n");
     if (line.startsWith("git symbolic-ref")) return ok("origin/main\n");
-    if (line === "git rev-parse --verify --quiet refs/remotes/origin/main") return ok("abc\n");
     if (line.startsWith("git log --reverse")) return ok("Add the button\nWire the dialog\n");
     if (line.startsWith("git push")) return ok();
     if (line === "gh --version") return ok("gh version 2.60.0\n");
@@ -81,6 +85,128 @@ describe("PullRequestService.lookup", () => {
   });
 });
 
+describe("PullRequestService.list", () => {
+  const listed = [
+    { ...JSON.parse(PR_JSON), title: "Add login", isCrossRepository: false, author: { login: "octo", is_bot: false } },
+    {
+      number: 15,
+      url: "https://github.com/acme/app/pull/15",
+      state: "MERGED",
+      isDraft: false,
+      isCrossRepository: true,
+      statusCheckRollup: [{ __typename: "CheckRun", name: "verify", status: "COMPLETED", conclusion: "SUCCESS" }],
+    },
+    { number: "broken" },
+  ];
+
+  it("lists the repository's pull requests with gh, keeping forks marked and dropping what it cannot read", async () => {
+    const { runner, calls } = fakeRunner(({ command, args }) =>
+      command === "gh" && args[1] === "list" ? ok(JSON.stringify(listed)) : undefined,
+    );
+    const result = await new PullRequestService(runner).list(INPUT, "all", "login");
+    expect(result.problem).toBeUndefined();
+    expect(result.forge?.kind).toBe("github");
+    expect(result.pullRequests.map(({ number, fromFork }) => [number, fromFork])).toEqual([
+      [12, false],
+      [15, true],
+    ]);
+    expect(result.pullRequests[1]?.checks).toEqual([{ name: "verify", state: "passed" }]);
+    const list = calls.find((call) => call.command === "gh" && call.args[1] === "list");
+    expect(list?.args.slice(0, 6)).toEqual(["pr", "list", "--state", "all", "--limit", "50"]);
+    expect(list?.args.slice(-2)).toEqual(["--search", "login"]);
+  });
+
+  it("keeps merged ones out of Closed, since gh counts them as closed", async () => {
+    const { runner } = fakeRunner(({ command, args }) =>
+      command === "gh" && args[1] === "list"
+        ? ok(JSON.stringify([{ ...listed[1] }, { ...JSON.parse(PR_JSON), number: 3, state: "CLOSED" }]))
+        : undefined,
+    );
+    const result = await new PullRequestService(runner).list(INPUT, "closed");
+    expect(result.pullRequests.map((entry) => entry.number)).toEqual([3]);
+  });
+
+  it("answers with the problem instead of failing when gh is signed out or fails", async () => {
+    const signedOut = fakeRunner(({ command, args }) =>
+      command === "gh" && args[0] === "auth" ? fail("You are not logged into any GitHub hosts.") : undefined,
+    );
+    const out = await new PullRequestService(signedOut.runner).list(INPUT, "open");
+    expect(out).toMatchObject({ pullRequests: [], problem: { code: "gh_unauthenticated" } });
+
+    const broken = fakeRunner(({ command, args }) =>
+      command === "gh" && args[1] === "list" ? fail("HTTP 502: Bad Gateway") : undefined,
+    );
+    const failed = await new PullRequestService(broken.runner).list(INPUT, "open");
+    expect(failed.problem?.code).toBe("gh_failed");
+    expect(failed.problem?.message).toContain("502");
+  });
+});
+
+describe("PullRequestService.pullRequestBranch", () => {
+  const HEAD = "a".repeat(40);
+  /** A repository where #21's head is HEAD, origin's branch is at `onOrigin`, and `locals` are local branches. */
+  function repo(options: { onOrigin?: string; locals?: Record<string, string> } = {}) {
+    return fakeRunner(({ command, args }) => {
+      if (command !== "git") return undefined;
+      const line = args.join(" ");
+      if (line.startsWith("fetch --no-tags origin refs/pull/21/head")) return ok();
+      if (line === "rev-parse --verify FETCH_HEAD^{commit}") return ok(`${HEAD}\n`);
+      if (line.startsWith("fetch --no-tags origin +refs/heads/")) {
+        return options.onOrigin ? ok() : fail("fatal: couldn't find remote ref");
+      }
+      if (line.startsWith("rev-parse --verify --quiet refs/remotes/origin/")) {
+        return options.onOrigin ? ok(`${options.onOrigin}\n`) : fail("", 1);
+      }
+      const local = /^rev-parse --verify --quiet refs\/heads\/(.+)$/u.exec(line)?.[1];
+      if (local) return local in (options.locals ?? {}) ? ok("x\n") : fail("", 1);
+      const path = /^for-each-ref --format=%\(worktreepath\) refs\/heads\/(.+)$/u.exec(line)?.[1];
+      if (path) return ok(`${options.locals?.[path] ?? ""}\n`);
+      if (args[0] === "branch") return ok();
+      return undefined;
+    });
+  }
+  const gitLines = (calls: Call[]) =>
+    calls.filter((call) => call.command === "git" && call.args[0] === "branch").map((call) => call.args.join(" "));
+
+  it("tracks origin's branch when it is the pull request's head", async () => {
+    const { runner, calls } = repo({ onOrigin: HEAD });
+    const result = await new PullRequestService(runner).pullRequestBranch(INPUT, 21, "fix/vat");
+    expect(result).toEqual({ branch: "fix/vat" });
+    expect(gitLines(calls)).toEqual(["branch --track fix/vat origin/fix/vat"]);
+  });
+
+  it("makes pr-<number> at the head for a fork, or when origin's branch is elsewhere", async () => {
+    const fork = repo();
+    expect(await new PullRequestService(fork.runner).pullRequestBranch(INPUT, 21)).toEqual({ branch: "pr-21" });
+    expect(gitLines(fork.calls)).toEqual([`branch --force pr-21 ${HEAD}`]);
+
+    // A fork's branch named main must not be confused with origin's main.
+    const moved = repo({ onOrigin: "b".repeat(40) });
+    expect(await new PullRequestService(moved.runner).pullRequestBranch(INPUT, 21, "main")).toEqual({
+      branch: "pr-21",
+    });
+    expect(gitLines(moved.calls)).toEqual([`branch --force pr-21 ${HEAD}`]);
+  });
+
+  it("leaves a branch that is checked out alone and says where, in Windows form on Windows", async () => {
+    const { runner, calls } = repo({ locals: { "pr-21": "C:/app-worktrees/pr-21" } });
+    expect(await new PullRequestService(runner).pullRequestBranch(INPUT, 21)).toEqual({
+      branch: "pr-21",
+      worktreePath: "C:\\app-worktrees\\pr-21",
+    });
+    expect(gitLines(calls)).toEqual([]);
+  });
+
+  it("says when origin does not have the pull request", async () => {
+    const { runner } = fakeRunner(({ command, args }) =>
+      command === "git" && args[0] === "fetch" ? fail("fatal: couldn't find remote ref refs/pull/99/head") : undefined,
+    );
+    await expect(new PullRequestService(runner).pullRequestBranch(INPUT, 99)).rejects.toThrow(
+      /could not fetch #99 from origin/u,
+    );
+  });
+});
+
 describe("PullRequestService.status", () => {
   it("offers defaults from the commits since the origin default branch", async () => {
     const { runner } = fakeRunner();
@@ -96,11 +222,14 @@ describe("PullRequestService.status", () => {
 
   it("reports how the branch stands against its upstream", async () => {
     const { runner, calls } = fakeRunner(({ args }) =>
-      args[0] === "for-each-ref" ? ok("origin/feature/pr\0ahead 1, behind 3\n") : undefined,
+      args[0] === "status" ? ok("## feature/\u3000pr...origin/feature/pr [ahead 1, behind 3]\0") : undefined,
     );
     const status = await new PullRequestService(runner).status(INPUT);
+    // Git allows the ideographic space in a branch name, only not the ASCII one.
+    expect(status.branch).toBe("feature/\u3000pr");
     expect(status.upstream).toEqual({ name: "origin/feature/pr", ahead: 1, behind: 3 });
-    expect(calls.find((call) => call.args[0] === "for-each-ref")?.args.at(-1)).toBe("refs/heads/feature/pr");
+    // Every worktree is polled, and starting a process is slow on Windows, so the count is part of the contract.
+    expect(calls.filter((call) => call.command === "git")).toHaveLength(4);
   });
 
   it("reports an existing pull request for the branch", async () => {
@@ -119,7 +248,7 @@ describe("PullRequestService.status", () => {
       "view",
       "feature/pr",
       "--json",
-      "url,state,isDraft,number,title,body,author,updatedAt,baseRefName,headRefName,additions,deletions,changedFiles,statusCheckRollup,reviewDecision,autoMergeRequest",
+      "url,state,isDraft,number,title,body,author,createdAt,updatedAt,closedAt,baseRefName,headRefName,additions,deletions,changedFiles,statusCheckRollup,reviewDecision,autoMergeRequest",
     ]);
   });
 
@@ -172,16 +301,12 @@ describe("PullRequestService.status", () => {
   });
 
   it("uses the requested base and falls back to the local branch when origin lacks it", async () => {
-    const { runner, calls } = fakeRunner(({ args }) => {
-      if (args.join(" ") === "rev-parse --verify --quiet refs/remotes/origin/release") return fail("");
-      if (args.join(" ") === "rev-parse --verify --quiet refs/heads/release") return ok("def\n");
-      return undefined;
-    });
+    const { runner } = fakeRunner(({ args }) =>
+      args.includes("refs/remotes/origin/release..HEAD") ? fail("fatal: bad revision", 128) : undefined,
+    );
     const status = await new PullRequestService(runner).status(INPUT, "release");
     expect(status.defaults.base).toBe("release");
-    expect(calls.some((call) => call.args.join(" ") === "log --reverse --format=%s refs/heads/release..HEAD")).toBe(
-      true,
-    );
+    expect(status.commitsAhead).toBe(2);
   });
 
   it("explains that gh is missing", async () => {
@@ -201,7 +326,7 @@ describe("PullRequestService.status", () => {
 
   it("explains a missing origin without printing remote URLs", async () => {
     const { runner } = fakeRunner(({ args }) =>
-      args.join(" ") === "remote get-url origin" ? fail("error: No such remote 'origin'", 2) : undefined,
+      args.join(" ") === "remote -v" ? ok("backup\thttps://user:secret@example.com/app.git (fetch)\n") : undefined,
     );
     const status = await new PullRequestService(runner).status(INPUT);
     expect(status.problem?.code).toBe("no_origin");
@@ -209,16 +334,17 @@ describe("PullRequestService.status", () => {
   });
 
   it("explains a detached worktree", async () => {
-    const { runner } = fakeRunner(({ args }) =>
-      args.join(" ") === "rev-parse --abbrev-ref HEAD" ? ok("HEAD\n") : undefined,
-    );
+    const { runner } = fakeRunner(({ args }) => {
+      if (args[0] === "status") return ok("## HEAD (no branch)\0");
+      return args.join(" ") === "rev-parse --abbrev-ref HEAD" ? ok("HEAD\n") : undefined;
+    });
     const status = await new PullRequestService(runner).status(INPUT);
     expect(status).toMatchObject({ branch: "HEAD", problem: { code: "detached" } });
   });
 
   it("counts uncommitted files", async () => {
     const { runner } = fakeRunner(({ args }) =>
-      args[0] === "status" ? ok(" M src/app.ts\n?? notes.md\n") : undefined,
+      args[0] === "status" ? ok("## feature/pr\0 M src/app.ts\0?? notes.md\0") : undefined,
     );
     expect((await new PullRequestService(runner).status(INPUT)).uncommittedFiles).toBe(2);
   });
@@ -345,6 +471,49 @@ describe("PullRequestService.create", () => {
 
 describe("PullRequestService.checkLog", () => {
   const url = "https://github.com/acme/app/actions/runs/5/job/9";
+  const remotes = (args: readonly string[], ...urls: string[]) =>
+    args.join(" ") === "remote -v"
+      ? ok((urls.length ? urls : ["https://github.com/acme/app.git"]).map((at, i) => `r${i}\t${at} (fetch)`).join("\n"))
+      : undefined;
+
+  it("reads logs only from the project's own repository, its other remotes, and the one it was forked from", async () => {
+    /** What gh says the checkout is, when the remotes alone do not name the check's repository. */
+    const read = async (at: string, urls: string[], repo?: Record<string, unknown>) => {
+      const { runner, calls } = fakeRunner(
+        ({ args }) =>
+          remotes(args, ...urls) ??
+          (args[0] === "run" ? ok("log") : undefined) ??
+          (args[0] === "repo" ? (repo ? ok(JSON.stringify(repo)) : fail("no repository")) : undefined),
+      );
+      const outcome = await new PullRequestService(runner).checkLog(INPUT, at).then(
+        () => "read",
+        (error: Error) => error.message,
+      );
+      const reads = calls.filter((call) => call.args[0] === "run").length;
+      expect(reads, "gh reads a log only when it is allowed").toBe(outcome === "read" ? 1 : 0);
+      return outcome;
+    };
+    const job = (repo: string) => `https://${repo}/actions/runs/5/job/9`;
+    const own = ["https://user:token@github.com/Acme/App.git"];
+    const repo = { url: "https://github.com/acme/app", parent: null };
+
+    expect(await read(job("github.com/secret/payroll"), own, repo)).toContain("another repository");
+    expect(await read(job("github.com/secret/payroll"), own)).toContain("another repository");
+    // The same name on another host is another repository.
+    expect(await read(job("ghe.example.com/acme/app"), own, repo)).toContain("another repository");
+
+    expect(await read(job("github.com/acme/app"), own)).toBe("read");
+    expect(await read(job("github.com/acme/app"), ["ssh://git@ssh.github.com:443/acme/app.git"])).toBe("read");
+    expect(await read(job("github.com/up/app"), ["git@github.com:me/app.git", "git@github.com:up/app"])).toBe("read");
+    // A fork with no upstream remote, a renamed repository, and an SSH alias only gh can place.
+    const fork = {
+      url: "https://github.com/me/app",
+      parent: { name: "app", owner: { login: "up" } },
+    };
+    expect(await read(job("github.com/up/app"), ["git@github.com:me/app.git"], fork)).toBe("read");
+    expect(await read(job("github.com/acme/app"), ["https://github.com/acme/old-name"], repo)).toBe("read");
+    expect(await read(job("github.com/acme/app"), ["git@work-account:acme/app.git"], repo)).toBe("read");
+  });
 
   it("reads the failed part of a GitHub Actions job log", async () => {
     const log = [
@@ -356,13 +525,22 @@ describe("PullRequestService.checkLog", () => {
       "test\tUNKNOWN STEP\t2026-01-01T00:00:03.0000000Z ##[error]Process completed with exit code 1.",
       "test\tUNKNOWN STEP\t2026-01-01T00:00:04.0000000Z Post job cleanup.",
     ].join("\n");
-    const { runner, calls } = fakeRunner(({ args }) => (args[0] === "run" ? ok(log) : undefined));
+    const { runner, calls } = fakeRunner(({ args }) => remotes(args) ?? (args[0] === "run" ? ok(log) : undefined));
     const result = await new PullRequestService(runner).checkLog(INPUT, url);
     expect(result).toEqual({
       excerpt: "Run pnpm test\npnpm test\nFAIL src/app.test.ts > adds\nerror: Process completed with exit code 1.",
       truncated: false,
     });
-    expect(calls.at(-1)?.args).toEqual(["run", "view", "--repo", "acme/app", "--job", "9", "--log-failed"]);
+    expect(calls.at(-1)?.args).toEqual([
+      "run",
+      "view",
+      // With its host: gh takes a bare acme/app from GH_HOST or the Enterprise server it is signed in to.
+      "--repo",
+      "github.com/acme/app",
+      "--job",
+      "9",
+      "--log-failed",
+    ]);
   });
 
   it("explains that only GitHub Actions logs can be read", async () => {
@@ -374,8 +552,12 @@ describe("PullRequestService.checkLog", () => {
   });
 
   it("explains a check that is still running", async () => {
-    const { runner } = fakeRunner(({ args }) =>
-      args[0] === "run" ? fail("job 9 is still in progress; logs will be available when it is complete") : undefined,
+    const { runner } = fakeRunner(
+      ({ args }) =>
+        remotes(args) ??
+        (args[0] === "run"
+          ? fail("job 9 is still in progress; logs will be available when it is complete")
+          : undefined),
     );
     await expect(new PullRequestService(runner).checkLog(INPUT, url)).rejects.toThrow("still running");
   });
@@ -475,8 +657,8 @@ describe("PullRequestService.comments", () => {
       reviews: [{ id: "R1", author: "ana", state: "CHANGES_REQUESTED", body: "Needs tests." }],
     });
     const api = calls.find((call) => call.args[0] === "api");
-    expect(api?.args.slice(0, 3)).toEqual(["api", "graphql", "-f"]);
-    expect(api?.args.slice(4)).toEqual(["-f", "owner=acme", "-f", "name=app", "-F", "number=12"]);
+    expect(api?.args.slice(0, 5)).toEqual(["api", "graphql", "--hostname", "github.com", "-f"]);
+    expect(api?.args.slice(6)).toEqual(["-f", "owner=acme", "-f", "name=app", "-F", "number=12"]);
   });
 
   it("passes the host of a GitHub Enterprise pull request", async () => {
@@ -577,10 +759,10 @@ describe("PullRequestService.merge", () => {
 
 describe("PullRequestService branches, fetch, and pull", () => {
   const REFS = [
-    "refs/heads/feature/pr\0origin/feature/pr\0ahead 2, behind 1\0/repo/feature",
-    "refs/heads/main\0origin/main\0\0/repo/main",
-    "refs/heads/old\0origin/old\0gone\0",
-    "refs/remotes/origin/HEAD",
+    "refs/heads/feature/pr\0origin/feature/pr\0ahead 2, behind 1\0/repo/feature\0*\0",
+    "refs/heads/main\0origin/main\0\0/repo/main\0 \0",
+    "refs/heads/old\0origin/old\0gone\0\0 \0",
+    "refs/remotes/origin/HEAD\0\0\0\0 \0refs/remotes/origin/main",
     "refs/remotes/origin/main",
     "refs/remotes/origin/release/1.0",
     "refs/remotes/origin/-bad",
@@ -617,7 +799,6 @@ describe("PullRequestService branches, fetch, and pull", () => {
     );
     await expect(new PullRequestService(runner).branches(INPUT)).resolves.toEqual({
       current: "feature/pr",
-      defaultBranch: "main",
       local: ["main"],
       remote: ["main"],
     });
@@ -793,9 +974,9 @@ describe("PullRequestService reviews and comments", () => {
       },
     });
     const api = calls.find((call) => call.args[0] === "api");
-    expect(api?.args.slice(0, 3)).toEqual(["api", "graphql", "-f"]);
-    expect(api?.args[3]).toContain("addPullRequestReviewThreadReply");
-    expect(api?.args.slice(4)).toEqual(["-f", "threadId=PRRT_kwDOAbc", "-f", "body=Done in the next commit."]);
+    expect(api?.args.slice(0, 5)).toEqual(["api", "graphql", "--hostname", "github.com", "-f"]);
+    expect(api?.args[5]).toContain("addPullRequestReviewThreadReply");
+    expect(api?.args.slice(6)).toEqual(["-f", "threadId=PRRT_kwDOAbc", "-f", "body=Done in the next commit."]);
   });
 
   it("rejects thread ids GitHub would not issue before running anything", async () => {
@@ -809,7 +990,7 @@ describe("PullRequestService reviews and comments", () => {
   it("resolves and reopens threads", async () => {
     const { runner, calls } = reviewRunner(({ args }) => {
       if (args[0] !== "api") return undefined;
-      const resolving = (args[3] ?? "").includes(" resolveReviewThread");
+      const resolving = (args[5] ?? "").includes(" resolveReviewThread");
       const name = resolving ? "resolveReviewThread" : "unresolveReviewThread";
       return ok(JSON.stringify({ data: { [name]: { thread: { id: "PRRT_1", isResolved: resolving } } } }));
     });
@@ -823,9 +1004,9 @@ describe("PullRequestService reviews and comments", () => {
       resolved: false,
     });
     const api = calls.filter((call) => call.args[0] === "api");
-    expect(api[0]?.args[3]).toContain("resolveReviewThread(input: { threadId: $threadId })");
-    expect(api[1]?.args[3]).toContain("unresolveReviewThread");
-    expect(api[1]?.args.slice(4)).toEqual(["-f", "threadId=PRRT_1"]);
+    expect(api[0]?.args[5]).toContain("resolveReviewThread(input: { threadId: $threadId })");
+    expect(api[1]?.args[5]).toContain("unresolveReviewThread");
+    expect(api[1]?.args.slice(6)).toEqual(["-f", "threadId=PRRT_1"]);
   });
 
   it("explains a missing thread and a thread the account may not change", async () => {
@@ -968,7 +1149,10 @@ describe("helpers", () => {
   });
 
   it("reads only GitHub Actions job links", () => {
-    expect(actionsJob("https://github.com/acme/app/actions/runs/5/job/9")).toEqual({ repo: "acme/app", jobId: "9" });
+    expect(actionsJob("https://github.com/acme/app/actions/runs/5/job/9")).toEqual({
+      repo: "github.com/acme/app",
+      jobId: "9",
+    });
     expect(actionsJob("https://ghe.example.com/acme/app/actions/runs/5/job/9")).toEqual({
       repo: "ghe.example.com/acme/app",
       jobId: "9",
@@ -1022,6 +1206,7 @@ describe("PullRequestService on other forges", () => {
       info: new GitLabDriver(async () => ok()).info,
       problem: async () => undefined,
       view: async () => MR,
+      list: async () => [MR],
       create: async (_cwd, request) => {
         seen.push(`create ${request.branch}->${request.base} ${request.title}`);
         return MR;
@@ -1099,10 +1284,8 @@ describe("PullRequestService on other forges", () => {
         : undefined,
     );
     const { driver } = fakeDriver();
-    const status = await new PullRequestService(runner, { knownHosts: noHosts, drivers: { gitlab: driver } }).status(
-      INPUT,
-    );
-    expect(status.forge?.kind).toBe("gitlab");
+    const service = new PullRequestService(runner, { knownHosts: noHosts, drivers: { gitlab: driver } });
+    expect((await service.list(INPUT, "open")).forge?.kind).toBe("gitlab");
   });
 });
 

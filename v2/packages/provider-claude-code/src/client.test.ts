@@ -96,9 +96,11 @@ function initializeReply(written: readonly string[]): string {
   return line({ type: "control_response", response: { subtype: "success", request_id: request.request_id } });
 }
 
-async function startedClient(): Promise<{ client: ClaudeCodeClient; peer: FakePeer; events: ClaudeProviderEvent[] }> {
+async function startedClient(
+  options: { promptSuggestions?: boolean } = {},
+): Promise<{ client: ClaudeCodeClient; peer: FakePeer; events: ClaudeProviderEvent[] }> {
   const peer = new FakePeer();
-  const pending = ClaudeCodeClient.start({ peer, cwd: "/work/tree" });
+  const pending = ClaudeCodeClient.start({ peer, cwd: "/work/tree", ...options });
   peer.emit({ type: "system", subtype: "init", session_id: "sess-1" });
   const client = await pending;
   const events: ClaudeProviderEvent[] = [];
@@ -107,6 +109,79 @@ async function startedClient(): Promise<{ client: ClaudeCodeClient; peer: FakePe
 }
 
 describe("ClaudeCodeClient", () => {
+  it("keeps only the newest turns of a long chat", async () => {
+    const { client, peer } = await startedClient();
+    for (let turn = 1; turn <= 25; turn += 1) {
+      await client.sendTurn({ text: `question ${turn}` });
+      peer.emit({ type: "result", subtype: "success", session_id: "sess-1", is_error: false, result: "" });
+    }
+    expect(client.transcript()).toHaveLength(20);
+  });
+
+  it("associates late launch receipts with the original call and ignores duplicates", async () => {
+    const { client, peer, events } = await startedClient();
+    const turn = await client.sendTurn({ text: "Delegate" });
+    peer.emit({
+      type: "assistant",
+      message: { content: [{ type: "tool_use", id: "a", name: "Agent", input: { description: "Review" } }] },
+    });
+    peer.emit({ type: "result", subtype: "success", result: "Launched" });
+    const ack = {
+      type: "user",
+      message: {
+        content: [
+          { type: "tool_result", tool_use_id: "a", content: "Async agent launched successfully.\nagentId: child" },
+        ],
+      },
+    };
+    peer.emit(ack);
+    await client.sendTurn({ text: "Next" });
+    peer.emit({
+      type: "system",
+      subtype: "task_notification",
+      task_id: "child",
+      tool_use_id: "other",
+      status: "completed",
+      summary: "Report",
+    });
+    peer.emit(ack);
+    expect(events.filter((e) => e.type === "tool.updated")).toMatchObject([
+      { tool: { status: "running" } },
+      { providerTurnId: turn.providerTurnId, tool: { name: "Agent", status: "completed", output: "Report" } },
+    ]);
+    await client.close();
+  });
+
+  it.each(["completed", "failed"])("waits for a background Agent's %s notification across turns", async (status) => {
+    const { client, peer, events } = await startedClient();
+    const turn = await client.sendTurn({ text: "Delegate" });
+    peer.emit({
+      type: "assistant",
+      message: { content: [{ type: "tool_use", name: "Agent", id: "a", input: { description: "Audit" } }] },
+    });
+    peer.emit({ type: "system", subtype: "task_started", task_id: "child", tool_use_id: "a" });
+    peer.emit({
+      type: "user",
+      message: {
+        content: [
+          { type: "tool_result", tool_use_id: "a", content: "Async agent launched successfully.\nagentId: child" },
+        ],
+      },
+    });
+    peer.emit({ type: "result", subtype: "success", result: "Started" });
+    await client.sendTurn({ text: "Next" });
+    peer.emit({ type: "system", subtype: "task_progress", task_id: "child", description: "Reading" });
+    const done = { type: "system", subtype: "task_notification", task_id: "child", status, summary: "Report" };
+    peer.emit(done);
+    peer.emit(done);
+    expect(events.filter((e) => e.type === "tool.updated")).toMatchObject([
+      { tool: { status: "running" } },
+      { tool: { status: "running", output: "Reading" } },
+      { providerTurnId: turn.providerTurnId, tool: { callId: "a", status, output: "Report" } },
+    ]);
+    await client.close();
+  });
+
   it("starts a session from CLI init, sends a turn, and normalizes stream events", async () => {
     const { client, peer, events } = await startedClient();
     const turn = await client.sendTurn({ text: "Fix the bug" });
@@ -150,6 +225,61 @@ describe("ClaudeCodeClient", () => {
       { type: "turn.completed", providerTurnId: turn.providerTurnId, status: "completed" },
     ]);
     expect(client.transcript()).toEqual([{ providerTurnId: turn.providerTurnId, text: "hello", status: "completed" }]);
+  });
+
+  it("asks for a guess at the next message only when told to", async () => {
+    const request = (peer: FakePeer) => (JSON.parse(peer.written[0] ?? "{}") as { request: unknown }).request;
+    expect(request((await startedClient()).peer)).toEqual({ subtype: "initialize", hooks: null });
+    expect(request((await startedClient({ promptSuggestions: true })).peer)).toEqual({
+      subtype: "initialize",
+      hooks: null,
+      promptSuggestions: true,
+    });
+  });
+
+  it("reports a suggested message only after a completed turn with nothing sent since", async () => {
+    const { client, peer, events } = await startedClient({ promptSuggestions: true });
+    const suggest = () => peer.emit({ type: "prompt_suggestion", suggestion: "run the tests", session_id: "sess-1" });
+    const suggested = () => events.filter((event) => event.type === "prompt.suggested");
+    const result = (failed = false) =>
+      peer.emit({ type: "result", subtype: "success", is_error: failed, result: "ok", session_id: "sess-1" });
+
+    const first = await client.sendTurn({ text: "Fix the bug" });
+    suggest();
+    expect(suggested()).toEqual([]);
+    result();
+    suggest();
+    expect(suggested()).toEqual([
+      { type: "prompt.suggested", providerTurnId: first.providerTurnId, text: "run the tests" },
+    ]);
+
+    await client.sendTurn({ text: "Again" });
+    result();
+    await client.sendTurn({ text: "Sent before the guess arrived" });
+    suggest();
+    result(true);
+    suggest();
+    await client.sendTurn({ text: "Stopped" });
+    await client.interruptTurn();
+    suggest();
+    expect(suggested()).toHaveLength(1);
+  });
+
+  it("holds suggestions while Claude has background work running", async () => {
+    const { client, peer, events } = await startedClient({ promptSuggestions: true });
+    const tasks = (list: unknown[]) =>
+      peer.emit({ type: "system", subtype: "background_tasks_changed", tasks: list, session_id: "sess-1" });
+    const suggested = () => events.flatMap((event) => (event.type === "prompt.suggested" ? [event.text] : []));
+
+    await client.sendTurn({ text: "Run the build in the background" });
+    tasks([{ task_id: "b1", task_type: "local_bash" }]);
+    peer.emit({ type: "result", subtype: "success", is_error: false, result: "Running", session_id: "sess-1" });
+    peer.emit({ type: "prompt_suggestion", suggestion: "is it done yet?", session_id: "sess-1" });
+    expect(suggested()).toEqual([]);
+
+    tasks([]);
+    peer.emit({ type: "prompt_suggestion", suggestion: "commit it", session_id: "sess-1" });
+    expect(suggested()).toEqual(["commit it"]);
   });
 
   it("streams main-conversation thinking and skips subagent and redacted thinking", async () => {
@@ -1153,6 +1283,31 @@ describe("ClaudeCodeClient usage", () => {
 });
 
 describe("ClaudeCodeClient resume", () => {
+  it("forks an earlier conversation into a new one with its own id, leaving the earlier one as it was", async () => {
+    const child = new FakeProcess();
+    let args: readonly string[] = [];
+    const pending = ClaudeCodeClient.start({
+      command: "/usr/bin/claude",
+      cwd: "/work/tree",
+      forkSessionId: " sess-main ",
+      spawnProcess: (_command, spawnedArgs) => {
+        args = spawnedArgs;
+        return child;
+      },
+    });
+    child.stdout.emit("data", initializeReply(child.written));
+    const client = await pending;
+    const at = args.indexOf("--resume");
+    expect(args.slice(at, at + 5)).toEqual([
+      "--resume",
+      "sess-main",
+      "--fork-session",
+      "--session-id",
+      client.sessionId,
+    ]);
+    expect(client.sessionId).not.toBe("sess-main");
+  });
+
   it("resumes an earlier conversation with --resume placed before the variadic --mcp-config", async () => {
     const child = new FakeProcess();
     let args: readonly string[] = [];

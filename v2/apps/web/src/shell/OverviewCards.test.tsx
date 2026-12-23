@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ZliBridge } from "../runtime/bridge.js";
 import { RuntimeProvider } from "../runtime/RuntimeProvider.js";
-import { OverviewCards, type OverviewData } from "./OverviewCards.js";
+import { OverviewCards, type OverviewData, shortFolder } from "./OverviewCards.js";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -89,11 +89,26 @@ const full: OverviewData = {
     },
     { id: "agent:3000", icon: "globe", name: "localhost:3000", url: "http://localhost:3000/", status: "running" },
     { id: "step:a1", icon: "monitor", name: "npm run electron", status: "running" },
+    {
+      id: "background:b1",
+      icon: "monitor",
+      name: "pnpm run desktop:dev",
+      status: "running",
+      background: { threadId: "th1", activityId: "b1" },
+    },
     { id: "step:a0", icon: "terminal", name: "npm run build", status: "exited" },
   ],
 };
 
 const noop = () => undefined;
+
+describe("shortFolder", () => {
+  it("keeps the last two folders with the separator the path uses", () => {
+    expect(shortFolder("/Users/dev/code/web")).toBe("…/code/web");
+    expect(shortFolder("C:\\Users\\dev\\code\\web")).toBe("…\\code\\web");
+    expect(shortFolder("C:\\web")).toBe("C:\\web");
+  });
+});
 
 describe("OverviewCards", () => {
   it("shows a card for each part with data, with the reference's numbers", async () => {
@@ -126,31 +141,34 @@ describe("OverviewCards", () => {
     expect(container.querySelectorAll(".ov-card")).toHaveLength(0);
   });
 
-  it("lists what runs with a status mark, opens addresses, and stops only what ZLI runs", async () => {
+  it("lists what runs with a status mark, opens addresses, and stops only what ZLI can reach", async () => {
     const onOpenUrl = vi.fn();
     dispatched.length = 0;
     const container = await render(<OverviewCards data={full} onOpen={noop} onOpenUrl={onOpenUrl} />);
     const card = container.querySelector('[aria-label="Environment"]');
     const rows = [...(card?.querySelectorAll(".ov-run") ?? [])];
+    // Only running processes are shown; exited ones are omitted.
     expect(rows.map((row) => row.querySelector(".ov-row-name")?.textContent)).toEqual([
       "localhost:5173",
       "localhost:3000",
       "npm run electron",
-      "npm run build",
+      "pnpm run desktop:dev",
     ]);
     expect(rows.map((row) => row.querySelector(".ov-dot")?.getAttribute("aria-label"))).toEqual([
       "Running",
       "Running",
       "Running",
-      "Exited",
+      "Running",
     ]);
-    // Only the terminal's server has Stop; the agent owns the others.
-    expect(rows.map((row) => row.querySelector(".btn")?.textContent ?? null)).toEqual(["Stop", null, null, null]);
+    // The terminal's server and the background command ZLI found have Stop; the agent owns the others.
+    expect(rows.map((row) => row.querySelector(".btn")?.textContent ?? null)).toEqual(["Stop", null, null, "Stop"]);
     await act(async () => rows[1]?.querySelector<HTMLButtonElement>("button.ov-row")?.click());
     expect(onOpenUrl).toHaveBeenCalledWith("http://localhost:3000/");
     expect(rows[2]?.querySelector("button.ov-row")).toBeNull();
     await act(async () => rows[0]?.querySelector<HTMLButtonElement>(".btn")?.click());
     expect(dispatched).toContainEqual({ type: "terminal.stop", terminalId: "t1" });
+    await act(async () => rows[3]?.querySelector<HTMLButtonElement>(".btn")?.click());
+    expect(dispatched).toContainEqual({ type: "devserver.stopBackground", threadId: "th1", activityId: "b1" });
   });
 
   it("lists the most changed files under the totals with a tick bar of added against deleted lines", async () => {

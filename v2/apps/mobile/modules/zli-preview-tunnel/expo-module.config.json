@@ -1,0 +1,9 @@
+{
+  "platforms": ["android", "ios"],
+  "android": {
+    "modules": ["dev.zli.remote.previewtunnel.PreviewTunnelModule"]
+  },
+  "ios": {
+    "modules": ["PreviewTunnelModule"]
+  }
+}

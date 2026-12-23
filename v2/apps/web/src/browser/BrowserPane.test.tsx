@@ -231,6 +231,54 @@ describe("BrowserPane", () => {
     expect(fake.calls).toEqual(["hide"]);
   });
 
+  it("shows the tab it showed last at once when the panel opens again", async () => {
+    const fake = createBridge(baseTab);
+    const container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    const render = async (open: boolean) => {
+      await act(async () => {
+        root?.render(
+          <RuntimeProvider bridge={fake.bridge}>{open ? <BrowserPane worktree={worktree} /> : null}</RuntimeProvider>,
+        );
+      });
+    };
+    await render(true);
+    expect(fake.bridge.browser.create).toHaveBeenCalledTimes(1);
+    await render(false);
+
+    fake.calls.length = 0;
+    await render(true);
+    // No restore round trip and no empty page in between: the page is placed and shown straight away.
+    expect(fake.bridge.browser.create).toHaveBeenCalledTimes(1);
+    expect(fake.calls).toEqual(["bounds", "activate"]);
+    expect(container.querySelector<HTMLInputElement>('input[aria-label="Browser URL"]')?.value).toBe(baseTab.url);
+    expect(container.querySelector(".browser-surface")?.hasAttribute("data-native-view")).toBe(true);
+  });
+
+  it("gives the page back to the pane underneath when a pane in front of it closes", async () => {
+    const fake = createBridge(baseTab);
+    const container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    const render = async (both: boolean) => {
+      await act(async () => {
+        root?.render(
+          <RuntimeProvider bridge={fake.bridge}>
+            <BrowserPane worktree={worktree} />
+            {both ? <BrowserPane worktree={worktree} /> : null}
+          </RuntimeProvider>,
+        );
+      });
+    };
+    await render(true);
+    fake.calls.length = 0;
+    await render(false);
+    // The closing pane used to hide every page and leave the other pane blank until something showed it again.
+    expect(fake.calls.at(-1)).toBe("activate");
+    expect(fake.calls.indexOf("activate")).toBeGreaterThan(fake.calls.lastIndexOf("hide"));
+  });
+
   it("holds a still picture of the page in its place while the app covers it", async () => {
     const fake = createBridge(baseTab);
     const shot = vi.fn(async () => ({ data: "aGVsbG8=", mimeType: "image/jpeg" }));

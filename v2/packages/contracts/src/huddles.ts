@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 
 import type { ProjectProjection, WorktreeProjection } from "./projections.js";
 import type { ProviderDiscovery, ThreadProjection } from "./provider.js";

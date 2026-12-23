@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 
 import { AttachmentMimeType, ListedProviderKind, PermissionMode, ReasoningEffort } from "./provider.js";
 
@@ -42,7 +42,7 @@ export const ChatSwitch = z.object({
 export type ChatSwitch = z.infer<typeof ChatSwitch>;
 
 /** A waiting switch as a phone sees it: the held messages shortened and without the bytes of their files. */
-export const ChatSwitchSummary = ChatSwitch.omit({ accountId: true, held: true }).extend({
+export const ChatSwitchSummary = ChatSwitch.omit({ held: true }).extend({
   held: z.array(z.object({ text: z.string().max(600), files: z.number().int().min(0).max(MAX_FILES) })),
   running: z.boolean(),
 });
@@ -56,6 +56,7 @@ export const ChatSwitchAction = z.discriminatedUnion("action", [
       threadId: true,
       provider: true,
       model: true,
+      accountId: true,
       label: true,
       reasoningEffort: true,
       permissionMode: true,
@@ -66,6 +67,8 @@ export const ChatSwitchAction = z.discriminatedUnion("action", [
   z.object({ action: z.literal("retry"), threadId: ChatSwitch.shape.threadId }),
   /** Drops the switch. The answer carries the messages it held. */
   z.object({ action: z.literal("cancel"), threadId: ChatSwitch.shape.threadId }),
+  /** Asks what an agent that took the chat over reads ahead of its first message. `threadId` is its own thread. */
+  z.object({ action: z.literal("context"), threadId: ChatSwitch.shape.threadId }),
 ]);
 export type ChatSwitchAction = z.infer<typeof ChatSwitchAction>;
 
@@ -73,5 +76,7 @@ export const ChatSwitchAnswer = z.object({
   /** Why it was refused. */
   error: z.string().min(1).max(2_000).optional(),
   held: z.array(HeldMessage).optional(),
+  /** The conversation and the work so far, when that was asked for. */
+  context: z.string().max(400_000).optional(),
 });
 export type ChatSwitchAnswer = z.infer<typeof ChatSwitchAnswer>;

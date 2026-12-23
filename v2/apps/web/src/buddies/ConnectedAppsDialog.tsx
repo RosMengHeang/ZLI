@@ -9,7 +9,7 @@ import {
   RECOMMENDED_APPS,
 } from "@zli-v2/contracts";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { z } from "zod";
+import * as z from "zod";
 
 import { openExternalLink } from "../review/links.js";
 import { makeCommandId } from "../runtime/commandId.js";

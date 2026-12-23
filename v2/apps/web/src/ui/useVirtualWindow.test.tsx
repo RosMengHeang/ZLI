@@ -2,7 +2,7 @@
 
 import { act, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { useVirtualWindow } from "./useVirtualWindow.js";
 
@@ -14,9 +14,51 @@ afterEach(() => {
   act(() => root?.unmount());
   root = undefined;
   document.body.replaceChildren();
+  vi.unstubAllGlobals();
 });
 
 describe("useVirtualWindow", () => {
+  it("never renders a long list whole, before it is measured or while its panel is hidden", () => {
+    let resized: (() => void) | undefined;
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(callback: () => void) {
+          resized = callback;
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    vi.stubGlobal("requestAnimationFrame", (callback: () => void) => {
+      callback();
+      return 0;
+    });
+    const sizes: number[] = [];
+    let height = 200;
+    function Harness() {
+      const ref = useRef<HTMLDivElement>(null);
+      const { start, end } = useVirtualWindow(ref, { count: 10_000, rowHeight: 20, overscan: 5, threshold: 100 });
+      sizes.push(end - start);
+      return (
+        <div
+          ref={(element) => {
+            ref.current = element;
+            if (element) Object.defineProperty(element, "clientHeight", { configurable: true, get: () => height });
+          }}
+        />
+      );
+    }
+    const container = document.createElement("div");
+    root = createRoot(container);
+    act(() => root?.render(<Harness />));
+    expect(sizes.at(-1)).toBe(20);
+    height = 0;
+    act(() => resized?.());
+    expect(sizes.at(-1)).toBe(20);
+    expect(Math.max(...sizes)).toBeLessThan(100);
+  });
+
   it("renders all rows below threshold or without a measured viewport", () => {
     let latest: ReturnType<typeof useVirtualWindow> | undefined;
     function Harness({ count }: { count: number }) {

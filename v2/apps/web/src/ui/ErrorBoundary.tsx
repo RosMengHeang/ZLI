@@ -1,5 +1,7 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
 
+import { openGitHubBugReport } from "./CrashReportDialog.js";
+
 type ErrorBoundaryProps = {
   /** Short name of the section shown in the fallback heading. */
   label?: string;
@@ -30,6 +32,11 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     this.setState({ error: undefined });
   };
 
+  private readonly reportIssue = () => {
+    if (!this.state.error) return;
+    void openGitHubBugReport(this.props.label ?? "Workspace", this.state.error);
+  };
+
   override render(): ReactNode {
     const { error } = this.state;
     if (!error) return this.props.children;
@@ -38,12 +45,15 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
       <div className="zli-empty" role="alert" style={{ padding: 24 }}>
         <div className="zli-empty-title">{title}</div>
         <div className="zli-empty-body">{error.message || "An unexpected error occurred."}</div>
-        <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
+        <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap", justifyContent: "center" }}>
           <button type="button" className="zli-btn zli-btn-primary" onClick={this.reset}>
             Try again
           </button>
           <button type="button" className="zli-btn" onClick={() => window.location.reload()}>
             Reload window
+          </button>
+          <button type="button" className="zli-btn" onClick={this.reportIssue}>
+            Report on GitHub
           </button>
         </div>
       </div>

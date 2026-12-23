@@ -11,8 +11,10 @@ import {
 import type { AccountResolver } from "../accounts/AccountStore.js";
 import { accountLoginArgs } from "../accounts/accountEnv.js";
 import {
+  agentZliMcpServerSpecs,
   type BrowserToolConfig,
   browserToolEnv,
+  codexMcpArgs,
   type McpServerSource,
   type McpServerSpec,
   type writeAgentMcpConfig,
@@ -30,6 +32,7 @@ import {
   type WorktreeFileWriter,
 } from "./agentLaunch.js";
 import { type AgentFolderTrustLaunch, agentFolderTrust, trustedProject } from "./agentTrust.js";
+import { interactiveShell } from "./defaultShell.js";
 import type { TerminalService } from "./TerminalService.js";
 
 type CreateIntent = Extract<RuntimeEventEnvelope["event"], { type: "terminal.create.requested" }>;
@@ -164,12 +167,13 @@ export class TerminalReactor {
         ...trust?.env,
         ...account?.env,
       };
-      await this.service.create({
+      const created = await this.service.create({
         terminalId: intent.terminal.terminalId,
         worktreeId,
         worktreePath,
         cwd: intent.cwd,
-        shell: agent?.file ?? intent.shell,
+        // With arguments the shell runs one command written for it, such as a setup step.
+        shell: agent?.file ?? (intent.args ? intent.shell : interactiveShell(intent.shell)),
         ...(agent ? { args: [...agent.args, ...(trust?.args ?? [])] } : intent.args ? { args: intent.args } : {}),
         ...(Object.keys(envOverrides).length > 0 ? { envOverrides } : {}),
         ...(browserTool ? { pathPrepend: browserTool.shimDir } : {}),
@@ -181,7 +185,8 @@ export class TerminalReactor {
         this.release(intent.terminal.terminalId);
         return;
       }
-      await this.dispatchStatus(intent.terminal.terminalId, "running");
+      // One the daemon kept that ended while ZLI was closed has already reported its exit.
+      if (created.status === "running") await this.dispatchStatus(intent.terminal.terminalId, "running");
     } catch (error) {
       if (this.deleted.has(intent.terminal.terminalId)) return;
       await this.dispatchStatus(
@@ -252,14 +257,33 @@ export class TerminalReactor {
     if (!file) throw new AgentLaunchError(agentCliMissingMessage(agent.provider));
     if (login) return { file, args, env: {} };
     const modeEnv = agentModeEnv(agent);
-    const specs = this.mcpSpecs(worktreeId, this.options.mcpServers ? await this.addedMcpServers(worktreeId) : []);
-    const mcp = await this.mcpLaunch(specs, agent, worktreeId, worktreePath);
+    const provider = agent.provider;
+    const tools = this.options.browserTool;
+    const shared =
+      provider === "claude-code" || provider === "copilot" || provider === "opencode" || provider === "codex";
+    const builtins = !tools
+      ? []
+      : shared && tools.toolHost
+        ? await agentZliMcpServerSpecs(tools, worktreeId, worktreePath)
+        : zliMcpServerSpecs(tools, worktreeId);
+    const added = this.options.mcpServers ? await this.addedMcpServers(worktreeId) : [];
+    if (provider === "codex" && builtins[0]?.transport === "http") {
+      const bearer = builtins[0].headers.Authorization?.slice("Bearer ".length);
+      if (bearer) {
+        modeEnv.ZLI_TOOL_HOST_BEARER = bearer;
+        for (const spec of builtins) {
+          if (spec.transport !== "http") continue;
+          args.push(
+            ...codexMcpArgs({ ...spec, headers: {} }),
+            "-c",
+            `mcp_servers.${spec.name}.bearer_token_env_var='ZLI_TOOL_HOST_BEARER'`,
+          );
+        }
+        builtins.length = 0;
+      }
+    }
+    const mcp = await this.mcpLaunch([...builtins, ...added], agent, worktreeId, worktreePath);
     return { file, args: [...args, ...mcp.args], env: { ...modeEnv, ...mcp.env } };
-  }
-
-  private mcpSpecs(worktreeId: string, added: readonly McpServerSpec[]): McpServerSpec[] {
-    const browserTool = this.options.browserTool;
-    return [...(browserTool ? zliMcpServerSpecs(browserTool, worktreeId) : []), ...added];
   }
 
   private async addedMcpServers(worktreeId: string): Promise<readonly McpServerSpec[]> {
@@ -278,12 +302,14 @@ export class TerminalReactor {
     worktreePath: string,
   ): Promise<{ args: string[]; env: Record<string, string> }> {
     const configDir = this.options.browserTool?.mcpConfigDir ?? this.options.mcpConfigDir;
+    const tool = this.options.browserTool;
     return agentMcpLaunch(agent.provider, specs, {
       worktreeId,
       worktreePath,
       ...(configDir ? { configDir } : {}),
       ...(this.options.writeWorktreeFile ? { writeWorktreeFile: this.options.writeWorktreeFile } : {}),
       ...(this.options.env ? { env: this.options.env } : {}),
+      ...(tool?.connectScript ? { connectTool: { command: tool.command, script: tool.connectScript } } : {}),
       ...(this.options.writeMcpConfig ? { writeMcpConfig: this.options.writeMcpConfig } : {}),
     });
   }

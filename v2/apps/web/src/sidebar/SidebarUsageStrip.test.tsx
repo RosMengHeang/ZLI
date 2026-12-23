@@ -5,11 +5,11 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { resetPlanLimitsStore } from "../limits/limits.js";
+import { reloadPlanLimits, resetPlanLimitsStore, usePlanLimits } from "../limits/limits.js";
 import type { ZliBridge } from "../runtime/bridge.js";
 import { RuntimeProvider } from "../runtime/RuntimeProvider.js";
 import { DEFAULT_SETTINGS, updateAppSettings } from "../settings/appSettings.js";
-import { SidebarPlanLimits, SidebarUsageStrip } from "./SidebarUsageStrip.js";
+import { ringsThatFit, SidebarPlanLimits, SidebarUsageStrip } from "./SidebarUsageStrip.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -45,6 +45,8 @@ async function render(
     currentKey?: string;
     hidden?: string[];
     pinned?: string;
+    combined?: string[];
+    room?: number;
     onOpenSettings?: () => void;
     onOpenUsage?: () => void;
     /** The agent whose ring to open, by name. */
@@ -63,6 +65,8 @@ async function render(
         currentKey={options.currentKey}
         hidden={options.hidden}
         pinned={options.pinned}
+        combined={options.combined}
+        room={options.room}
         timeZone="UTC"
         onOpenSettings={options.onOpenSettings ?? (() => undefined)}
         onOpenUsage={options.onOpenUsage}
@@ -405,7 +409,7 @@ describe("SidebarUsageStrip", () => {
       reading("claude-code", [week(63)], { accountId: "work" }),
       reading("codex", [fiveHour(34)]),
     ];
-    const claude = await render(readings, { open: "Claude Code" });
+    const claude = await render(readings, { open: "Claude Code", combined: ["claude-code"] });
     expect(rings(claude)).toEqual(["claude-code", "codex"]);
     expect(names(claude)).toEqual(["Claude CodeUsual login", "Claude CodeWork"]);
     document.body.replaceChildren();
@@ -438,7 +442,7 @@ describe("SidebarUsageStrip", () => {
         reading("codex", [fiveHour(4)], { accountId: "spare" }),
         reading("codex", [fiveHour(5)], { accountId: "other" }),
       ],
-      { currentKey: "codex:other", open: "Codex" },
+      { currentKey: "codex:other", open: "Codex", combined: ["codex", "claude-code"] },
     );
     expect(rings(container)).toEqual(["codex", "claude-code"]);
     expect(ring(container, "Codex").classList.contains("is-current")).toBe(true);
@@ -448,6 +452,94 @@ describe("SidebarUsageStrip", () => {
     expect(rows[2]?.classList.contains("is-current")).toBe(true);
     expect(container.querySelectorAll(".usage-strip-row.is-current")).toHaveLength(1);
     expect(description(container)).toContain("selected agent");
+  });
+
+  it("gives each login its own ring and card unless the agent's logins are combined", async () => {
+    const readings = [
+      reading("claude-code", [week(10)]),
+      reading("claude-code", [week(100)], { accountId: "work" }),
+      reading("codex", [week(34)]),
+    ];
+    const container = await render(readings, { currentKey: "claude-code:work", open: "Claude Code Work" });
+    expect(rings(container)).toEqual(["claude-code", "claude-code", "codex"]);
+    expect(fills(ring(container, "Claude Code Usual login"))).toEqual([0.1]);
+    expect(ring(container, "Claude Code Work").classList.contains("is-current")).toBe(true);
+    expect(ring(container, "Claude Code Usual login").classList.contains("is-current")).toBe(false);
+    expect(ring(container, "Codex").getAttribute("data-tooltip")).toMatch(/^Codex: /u);
+    expect(card(container)?.getAttribute("aria-label")).toBe("Claude Code Work usage");
+    expect(card(container)?.querySelector(".usage-card-hd")?.textContent).toBe("Claude Code Work");
+    expect(names(container)).toEqual(["Claude CodeWork"]);
+
+    await act(async () => ring(container, "Claude Code Usual login").click());
+    expect(names(container)).toEqual(["Claude CodeUsual login"]);
+
+    document.body.replaceChildren();
+    const together = await render(readings, { combined: ["claude-code"], open: "Claude Code" });
+    expect(rings(together)).toEqual(["claude-code", "codex"]);
+    expect(fills(ring(together, "Claude Code"))).toEqual([1]);
+    expect(names(together)).toEqual(["Claude CodeUsual login", "Claude CodeWork"]);
+  });
+
+  it("counts how many rings fit side by side, never overlapping", () => {
+    expect(ringsThatFit(0)).toBe(0);
+    expect(ringsThatFit(31)).toBe(0);
+    expect(ringsThatFit(32)).toBe(1);
+    expect(ringsThatFit(100)).toBe(3);
+    expect(ringsThatFit(167)).toBe(4);
+    expect(ringsThatFit(168)).toBe(5);
+    expect(ringsThatFit(220)).toBe(6);
+  });
+
+  it("puts an agent's logins back in one ring when they do not fit, the agent with the most first", async () => {
+    const logins = (provider: string, ids: string[]) =>
+      ids.map((accountId) => reading(provider, [fiveHour(10)], { accountId }));
+    const container = await render(
+      [
+        ...logins("claude-code", ["usual", "a", "b", "c"]),
+        ...logins("droid", ["usual", "d", "e"]),
+        ...logins("codex", ["usual", "f", "g", "h"]),
+        reading("gemini", [fiveHour(10)]),
+      ],
+      { room: 6 },
+    );
+    expect(rings(container)).toEqual(["claude-code", "droid", "droid", "droid", "codex", "gemini"]);
+    expect(container.querySelector(".usage-ring-more")).toBeNull();
+  });
+
+  it("keeps the selected agent's logins apart the longest", async () => {
+    const container = await render(
+      [
+        reading("claude-code", [fiveHour(10)]),
+        reading("claude-code", [fiveHour(20)], { accountId: "work" }),
+        reading("codex", [fiveHour(30)]),
+        reading("codex", [fiveHour(40)], { accountId: "team" }),
+      ],
+      { room: 3, currentKey: "codex:team" },
+    );
+    expect(rings(container)).toEqual(["codex", "codex", "claude-code"]);
+  });
+
+  it("shows +N for the agents that still do not fit, and lists their logins in its card", async () => {
+    const container = await render(
+      [
+        reading("claude-code", [fiveHour(10)]),
+        reading("droid", [fiveHour(20)]),
+        reading("codex", [fiveHour(30)]),
+        reading("gemini", [fiveHour(40)]),
+      ],
+      { room: 3 },
+    );
+    expect(rings(container)).toEqual(["claude-code", "droid"]);
+    const more = container.querySelector<HTMLButtonElement>(".usage-ring-more");
+    expect(more?.textContent).toBe("+2");
+    expect(more?.getAttribute("aria-label")).toBe("2 more plan limits");
+    expect(more?.getAttribute("data-tooltip")).toBe("Codex, Gemini");
+    await act(async () => more?.click());
+    expect(card(container)?.getAttribute("aria-label")).toBe("More logins usage");
+    expect(names(container)).toEqual(["Codex", "Gemini"]);
+    expect(card(container)?.querySelector(".usage-strip-big")).toBeNull();
+    await act(async () => more?.click());
+    expect(card(container)).toBeNull();
   });
 
   it("leaves out a usual login whose limits were never read, and agents switched off", async () => {
@@ -539,5 +631,476 @@ describe("SidebarPlanLimits", () => {
     });
     expect(rings(container)).toEqual(["claude-code", "codex"]);
     act(() => root.unmount());
+  });
+
+  it("polls again shortly when the runtime reports pending slow logins, and refreshes on online", async () => {
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      const commands: Array<{ refresh?: boolean }> = [];
+      const dispatch = vi.fn(async (request: { commandId: string; command: { refresh?: boolean } }) => {
+        calls += 1;
+        commands.push(request.command);
+        if (calls === 1) {
+          return {
+            commandId: request.commandId,
+            accepted: true,
+            result: { readings: [reading("claude-code", [fiveHour(10)])], pending: true },
+          };
+        }
+        return {
+          commandId: request.commandId,
+          accepted: true,
+          result: {
+            readings: [reading("claude-code", [fiveHour(10)]), reading("codex", [fiveHour(20)])],
+          },
+        };
+      });
+      const bridge = {
+        runtime: { getProjection: async () => undefined, onProjection: () => () => undefined, dispatch },
+      } as unknown as ZliBridge;
+      const container = document.createElement("div");
+      document.body.append(container);
+      const root = createRoot(container);
+      await act(async () => {
+        root.render(
+          <RuntimeProvider bridge={bridge}>
+            <SidebarPlanLimits
+              providers={undefined}
+              accounts={[]}
+              now={now}
+              timeZone="UTC"
+              onOpenSettings={() => undefined}
+            />
+          </RuntimeProvider>,
+        );
+      });
+      expect(rings(container)).toEqual(["claude-code"]);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000);
+      });
+      expect(rings(container)).toEqual(["claude-code", "codex"]);
+      expect(calls).toBe(2);
+
+      window.dispatchEvent(new Event("online"));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_500);
+      });
+      expect(calls).toBe(3);
+      expect(commands[2]?.refresh).toBe(true);
+      act(() => root.unmount());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("follows up on pending results from reloadPlanLimits and does not dispatch after unmount", async () => {
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      const dispatch = vi.fn(
+        async (request: { commandId: string; command: { refresh?: boolean; partial?: boolean } }) => {
+          calls += 1;
+          if (calls === 1) {
+            return {
+              commandId: request.commandId,
+              accepted: true,
+              result: { readings: [reading("claude-code", [fiveHour(10)])] },
+            };
+          }
+          if (calls === 2) {
+            return {
+              commandId: request.commandId,
+              accepted: true,
+              result: { readings: [reading("claude-code", [fiveHour(10)])], pending: true },
+            };
+          }
+          return {
+            commandId: request.commandId,
+            accepted: true,
+            result: {
+              readings: [reading("claude-code", [fiveHour(10)]), reading("codex", [fiveHour(35)])],
+            },
+          };
+        },
+      );
+      const bridge = {
+        runtime: { getProjection: async () => undefined, onProjection: () => () => undefined, dispatch },
+      } as unknown as ZliBridge;
+      const container = document.createElement("div");
+      document.body.append(container);
+      const root = createRoot(container);
+      await act(async () => {
+        root.render(
+          <RuntimeProvider bridge={bridge}>
+            <SidebarPlanLimits
+              providers={undefined}
+              accounts={[]}
+              now={now}
+              timeZone="UTC"
+              onOpenSettings={() => undefined}
+            />
+          </RuntimeProvider>,
+        );
+      });
+      expect(rings(container)).toEqual(["claude-code"]);
+
+      await act(async () => {
+        await reloadPlanLimits(dispatch as never);
+      });
+      expect(calls).toBe(2);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000);
+      });
+      expect(calls).toBe(3);
+      expect(rings(container)).toEqual(["claude-code", "codex"]);
+
+      // Overlapping focus + visibilitychange land while a read may run; the follow-up they cause
+      // settles before unmount, and nothing dispatches afterwards.
+      window.dispatchEvent(new Event("focus"));
+      document.dispatchEvent(new Event("visibilitychange"));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      act(() => root.unmount());
+      const callsAfterUnmount = calls;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+      });
+      expect(calls).toBe(callsAfterUnmount);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("completes a pending reloadPlanLimits after the last mounted scheduler unmounts", async () => {
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      const dispatch = vi.fn(async (request: { commandId: string }) => {
+        calls += 1;
+        if (calls === 1) {
+          return {
+            commandId: request.commandId,
+            accepted: true,
+            result: { readings: [reading("claude-code", [fiveHour(10)])] },
+          };
+        }
+        if (calls === 2) {
+          return {
+            commandId: request.commandId,
+            accepted: true,
+            result: { readings: [reading("claude-code", [fiveHour(10)])], pending: true },
+          };
+        }
+        return {
+          commandId: request.commandId,
+          accepted: true,
+          result: { readings: [reading("claude-code", [fiveHour(10)]), reading("codex", [fiveHour(45)])] },
+        };
+      });
+      const bridge = {
+        runtime: { getProjection: async () => undefined, onProjection: () => () => undefined, dispatch },
+      } as unknown as ZliBridge;
+      const container = document.createElement("div");
+      document.body.append(container);
+      const root = createRoot(container);
+      await act(async () => {
+        root.render(
+          <RuntimeProvider bridge={bridge}>
+            <SidebarPlanLimits
+              providers={undefined}
+              accounts={[]}
+              now={now}
+              timeZone="UTC"
+              onOpenSettings={() => undefined}
+            />
+          </RuntimeProvider>,
+        );
+      });
+
+      await act(async () => {
+        await reloadPlanLimits(dispatch as never);
+      });
+      expect(calls).toBe(2);
+
+      // Unmount before the 2 s pending poll fires: the headless follow-up must still complete it.
+      act(() => root.unmount());
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000);
+      });
+      expect(calls).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not dispatch after unmount on overlapping focus, and preserves forced recovery refreshes", async () => {
+    vi.useFakeTimers();
+    try {
+      const pendingResolvers: Array<() => void> = [];
+      const commands: Array<{ refresh?: boolean }> = [];
+      let onConnectionHandler: ((connected: boolean) => void) | undefined;
+      const dispatch = vi.fn(
+        (request: { commandId: string; command: { refresh?: boolean } }) =>
+          new Promise((resolve) => {
+            commands.push(request.command);
+            pendingResolvers.push(() =>
+              resolve({
+                commandId: request.commandId,
+                accepted: true,
+                result: { readings: [reading("claude-code", [fiveHour(10)])] },
+              }),
+            );
+          }),
+      );
+      const bridge = {
+        runtime: {
+          getProjection: async () => undefined,
+          onProjection: () => () => undefined,
+          onConnection: (cb: (connected: boolean) => void) => {
+            onConnectionHandler = cb;
+            return () => undefined;
+          },
+          connected: async () => true,
+          dispatch,
+        },
+      } as unknown as ZliBridge;
+      const container = document.createElement("div");
+      document.body.append(container);
+      const root = createRoot(container);
+      await act(async () => {
+        root.render(
+          <RuntimeProvider bridge={bridge}>
+            <SidebarPlanLimits
+              providers={undefined}
+              accounts={[]}
+              now={now}
+              timeZone="UTC"
+              onOpenSettings={() => undefined}
+            />
+          </RuntimeProvider>,
+        );
+      });
+      expect(commands).toHaveLength(1);
+
+      // Reconnect fires while the initial non-refresh read is in flight.
+      onConnectionHandler?.(false);
+      onConnectionHandler?.(true);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(500);
+      });
+      // Release the initial read; the queued recovery refresh must run with refresh: true.
+      await act(async () => {
+        pendingResolvers.shift()?.();
+        await Promise.resolve();
+      });
+      expect(commands).toHaveLength(2);
+      expect(commands[1]?.refresh).toBe(true);
+      await act(async () => {
+        pendingResolvers.shift()?.();
+        await Promise.resolve();
+      });
+
+      // Now start a focus read, overlap another focus, and unmount before it settles.
+      window.dispatchEvent(new Event("focus"));
+      window.dispatchEvent(new Event("focus"));
+      expect(commands).toHaveLength(3);
+      act(() => root.unmount());
+      await act(async () => {
+        pendingResolvers.shift()?.();
+        await Promise.resolve();
+      });
+      expect(commands).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("schedules a 2 s pending follow-up after wake recovery instead of keeping a stale 5-minute timer", async () => {
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      const dispatch = vi.fn(async (request: { commandId: string }) => {
+        calls += 1;
+        if (calls === 1) {
+          return {
+            commandId: request.commandId,
+            accepted: true,
+            result: { readings: [reading("claude-code", [fiveHour(10)])] },
+          };
+        }
+        if (calls === 2) {
+          return {
+            commandId: request.commandId,
+            accepted: true,
+            result: { readings: [reading("claude-code", [fiveHour(10)])], pending: true },
+          };
+        }
+        return {
+          commandId: request.commandId,
+          accepted: true,
+          result: { readings: [reading("claude-code", [fiveHour(10)]), reading("codex", [fiveHour(25)])] },
+        };
+      });
+      const bridge = {
+        runtime: { getProjection: async () => undefined, onProjection: () => () => undefined, dispatch },
+      } as unknown as ZliBridge;
+      const container = document.createElement("div");
+      document.body.append(container);
+      const root = createRoot(container);
+      await act(async () => {
+        root.render(
+          <RuntimeProvider bridge={bridge}>
+            <SidebarPlanLimits
+              providers={undefined}
+              accounts={[]}
+              now={now}
+              timeZone="UTC"
+              onOpenSettings={() => undefined}
+            />
+          </RuntimeProvider>,
+        );
+      });
+      expect(calls).toBe(1);
+
+      // Simulate a 10-minute system sleep jump where Date.now() jumps ahead while timers were frozen.
+      const realNow = Date.now();
+      vi.setSystemTime(realNow + 10 * 60_000);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000);
+      });
+      // Wake settle timer (3 s) fires and returns pending: true.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3_000);
+      });
+      expect(calls).toBe(2);
+      // Pending follow-up must fire in 2 s (not wait 5 minutes).
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000);
+      });
+      expect(calls).toBe(3);
+      expect(rings(container)).toEqual(["claude-code", "codex"]);
+      act(() => root.unmount());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shares one scheduler across multiple mounts and keeps loading on empty pending results", async () => {
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      const states: string[] = [];
+      const dispatch = vi.fn(async (request: { commandId: string }) => {
+        calls += 1;
+        if (calls === 1) {
+          return { commandId: request.commandId, accepted: true, result: { readings: [], pending: true } };
+        }
+        return {
+          commandId: request.commandId,
+          accepted: true,
+          result: {
+            readings: [
+              reading("claude-code", [fiveHour(10, { resetsAt: new Date(Date.now() + 60 * 60_000).toISOString() })]),
+            ],
+          },
+        };
+      });
+      const bridge = {
+        runtime: { getProjection: async () => undefined, onProjection: () => () => undefined, dispatch },
+      } as unknown as ZliBridge;
+      const Probe = () => {
+        const state = usePlanLimits();
+        states.push(state.status);
+        return null;
+      };
+      const container = document.createElement("div");
+      document.body.append(container);
+      const root = createRoot(container);
+      await act(async () => {
+        root.render(
+          <RuntimeProvider bridge={bridge}>
+            <Probe />
+            <Probe />
+          </RuntimeProvider>,
+        );
+      });
+      // Two mounts must trigger only one initial read, and empty pending must remain loading.
+      expect(calls).toBe(1);
+      expect(states.at(-1)).toBe("loading");
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000);
+      });
+      // One shared 2 s poll runs (not two), and now transitions to ready.
+      expect(calls).toBe(2);
+      expect(states.at(-1)).toBe("ready");
+
+      // Advance 5 minutes: only one shared poll fires.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5 * 60_000);
+      });
+      expect(calls).toBe(3);
+      act(() => root.unmount());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not inflate error backoff during repeated pending snapshots", async () => {
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      const dispatch = vi.fn(async (request: { commandId: string }) => {
+        calls += 1;
+        if (calls <= 3) {
+          return {
+            commandId: request.commandId,
+            accepted: true,
+            result: { readings: [reading("codex", [], { state: "error", message: "Offline" })], pending: true },
+          };
+        }
+        return {
+          commandId: request.commandId,
+          accepted: true,
+          result: { readings: [reading("codex", [], { state: "error", message: "Offline" })] },
+        };
+      });
+      const bridge = {
+        runtime: { getProjection: async () => undefined, onProjection: () => () => undefined, dispatch },
+      } as unknown as ZliBridge;
+      const container = document.createElement("div");
+      document.body.append(container);
+      const root = createRoot(container);
+      await act(async () => {
+        root.render(
+          <RuntimeProvider bridge={bridge}>
+            <SidebarPlanLimits
+              providers={undefined}
+              accounts={[]}
+              now={now}
+              timeZone="UTC"
+              onOpenSettings={() => undefined}
+            />
+          </RuntimeProvider>,
+        );
+      });
+      // Three pending snapshots (at 0s, 2s, 4s), then settled error at 6s.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6_000);
+      });
+      expect(calls).toBe(4);
+      // First real error retry must happen at 15 s (not backed off to 60 s).
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000);
+      });
+      expect(calls).toBe(5);
+      act(() => root.unmount());
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

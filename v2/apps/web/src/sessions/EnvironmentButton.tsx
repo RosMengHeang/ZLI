@@ -14,6 +14,7 @@ import {
 import { createPortal } from "react-dom";
 
 import { OpenInButton } from "../files/OpenInButton.js";
+import { MachineRow } from "../machines/MachineSwitcher.js";
 import { BranchMenu } from "../review/BranchMenu.js";
 import { trackDescription, trackText, useBranches } from "../review/branches.js";
 import { changeTotals, stageStateOf } from "../review/changes.js";
@@ -22,13 +23,16 @@ import { openExternalLink } from "../review/links.js";
 const MergePullRequestDialog = lazy(() =>
   import("../review/MergePullRequestDialog.js").then((module) => ({ default: module.MergePullRequestDialog })),
 );
+
 import { ChatPullRequestStack } from "../review/PullRequestStack.js";
 import { pushBranch, switchBranch } from "../review/pullRequestClient.js";
 import { recordPullRequest, refreshPullRequest, usePullRequestEntry } from "../review/pullRequestStore.js";
+import { useShippedPullRequests } from "../review/shippedPullRequests.js";
 import { makeCommandId } from "../runtime/commandId.js";
 import { useRuntime } from "../runtime/RuntimeProvider.js";
 import { ChangesBlock, type OverviewSource, RunningBody, useOverviewData } from "../shell/OverviewCards.js";
 import { checksView } from "../shell/overview.js";
+import { stopRunningEntry } from "../shell/running.js";
 import { Button, IconButton } from "../ui/Button.js";
 import { Icon } from "../ui/Icon.js";
 import { SearchList, type SearchListItem } from "../ui/SearchList.js";
@@ -116,6 +120,7 @@ export function EnvironmentButton({
     | {
         open: boolean;
         host: HTMLElement | null;
+        subAgentRef?: (host: HTMLDivElement | null) => void;
         onOpenChange(open: boolean): void;
         /** The tile is narrow; the card still floats over the chat. */
         overlay?: boolean | undefined;
@@ -139,6 +144,7 @@ export function EnvironmentButton({
   const [popoverOpen, setOpen] = useState(false);
   const open = card ? card.open : popoverOpen;
   const pullRequest = usePullRequestEntry(open && !noGit ? worktree.worktreeId : undefined)?.status?.pullRequest;
+  const shippedPullRequests = useShippedPullRequests();
   const [commitOpen, setCommitOpen] = useState(false);
   const [branchList, setBranchList] = useState(false);
   const branchRowRef = useRef<HTMLButtonElement>(null);
@@ -772,7 +778,11 @@ export function EnvironmentButton({
         </p>
       ) : null}
       {/* A chat that opened several pull requests lists them all here, not only its own branch's. */}
-      <ChatPullRequestStack session={card?.session} />
+      <ChatPullRequestStack
+        session={card?.session}
+        shipped={card?.session ? shippedPullRequests.get(card.session.sessionId) : undefined}
+        folderNumber={pullRequest?.number}
+      />
       {cardCommit}
     </div>
   );
@@ -847,11 +857,11 @@ export function EnvironmentButton({
                     <span className="env-where-name">{folderLabel}</span>
                     <span className="env-where-path">{shortPath(worktree.path, 30)}</span>
                   </span>
-                  <span className={`zli-pill env-card-kind ${local ? "is-local" : "is-info"}`}>
-                    {local ? "Local" : "Worktree"}
-                  </span>
+                  {/* Where it runs is the machine row below; only a worktree says so here. */}
+                  {local ? null : <span className="zli-pill env-card-kind is-info">Worktree</span>}
                   <OpenInButton worktreeId={worktreeId} onError={setError} />
                 </div>
+                <MachineRow machine={bridge?.machine} onError={setError} />
                 <EnvironmentRunning
                   source={{
                     worktree,
@@ -881,6 +891,7 @@ export function EnvironmentButton({
                     }}
                   />
                 )}
+                <div ref={card.subAgentRef} style={{ display: "contents" }} />
               </section>
             </section>,
             card.host,
@@ -986,9 +997,7 @@ function EnvironmentRunning({
       <RunningBody
         entries={running}
         onOpenUrl={onOpenUrl ?? openOutside}
-        onStop={(terminalId) =>
-          dispatch({ protocolVersion: 1, commandId: makeCommandId(), command: { type: "terminal.stop", terminalId } })
-        }
+        onStop={(entry) => stopRunningEntry(dispatch, entry)}
       />
     </div>
   );

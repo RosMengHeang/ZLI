@@ -1,19 +1,24 @@
 import {
+  canRecoverWorktreeSetup,
+  isWorktreeSetupBlocking,
   type RpcResponse,
   type RuntimeProjection,
   threadOccupiesWorktree,
   type WorktreeProjection,
 } from "@zli-v2/contracts";
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useContext, useEffect, useRef, useState } from "react";
 
 import { providerDisplayName } from "../agent/providers.js";
 import { ChatBackdrop } from "../chat/ChatBackdrop.js";
-import { ChatStart, ChatView, type GuestRequest, type StartRunsRequest } from "../chat/ChatView.js";
+import { ChatSteps } from "../chat/ChatSteps.js";
+import { ChatStart, ChatView, type GuestRequest, type SideStart, type StartRunsRequest } from "../chat/ChatView.js";
 import { type DraftChange, DraftChat, type DraftMessage } from "../chat/DraftChat.js";
+import type { SideChatPanel } from "../chat/SideChat.js";
+import { ScratchPlaceContext } from "../chat/scratchPlace.js";
 import { useFileLinks } from "../files/FileIndex.js";
 import { makeCommandId } from "../runtime/commandId.js";
 import { useRuntime } from "../runtime/RuntimeProvider.js";
-import { setupProgress, worktreeSetup } from "../setup/setup.js";
+import { setupProgress, setupRetryLabel, worktreeSetup } from "../setup/setup.js";
 import { LazyTerminalView } from "../terminal/LazyTerminalView.js";
 import { Button, IconButton } from "../ui/Button.js";
 import { Icon } from "../ui/Icon.js";
@@ -84,6 +89,8 @@ export const AgentTile = memo(function AgentTile({
   onDismissPending,
   onReviewSetup,
   onShowSetupOutput,
+  onRetrySetup,
+  onContinueSetup,
   onSwitchAgent,
   onMoveChat,
   onSwitchBranch,
@@ -98,11 +105,13 @@ export const AgentTile = memo(function AgentTile({
   onStartRuns,
   onBringIn,
   onDiscardGuest,
+  onRemoveGuest,
   onOpenAgent,
   onBranch,
   onNewChatWithPrompt,
   onAskAside,
   onCloseAside,
+  sideChatPanel,
   accountLabel,
   onNewChat,
   canCarryContext = false,
@@ -130,6 +139,8 @@ export const AgentTile = memo(function AgentTile({
   onDismissPending(): void;
   onReviewSetup(): void;
   onShowSetupOutput(): void;
+  onRetrySetup?: (() => void) | undefined;
+  onContinueSetup?: (() => void) | undefined;
   /** Starts the tile's empty chat again with another agent and model. */
   onSwitchAgent?:
     | ((provider: string, model: string | undefined, accountId?: string) => Promise<string | undefined>)
@@ -158,14 +169,16 @@ export const AgentTile = memo(function AgentTile({
   onBringIn?: ((request: GuestRequest) => Promise<{ threadId: string } | { error: string }>) | undefined;
   /** Lets an agent that worked on its own copy go, with its worktree and branch. */
   onDiscardGuest?: ((threadId: string) => Promise<void>) | undefined;
+  /** Takes an agent the person brought in out of the chat, with its own chat. */
+  onRemoveGuest?: ((threadId: string) => Promise<void>) | undefined;
   /** Shows another agent's own tile, found by its thread or terminal id. */
   onOpenAgent?: ((agentId: string) => void) | undefined;
   onBranch?: ((branch: { from: string; context: string }) => void) | undefined;
   onNewChatWithPrompt?: ((text: string) => void) | undefined;
-  onAskAside?:
-    | ((question: string, context: string | undefined) => Promise<{ threadId: string } | { error: string }>)
-    | undefined;
+  onAskAside?: ((question: string, start: SideStart) => Promise<{ threadId: string } | { error: string }>) | undefined;
   onCloseAside?: ((threadId: string) => void) | undefined;
+  /** The right panel's Side question tab, where this chat's side question shows. */
+  sideChatPanel?: SideChatPanel | undefined;
   /** Shown only when the agent runs under a saved account rather than the usual login. */
   accountLabel?: string | undefined;
   /**
@@ -182,13 +195,15 @@ export const AgentTile = memo(function AgentTile({
   /** Opens the dialog that names or renames a terminal agent. Absent until the agent has started. */
   onRename?: (() => void) | undefined;
   /** The agent that started this one, for a sub-agent whose starter is still around. */
-  startedBy?: { label: string; onOpen(): void } | undefined;
+  startedBy?: { label: string; chatTitle?: string | undefined; onOpen(): void } | undefined;
   /** Opens a local address the chat runs, in the browser panel. */
   onOpenUrl?: ((url: string) => void) | undefined;
 }) {
+  const scratch = useContext(ScratchPlaceContext);
   const { bridge, dispatch } = useRuntime();
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const [subAgentHost, setSubAgentHost] = useState<HTMLDivElement | null>(null);
   const [cardHost, setCardHost] = useState<HTMLDivElement | null>(null);
   // The computer column sits beside the chat and shows unless the person closed it, the right panel open or not.
   // A tile too narrow for both opens it over the chat instead, only when asked, so a busy board is not covered.
@@ -220,6 +235,8 @@ export const AgentTile = memo(function AgentTile({
   const [editingTitle, setEditingTitle] = useState(false);
   const [headerMenu, setHeaderMenu] = useState<MenuRequest>();
   const agentName = sessionAgentName(session);
+  // The name the person gave the agent, or else the saved account it runs under.
+  const shownName = agentName ?? accountLabel;
   const branch = worktree?.branch ?? "worktree";
   const sharedChats = worktree ? otherChatsInFolder(projection, worktree.worktreeId, session.sessionId) : 0;
   // A chat with nothing sent yet can move alone to its own worktree on the branch it picks.
@@ -233,7 +250,8 @@ export const AgentTile = memo(function AgentTile({
   const mode = session.mode;
   const terminalLive = terminal?.status === "running" || terminal?.status === "starting";
   const fileLinks = useFileLinks(mode === "terminal" ? worktree?.worktreeId : undefined);
-  const setup = worktree?.status === "bootstrapping" ? worktreeSetup(projection, worktree.worktreeId) : undefined;
+  const rawSetup = worktree ? worktreeSetup(projection, worktree.worktreeId) : undefined;
+  const setup = rawSetup && isWorktreeSetupBlocking(rawSetup) ? rawSetup : undefined;
   const review = projection.reviews?.find((candidate) => candidate.worktreeId === worktree?.worktreeId);
   const noGit = projection.projects.some(
     (project) => project.projectId === worktree?.projectId && project.git === false,
@@ -366,6 +384,8 @@ export const AgentTile = memo(function AgentTile({
   const titleHint = [title, agentName, accountLabel ? `Account: ${accountLabel}` : undefined]
     .filter(Boolean)
     .join("\n");
+  // A chat another chat started (an agent brought in, or a helper) reads as a place inside that chat.
+  const parentChat = mode === "chat" ? startedBy?.chatTitle : undefined;
 
   return (
     <section
@@ -400,7 +420,27 @@ export const AgentTile = memo(function AgentTile({
         <span className="tile-mark" aria-hidden="true">
           {mode === "chat" ? <Icon name="message" size={13} /> : <ProviderMark provider={session.provider} size={13} />}
         </span>
-        {mode === "chat" && chatKey && editingTitle ? (
+        {parentChat && startedBy ? (
+          <>
+            <button
+              type="button"
+              className="tile-crumb"
+              data-tooltip={`Back to ${parentChat}`}
+              aria-label={`Back to ${parentChat}`}
+              onClick={startedBy.onOpen}
+            >
+              {parentChat}
+            </button>
+            <span className="tile-crumb-separator" aria-hidden="true">
+              /
+            </span>
+          </>
+        ) : null}
+        {parentChat && agentName ? (
+          <span className="tile-title" title={titleHint}>
+            {agentName}
+          </span>
+        ) : mode === "chat" && chatKey && editingTitle ? (
           <ChatTitleEditor
             title={title}
             onDone={(next) => {
@@ -423,6 +463,11 @@ export const AgentTile = memo(function AgentTile({
             {title}
           </span>
         )}
+        {shownName ? (
+          <span className="tile-agent-name" title={titleHint}>
+            {shownName}
+          </span>
+        ) : null}
         {/* A failure earns a red mark beside the title, so a tile that stopped working stands out on a busy board. */}
         {failed ? (
           <span
@@ -447,7 +492,8 @@ export const AgentTile = memo(function AgentTile({
         ) : null}
         <span className="tile-spacer" />
         <span className="tile-actions">
-          {worktree?.status === "ready" ? (
+          {/* A chat without a project has no branch, changes, or pull request to show. */}
+          {worktree?.status === "ready" && worktree.projectId !== scratch?.projectId ? (
             <EnvironmentButton
               worktree={worktree}
               review={review}
@@ -460,6 +506,7 @@ export const AgentTile = memo(function AgentTile({
                   ? {
                       open: envCardOpen,
                       host: cardHost,
+                      subAgentRef: setSubAgentHost,
                       overlay: narrowTile,
                       onOpenChange: setEnvCardOpen,
                       session,
@@ -529,6 +576,29 @@ export const AgentTile = memo(function AgentTile({
                   Dismiss
                 </Button>
               </EmptyState>
+            ) : setup && canRecoverWorktreeSetup(setup) ? (
+              <EmptyState
+                icon="alert"
+                {...(setup.status === "failed" ? { tone: "danger" as const } : {})}
+                title={setup.status === "interrupted" ? `Setup interrupted in ${branch}` : `Setup failed in ${branch}`}
+                detail={`${displayName} is paused until setup finishes or you continue anyway. ${setupProgress(setup)}`}
+              >
+                {onRetrySetup ? (
+                  <Button variant="primary" icon="reload" disabled={busy} onClick={onRetrySetup}>
+                    {setupRetryLabel(setup)}
+                  </Button>
+                ) : null}
+                {setup.terminalId ? (
+                  <Button icon="terminal" onClick={onShowSetupOutput}>
+                    Setup output
+                  </Button>
+                ) : null}
+                {onContinueSetup ? (
+                  <Button variant="ghost" disabled={busy} onClick={onContinueSetup}>
+                    Continue anyway
+                  </Button>
+                ) : null}
+              </EmptyState>
             ) : setup ? (
               <EmptyState
                 media={<span className="spinner" aria-hidden="true" />}
@@ -542,7 +612,7 @@ export const AgentTile = memo(function AgentTile({
                 ) : null}
                 {setup.terminalId ? (
                   <Button icon="terminal" onClick={onShowSetupOutput}>
-                    Show output
+                    Setup output
                   </Button>
                 ) : null}
               </EmptyState>
@@ -568,6 +638,7 @@ export const AgentTile = memo(function AgentTile({
                 <ChatStart
                   provider={session.provider}
                   folder={projection.projects.find((project) => project.projectId === worktree.projectId)?.name}
+                  projectId={worktree.projectId}
                 />
               </div>
             ) : (
@@ -620,28 +691,33 @@ export const AgentTile = memo(function AgentTile({
           ) : thread ? (
             <>
               {runsCard ? <RunsCard {...runsCard} /> : null}
-              <ChatView
-                key={thread.threadId}
-                projection={projection}
-                thread={thread}
-                worktree={worktree}
-                onOpenDiff={onOpenDiff}
-                onRestart={() => void start("chat")}
-                onSwitchAgent={onSwitchAgent}
-                onMoveChat={onMoveChat}
-                onSwitchBranch={onSwitchBranch}
-                onAddFolder={onAddFolder}
-                onOpenConnectors={onOpenConnectors}
-                onStartRuns={onStartRuns}
-                onBringIn={onBringIn}
-                onDiscardGuest={onDiscardGuest}
-                onOpenAgent={onOpenAgent}
-                onBranch={onBranch}
-                onNewChatWithPrompt={onNewChatWithPrompt}
-                onAskAside={onAskAside}
-                onCloseAside={onCloseAside}
-                active={active}
-              />
+              <ChatSteps key={thread.threadId} thread={thread} projection={projection}>
+                <ChatView
+                  projection={projection}
+                  thread={thread}
+                  worktree={worktree}
+                  onOpenDiff={onOpenDiff}
+                  onRestart={() => void start("chat")}
+                  onSwitchAgent={onSwitchAgent}
+                  onMoveChat={onMoveChat}
+                  onSwitchBranch={onSwitchBranch}
+                  onAddFolder={onAddFolder}
+                  onOpenConnectors={onOpenConnectors}
+                  onStartRuns={onStartRuns}
+                  onBringIn={onBringIn}
+                  onDiscardGuest={onDiscardGuest}
+                  onRemoveGuest={onRemoveGuest}
+                  onOpenAgent={onOpenAgent}
+                  subAgentHost={subAgentHost}
+                  onSubAgentSelect={() => setOverlayOpen(false)}
+                  onBranch={onBranch}
+                  onNewChatWithPrompt={onNewChatWithPrompt}
+                  onAskAside={onAskAside}
+                  onCloseAside={onCloseAside}
+                  sideChatPanel={sideChatPanel}
+                  active={active}
+                />
+              </ChatSteps>
             </>
           ) : (
             <EmptyState

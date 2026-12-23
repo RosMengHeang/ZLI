@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 
 import { ListedProviderKind } from "./provider.js";
 
@@ -15,6 +15,7 @@ export const PLAN_LIMIT_PROVIDERS = [
   "kimi",
   "opencode",
   "devin",
+  "antigravity",
 ] as const;
 export type PlanLimitProvider = (typeof PLAN_LIMIT_PROVIDERS)[number];
 
@@ -28,8 +29,10 @@ export const PlanLimitWindow = z.object({
   /**
    * "usage" is a share of the plan's included use. "spend" is a share of a paid monthly cap, such as
    * Claude's extra usage, which only matters when the plan has no usage windows of its own.
+   * "fallback" is a second pool the agent moves to on its own once the plan's windows are used up,
+   * such as Droid Core, which runs its own models.
    */
-  kind: z.enum(["usage", "spend"]).optional(),
+  kind: z.enum(["usage", "spend", "fallback"]).optional(),
   /**
    * The model or pool a window is limited to, such as "Fable", "2.5 Pro", or Cursor's "API models". Missing
    * for the whole plan.
@@ -67,10 +70,13 @@ export type PlanLimitReading = z.infer<typeof PlanLimitReading>;
 /** Handled directly by the runtime server; never stored in the event log. */
 export const LimitsCommand = z.discriminatedUnion("type", [
   /** Without refresh, readings younger than a few minutes come from the runtime's cache. */
-  z.object({ type: z.literal("limits.read"), refresh: z.boolean().optional() }),
+  z.object({ type: z.literal("limits.read"), refresh: z.boolean().optional(), partial: z.boolean().optional() }),
 ]);
 export type LimitsCommand = z.infer<typeof LimitsCommand>;
 export const LIMITS_COMMAND_TYPES = ["limits.read"] as const;
 
-export const PlanLimitsResult = z.object({ readings: z.array(PlanLimitReading) });
+export const PlanLimitsResult = z.object({
+  readings: z.array(PlanLimitReading),
+  pending: z.boolean().optional(),
+});
 export type PlanLimitsResult = z.infer<typeof PlanLimitsResult>;
