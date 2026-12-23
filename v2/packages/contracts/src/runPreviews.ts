@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 
 import { BrowserBounds } from "./browser.js";
 import { parseDevServerUrl } from "./devServers.js";
