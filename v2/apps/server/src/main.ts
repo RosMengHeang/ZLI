@@ -369,6 +369,7 @@ export async function startRuntime(options: {
     binsDir: join(dirname(databasePath), "acp-bins"),
   });
   cliProbe.savedAcpAgents = () => acpAgentStore.listSync();
+  const suggestPrompts = () => agentSettings.read().suggestPrompts !== false;
   const providerRegistryOptions = {
     ...(cliProbe.grokBuild ? { grokBuildDir } : {}),
     ...(browserTool ? { browserTool } : {}),
@@ -378,6 +379,7 @@ export async function startRuntime(options: {
     instructionsDir: join(dirname(databasePath), "instructions"),
     privateDir: dirname(databasePath),
     claudeAutoCompactTokens: () => agentSettings.read().claudeAutoCompactTokens,
+    suggestPrompts,
     acpAgents: savedAcpAgents,
   };
   const providerService = new ProviderService(
@@ -437,6 +439,7 @@ export async function startRuntime(options: {
     // ZLI_AGENT_AUTO_RESUME=0 leaves a cut-off turn for the person, for tests of that path.
     ...(process.env.ZLI_AGENT_AUTO_RESUME === "0" ? { autoResume: false } : {}),
     attachmentsDir: join(dirname(databasePath), "attachments"),
+    suggestPrompts,
   });
   const agentMessageReactor = new AgentMessageReactor(engine);
   const diagnosticsReactor = new DiagnosticsReactor(engine, logger);
@@ -589,7 +592,14 @@ export async function startRuntime(options: {
       readSettings: () => usageSettings.read(),
       saveSettings: (settings) => usageSettings.save(settings),
     },
-    agentSettings,
+    agentSettings: {
+      read: () => agentSettings.read(),
+      save: async (settings) => {
+        const saved = await agentSettings.save(settings);
+        if (saved.suggestPrompts === false) await providerReactor.clearSuggestions();
+        return saved;
+      },
+    },
     history: new AgentHistoryScanner({ home: userHome, env: process.env }),
     refreshProviders: () => providerService.discoverProviders(true),
     clearProviderProblem: (provider) => providerService.runProblems.clear(provider),

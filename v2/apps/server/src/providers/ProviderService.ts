@@ -54,6 +54,8 @@ export type ProviderEvent =
   | { type: "reasoning.completed"; threadId: ThreadId; turnId: string; reasoningId: string; text?: string }
   /** Usage so far for one turn. A later report for the same turn replaces it. */
   | { type: "usage"; threadId: ThreadId; turnId: string; usage: TurnUsage }
+  /** The agent's own guess at the person's next message, sent after a completed turn. */
+  | { type: "prompt.suggested"; threadId: ThreadId; text: string }
   | { type: "session.closed"; threadId: ThreadId; reason: string; intentional?: boolean }
   /** The agent CLI named its conversation after the session started, for CLIs that only report it on the first turn. */
   | { type: "session.identified"; threadId: ThreadId; providerSessionId: string }

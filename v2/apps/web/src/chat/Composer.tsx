@@ -1,4 +1,10 @@
-import type { AttachmentMimeType, ImageMimeType, PermissionMode, ProviderModelOption } from "@zli-v2/contracts";
+import type {
+  AttachmentMimeType,
+  ImageMimeType,
+  PermissionMode,
+  ProviderModelOption,
+  ThreadSuggestion,
+} from "@zli-v2/contracts";
 import {
   type ClipboardEvent,
   type DragEvent,
@@ -48,6 +54,7 @@ import {
   withChips,
   withPersonChips,
 } from "./composerTriggers.js";
+import { dismissSuggestion, isDismissed } from "./dismissedSuggestions.js";
 import { rebuildPendingCommands } from "./delivery.js";
 import {
   type KeptAttachment,
@@ -236,7 +243,10 @@ export function Composer({
   issueRequest,
   worktreeId,
   commands = NO_COMMANDS,
+  suggestion,
 }: {
+  /** A guess at the next message, shown in the empty box until the person takes it, dismisses it, or types. */
+  suggestion?: ThreadSuggestion | undefined;
   /** Who "@" offers: the chat's other members and the buddies. Empty turns the list off. */
   mentions?: readonly MentionOption[] | undefined;
   /**
@@ -377,6 +387,7 @@ export function Composer({
   const picksRef = useRef(picks);
   picksRef.current = picks;
   const [editingQuoteKey, setEditingQuoteKey] = useState<string>();
+  const [dismissed, setDismissed] = useState<string>();
   const [error, setError] = useState<string>();
   const [sending, setSending] = useState(false);
   const sendingNow = useRef(false);
@@ -937,6 +948,25 @@ export function Composer({
       </Button>
     ),
   });
+  // Only an empty box shows it: with a file or a pick waiting, the person has already begun a message.
+  const offered =
+    suggestion &&
+    !isDismissed(suggestion.id) &&
+    dismissed !== suggestion.id &&
+    draft === "" &&
+    images.length === 0 &&
+    picks.length === 0 &&
+    references.length === 0 &&
+    !sending &&
+    !disabled &&
+    !blocked
+      ? suggestion
+      : undefined;
+  const takeSuggestion = (text: string) => {
+    setDraft(text);
+    textareaRef.current?.focus();
+  };
+
   // The keys that open the menu, named in the placeholder.
   const keyHints = [
     worktreeId ? "@ files" : mentions.length > 0 ? "@ buddies" : undefined,
@@ -1083,7 +1113,7 @@ export function Composer({
       <div className="composer-well">
         <form
           ref={formRef}
-          className={`composer prompt-anchor${dragging ? " is-dragging" : ""}`}
+          className={`composer prompt-anchor${dragging ? " is-dragging" : ""}${offered ? " has-suggestion" : ""}`}
           onSubmit={(event) => void submit(event)}
           onDragEnter={(event) => {
             if (!carriesFiles(event)) return;
@@ -1299,55 +1329,94 @@ export function Composer({
               })()}
             </>
           ) : null}
-          <textarea
-            ref={textareaRef}
-            value={draft}
-            onChange={(event) => {
-              setDraft(event.target.value);
-              menu.trackCaret(event);
-            }}
-            onSelect={menu.trackCaret}
-            onPaste={onPaste}
-            {...menu.inputProps}
-            onKeyDown={(event) => {
-              if (menu.onKeyDown(event)) return;
-              // The chips sit before the text, so Backspace at its start takes the last one off.
-              if (
-                event.key === "Backspace" &&
-                picks.length > 0 &&
-                event.currentTarget.selectionStart === 0 &&
-                event.currentTarget.selectionEnd === 0 &&
-                !event.nativeEvent.isComposing
-              ) {
-                event.preventDefault();
-                setPicks((current) => current.slice(0, -1));
-                return;
+          <div className="composer-input">
+            <textarea
+              ref={textareaRef}
+              value={draft}
+              onChange={(event) => {
+                setDraft(event.target.value);
+                menu.trackCaret(event);
+              }}
+              onSelect={menu.trackCaret}
+              onPaste={onPaste}
+              {...menu.inputProps}
+              onKeyDown={(event) => {
+                if (menu.onKeyDown(event)) return;
+                const plainKey =
+                  !event.shiftKey &&
+                  !event.altKey &&
+                  !event.ctrlKey &&
+                  !event.metaKey &&
+                  !event.nativeEvent.isComposing;
+                if (offered && plainKey && (event.key === "Tab" || event.key === "ArrowRight")) {
+                  event.preventDefault();
+                  takeSuggestion(offered.text);
+                  return;
+                }
+                if (offered && plainKey && event.key === "Escape") {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  dismissSuggestion(offered.id);
+                  setDismissed(offered.id);
+                  return;
+                }
+                // The chips sit before the text, so Backspace at its start takes the last one off.
+                if (
+                  event.key === "Backspace" &&
+                  picks.length > 0 &&
+                  event.currentTarget.selectionStart === 0 &&
+                  event.currentTarget.selectionEnd === 0 &&
+                  !event.nativeEvent.isComposing
+                ) {
+                  event.preventDefault();
+                  setPicks((current) => current.slice(0, -1));
+                  return;
+                }
+                if (
+                  bestOf &&
+                  event.key === "Enter" &&
+                  event.shiftKey &&
+                  (event.metaKey || event.ctrlKey) &&
+                  !event.nativeEvent.isComposing
+                ) {
+                  event.preventDefault();
+                  openBestOf();
+                  return;
+                }
+                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  flipNext.current = steering !== undefined && (event.ctrlKey || event.metaKey);
+                  event.currentTarget.form?.requestSubmit();
+                }
+              }}
+              placeholder={
+                offered?.text ??
+                (workspace || mentions.length > 0
+                  ? `Ask ${displayName} anything. ${keyHints}`
+                  : `Ask ${displayName} to change ${branch}. ${keyHints}`)
               }
-              if (
-                bestOf &&
-                event.key === "Enter" &&
-                event.shiftKey &&
-                (event.metaKey || event.ctrlKey) &&
-                !event.nativeEvent.isComposing
-              ) {
-                event.preventDefault();
-                openBestOf();
-                return;
-              }
-              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-                event.preventDefault();
-                flipNext.current = steering !== undefined && (event.ctrlKey || event.metaKey);
-                event.currentTarget.form?.requestSubmit();
-              }
-            }}
-            placeholder={
-              workspace || mentions.length > 0
-                ? `Ask ${displayName} anything. ${keyHints}`
-                : `Ask ${displayName} to change ${branch}. ${keyHints}`
-            }
-            aria-label={`Message ${displayName}`}
-            rows={2}
-          />
+              aria-label={`Message ${displayName}`}
+              rows={2}
+            />
+            {offered ? (
+              // Drawn over the box, because a placeholder cannot hold a button. The placeholder stays for screen readers.
+              <div className="composer-suggestion">
+                <span aria-hidden="true">{offered.text}</span>{" "}
+                {/* Out of the tab order, because Tab in the box already does this. */}
+                <button
+                  type="button"
+                  className="composer-suggestion-take"
+                  tabIndex={-1}
+                  aria-label={`Use suggested message: ${offered.text}`}
+                  title="Use suggested message (Esc to dismiss)"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => takeSuggestion(offered.text)}
+                >
+                  Tab
+                </button>
+              </div>
+            ) : null}
+          </div>
           <div className="composer-footer">
             {addItems.length > 1 ? (
               <MenuButton

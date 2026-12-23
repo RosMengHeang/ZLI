@@ -1518,3 +1518,12 @@ button.chat-context-tag:hover, button.chat-context-tag[aria-expanded="true"] { b
 .chat-shown-dialog-frame { display: block; width: 100%; height: min(78vh, 900px); border: 0; background: transparent; }
 /* A reply's html block grows to its page, up to the frame's own cap, so it no longer needs a drag handle. */
 .md-preview.is-sized { min-height: 0; max-height: none; resize: none; }
+
+/* A suggested next message, drawn over the box with its key right after the last word. Both share one grid cell, so
+   the box grows when the key wraps to a new line. Clicks outside the key reach the box. */
+.composer-input { display: grid; }
+.composer-input > * { min-width: 0; grid-area: 1 / 1; }
+.composer.has-suggestion textarea::placeholder { color: transparent; }
+.composer-suggestion { padding: 0 6px 0 0; color: var(--zli-dim); font-size: var(--zli-text-chat); letter-spacing: -0.003em; line-height: 1.5; overflow-wrap: anywhere; pointer-events: none; }
+.composer-suggestion-take { height: 18px; margin-left: 4px; padding: 0 6px; border: 1px solid var(--zli-border-strong); border-radius: 5px; background: transparent; color: var(--zli-muted); cursor: pointer; font-size: var(--zli-text-xs); letter-spacing: normal; line-height: 1; pointer-events: auto; vertical-align: 1px; }
+.composer-suggestion-take:hover { background: var(--zli-hover); color: var(--zli-text); }

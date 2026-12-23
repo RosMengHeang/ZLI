@@ -153,6 +153,7 @@ export type DomainDecision = Extract<
       | "thread.stop.requested"
       | "thread.renamed"
       | "thread.titled"
+      | "thread.suggestion.changed"
       | "thread.resume.requested"
       | "session.deleted"
       | "thread.status.changed"
@@ -715,6 +716,18 @@ export function decide(projection: RuntimeProjection, command: RuntimeCommand): 
     case "thread.title":
       assertThread(projection, command.threadId);
       return [{ type: "thread.titled", threadId: command.threadId, title: command.title }];
+    case "thread.suggestion": {
+      const thread = requireThread(projection, command.threadId);
+      // A guess that arrives once the next turn began, or after the chat stopped, is about a past moment.
+      if (command.suggestion ? thread.status !== "idle" : !thread.suggestion) return [];
+      return [
+        {
+          type: "thread.suggestion.changed",
+          threadId: command.threadId,
+          ...(command.suggestion ? { suggestion: command.suggestion } : {}),
+        },
+      ];
+    }
     case "session.delete": {
       // The session's drawer shells go with it. Agent records from before sessions existed are
       // their own session, keyed by their own id.

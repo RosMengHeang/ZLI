@@ -54,6 +54,7 @@ import {
   ThreadVisual,
   TurnUsage,
   UsageLimitStop,
+  ThreadSuggestion,
 } from "./provider.js";
 import { PullRequestCommand } from "./pullRequest.js";
 import { ReviewProjection } from "./review.js";
@@ -323,6 +324,8 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
     turnId: z.string().min(1).max(200),
     usage: TurnUsage,
   }),
+  /** Reported by the runtime after a turn, with a guess at the next message. Without one, clears the last guess. */
+  z.object({ type: z.literal("thread.suggestion"), threadId: ThreadId, suggestion: ThreadSuggestion.optional() }),
   /** Reported by the runtime when a turn that changed files ends. */
   z.object({ type: z.literal("thread.checkpoint"), checkpoint: ThreadCheckpoint.omit({ recordedAt: true }) }),
   z.object({ type: z.literal("thread.request"), request: ThreadRequestProjection }),
