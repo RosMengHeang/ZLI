@@ -1,7 +1,7 @@
-import type { RuntimeProjection, WorktreeProjection } from "@zli-v2/contracts";
+import type { WorktreeProjection } from "@zli-v2/contracts";
 import { type KeyboardEvent, type ReactNode, useMemo, useState } from "react";
 
-import { useRuntime, useRuntimeSelector } from "../runtime/RuntimeProvider.js";
+import { useRuntime, useShellProjection } from "../runtime/RuntimeProvider.js";
 import type { SessionMode } from "../sessions/sessions.js";
 import { Button } from "../ui/Button.js";
 import { Dialog } from "../ui/Dialog.js";
@@ -19,14 +19,13 @@ import {
 } from "./sendToAgent.js";
 import "./review.css";
 
-const selectProjection = (projection: RuntimeProjection | undefined) => projection;
-
 /**
  * The agents that can take a message now, kept current with the runtime: the worktree's own, and with
  * otherWorktrees the ones in the rest of the project after them.
  */
 export function useSendTargets(worktreeId: string, { otherWorktrees = false } = {}): SendTarget[] {
-  const projection = useRuntimeSelector(selectProjection);
+  // Names, statuses and titles only: the text an agent streams changes none of them.
+  const projection = useShellProjection();
   return useMemo(
     () => (projection ? sendTargets(projection, worktreeId, { otherWorktrees }) : []),
     [otherWorktrees, projection, worktreeId],

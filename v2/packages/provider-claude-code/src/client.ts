@@ -47,6 +47,8 @@ export type ClaudeProviderEvent =
   | { type: "approval.requested"; requestId: string; payload: Record<string, unknown> }
   /** Claude asked the person something with AskUserQuestion. payload.questions holds each question and its choices. */
   | { type: "user-input.requested"; requestId: string; payload: Record<string, unknown> }
+  /** Claude's guess at the person's next message. Only for a turn that completed with nothing sent since. */
+  | { type: "prompt.suggested"; providerTurnId: string; text: string }
   | { type: "protocol.error"; message: string }
   /** The CLI reported a conversation id different from the one it started with. */
   | { type: "session.identified"; sessionId: string }
@@ -64,6 +66,8 @@ export type ClaudeTurnResult = { providerTurnId: string };
 export type ClaudeTranscriptTurn = { providerTurnId: string; text: string; status: string };
 
 export type ClaudePeer = {
+  /** Undefined for a peer that is not a process. */
+  readonly pid?: number | undefined;
   write(line: string): void;
   onMessage(listener: (message: unknown) => void): () => void;
   onClose(listener: (error?: Error) => void): () => void;
@@ -71,6 +75,7 @@ export type ClaudePeer = {
 };
 
 export type ClaudeChild = {
+  readonly pid?: number | undefined;
   stdin: {
     write(data: string): boolean;
     readonly destroyed?: boolean;
@@ -126,7 +131,15 @@ export type ClaudeCodeClientOptions = {
   appendSystemPromptFile?: string;
   /** ZLI's data folder, whose own files an unattended agent's file tools may not touch. */
   privateDir?: string;
+  /**
+   * Asks Claude to guess the person's next message after each turn. It goes in the initialize request, which an
+   * older CLI reads past; the --prompt-suggestions flag would stop one from starting.
+   */
+  promptSuggestions?: boolean;
 };
+
+/** Finished turns a session keeps. ZLI stores every message itself, so a long chat need not be held twice. */
+const MAX_TRANSCRIPT_TURNS = 20;
 
 export class ClaudeProviderError extends Error {
   constructor(
@@ -181,6 +194,10 @@ export class ClaudeCodeClient {
   private approveTool?: (name: string) => boolean;
   private staleResult = false;
   private readonly agents = new Map<string, { turnId: string; tool: ClaudeToolUpdate; taskId?: string }>();
+  /** The completed turn a suggestion would follow. Cleared by the next turn. */
+  private suggestAfter: string | undefined;
+  /** Background work still running. Claude carries on by itself when it ends, so nothing is suggested before then. */
+  private backgroundTasks = 0;
   /** Claude reports cost as a running session total, so each turn's cost is the change since the last result. */
   private sessionCostUsd: number | undefined;
   /** Undefined is the model's own default, which is how every session starts. */
@@ -221,7 +238,7 @@ export class ClaudeCodeClient {
     if (options.now) client.now = options.now;
     if (options.approveTool) client.approveTool = options.approveTool;
     try {
-      client.sendInitialize();
+      client.sendInitialize(options.promptSuggestions === true);
       await client.waitForInit(options.initTimeoutMs ?? SESSION_INIT_TIMEOUT_MS);
       return client;
     } catch (error) {
@@ -291,6 +308,7 @@ export class ClaudeCodeClient {
       this.active = undefined;
       throw error;
     }
+    this.suggestAfter = undefined;
     this.emit({ type: "turn.started", providerTurnId });
     return { providerTurnId };
   }
@@ -355,6 +373,11 @@ export class ClaudeCodeClient {
     this.write(allowToolRequest(requestId, { ...pending.input, answers: byText }));
   }
 
+  /** The process that close() ends. */
+  get processId(): number | undefined {
+    return this.peer.pid;
+  }
+
   async close(): Promise<void> {
     if (this.closed) return;
     this.failAgents("Claude Code session closed.");
@@ -364,9 +387,9 @@ export class ClaudeCodeClient {
     await this.peer.close();
   }
 
-  private sendInitialize(): void {
+  private sendInitialize(promptSuggestions: boolean): void {
     this.initRequestId = `init_${randomUUID()}`;
-    this.write(initializeRequest(this.initRequestId));
+    this.write(initializeRequest(this.initRequestId, { promptSuggestions }));
   }
 
   private waitForInit(timeoutMs: number): Promise<void> {
@@ -444,6 +467,15 @@ export class ClaudeCodeClient {
       case "prompt_state":
         this.onPromptState(message.promptId, message.state);
         return;
+      case "background_tasks":
+        this.backgroundTasks = message.running;
+        return;
+      case "prompt_suggestion": {
+        const providerTurnId = this.suggestAfter;
+        if (providerTurnId && !this.active && this.backgroundTasks === 0)
+          this.emit({ type: "prompt.suggested", providerTurnId, text: message.text });
+        return;
+      }
       case "control_request":
         this.answerControl(message);
         return;
@@ -565,8 +597,10 @@ export class ClaudeCodeClient {
       }
     }
     this.active = undefined;
+    this.suggestAfter = status === "completed" && !errorMessage ? active.id : undefined;
     this.pendingApprovals.clear();
     this.pendingQuestions.clear();
+    if (this.completed.length >= MAX_TRANSCRIPT_TURNS) this.completed.shift();
     if (errorMessage) {
       this.completed.push({ providerTurnId: active.id, text: errorMessage, status });
       this.emit({
@@ -976,6 +1010,10 @@ class JsonlClaudePeer implements ClaudePeer {
   private failError: Error | undefined;
   private isClosed = false;
 
+  get pid(): number | undefined {
+    return this.child.pid;
+  }
+
   constructor(private readonly child: ClaudeChild) {
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
@@ -1021,8 +1059,11 @@ class JsonlClaudePeer implements ClaudePeer {
   }
 
   private consume(chunk: string | Buffer): void {
-    this.buffer += typeof chunk === "string" ? chunk : chunk.toString("utf8");
-    if (this.buffer.length > MAX_CLAUDE_LINE_CHARS && !this.buffer.includes("\n")) {
+    const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
+    this.buffer += text;
+    // Only the new part can end the line. Searching the whole buffer each time makes a long line's cost quadratic.
+    if (!text.includes("\n")) {
+      if (this.buffer.length <= MAX_CLAUDE_LINE_CHARS) return;
       this.buffer = "";
       this.deliver(undefined);
       return;

@@ -37,17 +37,19 @@ Download the installer for your platform from the [latest release](https://githu
 
 | Platform | File | First launch |
 | --- | --- | --- |
-| Windows | `ZLI-<version>-win-x64.exe` | The installer is not code signed yet. If SmartScreen warns about it, choose **More info**, then **Run anyway**. |
+| Windows (Intel, AMD) | `ZLI-<version>-win-x64.exe` | The installer is not code signed yet. If SmartScreen warns about it, choose **More info**, then **Run anyway**. |
+| Windows (ARM) | `ZLI-<version>-win-arm64.exe` | Same as above. |
 | macOS (Apple silicon) | `ZLI-<version>-mac-arm64.dmg` | The app is not signed or notarized yet. Right-click ZLI in Applications, choose **Open**, then confirm **Open**. |
-| Linux (Debian, Ubuntu) | `ZLI-<version>-linux-amd64.deb` | Install with `sudo apt install ./ZLI-<version>-linux-amd64.deb`. This adds a menu entry and a `zli` command. |
-| Linux (Fedora, RHEL) | `ZLI-<version>-linux-x86_64.rpm` | Install with `sudo dnf install ./ZLI-<version>-linux-x86_64.rpm`. This adds a menu entry and a `zli` command. |
-| Linux (AppImage) | `ZLI-<version>-linux-x86_64.AppImage` | Make the file executable with `chmod +x`, then run it. |
+| macOS (Intel) | `ZLI-<version>-mac-x64.dmg` | Same as above. |
+| Linux (Debian, Ubuntu) | `ZLI-<version>-linux-amd64.deb`, or `-arm64.deb` on ARM | Install with `sudo apt install ./<file>`. This adds a menu entry and a `zli` command. |
+| Linux (Fedora, RHEL) | `ZLI-<version>-linux-x86_64.rpm`, or `-aarch64.rpm` on ARM | Install with `sudo dnf install ./<file>`. This adds a menu entry and a `zli` command. |
+| Linux (AppImage) | `ZLI-<version>-linux-x86_64.AppImage`, or `-arm64.AppImage` on ARM | Make the file executable with `chmod +x`, then run it. |
 
 ZLI runs the agent CLIs you already have installed. Install and sign in to at least one of them before you start.
 
 ### Updates
 
-ZLI checks GitHub Releases a few seconds after it starts and every four hours after that.
+ZLI checks GitHub Releases a few seconds after it starts and every four hours after that. It downloads the file for the system and processor it runs on. There are two exceptions. The Intel macOS build on an Apple silicon Mac updates to the Apple silicon build. The x64 Windows build on an ARM PC keeps updating to x64, so to switch, download and install the `win-arm64.exe` file once by hand.
 
 - **Windows and Linux (AppImage):** the new version downloads in the background and **Restart to update** appears in the title bar. Otherwise it installs the next time you quit. If agents are still working when you restart, ZLI asks first. To download updates only when you choose, turn off **Install updates automatically** in **Settings > Updates**.
 - **Linux (.deb and .rpm):** the new version downloads in the background and **Restart to update** appears in the title bar. When you restart, Linux asks for your password so `dpkg` or `dnf` can install the new package, then ZLI opens again. These packages install only when you choose **Restart to update**, not when you quit. If you cancel the password prompt, ZLI opens again on the version you have.

@@ -20,6 +20,7 @@ import {
   type RuntimeEvent,
   type RuntimeProjection,
   redactSecrets,
+  savedPermission,
   type ThreadAttachment,
   type ThreadAttachmentUpload,
   type ThreadId,
@@ -153,11 +154,13 @@ export type DomainDecision = Extract<
       | "thread.stop.requested"
       | "thread.renamed"
       | "thread.titled"
+      | "thread.suggestion.changed"
       | "thread.resume.requested"
       | "session.deleted"
       | "thread.status.changed"
       | "thread.message.appended"
       | "thread.provider-session.recorded"
+      | "thread.served-model.recorded"
       | "thread.fork.resolved"
       | "thread.limit.resume.changed"
       | "thread.request.requested"
@@ -714,6 +717,18 @@ export function decide(projection: RuntimeProjection, command: RuntimeCommand): 
     case "thread.title":
       assertThread(projection, command.threadId);
       return [{ type: "thread.titled", threadId: command.threadId, title: command.title }];
+    case "thread.suggestion": {
+      const thread = requireThread(projection, command.threadId);
+      // A guess that arrives once the next turn began, or after the chat stopped, is about a past moment.
+      if (command.suggestion ? thread.status !== "idle" : !thread.suggestion) return [];
+      return [
+        {
+          type: "thread.suggestion.changed",
+          threadId: command.threadId,
+          ...(command.suggestion ? { suggestion: command.suggestion } : {}),
+        },
+      ];
+    }
     case "session.delete": {
       // The session's drawer shells go with it. Agent records from before sessions existed are
       // their own session, keyed by their own id.
@@ -783,6 +798,17 @@ export function decide(projection: RuntimeProjection, command: RuntimeCommand): 
         },
       ];
     }
+    case "thread.served-model": {
+      const thread = requireThread(projection, command.threadId);
+      if (thread.servedModel === command.servedModel) return [];
+      return [
+        {
+          type: "thread.served-model.recorded",
+          threadId: command.threadId,
+          ...(command.servedModel ? { servedModel: command.servedModel } : {}),
+        },
+      ];
+    }
     case "thread.message":
       assertThread(projection, command.message.threadId);
       return [{ type: "thread.message.appended", message: command.message }];
@@ -810,11 +836,11 @@ export function decide(projection: RuntimeProjection, command: RuntimeCommand): 
     }
     case "thread.request.resolved":
       assertThread(projection, command.threadId);
-      assertRequest(projection, command.requestId);
+      assertRequest(projection, command);
       return [{ type: "thread.request.resolved", threadId: command.threadId, requestId: command.requestId }];
     case "thread.respond":
       assertThread(projection, command.threadId);
-      assertRequest(projection, command.requestId);
+      assertRequest(projection, command);
       return [
         {
           type: "thread.respond.requested",
@@ -825,7 +851,7 @@ export function decide(projection: RuntimeProjection, command: RuntimeCommand): 
       ];
     case "thread.user-input":
       assertThread(projection, command.threadId);
-      assertRequest(projection, command.requestId);
+      assertRequest(projection, command);
       return [
         {
           type: "thread.user-input.requested",
@@ -1238,7 +1264,7 @@ function expiredRequests(
 }
 
 function permissionChanged(thread: ThreadProjection | undefined, mode: PermissionMode | undefined): boolean {
-  return mode !== undefined && mode !== (thread?.permissionMode ?? "full-access");
+  return mode !== undefined && mode !== savedPermission(thread?.provider, thread?.permissionMode);
 }
 
 function assertPermissionChange(thread: ThreadProjection | undefined, mode: PermissionMode | undefined): void {
@@ -1381,8 +1407,11 @@ function assertThread(projection: RuntimeProjection, threadId: string): void {
   }
 }
 
-function assertRequest(projection: RuntimeProjection, requestId: string): void {
-  if (!(projection.requests ?? []).some((request) => request.requestId === requestId)) {
+function assertRequest(
+  projection: RuntimeProjection,
+  { threadId, requestId }: { threadId: string; requestId: string },
+): void {
+  if (!(projection.requests ?? []).some((entry) => entry.requestId === requestId && entry.threadId === threadId)) {
     throw new DomainError("thread_missing", `Thread request does not exist: ${requestId}`);
   }
 }

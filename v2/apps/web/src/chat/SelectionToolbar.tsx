@@ -1,7 +1,7 @@
 import { type RefObject, useCallback, useEffect, useState } from "react";
 
 import { Icon } from "../ui/Icon.js";
-import { type CapturedSelection, captureSelectionQuote, type ChatQuote } from "./citations.js";
+import { type CapturedSelection, type ChatQuote, captureSelectionQuote } from "./citations.js";
 
 const TOOLBAR_GAP = 8;
 const VIEWPORT_MARGIN = 12;

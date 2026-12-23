@@ -17,10 +17,13 @@ import {
   ThreadId,
   type ThreadProjection,
   TurnId,
+  type ThreadSuggestion,
+  followUpsIn,
 } from "@zli-v2/contracts";
 import { isContentRefusal } from "../accounts/runProblems.js";
 import { AGENT_MCP_SERVER, BROWSER_MCP_SERVER, MOBILE_MCP_SERVER } from "../browser-tool/browserTool.js";
 import type { TurnCheckpoints, TurnStart } from "../checkpoints/TurnCheckpoints.js";
+import { LeftRunning, type LeftRunningHost } from "../devservers/leftRunning.js";
 import type { AppsCall, AppsRunResult, AppsVerdict } from "../mcp/AppsProxy.js";
 import { appsCallEmail, describeAppsCall, withEmailEdits } from "../mcp/appsPolicy.js";
 import { CONNECTED_APPS_SERVER } from "../mcp/ConnectedApps.js";
@@ -115,6 +118,9 @@ export function systemMemoryLow(): boolean {
  */
 export const FAILED_STOP_MS = 60_000;
 
+/** Failed tries to see what an idle agent left running before it is parked anyway, so none is kept for good. */
+const MAX_LOOKUPS = 3;
+
 /** What ZLI sends for the person when it starts an agent again after its turn was cut off. */
 export const CONTINUE_PROMPT = "Your last turn was cut off before it finished. Continue where you left off.";
 const CRASH_RESUME_NOTE =
@@ -123,6 +129,9 @@ const RESTART_RESUME_NOTE =
   "ZLI restarted while the agent was working, so it started the agent again on the same conversation and asked it to continue.";
 /** A turn cut off by a restart longer ago than this is left for the person, as their plans may have moved on. */
 const RESTART_RESUME_WINDOW_MS = 30 * 60_000;
+
+/** A longer guess is not something a person would have typed, and it would fill the message box. */
+const MAX_SUGGESTION = 300;
 
 /** An idle or failed thread whose agent process was ended to save memory. `stopped` settles once the process is gone. */
 type Parked = { stopped: Promise<void> };
@@ -182,6 +191,9 @@ export class ProviderReactor {
   /** When each idle agent that still has its process went idle, oldest first to give back. */
   private readonly idleSince = new Map<string, number>();
   private readonly maxWarmAgents: number;
+  private readonly leftRunning: LeftRunning;
+  /** Times in a row that what a thread's agent left running could not be read. */
+  private readonly lookupFailures = new Map<string, number>();
   /** Threads ZLI already started again after a cut-off turn, until one of their turns finishes. */
   private readonly autoContinued = new Set<string>();
   private readonly autoResume: boolean;
@@ -211,14 +223,19 @@ export class ProviderReactor {
       memoryLow?: () => boolean;
       /** How often memory is checked. Tests set it. */
       memorySweepMs?: number;
+      /** Where to read what an agent left running. Tests set it. */
+      leftRunning?: LeftRunningHost;
       /** Off leaves a turn cut off by a crash or restart for the person to pick up. On unless set. */
       autoResume?: boolean;
+      /** Whether chats suggest the person's next message after a turn. On unless set. */
+      suggestPrompts?: () => boolean;
       /** Where chat attachments are kept, for images the mock agent shows. */
       attachmentsDir?: string;
     } = {},
   ) {
     this.idleStopMs = options.idleStopMs ?? DEFAULT_IDLE_STOP_MS;
     this.maxWarmAgents = options.maxWarmAgents ?? DEFAULT_MAX_WARM_AGENTS;
+    this.leftRunning = new LeftRunning(options.leftRunning);
     this.autoResume = options.autoResume ?? true;
     this.unsubscribe = engine.subscribe((envelope) => this.onEvent(envelope));
     // App cards nobody answered within a day go away, so an old one is never sent by a late click.
@@ -536,6 +553,21 @@ export class ProviderReactor {
     this.idleTimers.set(threadId, timer);
   }
 
+  /** Tries again after another idle time. Not counted as warm, which would make the other idle agents give way. */
+  private parkLater(threadId: string, failed: boolean): void {
+    if (failed) {
+      this.armFailedStop(threadId, "late");
+      return;
+    }
+    if (this.idleStopMs <= 0) return;
+    const timer = setTimeout(() => {
+      this.idleTimers.delete(threadId);
+      this.track(this.park(threadId));
+    }, this.idleStopMs);
+    timer.unref?.();
+    this.idleTimers.set(threadId, timer);
+  }
+
   private clearIdleStop(threadId: string): void {
     this.failedStops.delete(threadId);
     const timer = this.idleTimers.get(threadId);
@@ -588,8 +620,21 @@ export class ProviderReactor {
     if ((projection.requests ?? []).some((request) => request.threadId === threadId)) return;
     // Messages queued behind a failure wait for the chat to resume, which starts a new process.
     if (!failed && (projection.queuedMessages ?? []).some((queued) => queued.threadId === threadId)) return;
-    // Checked again after the read: a send that arrived meanwhile keeps the process.
-    if (this.sending.has(threadId) || this.idleTimers.has(threadId)) return;
+    // Ending the agent ends what it started, and the person may be using the dev server it left running.
+    const agent = await this.service.agentProcess(id).catch(() => undefined);
+    const inUse =
+      agent !== undefined && (await this.leftRunning.check(projection, threadId, agent).catch(() => "unknown"));
+    // Checked again after the reads: a send or a stop that arrived meanwhile decides.
+    if (this.sending.has(threadId) || this.idleTimers.has(threadId) || !this.service.hasSession(id)) return;
+    if (failed ? !this.failedStops.has(threadId) : this.activeTurns.has(threadId)) return;
+    const failures = inUse === "unknown" ? (this.lookupFailures.get(threadId) ?? 0) + 1 : 0;
+    if (inUse === true || (failures > 0 && failures < MAX_LOOKUPS && this.idleStopMs > 0)) {
+      if (failures > 0) this.lookupFailures.set(threadId, failures);
+      else this.lookupFailures.delete(threadId);
+      this.parkLater(threadId, failed);
+      return;
+    }
+    this.lookupFailures.delete(threadId);
     if (failed) {
       const when = this.failedStops.get(threadId);
       if (!when) return;
@@ -715,6 +760,22 @@ export class ProviderReactor {
       .then(() => undefined);
   }
 
+  private recordServedModel(threadId: string, model: string | undefined): Promise<void> {
+    if (this.deleted.has(threadId)) return Promise.resolve();
+    const servedModel = model?.trim().slice(0, 200) || undefined;
+    return this.engine
+      .dispatchPromise({
+        protocolVersion: 1,
+        commandId: CommandId.parse(randomUUID()),
+        command: {
+          type: "thread.served-model",
+          threadId: ThreadId.parse(threadId),
+          ...(servedModel ? { servedModel } : {}),
+        },
+      })
+      .then(() => undefined);
+  }
+
   private async send(intent: SendIntent, options: { record?: boolean } = {}): Promise<void> {
     if (intent.steer) {
       await this.steer(intent);
@@ -827,6 +888,13 @@ ${prompt}`
     const { threadId, text, model, reasoningEffort, fast, permissionMode } = intent;
     // Taken before the provider sees the message, so none of the turn's edits can land first.
     const start = await this.checkpoints?.capture(threadId);
+    if (this.stoppedSends.has(sendToken)) {
+      // Stop already set the chat to idle, so a resumed conversation must not send this message again either.
+      const resuming = this.resuming.get(threadId);
+      if (resuming?.retry === intent) delete resuming.retry;
+      await this.message(threadId, "system", "You pressed Stop before this message reached the agent.");
+      return;
+    }
     if (intent.context && !this.takeovers.has(threadId)) this.takeovers.set(threadId, { intent });
     try {
       const opening = await this.sessionOpening(threadId, text);
@@ -989,6 +1057,10 @@ ${prompt}`
       this.track(this.recordProviderSession(event.threadId, event.providerSessionId));
       return;
     }
+    if (event.type === "model.served") {
+      this.track(this.recordServedModel(event.threadId, event.model));
+      return;
+    }
     if (event.type === "turn.completed") {
       this.resuming.delete(event.threadId);
       // A finished turn means the agent works again, so a later cut-off turn may be picked up once more.
@@ -1006,9 +1078,19 @@ ${prompt}`
       }
       if (this.takeovers.get(event.threadId)?.turnId === event.turnId) this.takeovers.delete(event.threadId);
       const capabilities = this.liveCapabilities(event.threadId);
+      const idle = this.status(event.threadId, "idle", {
+        turnId: event.turnId,
+        ...(capabilities ? { capabilities } : {}),
+      });
       this.track(
-        this.status(event.threadId, "idle", { turnId: event.turnId, ...(capabilities ? { capabilities } : {}) }),
+        event.status === "completed" && !event.errorMessage
+          ? idle.then(() => this.suggestNextStep(event.threadId))
+          : idle,
       );
+      return;
+    }
+    if (event.type === "prompt.suggested") {
+      if (!this.activeTurns.has(event.threadId)) this.track(this.suggest(event.threadId, event.text));
       return;
     }
     if (event.type === "approval.requested") {
@@ -1114,6 +1196,50 @@ ${prompt}`
       this.stoppedSends.delete(sendToken);
     }
     return true;
+  }
+
+  /** Offers a next message in the thread's message box, when someone is there to type one. */
+  private async suggest(threadId: string, suggested: string): Promise<void> {
+    const text = suggested.trim();
+    // A model with nothing to suggest sometimes answers with a lone dash or dots.
+    if (!/[\p{L}\p{N}]/u.test(text) || text.length > MAX_SUGGESTION) return;
+    if (this.deleted.has(threadId) || this.options.suggestPrompts?.() === false) return;
+    const thread = (await this.engine.projection()).threads.find((candidate) => candidate.threadId === threadId);
+    if (!thread || thread.unattended) return;
+    await this.dispatchSuggestion(threadId, { id: randomUUID(), text });
+  }
+
+  /** For agents that make no guess of their own: the first next step their reply lists. */
+  private async suggestNextStep(threadId: string): Promise<void> {
+    const projection = await this.engine.projection();
+    const thread = projection.threads.find((candidate) => candidate.threadId === threadId);
+    // Claude's guess arrives a moment later, and swapping one for the other could change what Tab puts in the box.
+    if (!thread || thread.provider === "claude-code") return;
+    const reply = projection.messages?.findLast((message) => message.threadId === threadId && !message.visual);
+    const step = reply?.role === "assistant" ? followUpsIn(reply.text)[0] : undefined;
+    if (step) await this.suggest(threadId, step);
+  }
+
+  /** Takes back every suggestion on offer, for when the person turns them off. */
+  async clearSuggestions(): Promise<void> {
+    const { threads } = await this.engine.projection();
+    await Promise.all(
+      threads
+        .filter((thread) => thread.suggestion)
+        .map((thread) => this.dispatchSuggestion(thread.threadId, undefined)),
+    );
+  }
+
+  private async dispatchSuggestion(threadId: string, suggestion: ThreadSuggestion | undefined): Promise<void> {
+    await this.engine.dispatchPromise({
+      protocolVersion: 1,
+      commandId: CommandId.parse(randomUUID()),
+      command: {
+        type: "thread.suggestion",
+        threadId: ThreadId.parse(threadId),
+        ...(suggestion ? { suggestion } : {}),
+      },
+    });
   }
 
   private turnEnded(threadId: string, turnId: string): boolean {

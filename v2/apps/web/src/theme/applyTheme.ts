@@ -17,20 +17,31 @@ export function activeTheme(): Theme {
 
 const CHROME_DELAY_MS = 150;
 let chromeTimer: ReturnType<typeof setTimeout> | undefined;
+let chromeSent = false;
+let chromeIsDraft = false;
 
-/** The desktop window frame sits outside the page; dragging a color updates it once the drag settles. */
+/**
+ * The desktop window frame sits outside the page; dragging a color updates it once the drag settles. The first color
+ * goes at once, because the window may be waiting for it to open.
+ */
 function updateChrome(theme: Theme): void {
   const setChrome = getBridge()?.app.setChrome;
   if (!setChrome) return;
-  clearTimeout(chromeTimer);
-  chromeTimer = setTimeout(() => {
+  const draft = readThemeEditor() !== undefined;
+  chromeIsDraft = draft;
+  const send = () => {
     void setChrome({
       background: theme.tokens["--zli-canvas"] ?? "",
       symbols: theme.tokens["--zli-muted"] ?? "",
       // The window's buttons sit over the top-right panel's corner, so they take the panel's color.
       controls: theme.tokens["--zli-surface"] ?? "",
+      ...(draft ? { draft } : {}),
     }).catch(() => undefined);
-  }, CHROME_DELAY_MS);
+  };
+  clearTimeout(chromeTimer);
+  if (chromeSent) chromeTimer = setTimeout(send, CHROME_DELAY_MS);
+  else send();
+  chromeSent = true;
 }
 
 /** Sets every color token of the theme on the root element, so all styles follow it at once. */
@@ -62,7 +73,11 @@ export function useActiveTheme(): Theme {
 function refresh(): void {
   applyTypography(readAppSettings().typography);
   const next = activeTheme();
-  if (current && current.id === next.id && JSON.stringify(current.base) === JSON.stringify(next.base)) return;
+  if (current && current.id === next.id && JSON.stringify(current.base) === JSON.stringify(next.base)) {
+    // The draft was saved as it was, so nothing changes on screen, but the window now has a color to remember.
+    if (chromeIsDraft && !readThemeEditor()) updateChrome(next);
+    return;
+  }
   current = next;
   applyTheme(next);
   for (const listener of listeners) listener();

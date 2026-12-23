@@ -33,6 +33,7 @@ import {
   ThreadRequestProjection,
   ThreadUsageRecord,
   UsageLimitStop,
+  ThreadSuggestion,
 } from "./provider.js";
 import { ReviewProjection } from "./review.js";
 import { TerminalActivity, TerminalProjection, TerminalStatus } from "./terminal.js";
@@ -146,6 +147,12 @@ export const RuntimeEvent = z.discriminatedUnion("type", [
   /** ZLI titled the chat from its first message. */
   z.object({ type: z.literal("thread.titled"), threadId: ThreadId, title: z.string().min(1).max(80) }),
   /** A message reached an ended chat that knows its agent's conversation id, so the agent is started again on it. */
+  /** Without a suggestion, the thread stops offering one. */
+  z.object({
+    type: z.literal("thread.suggestion.changed"),
+    threadId: ThreadId,
+    suggestion: ThreadSuggestion.optional(),
+  }),
   z.object({ type: z.literal("thread.resume.requested"), threadId: ThreadId, cwd: z.string().min(1) }),
   z.object({
     type: z.literal("session.deleted"),
@@ -175,6 +182,11 @@ export const RuntimeEvent = z.discriminatedUnion("type", [
     type: z.literal("thread.provider-session.recorded"),
     threadId: ThreadId,
     providerSessionId: ThreadProjection.shape.providerSessionId.unwrap(),
+  }),
+  z.object({
+    type: z.literal("thread.served-model.recorded"),
+    threadId: ThreadId,
+    servedModel: ThreadProjection.shape.servedModel,
   }),
   z.object({ type: z.literal("thread.request.requested"), request: ThreadRequestProjection }),
   z.object({ type: z.literal("thread.activity.updated"), activity: ThreadActivityProjection }),

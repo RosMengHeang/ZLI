@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import type { ProcessResult, ProcessRunner } from "../review/PullRequestService.js";
-import { readGhHosts, readGlabHosts, readProjectRemotes, readTeaHosts, remoteHost } from "./remotes.js";
+import { githubRepo, readGhHosts, readGlabHosts, readProjectRemotes, readTeaHosts, remoteHost } from "./remotes.js";
 
 const ok = (stdout = ""): ProcessResult => ({ code: 0, stdout, stderr: "" });
 const noHosts = { github: async () => [], gitlab: async () => [] };
@@ -117,6 +117,24 @@ describe("remoteHost", () => {
   });
 });
 
+describe("githubRepo", () => {
+  it("reads the same repository from every way of writing it", () => {
+    for (const url of [
+      "https://user:secret@github.com/Acme/App.git",
+      "https://www.github.com/acme/app/",
+      "ssh://git@ssh.github.com:443/acme/app.git",
+      "git@github.com:acme/app",
+    ])
+      expect(githubRepo(url), url).toBe("github.com/acme/app");
+    expect(githubRepo("git@ghe.example.com:acme/app.git")).toBe("ghe.example.com/acme/app");
+  });
+
+  it("names nothing for what is not one repository", () => {
+    for (const url of ["/srv/git/app.git", "C:/repos/app.git", "https://github.com/acme", "https://github.com/a/b/c"])
+      expect(githubRepo(url), url).toBeUndefined();
+  });
+});
+
 describe("CLI hosts", () => {
   it("reads the hosts gh is signed in to and GH_HOST", async () => {
     const dir = await mkdtemp(join(tmpdir(), "zli-gh-hosts-"));
@@ -159,7 +177,11 @@ describe("CLI hosts", () => {
         "utf8",
       );
       expect(
-        await readGlabHosts({ XDG_CONFIG_HOME: dir, GITLAB_HOST: "https://gitlab.other.example/", GL_HOST: " " }),
+        await readGlabHosts(
+          { XDG_CONFIG_HOME: dir, GITLAB_HOST: "https://gitlab.other.example/", GL_HOST: " " },
+          "linux",
+          join(dir, "home"),
+        ),
       ).toEqual(["gitlab.other.example", "gitlab.com", "git.corp.example"]);
       expect(await readGlabHosts({ GLAB_CONFIG_DIR: join(dir, "missing") })).toEqual([]);
     } finally {
@@ -188,9 +210,34 @@ describe("CLI hosts", () => {
         "utf8",
       );
       expect(await readTeaHosts({ XDG_CONFIG_HOME: dir })).toEqual(["git.example.org", "codeberg.org"]);
-      expect(await readTeaHosts({ XDG_CONFIG_HOME: join(dir, "missing") })).toEqual([]);
+      expect(await readTeaHosts({ XDG_CONFIG_HOME: join(dir, "missing") }, "linux", join(dir, "home"))).toEqual([]);
     } finally {
       await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("finds glab's and tea's config where each system keeps it", async () => {
+    const home = await mkdtemp(join(tmpdir(), "zli-cli-homes-"));
+    const save = async (dir: string, host: string) => {
+      await mkdir(join(dir, "glab-cli"), { recursive: true });
+      await mkdir(join(dir, "tea"), { recursive: true });
+      await writeFile(join(dir, "glab-cli", "config.yml"), `hosts:\n    ${host}:\n        token: x\n`, "utf8");
+      await writeFile(join(dir, "tea", "config.yml"), `logins:\n- name: work\n  url: https://${host}\n`, "utf8");
+    };
+    const appData = join(home, "Local");
+    try {
+      await save(join(home, "Library", "Application Support"), "mac.example");
+      await save(appData, "windows.example");
+      expect(await readGlabHosts({}, "darwin", home)).toEqual(["mac.example"]);
+      expect(await readTeaHosts({}, "darwin", home)).toEqual(["mac.example"]);
+      expect(await readGlabHosts({ LOCALAPPDATA: appData }, "win32", home)).toEqual(["windows.example"]);
+      expect(await readTeaHosts({ LOCALAPPDATA: appData }, "win32", home)).toEqual(["windows.example"]);
+      await save(join(home, ".config"), "linux.example");
+      expect(await readTeaHosts({}, "linux", home)).toEqual(["linux.example"]);
+      // glab prefers this folder on every system.
+      expect(await readGlabHosts({}, "darwin", home)).toEqual(["linux.example"]);
+    } finally {
+      await rm(home, { recursive: true, force: true });
     }
   });
 });

@@ -171,6 +171,13 @@ export type ProviderCapabilities = z.infer<typeof ProviderCapabilities>;
 export const UsageLimitStop = z.object({ resetsAt: z.string().datetime({ offset: true }).optional() });
 export type UsageLimitStop = z.infer<typeof UsageLimitStop>;
 
+/** A guess at the person's next message, offered in the empty message box. The id tells one offer from the next. */
+export const ThreadSuggestion = z.object({
+  id: z.string().min(1).max(100),
+  text: z.string().min(1).max(500),
+});
+export type ThreadSuggestion = z.infer<typeof ThreadSuggestion>;
+
 export const ThreadProjection = z.object({
   threadId: ThreadId,
   worktreeId: WorktreeId,
@@ -196,13 +203,22 @@ export const ThreadProjection = z.object({
    */
   unattended: z.literal(true).optional(),
   model: z.string().min(1).max(200).optional(),
+  /**
+   * The model the agent runs instead of `model`, when it switched on its own, as Droid does to a Droid Core
+   * model once standard usage is used up. Absent while it runs the model the chat asked for.
+   */
+  servedModel: z.string().min(1).max(200).optional(),
   /** A short title ZLI made once from the chat's first message. A title the person typed still wins. */
   chatTitle: z.string().min(1).max(80).optional(),
+  /** Set after a turn completes, until the next message. */
+  suggestion: ThreadSuggestion.optional(),
   /** The level the last message was sent at, so the chat opens on it again. */
   reasoningEffort: ReasoningEffort.optional(),
   /** The name the person gave this agent. */
   name: AgentName.optional(),
   startedBy: StartedBy.optional(),
+  /** Set when the buddy or helper this chat came from is deleted, so it still counts as the buddy's. */
+  forBuddy: z.literal(true).optional(),
   originPromptId: z.string().min(1).optional(),
   sessionId: SessionId.optional(),
   /**
@@ -234,6 +250,12 @@ export const ThreadProjection = z.object({
   updatedAt: z.string().datetime({ offset: true }).optional(),
 });
 export type ThreadProjection = z.infer<typeof ThreadProjection>;
+
+/** The thread offering this suggestion, or none. */
+export function withSuggestion(thread: ThreadProjection, suggestion: ThreadSuggestion | undefined): ThreadProjection {
+  const { suggestion: _previous, ...rest } = thread;
+  return suggestion ? { ...rest, suggestion } : rest;
+}
 
 export const ImageMimeType = z.enum(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 export type ImageMimeType = z.infer<typeof ImageMimeType>;

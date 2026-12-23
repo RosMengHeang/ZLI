@@ -3,7 +3,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import { AppMark, openInMenuItems, primaryApp } from "./OpenInButton.js";
+import { AppMark, loadAppLogos, openInMenuItems, primaryApp } from "./OpenInButton.js";
 import { APP_LOGOS } from "./openInLogos.js";
 
 const apps: OpenInApp[] = [
@@ -35,7 +35,8 @@ describe("Open in", () => {
     ]);
   });
 
-  it("shows the system icon first, then the bundled logo, then a generic icon", () => {
+  it("shows the system icon first, then the bundled logo, then a generic icon", async () => {
+    await loadAppLogos(apps);
     const mark = (app: OpenInApp) => renderToStaticMarkup(createElement(AppMark, { app }));
     expect(mark({ id: "vscode", name: "VS Code", kind: "editor", icon: "data:image/png;base64,AAAA" })).toContain(
       'src="data:image/png;base64,AAAA"',

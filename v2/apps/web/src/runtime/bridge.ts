@@ -145,7 +145,8 @@ export type ZliBridge = {
     quit(): Promise<void>;
     openExternal?(url: string): Promise<unknown>;
     /** Present in the desktop app: recolors the window background and its native title bar controls. */
-    setChrome?(colors: { background: string; symbols: string; controls?: string }): Promise<unknown>;
+    /** `draft`: a theme still open in the editor, shown on the window but not remembered for the next launch. */
+    setChrome?(colors: { background: string; symbols: string; controls?: string; draft?: boolean }): Promise<unknown>;
     zoom?(zoom: "in" | "out" | "reset"): Promise<unknown>;
   };
   test?: {
@@ -182,6 +183,7 @@ export type ZliBridge = {
     revoke(deviceId: string): Promise<MobileAccessStatus>;
     setRelayEnabled(enabled: boolean): Promise<MobileAccessStatus>;
     setRemoteTerminalInput(enabled: boolean): Promise<MobileAccessStatus>;
+    setPreviewTunnel?(enabled: boolean): Promise<MobileAccessStatus>;
     retryRelay(): Promise<MobileAccessStatus>;
     respondToPairing(id: string, allow: boolean): Promise<MobileAccessStatus>;
     onStatus(listener: (status: MobileAccessStatus) => void): () => void;
@@ -198,6 +200,8 @@ export type ZliBridge = {
   updates?: {
     getStatus(): Promise<UpdateStatus>;
     onStatus(listener: (status: UpdateStatus) => void): () => void;
+    /** "Check for Updates…" was picked in the app's menu or the tray's. Older desktop apps lack it. */
+    onShow?(listener: () => void): () => void;
     check(): Promise<UpdateStatus>;
     download(): Promise<UpdateStatus>;
     quitAndInstall(): Promise<boolean>;

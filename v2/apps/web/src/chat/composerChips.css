@@ -9,6 +9,8 @@
 .composer-chip .composer-chip-remove.btn-icon { width: 18px; height: 18px; flex: 0 0 auto; border-radius: var(--zli-radius-pill); color: var(--zli-dim); }
 .composer-chip .composer-chip-remove.btn-icon:hover:not(:disabled) { background: var(--zli-hover); color: var(--zli-text); }
 .composer-chip.is-quote.has-note { border-color: var(--zli-border-hover); }
+.composer-chip.is-web { padding-right: var(--zli-space-2); }
+.composer-chip.is-web .composer-chip-button { color: var(--zli-blue); }
 .composer-chip-button { padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .composer-chip-button:hover { color: var(--zli-text); }
 .composer-quote-editor { display: flex; flex-direction: column; gap: var(--zli-space-1-5); margin: 0 0 var(--zli-space-2); padding: var(--zli-space-2) var(--zli-space-2-5); border: 1px solid var(--zli-border); border-radius: var(--zli-radius-md); background: var(--zli-surface); }

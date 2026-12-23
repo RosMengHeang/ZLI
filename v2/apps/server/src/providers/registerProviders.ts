@@ -1,4 +1,4 @@
-import { BUDDY_TOOL_NAMES, isBuddyToolCall, type SavedAcpAgent } from "@zli-v2/contracts";
+import { BUDDY_TOOL_NAMES, isBuddyToolCall, type SavedAcpAgent, savedPermission } from "@zli-v2/contracts";
 import { AcpProviderError } from "@zli-v2/provider-acp";
 import { ClaudeCodeClient, ClaudeProviderError } from "@zli-v2/provider-claude-code";
 import { CodexAppServerClient, CodexProviderError } from "@zli-v2/provider-codex";
@@ -20,6 +20,7 @@ import {
   type McpServerSpec,
   writeAgentMcpConfig,
 } from "../browser-tool/browserTool.js";
+import { FileService } from "../files/FileService.js";
 import { liftHeaderEnv, liftSecretEnv } from "../mcp/McpServerStore.js";
 import { type WorktreeFileWriter, writeProjectMcpFile } from "../terminal/agentLaunch.js";
 import { agentFolderTrust } from "../terminal/agentTrust.js";
@@ -41,6 +42,7 @@ import {
   resolveBareCommand,
   vibeAcpCommand,
 } from "./discoverCliProviders.js";
+import { applyLoginShellPath } from "./loginShellPath.js";
 import { MockProviderAdapter } from "./MockProviderAdapter.js";
 import { type ProviderAccount, ProviderRegistry } from "./ProviderService.js";
 import { writeZliInstructions } from "./zliInstructions.js";
@@ -231,6 +233,8 @@ export type ProviderRegistryOptions = {
   claudeAutoCompactTokens?: () => number | undefined;
   /** Saved dynamic ACP agents (from the ACP Registry or custom configs) to register on startup. */
   acpAgents?: readonly SavedAcpAgent[];
+  /** Whether Claude guesses the person's next message after each turn. Read each time a Claude chat starts. */
+  suggestPrompts?: () => boolean;
 };
 
 export type { MetroEnvSource };
@@ -258,7 +262,10 @@ export function createDynamicAcpAdapter(
     provider: agent.id,
     displayName: agent.name,
     acpArgs: agent.args,
-    resolveCommand: async () => resolveBareCommand(agent.command, { ...process.env, ...agent.env }),
+    resolveCommand: async () => {
+      await applyLoginShellPath();
+      return resolveBareCommand(agent.command, { ...process.env, ...agent.env });
+    },
     authHint: `Check that ${agent.name} is installed and signed in, then try again.`,
     approveTool: isBuddyToolCall,
     ...(agent.env ? { extraEnv: agent.env } : {}),
@@ -411,6 +418,8 @@ export function createProviderRegistry(
           ...(title ? { name: title } : {}),
           ...(autoCompactTokens !== undefined ? { autoCompactTokens } : {}),
           ...(options.privateDir ? { privateDir: options.privateDir } : {}),
+          // Nobody types in an unattended chat, so a guess there would only cost tokens.
+          ...(!input.unattended && options.suggestPrompts?.() ? { promptSuggestions: true } : {}),
         });
       },
     }),
@@ -422,6 +431,7 @@ export function createProviderRegistry(
           return new GrokBuildClient({
             ...input,
             dir: account?.env.CURSOR_CONFIG_DIR ?? options.grokBuildDir,
+            files: new FileService(options.privateDir ? { privateDir: options.privateDir } : {}),
             apiKey: account ? account.env.CURSOR_API_KEY : env.CURSOR_API_KEY,
             mcpServers: Object.fromEntries(servers.map(({ name, transport: _transport, ...config }) => [name, config])),
           });
@@ -431,6 +441,8 @@ export function createProviderRegistry(
         const approveMcps = await worktreeMcpFile("cursor-agent", input.cwd, servers.specs);
         return CursorAgentClient.start({
           ...input,
+          // The same level the chat shows, for one saved without a level.
+          permissionMode: savedPermission("cursor-agent", input.permissionMode),
           command: await resolveCursorCommand(),
           ...(await chatEnv(worktreeId, account, servers.env)),
           ...(approveMcps ? { approveMcps } : {}),

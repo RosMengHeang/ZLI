@@ -1,3 +1,5 @@
+import { QUIET_DIFF } from "../git/GitProcess.js";
+
 /** Which half of a file's uncommitted diff: HEAD against the index, or the index against the working tree. */
 export type DiffPart = "staged" | "unstaged";
 
@@ -7,6 +9,10 @@ export type DiffPart = "staged" | "unstaged";
  */
 export function partDiffArgs(part: DiffPart, path: string): string[] {
   return [
+    ...QUIET_DIFF,
+    // With diff.relative set, git gives the paths from the folder it runs in, and `git apply` finds no such file.
+    "-c",
+    "diff.relative=false",
     "--literal-pathspecs",
     "diff",
     "--no-ext-diff",

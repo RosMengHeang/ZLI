@@ -14,6 +14,7 @@ import { DevServerProjection } from "./devServers.js";
 import { dropHuddleMembers, HuddlePost, HuddleProjection } from "./huddles.js";
 import { EnvironmentId, ProjectId, ThreadId, WorktreeId } from "./ids.js";
 import { LegacyImportProjection } from "./import.js";
+import { worksForBuddy } from "./machines.js";
 import { SetupTrustProjection, WorktreeSetupProjection } from "./projectConfig.js";
 import { ProjectNotes } from "./projectNotes.js";
 import {
@@ -138,6 +139,8 @@ export const RuntimeProjection = z.object({
   usage: z.array(ThreadUsageRecord).optional(),
   checkpoints: z.array(ThreadCheckpoint).optional(),
   activities: z.array(ThreadActivityProjection).optional(),
+  /** Chats whose steps `activities` leaves out, for a client that subscribed with `parkedSteps`. */
+  parkedThreads: z.array(ThreadId).optional(),
   turns: z.array(ThreadTurnProjection).optional(),
   terminals: z.array(TerminalProjection),
   browserTabs: z.array(BrowserTabProjection),
@@ -204,7 +207,17 @@ export function trimThread<T extends { threadId: string }>(items: T[], threadId:
   });
 }
 
-/** Drops a deleted session's terminals and threads, and everything recorded for those threads. */
+/** A copy with one entry swapped. Runs for every streamed event over thousands of entries, so it copies once. */
+function replaceAt<T>(items: readonly T[], index: number, item: T): T[] {
+  const next = items.slice();
+  next[index] = item;
+  return next;
+}
+
+/**
+ * Drops a deleted session's terminals and threads, and everything recorded for those threads. What a buddy's deleted
+ * agent started keeps running, so it is marked as the buddy's before the link to it goes.
+ */
 export function removeSession(
   projection: RuntimeProjection,
   terminalIds: readonly string[],
@@ -212,14 +225,26 @@ export function removeSession(
 ): RuntimeProjection {
   const terminals = new Set(terminalIds);
   const threads = new Set(threadIds);
+  const dropped = new Set<string>([...terminalIds, ...threadIds]);
+  const keepLink = <T extends { startedBy?: string | undefined; continues?: string | undefined }>(
+    id: string,
+    agent: T,
+  ) =>
+    [agent.startedBy, agent.continues].some((from) => from && dropped.has(from)) && worksForBuddy(projection, id)
+      ? { ...agent, forBuddy: true as const }
+      : agent;
   const requests = projection.requests ?? [];
   const removedRequests = new Set(
     requests.filter((request) => threads.has(request.threadId)).map((request) => `thread-request:${request.requestId}`),
   );
   return {
     ...dropHuddleMembers(projection, [...terminalIds, ...threadIds]),
-    terminals: projection.terminals.filter((terminal) => !terminals.has(terminal.terminalId)),
-    threads: projection.threads.filter((thread) => !threads.has(thread.threadId)),
+    terminals: projection.terminals
+      .filter((terminal) => !terminals.has(terminal.terminalId))
+      .map((terminal) => keepLink(terminal.terminalId, terminal)),
+    threads: projection.threads
+      .filter((thread) => !threads.has(thread.threadId))
+      .map((thread) => keepLink(thread.threadId, thread)),
     ...(projection.messages
       ? { messages: projection.messages.filter((message) => !threads.has(message.threadId)) }
       : {}),
@@ -252,8 +277,7 @@ export function appendThreadMessage(
       const candidate = messages[index];
       if (!candidate || candidate.threadId !== message.threadId) continue;
       if (candidate.role === "assistant" && candidate.turnId === message.turnId && !candidate.visual) {
-        const merged = { ...candidate, text: candidate.text + message.text };
-        return [...messages.slice(0, index), merged, ...messages.slice(index + 1)];
+        return replaceAt(messages, index, { ...candidate, text: candidate.text + message.text });
       }
       break;
     }
@@ -300,7 +324,7 @@ export function upsertUsageRecord(
 ): ThreadUsageRecord[] {
   const index = records.findIndex((candidate) => candidate.usageId === record.usageId);
   if (index === -1) return trimThread([...records, record], record.threadId, MAX_USAGE_PER_THREAD);
-  return [...records.slice(0, index), record, ...records.slice(index + 1)];
+  return replaceAt(records, index, record);
 }
 
 /**
@@ -313,7 +337,8 @@ export function upsertThreadActivity(
   activity: ThreadActivityProjection,
   at?: string,
 ): ThreadActivityProjection[] {
-  const index = activities.findIndex((candidate) => candidate.activityId === activity.activityId);
+  // Ids are unique and the step being updated is almost always among the newest, so this looks from the end.
+  const index = activities.findLastIndex((candidate) => candidate.activityId === activity.activityId);
   const previous = index === -1 ? undefined : activities[index];
   const startedAt = previous?.startedAt ?? activity.startedAt ?? at;
   const completedAt = activity.status === "running" ? undefined : (previous?.completedAt ?? activity.completedAt ?? at);
@@ -335,7 +360,7 @@ export function upsertThreadActivity(
     // A call keeps its place in the reply when later updates report it again.
     ...(previous.textOffset !== undefined ? { textOffset: previous.textOffset } : {}),
   };
-  return [...activities.slice(0, index), merged, ...activities.slice(index + 1)];
+  return replaceAt(activities, index, merged);
 }
 
 function reasoningText(

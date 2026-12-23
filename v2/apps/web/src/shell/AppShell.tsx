@@ -13,6 +13,8 @@ import {
   primaryBuddy,
   type RuntimeProjection,
   type SetupDecision,
+  savedPermission,
+  startingPermission,
   threadOccupiesWorktree,
   WorktreeId,
   type WorktreeProjection,
@@ -1091,7 +1093,10 @@ function WorkspaceApp() {
             startSessionAgent(dispatch, projection, {
               provider,
               mode: launch.mode,
-              permissionMode: launch.permissionMode ?? "supervised",
+              permissionMode:
+                launch.mode === "chat"
+                  ? startingPermission(provider, launch.permissionMode ?? "supervised")
+                  : (launch.permissionMode ?? "supervised"),
               ...(launch.model ? { model: launch.model } : {}),
               ...(launch.accountId ? { accountId: launch.accountId } : {}),
               ...(launch.name ? { name: launch.name } : {}),
@@ -2193,7 +2198,10 @@ function WorkspaceApp() {
         ? startSessionAgent(dispatch, projection, {
             provider,
             mode,
-            permissionMode: session.thread?.permissionMode ?? session.terminal?.agent?.permissionMode ?? "full-access",
+            permissionMode: savedPermission(
+              provider,
+              session.thread?.permissionMode ?? session.terminal?.agent?.permissionMode,
+            ),
             ...(model ? { model } : {}),
             ...(accountId ? { accountId } : {}),
             ...(continues ? { continues } : {}),
@@ -2323,7 +2331,11 @@ function WorkspaceApp() {
     const failure = await startSessionAgent(dispatch, current, {
       provider,
       mode: "chat",
-      permissionMode: thread?.permissionMode ?? "supervised",
+      // The same agent keeps the level it had, even one it lacks, and says so. Another agent starts a new chat.
+      permissionMode:
+        provider === session.provider
+          ? (thread?.permissionMode ?? "supervised")
+          : startingPermission(provider, thread?.permissionMode ?? "supervised"),
       ...(name !== undefined ? { name } : {}),
       ...(model ? { model } : {}),
       ...(accountId ? { accountId } : {}),
@@ -2379,7 +2391,7 @@ function WorkspaceApp() {
     const failure = await startSessionAgent(dispatch, projectionRef.current ?? current, {
       provider,
       mode: "chat",
-      permissionMode: guestPermission(mode, request.permissionMode, host.permissionMode),
+      permissionMode: startingPermission(provider, guestPermission(mode, request.permissionMode, host.permissionMode)),
       ...(request.model ? { model: request.model } : {}),
       ...(accountId ? { accountId } : {}),
       name: request.name,
@@ -2683,7 +2695,7 @@ function WorkspaceApp() {
       draft: true,
       provider: session.provider,
       mode: "chat",
-      permissionMode: thread?.permissionMode ?? "full-access",
+      permissionMode: savedPermission(session.provider, thread?.permissionMode),
       ...(thread?.model ? { model: thread.model } : {}),
     });
   };
@@ -2826,7 +2838,7 @@ function WorkspaceApp() {
     const failure = await startSessionAgent(dispatch, projectionRef.current ?? latest, {
       provider: session.provider,
       mode: "chat",
-      permissionMode: thread.permissionMode ?? "full-access",
+      permissionMode: savedPermission(session.provider, thread.permissionMode),
       ...(thread.model ? { model: thread.model } : {}),
       ...(accountId ? { accountId } : {}),
       ...(continues ? { continues } : {}),
@@ -2915,7 +2927,7 @@ function WorkspaceApp() {
     const failure = await startSessionAgent(dispatch, current, {
       provider: launch.provider,
       mode: "chat",
-      permissionMode: launch.permissionMode ?? "supervised",
+      permissionMode: startingPermission(launch.provider, launch.permissionMode ?? "supervised"),
       ...(launch.model ? { model: launch.model } : {}),
       ...(launch.accountId ? { accountId: launch.accountId } : {}),
       ...(launch.name ? { name: launch.name } : {}),

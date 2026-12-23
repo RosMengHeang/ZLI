@@ -23,8 +23,15 @@ export class UsageSettingsStore {
   }
 
   save(next: UsageSettings): Promise<UsageSettings> {
-    const settings = UsageSettings.parse(next);
+    const given = UsageSettings.parse(next);
     const write = this.queue.then(async () => {
+      // An older window does not know these two and sends the rest, which must not turn anything back on.
+      const { offFolders, excludedAgents } = await this.read();
+      const settings: UsageSettings = {
+        ...(offFolders ? { offFolders } : {}),
+        ...(excludedAgents ? { excludedAgents } : {}),
+        ...given,
+      };
       await writeFileAtomic(this.path, `${JSON.stringify(settings, null, 2)}\n`);
       this.settings = settings;
       return settings;

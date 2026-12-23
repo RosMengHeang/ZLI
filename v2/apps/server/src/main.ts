@@ -7,6 +7,7 @@ import {
   BUDDY_HOMES_FOLDER,
   EnvironmentId,
   GROK_BUILD_LOGIN_ID,
+  ListedProviderKind,
   type McpServerConfig,
   PLAN_LIMIT_PROVIDERS,
   USUAL_LOGIN_ACCOUNT_ID,
@@ -37,6 +38,7 @@ import { DaemonSupervisor } from "./daemon/DaemonSupervisor.js";
 import { Database } from "./db/Database.js";
 import { EventCompaction } from "./db/EventCompaction.js";
 import { HistoryRetention } from "./db/HistoryRetention.js";
+import { StepParking } from "./db/StepParking.js";
 import { DevServerReactor } from "./devservers/DevServerReactor.js";
 import { DiagnosticsReactor } from "./diagnostics/DiagnosticsReactor.js";
 import { StructuredLogger } from "./diagnostics/StructuredLogger.js";
@@ -46,9 +48,9 @@ import { LegacyImportReactor } from "./import/LegacyImportReactor.js";
 import { GitHubIssues } from "./issues/GitHubIssues.js";
 import { GitLabIssues } from "./issues/GitLabIssues.js";
 import { LinearIssues } from "./issues/LinearIssues.js";
-import { devinDataDir } from "./limits/devinLimits.js";
 import { type LimitTarget, mockLimitRead, PlanLimits } from "./limits/PlanLimits.js";
 import { planLimitReader } from "./limits/readers.js";
+import { followTurns } from "./limits/turnLimits.js";
 import { AppsProxy } from "./mcp/AppsProxy.js";
 import { ConnectedApps } from "./mcp/ConnectedApps.js";
 import { McpServerStore } from "./mcp/McpServerStore.js";
@@ -62,7 +64,7 @@ import { Engine } from "./orchestration/Engine.js";
 import { PluginStore } from "./plugins/PluginStore.js";
 import { AgentSettingsStore } from "./providers/AgentSettingsStore.js";
 import { ChatTitler, claudeTitleWriter } from "./providers/ChatTitler.js";
-import { createDefaultCliProbe, findAntigravityCli } from "./providers/discoverCliProviders.js";
+import { createDefaultCliProbe, discoverCliProviders, findAntigravityCli } from "./providers/discoverCliProviders.js";
 import { ProviderReactor } from "./providers/ProviderReactor.js";
 import { ProviderService } from "./providers/ProviderService.js";
 import { ReasoningMemory } from "./providers/ReasoningMemory.js";
@@ -83,12 +85,16 @@ import { TerminalActivityReactor } from "./terminal/TerminalActivityReactor.js";
 import { TerminalReactor } from "./terminal/TerminalReactor.js";
 import { TerminalService } from "./terminal/TerminalService.js";
 import { LivePrices } from "./usage/LivePrices.js";
-import { UsageLog, type UsageSource } from "./usage/UsageLog.js";
+import { usageSources } from "./usage/sources.js";
+import { UsageLog } from "./usage/UsageLog.js";
 import { UsageSettingsStore } from "./usage/UsageSettingsStore.js";
 import { WorktreeAgentFiles } from "./worktrees/WorktreeAgentFiles.js";
 import { WorktreeReactor } from "./worktrees/WorktreeReactor.js";
 import { WorktreeService } from "./worktrees/WorktreeService.js";
 import { WorktreeSetupRunner } from "./worktrees/WorktreeSetup.js";
+
+/** Steps parked since the last time before windows are sent a projection without them. */
+const PARKED_STEPS_WORTH_SENDING = 2_000;
 
 export type RuntimeProcess = {
   database: Database;
@@ -363,6 +369,7 @@ export async function startRuntime(options: {
     binsDir: join(dirname(databasePath), "acp-bins"),
   });
   cliProbe.savedAcpAgents = () => acpAgentStore.listSync();
+  const suggestPrompts = () => agentSettings.read().suggestPrompts !== false;
   const providerRegistryOptions = {
     ...(cliProbe.grokBuild ? { grokBuildDir } : {}),
     ...(browserTool ? { browserTool } : {}),
@@ -372,6 +379,7 @@ export async function startRuntime(options: {
     instructionsDir: join(dirname(databasePath), "instructions"),
     privateDir: dirname(databasePath),
     claudeAutoCompactTokens: () => agentSettings.read().claudeAutoCompactTokens,
+    suggestPrompts,
     acpAgents: savedAcpAgents,
   };
   const providerService = new ProviderService(
@@ -382,7 +390,13 @@ export async function startRuntime(options: {
   // Started now so it overlaps server start and terminal restore; the first projection shares this run.
   void providerService.discoverProviders().catch(() => undefined);
   const resolveAgentCli = async (provider: string): Promise<string | undefined> => {
-    const discovery = (await providerService.discoverProviders()).find((entry) => entry.provider === provider);
+    const listed = ListedProviderKind.safeParse(provider);
+    if (!listed.success) return undefined;
+    // Grok Build comes with ZLI and has no CLI of its own; it replaces the old Grok CLI unless that one is asked for.
+    if (cliProbe.grokBuild && (listed.data === "cursor-agent" || (listed.data === "grok" && !cliProbe.legacyGrok)))
+      return undefined;
+    // Only where this one CLI is: asking every CLI for its version and models would hold the terminal up.
+    const [discovery] = await discoverCliProviders(cliProbe, { models: false, version: false, only: listed.data });
     return discovery?.status === "found" && !discovery.bundled && !discovery.chatOnly ? discovery.path : undefined;
   };
   const accountSignIns = new AccountSignIns({
@@ -425,6 +439,7 @@ export async function startRuntime(options: {
     // ZLI_AGENT_AUTO_RESUME=0 leaves a cut-off turn for the person, for tests of that path.
     ...(process.env.ZLI_AGENT_AUTO_RESUME === "0" ? { autoResume: false } : {}),
     attachmentsDir: join(dirname(databasePath), "attachments"),
+    suggestPrompts,
   });
   const agentMessageReactor = new AgentMessageReactor(engine);
   const diagnosticsReactor = new DiagnosticsReactor(engine, logger);
@@ -456,7 +471,8 @@ export async function startRuntime(options: {
     read: (target) => (mockLimits ? Promise.resolve(mockLimitRead(target)) : readLimits(target)),
     ...(mockLimits ? {} : { cachePath: join(dirname(databasePath), "plan-limits-cache.json"), waitMs: 1_500 }),
   });
-  // Token use comes from each agent's session logs: the person's own homes and every saved account's.
+  const unfollowTurns = followTurns(engine, planLimits);
+  // Token use comes from each agent's session logs, in the usual homes, saved accounts, and other homes found.
   const usageSettings = new UsageSettingsStore(join(dirname(databasePath), "usage-settings.json"));
   const livePrices = new LivePrices({
     path: join(dirname(databasePath), "usage-prices.json"),
@@ -467,43 +483,20 @@ export async function startRuntime(options: {
     settings: () => usageSettings.read(),
     prices: () => livePrices.read(),
     home: userHome,
-    sources: () => {
-      const claudeHome = process.env.CLAUDE_CONFIG_DIR?.trim() || join(userHome, ".claude");
-      const codexHome = process.env.CODEX_HOME?.trim() || join(userHome, ".codex");
-      const vibeHome = process.env.VIBE_HOME?.trim() || join(userHome, ".vibe");
-      // Droid reads FACTORY_HOME_OVERRIDE in place of the home folder, so its sessions sit under <home>/.factory.
-      const droidSessions = (home: string) => join(home, ".factory", "sessions");
-      const vibeSessions = (home: string) => join(home, "logs", "session", "unified");
-      const saved = accounts.usageHomes().flatMap((target): UsageSource[] =>
-        target.provider === "claude-code"
-          ? [{ provider: "claude-code", dir: join(target.configDir, "projects"), origin: "account" }]
-          : target.provider === "codex"
-            ? [
-                { provider: "codex", dir: join(target.configDir, "sessions"), origin: "account" },
-                { provider: "codex", dir: join(target.configDir, "archived_sessions"), origin: "account" },
-              ]
-            : target.provider === "vibe"
-              ? [{ provider: "vibe", dir: vibeSessions(target.configDir), origin: "account" }]
-              : target.provider === "droid"
-                ? [{ provider: "droid", dir: droidSessions(target.configDir), origin: "account" }]
-                : [],
-      );
-      return [
-        { provider: "claude-code", dir: join(claudeHome, "projects") },
-        { provider: "codex", dir: join(codexHome, "sessions") },
-        { provider: "codex", dir: join(codexHome, "archived_sessions") },
-        { provider: "devin", dir: join(devinDataDir(process.platform, process.env, userHome), "cli", "transcripts") },
-        { provider: "droid", dir: droidSessions(process.env.FACTORY_HOME_OVERRIDE?.trim() || userHome) },
-        { provider: "vibe", dir: vibeSessions(vibeHome) },
-        ...saved,
-      ];
-    },
+    sources: usageSources({
+      home: userHome,
+      env: process.env,
+      platform: process.platform,
+      saved: () => accounts.usageHomes(),
+    }),
+    onIdle: () => livePrices.release(),
   });
   const buddyHomes = new BuddyHomes(engine, join(dirname(databasePath), BUDDY_HOMES_FOLDER));
   // Auto steers away from logins near their plan limit, from readings ZLI already keeps.
   const providerUsage = async () => {
     const used = new Map<string, number>();
-    const { readings } = await planLimits.read();
+    // A login whose reader takes longer than a moment counts as unknown for now, so it cannot hold up a buddy.
+    const { readings } = await planLimits.read(false, { partial: true });
     for (const reading of readings) {
       if (reading.accountId !== USUAL_LOGIN_ACCOUNT_ID) continue;
       const most = Math.max(0, ...reading.windows.map((window) => window.usedPercent));
@@ -599,12 +592,31 @@ export async function startRuntime(options: {
       readSettings: () => usageSettings.read(),
       saveSettings: (settings) => usageSettings.save(settings),
     },
-    agentSettings,
+    agentSettings: {
+      read: () => agentSettings.read(),
+      save: async (settings) => {
+        const saved = await agentSettings.save(settings);
+        if (saved.suggestPrompts === false) await providerReactor.clearSuggestions();
+        return saved;
+      },
+    },
     history: new AgentHistoryScanner({ home: userHome, env: process.env }),
     refreshProviders: () => providerService.discoverProviders(true),
     clearProviderProblem: (provider) => providerService.runProblems.clear(provider),
     onProvidersChanged: (listener) => providerService.onProvidersChanged(listener),
   });
+  // Quiet chats' tool steps leave memory here, and the windows once enough of them did to be worth a new projection.
+  let parkedSinceSent = 0;
+  const stepParking = new StepParking(engine, {
+    onParked: (steps) => {
+      parkedSinceSent += steps;
+      if (parkedSinceSent < PARKED_STEPS_WORTH_SENDING) return;
+      parkedSinceSent = 0;
+      void server.sendParkedSteps().catch(() => undefined);
+    },
+    log: (message, detail) => logger.record("warn", message, {}, detail),
+  });
+  stepParking.start();
   // Before the server accepts commands, so a setup started by a new request is never mistaken for a stale one.
   await worktreeSetup.reconcile(async (terminalId) => {
     const connection = await daemonSupervisor.connect();
@@ -673,6 +685,7 @@ export async function startRuntime(options: {
       worktreeSetup.stop();
       historyRetention.stop();
       eventCompaction.stop();
+      stepParking.stop();
       toolHost?.stop();
       signIns.close();
       accountSignIns.dispose();
@@ -716,6 +729,7 @@ export async function startRuntime(options: {
       await signInBroker.stop();
       providerReactor.stop();
       usageLimitResumer.stop();
+      unfollowTurns();
       chatTitler.stop();
       checkpoints.stop();
       agentMessageReactor.stop();

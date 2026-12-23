@@ -30,10 +30,12 @@ function measureOffsetTop(container: HTMLElement, offsetElement: HTMLElement | n
   );
 }
 
+/** Stands in for the viewport until it is measured, so a long list never renders whole first. */
+const UNMEASURED_HEIGHT = 1_000;
+
 /**
  * Computes the visible slice of a long fixed-row-height scroll container.
- * Falls back to rendering all items when below `threshold` or when the container has no measured
- * viewport height (for example in jsdom tests).
+ * Falls back to rendering all items when below `threshold` or where sizes cannot be measured (jsdom tests).
  */
 export function useVirtualWindow(
   containerRef: RefObject<HTMLElement | null>,
@@ -42,15 +44,18 @@ export function useVirtualWindow(
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(0);
   const [offsetTop, setOffsetTop] = useState(0);
-  const hasItems = count > 0;
+  const long = count > threshold;
 
   useEffect(() => {
     const element = containerRef.current;
-    if (!element || !hasItems) return;
+    if (!element || !long) return;
     let raf = 0;
     const sync = () => {
       raf = 0;
-      setScrollTop(element.scrollTop);
+      // A hidden panel measures zero: keep the window it had, so it neither renders whole nor loses its place.
+      if (element.clientHeight === 0) return;
+      // Whole rows only: scrolling within one row shows the same slice.
+      setScrollTop(Math.floor(element.scrollTop / rowHeight) * rowHeight);
       setViewportHeight(element.clientHeight);
       setOffsetTop(measureOffsetTop(element, offsetRef?.current ?? null));
     };
@@ -67,7 +72,7 @@ export function useVirtualWindow(
       observer?.disconnect();
       if (raf !== 0) cancelAnimationFrame(raf);
     };
-  }, [containerRef, offsetRef, hasItems]);
+  }, [containerRef, offsetRef, long, rowHeight]);
 
   const scrollToIndex = useCallback(
     (index: number) => {
@@ -90,14 +95,14 @@ export function useVirtualWindow(
     [containerRef, offsetRef, count, rowHeight],
   );
 
-  const virtualized = count > threshold && viewportHeight > 0;
+  const virtualized = long && (viewportHeight > 0 || typeof ResizeObserver === "function");
   if (!virtualized) {
     return { start: 0, end: count, topPadding: 0, bottomPadding: 0, virtualized: false, scrollToIndex };
   }
 
   const relativeScrollTop = Math.max(0, scrollTop - offsetTop);
   const start = Math.max(0, Math.floor(relativeScrollTop / rowHeight) - overscan);
-  const visibleCount = Math.ceil(viewportHeight / rowHeight) + overscan * 2;
+  const visibleCount = Math.ceil((viewportHeight || UNMEASURED_HEIGHT) / rowHeight) + overscan * 2;
   const end = Math.min(count, start + visibleCount);
 
   return {

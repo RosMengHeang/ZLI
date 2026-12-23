@@ -1,5 +1,7 @@
 import { needsYou, type RuntimeProjection } from "@zli-v2/contracts";
 
+import { CHECK_FOR_UPDATES } from "../app/appMenu.js";
+
 export type TrayMenuItem = { label: string; enabled?: boolean; click?: () => void } | { type: "separator" };
 
 export type TrayLike = {
@@ -15,6 +17,7 @@ export type TrayHost = {
   createTray(): TrayLike;
   showWindow(): void;
   hideWindow(): void;
+  checkForUpdates(): void;
   quit(): void;
   command(command: Record<string, unknown>): Promise<unknown>;
 };
@@ -26,6 +29,7 @@ export type TrayHost = {
 export class TrayController {
   private tray: TrayLike | undefined;
   private noted = false;
+  private shown = "";
 
   constructor(private readonly host: TrayHost) {}
 
@@ -43,6 +47,10 @@ export class TrayController {
     const hasRoutines = routines.length > 0;
     const paused = projection?.buddySettings?.paused ?? false;
     const buddiesActive = !paused && routines.some((routine) => !routine.paused);
+    // Called for every runtime event, many a second while a reply streams. Replacing the menu also closes it if open.
+    const shown = `${waiting}:${hasRoutines}:${paused}:${buddiesActive}`;
+    if (shown === this.shown) return;
+    this.shown = shown;
     this.tray.setToolTip(
       waiting > 0
         ? `ZLI · ${waiting} need${waiting === 1 ? "s" : ""} you`
@@ -67,7 +75,11 @@ export class TrayController {
         },
       );
     }
-    items.push({ type: "separator" }, { label: "Quit ZLI", click: () => this.host.quit() });
+    items.push(
+      { type: "separator" },
+      { label: CHECK_FOR_UPDATES, click: () => this.host.checkForUpdates() },
+      { label: "Quit ZLI", click: () => this.host.quit() },
+    );
     this.tray.setMenu(items);
   }
 
@@ -85,5 +97,6 @@ export class TrayController {
   destroy(): void {
     this.tray?.destroy();
     this.tray = undefined;
+    this.shown = "";
   }
 }

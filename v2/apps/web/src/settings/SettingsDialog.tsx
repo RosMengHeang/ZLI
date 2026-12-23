@@ -3,6 +3,7 @@ import {
   type ListedProviderKind,
   ProjectConfigResult,
   type ProjectProjection,
+  permissionProblem,
   type RuntimeProjection,
 } from "@zli-v2/contracts";
 import { type KeyboardEvent, useEffect, useId, useMemo, useRef, useState } from "react";
@@ -70,6 +71,7 @@ import { ProjectNotesGroup } from "./ProjectNotesGroup.js";
 import { SettingsGroup, SettingsPageHeader, SettingsRow, SettingsSkeleton } from "./SettingsLayout.js";
 import { StorageGroup } from "./SidebarUsageSettings.js";
 import { SkillsSection } from "./SkillsSection.js";
+import { SuggestPromptsSwitch } from "./SuggestPromptsSwitch.js";
 import { UsageSection } from "./UsageSection.js";
 import "./settings.css";
 
@@ -548,7 +550,11 @@ function LaunchFields({
       <SettingsRow
         label="Permissions"
         description={
-          value.permissionMode ? permissionHint[value.permissionMode] : "What the agent may do without asking."
+          value.permissionMode
+            ? value.permissionMode === "supervised" && permissionProblem(value.provider, "supervised")
+              ? `${permissionProblem(value.provider, "supervised")} Its new chats start in Read only.`
+              : permissionHint[value.permissionMode]
+            : "What the agent may do without asking."
         }
         htmlFor={`${ids}-permissions`}
       >
@@ -697,6 +703,7 @@ function GeneralSettings({
           checked={settings.severalChats}
           onChange={(checked) => updateAppSettings((current) => ({ ...current, severalChats: checked }))}
         />
+        <SuggestPromptsSwitch />
         <SettingsRow
           label="Sending while the agent works"
           description={`Steer gets your message to the agent during its turn. Claude Code and Codex read it at their next step; other agents stop and start again with it. Queue waits for the turn to finish. ${shortcutText("Mod+Enter")} sends one message the other way.`}

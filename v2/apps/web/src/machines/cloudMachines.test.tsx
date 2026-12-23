@@ -190,7 +190,7 @@ describe("MachinesSection guided SSH & cloud setup", () => {
     );
     expect(addBtn).toBeTruthy();
     act(() => addBtn?.click());
-    await flush();
+    await act(() => vi.dynamicImportSettled());
 
     // Discovered SSH host chip fills Server field
     const chip = [...document.querySelectorAll<HTMLButtonElement>("button.ssh-chip")].find(
@@ -269,7 +269,7 @@ describe("MachinesSection guided SSH & cloud setup", () => {
       b.textContent?.includes("Add a remote machine"),
     );
     act(() => addBtn?.click());
-    await flush();
+    await act(() => vi.dynamicImportSettled());
 
     const boatRadio = [...document.querySelectorAll('input[type="radio"]')].find(
       (input) => (input as HTMLInputElement).value === "boat",

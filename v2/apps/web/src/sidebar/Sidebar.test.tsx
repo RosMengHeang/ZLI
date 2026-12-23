@@ -453,9 +453,9 @@ describe("Sidebar projects", () => {
       },
     );
     const rows = [...container.querySelectorAll(".session-row")];
-    // Under its folder every chat is one line; the failed one says so with its red pixels.
+    // Under its folder every chat is one line; the failed one says so with its red mark.
     expect(rows.map((row) => row.className.includes("is-one-line"))).toEqual([true, true]);
-    expect(rows[1]?.querySelector(".session-pixels.is-failed")).not.toBeNull();
+    expect(rows[1]?.querySelector(".session-face .working-matrix.is-failed")).not.toBeNull();
     expect(rows[0]?.querySelector(".session-sub")).toBeNull();
     expect(rows[0]?.querySelector(".session-time")).not.toBeNull();
   });
@@ -783,7 +783,7 @@ describe("Sidebar projects", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]?.getAttribute("aria-label")).toContain("opens asks, which needs you");
     expect(rows[0]?.querySelector(".session-status")?.textContent).toContain("Needs");
-    expect(rows[0]?.querySelector(".session-pixels.is-waiting")).not.toBeNull();
+    expect(rows[0]?.querySelector(".working-matrix.is-waiting")).not.toBeNull();
     // A finished mark on a row that is not listed gives the head nothing to clear.
     expect(has(container, "Mark all read")).toBe(false);
     await act(async () => rows[0]?.click());
@@ -1077,7 +1077,7 @@ describe("Sidebar projects", () => {
     );
     const rows = [...container.querySelectorAll(".sidebar-project .session-row")];
     expect(rows.map((row) => row.querySelector(".session-name")?.textContent)).toEqual(["Lead"]);
-    expect(rows[0]?.querySelector(".session-pixels.is-working")).not.toBeNull();
+    expect(rows[0]?.querySelector(".working-matrix.is-working")).not.toBeNull();
     expect(await openMenu(container, "Agent actions")).toContain("Open Helper");
   });
 

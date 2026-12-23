@@ -89,6 +89,17 @@ export function useRuntimeConnected(): boolean {
   return connected;
 }
 
+/**
+ * Keeps these chats' steps in the projection while the component is mounted, and says whether they are all there.
+ * The runtime leaves quiet chats' steps out until something shows them.
+ */
+export function useThreadSteps(threadIds: readonly string[]): boolean {
+  const { store } = useRuntimeContext();
+  const key = threadIds.join(" ");
+  useEffect(() => (key ? store.holdSteps(key.split(" ")) : undefined), [store, key]);
+  return useRuntimeSelector((projection) => !projection?.parkedThreads?.some((id) => key.includes(id)));
+}
+
 const whole = (projection: RuntimeProjection | undefined) => projection;
 
 /** The whole projection; re-renders on every runtime update. Prefer a narrower selector. */

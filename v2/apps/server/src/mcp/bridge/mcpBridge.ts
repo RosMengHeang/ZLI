@@ -452,7 +452,9 @@ export async function* readSse(
   };
   signal?.addEventListener("abort", cancel, { once: true });
   const decoder = new TextDecoder();
-  let buffer = "";
+  /** The unfinished last line, in the pieces it came in: one line can hold megabytes, so it is not searched again. */
+  let partial: string[] = [];
+  let heldCr = "";
   let data: string[] = [];
   let event = "";
   let id: string | undefined;
@@ -481,21 +483,23 @@ export async function* readSse(
     if (signal?.aborted) return;
     for (;;) {
       const { done, value } = await reader.read();
-      buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
-      for (;;) {
-        const match = /\r\n|\r|\n/u.exec(buffer);
-        if (!match) break;
-        // A CR at the very end may be the first half of a CRLF split across chunks.
-        if (!done && match[0] === "\r" && match.index === buffer.length - 1) break;
-        const line = buffer.slice(0, match.index);
-        buffer = buffer.slice(match.index + match[0].length);
-        const dispatched = take(line);
+      let text = heldCr + (done ? decoder.decode() : decoder.decode(value, { stream: true }));
+      // A CR at the very end may be the first half of a CRLF split across chunks.
+      heldCr = !done && text.endsWith("\r") ? "\r" : "";
+      if (heldCr) text = text.slice(0, -1);
+      let from = 0;
+      for (const match of text.matchAll(/\r\n|\r|\n/gu)) {
+        partial.push(text.slice(from, match.index));
+        from = match.index + match[0].length;
+        const dispatched = take(partial.join(""));
+        partial = [];
         if (dispatched) yield dispatched;
       }
+      if (from < text.length) partial.push(text.slice(from));
       if (done) break;
     }
     // Lenient with servers that end the stream without the final blank line.
-    const last = take(buffer) ?? take("");
+    const last = take(partial.join("")) ?? take("");
     if (last) yield last;
   } finally {
     signal?.removeEventListener("abort", cancel);

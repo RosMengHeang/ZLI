@@ -13,7 +13,8 @@ export const RENDERER_CONTENT_SECURITY_POLICY = [
   "script-src 'self'",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob: https: http:",
-  "media-src 'self' data: blob:",
+  // Videos in the worktree; see videoResponse.
+  "media-src 'self' data: blob: zli-v2://media",
   "font-src 'self' data:",
   "connect-src 'self' data: blob:",
   "worker-src 'self' blob:",

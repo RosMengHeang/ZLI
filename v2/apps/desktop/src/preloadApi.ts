@@ -328,7 +328,7 @@ export function createAppApi(ipc: PreloadIpc) {
     quit: () => ipc.invoke("zli:app:quit"),
     zoom: (zoom: "in" | "out" | "reset") => ipc.invoke("zli:app:zoom", { zoom }),
     openExternal: (url: string) => ipc.invoke("zli:app:open-external", { url }),
-    setChrome: (colors: { background: string; symbols: string; controls?: string }) =>
+    setChrome: (colors: { background: string; symbols: string; controls?: string; draft?: boolean }) =>
       ipc.invoke("zli:app:set-chrome", colors),
   };
 }
@@ -576,6 +576,8 @@ export function createPreloadApi(
         MobileAccessStatus.parse(
           await ipc.invoke("zli:remote:set-remote-terminal-input", { enabled: enabled === true }),
         ),
+      setPreviewTunnel: async (enabled: boolean) =>
+        MobileAccessStatus.parse(await ipc.invoke("zli:remote:set-preview-tunnel", { enabled: enabled === true })),
       /** Dials the relay again, for example after another PC took the room. */
       retryRelay: async () => MobileAccessStatus.parse(await ipc.invoke("zli:remote:retry-relay")),
       /** Answers a pairing that came through the relay. Only `true` allows it. */
@@ -616,6 +618,8 @@ export function createPreloadApi(
           const parsed = UpdateStatus.safeParse(value);
           if (parsed.success) listener(parsed.data);
         }),
+      /** "Check for Updates…" was picked in the app's menu or the tray's. */
+      onShow: (listener: () => void) => ipc.on("zli:updates:show", () => listener()),
       check: async () => UpdateStatus.parse(await ipc.invoke("zli:updates:check")),
       /** Downloads the offered update, or opens its release page where ZLI cannot install it. */
       download: async () => UpdateStatus.parse(await ipc.invoke("zli:updates:download")),

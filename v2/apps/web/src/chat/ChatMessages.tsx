@@ -5,11 +5,13 @@ import type { FileLinks } from "../files/FileIndex.js";
 import { useCopyFeedback } from "../review/links.js";
 import { IconButton } from "../ui/Button.js";
 import { Icon } from "../ui/Icon.js";
+import { type MatrixState, WorkingMatrix } from "../ui/WorkingMatrix.js";
 import { AttachedContextTags } from "./AttachedContextTags.js";
 import { splitAttachedContext } from "./attachedContext.js";
 import { fileName, splitAttachedFiles } from "./attachedFiles.js";
 import { ChatImage, isImagePath } from "./ChatImage.js";
 import { FileBadge } from "./FileBadge.js";
+import { linkedText } from "./LinkedText.js";
 import { liveness } from "./liveStatus.js";
 import { Markdown } from "./Markdown.js";
 import { CitationContext, citationsFor, type Source, SourcesRow } from "./Sources.js";
@@ -24,6 +26,7 @@ import { elapsedLabel } from "./WorkLog.js";
 export function WorkingStatus({
   label,
   live,
+  state: given,
   since,
   lastOutputAt,
   connected = true,
@@ -31,6 +34,8 @@ export function WorkingStatus({
 }: {
   label: string;
   live: boolean;
+  /** What the agent is doing, for its mark. Without it the mark says only what `live` and the label prove. */
+  state?: MatrixState | undefined;
   since?: string | undefined;
   /** When the agent last wrote anything, so a long silence can be named instead of looking like progress. */
   lastOutputAt?: string | undefined;
@@ -46,27 +51,37 @@ export function WorkingStatus({
     const timer = setInterval(() => setNow(Date.now()), 1_000);
     return () => clearInterval(timer);
   }, []);
-  const state = liveness({ connected, lastOutputAt, now });
+  const quiet = liveness({ connected, lastOutputAt, now });
+  // Not live means a tool runs or the agent waits for the person, and only a waiting agent has no last output.
+  const state =
+    given ??
+    (live ? (label === "Working" ? "working" : "thinking") : lastOutputAt === undefined ? "waiting" : "working");
+  const waiting = state === "waiting";
+  // Heard once when the work starts and again when the person is needed. The steps in between are only shown.
+  const [heard, setHeard] = useState({ waiting, label });
+  if (heard.waiting !== waiting) setHeard({ waiting, label });
   return (
-    <p className="chat-working">
-      <span className={`chat-working-label${live && !state ? " shimmer-text" : ""}`} role="status">
-        {label}
+    <p className="chat-working has-matrix">
+      <WorkingMatrix state={quiet?.kind === "offline" ? "idle" : state} size="md" />
+      <span className="sr-only" role="status">
+        {heard.label}
       </span>
       <span className="chat-working-time">{elapsedLabel(now - startedAt)}</span>
-      {state?.kind === "offline" ? (
+      <StepWords text={label} className={`chat-working-label${live && !quiet ? " shimmer-text" : ""}`} />
+      {quiet?.kind === "offline" ? (
         <span
           className="chat-working-note is-offline"
           title="Nothing from the agent can arrive until ZLI reconnects, so whether it is still working can't be seen."
         >
           Can't reach ZLI's background service. Reconnecting
         </span>
-      ) : state?.kind === "quiet" ? (
+      ) : quiet?.kind === "quiet" ? (
         <>
           <span
             className="chat-working-note"
             title="Its process hasn't exited, so ZLI leaves it running. Long builds and tests are often quiet. Stop it if it looks stuck."
           >
-            No output for {state.minutes} min
+            No output for {quiet.minutes} min
           </span>
           {onStop ? (
             <button type="button" className="chat-working-action" onClick={onStop}>
@@ -76,6 +91,23 @@ export function WorkingStatus({
         </>
       ) : null}
     </p>
+  );
+}
+
+/**
+ * The words for the current step. A new step's words rise into place; words that only grow, as a line of thought
+ * does while it streams, change where they stand.
+ */
+function StepWords({ text, className }: { text: string; className: string }) {
+  const [shown, setShown] = useState({ text, step: 0 });
+  if (shown.text !== text)
+    setShown({ text, step: shown.step + (text.startsWith(shown.text) || shown.text.startsWith(text) ? 0 : 1) });
+  return (
+    <span className={className}>
+      <span key={shown.step} className="chat-working-words">
+        {text}
+      </span>
+    </span>
   );
 }
 
@@ -193,7 +225,7 @@ export const UserMessage = memo(function UserMessage({
           })}
         </ul>
       ) : null}
-      {said ? <p className={long && !expanded ? "is-clamped" : undefined}>{said}</p> : null}
+      {said ? <p className={long && !expanded ? "is-clamped" : undefined}>{linkedText(said)}</p> : null}
       {long ? (
         <button
           type="button"
@@ -242,7 +274,7 @@ export const AssistantMessage = memo(function AssistantMessage({
       data-citation-role="assistant"
     >
       <CitationContext.Provider value={citations}>
-        <Markdown text={message.text} links={links} showImages />
+        <Markdown text={message.text} links={links} showMedia />
       </CitationContext.Provider>
       {reply && sources?.length ? <SourcesRow sources={sources} /> : null}
       {reply ? (

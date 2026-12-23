@@ -36,6 +36,7 @@ import {
   desktopCapturer,
   dialog,
   ipcMain,
+  nativeTheme,
   net,
   protocol,
   safeStorage,
@@ -51,6 +52,7 @@ import {
   isAgentControlAction,
 } from "./agents/AgentControlActions.js";
 import { ReachRequests } from "./agents/ReachRequests.js";
+import { leaveAppImage } from "./app/appImageEnvironment.js";
 import { CrashReporter } from "./app/CrashReporter.js";
 import { busyAgentCount, QuitController, quitWarning } from "./app/QuitController.js";
 import { bringToFront, claimSingleInstance } from "./app/SingleInstance.js";
@@ -68,7 +70,8 @@ import {
   type WakeableWebContents,
 } from "./browser/HiddenRendering.js";
 import { createProjectCheckout } from "./browser/projectCheckout.js";
-import { type CaptureDependencies, captureSource, listCaptureSources, parseSourceId } from "./capture/WindowCapture.js";
+import { worktreeBusy } from "./browser/TabParking.js";
+import { createWindowCapture, hasSystemPicker, parseSourceId } from "./capture/WindowCapture.js";
 import { DesktopDiagnostics } from "./diagnostics/DesktopDiagnostics.js";
 import { BoatProvider } from "./machines/cloud/BoatProvider.js";
 import { CloudMachineManager } from "./machines/cloud/CloudMachineManager.js";
@@ -128,26 +131,32 @@ import { windowsHello } from "./security/windowsHello.js";
 import { DISK_CACHE_BYTES, trimCodeCaches } from "./storage/cacheLimits.js";
 import { writeJsonFile } from "./storage/writeJsonFile.js";
 import { createElectronTray } from "./tray/electronTray.js";
+import { linuxTrayShown } from "./tray/linuxTray.js";
 import { TrayController } from "./tray/TrayController.js";
-import { registerUpdates } from "./updates/electronUpdates.js";
+import { registerUpdates, type ShowUpdates } from "./updates/electronUpdates.js";
 import { resolveAppAsset } from "./window/ElectronProtocol.js";
 import {
   applyWindowChrome,
   applyZoomKeys,
   type BrowserWindowConstructor,
   createMainWindow,
-  DEFAULT_CHROME,
   fitTitleBar,
   nextZoomFactor,
   parseWindowChrome,
   type WindowChrome,
   type Zoom,
 } from "./window/ElectronWindow.js";
+import { pageInColor, startupChrome } from "./window/startupChrome.js";
+import { videoResponse } from "./window/videoResponse.js";
 import { windowsAppDetails, windowsAppId } from "./window/windowsTaskbar.js";
 
 const DEFAULT_ENVIRONMENT_ID = "00000000-0000-4000-8000-000000000001";
 const APP_ORIGIN = "zli-v2://app";
 const DESKTOP_DIST = dirname(fileURLToPath(import.meta.url));
+/** The longest the window waits for its page to load, and then for the page to say which theme it uses. */
+const PAGE_WAIT_MS = 3_000;
+/** The tray and dock icons take up to 90 ms of the main thread, which the page needs while it loads. */
+const ICONS_DELAY_MS = 1_000;
 const STARTUP_EPOCH_MS = Date.now();
 const STARTUP_TIMING_ENABLED = process.env.ZLI_STARTUP_TIMING === "1";
 
@@ -165,10 +174,13 @@ function appBuildId(): string {
   }
 }
 
+// Before anything starts a process, since every one of them inherits this environment.
+leaveAppImage(process.env);
+
 protocol.registerSchemesAsPrivileged([
   {
     scheme: "zli-v2",
-    privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
+    privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true },
   },
 ]);
 
@@ -190,9 +202,8 @@ const defaultUserData = app.getPath("userData");
 // is blocked by a copy on other data, such as an installed ZLI or another test. This must run before the lock.
 if (process.env.ZLI_DATABASE_PATH) app.setPath("userData", `${resolve(process.env.ZLI_DATABASE_PATH)}.user-data`);
 
-// Chromium would otherwise size its caches from free disk space. Both run before the profile opens.
+// Chromium would otherwise size its caches from free disk space. This runs before the profile opens.
 app.commandLine.appendSwitch("disk-cache-size", String(DISK_CACHE_BYTES));
-trimCodeCaches(app.getPath("sessionData"), appBuildId());
 
 let environment: EnvironmentProcess | undefined;
 let runtime: RuntimeClient | undefined;
@@ -212,6 +223,7 @@ const runtimeFeed: Pick<RuntimeClient, "projection" | "subscribe"> = {
 let browserManager: BrowserManager | undefined;
 let browserControl: BrowserControlServer | undefined;
 let mobile: MobileService | undefined;
+const phoneStreams = new Set<(event: import("@zli-v2/contracts").MobileStreamEvent) => void>();
 let mobileSettings: MobileSettingsStore | undefined;
 let mobileDev: MobileDev | undefined;
 /** What zli:test:mobile can call. Empty unless a mock test launch asked for the fake mobile service. */
@@ -248,6 +260,8 @@ const OPEN_IN_TTL_MS = 60_000;
 // app.exit skips before-quit and will-quit, whose shutdown would stop the daemon the first copy still uses.
 const firstInstance = claimSingleInstance(app, () => mainWindow);
 if (!firstInstance) app.exit(0);
+// Before the profile opens, and only with the lock: a second launch must not delete caches the first copy is using.
+else trimCodeCaches(app.getPath("sessionData"), appBuildId());
 
 /** An icon from apps/desktop/build, which packaged builds carry next to dist. */
 function appIcon(name: string): string | undefined {
@@ -258,21 +272,36 @@ function appIcon(name: string): string | undefined {
 async function main(): Promise<void> {
   await app.whenReady();
   markStartup("app-ready");
-  // Packaged macOS builds take the dock icon from the bundle. A development launch shows Electron's until
-  // this runs, so it goes before the daemon and server start rather than after the window opens.
-  const dockIcon = process.platform === "darwin" && !app.isPackaged ? appIcon("icon.png") : undefined;
-  if (dockIcon) app.dock?.setIcon(dockIcon);
   const rendererRoot = process.env.ZLI_RENDERER_ROOT ?? defaultRendererRoot();
   session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
     callback(isPermissionAllowed(permission));
   });
   session.defaultSession.setPermissionCheckHandler((_webContents, permission) => isPermissionAllowed(permission));
+  // The window starts loading while the handlers are still being registered, so its renderer process and preload
+  // start in the meantime. The page's scripts are held until every channel they can call exists.
+  let openScripts: () => void = () => undefined;
+  const scriptsOpen = new Promise<void>((resolveOpen) => {
+    openScripts = resolveOpen;
+  });
   protocol.handle("zli-v2", async (request) => {
     const frame = visualFrameResponse(request.url);
     if (frame) return frame;
+    // A remote machine's worktree paths mean nothing on this computer's disk.
+    const video = await videoResponse(request, (worktreeId) =>
+      machines?.isRemoteActive()
+        ? undefined
+        : runtime
+            ?.projection()
+            ?.worktrees.find((entry) => entry.worktreeId === worktreeId && entry.status !== "cancelled")?.path,
+    );
+    if (video) return video;
     const asset = resolveAppAsset(rendererRoot, request.url);
     if (!asset) return new Response("Not found", { status: 404 });
-    return withRendererPolicy(await net.fetch(pathToFileURL(asset).toString()));
+    if (asset.endsWith(".js")) await scriptsOpen;
+    const response = await net.fetch(pathToFileURL(asset).toString());
+    if (!asset.endsWith(".html") || !response.ok) return withRendererPolicy(response);
+    const { status, headers } = response;
+    return withRendererPolicy(new Response(pageInColor(await response.text(), windowChrome), { status, headers }));
   });
   const databasePath = process.env.ZLI_DATABASE_PATH ?? join(app.getPath("userData"), "runtime.sqlite");
   // Test launches keep scratch chats next to their throwaway database.
@@ -319,6 +348,8 @@ async function main(): Promise<void> {
   chromePath = process.env.ZLI_DATABASE_PATH
     ? `${databasePath}.window-chrome.json`
     : join(app.getPath("userData"), "window-chrome.json");
+  const startup = startupChrome(readSavedChrome(chromePath), nativeTheme.shouldUseDarkColors);
+  windowChrome = startup.chrome;
   registerIpc(desktopDiagnostics);
   // Before the window loads: its preload reads which machine it shows as the page starts.
   registerMachines(process.env.ZLI_DATABASE_PATH ? dirname(databasePath) : app.getPath("userData"), keychain);
@@ -326,13 +357,23 @@ async function main(): Promise<void> {
     ipcMain,
     presenceSettings({ presence, codec: keychain, path: keyPath, key: () => sealingState.key }),
   );
+  // Creating the window holds this thread for about 100 ms. The keychain and the disk answer meanwhile, so the
+  // runtime starts right after it.
+  const browserToolsReady = startBrowserControl(databasePath).then((result) => {
+    markStartup("browser-control-ready");
+    return result;
+  });
+  const sealingReady = secretsKey(keyPath, keychain, undefined, presence).then((result) => {
+    markStartup("keychain-ready");
+    return result;
+  });
   const window = createMainWindow(
     BrowserWindow as unknown as BrowserWindowConstructor,
     join(DESKTOP_DIST, "preload.js"),
     APP_ORIGIN,
     process.platform,
     appIcon("icon-square.png"),
-    readWindowChrome(chromePath),
+    windowChrome,
     () => {
       void crashReporter.report({
         source: "Renderer crash",
@@ -348,6 +389,10 @@ async function main(): Promise<void> {
   markStartup("window-created");
   applyZoomKeys(window, zoomApp);
   const rendererUrl = process.env.ZLI_RENDERER_URL ?? `${APP_ORIGIN}/index.html`;
+  // A dev server serves its pages itself, without waiting for openScripts, so they load once the handlers exist.
+  const pageLoaded = process.env.ZLI_RENDERER_URL ? undefined : window.loadURL?.(rendererUrl);
+  // The load is awaited below; until then a failure must not count as unhandled.
+  void pageLoaded?.catch(() => undefined);
   popOuts = new PopOutWindows({
     create: (options) => new BrowserWindow(options) as unknown as PopOutWindowLike,
     preloadPath: join(DESKTOP_DIST, "device-preload.js"),
@@ -371,21 +416,30 @@ async function main(): Promise<void> {
   electronWindow.on("close", (event) => {
     if (quitController.exiting) return;
     event.preventDefault();
-    if (tray?.hideOnClose()) return;
-    app.quit();
+    const hideOrQuit = () => {
+      // Closed before ICONS_DELAY_MS has passed, there is no tray icon yet.
+      if (!tray?.active) tray?.update(runtime?.projection());
+      if (!tray?.hideOnClose()) app.quit();
+    };
+    if (process.platform !== "linux") hideOrQuit();
+    else void linuxTrayShown().then((shown) => (shown ? hideOrQuit() : app.quit()));
   });
+  let showUpdates: ShowUpdates | undefined;
   tray = new TrayController({
-    createTray: () => createElectronTray(appIcon(process.platform === "darwin" ? "icon.png" : "icon-square.png")),
+    createTray: () =>
+      createElectronTray(
+        // Packaged builds carry only the square icon.
+        (process.platform === "darwin" ? appIcon("icon.png") : undefined) ?? appIcon("icon-square.png"),
+      ),
     showWindow: () => bringToFront(electronWindow),
     hideWindow: () => electronWindow.hide(),
+    checkForUpdates: () => showUpdates?.(),
     quit: () => app.quit(),
     command: (command) =>
       runtime
         ? runtime.command({ protocolVersion: 1, commandId: randomUUID(), command })
         : Promise.reject(new Error("ZLI's runtime is still starting.")),
   });
-  tray.update(undefined);
-  runtimeFeed.subscribe((projection) => tray?.update(projection));
   browserManager = new BrowserManager(
     {
       create: ({ session: browserSession }) =>
@@ -406,6 +460,7 @@ async function main(): Promise<void> {
     },
     {
       sessionModule: session,
+      parking: { inUse: (worktreeId) => worktreeBusy(runtime?.projection(), worktreeId) },
       zoomFactor: () => (electronWindow.webContents.isDestroyed() ? 1 : electronWindow.webContents.getZoomFactor()),
       onProjection: (tab) => {
         void runtime
@@ -441,16 +496,7 @@ async function main(): Promise<void> {
   // The runtime starts or adopts the terminal daemon on the first PTY, including restored terminals.
   let latestDescriptor: { url: string; token: string } | undefined;
   const bootBackend = (async (): Promise<RuntimeClient> => {
-    const [browserToolPaths, sealing] = await Promise.all([
-      startBrowserControl(databasePath).then((result) => {
-        markStartup("browser-control-ready");
-        return result;
-      }),
-      secretsKey(keyPath, keychain, undefined, presence).then((result) => {
-        markStartup("keychain-ready");
-        return result;
-      }),
-    ]);
+    const [browserToolPaths, sealing] = await Promise.all([browserToolsReady, sealingReady]);
     sealingState = sealing;
     if (quitController.exiting) throw new Error("ZLI is shutting down.");
     // The server deletes the handoff file once it reads it, so every server start (a restart too) gets a new one.
@@ -490,6 +536,7 @@ async function main(): Promise<void> {
         if (quitController.exiting) throw new Error("ZLI is shutting down.");
         return connectWebSocket(((await environment?.start()) ?? descriptor).url);
       },
+      parkedSteps: true,
     });
     if (quitController.exiting) {
       client.close();
@@ -550,7 +597,7 @@ async function main(): Promise<void> {
     console.error("Desktop peer sharing could not start", error);
   });
 
-  const [registeredNotifier, , registeredMobileAccess] = await Promise.all([
+  const [registeredNotifier, registeredUpdates, registeredMobileAccess] = await Promise.all([
     registerAgentNotifications({
       window: electronWindow,
       runtime: runtimeFeed,
@@ -568,9 +615,21 @@ async function main(): Promise<void> {
         : join(app.getPath("userData"), "update-settings.json"),
       openExternal: openExternalUrl,
       prepareToInstall: () => quitController.stop(),
+      showWindow: () => bringToFront(electronWindow),
       log: (level, message) => desktopDiagnostics.record(level, message, { component: "updates" }),
-    }).catch((error: unknown) => console.error("Update checks could not start", error)),
+    }).catch((error: unknown) => {
+      console.error("Update checks could not start", error);
+      return undefined;
+    }),
     registerMobileAccess({
+      devices: () =>
+        mobile && {
+          manager: mobile.manager,
+          subscribe: (listener) => {
+            phoneStreams.add(listener);
+            return () => phoneStreams.delete(listener);
+          },
+        },
       window: electronWindow,
       settingsPath: process.env.ZLI_DATABASE_PATH
         ? `${databasePath}.mobile-access.json`
@@ -584,6 +643,7 @@ async function main(): Promise<void> {
       projection: () => runtime?.projection(),
       subscribe: (listener) => runtimeFeed.subscribe((projection) => listener(projection)),
       fetch: (url, init) => net.fetch(url, init),
+      browser: () => browserManager,
       log: (level, message, detail) => desktopDiagnostics.record(level, message, { component: "mobile", ...detail }),
     }).catch((error: unknown) => {
       console.error("Phone access could not start", error);
@@ -591,19 +651,30 @@ async function main(): Promise<void> {
     }),
   ]);
   notifier = registeredNotifier;
+  showUpdates = registeredUpdates;
   mobileAccess = registeredMobileAccess;
   markStartup("ipc-ready");
-
-  // ready-to-show can fire before loadURL resolves, so the listener goes first. A window that misses it
-  // stays hidden and Chromium stops drawing frames for it.
-  window.once?.("ready-to-show", () => {
-    // Chromium restores the last zoom for the app's origin, so the native controls are fitted to it first.
-    fitTitleBar(window, process.platform, window.webContents.getZoomFactor?.() ?? 1);
-    window.show?.();
-    markStartup("window-shown");
-  });
-  if (window.loadURL) await window.loadURL(rendererUrl);
-  if (window.isVisible?.() === false) window.show?.();
+  openScripts();
+  const loaded = pageLoaded ?? window.loadURL?.(rendererUrl);
+  // One picture that never arrives must not keep the window shut.
+  await Promise.race([loaded, new Promise((done) => setTimeout(done, PAGE_WAIT_MS))]);
+  markStartup("page-loaded");
+  if (!startup.certain) await Promise.race([themeApplied, new Promise((done) => setTimeout(done, PAGE_WAIT_MS))]);
+  if (electronWindow.isDestroyed()) return;
+  // Chromium restores the last zoom for the app's origin, so the native controls are fitted to it first.
+  fitTitleBar(window, process.platform, window.webContents.getZoomFactor?.() ?? 1);
+  // Shown in the theme's own background color, which the page then paints over. Drawing the window holds this thread
+  // for about 65 ms, so any earlier it would hold up the scripts the page asks this process for.
+  window.show?.();
+  markStartup("window-shown");
+  setTimeout(() => {
+    if (quitController.exiting) return;
+    tray?.update(runtime?.projection());
+    runtimeFeed.subscribe((projection) => tray?.update(projection));
+    // Packaged macOS builds take the dock icon from the bundle. A development launch shows Electron's until here.
+    const dockIcon = process.platform === "darwin" && !app.isPackaged ? appIcon("icon.png") : undefined;
+    if (dockIcon) app.dock?.setIcon(dockIcon);
+  }, ICONS_DELAY_MS);
 }
 
 /**
@@ -646,7 +717,13 @@ async function startBrowserControl(databasePath: string): Promise<BrowserToolPat
   const mobileEnv = withoutPrivateEnv(process.env);
   const mobileEvents: NonNullable<MobileServiceOptions["events"]> = {
     devices: (devices) => sendToMobileWindows("zli:mobile:devices", devices),
-    stream: (message) => sendToMobileWindows("zli:mobile:stream", message),
+    stream: (message, viewers) => {
+      for (const window of BrowserWindow.getAllWindows())
+        if (!window.webContents.isDestroyed() && viewers.has(streamViewer(window.webContents.id)))
+          window.webContents.send("zli:mobile:stream", message);
+      // Phones pick out the device they watch themselves.
+      for (const listener of phoneStreams) listener(message);
+    },
     setup: (progress) => sendToMobileWindows("zli:mobile:setup", progress),
   };
   // End-to-end tests drive a fake emulator, so they need no Android SDK, adb, or network.
@@ -658,7 +735,8 @@ async function startBrowserControl(databasePath: string): Promise<BrowserToolPat
     fakeMobile?.service ??
     createMobileService({
       os: hostOs(),
-      arch: hostArch(),
+      // An x64 build that an ARM computer translates still needs ARM tools and system images.
+      arch: app.runningUnderARM64Translation ? "arm64" : hostArch(),
       env: mobileEnv,
       home: app.getPath("home"),
       // The Android SDK and Java ZLI installs are large, so test launches share the real folder instead of
@@ -766,13 +844,18 @@ async function registerTestProject(client: RuntimeClient): Promise<void> {
 }
 
 let chromePath: string | undefined;
+let windowChrome: WindowChrome;
+let onThemeApplied: () => void = () => undefined;
+const themeApplied = new Promise<void>((resolveApplied) => {
+  onThemeApplied = resolveApplied;
+});
 
 /** The colors of the theme the renderer last applied, so the next launch opens without a flash. */
-function readWindowChrome(path: string): WindowChrome {
+function readSavedChrome(path: string): unknown {
   try {
-    return parseWindowChrome(JSON.parse(readFileSync(path, "utf8"))) ?? DEFAULT_CHROME;
+    return JSON.parse(readFileSync(path, "utf8")) as unknown;
   } catch {
-    return DEFAULT_CHROME;
+    return undefined;
   }
 }
 
@@ -1016,7 +1099,12 @@ function registerIpc(desktopDiagnostics: DesktopDiagnostics): void {
     const window = BrowserWindow.fromWebContents(event.sender);
     if (window && !window.isDestroyed()) applyWindowChrome(window, chrome, process.platform);
     // Only the main window's theme is remembered; pop-outs follow the same setting anyway.
-    if (chromePath && window === mainWindow) await writeJsonFile(chromePath, chrome).catch(() => undefined);
+    if (window === mainWindow) onThemeApplied();
+    const isDraft = (input as { draft?: unknown }).draft === true;
+    if (chromePath && window === mainWindow && !isDraft) {
+      windowChrome = chrome;
+      await writeJsonFile(chromePath, chrome).catch(() => undefined);
+    }
     return { accepted: true };
   });
   ipcMain.handle("zli:app:quit", () => {
@@ -1065,8 +1153,8 @@ function registerIpc(desktopDiagnostics: DesktopDiagnostics): void {
     if (!scratchFolderPath) throw new Error("ZLI is still starting.");
     return ensureScratchFolder(scratchFolderPath);
   });
-  const capture: CaptureDependencies = {
-    getSources: (options) => desktopCapturer.getSources(options),
+  const captureDependencies = {
+    getSources: (options: Electron.SourcesOptions) => desktopCapturer.getSources(options),
     largestDisplay: () =>
       screen.getAllDisplays().reduce(
         (largest, display) => {
@@ -1077,8 +1165,9 @@ function registerIpc(desktopDiagnostics: DesktopDiagnostics): void {
         { width: 1, height: 1 },
       ),
   };
-  ipcMain.handle("zli:capture:sources", () => listCaptureSources(capture));
-  ipcMain.handle("zli:capture:take", (_event, input: unknown) => captureSource(capture, parseSourceId(input)));
+  const capture = createWindowCapture(captureDependencies, hasSystemPicker(process.platform, process.env));
+  ipcMain.handle("zli:capture:sources", () => capture.list());
+  ipcMain.handle("zli:capture:take", (_event, input: unknown) => capture.take(parseSourceId(input)));
   ipcMain.handle("zli:menu:trigger", (_event, input: { command?: string }) => {
     if (!input || !["new-project", "settings", "toggle-sidebar"].includes(input.command ?? "")) {
       throw new Error("Unknown menu command.");
@@ -1276,7 +1365,7 @@ function zoomApp(zoom: Zoom): void {
   void browserManager?.relayout();
 }
 
-/** Device and stream events go to the main window and to every pop-out window showing a device. */
+/** Device events go to the main window and to every pop-out window showing a device. */
 function sendToMobileWindows(channel: string, payload: unknown): void {
   if (mainWindow && !mainWindow.webContents.isDestroyed()) mainWindow.webContents.send(channel, payload);
   for (const target of popOuts?.targets() ?? []) target.send?.(channel, payload);

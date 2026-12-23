@@ -45,7 +45,12 @@ export function openSshTransport(input: {
     }
     const messageListeners = new Set<(message: unknown) => void>();
     const closeListeners = new Set<() => void>();
-    let buffer = "";
+    /**
+     * The pieces of a line still arriving. ssh splits its output anywhere, even inside a multi-byte character, so they
+     * are decoded only once the line ends. That also keeps a long line from being scanned again per chunk.
+     */
+    let partial: Buffer[] = [];
+    let partialBytes = 0;
     let stderr = "";
     let preface: Preface | undefined;
     let closed = false;
@@ -112,17 +117,25 @@ export function openSshTransport(input: {
       for (const listener of messageListeners) listener(value);
     };
     child.stdout?.on("data", (chunk) => {
-      buffer += chunk.toString();
-      if (buffer.length > MAX_LINE_BYTES && !buffer.includes("\n")) {
-        transport.close();
-        return;
-      }
-      let newline = buffer.indexOf("\n");
-      while (newline >= 0) {
-        const line = buffer.slice(0, newline).trim();
-        buffer = buffer.slice(newline + 1);
+      const bytes = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+      let start = 0;
+      // Nothing after a close is read: the rest of a line that was too long is not a message.
+      while (!closedByUs) {
+        const newline = bytes.indexOf("\n", start);
+        const piece = bytes.subarray(start, newline < 0 ? undefined : newline);
+        partialBytes += piece.length;
+        if (partialBytes > MAX_LINE_BYTES) {
+          partial = [];
+          transport.close();
+          return;
+        }
+        partial.push(piece);
+        if (newline < 0) return;
+        const line = Buffer.concat(partial, partialBytes).toString("utf8").trim();
+        partial = [];
+        partialBytes = 0;
         if (line) handleLine(line);
-        newline = buffer.indexOf("\n");
+        start = newline + 1;
       }
     });
     child.stderr?.on("data", (chunk) => {

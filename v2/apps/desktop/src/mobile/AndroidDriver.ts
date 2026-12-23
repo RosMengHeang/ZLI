@@ -163,7 +163,11 @@ export class AndroidDriver implements MobileDriver {
       const port =
         preferred !== undefined && !serials.includes(`emulator-${preferred}`) ? preferred : freeEmulatorPort(serials);
       serial = `emulator-${port}`;
-      process = this.#deps.runner.spawn(tools.emulator, emulatorBootArgs(avdName, port, options), { env: tools.env });
+      process = this.#deps.runner.spawn(tools.emulator, emulatorBootArgs(avdName, port, options), {
+        env: tools.env,
+        // On Windows emulator.exe only waits for the qemu process that runs the device.
+        killTree: true,
+      });
       this.#started.set(avdName, process);
       this.#startedSerials.set(avdName, serial);
       this.#avdNames.set(serial, avdName);

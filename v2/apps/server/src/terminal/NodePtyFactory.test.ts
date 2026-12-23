@@ -51,6 +51,42 @@ describe("NodePtyFactory", () => {
     expect(exitListeners).toHaveLength(1);
   });
 
+  it("joins output read in one turn and delivers all of it before the exit", async () => {
+    let emit = (_data: string): void => undefined;
+    let exit = (_event: { exitCode: number }): void => undefined;
+    const factory = new NodePtyFactory({
+      load: async () => ({
+        spawn: () => ({
+          pid: 2024,
+          write: () => undefined,
+          resize: () => undefined,
+          kill: () => undefined,
+          onData: (listener) => {
+            emit = listener;
+            return { dispose: () => undefined };
+          },
+          onExit: (listener) => {
+            exit = listener;
+            return { dispose: () => undefined };
+          },
+        }),
+      }),
+    });
+    const pty = await factory.spawn({ cwd: "/work", shell: "/bin/bash", cols: 80, rows: 24 });
+    const seen: string[] = [];
+    pty.onData((data) => seen.push(data));
+    pty.onExit((event) => seen.push(`exit ${event.code}`));
+
+    emit("one ");
+    emit("two");
+    expect(seen).toEqual([]);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(seen).toEqual(["one two"]);
+    emit("last");
+    exit({ exitCode: 3 });
+    expect(seen).toEqual(["one two", "last", "exit 3"]);
+  });
+
   it("routes a Windows .cmd agent shim through cmd.exe with a verbatim command line", async () => {
     const spawned: Array<{ shell: string; args: string[] | string; env: NodeJS.ProcessEnv }> = [];
     const factory = new NodePtyFactory({ platform: "win32", load: async () => recordingModule(spawned) });

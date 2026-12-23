@@ -21,6 +21,7 @@ import {
   upsertUsageRecord,
   withAgentName,
   withProjectNotes,
+  withSuggestion,
 } from "@zli-v2/contracts";
 
 export function createEmptyProjection(environment: EnvironmentDescriptor): RuntimeProjection {
@@ -227,6 +228,14 @@ function applyProjectionEvent(projection: RuntimeProjection, envelope: RuntimeEv
         ),
         lastSequence: envelope.sequence,
       };
+    case "thread.suggestion.changed":
+      return {
+        ...projection,
+        threads: projection.threads.map((thread) =>
+          thread.threadId === event.threadId ? withSuggestion(thread, event.suggestion) : thread,
+        ),
+        lastSequence: envelope.sequence,
+      };
     case "thread.start.requested":
       return {
         ...projection,
@@ -305,6 +314,16 @@ function applyProjectionEvent(projection: RuntimeProjection, envelope: RuntimeEv
         ),
         lastSequence: envelope.sequence,
       };
+    case "thread.served-model.recorded":
+      return {
+        ...projection,
+        threads: projection.threads.map((thread) => {
+          if (thread.threadId !== event.threadId) return thread;
+          const { servedModel: _, ...rest } = thread;
+          return event.servedModel ? { ...rest, servedModel: event.servedModel } : rest;
+        }),
+        lastSequence: envelope.sequence,
+      };
     case "thread.message.appended":
       return {
         ...projection,
@@ -362,7 +381,7 @@ function applyProjectionEvent(projection: RuntimeProjection, envelope: RuntimeEv
           const { stopRequested: _, ...rest } = thread;
           // Working from the moment a message is accepted, so a second message queues instead of racing it.
           return {
-            ...rest,
+            ...withSuggestion(rest, undefined),
             ...(thread.status === "idle" ? { status: "working" as const, updatedAt: envelope.occurredAt } : {}),
             ...(permissionMode ? { permissionMode } : {}),
             ...(reasoningEffort ? { reasoningEffort } : {}),

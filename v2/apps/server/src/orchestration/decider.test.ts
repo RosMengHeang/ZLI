@@ -453,6 +453,15 @@ describe("permission mode changes", () => {
     expect(decide(withThread("unsupported"), send("full-access"))).toEqual([
       { type: "thread.send.requested", threadId, text: "next" },
     ]);
+    // Grok Build's chat saved without a level never ran with full access, so picking it is a change.
+    const state = withThread("in-session");
+    const threads = state.threads.map(({ permissionMode: _none, ...thread }) => ({
+      ...thread,
+      provider: "cursor-agent",
+    }));
+    expect(decide({ ...state, threads }, send("full-access"))).toEqual([
+      { type: "thread.send.requested", threadId, text: "next", permissionMode: "full-access" },
+    ]);
     expect(() => decide(withThread("unsupported"), send("supervised"))).toThrow(DomainError);
     expect(() => decide(withThread(), send("supervised"))).toThrow(/keeps its permission mode/u);
   });
@@ -666,6 +675,13 @@ describe("queued messages", () => {
         decide(ended, { type: "thread.respond", threadId, requestId: "r1", decision: { approved: true } }),
       ).toThrow(/does not exist/u);
     }
+
+    // A request is answered only through its own chat: a peer may name a chat it can use and another one's request.
+    for (const answer of [
+      { type: "thread.respond", threadId, requestId: "r2", decision: { approved: true } },
+      { type: "thread.user-input", threadId, requestId: "r2", answers: {} },
+    ] as const)
+      expect(() => decide(waiting, answer), answer.type).toThrow(/does not exist/u);
 
     const idle = apply(waiting, { type: "thread.status", threadId, status: "idle" });
     expect(decide(idle, { type: "thread.queue.flush", threadId })).toEqual([
@@ -1109,6 +1125,21 @@ describe("agent names", () => {
     state = fold(state, decide(state, start(secondThread, "bob")));
     state = fold(state, decide(state, queue));
     expect(state.threads.map((thread) => thread.name)).toEqual([undefined, "bob"]);
+  });
+
+  it("records the model an agent switched to on its own, and clears it when it switches back", () => {
+    let state = fold(twoProjects(), decide(twoProjects(), start(firstThread, "Bob")));
+    const served = (servedModel?: string): RuntimeCommand => ({
+      type: "thread.served-model",
+      threadId: firstThread,
+      ...(servedModel ? { servedModel } : {}),
+    });
+    expect(decide(state, served())).toEqual([]);
+    state = fold(state, decide(state, served("glm-5.3")));
+    expect(state.threads[0]?.servedModel).toBe("glm-5.3");
+    expect(decide(state, served("glm-5.3"))).toEqual([]);
+    state = fold(state, decide(state, served()));
+    expect(state.threads[0]).not.toHaveProperty("servedModel");
   });
 
   it("keeps a usage limit stop until the agent runs again, with auto-resume the person set", () => {
