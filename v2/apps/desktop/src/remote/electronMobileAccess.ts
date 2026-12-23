@@ -10,6 +10,7 @@ import { MobileAccessStore, type SecretCodec } from "./MobileAccessStore.js";
 import { DEFAULT_MOBILE_PORT, MobileGateway, type UpstreamTarget } from "./MobileGateway.js";
 import { PairingWindow } from "./PairingWindow.js";
 import { PhonePush, type PushFetch } from "./PhonePush.js";
+import { SwitchRelay } from "./SwitchRelay.js";
 
 const random = (length: number) => new Uint8Array(randomBytes(length));
 
@@ -111,12 +112,26 @@ export async function registerMobileAccess(options: {
       .catch(() => undefined);
   };
 
-  const gateway = new MobileGateway({
+  const switches = new SwitchRelay({
+    send: (request) => {
+      if (window.isDestroyed()) return false;
+      window.webContents.send("zli:switches:request", request);
+      return true;
+    },
+    projection: options.projection,
+    onChange: (list) => gateway.publishSwitches(list),
+  });
+  ipcMain.handle("zli:switches:publish", (_event, input: unknown) => switches.publish(input));
+  ipcMain.handle("zli:switches:answer", (_event, input: unknown) => switches.answer(input));
+  ipcMain.handle("zli:switches:read-file", (_event, input: unknown) => switches.readFile(input));
+
+  const gateway: MobileGateway = new MobileGateway({
     store,
     pairing,
     random,
     upstream: options.upstream,
     projection: options.projection,
+    switches,
     desktopName,
     hosts: reachableHosts,
     onChange: publish,

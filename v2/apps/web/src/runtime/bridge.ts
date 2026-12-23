@@ -3,6 +3,9 @@ import type {
   AgentReachRequest,
   BrowserTabProjection,
   BrowserViewport,
+  ChatSwitchAction,
+  ChatSwitchAnswer,
+  ChatSwitchSummary,
   MobileAccessStatus,
   MobileAvdCreateInput,
   MobileAvdList,
@@ -150,6 +153,14 @@ export type ZliBridge = {
     cancelPairing(): Promise<MobileAccessStatus>;
     revoke(deviceId: string): Promise<MobileAccessStatus>;
     onStatus(listener: (status: MobileAccessStatus) => void): () => void;
+  };
+  /** Present in the desktop app. Shares the waiting agent switches with the paired phones. */
+  chatSwitches?: {
+    publish(switches: ChatSwitchSummary[]): Promise<void>;
+    /** What a phone asked for. The listener does it and answers. */
+    onRequest(listener: (action: ChatSwitchAction) => ChatSwitchAnswer): () => void;
+    /** The bytes of a queued message's file as base64, or undefined when it cannot be read. */
+    readFile(threadId: string, path: string): Promise<string | undefined>;
   };
   /** Present in the desktop app. Questions from agents that want to reach other projects. */
   agentReach?: {

@@ -1,3 +1,4 @@
+import { conversationThreads } from "@zli-v2/client-runtime";
 import {
   AgentName,
   agentNameTaken,
@@ -15,6 +16,8 @@ import { shallowArrayEqual } from "../runtime/runtimeStore.js";
 import type { RunStart } from "./bestOf.js";
 import { customChatTitle } from "./chatTitles.js";
 import type { FirstMessageFile } from "./handoff.js";
+
+export { conversationThreads };
 
 export type SessionMode = "terminal" | "chat";
 
@@ -329,27 +332,6 @@ export const sessionStatusLabel: Record<SessionStatus, string> = {
   ended: "Stopped",
   failed: "Failed",
 };
-
-/**
- * The threads of one chat, oldest first: the thread itself and the ones it carries on, from each time the
- * person moved the chat to another agent or model.
- */
-export function conversationThreads(
-  thread: ThreadProjection,
-  threads: readonly ThreadProjection[] | undefined,
-): ThreadProjection[] {
-  const chain = [thread];
-  const seen = new Set([thread.threadId]);
-  let current = thread;
-  while (current.continues && !seen.has(current.continues)) {
-    const earlier = threads?.find((candidate) => candidate.threadId === current.continues);
-    if (!earlier) break;
-    chain.unshift(earlier);
-    seen.add(earlier.threadId);
-    current = earlier;
-  }
-  return chain;
-}
 
 export function sessionTitle(
   session: Pick<AgentSession, "thread" | "provider" | "threads"> & { mode?: SessionMode | undefined },

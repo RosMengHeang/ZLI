@@ -2,6 +2,8 @@ import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { ChatSwitches } from "@zli-v2/client-runtime";
+import type { ChatSwitchAction } from "@zli-v2/contracts";
 import {
   type CreateWebSocket,
   fromBase64Url,
@@ -9,6 +11,7 @@ import {
   openRemoteSession,
   type RemoteConnectError,
   type RemoteSession,
+  type ServerUpdate,
   webCryptoRandomBytes as random,
   remoteUrl,
   toBase64Url,
@@ -20,6 +23,7 @@ import { WebSocketServer } from "ws";
 import { MobileAccessStore, type SecretCodec } from "./MobileAccessStore.js";
 import { MobileGateway } from "./MobileGateway.js";
 import { PairingWindow } from "./PairingWindow.js";
+import { SwitchRelay } from "./SwitchRelay.js";
 
 const environmentId = "00000000-0000-4000-8000-000000000001";
 const projectId = "40000000-0000-4000-8000-000000000001";
@@ -99,6 +103,8 @@ describe("MobileGateway", () => {
   let store: MobileAccessStore;
   let pairing: PairingWindow;
   let gateway: MobileGateway;
+  /** What the desktop window keeps. */
+  let switches: ChatSwitches;
   let port: number;
   let changes = 0;
   let now = Date.now();
@@ -111,7 +117,18 @@ describe("MobileGateway", () => {
     now = Date.now();
     pairing = new PairingWindow(random, () => now);
     changes = 0;
+    switches = new ChatSwitches();
+    const relay = new SwitchRelay({
+      send: ({ requestId, action }) => {
+        relay.answer({ requestId, answer: switches.act(action) });
+        return true;
+      },
+      projection: () => undefined,
+      onChange: (list) => gateway.publishSwitches(list),
+    });
+    switches.subscribe(() => relay.publish({ switches: switches.summary() }));
     gateway = new MobileGateway({
+      switches: relay,
       store,
       pairing,
       random,
@@ -388,6 +405,49 @@ describe("MobileGateway", () => {
     await code;
     await until(() => !gateway.connectedDeviceIds().has(deviceId));
     expect(gateway.attentiveDeviceIds().size).toBe(0);
+  });
+
+  it("keeps an agent switch a phone asked for after the phone is gone, and gives held files back on cancel", async () => {
+    const { session, phone } = await pairPhone();
+    expect(session.ready.switches).toBe(true);
+    const updates: ServerUpdate[] = [];
+    session.transport.onUpdate((update) => updates.push(update));
+    const ask = async (request: ChatSwitchAction, on = session, seen = updates) => {
+      const requestId = `${request.action}-${seen.length}`;
+      on.transport.send({ type: "gateway.switch", requestId, request });
+      const answer = () =>
+        seen.find((update) => update.type === "gateway.switch.answer" && update.requestId === requestId);
+      await until(() => answer() !== undefined);
+      return answer();
+    };
+    const files = [{ name: "a.jpg", mimeType: "image/jpeg" as const, dataBase64: "QUJD" }];
+    await ask({ action: "set", change: { threadId, provider: "codex", label: "Codex" } });
+    await ask({ action: "hold", threadId, message: { text: "Then add tests", files } });
+    // A phone that did not ask to follow, such as an older one, is not sent messages it does not know.
+    expect(updates.filter((update) => update.type === "gateway.switches")).toEqual([]);
+    session.transport.close();
+    await until(() => gateway.connectedDeviceIds().size === 0);
+    expect(switches.get(threadId)).toMatchObject({ provider: "codex", held: [{ text: "Then add tests", files }] });
+
+    const again = await resume(phone, session.paired?.deviceId ?? "", session.paired?.credential ?? "");
+    const later: ServerUpdate[] = [];
+    again.transport.onUpdate((update) => later.push(update));
+    again.transport.send({ type: "gateway.switches.follow" });
+    await until(() => later.length > 0);
+    expect(later[0]).toEqual({
+      type: "gateway.switches",
+      switches: [
+        { threadId, provider: "codex", label: "Codex", held: [{ text: "Then add tests", files: 1 }], running: false },
+      ],
+    });
+    // Changes made on the desktop reach the phone.
+    switches.update(threadId, { label: "Codex · High" });
+    await until(() => JSON.stringify(later).includes("Codex · High"));
+    expect(await ask({ action: "cancel", threadId }, again, later)).toMatchObject({
+      answer: { held: [{ text: "Then add tests", files }] },
+    });
+    expect(later.findLast((update) => update.type === "gateway.switches")).toMatchObject({ switches: [] });
+    again.transport.close();
   });
 
   it("tells the phone to try again when the runtime connection drops", async () => {

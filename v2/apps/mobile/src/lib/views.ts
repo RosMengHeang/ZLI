@@ -1,4 +1,4 @@
-import { agentTitle } from "@zli-v2/client-runtime";
+import { agentTitle, conversationThreads, latestThread, providerName, threadMessages } from "@zli-v2/client-runtime";
 import type {
   PermissionMode,
   ProjectProjection,
@@ -6,6 +6,7 @@ import type {
   RuntimeProjection,
   TerminalProjection,
   ThreadActivityProjection,
+  ThreadMessageProjection,
   ThreadProjection,
   ThreadQueuedMessage,
   ThreadRequestProjection,
@@ -106,7 +107,9 @@ export function projectSections(projection: RuntimeProjection): ProjectSection[]
         .filter((worktree) => worktree.projectId === project.projectId && worktree.status !== "cancelled")
         .map((worktree) => {
           const threads = projection.threads.filter((thread) => thread.worktreeId === worktree.worktreeId);
-          stoppedAgents += threads.filter((thread) => thread.status === "stopped").length;
+          stoppedAgents += threads.filter(
+            (thread) => thread.status === "stopped" && latestThread(projection.threads, thread.threadId) === thread,
+          ).length;
           const agents = threads
             .filter((thread) => thread.status !== "stopped")
             .map((thread) => agentRow(projection, thread))
@@ -123,6 +126,50 @@ export function projectSections(projection: RuntimeProjection): ProjectSection[]
       return { project, worktrees, stoppedAgents };
     })
     .sort((left, right) => left.project.name.localeCompare(right.project.name));
+}
+
+function switchedText(from: ThreadProjection, to: ThreadProjection, providers: RuntimeProjection["providers"]): string {
+  const found = providers?.find((entry) => entry.provider === to.provider);
+  const models = found?.status === "found" ? found.models : undefined;
+  const model = to.model && (models?.find((entry) => entry.id === to.model)?.label ?? to.model);
+  const name = providerName(to.provider, providers);
+  if (from.provider === to.provider) return `Switched to ${model || `${name}'s default model`}`;
+  return `Switched from ${providerName(from.provider, providers)} to ${name}${model ? ` · ${model}` : ""}`;
+}
+
+/** Whether a line was added by conversationMessages. */
+export function isSwitchLine(message: Pick<ThreadMessageProjection, "messageId">): boolean {
+  return message.messageId.startsWith("switch:");
+}
+
+/** A chat's messages across the agents it went through, with a line where it moved from one to the next. */
+export function conversationMessages(
+  projection: RuntimeProjection,
+  thread: ThreadProjection,
+): ThreadMessageProjection[] {
+  const messages: ThreadMessageProjection[] = [];
+  let before: ThreadProjection | undefined;
+  for (const entry of conversationThreads(thread, projection.threads)) {
+    const written = threadMessages(projection, entry.threadId);
+    if (written.length === 0 && entry !== thread) continue;
+    if (before)
+      messages.push({
+        messageId: `switch:${entry.threadId}`,
+        threadId: entry.threadId,
+        role: "system",
+        text: switchedText(before, entry, projection.providers),
+      });
+    messages.push(...written);
+    before = entry;
+  }
+  return messages;
+}
+
+/** Agents a chat can move to: installed on the desktop and not signed out. */
+export function switchableProviders(projection: RuntimeProjection | undefined, current: string) {
+  return installedProviders(projection).filter(
+    (provider) => provider.provider !== current && provider.login?.status !== "signed-out",
+  );
 }
 
 export type PendingRequest = { request: ThreadRequestProjection; thread: ThreadProjection; name: string };

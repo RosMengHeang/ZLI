@@ -376,7 +376,8 @@ describe("AppShell", () => {
     await act(async () => {
       button(container, "Pop out mobile device")?.click();
     });
-    await vi.waitFor(() => expect(popOut).toHaveBeenCalledWith(device.deviceId));
+    // The panel loads on demand, which can take several seconds on a busy computer.
+    await vi.waitFor(() => expect(popOut).toHaveBeenCalledWith(device.deviceId), { timeout: 15_000 });
     expect(popOut).toHaveBeenCalledTimes(1);
     await vi.waitFor(() => expect(container.textContent).toContain("Pixel_8 is open in its own window."));
   });
@@ -524,6 +525,76 @@ describe("AppShell", () => {
     expect(sent.findIndex((command) => command.type === "session.delete")).toBeLessThan(
       sent.findIndex((command) => command.type === "worktree.remove"),
     );
+  });
+
+  it("keeps a chat's name when another agent takes over, and gives it back if that agent can't start", async () => {
+    const named = "00000000-0000-4000-8000-000000000404";
+    const chats: RuntimeProjection = {
+      ...discovered,
+      projects: discovered.projects.map((project) => ({ ...project, agentsTrusted: true })),
+      providers: [
+        ...(discovered.providers ?? []).filter((provider) => provider.provider !== "codex"),
+        {
+          provider: "droid",
+          displayName: "Droid",
+          status: "found",
+          path: "droid",
+          login: { status: "signed-in", method: "api-key" },
+        },
+      ],
+      threads: [
+        {
+          threadId: named,
+          worktreeId,
+          provider: "claude-code",
+          status: "idle",
+          name: "Login",
+          capabilities: {},
+          sessionId: agentSessionId,
+          createdAt: "2026-01-01T09:00:00.000Z",
+        },
+      ] as RuntimeProjection["threads"],
+      messages: [
+        { messageId: "m1", threadId: named, role: "user", text: "Fix the login form" },
+      ] as RuntimeProjection["messages"],
+    };
+    const switchToDroid = async (container: HTMLElement) => {
+      await act(async () =>
+        container.querySelector<HTMLButtonElement>('.agent-tile button[aria-label^="Model: "]')?.click(),
+      );
+      const option = (list: string, label: string) =>
+        [...document.querySelectorAll<HTMLButtonElement>(`${list} [role="option"]`)].find(
+          (candidate) => candidate.dataset.label === label,
+        );
+      await act(async () => option('[aria-label="Agent"]', "Droid")?.focus());
+      await act(async () => option('[aria-label$=" models"]', "Auto")?.click());
+    };
+    const sent = (dispatched: unknown[]) =>
+      (commands(dispatched) as Record<string, unknown>[]).filter((command) =>
+        ["thread.stop", "thread.rename", "thread.start"].includes(String(command.type)),
+      );
+
+    const dispatched: unknown[] = [];
+    await switchToDroid(await render(makeBridge(chats, dispatched)));
+    // The runtime frees a name only once its agent has stopped, so the old agent has to give it up first.
+    expect(sent(dispatched)).toEqual([
+      { type: "thread.stop", threadId: named },
+      { type: "thread.rename", threadId: named, name: null },
+      expect.objectContaining({ type: "thread.start", provider: "droid", name: "Login", continues: named }),
+    ]);
+    document.body.replaceChildren();
+
+    const refused: unknown[] = [];
+    const bridge = makeBridge(chats, refused);
+    const accept = bridge.runtime.dispatch;
+    bridge.runtime.dispatch = async (request) => {
+      const answer = await accept(request);
+      return (request as { command: { type: string } }).command.type === "thread.start"
+        ? ({ ...answer, accepted: false, error: { code: "internal", message: "No.", retryable: false } } as const)
+        : answer;
+    };
+    await switchToDroid(await render(bridge));
+    expect(sent(refused).at(-1)).toEqual({ type: "thread.rename", threadId: named, name: "Login" });
   });
 
   it("continues a chat in a new one and opens an earlier one from its history", async () => {

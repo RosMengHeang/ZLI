@@ -6,6 +6,7 @@ import {
   REMOTE_PATH,
   RemoteCloseCode,
   ServerControl,
+  ServerUpdate,
   ServerWelcome,
 } from "./messages.js";
 
@@ -90,6 +91,8 @@ export interface RemoteTransport {
   send(message: unknown): void;
   close(): void;
   onMessage(listener: (message: unknown) => void): () => void;
+  /** Messages from the gateway itself, after it said it is ready. */
+  onUpdate(listener: (update: ServerUpdate) => void): () => void;
   onClose(listener: (info: RemoteCloseInfo) => void): () => void;
 }
 
@@ -153,6 +156,7 @@ export function openRemoteSession(options: {
     let settled = false;
     let closed = false;
     const messageListeners = new Set<(message: unknown) => void>();
+    const updateListeners = new Set<(update: ServerUpdate) => void>();
     const closeListeners = new Set<(info: RemoteCloseInfo) => void>();
 
     const fail = (failure: RemoteFailure, code: number = RemoteCloseCode.protocol) => {
@@ -189,6 +193,10 @@ export function openRemoteSession(options: {
       onMessage(listener) {
         messageListeners.add(listener);
         return () => messageListeners.delete(listener);
+      },
+      onUpdate(listener) {
+        updateListeners.add(listener);
+        return () => updateListeners.delete(listener);
       },
       onClose(listener) {
         closeListeners.add(listener);
@@ -236,6 +244,12 @@ export function openRemoteSession(options: {
       }
       const type = (message as { type?: unknown } | null)?.type;
       if (isControlType(type)) {
+        if (settled) {
+          // A newer desktop may say things this app does not know. They are skipped, not an error.
+          const update = ServerUpdate.safeParse(message);
+          if (update.success) for (const listener of updateListeners) listener(update.data);
+          return;
+        }
         const control = ServerControl.safeParse(message);
         if (!control.success) return fail("protocol");
         if (control.data.type === "gateway.paired") {
@@ -243,7 +257,6 @@ export function openRemoteSession(options: {
           paired = { deviceId: control.data.deviceId, credential: control.data.credential };
           return;
         }
-        if (settled) return fail("protocol");
         if (target.mode === "pair" && !paired) return fail("protocol");
         settled = true;
         clearTimeout(timer);

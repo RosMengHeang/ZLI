@@ -1,5 +1,12 @@
+import { ChatSwitches, ChatSwitchRunner } from "@zli-v2/client-runtime";
 import { type GitBranchesResult, type ReviewProjection, RuntimeProjection } from "@zli-v2/contracts";
-import type { RemoteCloseInfo, RemoteSession, RemoteTransport } from "@zli-v2/remote-protocol";
+import type {
+  ClientControl,
+  RemoteCloseInfo,
+  RemoteSession,
+  RemoteTransport,
+  ServerUpdate,
+} from "@zli-v2/remote-protocol";
 
 import { ids, sampleProjection } from "./fixtures.js";
 import type { StoredPairing } from "./pairingRecord.js";
@@ -203,6 +210,7 @@ type Command = {
   terminalId?: string;
   worktreeId?: string;
   path?: string;
+  text?: string;
 };
 
 /** Git state the projection does not carry: commits made in the demo that are not pushed yet. */
@@ -271,6 +279,31 @@ function apply(
         },
       };
     }
+    case "thread.start":
+      return {
+        next: {
+          ...projection,
+          threads: [
+            ...projection.threads,
+            { ...command, status: "idle", capabilities: {} } as unknown as RuntimeProjection["threads"][number],
+          ],
+        },
+      };
+    case "thread.queue":
+      return {
+        next: {
+          ...projection,
+          messages: [
+            ...(projection.messages ?? []),
+            {
+              messageId: `demo-${projection.lastSequence}`,
+              threadId: command.threadId as RuntimeProjection["threads"][number]["threadId"],
+              role: "user",
+              text: command.text ?? "",
+            },
+          ],
+        },
+      };
     case "terminal.read":
       return { result: { terminalId: command.terminalId, text: TERMINAL_TEXT, truncated: false } };
     default:
@@ -295,8 +328,57 @@ export async function openDemoSession(): Promise<RemoteSession> {
       for (const listener of messageListeners) listener(message);
     });
 
+  const updateListeners = new Set<(update: ServerUpdate) => void>();
+  const update = (message: ServerUpdate) =>
+    queueMicrotask(() => {
+      if (closed) return;
+      for (const listener of updateListeners) listener(message);
+    });
+  const run = (command: Command): unknown => {
+    const { next, result } = apply(projection, command, git);
+    if (next) {
+      projection = RuntimeProjection.parse({ ...next, lastSequence: projection.lastSequence + 1 });
+      for (const listener of changes) listener();
+      emit({ type: "projection", projection });
+    }
+    return result;
+  };
+  const changes = new Set<() => void>();
+  const switches = new ChatSwitches();
+  let lastId = 0;
+  const stopSwitches = new ChatSwitchRunner(switches, {
+    projection: () => projection,
+    subscribe: (listener) => {
+      changes.add(listener);
+      return () => changes.delete(listener);
+    },
+    newId: () => {
+      lastId += 1;
+      return `80000000-0000-4000-8000-${String(lastId).padStart(12, "0")}`;
+    },
+    readFile: async () => undefined,
+    send: async (command) => {
+      run(command as Command);
+      return undefined;
+    },
+  }).start();
+  switches.subscribe(() => update({ type: "gateway.switches", switches: switches.summary() }));
+
   const transport: RemoteTransport = {
     send(input) {
+      const control = input as ClientControl;
+      if (control.type === "gateway.switches.follow") {
+        update({ type: "gateway.switches", switches: switches.summary() });
+        return;
+      }
+      if (control.type === "gateway.switch") {
+        update({
+          type: "gateway.switch.answer",
+          requestId: control.requestId,
+          answer: switches.act(control.request),
+        });
+        return;
+      }
       const message = input as { type: string; request?: { commandId: string; command: Command } };
       switch (message.type) {
         case "hello":
@@ -314,12 +396,8 @@ export async function openDemoSession(): Promise<RemoteSession> {
           return;
         case "command": {
           if (!message.request) return;
-          const { next, result } = apply(projection, message.request.command, git);
+          const result = run(message.request.command);
           emit({ type: "response", response: { commandId: message.request.commandId, accepted: true, result } });
-          if (next) {
-            projection = RuntimeProjection.parse({ ...next, lastSequence: projection.lastSequence + 1 });
-            emit({ type: "projection", projection });
-          }
           return;
         }
       }
@@ -327,11 +405,16 @@ export async function openDemoSession(): Promise<RemoteSession> {
     close() {
       if (closed) return;
       closed = true;
+      stopSwitches();
       for (const listener of closeListeners) listener({ failure: "network", code: 1000 });
     },
     onMessage(listener) {
       messageListeners.add(listener);
       return () => messageListeners.delete(listener);
+    },
+    onUpdate(listener) {
+      updateListeners.add(listener);
+      return () => updateListeners.delete(listener);
     },
     onClose(listener) {
       closeListeners.add(listener);
@@ -347,6 +430,7 @@ export async function openDemoSession(): Promise<RemoteSession> {
       environmentId: projection.environment.environmentId,
       hosts: demoPairing.hosts,
       port: demoPairing.port,
+      switches: true,
     },
   };
 }

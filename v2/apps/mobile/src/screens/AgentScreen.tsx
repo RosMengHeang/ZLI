@@ -1,3 +1,4 @@
+import { latestThread, switchContext } from "@zli-v2/client-runtime";
 import type { ThreadMessageProjection } from "@zli-v2/contracts";
 import { useEffect, useMemo, useState } from "react";
 import { Alert, FlatList, KeyboardAvoidingView, ScrollView, StyleSheet, Text, View } from "react-native";
@@ -7,10 +8,12 @@ import { useLink, useLinkSnapshot } from "../LinkContext.js";
 import { sendCommand } from "../lib/launch.js";
 import {
   agentTitle,
+  conversationMessages,
   currentActivity,
+  isSwitchLine,
   pendingRequests,
   queuedMessages,
-  threadMessages,
+  switchableProviders,
   threadStatus,
 } from "../lib/views.js";
 import { useNavigation } from "../navigation.js";
@@ -24,20 +27,22 @@ import { Composer } from "./Composer.js";
 import { ConnectionBanner } from "./ConnectionBanner.js";
 import { RequestCard } from "./RequestCard.js";
 
-export function AgentScreen({ threadId }: { threadId: string }) {
+export function AgentScreen({ threadId: openedId }: { threadId: string }) {
   const navigation = useNavigation();
   const link = useLink();
   const snapshot = useLinkSnapshot();
   const palette = usePalette();
   const insets = useSafeAreaInsets();
   const projection = snapshot.projection;
-  const thread = projection?.threads.find((candidate) => candidate.threadId === threadId);
+  // The chat may have moved to another agent since, here or on the desktop, so the screen follows it.
+  const thread = projection && latestThread(projection.threads, openedId);
+  const threadId = thread?.threadId ?? openedId;
   const [busy, setBusy] = useState<"interrupt" | "stop">();
   const [error, setError] = useState<string>();
 
   const messages = useMemo(
-    () => (projection ? [...threadMessages(projection, threadId)].reverse() : []),
-    [projection, threadId],
+    () => (projection && thread ? conversationMessages(projection, thread).reverse() : []),
+    [projection, thread],
   );
   const requests = useMemo(() => pendingRequests(projection, threadId), [projection, threadId]);
 
@@ -66,7 +71,16 @@ export function AgentScreen({ threadId }: { threadId: string }) {
   const queued = queuedMessages(projection, threadId);
   const online = snapshot.state.kind === "online";
   const ended = thread.status === "stopped" || thread.status === "failed";
+  // The desktop starts a stopped agent again when a message arrives, if the agent kept its conversation.
+  const resumable = ended && thread.providerSessionId !== undefined;
   const running = thread.status === "working";
+  // An agent that took the chat over reads the conversation so far with its first message.
+  const context =
+    thread.continues &&
+    queued.length === 0 &&
+    !messages.some((message) => message.threadId === threadId && message.role === "user")
+      ? () => switchContext(projection, thread.continues ?? threadId)
+      : undefined;
 
   const interrupt = async () => {
     setBusy("interrupt");
@@ -176,7 +190,7 @@ export function AgentScreen({ threadId }: { threadId: string }) {
       )}
       <View style={[local.dock, { paddingBottom: insets.bottom + space.sm }]}>
         {error ? <Notice tone="error" message={error} /> : null}
-        {ended ? (
+        {ended && !resumable ? (
           <View style={[local.ended, { backgroundColor: palette.surface }]}>
             <Text style={[local.endedText, { color: palette.muted }]}>
               {thread.status === "failed" ? "This agent failed." : "This agent stopped."} Start a new one to keep
@@ -194,10 +208,14 @@ export function AgentScreen({ threadId }: { threadId: string }) {
           </View>
         ) : (
           <Composer
+            key={threadId}
             thread={thread}
+            agents={snapshot.switches ? switchableProviders(projection, thread.provider) : []}
+            queued={queued}
+            context={context}
             name={name}
             provider={projection.providers?.find((entry) => entry.provider === thread.provider)}
-            hasMessages={messages.length > 0}
+            hasMessages={messages.some((message) => message.threadId === threadId && message.role !== "system")}
             online={online}
             running={running}
             interrupting={busy === "interrupt"}
@@ -275,7 +293,7 @@ function Message({ message }: { message: ThreadMessageProjection }) {
   if (message.role === "system") {
     return (
       <View style={local.system}>
-        <Icon name="alert" size={14} color={palette.muted} />
+        {isSwitchLine(message) ? null : <Icon name="alert" size={14} color={palette.muted} />}
         <Text selectable style={[local.meta, local.systemText, { color: palette.muted }]}>
           {text ?? "Attached files."}
         </Text>

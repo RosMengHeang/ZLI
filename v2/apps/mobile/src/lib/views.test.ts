@@ -4,6 +4,7 @@ import { ids, sampleProjection } from "./fixtures.js";
 import {
   agentTitle,
   checkoutWorktree,
+  conversationMessages,
   currentActivity,
   importCheckoutCommand,
   installedProviders,
@@ -16,6 +17,7 @@ import {
   shellForPath,
   startAgentCommand,
   suggestedBranch,
+  switchableProviders,
   threadMessages,
 } from "./views.js";
 
@@ -41,6 +43,28 @@ describe("thread details", () => {
     expect(threadMessages(projection, ids.working).map((message) => message.messageId)).toEqual(["m1", "m2"]);
     const thread = projection.threads.find((candidate) => candidate.threadId === ids.working);
     expect(thread && currentActivity(projection, thread)?.title).toBe("npm test");
+  });
+
+  it("shows a chat that moved to another agent as one conversation, and does not count its old part as stopped", () => {
+    const sample = sampleProjection();
+    const old = sample.threads.find((candidate) => candidate.threadId === ids.working);
+    if (!old) throw new Error("The sample has no working agent.");
+    const next = {
+      ...old,
+      threadId: "next" as typeof old.threadId,
+      provider: "claude-code",
+      continues: old.threadId,
+    } as typeof old;
+    const projection = {
+      ...sample,
+      threads: [...sample.threads.filter((thread) => thread !== old), { ...old, status: "stopped" as const }, next],
+    };
+    expect(conversationMessages(projection, next).map((message) => message.text)).toEqual([
+      ...threadMessages(sample, ids.working).map((message) => message.text),
+      "Switched from Codex to Claude Code",
+    ]);
+    expect(projectSections(projection)[0]?.stoppedAgents).toBe(1);
+    expect(switchableProviders(projection, "codex").map((provider) => provider.provider)).toEqual(["claude-code"]);
   });
 
   it("pairs requests with their agent", () => {

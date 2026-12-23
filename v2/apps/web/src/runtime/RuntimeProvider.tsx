@@ -37,6 +37,11 @@ export function useRuntime(): Pick<RuntimeContextValue, "bridge" | "dispatch"> {
   return useMemo(() => ({ bridge, dispatch }), [bridge, dispatch]);
 }
 
+/** The store itself, for work that follows the runtime outside of rendering. */
+export function useRuntimeStore(): RuntimeStore {
+  return useRuntimeContext().store;
+}
+
 /**
  * Subscribes to the part of the projection that `selector` returns. The component re-renders only
  * when that result changes, compared with `isEqual`, which must be a stable function.

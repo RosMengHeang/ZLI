@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { attachmentUploads, fitWithin, photoName } from "./attachments.js";
+import { attachmentUploads, fitWithin, photoName, withHeld } from "./attachments.js";
 
 describe("photo attachments", () => {
   it("shrinks only photos past the limit, by their longer side", () => {
@@ -19,5 +19,13 @@ describe("photo attachments", () => {
     expect(attachmentUploads([{ id: "a", uri: "file:///cache/a.jpg", name: "a.jpg", dataBase64: "QUJD" }])).toEqual([
       { name: "a.jpg", mimeType: "image/jpeg", dataBase64: "QUJD" },
     ]);
+  });
+
+  it("puts unsent messages back in the box with their files, before the draft", () => {
+    const file = { name: "a.png", mimeType: "image/png" as const, dataBase64: "QUJD" };
+    const box = withHeld({ text: "Draft", photos: [] }, [{ text: "One", files: [file] }, { text: "Two" }], () => "id");
+    expect(box.text).toBe("One\n\nTwo\n\nDraft");
+    expect(box.photos).toEqual([{ id: "id", uri: "data:image/png;base64,QUJD", ...file }]);
+    expect(attachmentUploads(box.photos)).toEqual([file]);
   });
 });

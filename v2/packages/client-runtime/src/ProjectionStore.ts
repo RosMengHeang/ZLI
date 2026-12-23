@@ -381,7 +381,7 @@ export class ProjectionStore {
         };
         break;
       case "thread.send.requested": {
-        const { permissionMode } = event;
+        const { permissionMode, reasoningEffort } = event;
         this.#projection = {
           ...current,
           threads: current.threads.map((thread) =>
@@ -390,6 +390,7 @@ export class ProjectionStore {
                   ...thread,
                   ...(thread.status === "idle" ? { status: "working" as const, updatedAt: envelope.occurredAt } : {}),
                   ...(permissionMode ? { permissionMode } : {}),
+                  ...(reasoningEffort ? { reasoningEffort } : {}),
                 }
               : thread,
           ),

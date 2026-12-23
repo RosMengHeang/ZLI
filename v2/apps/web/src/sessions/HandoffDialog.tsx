@@ -1,9 +1,12 @@
+import { conversationThreads, workRecord } from "@zli-v2/client-runtime";
 import type { ListedProviderKind, RuntimeProjection, WorktreeProjection } from "@zli-v2/contracts";
-import { type KeyboardEvent, useId, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, useCallback, useId, useMemo, useRef, useState } from "react";
 
 import { useSavedAccounts } from "../accounts/accounts.js";
 import { pickableDiscoveries, useOffList } from "../agent/agentsOff.js";
 import { listedDiscoveries, providerDisplayName } from "../agent/providers.js";
+import { useRuntimeSelector } from "../runtime/RuntimeProvider.js";
+import { entriesForThreads, shallowArrayEqual } from "../runtime/runtimeStore.js";
 import { Button } from "../ui/Button.js";
 import { ChoiceSegmented, FormSection, ProviderOptions } from "../ui/Choice.js";
 import { Dialog } from "../ui/Dialog.js";
@@ -61,6 +64,17 @@ export function HandoffDialog({
     () => (threadId ? (projection.messages ?? []).filter((message) => message.threadId === threadId) : []),
     [projection.messages, threadId],
   );
+  const chainKey = session.thread
+    ? conversationThreads(session.thread, projection.threads)
+        .map((thread) => thread.threadId)
+        .join(" ")
+    : "";
+  const activities = useRuntimeSelector(
+    useCallback((value: RuntimeProjection | undefined) => entriesForThreads(value?.activities, chainKey), [chainKey]),
+    shallowArrayEqual,
+  );
+  const review = projection.reviews?.find((entry) => entry.worktreeId === worktree.worktreeId);
+  const record = useMemo(() => workRecord({ activities, review }), [activities, review]);
   const message = useMemo(
     () =>
       handoffMessage({
@@ -68,9 +82,10 @@ export function HandoffDialog({
         fromName,
         branch: worktree.branch,
         messages,
+        record,
         note,
       }),
-    [session, projection.messages, projection.providers, fromName, worktree.branch, messages, note],
+    [session, projection.messages, projection.providers, fromName, worktree.branch, messages, record, note],
   );
   const toName = provider ? providerDisplayName(provider, projection.providers) : "another agent";
 
@@ -156,6 +171,7 @@ export function HandoffDialog({
               <Icon name="fileText" size={13} />
               <span className="handoff-file-name">{message.transcript.name}</span>
               <span className="handoff-file-meta">
+                {record ? "Work so far, and " : ""}
                 {message.omitted > 0 ? `${carried}, ${message.omitted.toLocaleString()} older left out` : carried}
               </span>
             </p>

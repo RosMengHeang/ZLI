@@ -1,5 +1,7 @@
+import { heldText, reasoningNoun, switchText, workRecord } from "@zli-v2/client-runtime";
 import {
   agentNameKey,
+  type HeldMessage,
   isListedThreadStatus,
   type PermissionMode,
   type RuntimeProjection,
@@ -24,7 +26,7 @@ import {
   useState,
 } from "react";
 
-import { useAccounts } from "../accounts/accounts.js";
+import { launchAccountId, useAccounts } from "../accounts/accounts.js";
 import { agentUsable, chatAgentStatus } from "../agent/agentStatus.js";
 import { pickableDiscoveries, useOffList } from "../agent/agentsOff.js";
 import { isSelectableProvider, listedDiscoveries, providerDisplayName } from "../agent/providers.js";
@@ -34,6 +36,7 @@ import { makeCommandId } from "../runtime/commandId.js";
 import { useRuntime, useRuntimeSelector } from "../runtime/RuntimeProvider.js";
 import { entriesForThread, entriesForThreads, entriesInOrder, shallowArrayEqual } from "../runtime/runtimeStore.js";
 import type { RunAgent, RunStart } from "../sessions/bestOf.js";
+import { chatSwitches, useChatSwitch } from "../sessions/chatSwitches.js";
 import { takeoverContext } from "../sessions/handoff.js";
 import type { ChatPlace } from "../sessions/launch.js";
 import { buildTimeline, conversationThreads, type TimelineItem } from "../sessions/sessions.js";
@@ -106,15 +109,17 @@ import { DockSlot, firstDockItem } from "./DockSlot.js";
 import { type GuestCardAction, GuestWorkCard } from "./GuestWorkCard.js";
 import { type GuestMode, guestBranchName, guestModeHint, guestModeOf } from "./guestWork.js";
 import { liveStepLabel } from "./liveStatus.js";
+import { permissionText } from "./permissions.js";
 import { type PendingRequest, RequestPager } from "./RequestCard.js";
 import { RoomBar, RoomLive, type RoomPerson, RoomSpeaker } from "./RoomParts.js";
-import { fastFor, reasoningLevels, startingReasoningLevel } from "./reasoning.js";
+import { fastFor, reasoningLabel, reasoningLevels, startingReasoningLevel } from "./reasoning.js";
 import { loadReplaced, type ReplacedRange, replacedIndexes, replaceNote, saveReplaced } from "./replaced.js";
 import { mergeRoomTimeline, missedBy, roomBrief, roomGuests, roomHelpers, runningStep } from "./room.js";
 import { ShownVisual } from "./ShownVisual.js";
 import { onSideQuestionRequest, SideChat, sideQuestionContext, sideQuestionUpdate } from "./SideChat.js";
 import { type Source, turnSources } from "./Sources.js";
 import { ErrorText } from "./StackTrace.js";
+import { SwitchLine } from "./SwitchLine.js";
 import { isSideChat } from "./sideChats.js";
 import { isSwitchNotice, switchNotice } from "./switchNotice.js";
 import { durationLabel } from "./Thought.js";
@@ -211,7 +216,11 @@ export function ChatView({
   const displayName = thread.name ?? providerDisplayName(thread.provider, projection.providers);
   const discovery = projection.providers?.find((entry) => entry.provider === thread.provider);
   const models = discovery?.status === "found" ? discovery.models : undefined;
-  const [chosenReasoning, setChosenReasoning] = useState<string>();
+  // A level picked along with a switch to this agent holds from its first message.
+  const [chosenReasoning, setChosenReasoning] = useState<string | undefined>(() =>
+    chatSwitches.levelFor(thread.threadId),
+  );
+  const { waiting: waitingSwitch, running: switching } = useChatSwitch(thread.threadId);
   const reasoning = reasoningLevels(models, model, thread.capabilities, discovery);
   // A level the new model does not take falls back to the default instead of failing the turn.
   // A new chat starts on Medium when the model offers it; picking another level holds for the chat.
@@ -610,6 +619,13 @@ export function ChatView({
     const compacted = firstHere ? latestSummary(earlierMessages) : undefined;
     // A chat the person moved to another branch works in another folder now, and its agent is told so.
     const before = chain.at(-2);
+    const record =
+      firstHere && before?.provider !== thread.provider
+        ? workRecord({
+            activities: earlierActivities,
+            review: projection.reviews?.find((review) => review.worktreeId === thread.worktreeId),
+          })
+        : undefined;
     const movedFrom =
       before && before.worktreeId !== thread.worktreeId
         ? (projection.worktrees.find((entry) => entry.worktreeId === before.worktreeId)?.branch ?? "another branch")
@@ -619,6 +635,7 @@ export function ChatView({
           ...compacted,
           branch: worktree?.branch ?? "the current branch",
           movedFrom,
+          record,
           nameOf: (message) => {
             const writer = chain.find((entry) => entry.threadId === message.threadId);
             return writer ? (writer.name ?? providerDisplayName(writer.provider, projection.providers)) : "Agent";
@@ -628,6 +645,7 @@ export function ChatView({
         ? takeoverContext({
             branch: worktree?.branch ?? "the current branch",
             movedFrom,
+            record,
             messages: earlierMessages,
             nameOf: (message) => {
               const writer = chain.find((entry) => entry.threadId === message.threadId);
@@ -758,8 +776,10 @@ export function ChatView({
   // Until the first message, the chat is not tied to its agent yet, so the model list offers every agent.
   const fresh = messages.length === 0 && earlierMessages.length === 0 && queued.length === 0 && !ended;
   // A started chat can move too: the pick opens a new chat in the tile that carries the conversation so far.
-  // Not while the agent works, so a click in the model list never cuts off a reply.
-  const switchable = onSwitchAgent !== undefined && !working && queued.length === 0;
+  // While the agent works the pick waits, so a click in the model list never cuts off a reply.
+  const switchable = onSwitchAgent !== undefined;
+  // One that waits or failed already is replaced instead, so the messages it holds go along.
+  const switchesAtOnce = switchable && !working && queued.length === 0 && !waitingSwitch;
   const modelLocked = thread.capabilities.modelSwitch === "unsupported" && messages.length > 0;
   const readings = useKnownPlanLimits();
   // Every saved login is offered, this agent's other ones too, so an account added in Settings shows up here at
@@ -798,6 +818,89 @@ export function ChatView({
     void onSwitchAgent?.(provider, next, accountId).then((failure) => {
       if (failure) setError(failure);
     });
+  };
+
+  /** Moves the chat once the reply and the queue are done. */
+  const switchLater = (
+    provider: string,
+    next: string | undefined,
+    accountId?: string,
+    wanted: string | undefined = reasoningEffort,
+  ) => {
+    setError(undefined);
+    if (!isSelectableProvider(provider)) return;
+    if (switching) {
+      setError("The chat is switching already. Pick again when it is done.");
+      return;
+    }
+    const target = projection.providers?.find((entry) => entry.provider === provider);
+    const targetModels = target?.status === "found" ? target.models : undefined;
+    const offered = reasoningLevels(targetModels, next, {}, target).levels;
+    const level = wanted && offered.includes(wanted) ? wanted : undefined;
+    const account = launchAccountId(accounts, provider, accountId, off.accounts);
+    chatSwitches.set({
+      threadId,
+      provider,
+      label: [
+        providerDisplayName(provider, projection.providers),
+        next ? (targetModels?.find((entry) => entry.id === next)?.label ?? next) : undefined,
+        level ? reasoningLabel(level) : undefined,
+      ]
+        .filter(Boolean)
+        .join(" · "),
+      ...(next ? { model: next } : {}),
+      ...(account ? { accountId: account } : {}),
+      ...(level ? { reasoningEffort: level } : {}),
+      ...(permissionMode !== threadMode ? { permissionMode } : {}),
+    });
+  };
+  const cancelSwitch = () => {
+    const held = chatSwitches.cancel(threadId);
+    if (held.length > 0) setInsertRequest({ text: "", nonce: Date.now(), held });
+  };
+  const pickModel = (next: string | undefined) => {
+    if (modelLocked && switchable) {
+      (switchesAtOnce ? switchAgent : switchLater)(thread.provider, next);
+      return;
+    }
+    // Back to the chat's own agent, so nothing is left to wait for.
+    if (waitingSwitch) cancelSwitch();
+    setModel(next);
+  };
+  // While a switch waits the next message goes to the new agent, so its levels are the ones to pick from.
+  const targetDiscovery =
+    waitingSwitch && !switching
+      ? projection.providers?.find((entry) => entry.provider === waitingSwitch.provider)
+      : undefined;
+  const offeredReasoning = targetDiscovery
+    ? reasoningLevels(
+        targetDiscovery.status === "found" ? targetDiscovery.models : undefined,
+        waitingSwitch?.model,
+        {},
+        targetDiscovery,
+      )
+    : reasoning;
+  const offeredDefault = startingReasoningLevel(offeredReasoning.levels) ?? offeredReasoning.defaultLevel;
+  const pickReasoning = (picked: string | undefined) => {
+    // The picker reports its default as no level. Without one here the chat would keep the level it last sent.
+    const level = picked ?? offeredDefault;
+    setChosenReasoning(level);
+    if (waitingSwitch) switchLater(waitingSwitch.provider, waitingSwitch.model, waitingSwitch.accountId, level);
+  };
+  const pickPermission = (mode: PermissionMode) => {
+    setPermissionMode(mode);
+    chatSwitches.update(threadId, { permissionMode: mode });
+  };
+  // Reasoning and permission go out with the next message. Picked during a reply, they say so.
+  const nextPermission = queued.findLast((message) => message.permissionMode)?.permissionMode ?? threadMode;
+  const permissionPicked = permissionSwitch && permissionMode !== nextPermission;
+  const reasoningPicked = chosenReasoning !== undefined && reasoningEffort !== (sentReasoning ?? startingReasoning);
+  const settingsPicked = working && !waitingSwitch && (permissionPicked || reasoningPicked);
+  const applySettingsNow = async () => {
+    // A new permission mode always starts a new turn, ahead of the queue. Reasoning alone would join the running
+    // turn of an agent that reads messages mid-reply and change nothing, so it queues and the reply is stopped.
+    const steer = permissionPicked && thread.status === "working";
+    if (await sendToHost("Continue where you left off.", [], { steer })) if (!steer) stopTurn();
   };
 
   // The room: who is in this chat, the buddy each one wears, and how the person calls them.
@@ -938,6 +1041,7 @@ export function ChatView({
     nonce: number;
     replace?: boolean;
     mention?: MentionOption;
+    held?: readonly HeldMessage[];
   }>();
   // Calling someone puts a removable chip for them at the start of the message box.
   const callOut = (person: { name: string; buddy: Buddy; provider: string; detail?: string }) =>
@@ -1318,6 +1422,14 @@ export function ChatView({
       ...peers.map((peer) => nameOfThread(peer)),
     ]);
     if (names.length === 0) {
+      if (chatSwitches.hold(threadId, { text, ...(attachments.length > 0 ? { files: attachments } : {}) })) {
+        setEditing(undefined);
+        return true;
+      }
+      // Carrying on with this agent answers a failed switch, unless it still holds messages.
+      if (waitingSwitch?.failed && !waitingSwitch.held?.length) chatSwitches.cancel(threadId);
+    }
+    if (names.length === 0) {
       const edited = editing ? editedMessage(editing) : undefined;
       const older = edited && edited.index !== lastUserIndex ? edited : undefined;
       const lastSent = timeline[lastUserIndex];
@@ -1645,6 +1757,9 @@ export function ChatView({
   const summaryRequestId =
     pendingSummary && pendingSummary.after.length === 0 ? messages.findLast(isCompactionRequest)?.messageId : undefined;
   useEffect(() => {
+    // A switch to another agent that waits on this summary takes it along instead.
+    const change = chatSwitches.get(threadId);
+    if (change && !change.failed) return;
     if (!summaryRequestId || !onSwitchAgent || handedOff.current === summaryRequestId) return;
     handedOff.current = summaryRequestId;
     void onSwitchAgent(thread.provider, model ?? thread.model).then((failure) => {
@@ -1652,12 +1767,12 @@ export function ChatView({
       setHandoffFailed(summaryRequestId);
       setError(`The chat could not move to a fresh session. ${failure}`);
     });
-  }, [summaryRequestId, onSwitchAgent, thread.provider, thread.model, model]);
+  }, [summaryRequestId, onSwitchAgent, thread.provider, thread.model, model, threadId]);
   // After a turn that leaves the context nearly full, the chat compacts by itself, once per turn.
   const autoFor = useRef<string>(undefined);
   const latestUsageId = usage.at(-1)?.usageId;
   const autoDue = shouldAutoCompact({
-    enabled: autoCompact.enabled && !compactUnavailable,
+    enabled: autoCompact.enabled && !compactUnavailable && (!waitingSwitch || waitingSwitch.failed !== undefined),
     threshold: autoCompact.at,
     context,
     idle: threadStatus === "idle",
@@ -1809,9 +1924,48 @@ export function ChatView({
           },
         }
       : undefined;
-  const traySections =
-    planTodos || trayAside || planApproval ? (
+  const switchLine = waitingSwitch ? (
+    <SwitchLine
+      text={switchText(waitingSwitch, { running: switching, queued: queued.length > 0 })}
+      detail={heldText(waitingSwitch.held, waitingSwitch.failed !== undefined)}
+      running={switching}
+      failed={waitingSwitch.failed !== undefined}
+      onNow={() => (waitingSwitch.failed ? chatSwitches.retry(threadId) : chatSwitches.update(threadId, { now: true }))}
+      onCancel={cancelSwitch}
+    />
+  ) : settingsPicked ? (
+    <SwitchLine
+      text={`${[
+        permissionPicked ? permissionText(thread.provider, permissionMode).label : undefined,
+        reasoningPicked && reasoningEffort
+          ? `${reasoningLabel(reasoningEffort)} ${reasoningNoun(thread.provider).toLowerCase()}`
+          : undefined,
+      ]
+        .filter(Boolean)
+        .join(" and ")} from your next message`}
+      blocked={
+        !permissionPicked && queued.length > 0
+          ? "Queued messages go first, with the level they were sent with."
+          : undefined
+      }
+      onNow={() => void applySettingsNow()}
+      onCancel={() => {
+        setPermissionMode(threadMode);
+        setChosenReasoning(undefined);
+      }}
+    />
+  ) : null;
+  const switchTray =
+    switchLine || trayAside ? (
       <>
+        {switchLine}
+        {trayAside}
+      </>
+    ) : null;
+  const traySections =
+    planTodos || trayAside || planApproval || switchLine ? (
+      <>
+        {switchLine}
         {planTodos || planApproval ? (
           <PlanCard
             todos={planTodos ?? []}
@@ -2144,7 +2298,7 @@ export function ChatView({
                 provider={thread.provider}
                 branch={worktree?.branch ?? "this worktree"}
                 // While a card above the box holds the agent up, the plan waits in its place; a side question stays.
-                tray={pendingRequests.length > 0 || connectorActivity?.connector ? trayAside : traySections}
+                tray={pendingRequests.length > 0 || connectorActivity?.connector ? switchTray : traySections}
                 meter={context ? <ContextMeter context={context} session={sessionUsage} /> : undefined}
                 chips={
                   <>
@@ -2169,7 +2323,7 @@ export function ChatView({
                       worktree={worktree}
                       worktrees={projection.worktrees}
                       git={gitProject}
-                      onMove={fresh ? onMoveChat : switchable ? onSwitchBranch : undefined}
+                      onMove={fresh ? onMoveChat : switchesAtOnce ? onSwitchBranch : undefined}
                       started={!fresh}
                       onAddFolder={fresh ? onAddFolder : undefined}
                     />
@@ -2182,23 +2336,27 @@ export function ChatView({
                 models={models}
                 model={model}
                 modelLocked={modelLocked && !switchable}
-                onModelChange={modelLocked && switchable ? (next) => switchAgent(thread.provider, next) : setModel}
+                onModelChange={pickModel}
                 carriesOver={switchable && !fresh}
                 agentName={agentName}
                 agentPlan={discovery?.status === "found" ? accountPlan(discovery.login) : undefined}
                 onPickerOpen={refreshAgents}
                 otherAgents={others}
                 onAgentChange={
-                  switchable ? (next, nextModel, accountId) => switchAgent(next, nextModel, accountId) : undefined
+                  switchesAtOnce
+                    ? switchAgent
+                    : switchable
+                      ? (next, nextModel, accountId) => switchLater(next, nextModel, accountId)
+                      : undefined
                 }
-                reasoningLevels={reasoning.levels}
-                defaultReasoning={startingReasoning ?? reasoning.defaultLevel}
-                reasoningEffort={reasoningEffort}
-                onReasoningEffortChange={setChosenReasoning}
+                reasoningLevels={offeredReasoning.levels}
+                defaultReasoning={offeredDefault}
+                reasoningEffort={targetDiscovery ? (waitingSwitch?.reasoningEffort ?? offeredDefault) : reasoningEffort}
+                onReasoningEffortChange={pickReasoning}
                 fast={fastValue ? fastOn : undefined}
                 onFastChange={setFastOn}
                 permissionMode={permissionMode}
-                onPermissionModeChange={permissionSwitch ? setPermissionMode : undefined}
+                onPermissionModeChange={permissionSwitch ? pickPermission : undefined}
                 projectId={worktree?.projectId}
                 worktreeId={worktree?.worktreeId}
                 commands={composerCommands}

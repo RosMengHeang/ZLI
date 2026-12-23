@@ -1,5 +1,11 @@
 import { RuntimeClient, type TerminalClientMessage } from "@zli-v2/client-runtime";
-import type { RpcResponse, RuntimeProjection } from "@zli-v2/contracts";
+import type {
+  ChatSwitchAction,
+  ChatSwitchAnswer,
+  ChatSwitchSummary,
+  RpcResponse,
+  RuntimeProjection,
+} from "@zli-v2/contracts";
 import {
   type ClientControl,
   type CreateWebSocket,
@@ -29,6 +35,7 @@ const PHONE_TOKEN = "paired-phone";
 const RETRY_DELAYS_MS = [1_000, 2_000, 5_000, 10_000, 20_000, 30_000];
 const RATE_LIMIT_DELAY_MS = 60_000;
 const HELLO_TIMEOUT_MS = 10_000;
+const SWITCH_TIMEOUT_MS = 15_000;
 /** A connection that drops sooner than this counts as a failed attempt, so a flapping desktop backs off. */
 const STABLE_CONNECTION_MS = 5_000;
 
@@ -44,6 +51,8 @@ export type LinkSnapshot = {
   readonly state: LinkState;
   /** The last projection seen. It stays while reconnecting so screens keep their content. */
   readonly projection: RuntimeProjection | undefined;
+  /** Agent switches waiting on the desktop. Undefined when it is too old to take one from a phone. */
+  readonly switches: readonly ChatSwitchSummary[] | undefined;
   /** Goes up with every new connection, so screens know to attach terminals again. */
   readonly generation: number;
   readonly pairing: StoredPairing;
@@ -82,6 +91,9 @@ export class RemoteLink {
   #client: RuntimeClient | undefined;
   /** The current connection, when its desktop takes push and away messages. */
   #controls: RemoteTransport | undefined;
+  /** The current connection, when its desktop takes agent switches. */
+  #switching: RemoteTransport | undefined;
+  readonly #answers = new Map<string, (answer: ChatSwitchAnswer) => void>();
   #away = false;
   #endConnection: (() => void) | undefined;
   #wake: (() => void) | undefined;
@@ -91,7 +103,13 @@ export class RemoteLink {
   constructor(options: LinkOptions) {
     this.#options = options;
     this.#now = options.now ?? Date.now;
-    this.#snapshot = { state: { kind: "paused" }, projection: undefined, generation: 0, pairing: options.pairing };
+    this.#snapshot = {
+      state: { kind: "paused" },
+      projection: undefined,
+      switches: undefined,
+      generation: 0,
+      pairing: options.pairing,
+    };
   }
 
   getSnapshot = (): LinkSnapshot => this.#snapshot;
@@ -142,6 +160,27 @@ export class RemoteLink {
       throw new Error("Not connected to the desktop.");
     }
     return client.command({ protocolVersion: 1, commandId: this.#options.newId(), command });
+  }
+
+  /**
+   * Makes, changes or drops a waiting agent switch. The desktop keeps it and carries it out, so it happens with the
+   * phone put away too.
+   */
+  switchAgent(request: ChatSwitchAction): Promise<ChatSwitchAnswer> {
+    const transport = this.#switching;
+    if (!transport || this.#snapshot.state.kind !== "online")
+      return Promise.resolve({ error: "Not connected to the desktop." });
+    return new Promise((resolve) => {
+      const requestId = this.#options.newId();
+      const finish = (answer: ChatSwitchAnswer) => {
+        clearTimeout(timer);
+        this.#answers.delete(requestId);
+        resolve(answer);
+      };
+      const timer = setTimeout(() => finish({ error: "The desktop did not answer." }), SWITCH_TIMEOUT_MS);
+      this.#answers.set(requestId, finish);
+      this.#sendControl(transport, { type: "gateway.switch", requestId, request });
+    });
   }
 
   attachTerminal(terminalId: string, afterSequence = 0): void {
@@ -327,6 +366,14 @@ export class RemoteLink {
     const pairingChanged = !samePairing(pairing, this.#snapshot.pairing);
     this.#update({ state: { kind: "online", host }, generation: this.#snapshot.generation + 1, pairing });
     if (pairingChanged) this.#options.onPairingChange?.(pairing);
+    const stopUpdates = session.transport.onUpdate((update) => {
+      if (update.type === "gateway.switches") this.#update({ switches: update.switches });
+      else this.#answers.get(update.requestId)?.(update.answer);
+    });
+    if (session.ready.switches) {
+      this.#switching = session.transport;
+      this.#sendControl(session.transport, { type: "gateway.switches.follow" });
+    } else if (this.#snapshot.switches) this.#update({ switches: undefined });
     if (session.ready.push) {
       this.#controls = session.transport;
       if (this.#away) this.#sendControl(session.transport, { type: "gateway.away", away: true });
@@ -339,6 +386,9 @@ export class RemoteLink {
       closed: closed.then((info) => {
         stopProjection();
         stopTerminal();
+        stopUpdates();
+        if (this.#switching === session.transport) this.#switching = undefined;
+        for (const answer of [...this.#answers.values()]) answer({ error: "The connection to the desktop was lost." });
         client.close();
         if (this.#client === client) this.#client = undefined;
         if (this.#controls === session.transport) this.#controls = undefined;

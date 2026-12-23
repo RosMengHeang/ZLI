@@ -213,6 +213,8 @@ export function summaryContext(input: {
   /** The branch the chat was on before the person moved it to this folder. */
   movedFrom?: string | undefined;
   nameOf(message: ThreadMessageProjection): string;
+  /** What the agents did, from workRecord, for an agent that was not there. */
+  record?: string | undefined;
 }): string {
   const said = input.after
     .filter((message) => (message.role === "user" || message.role === "assistant") && message.text.trim())
@@ -226,7 +228,8 @@ export function summaryContext(input: {
     room -= part.length;
   }
   return [
-    `This chat was compacted to save context. You wrote the summary below in an earlier session. You now work ${movedText(input.branch, input.movedFrom)} Carry on from it. Files may have changed since, so check them before you rely on it. Then answer the person's new message, which follows.`,
+    `This chat was compacted to save context. ${input.record ? "The agent before you wrote the summary below." : "You wrote the summary below in an earlier session."} You now work ${movedText(input.branch, input.movedFrom)} Carry on from it. Files may have changed since, so check them before you rely on it. Then answer the person's new message, which follows.`,
+    ...(input.record ? [`<work-so-far>\n${input.record}\n</work-so-far>`] : []),
     `<summary>\n${input.summary}\n</summary>`,
     ...(later.length > 0 ? [`<since-the-summary>\n${later.join("\n\n")}\n</since-the-summary>`] : []),
     "The person's new message:",

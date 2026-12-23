@@ -34,7 +34,7 @@ const deps = (openSession: (url: string) => Promise<RemoteSession>) => ({
 
 function pairedSession(close = vi.fn()): RemoteSession {
   return {
-    transport: { send: vi.fn(), close, onMessage: () => () => {}, onClose: () => () => {} },
+    transport: { send: vi.fn(), close, onMessage: () => () => {}, onUpdate: () => () => {}, onClose: () => () => {} },
     ready: {
       type: "gateway.ready",
       desktopName: "Studio",

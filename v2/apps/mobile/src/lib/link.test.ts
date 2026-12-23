@@ -5,6 +5,7 @@ import {
   RemoteConnectError,
   type RemoteSession,
   type RemoteTransport,
+  type ServerUpdate,
   webCryptoRandomBytes,
 } from "@zli-v2/remote-protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -39,11 +40,17 @@ const projection = {
   lastSequence: 0,
 };
 
-type FakeDesktop = { transport: RemoteTransport; sent: unknown[]; close(info: RemoteCloseInfo): void };
+type FakeDesktop = {
+  transport: RemoteTransport;
+  sent: unknown[];
+  close(info: RemoteCloseInfo): void;
+  update(update: ServerUpdate): void;
+};
 
 function fakeSession(ready: Partial<RemoteSession["ready"]> = {}): { session: RemoteSession; desktop: FakeDesktop } {
   const messageListeners = new Set<(message: unknown) => void>();
   const closeListeners = new Set<(info: RemoteCloseInfo) => void>();
+  const updateListeners = new Set<(update: ServerUpdate) => void>();
   const sent: unknown[] = [];
   let closed = false;
   const emit = (message: unknown) =>
@@ -67,6 +74,10 @@ function fakeSession(ready: Partial<RemoteSession["ready"]> = {}): { session: Re
       messageListeners.add(listener);
       return () => messageListeners.delete(listener);
     },
+    onUpdate(listener) {
+      updateListeners.add(listener);
+      return () => updateListeners.delete(listener);
+    },
     onClose(listener) {
       closeListeners.add(listener);
       return () => closeListeners.delete(listener);
@@ -84,7 +95,14 @@ function fakeSession(ready: Partial<RemoteSession["ready"]> = {}): { session: Re
         ...ready,
       },
     },
-    desktop: { transport, sent, close },
+    desktop: {
+      transport,
+      sent,
+      close,
+      update: (update) => {
+        for (const listener of updateListeners) listener(update);
+      },
+    },
   };
 }
 
@@ -202,6 +220,41 @@ describe("RemoteLink", () => {
       type: "command",
       request: { protocolVersion: 1, command: { type: "thread.stop" } },
     });
+    link.pause();
+    await link.settled();
+  });
+
+  it("follows the desktop's waiting agent switches and asks it for changes", async () => {
+    const { session, desktop } = fakeSession({ switches: true });
+    const link = makeLink(async () => session);
+    link.start();
+    await until(() => link.getSnapshot().state.kind === "online");
+    expect(controls(desktop.sent)).toEqual([{ type: "gateway.switches.follow" }]);
+    desktop.update({ type: "gateway.switches", switches: [] });
+    expect(link.getSnapshot().switches).toEqual([]);
+
+    const answered = link.switchAgent({ action: "cancel", threadId: "t" });
+    const request = desktop.sent.at(-1) as { type: string; requestId: string };
+    expect(request).toMatchObject({ type: "gateway.switch", request: { action: "cancel", threadId: "t" } });
+    desktop.update({ type: "gateway.switch.answer", requestId: request.requestId, answer: { held: [{ text: "Hi" }] } });
+    expect(await answered).toEqual({ held: [{ text: "Hi" }] });
+
+    const lost = link.switchAgent({ action: "now", threadId: "t" });
+    desktop.close({ failure: "network", code: 1006 });
+    expect((await lost).error).toContain("lost");
+    expect((await link.switchAgent({ action: "now", threadId: "t" })).error).toContain("Not connected");
+    link.pause();
+    await link.settled();
+  });
+
+  it("sends an older desktop none of it, since it would close the connection", async () => {
+    const { session, desktop } = fakeSession();
+    const link = makeLink(async () => session);
+    link.start();
+    await until(() => link.getSnapshot().state.kind === "online");
+    expect(link.getSnapshot().switches).toBeUndefined();
+    expect((await link.switchAgent({ action: "now", threadId: "t" })).error).toContain("Not connected");
+    expect(controls(desktop.sent)).toEqual([]);
     link.pause();
     await link.settled();
   });
