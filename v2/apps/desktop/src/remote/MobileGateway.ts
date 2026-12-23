@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { Duplex } from "node:stream";
 import {
+  type ChatSwitchAction,
+  type ChatSwitchAnswer,
+  type ChatSwitchSummary,
   ClientWireMessage,
   EnvironmentId,
-  type RuntimeCommand,
   type RuntimeProjection,
   type ThreadId,
   ThreadStepsResult,
@@ -26,6 +28,7 @@ import {
   registeredPush,
   type SecureChannel,
   type ServerControl,
+  type ServerUpdate,
   toBase64Url,
 } from "@zli-v2/remote-protocol";
 import { type RawData, WebSocket, WebSocketServer } from "ws";
@@ -63,6 +66,11 @@ export interface MobileGatewayOptions {
   upstream: () => Promise<UpstreamTarget>;
   /** The phone policy checks commands against these: projects, worktrees, and the files each review lists. */
   projection: () => GatewayProjection | undefined;
+  /** The waiting agent switches, which the desktop window keeps and carries out. */
+  switches?: {
+    summary: () => ChatSwitchSummary[];
+    act: (action: ChatSwitchAction) => Promise<ChatSwitchAnswer>;
+  };
   desktopName: () => string;
   hosts: () => string[];
   /** Paired phones, live connections, or the open pairing code changed. */
@@ -128,6 +136,8 @@ export class MobileGateway {
   readonly #everyone = new Set<(code: number) => void>();
   /** Connections whose app said it left the screen. They stay open but show no alerts. */
   readonly #away = new Set<(code: number) => void>();
+  /** Connections that asked to see waiting agent switches. Phones made before them never do. */
+  readonly #followers = new Set<(message: ServerUpdate) => void>();
   /** Sockets the desktop dialed out to the relay. The server does not list them, so the heartbeat and stop use this. */
   readonly #relaySockets = new Set<WebSocket>();
   readonly #tunnels = new Set<PreviewTunnelSession>();
@@ -209,6 +219,11 @@ export class MobileGateway {
   /** Closes a phone's live connections. Removing it from the store is the caller's job. */
   disconnect(deviceId: string): void {
     for (const close of [...(this.#byDevice.get(deviceId) ?? [])]) close(RemoteCloseCode.notPaired);
+  }
+
+  /** Tells the phones that show waiting agent switches what they are now. */
+  publishSwitches(switches: ChatSwitchSummary[]): void {
+    for (const send of [...this.#followers]) send({ type: "gateway.switches", switches });
   }
 
   /** Closes all active loopback preview tunnels across connected phones. */
@@ -319,6 +334,7 @@ export class MobileGateway {
       this.#relaySockets.delete(socket);
       this.#everyone.delete(close);
       this.#away.delete(close);
+      this.#followers.delete(sendSealed);
       if (deviceId) {
         const closers = this.#byDevice.get(deviceId);
         closers?.delete(close);
@@ -588,6 +604,7 @@ export class MobileGateway {
                 hosts: options.hosts(),
                 port: this.#port(),
                 push: true,
+                switches: options.switches !== undefined,
                 keepalive: true,
                 slim: true,
                 ...(options.devices?.() ? { devices: true } : {}),
@@ -651,6 +668,19 @@ export class MobileGateway {
             if (control.data.away) this.#away.add(close);
             else this.#away.delete(close);
             return;
+          case "gateway.switches.follow":
+            if (!options.switches) return;
+            this.#followers.add(sendSealed);
+            sendSealed({ type: "gateway.switches", switches: options.switches.summary() } satisfies ServerUpdate);
+            return;
+          case "gateway.switch": {
+            const { requestId, request } = control.data;
+            const answer = (await options.switches?.act(request).catch(() => undefined)) ?? {
+              error: "ZLI on the computer did not answer. Try again in a moment.",
+            };
+            sendSealed({ type: "gateway.switch.answer", requestId, answer } satisfies ServerUpdate);
+            return;
+          }
           case "gateway.keepalive":
             // Its passing through the relay was the point.
             return;

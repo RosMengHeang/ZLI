@@ -159,6 +159,25 @@ describe("createRuntimeStore folding events", () => {
     expect(after?.projects).toBe(before?.projects);
   });
 
+  it("goes on in a hidden window, which draws no frames, while something follows it", async () => {
+    const frames = vi.spyOn(globalThis, "requestAnimationFrame").mockReturnValue(1);
+    try {
+      const fake = foldingBridge(projection(1));
+      const store = createRuntimeStore(fake.bridge);
+      const stop = store.start();
+      await vi.waitFor(() => expect(frames).toHaveBeenCalled());
+      expect(store.getSnapshot()).toBeUndefined();
+      const release = store.followHidden();
+      expect(store.getSnapshot()?.lastSequence).toBe(1);
+      fake.send({ kind: "event", envelope: appended(2, "Followed") });
+      await vi.waitFor(() => expect(store.getSnapshot()?.lastSequence).toBe(2));
+      release();
+      stop();
+    } finally {
+      frames.mockRestore();
+    }
+  });
+
   it("catches up when an event overtakes the initial fetch", async () => {
     const fake = foldingBridge(projection(1));
     const fetch = vi

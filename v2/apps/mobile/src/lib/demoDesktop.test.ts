@@ -119,6 +119,30 @@ describe("demo desktop", () => {
     await link.settled();
   });
 
+  it("moves a chat to another agent and carries the held message along", async () => {
+    const link = demoLink();
+    link.start();
+    await until(() => link.getSnapshot().switches !== undefined);
+    const change = { threadId: ids.working, provider: "claude-code" as const, label: "Claude Code" };
+    expect(await link.switchAgent({ action: "set", change })).toEqual({});
+    await link.switchAgent({ action: "hold", threadId: ids.working, message: { text: "Then add tests" } });
+    await until(() => link.getSnapshot().switches?.[0]?.held.length === 1);
+    await link.switchAgent({ action: "now", threadId: ids.working });
+    await until(() => link.getSnapshot().switches?.length === 0);
+    const projection = link.getSnapshot().projection;
+    const next = projection?.threads.find((thread) => thread.continues === ids.working);
+    expect(next?.provider).toBe("claude-code");
+    // The message queued for the old agent goes first, and the held one waits behind it.
+    const sent = projection?.messages?.filter((message) => message.threadId === next?.threadId);
+    const queued = projection?.queuedMessages?.filter((message) => message.threadId === next?.threadId);
+    expect([...(sent ?? []), ...(queued ?? [])].map((message) => message.text)).toEqual([
+      "Then open a pull request and ask Rex to review it.",
+      "Then add tests",
+    ]);
+    link.pause();
+    await link.settled();
+  });
+
   it("offers Push after a commit that was not pushed", async () => {
     const link = demoLink();
     link.start();

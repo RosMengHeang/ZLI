@@ -1,24 +1,36 @@
+import { conversationThreads, latestThread, movedText } from "@zli-v2/client-runtime";
 import { savedPermission, startingPermission } from "@zli-v2/contracts";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { KeyboardAvoidingView, Linking, StyleSheet, Text, View } from "react-native";
+import { Linking, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLink, useLinkSnapshot } from "../LinkContext.js";
+import { chatDraftKey } from "../lib/drafts.js";
 import { sendCommand } from "../lib/launch.js";
 import { sideChatOf } from "../lib/sideChat.js";
 import { pullRequestLinks } from "../lib/transcript.js";
 import {
   agentTitle,
   chatProviders,
+  conversationMessages,
   pendingRequests,
   providerName,
   queuedMessages,
-  threadMessages,
   threadStatus,
 } from "../lib/views.js";
 import { useNavigation } from "../navigation.js";
 import { newId } from "../platform.js";
 import { mono, radius, space, type, usePalette } from "../theme.js";
-import { Button, EmptyState, Header, Notice, Sheet, SheetOption, StatusDot, Tappable } from "../ui/components.js";
+import {
+  AboveKeyboard,
+  Button,
+  EmptyState,
+  Header,
+  Notice,
+  Sheet,
+  SheetOption,
+  StatusDot,
+  Tappable,
+} from "../ui/components.js";
 import { Icon } from "../ui/Icon.js";
 import { AgentStack } from "../ui/ProviderMark.js";
 import { PullBadge, pullLabel, useWorktreePullRequest } from "../ui/PullBadge.js";
@@ -43,14 +55,16 @@ export function AgentScreen({ threadId }: { threadId: string }) {
   return main ? <SideChatScreen mainId={main} /> : <ChatScreen threadId={threadId} />;
 }
 
-function ChatScreen({ threadId }: { threadId: string }) {
+function ChatScreen({ threadId: openedId }: { threadId: string }) {
   const navigation = useNavigation();
   const link = useLink();
   const snapshot = useLinkSnapshot();
   const palette = usePalette();
   const insets = useSafeAreaInsets();
   const projection = snapshot.projection;
-  const thread = projection?.threads.find((candidate) => candidate.threadId === threadId);
+  // The chat may have moved to another agent since, here or on the desktop, so the screen follows it.
+  const thread = projection && latestThread(projection.threads, openedId);
+  const threadId = thread?.threadId ?? openedId;
   const [error, setError] = useState<string>();
   const [pullsOpen, setPullsOpen] = useState(false);
   const [devicesOpen, setDevicesOpen] = useState(false);
@@ -62,10 +76,19 @@ function ChatScreen({ threadId }: { threadId: string }) {
   const actions = useListActions(setError);
   const { items, liveLabel, plan } = useTranscript(projection, thread);
   const { interrupting, interrupt } = useInterrupt(thread, setError);
-  useEffect(() => link.viewThread(threadId), [link, threadId]);
+  // The agents before it first, so the one that has the chat now is the one a new connection asks for again.
+  const chain =
+    projection && thread
+      ? conversationThreads(thread, projection.threads)
+          .map((entry) => entry.threadId)
+          .join(" ")
+      : threadId;
+  useEffect(() => {
+    for (const id of chain.split(" ")) link.viewThread(id);
+  }, [link, chain]);
   const links = useMemo(
-    () => (projection ? pullRequestLinks(threadMessages(projection, threadId)) : []),
-    [projection, threadId],
+    () => (projection && thread ? pullRequestLinks(conversationMessages(projection, thread)) : []),
+    [projection, thread],
   );
   const requests = useMemo(() => pendingRequests(projection, threadId), [projection, threadId]);
   const worktreeId = thread?.worktreeId;
@@ -102,10 +125,21 @@ function ChatScreen({ threadId }: { threadId: string }) {
     else if (otherLinks[0]) void Linking.openURL(otherLinks[0]).catch(() => {});
   };
 
-  const said = items.some((item) => item.kind === "message");
+  const said = items.some(
+    (item) => item.kind === "message" && item.message.threadId === threadId && item.message.role !== "system",
+  );
+  const waiting = snapshot.switches?.find(
+    (change) => change.threadId === threadId || change.startedThreadId === threadId,
+  );
+  // The desktop starts a stopped agent again when a message arrives, if the agent kept its conversation.
+  const moved = thread.move && thread.move.state !== "waiting" ? thread.move : undefined;
+  const over = moved !== undefined || (ended && thread.providerSessionId === undefined && !waiting);
+  // An agent that took the chat over reads the conversation so far with its first message.
+  const needsContext = thread.continues !== undefined && !said && queued.length === 0;
   const hasSide = sideChatOf(projection, threadId) !== undefined;
   const askAside = () => navigation.push({ name: "side", mainId: threadId });
   const canSide = said && !ended;
+  /** For a desktop too old to move a chat itself: the new agent starts without the conversation. */
   const switchAgent = async (nextProvider: string, nextModel: string | undefined, nextAccountId?: string) => {
     if (!worktree) return;
     setError(undefined);
@@ -137,7 +171,7 @@ function ChatScreen({ threadId }: { threadId: string }) {
   };
 
   return (
-    <KeyboardAvoidingView behavior="padding" style={[local.screen, { backgroundColor: palette.canvas }]}>
+    <AboveKeyboard>
       <View
         pointerEvents="box-none"
         onLayout={(event) => setTopBarHeight(event.nativeEvent.layout.height)}
@@ -276,11 +310,12 @@ function ChatScreen({ threadId }: { threadId: string }) {
         <ConnectionBanner />
         {plan ? <PlanCard todos={plan} /> : null}
         {error ? <Notice tone="error" message={error} /> : null}
-        {ended ? (
+        {over ? (
           <View style={[local.ended, { backgroundColor: palette.surface, borderColor: palette.border }]}>
             <Text style={[local.endedText, { color: palette.muted }]}>
-              {thread.status === "failed" ? "This agent failed." : "This agent stopped."} Start a new chat to keep
-              working.
+              {moved
+                ? movedText(moved)
+                : `${thread.status === "failed" ? "This agent failed." : "This agent stopped."} Start a new chat to keep working.`}
             </Text>
             <Button
               label="New chat"
@@ -294,7 +329,13 @@ function ChatScreen({ threadId }: { threadId: string }) {
           </View>
         ) : (
           <Composer
+            key={threadId}
+            draftKey={chatDraftKey(thread, projection.threads)}
             thread={thread}
+            queued={queued}
+            waiting={waiting}
+            movesChats={snapshot.switches !== undefined}
+            needsContext={needsContext}
             name={name}
             provider={projection.providers?.find((entry) => entry.provider === thread.provider)}
             allProviders={projection.providers}
@@ -344,7 +385,7 @@ function ChatScreen({ threadId }: { threadId: string }) {
         }}
         onClose={() => setHanding(false)}
       />
-    </KeyboardAvoidingView>
+    </AboveKeyboard>
   );
 }
 

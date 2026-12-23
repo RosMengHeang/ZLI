@@ -3,6 +3,9 @@ import type {
   AgentReachRequest,
   BrowserTabProjection,
   BrowserViewport,
+  ChatSwitchAction,
+  ChatSwitchAnswer,
+  ChatSwitchSummary,
   CloudCreateInput,
   CloudProviderId,
   CloudProviderStatus,
@@ -49,6 +52,7 @@ import type {
   RemoteFeature,
   RemoteMachineId,
   RpcResponse,
+  RunPreview,
   RuntimeEventEnvelope,
   RuntimeProjection,
   SshDiscoveredHost,
@@ -88,6 +92,13 @@ export type ZliBridge = {
           | { kind: "stream"; message: TerminalStreamMessage },
       ) => void,
     ): () => void;
+  };
+  /** Missing outside the desktop app. */
+  previews?: {
+    /** Shows exactly these pages; one left out is closed. */
+    set(input: { previews: readonly (Omit<RunPreview, "worktreeId"> & { worktreeId: string })[] }): Promise<void>;
+    reload(worktreeId: string): Promise<void>;
+    freePorts(count: number): Promise<number[]>;
   };
   browser: {
     create(input: unknown): Promise<BrowserTabProjection>;
@@ -193,6 +204,14 @@ export type ZliBridge = {
     retryRelay(): Promise<MobileAccessStatus>;
     respondToPairing(id: string, allow: boolean): Promise<MobileAccessStatus>;
     onStatus(listener: (status: MobileAccessStatus) => void): () => void;
+  };
+  /** Present in the desktop app. Shares the waiting agent switches with the paired phones. */
+  chatSwitches?: {
+    publish(switches: ChatSwitchSummary[]): Promise<void>;
+    /** What a phone asked for. The listener does it and answers. */
+    onRequest(listener: (action: ChatSwitchAction) => ChatSwitchAnswer | Promise<ChatSwitchAnswer>): () => void;
+    /** The bytes of a queued message's file as base64, or undefined when it cannot be read. */
+    readFile(threadId: string, path: string): Promise<string | undefined>;
   };
   /** Present in the desktop app: which machine the window shows, and the remote host beside this computer. */
   machine?: MachineBridge;

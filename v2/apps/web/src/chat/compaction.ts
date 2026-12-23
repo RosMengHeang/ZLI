@@ -214,6 +214,8 @@ export function summaryContext(input: {
   /** The branch the chat was on before the person moved it to this folder. */
   movedFrom?: string | undefined;
   nameOf(message: ThreadMessageProjection): string;
+  /** Another agent wrote the summary, before the chat moved to this one. */
+  byAnother?: boolean | undefined;
   /** What ZLI kept word for word from before the compaction, see `checkpointContext`. */
   kept?: string | undefined;
 }): string {
@@ -236,7 +238,7 @@ export function summaryContext(input: {
     room -= part.length;
   }
   return [
-    `This chat was compacted to save context. You wrote the summary below in an earlier session. You now work ${movedText(input.branch, input.movedFrom)} Carry on from it. Files may have changed since, so check them before you rely on it. Then answer the person's new message, which follows.`,
+    `This chat was compacted to save context. ${input.byAnother ? "The agent before you wrote the summary below." : "You wrote the summary below in an earlier session."} You now work ${movedText(input.branch, input.movedFrom)} Carry on from it. Files may have changed since, so check them before you rely on it. Then answer the person's new message, which follows.`,
     `<summary>\n${input.summary}\n</summary>`,
     ...(input.kept ? [input.kept] : []),
     ...(later.length > 0 ? [`<since-the-summary>\n${later.join("\n\n")}\n</since-the-summary>`] : []),

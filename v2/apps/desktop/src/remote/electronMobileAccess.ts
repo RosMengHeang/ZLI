@@ -17,6 +17,7 @@ import { PhonePush, type PushFetch } from "./PhonePush.js";
 import { shrinkForPhone } from "./phoneImage.js";
 import { RelayHost } from "./RelayHost.js";
 import { desktopPairingCode, RelayLink, relayUrlFrom } from "./relayAccess.js";
+import { SwitchRelay } from "./SwitchRelay.js";
 
 const random = (length: number) => new Uint8Array(randomBytes(length));
 
@@ -154,12 +155,25 @@ export async function registerMobileAccess(options: {
       .catch(() => undefined);
   };
 
+  const switches = new SwitchRelay({
+    send: (request) => {
+      if (window.isDestroyed()) return false;
+      window.webContents.send("zli:switches:request", request);
+      return true;
+    },
+    projection: options.projection,
+    onChange: (list) => gateway.publishSwitches(list),
+  });
+  ipcMain.handle("zli:switches:publish", (_event, input: unknown) => switches.publish(input));
+  ipcMain.handle("zli:switches:answer", (_event, input: unknown) => switches.answer(input));
+  ipcMain.handle("zli:switches:read-file", (_event, input: unknown) => switches.readFile(input));
+
   // The person is already in Settings, looking at the code, so the request shows there and needs no notification.
   const approvals = new PairingApprovals({ random, onChange: () => publish() });
 
   const trustedPhones = new Set<string>();
   const browserHost = options.browser ? new BrowserStreamHost(options.browser) : undefined;
-  const gateway = new MobileGateway({
+  const gateway: MobileGateway = new MobileGateway({
     devices: () => {
       const devices = options.devices();
       if (!devices) return;
@@ -191,6 +205,7 @@ export async function registerMobileAccess(options: {
     random,
     upstream: options.upstream,
     projection: options.projection,
+    switches,
     desktopName,
     hosts: reachableHosts,
     onChange: publish,

@@ -5,8 +5,19 @@ import { actionTerminalCommand } from "../plugins/plugins.js";
 
 type Dispatch = (request: unknown) => Promise<RpcResponse | undefined>;
 
-const STORAGE_PREFIX = "zli.previewCommand.";
-const SCRIPT_ORDER = ["dev", "start", "serve", "preview"] as const;
+/** The two commands ZLI runs in every run's worktree: one shows the app, one checks the code. */
+export type RunCommandKind = "preview" | "check";
+
+const STORAGE_PREFIX: Record<RunCommandKind, string> = {
+  preview: "zli.previewCommand.",
+  check: "zli.checkCommand.",
+};
+const SCRIPT_ORDER: Record<RunCommandKind, readonly string[]> = {
+  preview: ["dev", "start", "serve", "preview"],
+  check: ["test", "check", "verify"],
+};
+/** The script `npm init` writes, which always fails. */
+const PLACEHOLDER_TEST = /no test specified/iu;
 const LOCKFILES: readonly [string, PackageManager][] = [
   ["pnpm-lock.yaml", "pnpm"],
   ["bun.lock", "bun"],
@@ -16,30 +27,34 @@ const LOCKFILES: readonly [string, PackageManager][] = [
 
 type PackageManager = "npm" | "pnpm" | "yarn" | "bun";
 
-/** The command the person chose for previewing this project's runs, if they chose one. */
-export function savedPreviewCommand(projectId: string): string | undefined {
+/** The command the person chose for this project's runs, if they chose one. */
+export function savedRunCommand(kind: RunCommandKind, projectId: string): string | undefined {
   try {
-    return globalThis.localStorage?.getItem(STORAGE_PREFIX + projectId)?.trim() || undefined;
+    return globalThis.localStorage?.getItem(STORAGE_PREFIX[kind] + projectId)?.trim() || undefined;
   } catch {
     return undefined;
   }
 }
 
-export function savePreviewCommand(projectId: string, command: string): void {
+export function saveRunCommand(kind: RunCommandKind, projectId: string, command: string): void {
   try {
     const value = command.trim();
-    if (value) globalThis.localStorage?.setItem(STORAGE_PREFIX + projectId, value);
-    else globalThis.localStorage?.removeItem(STORAGE_PREFIX + projectId);
+    if (value) globalThis.localStorage?.setItem(STORAGE_PREFIX[kind] + projectId, value);
+    else globalThis.localStorage?.removeItem(STORAGE_PREFIX[kind] + projectId);
   } catch {
     // Storage can be blocked; the person is asked again next time.
   }
 }
 
 /**
- * The dev command a package.json names, as `<manager> install && <manager> run <script>`. A fresh worktree has no
- * installed packages, so the install comes first. Nothing when there is no package.json or no dev-like script.
+ * The command a package.json names, as `<manager> install && <manager> run <script>`. A fresh worktree has no
+ * installed packages, so the install comes first. Nothing when there is no package.json or no fitting script.
  */
-export function devCommandFromPackage(text: string, manager: PackageManager = "npm"): string | undefined {
+export function commandFromPackage(
+  kind: RunCommandKind,
+  text: string,
+  manager: PackageManager = "npm",
+): string | undefined {
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -49,7 +64,10 @@ export function devCommandFromPackage(text: string, manager: PackageManager = "n
   if (typeof parsed !== "object" || parsed === null) return undefined;
   const scripts = (parsed as { scripts?: unknown }).scripts;
   if (typeof scripts !== "object" || scripts === null) return undefined;
-  const script = SCRIPT_ORDER.find((name) => typeof (scripts as Record<string, unknown>)[name] === "string");
+  const script = SCRIPT_ORDER[kind].find((name) => {
+    const line = (scripts as Record<string, unknown>)[name];
+    return typeof line === "string" && !PLACEHOLDER_TEST.test(line);
+  });
   if (!script) return undefined;
   const named = (parsed as { packageManager?: unknown }).packageManager;
   const fromField = typeof named === "string" ? (named.split("@")[0] as PackageManager) : undefined;
@@ -57,8 +75,12 @@ export function devCommandFromPackage(text: string, manager: PackageManager = "n
   return `${pm} install && ${pm} run ${script}`;
 }
 
-/** Reads the worktree's package.json and lockfiles to guess the dev command. */
-export async function detectDevCommand(dispatch: Dispatch, worktreeId: string): Promise<string | undefined> {
+/** Reads the worktree's package.json and lockfiles to guess the command. */
+export async function detectRunCommand(
+  kind: RunCommandKind,
+  dispatch: Dispatch,
+  worktreeId: string,
+): Promise<string | undefined> {
   let text: string | undefined;
   try {
     text = (await readFile(dispatch, worktreeId, "package.json")).content;
@@ -76,7 +98,28 @@ export async function detectDevCommand(dispatch: Dispatch, worktreeId: string): 
       // Not there; try the next one.
     }
   }
-  return devCommandFromPackage(text, manager);
+  return commandFromPackage(kind, text, manager);
+}
+
+const PORT_PLACEHOLDER = /\{port\}/gu;
+
+/** The command names the port itself, for a tool that does not read PORT. */
+export function namesPort(command: string): boolean {
+  return command.includes("{port}");
+}
+
+/** The command told to use `port`, through PORT, which most dev servers read, and wherever it says {port}. */
+export function withPort(command: string, port: number, windows: boolean): string {
+  const text = command.replace(PORT_PLACEHOLDER, String(port));
+  return windows ? `set "PORT=${port}" && ${text}` : `export PORT=${port}; ${text}`;
+}
+
+/** What dev servers print when another program already has their port. */
+const PORT_TAKEN =
+  /EADDRINUSE|address (?:is )?already in use|port \d+ is (?:already |currently )?(?:in use|used|taken|allocated)/iu;
+
+export function portTaken(output: string): boolean {
+  return PORT_TAKEN.test(output);
 }
 
 /** The terminal that runs the preview command in the run's worktree, titled after the run. */
@@ -84,9 +127,12 @@ export function previewTerminalCommand(
   command: string,
   worktree: { worktreeId: string; path: string },
   title: string,
-  windows?: boolean,
+  /** Set when another preview may already hold the project's usual port. */
+  port?: number,
+  windows = typeof navigator !== "undefined" && navigator.userAgent.includes("Windows"),
 ) {
-  return actionTerminalCommand({ name: title, command }, worktree, windows);
+  const text = port === undefined ? command : withPort(command, port, windows);
+  return actionTerminalCommand({ name: title, command: text }, worktree, windows);
 }
 
 export type PreviewState =
@@ -115,7 +161,7 @@ export function previewState(
   if (terminal && (terminal.status === "exited" || terminal.status === "failed")) {
     return {
       kind: "failed",
-      message: terminal.errorMessage ?? "The preview command stopped before it printed an address.",
+      message: terminal.errorMessage ?? "The preview command stopped.",
     };
   }
   return { kind: "starting" };
