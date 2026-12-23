@@ -3,7 +3,7 @@
     "name": "ZLI Remote",
     "slug": "zli-remote",
     "scheme": "zli-remote",
-    "version": "0.1.2",
+    "version": "0.1.3",
     "platforms": ["ios", "android"],
     "orientation": "default",
     "icon": "./assets/icon.png",
