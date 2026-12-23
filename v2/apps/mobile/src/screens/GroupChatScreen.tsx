@@ -7,7 +7,14 @@ import { useLink, useLinkSnapshot } from "../LinkContext.js";
 import { fileName, splitAttachedFiles } from "../lib/attachedFiles.js";
 import { attachmentUploads } from "../lib/attachments.js";
 import { listTime } from "../lib/buddies.js";
-import { type GroupChatLine, groupChatLines, groupRows, groupWaiting, memberNow } from "../lib/buddyTeam.js";
+import {
+  type GroupChatLine,
+  groupChatLines,
+  groupRows,
+  groupWaiting,
+  memberNow,
+  waitingJobs,
+} from "../lib/buddyTeam.js";
 import { sendCommand } from "../lib/launch.js";
 import { useNavigation } from "../navigation.js";
 import { newId } from "../platform.js";
@@ -27,7 +34,9 @@ import {
 } from "../ui/components.js";
 import { Icon } from "../ui/Icon.js";
 import { Markdown } from "../ui/Markdown.js";
+import { BuddyRequests } from "./BuddyRequests.js";
 import { ConnectionBanner } from "./ConnectionBanner.js";
+import { WaitingJob } from "./WaitingJob.js";
 
 /** What a message with only photos says, as a buddy chat words it. */
 const PHOTOS_ONLY = "Look at these photos.";
@@ -74,6 +83,7 @@ export function GroupChatScreen({ groupId }: { groupId: string }) {
   const { group, members } = entry;
   const lead = members.find((buddy) => buddy.buddyId === group.leadId) ?? members[0];
   const waiting = groupWaiting(projection, group, members);
+  const waitingJob = waitingJobs(projection, { groupId })[0];
   const hasPhotos = drafts.photos.length > 0;
   const paused = group.paused === true;
   const canSend = online && !paused && (draft.trim().length > 0 || hasPhotos) && !sending && !drafts.attaching;
@@ -143,6 +153,9 @@ export function GroupChatScreen({ groupId }: { groupId: string }) {
               ? `Write to the group. ${lead.name} leads and answers when you name nobody; @Name reaches one buddy, @all reaches everyone.`
               : "Write to the group."}
           </Text>
+          <View style={local.emptyRequests}>
+            <BuddyRequests projection={projection} where={{ groupId }} />
+          </View>
         </ScrollView>
       ) : (
         <FlatList
@@ -153,17 +166,20 @@ export function GroupChatScreen({ groupId }: { groupId: string }) {
           contentContainerStyle={[local.transcript, { paddingTop: bottomPad, paddingBottom: topPad }]}
           keyboardShouldPersistTaps="handled"
           ListHeaderComponent={
-            waiting.length > 0 ? (
-              <View style={local.typing}>
-                {waiting.slice(0, 3).map((buddy) => (
-                  <BuddyFace key={buddy.buddyId} buddy={buddy} size={18} body mood="working" />
-                ))}
-                <ShimmerText
-                  text={`${waiting.map((buddy) => buddy.name).join(", ")} ${waiting.length === 1 ? "is" : "are"} on it`}
-                  style={local.typingText}
-                />
-              </View>
-            ) : undefined
+            <>
+              <BuddyRequests projection={projection} where={{ groupId }} />
+              {waiting.length > 0 ? (
+                <View style={local.typing}>
+                  {waiting.slice(0, 3).map((buddy) => (
+                    <BuddyFace key={buddy.buddyId} buddy={buddy} size={18} body mood="working" />
+                  ))}
+                  <ShimmerText
+                    text={`${waiting.map((buddy) => buddy.name).join(", ")} ${waiting.length === 1 ? "is" : "are"} on it`}
+                    style={local.typingText}
+                  />
+                </View>
+              ) : null}
+            </>
           }
         />
       )}
@@ -254,6 +270,7 @@ export function GroupChatScreen({ groupId }: { groupId: string }) {
         <ConnectionBanner />
         <Pulse
           projection={projection}
+          groupId={groupId}
           members={members}
           onOpen={(buddyId) => navigation.push({ name: "buddy", buddyId })}
         />
@@ -268,6 +285,17 @@ export function GroupChatScreen({ groupId }: { groupId: string }) {
           if (next > 0 && next !== dockHeight) setDockHeight(next);
         }}
       >
+        {waitingJob ? (
+          <WaitingJob
+            key={waitingJob.taskId}
+            task={waitingJob}
+            buddyName={projection.buddies?.find((buddy) => buddy.buddyId === waitingJob.buddyId)?.name}
+            draft={draft}
+            online={online}
+            onDraftSent={() => setDraft("")}
+            onError={setError}
+          />
+        ) : null}
         {error ? <Notice tone="error" message={error} /> : null}
         {paused ? (
           <Notice
@@ -369,16 +397,18 @@ export function GroupChatScreen({ groupId }: { groupId: string }) {
 /** Shows only active members (working, waiting, or queued) under the top bar; idle members stay quiet (no "Free"). */
 function Pulse({
   projection,
+  groupId,
   members,
   onOpen,
 }: {
   projection: RuntimeProjection;
+  groupId: string;
   members: readonly BuddyProjection[];
   onOpen: (buddyId: string) => void;
 }) {
   const palette = usePalette();
   const active = members
-    .map((buddy) => ({ buddy, now: memberNow(projection, buddy) }))
+    .map((buddy) => ({ buddy, now: memberNow(projection, groupId, buddy) }))
     .filter(({ now }) => now.tone !== "green");
   if (active.length === 0) return null;
   return (
@@ -567,6 +597,7 @@ const local = StyleSheet.create({
   typingText: { ...type.footnote },
   empty: { flexGrow: 1, alignItems: "center", justifyContent: "center", gap: space.sm, paddingHorizontal: space.xl },
   emptyFaces: { flexDirection: "row", alignItems: "center", gap: space.md },
+  emptyRequests: { alignSelf: "stretch" },
   emptyName: { ...type.headline, fontWeight: "700" },
   emptyText: { ...type.footnote, textAlign: "center", maxWidth: 300 },
   dock: {

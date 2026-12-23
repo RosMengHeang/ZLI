@@ -4,9 +4,10 @@
  */
 export function redactCloudSecrets(text: string): string {
   return text
-    .replace(/\b(?:ibk|iboa|ibssh|boat|box)_[A-Za-z0-9._-]{4,}\b/gu, "[redacted]")
+    .replace(/\b(?:ibk|iboa|ibssh|boat|box|dtn|e2b|sk|dop|ss|bl)_[A-Za-z0-9._-]{4,}\b/gu, "[redacted]")
+    .replace(/\bexe[01]\.[A-Za-z0-9._-]{4,}/gu, "[redacted]")
     .replace(/(Authorization\s*:\s*Bearer\s+)[^\s,;]+/giu, "$1[redacted]")
-    .replace(/(X-API-Key\s*:\s*)[^\s,;]+/giu, "$1[redacted]")
+    .replace(/(X-[A-Za-z0-9-]*(?:Key|Token)\s*:\s*)[^\s,;]+/giu, "$1[redacted]")
     .replace(/([?&](?:_token|token|api_key|key)=)[^&\s]+/giu, "$1[redacted]");
 }
 

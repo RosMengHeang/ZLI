@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 import { isImageMimeType, type PermissionMode, type ProviderCapabilities, type ThreadId } from "@zli-v2/contracts";
 import type { CodexAppServerClient, CodexProviderEvent } from "@zli-v2/provider-codex";
 import { processTreesStopped, windowsTreesStopped } from "@zli-v2/shared";
@@ -29,7 +31,8 @@ type CodexClient = Pick<
 > &
   Partial<Pick<CodexAppServerClient, "forkSession" | "processId">>;
 
-type Connection = { client: CodexClient; unsubscribe: () => void };
+/** `id` tells its requests from those of every other app server, which all count from 0. */
+type Connection = { id: string; client: CodexClient; unsubscribe: () => void };
 type Policy = { approvalPolicy: unknown; sandboxPolicy: unknown };
 
 type Context = {
@@ -61,6 +64,24 @@ const MODE_POLICIES: Readonly<Record<PermissionMode, Policy>> = {
   },
   "full-access": { approvalPolicy: "never", sandboxPolicy: { type: "dangerFullAccess" } },
 };
+
+const POLICY_REFUSED =
+  "Your organization's Codex policy does not allow full access, so Codex cannot run this buddy. Set the buddy to Ask first, or pick another agent for it.";
+
+/**
+ * Whether a started thread got the full access it asked for. An administrator's requirements win without an error
+ * here: Codex starts the thread on a policy they allow and only reports which. ZLI answers a full-access buddy's
+ * approvals itself, so carrying on would get around that policy. An older Codex that reports nothing is trusted.
+ */
+function grantsFullAccess(started: { approvalPolicy?: unknown; sandboxPolicy?: unknown }): boolean {
+  const { approvalPolicy, sandboxPolicy } = started;
+  const sandbox =
+    sandboxPolicy && typeof sandboxPolicy === "object" && "type" in sandboxPolicy ? sandboxPolicy.type : undefined;
+  return (
+    (approvalPolicy === undefined || approvalPolicy === "never") &&
+    (sandbox === undefined || sandbox === "dangerFullAccess")
+  );
+}
 
 /**
  * "/compact", which Codex takes as thread/compact/start. Codex takes no instructions for it, so any focus text
@@ -106,8 +127,11 @@ export class CodexProviderAdapter implements ProviderAdapter {
     const clientKey = input.account?.accountId ?? USUAL_CLIENT;
     const client = await this.ensureClient(clientKey, input.account);
     const config = await this.options.threadConfig?.(input);
-    // Full access keeps Codex's own configured policy, as before supervised mode existed.
+    const mode = input.permissionMode ?? "full-access";
+    // Full access keeps Codex's own configured policy in the person's chats, as before supervised mode existed. A
+    // buddy's runs with nobody there to answer, so it asks for full access outright.
     // The other two match Codex's own Read only and Auto presets.
+    const buddyFullAccess = input.unattended === true && mode === "full-access";
     const settings = {
       cwd: input.cwd,
       ...(config ? { config } : {}),
@@ -116,7 +140,9 @@ export class CodexProviderAdapter implements ProviderAdapter {
         ? { approvalPolicy: "on-request", sandboxPolicy: "workspace-write" }
         : input.permissionMode === "read-only"
           ? { approvalPolicy: "on-request", sandboxPolicy: "read-only" }
-          : {}),
+          : buddyFullAccess
+            ? { approvalPolicy: "never", sandboxPolicy: "danger-full-access" }
+            : {}),
     };
     // A failed resume throws so the caller decides whether to start over; a fresh thread here would lose that choice.
     if (input.forkSessionId && !client.forkSession)
@@ -127,6 +153,7 @@ export class CodexProviderAdapter implements ProviderAdapter {
         : input.resumeSessionId
           ? await client.resumeSession({ providerThreadId: input.resumeSessionId, ...settings })
           : await client.startSession(settings);
+    if (buddyFullAccess && !grantsFullAccess(started)) throw new Error(POLICY_REFUSED);
     const session: ProviderSession = {
       threadId: input.threadId,
       provider: this.provider,
@@ -135,7 +162,6 @@ export class CodexProviderAdapter implements ProviderAdapter {
       providerSessionId: started.providerThreadId,
       ...(input.forkSessionId ? { forked: true as const } : {}),
     };
-    const mode = input.permissionMode ?? "full-access";
     this.sessions.set(input.threadId, {
       providerThreadId: started.providerThreadId,
       session,
@@ -195,7 +221,7 @@ export class CodexProviderAdapter implements ProviderAdapter {
 
   async respondToRequest(input: { threadId: ThreadId; requestId: string; decision: unknown }): Promise<void> {
     const context = this.context(input.threadId);
-    await (await this.clientFor(context)).respondToRequest(input.requestId, codexApprovalDecision(input.decision));
+    await this.answer(context, input.requestId, codexApprovalDecision(input.decision));
   }
 
   async respondToUserInput(input: {
@@ -204,7 +230,15 @@ export class CodexProviderAdapter implements ProviderAdapter {
     answers: Record<string, string>;
   }): Promise<void> {
     const context = this.context(input.threadId);
-    await (await this.clientFor(context)).respondToRequest(input.requestId, codexUserInputAnswers(input.answers));
+    await this.answer(context, input.requestId, codexUserInputAnswers(input.answers));
+  }
+
+  /** An answer goes only to the app server that asked; a newer one can be waiting on the same number. */
+  private async answer(context: Context, requestId: string, result: unknown): Promise<void> {
+    const connection = await this.connections.get(context.clientKey);
+    if (!connection || !requestId.startsWith(`${connection.id}:`))
+      throw new Error("Codex is no longer waiting for this answer.");
+    await connection.client.respondToRequest(requestId.slice(connection.id.length + 1), result);
   }
 
   async stopSession(input: { threadId: ThreadId }): Promise<void> {
@@ -265,9 +299,11 @@ export class CodexProviderAdapter implements ProviderAdapter {
   private async ensureClient(key: string, account: ProviderAccount | undefined): Promise<CodexClient> {
     let connection = this.connections.get(key);
     if (!connection) {
+      const id = randomUUID();
       connection = this.options.createClient(account ? { account } : {}).then((client) => ({
+        id,
         client,
-        unsubscribe: client.subscribe((event) => this.onCodexEvent(key, event)),
+        unsubscribe: client.subscribe((event) => this.onCodexEvent(key, id, event)),
       }));
       this.connections.set(key, connection);
       // A failed start must not stick, or every later thread on this account would fail the same way.
@@ -299,7 +335,7 @@ export class CodexProviderAdapter implements ProviderAdapter {
     return context;
   }
 
-  private onCodexEvent(key: string, event: CodexProviderEvent): void {
+  private onCodexEvent(key: string, connectionId: string, event: CodexProviderEvent): void {
     if (event.type === "session.closed") {
       const closed = [...this.sessions.values()].filter((context) => context.clientKey === key);
       // The app server is gone; the next session must spawn a fresh process instead of reusing a dead client.
@@ -382,7 +418,7 @@ export class CodexProviderAdapter implements ProviderAdapter {
         this.emit({
           type: "approval.requested",
           threadId: context.session.threadId,
-          requestId: event.requestId,
+          requestId: `${connectionId}:${event.requestId}`,
           payload: event.payload,
         });
         return;
@@ -390,7 +426,7 @@ export class CodexProviderAdapter implements ProviderAdapter {
         this.emit({
           type: "user-input.requested",
           threadId: context.session.threadId,
-          requestId: event.requestId,
+          requestId: `${connectionId}:${event.requestId}`,
           payload: event.payload,
         });
         return;

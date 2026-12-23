@@ -5,6 +5,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { typeInto } from "../review/testRuntime.js";
+import { RuntimeProvider } from "../runtime/RuntimeProvider.js";
 import { BuddyChat, buddyTranscript, continuesGroup } from "./BuddyChat.js";
 import { buttonNamed } from "./testDom.js";
 
@@ -58,13 +59,15 @@ async function show(state: RuntimeProjection, run: (command: Record<string, unkn
   const draw = async (next: RuntimeProjection) => {
     await act(async () =>
       root?.render(
-        <BuddyChat
-          buddy={builder}
-          projection={next}
-          run={run}
-          onOpenThread={() => undefined}
-          renderReply={() => null}
-        />,
+        <RuntimeProvider bridge={undefined}>
+          <BuddyChat
+            buddy={builder}
+            projection={next}
+            run={run}
+            onOpenThread={() => undefined}
+            renderReply={() => null}
+          />
+        </RuntimeProvider>,
       ),
     );
   };
@@ -116,6 +119,21 @@ describe("BuddyChat", () => {
     expect(document.body.textContent).toContain("Jump to latest");
     box.top = box.height - 300 - 20;
     await scroll(log);
+    expect(document.body.textContent).not.toContain("Jump to latest");
+  });
+
+  it("offers the way back as a reply is written, before the chat itself draws again", async () => {
+    await show(projection([{ messageId: "m1", role: "you", text: "hi", at }]), async () => true);
+    const log = document.querySelector<HTMLElement>('[role="log"]');
+    if (!log) throw new Error("No chat log");
+    const box = fakeScroll(log);
+    box.top = 100;
+    await scroll(log);
+    // The live reply adds its words to its own row.
+    box.height = 1400;
+    await act(async () => log.querySelector(".buddy-chat-column")?.append("Still writing"));
+    await act(async () => buttonNamed("Jump to latest").click());
+    expect(box.top).toBe(1100);
     expect(document.body.textContent).not.toContain("Jump to latest");
   });
 

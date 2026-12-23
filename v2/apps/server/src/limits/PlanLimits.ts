@@ -50,6 +50,8 @@ export const LIMITS_FRESH_MS = 5 * 60_000;
 export const LIMITS_MIN_REFRESH_MS = 60_000;
 /** Transient errors retry quickly with exponential backoff up to LIMITS_FRESH_MS instead of sticking for 5 minutes. */
 export const LIMITS_ERROR_RETRY_MS = 15_000;
+/** How long a buddy waits for the first reading of a login before it is chosen without one. */
+export const LIMITS_FIRST_READ_WAIT_MS = 4_000;
 /** Providers take a few seconds to count a turn that just ended. */
 const TURN_SETTLE_MS = 3_000;
 /** Providers take a few seconds to report a window that just reset as empty. */
@@ -179,6 +181,24 @@ export class PlanLimits {
       if (cached) readings.push(cached.reading);
     }
     return hasPending ? { readings, pending: true } : { readings };
+  }
+
+  /**
+   * The readings to choose a login by: the ones at hand, however long a slow reader takes. Only a login that was
+   * never read is waited for, a few seconds at most, since not knowing it would look the same as nothing used.
+   */
+  async readKnown(waitMs = LIMITS_FIRST_READ_WAIT_MS): Promise<PlanLimitsResult> {
+    const quick = await this.read(false, { partial: true });
+    const keys = this.activeTargetKeys;
+    if (!quick.pending || (keys && [...keys].every((key) => this.cache.has(key)))) return quick;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<PlanLimitsResult>((resolve) => {
+      timer = setTimeout(
+        () => resolve({ readings: [...this.cache.values()].map((entry) => entry.reading), pending: true }),
+        waitMs,
+      );
+    });
+    return Promise.race([this.read(), late]).finally(() => clearTimeout(timer));
   }
 
   /**

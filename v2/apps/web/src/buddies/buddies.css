@@ -118,3 +118,10 @@ fieldset.job-card-actions, fieldset.buddy-colors { padding: 0; border: 0; }
 .buddy-color-choice:focus-visible { outline: 2px solid var(--zli-accent); outline-offset: 2px; }
 
 /* What a buddy has learned: a one-line tally, playbooks, then notes grouped by where they came from. */
+
+/* The offer to give every buddy on Ask first full access: a strip over the open page, clear of the top bar's corner. */
+.access-offer { align-items: flex-start; padding: var(--zli-space-2) var(--zli-space-3); }
+.access-offer > svg { margin-top: 2px; }
+.access-offer p { margin: 0; }
+.access-offer-warning { margin-top: 2px; color: var(--zli-amber-ink); font-size: var(--zli-text-xs); }
+.app-shell:not(.has-panel) .access-offer { padding-right: calc(var(--zli-topbar-width, 0px) + var(--zli-space-2)); }

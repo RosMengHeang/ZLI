@@ -7,10 +7,12 @@ import {
   BuddyProjection as BuddyProjectionSchema,
   type BuddyState,
   buddiesInOrder,
+  buddyChatRule,
   firstSentence,
   guessProject,
   isBuddyHome,
   isBuddyToolCall,
+  jobAccess,
   needsYou,
   overBudget,
   playbooksFor,
@@ -20,6 +22,7 @@ import {
   rulesText,
   spentThisWeek,
   type TaskProjection,
+  type ThreadUsageRecord,
   workProjects,
 } from "./index.js";
 
@@ -53,6 +56,50 @@ const assign = (taskId: string, buddyId: string, extra: Record<string, unknown> 
     ...extra,
   },
   handoffDepth: 0,
+});
+
+describe("jobAccess", () => {
+  const team = [
+    { ...buddy("full", "Full"), chatThreadId: "chat-full" },
+    {
+      ...buddy("ask", "Ask"),
+      permissionMode: "supervised" as const,
+      chatThreadId: "chat-ask",
+      home: { worktreeId: "h" },
+    },
+    { ...buddy("read", "Read"), permissionMode: "read-only" as const },
+  ] as unknown as BuddyProjection[];
+  const job = (buddyId: string, origin: TaskProjection["origin"], parentTaskId?: string) =>
+    ({ taskId: `${buddyId}-job`, buddyId, origin, parentTaskId }) as TaskProjection;
+  const goal = (autoStart: boolean) =>
+    [{ goalId: "g", buddyId: "ask", team: { autoStart } }] as unknown as BuddyState["goals"];
+
+  it("gives a job the person started its buddy's own access", () => {
+    const state = { buddies: team, goals: goal(false) };
+    expect(jobAccess(state, job("full", { kind: "chat", threadId: "read-only-chat" }))).toBe("full-access");
+    expect(jobAccess(state, job("full", { kind: "routine", routineId: "r" }))).toBe("full-access");
+    expect(jobAccess(state, job("full", { kind: "primary", goalId: "g" }))).toBe("full-access");
+    expect(jobAccess(state, job("ask", { kind: "chat" }))).toBe("supervised");
+  });
+
+  it("holds a job to the buddy that had it started, however far it was handed on", () => {
+    const first = job("ask", { kind: "chat" });
+    const second = job("full", { kind: "agent" }, first.taskId);
+    const state = { buddies: team, tasks: [first, second], goals: goal(true) };
+    expect(jobAccess(state, second)).toBe("supervised");
+    expect(jobAccess(state, { ...second, parentTaskId: second.taskId.replace("full", "gone") })).toBe("supervised");
+    expect(jobAccess(state, job("full", { kind: "buddy", threadId: "chat-ask" }))).toBe("supervised");
+    expect(jobAccess(state, job("read", { kind: "buddy", threadId: "chat-full" }))).toBe("read-only");
+    // A chat that started over since still ran in the same buddy's home.
+    const threads = [{ threadId: "chat-old", worktreeId: "h" }];
+    expect(jobAccess({ ...state, threads }, job("full", { kind: "buddy", threadId: "chat-old" }))).toBe("supervised");
+    // Asked for by a buddy on Read only, it asks first; on Read only it could do nothing.
+    const reader = job("read", { kind: "chat" });
+    const handed = job("full", { kind: "agent" }, reader.taskId);
+    expect(jobAccess({ buddies: team, tasks: [reader, handed] }, handed)).toBe("supervised");
+    // A plan that went without the person's Go is its lead's.
+    expect(jobAccess(state, job("full", { kind: "primary", goalId: "g" }))).toBe("supervised");
+  });
 });
 
 describe("playbooks", () => {
@@ -106,6 +153,17 @@ describe("buddies", () => {
     expect(state.buddies?.[0]?.lastLine?.text).toBe("Up next: fix the flaky checkout test");
     const working = fold([{ type: "task.status.changed", taskId: "t1", status: "working" }], state);
     expect(working.buddies?.[0]?.lastLine?.text).toBe("Working on fix the flaky checkout test");
+  });
+
+  it("shows what the buddy last said in its own chat on its row, never what it said in a group", () => {
+    const replied = (messageId: string, text: string, extra: object = {}) =>
+      ({ type: "buddy.chat.replied", buddyId: "a", messageId, text, ...extra }) as const;
+    const state = fold([
+      { type: "buddy.created", buddy: buddy("a", "Builder"), order: 0 },
+      replied("m1", "All yours."),
+      replied("m2", "The release is ready.", { team: "team-1" }),
+    ]);
+    expect(state.buddies?.[0]?.lastLine?.text).toBe("All yours");
   });
 
   it("puts open questions and ready jobs in Needs you, and clears them once answered", () => {
@@ -189,6 +247,21 @@ describe("isBuddyToolCall", () => {
   });
 });
 
+describe("buddyChatRule", () => {
+  it("tells a buddy's earlier chats from a chat of the same name that a person started", () => {
+    const isBuddyChat = buddyChatRule([{ name: "Nova", chatThreadId: "now" as never }]);
+    const thread = (threadId: string, extra: object = {}) => ({ threadId, name: "Nova chat", ...extra }) as never;
+    const chats = {
+      current: isBuddyChat(thread("now", { name: undefined, unattended: true })),
+      retired: isBuddyChat(thread("retired", { unattended: true })),
+      // Started before buddies' chats were marked unattended.
+      oldest: isBuddyChat(thread("oldest")),
+      ordinary: isBuddyChat(thread("mine", { sessionId: "session" })),
+    };
+    expect(chats).toEqual({ current: true, retired: true, oldest: true, ordinary: false });
+  });
+});
+
 describe("buddy homes, rules and budgets", () => {
   it("knows the homes folder and keeps it out of project guesses", () => {
     const projects = [
@@ -217,6 +290,18 @@ describe("buddy homes, rules and budgets", () => {
     const spender = { buddyId: "b1", budgetUsd: 2 } as BuddyProjection;
     expect(overBudget({ tasks }, spender, now)).toBe(true);
     expect(overBudget({ tasks }, { ...spender, budgetUsd: 5 }, now)).toBe(false);
+    // An agent can report a turn's cost just after its job's result was written without it.
+    const late = { ...task("late", "2026-11-17T00:00:00Z", 0), threadId: "t-late", result: {} } as TaskProjection;
+    // What the buddy spent talking with the person, in the same home a web job runs in, is not the job's.
+    Object.assign(late, { worktreeId: "home" });
+    const usage = [
+      { threadId: "t-late", turnId: "1", usage: { costUsd: 4 } },
+      { threadId: "t-chat", turnId: "1", usage: { costUsd: 10 } },
+    ] as unknown as ThreadUsageRecord[];
+    const threads = ["t-late", "t-chat"].map((threadId) => ({ threadId, worktreeId: "home", unattended: true }));
+    const state = { tasks: [...tasks, late], usage, threads };
+    expect(spentThisWeek(state, "b1", now)).toBe(7);
+    expect(overBudget(state, { ...spender, budgetUsd: 5 }, now)).toBe(true);
     expect(rulesText(rulesOf({})).join("\n")).toContain("Pay or buy anything");
   });
 });

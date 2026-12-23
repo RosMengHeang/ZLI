@@ -7,6 +7,7 @@ import {
   DEFAULT_REMOTE_LAUNCHER,
   directHostAlias,
   formatSshAddress,
+  MAX_REMOTE_MACHINES,
   parseSshAddress,
   RemoteMachineConfig,
   type RemoteMachineInput,
@@ -15,9 +16,6 @@ import {
 import * as z from "zod";
 
 const StoreFile = z.object({ version: z.literal(1), machines: z.array(RemoteMachineConfig) });
-
-/** Maximum saved remote machines (SSH hosts and cloud sandboxes) beside this computer. */
-export const MAX_REMOTE_MACHINES = 10;
 
 /** The saved remote machines. Names and commands only; keys, passwords, and tokens are never written here. */
 export class MachineStore {

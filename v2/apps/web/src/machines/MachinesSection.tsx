@@ -1,4 +1,4 @@
-import { CLOUD_PROVIDER_PLANS, type MachineSummary } from "@zli-v2/contracts";
+import { CLOUD_PROVIDER_PLANS, MAX_REMOTE_MACHINES, type MachineSummary } from "@zli-v2/contracts";
 import { useState } from "react";
 
 import { useRuntime, useRuntimeSelector } from "../runtime/RuntimeProvider.js";
@@ -10,6 +10,7 @@ import { Button } from "../ui/Button.js";
 import { Icon } from "../ui/Icon.js";
 import { MenuButton, type MenuItem } from "../ui/Menu.js";
 import { HostAgents } from "./HostAgents.js";
+import { CloudLogo } from "./CloudLogo.js";
 import { requestHostFolder, useMachineControls } from "./MachineSwitcher.js";
 import { canShow, machineStatus } from "./machineStatus.js";
 import { formatPeerGrant, PeerSharePanel } from "./PeerSharePanel.js";
@@ -25,8 +26,10 @@ export function MachinesSection() {
   const mobileAccess = useMobileAccess();
   const { view, identity, remotes, canAddMore, busy } = controls;
   const machine = bridge?.machine;
-  const sshRemotes = remotes.filter((entry) => entry.kind === "ssh");
-  const activeSsh = view?.machines.find((entry) => entry.kind === "ssh" && entry.machineId === identity?.machineId);
+  const sshRemotes = remotes.filter((entry) => entry.kind === "ssh" && !entry.cloud);
+  const activeSsh = view?.machines.find(
+    (entry) => entry.kind === "ssh" && !entry.cloud && entry.machineId === identity?.machineId,
+  );
   const guidedTarget =
     activeSsh ?? sshRemotes.find((entry) => entry.link !== "connected" || entry.problem !== undefined);
   const pairedCount = mobileAccess.state.status === "ready" ? mobileAccess.state.value.devices.length : undefined;
@@ -34,8 +37,8 @@ export function MachinesSection() {
   return (
     <>
       <SettingsPageHeader title="Machines">
-        Where agents run. This computer is always here. Pair another ZLI desktop (such as a Mac mini), connect an SSH
-        server, or open a cloud sandbox (InstaBox or Boat.dev) and switch to it from any project card or New agent.
+        Where agents run. This computer is always here. Open a sandbox or server, pair another ZLI desktop, or connect
+        an SSH server, then switch to it from any project card or New agent.
       </SettingsPageHeader>
       <SettingsGroup title="Machines" bare>
         {error ? (
@@ -58,23 +61,33 @@ export function MachinesSection() {
                 busy={busy}
                 actions={controls.hostActions(entry)}
                 onShow={() => controls.switchTo(entry)}
+                onOpen={() => controls.openSandbox(entry)}
               />
             ))}
           </ul>
         )}
+        {machine?.cloud && view ? (
+          <div className="account-add machine-add">
+            <button type="button" disabled={busy} onClick={() => controls.openAdd("cloud")}>
+              <Icon name="globe" size={18} />
+              <span className="account-add-label">Sandboxes and servers</span>
+              <span className="account-add-hint">Yours from every cloud service, in one list</span>
+            </button>
+          </div>
+        ) : null}
         {machine && view && canAddMore ? (
           <div className="account-add machine-add">
             <button type="button" disabled={busy} onClick={() => controls.openAdd()}>
               <Icon name="plus" size={18} />
               <span className="account-add-label">Add a remote machine</span>
-              <span className="account-add-hint">ZLI desktop peer, SSH server, InstaBox cloud, or Boat.dev VM</span>
+              <span className="account-add-hint">ZLI desktop, SSH host, or cloud machine</span>
             </button>
           </div>
         ) : null}
       </SettingsGroup>
       <p className="forge-footnote">
-        ZLI keeps up to 10 remote machines (paired ZLI desktops, SSH servers, and cloud sandboxes). Every new desktop
-        pairing requires a one-time invitation and explicit host approval.
+        ZLI remembers up to {MAX_REMOTE_MACHINES} remote machines. Every new desktop pairing needs a one-time invitation
+        and your approval on that desktop.
       </p>
 
       {machine && guidedTarget ? (
@@ -226,12 +239,14 @@ function MachineSettingsRow({
   busy,
   actions,
   onShow,
+  onOpen,
 }: {
   entry: MachineSummary;
   current: boolean;
   busy: boolean;
   actions: MenuItem[];
   onShow(): void;
+  onOpen(): void;
 }) {
   const status = machineStatus(entry);
   const local = entry.kind === "local";
@@ -255,12 +270,14 @@ function MachineSettingsRow({
     : undefined;
 
   return (
-    <li className={`forge-row machine-settings-row${local ? "" : " is-remote"}`}>
-      <Icon
-        name={local || peer ? "monitor" : entry.cloud ? "globe" : "terminal"}
-        size={18}
-        className="machine-settings-icon"
-      />
+    <li
+      className={`forge-row machine-settings-row${local ? "" : " is-remote"}${entry.cloud && entry.link === "failed" ? " is-error" : ""}`}
+    >
+      {entry.cloud ? (
+        <CloudLogo provider={entry.cloud.provider} />
+      ) : (
+        <Icon name={local || peer ? "monitor" : "terminal"} size={18} className="machine-settings-icon" />
+      )}
       <div className="forge-copy">
         <div className="forge-title">
           <span className="forge-name">{entry.label}</span>
@@ -273,14 +290,22 @@ function MachineSettingsRow({
         <p className="forge-detail" {...(status.detail ? { title: status.detail } : {})}>
           {local
             ? "Agents and folders on this computer"
-            : (status.detail ?? peerDetail ?? (entry.cloud ? `${cloudLabel} · ${entry.cloud.remoteId}` : entry.host))}
+            : (status.detail ??
+              peerDetail ??
+              (entry.cloud
+                ? `Agents and folders on this ${CLOUD_PROVIDER_PLANS[entry.cloud.provider].kind}`
+                : entry.host))}
         </p>
       </div>
       <div className="forge-side">
         <Badge tone={status.tone} dot={!status.busy} spinner={status.busy === true}>
           {status.text}
         </Badge>
-        {current ? null : (
+        {entry.cloud && entry.link !== "connected" ? (
+          <Button size="sm" disabled={busy || status.busy === true} onClick={onOpen}>
+            Open
+          </Button>
+        ) : current ? null : (
           <Button size="sm" disabled={busy || !canShow(entry)} onClick={onShow}>
             Show
           </Button>

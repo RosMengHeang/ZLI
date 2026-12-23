@@ -51,6 +51,8 @@ export class RoutineReactor {
   private running: Promise<void> | undefined;
   private readonly now: () => Date;
   private readonly gh: RunGh;
+  /** The lessons proposed today, so the look-back does not send them again on every tick until midnight. */
+  private proposed = { day: "", keys: new Set<string>() };
 
   constructor(
     private readonly engine: Engine,
@@ -179,12 +181,16 @@ export class RoutineReactor {
   private async lookback(state: RuntimeProjection, now: Date): Promise<void> {
     if (now.getHours() < (this.options.lookbackHour ?? 18)) return;
     const day = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}`;
+    if (this.proposed.day !== day) this.proposed = { day, keys: new Set() };
+    const { keys } = this.proposed;
     const since = new Date(now.getTime() - 24 * 60 * 60_000).toISOString();
     for (const buddy of state.buddies ?? []) {
       if (buddy.archived) continue;
       const lessons = lookback(buddy, state.tasks ?? [], since);
-      for (const [index, lesson] of lessons.entries())
-        await this.dispatch(
+      for (const [index, lesson] of lessons.entries()) {
+        const key = `lookback:${buddy.buddyId}:${day}:${index}`;
+        if (keys.has(key)) continue;
+        const landed = await this.dispatch(
           {
             type: "buddy.memory.propose",
             buddyId: buddy.buddyId,
@@ -196,8 +202,10 @@ export class RoutineReactor {
               ...(lesson.taskId ? { taskId: lesson.taskId } : {}),
             },
           },
-          `lookback:${buddy.buddyId}:${day}:${index}`,
+          key,
         );
+        if (landed) keys.add(key);
+      }
     }
   }
 
@@ -214,11 +222,14 @@ export class RoutineReactor {
     );
   }
 
-  private async dispatch(command: RuntimeCommand, key: string): Promise<void> {
+  /** Whether the engine answered. It keeps that answer, a refusal too, so sending the same command again is no use. */
+  private async dispatch(command: RuntimeCommand, key: string): Promise<boolean> {
     try {
       await this.engine.dispatchPromise({ protocolVersion: 1, commandId: CommandId.parse(stableId(key)), command });
+      return true;
     } catch (error) {
       this.options.onError?.(error);
+      return false;
     }
   }
 

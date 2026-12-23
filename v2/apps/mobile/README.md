@@ -186,15 +186,25 @@ To turn it on:
 ## Live status
 
 While an agent is working or waiting on you, the app shows one status outside itself: the agent that
-needs you first, else the one that changed last, with a count of the others.
+needs you first, else a working one, with a count of the others. It stays on that agent until it stops or
+another one needs you.
 
 - On iPhone it is a Live Activity on the lock screen and in the Dynamic Island, built with
-  `expo-widgets`. Approvals get Approve and Reject buttons; everything else gets Stop.
+  `expo-widgets`. An approval gets Approve and Reject when the status shows all of the request; everything
+  that is not an approval gets Stop.
 - On Android it is an ongoing notification with the same buttons, posted by a foreground service in
   `modules/zli-live-status`. Android 16 promotes it to a Live Update, a chip in the status bar.
 
-Tapping the status opens that agent. A button checks the newest update from the desktop before it
-sends anything, so it does nothing if the request was already answered or the agent already stopped.
+Approve is there only for a request short enough to read whole in the status, with no line breaks and in plain
+ASCII, on the narrowest screen and at the largest text size. It is never on Apple Watch, or for write access to a
+folder, which lasts. For anything else, and for a Live Activity that has gone out of date, the
+status offers Reject and, on iPhone, Open; on Android a tap on the notification opens it. Choices that last past
+one request are only in the app, so Reject is missing when the agent offers no other way to say no.
+
+Tapping the status opens that agent. A button that replaced another less than a second ago does nothing yet, so a
+second tap cannot answer the next request. A button checks the newest update from the desktop before it
+sends anything. If the request was already answered or has changed, or the agent already stopped, nothing is sent
+and a notification says so.
 Swiping the Live Activity away hides it until no agent is busy.
 
 ## What it stores
@@ -223,7 +233,7 @@ phone's own X25519 key, and the device credential the desktop issued.
 - On Android the foreground service keeps the connection open in the background while an agent is
   busy, and the app disconnects once none is. iOS suspends the app soon after it leaves the screen:
   the Live Activity then says to open the app, and a button press reconnects for a few seconds to
-  send the answer.
+  send the answer. If iOS has already closed the app, the press is lost and nothing says so.
 - The Android `specialUse` foreground service has to be explained in the Play Console before release.
 - Pictures and pasted text open in the chat, and Markdown is drawn. Interactive pages an agent shows are named, and open on the desktop only.
 - The terminal shows recent output as text and sends typed lines and a few keys. Full-screen

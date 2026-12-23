@@ -1,7 +1,9 @@
+import { conversationRequests, jobGroup } from "@zli-v2/client-runtime";
 import {
   type BuddyProjection,
   type BuddyQuality,
   buddiesInOrder,
+  FULL_ACCESS_WARNING,
   isOpenTask,
   needsYou,
   openQuestion,
@@ -9,6 +11,7 @@ import {
   type RoutineProjection,
   type RuntimeProjection,
   spentThisWeek,
+  stricterAccess,
   type TaskProjection,
   taskLine,
   workProjects,
@@ -27,6 +30,7 @@ import { Dialog } from "../ui/Dialog.js";
 import { Select } from "../ui/Field.js";
 import { Icon } from "../ui/Icon.js";
 import { Segmented } from "../ui/Segmented.js";
+import { AccessOffer } from "./AccessOffer.js";
 import { BuddyScreen } from "./BuddyAutonomy.js";
 import { BuddyChat } from "./BuddyChat.js";
 import { BuddyList } from "./BuddyList.js";
@@ -66,13 +70,15 @@ const DONE_FOR_MS = 60 * 60_000;
 export type BuddyStatus = { label: string; tone: "" | "is-working" | "is-warn" | "is-ok" | "is-bad" };
 
 /**
- * A buddy's state as one word for its status pill. Needs you covers questions and results waiting for a look, the
- * same tasks the sidebar's badge counts; Working includes a reply in its own chat.
+ * A buddy's state as one word for its status pill. Needs you covers jobs waiting for a look, the same ones the
+ * sidebar's badge counts, and what it asks in its own chat; what it asks in a group marks that group. Working
+ * includes a reply in its chat.
  */
 export function buddyStatus(buddy: BuddyProjection, projection: RuntimeProjection, now = Date.now()): BuddyStatus {
   const tasks = projection.tasks ?? [];
-  if (needsYou(projection).some((task) => task.buddyId === buddy.buddyId))
-    return { label: "Needs you", tone: "is-warn" };
+  const asks = needsYou(projection).filter((task) => task.buddyId === buddy.buddyId);
+  if (asks.length > 0 || conversationRequests(projection, { buddyId: buddy.buddyId }).length > 0)
+    return { label: needsYouLabel(projection, buddy, asks), tone: "is-warn" };
   const mood = buddyMood(buddy, tasks);
   const chatting = projection.threads.some(
     (thread) => thread.threadId === buddy.chatThreadId && (thread.status === "working" || thread.status === "starting"),
@@ -84,6 +90,15 @@ export function buddyStatus(buddy: BuddyProjection, projection: RuntimeProjectio
   if ((latest?.status === "shipped" || latest?.status === "closed") && !latest.undone && now - ended < DONE_FOR_MS)
     return { label: "Done", tone: "is-ok" };
   return { label: "Idle", tone: "" };
+}
+
+/** "Needs you", with the group to answer in when nothing waits in the buddy's own chat. */
+function needsYouLabel(projection: RuntimeProjection, buddy: BuddyProjection, asks: readonly TaskProjection[]): string {
+  const groups = asks.map((task) => jobGroup(projection, task));
+  if (groups.includes(undefined) || conversationRequests(projection, { buddyId: buddy.buddyId }).length > 0)
+    return "Needs you";
+  const group = projection.buddyGroups?.find((entry) => entry.groupId === groups[0]);
+  return `Needs you in ${group?.name}`;
 }
 
 /** How its face moves for a status: the animation says working or done; only Needs you also gets words. */
@@ -155,6 +170,7 @@ export function BuddiesPane(props: BuddiesPaneProps) {
     <section className="buddies-main is-split" aria-label="Buddies">
       <BuddyList projection={projection} team={team} selectedId={shownId} run={run} onSelect={props.onSelect} />
       <div className="buddies-detail">
+        <AccessOffer team={team} run={run} />
         {group ? (
           <GroupPage
             key={group.groupId}
@@ -163,6 +179,16 @@ export function BuddiesPane(props: BuddiesPaneProps) {
             run={run}
             error={errorLine}
             onSelect={props.onSelect}
+            renderJob={(task) => (
+              <JobCard
+                task={task}
+                projection={projection}
+                run={run}
+                showBuddy
+                onOpenThread={props.onOpenThread}
+                onOpenPullRequest={props.onOpenPullRequest}
+              />
+            )}
           />
         ) : teamId ? (
           <div className="buddies-home">
@@ -234,6 +260,7 @@ function Welcome({ run, projection }: { run: Run; projection: RuntimeProjection 
         Give a job by typing <kbd>@Builder</kbd> and what you need in any chat. ZLI picks the agent and model for each
         job, and tells you why.
       </p>
+      <p className="buddies-hint">All three ask you before they edit files or run commands.</p>
       <div className="buddies-welcome-actions">
         <Button variant="primary" loading={busy} onClick={() => void start()}>
           Start with these three
@@ -423,6 +450,8 @@ function BuddyNameEdit({ buddy, run }: { buddy: BuddyProjection; run: Run }) {
 
 function ImportBuddy({ run, projection }: { run: Run; projection: RuntimeProjection }) {
   const [note, setNote] = useState<string>();
+  /** An imported buddy whose file asked for full access, until the person says yes to it. */
+  const [wants, setWants] = useState<{ buddyId: string; name: string }>();
   const load = async (file: File | undefined) => {
     if (!file) return;
     const parsed = parseBuddyFile(await file.text());
@@ -430,6 +459,7 @@ function ImportBuddy({ run, projection }: { run: Run; projection: RuntimeProject
       setNote(parsed);
       return;
     }
+    setWants(undefined);
     const buddyId = makeCommandId();
     const name = freeName(parsed.buddy.name, projection.buddies ?? []);
     const color = (BUDDY_COLOR_NAMES as readonly string[]).includes(parsed.buddy.color) ? parsed.buddy.color : "sky";
@@ -444,7 +474,8 @@ function ImportBuddy({ run, projection }: { run: Run; projection: RuntimeProject
         ...(parsed.buddy.instructions ? { instructions: parsed.buddy.instructions } : {}),
         role: "buddy",
         engine: { mode: "auto" },
-        permissionMode: parsed.buddy.permissionMode,
+        // A file from someone else must not decide this: full access waits for the person's own yes below.
+        permissionMode: stricterAccess(parsed.buddy.permissionMode, "supervised"),
         maxActiveJobs: parsed.buddy.maxActiveJobs,
         handoffs: [],
       },
@@ -469,6 +500,10 @@ function ImportBuddy({ run, projection }: { run: Run; projection: RuntimeProject
     setNote(
       `${name} joined the team.${parsed.routines.length > 0 ? " Its routines start paused; turn them on from its page." : ""}`,
     );
+    if (parsed.buddy.permissionMode === "full-access") setWants({ buddyId, name });
+  };
+  const raise = async (buddyId: string) => {
+    if (await run({ type: "buddy.update", buddyId, changes: { permissionMode: "full-access" } })) setWants(undefined);
   };
   return (
     <div className="buddies-import">
@@ -483,6 +518,16 @@ function ImportBuddy({ run, projection }: { run: Run; projection: RuntimeProject
         />
       </label>
       {note ? <span className="buddies-hint">{note}</span> : null}
+      {wants ? (
+        <>
+          <p className="buddies-hint">
+            Its file asks for full access. For now {wants.name} asks you first. {FULL_ACCESS_WARNING}
+          </p>
+          <Button size="sm" icon="lockOpen" onClick={() => void raise(wants.buddyId)}>
+            Give {wants.name} full access
+          </Button>
+        </>
+      ) : null}
     </div>
   );
 }
@@ -555,7 +600,7 @@ function BuddyPage({
             <BuddyAvatar buddy={buddy.color} look={lookOf(buddy)} image={buddy.image} size={64} mood={faceMood} />
             <span className="buddy-view-chip">
               <h2 className="buddy-view-name">{buddy.name}</h2>
-              {status.tone === "is-warn" ? <span className="buddy-needs">Needs you</span> : null}
+              {status.tone === "is-warn" ? <span className="buddy-needs">{status.label}</span> : null}
             </span>
           </button>
         </header>

@@ -3,7 +3,13 @@ import { randomUUID } from "node:crypto";
 import type { CloudMachineState, CloudProviderUsage, CloudSandboxInfo } from "@zli-v2/contracts";
 
 import { formatCertAuthorityLine } from "../zliSsh.js";
-import { CloudProviderError, type CloudProviderClient, type CloudSshAccess, type FetchLike } from "./CloudProvider.js";
+import {
+  CLOUD_REQUEST_TIMEOUT_MS,
+  type CloudProviderClient,
+  CloudProviderError,
+  type CloudSshAccess,
+  type FetchLike,
+} from "./CloudProvider.js";
 import { redactCloudSecrets } from "./redact.js";
 
 export const DEFAULT_INSTABOX_API_URL = "https://api.instabox.sh";
@@ -67,7 +73,7 @@ export class InstaboxProvider implements CloudProviderClient {
     this.apiUrl = (options.apiUrl || DEFAULT_INSTABOX_API_URL).replace(/\/+$/u, "");
     this.#fetch = options.fetch ?? (globalThis.fetch as unknown as FetchLike);
     this.#idempotencyKey = options.idempotencyKey ?? (() => randomUUID());
-    this.#pollIntervalMs = options.pollIntervalMs ?? 0;
+    this.#pollIntervalMs = options.pollIntervalMs ?? 500;
     this.#now = options.now ?? (() => Date.now());
   }
 
@@ -126,7 +132,7 @@ export class InstaboxProvider implements CloudProviderClient {
     if (!machineId) {
       throw new CloudProviderError("instabox", "invalid_response", "InstaBox did not return a machine ID.");
     }
-    return this.#getSandbox(apiKey, machineId);
+    return this.getSandbox(apiKey, machineId);
   }
 
   async resumeSandbox(apiKey: string, remoteId: string, currentState?: string): Promise<CloudSandboxInfo> {
@@ -136,7 +142,7 @@ export class InstaboxProvider implements CloudProviderClient {
       idempotent: true,
     });
     await this.#awaitOperationIfNeeded(apiKey, response);
-    return this.#getSandbox(apiKey, remoteId);
+    return this.getSandbox(apiKey, remoteId);
   }
 
   async pauseSandbox(apiKey: string, remoteId: string): Promise<CloudSandboxInfo> {
@@ -145,7 +151,7 @@ export class InstaboxProvider implements CloudProviderClient {
       idempotent: true,
     });
     await this.#awaitOperationIfNeeded(apiKey, response);
-    return this.#getSandbox(apiKey, remoteId);
+    return this.getSandbox(apiKey, remoteId);
   }
 
   async stopSandbox(apiKey: string, remoteId: string): Promise<CloudSandboxInfo> {
@@ -154,7 +160,7 @@ export class InstaboxProvider implements CloudProviderClient {
       idempotent: true,
     });
     await this.#awaitOperationIfNeeded(apiKey, response);
-    return this.#getSandbox(apiKey, remoteId);
+    return this.getSandbox(apiKey, remoteId);
   }
 
   async deleteSandbox(apiKey: string, remoteId: string): Promise<void> {
@@ -243,7 +249,7 @@ export class InstaboxProvider implements CloudProviderClient {
     };
   }
 
-  async #getSandbox(apiKey: string, remoteId: string): Promise<CloudSandboxInfo> {
+  async getSandbox(apiKey: string, remoteId: string): Promise<CloudSandboxInfo> {
     const id = encodeURIComponent(remoteId);
     const data = await this.#request<InstaboxMachineRaw & { machine?: InstaboxMachineRaw }>(
       apiKey,
@@ -305,6 +311,7 @@ export class InstaboxProvider implements CloudProviderClient {
       response = await this.#fetch(`${this.apiUrl}${path}`, {
         method,
         headers,
+        signal: AbortSignal.timeout(CLOUD_REQUEST_TIMEOUT_MS),
         ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
       });
     } catch (error) {

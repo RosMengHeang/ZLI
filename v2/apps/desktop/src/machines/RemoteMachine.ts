@@ -5,11 +5,14 @@ import type {
   TerminalClientMessage,
 } from "@zli-v2/client-runtime";
 import {
+  CLOUD_PROVIDER_PLANS,
+  type CloudProviderId,
   formatSshAddress,
   MANAGED_REMOTE_LAUNCHER,
   type MachineLinkState,
   type MachineProblem,
   type MachineRuntimeState,
+  type MachineStep,
   type MachineSummary,
   type RemoteMachineConfig,
   type RpcResponse,
@@ -18,9 +21,12 @@ import {
 import {
   availableTargets,
   type HostPlan,
+  installNodeScript,
   installResult,
   installScript,
   loadHostPackage,
+  type NodeCandidate,
+  nodeInstallResult,
   PROBE_SCRIPT,
   parseProbe,
   planHost,
@@ -50,7 +56,13 @@ export type RemoteMachineDeps = {
 
 type LauncherReport = { state: "running" | "stopped"; environmentId?: string };
 
-type State = { link: MachineLinkState; runtime: MachineRuntimeState; problem: MachineProblem | undefined };
+type State = {
+  link: MachineLinkState;
+  runtime: MachineRuntimeState;
+  problem: MachineProblem | undefined;
+  /** Kept only while the link is being made. */
+  step: MachineStep | undefined;
+};
 
 export class RemoteMachineError extends Error {
   constructor(readonly problem: MachineProblem) {
@@ -64,10 +76,12 @@ export class RemoteMachineError extends Error {
  */
 export class RemoteMachine {
   readonly kind = "ssh" as const;
-  #state: State = { link: "idle", runtime: "unknown", problem: undefined };
+  #state: State = { link: "idle", runtime: "unknown", problem: undefined, step: undefined };
   #client: RuntimeClient | undefined;
   #generation = 0;
   #environmentId: string | undefined;
+  /** The runtime's state from a setup check made just before connecting, used once. */
+  #probed: LauncherReport | undefined;
   #lastProjection: RuntimeProjection | undefined;
   #unsubscribeClient: (() => void) | undefined;
   readonly #listeners = new Set<() => void>();
@@ -103,6 +117,7 @@ export class RemoteMachine {
       ...(this.config.cloud ? { cloud: this.config.cloud } : {}),
       link: this.#state.link,
       runtime: this.#state.runtime,
+      ...(this.#state.step ? { step: this.#state.step } : {}),
       ...(this.#state.problem ? { problem: this.#state.problem } : {}),
     };
   }
@@ -110,6 +125,16 @@ export class RemoteMachine {
   onChange(listener: () => void): () => void {
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);
+  }
+
+  /** Shows that ZLI is waiting for the provider to have this cloud sandbox running. */
+  waking(): void {
+    if (this.#state.link !== "connected") this.#set({ link: "checking", step: "waking", problem: undefined });
+  }
+
+  /** Shows why the provider could not get this sandbox ready. */
+  wakeFailed(message: string): void {
+    if (this.#state.link !== "connected") this.#set({ link: "failed", problem: { code: "other", message } });
   }
 
   /** The last projection seen from the host, kept while the link is down. */
@@ -174,20 +199,9 @@ export class RemoteMachine {
    */
   async planSetup(): Promise<HostPlan> {
     const connected = this.#state.link === "connected";
-    if (!connected) this.#set({ link: "checking" });
+    if (!connected) this.#set({ link: "checking", step: "signing-in" });
     try {
-      const result = await runToEnd(
-        this.deps.spawner,
-        "ssh",
-        setupSshArgs({
-          host: this.config.host,
-          knownHosts: this.deps.knownHosts,
-          configFile: this.deps.sshConfigFile,
-        }),
-        sshEnvironment(this.deps.env),
-        30_000,
-        PROBE_SCRIPT,
-      );
+      const result = await this.#runSetupScript(PROBE_SCRIPT, 30_000);
       const probe = result.code === 0 ? parseProbe(result.stdout) : undefined;
       if (!probe) {
         throw this.#problem(
@@ -198,11 +212,13 @@ export class RemoteMachine {
         );
       }
       const problem = probeProblem(probe, await availableTargets(this.deps.hostDir));
-      if (problem) throw this.#problem(problem);
+      const installsNode = this.config.cloud !== undefined && probe.platform === "linux";
+      if (problem && !(problem.code === "needs-node" && installsNode)) throw this.#problem(problem);
       const pkg =
         probe.arch && probe.platform ? await loadHostPackage(this.deps.hostDir, probe.arch, probe.platform) : undefined;
       if (!pkg) throw this.#problem({ code: "unsupported-host", message: "This copy of ZLI cannot set up this host." });
-      const plan = planHost(probe, pkg);
+      const plan = planHost(probe, pkg, installsNode);
+      this.#probed = plan.state === "current" ? parseLauncherReport(probe.runtime ?? "") : undefined;
       this.#set({ link: connected ? "connected" : "idle", problem: undefined });
       return plan;
     } catch (error) {
@@ -214,19 +230,9 @@ export class RemoteMachine {
   /** Copies ZLI's files to the host and checks them there. The caller asks the person before a first install. */
   async install(plan: Exclude<HostPlan, { state: "current" }>): Promise<void> {
     const connected = this.#state.link === "connected";
-    if (!connected) this.#set({ link: "checking" });
-    const result = await runToEnd(
-      this.deps.spawner,
-      "ssh",
-      setupSshArgs({
-        host: this.config.host,
-        knownHosts: this.deps.knownHosts,
-        configFile: this.deps.sshConfigFile,
-      }),
-      sshEnvironment(this.deps.env),
-      180_000,
-      installScript(plan.pkg, plan.node),
-    );
+    const node = plan.node ?? (await this.#installNode(plan.pkg.arch, connected));
+    if (!connected) this.#set({ link: "checking", step: "installing-zli" });
+    const result = await this.#runSetupScript(installScript(plan.pkg, node, plan.nodes), 180_000);
     const outcome = installResult(result.code, result.stdout, plan.pkg.version);
     if (outcome.ok) {
       this.#set({ link: connected ? "connected" : "idle", problem: undefined });
@@ -243,9 +249,41 @@ export class RemoteMachine {
     );
   }
 
+  async #installNode(arch: "x64" | "arm64", connected: boolean): Promise<NodeCandidate> {
+    if (!connected) this.#set({ link: "checking", step: "installing-node" });
+    const result = await this.#runSetupScript(installNodeScript(arch), 300_000);
+    const outcome = nodeInstallResult(result.code, result.stdout);
+    if (outcome.ok) return outcome.node;
+    if (!connected) this.#set({ link: "failed" });
+    throw this.#problem(
+      outcome.reason
+        ? { code: "install-failed", message: outcome.reason }
+        : (classifySshFailure(result.code, result.stderr) ?? {
+            code: "install-failed",
+            message: "ZLI could not install Node.js on the sandbox.",
+          }),
+    );
+  }
+
+  #runSetupScript(script: string, timeoutMs: number) {
+    return runToEnd(
+      this.deps.spawner,
+      "ssh",
+      setupSshArgs({
+        host: this.config.host,
+        knownHosts: this.deps.knownHosts,
+        configFile: this.deps.sshConfigFile,
+      }),
+      sshEnvironment(this.deps.env),
+      timeoutMs,
+      script,
+    );
+  }
+
   /** Starts the runtime on the host. The caller asks the person first. */
   async start(): Promise<void> {
-    this.#set({ link: "checking" });
+    this.#probed = undefined;
+    this.#set({ link: "checking", step: "starting" });
     try {
       const report = await this.#launcher("start", 60_000);
       this.#set({ link: "idle", runtime: report.state, problem: undefined });
@@ -257,6 +295,7 @@ export class RemoteMachine {
 
   /** Stops the runtime and its agents on the host. The caller asks the person first. */
   async stop(): Promise<void> {
+    this.#probed = undefined;
     this.#closeClient();
     await this.#launcher("stop", 30_000);
     this.#lastProjection = undefined;
@@ -268,7 +307,10 @@ export class RemoteMachine {
    * nothing is started.
    */
   async connect(): Promise<void> {
-    const report = await this.check();
+    const probed = this.#probed;
+    this.#probed = undefined;
+    if (probed) this.#set({ runtime: probed.state, problem: undefined });
+    const report = probed ?? (await this.check());
     if (report.state !== "running" || !report.environmentId) return;
     this.#closeClient();
     const generation = ++this.#generation;
@@ -315,6 +357,7 @@ export class RemoteMachine {
 
   /** Closes the SSH link. The runtime and its agents keep running on the host. */
   disconnect(): void {
+    this.#probed = undefined;
     this.#generation += 1;
     this.#closeClient();
     this.#set({ link: "idle" });
@@ -357,7 +400,7 @@ export class RemoteMachine {
       if (generation === this.#generation && !(error instanceof RemoteMachineError)) {
         if (error instanceof BridgeStoppedError) this.#set({ link: "disconnected", runtime: "stopped" });
         else if (error instanceof SshLinkError) {
-          this.#set({ link: "disconnected", problem: classifySshFailure(error.end.code, error.end.stderr) });
+          this.#set({ link: "disconnected", problem: this.#linkProblem(error.end) });
         } else this.#set({ link: "disconnected" });
       }
       throw error;
@@ -371,7 +414,12 @@ export class RemoteMachine {
       this.#set({ link: "disconnected", runtime: "stopped", problem: undefined });
       return;
     }
-    this.#set({ link: "disconnected", problem: classifySshFailure(end.code, end.stderr) });
+    this.#set({ link: "disconnected", problem: this.#linkProblem(end) });
+  }
+
+  #linkProblem(end: TransportEnd): MachineProblem | undefined {
+    const found = classifySshFailure(end.code, end.stderr);
+    return found && this.config.cloud ? sandboxProblem(found, this.config.cloud.provider) : found;
   }
 
   #closeClient(): void {
@@ -410,8 +458,9 @@ export class RemoteMachine {
   /** Records the problem for the machine's status and returns the error to throw. */
   #problem(found: MachineProblem): RemoteMachineError {
     // A host added by address has no SSH config entry to check: it needs ZLI's key, added with its password.
-    const problem: MachineProblem =
-      found.code === "auth-failed" && this.config.direct
+    const problem: MachineProblem = this.config.cloud
+      ? sandboxProblem(found, this.config.cloud.provider)
+      : found.code === "auth-failed" && this.config.direct
         ? {
             code: "auth-failed",
             message: "The server does not know ZLI's key yet. Sign in with its password once to add it.",
@@ -426,10 +475,13 @@ export class RemoteMachine {
       link: next.link ?? this.#state.link,
       runtime: next.runtime ?? this.#state.runtime,
       problem: "problem" in next ? next.problem : this.#state.problem,
+      step: undefined,
     };
+    if (merged.link === "checking" || merged.link === "connecting") merged.step = next.step ?? this.#state.step;
     if (
       merged.link === this.#state.link &&
       merged.runtime === this.#state.runtime &&
+      merged.step === this.#state.step &&
       merged.problem === this.#state.problem
     ) {
       return;
@@ -437,6 +489,24 @@ export class RemoteMachine {
     this.#state = merged;
     for (const listener of this.#listeners) listener();
   }
+}
+
+/**
+ * The same failure in terms of a sandbox: there is no password or ssh-agent key to try. The sign-in name is left
+ * out of SSH's own words, since Daytona's is the access token.
+ */
+function sandboxProblem(found: MachineProblem, provider: CloudProviderId): MachineProblem {
+  if (found.code === "auth-failed" && CLOUD_PROVIDER_PLANS[provider].kind === "server") {
+    return {
+      code: "auth-failed",
+      message:
+        "This server does not have ZLI's key, which can only be added when a server is made. Add it under SSH instead, with its password.",
+    };
+  }
+  if (found.code === "auth-failed") {
+    return { code: "auth-failed", message: "The sandbox refused ZLI's sign-in. Open it again to renew the access." };
+  }
+  return { ...found, message: found.message.replace(/[^\s@]+@(?=[A-Za-z0-9])/gu, "") };
 }
 
 /** The launcher's JSON line, from the end of its output, so a login banner before it is ignored. */

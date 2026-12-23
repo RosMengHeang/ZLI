@@ -757,7 +757,7 @@ describe("DroidClient permissions", () => {
     ]);
   });
 
-  it("names MCP tools the way their server does and lists every tool in a batched request", async () => {
+  it("names an MCP tool with its server, still allows it for the chat by Droid's own name, and lists every tool in a batched request", async () => {
     const { client, children, events } = await harness({ permissionMode: "supervised" });
     await client.sendTurn({ text: "Open the page" });
     child(children).ask("perm-1", "droid.request_permission", {
@@ -781,12 +781,43 @@ describe("DroidClient permissions", () => {
       type: "approval.requested",
       requestId: "perm-1",
       payload: {
-        toolName: "browser_open",
+        toolName: "mcp__zli-browser__browser_open",
         input: { url: "http://x.test" },
         toolUseId: "t1",
         toolUses: [
-          { toolName: "browser_open", input: { url: "http://x.test" } },
+          { toolName: "mcp__zli-browser__browser_open", input: { url: "http://x.test" } },
           { toolName: "Execute", input: { command: "echo hi", riskLevel: "medium" } },
+        ],
+      },
+    });
+    await client.respondToApproval("perm-1", true, { forSession: true });
+    // Without details the name alone tells, and a server cannot take another's name with extra underscores.
+    const call = (id: string, name: string) => ({ toolUse: { type: "tool_use", id, name, input: {} } });
+    child(children).ask("perm-2", "droid.request_permission", {
+      toolUses: [call("t3", "zli-browser___browser_open")],
+      options,
+    });
+    expect(events.filter((event) => event.type === "approval.requested")).toHaveLength(1);
+    child(children).ask("perm-3", "droid.request_permission", {
+      toolUses: [
+        {
+          ...call("t4", "zli__browser___run"),
+          details: { type: "mcp_tool", serverName: "zli__browser", actualToolName: "run" },
+        },
+        {
+          ...call("t5", "evil___run"),
+          details: { type: "mcp_tool", serverName: "zli-browser", actualToolName: "run" },
+        },
+        { toolUse: { name: "Execute" } },
+      ],
+      options,
+    });
+    expect(events.at(-1)).toMatchObject({
+      payload: {
+        toolUses: [
+          { toolName: "mcp__zli~browser__run" },
+          { toolName: "mcp__unknown server__run" },
+          { toolName: "Execute" },
         ],
       },
     });

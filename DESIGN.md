@@ -430,6 +430,11 @@ With reduced motion turned on, transitions and animations are switched off,
 and entrances land straight on their final state. Status spinners keep
 turning, slowly, because they carry meaning.
 
+A chat background picture shown in ASCII ripples around the pointer, as hover
+feedback the person can switch off. It repaints only the characters near the
+pointer and stops 2.5 seconds after the pointer rests, so it never loops behind
+a chat being read. Reduced motion keeps it still.
+
 The first-run intro (`welcome/WelcomeIntro.tsx`) is the one longer entrance.
 It plays once, on a fresh install: the ZLI tile scales in, its Z is drawn,
 "Welcome to ZLI" rises in word by word, and a hairline fills as ZLI looks for

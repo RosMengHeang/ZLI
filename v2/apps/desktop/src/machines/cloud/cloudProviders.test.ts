@@ -15,8 +15,12 @@ import { ZliSsh } from "../zliSsh.js";
 import { BoatProvider } from "./BoatProvider.js";
 import { CloudMachineManager } from "./CloudMachineManager.js";
 import type { FetchLike } from "./CloudProvider.js";
+import { DaytonaProvider } from "./DaytonaProvider.js";
+import { ExeProvider } from "./ExeProvider.js";
+import { FreestyleProvider } from "./FreestyleProvider.js";
 import { CloudSecretStore } from "./CloudSecretStore.js";
 import { InstaboxProvider } from "./InstaboxProvider.js";
+import { cloudProviders } from "./providers.js";
 import { redactCloudSecrets, safeKeyHint } from "./redact.js";
 
 const TEST_PUBKEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGq7c4f0dQ2cYh3l3mWb7yJ3k9Q1t6s8u0v2w4x6y8z0 zli@test";
@@ -61,6 +65,11 @@ function makeFakeRemote(
       return currentConfig;
     },
     managed: false,
+    waking: () => undefined,
+    wakeFailed: () => undefined,
+    start: async () => {
+      runtime = "running";
+    },
     updateConfig(next: RemoteMachineConfig) {
       currentConfig = next;
       for (const listener of listeners) listener();
@@ -96,6 +105,87 @@ function makeFakeRemote(
     },
   };
   return remote as unknown as RemoteMachine;
+}
+
+const unexpectedFetch: FetchLike = async (input) => {
+  throw new Error(`unexpected request to ${String(input)}`);
+};
+
+const reply = (body: unknown, status = 200) => ({
+  ok: status < 400,
+  status,
+  text: async () => JSON.stringify(body),
+});
+
+/** A manager and switcher around one provider's fake API, wired together as in the desktop app. */
+async function sandboxFixture(fetch: FetchLike) {
+  const dir = await mkdtemp(join(tmpdir(), "zli-sandbox-"));
+  const secrets = new CloudSecretStore(join(dir, "cloud-keys.json"), memoryKeychain(true));
+  await secrets.setKey("instabox", "ibk_test_key_1");
+  await secrets.setKey("daytona", "dtn_test_key_1");
+  await secrets.setKey("freestyle", "fs-test-key-1");
+  await secrets.setKey("exe", "exe1.TESTKEY1");
+  await secrets.setKey("morph", "morph-test-key-1");
+  await secrets.setKey("agent37", "sk_live_test_key_1");
+  await secrets.setKey("hetzner", "hetzner-test-key-1");
+  const zliSsh = await seededZliSsh(dir);
+  const confirm = vi.fn(async (_request: { title: string }) => true);
+  const connected: string[] = [];
+  let managerRef: CloudMachineManager | undefined;
+  const switcher = new MachineSwitcher({
+    store: new MachineStore(join(dir, "machines.json")),
+    makeRemote: (config) => makeFakeRemote(config, (c) => connected.push(c.machineId)),
+    machinesChanged: (list) => zliSsh.writeConfig(list),
+    beforeConnect: (config, renew) => managerRef?.ensureSshReady(config, { renew }) ?? Promise.resolve(undefined),
+    confirm,
+    reloadWindow: () => undefined,
+    hideLocalViews: () => undefined,
+    send: () => undefined,
+    localPlatform: "windows",
+  });
+  let clock = Date.now();
+  const hostKeys = {
+    isKnown: vi.fn(async () => false),
+    scan: vi.fn(async (host: string) => ({
+      host,
+      hostName: "ssh.app.daytona.io",
+      port: 22,
+      keys: [{ type: "ssh-ed25519", fingerprint: "SHA256:gateway" }],
+    })),
+    trust: vi.fn(async () => ({ type: "ssh-ed25519", fingerprint: "SHA256:gateway" })),
+    pin: vi.fn(async (_alias: string, _at: { hostName: string; port: number }) => undefined),
+  };
+  const manager = new CloudMachineManager({
+    secrets,
+    providers: {
+      ...cloudProviders({ fetch: fetch }),
+      instabox: new InstaboxProvider({ fetch, pollIntervalMs: 0 }),
+      boat: new BoatProvider({ fetch: unexpectedFetch }),
+      daytona: new DaytonaProvider({ fetch, pollIntervalMs: 0 }),
+    },
+    switcher,
+    zliSsh,
+    zliKnownHostsPath: join(dir, "ssh", "known_hosts"),
+    confirm,
+    hostKeys,
+    now: () => clock,
+    wakePollMs: 0,
+  });
+  managerRef = manager;
+  return {
+    dir,
+    manager,
+    switcher,
+    zliSsh,
+    confirm,
+    connected,
+    hostKeys,
+    advance: (ms: number) => {
+      clock += ms;
+    },
+    now: () => clock,
+    cleanUp: () => rm(dir, { recursive: true, force: true }),
+  };
 }
 
 describe("redactCloudSecrets", () => {
@@ -146,7 +236,7 @@ describe("InstaboxProvider", () => {
     }> = [];
     const fakeFetch: FetchLike = async (input, init) => {
       const url = String(input);
-      calls.push({ url, method: init?.method, headers: init?.headers, body: init?.body });
+      calls.push({ url, method: init?.method, headers: init?.headers, body: init?.body as string | undefined });
       if (url.endsWith("/v1/usage")) {
         return {
           ok: true,
@@ -408,7 +498,7 @@ describe("BoatProvider", () => {
       apiUrl: "https://boat.test/api/v1",
       fetch: async (input, init) => {
         const url = String(input);
-        if (init?.body) seenBodies.push(init.body);
+        if (init?.body) seenBodies.push(String(init.body));
         if (url.includes("/sandboxes/bx_direct/sshkey")) {
           return {
             ok: true,
@@ -558,7 +648,7 @@ describe("CloudMachineManager", () => {
             };
           }
           if (url.endsWith("/v1/machines") && init?.method === "POST") {
-            const parsed = JSON.parse(init.body ?? "{}") as { name?: string };
+            const parsed = JSON.parse(String(init.body ?? "{}")) as { name?: string };
             const id = parsed.name === "box-two" ? idTwo : idOne;
             return {
               ok: true,
@@ -606,7 +696,12 @@ describe("CloudMachineManager", () => {
       const boat = new BoatProvider({ fetch: async () => ({ ok: true, status: 200, text: async () => "{}" }) });
       const manager = new CloudMachineManager({
         secrets,
-        providers: { instabox, boat },
+        providers: {
+          ...cloudProviders({ fetch: unexpectedFetch }),
+          instabox,
+          boat,
+          daytona: new DaytonaProvider({ fetch: unexpectedFetch }),
+        },
         switcher,
         zliSsh,
         zliKnownHostsPath: knownHostsPath,
@@ -713,7 +808,7 @@ describe("CloudMachineManager", () => {
     }
   });
 
-  it("requires explicit SSH key authorization for existing Boat sandboxes, pins hostKey, and connects", async () => {
+  it("asks once before it opens a Boat sandbox for the first time, pins hostKey, and connects", async () => {
     const dir = await mkdtemp(join(tmpdir(), "zli-cloud-boat-"));
     try {
       const store = new MachineStore(join(dir, "machines.json"));
@@ -756,6 +851,9 @@ describe("CloudMachineManager", () => {
                 }),
             };
           }
+          if (url.endsWith("/sandboxes/bx_exist01")) {
+            return reply({ sandbox: { id: "bx_exist01", name: "existing-vm", state: "ready" } });
+          }
           if (url.includes("/sandboxes/bx_exist01/sshkey")) {
             sshKeyPostCount += 1;
             return {
@@ -778,7 +876,12 @@ describe("CloudMachineManager", () => {
       const instabox = new InstaboxProvider({ fetch: async () => ({ ok: true, status: 200, text: async () => "{}" }) });
       const manager = new CloudMachineManager({
         secrets,
-        providers: { instabox, boat },
+        providers: {
+          ...cloudProviders({ fetch: unexpectedFetch }),
+          instabox,
+          boat,
+          daytona: new DaytonaProvider({ fetch: unexpectedFetch }),
+        },
         switcher,
         zliSsh,
         zliKnownHostsPath: knownHostsPath,
@@ -787,19 +890,19 @@ describe("CloudMachineManager", () => {
 
       await manager.saveKey("boat", "boat_secret_key_999");
 
-      // Declining explicit SSH key authorization prevents POST /sandboxes/{id}/sshkey
+      // Saying no prevents POST /sandboxes/{id}/sshkey
       confirm.mockResolvedValueOnce(false);
       await expect(
         manager.resumeAndOpen({ provider: "boat", remoteId: "bx_exist01", label: "existing-vm" }),
-      ).rejects.toThrow(/authorization was cancelled/i);
+      ).rejects.toThrow(/was cancelled/i);
       expect(sshKeyPostCount).toBe(0);
       expect(confirm).toHaveBeenCalledWith(
         expect.objectContaining({
-          title: expect.stringContaining("Authorize ZLI's SSH key on existing-vm"),
+          title: "Open existing-vm in ZLI?",
         }),
       );
 
-      // Approving explicit SSH key authorization calls /sshkey, pins hostKey, and connects
+      // Approving calls /sshkey, pins hostKey, and connects
       const opened = await manager.resumeAndOpen({ provider: "boat", remoteId: "bx_exist01", label: "existing-vm" });
       expect(sshKeyPostCount).toBe(1);
       expect(opened.connected).toBe(true);
@@ -809,6 +912,396 @@ describe("CloudMachineManager", () => {
       expect(pinned).toContain("203.0.113.55 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBoatHostKey55");
     } finally {
       await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("sandboxes that go to sleep", () => {
+  const id = "m_234567abcdef234567abcdef23";
+  const machineId = `ssh:instabox-${id}`;
+
+  /** InstaBox with one sandbox whose state the test sets; resuming answers 409 first while it is suspending. */
+  function instabox(box: { state: string; resumes: number; certificates: number; conflicts: number }): FetchLike {
+    return async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/resume")) {
+        if (box.conflicts > 0) {
+          box.conflicts -= 1;
+          return reply({ error: { code: "operation_conflict", message: "busy" } }, 409);
+        }
+        box.resumes += 1;
+        box.state = "running";
+        return reply({ id: "op_1", state: "succeeded", machineId: id });
+      }
+      if (url.endsWith("/connections")) {
+        if (box.state !== "running") return reply({ error: { code: "machine_not_running", message: "asleep" } }, 409);
+        box.certificates += 1;
+        return reply({
+          host: "ssh.instabox.sh",
+          port: 2222,
+          username: id,
+          certificate: `ssh-ed25519-cert-v01@openssh.com CERT_${box.certificates}`,
+          expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+          hostTrust: {
+            type: "ca",
+            publicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICa",
+            principals: ["ssh.instabox.sh"],
+          },
+        });
+      }
+      expect(init?.method).toBe("GET");
+      return reply({ id, name: "calm-meadow", state: box.state });
+    };
+  }
+
+  it("wakes a sandbox that paused itself although ZLI saved it as running", async () => {
+    const box = { state: "running", resumes: 0, certificates: 0, conflicts: 0 };
+    const f = await sandboxFixture(instabox(box));
+    try {
+      await f.manager.resumeAndOpen({ provider: "instabox", remoteId: id });
+      expect(f.confirm).toHaveBeenCalledTimes(1);
+      expect(f.switcher.listConfigs()[0]?.cloud?.state).toBe("running");
+
+      f.switcher.disconnect(machineId);
+      f.advance(5 * 60_000);
+      box.state = "suspended";
+      box.conflicts = 1;
+      await f.switcher.connect(machineId);
+      expect(box.resumes).toBe(1);
+      expect(box.certificates).toBe(2);
+      expect(f.connected).toEqual([machineId, machineId]);
+      // Connecting to the person's own sandbox again asks nothing.
+      expect(f.confirm).toHaveBeenCalledTimes(1);
+    } finally {
+      await f.cleanUp();
+    }
+  });
+
+  it("leaves a sleeping sandbox asleep when the link only tries to reconnect by itself", async () => {
+    const box = { state: "running", resumes: 0, certificates: 0, conflicts: 0 };
+    const f = await sandboxFixture(instabox(box));
+    try {
+      await f.manager.resumeAndOpen({ provider: "instabox", remoteId: id });
+      f.advance(5 * 60_000);
+      box.state = "suspended";
+      await expect(f.manager.refreshSshBeforeReconnect(machineId)).rejects.toThrow(/asleep/u);
+      expect(box.resumes).toBe(0);
+      const shown = f.switcher.view().machines.find((entry) => entry.machineId === machineId);
+      expect(shown).toMatchObject({ link: "idle", cloud: { state: "paused" } });
+    } finally {
+      await f.cleanUp();
+    }
+  });
+
+  it("says so when the provider no longer has the sandbox", async () => {
+    const f = await sandboxFixture(async () =>
+      reply({ error: { code: "not_found", message: "no such machine" } }, 404),
+    );
+    try {
+      await expect(f.manager.resumeAndOpen({ provider: "instabox", remoteId: id })).rejects.toThrow(
+        /InstaBox no longer has this sandbox/u,
+      );
+    } finally {
+      await f.cleanUp();
+    }
+  });
+
+  it("waits for a Boat sandbox to finish booting", async () => {
+    const states = ["creating", "restoring", "ready"];
+    const boat = new BoatProvider({
+      pollIntervalMs: 0,
+      fetch: async () => reply({ sandbox: { id: "bx_1", name: "vm", state: states.shift() ?? "ready" } }),
+    });
+    expect((await boat.createSandbox("boat_key", {})).state).toBe("running");
+    const stuck = new BoatProvider({
+      pollIntervalMs: 0,
+      fetch: async () => reply({ sandbox: { id: "bx_1", name: "vm", state: "creating" } }),
+    });
+    await expect(stuck.createSandbox("boat_key", {})).rejects.toThrow(/still starting/u);
+  });
+});
+
+describe("Daytona", () => {
+  it("starts a stopped sandbox, pins the gateway key, and keeps the access token out of machines.json", async () => {
+    const token = "Zx81tokenZx81tokenZx81";
+    let state = "stopped";
+    const fetch: FetchLike = async (input, init) => {
+      const url = String(input);
+      expect(init?.headers?.Authorization).toBe("Bearer dtn_test_key_1");
+      if (url.endsWith("/start")) state = "starting";
+      else if (url.includes("/ssh-access?expiresInMinutes=60")) {
+        return reply({ token, expiresAt: "2999-01-01T00:00:00Z", sshCommand: `ssh -p 2222 ${token}@ssh.example.io` });
+      } else if (state === "starting") state = "started";
+      return reply({ id: "sb-1", name: "dev", state, cpu: 1, memory: 1, disk: 3, autoStopInterval: 15 });
+    };
+    const f = await sandboxFixture(fetch);
+    try {
+      const opened = await f.manager.resumeAndOpen({ provider: "daytona", remoteId: "sb-1", label: "dev" });
+      expect(opened.connected).toBe(true);
+      expect(f.confirm.mock.calls.map(([request]) => request.title)).toEqual([
+        "Open dev in ZLI?",
+        "Trust Daytona's SSH server?",
+      ]);
+      expect(f.hostKeys.trust).toHaveBeenCalledWith({ host: "daytona-sb-1", fingerprint: "SHA256:gateway" });
+      const saved = await readFile(join(f.dir, "machines.json"), "utf8");
+      expect(saved).not.toContain(token);
+      expect(JSON.stringify(f.switcher.view())).not.toContain(token);
+      const config = await readFile(f.zliSsh.configPath, "utf8");
+      expect(config).toContain(`  User ${token}\n  Port 2222`);
+
+      await f.switcher.remove("ssh:daytona-sb-1");
+      expect(f.zliSsh.loginName("daytona-sb-1")).toBeUndefined();
+    } finally {
+      await f.cleanUp();
+    }
+  });
+});
+
+describe("listing every sandbox", () => {
+  it("reads all of Boat's pages", async () => {
+    const urls: string[] = [];
+    const boat = new BoatProvider({
+      fetch: async (input) => {
+        urls.push(String(input));
+        const second = String(input).endsWith("?cursor=c%2F2");
+        return reply({
+          sandboxes: [{ id: second ? "bx_2" : "bx_1", name: second ? "two" : "one", state: "running" }],
+          pageInfo: second ? { nextCursor: null, hasMore: false } : { nextCursor: "c/2", hasMore: true },
+        });
+      },
+    });
+    expect((await boat.listSandboxes("boat_key_1")).map((box) => box.remoteId)).toEqual(["bx_1", "bx_2"]);
+    expect(urls).toHaveLength(2);
+  });
+
+  it("reads all of Freestyle's pages", async () => {
+    const all = Array.from({ length: 130 }, (_, index) => ({ id: `vm-${index}`, state: "paused" }));
+    const freestyle = new FreestyleProvider({
+      fetch: async (input) => {
+        const offset = Number(new URL(String(input)).searchParams.get("offset"));
+        return reply({ vms: all.slice(offset, offset + 100), totalCount: all.length });
+      },
+    });
+    expect(await freestyle.listSandboxes("key")).toHaveLength(130);
+  });
+});
+
+describe("Freestyle", () => {
+  it("signs in with an identity for one sandbox, reuses it when renewing, and deletes it with the sandbox", async () => {
+    const calls: string[] = [];
+    let state = "paused";
+    let tokens = 0;
+    const fetch: FetchLike = async (input, init) => {
+      const path = String(input).replace("https://api.freestyle.sh/v5", "");
+      calls.push(`${init?.method} ${path}`);
+      expect(init?.headers?.Authorization).toBe("Bearer fs-test-key-1");
+      if (path.endsWith("/start")) state = "running";
+      if (path === "/identities") return reply({ id: "idn-1", managed: false });
+      if (path.endsWith("/permissions/vm")) {
+        expect(JSON.parse(String(init?.body ?? ""))).toEqual({ vmId: "vm-1" });
+        return reply({});
+      }
+      if (path.endsWith("/tokens")) return reply({ id: "tok-1", token: `secretToken${++tokens}` });
+      return reply({ id: "vm-1", displayName: "dev", state, resources: { cpu: 4, memory: 8192, storage: 32768 } });
+    };
+    const f = await sandboxFixture(fetch);
+    try {
+      const opened = await f.manager.resumeAndOpen({ provider: "freestyle", remoteId: "vm-1", label: "dev" });
+      expect(opened.connected).toBe(true);
+      expect(opened.sandbox.specs).toEqual({ vcpus: 4, memGiB: 8, diskGiB: 32 });
+      expect(await readFile(f.zliSsh.configPath, "utf8")).toContain("  User vm-1:secretToken1\n");
+      expect(await readFile(join(f.dir, "machines.json"), "utf8")).not.toContain("secretToken");
+
+      f.advance(2 * 60 * 60_000);
+      await f.manager.refreshSshBeforeReconnect("ssh:freestyle-vm-1");
+      expect(f.zliSsh.loginName("freestyle-vm-1")).toBe("vm-1:secretToken2");
+      expect(calls.filter((call) => call === "POST /identities")).toHaveLength(1);
+
+      await f.manager.deleteSandbox({ provider: "freestyle", remoteId: "vm-1" });
+      expect(calls.slice(-2)).toEqual(["DELETE /vms/vm-1", "DELETE /identities/idn-1"]);
+    } finally {
+      await f.cleanUp();
+    }
+  });
+});
+
+describe("exe.dev", () => {
+  it("resumes a paused sandbox, accepts a key that is already there, and connects through the gateway", async () => {
+    const commands: string[] = [];
+    let status = "paused";
+    const fetch: FetchLike = async (input, init) => {
+      expect(String(input)).toBe("https://exe.dev/exec");
+      const command = String(init?.body ?? "");
+      commands.push(command);
+      if (command.startsWith("resume")) status = "running";
+      if (command.startsWith("ssh-key add")) return reply({ error: "this key is already on your account" }, 422);
+      return reply({ vms: [{ vm_name: "bloggy", status }] });
+    };
+    const f = await sandboxFixture(fetch);
+    try {
+      const opened = await f.manager.resumeAndOpen({ provider: "exe", remoteId: "bloggy" });
+      expect(opened.connected).toBe(true);
+      expect(commands).toContain("resume --json bloggy");
+      expect(commands).toContain(`ssh-key add --json '${TEST_PUBKEY}'`);
+      expect(await readFile(f.zliSsh.configPath, "utf8")).toContain("  HostName vm.exe.xyz\n  User vm+bloggy\n");
+      await expect(f.manager.stopSandbox({ provider: "exe", remoteId: "bloggy" })).rejects.toThrow(/Pause/u);
+    } finally {
+      await f.cleanUp();
+    }
+  });
+
+  it("never puts anything but a plain name into a command", async () => {
+    const exe = new ExeProvider({ fetch: unexpectedFetch });
+    await expect(exe.deleteSandbox("exe1.KEY", "a b; rm c")).rejects.toThrow(/lowercase letters/u);
+    await expect(exe.createSandbox("exe1.KEY", { name: "my_box" })).rejects.toThrow(/lowercase letters/u);
+  });
+});
+
+describe("Morph Cloud", () => {
+  it("waits for a new sandbox to boot, adds ZLI's key once, and signs in with the instance ID", async () => {
+    let reads = 0;
+    const fetch: FetchLike = async (input, init) => {
+      const path = String(input).replace("https://cloud.morph.so/api", "");
+      if (path === "/user/ssh-keys") return reply({ detail: "duplicate", error_code: "duplicate_ssh_key" }, 409);
+      const box = { id: "morphvm_1", metadata: { name: "dev" }, spec: { vcpus: 2, memory: 4096, disk_size: 16384 } };
+      if (path === "/image/morphvm-minimal/boot") {
+        expect(JSON.parse(String(init?.body ?? ""))).toEqual({
+          vcpus: 2,
+          memory: 4096,
+          disk_size: 16384,
+          metadata: { name: "dev" },
+        });
+        return reply({ ...box, status: "pending", paused: false });
+      }
+      expect(path).toBe("/instance/morphvm_1");
+      return reply({ ...box, status: ++reads < 3 ? "pending" : "ready", paused: false });
+    };
+    const f = await sandboxFixture(fetch);
+    try {
+      const opened = await f.manager.createAndOpen({ provider: "morph", name: "dev", consentConfirmed: true });
+      expect(opened.connected).toBe(true);
+      expect(reads).toBeGreaterThanOrEqual(3);
+      expect(await readFile(f.zliSsh.configPath, "utf8")).toContain(
+        "  HostName ssh.cloud.morph.so\n  User morphvm_1\n",
+      );
+    } finally {
+      await f.cleanUp();
+    }
+  });
+});
+
+describe("Agent37", () => {
+  it("wakes an instance and reaches it through a local port, without saving the key that opens it", async () => {
+    let status = "sleeping";
+    const fetch: FetchLike = async (input, init) => {
+      const path = String(input).replace("https://api.agent37.com/v1", "");
+      expect(init?.headers?.Authorization).toBe("Bearer sk_live_test_key_1");
+      if (path === "/ssh-keys") return reply({ error: { code: "ssh_key_exists", message: "exists" } }, 409);
+      if (path === "/instances/i-1/start") status = "running";
+      return reply({ id: "i-1", name: "dev", status });
+    };
+    const f = await sandboxFixture(fetch);
+    const alias = "agent37-i-1";
+    try {
+      const opened = await f.manager.resumeAndOpen({ provider: "agent37", remoteId: "i-1" });
+      expect(opened.connected).toBe(true);
+      const port = f.switcher.listConfigs()[0]?.direct?.port;
+      expect(f.hostKeys.pin).toHaveBeenCalledWith(alias, { hostName: "127.0.0.1", port });
+      // The connection itself proves which sandbox it is, so there is no fingerprint to ask about.
+      expect(f.hostKeys.scan).not.toHaveBeenCalled();
+      expect(await readFile(f.zliSsh.configPath, "utf8")).toContain(
+        `Host ${alias}\n  HostName 127.0.0.1\n  User root\n  Port ${port}\n  HostKeyAlias ${alias}\n`,
+      );
+      expect(await readFile(join(f.dir, "machines.json"), "utf8")).not.toContain("sk_live");
+
+      // The port is still open, so a reconnect needs nothing new.
+      f.advance(60_000);
+      await f.manager.refreshSshBeforeReconnect(opened.view.machines[1]?.machineId ?? "");
+      expect(f.hostKeys.pin).toHaveBeenCalledTimes(1);
+      // After a restart it is closed, and access is made again.
+      f.manager.forget(alias);
+      f.advance(60_000);
+      await f.manager.refreshSshBeforeReconnect(opened.view.machines[1]?.machineId ?? "");
+      expect(f.hostKeys.pin).toHaveBeenCalledTimes(2);
+    } finally {
+      f.manager.forget(alias);
+      await f.cleanUp();
+    }
+  });
+});
+
+describe("cloud servers", () => {
+  it("makes a server with ZLI's key in the cheapest place that has one, and asks about its host key", async () => {
+    const tried: string[] = [];
+    let reads = 0;
+    const fetch: FetchLike = async (input, init) => {
+      const path = String(input).replace("https://api.hetzner.cloud/v1", "");
+      const made = (status: string) => ({
+        id: 7,
+        name: "dev",
+        status,
+        labels: { zli: "true" },
+        public_net: { ipv4: { ip: "203.0.113.7" } },
+        server_type: { cores: 2, memory: 4, disk: 40 },
+      });
+      if (path.startsWith("/ssh_keys?")) return reply({ ssh_keys: [{ id: 3, public_key: TEST_PUBKEY }] });
+      if (path.startsWith("/server_types?")) {
+        const type = (name: string, memory: number, prices: Array<[string, string]>) => ({
+          name,
+          architecture: "x86",
+          cores: 2,
+          memory,
+          prices: prices.map(([location, gross]) => ({ location, price_hourly: { gross } })),
+        });
+        return reply({
+          server_types: [
+            type("small", 2, [["fsn1", "0.001"]]),
+            type("cx23", 4, [
+              ["ash", "0.009"],
+              ["fsn1", "0.005"],
+              ["nbg1", "0.006"],
+            ]),
+          ],
+        });
+      }
+      if (path === "/servers") {
+        const body = JSON.parse(String(init?.body));
+        expect(body).toMatchObject({ name: "dev", server_type: "cx23", ssh_keys: [3], labels: { zli: "true" } });
+        tried.push(body.location);
+        if (tried.length === 1) return reply({ error: { code: "resource_unavailable", message: "sold out" } }, 412);
+        return reply({ server: made("initializing") }, 201);
+      }
+      expect(path).toBe("/servers/7");
+      return reply({ server: made(++reads < 2 ? "starting" : "running") });
+    };
+    const f = await sandboxFixture(fetch);
+    f.hostKeys.scan.mockRejectedValueOnce(new Error("The host did not offer a key."));
+    try {
+      const opened = await f.manager.createAndOpen({ provider: "hetzner", name: "dev", consentConfirmed: true });
+      expect(opened.connected).toBe(true);
+      expect(tried).toEqual(["fsn1", "nbg1"]);
+      expect(await readFile(f.zliSsh.configPath, "utf8")).toContain(
+        "  HostName 203.0.113.7\n  User root\n  Port 22\n  HostKeyAlias hetzner-7\n",
+      );
+      expect(f.hostKeys.trust).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(f.confirm.mock.calls)).not.toMatch(/free|trial|\$|€/iu);
+    } finally {
+      await f.cleanUp();
+    }
+  });
+
+  it("never deletes a server it did not make", async () => {
+    const methods: string[] = [];
+    const f = await sandboxFixture(async (_input, init) => {
+      methods.push(init?.method ?? "GET");
+      return reply({ server: { id: 9, name: "production", status: "running", labels: {} } });
+    });
+    try {
+      await expect(f.manager.deleteSandbox({ provider: "hetzner", remoteId: "9" })).rejects.toThrow(/did not make/u);
+      expect(methods).toEqual(["GET"]);
+      expect(f.confirm).not.toHaveBeenCalled();
+    } finally {
+      await f.cleanUp();
     }
   });
 });

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { appendFile, mkdir } from "node:fs/promises";
+import { appendFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
 import { type HostKeyScan, type HostKeyTrustInput, SshHostAlias } from "@zli-v2/contracts";
@@ -111,6 +111,11 @@ export class HostKeyTrust {
     return false;
   }
 
+  /** Whether a key for this host is trusted already. */
+  async isKnown(host: string): Promise<boolean> {
+    return this.alreadyKnown(knownHostsName(await this.resolve(host)));
+  }
+
   /** Fetches the host's keys so the person can compare a fingerprint. Trusts nothing. */
   async scan(host: string): Promise<HostKeyScan> {
     const resolved = await this.resolve(host);
@@ -121,6 +126,23 @@ export class HostKeyTrust {
       port: resolved.port,
       keys: keys.map(({ type, fingerprint }) => ({ type, fingerprint })),
     };
+  }
+
+  /**
+   * Records the key of a sandbox reached through its provider's encrypted connection, under `alias`. That
+   * connection has already proved which sandbox this is, so a key that changed when the provider moved the sandbox
+   * replaces the old one.
+   */
+  async pin(alias: string, at: { hostName: string; port: number }): Promise<void> {
+    const name = SshHostAlias.parse(alias);
+    const keys = await this.keys(at);
+    const path = this.options.zliKnownHosts;
+    const current = existsSync(path) ? await readFile(path, "utf8") : "";
+    const kept = current.split(/\r?\n/u).filter((line) => line && line.split(" ", 1)[0] !== name);
+    const added = keys.map(({ type, base64 }) => `${name} ${type} ${base64}`);
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(`${path}.tmp`, `${[...kept, ...added].join("\n")}\n`, { encoding: "utf8", mode: 0o600 });
+    await rename(`${path}.tmp`, path);
   }
 
   /**

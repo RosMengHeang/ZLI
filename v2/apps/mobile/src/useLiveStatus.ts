@@ -5,7 +5,9 @@ import { AppState, Linking } from "react-native";
 import { useLink } from "./LinkContext.js";
 import { sendCommand } from "./lib/launch.js";
 import type { RemoteLink } from "./lib/link.js";
-import { agentFromLink, liveCommand, liveStatus } from "./lib/liveStatus.js";
+import { LivePresses } from "./lib/livePresses.js";
+import { agentFromLink, liveCommand, liveStatus, liveThread, type Target } from "./lib/liveStatus.js";
+import { REFUSED_PRESS } from "./lib/notices.js";
 import { liveDisplay } from "./liveDisplay.js";
 import { showNotice } from "./notifications.js";
 
@@ -34,37 +36,49 @@ function onlineProjection(link: RemoteLink): Promise<RuntimeProjection | undefin
   });
 }
 
-async function press(link: RemoteLink, target: string): Promise<void> {
+/** Answers with whether the desktop took it. */
+async function press(link: RemoteLink, target: string): Promise<boolean> {
+  const threadId = liveThread(target);
+  if (!threadId) return false;
   const desktop = link.getSnapshot().pairing.desktopName;
   const projection = await onlineProjection(link);
   if (!projection) {
-    await showNotice(`Could not reach ${desktop}`, "Open ZLI Remote to try again.");
-    return;
+    await showNotice({ title: `Could not reach ${desktop}`, body: "Open ZLI Remote to try again." }, threadId);
+    return false;
   }
-  // Already answered or stopped, on the desktop or in the app.
-  const command = liveCommand(projection, target);
-  if (!command) return;
+  const command = liveCommand(projection, target, liveDisplay.room);
+  if (!command) {
+    // A background press cannot open the app itself, so the notice says so, and a tap on it does.
+    await showNotice(REFUSED_PRESS, threadId);
+    return false;
+  }
   const outcome = await sendCommand(link, command, `The answer did not reach ${desktop}.`);
-  if (!outcome.ok) await showNotice("That did not go through", outcome.error);
+  if (!outcome.ok) await showNotice({ title: "That did not go through", body: outcome.error }, threadId);
+  return outcome.ok;
 }
 
 /**
  * Keeps the lock screen, Dynamic Island, or Android notification in step with the desktop, runs the
  * buttons pressed there, and opens the agent when the status itself is tapped.
  */
-export function useLiveStatus(onOpen: (threadId: string) => void): void {
+export function useLiveStatus(onOpen: (target: Target) => void): void {
   const link = useLink();
   const open = useRef(onOpen);
   open.current = onOpen;
+  const presses = useRef(new LivePresses());
 
   useEffect(() => {
+    let featured: string | undefined;
     // Unknown at launch: an activity from before may still be up and has to go if nothing is live.
     let shown: string | undefined = "";
     const render = () => {
       const snapshot = link.getSnapshot();
       if (!snapshot.projection && snapshot.state.kind !== "blocked") return;
       const background = AppState.currentState !== "active";
-      const status = snapshot.state.kind === "blocked" ? undefined : liveStatus(snapshot.projection);
+      const status =
+        snapshot.state.kind === "blocked" ? undefined : liveStatus(snapshot.projection, liveDisplay.room, featured);
+      featured = status?.threadId;
+      presses.current.show(status, Date.now());
       if (!status) {
         if (shown !== undefined) void liveDisplay.hide().catch(() => {});
         shown = undefined;
@@ -91,10 +105,14 @@ export function useLiveStatus(onOpen: (threadId: string) => void): void {
 
   useEffect(() => {
     const subscription = liveDisplay.onAction((target) => {
+      if (!presses.current.begin(target, Date.now())) return;
       void press(link, target)
-        .catch(() => {})
-        .finally(() => {
+        .catch(() => false)
+        .then((sent) => {
+          if (!sent) presses.current.end(target);
           setTimeout(() => {
+            // By now the desktop's answer has replaced the button that was pressed.
+            if (sent) presses.current.end(target);
             // A press from the lock screen woke the app; on iOS the connection would die with it.
             if (AppState.currentState !== "active" && !liveDisplay.keepsAppRunning) link.pause();
           }, SETTLE_MS);
@@ -105,8 +123,8 @@ export function useLiveStatus(onOpen: (threadId: string) => void): void {
 
   useEffect(() => {
     const openLink = (url: string | null | undefined) => {
-      const threadId = agentFromLink(url);
-      if (threadId) open.current(threadId);
+      const target = agentFromLink(url);
+      if (target) open.current(target);
     };
     void Linking.getInitialURL().then(openLink, () => {});
     const subscription = Linking.addEventListener("url", (event) => openLink(event.url));

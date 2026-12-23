@@ -25,6 +25,8 @@ export type AcpToolFields = {
   rawInput?: Record<string, unknown>;
   output?: string;
   lines?: { added: number; removed: number };
+  /** The call's content as sent, for a permission request that only names the call. */
+  content?: unknown[];
 };
 
 export type AcpSessionUpdate =
@@ -114,6 +116,7 @@ export function toolFields(update: Record<string, unknown>): AcpToolFields {
     ...(rawInput ? { rawInput } : {}),
     ...(output ? { output } : {}),
     ...(lines ? { lines } : {}),
+    ...(Array.isArray(update.content) && update.content.length > 0 ? { content: update.content } : {}),
   };
 }
 

@@ -1157,6 +1157,61 @@ describe("sub-agents", () => {
     }
   });
 
+  it("lets a full-access buddy work with another through the HTTP tool host, and nobody without proof", async () => {
+    const buddy = { role: "buddy", permissionMode: "full-access", maxActiveJobs: 2, handoffs: [], memory: [] };
+    const h = harness();
+    h.update({
+      ...h.state(),
+      buddies: [
+        { ...buddy, buddyId: "pip", name: "Pip", chatThreadId: PEER },
+        { ...buddy, buddyId: "rex", name: "Rex", title: "Tester" },
+      ],
+    } as unknown as RuntimeProjection);
+    const dir = await mkdtemp(join(tmpdir(), "zli-buddy-"));
+    const controlFile = join(dir, "control.json");
+    const control = new BrowserControlServer({ endpointPath: controlFile, dispatch: h.dispatch });
+    await control.start();
+    const host = await startToolHost({ controlFile });
+    const call = async (name: string, args: object, caller?: string) => {
+      const key = encodeCaller({ worktreeId: FEATURE, cwd: "/work/app-worktrees/ui" });
+      const response = await fetch(`http://127.0.0.1:${host.port}/mcp/zli/${key}`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${host.token}`,
+          "content-type": "application/json",
+          ...(caller ? { "X-Zli-Caller": caller } : {}),
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+      });
+      return JSON.stringify(await response.json());
+    };
+    try {
+      const work = { buddy: "Rex", goal: "Check the checkout" };
+      const routine = { buddy: "Rex", goal: "Check the checkout", schedule: "0 9 * * *" };
+      expect(await call("assign_task", work)).toContain("may do more than you may");
+      expect(h.sent).toEqual([]);
+      const given = await call("assign_task", work, proof(FEATURE, PEER));
+      expect(
+        h.sent.find((command) => command.type === "task.assign"),
+        given,
+      ).toMatchObject({
+        task: { buddyId: "rex", goal: "Check the checkout" },
+      });
+      const set = await call("set_routine", routine, proof(FEATURE, PEER));
+      expect(
+        h.sent.find((command) => command.type === "routine.create"),
+        set,
+      ).toMatchObject({
+        routine: { buddyId: "rex" },
+      });
+      expect(set).toContain("can pause or remove it");
+    } finally {
+      await host.close();
+      control.stop();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it.each(["full-access", "supervised", "read-only"] as const)(
     "uses the verified parent's %s mode even alongside another agent",
     async (permissionMode) => {
@@ -1188,6 +1243,75 @@ describe("sub-agents", () => {
       else await expect(send).resolves.toMatchObject({ delivered: true });
     },
   );
+
+  it("messages no buddy that may do more than the caller", async () => {
+    const h = starting();
+    const modes = (caller: string) =>
+      h.update({
+        ...h.state(),
+        threads: h
+          .state()
+          .threads.map((t) =>
+            t.threadId === PEER
+              ? { ...t, permissionMode: caller }
+              : t.threadId === ME
+                ? { ...t, unattended: true, permissionMode: "full-access" }
+                : t,
+          ),
+      } as RuntimeProjection);
+    const input = { cwd: "/work/app-worktrees/ui", callerProof: proof(FEATURE, PEER), agent: ME, text: "Run it" };
+    modes("supervised");
+    await expect(h.dispatch("agentsend", input)).rejects.toThrow("may do more than you may");
+    modes("full-access");
+    await expect(h.dispatch("agentsend", input)).resolves.toMatchObject({ delivered: true });
+    // Without its proof it could be anyone.
+    await expect(h.dispatch("agentsend", { ...input, callerProof: undefined })).rejects.toThrow("may do more than you");
+  });
+
+  it("takes a report without proof only where every agent was started by the buddy it is for", async () => {
+    const h = starting();
+    const startedBy = (terminal: string | undefined) =>
+      h.update({
+        ...h.state(),
+        threads: h
+          .state()
+          .threads.map((t) =>
+            t.threadId === PEER
+              ? { ...t, startedBy: ME }
+              : t.threadId === ME
+                ? { ...t, unattended: true, permissionMode: "full-access" }
+                : t,
+          ),
+        terminals: h.state().terminals.map((t) => ({ ...t, startedBy: terminal })),
+      } as unknown as RuntimeProjection);
+    const input = { cwd: "/work/app-worktrees/ui", as: PEER, agent: ME, text: "Done" };
+    startedBy(undefined);
+    await expect(h.dispatch("agentsend", input)).rejects.toThrow("may do more than you may");
+    await expect(h.dispatch("agentsend", { ...input, callerProof: proof(FEATURE, PEER) })).resolves.toMatchObject({
+      delivered: true,
+    });
+    startedBy(ME);
+    await expect(h.dispatch("agentsend", input)).resolves.toMatchObject({ delivered: true });
+  });
+
+  it("goes by what a buddy may do, not by what its chat does for a teammate just now", async () => {
+    const h = starting();
+    h.update({
+      ...h.state(),
+      threads: h
+        .state()
+        .threads.map((t) =>
+          t.threadId === PEER
+            ? { ...t, permissionMode: "supervised" }
+            : t.threadId === ME
+              ? { ...t, unattended: true, permissionMode: "read-only" }
+              : t,
+        ),
+      buddies: [{ buddyId: "pip", name: "Pip", chatThreadId: ME, permissionMode: "full-access" }],
+    } as unknown as RuntimeProjection);
+    const input = { cwd: "/work/app-worktrees/ui", callerProof: proof(FEATURE, PEER), agent: ME, text: "Run it" };
+    await expect(h.dispatch("agentsend", input)).rejects.toThrow("may do more than you may");
+  });
 
   it("rejects invalid, stopped and cross-worktree credentials before creating a checkout", async () => {
     const h = starting();

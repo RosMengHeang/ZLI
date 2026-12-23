@@ -990,18 +990,21 @@ export function ChatView({
     return { kind: "rejected", message: response.error.message };
   };
 
-  const run = async (command: Record<string, unknown>) => {
+  /** Sends a command. True once it landed, for a request card to say so; what went wrong shows as the chat's error. */
+  const run = async (command: Record<string, unknown>): Promise<true | undefined> => {
     setError(undefined);
     try {
       const response = await dispatch({ protocolVersion: 1, commandId: makeCommandId(), command });
       if (!response) {
         setError("ZLI's background service didn't answer. Restart ZLI, then try again.");
-        return;
+        return undefined;
       }
-      if (response.accepted === false) setError(response.error.message);
+      if (response.accepted !== false) return true;
+      setError(response.error.message);
     } catch (thrown) {
       setError(thrown instanceof Error ? thrown.message : "That didn't reach the agent. Try again.");
     }
+    return undefined;
   };
 
   const stopTurn = () =>

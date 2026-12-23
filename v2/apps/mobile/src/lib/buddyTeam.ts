@@ -9,12 +9,14 @@ import {
   type BuddyQuality,
   type GoalProjection,
   isOpenTask,
+  jobGroup,
   type PermissionMode,
   type RuntimeProjection,
   type TaskProjection,
   taskGroup,
 } from "@zli-v2/contracts";
 
+import { helperAsks } from "./buddies.js";
 import type { Tone } from "./views.js";
 
 /** How much a buddy may do on its own, in the desktop's words. */
@@ -180,7 +182,8 @@ export function groupChatLines(
         key: message.messageId,
         text: message.text,
         at: message.at,
-        buddy,
+        // A teammate's answer brought back here is that teammate's.
+        buddy: message.from ? byId.get(message.from) : buddy,
         unanswered: message.unanswered === true,
       });
     }
@@ -205,8 +208,11 @@ export function groupWaiting(
       (message) =>
         message.buddyId === buddy.buddyId &&
         ((message.role === "you" && message.group === group.groupId) ||
+          // A note to a teammate, or its answer brought back, is not the buddy's own last word.
           (message.role === "buddy" &&
             !message.progress &&
+            !message.from &&
+            !message.to &&
             message.team !== undefined &&
             groupTeams.has(message.team))),
     );
@@ -215,11 +221,41 @@ export function groupWaiting(
   });
 }
 
-/** What one group member is on right now, for the row of members over the group chat. */
-export function memberNow(projection: RuntimeProjection, buddy: BuddyProjection): { line: string; tone: Tone } {
+/**
+ * The jobs waiting on the person in one conversation: where each was started, as the desktop shows them. A job with an
+ * agent inside it that asks is on its buddy's page wherever it was started, only to open its chat.
+ */
+export function waitingJobs(
+  projection: RuntimeProjection | undefined,
+  where: { buddyId: string } | { groupId: string },
+): TaskProjection[] {
+  if (!projection) return [];
+  const asksInside = helperAsks(projection);
+  return (projection.tasks ?? []).flatMap((task) => {
+    const group = jobGroup(projection, task);
+    const waits = task.status === "needs_you";
+    if ("groupId" in where) return waits && group === where.groupId ? [task] : [];
+    if (task.buddyId !== where.buddyId) return [];
+    if (waits && group === undefined) return [task];
+    return asksInside(task)
+      ? [{ ...task, questions: [], needs: { kind: "approval", text: "An agent in this job is waiting for you." } }]
+      : [];
+  });
+}
+
+/**
+ * What one group member is on right now, for the row of members over the group chat. Work started somewhere else is
+ * not named here.
+ */
+export function memberNow(
+  projection: RuntimeProjection,
+  groupId: string,
+  buddy: BuddyProjection,
+): { line: string; tone: Tone } {
   const own = (projection.tasks ?? []).filter((task) => task.buddyId === buddy.buddyId);
   const latest = (...states: TaskProjection["status"][]) => own.filter((task) => states.includes(task.status)).at(-1);
-  const goal = (task: TaskProjection) => task.goal.split("\n")[0] ?? "";
+  const goal = (task: TaskProjection) =>
+    jobGroup(projection, task) === groupId ? (task.goal.split("\n")[0] ?? "") : "Other work";
   const waiting = latest("needs_you");
   if (waiting) return { line: goal(waiting), tone: "amber" };
   const busy = latest("working", "preparing");

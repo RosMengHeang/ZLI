@@ -112,6 +112,31 @@ describe("CodexProviderAdapter", () => {
     expect(adapter.capabilities.permissionSwitch).toBe("in-session");
   });
 
+  it("starts a buddy's full access as full access, and leaves the person's own policy in their chats", async () => {
+    const client = new FakeClient();
+    const adapter = new CodexProviderAdapter({ createClient: async () => client });
+    await adapter.startSession({ threadId, cwd: "/tree", permissionMode: "full-access" });
+    await adapter.startSession({ threadId, cwd: "/tree", permissionMode: "full-access", unattended: true });
+    expect(client.calls.filter((call) => call.method === "start").map((call) => call.value)).toEqual([
+      { cwd: "/tree" },
+      { cwd: "/tree", approvalPolicy: "never", sandboxPolicy: "danger-full-access" },
+    ]);
+  });
+
+  it("does not run a full-access buddy under a policy an administrator lowered", async () => {
+    const client = new FakeClient();
+    const adapter = new CodexProviderAdapter({ createClient: async () => client });
+    const start = (approvalPolicy: string, type: string) => {
+      // Codex falls back to what the administrator allows and reports it, without an error.
+      client.startSession = async () => ({ providerThreadId: "codex-1", approvalPolicy, sandboxPolicy: { type } });
+      return adapter.startSession({ threadId, cwd: "/tree", permissionMode: "full-access", unattended: true });
+    };
+    await expect(start("on-request", "dangerFullAccess")).rejects.toThrow("organization's Codex policy");
+    await expect(start("never", "workspaceWrite")).rejects.toThrow("organization's Codex policy");
+    expect(adapter.hasSession({ threadId })).toBe(false);
+    await expect(start("never", "dangerFullAccess")).resolves.toMatchObject({ threadId });
+  });
+
   it("maps provider-native identifiers and structured events into the neutral adapter", async () => {
     const client = new FakeClient();
     const adapter = new CodexProviderAdapter({ createClient: async () => client });
@@ -136,11 +161,13 @@ describe("CodexProviderAdapter", () => {
       providerTurnId: "codex-turn-1",
       payload: { command: "git status" },
     });
-    await adapter.respondToRequest({ threadId, requestId: "42", decision: { decision: "accept" } });
+    const asked = events.find((event) => event.type === "approval.requested");
+    const requestId = asked?.type === "approval.requested" ? asked.requestId : "";
+    await adapter.respondToRequest({ threadId, requestId, decision: { decision: "accept" } });
 
     expect(events).toEqual([
       { type: "assistant.delta", threadId, turnId: "codex-turn-1", text: "world" },
-      { type: "approval.requested", threadId, requestId: "42", payload: { command: "git status" } },
+      { type: "approval.requested", threadId, requestId, payload: { command: "git status" } },
     ]);
     expect(client.calls).toContainEqual({
       method: "respond",
@@ -274,6 +301,50 @@ describe("CodexProviderAdapter accounts", () => {
     expect(created[1]?.client.calls.at(-1)?.method).toBe("close");
     await adapter.stopSession({ threadId });
     expect(created[0]?.client.calls.map((call) => call.method)).not.toContain("close");
+  });
+
+  it("tells apart the requests of two app servers that both count from 0", async () => {
+    const clients: FakeClient[] = [];
+    const adapter = new CodexProviderAdapter({
+      createClient: async () => {
+        const client = new FakeClient();
+        clients.push(client);
+        return client;
+      },
+    });
+    const asked: Array<{ threadId: ThreadId; requestId: string }> = [];
+    adapter.subscribe((event) => {
+      if (event.type === "approval.requested") asked.push(event);
+    });
+    const second = ThreadId.parse("00000000-0000-4000-8000-000000000705");
+    await adapter.startSession({ threadId, cwd: "/tree" });
+    await adapter.startSession({ threadId: second, cwd: "/tree", account: { accountId: "work", env: {} } });
+    for (const client of clients)
+      client.emit({
+        type: "approval.requested",
+        requestId: "0",
+        providerThreadId: "codex-thread-1",
+        providerTurnId: "codex-turn-1",
+        payload: {},
+      });
+    const [mine, theirs] = asked;
+    expect([mine?.threadId, theirs?.threadId]).toEqual([threadId, second]);
+    expect(mine?.requestId).not.toBe(theirs?.requestId);
+
+    await adapter.respondToRequest({
+      threadId: second,
+      requestId: theirs?.requestId ?? "",
+      decision: { approved: true },
+    });
+    const answers = (client: FakeClient | undefined) => client?.calls.filter((call) => call.method === "respond");
+    expect(answers(clients[0])).toEqual([]);
+    expect(answers(clients[1])).toEqual([
+      { method: "respond", value: { requestId: "0", result: { decision: "accept" } } },
+    ]);
+    // An answer meant for another app server is refused, not given to whatever holds that number now.
+    await expect(
+      adapter.respondToRequest({ threadId: second, requestId: mine?.requestId ?? "", decision: { approved: true } }),
+    ).rejects.toThrow("no longer waiting");
   });
 
   it("closes only the sessions of the app server that exited", async () => {
