@@ -251,6 +251,9 @@ export class ClaudeCodeProviderAdapter implements ProviderAdapter {
       case "user-input.requested":
         this.emit({ type: "user-input.requested", threadId, requestId: event.requestId, payload: event.payload });
         return;
+      case "prompt.suggested":
+        this.emit({ type: "prompt.suggested", threadId, text: event.text });
+        return;
       case "session.identified": {
         const context = this.sessions.get(threadId);
         if (context) context.session = { ...context.session, providerSessionId: event.sessionId };
