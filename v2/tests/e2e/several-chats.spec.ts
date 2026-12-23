@@ -145,6 +145,16 @@ for (const mode of ["terminal", "chat"] as const) {
       await page.mouse.down();
       // Let go inside the window: a made-up release outside it may never reach the page.
       const edge = await page.evaluate(() => window.innerWidth - 10);
+      // Windows and Linux can take the pointer from the line in the middle of a drag, which must not end it.
+      const dropPointer = () =>
+        page.evaluate(() => {
+          const dragged = document.querySelector(".board-divider.is-dragging");
+          window.addEventListener("pointermove", (move) => dragged?.releasePointerCapture(move.pointerId), {
+            capture: true,
+            once: true,
+          });
+        });
+      await dropPointer();
       await page.mouse.move(edge, line.y + 20, { steps: 5 });
       await page.mouse.up();
       await expect.poll(async () => (await widths())[0] ?? 0).toBeGreaterThan(even + 45);

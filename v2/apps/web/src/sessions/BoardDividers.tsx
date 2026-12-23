@@ -92,24 +92,41 @@ export function BoardDividers({
       let next: number[] | undefined;
       line.setPointerCapture(event.pointerId);
       line.classList.add("is-dragging");
+      const position = (at: globalThis.PointerEvent) => (upright ? at.clientX : at.clientY);
       // Drawn straight on the grid while dragging, so the chats are not all rendered again for each pixel.
-      const onMove = (move: globalThis.PointerEvent) => {
-        next = moveLine(sizes, index, (upright ? move.clientX : move.clientY) - start, minimum, afterMinimum);
+      const draw = (at: globalThis.PointerEvent) => {
+        next = moveLine(sizes, index, position(at) - start, minimum, afterMinimum);
         grid.style[property] = upright
           ? boardColumns(sizes.length, next)
           : boardTracks(sizes.length, next, MIN_ROW_HEIGHT);
       };
-      const finish = (end: globalThis.PointerEvent) => {
+      const finish = (keep: boolean) => {
         line.classList.remove("is-dragging");
-        line.removeEventListener("pointermove", onMove);
-        line.removeEventListener("pointerup", finish);
-        line.removeEventListener("pointercancel", finish);
-        if (end.type === "pointerup" && next) onResize({ [axis]: next });
+        window.removeEventListener("pointermove", onMove, true);
+        window.removeEventListener("pointerup", onUp, true);
+        window.removeEventListener("pointercancel", onCancel, true);
+        if (keep && next) onResize({ [axis]: next });
         else grid.style[property] = drawn;
       };
-      line.addEventListener("pointermove", onMove);
-      line.addEventListener("pointerup", finish);
-      line.addEventListener("pointercancel", finish);
+      const onMove = (move: globalThis.PointerEvent) => {
+        if (move.pointerId !== event.pointerId) return;
+        // Let go where the window could not see it, so the drag ended at the last place it was drawn.
+        if ((move.buttons & 1) === 0) finish(true);
+        else draw(move);
+      };
+      const onUp = (up: globalThis.PointerEvent) => {
+        if (up.pointerId !== event.pointerId) return;
+        if (next || position(up) !== start) draw(up);
+        finish(true);
+      };
+      const onCancel = (cancel: globalThis.PointerEvent) => {
+        if (cancel.pointerId === event.pointerId) finish(false);
+      };
+      // The line can lose the pointer in the middle of a drag, as when another window comes to the front. The rest
+      // of the drag then goes to whatever is under the pointer, so it is followed on the window, not on the line.
+      window.addEventListener("pointermove", onMove, true);
+      window.addEventListener("pointerup", onUp, true);
+      window.addEventListener("pointercancel", onCancel, true);
     };
     const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
       const grid = event.currentTarget.parentElement;
