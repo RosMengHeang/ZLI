@@ -14,6 +14,7 @@ import {
 import { afterEach, describe, expect, it } from "vitest";
 
 import { Database } from "../db/Database.js";
+import { parkableThreads } from "../db/StepParking.js";
 import { Engine } from "../orchestration/Engine.js";
 import { budgetReserved, stableId, TaskReactor, type TaskReactorOptions } from "./TaskReactor.js";
 
@@ -120,6 +121,70 @@ async function setup(options: Partial<TaskReactorOptions> = {}) {
 }
 
 describe("TaskReactor", () => {
+  it("rejects cycles and holds dependent jobs on failure while independent tasks run", async () => {
+    const { engine, projectId, settle } = await setup();
+    await send(engine, {
+      type: "goal.create",
+      goal: { goalId: "g", buddyId: "b1", projectId, text: "Build", team: { autoStart: true } },
+    });
+    const plan = [
+      { planTaskId: "a", title: "API", buddyId: "b2" },
+      { planTaskId: "b", title: "Client", buddyId: "b1", dependsOn: ["a"] },
+      { planTaskId: "c", title: "Docs", buddyId: "b2" },
+    ];
+    const invalid = await send(engine, {
+      type: "goal.plan.submit",
+      goalId: "g",
+      plan: [{ planTaskId: "a", title: "API", dependsOn: ["b"] }, ...plan.slice(1)],
+    });
+    expect(invalid.status).toBe("rejected");
+    expect((await send(engine, { type: "goal.plan.submit", goalId: "g", plan })).status).toBe("accepted");
+    const initial = await settle();
+    expect(initial.tasks?.map((task) => task.status)).toEqual(["preparing", "queued", "preparing"]);
+    await send(engine, { type: "task.status", taskId: "a", status: "failed" });
+    expect((await settle()).tasks?.map((task) => task.status)).toEqual(["failed", "queued", "preparing"]);
+    expect((await send(engine, { type: "goal.task.drop", goalId: "g", taskId: "a" })).status).toBe("rejected");
+    await send(engine, { type: "task.retry", taskId: "a" });
+    expect((await settle()).tasks?.map((task) => task.status)).toEqual(["preparing", "queued", "preparing"]);
+  });
+
+  it("pauses the next task at the team budget and releases it when the budget increases", async () => {
+    const { engine, projectId, settle, runtime } = await setup();
+    const budget = (budgetUsd: number) =>
+      send(engine, { type: "buddies.team", team: { autoStart: true, reviewRounds: 0, maxParallel: 1, budgetUsd } });
+    await budget(1);
+    await send(engine, {
+      type: "goal.create",
+      goal: { goalId: "g", buddyId: "b1", projectId, text: "Build", team: {} },
+    });
+    await send(engine, {
+      type: "goal.plan.submit",
+      goalId: "g",
+      plan: [
+        { planTaskId: "a", title: "API", buddyId: "b2" },
+        { planTaskId: "b", title: "Client", buddyId: "b1" },
+      ],
+    });
+    await runtime();
+    await send(engine, {
+      type: "task.result",
+      taskId: "a",
+      result: {
+        summary: "API done",
+        files: 1,
+        insertions: 1,
+        deletions: 0,
+        costUsd: 1,
+        screenshots: [],
+        durationMs: 10,
+        overlaps: [],
+      },
+    });
+    expect((await settle()).tasks?.map((task) => task.status)).toEqual(["ready", "queued"]);
+    await budget(5);
+    expect((await settle()).tasks?.map((task) => task.status)).toEqual(["ready", "preparing"]);
+  });
+
   it("runs a job from assignment to a result card", async () => {
     const { engine, projectId, runtime } = await setup();
     await send(engine, {
@@ -150,6 +215,45 @@ describe("TaskReactor", () => {
     expect(state.buddies?.find((buddy) => buddy.buddyId === "b1")?.lastLine?.text).toMatch(
       /^Done: Made the test wait/u,
     );
+  });
+
+  it("starts a job from a buddy chat at home without copying the home's files into the project", async () => {
+    const { engine, projectId, runtime } = await setup();
+    const home = mkdtempSync(join(tmpdir(), "zli-buddy-home-"));
+    cleanup.push(() => rmSync(home, { recursive: true, force: true }));
+    const registered = await send(engine, { type: "project.register", path: home } as RuntimeCommand);
+    const homeTree = stableId("builder-home");
+    await send(engine, {
+      type: "worktree.import",
+      worktreeId: homeTree,
+      projectId: registered.result?.projectId,
+      path: home,
+      branch: "HEAD",
+    } as RuntimeCommand);
+    const threadId = stableId("builder-chat");
+    await send(engine, {
+      type: "thread.start",
+      threadId,
+      worktreeId: homeTree,
+      provider: "claude-code",
+      cwd: home,
+      shareWorktree: true,
+    } as RuntimeCommand);
+    await send(engine, {
+      type: "task.assign",
+      task: {
+        taskId: "t1",
+        buddyId: "b1",
+        projectId,
+        kind: "job",
+        goal: "Add a login page",
+        origin: { kind: "buddy", threadId },
+      },
+    } as RuntimeCommand);
+    const state = await runtime();
+    expect(state.tasks?.find((task) => task.taskId === "t1")?.status).toBe("working");
+    const [requested] = await engine.eventsOfTypes(["worktree.create.requested"]);
+    expect(requested?.event).not.toHaveProperty("snapshotOf");
   });
 
   it("hands finished work to the reviewer named in a rule", async () => {
@@ -240,9 +344,11 @@ describe("TaskReactor", () => {
       type: "task.assign",
       task: { taskId: "p2", buddyId: "b1", projectId, kind: "job", goal: "Job p2", origin: { kind: "chat" } },
     });
-    const state = await settle();
+    await settle();
+    const state = await runtime();
     const review = state.tasks?.find((task) => task.parentTaskId === "p1");
-    expect(review?.worktreeId).toBe(stableId("checkout"));
+    expect(review?.worktreeId).toBe(stableId(`buddy-worktree:${review?.taskId}`));
+    expect(state.threads.find((thread) => thread.threadId === review?.threadId)?.permissionMode).toBe("read-only");
     expect(["preparing", "working", "needs_you"]).toContain(review?.status);
     expect(state.tasks?.find((task) => task.taskId === "p2")?.status).toBe("queued");
   });
@@ -264,7 +370,9 @@ describe("TaskReactor", () => {
     // Failing again in the same attempt ends the job.
     state = await fail();
     expect(state.tasks?.[0]?.status).toBe("failed");
-    // Try again makes it once more.
+    // Try again makes it once more. A step is named by the millisecond the job last changed, so that the same step is
+    // never taken twice. All of the above can fit in one millisecond, which no person's click does, so let it pass.
+    await new Promise((resolve) => setTimeout(resolve, 5));
     await send(engine, { type: "task.retry", taskId: "w1" });
     // Remaking the worktree takes a few reactor passes; a busy machine can need more than settle's fixed rounds.
     await expect
@@ -474,6 +582,247 @@ describe("TaskReactor take over", () => {
     expect(state.tasks?.find((task) => task.taskId === "t1")?.status).toBe("working");
     // The note went to its chat as a new turn: the chat was idle while the person drove, and works again.
     expect(state.threads.find((thread) => thread.threadId === threadId)?.status).toBe("working");
+  });
+});
+
+describe("TaskReactor team coordination", () => {
+  async function team(setupResult: Awaited<ReturnType<typeof setup>>, plan: Record<string, unknown>[], text = "Build") {
+    const { engine, projectId } = setupResult;
+    await send(engine, { type: "buddies.team", team: { autoStart: true, reviewRounds: 0, maxParallel: 4 } });
+    await send(engine, { type: "goal.create", goal: { goalId: "g", buddyId: "b1", projectId, text, team: {} } });
+    return send(engine, { type: "goal.plan.submit", goalId: "g", plan } as RuntimeCommand);
+  }
+
+  it("stops a task's turn at its spending limit and lets it go on under a higher one", async () => {
+    const context = await setup();
+    const { engine, runtime, settle } = context;
+    await team(context, [{ planTaskId: "a", title: "API", buddyId: "b2", budgetUsd: 0.05 }]);
+    let state = await runtime();
+    const threadId = state.tasks?.find((task) => task.taskId === "a")?.threadId as string;
+    await send(engine, {
+      type: "thread.status",
+      threadId,
+      status: "working",
+      providerTurnId: "turn-2",
+    } as RuntimeCommand);
+    await send(engine, { type: "thread.usage", threadId, turnId: "turn-2", usage: { costUsd: 0.1 } } as RuntimeCommand);
+    state = await settle();
+    expect(state.tasks?.find((task) => task.taskId === "a")).toMatchObject({
+      status: "needs_you",
+      needs: { kind: "budget", text: expect.stringContaining("$0.10 of its $0.05 limit") },
+    });
+    await send(engine, { type: "thread.status", threadId, status: "idle", providerTurnId: "turn-2" } as RuntimeCommand);
+
+    // A limit at or under what it spent cannot let it go on.
+    const low = await send(engine, { type: "goal.task.budget", goalId: "g", taskId: "a", budgetUsd: 0.08 });
+    expect(low.status).toBe("rejected");
+    expect(low.error?.message).toContain("$0.10");
+    await send(engine, { type: "goal.task.budget", goalId: "g", taskId: "a", budgetUsd: 1 });
+    state = await settle();
+    expect(state.goals?.[0]?.team?.plan[0]?.budgetUsd).toBe(1);
+    expect(state.tasks?.find((task) => task.taskId === "a")?.status).toBe("working");
+    // It was told to carry on: the idle chat takes the note as a new turn.
+    expect(state.threads.find((thread) => thread.threadId === threadId)?.status).toBe("working");
+  });
+
+  it("lets a budget-stopped task go on after a restart stopped its chat", async () => {
+    const context = await setup();
+    const { engine, runtime, settle } = context;
+    await team(context, [{ planTaskId: "a", title: "API", buddyId: "b2", budgetUsd: 0.05 }]);
+    let state = await runtime();
+    const threadId = state.tasks?.find((task) => task.taskId === "a")?.threadId as string;
+    await send(engine, {
+      type: "thread.status",
+      threadId,
+      status: "working",
+      providerTurnId: "turn-2",
+    } as RuntimeCommand);
+    await send(engine, { type: "thread.usage", threadId, turnId: "turn-2", usage: { costUsd: 0.1 } } as RuntimeCommand);
+    await settle();
+    await send(engine, { type: "thread.provider-session", threadId, providerSessionId: "conv-1" } as RuntimeCommand);
+    // ZLI restarted: the chat lost its live session and was marked stopped, though nobody stopped it.
+    await send(engine, { type: "thread.status", threadId, status: "stopped" } as RuntimeCommand);
+    state = await settle();
+    expect(state.tasks?.find((task) => task.taskId === "a")?.status).toBe("needs_you");
+    await send(engine, { type: "goal.task.budget", goalId: "g", taskId: "a", budgetUsd: 1 });
+    state = await settle();
+    expect(state.tasks?.find((task) => task.taskId === "a")?.status).toBe("working");
+    expect(state.queuedMessages?.find((message) => message.threadId === threadId)?.text).toContain(
+      "raised your spending limit",
+    );
+    expect(await engine.eventsOfTypes(["thread.resume.requested"])).toHaveLength(1);
+  });
+
+  it("counts what running team jobs reported against the team budget, not only finished ones", async () => {
+    const context = await setup();
+    const { engine, runtime, settle } = context;
+    await send(engine, {
+      type: "buddies.team",
+      team: { autoStart: true, reviewRounds: 0, maxParallel: 1, budgetUsd: 1 },
+    });
+    await send(engine, {
+      type: "goal.create",
+      goal: { goalId: "g", buddyId: "b1", projectId: context.projectId, text: "Build", team: {} },
+    });
+    await send(engine, {
+      type: "goal.plan.submit",
+      goalId: "g",
+      plan: [
+        { planTaskId: "a", title: "API", buddyId: "b2" },
+        { planTaskId: "b", title: "Client", buddyId: "b1" },
+      ],
+    });
+    let state = await runtime();
+    const threadId = state.tasks?.find((task) => task.taskId === "a")?.threadId as string;
+    await send(engine, { type: "thread.usage", threadId, turnId: "turn-1", usage: { costUsd: 1.5 } } as RuntimeCommand);
+    // The first job is dropped mid-way: the team still spent what it reported.
+    await send(engine, { type: "goal.task.drop", goalId: "g", taskId: "a" });
+    state = await settle();
+    expect(state.tasks?.find((task) => task.taskId === "b")?.status).toBe("queued");
+  });
+
+  it("records the checks a job's chat ran, and fails a team task whose claim the record contradicts", async () => {
+    const context = await setup();
+    const { engine, projectId, runtime, settle } = context;
+    await send(engine, {
+      type: "task.assign",
+      task: { taskId: "solo", buddyId: "b1", projectId, kind: "job", goal: "Fix it", origin: { kind: "chat" } },
+    });
+    await team(context, [{ planTaskId: "a", title: "API", buddyId: "b2" }]);
+    let state = await runtime();
+    for (const task of state.tasks ?? [])
+      await send(engine, {
+        type: "thread.activity",
+        activity: {
+          activityId: `run-${task.taskId}`,
+          threadId: task.threadId,
+          kind: "command",
+          title: "Run the tests",
+          command: "pnpm test",
+          status: "failed",
+          detail: "1 failing: saves the theme",
+        },
+      } as RuntimeCommand);
+    for (const taskId of ["solo", "a"])
+      await send(engine, {
+        type: "task.finish",
+        taskId,
+        summary: "Done, tests pass.",
+        checks: [{ command: "pnpm test", passed: true }],
+      });
+    for (const thread of (await settle()).threads)
+      await send(engine, { type: "thread.status", threadId: thread.threadId, status: "idle" } as RuntimeCommand);
+    state = await settle();
+    // Outside a team the result keeps both: the claim, and the run ZLI saw.
+    expect(state.tasks?.find((task) => task.taskId === "solo")).toMatchObject({
+      status: "ready",
+      result: { checks: [{ command: "pnpm test", passed: true }], ran: [{ command: "pnpm test", passed: false }] },
+    });
+    expect(state.tasks?.find((task) => task.taskId === "a")).toMatchObject({
+      status: "failed",
+      needs: { text: expect.stringContaining("said pnpm test passed, but the last run ZLI saw failed: 1 failing") },
+    });
+  });
+
+  it("still holds a retried task to the failed checks of an earlier chat whose steps left memory", async () => {
+    const context = await setup();
+    const { engine, runtime, settle } = context;
+    await team(context, [{ planTaskId: "a", title: "API", buddyId: "b2" }]);
+    const taskA = (state: RuntimeProjection) => state.tasks?.find((task) => task.taskId === "a");
+    const claim = {
+      type: "task.finish" as const,
+      taskId: "a",
+      summary: "Done, tests pass.",
+      checks: [{ command: "pnpm test", passed: true }],
+    };
+    let state = await runtime();
+    const first = taskA(state)?.threadId as string;
+    await send(engine, {
+      type: "thread.activity",
+      activity: {
+        activityId: "run-a",
+        threadId: first,
+        kind: "command",
+        title: "Run the tests",
+        command: "pnpm test",
+        status: "failed",
+        detail: "1 failing: saves the theme",
+      },
+    } as RuntimeCommand);
+    await send(engine, { type: "task.status", taskId: "a", status: "failed" });
+    await send(engine, { type: "thread.status", threadId: first, status: "idle" } as RuntimeCommand);
+    await settle();
+    const tomorrow = Date.now() + 24 * 60 * 60_000;
+    expect(await engine.parkSteps((projection) => parkableThreads(projection, tomorrow))).toBe(1);
+
+    await send(engine, { type: "task.retry", taskId: "a" });
+    state = await runtime();
+    expect(taskA(state)?.threadId).not.toBe(first);
+    await send(engine, claim);
+    await send(engine, { type: "thread.status", threadId: taskA(state)?.threadId, status: "idle" } as RuntimeCommand);
+    state = await settle();
+    expect(taskA(state)).toMatchObject({
+      status: "failed",
+      needs: { text: expect.stringContaining("said pnpm test passed, but the last run ZLI saw failed: 1 failing") },
+    });
+
+    // The second attempt fixes the tests and goes quiet; then someone writes in the first chat, which takes a step.
+    const ran = (threadId: string | undefined, command: string) =>
+      send(engine, {
+        type: "thread.activity",
+        activity: {
+          activityId: `${threadId}:${command}`,
+          threadId,
+          kind: "command",
+          title: command,
+          status: "completed",
+        },
+      } as RuntimeCommand);
+    await ran(taskA(state)?.threadId, "pnpm test");
+    expect(await engine.parkSteps((projection) => parkableThreads(projection, tomorrow))).toBe(1);
+    await ran(first, "git status");
+    await send(engine, { type: "task.retry", taskId: "a" });
+    state = await runtime();
+    await send(engine, claim);
+    await send(engine, { type: "thread.status", threadId: taskA(state)?.threadId, status: "idle" } as RuntimeCommand);
+    // The last run of the tests passed, whichever chat's steps are in memory.
+    expect(taskA(await settle())?.status).toBe("ready");
+  });
+
+  it("drops a task with what waits on it only when asked to, and runs the same team goal once", async () => {
+    const context = await setup();
+    const { engine, projectId, settle } = context;
+    await team(context, [
+      { planTaskId: "a", title: "API", buddyId: "b2" },
+      { planTaskId: "b", title: "Client", buddyId: "b1", dependsOn: ["a"] },
+      { planTaskId: "c", title: "Tests", buddyId: "b2", dependsOn: ["b"] },
+      { planTaskId: "d", title: "Docs", buddyId: "b2" },
+    ]);
+    await settle();
+    const refused = await send(engine, { type: "goal.task.drop", goalId: "g", taskId: "a" });
+    expect(refused.status).toBe("rejected");
+    expect(refused.error?.message).toContain("“Client”, “Tests” wait on this task");
+    await send(engine, { type: "goal.task.drop", goalId: "g", taskId: "a", cascade: true });
+    const state = await settle();
+    expect(state.goals?.[0]?.team?.plan.map((item) => item.planTaskId)).toEqual(["d"]);
+    expect(["a", "b", "c"].map((taskId) => state.tasks?.find((task) => task.taskId === taskId)?.status)).toEqual([
+      "cancelled",
+      "cancelled",
+      "cancelled",
+    ]);
+
+    const again = await send(engine, {
+      type: "goal.create",
+      goal: { goalId: "g2", buddyId: "b1", projectId, text: "  build ", team: {} },
+    });
+    expect(again.status).toBe("rejected");
+    expect(again.error?.message).toContain("already working on");
+    await send(engine, { type: "goal.stop", goalId: "g" });
+    const after = await send(engine, {
+      type: "goal.create",
+      goal: { goalId: "g3", buddyId: "b1", projectId, text: "Build", team: {} },
+    });
+    expect(after.status).toBe("accepted");
   });
 });
 

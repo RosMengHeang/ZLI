@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, normalize } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
@@ -15,7 +15,7 @@ import {
 } from "./AndroidSetup.js";
 import { ChecksumMismatchError, downloadVerified, type FetchLike } from "./download.js";
 import { type FakeProcess, FakeProcessRunner } from "./FakeProcessRunner.js";
-import { nodeMobileFileSystem } from "./host.js";
+import { type HostArch, type HostOs, nodeMobileFileSystem } from "./host.js";
 
 const fixtures = join(import.meta.dirname, "fixtures");
 
@@ -65,10 +65,13 @@ async function sdkWithTools(): Promise<{ sdk: string; env: NodeJS.ProcessEnv }> 
   return { sdk, env: { ANDROID_HOME: sdk, JAVA_HOME: join(root, "jdk"), PATH: "" } };
 }
 
-function environment(env: NodeJS.ProcessEnv, runner: FakeProcessRunner) {
+function environment(
+  env: NodeJS.ProcessEnv,
+  runner: FakeProcessRunner,
+  host: { os: HostOs; arch: HostArch } = { os: "linux", arch: "x64" },
+) {
   return new AndroidEnvironment({
-    os: "linux",
-    arch: "x64",
+    ...host,
     env,
     home: join(root, "home"),
     mobileDir: join(root, "zli"),
@@ -134,8 +137,84 @@ describe("Android setup license gating", () => {
     );
     expect(avdmanager?.options).toMatchObject({ input: "no\n" });
     expect((avdmanager?.options as { env?: NodeJS.ProcessEnv } | undefined)?.env?.JAVA_HOME).toBe(join(root, "jdk"));
+    // avdmanager and the emulator must agree on the folder, whatever XDG_CONFIG_HOME says.
+    const avdFolder = join(root, "home", ".android", "avd");
+    const toldFolder = (avdmanager?.options as { env?: NodeJS.ProcessEnv } | undefined)?.env?.ANDROID_AVD_HOME;
+    // The setup acts as Linux here, so on a Windows runner the path comes back with forward slashes.
+    expect(normalize(toldFolder ?? "")).toBe(avdFolder);
+    expect(await readdir(avdFolder)).toEqual([]);
     expect(progress).toContain("running:50");
     expect(progress.at(-1)).toBe("done:");
+  });
+
+  it("installs the system image again for a virtual device left from an SDK that is gone", async () => {
+    const { sdk, env } = await sdkWithTools();
+    const avd = join(root, "home", ".android", "avd");
+    await mkdir(join(avd, "ZLI_Pixel_API_35.avd"), { recursive: true });
+    await writeFile(join(avd, "ZLI_Pixel_API_35.ini"), `path=${join(avd, "ZLI_Pixel_API_35.avd")}\n`);
+    const config = join(avd, "ZLI_Pixel_API_35.avd", "config.ini");
+    await writeFile(config, "image.sysdir.1=system-images\\android-35\\google_apis\\x86_64\\\n");
+    let plan: Awaited<ReturnType<AndroidSetup["plan"]>> | undefined;
+    const planned = async () => {
+      const setup = new AndroidSetup({
+        environment: environment(env, new FakeProcessRunner(javaVersion)),
+        fetch: fakeFetch(await manifests()),
+      });
+      plan = await setup.plan();
+      return plan.steps.map((step) => step.id);
+    };
+    const image = "system-images;android-35;google_apis;x86_64";
+    expect(await planned()).toEqual(["platform-tools", "emulator", image]);
+
+    await writeFile(config, "image.sysdir.1=system-images/android-30/google_apis/x86/\n");
+    expect(await planned()).toEqual(["platform-tools", "emulator", image, "avd"]);
+    // The device already there keeps its name and data, and the step the person approves names the new one.
+    expect(plan?.avdName).toBe("ZLI_Pixel_API_35_2");
+    expect(plan?.steps.at(-1)?.label).toBe("Virtual device ZLI Pixel API 35 2");
+
+    const installed = join(sdk, "system-images", "android-30", "google_apis", "x86");
+    await mkdir(installed, { recursive: true });
+    await writeFile(join(installed, "system.img"), "");
+    expect(await planned()).toEqual(["platform-tools", "emulator"]);
+  });
+
+  it("says there is no emulator for ARM Linux instead of downloading one that cannot run", async () => {
+    const { env } = await sdkWithTools();
+    const fetched: string[] = [];
+    const setup = new AndroidSetup({
+      environment: environment(env, new FakeProcessRunner(javaVersion), { os: "linux", arch: "arm64" }),
+      fetch: fakeFetch(await manifests(), fetched),
+    });
+    await expect(setup.plan()).rejects.toThrow(/Emulator for Linux on ARM.*sudo apt install adb/u);
+    expect(fetched).toEqual([]);
+  });
+
+  it("replaces a virtual device copied from an Intel Mac, whose image Apple silicon cannot boot", async () => {
+    const { sdk, env } = await sdkWithTools();
+    const avd = join(root, "home", ".android", "avd");
+    await mkdir(join(avd, "Old.avd"), { recursive: true });
+    await writeFile(join(avd, "Old.ini"), `path=${join(avd, "Old.avd")}\n`);
+    await writeFile(
+      join(avd, "Old.avd", "config.ini"),
+      "image.sysdir.1=system-images/android-35/google_apis/x86_64/\n",
+    );
+    const image = join(sdk, "system-images", "android-35", "google_apis", "x86_64");
+    await mkdir(image, { recursive: true });
+    await writeFile(join(image, "system.img"), "");
+    const steps = async (arch: HostArch) => {
+      const setup = new AndroidSetup({
+        environment: environment(env, new FakeProcessRunner(javaVersion), { os: "macos", arch }),
+        fetch: fakeFetch(await manifests()),
+      });
+      return (await setup.plan()).steps.map((step) => step.id);
+    };
+    expect(await steps("x64")).toEqual(["platform-tools", "emulator"]);
+    expect(await steps("arm64")).toEqual([
+      "platform-tools",
+      "emulator",
+      "system-images;android-35;google_apis;arm64-v8a",
+      "avd",
+    ]);
   });
 
   it("declines a license sdkmanager asks about that the person never saw", async () => {

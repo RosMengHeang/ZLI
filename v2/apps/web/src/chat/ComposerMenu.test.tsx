@@ -353,6 +353,7 @@ describe("Composer with the menu", () => {
     expect(onSubmit).toHaveBeenCalledWith(
       '$review the diff\n\n<zli-context kind="mentions">\nUse the review skill.\n</zli-context>',
       [],
+      { messageId: expect.any(String) },
     );
   });
 });

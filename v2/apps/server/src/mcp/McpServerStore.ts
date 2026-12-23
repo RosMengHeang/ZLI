@@ -156,7 +156,7 @@ export function mcpLaunchSpec(server: McpServerConfig, options: McpLaunchOptions
 export const CONNECT_HEADERS_ENV = "ZLI_CONNECT_HEADERS";
 
 function isSecretEnv(name: string): boolean {
-  return name === CONNECT_HEADERS_ENV || name.startsWith(SIGN_IN_ENV_PREFIX);
+  return name === CONNECT_HEADERS_ENV || name === "ZLI_AGENT_PROOF" || name.startsWith(SIGN_IN_ENV_PREFIX);
 }
 
 /**
@@ -175,6 +175,36 @@ export function liftSecretEnv(specs: readonly McpServerSpec[]): {
     if (secrets.length === 0) return spec;
     for (const [name, value] of secrets) env[name] = value;
     return { ...spec, env: Object.fromEntries(Object.entries(spec.env).filter(([name]) => !isSecretEnv(name))) };
+  });
+  return { specs: out, env };
+}
+
+/**
+ * Project files contain only environment references, never the host's bearer token.
+ */
+export function liftHeaderEnv(
+  specs: readonly McpServerSpec[],
+  provider: "cursor-agent" | "droid" = "droid",
+): {
+  specs: McpServerSpec[];
+  env: Record<string, string>;
+} {
+  const env: Record<string, string> = {};
+  const names = new Map<string, string>();
+  const out = specs.map((spec): McpServerSpec => {
+    if (!("headers" in spec) || Object.keys(spec.headers).length === 0) return spec;
+    const headers = Object.fromEntries(
+      Object.entries(spec.headers).map(([header, value]) => {
+        let name = names.get(value);
+        if (!name) {
+          name = `ZLI_MCP_HEADER_${names.size}`;
+          names.set(value, name);
+          env[name] = value;
+        }
+        return [header, provider === "cursor-agent" ? `\${env:${name}}` : `\${${name}}`];
+      }),
+    );
+    return { ...spec, headers };
   });
   return { specs: out, env };
 }

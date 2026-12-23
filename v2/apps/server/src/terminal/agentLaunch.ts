@@ -1,15 +1,25 @@
-import type { ListedProviderKind, TerminalAgentLaunch } from "@zli-v2/contracts";
+import {
+  type BuiltInProviderKind,
+  isBuiltInProvider,
+  type ListedProviderKind,
+  savedPermission,
+  type TerminalAgentLaunch,
+} from "@zli-v2/contracts";
 
 import {
   codexMcpArgs,
   gooseMcpArgs,
+  isHttpSpec,
   type McpConfigFileKind,
   type McpServerSpec,
   opencodeConfigContent,
+  tomlInlineTable,
+  tomlString,
   writeAgentMcpConfig,
 } from "../browser-tool/browserTool.js";
 import { type ProjectFileProvider, projectMcpFile, projectMcpFileContents } from "../browser-tool/mcpSettingsFiles.js";
-import { liftSecretEnv } from "../mcp/McpServerStore.js";
+import { type ConnectTool, liftSecretEnv } from "../mcp/McpServerStore.js";
+import { type EnvRefs, withoutCommandLineSecrets } from "./commandLineSecrets.js";
 
 /**
  * Model ids reach cmd.exe when the CLI is an npm .cmd shim, so only characters that real
@@ -17,10 +27,10 @@ import { liftSecretEnv } from "../mcp/McpServerStore.js";
  */
 const MODEL_ID = /^[A-Za-z0-9._:/[\]=,-]+$/u;
 
-const DISPLAY_NAMES: Record<ListedProviderKind, string> = {
+const DISPLAY_NAMES: Record<BuiltInProviderKind, string> = {
   codex: "Codex",
   "claude-code": "Claude Code",
-  "cursor-agent": "Cursor",
+  "cursor-agent": "Grok Build",
   droid: "Droid",
   opencode: "OpenCode",
   gemini: "Gemini",
@@ -30,6 +40,8 @@ const DISPLAY_NAMES: Record<ListedProviderKind, string> = {
   goose: "Goose",
   grok: "Grok",
   devin: "Devin",
+  antigravity: "Antigravity",
+  vibe: "Mistral Vibe",
 };
 
 /** Agent TUIs probe these to pick their color depth; ConPTY does not set them. */
@@ -46,7 +58,8 @@ export class AgentLaunchError extends Error {
 }
 
 export function agentDisplayName(provider: ListedProviderKind): string {
-  return DISPLAY_NAMES[provider];
+  if (isBuiltInProvider(provider)) return DISPLAY_NAMES[provider];
+  return provider.startsWith("acp:") ? provider.slice("acp:".length) : provider;
 }
 
 export function agentCliMissingMessage(provider: ListedProviderKind): string {
@@ -54,12 +67,12 @@ export function agentCliMissingMessage(provider: ListedProviderKind): string {
 }
 
 /**
- * Interactive CLI arguments for an agent terminal. Permission mode defaults to full access.
+ * Interactive CLI arguments for an agent terminal. Without a permission mode, savedPermission decides.
  * Read only uses the CLI's plan or read-only mode where it has one; Copilot has none, so it keeps
  * its default of asking before each change.
  */
 export function buildAgentArgs(agent: TerminalAgentLaunch): string[] {
-  const mode = agent.permissionMode ?? "full-access";
+  const mode = savedPermission(agent.provider, agent.permissionMode);
   const fullAccess = mode === "full-access";
   const readOnly = mode === "read-only";
   const model = agent.model === undefined ? undefined : validModel(agent.model);
@@ -129,6 +142,25 @@ export function buildAgentArgs(agent: TerminalAgentLaunch): string[] {
         ...(mode === "supervised" ? ["--permission-mode", "accept-edits"] : []),
         ...(model ? ["--model", model] : []),
       ];
+    case "antigravity":
+      return [
+        ...(fullAccess ? ["--dangerously-skip-permissions"] : []),
+        ...(readOnly ? ["--mode", "plan"] : []),
+        ...(mode === "supervised" ? ["--mode", "accept-edits"] : []),
+        ...(model ? ["--model", model] : []),
+      ];
+    case "vibe":
+      // Vibe has no plan mode, so read only uses its ask policy, which asks before every tool call.
+      return [
+        ...(fullAccess
+          ? ["--auto-approve"]
+          : readOnly
+            ? ["--approval-policy", "ask"]
+            : ["--approval-policy", "accept-edits"]),
+        ...(model ? ["--model", model] : []),
+      ];
+    default:
+      return [];
   }
 }
 
@@ -151,18 +183,25 @@ export function mcpConfigFileKind(provider: ListedProviderKind): McpConfigFileKi
 
 /**
  * Per-launch flags that add MCP servers without editing the CLI's own config.
- * Cursor, Droid, Gemini, Kimi, Qwen, and Grok have no such flag and read them from a project MCP file that
- * ZLI writes in the worktree (`worktreeFile`); OpenCode reads them from OPENCODE_CONFIG_CONTENT.
+ * Cursor, Droid, Gemini, Kimi, Qwen, Grok, Devin, and Antigravity have no such flag and read them from a project MCP file that
+ * ZLI writes in the worktree (`worktreeFile`); OpenCode reads them from OPENCODE_CONFIG_CONTENT. Mistral Vibe
+ * keeps its servers in config.toml, which ZLI does not edit, so its terminal starts without ZLI's servers.
  */
 export function mcpLaunchArgs(
   provider: ListedProviderKind,
-  tool: { specs: readonly McpServerSpec[]; configFile?: string; worktreeFile?: boolean },
+  tool: {
+    specs: readonly McpServerSpec[];
+    /** For Codex, whose servers go on the command line: what each one reads from the environment. */
+    refs?: ReadonlyMap<string, EnvRefs>;
+    configFile?: string;
+    worktreeFile?: boolean;
+  },
   platform: NodeJS.Platform = process.platform,
 ): string[] {
   if (tool.specs.length === 0) return [];
   switch (provider) {
     case "codex":
-      return tool.specs.flatMap(codexMcpArgs);
+      return tool.specs.flatMap((spec) => codexLaunchArgs(spec, tool.refs?.get(spec.name)));
     case "claude-code":
       // --mcp-config is variadic, so it must stay last or be followed by another flag.
       return tool.configFile ? ["--mcp-config", tool.configFile] : [];
@@ -173,16 +212,32 @@ export function mcpLaunchArgs(
       // so servers a repository brings in its own .cursor/mcp.json are never approved for the person.
       return tool.worktreeFile ? ["--approve-mcps"] : [];
     case "goose":
+      // Extensions inherit Goose's environment, so what a server reads from there needs no flag.
       return tool.specs.flatMap((spec) => gooseMcpArgs(spec, platform));
-    case "droid":
-    case "opencode":
-    case "gemini":
-    case "kimi":
-    case "qwen":
-    case "grok":
-    case "devin":
+    default:
       return [];
   }
+}
+
+/**
+ * Codex flags for one server. Codex starts servers with a clean environment, so `env_vars` names the variables to
+ * pass on, and `env_http_headers` names the ones that hold header values (codex-rs/config/src/mcp_types.rs).
+ */
+function codexLaunchArgs(spec: McpServerSpec, refs: EnvRefs | undefined): string[] {
+  if (!refs) return codexMcpArgs(spec);
+  const key = `mcp_servers.${spec.name}`;
+  if (isHttpSpec(spec)) {
+    return [...codexMcpArgs(spec), "-c", `${key}.env_http_headers=${tomlInlineTable(refs.headers)}`];
+  }
+  // One flag for the whole server: the daemon takes a limited number of arguments.
+  const list = (values: readonly string[]) => `[${values.map(tomlString).join(", ")}]`;
+  const table = [
+    `command = ${tomlString(spec.command)}`,
+    `args = ${list(spec.args)}`,
+    `env = ${tomlInlineTable(spec.env)}`,
+    `env_vars = ${list(refs.vars)}`,
+  ].join(", ");
+  return ["-c", `${key}={ ${table} }`];
 }
 
 /**
@@ -227,6 +282,8 @@ export type AgentMcpLaunchOptions = {
   /** The environment OPENCODE_CONFIG_CONTENT is merged with. */
   env?: NodeJS.ProcessEnv;
   writeMcpConfig?: typeof writeAgentMcpConfig;
+  /** ZLI's connect bridge, which gives a server its variables without putting them on the command line. */
+  connectTool?: ConnectTool;
 };
 
 /** Flags and environment that give one agent launch its MCP servers. A config file that cannot be written leaves its flag out. */
@@ -235,10 +292,15 @@ export async function agentMcpLaunch(
   all: readonly McpServerSpec[],
   options: AgentMcpLaunchOptions,
 ): Promise<{ args: string[]; env: Record<string, string> }> {
-  // Codex needs the relay token in its server settings, since it gives MCP servers only the environment
-  // they list; OpenCode already gets its settings through the environment. Every other agent reads its
-  // settings from a file, so the token goes to the agent's environment instead.
-  const lifted = provider === "codex" || provider === "opencode" ? { specs: [...all], env: {} } : liftSecretEnv(all);
+  // Codex and Goose take servers on the command line, so every value goes to the agent's environment. OpenCode
+  // already gets its settings through the environment. Every other agent reads them from a file, so only the
+  // relay token goes to its environment.
+  const lifted: { specs: McpServerSpec[]; env: Record<string, string>; refs?: ReadonlyMap<string, EnvRefs> } =
+    provider === "codex" || provider === "goose"
+      ? withoutCommandLineSecrets(all, { bridge: options.connectTool, goose: provider === "goose" })
+      : provider === "opencode"
+        ? { specs: [...all], env: {} }
+        : liftSecretEnv(all);
   const specs = lifted.specs;
   const kind = mcpConfigFileKind(provider);
   let configFile: string | undefined;
@@ -266,6 +328,7 @@ export async function agentMcpLaunch(
   return {
     args: mcpLaunchArgs(provider, {
       specs,
+      ...(lifted.refs ? { refs: lifted.refs } : {}),
       ...(configFile ? { configFile } : {}),
       ...(worktreeFile ? { worktreeFile } : {}),
     }),

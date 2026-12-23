@@ -103,6 +103,23 @@ describe("groupTurns", () => {
     expect(rows.every((row) => row.kind === "item")).toBe(true);
   });
 
+  it("starts a turn at a message another agent sent the agent to act on", () => {
+    const report = message("p1", "agent", "Docs are done.");
+    if (report.kind === "message") report.message.prompted = true;
+    const { rows } = groupTurns(
+      [
+        message("u1", "user", "Go"),
+        work("w1", [activity("c1", "command")]),
+        message("a1", "assistant", "Started a helper."),
+        report,
+        work("w2", [activity("c2", "command")]),
+        message("a2", "assistant", "Merged its docs."),
+      ],
+      true,
+    );
+    expect(rows.filter((row) => row.kind === "fold")).toHaveLength(2);
+  });
+
   it("leaves a turn with no steps as it is", () => {
     const { rows } = groupTurns([
       message("u1", "user", "Hi"),

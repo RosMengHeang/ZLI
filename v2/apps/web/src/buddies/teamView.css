@@ -46,6 +46,20 @@
 .team-task.is-done .team-task-mark { background: var(--zli-green); }
 .team-task.is-failed .team-task-mark { background: var(--zli-red); }
 .team-task.is-dropped { opacity: 0.6; }
+.team-prerequisites { margin: 0; padding: 0; border: 0; min-width: 0; }
+.dialog-body .team-view { padding: 0; }
+.dialog-body .team-add { flex-wrap: wrap; }
+.dialog-body .team-add .input { flex-basis: 40%; }
+.team-prerequisites, .team-prerequisites label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--zli-space-2);
+  overflow-wrap: anywhere;
+  color: var(--zli-muted);
+}
+.team-task-text details { overflow-wrap: anywhere; }
+.team-task-text summary { cursor: pointer; color: var(--zli-muted); }
 .team-task-text { display: flex; flex: 1; min-width: 0; flex-direction: column; }
 .team-task-title { overflow: hidden; color: var(--zli-text); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
 .team-task.is-dropped .team-task-title { text-decoration: line-through; }
@@ -53,6 +67,31 @@
 .team-task-actions { display: inline-flex; flex: 0 0 auto; align-items: center; gap: var(--zli-space-1); }
 .team-add { display: flex; align-items: center; gap: var(--zli-space-1-5); }
 .team-add .input { flex: 1; min-width: 0; }
+
+/* Asking once: the question and its two answers replace the button in place. */
+.team-confirm { margin: 0; padding: 0; min-width: 0; border: 0; display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--zli-space-1-5); color: var(--zli-muted); font-size: 11.5px; }
+.team-confirm > span { max-width: 280px; overflow-wrap: anywhere; }
+
+/* Notes about the whole team. Amber is the "needs the person" color, so the edge carries meaning. */
+.team-alert { box-shadow: var(--zli-shadow-block), 0 0 0 1px var(--zli-amber-line); }
+.team-overlaps { display: flex; flex-direction: column; gap: var(--zli-space-1-5); }
+.team-overlaps code, .team-evidence code { font-family: var(--zli-mono); font-size: 11px; }
+.team-hint-inline { color: var(--zli-muted) !important; font-size: 11.5px !important; }
+.team-warn { color: var(--zli-amber-ink); }
+.team-plan-limit { display: flex; flex-wrap: wrap; align-items: center; gap: var(--zli-space-1-5); color: var(--zli-muted); font-size: 11.5px; }
+.team-plan-limit .input { width: 96px; font-family: var(--zli-mono); font-variant-numeric: tabular-nums; }
+.team-plan-error { flex-basis: 100%; color: var(--zli-red-ink); }
+.team-task-spend { font-family: var(--zli-mono); font-variant-numeric: tabular-nums; }
+.team-task-spend.is-over { color: var(--zli-amber-ink); }
+.team-limit { display: inline-flex; align-items: center; gap: var(--zli-space-1); }
+.team-limit .input { width: 72px; font-family: var(--zli-mono); font-variant-numeric: tabular-nums; }
+
+/* Checks: what the agent said beside what ZLI saw run. */
+.team-evidence { display: flex; flex-direction: column; gap: 2px; margin: var(--zli-space-1) 0; padding: 0; list-style: none; font-size: 11.5px; }
+.team-evidence li { display: flex; flex-wrap: wrap; gap: var(--zli-space-1-5); color: var(--zli-muted); }
+.team-evidence li.is-passed span { color: var(--zli-green-ink); }
+.team-evidence li.is-failed span, .team-evidence li.is-contradicted span { color: var(--zli-red-ink); }
+.team-evidence li.is-unverified span { color: var(--zli-amber-ink); }
 
 /* Combine and summary */
 .team-combine { display: flex; flex-direction: column; gap: var(--zli-space-2); }

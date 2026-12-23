@@ -6,7 +6,7 @@ import { Select } from "../ui/Field.js";
 import { Icon } from "../ui/Icon.js";
 import { Switch } from "../ui/Switch.js";
 import { AGENT_ACCESS_LABELS, AGENT_SCOPE_LABELS, useMcpServers } from "./mcpServers.js";
-import { SettingsGroup, SettingsPageHeader, SettingsRow } from "./SettingsLayout.js";
+import { SettingsGroup, SettingsPageHeader, SettingsRow, SettingsSkeleton } from "./SettingsLayout.js";
 
 const ACCESS_HINTS: Record<AgentToolAccess, string> = {
   full: "Agents can list, read, start, and message other agents.",
@@ -53,10 +53,7 @@ export function AgentMessagesSection({ embedded = false }: { embedded?: boolean 
     return (
       <>
         {header}
-        <p className="loading-line">
-          <span className="spinner" aria-hidden="true" />
-          Loading agent settings
-        </p>
+        <SettingsSkeleton label="Loading agent settings" count={3} />
       </>
     );
   if (state.status === "error")

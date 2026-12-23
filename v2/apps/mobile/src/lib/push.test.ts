@@ -1,6 +1,20 @@
 import { describe, expect, it } from "vitest";
 
-import { easProjectId } from "./push.js";
+import { easProjectId, registrationFor } from "./push.js";
+
+it("only gives old desktops a usable token with detailed consent", () => {
+  const token = "ExpoPushToken[test]";
+  expect(registrationFor("ios", token, "private")).toEqual({
+    platform: "ios",
+    token: null,
+    privateToken: token,
+    content: "private",
+  });
+  expect(registrationFor("ios", token, "detailed")).toEqual({ platform: "ios", token, content: "detailed" });
+  const clear = { platform: "ios", token: null, content: "off" };
+  expect(registrationFor("ios", token, "off")).toEqual(clear);
+  expect(registrationFor("ios", null, "detailed")).toEqual(clear);
+});
 
 describe("easProjectId", () => {
   it("prefers the build's project, then app.json", () => {

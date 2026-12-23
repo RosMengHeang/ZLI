@@ -1,0 +1,9 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "..",
+    "lib": ["ES2024", "DOM"],
+    "types": ["node"]
+  },
+  "include": ["**/*.ts", "../src/RelayRoom.ts", "../src/routes.ts"]
+}

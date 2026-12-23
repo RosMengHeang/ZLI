@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 
 export const ACP_PROTOCOL_VERSION = 1;
 export const MAX_ACP_LINE_CHARS = 8_000_000;
@@ -101,6 +101,8 @@ export const InitializeResult = z
         promptCapabilities: z.object({ image: z.boolean().optional() }).passthrough().optional(),
         mcpCapabilities: z.object({ http: z.boolean().optional() }).passthrough().optional(),
         loadSession: z.boolean().optional(),
+        /** Unstable in ACP: an agent that answers session/fork says so with an object here. */
+        sessionCapabilities: z.object({ fork: z.unknown().optional() }).passthrough().nullish(),
       })
       .passthrough()
       .optional(),

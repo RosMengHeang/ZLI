@@ -40,6 +40,7 @@ import {
 } from "./appSettings.js";
 import { SettingsGroup, SettingsPageHeader, SettingsRow } from "./SettingsLayout.js";
 import { SidebarLookSettings } from "./SidebarLookSettings.js";
+import { SidebarSection } from "./SidebarSection.js";
 import { TypographySettings } from "./TypographySettings.js";
 import "../theme/themeEditor.css";
 import "./appearance.css";
@@ -430,22 +431,23 @@ function ChatBackgroundSettings({ name }: { name: string }) {
   );
 }
 
-type AppearanceTab = "theme" | "background" | "layout" | "text";
+type AppearanceTab = "theme" | "background" | "layout" | "sidebar" | "text";
 
 const tabs: readonly { value: AppearanceTab; label: string }[] = [
   { value: "theme", label: "Theme" },
   { value: "background", label: "Background" },
   { value: "layout", label: "Layout" },
+  { value: "sidebar", label: "Sidebar" },
   { value: "text", label: "Text" },
 ];
 
 /** The part last shown, so reopening Settings returns to it. */
 let lastTab: AppearanceTab = "theme";
 
-export function AppearanceSection() {
+export function AppearanceSection({ openSidebar = false }: { openSidebar?: boolean }) {
   const settings = useAppSettings();
   const name = useId();
-  const [tab, setTab] = useState<AppearanceTab>(lastTab);
+  const [tab, setTab] = useState<AppearanceTab>(openSidebar ? "sidebar" : lastTab);
   const current = resolveTheme(settings.theme, settings.customThemes);
   const currentCustom = settings.customThemes.find((theme) => theme.id === current.id);
   const atLimit = settings.customThemes.length >= MAX_CUSTOM_THEMES;
@@ -462,7 +464,7 @@ export function AppearanceSection() {
   return (
     <>
       <SettingsPageHeader title="Appearance">
-        Colors, background, layout, and text for every ZLI window, including terminals and the editor.
+        Colors, background, layout, sidebar, and text for every ZLI window, including terminals and the editor.
       </SettingsPageHeader>
 
       <div className="appearance-tabs">
@@ -524,6 +526,7 @@ export function AppearanceSection() {
       ) : null}
 
       {tab === "background" ? <ChatBackgroundSettings name={name} /> : null}
+      {tab === "sidebar" ? <SidebarSection /> : null}
 
       {tab === "layout" ? (
         <>

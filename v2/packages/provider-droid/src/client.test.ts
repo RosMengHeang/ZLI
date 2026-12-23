@@ -189,6 +189,114 @@ const execArgs = [
 ];
 
 describe("DroidClient", () => {
+  it.each(["notice", "poll"])("settles a timeout from a %s without a trailing newline", async (source) => {
+    const { client, children, events } = await harness();
+    await client.sendTurn({ text: "Delegate" });
+    const droid = child(children);
+    droid.notify({ type: "tool_call", toolUse: { id: "call", name: "Task", input: { description: "Review" } } });
+    droid.notify({ type: "tool_result", toolUseId: "call", content: "Task launched in background.\ntask_id: job-1" });
+    if (source === "poll") {
+      droid.notify({ type: "tool_call", toolUse: { id: "poll", name: "TaskOutput", input: { task_id: "job-1" } } });
+      droid.notify({ type: "tool_result", toolUseId: "poll", content: "Task ID: job-1\nStatus: timed out" });
+    } else {
+      droid.notify({
+        type: "create_message",
+        message: { role: "user", content: [{ type: "text", text: "Background task timed out.\ntask_id: job-1" }] },
+      });
+    }
+    expect(events.filter((e) => e.type === "tool.updated" && e.tool.callId === "call").at(-1)).toMatchObject({
+      tool: { status: "failed" },
+    });
+    await client.close();
+  });
+
+  it("settles every child in a batched report and ignores status lines inside running output", async () => {
+    const { client, children, events } = await harness();
+    await client.sendTurn({ text: "Delegate" });
+    const droid = child(children);
+    for (const id of ["a", "b"]) {
+      droid.notify({ type: "tool_call", toolUse: { id, name: "Task", input: { description: id } } });
+      droid.notify({
+        type: "tool_result",
+        toolUseId: id,
+        content: `Task launched in background.\ntask_id: job-${id}\n`,
+      });
+    }
+    droid.notify({ type: "tool_call", toolUse: { id: "poll", name: "TaskOutput", input: { task_id: "job-a" } } });
+    droid.notify({
+      type: "tool_result",
+      toolUseId: "poll",
+      content: "Task ID: job-a\nStatus: running\nOutput:\nStatus: completed",
+    });
+    droid.notify({
+      type: "create_message",
+      message: {
+        role: "user",
+        content: [
+          { type: "text", text: "Background task failed.\ntask_id: job-b\noutput: Error" },
+          { type: "text", text: "Background task completed.\ntask_id: job-a\noutput: Report\noutput: More" },
+        ],
+      },
+    });
+    expect(
+      events.filter((e) => e.type === "tool.updated" && e.tool.name === "Task" && e.tool.status !== "running"),
+    ).toMatchObject([
+      { tool: { callId: "b", status: "failed", output: "Error" } },
+      { tool: { callId: "a", status: "completed", output: "Report\noutput: More" } },
+    ]);
+    await client.close();
+  });
+
+  it.each(["completed", "failed"])("waits for a background task's %s message", async (status) => {
+    const { client, children, events } = await harness();
+    const turn = await client.sendTurn({ text: "Delegate" });
+    const droid = child(children);
+    droid.notify({ type: "tool_call", toolUse: { id: "call", name: "Task", input: { description: "Review" } } });
+    droid.notify({ type: "tool_result", toolUseId: "call", content: "Task launched in background.\ntask_id: job-1\n" });
+    completeTurn(droid, turn.providerTurnId);
+    await client.sendTurn({ text: "Next" });
+    const done = {
+      type: "create_message",
+      message: {
+        id: "notice",
+        role: "user",
+        content: [{ type: "text", text: `Background task ${status}.\ntask_id: job-1\noutput: Report` }],
+      },
+    };
+    droid.notify(done);
+    droid.notify(done);
+    expect(events.filter((e) => e.type === "tool.updated")).toMatchObject([
+      { tool: { status: "running" } },
+      { providerTurnId: turn.providerTurnId, tool: { callId: "call", status, output: "Report" } },
+    ]);
+    await client.close();
+  });
+
+  it.each([false, true])("keeps a late Task result on its parent turn (next turn: %s)", async (overlap) => {
+    const { client, children, events } = await harness();
+    const turn = await client.sendTurn({ text: "Delegate" });
+    const droid = child(children);
+    droid.notify({
+      type: "tool_call",
+      toolUse: { type: "tool_use", id: "task", name: "Task", input: { description: "Review" } },
+    });
+    completeTurn(droid, turn.providerTurnId);
+    if (overlap) await client.sendTurn({ text: "Continue" });
+    droid.notify({
+      type: "tool_progress_update",
+      toolUseId: "task",
+      toolName: "Task",
+      update: { type: "tool_call", toolName: "Read" },
+    });
+    droid.notify({ type: "tool_result", toolUseId: "task", content: "Report" });
+    droid.notify({ type: "tool_result", toolUseId: "task", content: "Duplicate" });
+    expect(events.filter((event) => event.type === "tool.updated")).toMatchObject([
+      { providerTurnId: turn.providerTurnId, tool: { name: "Task", status: "running" } },
+      { providerTurnId: turn.providerTurnId, tool: { name: "Task", status: "running", output: "Read" } },
+      { providerTurnId: turn.providerTurnId, tool: { name: "Task", status: "completed", output: "Report" } },
+    ]);
+    await client.close();
+  });
   it("starts one JSON-RPC process on the first turn and streams turns through one session", async () => {
     const { client, children, calls, events } = await harness();
     expect(calls).toHaveLength(0);
@@ -449,6 +557,8 @@ describe("DroidClient", () => {
     droid.notify({ type: "assistant_text_delta", messageId: "m1", blockIndex: 0, textDelta: "Back on it." });
     completeTurn(droid, turn.providerTurnId);
     expect(events).toEqual([
+      // Not on Droid Core, so any switch the chat recorded before is over.
+      { type: "model.served" },
       { type: "session.identified", sessionId: "sess-old" },
       { type: "turn.started", providerTurnId: turn.providerTurnId },
       { type: "assistant.delta", providerTurnId: turn.providerTurnId, text: "Back on it." },
@@ -758,6 +868,104 @@ describe("DroidClient models", () => {
       { modelId: "claude-opus-5-5", reasoningEffort: "high" },
       { modelId: "gpt-6-sol", reasoningEffort: "medium" },
     ]);
+  });
+
+  it("reports a switch to Droid Core and does not force the old model back", async () => {
+    const { client, children, events } = await harness({ model: "gpt-6.3-astra" });
+    const first = await client.sendTurn({ text: "One" });
+    const droid = child(children);
+    // Standard usage ran out mid-turn, so Droid moved the session to a Droid Core model.
+    droid.notify({ type: "settings_updated", settings: { modelId: "glm-5.3" } }, undefined);
+    completeTurn(droid, first.providerTurnId);
+    const second = await client.sendTurn({ text: "Two", model: "gpt-6.3-astra" });
+    completeTurn(droid, second.providerTurnId);
+    // Standard usage reset, so Droid moved back.
+    droid.notify({ type: "settings_updated", settings: { modelId: "gpt-6.3-astra" } }, undefined);
+
+    expect(events.filter((event) => event.type === "model.served")).toEqual([
+      { type: "model.served", modelId: "glm-5.3" },
+      { type: "model.served" },
+    ]);
+    expect(droid.requests("droid.update_session_settings")).toEqual([]);
+  });
+
+  it("applies a model picked while Droid runs Droid Core and clears the switch", async () => {
+    const { client, children, events } = await harness({ model: "gpt-6.3-astra" });
+    const first = await client.sendTurn({ text: "One" });
+    const droid = child(children);
+    droid.notify({ type: "settings_updated", settings: { modelId: "glm-5.3" } }, undefined);
+    completeTurn(droid, first.providerTurnId);
+    await client.sendTurn({ text: "Two", model: "kimi-k3" });
+
+    expect(droid.requests("droid.update_session_settings").map((request) => request.params)).toEqual([
+      expect.objectContaining({ modelId: "kimi-k3" }),
+    ]);
+    expect(events.filter((event) => event.type === "model.served")).toEqual([
+      { type: "model.served", modelId: "glm-5.3" },
+      { type: "model.served" },
+    ]);
+  });
+
+  it("picks up a Droid Core switch from a resumed session and leaves it in place", async () => {
+    const { client, children, events } = await harness(
+      { resumeSessionId: "sess-old", model: "gpt-6.3-astra" },
+      (process) => {
+        process.handlers["droid.load_session"] = () => ({
+          session: { messages: [] },
+          settings: { modelId: "glm-5.4", reasoningEffort: "medium", hasPendingStandardRestore: true },
+          availableModels: MODELS,
+        });
+      },
+    );
+    await client.sendTurn({ text: "Where were we?", model: "gpt-6.3-astra" });
+    const droid = child(children);
+    expect(events.filter((event) => event.type === "model.served")).toEqual([
+      { type: "model.served", modelId: "glm-5.4" },
+    ]);
+    expect(JSON.stringify(droid.requests("droid.update_session_settings"))).not.toContain("modelId");
+  });
+
+  it("reports Droid Core again when a picked standard model still has no usage left", async () => {
+    const { client, children, events } = await harness({ model: "gpt-6.3-astra" });
+    const first = await client.sendTurn({ text: "One" });
+    const droid = child(children);
+    droid.notify({ type: "settings_updated", settings: { modelId: "glm-5.4" } }, undefined);
+    completeTurn(droid, first.providerTurnId);
+    const second = await client.sendTurn({ text: "Two", model: "claude-opus-5-5" });
+    // Standard is still used up, so Droid moves the new pick to Droid Core too.
+    droid.notify({ type: "settings_updated", settings: { modelId: "glm-5.4" } }, undefined);
+    completeTurn(droid, second.providerTurnId);
+    await client.sendTurn({ text: "Three", model: "claude-opus-5-5" });
+
+    expect(events.filter((event) => event.type === "model.served")).toEqual([
+      { type: "model.served", modelId: "glm-5.4" },
+      { type: "model.served" },
+      { type: "model.served", modelId: "glm-5.4" },
+    ]);
+    expect(droid.requests("droid.update_session_settings").map((request) => request.params)).toEqual([
+      expect.objectContaining({ modelId: "claude-opus-5-5" }),
+    ]);
+  });
+
+  it("asks for nothing more once Droid is back on the picked model", async () => {
+    const { client, children } = await harness({ model: "gpt-6.3-astra" });
+    const first = await client.sendTurn({ text: "One" });
+    const droid = child(children);
+    droid.notify({ type: "settings_updated", settings: { modelId: "glm-5.4" } }, undefined);
+    droid.notify({ type: "settings_updated", settings: { modelId: "gpt-6.3-astra" } }, undefined);
+    completeTurn(droid, first.providerTurnId);
+    await client.sendTurn({ text: "Two", model: "gpt-6.3-astra" });
+    expect(droid.requests("droid.update_session_settings")).toEqual([]);
+  });
+
+  it("does not report the session's own model change as a switch", async () => {
+    const { client, children, events } = await harness({ model: "gpt-6.3-astra" });
+    const first = await client.sendTurn({ text: "One" });
+    const droid = child(children);
+    completeTurn(droid, first.providerTurnId);
+    await client.sendTurn({ text: "Two", model: "kimi-k3" });
+    droid.notify({ type: "settings_updated", settings: { modelId: "kimi-k3" } }, undefined);
+    expect(events.some((event) => event.type === "model.served")).toBe(false);
   });
 });
 

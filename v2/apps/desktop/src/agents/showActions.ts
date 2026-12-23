@@ -7,7 +7,7 @@ import {
   type RuntimeProjection,
   type ThreadProjection,
 } from "@zli-v2/contracts";
-import { z } from "zod";
+import * as z from "zod";
 
 import { BrowserControlError } from "../browser/BrowserControlActions.js";
 

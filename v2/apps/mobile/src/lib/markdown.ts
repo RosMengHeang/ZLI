@@ -1,30 +1,177 @@
-export type InlineToken =
+/**
+ * The Markdown agents write, read into blocks the phone can draw: headings, paragraphs, nested lists,
+ * quotes, fenced code, aligned tables, images, and rules, with bold, italic, strike, inline code,
+ * inline images, and links inside them. Anything else stays as the text it was, so nothing an agent
+ * wrote is lost.
+ */
+
+export type Inline =
   | { kind: "text"; text: string }
+  | { kind: "strong"; children: Inline[] }
+  | { kind: "em"; children: Inline[] }
+  | { kind: "strike"; children: Inline[] }
   | { kind: "code"; text: string }
-  | { kind: "bold"; text: string }
-  | { kind: "italic"; text: string }
-  | { kind: "link"; label: string; url: string };
+  | { kind: "link"; url: string; children: Inline[] }
+  | { kind: "image"; alt: string; src: string };
 
-export type MarkdownBlock =
-  | { kind: "heading"; level: 1 | 2 | 3; text: string }
-  | { kind: "code"; language: string; code: string }
-  | { kind: "list"; ordered: boolean; start: number; items: string[] }
-  | { kind: "paragraph"; text: string };
+export type TableAlign = "left" | "center" | "right" | undefined;
 
-const HEADING = /^(#{1,3})\s+(.+)$/u;
-const FENCE = /^(`{3,}|~{3,})([^\n]*)$/u;
-const BULLET = /^\s*[-*]\s+(.+)$/u;
-const ORDERED = /^\s*(\d+)\.\s+(.+)$/u;
+export type ListBlock = { kind: "list"; ordered: boolean; start: number; items: ListItem[] };
+export type ListItem = { inline: Inline[]; checked?: boolean; children?: ListBlock[] };
 
-/** Splits a Markdown message into display blocks, tolerating unclosed streaming code fences. */
-export function parseMarkdownBlocks(source: string): MarkdownBlock[] {
-  const lines = source.replace(/\r\n/gu, "\n").split("\n");
-  const blocks: MarkdownBlock[] = [];
+export type Block =
+  | { kind: "heading"; level: number; inline: Inline[] }
+  | { kind: "paragraph"; inline: Inline[] }
+  | { kind: "image"; alt: string; src: string }
+  | { kind: "code"; language: string | undefined; text: string }
+  | ListBlock
+  | { kind: "quote"; blocks: Block[] }
+  | { kind: "table"; header: Inline[][]; align: TableAlign[]; rows: Inline[][][] }
+  | { kind: "rule" };
+
+const FENCE = /^\s{0,3}(`{3,}|~{3,})(.*)$/u;
+const FENCE_CLOSE = /^\s*(`{3,}|~{3,})\s*$/u;
+const HEADING = /^\s{0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/u;
+const IMAGE = /^\s*!\[([^\]]*)\]\(((?:[^()\n]+|\([^()\n]*\))+)\)\s*$/u;
+const ITEM = /^(\s*)(?:([-*+])|(\d{1,9})[.)])\s+(.*)$/u;
+const TASK = /^\[([ xX])\]\s+(.*)$/su;
+const RULE = /^\s{0,3}([-*_])(\s*\1){2,}\s*$/u;
+const QUOTE = /^\s{0,3}>\s?(.*)$/u;
+const TABLE_DIVIDER = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/u;
+
+/** Strips `<...>` wrappers and optional Markdown title (`"title"` or `'title'`) from a link/image target. */
+function cleanTarget(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("<")) {
+    const close = trimmed.indexOf(">");
+    if (close > 1) return trimmed.slice(1, close).trim();
+  }
+  const withoutTitle = trimmed.replace(/\s+(?:"[^"]*"|'[^']*')\s*$/u, "");
+  return withoutTitle.trim();
+}
+
+function openFence(line: string): { marker: string; language: string | undefined } | undefined {
+  const match = FENCE.exec(line);
+  const marker = match?.[1];
+  const info = match?.[2] ?? "";
+  if (!marker || (marker.startsWith("`") && info.includes("`"))) return undefined;
+  const language = info.trim().split(/\s+/u)[0];
+  return { marker, language: language || undefined };
+}
+
+function closesFence(line: string, marker: string): boolean {
+  const close = FENCE_CLOSE.exec(line)?.[1];
+  return close !== undefined && close[0] === marker[0] && close.length >= marker.length;
+}
+
+function indentWidth(whitespace: string): number {
+  return whitespace.replaceAll("\t", "    ").length;
+}
+
+/** The cells of one table row. A pipe inside inline code or after a backslash stays in its cell. */
+export function tableCells(line: string): string[] {
+  const cells: string[] = [];
+  let cell = "";
+  let inCode = false;
+  const text = line.trim();
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index] ?? "";
+    if (char === "\\" && text[index + 1] === "|") {
+      cell += "|";
+      index += 1;
+    } else if (char === "`") {
+      inCode = !inCode;
+      cell += char;
+    } else if (char === "|" && !inCode) {
+      cells.push(cell.trim());
+      cell = "";
+    } else {
+      cell += char;
+    }
+  }
+  cells.push(cell.trim());
+  if (text.startsWith("|")) cells.shift();
+  if (text.endsWith("|") && !text.endsWith("\\|")) cells.pop();
+  return cells;
+}
+
+/** A bare web address without the sentence punctuation that follows it, preserving balanced parens. */
+export function trimUrl(raw: string): string {
+  let url = raw.replace(/[.,;:!?'"*]+$/u, "");
+  while (url.endsWith(")") && url.split("(").length <= url.split(")").length - 1) url = url.slice(0, -1);
+  return url.replace(/[.,;:!?'"*]+$/u, "");
+}
+
+/**
+ * A list starting at `index`. Items indented two or more spaces past their parent nest under it,
+ * and a blank line between two items keeps them in one list, so "1." and "2." do not split apart.
+ */
+function parseList(lines: readonly string[], index: number, indent: number): { block: ListBlock; next: number } {
+  const first = ITEM.exec(lines[index] ?? "");
+  const ordered = first?.[3] !== undefined;
+  const start = ordered && first?.[3] !== undefined ? Number.parseInt(first[3], 10) : 1;
+  const rawItems: { text: string; checked?: boolean; children: ListBlock[] }[] = [];
+  let cursor = index;
+
+  while (cursor < lines.length) {
+    const line = lines[cursor] ?? "";
+    const match = ITEM.exec(line);
+    const last = rawItems.at(-1);
+    if (match) {
+      const width = indentWidth(match[1] ?? "");
+      if (width < indent) break;
+      if (width >= indent + 2 && last) {
+        const nested = parseList(lines, cursor, width);
+        last.children.push(nested.block);
+        cursor = nested.next;
+        continue;
+      }
+      if ((match[3] !== undefined) !== ordered) break;
+      const body = match[4] ?? "";
+      const task = TASK.exec(body);
+      rawItems.push(
+        task ? { text: task[2] ?? "", checked: task[1] !== " ", children: [] } : { text: body, children: [] },
+      );
+      cursor += 1;
+      continue;
+    }
+    if (line.trim() === "") {
+      const next = ITEM.exec(lines[cursor + 1] ?? "");
+      if (next && indentWidth(next[1] ?? "") >= indent) {
+        cursor += 1;
+        continue;
+      }
+      break;
+    }
+    if (last && /^\s{2,}\S/u.test(line) && !openFence(line)) {
+      last.text += `\n${line.trim()}`;
+      cursor += 1;
+      continue;
+    }
+    break;
+  }
+
+  return {
+    block: {
+      kind: "list",
+      ordered,
+      start,
+      items: rawItems.map((item) => ({
+        inline: parseInline(item.text),
+        ...(item.checked !== undefined ? { checked: item.checked } : {}),
+        ...(item.children.length > 0 ? { children: item.children } : {}),
+      })),
+    },
+    next: cursor,
+  };
+}
+
+export function parseMarkdown(source: string): Block[] {
+  const lines = source.replace(/\r\n?/gu, "\n").split("\n");
+  const blocks: Block[] = [];
   let paragraph: string[] = [];
-
-  const flushParagraph = () => {
-    const text = paragraph.join("\n").trim();
-    if (text) blocks.push({ kind: "paragraph", text });
+  const flush = () => {
+    if (paragraph.length > 0) blocks.push({ kind: "paragraph", inline: parseInline(paragraph.join("\n")) });
     paragraph = [];
   };
 
@@ -32,102 +179,307 @@ export function parseMarkdownBlocks(source: string): MarkdownBlock[] {
   while (index < lines.length) {
     const line = lines[index] ?? "";
 
-    const fence = FENCE.exec(line.trim());
+    const fence = openFence(line);
     if (fence) {
-      flushParagraph();
-      const marker = fence[1] ?? "```";
-      const fenceChar = marker[0] ?? "`";
-      const closePattern = new RegExp(`^${fenceChar}{${marker.length},}\\s*$`, "u");
-      const language = (fence[2] ?? "").trim().split(/\s+/u)[0] ?? "";
-      const codeLines: string[] = [];
+      flush();
+      const body: string[] = [];
       index += 1;
-      while (index < lines.length && !closePattern.test((lines[index] ?? "").trim())) {
-        codeLines.push(lines[index] ?? "");
+      while (index < lines.length && !closesFence(lines[index] ?? "", fence.marker)) {
+        body.push(lines[index] ?? "");
         index += 1;
       }
-      if (index < lines.length) index += 1;
-      blocks.push({ kind: "code", language, code: codeLines.join("\n") });
+      index += 1;
+      blocks.push({ kind: "code", language: fence.language, text: body.join("\n") });
       continue;
     }
 
     if (!line.trim()) {
-      flushParagraph();
+      flush();
       index += 1;
       continue;
     }
 
-    const heading = HEADING.exec(line.trim());
+    const heading = HEADING.exec(line);
     if (heading) {
-      flushParagraph();
-      const level = Math.min(3, Math.max(1, (heading[1] ?? "#").length)) as 1 | 2 | 3;
-      blocks.push({ kind: "heading", level, text: (heading[2] ?? "").trim() });
+      flush();
+      blocks.push({ kind: "heading", level: heading[1]?.length ?? 1, inline: parseInline(heading[2] ?? "") });
       index += 1;
       continue;
     }
 
-    if (BULLET.test(line)) {
-      flushParagraph();
-      const items: string[] = [];
-      while (index < lines.length) {
-        const match = BULLET.exec(lines[index] ?? "");
-        if (!match) break;
-        items.push((match[1] ?? "").trim());
-        index += 1;
-      }
-      blocks.push({ kind: "list", ordered: false, start: 1, items });
+    const image = IMAGE.exec(line);
+    if (image) {
+      flush();
+      const rawSrc = cleanTarget(image[2] ?? "");
+      if (rawSrc) blocks.push({ kind: "image", alt: (image[1] ?? "").trim(), src: rawSrc });
+      index += 1;
       continue;
     }
 
-    const firstOrdered = ORDERED.exec(line);
-    if (firstOrdered) {
-      flushParagraph();
-      const parsedStart = Number.parseInt(firstOrdered[1] ?? "1", 10);
-      const start = Number.isNaN(parsedStart) ? 1 : parsedStart;
-      const items: string[] = [];
-      while (index < lines.length) {
-        const match = ORDERED.exec(lines[index] ?? "");
-        if (!match) break;
-        items.push((match[2] ?? "").trim());
+    if (RULE.test(line)) {
+      flush();
+      blocks.push({ kind: "rule" });
+      index += 1;
+      continue;
+    }
+
+    if (line.includes("|") && TABLE_DIVIDER.test(lines[index + 1] ?? "") && (lines[index + 1] ?? "").includes("-")) {
+      const rawHeader = tableCells(line);
+      const rawRule = tableCells(lines[index + 1] ?? "");
+      if (rawHeader.length > 0 && rawRule.length === rawHeader.length) {
+        flush();
+        const align = rawRule.map((cell): TableAlign => {
+          const left = cell.startsWith(":");
+          const right = cell.endsWith(":");
+          return left && right ? "center" : right ? "right" : left ? "left" : undefined;
+        });
+        const header = rawHeader.map(parseInline);
+        const rows: Inline[][][] = [];
+        index += 2;
+        while (index < lines.length && (lines[index] ?? "").includes("|") && (lines[index] ?? "").trim()) {
+          const rowCells = tableCells(lines[index] ?? "");
+          rows.push(rawHeader.map((_, column) => parseInline(rowCells[column] ?? "")));
+          index += 1;
+        }
+        blocks.push({ kind: "table", header, align, rows });
+        continue;
+      }
+    }
+
+    if (QUOTE.test(line)) {
+      flush();
+      const body: string[] = [];
+      while (index < lines.length && QUOTE.test(lines[index] ?? "")) {
+        body.push(QUOTE.exec(lines[index] ?? "")?.[1] ?? "");
         index += 1;
       }
-      blocks.push({ kind: "list", ordered: true, start, items });
+      blocks.push({ kind: "quote", blocks: parseMarkdown(body.join("\n")) });
+      continue;
+    }
+
+    const item = ITEM.exec(line);
+    if (item) {
+      flush();
+      const list = parseList(lines, index, indentWidth(item[1] ?? ""));
+      blocks.push(list.block);
+      index = list.next;
       continue;
     }
 
     paragraph.push(line);
     index += 1;
   }
-
-  flushParagraph();
+  flush();
   return blocks;
 }
 
-const INLINE = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*|\[[^\]\n]+\]\((https?:\/\/[^\s)]+)\))/gu;
+type Rule = { pattern: RegExp; make: (match: RegExpExecArray) => { node: Inline; consumed: number } };
 
-/** Parses inline code, bold, italic, and http(s) links inside a single text span. */
-export function parseInlineTokens(text: string): InlineToken[] {
-  const tokens: InlineToken[] = [];
-  let cursor = 0;
-  for (const match of text.matchAll(INLINE)) {
-    const start = match.index ?? 0;
-    if (start > cursor) tokens.push({ kind: "text", text: text.slice(cursor, start) });
-    const raw = match[0] ?? "";
-    if (raw.startsWith("`") && raw.endsWith("`")) {
-      tokens.push({ kind: "code", text: raw.slice(1, -1) });
-    } else if (raw.startsWith("**") && raw.endsWith("**")) {
-      tokens.push({ kind: "bold", text: raw.slice(2, -2) });
-    } else if (raw.startsWith("*") && raw.endsWith("*")) {
-      tokens.push({ kind: "italic", text: raw.slice(1, -1) });
-    } else if (raw.startsWith("[")) {
-      const split = raw.indexOf("](");
-      const label = split > 1 ? raw.slice(1, split) : raw;
-      const url = match[2] ?? "";
-      tokens.push({ kind: "link", label, url });
-    } else {
-      tokens.push({ kind: "text", text: raw });
+const INLINE_RULES: Rule[] = [
+  {
+    pattern: /``([^`\n]+(?:`[^`\n]+)*)``/u,
+    make: (match) => ({ node: { kind: "code", text: (match[1] ?? "").trim() }, consumed: match[0].length }),
+  },
+  {
+    pattern: /`([^`\n]+)`/u,
+    make: (match) => ({ node: { kind: "code", text: match[1] ?? "" }, consumed: match[0].length }),
+  },
+  {
+    pattern: /\[!\[([^\]]*)\]\(((?:[^()\n]+|\([^()\n]*\))+)\)\]\(((?:[^()\s]+|\([^()\s]*\))+)\)/u,
+    make: (match) => ({
+      node: {
+        kind: "link",
+        url: cleanTarget(match[3] ?? ""),
+        children: [{ kind: "image", alt: (match[1] ?? "").trim(), src: cleanTarget(match[2] ?? "") }],
+      },
+      consumed: match[0].length,
+    }),
+  },
+  {
+    pattern: /!\[([^\]]*)\]\(((?:[^()\n]+|\([^()\n]*\))+)\)/u,
+    make: (match) => ({
+      node: {
+        kind: "image",
+        alt: (match[1] ?? "").trim(),
+        src: cleanTarget(match[2] ?? ""),
+      },
+      consumed: match[0].length,
+    }),
+  },
+  {
+    pattern: /\[([^\]\n]+)\]\(((?:[^()\s]+|\([^()\s]*\))+)\)/u,
+    make: (match) => ({
+      node: { kind: "link", url: cleanTarget(match[2] ?? ""), children: parseInline(match[1] ?? "") },
+      consumed: match[0].length,
+    }),
+  },
+  {
+    pattern: /\*\*(?=\S)([\s\S]*?\S)\*\*/u,
+    make: (match) => ({ node: { kind: "strong", children: parseInline(match[1] ?? "") }, consumed: match[0].length }),
+  },
+  {
+    pattern: /__(?=\S)([\s\S]*?\S)__/u,
+    make: (match) => ({ node: { kind: "strong", children: parseInline(match[1] ?? "") }, consumed: match[0].length }),
+  },
+  {
+    pattern: /~~(?=\S)([\s\S]*?\S)~~/u,
+    make: (match) => ({ node: { kind: "strike", children: parseInline(match[1] ?? "") }, consumed: match[0].length }),
+  },
+  {
+    pattern: /\*(?=[^\s*])([^*\n]*?[^\s*])\*/u,
+    make: (match) => ({ node: { kind: "em", children: parseInline(match[1] ?? "") }, consumed: match[0].length }),
+  },
+  {
+    pattern: /(?<![\w])_(?=[^\s_])([^_\n]*?[^\s_])_(?![\w])/u,
+    make: (match) => ({ node: { kind: "em", children: parseInline(match[1] ?? "") }, consumed: match[0].length }),
+  },
+  {
+    pattern: /https?:\/\/[^\s<>`]+/u,
+    make: (match) => {
+      const url = trimUrl(match[0]);
+      return {
+        node: { kind: "link", url, children: [{ kind: "text", text: url }] },
+        consumed: url.length,
+      };
+    },
+  },
+];
+
+export function parseInline(text: string): Inline[] {
+  const out: Inline[] = [];
+  let rest = text;
+  while (rest.length > 0) {
+    let best: { index: number; match: RegExpExecArray; rule: Rule } | undefined;
+    for (const rule of INLINE_RULES) {
+      const match = rule.pattern.exec(rest);
+      if (match && (best === undefined || match.index < best.index)) best = { index: match.index, match, rule };
     }
-    cursor = start + raw.length;
+    if (!best) {
+      out.push({ kind: "text", text: rest });
+      break;
+    }
+    if (best.index > 0) out.push({ kind: "text", text: rest.slice(0, best.index) });
+    const { node, consumed } = best.rule.make(best.match);
+    out.push(node);
+    rest = rest.slice(best.index + Math.max(1, consumed));
   }
-  if (cursor < text.length) tokens.push({ kind: "text", text: text.slice(cursor) });
-  return tokens;
+  return out;
+}
+
+const IMAGE_EXT = /\.(?:png|jpe?g|gif|webp|avif|bmp|svg|ico)$/iu;
+
+function canonicalImageKey(raw: string): string {
+  const stripped = raw.trim().split(/[?#]/u)[0] ?? "";
+  return stripped
+    .replaceAll("\\", "/")
+    .replace(/^(?:\.\/)+/u, "")
+    .replace(/\/+/gu, "/");
+}
+
+function isMentionableImagePath(candidate: string): boolean {
+  if (!candidate || /[*?{}<>|"\n]/u.test(candidate) || /^https?:\/\//iu.test(candidate)) return false;
+  if (!IMAGE_EXT.test(candidate)) return false;
+  const base = candidate.replaceAll("\\", "/").split("/").at(-1) ?? "";
+  const dot = base.lastIndexOf(".");
+  return dot > 0;
+}
+
+function walkInline(inline: readonly Inline[], visit: (part: Inline) => void): void {
+  for (const part of inline) {
+    visit(part);
+    if ("children" in part) walkInline(part.children, visit);
+  }
+}
+
+function listInlines(block: ListBlock): Inline[][] {
+  return block.items.flatMap((item) => [item.inline, ...(item.children ?? []).flatMap(listInlines)]);
+}
+
+/**
+ * Image paths an agent named in inline code without Markdown image syntax (e.g. ``Saved to `assets/out.png` ``),
+ * skipping code blocks and images already embedded via `![alt](path)`. Matches desktop's `mentionedImages`.
+ */
+export function mentionedImages(blocks: readonly Block[]): string[] {
+  const embedded = new Set<string>();
+  const found: string[] = [];
+  const seen = new Set<string>();
+  const inspect = (inline: readonly Inline[]) => {
+    walkInline(inline, (part) => {
+      if (part.kind === "image" && part.src) embedded.add(canonicalImageKey(part.src));
+      else if (part.kind === "code") {
+        const candidate = part.text.trim();
+        if (isMentionableImagePath(candidate)) {
+          const key = canonicalImageKey(candidate);
+          if (!seen.has(key)) {
+            seen.add(key);
+            found.push(candidate);
+          }
+        }
+      }
+    });
+  };
+  const walkBlock = (block: Block) => {
+    switch (block.kind) {
+      case "code":
+      case "rule":
+        return;
+      case "image":
+        if (block.src) embedded.add(canonicalImageKey(block.src));
+        return;
+      case "heading":
+      case "paragraph":
+        inspect(block.inline);
+        return;
+      case "list":
+        for (const inline of listInlines(block)) inspect(inline);
+        return;
+      case "table":
+        for (const cell of block.header) inspect(cell);
+        for (const row of block.rows) for (const cell of row) inspect(cell);
+        return;
+      case "quote":
+        for (const child of block.blocks) walkBlock(child);
+        return;
+    }
+  };
+  for (const block of blocks) walkBlock(block);
+  return found.filter((path) => !embedded.has(canonicalImageKey(path))).slice(0, 8);
+}
+
+/** The words of inline content, for screen readers and previews. */
+export function plainText(inline: readonly Inline[]): string {
+  return inline
+    .map((part) => {
+      if ("children" in part) return plainText(part.children);
+      if (part.kind === "image") return part.alt;
+      return part.text;
+    })
+    .join("");
+}
+
+/** Markdown read down to one line of plain words, for a chat list's preview. */
+export function previewText(source: string): string {
+  const words = (block: Block): string[] => {
+    switch (block.kind) {
+      case "heading":
+      case "paragraph":
+        return [plainText(block.inline)];
+      case "list":
+        return block.items.flatMap((item) => [
+          plainText(item.inline),
+          ...(item.children ?? []).flatMap((child) => words(child)),
+        ]);
+      case "quote":
+        return block.blocks.flatMap(words);
+      case "image":
+        return block.alt ? [block.alt] : [];
+      case "code":
+        return [block.text];
+      case "table":
+        return [block.header.map(plainText).join(" ")];
+      case "rule":
+        return [];
+    }
+  };
+  return parseMarkdown(source).flatMap(words).join(" ").replace(/\s+/gu, " ").trim();
 }

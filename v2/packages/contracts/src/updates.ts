@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 
 const Version = z.string().min(1).max(64);
 /** Release notes as GitHub returns them: Markdown, or HTML from the releases feed. */

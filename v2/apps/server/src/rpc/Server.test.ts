@@ -2,13 +2,14 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { CommandId, type EnvironmentDescriptor, EnvironmentId } from "@zli-v2/contracts";
-import { afterEach, describe, expect, it } from "vitest";
+import { CommandId, type EnvironmentDescriptor, EnvironmentId, TerminalId, WorktreeId } from "@zli-v2/contracts";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 
 import { Database } from "../db/Database.js";
 import { Engine } from "../orchestration/Engine.js";
-import type { TerminalService } from "../terminal/TerminalService.js";
+import { projectEvent } from "../orchestration/projector.js";
+import { type PtyProcess, TerminalService } from "../terminal/TerminalService.js";
 import { RpcServer } from "./Server.js";
 
 const environment: EnvironmentDescriptor = {
@@ -27,6 +28,35 @@ async function makeServer() {
   await server.start();
   resources.push({ database, server });
   return server;
+}
+
+/** A server over one stopped chat with one step, planted by the first event. */
+async function quietChat(threadId: string) {
+  const step = { activityId: "a1", threadId, kind: "command", title: "pnpm test", status: "completed" };
+  const database = new Database({ path: ":memory:" });
+  const engine = new Engine({
+    database,
+    environment,
+    projectEvent: (projection, envelope) =>
+      ({
+        ...projectEvent(projection, envelope),
+        ...(envelope.sequence === 1
+          ? {
+              threads: [{ threadId, worktreeId: threadId, provider: "codex", status: "stopped", capabilities: {} }],
+              activities: [step],
+            }
+          : {}),
+      }) as never,
+  });
+  const server = new RpcServer({ engine, environment, token: "test-token" });
+  await server.start();
+  resources.push({ database, server });
+  await engine.dispatchPromise({
+    protocolVersion: 1,
+    commandId: CommandId.parse("00000000-0000-4000-8000-000000000180"),
+    command: { type: "project.register", path: "C:/workspace/a" },
+  });
+  return { engine, server, step };
 }
 
 function nextMessage(socket: WebSocket): Promise<Record<string, unknown>> {
@@ -62,12 +92,75 @@ async function connected(server: RpcServer) {
   return socket;
 }
 
+type TerminalWire = {
+  type: string;
+  snapshot?: { chunks: Array<{ sequence: number }>; truncated: boolean };
+  message?: { kind: string; chunk?: { sequence: number }; code?: number };
+};
+
+/** A window connected to a server with one running terminal, which the test prints to and ends. */
+async function terminalWindow() {
+  const terminalId = TerminalId.parse("00000000-0000-4000-8000-000000000190");
+  let print: (data: string) => void = () => undefined;
+  let end: (event: { code: number; signal: number | null }) => void = () => undefined;
+  const pty: PtyProcess = {
+    pid: 1,
+    write: () => undefined,
+    resize: () => undefined,
+    kill: () => undefined,
+    onData: (listener) => {
+      print = listener;
+      return () => undefined;
+    },
+    onExit: (listener) => {
+      end = listener;
+      return () => undefined;
+    },
+  };
+  const terminalService = new TerminalService({ spawn: async () => pty });
+  await terminalService.create({
+    terminalId,
+    worktreeId: WorktreeId.parse("00000000-0000-4000-8000-000000000191"),
+    worktreePath: "/tmp",
+    cwd: "/tmp",
+    shell: "sh",
+    cols: 80,
+    rows: 24,
+    title: "sh",
+  });
+  const database = new Database({ path: ":memory:" });
+  const engine = new Engine({ database, environment });
+  const server = new RpcServer({ engine, environment, token: "test-token", terminalService });
+  await server.start();
+  resources.push({ database, server });
+  const socket = await connected(server);
+  return {
+    terminalId,
+    terminalService,
+    server,
+    socket,
+    print: (data: string) => print(data),
+    end: (event: { code: number; signal: number | null }) => end(event),
+  };
+}
+
 afterEach(async () => {
   for (const resource of resources.splice(0)) {
     await resource.server.stop();
     resource.database.close();
   }
 });
+
+/**
+ * Sends other traffic to a client that is not reading until some has to wait, so what follows waits too. Windows takes
+ * one send of any size at once, so a first large one alone would not. It stays under what holds terminal output back.
+ */
+async function fillConnection(client: WebSocket | undefined): Promise<void> {
+  while (client && client.bufferedAmount < 100 * 1024) {
+    client.send(JSON.stringify({ filler: "x".repeat(64 * 1024) }));
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
 
 describe("authenticated local RPC server", () => {
   it("authenticates the handshake and streams a projection subscription", async () => {
@@ -111,6 +204,66 @@ describe("authenticated local RPC server", () => {
     );
     await expect(nextMessage(socket)).resolves.toMatchObject({ type: "event", envelope: { sequence: 3 } });
     socket.close();
+  });
+
+  it("leaves parked steps out only for a client that asks, and answers for them level with its events", async () => {
+    const threadId = "00000000-0000-4000-8000-0000000000c1";
+    const { engine, server, step } = await quietChat(threadId);
+    expect(await engine.parkSteps(() => [threadId])).toBe(1);
+
+    const older = await connected(server);
+    older.send(JSON.stringify({ type: "subscribe", afterSequence: 0 }));
+    const whole = (await nextMessage(older)) as { projection: Record<string, unknown> };
+    expect(whole.projection.activities).toEqual([step]);
+    expect(whole.projection).not.toHaveProperty("parkedThreads");
+    older.close();
+
+    const window = await connected(server);
+    window.send(JSON.stringify({ type: "subscribe", afterSequence: 0, parkedSteps: true }));
+    await expect(nextMessage(window)).resolves.toMatchObject({
+      projection: { activities: [], parkedThreads: [threadId] },
+    });
+    const commandId = "00000000-0000-4000-8000-000000000181";
+    window.send(
+      JSON.stringify({
+        type: "command",
+        request: { protocolVersion: 1, commandId, command: { type: "thread.steps", threadIds: [threadId] } },
+      }),
+    );
+    await expect(nextMessage(window)).resolves.toEqual({
+      type: "response",
+      response: { commandId, accepted: true, result: { sequence: 1, activities: [step] } },
+    });
+    expect((await engine.projection()).activities).toEqual([]);
+    window.close();
+  });
+
+  it("leaves quiet chats' steps out before they are parked, and does not resend once they are", async () => {
+    const threadId = "00000000-0000-4000-8000-0000000000c1";
+    const { engine, server, step } = await quietChat(threadId);
+    const window = await connected(server);
+    const sent: Array<{ type: string; projection?: Record<string, unknown> }> = [];
+    window.on("message", (data) => sent.push(JSON.parse(data.toString())));
+    window.send(JSON.stringify({ type: "subscribe", afterSequence: 0, parkedSteps: true }));
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]?.projection).toMatchObject({ activities: [], parkedThreads: [threadId] });
+    expect((await engine.projection()).activities).toEqual([step]);
+
+    expect(await engine.parkSteps(() => [threadId])).toBe(1);
+    await server.sendParkedSteps();
+    // The chat takes a step, which the window folds in, and goes quiet again: now it has steps to drop.
+    await engine.dispatchPromise({
+      protocolVersion: 1,
+      commandId: CommandId.parse("00000000-0000-4000-8000-000000000182"),
+      command: { type: "thread.activity", activity: { ...step, activityId: "a2" } },
+    } as never);
+    await vi.waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent[1]?.type).toBe("event");
+    expect(await engine.parkSteps(() => [threadId])).toBe(2);
+    await server.sendParkedSteps();
+    await vi.waitFor(() => expect(sent).toHaveLength(3));
+    expect(sent[2]?.projection).toMatchObject({ activities: [], parkedThreads: [threadId] });
+    window.close();
   });
 
   it("rejects an invalid token before accepting commands", async () => {
@@ -189,6 +342,119 @@ describe("authenticated local RPC server", () => {
     socket.close();
   });
 
+  it("holds little for a window that stops reading a terminal, and loses none of its scrollback", async () => {
+    const { terminalId, terminalService, server, socket, print } = await terminalWindow();
+    const seen: number[] = [];
+    let required = false;
+    socket.on("message", (data) => {
+      const wire = JSON.parse(data.toString()) as TerminalWire;
+      expect(wire.snapshot?.truncated ?? false).toBe(false);
+      for (const chunk of wire.snapshot?.chunks ?? []) seen.push(chunk.sequence);
+      if (wire.message?.kind === "chunk") seen.push(wire.message.chunk?.sequence as number);
+      if (wire.message?.kind === "snapshot_required") {
+        required = true;
+        socket.send(JSON.stringify({ type: "terminal.attach", terminalId, afterSequence: seen.at(-1) ?? 0 }));
+      }
+    });
+    socket.send(JSON.stringify({ type: "terminal.attach", terminalId, afterSequence: 0 }));
+    await vi.waitFor(() => expect(terminalService.recentOutput(terminalId, 1)).toBeDefined());
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    socket.pause();
+    const [client] = (server as unknown as { clients: Set<WebSocket> }).clients;
+    let most = 0;
+    // 6 MB, which the scrollback holds in full.
+    for (let index = 0; index < 96; index += 1) {
+      print("x".repeat(64 * 1024));
+      await new Promise((resolve) => setImmediate(resolve));
+      most = Math.max(most, client?.bufferedAmount ?? 0);
+    }
+    expect(most).toBeLessThan(2 * 1024 * 1024);
+
+    socket.resume();
+    await vi.waitFor(() => expect(seen.at(-1)).toBe(96), { timeout: 4_000 });
+    expect(seen).toEqual(Array.from({ length: 96 }, (_, index) => index + 1));
+    expect(required).toBe(true);
+    socket.close();
+  });
+
+  it("queues one snapshot for a slow window, however often it asks before that arrives", async () => {
+    const { terminalId, server, socket, print } = await terminalWindow();
+    for (let index = 0; index < 96; index += 1) print("x".repeat(64 * 1024));
+    const [client] = (server as unknown as { clients: Set<WebSocket> }).clients;
+    const attach = () => socket.send(JSON.stringify({ type: "terminal.attach", terminalId, afterSequence: 0 }));
+    const snapshots: number[] = [];
+    socket.on("message", (data) => {
+      const wire = JSON.parse(data.toString()) as TerminalWire;
+      if (wire.snapshot) snapshots.push(wire.snapshot.chunks.length);
+    });
+    socket.pause();
+    await fillConnection(client);
+    attach();
+    await vi.waitFor(() => expect(client?.bufferedAmount).toBeGreaterThan(1024 * 1024));
+    const one = client?.bufferedAmount ?? 0;
+    for (let index = 0; index < 5; index += 1) attach();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(client?.bufferedAmount).toBeLessThan(one * 1.5);
+
+    socket.resume();
+    await vi.waitFor(() => expect(snapshots).toEqual([96]), { timeout: 4_000 });
+    // Once it has left, asking again is answered as before.
+    attach();
+    await vi.waitFor(() => expect(snapshots).toEqual([96, 96]), { timeout: 4_000 });
+    socket.close();
+  });
+
+  it("answers the attach it asked for while the snapshot before it is still on its way", async () => {
+    const { terminalId, server, socket, print } = await terminalWindow();
+    const [client] = (server as unknown as { clients: Set<WebSocket> }).clients;
+    const attach = () => socket.send(JSON.stringify({ type: "terminal.attach", terminalId, afterSequence: 0 }));
+    const snapshots: number[] = [];
+    socket.on("message", (data) => {
+      const wire = JSON.parse(data.toString()) as TerminalWire;
+      if (wire.snapshot) snapshots.push(wire.snapshot.chunks.length);
+    });
+    socket.pause();
+    await fillConnection(client);
+    attach();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    for (let index = 0; index < 96; index += 1) print("x".repeat(64 * 1024));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    attach();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    socket.resume();
+    await vi.waitFor(() => expect(snapshots).toEqual([0, 96]), { timeout: 4_000 });
+    socket.close();
+  });
+
+  it("tells a window that fell behind about the exit only after the terminal's last output", async () => {
+    const { terminalId, socket, print, end } = await terminalWindow();
+    const seen: Array<number | string> = [];
+    socket.on("message", (data) => {
+      const wire = JSON.parse(data.toString()) as TerminalWire;
+      for (const chunk of wire.snapshot?.chunks ?? []) seen.push(chunk.sequence);
+      if (wire.message?.kind === "chunk") seen.push(wire.message.chunk?.sequence as number);
+      if (wire.message?.kind === "exit") seen.push(`exit ${wire.message.code}`);
+      if (wire.message?.kind === "snapshot_required") {
+        const last = seen.findLast((entry) => typeof entry === "number") ?? 0;
+        socket.send(JSON.stringify({ type: "terminal.attach", terminalId, afterSequence: last }));
+      }
+    });
+    socket.send(JSON.stringify({ type: "terminal.attach", terminalId, afterSequence: 0 }));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    socket.pause();
+    for (let index = 0; index < 96; index += 1) {
+      print("x".repeat(64 * 1024));
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    end({ code: 3, signal: null });
+    socket.resume();
+    await vi.waitFor(() => expect(seen).toContain("exit 3"), { timeout: 4_000 });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(seen).toEqual([...Array.from({ length: 96 }, (_, index) => index + 1), "exit 3"]);
+    socket.close();
+  });
+
   it("sends terminal keystrokes and resizes to the PTY without recording them as events", async () => {
     const database = new Database({ path: ":memory:" });
     const engine = new Engine({ database, environment });
@@ -234,6 +500,47 @@ describe("authenticated local RPC server", () => {
     socket.close();
   });
 
+  it("publishes refreshed models to other windows during update checks", async () => {
+    using _fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ agents: [] }));
+    const database = new Database({ path: ":memory:" });
+    const engine = new Engine({ database, environment });
+    const server = new RpcServer({
+      engine,
+      environment,
+      token: "test-token",
+      refreshProviders: async () => [
+        {
+          provider: "goose",
+          displayName: "Goose",
+          status: "found",
+          path: "/bin/goose",
+          models: [{ id: "new", label: "New" }],
+        },
+      ],
+    });
+    await server.start();
+    resources.push({ database, server });
+    const socket = await connected(server);
+    const other = await connected(server);
+    const refreshed = nextMessage(other);
+    socket.send(
+      JSON.stringify({
+        type: "command",
+        request: {
+          protocolVersion: 1,
+          commandId: "00000000-0000-4000-8000-000000000152",
+          command: { type: "providers.checkUpdates" },
+        },
+      }),
+    );
+    await expect(refreshed).resolves.toMatchObject({
+      type: "projection",
+      projection: { providers: [{ provider: "goose", models: [{ id: "new" }] }] },
+    });
+    socket.close();
+    other.close();
+  });
+
   it("attaches Codex, Claude Code, and Cursor discovery to projection snapshots", async () => {
     const database = new Database({ path: ":memory:" });
     const engine = new Engine({ database, environment });
@@ -251,9 +558,9 @@ describe("authenticated local RPC server", () => {
         },
         {
           provider: "cursor-agent",
-          displayName: "Cursor",
+          displayName: "Grok Build",
           status: "missing",
-          reason: "Cursor CLI was not found on PATH or in known install locations.",
+          reason: "Grok Build CLI was not found on PATH or in known install locations.",
         },
         {
           provider: "droid",
@@ -310,6 +617,40 @@ describe("authenticated local RPC server", () => {
       type: "projection",
       projection: { providers: [{ provider: "codex", status: "found" }] },
     });
+    socket.close();
+  });
+
+  it("does not send the projection again when a later look finds the same agents", async () => {
+    const database = new Database({ path: ":memory:" });
+    const engine = new Engine({ database, environment });
+    let changed: () => void = () => undefined;
+    let version = "1.0.0";
+    const server = new RpcServer({
+      engine,
+      environment,
+      token: "test-token",
+      discoverProviders: async () => [
+        { provider: "codex", displayName: "Codex", status: "found", path: "/bin/codex", version },
+      ],
+      onProvidersChanged: (listener) => {
+        changed = listener;
+        return () => undefined;
+      },
+    });
+    await server.start();
+    resources.push({ database, server });
+    const socket = await connected(server);
+    const sent: unknown[] = [];
+    socket.on("message", (data) => sent.push(JSON.parse(data.toString())));
+    socket.send(JSON.stringify({ type: "subscribe", afterSequence: 0 }));
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    changed();
+    version = "1.1.0";
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(sent).toHaveLength(1);
+    changed();
+    await vi.waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent[1]).toMatchObject({ type: "projection", projection: { providers: [{ version: "1.1.0" }] } });
     socket.close();
   });
 
@@ -541,6 +882,8 @@ describe("authenticated local RPC server", () => {
       "goose",
       "grok",
       "devin",
+      "antigravity",
+      "vibe",
     ]);
     expect(
       providers.every((provider) => provider.status === "missing" && provider.reason === "Provider discovery failed."),
@@ -615,6 +958,7 @@ describe("MCP commands", () => {
     const report = {
       range: "7d" as const,
       timeZone: "UTC",
+      resolution: "day" as const,
       from: "2026-11-15",
       to: "2026-11-21",
       days: [],
@@ -625,8 +969,14 @@ describe("MCP commands", () => {
         costUsd: 0,
         unpricedTokens: 0,
         requests: 0,
+        premiumUsd: 0,
+        cacheSavingsUsd: 0,
+        reportedUsd: 0,
       },
       files: 0,
+      savedFiles: 0,
+      sources: [],
+      prices: { source: "builtin" as const },
       generatedAt: "2026-11-21T00:00:00.000Z",
     };
     const server = new RpcServer({

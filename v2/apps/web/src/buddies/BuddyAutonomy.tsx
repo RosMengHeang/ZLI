@@ -5,15 +5,16 @@ import {
   type RuntimeProjection,
   rulesOf,
 } from "@zli-v2/contracts";
-import { useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 
-import { BrowserPane } from "../browser/BrowserPane.js";
 import { useRuntime } from "../runtime/RuntimeProvider.js";
+import { BrowserPane } from "../shell/lazyPanes.js";
 import { BuddyAvatar } from "../teammates/BuddyAvatar.js";
 import { lookOf } from "../teammates/pixelBuddies.js";
 import { IconButton } from "../ui/Button.js";
 import { Dialog } from "../ui/Dialog.js";
 import { Icon } from "../ui/Icon.js";
+import { LoadingState } from "../ui/Pane.js";
 import type { Run } from "./useRun.js";
 
 const GROUPS: readonly { key: keyof BuddyRules; label: string; add: string }[] = [
@@ -190,8 +191,10 @@ export function BuddyScreen({
     };
   }, [bridge, tabId, open, working, onScreen]);
 
+  // With nothing to show, the screen folds to one short row instead of an empty 16:10 box.
+  const empty = !(shot && tab) && !working;
   return (
-    <section className="buddy-screen" aria-label={`${buddy.name}'s screen`}>
+    <section className={`buddy-screen${empty ? " is-empty" : ""}`} aria-label={`${buddy.name}'s screen`}>
       <button
         ref={frameRef}
         type="button"
@@ -216,7 +219,7 @@ export function BuddyScreen({
           </span>
         ) : null}
       </button>
-      <p className="buddy-screen-caption">
+      <p className="buddy-screen-caption" hidden={empty}>
         {buddy.name}'s screen{tab?.url && tab.url !== "about:blank" ? ` · ${hostOf(tab.url)}` : ""}
       </p>
       {open && worktree ? (
@@ -229,20 +232,24 @@ export function BuddyScreen({
           onClose={() => setOpen(false)}
         >
           <div className="buddy-screen-full">
-            <BrowserPane
-              worktree={worktree}
-              chrome={{
-                owner: (
-                  <span className="chrome-owner-who">
-                    <BuddyAvatar buddy={buddy.color} look={lookOf(buddy)} image={buddy.image} size={18} />
-                    {buddy.name}'s browser
-                  </span>
-                ),
-                ownerName: buddy.name,
-                onClose: () => setOpen(false),
-                banner: <ControlBar buddy={buddy} projection={projection} worktreeId={worktree.worktreeId} run={run} />,
-              }}
-            />
+            <Suspense fallback={<LoadingState label="Loading browser" />}>
+              <BrowserPane
+                worktree={worktree}
+                chrome={{
+                  owner: (
+                    <span className="chrome-owner-who">
+                      <BuddyAvatar buddy={buddy.color} look={lookOf(buddy)} image={buddy.image} size={18} />
+                      {buddy.name}'s browser
+                    </span>
+                  ),
+                  ownerName: buddy.name,
+                  onClose: () => setOpen(false),
+                  banner: (
+                    <ControlBar buddy={buddy} projection={projection} worktreeId={worktree.worktreeId} run={run} />
+                  ),
+                }}
+              />
+            </Suspense>
           </div>
         </Dialog>
       ) : null}

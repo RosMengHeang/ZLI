@@ -171,8 +171,140 @@ describe("Team page", () => {
     expect(onOpenThread).toHaveBeenCalledWith("th1");
     await act(async () => buttonNamed("Use as is", rows[1] as HTMLElement).click());
     expect(commands).toContainEqual({ type: "goal.task.accept", goalId: "g1", taskId: "t2" });
+    // Dropping asks once in the row before the job stops.
     await act(async () => buttonNamed("Stop Theme tokens").click());
+    expect(commands.some((command) => command.type === "goal.task.drop")).toBe(false);
+    const ask = document.querySelector('[aria-label="Drop Theme tokens?"]') as HTMLElement;
+    expect(ask.textContent).toContain("Its job stops and it is left out.");
+    await act(async () => buttonNamed("Drop", ask).click());
     expect(commands).toContainEqual({ type: "goal.task.drop", goalId: "g1", taskId: "t1" });
+  });
+
+  it("sends each task's spending limit with Go, and says what Go starts", async () => {
+    const state = projection({
+      goals: [
+        team(
+          {
+            phase: "plan_ready",
+            plan: [
+              { planTaskId: "p1", title: "Backend", buddyId: "b2" },
+              { planTaskId: "p2", title: "Frontend", buddyId: "b3", dependsOn: ["p1"] },
+            ],
+          },
+          { status: "needs_you", needs: "Check the plan and press Go" },
+        ),
+      ],
+    });
+    const { commands } = await render(state, teamPageId("g1"));
+    expect(document.querySelector(".team-view")?.textContent).toContain("Go starts 1 of 2 tasks now, up to 4 at once");
+    const limit = document.querySelector('[aria-label="Spending limit for task 1"]') as HTMLInputElement;
+    await typeInput(limit, "abc");
+    expect(buttonNamed("Go").disabled).toBe(true);
+    await typeInput(limit, "2.5");
+    expect(document.querySelector(".team-view")?.textContent).toContain("A limit holds only for agents that report");
+    await typeInput(document.querySelector('[aria-label="Task 2"]') as HTMLInputElement, "backend");
+    expect(document.querySelector(".team-warn")?.textContent).toContain("same title");
+    await act(async () => buttonNamed("Go").click());
+    const go = commands.find((command) => command.type === "goal.plan.approve") as {
+      plan: { title: string; budgetUsd?: number }[];
+    };
+    expect(go.plan.map((item) => item.budgetUsd)).toEqual([2.5, undefined]);
+  });
+
+  it("shows claims beside the record, files two tasks both changed, and a stuck team", async () => {
+    const result = {
+      summary: "Saved the theme. Tests pass.",
+      files: 1,
+      insertions: 3,
+      deletions: 0,
+      screenshots: [],
+      durationMs: 4_000,
+      overlaps: [],
+      paths: ["src/theme.ts"],
+      checks: [{ command: "pnpm test", passed: true }],
+      ran: [{ command: "pnpm test", passed: false }],
+    };
+    const state = projection({
+      threads: [{ threadId: "th2", worktreeId: "w2", unattended: true }] as unknown as RuntimeProjection["threads"],
+      usage: [
+        { usageId: "u1", threadId: "th2", turnId: "1", provider: "codex", usage: { inputTokens: 10 } },
+      ] as unknown as RuntimeProjection["usage"],
+      goals: [
+        team({
+          plan: [
+            { planTaskId: "t1", title: "Theme tokens", buddyId: "b2", taskId: "t1" },
+            { planTaskId: "t2", title: "Settings toggle", buddyId: "b3", taskId: "t2", budgetUsd: 1 },
+            { planTaskId: "t3", title: "Docs", buddyId: "b2", taskId: "t3", dependsOn: ["t1"] },
+          ],
+        }),
+      ],
+      tasks: [
+        job({ taskId: "t1", status: "failed", needs: { kind: "stuck", text: "Check failed" }, result }),
+        job({
+          taskId: "t2",
+          buddyId: "b3",
+          status: "ready",
+          threadId: "th2",
+          worktreeId: "w2",
+          result,
+          reviews: [{ taskId: "r2", buddyId: "b2", verdict: "ok", notes: [] }],
+        }),
+        job({ taskId: "t3", status: "queued" }),
+      ],
+    });
+    const { commands } = await render(state, teamPageId("g1"));
+    const rows = [...document.querySelectorAll(".team-task")];
+    expect(rows[0]?.querySelector(".team-evidence")?.textContent).toContain("Said it passed, last run failed");
+    expect(rows[2]?.textContent).toContain("Blocked · Waits on “Theme tokens”, which failed");
+    expect(rows[1]?.textContent).toContain("No cost reported, so its $1.00 limit cannot hold");
+    expect(document.querySelector(".team-overlaps")?.textContent).toContain(
+      "“Theme tokens” and “Settings toggle” both changed src/theme.ts",
+    );
+    expect(document.querySelector(".team-view")?.textContent).toContain("Nothing is running.");
+    expect(document.querySelector(".team-view")?.textContent).toContain("1 chat reported no cost");
+
+    // Dropping a task others wait on names them, and drops them with it.
+    await act(async () => buttonNamed("Stop Theme tokens").click());
+    const ask = document.querySelector('[aria-label="Drop Theme tokens?"]') as HTMLElement;
+    expect(ask.textContent).toContain("Also drops “Docs”.");
+    await act(async () => buttonNamed("Drop", ask).click());
+    expect(commands).toContainEqual({ type: "goal.task.drop", goalId: "g1", taskId: "t1", cascade: true });
+
+    // Stop team asks once too.
+    await act(async () => buttonNamed("Stop team").click());
+    expect(commands.some((command) => command.type === "goal.stop")).toBe(false);
+    const stop = document.querySelector('[aria-label="Stop team?"]') as HTMLElement;
+    expect(stop.textContent).toContain("Stops 1 job.");
+    await act(async () => buttonNamed("Stop team", stop).click());
+    expect(commands).toContainEqual({ type: "goal.stop", goalId: "g1" });
+  });
+
+  it("lets the person raise the limit of a task stopped at it", async () => {
+    const state = projection({
+      threads: [{ threadId: "th1", worktreeId: "w1", unattended: true }] as unknown as RuntimeProjection["threads"],
+      usage: [
+        { usageId: "u1", threadId: "th1", turnId: "1", provider: "claude-code", usage: { costUsd: 1.2 } },
+      ] as unknown as RuntimeProjection["usage"],
+      goals: [team({ plan: [{ planTaskId: "t1", title: "Theme tokens", buddyId: "b2", taskId: "t1", budgetUsd: 1 }] })],
+      tasks: [
+        job({
+          taskId: "t1",
+          threadId: "th1",
+          worktreeId: "w1",
+          status: "needs_you",
+          needs: { kind: "budget", text: "Spent $1.20 of its $1.00 limit, so I stopped it" },
+        }),
+      ],
+    });
+    const { commands } = await render(state, teamPageId("g1"));
+    const row = document.querySelector(".team-task") as HTMLElement;
+    expect(row.textContent).toContain("$1.20 reported of $1.00");
+    await typeInput(row.querySelector('[aria-label="New limit for Theme tokens"]') as HTMLInputElement, "1.1");
+    expect(buttonNamed("Raise limit", row).disabled).toBe(true);
+    await typeInput(row.querySelector('[aria-label="New limit for Theme tokens"]') as HTMLInputElement, "3");
+    await act(async () => buttonNamed("Raise limit", row).click());
+    expect(commands).toContainEqual({ type: "goal.task.budget", goalId: "g1", taskId: "t1", budgetUsd: 3 });
+    expect(buttonNamed("Use as is", row)).toBeTruthy();
   });
 
   it("ends with the summary, the combined diff, and Create PR", async () => {

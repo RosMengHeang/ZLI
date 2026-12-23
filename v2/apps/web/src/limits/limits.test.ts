@@ -1,13 +1,17 @@
 import type { PlanLimitReading, PlanLimitWindow } from "@zli-v2/contracts";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
+  detailWindows,
   formatPercent,
   formatResetClock,
   formatResetIn,
+  isOldReading,
   limitKey,
   limitProviders,
+  nextPollDelay,
   readPlanLimits,
+  reloadPlanLimits,
   resetText,
   showsReading,
   visibleWindows,
@@ -82,6 +86,47 @@ describe("visibleWindows", () => {
       usage(10_080, 95, { scope: "Opus" }),
     ];
     expect(visibleWindows({ windows }).map(windowLabel)).toEqual(["5h", "Week", "Fable"]);
+  });
+
+  describe("Droid Core", () => {
+    const core = (durationMinutes: number, usedPercent: number) =>
+      usage(durationMinutes, usedPercent, { kind: "fallback", scope: "Droid Core" });
+
+    it("stays out of the row while standard usage lasts", () => {
+      const windows = [usage(300, 20), usage(10_080, 40), usage(43_200, 60), core(300, 0), core(43_200, 50)];
+      expect(visibleWindows({ windows }).map(windowLabel)).toEqual(["5h", "Week", "Month"]);
+    });
+
+    it("shows next to the standard window that ran out, since Droid now runs on it", () => {
+      const windows = [usage(300, 20), usage(10_080, 100), usage(43_200, 70), core(300, 5), core(43_200, 30)];
+      const shown = visibleWindows({ windows });
+      expect(shown.map(windowLabel)).toEqual(["Week", "Droid Core Month"]);
+      expect(shown.map(windowName)).toEqual(["weekly", "Droid Core monthly"]);
+    });
+
+    it("takes the last circle when it is nearly full itself", () => {
+      const windows = [usage(300, 20), usage(10_080, 40), usage(43_200, 60), core(43_200, 85)];
+      expect(visibleWindows({ windows }).map(windowLabel)).toEqual(["5h", "Week", "Droid Core Month"]);
+    });
+
+    it("lists every standard and Droid Core window on the card and in Settings", () => {
+      const windows = [
+        usage(300, 72),
+        usage(10_080, 66),
+        usage(43_200, 74),
+        core(300, 0),
+        core(10_080, 26),
+        core(43_200, 95),
+      ];
+      expect(detailWindows({ windows }).map(windowLabel)).toEqual([
+        "5h",
+        "Week",
+        "Month",
+        "Droid Core 5h",
+        "Droid Core Week",
+        "Droid Core Month",
+      ]);
+    });
   });
 });
 
@@ -216,5 +261,137 @@ describe("readPlanLimits", () => {
     await expect(
       readPlanLimits(async () => ({ commandId: "c", accepted: true, result: { nope: 1 } }) as never),
     ).rejects.toThrow("unexpected");
+  });
+});
+
+describe("nextPollDelay", () => {
+  it("polls expired readings at 60 s and aligns near-term resets with the server 60 s floor", () => {
+    expect(
+      nextPollDelay(
+        {
+          ok: true,
+          pending: false,
+          readings: [{ provider: "codex", accountId: "usual", state: "expired", windows: [] }],
+        },
+        0,
+        now,
+      ),
+    ).toBe(60_000);
+
+    // Window resets in 10 s while checked just now: wait for the 60 s server floor instead of polling at 25 s.
+    expect(
+      nextPollDelay(
+        {
+          ok: true,
+          pending: false,
+          readings: [
+            {
+              provider: "codex",
+              accountId: "usual",
+              state: "ok",
+              checkedAt: new Date(now).toISOString(),
+              windows: [usage(300, 90, { resetsAt: new Date(now + 10_000).toISOString() })],
+            },
+          ],
+        },
+        0,
+        now,
+      ),
+    ).toBe(60_000);
+
+    // A window whose reset passed beyond the 15 s grace waits out the server's 60 s floor
+    // instead of pinning the client at the 15 s error retry.
+    expect(
+      nextPollDelay(
+        {
+          ok: true,
+          pending: false,
+          readings: [
+            {
+              provider: "codex",
+              accountId: "usual",
+              state: "ok",
+              checkedAt: new Date(now - 90_000).toISOString(),
+              windows: [usage(300, 90, { resetsAt: new Date(now - 20_000).toISOString() })],
+            },
+          ],
+        },
+        0,
+        now,
+      ),
+    ).toBe(60_000);
+
+    // Within the grace, one poll at the 15 s error retry catches the fresh reading the server
+    // schedules just after a reset.
+    expect(
+      nextPollDelay(
+        {
+          ok: true,
+          pending: false,
+          readings: [
+            {
+              provider: "codex",
+              accountId: "usual",
+              state: "ok",
+              checkedAt: new Date(now - 90_000).toISOString(),
+              windows: [usage(300, 90, { resetsAt: new Date(now - 5_000).toISOString() })],
+            },
+          ],
+        },
+        0,
+        now,
+      ),
+    ).toBe(15_000);
+  });
+});
+
+describe("reloadPlanLimits", () => {
+  it("follows up on pending results itself when no scheduler is mounted", async () => {
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      const readings: PlanLimitReading[] = [{ provider: "codex", accountId: "usual", state: "ok", windows: [] }];
+      const dispatch = vi.fn(async (request: { commandId: string; command: { refresh?: boolean } }) => {
+        calls += 1;
+        return calls === 1
+          ? { commandId: request.commandId, accepted: true, result: { readings, pending: true } }
+          : { commandId: request.commandId, accepted: true, result: { readings } };
+      });
+      const reload = reloadPlanLimits(dispatch as never);
+      await vi.advanceTimersByTimeAsync(2_000);
+      await reload;
+      expect(calls).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("isOldReading", () => {
+  it("does not call a reading current after its last check failed or once nobody has checked for a while", () => {
+    const now = Date.parse("2026-03-02T10:00:00.000Z");
+    const reading = (state: "ok" | "error", minutes: number) => ({
+      provider: "codex" as const,
+      accountId: "usual",
+      state,
+      windows: [],
+      checkedAt: new Date(now - minutes * 60_000).toISOString(),
+    });
+    expect(isOldReading(reading("ok", 6), now)).toBe(false);
+    expect(isOldReading(reading("ok", 12), now)).toBe(true);
+    expect(isOldReading(reading("error", 0), now)).toBe(true);
+  });
+});
+
+describe("formatResetClock formatters", () => {
+  it("does not make new formatters for every update", () => {
+    const now = Date.parse("2026-03-02T10:00:00.000Z");
+    const resets = ["2026-03-02T12:00:00.000Z", "2026-03-05T12:00:00.000Z", "2026-03-20T12:00:00.000Z"];
+    const read = () => resets.map((at) => formatResetClock(at, now, "UTC"));
+    const first = read();
+    const made = vi.spyOn(Intl, "DateTimeFormat");
+    for (let update = 0; update < 50; update += 1) expect(read()).toEqual(first);
+    expect(made).not.toHaveBeenCalled();
+    made.mockRestore();
   });
 });

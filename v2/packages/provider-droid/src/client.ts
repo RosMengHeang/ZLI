@@ -45,6 +45,11 @@ export type DroidProviderEvent =
   | { type: "protocol.error"; message: string }
   /** The session id a later process continues with droid.load_session. */
   | { type: "session.identified"; sessionId: string }
+  /**
+   * Droid moved the session off the model ZLI asked for, as it does to a Droid Core model once standard usage
+   * is used up. No modelId: it runs the asked-for model again.
+   */
+  | { type: "model.served"; modelId?: string }
   | { type: "session.closed"; reason: string };
 
 export type DroidToolUpdate = {
@@ -59,6 +64,8 @@ export type DroidTurnResult = { providerTurnId: string };
 export type DroidTranscriptTurn = { providerTurnId: string; text: string; status: string; sessionId?: string };
 
 export type DroidPeer = {
+  /** Undefined for a peer that is not a process. */
+  readonly pid?: number | undefined;
   write(data: string): void;
   onMessage(listener: (message: unknown) => void): () => void;
   onClose(listener: (error?: Error) => void): () => void;
@@ -66,6 +73,7 @@ export type DroidPeer = {
 };
 
 export type DroidChild = {
+  readonly pid?: number | undefined;
   stdin: {
     write(data: string): boolean;
     end?(): void;
@@ -149,6 +157,9 @@ type Settle = { turnId: string; done: Promise<void>; resolve: () => void };
 export class DroidClient {
   private readonly listeners = new Set<(event: DroidProviderEvent) => void>();
   private readonly completed: DroidTranscriptTurn[] = [];
+  private readonly pendingTasks = new Map<string, { turnId: string; tool: DroidToolUse }>();
+  private readonly settledTasks = new Set<string>();
+  private readonly backgroundCalls = new Map<string, string>();
   private readonly requests = new Map<string, PendingRequest>();
   private readonly approvals = new Map<string, { toolNames: string[]; options: string[] }>();
   private readonly userInputs = new Map<string, DroidQuestion[]>();
@@ -157,6 +168,10 @@ export class DroidClient {
   /** False while a resumed id has not been loaded, so a failed first turn is not treated as resumable. */
   private sessionConfirmed = false;
   private reported: DroidReportedSettings = {};
+  /** The model ZLI last set on the session. */
+  private asked: string | undefined;
+  /** Droid moved off `asked` on its own, so a turn on that same model must not force it back. */
+  private droidSwitched = false;
   private defaultEfforts = new Map<string, string>();
   /** The last turn set its own reasoning level, so a turn without one goes back to the model default. */
   private effortPinned = false;
@@ -298,9 +313,15 @@ export class DroidClient {
     });
   }
 
+  /** The process that close() ends. */
+  get processId(): number | undefined {
+    return this.peer?.pid;
+  }
+
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    this.failPendingTasks("Droid session closed.");
     this.active = undefined;
     this.approvals.clear();
     this.userInputs.clear();
@@ -323,6 +344,17 @@ export class DroidClient {
       if (this.sessionId) {
         const result = await this.request("droid.load_session", { sessionId: this.sessionId });
         this.noteSettings(result.settings, result.availableModels);
+        // Droid already moved this session to Droid Core and will restore the chat's model itself.
+        const settings = result.settings as Record<string, unknown> | undefined;
+        const served = this.reported.modelId;
+        if (settings?.hasPendingStandardRestore === true && this.model && served && served !== this.model) {
+          this.asked = this.model;
+          this.droidSwitched = true;
+          this.emit({ type: "model.served", modelId: served });
+        } else {
+          // A switch the chat recorded earlier is over: standard usage reset while no session ran.
+          this.emit({ type: "model.served" });
+        }
         this.noteSession(this.sessionId);
       } else {
         const result = await this.request("droid.initialize_session", {
@@ -335,6 +367,7 @@ export class DroidClient {
         if (!sessionId) {
           throw new DroidProviderError("invalid_response", "Droid CLI session init did not include a session id.");
         }
+        this.asked = this.model;
         this.noteSettings(result.settings, result.availableModels);
         this.noteSession(sessionId);
       }
@@ -350,14 +383,36 @@ export class DroidClient {
     const patch: Record<string, string> = {};
     if (this.reported.interactionMode !== wanted.interactionMode) patch.interactionMode = wanted.interactionMode;
     if (this.reported.autonomyLevel !== wanted.autonomyLevel) patch.autonomyLevel = wanted.autonomyLevel;
-    if (model && model !== this.reported.modelId) patch.modelId = model;
-    const modelId = model ?? this.reported.modelId;
+    // Asking for the model Droid just left would undo its switch while the reason for it still holds.
+    const keepSwitch = this.droidSwitched && model === this.asked;
+    if (model && model !== this.reported.modelId && !keepSwitch) patch.modelId = model;
+    const modelId = keepSwitch ? this.reported.modelId : (model ?? this.reported.modelId);
     const level = effort ?? (this.effortPinned && modelId ? this.defaultEfforts.get(modelId) : undefined);
     if (level && (level !== this.reported.reasoningEffort || patch.modelId)) patch.reasoningEffort = level;
     this.effortPinned = effort !== undefined;
     if (Object.keys(patch).length === 0) return;
-    await this.request("droid.update_session_settings", patch);
+    // Set before the request: Droid may report the new settings before it answers.
+    const before = { asked: this.asked, droidSwitched: this.droidSwitched };
+    if (patch.modelId) {
+      this.asked = patch.modelId;
+      this.droidSwitched = false;
+    }
+    try {
+      await this.request("droid.update_session_settings", patch);
+    } catch (error) {
+      this.asked = before.asked;
+      this.droidSwitched = before.droidSwitched;
+      throw error;
+    }
     this.reported = { ...this.reported, ...patch };
+    if (patch.modelId && before.droidSwitched && !this.droidSwitched) this.emit({ type: "model.served" });
+  }
+
+  private noteModel(modelId: string): void {
+    const switched = this.asked !== undefined && modelId !== this.asked;
+    if (!switched && !this.droidSwitched) return;
+    this.droidSwitched = switched;
+    this.emit(switched ? { type: "model.served", modelId } : { type: "model.served" });
   }
 
   private spawn(): DroidPeer {
@@ -571,9 +626,20 @@ export class DroidClient {
   private handleNotification(notification: DroidNotification): void {
     const turn = this.active;
     switch (notification.type) {
-      case "settings":
-        this.reported = { ...this.reported, ...notification.settings };
+      case "task_finished": {
+        for (const result of notification.results) {
+          const callId = this.backgroundCalls.get(result.taskId);
+          if (callId) this.finishPendingTask({ ...result, callId });
+        }
         return;
+      }
+      case "settings": {
+        const before = this.reported.modelId;
+        this.reported = { ...this.reported, ...notification.settings };
+        const modelId = notification.settings.modelId;
+        if (modelId && modelId !== before) this.noteModel(modelId);
+        return;
+      }
       case "permission_resolved":
         this.approvals.delete(notification.requestId);
         return;
@@ -597,6 +663,49 @@ export class DroidClient {
       default:
         break;
     }
+    if (notification.type === "task_progress") {
+      const { callId, label } = notification;
+      const pending = this.pendingTasks.get(callId);
+      const tool = pending?.tool ?? turn?.running.get(callId);
+      if (tool?.name !== "Task") return;
+      const progress = {
+        callId,
+        name: tool.name,
+        ...(tool.input ? { input: tool.input } : {}),
+        status: "running" as const,
+        output: label,
+      };
+      if (pending) this.emit({ type: "tool.updated", providerTurnId: pending.turnId, tool: progress });
+      else if (turn) this.turnEvent(turn, { type: "tool.updated", providerTurnId: turn.id, tool: progress });
+      return;
+    }
+    // A task may return after its parent completed, even during a different turn.
+    if (notification.type === "tool_result" && !notification.isError) {
+      const taskId = /^Task launched in background\.\r?\ntask_id: ([\w-]+)\b/i.exec(notification.output ?? "")?.[1];
+      const callId = notification.callId;
+      const running = turn?.running.get(callId);
+      if (taskId && turn && running?.name === "Task") {
+        this.pendingTasks.set(callId, { turnId: turn.id, tool: { id: callId, ...running } });
+        turn.running.delete(callId);
+        turn.finishedTools.add(callId);
+      }
+      if (taskId && this.pendingTasks.has(callId)) {
+        this.backgroundCalls.set(taskId, callId);
+        return;
+      }
+      const poll = turn?.calls.get(callId) ?? turn?.running.get(callId);
+      if (poll?.name === "TaskOutput" && typeof poll.input?.task_id === "string") {
+        const original = this.backgroundCalls.get(poll.input.task_id);
+        const status = /^Status: ([^\r\n]+)/im.exec(notification.output ?? "")?.[1]?.trim();
+        if (original && status && /^(completed|failed|cancelled|canceled|killed|stopped|timed out)$/i.test(status))
+          this.finishPendingTask({ ...notification, callId: original, isError: status.toLowerCase() !== "completed" });
+      }
+    }
+    if (notification.type === "tool_result" && this.pendingTasks.has(notification.callId)) {
+      this.finishPendingTask(notification);
+      return;
+    }
+    if (notification.type === "tool_result" && this.settledTasks.has(notification.callId)) return;
     if (!turn) return;
     switch (notification.type) {
       case "text_delta": {
@@ -614,6 +723,7 @@ export class DroidClient {
         return;
       case "tool_call":
         turn.calls.set(notification.tool.id, notification.tool);
+        if (notification.tool.name === "Task") this.onToolStart(turn, notification.tool);
         return;
       case "tool_result":
         this.onToolResult(turn, notification);
@@ -624,6 +734,13 @@ export class DroidClient {
   }
 
   private onToolStart(turn: ActiveTurn, tool: DroidToolUse): void {
+    if (tool.name === "Task") {
+      this.settledTasks.delete(tool.id);
+      if (turn.running.has(tool.id) && tool.input) {
+        turn.running.set(tool.id, { name: tool.name, input: { ...turn.running.get(tool.id)?.input, ...tool.input } });
+        return;
+      }
+    }
     if (turn.running.has(tool.id) || turn.finishedTools.has(tool.id)) return;
     const started = { name: tool.name, ...(tool.input ? { input: tool.input } : {}) };
     turn.running.set(tool.id, started);
@@ -639,6 +756,7 @@ export class DroidClient {
     if (turn.finishedTools.has(result.callId)) return;
     turn.finishedTools.add(result.callId);
     const started = turn.running.get(result.callId) ?? turn.calls.get(result.callId);
+    if (started?.name === "Task") this.rememberTask(result.callId);
     turn.running.delete(result.callId);
     this.turnEvent(turn, {
       type: "tool.updated",
@@ -651,6 +769,35 @@ export class DroidClient {
         ...(result.output ? { output: result.output } : {}),
       },
     });
+  }
+
+  private rememberTask(id: string) {
+    this.settledTasks.add(id);
+    const oldest = this.settledTasks.values().next().value;
+    if (this.settledTasks.size > 2000 && oldest !== undefined) this.settledTasks.delete(oldest);
+  }
+
+  private finishPendingTask(result: { callId: string; isError: boolean; output?: string }): void {
+    const pending = this.pendingTasks.get(result.callId);
+    if (!pending) return;
+    this.pendingTasks.delete(result.callId);
+    for (const [id, call] of this.backgroundCalls) if (call === result.callId) this.backgroundCalls.delete(id);
+    this.rememberTask(result.callId);
+    this.emit({
+      type: "tool.updated",
+      providerTurnId: pending.turnId,
+      tool: {
+        callId: result.callId,
+        name: pending.tool.name,
+        ...(pending.tool.input ? { input: pending.tool.input } : {}),
+        status: result.isError ? "failed" : "completed",
+        ...(result.output ? { output: result.output } : {}),
+      },
+    });
+  }
+
+  private failPendingTasks(output: string): void {
+    for (const callId of this.pendingTasks.keys()) this.finishPendingTask({ callId, isError: true, output });
   }
 
   private onTurnCompleted(message: { turnId?: string; reason: string; usage?: ProviderUsage }): void {
@@ -682,6 +829,11 @@ export class DroidClient {
   private finishTurn(status: string, errorMessage?: string): void {
     const turn = this.active;
     if (!turn) return;
+    for (const [callId, tool] of turn.running) {
+      if (tool.name !== "Task") continue;
+      if (status === "completed") this.pendingTasks.set(callId, { turnId: turn.id, tool: { id: callId, ...tool } });
+      else this.onToolResult(turn, { callId, isError: true, output: errorMessage ?? "Interrupted" });
+    }
     this.active = undefined;
     const sessionId = this.sessionId;
     this.completed.push({
@@ -727,6 +879,7 @@ export class DroidClient {
     this.peer = undefined;
     this.ready = false;
     const reason = error?.message ?? "Droid CLI process closed.";
+    this.failPendingTasks(reason);
     this.failRequests(new DroidProviderError("closed", reason));
     this.settle?.resolve();
     this.approvals.clear();
@@ -930,6 +1083,10 @@ class JsonlDroidPeer implements DroidPeer {
   private stderr = "";
   private failError: Error | undefined;
   private isClosed = false;
+
+  get pid(): number | undefined {
+    return this.child.pid;
+  }
 
   constructor(private readonly child: DroidChild) {
     child.stdout.setEncoding("utf8");

@@ -47,6 +47,8 @@ export type ClaudeProviderEvent =
   | { type: "approval.requested"; requestId: string; payload: Record<string, unknown> }
   /** Claude asked the person something with AskUserQuestion. payload.questions holds each question and its choices. */
   | { type: "user-input.requested"; requestId: string; payload: Record<string, unknown> }
+  /** Claude's guess at the person's next message. Only for a turn that completed with nothing sent since. */
+  | { type: "prompt.suggested"; providerTurnId: string; text: string }
   | { type: "protocol.error"; message: string }
   /** The CLI reported a conversation id different from the one it started with. */
   | { type: "session.identified"; sessionId: string }
@@ -64,6 +66,8 @@ export type ClaudeTurnResult = { providerTurnId: string };
 export type ClaudeTranscriptTurn = { providerTurnId: string; text: string; status: string };
 
 export type ClaudePeer = {
+  /** Undefined for a peer that is not a process. */
+  readonly pid?: number | undefined;
   write(line: string): void;
   onMessage(listener: (message: unknown) => void): () => void;
   onClose(listener: (error?: Error) => void): () => void;
@@ -71,6 +75,7 @@ export type ClaudePeer = {
 };
 
 export type ClaudeChild = {
+  readonly pid?: number | undefined;
   stdin: {
     write(data: string): boolean;
     readonly destroyed?: boolean;
@@ -112,6 +117,8 @@ export type ClaudeCodeClientOptions = {
   model?: string;
   /** Conversation id from an earlier process. The CLI continues it instead of starting a new one. */
   resumeSessionId?: string;
+  /** An earlier conversation to start from a copy of, under a new id. The earlier one is not touched. */
+  forkSessionId?: string;
   /** MCP config file (or JSON) passed as --mcp-config for this session. */
   mcpConfig?: string;
   /** Replaces the clock used for prompt cache expiry. */
@@ -124,7 +131,15 @@ export type ClaudeCodeClientOptions = {
   appendSystemPromptFile?: string;
   /** ZLI's data folder, whose own files an unattended agent's file tools may not touch. */
   privateDir?: string;
+  /**
+   * Asks Claude to guess the person's next message after each turn. It goes in the initialize request, which an
+   * older CLI reads past; the --prompt-suggestions flag would stop one from starting.
+   */
+  promptSuggestions?: boolean;
 };
+
+/** Finished turns a session keeps. ZLI stores every message itself, so a long chat need not be held twice. */
+const MAX_TRANSCRIPT_TURNS = 20;
 
 export class ClaudeProviderError extends Error {
   constructor(
@@ -178,6 +193,11 @@ export class ClaudeCodeClient {
   private readonly sessionAllowedTools = new Set<string>();
   private approveTool?: (name: string) => boolean;
   private staleResult = false;
+  private readonly agents = new Map<string, { turnId: string; tool: ClaudeToolUpdate; taskId?: string }>();
+  /** The completed turn a suggestion would follow. Cleared by the next turn. */
+  private suggestAfter: string | undefined;
+  /** Background work still running. Claude carries on by itself when it ends, so nothing is suggested before then. */
+  private backgroundTasks = 0;
   /** Claude reports cost as a running session total, so each turn's cost is the change since the last result. */
   private sessionCostUsd: number | undefined;
   /** Undefined is the model's own default, which is how every session starts. */
@@ -205,7 +225,8 @@ export class ClaudeCodeClient {
 
   static async start(options: ClaudeCodeClientOptions): Promise<ClaudeCodeClient> {
     const command = options.command ?? "claude";
-    const sessionId = options.resumeSessionId?.trim() || randomUUID();
+    // A fork gets a new id of its own; a resume keeps the conversation's.
+    const sessionId = (options.forkSessionId?.trim() ? undefined : options.resumeSessionId?.trim()) || randomUUID();
     const peer = options.peer ?? spawnClaudePeer(options, command, sessionId);
     const client = new ClaudeCodeClient(
       peer,
@@ -217,7 +238,7 @@ export class ClaudeCodeClient {
     if (options.now) client.now = options.now;
     if (options.approveTool) client.approveTool = options.approveTool;
     try {
-      client.sendInitialize();
+      client.sendInitialize(options.promptSuggestions === true);
       await client.waitForInit(options.initTimeoutMs ?? SESSION_INIT_TIMEOUT_MS);
       return client;
     } catch (error) {
@@ -287,6 +308,7 @@ export class ClaudeCodeClient {
       this.active = undefined;
       throw error;
     }
+    this.suggestAfter = undefined;
     this.emit({ type: "turn.started", providerTurnId });
     return { providerTurnId };
   }
@@ -351,17 +373,23 @@ export class ClaudeCodeClient {
     this.write(allowToolRequest(requestId, { ...pending.input, answers: byText }));
   }
 
+  /** The process that close() ends. */
+  get processId(): number | undefined {
+    return this.peer.pid;
+  }
+
   async close(): Promise<void> {
     if (this.closed) return;
+    this.failAgents("Claude Code session closed.");
     this.closed = true;
     this.unsubscribeMessage();
     this.unsubscribeClose();
     await this.peer.close();
   }
 
-  private sendInitialize(): void {
+  private sendInitialize(promptSuggestions: boolean): void {
     this.initRequestId = `init_${randomUUID()}`;
-    this.write(initializeRequest(this.initRequestId));
+    this.write(initializeRequest(this.initRequestId, { promptSuggestions }));
   }
 
   private waitForInit(timeoutMs: number): Promise<void> {
@@ -389,6 +417,7 @@ export class ClaudeCodeClient {
       this.emit({ type: "protocol.error", message: "Malformed Claude Code message." });
       return;
     }
+    this.handleAgentEvent(raw as Record<string, unknown>);
     this.handleToolBlocks(raw);
     this.handleThinking(raw);
     const contextTokens = claudeContextTokens(raw);
@@ -438,6 +467,15 @@ export class ClaudeCodeClient {
       case "prompt_state":
         this.onPromptState(message.promptId, message.state);
         return;
+      case "background_tasks":
+        this.backgroundTasks = message.running;
+        return;
+      case "prompt_suggestion": {
+        const providerTurnId = this.suggestAfter;
+        if (providerTurnId && !this.active && this.backgroundTasks === 0)
+          this.emit({ type: "prompt.suggested", providerTurnId, text: message.text });
+        return;
+      }
       case "control_request":
         this.answerControl(message);
         return;
@@ -547,9 +585,22 @@ export class ClaudeCodeClient {
       this.emit({ type: "reasoning.completed", providerTurnId: active.id, reasoningId });
     }
     active.thinking.clear();
+    if (status !== "completed") {
+      for (const [id, agent] of this.agents) {
+        if (agent.turnId !== active.id || !active.tools.has(id)) continue;
+        this.agents.delete(id);
+        this.emit({
+          type: "tool.updated",
+          providerTurnId: active.id,
+          tool: { ...agent.tool, status: "failed", output: errorMessage ?? "Stopped" },
+        });
+      }
+    }
     this.active = undefined;
+    this.suggestAfter = status === "completed" && !errorMessage ? active.id : undefined;
     this.pendingApprovals.clear();
     this.pendingQuestions.clear();
+    if (this.completed.length >= MAX_TRANSCRIPT_TURNS) this.completed.shift();
     if (errorMessage) {
       this.completed.push({ providerTurnId: active.id, text: errorMessage, status });
       this.emit({
@@ -602,13 +653,48 @@ export class ClaudeCodeClient {
     }
   }
 
+  private failAgents(output: string): void {
+    for (const { turnId, tool } of this.agents.values()) {
+      this.emit({ type: "tool.updated", providerTurnId: turnId, tool: { ...tool, status: "failed", output } });
+    }
+    this.agents.clear();
+  }
+
+  private handleAgentEvent(frame: Record<string, unknown>): void {
+    if (frame.type !== "system" || typeof frame.task_id !== "string") return;
+    const agent =
+      (typeof frame.tool_use_id === "string" ? this.agents.get(frame.tool_use_id) : undefined) ??
+      [...this.agents.values()].find((entry) => entry.taskId === frame.task_id);
+    if (!agent) return;
+    if (frame.subtype === "task_started") {
+      agent.taskId = frame.task_id;
+      return;
+    }
+    const finished = frame.subtype === "task_notification";
+    if (!finished && frame.subtype !== "task_progress") return;
+    const output = finished ? frame.summary : frame.description;
+    if (finished) this.agents.delete(agent.tool.callId);
+    this.emit({
+      type: "tool.updated",
+      providerTurnId: agent.turnId,
+      tool: {
+        ...agent.tool,
+        status: !finished ? "running" : frame.status === "completed" ? "completed" : "failed",
+        ...(typeof output === "string" ? { output } : {}),
+      },
+    });
+  }
+
   private handleToolBlocks(raw: unknown): void {
     const active = this.active;
-    if (!active) return;
     for (const block of claudeToolBlocks(raw)) {
       if (block.kind === "use") {
+        if (!active || this.agents.has(block.id)) continue;
         const tool = { name: block.name, ...(block.input ? { input: block.input } : {}) };
         active.tools.set(block.id, tool);
+        if (block.name === "Agent" || block.name === "Task") {
+          this.agents.set(block.id, { turnId: active.id, tool: { callId: block.id, ...tool, status: "running" } });
+        }
         this.emit({
           type: "tool.updated",
           providerTurnId: active.id,
@@ -616,11 +702,29 @@ export class ClaudeCodeClient {
         });
         continue;
       }
-      const started = active.tools.get(block.toolUseId);
-      active.tools.delete(block.toolUseId);
+      const pending = this.agents.get(block.toolUseId);
+      const started = pending?.tool ?? active?.tools.get(block.toolUseId);
+      const providerTurnId = pending?.turnId ?? active?.id;
+      if (!providerTurnId) continue;
+      if (!started && /^Async agent launched\b/i.test(block.output ?? "")) continue;
+      active?.tools.delete(block.toolUseId);
+      if (started?.name === "Agent" || started?.name === "Task") {
+        const agent = pending;
+        if (!agent) continue;
+        const result = (raw as { tool_use_result?: { status?: unknown; agentId?: unknown } }).tool_use_result;
+        if (
+          !block.isError &&
+          (result?.status === "async_launched" || /^Async agent launched\b/i.test(block.output ?? ""))
+        ) {
+          const id = result?.agentId ?? /agentId:\s*([\w-]+)/i.exec(block.output ?? "")?.[1];
+          if (typeof id === "string") agent.taskId ??= id;
+          continue;
+        }
+        this.agents.delete(block.toolUseId);
+      }
       this.emit({
         type: "tool.updated",
-        providerTurnId: active.id,
+        providerTurnId,
         tool: {
           callId: block.toolUseId,
           name: started?.name ?? "Tool",
@@ -721,6 +825,7 @@ export class ClaudeCodeClient {
     }
     if (this.closed) return;
     const reason = error?.message ?? "Claude Code process closed.";
+    this.failAgents(reason);
     if (this.active) this.finishTurn("error", reason);
     this.closed = true;
     this.unsubscribeMessage();
@@ -792,7 +897,11 @@ function spawnClaudePeer(options: ClaudeCodeClientOptions, command: string, sess
     ...(options.permissionMode ? { permissionMode: options.permissionMode } : {}),
     ...(options.unattended ? { unattended: true } : {}),
     ...(options.model?.trim() ? { model: options.model.trim() } : {}),
-    ...(options.resumeSessionId?.trim() ? { resumeSessionId: options.resumeSessionId.trim() } : { sessionId }),
+    ...(options.forkSessionId?.trim()
+      ? { forkSessionId: options.forkSessionId.trim(), sessionId }
+      : options.resumeSessionId?.trim()
+        ? { resumeSessionId: options.resumeSessionId.trim() }
+        : { sessionId }),
     ...(options.mcpConfig ? { mcpConfig: options.mcpConfig } : {}),
     ...(options.name ? { name: options.name } : {}),
     ...(options.autoCompactTokens !== undefined ? { autoCompactTokens: options.autoCompactTokens } : {}),
@@ -836,7 +945,7 @@ export const ZLI_CLAUDE_ENTRYPOINT = "zli";
  * Claude Code tells the agent they disconnected, which can cost a turn of it working around them.
  */
 function sessionEnv(options: ClaudeCodeClientOptions): NodeJS.ProcessEnv {
-  const resuming = Boolean(options.resumeSessionId?.trim());
+  const resuming = Boolean(options.resumeSessionId?.trim() || options.forkSessionId?.trim());
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     CLAUDE_CODE_ENTRYPOINT: ZLI_CLAUDE_ENTRYPOINT,
@@ -901,6 +1010,10 @@ class JsonlClaudePeer implements ClaudePeer {
   private failError: Error | undefined;
   private isClosed = false;
 
+  get pid(): number | undefined {
+    return this.child.pid;
+  }
+
   constructor(private readonly child: ClaudeChild) {
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
@@ -946,8 +1059,11 @@ class JsonlClaudePeer implements ClaudePeer {
   }
 
   private consume(chunk: string | Buffer): void {
-    this.buffer += typeof chunk === "string" ? chunk : chunk.toString("utf8");
-    if (this.buffer.length > MAX_CLAUDE_LINE_CHARS && !this.buffer.includes("\n")) {
+    const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
+    this.buffer += text;
+    // Only the new part can end the line. Searching the whole buffer each time makes a long line's cost quadratic.
+    if (!text.includes("\n")) {
+      if (this.buffer.length <= MAX_CLAUDE_LINE_CHARS) return;
       this.buffer = "";
       this.deliver(undefined);
       return;

@@ -56,6 +56,10 @@ describe("hunkPatch", () => {
 describe("partDiffArgs", () => {
   it("pins prefixes and reads the index for the staged half", () => {
     expect(partDiffArgs("staged", "a.ts")).toEqual([
+      "-c",
+      "diff.autoRefreshIndex=false",
+      "-c",
+      "diff.relative=false",
       "--literal-pathspecs",
       "diff",
       "--no-ext-diff",

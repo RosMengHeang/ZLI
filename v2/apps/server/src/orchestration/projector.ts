@@ -6,6 +6,7 @@ import {
   deliverAgentMessage,
   deriveSharedProjectContexts,
   type EnvironmentDescriptor,
+  finishTurnActivities,
   isBuddyEvent,
   isHuddleEvent,
   pruneDevServers,
@@ -19,6 +20,8 @@ import {
   upsertThreadActivity,
   upsertUsageRecord,
   withAgentName,
+  withProjectNotes,
+  withSuggestion,
 } from "@zli-v2/contracts";
 
 export function createEmptyProjection(environment: EnvironmentDescriptor): RuntimeProjection {
@@ -101,6 +104,14 @@ function applyProjectionEvent(projection: RuntimeProjection, envelope: RuntimeEv
         ...projection,
         projects: projection.projects.map((project) =>
           project.projectId === event.projectId ? { ...project, name: event.name } : project,
+        ),
+        lastSequence: envelope.sequence,
+      };
+    case "project.notes.changed":
+      return {
+        ...projection,
+        projects: projection.projects.map((project) =>
+          project.projectId === event.projectId ? withProjectNotes(project, event.notes, envelope.occurredAt) : project,
         ),
         lastSequence: envelope.sequence,
       };
@@ -217,6 +228,14 @@ function applyProjectionEvent(projection: RuntimeProjection, envelope: RuntimeEv
         ),
         lastSequence: envelope.sequence,
       };
+    case "thread.suggestion.changed":
+      return {
+        ...projection,
+        threads: projection.threads.map((thread) =>
+          thread.threadId === event.threadId ? withSuggestion(thread, event.suggestion) : thread,
+        ),
+        lastSequence: envelope.sequence,
+      };
     case "thread.start.requested":
       return {
         ...projection,
@@ -229,6 +248,9 @@ function applyProjectionEvent(projection: RuntimeProjection, envelope: RuntimeEv
     case "thread.status.changed":
       return {
         ...projection,
+        ...(projection.activities
+          ? { activities: finishTurnActivities(projection.activities, event, envelope.occurredAt) }
+          : {}),
         turns: recordTurnStatus(projection.turns ?? [], event, envelope.occurredAt),
         threads: projection.threads.map((thread) => {
           if (thread.threadId !== event.threadId) return thread;
@@ -276,6 +298,14 @@ function applyProjectionEvent(projection: RuntimeProjection, envelope: RuntimeEv
         }),
         lastSequence: envelope.sequence,
       };
+    case "thread.fork.resolved":
+      return {
+        ...projection,
+        threads: projection.threads.map((thread) =>
+          thread.threadId === event.threadId ? { ...thread, forked: event.forked } : thread,
+        ),
+        lastSequence: envelope.sequence,
+      };
     case "thread.provider-session.recorded":
       return {
         ...projection,
@@ -284,10 +314,20 @@ function applyProjectionEvent(projection: RuntimeProjection, envelope: RuntimeEv
         ),
         lastSequence: envelope.sequence,
       };
+    case "thread.served-model.recorded":
+      return {
+        ...projection,
+        threads: projection.threads.map((thread) => {
+          if (thread.threadId !== event.threadId) return thread;
+          const { servedModel: _, ...rest } = thread;
+          return event.servedModel ? { ...rest, servedModel: event.servedModel } : rest;
+        }),
+        lastSequence: envelope.sequence,
+      };
     case "thread.message.appended":
       return {
         ...projection,
-        messages: appendThreadMessage(projection.messages ?? [], event.message),
+        messages: appendThreadMessage(projection.messages ?? [], event.message, envelope.occurredAt),
         threads: touchThread(projection.threads, event.message.threadId, envelope.occurredAt),
         lastSequence: envelope.sequence,
       };
@@ -301,7 +341,7 @@ function applyProjectionEvent(projection: RuntimeProjection, envelope: RuntimeEv
     case "thread.a2a.delivered":
       return {
         ...projection,
-        messages: deliverAgentMessage(projection.messages ?? [], event.message),
+        messages: deliverAgentMessage(projection.messages ?? [], event.message, envelope.occurredAt),
         lastSequence: envelope.sequence,
       };
     case "thread.request.requested":
@@ -337,9 +377,11 @@ function applyProjectionEvent(projection: RuntimeProjection, envelope: RuntimeEv
         ...projection,
         threads: projection.threads.map((thread) => {
           if (thread.threadId !== event.threadId) return thread;
+          // A send is the person going on, so an earlier Stop no longer holds.
+          const { stopRequested: _, ...rest } = thread;
           // Working from the moment a message is accepted, so a second message queues instead of racing it.
           return {
-            ...thread,
+            ...withSuggestion(rest, undefined),
             ...(thread.status === "idle" ? { status: "working" as const, updatedAt: envelope.occurredAt } : {}),
             ...(permissionMode ? { permissionMode } : {}),
             ...(reasoningEffort ? { reasoningEffort } : {}),
@@ -392,7 +434,17 @@ function applyProjectionEvent(projection: RuntimeProjection, envelope: RuntimeEv
     }
     case "thread.interrupt.requested":
     case "thread.stop.requested":
-      return { ...projection, lastSequence: envelope.sequence };
+      // A steer cuts the turn short only to send the steered message next: the work goes on.
+      if (event.type === "thread.interrupt.requested" && event.steer)
+        return { ...projection, lastSequence: envelope.sequence };
+      // Kept in the projection, not only in memory, so a restart does not pick up work the person stopped.
+      return {
+        ...projection,
+        threads: projection.threads.map((thread) =>
+          thread.threadId === event.threadId ? { ...thread, stopRequested: true as const } : thread,
+        ),
+        lastSequence: envelope.sequence,
+      };
     case "session.deleted":
       return { ...removeSession(projection, event.terminalIds, event.threadIds), lastSequence: envelope.sequence };
     case "browser.updated":
@@ -553,6 +605,24 @@ function applyProjectionEvent(projection: RuntimeProjection, envelope: RuntimeEv
         lastSequence: envelope.sequence,
       };
     case "worktree.setup.responded":
+      return {
+        ...projection,
+        worktreeSetups: (projection.worktreeSetups ?? []).map((setup) => {
+          if (setup.worktreeId !== event.worktreeId || setup.status !== "waiting") return setup;
+          if (event.decision === "skip") {
+            const { commandIndex: _index, terminalId: _terminal, exitCode: _code, ...rest } = setup;
+            return { ...rest, status: "skipped" };
+          }
+          return {
+            ...setup,
+            status: "running",
+            approvedHash: event.commandsHash,
+            commandIndex: setup.completedCommands ?? 0,
+          };
+        }),
+        lastSequence: envelope.sequence,
+      };
+    case "worktree.setup.retry.requested":
       return { ...projection, lastSequence: envelope.sequence };
     case "project.setup.trusted":
       return {

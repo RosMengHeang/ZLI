@@ -1,10 +1,12 @@
-import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
-import { describe, expect, it } from "vitest";
+import { ProviderDiscovery, type ProviderModelOption } from "@zli-v2/contracts";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   ACP_MODEL_ARGS,
+  askCliJson,
   CLAUDE_CODE_MODELS,
   type CliProbe,
   createDefaultCliProbe,
@@ -15,17 +17,21 @@ import {
   missingReason,
   modelsForPlan,
   parseAcpModelOption,
+  parseAntigravityModels,
   parseClaudeCodeModels,
   parseCodexModels,
   parseCursorModels,
   parseDroidModels,
   parseDroidSessionModels,
+  parseGrokLogin,
   parseGrokModels,
   parseOpenCodeModels,
   parseOpenCodeVerboseModels,
   readCachedCliModels,
+  readCachedCliVersion,
   readCliModels,
   readCliVersion,
+  vibeAcpCommand,
 } from "./discoverCliProviders.js";
 import { ACP_PROVIDERS } from "./registerProviders.js";
 
@@ -38,6 +44,8 @@ const ACP_CLIS = [
   ["goose", "Goose"],
   ["grok", "Grok"],
   ["devin", "Devin"],
+  ["antigravity", "Antigravity"],
+  ["vibe", "Mistral Vibe"],
 ] as const;
 
 const acpMissing = ACP_CLIS.map(([provider, displayName]) => ({
@@ -56,6 +64,101 @@ function probe(overrides: Partial<CliProbe> & Pick<CliProbe, "fileExists">): Cli
 }
 
 describe("discoverCliProviders", () => {
+  it("keeps an ACP catalog past 400 through discovery and wire validation", async () => {
+    const options = Array.from({ length: 509 }, (_, index) => ({ value: `openai/model-${index}` }));
+    const models = parseAcpModelOption({
+      configOptions: [{ id: "model", options, currentValue: options.at(-1)?.value }],
+    });
+    const [entry] = await discoverCliProviders(
+      probe({ pathEntries: ["/bin"], fileExists: () => true, readModels: async () => models }),
+      { only: "opencode" },
+    );
+    const result = ProviderDiscovery.parse(entry);
+    expect(result.status === "found" && result.models?.length).toBe(509);
+    expect(result.status === "found" && result.models?.at(-1)).toMatchObject({
+      id: "openai/model-508",
+      isDefault: true,
+    });
+  });
+
+  it("uses legacy ACP models when the model selector is empty", () => {
+    expect(
+      parseAcpModelOption({
+        configOptions: [{ id: "model", options: [] }],
+        models: { availableModels: [{ modelId: "new-model" }] },
+      }),
+    ).toMatchObject([{ id: "new-model" }]);
+  });
+
+  it("shows one Grok Build and only uses an authenticated unified CLI catalog", async () => {
+    const cli = probe({
+      pathEntries: ["/bin"],
+      fileExists: (file) => file === "/bin/grok" || file === "/bin/cursor-agent",
+      readVersion: async () => "grok 2.0.9 [unified]",
+      grokBuild: async () => ({
+        provider: "cursor-agent",
+        displayName: "Grok Build",
+        bundled: true,
+        status: "found",
+        path: "Bundled SDK",
+        login: { status: "signed-out" },
+      }),
+    });
+    const entries = await discoverCliProviders(cli);
+    expect(entries.filter((entry) => entry.status === "found")).toEqual([await cli.grokBuild?.()]);
+    expect(entries.some((entry) => entry.provider === "grok")).toBe(false);
+    cli.grokModelOutput = async () =>
+      "You are logged in with cursor.com.\nAvailable models:\n  * grok-4.7 (default)\n  - composer-2.5";
+    expect((await discoverCliProviders(cli)).filter((entry) => entry.status === "found")).toMatchObject([
+      {
+        provider: "cursor-agent",
+        displayName: "Grok Build",
+        grokCli: true,
+        login: { status: "signed-in" },
+        models: [{ id: "grok-4.7", isDefault: true }, { id: "composer-2.5" }],
+      },
+    ]);
+    const old = await discoverCliProviders({ ...cli, readVersion: async () => "grok 1.0.112" });
+    expect(old.filter((entry) => entry.status === "found")).toEqual([await cli.grokBuild?.()]);
+    cli.grokModelOutput = async () => "You are not authenticated.\nAvailable models:\n * default (default)";
+    expect((await discoverCliProviders(cli)).filter((entry) => entry.status === "found")).toEqual([
+      await cli.grokBuild?.(),
+    ]);
+    const legacy = await discoverCliProviders({ ...cli, legacyGrok: true });
+    expect(legacy.find((entry) => entry.provider === "grok")?.displayName).toBe("Grok CLI (legacy)");
+  });
+
+  it.each([
+    ["grok 1.0.112 (87734434fd21)", "Grok"],
+    ["grok 2.0.9 (a43f92cc35ed, public 1.0.100) [unified]", "Grok Build"],
+  ])("distinguishes %s from a separate Cursor installation", async (version, displayName) => {
+    const entries = await discoverCliProviders(
+      probe({
+        pathEntries: ["/bin"],
+        fileExists: (file) => ["/bin/grok", "/bin/cursor-agent"].includes(file),
+        readVersion: async (file) => (file === "/bin/grok" ? version : "2026.12.10-bbb5732"),
+        readLogin: async (provider) =>
+          provider === "grok" ? { status: "signed-in", method: "subscription" } : { status: "signed-out" },
+        readModels: async (provider) =>
+          provider === "grok"
+            ? [
+                { id: "grok-4.7", label: "Grok 4.7" },
+                { id: "auto", label: "Auto" },
+              ]
+            : undefined,
+      }),
+    );
+    expect(entries.find((entry) => entry.provider === "grok")).toMatchObject({
+      displayName,
+      login: { status: "signed-in" },
+      models: [{ id: "grok-4.7" }, { id: "auto" }],
+    });
+    expect(entries.find((entry) => entry.provider === "cursor-agent")).toMatchObject({
+      displayName: "Grok Build",
+      login: { status: "signed-out" },
+    });
+  });
+
   it("skips the copilot shim VS Code puts on PATH and finds the real Copilot CLI after it", async () => {
     const shim = "/Users/kim/Microsoft VS Code/bin/copilot-shim";
     const onlyShim = await discoverCliProviders(
@@ -102,9 +205,9 @@ describe("discoverCliProviders", () => {
       },
       {
         provider: "cursor-agent",
-        displayName: "Cursor",
+        displayName: "Grok Build",
         status: "missing",
-        reason: expect.stringContaining("Cursor CLI was not found on PATH or in known install locations."),
+        reason: expect.stringContaining("Grok Build CLI was not found on PATH or in known install locations."),
       },
       {
         provider: "droid",
@@ -131,11 +234,11 @@ describe("discoverCliProviders", () => {
       }),
     );
 
-    expect(discovery.map((entry) => entry.status)).toEqual(Array(12).fill("missing"));
+    expect(discovery.map((entry) => entry.status)).toEqual(Array(14).fill("missing"));
     expect(discovery.map((entry) => ("reason" in entry ? entry.reason : ""))).toEqual([
       expect.stringContaining("Codex CLI was not found on PATH or in known install locations."),
       expect.stringContaining("Claude Code CLI was not found on PATH or in known install locations."),
-      expect.stringContaining("Cursor CLI was not found on PATH or in known install locations."),
+      expect.stringContaining("Grok Build CLI was not found on PATH or in known install locations."),
       expect.stringContaining("Droid CLI was not found on PATH or in known install locations."),
       ...acpMissing.map((entry) => entry.reason),
     ]);
@@ -159,7 +262,7 @@ describe("discoverCliProviders", () => {
     expect(discovery.slice(0, 4)).toEqual([
       { provider: "codex", displayName: "Codex", status: "found", path: "/usr/bin/codex" },
       { provider: "claude-code", displayName: "Claude Code", status: "found", path: "/home/dev/.claude/local/claude" },
-      { provider: "cursor-agent", displayName: "Cursor", status: "found", path: "/opt/homebrew/bin/cursor-agent" },
+      { provider: "cursor-agent", displayName: "Grok Build", status: "found", path: "/opt/homebrew/bin/cursor-agent" },
       { provider: "droid", displayName: "Droid", status: "found", path: "/home/dev/bin/droid" },
     ]);
   });
@@ -181,7 +284,7 @@ describe("discoverCliProviders", () => {
     );
     expect(installed.find((entry) => entry.provider === "cursor-agent")).toEqual({
       provider: "cursor-agent",
-      displayName: "Cursor",
+      displayName: "Grok Build",
       status: "found",
       path: "/home/dev/.cursor/bin/agent",
     });
@@ -199,6 +302,7 @@ describe("discoverCliProviders", () => {
           filePath === claudeCmd ||
           filePath === "C:\\Users\\dev\\AppData\\Local\\cursor-agent\\agent.exe" ||
           filePath === "C:\\Users\\dev\\AppData\\Local\\devin\\cli\\bin\\devin.exe" ||
+          filePath === "C:\\Users\\dev\\AppData\\Local\\agy\\bin\\agy.exe" ||
           filePath === "C:\\Users\\dev\\bin\\droid.exe",
       }),
     );
@@ -217,6 +321,10 @@ describe("discoverCliProviders", () => {
       status: "found",
       path: "C:\\Users\\dev\\AppData\\Local\\devin\\cli\\bin\\devin.exe",
     });
+    expect(discovery.find((entry) => entry.provider === "antigravity")).toMatchObject({
+      status: "found",
+      path: "C:\\Users\\dev\\AppData\\Local\\agy\\bin\\agy.exe",
+    });
     expect(discovery.find((entry) => entry.provider === "droid")).toMatchObject({
       status: "found",
       path: "C:\\Users\\dev\\bin\\droid.exe",
@@ -233,6 +341,8 @@ describe("discoverCliProviders", () => {
       "C:\\Users\\dev\\.local\\bin\\goose.exe",
       "C:\\Users\\dev\\.local\\bin\\grok.exe",
       "C:\\Users\\dev\\.local\\bin\\devin.exe",
+      "C:\\Users\\dev\\.local\\bin\\agy.exe",
+      "C:\\Users\\dev\\.local\\bin\\vibe.exe",
     ]);
     const discovery = await discoverCliProviders(
       probe({
@@ -271,7 +381,57 @@ describe("discoverCliProviders", () => {
       { provider: "goose", displayName: "Goose", status: "found", path: "C:\\Users\\dev\\.local\\bin\\goose.exe" },
       { provider: "grok", displayName: "Grok", status: "found", path: "C:\\Users\\dev\\.local\\bin\\grok.exe" },
       { provider: "devin", displayName: "Devin", status: "found", path: "C:\\Users\\dev\\.local\\bin\\devin.exe" },
+      {
+        provider: "antigravity",
+        displayName: "Antigravity",
+        status: "found",
+        path: "C:\\Users\\dev\\.local\\bin\\agy.exe",
+      },
+      {
+        provider: "vibe",
+        displayName: "Mistral Vibe",
+        status: "found",
+        path: "C:\\Users\\dev\\.local\\bin\\vibe.exe",
+      },
     ]);
+  });
+
+  it.each([
+    ["claude-code", "C:\\Users\\dev\\AppData\\Local\\Microsoft\\WinGet\\Links\\claude.exe"],
+    ["codex", "C:\\Users\\dev\\AppData\\Local\\pnpm\\codex.cmd"],
+    ["gemini", "C:\\Users\\dev\\AppData\\Local\\Volta\\bin\\gemini.exe"],
+    ["opencode", "C:\\Users\\dev\\scoop\\shims\\opencode.exe"],
+    ["codex", "C:\\Users\\dev\\AppData\\Roaming\\npm\\codex.cmd"],
+  ] as const)("finds %s installed while ZLI was open on Windows at %s", async (provider, path) => {
+    const [entry] = await discoverCliProviders(
+      probe({
+        platform: "win32",
+        homeDir: "C:\\Users\\dev",
+        localAppData: "C:\\Users\\dev\\AppData\\Local",
+        appData: "C:\\Users\\dev\\AppData\\Roaming",
+        fileExists: (filePath) => filePath === path,
+      }),
+      { only: provider },
+    );
+    expect(entry).toMatchObject({ status: "found", path });
+  });
+
+  it("looks for CLIs only once the login shell's PATH is in place", async () => {
+    let entries: string[] = [];
+    const found = await discoverCliProviders(
+      {
+        ready: async () => {
+          entries = ["/home/dev/.nvm/versions/node/v24/bin"];
+        },
+        get pathEntries() {
+          return entries;
+        },
+        platform: "linux",
+        fileExists: (filePath) => filePath === "/home/dev/.nvm/versions/node/v24/bin/codex",
+      },
+      { only: "codex" },
+    );
+    expect(found[0]).toMatchObject({ status: "found", path: "/home/dev/.nvm/versions/node/v24/bin/codex" });
   });
 
   it("finds OpenCode in its own installer directory on unix", async () => {
@@ -328,9 +488,9 @@ describe("CLI probe helpers", () => {
       },
       {
         provider: "cursor-agent",
-        displayName: "Cursor",
+        displayName: "Grok Build",
         status: "missing",
-        reason: expect.stringContaining("Cursor CLI was not found on PATH or in known install locations."),
+        reason: expect.stringContaining("Grok Build CLI was not found on PATH or in known install locations."),
       },
       {
         provider: "droid",
@@ -349,7 +509,7 @@ describe("CLI probe helpers", () => {
       version: "codex mock",
     });
     expect(windows.filter((entry) => entry.provider !== "codex").map((entry) => entry.status)).toEqual(
-      Array(11).fill("missing"),
+      Array(13).fill("missing"),
     );
   });
 
@@ -362,6 +522,16 @@ describe("CLI probe helpers", () => {
     chmodSync(bin, 0o755);
     expect(fileLooksExecutable(bin, "linux")).toBe(true);
     expect(fileLooksExecutable(join(dir, "missing"), "linux")).toBe(false);
+  });
+
+  it.skipIf(process.platform === "win32")("stops what a CLI shim started along with the shim", async () => {
+    const pidFile = join(mkdtempSync(join(tmpdir(), "zli-cli-")), "pid");
+    const shim = `const child = require("child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "inherit" });
+      require("fs").writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));
+      console.log("ready");`;
+    await askCliJson(process.execPath, ["-e", `${shim}console.log("{}");`], [], () => true, { timeoutMs: 4_000 });
+    const pid = Number(readFileSync(pidFile, "utf8"));
+    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(/ESRCH/u));
   });
 
   it("reads the first version line and stops a probe that does not exit", async () => {
@@ -565,7 +735,7 @@ describe("model discovery", () => {
 
   it("queries every registered ACP provider with its exact ACP launch arguments", () => {
     for (const acp of ACP_PROVIDERS) {
-      expect(ACP_MODEL_ARGS[acp.provider]).toEqual(acp.acpArgs);
+      expect(ACP_MODEL_ARGS[acp.provider as keyof typeof ACP_MODEL_ARGS]).toEqual(acp.acpArgs);
     }
   });
 
@@ -675,6 +845,16 @@ describe("model discovery", () => {
     });
   });
 
+  it("requires an explicit Grok login, not a built-in model list", () => {
+    const listing = "Available models:\n  * grok-4.7 (default)";
+    expect(parseGrokLogin(listing)).toBeUndefined();
+    expect(parseGrokLogin(`You are not authenticated.\n${listing}`)).toBeUndefined();
+    expect(parseGrokLogin(`You are logged in with grok.com.\n${listing}`)).toEqual({
+      status: "signed-in",
+      method: "subscription",
+    });
+  });
+
   it("parses grok models output and marks the default", () => {
     const output = [
       "You are logged in with grok.com.",
@@ -700,6 +880,21 @@ describe("model discovery", () => {
     expect(parseGrokModels(undefined)).toBeUndefined();
   });
 
+  it("reads Antigravity's tab-separated model list", () => {
+    const output = [
+      "Fetching available models...",
+      "gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)",
+      "gemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)",
+      "",
+    ].join("\n");
+    expect(parseAntigravityModels(output)).toEqual([
+      { id: "gemini-4-hydrogen-high", label: "Gemini 4 Hydrogen (High)" },
+      { id: "gemini-4-hydrogen-low", label: "Gemini 4 Hydrogen (Low)" },
+    ]);
+    expect(parseAntigravityModels("Fetching available models...\n")).toBeUndefined();
+    expect(parseAntigravityModels(undefined)).toBeUndefined();
+  });
+
   it("returns the static Claude Code aliases and nothing for Codex", async () => {
     await expect(readCliModels("claude-code", "/missing/claude")).resolves.toEqual(CLAUDE_CODE_MODELS);
     await expect(readCliModels("codex", "/missing/codex")).resolves.toBeUndefined();
@@ -720,7 +915,7 @@ describe("model discovery", () => {
     const discovery = await discoverCliProviders(cli);
     expect(discovery.find((entry) => entry.provider === "cursor-agent")).toEqual({
       provider: "cursor-agent",
-      displayName: "Cursor",
+      displayName: "Grok Build",
       status: "found",
       path: "/tools/cursor-agent",
       models: [{ id: "auto", label: "Auto" }],
@@ -755,6 +950,81 @@ describe("model discovery", () => {
 
     forgetCachedCliModels("claude-code");
     expect(readCachedCliModels("claude-code", "/cache-test/claude", clock)).not.toBe(first);
+  });
+});
+
+describe("discovery caches", () => {
+  const install = (name: string) => {
+    const file = join(mkdtempSync(join(tmpdir(), "zli-cli-")), name);
+    writeFileSync(file, "build 1");
+    return file;
+  };
+
+  it("asks a CLI for its version once per installed build", async () => {
+    const codex = install("codex");
+    let now = 1_000;
+    let asked = 0;
+    const version = () =>
+      readCachedCliVersion(
+        codex,
+        () => now,
+        async () => `codex ${++asked}`,
+      );
+    await expect(version()).resolves.toBe("codex 1");
+    await expect(version()).resolves.toBe("codex 1");
+
+    writeFileSync(codex, "build number 2");
+    await expect(version()).resolves.toBe("codex 2");
+
+    // A Volta or mise shim stays the same file when the CLI behind it updates.
+    now += 11 * 60_000;
+    await expect(version()).resolves.toBe("codex 3");
+    forgetCachedCliModels("codex");
+    await expect(version()).resolves.toBe("codex 4");
+  });
+
+  it("asks again a minute after a version read that failed", async () => {
+    const codex = install("codex");
+    let now = 1_000;
+    const version = (answer: string | undefined) =>
+      readCachedCliVersion(
+        codex,
+        () => now,
+        async () => answer,
+      );
+    await expect(version(undefined)).resolves.toBeUndefined();
+    await expect(version("codex 2")).resolves.toBeUndefined();
+    now += 61_000;
+    await expect(version("codex 2")).resolves.toBe("codex 2");
+  });
+
+  it("answers with an expired model list while the next one loads, but not after an update", async () => {
+    const codex = install("codex");
+    let now = 1_000;
+    const lists: Array<(models: ProviderModelOption[]) => void> = [];
+    const models = () =>
+      readCachedCliModels(
+        "codex",
+        codex,
+        () => now,
+        () => new Promise((resolve) => lists.push(resolve)),
+      );
+    const first = models();
+    lists[0]?.([{ id: "old", label: "Old" }]);
+    await first;
+
+    now += 11 * 60_000;
+    await expect(models()).resolves.toEqual([{ id: "old", label: "Old" }]);
+    expect(lists).toHaveLength(2);
+    lists[1]?.([{ id: "new", label: "New" }]);
+    await new Promise((resolve) => setImmediate(resolve));
+    await expect(models()).resolves.toEqual([{ id: "new", label: "New" }]);
+    expect(lists).toHaveLength(2);
+
+    writeFileSync(codex, "build number 2");
+    const updated = models();
+    lists[2]?.([{ id: "newest", label: "Newest" }]);
+    await expect(updated).resolves.toEqual([{ id: "newest", label: "Newest" }]);
   });
 });
 
@@ -912,8 +1182,8 @@ describe("modelsForPlan", () => {
 
 describe("missingReason", () => {
   it("ends with the install command for the platform", () => {
-    expect(missingReason("cursor-agent", "Cursor", "linux")).toBe(
-      "Cursor CLI was not found on PATH or in known install locations. Install it with `curl https://cursor.com/install -fsS | bash`, then try again.",
+    expect(missingReason("cursor-agent", "Grok Build", "linux")).toBe(
+      "Grok Build CLI was not found on PATH or in known install locations. Install it with `curl https://cursor.com/install -fsS | bash`, then try again.",
     );
     expect(missingReason("droid", "Droid", "win32")).toContain("irm https://app.factory.ai/cli/windows | iex");
     expect(missingReason("claude-code", "Claude Code", "win32")).toContain("irm https://claude.ai/install.ps1 | iex");
@@ -962,5 +1232,17 @@ describe("findAntigravityCli", () => {
 
   it("is undefined when agy is not installed", () => {
     expect(findAntigravityCli(probe({ homeDir: "/home/kim", fileExists: () => false }))).toBeUndefined();
+  });
+});
+
+describe("vibeAcpCommand", () => {
+  it("starts vibe-acp from beside the vibe that was found, keeping its extension", () => {
+    expect(vibeAcpCommand("/home/dev/.local/bin/vibe")).toBe("/home/dev/.local/bin/vibe-acp");
+    expect(vibeAcpCommand(win32.join("C:", "Users", "dev", ".local", "bin", "vibe.exe"))).toBe(
+      win32.join("C:", "Users", "dev", ".local", "bin", "vibe-acp.exe"),
+    );
+    expect(vibeAcpCommand("vibe")).toBe("vibe-acp");
+    // Only the file name changes, never a folder that happens to be called vibe.
+    expect(vibeAcpCommand("/opt/vibe/bin/vibe")).toBe("/opt/vibe/bin/vibe-acp");
   });
 });

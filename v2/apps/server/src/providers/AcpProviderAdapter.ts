@@ -12,11 +12,14 @@ import {
   type AcpSessionModes,
   type AcpToolUpdate,
 } from "@zli-v2/provider-acp";
+import { processTreesStopped, windowsTreesStopped } from "@zli-v2/shared";
 
 import {
   acpMcpServer,
   agentEnv,
+  agentZliMcpServerSpecs,
   type BrowserToolConfig,
+  bindAgentCaller,
   type McpServerSource,
   zliMcpServerSpecs,
 } from "../browser-tool/browserTool.js";
@@ -43,6 +46,8 @@ export type AcpProviderConfig = {
   resolveCommand: () => Promise<string>;
   /** Arguments that start the CLI's ACP server on stdio. */
   acpArgs: readonly string[];
+  /** The ACP server's own executable, for CLIs that ship it beside the main one. Missing: the CLI itself. */
+  acpCommand?: (cliPath: string) => string;
   /** Shown when the agent reports that it needs a login. */
   authHint: string;
   /** ZLI's own tools, which run without asking the person. */
@@ -58,6 +63,8 @@ export type AcpProviderConfig = {
   compaction?: AcpCompaction;
   /** The agent's own session mode for each permission mode, for agents whose default mode edits without asking. */
   sessionModes?: AcpSessionModes;
+  /** Extra environment variables configured for a registry or custom ACP agent. */
+  extraEnv?: Readonly<Record<string, string>>;
 };
 
 /**
@@ -70,13 +77,24 @@ type AcpSessionClient = Pick<
   AcpClient,
   "sendTurn" | "interruptTurn" | "respondToPermission" | "transcript" | "subscribe" | "close"
 > &
-  Partial<Pick<AcpClient, "reasoningEfforts" | "reasoningEffort" | "modelId" | "agentSessionId">>;
+  Partial<Pick<AcpClient, "reasoningEfforts" | "reasoningEffort" | "modelId" | "agentSessionId" | "processId">>;
 type ClientStart = Pick<
   ProviderSessionStart,
-  "cwd" | "permissionMode" | "model" | "worktreeId" | "account" | "resumeSessionId" | "trustedProjectPath"
->;
+  | "cwd"
+  | "permissionMode"
+  | "model"
+  | "worktreeId"
+  | "account"
+  | "resumeSessionId"
+  | "forkSessionId"
+  | "trustedProjectPath"
+> & { callerThreadId?: string };
 
 const MAX_TITLE = 500;
+
+function acpCommand(config: Pick<AcpProviderConfig, "acpCommand">, cliPath: string): string {
+  return config.acpCommand ? config.acpCommand(cliPath) : cliPath;
+}
 const GENERIC_TITLES = new Set(["Read file", "Edit files", "Search", "List files", "Tool call"]);
 
 /** One adapter per ACP agent CLI. Each session is one long-lived `<cli> <acpArgs>` process. */
@@ -108,7 +126,7 @@ export class AcpProviderAdapter implements ProviderAdapter {
     };
     this.createClient =
       options.createClient ??
-      (async ({ worktreeId, account, trustedProjectPath, ...input }) => {
+      (async ({ worktreeId, callerThreadId, account, trustedProjectPath, ...input }) => {
         const browserTool = config.browserTool;
         const trust = trustedProjectPath
           ? await agentFolderTrust(config.provider, {
@@ -117,31 +135,46 @@ export class AcpProviderAdapter implements ProviderAdapter {
               env: { ...process.env, ...account?.env },
             })
           : undefined;
+        const browserEnv = browserTool ? agentEnv(browserTool, worktreeId) : undefined;
+        const extraPath = config.extraEnv?.PATH ?? config.extraEnv?.Path;
+        const mergedPath =
+          browserEnv?.PATH && extraPath
+            ? `${browserEnv.PATH}${process.platform === "win32" ? ";" : ":"}${extraPath}`
+            : undefined;
         const env = {
-          ...(browserTool ? agentEnv(browserTool, worktreeId) : {}),
+          ...config.extraEnv,
+          ...browserEnv,
+          ...(mergedPath ? { PATH: mergedPath } : {}),
           ...(await config.metroEnv?.(worktreeId)),
           ...trust?.env,
           ...account?.env,
         };
-        const specs = [
-          ...(browserTool ? zliMcpServerSpecs(browserTool, worktreeId) : []),
-          ...((await config.mcpServers?.(worktreeId ? { worktreeId } : {})) ?? []),
-        ];
+        const added = (await config.mcpServers?.(worktreeId ? { worktreeId } : {})) ?? [];
         return AcpClient.start({
           ...input,
-          command: await config.resolveCommand(),
-          // Devin's trust flag is global and `devin acp` rejects it after the subcommand.
+          command: acpCommand(config, await config.resolveCommand()),
+          // Devin's trust flag is global and `devin acp` rejects it after the subcommand. vibe-acp takes no trust flag.
           args:
             config.provider === "devin"
               ? [...(trust?.args ?? []), ...config.acpArgs]
-              : [...config.acpArgs, ...(trust?.args ?? [])],
+              : config.provider === "vibe"
+                ? [...config.acpArgs]
+                : [...config.acpArgs, ...(trust?.args ?? [])],
           displayName: config.displayName,
           authHint: config.authHint,
           ...(config.approveTool ? { approveTool: config.approveTool } : {}),
           ...(config.privateDir ? { privateDir: config.privateDir } : {}),
           ...(config.sessionModes ? { sessionModes: config.sessionModes } : {}),
           ...(Object.keys(env).length > 0 ? { env } : {}),
-          ...(specs.length > 0 ? { mcpServers: specs.map(acpMcpServer) } : {}),
+          mcpServers: async (supportsHttp) => {
+            if (!browserTool) return added.map(acpMcpServer);
+            const builtIn = supportsHttp
+              ? await agentZliMcpServerSpecs(browserTool, worktreeId, input.cwd)
+              : zliMcpServerSpecs(browserTool, worktreeId);
+            const proof =
+              worktreeId && callerThreadId ? browserTool.callerProof?.(worktreeId, callerThreadId) : undefined;
+            return [...bindAgentCaller(builtIn, proof), ...added].map(acpMcpServer);
+          },
         });
       });
   }
@@ -151,9 +184,13 @@ export class AcpProviderAdapter implements ProviderAdapter {
       cwd: input.cwd,
       ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
       ...(input.model ? { model: input.model } : {}),
-      ...(input.worktreeId ? { worktreeId: input.worktreeId } : {}),
+      ...(input.worktreeId ? { worktreeId: input.worktreeId, callerThreadId: input.threadId } : {}),
       ...(input.account ? { account: input.account } : {}),
-      ...(input.resumeSessionId ? { resumeSessionId: input.resumeSessionId } : {}),
+      ...(input.forkSessionId
+        ? { forkSessionId: input.forkSessionId }
+        : input.resumeSessionId
+          ? { resumeSessionId: input.resumeSessionId }
+          : {}),
       ...(input.trustedProjectPath ? { trustedProjectPath: input.trustedProjectPath } : {}),
     });
     const reasoningEfforts = offeredLevels(client);
@@ -165,6 +202,7 @@ export class AcpProviderAdapter implements ProviderAdapter {
       status: "idle",
       ...(reasoningEfforts.length > 0 ? { reasoningEfforts } : {}),
       ...(providerSessionId ? { providerSessionId } : {}),
+      ...(input.forkSessionId ? { forked: true as const } : {}),
     };
     const previous = this.sessions.get(input.threadId);
     if (previous) {
@@ -234,6 +272,7 @@ export class AcpProviderAdapter implements ProviderAdapter {
     this.sessions.delete(input.threadId);
     context.unsubscribe();
     await context.client.close();
+    await windowsTreesStopped();
   }
 
   listSessions(): ReadonlyArray<ProviderSession> {
@@ -242,6 +281,10 @@ export class AcpProviderAdapter implements ProviderAdapter {
 
   hasSession(input: { threadId: ThreadId }): boolean {
     return this.sessions.has(input.threadId);
+  }
+
+  async processId(input: { threadId: ThreadId }): Promise<number | undefined> {
+    return this.sessions.get(input.threadId)?.client.processId;
   }
 
   async readThread(input: { threadId: ThreadId }): Promise<{ threadId: ThreadId; turns: ReadonlyArray<unknown> }> {
@@ -269,6 +312,8 @@ export class AcpProviderAdapter implements ProviderAdapter {
         await context.client.close();
       }),
     );
+    // ZLI may exit next, so the CLIs get their time to end here.
+    await processTreesStopped();
   }
 
   subscribe(listener: (event: ProviderEvent) => void): () => void {

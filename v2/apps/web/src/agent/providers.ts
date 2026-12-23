@@ -1,4 +1,7 @@
 import {
+  type BuiltInProviderKind,
+  isBuiltInProvider,
+  isDynamicAcpProvider,
   type ListedProviderKind,
   type ProviderDiscovery,
   type ThreadProjection,
@@ -19,12 +22,14 @@ export const SELECTABLE_PROVIDERS = [
   "goose",
   "grok",
   "devin",
+  "antigravity",
+  "vibe",
 ] as const satisfies readonly ListedProviderKind[];
 
 const FALLBACK_NAMES: Record<(typeof SELECTABLE_PROVIDERS)[number], string> = {
   codex: "Codex",
   "claude-code": "Claude Code",
-  "cursor-agent": "Cursor",
+  "cursor-agent": "Grok Build",
   droid: "Droid",
   opencode: "OpenCode",
   gemini: "Gemini",
@@ -32,8 +37,10 @@ const FALLBACK_NAMES: Record<(typeof SELECTABLE_PROVIDERS)[number], string> = {
   kimi: "Kimi Code",
   qwen: "Qwen Code",
   goose: "Goose",
-  grok: "Grok",
+  grok: "Grok CLI (legacy)",
   devin: "Devin",
+  antigravity: "Antigravity",
+  vibe: "Mistral Vibe",
 };
 
 /** What to run to sign in, for the agents whose login ZLI can read. Claude Code and Gemini ask on first start. */
@@ -43,6 +50,7 @@ const SIGN_IN: Partial<Record<ListedProviderKind, string>> = {
   gemini: "gemini",
   grok: "grok login",
   devin: "devin auth login",
+  vibe: "vibe --setup",
 };
 
 export function signInCommand(provider: ListedProviderKind): string | undefined {
@@ -64,7 +72,7 @@ export function planLabel(plan: string): string {
 }
 
 export function isSelectableProvider(provider: string): provider is ListedProviderKind {
-  return (SELECTABLE_PROVIDERS as readonly string[]).includes(provider);
+  return (SELECTABLE_PROVIDERS as readonly string[]).includes(provider) || isDynamicAcpProvider(provider);
 }
 
 export function listedDiscoveries(providers: readonly ProviderDiscovery[] | undefined): ProviderDiscovery[] {
@@ -74,7 +82,8 @@ export function listedDiscoveries(providers: readonly ProviderDiscovery[] | unde
 export function providerDisplayName(provider: string, providers: readonly ProviderDiscovery[] | undefined): string {
   const match = providers?.find((entry) => entry.provider === provider);
   if (match) return match.displayName;
-  if (isSelectableProvider(provider)) return FALLBACK_NAMES[provider];
+  if (isBuiltInProvider(provider)) return FALLBACK_NAMES[provider as BuiltInProviderKind];
+  if (provider.startsWith("acp:")) return provider.slice(4);
   return provider;
 }
 

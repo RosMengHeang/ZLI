@@ -1,5 +1,10 @@
-import type { PermissionMode, RuntimeProjection, WorktreeProjection } from "@zli-v2/contracts";
-import { useState } from "react";
+import {
+  type PermissionMode,
+  type RuntimeProjection,
+  startingPermission,
+  type WorktreeProjection,
+} from "@zli-v2/contracts";
+import { useContext, useState } from "react";
 
 import { useAccounts } from "../accounts/accounts.js";
 import { agentUsable, chatAgentStatus } from "../agent/agentStatus.js";
@@ -15,6 +20,7 @@ import { chatBranch } from "./branches.js";
 import { ChatStart } from "./ChatView.js";
 import { Composer, type ComposerAttachment } from "./Composer.js";
 import { fastFor, reasoningLevels, startingReasoningLevel } from "./reasoning.js";
+import { ScratchPlaceContext } from "./scratchPlace.js";
 import { WorkspaceBar } from "./WorkspaceBar.js";
 
 /** What a draft chat's settings can change to before its first message. */
@@ -62,6 +68,7 @@ export function DraftChat({
   /** Resolves with a message when the agent could not start. */
   onSend(message: DraftMessage): Promise<string | undefined>;
 }) {
+  const scratch = useContext(ScratchPlaceContext);
   const [chosenEffort, setChosenEffort] = useState<string>();
   const [error, setError] = useState<string>();
   const provider = launch.provider;
@@ -114,7 +121,13 @@ export function DraftChat({
           <ChatStart
             provider={provider}
             folder={project?.name}
-            onStartFromIssue={project ? () => setIssueRequest((count) => count + 1) : undefined}
+            projectId={project?.projectId}
+            // The scratch folder has no issues to start from.
+            onStartFromIssue={
+              project && project.projectId !== scratch?.projectId
+                ? () => setIssueRequest((count) => count + 1)
+                : undefined
+            }
           />
         </div>
       </div>
@@ -163,7 +176,7 @@ export function DraftChat({
             onReasoningEffortChange={setChosenEffort}
             fast={fastValue ? fastOn : undefined}
             onFastChange={setFastOn}
-            permissionMode={launch.permissionMode ?? "supervised"}
+            permissionMode={startingPermission(provider, launch.permissionMode ?? "supervised")}
             onPermissionModeChange={(permissionMode) => onChange({ permissionMode })}
             projectId={worktree.projectId}
             worktreeId={worktree.worktreeId}

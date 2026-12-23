@@ -39,13 +39,20 @@ const xterm = vi.hoisted(() => {
       provideLinks(line: number, callback: (links: FakeLink[] | undefined) => void): void;
     }> = [];
     readonly buffer = {
-      active: { getLine: (index: number) => ({ translateToString: () => this.lines[index] ?? "" }) },
+      active: {
+        type: "normal",
+        viewportY: 0,
+        baseY: 0,
+        getLine: (index: number) => ({ translateToString: () => this.lines[index] ?? "" }),
+      },
     };
     readonly options: Record<string, unknown>;
     readonly unicode = { activeVersion: "6" };
     readonly addons: unknown[] = [];
     constructor(options: Record<string, unknown> = {}) {
       this.options = { ...options };
+      if (typeof options.cols === "number") this.cols = options.cols;
+      if (typeof options.rows === "number") this.rows = options.rows;
       FakeTerminal.instances.push(this);
     }
     loadAddon(addon: unknown): void {
@@ -54,8 +61,17 @@ const xterm = vi.hoisted(() => {
     }
     open(): void {}
     focus(): void {}
-    write(data: string | Uint8Array): void {
+    private readonly parsed: Array<() => void> = [];
+    write(data: string | Uint8Array, done?: () => void): void {
       this.written.push(data);
+      if (done) this.parsed.push(done);
+    }
+    /** Finishes parsing everything written so far, which the real terminal does a little later. */
+    drawn(): void {
+      for (const done of this.parsed.splice(0)) done();
+    }
+    hasSelection(): boolean {
+      return false;
     }
     reset(): void {
       this.resets += 1;
@@ -276,6 +292,118 @@ describe("TerminalDrawer", () => {
     expect(terminal?.options.lineHeight).toBe(1.15);
   });
 
+  it("waits for an offscreen terminal to become visible before allocating WebGL", async () => {
+    let show: (visible: boolean) => void = () => {
+      throw new Error("Terminal was not observed");
+    };
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        disconnect() {}
+        observe() {}
+        constructor(callback: (entries: { isIntersecting: boolean }[]) => void) {
+          show = (isIntersecting) => callback([{ isIntersecting }]);
+        }
+      },
+    );
+    try {
+      await render(makeBridge().bridge, [
+        { terminalId: firstId, worktreeId, title: "Terminal 1", status: "running", lastSequence: 0 },
+      ]);
+      const hasWebgl = () =>
+        xterm.FakeTerminal.instances[0]?.addons.some((addon) => addon instanceof xterm.FakeWebglAddon);
+      show(false);
+      expect(hasWebgl()).toBe(false);
+      show(true);
+      expect(hasWebgl()).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("gives up WebGL while hidden, then a quiet shell's scrollback, and draws both again when shown", async () => {
+    vi.useFakeTimers();
+    const shows = new Map<Element, (visible: boolean) => void>();
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        disconnect() {}
+        observe(element: Element) {
+          shows.set(element, (isIntersecting) => this.callback([{ isIntersecting }]));
+        }
+        constructor(private readonly callback: (entries: { isIntersecting: boolean }[]) => void) {}
+      },
+    );
+    try {
+      const { bridge, attaches, dispatched, emit } = makeBridge();
+      const container = await render(bridge, [
+        { terminalId: firstId, worktreeId, title: "Terminal 1", status: "running", lastSequence: 0 },
+        { terminalId: secondId, worktreeId, title: "Terminal 2", status: "running", lastSequence: 0 },
+      ]);
+      const host = container.querySelector(".drawer-pane[hidden] .terminal-output") as HTMLElement;
+      const view = xterm.FakeTerminal.instances[0] as InstanceType<typeof xterm.FakeTerminal>;
+      const chunk = (sequence: number, text: string) => ({
+        terminalId: firstId,
+        sequence,
+        bytesBase64: base64(new TextEncoder().encode(text)),
+      });
+      const history = (chunks: ReturnType<typeof chunk>[]) =>
+        act(async () =>
+          emit({
+            kind: "snapshot",
+            snapshot: { terminalId: firstId, chunks, nextSequence: chunks.length, truncated: false } as never,
+          }),
+        );
+      await history([chunk(1, "one ")]);
+      act(() => shows.get(host)?.(true));
+      const webgl = () => view.addons.filter((addon) => addon instanceof xterm.FakeWebglAddon && !addon.disposed);
+      expect(webgl()).toHaveLength(1);
+      act(() => shows.get(host)?.(false));
+      act(() => vi.advanceTimersByTime(9_000));
+      expect(webgl()).toHaveLength(1);
+      act(() => vi.advanceTimersByTime(2_000));
+      expect(webgl()).toHaveLength(0);
+      act(() => shows.get(host)?.(true));
+      expect(webgl()).toHaveLength(1);
+
+      act(() => shows.get(host)?.(false));
+      view.cols = 120;
+      view.rows = 40;
+      await act(async () => vi.advanceTimersByTime(5 * 60_000));
+      // The view is let go a frame later, as when a pane closes.
+      await act(async () => vi.advanceTimersByTime(100));
+      expect(view.disposed).toBe(true);
+      const attached = attaches.length;
+      // New output wakes it, and everything is drawn again: an old question is not answered twice, a new one is.
+      await act(async () => emit({ kind: "stream", message: { kind: "chunk", chunk: chunk(2, "two") } as never }));
+      expect(attaches.slice(attached)).toEqual([[firstId, 0]]);
+      const again = xterm.FakeTerminal.instances.at(-1) as InstanceType<typeof xterm.FakeTerminal>;
+      await history([chunk(1, "one "), chunk(2, "two")]);
+      expect(again.text()).toBe("one two");
+      // Still hidden, so it cannot be measured: it is drawn at the size the shell writes for.
+      expect([again.cols, again.rows]).toEqual([120, 40]);
+      const writes = () => dispatched.filter((request) => request.command.type === "terminal.write").length;
+      again.type("\x1b[?1;2c");
+      expect(writes()).toBe(0);
+      again.drawn();
+      again.type("\x1b[?1;2c");
+      expect(writes()).toBe(1);
+
+      // A shell that ends while parked still says so, once, under everything it printed.
+      act(() => shows.get(host)?.(false));
+      await act(async () => vi.advanceTimersByTime(5 * 60_000));
+      await act(async () => vi.advanceTimersByTime(100));
+      expect(again.disposed).toBe(true);
+      await act(async () => emit({ kind: "stream", message: { kind: "exit", terminalId: firstId, code: 1 } as never }));
+      await history([chunk(1, "one "), chunk(2, "two"), chunk(3, " bye")]);
+      const last = xterm.FakeTerminal.instances.at(-1) as InstanceType<typeof xterm.FakeTerminal>;
+      expect(last.text()).toBe("one two bye\r\n\x1b[90m[process exited with code 1]\x1b[0m\r\n");
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
   it("drops the line height to 1 when WebGL is unavailable", async () => {
     xterm.FakeWebglAddon.unavailable = true;
     const { bridge } = makeBridge();
@@ -365,6 +493,20 @@ describe("TerminalDrawer", () => {
     });
     expect(xterm.FakeTerminal.instances[0]?.resets).toBe(1);
     expect(attaches.at(-1)).toEqual([firstId, 0]);
+  });
+
+  it("shows the exit once when two attaches to an ended terminal each report it", async () => {
+    const { bridge, emit } = makeBridge();
+    await render(bridge, [
+      { terminalId: firstId, worktreeId, title: "Terminal 1", status: "running", lastSequence: 0 },
+    ]);
+    await act(async () => {
+      for (let answer = 0; answer < 2; answer += 1) {
+        emit({ kind: "snapshot", snapshot: { terminalId: firstId, chunks: [], nextSequence: 0, truncated: false } });
+        emit({ kind: "stream", message: { kind: "exit", terminalId: firstId, code: 3, signal: null } });
+      }
+    });
+    expect(xterm.FakeTerminal.instances[0]?.text().match(/exited with code 3/gu)).toHaveLength(1);
   });
 
   it("ignores a snapshot answering another attach and asks again from its own position", async () => {

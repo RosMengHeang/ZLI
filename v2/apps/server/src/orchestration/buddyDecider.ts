@@ -3,6 +3,7 @@ import {
   type BuddyGroup,
   type BuddyProjection,
   buddyNamed,
+  dependentsOf,
   findBuddy,
   firstSentence,
   type GoalProjection,
@@ -22,6 +23,7 @@ import {
   type TaskStatus,
   type TeamPlanTask,
   type TeamState,
+  taskSpend,
   teamDefaults,
   teamTargets,
 } from "@zli-v2/contracts";
@@ -84,7 +86,15 @@ export function decideBuddy(projection: RuntimeProjection, command: BuddyCommand
         ];
       }
       if (command.type === "buddy.chat.send")
-        return [{ type: "buddy.chat.sent", buddyId: buddy.buddyId, messageId: command.messageId, text: command.text }];
+        return [
+          {
+            type: "buddy.chat.sent",
+            buddyId: buddy.buddyId,
+            messageId: command.messageId,
+            text: command.text,
+            ...(command.team ? { team: command.team } : {}),
+          },
+        ];
       // A teammate named on a reply must be someone else on the team.
       for (const teammateId of [command.from, command.to]) {
         if (teammateId === undefined) continue;
@@ -111,6 +121,7 @@ export function decideBuddy(projection: RuntimeProjection, command: BuddyCommand
       // Each buddy it reaches gets its own copy, answered in its own 1:1 chat and shown back in the team chat.
       const known = new Set((projection.buddyMessages ?? []).map((message) => message.messageId));
       const group = command.groupId ? requireGroup(projection, command.groupId) : undefined;
+      if (group?.paused) throw new DomainError("group_paused", `${group.name} is paused. Resume it to send a message.`);
       const targets = group ? groupTargets(projection, group, command.text) : teamTargets(projection, command.text);
       if (targets.length === 0)
         throw new DomainError(
@@ -187,6 +198,7 @@ export function decideBuddy(projection: RuntimeProjection, command: BuddyCommand
     }
     case "buddy.setPrimary": {
       const buddy = requireBuddy(projection, command.buddyId);
+      if (buddy.archived) throw new DomainError("buddy_missing", `${buddy.name} was removed from the team.`);
       if (buddy.role === "primary") return [];
       return [{ type: "buddy.primary.changed", buddyId: buddy.buddyId }];
     }
@@ -287,6 +299,11 @@ export function decideBuddy(projection: RuntimeProjection, command: BuddyCommand
       if (command.task.parentTaskId && !parent)
         throw new DomainError("task_missing", "The job this hands on from is gone.");
       const handoffDepth = parent ? parent.handoffDepth + 1 : 0;
+      const policy = teamDefaults(projection.buddySettings);
+      if (policy.mode === "solo" && (command.task.origin.kind === "agent" || command.task.origin.threadId))
+        throw new DomainError("handoff_limit", "Switch from Solo to Auto in Settings > Agents to delegate.");
+      if (command.task.kind !== "review" && policy.maxDepth !== undefined && handoffDepth > policy.maxDepth)
+        throw new DomainError("handoff_limit", "This job reached the delegation depth limit.");
       if (handoffDepth > MAX_HANDOFF_DEPTH)
         throw new DomainError(
           "handoff_limit",
@@ -360,6 +377,8 @@ export function decideBuddy(projection: RuntimeProjection, command: BuddyCommand
       return [
         {
           type: "task.finished",
+          ...(command.checks ? { checks: command.checks } : {}),
+          ...(command.remaining ? { remaining: command.remaining } : {}),
           taskId: task.taskId,
           summary: command.summary,
           screenshots: command.screenshots ?? [],
@@ -464,10 +483,25 @@ export function decideBuddy(projection: RuntimeProjection, command: BuddyCommand
       return [{ type: "buddy.home.set", buddyId: buddy.buddyId, worktreeId: command.worktreeId, path: command.path }];
     }
     case "goal.create": {
+      if (command.goal.team && teamDefaults(projection.buddySettings).mode === "solo")
+        throw new DomainError("handoff_limit", "Switch from Solo to Auto in Settings > Agents to start a team.");
+      if (command.goal.sourceThreadId) {
+        const source = projection.threads.find((entry) => entry.threadId === command.goal.sourceThreadId);
+        const workspace = projection.worktrees.find((entry) => entry.worktreeId === source?.worktreeId);
+        if (!workspace || workspace.projectId !== command.goal.projectId || !command.goal.team)
+          throw new DomainError("project_missing", "Start the team from a chat in this project.");
+      }
       const lead = requireBuddy(projection, command.goal.buddyId);
       if (lead.archived) throw new DomainError("buddy_missing", `${lead.name} was removed from the team.`);
       if (findGoal(projection, command.goal.goalId)) return [];
-      if (command.goal.groupId) requireGroup(projection, command.goal.groupId);
+      // The same goal sent twice (a double click, a resent message, a chat that asks again) runs once.
+      const repeat = command.goal.team ? sameLiveTeam(projection, command.goal) : undefined;
+      if (repeat)
+        throw new DomainError(
+          "goal_exists",
+          `A team is already working on “${firstSentence(repeat.text, 80)}”. Open it from Teams, or stop it first.`,
+        );
+      const startedIn = command.goal.groupId ? requireGroup(projection, command.goal.groupId) : undefined;
       const projectId =
         command.goal.projectId ?? projection.projects.find((project) => isBuddyHome(project))?.projectId;
       if (!projectId || !projection.projects.some((project) => project.projectId === projectId))
@@ -493,7 +527,8 @@ export function decideBuddy(projection: RuntimeProjection, command: BuddyCommand
             projectId,
             team: {
               autoStart: team.autoStart ?? defaults.autoStart,
-              reviewRounds: defaults.reviewRounds,
+              // A group sets its own review rounds for the work started in it.
+              reviewRounds: startedIn?.reviewRounds ?? defaults.reviewRounds,
               buddyIds: [...new Set(team.buddyIds ?? [])],
             },
           },
@@ -539,6 +574,11 @@ export function decideBuddy(projection: RuntimeProjection, command: BuddyCommand
         throw new DomainError("plan_full", `A team plan holds up to ${MAX_TEAM_TASKS} tasks.`);
       if (goal.team.plan.some((item) => item.planTaskId === command.task.planTaskId)) return [];
       const item = withBuddy(projection, goal, command.task);
+      if (
+        item.dependsOn?.some((id) => !goal.team.plan.some((entry) => entry.planTaskId === id)) ||
+        new Set(item.dependsOn).size !== (item.dependsOn?.length ?? 0)
+      )
+        throw new DomainError("plan_started", "Choose distinct prerequisites from this team.");
       const task = { ...item, taskId: item.planTaskId };
       return [
         { type: "goal.task.added", goalId: goal.goalId, task },
@@ -567,10 +607,48 @@ export function decideBuddy(projection: RuntimeProjection, command: BuddyCommand
         (entry) => entry.taskId === command.taskId || entry.planTaskId === command.taskId,
       );
       if (!item) return [];
+      const dependents = dependentsOf(goal.team.plan, item.planTaskId);
+      if (dependents.length > 0 && !command.cascade)
+        throw new DomainError(
+          "plan_started",
+          `${dependents.map((entry) => `“${firstSentence(entry.title, 60)}”`).join(", ")} ${dependents.length === 1 ? "waits" : "wait"} on this task. Drop ${dependents.length === 1 ? "it" : "them"} too, or keep this task.`,
+        );
+      // Dependents go first, so the plan never holds a task waiting on one that is gone.
       const events: DomainDecision[] = [];
-      const task = item.taskId ? findTask(projection, item.taskId) : undefined;
-      if (task && isOpenTask(task)) events.push({ type: "task.cancelled", taskId: task.taskId });
-      events.push({ type: "goal.task.dropped", goalId: goal.goalId, taskId: command.taskId });
+      for (const entry of [...dependents].reverse().concat(item)) {
+        const task = entry.taskId ? findTask(projection, entry.taskId) : undefined;
+        if (task && isOpenTask(task)) events.push({ type: "task.cancelled", taskId: task.taskId });
+        events.push({
+          type: "goal.task.dropped",
+          goalId: goal.goalId,
+          taskId: entry === item ? command.taskId : (entry.taskId ?? entry.planTaskId),
+        });
+      }
+      return events;
+    }
+    case "goal.task.budget": {
+      const goal = requireTeam(projection, command.goalId);
+      if (goal.status === "done" || goal.status === "stopped")
+        throw new DomainError("goal_closed", "This team has ended.");
+      const item = goal.team.plan.find(
+        (entry) => entry.taskId === command.taskId || entry.planTaskId === command.taskId,
+      );
+      if (!item) throw new DomainError("task_missing", "That task is not in the plan.");
+      if ((item.budgetUsd ?? 0) === command.budgetUsd) return [];
+      const events: DomainDecision[] = [
+        { type: "goal.task.budget.set", goalId: goal.goalId, taskId: item.planTaskId, budgetUsd: command.budgetUsd },
+      ];
+      // A job stopped at its limit goes on once the limit is above what it spent, or gone.
+      const job = item.taskId ? findTask(projection, item.taskId) : undefined;
+      if (job?.status === "needs_you" && job.needs?.kind === "budget") {
+        const spent = taskSpend(projection, job).usd;
+        if (command.budgetUsd > 0 && command.budgetUsd <= spent)
+          throw new DomainError(
+            "budget_low",
+            `It already spent $${spent.toFixed(2)}. Set a limit above that to let it go on.`,
+          );
+        events.push({ type: "task.status.changed", taskId: job.taskId, status: "working" });
+      }
       return events;
     }
     case "goal.combine": {
@@ -684,6 +762,22 @@ export function decideBuddy(projection: RuntimeProjection, command: BuddyCommand
 /** Goals running at once, so a misled chat cannot start a pile of them. */
 const MAX_LIVE_GOALS = 6;
 
+/** A live team in the same project with the same goal, written the same way give or take case and spacing. */
+function sameLiveTeam(
+  projection: RuntimeProjection,
+  goal: { text: string; projectId?: string | undefined },
+): GoalProjection | undefined {
+  const flat = (text: string) => text.replace(/\s+/gu, " ").trim().toLowerCase();
+  const text = flat(goal.text);
+  return (projection.goals ?? []).find(
+    (entry) =>
+      isTeam(entry) &&
+      (entry.status === "working" || entry.status === "needs_you") &&
+      (goal.projectId === undefined || entry.projectId === goal.projectId) &&
+      flat(entry.text) === text,
+  );
+}
+
 function findGoal(projection: RuntimeProjection, goalId: string) {
   return (projection.goals ?? []).find((goal) => goal.goalId === goalId);
 }
@@ -729,7 +823,24 @@ function approvePlan(
   const checkout = projection.worktrees.find(
     (worktree) => worktree.projectId === goal.projectId && worktree.kind === "checkout",
   );
-  const baseRef = checkout?.branch || undefined;
+  const source = projection.threads.find((entry) => entry.threadId === goal.sourceThreadId);
+  const baseRef =
+    projection.worktrees.find((entry) => entry.worktreeId === source?.worktreeId)?.branch ||
+    checkout?.branch ||
+    undefined;
+  const seen = new Set<string>();
+  for (const item of plan) {
+    if (
+      seen.has(item.planTaskId) ||
+      item.dependsOn?.some((id) => !seen.has(id)) ||
+      new Set(item.dependsOn).size !== (item.dependsOn?.length ?? 0)
+    )
+      throw new DomainError(
+        "plan_started",
+        "Each task can depend only on distinct earlier tasks. Check the plan and try again.",
+      );
+    seen.add(item.planTaskId);
+  }
   const items = plan.map((item) => ({ ...item, taskId: item.taskId ?? item.planTaskId }));
   for (const item of items)
     if (findTask(projection, item.taskId))

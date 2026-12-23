@@ -1,6 +1,8 @@
 /* ---------- Sidebar ---------- */
 /* The sidebar is part of the gray window canvas: no border; the white work card beside it draws the edge. */
 .sidebar { display: flex; width: var(--zli-sidebar-width, 256px); min-width: 200px; max-width: max(200px, 40vw); flex: 0 0 var(--zli-sidebar-width, 256px); flex-direction: column; background: var(--zli-sidebar); }
+/* Icons take fixed pixel sizes from their components, so they grow with the interface size here. */
+.sidebar svg:not(.project-mark svg, .usage-ring svg), .sidebar .project-mark { zoom: var(--zli-ui-scale); }
 /* The sidebar's right edge drags to resize it, within the limits above. Its line only shows while in use. */
 .app-shell { position: relative; --zli-sidebar-width: 256px; }
 .sidebar-resizer { position: absolute; top: 0; bottom: 0; left: calc(clamp(200px, var(--zli-sidebar-width, 256px), max(200px, 40vw)) - 3px); z-index: 6; width: 6px; cursor: col-resize; touch-action: none; -webkit-app-region: no-drag; }
@@ -141,8 +143,26 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .worktree-status.is-attention { color: var(--zli-amber); }
 .worktree-status.is-danger { color: var(--zli-red); }
 
+/* Settled: finished chats, one row pinned above the foot. Open, its list sits under the row, five rows tall, then scrolls. */
+.sidebar-settled { display: flex; flex: 0 0 auto; flex-direction: column; padding: var(--zli-space-1) var(--zli-space-2); }
+.sidebar-settled-list { max-height: calc(32px * 5); margin: 2px 0 0; overflow-y: auto; overscroll-behavior: contain; }
+.session-row.is-settled { padding-left: var(--zli-space-2-5); }
+.settled-project { max-width: 45%; overflow: hidden; color: var(--zli-dim); font-size: var(--zli-text-xs); text-overflow: ellipsis; white-space: nowrap; }
+.session-row.is-settled ~ .row-more { top: 16px; }
+/* Just settled: the chat's name and Undo, for a few seconds. */
+.settled-undo { display: flex; align-items: center; gap: var(--zli-space-2); height: 28px; padding-left: var(--zli-space-2-5); color: var(--zli-muted); font-size: var(--zli-text-xs); }
+.settled-undo-text { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.settled-undo .btn { flex: 0 0 auto; color: var(--zli-text); }
+.sidebar-settled-toggle { display: flex; width: 100%; align-items: center; gap: var(--zli-space-1-5); height: 28px; padding: 0 var(--zli-space-2-5); border: 0; border-radius: var(--zli-radius-md); background: transparent; color: var(--zli-muted); cursor: default; font: inherit; font-size: var(--zli-text-xs); text-align: left; transition: color var(--zli-duration-fast) var(--zli-ease), background-color var(--zli-duration-fast) var(--zli-ease); }
+.sidebar-settled-toggle:hover { background: var(--zli-hover); color: var(--zli-text); }
+.sidebar-settled-toggle:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: -2px; }
+.sidebar-settled-count { margin-left: auto; color: var(--zli-dim); font-variant-numeric: tabular-nums; }
+.sidebar-settled-chevron { flex: 0 0 auto; color: var(--zli-dim); transition: transform var(--zli-duration-fast) var(--zli-ease); }
+.sidebar-settled-toggle[aria-expanded="true"] .sidebar-settled-chevron { transform: rotate(90deg); }
+@media (prefers-reduced-motion: reduce) { .sidebar-settled-toggle, .sidebar-settled-chevron { transition: none; } }
+
 /* The foot: the plan limits line across the width when it is on, then the runtime's state and Settings. */
-.sidebar-footer { display: flex; flex: 0 0 auto; flex-direction: column; gap: 2px; padding: 0 var(--zli-space-2) var(--zli-space-2-5); color: var(--zli-muted); font-size: 11.5px; }
+.sidebar-footer { display: flex; flex: 0 0 auto; flex-direction: column; gap: 2px; padding: 0 var(--zli-space-2) var(--zli-space-2-5); color: var(--zli-muted); font-size: var(--zli-text-xs); }
 .sidebar-foot-row { display: flex; min-width: 0; align-items: center; gap: 2px; padding: 0 2px 0 4px; }
 .sidebar-runtime, .sidebar-waiting { display: inline-flex; min-width: 0; align-items: center; gap: 6px; padding: 0 6px; overflow: hidden; color: var(--zli-muted); text-overflow: ellipsis; white-space: nowrap; }
 .sidebar-waiting { color: var(--zli-dim); }
@@ -150,14 +170,14 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .sidebar-settings { flex: 0 0 auto; margin-left: auto; color: var(--zli-muted); }
 .sidebar-foot-row > .btn-icon { width: 28px; height: 28px; border-radius: 8px; }
 .sidebar-foot-row > .btn-icon:hover { color: var(--zli-text); }
-.sidebar-usage-open { height: 26px; padding: 0 8px; border-radius: 8px; color: var(--zli-muted); font-size: 11.5px; }
+.sidebar-usage-open { height: 26px; padding: 0 8px; border-radius: 8px; color: var(--zli-muted); font-size: var(--zli-text-xs); }
 .sidebar-bottom { display: flex; flex: 0 0 auto; flex-direction: column; }
 /* Unfolded, the limits are a small floating card above the line: the share large, a tick bar, then one legend row
    per login with a ring for each limit and its numbers in mono. Limits are a reading, not news, so it stays quiet. */
 .sidebar-usage-strip {
   display: flex; flex-direction: column; gap: 10px; margin: 0 var(--zli-space-2) var(--zli-space-1-5); padding: 12px;
   border: 0; border-radius: 12px; background: var(--zli-card); box-shadow: var(--zli-shadow-float);
-  color: var(--zli-muted); font-size: 12px; font-variant-numeric: tabular-nums;
+  color: var(--zli-muted); font-size: var(--zli-text-xs); font-variant-numeric: tabular-nums;
   container: usage-card / inline-size;
   animation: sidebar-usage-in var(--zli-duration-normal, 220ms) var(--zli-ease) both;
 }
@@ -171,7 +191,7 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
   display: flex; min-width: 0; flex: 0 0 auto; flex-wrap: wrap; align-items: center; gap: 7px 6px; width: 100%; padding: 9px 10px 10px;
   container-type: inline-size;
   border: 0; border-radius: 10px; background: transparent; color: var(--zli-muted); cursor: default;
-  font-size: 11.5px; font-variant-numeric: tabular-nums; text-align: left;
+  font-size: var(--zli-text-xs); font-variant-numeric: tabular-nums; text-align: left;
   transition: background-color var(--zli-duration-fast) var(--zli-ease);
 }
 .usage-strip-toggle > .usage-strip-summary { display: contents; }
@@ -180,18 +200,18 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .usage-strip-toggle .usage-strip-summary-window, .usage-strip-toggle .usage-strip-state { order: 2; }
 .usage-strip-toggle .usage-strip-chevron { order: 3; margin-left: 0; }
 .usage-strip-toggle .usage-strip-window-percent { font-family: var(--zli-mono); font-weight: 500; }
-.usage-strip-toggle .usage-strip-summary-reset { font-family: var(--zli-mono); font-size: 11px; }
+.usage-strip-toggle .usage-strip-summary-reset { font-family: var(--zli-mono); font-size: var(--zli-text-2xs); }
 .usage-strip-toggle .usage-strip-bar { order: 4; flex: 1 0 100%; }
 .usage-strip-toggle:hover { background: var(--zli-hover); }
 .usage-strip-toggle[aria-expanded="true"] { background: var(--zli-active); }
 .usage-strip-toggle:focus-visible { outline-offset: -1px; }
 .usage-strip-chevron { flex: 0 0 auto; margin-left: auto; color: var(--zli-dim); transition: transform var(--zli-duration-fast) var(--zli-ease); }
 .usage-strip-toggle[aria-expanded="true"] .usage-strip-chevron { transform: rotate(180deg); }
-.usage-strip-head { color: var(--zli-text); font-size: 12.5px; font-weight: 500; }
+.usage-strip-head { color: var(--zli-text); font-size: calc(12.5px * var(--zli-ui-scale)); font-weight: 500; }
 .usage-strip-hd { display: flex; min-width: 0; align-items: baseline; justify-content: space-between; gap: 8px; }
-.usage-strip-hd-meta { min-width: 0; overflow: hidden; color: var(--zli-dim); font-family: var(--zli-mono); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
-.usage-strip-big { display: flex; align-items: baseline; gap: 6px; margin-top: 2px; color: var(--zli-text); font-size: 22px; font-weight: 500; letter-spacing: -.01em; line-height: 1.1; }
-.usage-strip-big > small { color: var(--zli-dim); font-size: 12px; font-weight: 400; letter-spacing: 0; }
+.usage-strip-hd-meta { min-width: 0; overflow: hidden; color: var(--zli-dim); font-family: var(--zli-mono); font-size: var(--zli-text-2xs); text-overflow: ellipsis; white-space: nowrap; }
+.usage-strip-big { display: flex; align-items: baseline; gap: 6px; margin-top: 2px; color: var(--zli-text); font-size: calc(22px * var(--zli-ui-scale)); font-weight: 500; letter-spacing: -.01em; line-height: 1.1; }
+.usage-strip-big > small { color: var(--zli-dim); font-size: var(--zli-text-xs); font-weight: 400; letter-spacing: 0; }
 .usage-strip-big.is-warning { color: var(--zli-amber); }
 .usage-strip-big.is-full { color: var(--zli-red); }
 /* The bar's color says the level: green, amber from the warning share, red when full. */
@@ -250,13 +270,15 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 /* Labels, shares, and resets line up across logins; a long model name widens only its own login's labels. */
 .usage-strip-windows { display: grid; grid-template-columns: 14px auto 30px minmax(0, 1fr); align-items: center; column-gap: var(--zli-space-1-5); row-gap: 2px; padding-left: 1px; }
 .usage-strip-window { display: contents; }
+/* A fallback pool, such as Droid Core: its name across the grid, over its own 5h, Week, and Month lines. */
+.usage-strip-pool { grid-column: 1 / -1; margin-top: 4px; color: var(--zli-muted); font-size: var(--zli-text-xs); }
 .usage-strip-ring { display: block; }
 .usage-strip-ring-track, .usage-strip-ring-fill { fill: none; stroke-width: 2.5; }
 .usage-strip-ring-track { stroke: var(--zli-border-strong); }
 .usage-strip-ring-fill { stroke: var(--zli-muted); stroke-linecap: round; transition: stroke-dasharray var(--zli-duration-fast) var(--zli-ease); }
-.usage-strip-window-label { min-width: 38px; max-width: 72px; overflow: hidden; color: var(--zli-muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
-.usage-strip-window-percent { color: var(--zli-text); font-family: var(--zli-mono); font-size: 11.5px; text-align: right; }
-.usage-strip-window-reset { overflow: hidden; color: var(--zli-dim); font-family: var(--zli-mono); font-size: 11px; text-align: right; text-overflow: ellipsis; white-space: nowrap; }
+.usage-strip-window-label { min-width: 38px; max-width: 72px; overflow: hidden; color: var(--zli-muted); font-size: var(--zli-text-xs); text-overflow: ellipsis; white-space: nowrap; }
+.usage-strip-window-percent { color: var(--zli-text); font-family: var(--zli-mono); font-size: var(--zli-text-xs); text-align: right; }
+.usage-strip-window-reset { overflow: hidden; color: var(--zli-dim); font-family: var(--zli-mono); font-size: var(--zli-text-2xs); text-align: right; text-overflow: ellipsis; white-space: nowrap; }
 .usage-strip-window.is-warning .usage-strip-ring-fill { stroke: var(--zli-amber); }
 .usage-strip-window.is-warning .usage-strip-window-percent { color: var(--zli-amber); }
 .usage-strip-window.is-full .usage-strip-ring-fill { stroke: var(--zli-red); }
@@ -483,8 +505,8 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .rail-scroll .session-entry > .row-more { top: 15px; }
 .rail-scroll .worktree-row { padding-left: var(--zli-space-2); }
 .rail-scroll .worktree-heading { padding-left: var(--zli-space-2); }
-/* Sub-agents hang under their lead with indent alone saying so: a guide line would be one more thing to read. */
-.rail-scroll :is(.sub-agent-list, .run-group), .ship-agents :is(.sub-agent-list, .run-group) { margin-left: var(--zli-space-4); padding-left: 0; border-left: 0; }
+/* In Branches, sub-agents hang under their lead with indent alone saying so. In the rail they take the project's guide line, further down. */
+.rail-scroll .run-group, .ship-agents :is(.sub-agent-list, .run-group) { margin-left: var(--zli-space-4); padding-left: 0; border-left: 0; }
 .rail-scroll .sidebar-note:not(.is-error) { margin-left: var(--zli-space-2); }
 .rail-scroll .session-worktree-alert .sidebar-note.is-error { margin-left: 44px; color: var(--zli-muted); font-size: var(--zli-text-sm); }
 .rail-scroll .session-worktree-alert .worktree-actions { margin-left: 38px; }
@@ -629,7 +651,7 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 :is(.chat-tint-card, .chat-tint-selection) .sidebar-project .session-row.is-active,
 :is(.chat-tint-card, .chat-tint-selection) .sidebar-project .session-row.is-active:hover { background: color-mix(in srgb, var(--lantern) 7%, var(--zli-active)); }
 :is(.chat-tint-card, .chat-tint-selection) .sidebar-project .session-row.is-active .session-title { color: var(--zli-text); }
-.sidebar-heading { margin: var(--zli-space-1) 0 2px; padding: 0 8px; color: var(--zli-dim); font-size: 11.5px; font-weight: 500; line-height: 24px; }
+.sidebar-heading { margin: var(--zli-space-1) 0 2px; padding: 0 8px; color: var(--zli-dim); font-size: var(--zli-text-xs); font-weight: 500; line-height: 24px; }
 
 /* Chat cards. One line when nothing is new: face, title, time. A second line only for news. */
 .sidebar-project > .session-list, .sidebar-results > .session-list { display: flex; flex-direction: column; gap: 1px; }
@@ -642,20 +664,11 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 }
 .session-row:hover { background: var(--zli-hover); }
 /* The open chat is a white chip lifted off the canvas, the same as the open place in the menu. */
-.session-row.is-active, .session-row.is-active:hover { background: var(--zli-card); box-shadow: var(--zli-shadow-card); }
-/* A chat is a dot, not a face: faces mean buddies. The dot sits on the title's line and carries the state. */
+/* The open chat is grey in every theme, mixed from its own text and sidebar colors so it also shows on black. */
+.session-row { --row-open: var(--zli-row-open, color-mix(in srgb, var(--zli-text) 13%, var(--zli-sidebar))); }
+.session-row.is-active, .session-row.is-active:hover { background: var(--row-open); box-shadow: none; }
+/* A chat has a mark, not a face: faces mean buddies. The mark sits on the title's line and carries the state. */
 .session-face { position: relative; display: inline-grid; flex: 0 0 12px; place-items: center; height: 18px; }
-.session-dot { width: 7px; height: 7px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--zli-border-hover); transition: background-color var(--zli-duration-base) var(--zli-ease), box-shadow var(--zli-duration-base) var(--zli-ease); }
-.session-row:hover .session-dot.is-idle, .session-row.is-active .session-dot.is-idle { box-shadow: inset 0 0 0 1.5px var(--zli-dim); }
-.session-dot.is-working { background: var(--zli-working); box-shadow: 0 0 0 3px color-mix(in srgb, var(--zli-working) 22%, transparent); animation: session-dot-breathe 2s ease-in-out infinite; }
-.session-dot.is-waiting { background: var(--zli-amber); box-shadow: 0 0 0 3px color-mix(in srgb, var(--zli-amber) 22%, transparent); }
-.session-dot.is-failed { background: var(--zli-red); box-shadow: none; }
-.session-dot.is-unread { background: var(--zli-text); box-shadow: none; }
-@keyframes session-dot-breathe {
-  0%, 100% { box-shadow: 0 0 0 2px color-mix(in srgb, var(--zli-working) 16%, transparent); }
-  50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--zli-working) 30%, transparent); }
-}
-@media (prefers-reduced-motion: reduce) { .session-dot.is-working { animation: none; } }
 .session-guests { flex: 0 0 auto; padding: 0 5px; border-radius: var(--zli-radius-xs); background: var(--zli-hover); color: var(--zli-dim); font-size: var(--zli-text-xs); font-variant-numeric: tabular-nums; line-height: 16px; }
 .session-copy { min-width: 0; flex: 1; gap: 2px; padding-top: 2px; }
 .session-line { gap: var(--zli-space-2); }
@@ -663,16 +676,17 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .session-row:hover .session-title, .session-row.is-active .session-title, .session-row.is-unread .session-title { color: var(--zli-text); }
 .session-row.is-active .session-title, .session-row.is-unread .session-title { font-weight: 500; }
 .session-name { padding: 0 5px; border-radius: var(--zli-radius-xs); background: var(--zli-hover); color: var(--zli-muted); font-size: var(--zli-text-xs); font-weight: 500; }
-.session-time { color: var(--zli-dim); font-family: var(--zli-mono); font-size: 11px; font-variant-numeric: tabular-nums; opacity: 1; }
+.session-time { color: var(--zli-dim); font-family: var(--zli-mono); font-size: var(--zli-text-2xs); font-variant-numeric: tabular-nums; opacity: 1; }
 .session-status { font-size: var(--zli-text-xs); font-weight: 500; }
 .session-status .dot { display: none; }
 .session-state { display: block; overflow: hidden; color: var(--zli-dim); font-size: var(--zli-text-sm); line-height: 16px; text-overflow: ellipsis; white-space: nowrap; }
 .session-row:hover .session-state, .session-row.is-active .session-state { color: var(--zli-muted); }
 .session-state.is-waiting, .session-row .session-state.is-waiting { color: var(--zli-amber); }
 .session-state.is-failed, .session-row .session-state.is-failed { color: var(--zli-red); }
+.session-found mark { border-radius: 2px; background: var(--zli-working-soft); color: var(--zli-text); }
 .session-branch { display: flex; min-width: 0; align-items: center; gap: 5px; margin-top: 1px; color: var(--zli-dim); line-height: 16px; }
 .session-branch > svg { flex: 0 0 auto; opacity: .8; }
-.session-branch .worktree-name { flex: 0 1 auto; color: var(--zli-dim); font-family: var(--zli-mono); font-size: 11px; }
+.session-branch .worktree-name { flex: 0 1 auto; color: var(--zli-dim); font-family: var(--zli-mono); font-size: var(--zli-text-2xs); }
 .session-row:hover .session-branch .worktree-name, .session-row.is-active .session-branch .worktree-name { color: var(--zli-muted); }
 .session-branch .count { margin-left: auto; color: var(--zli-dim); font-size: var(--zli-text-xs); }
 .row-more { top: 18px; right: 6px; }
@@ -693,12 +707,12 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .shelf-heading { color: var(--zli-muted); font-size: var(--zli-text-sm); font-weight: 500; }
 .shelf-row { align-items: flex-start; gap: 10px; padding: 7px 8px; border-radius: 9px; }
 .shelf-row:hover { background: var(--zli-active); }
-.shelf-row > :is(.session-dot, .session-pixels) { flex: 0 0 auto; margin: 6px 4px 0 3px; }
+.shelf-row > .working-matrix { margin-top: 3px; }
 .shelf-title { font-size: var(--zli-text-base); font-weight: 500; }
 .shelf-reason { font-size: var(--zli-text-sm); }
 
 .sidebar-results-empty { margin: 0; padding: 0 10px; color: var(--zli-dim); font-size: var(--zli-text-sm); line-height: var(--zli-leading-normal); overflow-wrap: anywhere; }
-.sidebar-results .session-row:focus-visible, .sidebar-scroll .session-row:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: -2px; }
+.sidebar-results .session-row:focus-visible, .sidebar-scroll .session-row:focus-visible, .sidebar-settled .session-row:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: -2px; }
 
 /* ---------- Project lanterns ---------- */
 /* Hollow while nothing runs, lit while an agent in the project works, amber when something needs the person. */
@@ -708,13 +722,8 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
   box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--lantern) 75%, transparent);
   transition: background-color var(--zli-duration-base) var(--zli-ease), box-shadow var(--zli-duration-base) var(--zli-ease);
 }
-.project-lantern.is-working { background: var(--lantern); box-shadow: 0 0 0 3px color-mix(in srgb, var(--lantern) 22%, transparent); animation: lantern-glow 2.4s ease-in-out infinite; }
+.project-lantern.is-working { background: var(--lantern); box-shadow: 0 0 0 3px color-mix(in srgb, var(--lantern) 22%, transparent); }
 .project-lantern.is-waiting { background: var(--zli-amber); box-shadow: 0 0 0 3px color-mix(in srgb, var(--zli-amber) 25%, transparent); }
-@keyframes lantern-glow {
-  0%, 100% { box-shadow: 0 0 0 2px color-mix(in srgb, var(--lantern) 18%, transparent); }
-  50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--lantern) 30%, transparent); }
-}
-@media (prefers-reduced-motion: reduce) { .project-lantern.is-working { animation: none; } }
 .project-faces { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 1px; padding: 0 4px; color: var(--zli-dim); font-size: var(--zli-text-xs); font-variant-numeric: tabular-nums; }
 .project-label:hover .project-faces { display: none; }
 
@@ -725,11 +734,6 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .session-row:hover .session-state, .session-row.is-active .session-state { color: var(--zli-muted); }
 .session-row .session-state.is-waiting { color: var(--zli-amber); }
 .session-row .session-state.is-failed { color: var(--zli-red); }
-
-/* Archived chats: folded at the bottom, quieter than the lists above. */
-.sidebar-archive { margin-top: var(--zli-space-2); }
-.sidebar-archive .session-row { opacity: .72; }
-.sidebar-archive .session-row:hover, .sidebar-archive .session-row.is-active { opacity: 1; }
 
 /* ---------- Two-line chat rows ----------
  * Every chat is the same two lines: the title and its time, then one line of what matters (what it does or asks,
@@ -755,7 +759,7 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .session-row.is-one-line { height: 30px; min-height: 30px; gap: 8px; padding: 0 8px; }
 .session-row.is-one-line ~ .row-more { top: 15px; }
 .session-row.is-one-line.is-active .session-title, .session-row.is-one-line.is-unread .session-title { color: var(--zli-text); font-weight: 500; }
-.session-row.is-one-line .session-time { color: var(--zli-dim); font-family: var(--zli-mono); font-size: 11px; font-variant-numeric: tabular-nums; }
+.session-row.is-one-line .session-time { color: var(--zli-dim); font-family: var(--zli-mono); font-size: var(--zli-text-2xs); font-variant-numeric: tabular-nums; }
 .session-name.is-inline { flex: 0 1 auto; margin-right: 6px; color: var(--zli-text); font-size: var(--zli-text-sm); font-weight: 500; }
 
 /* ---------- Activity ---------- */
@@ -766,12 +770,17 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
  */
 .sidebar-list-head { display: flex; align-items: center; justify-content: space-between; gap: var(--zli-space-2); margin: var(--zli-space-3) 0 var(--zli-space-1); padding: 0 var(--zli-space-1) 0 var(--zli-space-2); }
 .sidebar-list-head .sidebar-projects-heading { margin: 0; }
-.sidebar-scope { display: inline-flex; min-width: 0; align-items: center; gap: 4px; height: 24px; padding: 0 6px; margin-left: -6px; border: 0; border-radius: var(--zli-radius-sm); background: transparent; color: var(--zli-dim); cursor: default; font: inherit; font-size: 11.5px; font-weight: 500; }
+.sidebar-scope { display: inline-flex; min-width: 0; align-items: center; gap: 4px; height: 24px; padding: 0 6px; margin-left: -6px; border: 0; border-radius: var(--zli-radius-sm); background: transparent; color: var(--zli-dim); cursor: default; font: inherit; font-size: var(--zli-text-xs); font-weight: 500; }
 .sidebar-scope:hover, .sidebar-scope[aria-expanded="true"] { background: var(--zli-hover); color: var(--zli-text); }
 .sidebar-scope-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sidebar-scope > svg { flex: 0 0 auto; color: var(--zli-dim); }
+.sidebar-view-switch { display: inline-flex; flex: 0 0 auto; gap: 2px; min-width: 0; margin: 0; padding: 2px; border: 0; border-radius: 8px; background: var(--zli-hover); }
+.sidebar-view-option { display: grid; width: 26px; height: 20px; place-items: center; padding: 0; border: 0; border-radius: 7px; background: transparent; color: var(--zli-dim); cursor: default; transition: background-color var(--zli-duration-fast) var(--zli-ease), color var(--zli-duration-fast) var(--zli-ease); }
+.sidebar-view-option:hover { color: var(--zli-text); }
+.sidebar-view-option[aria-pressed="true"] { background: var(--zli-card); box-shadow: var(--zli-shadow-block); color: var(--zli-text); }
+.sidebar-view-option:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: 1px; }
 .activity-group + .activity-group { margin-top: var(--zli-space-3); }
-.activity-heading { margin: 0 0 2px; padding: 0 var(--zli-space-2); color: var(--zli-dim); font-size: 11.5px; font-weight: 500; }
+.activity-heading { margin: 0 0 2px; padding: 0 var(--zli-space-2); color: var(--zli-dim); font-size: var(--zli-text-xs); font-weight: 500; }
 .session-row.is-activity { height: auto; min-height: 46px; align-items: flex-start; gap: 9px; padding: 6px 10px 6px 8px; }
 .session-row.is-activity ~ .row-more { top: 23px; }
 .activity-mark { display: inline-grid; flex: 0 0 auto; width: 16px; height: 18px; place-items: center; color: var(--zli-muted); }
@@ -801,14 +810,14 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .sidebar-nav .sidebar-primary-row { display: block; }
 .sidebar-nav-item, .sidebar-nav .sidebar-primary-row .sidebar-nav-item { display: flex; width: 100%; height: 30px; min-width: 0; align-items: center; gap: 9px; padding: 0 8px; border: 0; border-radius: 8px; background: transparent; color: var(--zli-text); cursor: default; font: inherit; font-size: var(--zli-text-sm); font-weight: 400; text-align: left; transition: background-color var(--zli-duration-fast) var(--zli-ease); }
 .sidebar-nav-item > svg { flex: 0 0 auto; color: var(--zli-muted); }
-.sidebar-beta { flex: 0 0 auto; padding: 1px 6px; border: 0; border-radius: var(--zli-radius-pill); background: var(--zli-green-soft); color: var(--zli-green); font-size: 10px; font-weight: 600; line-height: 14px; }
+.sidebar-beta { flex: 0 0 auto; padding: 1px 6px; border: 0; border-radius: var(--zli-radius-pill); background: var(--zli-green-soft); color: var(--zli-green); font-size: var(--zli-text-2xs); font-weight: 600; line-height: 14px; }
 .sidebar-nav-item:hover, .sidebar-nav-item:focus-visible, .sidebar-nav-row:hover > .sidebar-nav-item { background: var(--zli-hover); }
 .sidebar-nav-item:active { background: var(--zli-active); }
 /* The place on show is a white chip on the canvas. */
 .sidebar-nav-item.is-active, .sidebar-nav-row.is-active > .sidebar-nav-item { background: var(--zli-card); box-shadow: var(--zli-shadow-card); }
 .sidebar-nav-label { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sidebar-nav-key { flex: 0 0 auto; color: var(--zli-dim); font-family: var(--zli-mono); font-size: 10.5px; }
-.sidebar-nav-count { color: var(--zli-dim); font-family: var(--zli-mono); font-size: 11px; font-variant-numeric: tabular-nums; }
+.sidebar-nav-key { flex: 0 0 auto; color: var(--zli-dim); font-family: var(--zli-mono); font-size: var(--zli-text-2xs); }
+.sidebar-nav-count { color: var(--zli-dim); font-family: var(--zli-mono); font-size: var(--zli-text-2xs); font-variant-numeric: tabular-nums; }
 .sidebar-nav-badge { display: inline-grid; min-width: 18px; height: 18px; padding: 0 5px; place-items: center; border-radius: var(--zli-radius-pill); background: var(--zli-amber-soft); color: var(--zli-amber); font-size: var(--zli-text-2xs); font-weight: 600; }
 
 /* The search is a menu line you can type into. */
@@ -855,11 +864,6 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .sidebar-list-head { min-height: 30px; padding-right: var(--zli-space-2); }
 .sidebar-scope.is-static { cursor: default; }
 .sidebar-scope.is-static:hover { background: transparent; color: var(--zli-dim); }
-.sidebar-view-switch { display: inline-flex; flex: 0 0 auto; gap: 2px; min-width: 0; margin: 0; padding: 2px; border: 0; border-radius: 8px; background: var(--zli-hover); }
-.sidebar-view-option { display: grid; width: 26px; height: 20px; place-items: center; padding: 0; border: 0; border-radius: 7px; background: transparent; color: var(--zli-dim); cursor: default; transition: background-color var(--zli-duration-fast) var(--zli-ease), color var(--zli-duration-fast) var(--zli-ease); }
-.sidebar-view-option:hover { color: var(--zli-text); }
-.sidebar-view-option[aria-pressed="true"] { background: var(--zli-card); box-shadow: var(--zli-shadow-block); color: var(--zli-text); }
-.sidebar-view-option:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: 1px; }
 
 /* An activity row: the project on the left of its second line, the branch on the right. */
 .activity-meta .activity-branch { max-width: 55%; flex: 0 1 auto; margin-left: auto; }
@@ -873,40 +877,33 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 /* A project heads its chats as a small section label: its icon, its name in dim 11.5px, the fold chevron. */
 .sidebar .sidebar-project > .project-label, .sidebar.has-project-tint .sidebar-project > .project-label, .sidebar.chat-tint-card .sidebar-project > .project-label { height: 26px; margin: 0 0 2px; border-radius: 8px; background: transparent; }
 .sidebar .sidebar-project > .project-label:hover, .sidebar.has-project-tint .sidebar-project > .project-label:hover { background: var(--zli-hover); }
-.sidebar .project-toggle { gap: 7px; padding-left: 8px; font-size: 11.5px; font-weight: 500; }
-.sidebar .project-label .project-name { color: var(--zli-dim); font-size: 11.5px; }
+.sidebar .project-toggle { gap: 7px; padding-left: 8px; font-size: var(--zli-text-xs); font-weight: 500; }
+.sidebar .project-label .project-name { color: var(--zli-dim); font-size: var(--zli-text-xs); }
 .sidebar .project-label:hover .project-name { color: var(--zli-text); }
 .sidebar .project-label .project-mark { color: var(--zli-dim); }
 .sidebar .project-label .project-chevron, .sidebar.has-project-tint .project-label .project-chevron { color: var(--zli-dim); }
 .sidebar.chat-tint-card .sidebar-project > :not(.project-label) { margin-inline: 0; }
 /*
- * The hook: a dashed line runs down the left of a project's chats, and each chat's status dot sits on it. Running
- * is solid orange, needs input a hollow amber ring, done green, failed red, idle a hollow grey ring. The open chat's
- * connector, down the line to its dot and across to its chip, is drawn in orange.
+ * The hook: a dashed line runs down the left of a project's chats, and each chat's mark (ui/WorkingMatrix.tsx)
+ * sits on it. The open chat's connector, down the line to its mark and across to its chip, is drawn in orange.
  */
 .sidebar .sidebar-project > .session-list { padding-left: 22px; }
 .sidebar .sidebar-project > .session-list > .session-entry::before { position: absolute; top: 0; bottom: -1px; left: -11px; border-left: 1px dashed var(--zli-border-hover); content: ""; pointer-events: none; }
 .sidebar .sidebar-project > .session-list > .session-entry > .session-row > .session-face { position: absolute; top: 11px; left: -15px; z-index: 1; display: block; width: 8px; height: 8px; margin: 0; }
-.sidebar .sidebar-project > .session-list > .session-entry > .session-row > .session-face > .session-pixels { background: var(--zli-sidebar); }
-.sidebar .sidebar-project > .session-list > .session-entry > .session-row > .session-face > .session-pixels:is(.is-working, .is-failed, .is-unread) { background: currentColor; }
 .sidebar .sidebar-project > .session-list > .session-entry > .session-row.is-active::before { position: absolute; top: -1px; left: -11px; height: 16px; border-left: 1px dashed var(--zli-working); content: ""; pointer-events: none; }
 .sidebar .sidebar-project > .session-list > .session-entry > .session-row.is-active::after { position: absolute; top: 15px; left: -10px; width: 10px; border-top: 1px dashed var(--zli-working); content: ""; pointer-events: none; }
-.sidebar .sidebar-project > .session-list > .session-entry > .session-row.is-active > .session-face > .session-pixels.is-idle { box-shadow: inset 0 0 0 1.5px var(--zli-working); }
-/* The same dot, in place, wherever else a chat is listed. */
-.session-row .session-face > .session-pixels { display: block; width: 8px; height: 8px; border-radius: 50%; background: transparent; box-shadow: inset 0 0 0 1.5px var(--zli-border-hover); color: var(--zli-border-hover); filter: none; animation: none; transition: background-color var(--zli-duration-base) var(--zli-ease), box-shadow var(--zli-duration-base) var(--zli-ease); }
-.session-row .session-face > .session-pixels > span { display: none; }
-.session-row .session-face > .session-pixels.is-working { background: currentColor; color: var(--zli-working); box-shadow: 0 0 0 3px var(--zli-working-soft); animation: session-hook-pulse 2s ease-in-out infinite; }
-.session-row .session-face > .session-pixels.is-waiting { color: var(--zli-amber); box-shadow: inset 0 0 0 1.5px var(--zli-amber); }
-.session-row .session-face > .session-pixels.is-failed { background: currentColor; color: var(--zli-red); box-shadow: none; }
-.session-row .session-face > .session-pixels.is-unread { background: currentColor; color: var(--zli-green); box-shadow: none; }
-.session-row:is(:hover, .is-active) .session-face > .session-pixels.is-idle { box-shadow: inset 0 0 0 1.5px var(--zli-dim); }
-@keyframes session-hook-pulse { 0%, 100% { box-shadow: 0 0 0 2px var(--zli-working-soft); } 50% { box-shadow: 0 0 0 4px var(--zli-working-soft); } }
-@media (prefers-reduced-motion: reduce) { .session-row .session-face > .session-pixels.is-working { animation: none; } }
-/* Sub-agents hang off their lead on a dashed line of their own. */
+/* Sub-agents hang off their lead the way chats hang off the project: one 22px step in, on a dashed line of their
+   own that sits under the lead's title, each mark on it, so every level shares one left edge. */
 .sidebar .sub-agent-list { border-left-style: dashed; }
+.sidebar .sidebar-project .sub-agent-list { margin: 1px 0 var(--zli-space-1); padding-left: 22px; border-left: 0; }
+.sidebar .sidebar-project .sub-agent-list > .session-entry > .session-row { padding-left: 8px; }
+.sidebar .sidebar-project .sub-agent-list > .session-entry::before { position: absolute; top: 0; bottom: -1px; left: -11px; border-left: 1px dashed var(--zli-border-hover); content: ""; pointer-events: none; }
+.sidebar .sidebar-project .sub-agent-list > .session-entry > .session-row > .session-face { position: absolute; top: 11px; left: -15px; z-index: 1; display: block; width: 8px; height: 8px; margin: 0; }
+.sidebar .sidebar-project .sub-agent-list > .session-entry > .session-row.is-active::before { position: absolute; top: -1px; left: -11px; height: 16px; border-left: 1px dashed var(--zli-working); content: ""; pointer-events: none; }
+.sidebar .sidebar-project .sub-agent-list > .session-entry > .session-row.is-active::after { position: absolute; top: 15px; left: -10px; width: 10px; border-top: 1px dashed var(--zli-working); content: ""; pointer-events: none; }
 .sidebar .session-sub .session-name, .sidebar .session-name:not(.is-inline) { padding: 0; background: none; color: var(--zli-muted); }
 .sidebar:is(.chat-tint-card, .chat-tint-selection) .sidebar-project .session-row.is-active,
-.sidebar:is(.chat-tint-card, .chat-tint-selection) .sidebar-project .session-row.is-active:hover { background: var(--zli-card); }
+.sidebar:is(.chat-tint-card, .chat-tint-selection) .sidebar-project .session-row.is-active:hover { background: var(--row-open); }
 
 /* ---------- Row polish ---------- */
 /* The row's menu button sits up by the title, not over the second line. */
@@ -944,32 +941,15 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 /* One even wash, lighter than the chat's: sidebar text runs edge to edge, so there is no reading column to clear. */
 .sidebar.has-backdrop > .chat-backdrop .chat-backdrop-veil { background: color-mix(in srgb, var(--zli-surface) 40%, transparent); }
 
-/* A chat's state as a small orb of nine soft dots. Working: a ripple runs out from the centre with a faint glow.
-   Needs input: the orb breathes in amber. Failed: still and red. Done out of sight: still and green. At rest:
-   faint and still, the centre a touch stronger. */
-.session-pixels { --orb: var(--zli-dim); display: inline-grid; flex: 0 0 auto; grid-template-columns: repeat(3, 2px); grid-auto-rows: 2px; gap: 1px; place-items: center; }
-.session-pixels > span { width: 2px; height: 2px; border-radius: 50%; background: var(--orb); opacity: .32; }
-.session-pixels > span:nth-child(5) { opacity: .7; }
-.session-row:is(:hover, .is-active) .session-pixels.is-idle > span { opacity: .5; }
-.session-row:is(:hover, .is-active) .session-pixels.is-idle > span:nth-child(5) { opacity: .9; }
-.session-pixels.is-working { --orb: var(--zli-working); filter: drop-shadow(0 0 2px color-mix(in srgb, var(--zli-working) 60%, transparent)); }
-.session-pixels.is-waiting { --orb: var(--zli-amber); animation: session-orb-breathe 2.4s ease-in-out infinite; }
-.session-pixels.is-failed { --orb: var(--zli-red); }
-.session-pixels.is-unread { --orb: var(--zli-green); }
-.session-pixels:is(.is-waiting, .is-failed, .is-unread) > span { opacity: .55; }
-.session-pixels:is(.is-waiting, .is-failed, .is-unread) > span:nth-child(5) { opacity: 1; }
-/* The ripple: centre first, then the edges, then the corners, by distance from the middle. */
-.session-pixels.is-working > span { --d: 0s; animation: session-orb-ripple 1.4s cubic-bezier(.4, 0, .2, 1) var(--d) infinite; }
-.session-pixels.is-working > span:is(:nth-child(2), :nth-child(4), :nth-child(6), :nth-child(8)) { --d: .18s; }
-.session-pixels.is-working > span:is(:nth-child(1), :nth-child(3), :nth-child(7), :nth-child(9)) { --d: .26s; }
-@keyframes session-orb-ripple { 0%, 100% { opacity: .25; transform: scale(.6); } 35% { opacity: 1; transform: scale(1.15); } 70% { opacity: .45; transform: scale(.8); } }
-@keyframes session-orb-breathe { 0%, 100% { opacity: .65; } 50% { opacity: 1; } }
-@media (prefers-reduced-motion: reduce) {
-  .session-pixels.is-working > span, .session-pixels.is-waiting { animation: none; }
-  .session-pixels.is-working > span { opacity: .6; }
-  .session-pixels.is-working > span:nth-child(5) { opacity: 1; }
-}
-/* Recent: the agent's logos sit plain. The end of the title line says the state (Working with its pixels, Needs
+/* A chat's mark (ui/WorkingMatrix.tsx) sits on its title's line. On a project's dashed line it covers the dashes behind it. */
+.sidebar .sidebar-project :is(.session-list, .sub-agent-list) > .session-entry > .session-row > .session-face > .working-matrix { display: block; margin: -2px 0 0 -1px; background: var(--zli-sidebar); }
+.session-row:is(:hover, .is-active) .session-face > .working-matrix.is-idle { color: var(--zli-dim); }
+.sidebar .sidebar-project .session-row.is-active > .session-face > .working-matrix.is-idle { color: var(--zli-working); }
+/* The mark says Failed and Finished, so the words need no dot of their own. */
+.activity-state:has(> .working-matrix)::before { display: none; }
+.activity-state.is-waiting > .working-matrix { color: inherit; }
+
+/* Recent: the agent's logos sit plain. The end of the title line says the state (Working with its mark, Needs
    input, Failed, Done) or the time; on hover the "..." menu takes its place. The branch sits bottom right. */
 .activity-mark { position: relative; color: var(--zli-muted); }
 .session-row.is-activity { min-height: 54px; padding-top: 9px; padding-bottom: 9px; }
@@ -984,27 +964,31 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .sidebar.is-dense .session-row.is-activity { min-height: 46px; padding-top: 6px; padding-bottom: 6px; }
 .sidebar.is-dense .session-row.is-activity ~ .row-more { top: 15px; }
 
-/* ---------- Top actions: Search wide, New chat and Add project as squares ---------- */
-.sidebar-nav .sidebar-actions { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 34px 34px; gap: 6px; margin: 10px 0 8px; }
-.sidebar-nav .sidebar-actions:not(:has(.sidebar-search)) { grid-template-columns: minmax(0, 1fr) 34px; }
+/* ---------- Lines of buttons: Search wide, the rest as icons or names ---------- */
+.sidebar-nav .sidebar-actions { position: relative; display: flex; align-items: center; gap: 4px; margin: 2px 0; }
+.sidebar-nav .sidebar-actions:first-child { margin-top: 10px; }
+.sidebar-nav .sidebar-actions:has(.sidebar-search) { margin-bottom: 6px; }
 .sidebar-nav .sidebar-actions .sidebar-search {
-  display: flex; width: auto; min-width: 0; height: 34px; align-items: center; gap: 8px; padding: 0 10px;
+  display: flex; width: auto; min-width: 0; height: 34px; flex: 1; align-items: center; gap: 8px; padding: 0 10px;
   border: 0; border-radius: 10px; cursor: text;
   transition: background-color var(--zli-duration-fast) var(--zli-ease), box-shadow var(--zli-duration-fast) var(--zli-ease);
 }
 .sidebar-nav .sidebar-actions .sidebar-search > svg { color: var(--zli-dim); }
 .sidebar-nav .sidebar-actions .sidebar-search input { min-width: 0; flex: 1; height: 100%; padding: 0; border: 0; outline: none; background: transparent; color: var(--zli-text); font: inherit; font-size: var(--zli-text-sm); }
 .sidebar-nav .sidebar-actions .sidebar-search input::placeholder { color: var(--zli-dim); }
-.sidebar-nav .sidebar-actions .sidebar-new-agent,
-.sidebar-nav .sidebar-actions .sidebar-add-project {
-  display: grid; width: 34px; height: 34px; padding: 0; place-items: center; border: 0; border-radius: 10px;
-  transition: background-color var(--zli-duration-fast) var(--zli-ease), box-shadow var(--zli-duration-fast) var(--zli-ease), transform var(--zli-duration-fast) var(--zli-ease);
-}
-.sidebar-nav .sidebar-actions:not(:has(.sidebar-search)) .sidebar-new-agent {
-  display: flex; width: auto; justify-content: flex-start; gap: 8px; padding: 0 10px; font-weight: 500;
-}
-.sidebar-nav .sidebar-actions .sidebar-new-agent:active,
-.sidebar-nav .sidebar-actions .sidebar-add-project:active { transform: scale(.98); }
+/* The long button fills its line; short ones are icons. */
+.sidebar-nav .sidebar-actions .sidebar-nav-item { position: relative; width: auto; height: 32px; flex: 1 1 auto; gap: 8px; }
+.sidebar-nav .sidebar-actions .sidebar-nav-item.is-short { width: 34px; flex: 0 0 34px; justify-content: center; gap: 0; padding: 0; }
+.sidebar-nav .sidebar-actions .sidebar-nav-item.is-boxed { height: 34px; border-radius: 10px; box-shadow: inset 0 0 0 1px var(--zli-border-strong); }
+.sidebar-nav .sidebar-actions .sidebar-nav-item.is-boxed:is(:hover, :focus-visible) { box-shadow: inset 0 0 0 1px var(--zli-border-hover); }
+.sidebar-nav .sidebar-actions .is-short > :is(.sidebar-nav-count, .sidebar-nav-badge) { position: absolute; top: -1px; right: -1px; min-width: 14px; height: 14px; padding: 0 3px; border-radius: var(--zli-radius-pill); background: var(--zli-sidebar); font-size: 9px; line-height: 14px; text-align: center; }
+.sidebar-nav .sidebar-actions .is-short > .sidebar-nav-badge { background: var(--zli-amber-soft); }
+.sidebar-nav .sidebar-actions .sidebar-search { min-width: 110px; }
+/* A short search is its icon until someone types in it, then the names beside it make room. */
+.sidebar-nav .sidebar-actions:has(.sidebar-search.is-short:is(:focus-within, .is-searching)) .sidebar-nav-item { width: 34px; flex: 0 0 34px; justify-content: center; gap: 0; padding: 0; }
+.sidebar-nav .sidebar-actions:has(.sidebar-search.is-short:is(:focus-within, .is-searching)) .sidebar-nav-item > :not(svg) { display: none; }
+.sidebar-nav .sidebar-actions .sidebar-search.is-short:not(:focus-within, .is-searching) { width: 34px; min-width: 0; flex: 0 0 34px; justify-content: center; gap: 0; padding: 0; cursor: default; }
+.sidebar-nav .sidebar-actions .sidebar-search.is-short:not(:focus-within, .is-searching) input { width: 0; flex: 0 0 0; opacity: 0; }
 
 /* ---------- Foot: usage rings and Settings ---------- */
 .sidebar-bottom { position: relative; }
@@ -1053,14 +1037,17 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .usage-card .usage-strip-settings:hover { background: var(--zli-hover); color: var(--zli-text); }
 .usage-card .usage-strip-settings.is-primary { background: var(--zli-primary); color: var(--zli-primary-ink); font-weight: 500; }
 .usage-card .usage-strip-settings.is-primary:hover { background: var(--zli-primary-hover); }
-/* Past five agents the rings overlap like a stack of avatars, so Settings always keeps its place. */
+/*
+ * Rings never overlap; the ones that do not fit go behind "+N", so Settings always keeps its place.
+ * The footer counts how many fit (ringsThatFit in SidebarUsageStrip.tsx), so keep these sizes in step with it.
+ */
 .usage-rings { overflow: hidden; }
 .sidebar-foot-row > .sidebar-settings { flex: 0 0 auto; }
-.usage-rings:has(> .usage-ring:nth-of-type(6)) { gap: 0; }
-.usage-rings:has(> .usage-ring:nth-of-type(6)) > .usage-ring { width: 30px; height: 30px; border-radius: 50%; background: var(--zli-canvas); }
-.usage-rings:has(> .usage-ring:nth-of-type(6)) > .usage-ring + .usage-ring { margin-left: -5px; }
-.usage-rings:has(> .usage-ring:nth-of-type(6)) > .usage-ring:hover,
-.usage-rings:has(> .usage-ring:nth-of-type(6)) > .usage-ring:focus-visible { z-index: 1; }
+/* The logins that did not fit, counted in the last place. */
+.usage-ring-more { position: relative; display: grid; width: 32px; height: 32px; flex: 0 0 auto; place-items: center; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--zli-muted); cursor: default; }
+.usage-ring-more-count { display: grid; min-width: 24px; height: 24px; place-items: center; border-radius: 50%; background: var(--zli-card); box-shadow: var(--zli-shadow-block); font-size: var(--zli-text-2xs); font-weight: 600; font-variant-numeric: tabular-nums; }
+.usage-ring-more:hover, .usage-ring-more[aria-expanded="true"] { color: var(--zli-text); }
+.usage-ring-more[aria-expanded="true"] .usage-ring-more-count { box-shadow: 0 0 0 1.5px var(--zli-text); }
 
 /* Two rings: the weekly limit outside, the 5-hour one inside, a little thinner, around a smaller mark. */
 .usage-ring.is-double .usage-ring-off, .usage-ring.is-double .usage-ring-fill { stroke-width: 2.1; }
@@ -1068,42 +1055,95 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 
 
 /* ---------- Recent rows: the two-line row, lightly tuned ---------- */
-/* The open chat is a white chip on the gray ground, like the project view. */
 .sidebar .session-row.is-activity { border-radius: 9px; }
-.sidebar .session-row.is-activity.is-active { background: var(--zli-card); box-shadow: var(--zli-shadow-card); }
+/* The quietest text steps up on the grey. */
+.session-row.is-active { --zli-dim: var(--zli-muted); }
 /* Unread chats carry a heavier title. */
 .session-row.is-activity.is-unread .session-title { color: var(--zli-text); font-weight: 600; }
 /* A state worth a look is a small dot pill; a plain time stays quiet mono. */
-.activity-state { font-family: var(--zli-mono); font-size: 10.5px; }
-.activity-state:is(.is-working, .is-waiting, .is-failed, .is-done) {
-  height: 18px; gap: 5px; padding: 0 7px; border-radius: var(--zli-radius-pill);
-  font-family: var(--zli-font, inherit); font-size: 10.5px; font-weight: 500; line-height: 18px;
-}
-.activity-state.is-working { background: var(--zli-working-soft); }
-.activity-state.is-waiting { background: var(--zli-amber-soft); }
-.activity-state.is-failed { background: var(--zli-red-soft); color: var(--zli-red); }
-.activity-state.is-done { background: var(--zli-green-soft); }
-.activity-state:is(.is-waiting, .is-failed, .is-done)::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+.activity-state { font-family: var(--zli-mono); font-size: var(--zli-text-2xs); }
+/* States are colored words in line with the times. Only the one that waits on the person is filled, so it stands out. */
+.activity-state:is(.is-working, .is-waiting, .is-failed, .is-done) { gap: 5px; font-family: var(--zli-font, inherit); font-size: var(--zli-text-xs); font-weight: 500; }
+.activity-state.is-waiting { color: var(--zli-amber-ink); margin-right: -3px; padding: 0 7px; border-radius: var(--zli-radius-pill); background: var(--zli-amber-soft); }
+/* The words lean toward the text color to read on the open chat's grey; the dots keep the full color. */
+.activity-state.is-working { color: color-mix(in srgb, var(--zli-working) 60%, var(--zli-text)); }
+.activity-state.is-failed { color: color-mix(in srgb, var(--zli-red) 60%, var(--zli-text)); }
+.activity-state.is-done { color: color-mix(in srgb, var(--zli-green) 50%, var(--zli-text)); }
+.activity-state:is(.is-failed, .is-done)::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--zli-green); }
+.activity-state.is-failed::before { background: var(--zli-red); }
 /* Where it works, in quiet mono: the project's name stays whole, the branch gives way. */
-.session-row.is-activity .activity-meta { font-family: var(--zli-mono); font-size: 10.5px; }
-.session-row.is-activity .activity-project { flex: 0 0 auto; max-width: none; font-family: var(--zli-font, inherit); font-size: 11px; color: var(--zli-muted); }
+.session-row.is-activity .activity-meta { font-family: var(--zli-mono); font-size: var(--zli-text-2xs); }
+.session-row.is-activity .activity-project { flex: 0 0 auto; max-width: none; font-family: var(--zli-font, inherit); font-size: var(--zli-text-2xs); color: var(--zli-muted); }
 .session-row.is-activity .activity-meta .activity-branch { min-width: 0; flex: 0 1 auto; margin-left: 0; }
 
-/* ---------- Top actions: outlined, no fill, in the sidebar's own text color ---------- */
-.sidebar-nav .sidebar-actions .sidebar-new-agent,
-.sidebar-nav .sidebar-actions .sidebar-add-project,
+/* ---------- The search: no fill, in the sidebar's own text color, with an outline when boxed ---------- */
 .sidebar-nav .sidebar-actions .sidebar-search {
-  background: transparent; color: var(--zli-text); box-shadow: inset 0 0 0 1px var(--zli-border-strong);
+  background: transparent; color: var(--zli-text);
 }
-.sidebar-nav .sidebar-actions .sidebar-new-agent > svg,
-.sidebar-nav .sidebar-actions .sidebar-add-project > svg { color: var(--zli-text); }
+.sidebar-nav .sidebar-actions .sidebar-search.is-boxed { box-shadow: inset 0 0 0 1px var(--zli-border-strong); }
 .sidebar-nav .sidebar-actions .sidebar-search > svg { color: var(--zli-dim); }
-.sidebar-nav .sidebar-actions .sidebar-new-agent:hover, .sidebar-nav .sidebar-actions .sidebar-new-agent:focus-visible,
-.sidebar-nav .sidebar-actions .sidebar-add-project:hover, .sidebar-nav .sidebar-actions .sidebar-add-project:focus-visible,
 .sidebar-nav .sidebar-actions .sidebar-search:hover {
-  background: var(--zli-hover); box-shadow: inset 0 0 0 1px var(--zli-border-hover);
+  background: var(--zli-hover);
 }
+.sidebar-nav .sidebar-actions .sidebar-search.is-boxed:is(:hover, :focus-within, .is-searching) { box-shadow: inset 0 0 0 1px var(--zli-border-hover); }
 .sidebar-nav .sidebar-actions .sidebar-search:focus-within,
-.sidebar-nav .sidebar-actions.is-searching .sidebar-search { background: var(--zli-hover); box-shadow: inset 0 0 0 1px var(--zli-border-hover); }
+.sidebar-nav .sidebar-search.is-searching { background: var(--zli-hover); }
 .sidebar-nav .sidebar-actions .sidebar-search:focus-within > svg,
-.sidebar-nav .sidebar-actions.is-searching .sidebar-search > svg { color: var(--zli-text); }
+.sidebar-nav .sidebar-search.is-searching > svg { color: var(--zli-text); }
+
+/* ---------- Unsent drafts ----------
+ * A new chat that holds typed text but was never sent. Amber is the "modified" color, and a draft is unsaved
+ * work; the dashed outline, like Add account in Settings, says "not sent yet" while the row keeps the list's own
+ * background. It sits above the chats it will join.
+ */
+.draft-list { margin-bottom: var(--zli-space-1); }
+.session-row.draft-card {
+  min-height: 44px; align-items: center; padding: 5px 9px;
+  border: 1px dashed color-mix(in srgb, var(--zli-amber) 55%, transparent); border-radius: 10px;
+}
+.session-row.draft-card:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: 1px; }
+.draft-card-copy { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 1px; }
+.draft-card-line { display: flex; min-width: 0; align-items: center; gap: 6px; padding-right: 20px; line-height: 16px; }
+.draft-card-label { flex: 0 0 auto; color: var(--zli-amber-ink); font-size: var(--zli-text-xs); font-weight: 600; }
+.draft-card-meta { min-width: 0; overflow: hidden; color: var(--zli-dim); font-size: var(--zli-text-xs); text-overflow: ellipsis; white-space: nowrap; }
+.draft-card-text { overflow: hidden; color: var(--zli-text); font-size: var(--zli-text-sm); line-height: 18px; text-overflow: ellipsis; white-space: nowrap; }
+.draft-entry > .row-more { top: 14px; }
+/* An existing chat with unsent text in its message box or side question. */
+.session-draft-tag {
+  flex: 0 0 auto; padding: 0 6px; border-radius: var(--zli-radius-pill); background: var(--zli-amber-soft);
+  color: var(--zli-amber-ink); font-size: var(--zli-text-2xs); font-weight: 500; line-height: 16px;
+}
+
+/* ---------- The details picked for each chat ---------- */
+.chat-changes { display: inline-flex; flex: 0 0 auto; gap: 5px; font-family: var(--zli-mono); font-size: var(--zli-text-2xs); font-variant-numeric: tabular-nums; line-height: 18px; }
+.chat-changes .is-added { color: var(--zli-green); }
+.chat-changes .is-removed { color: var(--zli-red); }
+/* The time sits before the state, which says more. */
+.activity-state + .activity-state { margin-left: 0; padding-left: 3px; }
+.activity-state + .activity-state.is-waiting { padding: 0 7px; }
+/* Settle sits beside the menu on hover, so the title leaves room for both. Touch has it in the menu. */
+.session-entry:has(> .row-more > .row-settle):is(:has(> .session-row:hover), :has(> .row-more:hover), :has(> .row-more :focus-visible), :has(> .row-more [aria-expanded="true"])) > .session-row :is(.activity-state:last-child, .session-side) { min-width: 46px; }
+@media (hover: none) { .row-settle { display: none; } }
+/* Without a second line the row closes up. */
+.session-row.is-activity.is-short { min-height: 32px; padding-top: 7px; padding-bottom: 7px; }
+.session-row.is-activity.is-short ~ .row-more { top: 16px; }
+.sidebar.is-dense .session-row.is-activity.is-short { min-height: 26px; padding-top: 4px; padding-bottom: 4px; }
+.sidebar.is-dense .session-row.is-activity.is-short ~ .row-more { top: 13px; }
+/* Under a project the row keeps its one line and grows by the details below it. */
+.session-row.is-one-line.has-meta { height: auto; min-height: 46px; align-items: flex-start; padding-top: 6px; padding-bottom: 6px; }
+.sidebar.is-dense .session-row.is-one-line.has-meta { height: auto; min-height: 40px; padding-top: 4px; padding-bottom: 4px; }
+.session-row.is-one-line .session-side { gap: 8px; }
+.session-row.has-meta .activity-meta { font-family: var(--zli-mono); font-size: var(--zli-text-2xs); }
+.session-row.has-meta .activity-meta .activity-branch { max-width: none; flex: 0 1 auto; margin-left: 0; }
+.session-agents { display: inline-flex; flex: 0 0 auto; color: var(--zli-muted); }
+.session-line .session-agents { margin-right: 6px; }
+/* Details moved beside the title keep the quiet look they have under it. */
+:is(.activity-title, .session-line) > .activity-time, :is(.activity-title, .session-line, .session-side) > :is(.activity-project, .activity-branch) { display: inline-flex; overflow: hidden; min-width: 0; max-width: 40%; flex: 0 1 auto; align-items: center; gap: 4px; margin: 0; color: var(--zli-dim); font-family: var(--zli-mono); font-size: var(--zli-text-2xs); }
+:is(.activity-title, .session-line, .session-side) > :is(.activity-project, .activity-branch) > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.activity-time { flex: 0 0 auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.session-line > :is(.activity-project, .activity-branch, .activity-time, .chat-changes, .worktree-pr) { margin-right: 6px; }
+.session-side > .activity-branch { max-width: 110px; }
+/* A full line gives up the branch and project before the title. */
+:is(.activity-title, .session-line):has(> :is(.activity-project, .activity-branch)) > .session-title { min-width: 64px; }
+/* With no time at the end, the buttons that show on hover need room of their own. */
+.session-entry:has(> .row-more > .row-settle):is(:has(> .session-row:hover), :has(> .row-more:hover), :has(> .row-more :focus-visible), :has(> .row-more [aria-expanded="true"])) > .session-row.is-activity .activity-title:not(:has(> .activity-state:last-child)) { padding-right: 52px; }

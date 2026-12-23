@@ -58,6 +58,11 @@ export function UpdatesSection({ updates, onRestart }: { updates: Updates | unde
                 Open the release page
               </Button>
             ) : null}
+            {state.status === "error" ? (
+              <Button size="sm" icon="externalLink" onClick={() => void updates.openReleasePage()}>
+                Open the release page
+              </Button>
+            ) : null}
             {state.status === "ready" ? (
               <Button size="sm" variant="primary" icon="rotate" onClick={onRestart}>
                 Restart to update

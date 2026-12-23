@@ -10,8 +10,10 @@ import {
   WorktreeId,
 } from "@zli-v2/contracts";
 import { act } from "react";
-import { createRoot } from "react-dom/client";
+import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { refreshPullRequest, resetPullRequestStoreForTests } from "./review/pullRequestStore.js";
+import { resetShippedPullRequestsForTests } from "./review/shippedPullRequests.js";
 import type { MobileBridge, ZliBridge } from "./runtime/bridge.js";
 import { DEFAULT_SETTINGS, updateAppSettings } from "./settings/appSettings.js";
 import { AppShell } from "./shell/AppShell.js";
@@ -172,11 +174,15 @@ function makeBridge(current: RuntimeProjection, dispatched: unknown[] = []): Zli
   };
 }
 
+const roots: Root[] = [];
+
 async function render(bridge: ZliBridge) {
   const container = document.createElement("div");
   document.body.append(container);
+  const root = createRoot(container);
+  roots.push(root);
   await act(async () => {
-    createRoot(container).render(<AppShell bridge={bridge} />);
+    root.render(<AppShell bridge={bridge} />);
   });
   return container;
 }
@@ -195,6 +201,7 @@ async function openNewAgentOptions(container: HTMLElement) {
   await act(async () => {
     button(container, "New agent with options")?.click();
   });
+  await act(() => vi.dynamicImportSettled());
 }
 
 function button(container: HTMLElement, name: string): HTMLButtonElement | undefined {
@@ -206,7 +213,11 @@ function button(container: HTMLElement, name: string): HTMLButtonElement | undef
 // These read the sidebar's project tree; the activity list has tests of its own.
 beforeEach(() => updateAppSettings((current) => ({ ...current, sidebarView: "projects" })));
 
-afterEach(() => {
+afterEach(async () => {
+  // An app left mounted redraws in every later test, which made the last ones time out on slow runners.
+  await act(async () => {
+    for (const root of roots.splice(0)) root.unmount();
+  });
   document.body.replaceChildren();
   window.localStorage.clear();
 });
@@ -310,6 +321,24 @@ describe("AppShell", () => {
     expect(button(container, "Right panel")?.getAttribute("aria-pressed")).toBe("true");
   });
 
+  it("leaves the screen alone when an agent in another worktree opens a page", async () => {
+    const otherWorktreeId = WorktreeId.parse("00000000-0000-4000-8000-000000000012");
+    const container = await render(
+      makeBridge({
+        ...projection,
+        worktrees: [
+          ...projection.worktrees,
+          { worktreeId: otherWorktreeId, projectId, path: "C:/repo-other", branch: "feature", status: "ready" },
+        ],
+      }),
+    );
+    await act(async () => {
+      revealListener?.({ browserTabId: "00000000-0000-4000-8000-000000000021", worktreeId: otherWorktreeId });
+    });
+    expect(container.querySelector('[aria-label="Browser panel"]')).toBeNull();
+    expect(button(container, "Right panel")?.getAttribute("aria-pressed")).not.toBe("true");
+  });
+
   it("filters palette commands and closes the palette before opening help", async () => {
     const container = await render(makeBridge(projection));
     await act(async () => {
@@ -376,9 +405,12 @@ describe("AppShell", () => {
     await act(async () => {
       button(container, "Pop out mobile device")?.click();
     });
-    await vi.waitFor(() => expect(popOut).toHaveBeenCalledWith(device.deviceId));
+    // The Mobile pane loads lazily and pops the device out once its list arrives, which a busy runner takes a while to do.
+    await vi.waitFor(() => expect(popOut).toHaveBeenCalledWith(device.deviceId), { timeout: 5000 });
     expect(popOut).toHaveBeenCalledTimes(1);
-    await vi.waitFor(() => expect(container.textContent).toContain("Pixel_8 is open in its own window."));
+    await vi.waitFor(() => expect(container.textContent).toContain("Pixel_8 is open in its own window."), {
+      timeout: 5000,
+    });
   });
 
   it("starts a new agent CLI in a terminal tile in the chosen worktree", async () => {
@@ -446,6 +478,7 @@ describe("AppShell", () => {
     await act(async () => {
       button(container, "Close tile")?.click();
     });
+    await act(() => vi.dynamicImportSettled());
     expect(container.querySelector('[role="dialog"][aria-label="Close agent"]')).not.toBeNull();
     await act(async () => {
       button(container, "Keep running")?.click();
@@ -467,6 +500,7 @@ describe("AppShell", () => {
     await act(async () => {
       button(container, "Close tile")?.click();
     });
+    await act(() => vi.dynamicImportSettled());
     await act(async () => {
       button(container, "Stop and close")?.click();
     });
@@ -483,6 +517,7 @@ describe("AppShell", () => {
     await act(async () => {
       button(document.body, "Delete agent")?.click();
     });
+    await act(() => vi.dynamicImportSettled());
     const dialog = container.querySelector('[role="dialog"][aria-label="Delete agent"]');
     expect(dialog?.textContent).toContain("Stops Claude Code");
     await act(async () => {
@@ -507,6 +542,7 @@ describe("AppShell", () => {
     await act(async () => {
       button(document.body, "Delete agent")?.click();
     });
+    await act(() => vi.dynamicImportSettled());
     const dialog = container.querySelector('[role="dialog"][aria-label="Delete agent"]');
     expect(dialog?.textContent).not.toContain("Stops");
     const checkbox = dialog?.querySelector<HTMLInputElement>('input[type="checkbox"]');
@@ -651,6 +687,7 @@ describe("AppShell", () => {
     const terminals = () => commands(dispatched).filter((command) => command.type === "terminal.create");
 
     await runFromPalette();
+    await act(() => vi.dynamicImportSettled());
     const dialog = container.querySelector('[role="dialog"][aria-label="Run plugin action"]');
     expect(dialog?.querySelector(".dialog-title")?.textContent).toBe("Run Test from Kit?");
     expect(dialog?.querySelector("pre code")?.textContent).toBe("npm test");
@@ -944,7 +981,7 @@ describe("Add project", () => {
 });
 
 // Each test renders the whole shell and lazy-loads the dialog, which can pass the default 5s on macOS CI.
-describe("Settings", { timeout: 20_000 }, () => {
+describe("Settings", { timeout: 30_000 }, () => {
   const setValue = async (element: HTMLInputElement, value: string) => {
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(element, value);
@@ -1256,6 +1293,7 @@ describe("Updates", () => {
   const withUpdates = (base: ZliBridge, status: UpdateStatus, whatsNew?: WhatsNew) => {
     const calls: string[] = [];
     let listener: ((next: UpdateStatus) => void) | undefined;
+    let showUpdates: (() => void) | undefined;
     const bridge: ZliBridge = {
       ...base,
       updates: {
@@ -1265,6 +1303,10 @@ describe("Updates", () => {
           return () => {
             listener = undefined;
           };
+        },
+        onShow: (listener) => {
+          showUpdates = listener;
+          return () => undefined;
         },
         check: async () => {
           calls.push("check");
@@ -1291,9 +1333,16 @@ describe("Updates", () => {
         },
       },
     };
-    return { bridge, calls, push: (next: UpdateStatus) => listener?.(next) };
+    return { bridge, calls, push: (next: UpdateStatus) => listener?.(next), show: () => showUpdates?.() };
   };
   const dialog = (name: string) => document.querySelector<HTMLElement>(`[role="dialog"][aria-label="${name}"]`);
+
+  it("opens Settings at Updates when Check for Updates is picked in the app's menu", async () => {
+    const { bridge, show } = withUpdates(makeBridge(working), ready);
+    await render(bridge);
+    await act(async () => show());
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Install updates automatically"));
+  });
 
   it("restarts into a downloaded update from the sidebar, asking first while an agent works", async () => {
     const { bridge, calls } = withUpdates(makeBridge(working), ready);
@@ -1457,5 +1506,203 @@ describe("Welcome setup", () => {
   it("does not open when projects are already set up", async () => {
     await render(makeBridge(projection));
     expect(welcome()).toBeNull();
+  });
+});
+
+// 30 seconds, as vitest.config.ts gives Windows: a shorter block timeout would undercut it on slow Windows runners.
+describe("Merged pull request settling", { timeout: 30_000 }, () => {
+  it("keeps shared checkout chats in the list while settling isolated worktree chats in activity view", async () => {
+    updateAppSettings((current) => ({ ...current, sidebarView: "activity" }));
+    const project2Id = ProjectId.parse("00000000-0000-4000-8000-000000000020");
+    const checkoutWtId = WorktreeId.parse("00000000-0000-4000-8000-000000000021");
+    const legacyCheckoutWtId = WorktreeId.parse("00000000-0000-4000-8000-000000000022");
+    const isolatedWtId = WorktreeId.parse("00000000-0000-4000-8000-000000000023");
+    const checkoutChatId = "00000000-0000-4000-8000-000000000901";
+    const legacyChatId = "00000000-0000-4000-8000-000000000902";
+    const isolatedChatId = "00000000-0000-4000-8000-000000000903";
+    const current: RuntimeProjection = {
+      ...discovered,
+      projects: [
+        { projectId, path: "C:/repo", name: "repo", agentsTrusted: true },
+        { projectId: project2Id, path: "C:/api", name: "api", agentsTrusted: true },
+      ],
+      worktrees: [
+        {
+          worktreeId: checkoutWtId,
+          projectId,
+          path: "C:/repo",
+          branch: "feat/merged",
+          status: "ready",
+          kind: "checkout",
+        },
+        {
+          worktreeId: legacyCheckoutWtId,
+          projectId: project2Id,
+          path: "C:/api",
+          branch: "feat/legacy",
+          status: "ready",
+        },
+        {
+          worktreeId: isolatedWtId,
+          projectId,
+          path: "C:/repo-worktrees/feat",
+          branch: "feat/isolated",
+          status: "ready",
+          kind: "worktree",
+        },
+      ],
+      threads: [
+        {
+          threadId: "00000000-0000-4000-8000-000000000911",
+          worktreeId: checkoutWtId,
+          provider: "claude-code",
+          status: "idle",
+          capabilities: {},
+          sessionId: checkoutChatId,
+          createdAt: "2026-01-01T09:00:00.000Z",
+          updatedAt: "2026-01-01T09:00:00.000Z",
+        },
+        {
+          threadId: "00000000-0000-4000-8000-000000000912",
+          worktreeId: legacyCheckoutWtId,
+          provider: "claude-code",
+          status: "idle",
+          capabilities: {},
+          sessionId: legacyChatId,
+          createdAt: "2026-01-01T09:05:00.000Z",
+          updatedAt: "2026-01-01T09:05:00.000Z",
+        },
+        {
+          threadId: "00000000-0000-4000-8000-000000000913",
+          worktreeId: isolatedWtId,
+          provider: "claude-code",
+          status: "idle",
+          capabilities: {},
+          sessionId: isolatedChatId,
+          createdAt: "2026-01-01T09:10:00.000Z",
+          updatedAt: "2026-01-01T09:10:00.000Z",
+        },
+      ] as RuntimeProjection["threads"],
+      messages: [
+        { messageId: "m-911", threadId: "00000000-0000-4000-8000-000000000911", role: "user", text: "Checkout chat" },
+        {
+          messageId: "m-912",
+          threadId: "00000000-0000-4000-8000-000000000912",
+          role: "user",
+          text: "Legacy checkout chat",
+        },
+        {
+          messageId: "m-913",
+          threadId: "00000000-0000-4000-8000-000000000913",
+          role: "user",
+          text: "Isolated worktree chat",
+        },
+      ] as RuntimeProjection["messages"],
+    };
+    const bridge = makeBridge(current);
+    bridge.runtime.dispatch = async (request: unknown) => {
+      const command = (request as { command: { type: string; worktreeId?: string } }).command;
+      if (command.type === "review.pr.status") {
+        return {
+          commandId: CommandId.parse("00000000-0000-4000-8000-000000000099"),
+          accepted: true as const,
+          result: {
+            branch: "feat/merged",
+            pullRequest: {
+              number: 42,
+              url: "https://github.com/acme/repo/pull/42",
+              state: "MERGED",
+              isDraft: false,
+            },
+            uncommittedFiles: 0,
+            defaults: { title: "Merged", body: "", base: "main" },
+          },
+        };
+      }
+      return { commandId: CommandId.parse("00000000-0000-4000-8000-000000000099"), accepted: true as const };
+    };
+    try {
+      const container = await render(bridge);
+      await vi.waitFor(() => {
+        expect(container.querySelector(".sidebar-settled .sidebar-settled-count")?.textContent).toBe("1");
+      });
+      const activeTitles = [...container.querySelectorAll(".session-row.is-activity .session-title")].map(
+        (node) => node.textContent,
+      );
+      expect(activeTitles).toContain("Checkout chat");
+      expect(activeTitles).toContain("Legacy checkout chat");
+      expect(activeTitles).not.toContain("Isolated worktree chat");
+    } finally {
+      await act(async () => resetPullRequestStoreForTests());
+    }
+  });
+
+  it("keeps a merged chat settled after its worktree moves to a branch without a pull request", async () => {
+    updateAppSettings((current) => ({ ...current, sidebarView: "activity" }));
+    const worktreeId = WorktreeId.parse("00000000-0000-4000-8000-000000000031");
+    const chatId = "00000000-0000-4000-8000-000000000931";
+    const threadId = "00000000-0000-4000-8000-000000000941";
+    const current: RuntimeProjection = {
+      ...discovered,
+      projects: [{ projectId, path: "C:/repo", name: "repo", agentsTrusted: true }],
+      worktrees: [
+        {
+          worktreeId,
+          projectId,
+          path: "C:/repo-worktrees/shipped",
+          branch: "feat/shipped",
+          status: "ready",
+          kind: "worktree",
+        },
+      ],
+      threads: [
+        {
+          threadId,
+          worktreeId,
+          provider: "claude-code",
+          status: "idle",
+          capabilities: {},
+          sessionId: chatId,
+          createdAt: "2026-01-01T09:00:00.000Z",
+          updatedAt: "2026-01-01T09:00:00.000Z",
+        },
+      ] as RuntimeProjection["threads"],
+      messages: [{ messageId: "m-931", threadId, role: "user", text: "Shipped chat" }] as RuntimeProjection["messages"],
+    };
+    const commandId = CommandId.parse("00000000-0000-4000-8000-000000000099");
+    const merged = {
+      branch: "feat/shipped",
+      pullRequest: { number: 205, url: "https://github.com/acme/repo/pull/205", state: "MERGED", isDraft: false },
+      uncommittedFiles: 0,
+      defaults: { title: "Shipped", body: "", base: "main" },
+    };
+    const bridge = makeBridge(current);
+    bridge.runtime.dispatch = async (request: unknown) => {
+      const command = (request as { command: { type: string } }).command;
+      if (command.type === "review.pr.status") return { commandId, accepted: true as const, result: merged };
+      return { commandId, accepted: true as const };
+    };
+    const settledCount = (container: HTMLElement) =>
+      container.querySelector(".sidebar-settled .sidebar-settled-count")?.textContent;
+    try {
+      const container = await render(bridge);
+      await vi.waitFor(() => expect(settledCount(container)).toBe("1"));
+
+      // The agent switches the folder back to its own branch, which has no pull request on GitHub.
+      const moved = { ...merged, branch: "zli/chat", pullRequest: undefined };
+      await act(async () => {
+        await refreshPullRequest(async () => ({ commandId, accepted: true, result: moved }) as never, worktreeId, true);
+      });
+      expect(settledCount(container)).toBe("1");
+      const activeTitles = [...container.querySelectorAll(".session-row.is-activity .session-title")].map(
+        (node) => node.textContent,
+      );
+      expect(activeTitles).not.toContain("Shipped chat");
+    } finally {
+      await act(async () => {
+        resetPullRequestStoreForTests();
+        resetShippedPullRequestsForTests();
+      });
+    }
   });
 });

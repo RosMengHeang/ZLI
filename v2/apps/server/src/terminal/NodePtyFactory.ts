@@ -6,6 +6,7 @@ import { withoutPrivateEnv, ZLI_AGENT_CONTROL_ENV } from "@zli-v2/contracts";
 import { planSpawn } from "@zli-v2/shared";
 
 import { prependPath } from "../browser-tool/browserTool.js";
+import { IN_HOST_BUNDLE } from "../remote/hostBundle.js";
 import type { PtyFactory, PtyProcess, PtySpawnInput } from "./TerminalService.js";
 
 type NodePtyProcess = {
@@ -33,6 +34,18 @@ type NodePtyFactoryOptions = {
 };
 
 const requireForNodePty = createRequire(import.meta.url);
+
+/**
+ * zli-host.js carries node-pty's JavaScript inside it, with its Linux add-on in build/Release next to it. Every
+ * other bundle finds node-pty in node_modules.
+ */
+async function loadNodePty(): Promise<NodePtyModule> {
+  if (IN_HOST_BUNDLE) {
+    const loaded = (await import("node-pty")) as NodePtyModule & { default?: NodePtyModule };
+    return loaded.default ?? loaded;
+  }
+  return requireForNodePty("node-pty") as NodePtyModule;
+}
 const execFileAsync = promisify(execFile);
 
 async function listProcesses(): Promise<ProcessEntry[]> {
@@ -81,6 +94,38 @@ function childPtyEnv(
   return withoutPrivateEnv(env, { keep: [ZLI_AGENT_CONTROL_ENV] });
 }
 
+/** Large enough to save most of the per-chunk work, small enough that history is still trimmed in small steps. */
+const MAX_BATCH_CHARS = 16 * 1024;
+
+/**
+ * Joins the reads of one event loop turn. macOS hands out terminal output about 1 KB at a time, and each read would
+ * otherwise become its own history entry, daemon frame, and window update. Nothing waits longer than that turn.
+ */
+class OutputBatch {
+  private pending = "";
+  private scheduled = false;
+
+  constructor(private readonly listener: (data: string) => void) {}
+
+  push(data: string): void {
+    this.pending += data;
+    if (this.pending.length >= MAX_BATCH_CHARS) this.flush();
+    if (this.scheduled || this.pending.length === 0) return;
+    this.scheduled = true;
+    setImmediate(() => {
+      this.scheduled = false;
+      this.flush();
+    });
+  }
+
+  flush(): void {
+    if (this.pending.length === 0) return;
+    const data = this.pending;
+    this.pending = "";
+    this.listener(data);
+  }
+}
+
 export class NodePtyFactory implements PtyFactory {
   private readonly load: () => Promise<NodePtyModule>;
   private readonly platform: NodeJS.Platform;
@@ -88,7 +133,7 @@ export class NodePtyFactory implements PtyFactory {
   private readonly listProcesses: () => Promise<ProcessEntry[]>;
 
   constructor(options: NodePtyFactoryOptions = {}) {
-    this.load = options.load ?? (() => Promise.resolve(requireForNodePty("node-pty") as NodePtyModule));
+    this.load = options.load ?? loadNodePty;
     this.platform = options.platform ?? process.platform;
     this.signal = options.signal ?? ((pid, signal) => process.kill(pid, signal));
     this.listProcesses = options.listProcesses ?? listProcesses;
@@ -109,19 +154,27 @@ export class NodePtyFactory implements PtyFactory {
       env,
       name: "xterm-256color",
     });
+    const batches = new Set<OutputBatch>();
     return {
       pid: ptyProcess.pid,
       write: (data) => ptyProcess.write(data),
       resize: (cols, rows) => ptyProcess.resize(cols, rows),
       kill: (force) => this.kill(ptyProcess, force === true),
       onData: (listener) => {
-        const subscription = ptyProcess.onData(listener);
-        return () => subscription.dispose();
+        const batch = new OutputBatch(listener);
+        batches.add(batch);
+        const subscription = ptyProcess.onData((data) => batch.push(data));
+        return () => {
+          subscription.dispose();
+          batches.delete(batch);
+          batch.flush();
+        };
       },
       onExit: (listener) => {
-        const subscription = ptyProcess.onExit((event) =>
-          listener({ code: event.exitCode, signal: event.signal ?? null }),
-        );
+        const subscription = ptyProcess.onExit((event) => {
+          for (const batch of batches) batch.flush();
+          listener({ code: event.exitCode, signal: event.signal ?? null });
+        });
         return () => subscription.dispose();
       },
     };

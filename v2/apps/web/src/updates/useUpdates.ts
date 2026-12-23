@@ -2,6 +2,7 @@ import type { UpdateStatus, WhatsNew } from "@zli-v2/contracts";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import type { ZliBridge } from "../runtime/bridge.js";
+import { requestSettings } from "../settings/openSettings.js";
 
 type UpdatesBridge = NonNullable<ZliBridge["updates"]>;
 
@@ -31,6 +32,9 @@ export function useUpdates(bridge: ZliBridge | undefined) {
       off();
     };
   }, [updates]);
+
+  // "Check for Updates…" in the app's menu or the tray's: the answer shows in Settings.
+  useEffect(() => updates?.onShow?.(() => requestSettings("updates")), [updates]);
 
   const run = useCallback(
     async (action: (bridge: UpdatesBridge) => Promise<UpdateStatus>) => {

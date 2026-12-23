@@ -279,11 +279,16 @@ describe("BrowserManager", () => {
       {
         create: () => {
           const view = createFakeView("about:blank");
+          let superseding = false;
+          Object.assign(view.webContents, { isLoading: () => superseding });
           view.webContents.loadURL = async () => {
             const mode = failNext;
             failNext = undefined;
-            if (mode === "abort")
+            if (mode === "abort") {
+              superseding = true;
               throw Object.assign(new Error("ERR_ABORTED (-3)"), { code: "ERR_ABORTED", errno: -3 });
+            }
+            superseding = false;
             if (mode === "refuse") throw new Error("ERR_CONNECTION_REFUSED (-102)");
           };
           return view;
@@ -303,6 +308,102 @@ describe("BrowserManager", () => {
     const recovered = await manager.navigate({ browserTabId: tab.browserTabId, url: "https://example.org" });
     expect(recovered.loadError).toBeUndefined();
     expect("loadError" in recovered).toBe(false);
+  });
+
+  describe("a first load aborted with nothing taking over", () => {
+    const aborted = () => Object.assign(new Error("ERR_ABORTED (-3)"), { code: "ERR_ABORTED", errno: -3 });
+    function abortingManager(aborts: number, options: { sessionModule?: unknown } = {}) {
+      const views: Array<ReturnType<typeof createFakeView>> = [];
+      let remaining = aborts;
+      const manager = new BrowserManager(
+        {
+          create: () => {
+            const view = createFakeView("");
+            const load = view.webContents.loadURL;
+            view.webContents.loadURL = async (next: string) => {
+              if (remaining > 0) {
+                remaining -= 1;
+                view.loadedUrls.push(next);
+                throw aborted();
+              }
+              await load(next);
+            };
+            views.push(view);
+            return view;
+          },
+        },
+        { addChildView: () => undefined, removeChildView: () => undefined },
+        options as ConstructorParameters<typeof BrowserManager>[2],
+      );
+      return { manager, views };
+    }
+
+    it("loads the page again once", async () => {
+      const { manager, views } = abortingManager(1);
+      const tab = await manager.create({ worktreeId, profileId, url: "http://127.0.0.1:5173/" });
+
+      expect(views[0]?.loadedUrls).toEqual(["http://127.0.0.1:5173/", "http://127.0.0.1:5173/"]);
+      expect(tab.loadError).toBeUndefined();
+    });
+
+    it("reports the failure when the second try is aborted too", async () => {
+      const { manager, views } = abortingManager(2);
+      const tab = await manager.create({ worktreeId, profileId, url: "http://127.0.0.1:5173/" });
+
+      expect(views[0]?.loadedUrls).toHaveLength(2);
+      expect(tab).toMatchObject({ status: "crashed" });
+      expect(tab.loadError).toBe("Could not load http://127.0.0.1:5173/: the page stopped loading before it opened");
+    });
+
+    it("does not fetch a download twice", async () => {
+      let onDownload: ((event: unknown, item: unknown, contents: unknown) => void) | undefined;
+      const browserSession = {
+        setPermissionRequestHandler: () => undefined,
+        setPermissionCheckHandler: () => undefined,
+        clearStorageData: async () => undefined,
+        clearCache: async () => undefined,
+        on: (_event: string, listener: typeof onDownload) => {
+          onDownload = listener;
+        },
+      };
+      const { manager, views } = abortingManager(1, { sessionModule: { fromPartition: () => browserSession } });
+      const created = manager.create({ worktreeId, profileId, url: "http://127.0.0.1:5173/report.pdf" });
+      onDownload?.({}, {}, views[0]?.webContents);
+      const tab = await created;
+
+      expect(views[0]?.loadedUrls).toEqual(["http://127.0.0.1:5173/report.pdf"]);
+      expect(tab.loadError).toBeUndefined();
+    });
+
+    it("does not start a load the person stopped", async () => {
+      const views: Array<ReturnType<typeof createFakeView>> = [];
+      let release: (() => void) | undefined;
+      const manager = new BrowserManager(
+        {
+          create: () => {
+            const view = createFakeView("");
+            view.webContents.loadURL = (next: string) => {
+              view.loadedUrls.push(next);
+              return new Promise((_resolve, reject) => {
+                release = () => reject(aborted());
+              });
+            };
+            views.push(view);
+            return view;
+          },
+        },
+        { addChildView: () => undefined, removeChildView: () => undefined },
+      );
+      const created = manager.create({ worktreeId, profileId, url: "http://127.0.0.1:5173/" });
+      await new Promise((resolveDelay) => setTimeout(resolveDelay, 0));
+      const browserTabId = manager.list(worktreeId)[0]?.browserTabId ?? "";
+      manager.stop(browserTabId);
+      release?.();
+      const tab = await created;
+
+      expect(views[0]?.loadedUrls).toHaveLength(1);
+      expect(tab.loadError).toBeUndefined();
+    });
   });
 
   it("removes the native view when tab setup fails before registration", async () => {

@@ -1,4 +1,5 @@
 import { useCallback, useState } from "react";
+import { askedAfter } from "./activity.js";
 
 const STORAGE_KEY = "zli.sidebar.collapsed";
 
@@ -42,6 +43,144 @@ function write(next: SidebarCollapsed): void {
   } catch {
     // Storage can be full or blocked; the sidebar still works for this window.
   }
+}
+
+const SETTLED_KEY = "zli.sidebar.settled";
+
+/**
+ * Chats the person settled or unsettled by hand, which win over the automatic rule. `keys` holds the pull request
+ * each choice was made against (see settleKey); a choice without one, from before, holds whatever happens. `at` holds
+ * when each was made: writing in a chat after it was settled brings it back. `since` is when ZLI began to do that, so
+ * chats with older messages stay where they were.
+ */
+export type SettledChoices = {
+  settled: string[];
+  unsettled: string[];
+  keys?: Record<string, string>;
+  at?: Record<string, string>;
+  since?: string;
+};
+
+const noChoices = (): SettledChoices => ({ settled: [], unsettled: [] });
+
+/** The text values of a stored record, or undefined when it is not one. */
+function strings(value: unknown): Record<string, string> | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  return Object.fromEntries(
+    Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+  );
+}
+
+export function parseSettledChoices(raw: string | null): SettledChoices {
+  try {
+    const value: unknown = JSON.parse(raw ?? "{}");
+    if (typeof value !== "object" || value === null) return noChoices();
+    const record = value as Record<string, unknown>;
+    const keys = strings(record.keys);
+    const at = strings(record.at);
+    return {
+      settled: ids(record.settled),
+      unsettled: ids(record.unsettled),
+      ...(keys ? { keys } : {}),
+      ...(at ? { at } : {}),
+      ...(typeof record.since === "string" ? { since: record.since } : {}),
+    };
+  } catch {
+    return noChoices();
+  }
+}
+
+/**
+ * The person's choice for a chat, while its pull request is still the one the choice was made against. Settling ends
+ * when they write in the chat again.
+ */
+export function settledChoice(
+  choices: SettledChoices,
+  sessionId: string,
+  key: string,
+  askedAt?: string,
+): boolean | undefined {
+  const made = choices.keys?.[sessionId];
+  if (made !== undefined && made !== key) return undefined;
+  if (choices.settled.includes(sessionId) && askedAfter(askedAt, choices.at?.[sessionId] ?? choices.since))
+    return undefined;
+  return choices.settled.includes(sessionId) ? true : choices.unsettled.includes(sessionId) ? false : undefined;
+}
+
+export function withSettledChoice(
+  choices: SettledChoices,
+  sessionId: string,
+  settled: boolean,
+  key: string,
+  at = new Date().toISOString(),
+): SettledChoices {
+  const without = (list: string[]) => list.filter((entry) => entry !== sessionId);
+  return {
+    ...choices,
+    settled: settled ? [...without(choices.settled), sessionId] : without(choices.settled),
+    unsettled: settled ? without(choices.unsettled) : [...without(choices.unsettled), sessionId],
+    keys: { ...choices.keys, [sessionId]: key },
+    at: { ...choices.at, [sessionId]: at },
+  };
+}
+
+/** Where chats went before Archived became part of Settled. */
+const ARCHIVED_KEY = "zli.chat.archived";
+const ARCHIVE_DECIDED_KEY = "zli.chat.archive-decided";
+
+/** Moves chats archived by an older version into Settled, so none of them is lost from view. */
+export function withArchivedChats(choices: SettledChoices, rawArchived: string | null): SettledChoices {
+  let archived: string[];
+  try {
+    archived = ids(JSON.parse(rawArchived ?? "[]"));
+  } catch {
+    archived = [];
+  }
+  const moved = archived.filter((id) => !choices.settled.includes(id) && !choices.unsettled.includes(id));
+  return moved.length === 0 ? choices : { ...choices, settled: [...choices.settled, ...moved] };
+}
+
+function readSettledChoices(): SettledChoices {
+  let stored = parseSettledChoices(window.localStorage.getItem(SETTLED_KEY));
+  if (!stored.since) {
+    stored = { ...stored, since: new Date().toISOString() };
+    window.localStorage.setItem(SETTLED_KEY, JSON.stringify(stored));
+  }
+  const rawArchived = window.localStorage.getItem(ARCHIVED_KEY);
+  if (rawArchived === null) return stored;
+  const choices = withArchivedChats(stored, rawArchived);
+  window.localStorage.setItem(SETTLED_KEY, JSON.stringify(choices));
+  window.localStorage.removeItem(ARCHIVED_KEY);
+  window.localStorage.removeItem(ARCHIVE_DECIDED_KEY);
+  return choices;
+}
+
+/** The settle choices, remembered across restarts. */
+export function useSettledChoices() {
+  const [choices, setChoices] = useState<SettledChoices>(() => {
+    try {
+      return readSettledChoices();
+    } catch {
+      return noChoices();
+    }
+  });
+  const choose = useCallback((sessionId: string, settled: boolean, key: string) => {
+    setChoices((current) => {
+      const next = withSettledChoice(current, sessionId, settled, key);
+      try {
+        window.localStorage.setItem(SETTLED_KEY, JSON.stringify(next));
+      } catch {
+        // Storage can be full or blocked; the choice still holds for this window.
+      }
+      return next;
+    });
+  }, []);
+  const choice = useCallback(
+    (sessionId: string, key: string, askedAt?: string): boolean | undefined =>
+      settledChoice(choices, sessionId, key, askedAt),
+    [choices],
+  );
+  return { choice, choose, since: choices.since };
 }
 
 const BRANCHES_PROJECT_KEY = "zli.sidebar.branchesProject";

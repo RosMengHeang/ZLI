@@ -1,4 +1,10 @@
-import type { AgentServer, DevServerProjection, TerminalProjection, ThreadActivityProjection } from "@zli-v2/contracts";
+import type {
+  AgentServer,
+  BackgroundCommand,
+  DevServerProjection,
+  TerminalProjection,
+  ThreadActivityProjection,
+} from "@zli-v2/contracts";
 import { describe, expect, it } from "vitest";
 
 import { LONG_COMMAND_MS, mayHaveAgentServer, runningEntries } from "./running.js";
@@ -88,7 +94,30 @@ describe("runningEntries", () => {
   });
 });
 
+describe("runningEntries background commands", () => {
+  const background = [
+    { threadId: "th1", activityId: "b1", command: "pnpm run desktop:dev", title: "Start the desktop app" },
+    { threadId: "th1", activityId: "a1", command: "npm run dev", title: "Dev" },
+  ] as BackgroundCommand[];
+
+  it("lists each one ZLI found once, with what stops it, even after the agent's turn ends", () => {
+    const agentServers = [
+      { threadId: "th1", activityId: "a1", url: "http://localhost:5173/", port: 5173, title: "Dev" },
+    ] as AgentServer[];
+    const entries = runningEntries({ ...base, threadStatus: "idle", agentServers, background });
+    expect(entries.map((entry) => [entry.name, entry.icon, entry.background?.activityId])).toEqual([
+      ["localhost:5173", "globe", "a1"],
+      ["pnpm run desktop:dev", "terminal", "b1"],
+    ]);
+    expect(entries[1]?.detail).toBeUndefined();
+  });
+});
+
 describe("mayHaveAgentServer", () => {
+  it("is true when a command step was left running in the background", () => {
+    expect(mayHaveAgentServer([step("a", { status: "completed", background: true })])).toBe(true);
+  });
+
   it("is true only when a command step printed a local address", () => {
     expect(mayHaveAgentServer([step("a", { detail: "Local: http://localhost:5173/" })])).toBe(true);
     expect(mayHaveAgentServer([step("a", { detail: "done" })])).toBe(false);

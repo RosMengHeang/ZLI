@@ -43,7 +43,8 @@ export function agentTitle(
 
 export function threadMessages(projection: RuntimeProjection, threadId: string): ThreadMessageProjection[] {
   return (projection.messages ?? []).filter(
-    (message) => message.threadId === threadId && (message.text.trim() || message.attachments?.length),
+    (message) =>
+      message.threadId === threadId && (message.text.trim() || message.attachments?.length || message.visual),
   );
 }
 

@@ -7,6 +7,7 @@ import { Button } from "../ui/Button.js";
 import { Field } from "../ui/Field.js";
 import { Icon } from "../ui/Icon.js";
 import { listMcpServers } from "./mcpServers.js";
+import { SettingsSkeleton } from "./SettingsLayout.js";
 import { listSkills } from "./skills.js";
 import "../plugins/plugins.css";
 
@@ -153,10 +154,7 @@ export function PluginExportForm({
         />
       </Field>
       {lists.status === "loading" ? (
-        <p className="loading-line">
-          <span className="spinner" aria-hidden="true" />
-          Loading your skills and MCP servers
-        </p>
+        <SettingsSkeleton label="Loading your skills and MCP servers" variant="lines" count={3} />
       ) : (
         <>
           {checklist("Skills", lists.skills, skills, setSkills, "You have no skills of your own yet.")}

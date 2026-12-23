@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 
 import { providerDisplayName } from "../agent/providers.js";
-import { useRuntimeSelector } from "../runtime/RuntimeProvider.js";
+import { useRuntimeSelector, useThreadSteps } from "../runtime/RuntimeProvider.js";
 import { Button, IconButton } from "../ui/Button.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
 import { type RunGroup, runStateLabel, runSummary } from "./bestOf.js";
@@ -25,6 +25,11 @@ export function RunsCard({ group, sessions, onOpenRun, onCompare }: RunsCardProp
   const [open, setOpen] = useState(true);
   const groups = useMemo(() => [group], [group]);
   const states = useRunStates(groups, sessions);
+  useThreadSteps(
+    sessions.flatMap((session) =>
+      session.thread && group.sessionIds.includes(session.sessionId) ? [session.thread.threadId] : [],
+    ),
+  );
   const threads = useRuntimeSelector((projection) => projection?.threads);
   const activities = useRuntimeSelector((projection) => projection?.activities);
   const checkpoints = useRuntimeSelector((projection) => projection?.checkpoints);

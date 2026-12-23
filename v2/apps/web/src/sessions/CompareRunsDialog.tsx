@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { Markdown } from "../chat/Markdown.js";
 import { makeCommandId } from "../runtime/commandId.js";
-import { useProjection, useRuntime } from "../runtime/RuntimeProvider.js";
+import { useProjection, useRuntime, useThreadSteps } from "../runtime/RuntimeProvider.js";
 import { Button } from "../ui/Button.js";
 import { Dialog } from "../ui/Dialog.js";
 import { Field } from "../ui/Field.js";
@@ -78,6 +78,11 @@ export function CompareRunsDialog({
   // The shell projection skips chat-only updates; activities and usage here must be current.
   const projection = useProjection();
   const { bridge, dispatch } = useRuntime();
+  useThreadSteps(
+    sessions.flatMap((session) =>
+      session.thread && group.sessionIds.includes(session.sessionId) ? [session.thread.threadId] : [],
+    ),
+  );
   const closeRef = useRef<HTMLButtonElement>(null);
   const runs = useMemo(() => (projection ? runViews(projection, group, sessions) : []), [projection, group, sessions]);
   const rows = useMemo(() => fileMatrix(runs.map((run) => run.files)), [runs]);

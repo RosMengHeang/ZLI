@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 
 /** Claude Code accepts an auto-compact window from 100k to 1M tokens. */
 export const CLAUDE_AUTO_COMPACT_MIN = 100_000;
@@ -22,6 +22,8 @@ export const AgentSettings = z.object({
    * chats and their messages are kept either way. Missing keeps the whole log.
    */
   historyRetentionDays: z.literal(HISTORY_RETENTION_DAYS).optional(),
+  /** Whether a chat suggests the person's next message after a turn. Missing means it does. */
+  suggestPrompts: z.boolean().optional(),
 });
 export type AgentSettings = z.infer<typeof AgentSettings>;
 

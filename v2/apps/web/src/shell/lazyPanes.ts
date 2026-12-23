@@ -1,72 +1,60 @@
-import { lazy } from "react";
+import { lazyPane } from "../ui/lazyPane.js";
 
-export const FilesPane = lazy(() => import("../files/FilesPane.js").then((module) => ({ default: module.FilesPane })));
-export const HandoffDialog = lazy(() =>
-  import("../sessions/HandoffDialog.js").then((module) => ({ default: module.HandoffDialog })),
+export const BuddiesPane = lazyPane(() => import("../buddies/BuddiesPane.js").then((module) => module.BuddiesPane));
+export const HandChatDialog = lazyPane(() =>
+  import("../buddies/HandChatDialog.js").then((module) => module.HandChatDialog),
 );
-export const IssuesDialog = lazy(() =>
-  import("../issues/IssuesDialog.js").then((module) => ({ default: module.IssuesDialog })),
+export const NewAgentDialog = lazyPane(() =>
+  import("../sessions/NewAgentDialog.js").then((module) => module.NewAgentDialog),
 );
-export const ReviewPane = lazy(() =>
-  import("../review/ReviewPane.js").then((module) => ({ default: module.ReviewPane })),
+export const PluginActionDialog = lazyPane(() =>
+  import("../plugins/PluginActionDialog.js").then((module) => module.PluginActionDialog),
 );
-export const WhatsNewDialog = lazy(() =>
-  import("../updates/WhatsNewDialog.js").then((module) => ({ default: module.WhatsNewDialog })),
+export const FilesPane = lazyPane(() => import("../files/FilesPane.js").then((module) => module.FilesPane));
+export const HandoffDialog = lazyPane(() =>
+  import("../sessions/HandoffDialog.js").then((module) => module.HandoffDialog),
 );
-export const BrowserPane = lazy(() =>
-  import("../browser/BrowserPane.js").then((module) => ({ default: module.BrowserPane })),
+export const IssuesDialog = lazyPane(() => import("../issues/IssuesDialog.js").then((module) => module.IssuesDialog));
+export const ReviewPane = lazyPane(() => import("../review/ReviewPane.js").then((module) => module.ReviewPane));
+export const WhatsNewDialog = lazyPane(() =>
+  import("../updates/WhatsNewDialog.js").then((module) => module.WhatsNewDialog),
 );
-export const MobilePane = lazy(() =>
-  import("../mobile/MobilePane.js").then((module) => ({ default: module.MobilePane })),
+export const BrowserPane = lazyPane(() => import("../browser/BrowserPane.js").then((module) => module.BrowserPane));
+export const MobilePane = lazyPane(() => import("../mobile/MobilePane.js").then((module) => module.MobilePane));
+export const PullRequestPane = lazyPane(() =>
+  import("../review/PullRequestPane.js").then((module) => module.PullRequestPane),
 );
-export const PullRequestPane = lazy(() =>
-  import("../review/PullRequestPane.js").then((module) => ({ default: module.PullRequestPane })),
+export const PullRequestsPage = lazyPane(() =>
+  import("../review/PullRequestsPage.js").then((module) => module.PullRequestsPage),
 );
-export const PullRequestsPage = lazy(() =>
-  import("../review/PullRequestsPage.js").then((module) => ({ default: module.PullRequestsPage })),
+export const SettingsDialog = lazyPane(() =>
+  import("../settings/SettingsDialog.js").then((module) => module.SettingsDialog),
 );
-export const SettingsDialog = lazy(() =>
-  import("../settings/SettingsDialog.js").then((module) => ({ default: module.SettingsDialog })),
+export const CompareRunsDialog = lazyPane(() =>
+  import("../sessions/CompareRunsDialog.js").then((module) => module.CompareRunsDialog),
 );
-export const CompareRunsDialog = lazy(() =>
-  import("../sessions/CompareRunsDialog.js").then((module) => ({ default: module.CompareRunsDialog })),
+export const ThemeEditor = lazyPane(() => import("../theme/ThemeEditor.js").then((module) => module.ThemeEditor));
+export const WelcomeDialog = lazyPane(() =>
+  import("../welcome/WelcomeDialog.js").then((module) => module.WelcomeDialog),
 );
-export const ThemeEditor = lazy(() =>
-  import("../theme/ThemeEditor.js").then((module) => ({ default: module.ThemeEditor })),
+export const CloneDialog = lazyPane(() => import("../forges/CloneDialog.js").then((module) => module.CloneDialog));
+export const PromptsDialog = lazyPane(() =>
+  import("../prompts/PromptsDialog.js").then((module) => module.PromptsDialog),
 );
-export const WelcomeDialog = lazy(() =>
-  import("../welcome/WelcomeDialog.js").then((module) => ({ default: module.WelcomeDialog })),
+export const LegacyImportDialog = lazyPane(() =>
+  import("../settings/LegacyImportDialog.js").then((module) => module.LegacyImportDialog),
 );
-export const CloneDialog = lazy(() =>
-  import("../forges/CloneDialog.js").then((module) => ({ default: module.CloneDialog })),
+export const WorktreeDialog = lazyPane(() => import("./WorktreeDialog.js").then((module) => module.WorktreeDialog));
+export const AgentReachDialog = lazyPane(() =>
+  import("../setup/AgentReachDialog.js").then((module) => module.AgentReachDialog),
 );
-export const PromptsDialog = lazy(() =>
-  import("../prompts/PromptsDialog.js").then((module) => ({ default: module.PromptsDialog })),
+export const AgentTrustDialog = lazyPane(() =>
+  import("../setup/AgentTrustDialog.js").then((module) => module.AgentTrustDialog),
 );
-export const LegacyImportDialog = lazy(() =>
-  import("../settings/LegacyImportDialog.js").then((module) => ({ default: module.LegacyImportDialog })),
+export const SetupApprovalDialog = lazyPane(() =>
+  import("../setup/SetupApprovalDialog.js").then((module) => module.SetupApprovalDialog),
 );
-export const WorktreeDialog = lazy(() =>
-  import("./WorktreeDialog.js").then((module) => ({ default: module.WorktreeDialog })),
-);
-export const AgentReachDialog = lazy(() =>
-  import("../setup/AgentReachDialog.js").then((module) => ({ default: module.AgentReachDialog })),
-);
-export const AgentTrustDialog = lazy(() =>
-  import("../setup/AgentTrustDialog.js").then((module) => ({ default: module.AgentTrustDialog })),
-);
-export const SetupApprovalDialog = lazy(() =>
-  import("../setup/SetupApprovalDialog.js").then((module) => ({ default: module.SetupApprovalDialog })),
-);
-export const CloseAgentDialog = lazy(() =>
-  import("./AgentDialogs.js").then((module) => ({ default: module.CloseAgentDialog })),
-);
-export const DeleteAgentDialog = lazy(() =>
-  import("./AgentDialogs.js").then((module) => ({ default: module.DeleteAgentDialog })),
-);
-export const KeepRunDialog = lazy(() =>
-  import("./AgentDialogs.js").then((module) => ({ default: module.KeepRunDialog })),
-);
-export const RenameAgentDialog = lazy(() =>
-  import("./AgentDialogs.js").then((module) => ({ default: module.RenameAgentDialog })),
-);
+export const CloseAgentDialog = lazyPane(() => import("./AgentDialogs.js").then((module) => module.CloseAgentDialog));
+export const DeleteAgentDialog = lazyPane(() => import("./AgentDialogs.js").then((module) => module.DeleteAgentDialog));
+export const KeepRunDialog = lazyPane(() => import("./AgentDialogs.js").then((module) => module.KeepRunDialog));
+export const RenameAgentDialog = lazyPane(() => import("./AgentDialogs.js").then((module) => module.RenameAgentDialog));

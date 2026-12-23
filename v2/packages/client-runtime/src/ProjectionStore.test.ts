@@ -52,6 +52,23 @@ describe("ProjectionStore", () => {
     expect(store.current()?.terminals[0]?.name).toBe("John");
     expect(store.current()?.lastSequence).toBe(2);
   });
+  it("offers a suggested message until it is taken back or a message is sent", () => {
+    const store = new ProjectionStore();
+    const threadId = id("21");
+    store.replace({
+      ...projection(),
+      threads: [{ threadId, worktreeId: id("22"), provider: "codex", status: "idle", capabilities: {} }],
+    });
+    const suggestion = { id: "s1", text: "run the tests" };
+    const offer = { type: "thread.suggestion.changed", threadId, suggestion };
+    store.apply(envelope(1, offer));
+    expect(store.current()?.threads[0]?.suggestion).toEqual(suggestion);
+    store.apply(envelope(2, { type: "thread.suggestion.changed", threadId }));
+    expect(store.current()?.threads[0]).not.toHaveProperty("suggestion");
+    store.apply(envelope(3, offer));
+    expect(store.apply(envelope(4, { type: "thread.send.requested", threadId, text: "hi" }))).toBe("applied");
+    expect(store.current()?.threads[0]).not.toHaveProperty("suggestion");
+  });
   it("applies terminal activity, and drops it once the terminal stops", () => {
     const store = new ProjectionStore();
     store.replace({
@@ -426,5 +443,38 @@ describe("ProjectionStore", () => {
     expect(store.current()?.messages?.[0]?.text).toBe("SECRET_TRANSCRIPT_TEXT");
     expect(JSON.stringify(store.current()?.projectContexts)).not.toContain("SECRET_TRANSCRIPT_TEXT");
     expect(store.current()?.projectContexts?.[0]?.threads.map((thread) => thread.threadId)).toEqual([threadA]);
+  });
+  it("puts a thread's steps in exactly at the event they were read after", () => {
+    const thread = id("21");
+    const reasoning = (text: string) => ({
+      type: "thread.activity.updated",
+      activity: {
+        activityId: id("31"),
+        threadId: thread,
+        kind: "reasoning",
+        title: "Thinking",
+        status: "running",
+        text,
+      },
+    });
+    const full = new ProjectionStore();
+    const light = new ProjectionStore();
+    for (const store of [full, light]) store.replace(projection());
+    full.apply(envelope(1, reasoning("one ")));
+    full.apply(envelope(2, reasoning("two ")));
+    const steps = full.current()?.activities ?? [];
+    expect(steps).toHaveLength(1);
+
+    light.apply(envelope(1, { type: "runtime.ready" }));
+    light.replaceThreadActivities(thread, 2, steps);
+    expect(light.current()?.activities ?? []).toEqual([]);
+    light.apply(envelope(2, reasoning("two ")));
+    expect(light.current()?.activities).toEqual(steps);
+    for (const store of [full, light]) store.apply(envelope(3, reasoning("three")));
+    expect(light.current()?.activities).toEqual(full.current()?.activities);
+
+    // Steps older than what the client already has would undo events, so they are dropped.
+    light.replaceThreadActivities(thread, 2, []);
+    expect(light.current()?.activities).toEqual(full.current()?.activities);
   });
 });

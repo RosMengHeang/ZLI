@@ -1,6 +1,7 @@
 import type { RuntimeProjection, ThreadActivityProjection } from "@zli-v2/contracts";
 
-import { isCheckCommand, type RunState, type RunSummary } from "./bestOf.js";
+import type { RunState, RunSummary } from "./bestOf.js";
+import { isCheckCommand } from "./evidence.js";
 
 /** What happened in one slice of a run's time. Later names win when several steps share a slice. */
 export type TrackSlot = "after" | "quiet" | "step" | "edit" | "passed" | "failed";
@@ -14,7 +15,7 @@ export type RunTrackData = { slots: TrackSlot[]; steps: number; edits: number; f
 function slotFor(activity: ThreadActivityProjection): TrackSlot {
   if (activity.status === "failed") return "failed";
   if (activity.kind === "file-edit") return "edit";
-  if (activity.status === "completed" && isCheckCommand(activity)) return "passed";
+  if (activity.status === "completed" && activity.kind === "command" && isCheckCommand(activity.title)) return "passed";
   return "step";
 }
 

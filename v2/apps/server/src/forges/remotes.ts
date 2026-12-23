@@ -46,18 +46,34 @@ export const CLI_HOSTS: KnownHosts = {
 
 type GitRemote = { name: string; host?: string };
 
+/** What `git remote -v` said: one entry per URL, or why there is none. */
+export type ListedRemotes = { remotes: GitRemote[]; unavailable?: IssueListUnavailable };
+
+export async function listRemotes(runner: ProcessRunner, cwd: string): Promise<ListedRemotes> {
+  const result = await runner("git", ["remote", "-v"], { cwd, timeoutMs: GIT_TIMEOUT_MS });
+  if (result.code !== 0) {
+    const code = /not a git repository/iu.test(result.stderr) ? "not_repo" : "no_remote";
+    return { remotes: [], unavailable: { code } };
+  }
+  const remotes = parseRemotes(result.stdout);
+  return remotes.length === 0 ? { remotes, unavailable: { code: "no_remote" } } : { remotes };
+}
+
 /** Reads the remotes without running gh or glab, so a project hosted elsewhere never shows a CLI problem. */
 export async function readProjectRemotes(
   runner: ProcessRunner,
   cwd: string,
   known: KnownHosts = CLI_HOSTS,
 ): Promise<ProjectRemotes> {
-  const result = await runner("git", ["remote", "-v"], { cwd, timeoutMs: GIT_TIMEOUT_MS });
-  if (result.code !== 0) {
-    return { unavailable: { code: /not a git repository/iu.test(result.stderr) ? "not_repo" : "no_remote" } };
-  }
-  const remotes = parseRemotes(result.stdout);
-  if (remotes.length === 0) return { unavailable: { code: "no_remote" } };
+  return placeRemotes(await listRemotes(runner, cwd), known);
+}
+
+/** Which forge each remote is on. */
+export async function placeRemotes(
+  { remotes, unavailable }: ListedRemotes,
+  known: KnownHosts = CLI_HOSTS,
+): Promise<ProjectRemotes> {
+  if (unavailable) return { unavailable };
   const ordered = [
     ...remotes.filter((remote) => remote.name === "origin"),
     ...remotes.filter((remote) => remote.name !== "origin"),
@@ -132,6 +148,18 @@ export function remoteHost(url: string): string | undefined {
   return host && host.length > 1 ? host.toLowerCase() : undefined;
 }
 
+/**
+ * The GitHub repository a Git remote or web link points to, as "host/owner/repo" in lowercase, since GitHub ignores
+ * case. Undefined when it does not name one.
+ */
+export function githubRepo(url: string): string | undefined {
+  const host = remoteHost(url);
+  const path =
+    /^[a-z][a-z0-9+.-]*:\/\/[^/]*\/(.+)$/iu.exec(url.trim())?.[1] ?? /^[^:/\\]+:(.+)$/u.exec(url.trim())?.[1];
+  const repo = /^\/*([^/\s]+\/[^/\s]+?)(?:\.git)?\/*$/u.exec(path ?? "")?.[1];
+  return host && repo ? `${GITHUB_HOSTS.has(host) ? "github.com" : host}/${repo.toLowerCase()}` : undefined;
+}
+
 const YAML_KEY = /^["']?([^\s"'#:][^"':]*)["']?:\s*$/u;
 
 /** Hosts the GitHub CLI is signed in to, from GH_HOST and its hosts.yml. */
@@ -156,67 +184,79 @@ function ghConfigDir(env: NodeJS.ProcessEnv): string {
   return join(homedir(), ".config", "gh");
 }
 
+/** The config folder of the XDG library glab and tea share, which has its own defaults on macOS and Windows. */
+function xdgConfigHome(env: NodeJS.ProcessEnv, platform: NodeJS.Platform, home: string): string {
+  if (env.XDG_CONFIG_HOME) return env.XDG_CONFIG_HOME;
+  if (platform === "darwin") return join(home, "Library", "Application Support");
+  if (platform === "win32") return env.LOCALAPPDATA || join(home, "AppData", "Local");
+  return join(home, ".config");
+}
+
+/** The first of these files that exists. */
+async function readFirst(paths: readonly string[]): Promise<string | undefined> {
+  for (const path of paths) {
+    const text = await readFile(path, "utf8").catch(() => undefined);
+    if (text !== undefined) return text;
+  }
+  return undefined;
+}
+
 /** Hosts the GitLab CLI is signed in to, from GITLAB_HOST, GL_HOST, and the hosts in its config.yml. */
-export async function readGlabHosts(env: NodeJS.ProcessEnv = process.env): Promise<string[]> {
+export async function readGlabHosts(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  home: string = homedir(),
+): Promise<string[]> {
   // These may be a URL such as https://gitlab.example.com as well as a bare host.
   const hosts = [env.GITLAB_HOST, env.GL_HOST].flatMap((value) =>
     value?.trim() ? [remoteHost(value) ?? value.trim()] : [],
   );
-  try {
-    const text = await readFile(join(glabConfigDir(env), "config.yml"), "utf8");
-    let inHosts = false;
-    let indent: number | undefined;
-    for (const line of text.split(/\r?\n/u)) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith("#")) continue;
-      const depth = line.length - line.trimStart().length;
-      if (depth === 0) {
-        inHosts = /^hosts:\s*$/u.test(trimmed);
-        indent = undefined;
-        continue;
-      }
-      if (!inHosts) continue;
-      indent ??= depth;
-      const key = depth === indent ? YAML_KEY.exec(trimmed)?.[1] : undefined;
-      if (key) hosts.push(key);
+  // glab reads ~/.config/glab-cli first on every system, then its platform's own folder.
+  const dirs = env.GLAB_CONFIG_DIR
+    ? [env.GLAB_CONFIG_DIR]
+    : [join(home, ".config", "glab-cli"), join(xdgConfigHome(env, platform, home), "glab-cli")];
+  // Without a config file glab knows only gitlab.com.
+  const text = (await readFirst(dirs.map((dir) => join(dir, "config.yml")))) ?? "";
+  let inHosts = false;
+  let indent: number | undefined;
+  for (const line of text.split(/\r?\n/u)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const depth = line.length - line.trimStart().length;
+    if (depth === 0) {
+      inHosts = /^hosts:\s*$/u.test(trimmed);
+      indent = undefined;
+      continue;
     }
-  } catch {
-    // Without a config file glab knows only gitlab.com.
+    if (!inHosts) continue;
+    indent ??= depth;
+    const key = depth === indent ? YAML_KEY.exec(trimmed)?.[1] : undefined;
+    if (key) hosts.push(key);
   }
   return hosts;
-}
-
-function glabConfigDir(env: NodeJS.ProcessEnv): string {
-  if (env.GLAB_CONFIG_DIR) return env.GLAB_CONFIG_DIR;
-  if (env.XDG_CONFIG_HOME) return join(env.XDG_CONFIG_HOME, "glab-cli");
-  return join(homedir(), ".config", "glab-cli");
 }
 
 /** Servers tea is logged in to, from the `url` of each entry under `logins` in its config.yml. */
-export async function readTeaHosts(env: NodeJS.ProcessEnv = process.env): Promise<string[]> {
+export async function readTeaHosts(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  home: string = homedir(),
+): Promise<string[]> {
   const hosts: string[] = [];
-  try {
-    const text = await readFile(join(teaConfigDir(env), "config.yml"), "utf8");
-    let inLogins = false;
-    for (const line of text.split(/\r?\n/u)) {
-      // tea writes the list items at the first column, so only a key there starts a new section.
-      if (/^[^\s#-]/u.test(line)) {
-        inLogins = /^logins:\s*$/u.test(line.trim());
-        continue;
-      }
-      if (!inLogins) continue;
-      const url = /^\s*-?\s*url:\s*["']?([^"'\s]+)/u.exec(line)?.[1];
-      const host = url ? remoteHost(url) : undefined;
-      if (host) hosts.push(host);
+  const dirs = [xdgConfigHome(env, platform, home), join(home, ".config")];
+  // Without a config file tea has no logins.
+  const text = (await readFirst(dirs.map((dir) => join(dir, "tea", "config.yml")))) ?? "";
+  let inLogins = false;
+  for (const line of text.split(/\r?\n/u)) {
+    // tea writes the list items at the first column, so only a key there starts a new section.
+    if (/^[^\s#-]/u.test(line)) {
+      inLogins = /^logins:\s*$/u.test(line.trim());
+      continue;
     }
-  } catch {
-    // Without a config file tea has no logins.
+    if (!inLogins) continue;
+    const url = /^\s*-?\s*url:\s*["']?([^"'\s]+)/u.exec(line)?.[1];
+    const host = url ? remoteHost(url) : undefined;
+    if (host) hosts.push(host);
   }
   return hosts;
-}
-
-function teaConfigDir(env: NodeJS.ProcessEnv): string {
-  if (env.XDG_CONFIG_HOME) return join(env.XDG_CONFIG_HOME, "tea");
-  if (process.platform === "win32" && env.LOCALAPPDATA) return join(env.LOCALAPPDATA, "tea");
-  return join(homedir(), ".config", "tea");
 }

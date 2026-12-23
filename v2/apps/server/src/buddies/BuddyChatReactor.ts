@@ -7,12 +7,14 @@ import {
   groupMembers,
   guessProject,
   isBuddyHome,
+  isGroupSumUp,
   type PermissionMode,
   type ProjectProjection,
   type ProviderDiscovery,
   type RuntimeCommand,
   type RuntimeEventEnvelope,
   type RuntimeProjection,
+  screenNote,
   workProjects,
 } from "@zli-v2/contracts";
 
@@ -26,6 +28,8 @@ export type BuddyChatReactorOptions = {
   providers: () => Promise<readonly ProviderDiscovery[]>;
   /** Each buddy's own folder, where its chat runs. Without it, a chat runs in a project's checkout. */
   homes?: BuddyHomes;
+  /** Plan usage per provider (0–100), so Auto chats steer away from rate-limited providers. */
+  usage?: () => Promise<ReadonlyMap<string, number>>;
   now?: () => Date;
   onError?: (error: unknown) => void;
   /** How long a chat may take over one answer before ZLI stops it and says so. */
@@ -59,6 +63,12 @@ const CUT_OFF = "(Cut off: I stopped before finishing. Send your message again f
 /** Messages a fresh chat gets from before, so a restarted chat still knows the conversation. */
 const HISTORY = 16;
 
+function engineKey(engine: BuddyProjection["engine"]): string {
+  if (engine.mode === "locked") return `locked:${engine.provider}:${engine.model ?? ""}`;
+  if (engine.mode === "prefer") return `prefer:${engine.provider}`;
+  return "auto";
+}
+
 /**
  * Runs each buddy's chat with the person. The chat is a hidden agent chat in the buddy's home, with the buddy's
  * own permission and every tool it has (its browser, ZLI's buddy tools, connected apps), so it does the work
@@ -74,6 +84,7 @@ export class BuddyChatReactor {
   private dirty = false;
   /** Whether the first look after this process started is done. A chat working before it is left from a restart. */
   private started = false;
+  private readonly openedEngines = new Map<string, string>();
   private readonly timer: ReturnType<typeof setInterval>;
 
   constructor(
@@ -153,11 +164,22 @@ export class BuddyChatReactor {
     // A chat from before buddies had homes runs in a project: the next message starts it again at home.
     const homeless =
       this.options.homes !== undefined && thread !== undefined && thread.worktreeId !== buddy.home?.worktreeId;
-    // A chat from when chats could only read starts again with the buddy's own permission. Not while it works.
+    // A chat whose permission or agent/model choice no longer matches the buddy starts fresh. Not while it works.
+    const recordedEngine = thread ? this.openedEngines.get(thread.threadId) : undefined;
+    const engineChanged =
+      thread !== undefined &&
+      (recordedEngine !== undefined
+        ? recordedEngine !== engineKey(buddy.engine)
+        : buddy.engine.mode === "locked"
+          ? thread.provider !== buddy.engine.provider ||
+            (buddy.engine.model !== undefined && thread.model !== buddy.engine.model)
+          : buddy.engine.mode === "prefer"
+            ? thread.provider !== buddy.engine.provider
+            : false);
     const outdated =
       thread !== undefined &&
       thread.status !== "working" &&
-      (thread.permissionMode ?? "full-access") !== chatPermission(buddy);
+      ((thread.permissionMode ?? "full-access") !== chatPermission(buddy) || engineChanged);
     const usable =
       thread?.unattended &&
       !homeless &&
@@ -171,11 +193,13 @@ export class BuddyChatReactor {
       (!thread.unattended || homeless || outdated) &&
       thread.status !== "failed" &&
       thread.status !== "stopped"
-    )
+    ) {
+      this.openedEngines.delete(thread.threadId);
       await this.dispatch(
         { type: "thread.stop", threadId: thread.threadId } as RuntimeCommand,
         `buddy-chat-retire:${thread.threadId}`,
       );
+    }
     const threadId = usable ? thread.threadId : await this.open(state, buddy, waiting[0] as BuddyMessage);
     if (!threadId) return;
     const fresh = !(state.messages ?? []).some((message) => message.threadId === threadId);
@@ -188,6 +212,7 @@ export class BuddyChatReactor {
           threadId,
           queueId: `buddy-chat:${message.messageId}`,
           text: message.from ? teammateAsk(senderName(state, message), message.text) : message.text,
+          ...(buddy.engine.mode === "locked" && buddy.engine.effort ? { reasoningEffort: buddy.engine.effort } : {}),
           context: chatBrief({
             buddy,
             state,
@@ -230,6 +255,9 @@ export class BuddyChatReactor {
     const checkout = await this.place(before, buddy, first);
     if (!checkout) return undefined;
     const state = await this.engine.projection();
+    const used = this.options.usage
+      ? await this.options.usage().catch(() => new Map<string, number>())
+      : new Map<string, number>();
     const pick = pickEngine({
       buddy,
       // The chat does the work itself, browser included: it is picked like a web job, not a quick question.
@@ -237,6 +265,7 @@ export class BuddyChatReactor {
       candidates: candidatesFor(await this.options.providers().catch(() => []), buddy, undefined),
       records: trackRecords(state.tasks ?? []),
       quality: qualityFor(buddy, state.buddySettings),
+      used,
       now: (this.options.now?.() ?? new Date()).toISOString(),
     });
     if (!pick) {
@@ -277,6 +306,7 @@ export class BuddyChatReactor {
       { type: "buddy.chat.thread", buddyId: buddy.buddyId, threadId } as RuntimeCommand,
       `buddy-chat-thread-set:${threadId}`,
     );
+    this.openedEngines.set(threadId, engineKey(buddy.engine));
     return threadId;
   }
 
@@ -316,12 +346,12 @@ export class BuddyChatReactor {
     const thread = state.threads.find((candidate) => candidate.threadId === threadId);
     if (!thread) return false;
     const now = (this.options.now?.() ?? new Date()).getTime();
-    const waited = now - Date.parse(waiting[0]?.at ?? new Date(now).toISOString());
     const asking = waiting.at(-1)?.messageId ?? "";
     // A message sent while the chat was answering another is its own turn. Each finished turn's answer is sent
     // as it lands; it goes out as a line along the way, since the newer message is still waiting on its own.
     const delivered = await this.earlier(state, buddy, threadId, waiting);
     const answered = waiting.filter((message) => !delivered.has(message.messageId));
+    const waited = now - Date.parse(answered[0]?.at ?? waiting[0]?.at ?? new Date(now).toISOString());
     if (LIVE.has(thread.status)) {
       await this.progress(state, buddy, threadId, answered);
       // Nobody answers a hidden chat's prompts, and a chat answer is never hours of work: stop it and say so.
@@ -353,14 +383,29 @@ export class BuddyChatReactor {
     // answer to one of the waiting messages counts, or a teammate would get a reply meant for someone else.
     const asked = log[lastAsk]?.text ?? "";
     if (!answered.some((message) => asks(asked, message))) return false;
+    const existingReplies = new Set(
+      (state.buddyMessages ?? [])
+        .filter((message) => message.buddyId === buddy.buddyId && message.role === "buddy")
+        .map((message) => message.messageId),
+    );
     const answer = log.slice(lastAsk + 1).findLast((message) => message.role === "assistant" && message.text.trim());
     if (answer) {
+      // If this assistant message was already delivered for an earlier turn, do not re-match it against a
+      // newer waiting message (e.g. a short reply like "ok" that happens to be a substring of the prior turn).
+      if (existingReplies.has(stableId(`buddy-chat-reply:answer:${answer.messageId}`))) return false;
       // A chat that stopped or failed mid-answer left only part of it: say so, and do none of what it asked.
       const cut = thread.status === "stopped" || thread.status === "failed";
       await this.deliver(state, buddy, threadId, answered, answer, cut ? { cut: true } : {});
       return true;
     }
     const askedId = log[lastAsk]?.messageId;
+    if (
+      askedId &&
+      (existingReplies.has(stableId(`buddy-chat-reply:limit:${askedId}`)) ||
+        existingReplies.has(stableId(`buddy-chat-reply:failed:${askedId}`)) ||
+        existingReplies.has(stableId(`buddy-chat-reply:empty:${askedId}`)))
+    )
+      return false;
     if (thread.usageLimit)
       await this.giveUp(state, buddy, answered, `limit:${askedId}`, usageLimitText(thread.usageLimit.resetsAt));
     else if (thread.status === "failed")
@@ -448,7 +493,8 @@ export class BuddyChatReactor {
     // Only the person can have a buddy start work, keep a note, or message others. A teammate's message is
     // answered in words: anything it talked the buddy into is left undone, so text a teammate read in a file
     // or on a page cannot spread through the team.
-    const fromTeammate = answered.some((message) => message.from);
+    // The lead's sum-up of an @all message quotes its members' answers, so it counts as a teammate's message too.
+    const fromTeammate = answered.some((message) => message.from || isGroupSumUp(message));
     if (
       fromTeammate &&
       (parsed.jobs.length > 0 ||
@@ -475,6 +521,8 @@ export class BuddyChatReactor {
         .map((entry) => entry.name)
         .join(", ")}, or the web`;
     let queued = 0;
+    // A job asked for in a group chat belongs to that group: its review, pause and budget.
+    const jobGroup = answered.findLast((message) => message.group)?.group;
     for (const [index, job] of jobs.entries()) {
       const project = placeNamed(state.projects, job.project);
       if (!project) {
@@ -492,7 +540,7 @@ export class BuddyChatReactor {
             projectId: project.projectId,
             kind: "job",
             goal: job.goal.slice(0, 4_000),
-            origin: { kind: "buddy", threadId },
+            origin: { kind: "buddy", threadId, ...(jobGroup ? { groupId: jobGroup } : {}) },
           },
         } as RuntimeCommand,
         `buddy-chat-job:${answer.messageId}:${index}`,
@@ -560,15 +608,20 @@ export class BuddyChatReactor {
       if (receipt.status === "rejected") started.push(receipt.error?.message ?? "I did not keep that note.");
     }
     if (!wordsOnly && parsed.focus) {
-      const receipt = await this.dispatch(
-        {
-          type: "buddy.update",
-          buddyId: buddy.buddyId,
-          changes: { instructions: parsed.focus },
-        } as RuntimeCommand,
-        `buddy-chat-focus:${answer.messageId}`,
-      );
-      if (receipt.status === "rejected") started.push(receipt.error?.message ?? "I did not save my focus.");
+      const check = screenNote(parsed.focus);
+      if (!check.ok) {
+        started.push(`I did not save my focus: ${check.reason}.`);
+      } else {
+        const receipt = await this.dispatch(
+          {
+            type: "buddy.update",
+            buddyId: buddy.buddyId,
+            changes: { instructions: check.text },
+          } as RuntimeCommand,
+          `buddy-chat-focus:${answer.messageId}`,
+        );
+        if (receipt.status === "rejected") started.push(receipt.error?.message ?? "I did not save my focus.");
+      }
     }
     if (!wordsOnly) {
       for (const [index, note] of parsed.about.entries()) {

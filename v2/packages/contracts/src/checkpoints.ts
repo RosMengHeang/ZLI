@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 
 import { ThreadId, WorktreeId } from "./ids.js";
 
@@ -17,6 +17,7 @@ export type TurnCheckpointFile = z.infer<typeof TurnCheckpointFile>;
 
 export const MAX_CHECKPOINT_FILES = 300;
 export const MAX_SKIPPED_PATHS = 2_000;
+export const MAX_MARKED_PATHS = 2_000;
 
 /**
  * The worktree's files before and after one agent turn, saved as Git trees. Only turns that
@@ -34,6 +35,22 @@ export const ThreadCheckpoint = z.object({
    * Restores leave them alone. Missing on checkpoints saved before paths were left out.
    */
   skippedPaths: z.array(z.string().min(1).max(4096)).max(MAX_SKIPPED_PATHS).optional(),
+  /**
+   * The trees hold files marked assume-unchanged or skip-worktree as they were on disk. Missing on older checkpoints,
+   * which hold the committed text instead, so restoring those leaves marked files alone.
+   */
+  includesMarkedFiles: z.literal(true).optional(),
+  /**
+   * The marked files in the start tree, from the top of the repository. They can hold secrets, and a new worktree has
+   * no marks to keep them out of a commit, so forks leave them out. Missing when there were too many to list.
+   */
+  markedPaths: z.array(z.string().min(1).max(4096)).max(MAX_MARKED_PATHS).optional(),
+  /**
+   * Where the worktree's folder sits inside its repository, such as "packages/app/", or "" at the top. The trees hold
+   * the whole repository; restores and forks write only this folder. `skippedPaths` are relative to it, `files` to the
+   * top of the repository. Missing on older checkpoints.
+   */
+  folder: z.string().max(4096).optional(),
   /** The first MAX_CHECKPOINT_FILES changed files; fileCount has the full number. */
   files: z.array(TurnCheckpointFile).max(MAX_CHECKPOINT_FILES),
   fileCount: z.number().int().nonnegative(),

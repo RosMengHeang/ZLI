@@ -1,21 +1,26 @@
+import { notificationPreview, PRIVATE_PREVIEW } from "@zli-v2/remote-protocol";
 import * as Notifications from "expo-notifications";
 import { useEffect, useRef, useState } from "react";
 import { AppState, Linking, Platform } from "react-native";
 
 import { useLink } from "./LinkContext.js";
 import { type AgentAlert, agentAlerts, answeredAlertKeys, isUrgentAlert, shouldShowAlert } from "./lib/alerts.js";
+import { alertWanted } from "./lib/prefs.js";
 import { CHANNEL_ID, ensureChannel } from "./notificationChannel.js";
+import { notificationContent, usePrefs } from "./PrefsContext.js";
 
 /** What the phone lets this app do: `blocked` means only the system settings can turn it back on. */
 export type NotificationAccess = "on" | "off" | "blocked";
 
 Notifications.setNotificationHandler({
-  handleNotification: async () => ({
-    shouldShowBanner: true,
-    shouldShowList: true,
-    shouldPlaySound: true,
-    shouldSetBadge: false,
-  }),
+  handleNotification: async ({ request }) => {
+    const mode = await notificationContent();
+    const { title, body, subtitle } = request.content;
+    const show =
+      mode === "detailed" ||
+      (mode === "private" && title === PRIVATE_PREVIEW.title && body === PRIVATE_PREVIEW.body && !subtitle);
+    return { shouldShowBanner: show, shouldShowList: show, shouldPlaySound: show, shouldSetBadge: false };
+  },
 });
 
 function accessOf(permission: Notifications.NotificationPermissionsStatus): NotificationAccess {
@@ -35,6 +40,7 @@ export async function askForNotifications(): Promise<NotificationAccess> {
 
 /** Asks once, on the first launch after pairing. Later changes happen in Settings or the system settings. */
 export async function askForNotificationsOnce(): Promise<void> {
+  if ((await notificationContent()) === "off") return;
   const permission = await Notifications.getPermissionsAsync();
   if (permission.status === "undetermined" && permission.canAskAgain) await askForNotifications();
 }
@@ -44,35 +50,43 @@ export function openSystemSettings(): void {
 }
 
 async function show(alert: AgentAlert): Promise<void> {
+  if ((await notificationContent()) === "off") return;
   await ensureChannel();
-  const urgent = isUrgentAlert(alert);
+  const preview = notificationPreview(alert, await notificationContent());
+  if (!preview) return;
   await Notifications.scheduleNotificationAsync({
     identifier: alert.key,
-    content: {
-      title: alert.title,
-      subtitle: alert.state,
-      body: alert.body,
-      data: { threadId: alert.threadId },
-      sound: urgent,
-    },
+    content: { ...preview, sound: isUrgentAlert(alert) },
     trigger: Platform.OS === "android" ? { channelId: CHANNEL_ID } : null,
   });
 }
 
 /** A one-off message, such as a lock screen answer that did not reach the desktop. */
 export async function showNotice(title: string, body: string): Promise<void> {
+  if ((await notificationContent()) === "off") return;
   await ensureChannel();
+  const content = notificationPreview({ title, body }, await notificationContent());
+  if (!content) return;
   await Notifications.scheduleNotificationAsync({
-    content: { title, body },
+    content,
     trigger: Platform.OS === "android" ? { channelId: CHANNEL_ID } : null,
   });
 }
 
 /** Turns changes in the desktop's projection into notifications for as long as it is mounted. */
-export function useAgentAlerts(openThreadId: string | undefined): void {
+export function useAgentAlerts(openThread: () => string | undefined): void {
   const link = useLink();
-  const open = useRef(openThreadId);
-  open.current = openThreadId;
+  const open = useRef(openThread);
+  open.current = openThread;
+  const { alerts, notificationContent: mode } = usePrefs().prefs;
+  const previousMode = useRef(mode);
+  useEffect(() => {
+    if (previousMode.current === mode) return;
+    previousMode.current = mode;
+    link.refreshPush();
+  }, [link, mode]);
+  const wanted = useRef(alerts);
+  wanted.current = alerts;
 
   useEffect(() => {
     let previous = link.getSnapshot().projection;
@@ -84,10 +98,12 @@ export function useAgentAlerts(openThreadId: string | undefined): void {
       for (const key of answeredAlertKeys(before, next)) {
         void Notifications.dismissNotificationAsync(key).catch(() => {});
       }
-      const context = { active: AppState.currentState === "active", openThreadId: open.current };
+      const context = { active: AppState.currentState === "active", openThreadId: open.current() };
       for (const alert of agentAlerts(before, next)) {
         // A refused permission makes scheduling fail; the app works the same without alerts.
-        if (shouldShowAlert(alert, context)) void show(alert).catch(() => {});
+        if (shouldShowAlert(alert, context) && alertWanted(alert.kind, wanted.current)) {
+          void show(alert).catch(() => {});
+        }
       }
     });
   }, [link]);

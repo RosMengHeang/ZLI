@@ -1,9 +1,9 @@
-import type {
-  RuntimeProjection,
-  ThreadActivityProjection,
-  ThreadCheckpoint,
-  ThreadMessageProjection,
-  WorktreeProjection,
+import {
+  checkRuns,
+  type RuntimeProjection,
+  type ThreadCheckpoint,
+  type ThreadMessageProjection,
+  type WorktreeProjection,
 } from "@zli-v2/contracts";
 
 import { safeBranchName } from "./launch.js";
@@ -190,16 +190,12 @@ export type RunSummary = {
   /** Only when the agent reported a cost. */
   costUsd?: number | undefined;
   durationMs?: number | undefined;
-  /** Test, lint, and type check commands the agent ran, when it ran any. */
+  /**
+   * Test, lint, build, and type check commands ZLI saw the run's chat run, counted by how the last run of each
+   * ended, so a test that failed and was fixed counts once, as passed.
+   */
   checks?: RunChecks | undefined;
 };
-
-const CHECK_COMMAND =
-  /\b(test|tests|vitest|jest|mocha|pytest|unittest|rspec|lint|eslint|biome|ruff|clippy|tsc|typecheck|verify|check)\b/iu;
-
-export function isCheckCommand(activity: Pick<ThreadActivityProjection, "kind" | "title">): boolean {
-  return activity.kind === "command" && CHECK_COMMAND.test(activity.title);
-}
 
 /** The numbers the Compare view shows for one run. */
 export function runSummary(
@@ -222,8 +218,9 @@ export function runSummary(
   const thread = projection.threads.find((entry) => entry.threadId === threadId);
   const started = thread?.createdAt ? Date.parse(thread.createdAt) : Number.NaN;
   const ended = thread?.updatedAt ? Date.parse(thread.updatedAt) : Number.NaN;
-  const checks = (projection.activities ?? []).filter(
-    (activity) => activity.threadId === threadId && activity.status !== "running" && isCheckCommand(activity),
+  const checks = checkRuns(
+    (projection.activities ?? []).filter((activity) => activity.threadId === threadId),
+    Number.POSITIVE_INFINITY,
   );
   return {
     files: files.size,
@@ -234,8 +231,8 @@ export function runSummary(
     ...(checks.length > 0
       ? {
           checks: {
-            passed: checks.filter((activity) => activity.status === "completed").length,
-            failed: checks.filter((activity) => activity.status === "failed").length,
+            passed: checks.filter((run) => run.passed).length,
+            failed: checks.filter((run) => !run.passed).length,
           },
         }
       : {}),

@@ -10,12 +10,34 @@ import {
   type McpServerConfig,
   type ThreadActivityConnector,
 } from "@zli-v2/contracts";
-import { useState } from "react";
+import { Suspense, useState } from "react";
 
-import { ConnectorLogo } from "../settings/connectorLogos.js";
 import { applyServer, isWindows, SIGN_IN_CANCELED, signInFor, useMcpServers } from "../settings/mcpServers.js";
 import { Button } from "../ui/Button.js";
+import { lazyPane } from "../ui/lazyPane.js";
 import "../settings/connectors.css";
+
+// The brand logos are large and few chats ever show this card. An empty tile holds the logo's place.
+const emptyTile = ({ size }: { size?: number }) => (
+  <span className="connector-logo" style={{ width: size, height: size }} />
+);
+const LazyConnectorLogo = lazyPane(
+  // A picture that cannot load is no reason to lose the chat around it.
+  () =>
+    import("../settings/connectorLogos.js").then(
+      (module) => module.ConnectorLogo,
+      () => emptyTile,
+    ),
+  emptyTile,
+);
+
+function ConnectorLogo(props: { id: string; title: string; size: number }) {
+  return (
+    <Suspense fallback={emptyTile(props)}>
+      <LazyConnectorLogo {...props} />
+    </Suspense>
+  );
+}
 
 export type ConnectorTarget = {
   entry: McpCatalogEntry | undefined;

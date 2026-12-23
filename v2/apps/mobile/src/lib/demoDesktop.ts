@@ -1,6 +1,19 @@
-import { type GitBranchesResult, type ReviewProjection, RuntimeProjection } from "@zli-v2/contracts";
-import type { RemoteCloseInfo, RemoteSession, RemoteTransport } from "@zli-v2/remote-protocol";
+import {
+  type BuddyGroup,
+  type BuddyProjection,
+  type GitBranchesResult,
+  type ReviewProjection,
+  RuntimeProjection,
+} from "@zli-v2/contracts";
+import type {
+  ClientControl,
+  RemoteCloseInfo,
+  RemoteSession,
+  RemoteTransport,
+  ServerControl,
+} from "@zli-v2/remote-protocol";
 
+import { DEMO_PICTURE } from "./demoPicture.js";
 import { ids, sampleProjection } from "./fixtures.js";
 import type { StoredPairing } from "./pairingRecord.js";
 
@@ -147,6 +160,468 @@ function demoReview() {
 }
 
 /** The sample projection with names and conversations, as the screenshots show it. */
+const buddyIds = {
+  nova: "8a000000-0000-4000-8000-000000000001",
+  tess: "8a000000-0000-4000-8000-000000000002",
+  rex: "8a000000-0000-4000-8000-000000000003",
+};
+
+function demoBuddy(buddyId: string, name: string, color: string, order: number, extra: Record<string, unknown> = {}) {
+  return {
+    buddyId,
+    name,
+    color,
+    role: order === 0 ? "primary" : "buddy",
+    order,
+    engine: { mode: "auto" },
+    permissionMode: "supervised",
+    maxActiveJobs: 2,
+    handoffs: [],
+    memory: [],
+    pendingMemory: [],
+    createdAt: "2026-11-20T09:00:00.000Z",
+    updatedAt: "2026-12-01T08:00:00.000Z",
+    ...extra,
+  };
+}
+
+/** Tool steps of the working agent's turn, so the chat shows its folded work line. */
+function demoActivities() {
+  const step = (activityId: string, kind: string, title: string, extra: Record<string, unknown> = {}) => ({
+    activityId,
+    threadId: ids.working,
+    turnId: ids.turn,
+    kind,
+    title,
+    status: "completed",
+    startedAt: new Date(Date.now() - 6 * 60_000).toISOString(),
+    ...extra,
+  });
+  return [
+    step("a1", "search", "Searched for onKeyDown in src"),
+    step("a2", "file-read", "Read src/login/LoginForm.tsx"),
+    step("a3", "file-edit", "Edited src/login/LoginForm.tsx", {
+      files: ["src/login/LoginForm.tsx"],
+      lines: { added: 2, removed: 9 },
+    }),
+    step("a4", "file-edit", "Added tests/login.test.ts", {
+      files: ["tests/login.test.ts"],
+      lines: { added: 24, removed: 0 },
+    }),
+    step("a6", "tool", "Updated the plan", {
+      todos: [
+        { text: "Find what submits the form twice", status: "completed" },
+        { text: "Remove the extra key handler", status: "completed" },
+        { text: "Test that Enter sends one request", status: "in_progress" },
+        { text: "Run the whole test suite", status: "pending" },
+      ],
+    }),
+    step("a7", "tool", "Look for other key handlers", {
+      subAgent: "Look for other key handlers",
+      originPromptId: "m1",
+      input: [
+        { key: "prompt", value: "Search src for every onKeyDown handler and say which ones also submit a form." },
+      ],
+      detail:
+        "Three files use `onKeyDown`. Only the login form submitted twice.\n\n- `SearchBox.tsx` opens the results\n- `Dialog.tsx` closes on Escape",
+    }),
+    step("a5", "command", "Run the tests", { command: "npm test", status: "running" }),
+    {
+      activityId: "a8",
+      threadId: demoHelpers.tests,
+      kind: "file-edit",
+      title: "Editing tests/login.test.ts",
+      status: "running",
+      startedAt: new Date(Date.now() - 2 * 60_000).toISOString(),
+    },
+  ];
+}
+
+/** Agents the working chat's agent started. */
+const demoHelpers = {
+  tests: "9a000000-0000-4000-8000-000000000001",
+  review: "9a000000-0000-4000-8000-000000000002",
+};
+
+function demoHelperThreads() {
+  const helper = (threadId: string, name: string, provider: string, status: string, startedBy: string) => ({
+    threadId,
+    worktreeId: ids.feature,
+    provider,
+    name,
+    status,
+    startedBy,
+    originPromptId: "m1",
+    createdAt: new Date(Date.now() - 4 * 60_000).toISOString(),
+    capabilities: { modelSwitch: "in-session", permissionSwitch: "in-session" },
+  });
+  return [
+    helper(demoHelpers.tests, "Write the login tests", "claude-code", "working", ids.working),
+    helper(demoHelpers.review, "Review the new tests", "codex", "idle", demoHelpers.tests),
+  ];
+}
+
+const DEMO_PR_BODY = `## What changed
+
+The login form had an \`onKeyDown\` handler that called \`submit()\` on Enter, on top of the form's own submit. Pressing Enter sent two requests.
+
+- Removed the key handler; the native submit stays
+- Added \`LoginForm.test.tsx\`, which presses Enter once and expects one request
+
+## How to check
+
+1. Open the sign-in page
+2. Type a password and press **Enter**
+3. The network tab shows one \`POST /session\``;
+
+function demoPullRequestComments() {
+  return {
+    number: 42,
+    url: "https://github.com/example/app/pull/42",
+    reviews: [
+      {
+        id: "PRR_1",
+        author: "rex-review",
+        state: "CHANGES_REQUESTED",
+        body: "Nice catch. One thing before this goes in: the test should also cover **Shift+Enter**, which some password managers send.",
+      },
+    ],
+    threads: [
+      {
+        id: "PRRT_1",
+        path: "src/LoginForm.tsx",
+        line: 18,
+        outdated: false,
+        diffHunk: [
+          "@@ -14,9 +14,6 @@",
+          "   const onSubmit = useSubmit();",
+          "-  const onKeyDown = (event) => {",
+          '-    if (event.key === "Enter") onSubmit();',
+          "-  };",
+        ].join("\n"),
+        comments: [
+          {
+            author: "rex-review",
+            body: "Is anything else listening for `onKeyDown` here? The remember-me checkbox used it.",
+            createdAt: new Date(Date.now() - 50 * 60_000).toISOString(),
+          },
+          {
+            author: "nova-bot",
+            body: "Checked: the checkbox has its own handler, so removing this one does not touch it.",
+            createdAt: new Date(Date.now() - 30 * 60_000).toISOString(),
+          },
+        ],
+      },
+    ],
+  };
+}
+
+const DEMO_CHECK_LOG = `  ✓ shows an error for a wrong password (812ms)
+  ✗ submits once on Enter (5023ms)
+
+  Error: expect(received).toHaveLength(expected)
+  Expected length: 1
+  Received length: 2
+      at tests/login.spec.ts:41:32
+
+1 failed, 11 passed (14.2s)`;
+
+function demoPullRequestStatus(worktreeId: string | undefined) {
+  if (worktreeId === ids.feature) {
+    return {
+      branch: "feature/login",
+      uncommittedFiles: 0,
+      commitsAhead: 2,
+      defaults: { title: "Fix the login form", body: "", base: "main" },
+      forge: {
+        kind: "github",
+        label: "GitHub",
+        requestNoun: "pull request",
+        capabilities: {
+          checks: true,
+          checkLog: true,
+          reviewThreads: true,
+          review: true,
+          autoMerge: true,
+          mergeMethods: ["squash", "merge", "rebase"],
+        },
+      },
+      pullRequest: {
+        number: 42,
+        title: "Stop the login form from submitting twice",
+        body: DEMO_PR_BODY,
+        author: { login: "nova-bot" },
+        updatedAt: new Date(Date.now() - 25 * 60_000).toISOString(),
+        url: "https://github.com/example/app/pull/42",
+        state: "OPEN",
+        isDraft: false,
+        baseRefName: "main",
+        headRefName: "feature/login",
+        additions: 26,
+        deletions: 9,
+        changedFiles: 3,
+        reviewDecision: "CHANGES_REQUESTED",
+        checks: [
+          { name: "unit (node 24)", workflow: "CI", state: "passed" },
+          { name: "lint", workflow: "CI", state: "passed" },
+          { name: "typecheck", workflow: "CI", state: "passed" },
+          {
+            name: "e2e (chromium)",
+            workflow: "E2E",
+            state: "failed",
+            url: "https://github.com/example/app/actions/runs/1/job/2",
+          },
+          { name: "e2e (webkit)", workflow: "E2E", state: "pending" },
+        ],
+      },
+    };
+  }
+  return {
+    branch: "main",
+    uncommittedFiles: 0,
+    commitsAhead: 0,
+    defaults: { title: "main", body: "", base: "main" },
+  };
+}
+
+function demoLimits() {
+  const inHours = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString();
+  return {
+    readings: [
+      {
+        provider: "droid",
+        accountId: "work",
+        label: "Work",
+        state: "ok",
+        plan: "Team",
+        windows: [{ durationMinutes: 300, usedPercent: 28, resetsAt: inHours(3) }],
+      },
+      {
+        provider: "droid",
+        accountId: "personal",
+        label: "Personal",
+        state: "ok",
+        plan: "Pro",
+        windows: [{ durationMinutes: 300, usedPercent: 14, resetsAt: inHours(4) }],
+      },
+      {
+        provider: "droid",
+        accountId: "studio",
+        label: "Studio",
+        state: "ok",
+        plan: "Pro",
+        windows: [{ durationMinutes: 300, usedPercent: 61, resetsAt: inHours(1.5) }],
+      },
+      {
+        provider: "droid",
+        accountId: "client-a",
+        label: "Client A",
+        state: "ok",
+        plan: "Team",
+        windows: [{ durationMinutes: 300, usedPercent: 9, resetsAt: inHours(4.5) }],
+      },
+      {
+        provider: "droid",
+        accountId: "client-b",
+        label: "Client B",
+        state: "ok",
+        plan: "Pro",
+        windows: [{ durationMinutes: 300, usedPercent: 45, resetsAt: inHours(2) }],
+      },
+      {
+        provider: "droid",
+        accountId: "sandbox",
+        label: "Sandbox",
+        state: "ok",
+        plan: "Free",
+        windows: [{ durationMinutes: 300, usedPercent: 5, resetsAt: inHours(5) }],
+      },
+      {
+        provider: "claude-code",
+        accountId: "usual",
+        label: "Personal",
+        state: "ok",
+        plan: "Max",
+        windows: [
+          { durationMinutes: 300, usedPercent: 42, resetsAt: inHours(2.2) },
+          { durationMinutes: 10_080, usedPercent: 76, resetsAt: inHours(70) },
+        ],
+      },
+      {
+        provider: "claude-code",
+        accountId: "work",
+        label: "Work",
+        state: "ok",
+        plan: "Pro",
+        windows: [
+          { durationMinutes: 300, usedPercent: 18, resetsAt: inHours(3.5) },
+          { durationMinutes: 10_080, usedPercent: 34, resetsAt: inHours(96) },
+        ],
+      },
+      {
+        provider: "codex",
+        accountId: "usual",
+        state: "ok",
+        plan: "Pro",
+        windows: [
+          { durationMinutes: 300, usedPercent: 12, resetsAt: inHours(4) },
+          { durationMinutes: 10_080, usedPercent: 31, resetsAt: inHours(120) },
+        ],
+      },
+    ],
+  };
+}
+
+function demoUsage(range: string) {
+  const length = range === "24h" ? 1 : range === "7d" ? 7 : range === "90d" ? 90 : 30;
+  const today = new Date();
+  const days = Array.from({ length }, (_, index) => {
+    const date = new Date(today.getTime() - (length - 1 - index) * 86_400_000).toISOString().slice(0, 10);
+    const wave = (Math.sin(index * 0.9) + 1.3) * (index % 7 === 5 || index % 7 === 6 ? 0.3 : 1);
+    const claude = Math.round(wave * 2_400_000);
+    const codex = Math.round(wave * 900_000);
+    return {
+      date,
+      tokens: claude + codex,
+      costUsd: claude * 0.0000042 + codex * 0.0000031,
+      providers: [
+        { provider: "claude-code", tokens: claude, costUsd: claude * 0.0000042 },
+        { provider: "codex", tokens: codex, costUsd: codex * 0.0000031 },
+      ],
+    };
+  });
+  const sum = (pick: (day: (typeof days)[number]) => number) => days.reduce((total, day) => total + pick(day), 0);
+  const claudeTokens = sum((day) => day.providers[0]?.tokens ?? 0);
+  const codexTokens = sum((day) => day.providers[1]?.tokens ?? 0);
+  const spend = (tokens: number, costUsd: number, requests: number) => ({
+    tokens: {
+      input: Math.round(tokens * 0.2),
+      output: Math.round(tokens * 0.05),
+      cacheRead: Math.round(tokens * 0.7),
+      cacheWrite: Math.round(tokens * 0.05),
+      reasoning: 0,
+    },
+    costUsd,
+    unpricedTokens: 0,
+    requests,
+    premiumUsd: 0,
+    cacheSavingsUsd: costUsd * 2.4,
+    reportedUsd: 0,
+  });
+  const claudeCost = claudeTokens * 0.0000042;
+  const codexCost = codexTokens * 0.0000031;
+  return {
+    range,
+    timeZone: "UTC",
+    resolution: "day",
+    from: days[0]?.date,
+    historyFrom: days[0]?.date,
+    to: days.at(-1)?.date ?? "",
+    days,
+    providers: [
+      { provider: "claude-code", ...spend(claudeTokens, claudeCost, 1_840) },
+      { provider: "codex", ...spend(codexTokens, codexCost, 610) },
+    ],
+    models: [
+      {
+        provider: "claude-code",
+        model: "claude-opus-5-5",
+        priced: true,
+        customPrice: false,
+        mappedFrom: [],
+        ...spend(claudeTokens * 0.7, claudeCost * 0.8, 1_100),
+      },
+      {
+        provider: "claude-code",
+        model: "claude-sonnet-5-5",
+        priced: true,
+        customPrice: false,
+        mappedFrom: [],
+        ...spend(claudeTokens * 0.3, claudeCost * 0.2, 740),
+      },
+      {
+        provider: "codex",
+        model: "o4",
+        priced: true,
+        customPrice: false,
+        mappedFrom: [],
+        ...spend(codexTokens, codexCost, 610),
+      },
+    ],
+    totals: spend(claudeTokens + codexTokens, claudeCost + codexCost, 2_450),
+    files: 212,
+    savedFiles: 0,
+    sources: [],
+    prices: { source: "builtin" },
+    generatedAt: new Date().toISOString(),
+  };
+}
+
+/** Agents with the model lists a real desktop reports, so the demo composer has something to pick. */
+const DEMO_PROVIDERS = [
+  {
+    provider: "codex",
+    displayName: "Codex",
+    status: "found",
+    path: "/usr/local/bin/codex",
+    models: [
+      {
+        id: "gpt-5.5-codex",
+        label: "GPT-5.5 Codex",
+        isDefault: true,
+        reasoningEfforts: ["low", "medium", "high", "xhigh"],
+        defaultReasoningEffort: "medium",
+      },
+      { id: "gpt-5.5", label: "GPT-5.5", reasoningEfforts: ["minimal", "low", "medium", "high"] },
+      { id: "gpt-5.5-mini", label: "GPT-5.5 mini", reasoningEfforts: ["low", "medium", "high"] },
+    ],
+  },
+  {
+    provider: "claude-code",
+    displayName: "Claude Code",
+    status: "found",
+    path: "/usr/local/bin/claude",
+    models: [
+      {
+        id: "claude-opus-5-5",
+        label: "Opus 5.5",
+        isDefault: true,
+        reasoningEfforts: ["low", "medium", "high", "max"],
+        defaultReasoningEffort: "high",
+      },
+      { id: "claude-sonnet-5-5", label: "Sonnet 5.5", reasoningEfforts: ["low", "medium", "high"] },
+      { id: "claude-haiku-5-5", label: "Haiku 5.5", reasoningEfforts: [] },
+    ],
+  },
+  {
+    provider: "droid",
+    displayName: "Droid",
+    status: "found",
+    path: "/usr/local/bin/droid",
+    models: [
+      {
+        id: "claude-opus-4-6",
+        label: "Claude Opus 4.6",
+        isDefault: true,
+        reasoningEfforts: ["low", "medium", "high"],
+        defaultReasoningEffort: "medium",
+      },
+      { id: "gpt-5.4", label: "GPT-5.4", reasoningEfforts: ["low", "medium", "high"] },
+      { id: "gemini-3.1-pro", label: "Gemini 3.1 Pro", reasoningEfforts: ["low", "medium", "high"] },
+    ],
+  },
+  {
+    provider: "gemini",
+    displayName: "Gemini",
+    status: "found",
+    path: "/usr/local/bin/gemini",
+    models: [
+      { id: "gemini-3.1-pro", label: "Gemini 3.1 Pro", isDefault: true, reasoningEfforts: ["low", "medium", "high"] },
+      { id: "gemini-3.1-flash", label: "Gemini 3.1 Flash", reasoningEfforts: ["low", "medium"] },
+    ],
+  },
+];
+
 export function demoProjection(): RuntimeProjection {
   const base = sampleProjection();
   const names: Record<string, string> = {
@@ -156,27 +631,219 @@ export function demoProjection(): RuntimeProjection {
   };
   return RuntimeProjection.parse({
     ...base,
-    threads: base.threads.map((thread) => ({ ...thread, name: names[thread.threadId] })),
+    threads: [
+      ...base.threads.map((thread) => ({
+        ...thread,
+        name: names[thread.threadId],
+        // The demo agents switch model and permissions mid-chat, so the composer's pickers can be tried.
+        capabilities: { ...thread.capabilities, modelSwitch: "in-session", permissionSwitch: "in-session" },
+        ...(thread.provider === "codex" ? { model: "gpt-5.5-codex" } : {}),
+      })),
+      ...demoHelperThreads(),
+    ],
+    queuedMessages: [
+      {
+        queueId: "9d000000-0000-4000-8000-000000000001",
+        threadId: ids.working,
+        text: "Then open a pull request and ask Rex to review it.",
+        queuedAt: new Date(Date.now() - 60_000).toISOString(),
+      },
+    ],
+    providers: DEMO_PROVIDERS,
     reviews: [demoReview()],
+    activities: demoActivities(),
+    buddies: [
+      demoBuddy(buddyIds.nova, "Nova", "sky", 0, {
+        title: "Lead",
+        look: "bot",
+        instructions: "Plans goals and hands the parts to Tess and Rex.",
+        personality: "calm",
+        memory: [
+          {
+            noteId: "8c000000-0000-4000-8000-000000000001",
+            text: "The app uses pnpm, not npm.",
+            source: "you",
+            at: "2026-11-25T09:00:00.000Z",
+          },
+          {
+            noteId: "8c000000-0000-4000-8000-000000000002",
+            text: "Login changes need a test that presses Enter.",
+            source: "lesson",
+            at: "2026-11-28T09:00:00.000Z",
+          },
+        ],
+        pendingMemory: [
+          {
+            noteId: "8c000000-0000-4000-8000-000000000003",
+            text: "Rex wants screenshots with every UI change.",
+            source: "lesson",
+            at: "2026-12-01T08:30:00.000Z",
+          },
+        ],
+        playbooks: [
+          {
+            playbookId: "8d000000-0000-4000-8000-000000000001",
+            projectId: ids.project,
+            title: "Fix a form bug",
+            steps: ["Find the handler", "Write a failing test", "Fix it", "Run pnpm test"],
+            at: "2026-11-29T09:00:00.000Z",
+          },
+        ],
+        lastLine: { text: "Split the login fix into two jobs for Tess and Rex.", at: "2026-12-01T08:10:00.000Z" },
+      }),
+      demoBuddy(buddyIds.tess, "Tess", "jade", 1, {
+        title: "Tester",
+        look: "sprout",
+        lastLine: { text: "Wrote 4 tests for the login form. All pass.", at: "2026-12-01T08:20:00.000Z" },
+      }),
+      demoBuddy(buddyIds.rex, "Rex", "tangerine", 2, {
+        title: "Reviewer",
+        look: "critter",
+        permissionMode: "read-only",
+      }),
+    ],
+    buddySettings: {
+      paused: false,
+      quality: "balanced",
+      aboutMe: [
+        {
+          noteId: "8c000000-0000-4000-8000-0000000000b1",
+          text: "Prefers small pull requests with a test for each fix.",
+          by: buddyIds.nova,
+          at: "2026-11-28T09:00:00.000Z",
+        },
+      ],
+    },
+    buddyGroups: [
+      {
+        groupId: "8e000000-0000-4000-8000-000000000001",
+        name: "Login squad",
+        buddyIds: [buddyIds.nova, buddyIds.tess, buddyIds.rex],
+        leadId: buddyIds.nova,
+        projectId: ids.project,
+        createdAt: "2026-11-30T09:00:00.000Z",
+        updatedAt: "2026-11-30T09:00:00.000Z",
+      },
+    ],
+    routines: [
+      {
+        routineId: "8f000000-0000-4000-8000-000000000001",
+        buddyId: buddyIds.nova,
+        projectId: ids.project,
+        goal: "Look over yesterday's merged pull requests and note anything to follow up",
+        trigger: { kind: "schedule", cron: "0 9 * * 1-5" },
+        paused: false,
+        failuresInRow: 0,
+        seen: [],
+        createdAt: "2026-11-20T09:00:00.000Z",
+      },
+    ],
+    buddyMessages: [
+      {
+        messageId: "8b000000-0000-4000-8000-0000000000a1",
+        buddyId: buddyIds.nova,
+        role: "you",
+        text: "Who can take the README typo?",
+        at: "2026-12-01T07:40:00.000Z",
+        team: "8b000000-0000-4000-8000-0000000000a0",
+        group: "8e000000-0000-4000-8000-000000000001",
+      },
+      {
+        messageId: "8b000000-0000-4000-8000-0000000000a2",
+        buddyId: buddyIds.nova,
+        role: "buddy",
+        text: "Rex has it. It's a one-line fix, so it goes in its own pull request.",
+        at: "2026-12-01T07:41:00.000Z",
+        team: "8b000000-0000-4000-8000-0000000000a0",
+      },
+      {
+        messageId: "8b000000-0000-4000-8000-000000000001",
+        buddyId: buddyIds.nova,
+        role: "you",
+        text: "Can you get the login fix reviewed before lunch?",
+        at: "2026-12-01T08:05:00.000Z",
+      },
+      {
+        messageId: "8b000000-0000-4000-8000-000000000002",
+        buddyId: buddyIds.nova,
+        role: "buddy",
+        text: "On it. **Tess** is adding tests and **Rex** reviews the diff once they pass. I'll ping you when the PR is green.",
+        at: "2026-12-01T08:06:00.000Z",
+      },
+      {
+        messageId: "8b000000-0000-4000-8000-000000000003",
+        buddyId: buddyIds.tess,
+        role: "you",
+        text: "Does the new test cover Shift+Enter too?",
+        at: "2026-12-01T08:25:00.000Z",
+      },
+      {
+        messageId: "8b000000-0000-4000-8000-000000000004",
+        buddyId: buddyIds.tess,
+        role: "buddy",
+        text: "Not yet. Adding it now:\n\n- Enter sends one request\n- Shift+Enter sends one request",
+        at: "2026-12-01T08:26:00.000Z",
+      },
+    ],
     messages: [
       {
         messageId: "m1",
         threadId: ids.working,
         role: "user",
         text: "The login form submits twice when you press Enter. Fix it and add a test.",
+        attachments: [
+          { name: "sign-in.png", mimeType: "image/png", path: "/demo/sign-in.png" },
+          { name: "console.txt", mimeType: "text/plain", path: "/demo/console.txt" },
+        ],
       },
       {
         messageId: "m2",
         threadId: ids.working,
         role: "assistant",
-        text: "Found it: the form has both an onSubmit handler and an onKeyDown handler that calls submit. I removed the key handler and kept the native submit.",
+        text: "Found it: the form has both an onSubmit handler and an onKeyDown handler that calls submit. I removed the key handler and kept the native submit. The README typo is in its own PR: https://github.com/example/app/pull/43",
       },
       {
         messageId: "m3",
         threadId: ids.working,
         role: "assistant",
         turnId: ids.turn,
-        text: "Added a test that presses Enter once and checks that one request goes out. Running the tests now.",
+        text: 'Added a test that presses Enter once and checks that one request goes out:\n\n```tsx\nawait user.keyboard("{Enter}");\nexpect(requests).toHaveLength(1);\n```\n\nRunning the tests now with `pnpm test`.',
+      },
+      {
+        messageId: "m3a",
+        threadId: ids.working,
+        role: "assistant",
+        turnId: ids.turn,
+        text: "",
+        attachments: [{ name: "after.png", mimeType: "image/png", path: "/demo/after.png" }],
+        visual: { kind: "image", caption: "The form after the fix", shownAt: new Date().toISOString() },
+      },
+      {
+        messageId: "m3b",
+        threadId: ids.working,
+        role: "assistant",
+        turnId: ids.turn,
+        text: "",
+        visual: { kind: "html", title: "Requests before and after", html: "-", shownAt: new Date().toISOString() },
+      },
+      {
+        messageId: "m3c",
+        threadId: ids.working,
+        role: "agent",
+        sourceThreadId: demoHelpers.tests,
+        text: "The Enter test passes. Shift+Enter is next.",
+      },
+      {
+        messageId: "h1",
+        threadId: demoHelpers.tests,
+        role: "user",
+        text: "Write a test that presses Enter once in the login form and expects one request.",
+      },
+      {
+        messageId: "h2",
+        threadId: demoHelpers.review,
+        role: "assistant",
+        text: "The test covers Enter. Shift+Enter is missing.",
       },
       {
         messageId: "m4",
@@ -196,6 +863,9 @@ export function demoProjection(): RuntimeProjection {
   });
 }
 
+/** How long a demo agent works before it answers. */
+const DEMO_REPLY_MS = 2_500;
+
 type Command = {
   type: string;
   threadId?: string;
@@ -203,7 +873,75 @@ type Command = {
   terminalId?: string;
   worktreeId?: string;
   path?: string;
+  queueId?: string;
+  sessionId?: string;
+  text?: string;
+  steer?: boolean;
+  attachments?: { name: string; mimeType: string; dataBase64: string }[];
 };
+
+/** Files the demo chats carry, and the ones sent from the phone, by path. */
+const demoFiles = new Map<string, { mimeType: string; dataBase64: string }>([
+  ["/demo/sign-in.png", { mimeType: "image/png", dataBase64: DEMO_PICTURE }],
+  ["/demo/after.png", { mimeType: "image/png", dataBase64: DEMO_PICTURE }],
+  // "POST /session 200" twice.
+  ["/demo/console.txt", { mimeType: "text/plain", dataBase64: "UE9TVCAvc2Vzc2lvbiAyMDAKUE9TVCAvc2Vzc2lvbiAyMDAK" }],
+]);
+
+/** Starts a turn with this message. The demo agent answers it a moment later (see answerTurn). */
+function startTurn(projection: RuntimeProjection, command: Command): RuntimeProjection {
+  const turnId = command.queueId;
+  const attachments = (command.attachments ?? []).map((file) => {
+    const path = `/demo/${command.queueId}/${file.name}`;
+    demoFiles.set(path, file);
+    return { name: file.name, mimeType: file.mimeType, path };
+  });
+  return RuntimeProjection.parse({
+    ...projection,
+    threads: projection.threads.map((thread) =>
+      thread.threadId === command.threadId ? { ...thread, status: "working", activeTurnId: turnId } : thread,
+    ),
+    queuedMessages: (projection.queuedMessages ?? []).filter((entry) => entry.queueId !== command.queueId),
+    messages: [
+      ...(projection.messages ?? []),
+      {
+        messageId: command.queueId,
+        threadId: command.threadId,
+        role: "user",
+        text: command.text,
+        ...(attachments.length > 0 ? { attachments } : {}),
+        ...(command.steer ? { steered: true } : {}),
+        createdAt: new Date().toISOString(),
+      },
+    ],
+  });
+}
+
+/** Ends the turn startTurn began, with a reply. Nothing happens when it was stopped or steered in the meantime. */
+function answerTurn(projection: RuntimeProjection, command: Command): RuntimeProjection | undefined {
+  const turnId = command.queueId;
+  const thread = projection.threads.find((entry) => entry.threadId === command.threadId);
+  if (!thread || thread.activeTurnId !== turnId) return undefined;
+  return RuntimeProjection.parse({
+    ...projection,
+    threads: projection.threads.map((entry) =>
+      entry === thread ? { ...entry, status: "idle", activeTurnId: undefined } : entry,
+    ),
+    messages: [
+      ...(projection.messages ?? []),
+      {
+        messageId: `${command.queueId}-reply`,
+        threadId: command.threadId,
+        role: "assistant",
+        turnId,
+        text: thread.forkOf
+          ? "The key handler called `submit()` on top of the form's own submit, so one press sent two requests."
+          : "Got it. I'll do that next.",
+        createdAt: new Date().toISOString(),
+      },
+    ],
+  });
+}
 
 /** Git state the projection does not carry: commits made in the demo that are not pushed yet. */
 type DemoGit = { ahead: number };
@@ -212,8 +950,8 @@ function demoBranches(git: DemoGit): GitBranchesResult {
   return {
     current: "feature/login",
     defaultBranch: "main",
-    local: ["main", "feature/login"],
-    remote: ["main", "feature/login"],
+    local: ["main", "feature/login", "fix/navbar-overflow", "docs/install-steps"],
+    remote: ["main", "feature/login", "fix/navbar-overflow", "release/1.4"],
     details: { "feature/login": { upstream: { name: "origin/feature/login", ahead: git.ahead, behind: 0 } } },
   };
 }
@@ -232,8 +970,98 @@ function apply(
   projection: RuntimeProjection,
   command: Command,
   git: DemoGit,
-): { next?: RuntimeProjection; result?: unknown } {
+): {
+  next?: RuntimeProjection;
+  result?: unknown;
+  later?: (projection: RuntimeProjection) => RuntimeProjection | undefined;
+} {
   switch (command.type) {
+    case "thread.start":
+      return {
+        next: RuntimeProjection.parse({
+          ...projection,
+          threads: [
+            ...projection.threads,
+            {
+              ...command,
+              status: "idle",
+              createdAt: new Date().toISOString(),
+              capabilities: { modelSwitch: "in-session", permissionSwitch: "in-session" },
+            },
+          ],
+        }),
+      };
+    case "thread.queue": {
+      const busy = projection.threads.find((thread) => thread.threadId === command.threadId)?.status === "working";
+      if (!busy || command.steer) {
+        return { next: startTurn(projection, command), later: (latest) => answerTurn(latest, command) };
+      }
+      const { attachments: _attachments, ...message } = command;
+      return {
+        next: RuntimeProjection.parse({
+          ...projection,
+          queuedMessages: [...(projection.queuedMessages ?? []), { ...message, queuedAt: new Date().toISOString() }],
+        }),
+      };
+    }
+    case "thread.steer": {
+      const queued = projection.queuedMessages?.find((entry) => entry.queueId === command.queueId);
+      if (!queued) return {};
+      const sent: Command = { type: "thread.queue", ...queued, steer: true, attachments: [] };
+      return { next: startTurn(projection, sent), later: (latest) => answerTurn(latest, sent) };
+    }
+    case "thread.queue.remove":
+      return {
+        next: {
+          ...projection,
+          queuedMessages: (projection.queuedMessages ?? []).filter((entry) => entry.queueId !== command.queueId),
+        },
+      };
+    case "thread.interrupt":
+      return {
+        next: {
+          ...projection,
+          threads: projection.threads.map((thread) =>
+            thread.threadId === command.threadId ? { ...thread, status: "idle", activeTurnId: undefined } : thread,
+          ),
+        },
+      };
+    case "session.delete": {
+      const gone = new Set(
+        projection.threads.filter((thread) => thread.sessionId === command.sessionId).map((thread) => thread.threadId),
+      );
+      return {
+        next: {
+          ...projection,
+          threads: projection.threads.filter((thread) => !gone.has(thread.threadId)),
+          messages: (projection.messages ?? []).filter((message) => !gone.has(message.threadId)),
+        },
+      };
+    }
+    case "thread.attachment.read": {
+      const file = demoFiles.get(command.path ?? "");
+      return {
+        result: file && {
+          name: command.path?.split("/").at(-1),
+          mimeType: file.mimeType,
+          size: Math.floor((file.dataBase64.length * 3) / 4),
+          dataBase64: file.dataBase64,
+        },
+      };
+    }
+    case "files.readData":
+    case "files.readImage": {
+      const file = demoFiles.get(command.path ?? "") ?? { mimeType: "image/png", dataBase64: DEMO_PICTURE };
+      return {
+        result: {
+          path: command.path ?? "preview.png",
+          version: "demo",
+          mimeType: file.mimeType,
+          size: Math.floor((file.dataBase64.length * 3) / 4),
+          dataBase64: file.dataBase64,
+        },
+      };
+    }
     case "review.refresh":
       return { next: { ...projection, reviews: nextReviews(projection, command.worktreeId, {}) } };
     case "review.git.branches":
@@ -243,6 +1071,44 @@ function apply(
       return {
         next: { ...projection, reviews: nextReviews(projection, command.worktreeId, { files: [], state: "clean" }) },
       };
+    case "limits.read":
+      return { result: demoLimits() };
+    case "usage.read":
+      return { result: demoUsage((command as Command & { range?: string }).range ?? "30d") };
+    case "review.pr.status":
+      return { result: demoPullRequestStatus(command.worktreeId) };
+    case "review.pr.comments":
+      return { result: demoPullRequestComments() };
+    case "review.pr.checkLog":
+      return { result: { excerpt: DEMO_CHECK_LOG, truncated: true } };
+    case "buddy.chat.send": {
+      const sent = command as Command & {
+        buddyId: string;
+        messageId: string;
+        text: string;
+        attachments?: { name: string }[];
+      };
+      const at = new Date().toISOString();
+      // The runtime saves the photos and lists their paths after the words; the demo makes up the paths.
+      const files = (sent.attachments ?? []).map((file) => `- \`C:/Users/demo/.zli/attachments/${file.name}\``);
+      const text = files.length > 0 ? [sent.text, "", "Attached files:", ...files].join("\n") : sent.text;
+      return {
+        next: {
+          ...projection,
+          buddyMessages: [
+            ...(projection.buddyMessages ?? []),
+            { messageId: sent.messageId, buddyId: sent.buddyId, role: "you", text, at },
+            {
+              messageId: `${sent.messageId.slice(0, -4)}beef`,
+              buddyId: sent.buddyId,
+              role: "buddy",
+              text: "Got it. I'll take a look and get back to you here.",
+              at: new Date(Date.parse(at) + 1).toISOString(),
+            },
+          ],
+        },
+      };
+    }
     case "review.pr.push":
       git.ahead = 0;
       return { result: { branch: "feature/login", remote: "origin" } };
@@ -273,8 +1139,169 @@ function apply(
     }
     case "terminal.read":
       return { result: { terminalId: command.terminalId, text: TERMINAL_TEXT, truncated: false } };
+    default: {
+      const next = applyBuddyCommand(projection, command);
+      return next ? { next } : {};
+    }
+  }
+}
+
+function demoSettings(projection: RuntimeProjection): NonNullable<RuntimeProjection["buddySettings"]> {
+  return projection.buddySettings ?? { paused: false, quality: "balanced" };
+}
+
+/** Buddy and group commands, played out on the demo projection the way the runtime records them. */
+function applyBuddyCommand(projection: RuntimeProjection, command: Command): RuntimeProjection | undefined {
+  const at = new Date().toISOString();
+  const raw = command as Record<string, unknown> & Command;
+  const buddies = projection.buddies ?? [];
+  const mapBuddy = (buddyId: unknown, change: (buddy: BuddyProjection) => BuddyProjection) => ({
+    ...projection,
+    buddies: buddies.map((buddy) => (buddy.buddyId === buddyId ? change(buddy) : buddy)),
+  });
+  switch (command.type) {
+    case "buddy.create": {
+      const buddy = raw.buddy as BuddyProjection;
+      return {
+        ...projection,
+        buddies: [
+          ...buddies,
+          { ...buddy, order: buddies.length, memory: [], pendingMemory: [], createdAt: at, updatedAt: at },
+        ],
+      };
+    }
+    case "buddy.update": {
+      const changes = { ...(raw.changes as Record<string, unknown>) };
+      // Empty text and a zero budget take the value away, as the runtime does.
+      for (const key of ["title", "personality", "sampleReply", "instructions"]) {
+        if (changes[key] === "") changes[key] = undefined;
+      }
+      if (changes.budgetUsd === 0) changes.budgetUsd = undefined;
+      return mapBuddy(raw.buddyId, (buddy) => ({ ...buddy, ...changes, updatedAt: at }) as BuddyProjection);
+    }
+    case "buddy.archive":
+      return mapBuddy(raw.buddyId, (buddy) => ({ ...buddy, archived: true }));
+    case "buddy.setPrimary":
+      return {
+        ...projection,
+        buddies: buddies.map((buddy) => ({
+          ...buddy,
+          role: buddy.buddyId === raw.buddyId ? "primary" : "buddy",
+        })),
+      };
+    case "buddy.memory.accept":
+      return mapBuddy(raw.buddyId, (buddy) => {
+        const note = buddy.pendingMemory.find((entry) => entry.noteId === raw.noteId);
+        return note
+          ? {
+              ...buddy,
+              pendingMemory: buddy.pendingMemory.filter((entry) => entry.noteId !== raw.noteId),
+              memory: [...buddy.memory, note],
+            }
+          : buddy;
+      });
+    case "buddy.memory.remove":
+      return mapBuddy(raw.buddyId, (buddy) => ({
+        ...buddy,
+        pendingMemory: buddy.pendingMemory.filter((entry) => entry.noteId !== raw.noteId),
+        memory: buddy.memory.filter((entry) => entry.noteId !== raw.noteId),
+      }));
+    case "buddy.memory.add":
+      return mapBuddy(raw.buddyId, (buddy) => ({
+        ...buddy,
+        memory: [...buddy.memory, { ...(raw.note as BuddyProjection["memory"][number]), at }],
+      }));
+    case "buddies.pause":
+    case "buddies.resume":
+      return {
+        ...projection,
+        buddySettings: { ...demoSettings(projection), paused: command.type === "buddies.pause" },
+      };
+    case "buddies.team":
+      return {
+        ...projection,
+        buddySettings: {
+          ...demoSettings(projection),
+          team: raw.team as NonNullable<NonNullable<RuntimeProjection["buddySettings"]>["team"]>,
+        },
+      };
+    case "buddies.quality":
+      return {
+        ...projection,
+        buddySettings: { ...demoSettings(projection), quality: raw.quality as "save" | "balanced" | "best" },
+      };
+    case "buddies.about.add": {
+      const settings = demoSettings(projection);
+      const note = raw.note as { noteId: string; text: string };
+      return {
+        ...projection,
+        buddySettings: { ...settings, aboutMe: [...(settings.aboutMe ?? []), { ...note, at }] },
+      };
+    }
+    case "buddies.about.remove": {
+      const settings = demoSettings(projection);
+      return {
+        ...projection,
+        buddySettings: { ...settings, aboutMe: (settings.aboutMe ?? []).filter((note) => note.noteId !== raw.noteId) },
+      };
+    }
+    case "buddies.group.create":
+      return {
+        ...projection,
+        buddyGroups: [
+          ...(projection.buddyGroups ?? []),
+          { ...(raw.group as BuddyGroup), createdAt: at, updatedAt: at },
+        ],
+      };
+    case "buddies.group.update":
+      return {
+        ...projection,
+        buddyGroups: (projection.buddyGroups ?? []).map((group) =>
+          group.groupId === raw.groupId
+            ? ({ ...group, ...(raw.changes as Partial<BuddyGroup>), updatedAt: at } as BuddyGroup)
+            : group,
+        ),
+      };
+    case "buddies.group.remove":
+      return {
+        ...projection,
+        buddyGroups: (projection.buddyGroups ?? []).filter((group) => group.groupId !== raw.groupId),
+      };
+    case "buddies.team.send": {
+      const group = (projection.buddyGroups ?? []).find((entry) => entry.groupId === raw.groupId);
+      if (!group) return undefined;
+      const files = ((raw.attachments ?? []) as { name: string }[]).map(
+        (file) => `- \`C:/Users/demo/.zli/attachments/${file.name}\``,
+      );
+      const text = files.length > 0 ? [String(raw.text), "", "Attached files:", ...files].join("\n") : String(raw.text);
+      // An @Name reaches that buddy; otherwise the lead answers.
+      const named = buddies.filter(
+        (buddy) =>
+          group.buddyIds.includes(buddy.buddyId) && text.toLowerCase().includes(`@${buddy.name.toLowerCase()}`),
+      );
+      const to = named.length > 0 ? named : buddies.filter((buddy) => buddy.buddyId === group.leadId);
+      const team = String(raw.messageId);
+      const copies = to.map((buddy, index) => ({
+        messageId: `${team.slice(0, -4)}${String(index).padStart(4, "0")}`,
+        buddyId: buddy.buddyId,
+        role: "you" as const,
+        text,
+        at,
+        team,
+        group: group.groupId,
+      }));
+      const answers = to.map((buddy, index) => ({
+        messageId: `${team.slice(0, -4)}${String(index + 10).padStart(4, "a")}`,
+        buddyId: buddy.buddyId,
+        role: "buddy" as const,
+        text: `On it. I'll report back here, ${buddy.name === "Nova" ? "and hand parts to the team if it needs them" : "once it's done"}.`,
+        at: new Date(Date.parse(at) + 1 + index).toISOString(),
+        team,
+      }));
+      return { ...projection, buddyMessages: [...(projection.buddyMessages ?? []), ...copies, ...answers] };
+    }
     default:
-      return {};
+      return undefined;
   }
 }
 
@@ -295,8 +1322,49 @@ export async function openDemoSession(): Promise<RemoteSession> {
       for (const listener of messageListeners) listener(message);
     });
 
+  const deviceId = "android-avd:Demo";
+  let control: ((event: ServerControl) => void) | undefined;
+  let held = false;
+  let running = true;
   const transport: RemoteTransport = {
+    onControl(listener) {
+      control = listener;
+      return () => {
+        control = undefined;
+      };
+    },
     send(input) {
+      const deviceMessage = input as ClientControl;
+      if (deviceMessage.type === "gateway.devices") {
+        const { op } = deviceMessage.request;
+        if (op === "take") held = true;
+        if (op === "release" || op === "stop" || op === "shutdown") held = false;
+        if (op === "shutdown" || op === "boot") running = op === "boot";
+        if (op === "watch")
+          control?.({
+            type: "gateway.devices",
+            event: { kind: "still", deviceId, width: 640, height: 400, data: DEMO_PICTURE },
+          });
+        control?.({
+          type: "gateway.devices",
+          event: {
+            kind: "list",
+            devices: [
+              {
+                deviceId,
+                name: "Demo emulator",
+                kind: "emulator",
+                platform: "android",
+                state: running ? "online" : "shutdown",
+                lease: held
+                  ? { ownerId: "self", ownerLabel: "Phone", kind: "person", acquiredAt: new Date().toISOString() }
+                  : null,
+              },
+            ],
+          },
+        });
+        return;
+      }
       const message = input as { type: string; request?: { commandId: string; command: Command } };
       switch (message.type) {
         case "hello":
@@ -314,12 +1382,15 @@ export async function openDemoSession(): Promise<RemoteSession> {
           return;
         case "command": {
           if (!message.request) return;
-          const { next, result } = apply(projection, message.request.command, git);
+          const { next, result, later } = apply(projection, message.request.command, git);
           emit({ type: "response", response: { commandId: message.request.commandId, accepted: true, result } });
-          if (next) {
-            projection = RuntimeProjection.parse({ ...next, lastSequence: projection.lastSequence + 1 });
+          const show = (changed: RuntimeProjection | undefined) => {
+            if (!changed) return;
+            projection = RuntimeProjection.parse({ ...changed, lastSequence: projection.lastSequence + 1 });
             emit({ type: "projection", projection });
-          }
+          };
+          show(next);
+          if (later) setTimeout(() => show(later(projection)), DEMO_REPLY_MS);
           return;
         }
       }
@@ -344,6 +1415,7 @@ export async function openDemoSession(): Promise<RemoteSession> {
     ready: {
       type: "gateway.ready",
       desktopName: demoPairing.desktopName,
+      devices: true,
       environmentId: projection.environment.environmentId,
       hosts: demoPairing.hosts,
       port: demoPairing.port,

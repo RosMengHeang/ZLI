@@ -99,14 +99,14 @@
 
 /* ---------- Sidebar buddies ---------- */
 .sidebar-buddies { display: flex; flex-direction: column; gap: 1px; padding: var(--zli-space-1) 0 var(--zli-space-2); }
-.sidebar-buddies-head { display: flex; align-items: center; gap: var(--zli-space-1-5); padding: 0 var(--zli-space-1); color: var(--zli-dim); font-size: 11.5px; font-weight: 400; }
-.sidebar-buddies-needs { display: inline-flex; align-items: center; gap: 5px; margin-left: auto; height: 18px; padding: 0 7px; border: 0; border-radius: var(--zli-radius-pill); background: var(--zli-amber-soft); color: var(--zli-amber); cursor: default; font-size: 10.5px; font-weight: 500; }
+.sidebar-buddies-head { display: flex; align-items: center; gap: var(--zli-space-1-5); padding: 0 var(--zli-space-1); color: var(--zli-dim); font-size: var(--zli-text-xs); font-weight: 400; }
+.sidebar-buddies-needs { display: inline-flex; align-items: center; gap: 5px; margin-left: auto; height: 18px; padding: 0 7px; border: 0; border-radius: var(--zli-radius-pill); background: var(--zli-amber-soft); color: var(--zli-amber); cursor: default; font-size: var(--zli-text-2xs); font-weight: 500; }
 .sidebar-buddies-needs::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
 .sidebar-buddy { display: flex; width: 100%; align-items: center; gap: var(--zli-space-2); padding: 3px var(--zli-space-1); border: 0; border-radius: var(--zli-radius-sm); background: transparent; color: inherit; cursor: default; text-align: left; }
 .sidebar-buddy:hover { background: var(--zli-hover); }
 .sidebar-buddy-text { display: flex; min-width: 0; flex: 1; flex-direction: column; }
 .sidebar-buddy-name { display: flex; align-items: baseline; gap: var(--zli-space-1); color: var(--zli-text); font-size: var(--zli-text-xs); font-weight: 500; }
-.sidebar-buddy-time { margin-left: auto; color: var(--zli-dim); font-family: var(--zli-mono); font-size: 10.5px; font-variant-numeric: tabular-nums; font-weight: 400; }
+.sidebar-buddy-time { margin-left: auto; color: var(--zli-dim); font-family: var(--zli-mono); font-size: var(--zli-text-2xs); font-variant-numeric: tabular-nums; font-weight: 400; }
 .sidebar-buddy-line { overflow: hidden; color: var(--zli-dim); font-size: var(--zli-text-xs); text-overflow: ellipsis; white-space: nowrap; }
 fieldset.job-card-actions, fieldset.job-card-confirm, fieldset.buddy-colors { min-inline-size: 0; margin: 0; }
 fieldset.job-card-actions, fieldset.buddy-colors { padding: 0; border: 0; }

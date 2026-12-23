@@ -1,4 +1,4 @@
-import type { ProviderModelOption } from "@zli-v2/contracts";
+import { type PermissionMode, type ProviderModelOption, permissionProblem } from "@zli-v2/contracts";
 import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 
 import { DEFAULT_RUNS, MAX_RUNS, MIN_RUNS, type RunAgent, resizeRuns } from "../sessions/bestOf.js";
@@ -44,6 +44,7 @@ export function BestOfPopover({
   agents,
   current,
   projectId,
+  permissionMode,
   starting,
   error,
   onStart,
@@ -54,6 +55,8 @@ export function BestOfPopover({
   current: RunAgent;
   /** Whose earlier comparisons say how often each agent and model was kept. */
   projectId?: string | undefined;
+  /** What every run may do. An agent that lacks this level cannot be picked. */
+  permissionMode: PermissionMode;
   starting: boolean;
   error?: string | undefined;
   onStart(runs: RunAgent[]): void;
@@ -62,7 +65,10 @@ export function BestOfPopover({
   const [runs, setRuns] = useState<RunAgent[]>(() => resizeRuns([], DEFAULT_RUNS, current));
   /** The preset the rows follow. Changing a row by hand leaves it. */
   const [lineup, setLineup] = useState<LineupId | undefined>("same");
-  const providers = useMemo(() => agents.map((agent) => agent.provider), [agents]);
+  const providers = useMemo(
+    () => agents.map((agent) => agent.provider).filter((provider) => !permissionProblem(provider, permissionMode)),
+    [agents, permissionMode],
+  );
   const last = useMemo(() => lastLineup(providers), [providers]);
   const results = useMemo(() => runResults(), []);
   const ref = useRef<HTMLDivElement>(null);
@@ -86,13 +92,20 @@ export function BestOfPopover({
     const listed = agents.some((agent) => agent.provider === current.provider)
       ? agents
       : [{ provider: current.provider, name: current.provider }, ...agents];
-    return listed.map((agent) => ({
-      value: agent.provider,
-      label: agent.name,
-      icon: <ProviderMark provider={agent.provider} size={15} />,
-      description: recordText(runRecord(results, projectId, (run) => run.provider === agent.provider)),
-    }));
-  }, [agents, current.provider, projectId, results]);
+    return listed.map((agent) => {
+      const problem = permissionProblem(agent.provider, permissionMode);
+      return {
+        value: agent.provider,
+        label: agent.name,
+        icon: <ProviderMark provider={agent.provider} size={15} />,
+        ...(problem
+          ? { description: problem, disabled: true }
+          : { description: recordText(runRecord(results, projectId, (run) => run.provider === agent.provider)) }),
+      };
+    });
+  }, [agents, current.provider, permissionMode, projectId, results]);
+  // The chat's own agent is every run's first choice, and an older chat can hold a level its agent lacks.
+  const blocked = runs.map((run) => permissionProblem(run.provider, permissionMode)).find(Boolean);
 
   const lineups: SegmentedOption<LineupId>[] = [
     { value: "same", label: "Same agent", tooltip: "Every run is this chat's agent, with your message as written" },
@@ -211,15 +224,15 @@ export function BestOfPopover({
           );
         })}
       </ol>
-      {error ? (
+      {blocked || error ? (
         <p className="best-of-error" role="alert">
           <Icon name="alert" size={12} />
-          {error}
+          {blocked ? `${blocked} Choose Read only or Full access.` : error}
         </p>
       ) : null}
       <div className="best-of-footer">
         <span>Creates {count} worktrees from the current state</span>
-        <Button ref={startRef} variant="primary" size="sm" disabled={starting} onClick={start}>
+        <Button ref={startRef} variant="primary" size="sm" disabled={starting || blocked !== undefined} onClick={start}>
           {starting ? "Starting" : "Start runs"}
         </Button>
       </div>

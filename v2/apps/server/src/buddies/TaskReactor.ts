@@ -2,24 +2,36 @@ import {
   agentNameTaken,
   type BuddyProjection,
   CommandId,
+  checkEvidence,
+  checkRuns,
   findBuddy,
   firstSentence,
+  groupHold,
+  groupMembers,
   isActiveTask,
   isBuddyHome,
   isOpenTask,
   isTeam,
+  isWorktreeSetupBlocking,
   MAX_ACTIVE_JOBS,
   MAX_GOAL_ROUNDS,
   overBudget,
   type ProjectProjection,
   type ProviderDiscovery,
+  type ReasoningEffort,
   type RuntimeCommand,
   type RuntimeEventEnvelope,
   type RuntimeProjection,
   type TaskProjection,
   type TaskResult,
+  taskGroup,
+  taskSpend,
+  taskThreadIds,
   teamDefaults,
+  teamSpend,
+  teamTaskState,
   type WorktreeProjection,
+  worktreeFolderName,
 } from "@zli-v2/contracts";
 
 import type { CommandReceipt, Engine } from "../orchestration/Engine.js";
@@ -38,8 +50,10 @@ import {
 import type { BuddyHomes } from "./homes.js";
 import { lessonFromAnswer, lessonFromRevision } from "./lessons.js";
 import { stableId } from "./stableId.js";
+import type { TeamGit } from "./teamGit.js";
 
 export type TaskReactorOptions = {
+  git?: TeamGit;
   /** The agents ZLI found. The engine's projection does not carry them. */
   providers: () => Promise<readonly ProviderDiscovery[]>;
   /** Highest share of a plan-limit window used, 0–100, by provider. Missing readings count as 0. */
@@ -74,6 +88,8 @@ function slug(text: string, max = 32): string {
 }
 
 /** Events that need a one-time reaction, beyond keeping jobs in step with their chats. */
+const BUDGET_RAISED = "The person raised your spending limit for this task to";
+
 const REACTIONS = new Set([
   "task.question.answered",
   "task.revised",
@@ -83,6 +99,7 @@ const REACTIONS = new Set([
   "task.closed",
   "task.takeover.started",
   "task.takeover.ended",
+  "goal.task.budget.set",
 ]);
 
 /**
@@ -127,6 +144,7 @@ export class TaskReactor {
     if (REACTIONS.has(type)) this.reactions.push(envelope);
     if (
       type.startsWith("task.") ||
+      type.startsWith("goal.") ||
       type.startsWith("thread.") ||
       type.startsWith("worktree.") ||
       type.startsWith("buddies.") ||
@@ -198,6 +216,17 @@ export class TaskReactor {
     for (const task of queued) {
       if (total >= MAX_ACTIVE_JOBS) return;
       const team = teamOf(state, task);
+      if (team) {
+        if (team.status !== "working") continue;
+        const item = team.team.plan.find((entry) => entry.taskId === task.taskId);
+        const dependencies = team.team.plan.filter((entry) => item?.dependsOn?.includes(entry.planTaskId));
+        if (dependencies.some((entry) => teamTaskState(state, team, entry) !== "done")) continue;
+        // What the team's chats reported so far, running ones included, not only the costs of jobs that ended.
+        const limit = teamDefaults(state.buddySettings).budgetUsd;
+        if (limit && teamSpend(state, team.goalId).usd >= limit) continue;
+        // A task tried again after it hit its own limit waits until the person raises the limit.
+        if (item?.budgetUsd !== undefined && taskSpend(state, task).usd >= item.budgetUsd) continue;
+      }
       if (team && (perTeam.get(team.goalId) ?? 0) >= maxParallel) continue;
       const buddy = findBuddy(state, task.buddyId);
       if (!buddy || buddy.archived) {
@@ -211,6 +240,9 @@ export class TaskReactor {
       // Spending lands only when a job ends, so count each running job at this week's average cost too; otherwise
       // jobs started side by side could all slip under the budget and overshoot it together.
       if (budgetReserved(state, buddy, active, this.now())) continue;
+      // A paused group's work, or a group past its weekly budget, waits too.
+      const group = taskGroup(state, task);
+      if (group && groupHold(state, group, this.now())) continue;
       const place = sharedPlace(state, task);
       if (place && places.has(place)) continue;
       if (place) places.add(place);
@@ -224,15 +256,15 @@ export class TaskReactor {
     }
   }
 
-  /** Where a job works: a review reads its parent's worktree, the Primary uses the project checkout. */
   private placement(state: RuntimeProjection, task: TaskProjection, buddy: BuddyProjection) {
-    const parent = task.parentTaskId
-      ? state.tasks?.find((candidate) => candidate.taskId === task.parentTaskId)
-      : undefined;
-    if (task.kind === "review" && parent?.worktreeId)
-      return { worktreeId: parent.worktreeId, shared: true, create: false };
     // A team's task needs a branch of its own to be merged, even when the Primary does it.
-    if (buddy.role === "primary" && !teamOf(state, task)) {
+    if (
+      buddy.role === "primary" &&
+      !task.parentTaskId &&
+      !task.origin.threadId &&
+      !task.origin.goalId &&
+      !teamOf(state, task)
+    ) {
       const checkout = state.worktrees.find(
         (worktree) =>
           worktree.projectId === task.projectId && worktree.kind === "checkout" && worktree.status === "ready",
@@ -261,7 +293,7 @@ export class TaskReactor {
     }
     const place = this.placement(state, task, buddy);
     const worktree = state.worktrees.find((candidate) => candidate.worktreeId === place.worktreeId);
-    const branch = worktree?.branch ?? `${slug(buddy.name, 16)}/${slug(task.goal)}-${task.taskId.slice(0, 4)}`;
+    const branch = worktree?.branch ?? `${slug(buddy.name, 16)}/${slug(task.goal)}-${place.worktreeId.slice(0, 10)}`;
     if (!worktree) {
       if (!place.create) {
         await this.fail(task, "The worktree it should work in is gone.");
@@ -271,15 +303,38 @@ export class TaskReactor {
       const parent = task.parentTaskId
         ? state.tasks?.find((candidate) => candidate.taskId === task.parentTaskId)
         : undefined;
-      const baseRef = task.baseRef ?? parent?.branch;
+      const goal = state.goals?.find((entry) => entry.goalId === task.origin.goalId);
+      const dependency = goal?.team?.plan.find((entry) => entry.taskId === task.taskId)?.dependsOn?.[0];
+      const first = goal?.team?.plan.find((entry) => entry.planTaskId === dependency);
+      const pinned =
+        parent?.result?.commit ?? state.tasks?.find((entry) => entry.taskId === first?.taskId)?.result?.commit;
+      const baseRef = pinned ?? task.baseRef ?? parent?.branch;
+      const sourceId =
+        task.origin.threadId ?? state.goals?.find((goal) => goal.goalId === task.origin.goalId)?.sourceThreadId;
+      const sourceWorktreeId = state.threads.find((entry) => entry.threadId === sourceId)?.worktreeId;
+      // A buddy chat runs in the buddy's home, not the project, so it has no changes to carry over.
+      const source = state.worktrees.find(
+        (entry) => entry.worktreeId === sourceWorktreeId && entry.projectId === project.projectId,
+      );
+      const snapshotOf =
+        goal?.team?.phase === "summing_up"
+          ? goal.team.combine?.worktreeId
+          : pinned || goal?.team?.phase === "combining"
+            ? undefined
+            : (parent?.worktreeId ?? source?.worktreeId);
+      if (task.kind === "review" && !snapshotOf && !pinned && goal?.team?.phase !== "combining") {
+        await this.fail(task, "Restore the source worktree before retrying this job.");
+        return;
+      }
       const receipt = await this.dispatch(
         {
           type: "worktree.create",
           worktreeId: place.worktreeId,
           projectId: project.projectId,
-          path: `${workspaceRoot}/${branch.replace(/[\\/]/gu, "-")}`,
+          path: `${workspaceRoot}/${worktreeFolderName(branch, place.worktreeId)}`,
           workspaceRoot,
           branch,
+          ...(snapshotOf ? { snapshotOf } : {}),
           ...(baseRef ? { baseRef } : {}),
         } as RuntimeCommand,
         `task:${task.taskId}:worktree`,
@@ -305,7 +360,39 @@ export class TaskReactor {
       await this.fail(task, "Its worktree could not be made.");
       return;
     }
-    if (worktree.status !== "ready") return;
+    const setup = state.worktreeSetups?.find((entry) => entry.worktreeId === worktree.worktreeId);
+    if (worktree.status !== "ready" || isWorktreeSetupBlocking(setup)) return;
+    const team = teamOf(state, task);
+    const item = team?.team.plan.find((entry) => entry.taskId === task.taskId);
+    if (team && item?.dependsOn?.length && !task.threadId) {
+      const git = this.options.git;
+      try {
+        for (const id of item.dependsOn) {
+          const required = team.team.plan.find((entry) => entry.planTaskId === id);
+          const job = state.tasks?.find((entry) => entry.taskId === required?.taskId);
+          const source = state.worktrees.find((entry) => entry.worktreeId === job?.worktreeId);
+          if (
+            !git ||
+            !source ||
+            source.kind === "checkout" ||
+            !job?.branch ||
+            !required ||
+            teamTaskState(state, team, required) !== "done"
+          )
+            throw new Error("The prerequisite branch is unavailable.");
+          const commit =
+            job.result?.commit ?? (await git.checkpoint(source.path, job.branch, firstSentence(job.goal, 72)));
+          const outcome = await git.merge(worktree.path, commit, `Include ${firstSentence(job.goal, 72)}`);
+          if (outcome.kind !== "merged")
+            throw new Error(
+              outcome.kind === "conflict" ? `Resolve conflicts in ${outcome.files.join(", ")}` : outcome.message,
+            );
+        }
+      } catch (error) {
+        await this.fail(task, error instanceof Error ? error.message : "Could not include the prerequisite branch.");
+        return;
+      }
+    }
     await this.begin(state, task, buddy, project, worktree, place.shared);
   }
 
@@ -346,6 +433,7 @@ export class TaskReactor {
       primary: buddy.role === "primary" && !isBuddyHome(project) && !teamOf(state, task),
       homePath: isBuddyHome(project) ? worktree.path : undefined,
       about: state.buddySettings?.aboutMe,
+      group: taskGroup(state, task),
     });
   }
 
@@ -359,7 +447,15 @@ export class TaskReactor {
     shared: boolean,
   ): Promise<void> {
     const profile = this.profileOf(state, task, project);
-    const pick = await this.pick(state, task, buddy, profile);
+    const author =
+      task.kind === "review"
+        ? state.tasks?.find((entry) => entry.taskId === task.parentTaskId)?.pick?.provider
+        : undefined;
+    const independent =
+      author && buddy.engine.mode === "auto" && !task.override
+        ? await this.pick(state, task, buddy, profile, { exclude: (provider) => provider === author })
+        : undefined;
+    const pick = independent ?? (await this.pick(state, task, buddy, profile));
     if (!pick) {
       await this.fail(task, "No agent can run this job. Install or sign in to one in Settings.");
       return;
@@ -373,6 +469,7 @@ export class TaskReactor {
       task.goal,
       `buddy:${task.taskId}:brief`,
       this.briefFor(state, task, buddy, project, worktree),
+      pick.effort,
     );
     await this.dispatch(
       {
@@ -450,7 +547,7 @@ export class TaskReactor {
         worktreeId: worktree.worktreeId,
         provider: pick.provider,
         cwd: worktree.path,
-        permissionMode: pick.permissionMode,
+        permissionMode: task.kind === "review" ? "read-only" : pick.permissionMode,
         unattended: true,
         ...(pick.model ? { model: pick.model } : {}),
         ...(pick.accountId ? { accountId: pick.accountId } : {}),
@@ -483,17 +580,21 @@ export class TaskReactor {
       return;
     }
     if (task.status === "needs_you") return;
-    if (thread.status === "working") {
+    if (await this.overLimit(state, task, thread)) return;
+    if (thread.status === "working" || thread.status === "starting" || thread.status === "waiting") {
       const turn = (state.turns ?? []).findLast((entry) => entry.threadId === thread.threadId && !entry.completedAt);
       const limit = this.options.turnLimitMs ?? TURN_LIMIT_MS;
-      if (turn && this.now().getTime() - Date.parse(turn.startedAt) > limit) {
+      const since = turn ? Date.parse(turn.startedAt) : Date.parse(task.updatedAt);
+      if (Number.isFinite(since) && this.now().getTime() - since > limit) {
         await this.dispatch(
           { type: "thread.stop", threadId: thread.threadId } as RuntimeCommand,
-          `task:${task.taskId}:overtime:${turn.turnId}`,
+          `task:${task.taskId}:overtime:${turn?.turnId ?? thread.status}`,
         );
         await this.fail(
           task,
-          `It worked for over ${Math.round(limit / 60_000)} minutes without finishing, so I stopped it. Try again, or split it into smaller jobs.`,
+          thread.status === "waiting"
+            ? "It got stuck waiting on a prompt nobody could answer, so I stopped it. Try again."
+            : `It worked for over ${Math.round(limit / 60_000)} minutes without finishing, so I stopped it. Try again, or split it into smaller jobs.`,
         );
         return;
       }
@@ -507,6 +608,13 @@ export class TaskReactor {
       return;
     }
     if (thread.status === "stopped") {
+      // A job let go on past its spending limit wakes its stopped chat with a queued note: it is not over yet.
+      const resuming =
+        Boolean(thread.providerSessionId) &&
+        (state.queuedMessages ?? []).some(
+          (message) => message.threadId === thread.threadId && message.text.startsWith(BUDGET_RAISED),
+        );
+      if (resuming) return;
       await this.setStatus(task, "stopped");
       return;
     }
@@ -520,6 +628,27 @@ export class TaskReactor {
     // The last turn's changes are snapshotted just after it ends; the result counts its files from that snapshot.
     if (this.snapshotPending(state, thread.threadId)) return;
     if (task.finished) {
+      const failedCheck = task.finished.checks?.find((check) => !check.passed);
+      if (failedCheck && teamOf(state, task)) {
+        await this.fail(task, firstSentence(`Check failed: ${failedCheck.command}`, 200));
+        return;
+      }
+      // A team task's claim that a check passed has to hold up against the last run of it ZLI saw.
+      const contradicted = teamOf(state, task)
+        ? checkEvidence(task.finished.checks, await this.ranChecks(state, task)).find(
+            (entry) => entry.verdict === "contradicted",
+          )
+        : undefined;
+      if (contradicted) {
+        await this.fail(
+          task,
+          `It said ${contradicted.command} passed, but the last run ZLI saw failed${contradicted.detail ? `: ${contradicted.detail}` : ""}`.slice(
+            0,
+            290,
+          ),
+        );
+        return;
+      }
       await this.recordResult(state, task, task.finished.summary, task.finished.screenshots);
       return;
     }
@@ -543,6 +672,35 @@ export class TaskReactor {
   }
 
   /**
+   * Stops a team task that spent past the limit the person set for it, and asks them how to go on. Spending is
+   * known only as the agent reports it, at the end of a turn or as it goes, so a turn can run past the limit
+   * before it is stopped. A job that already handed in its work, or was nudged for its summary, is left to
+   * finish: stopping it would only throw the work away.
+   */
+  private async overLimit(
+    state: RuntimeProjection,
+    task: TaskProjection,
+    thread: RuntimeProjection["threads"][number],
+  ): Promise<boolean> {
+    const limit = teamOf(state, task)?.team.plan.find((entry) => entry.taskId === task.taskId)?.budgetUsd;
+    if (limit === undefined) return false;
+    const busy = thread.status === "working" || thread.status === "starting" || thread.status === "waiting";
+    if (!busy && (thread.status !== "idle" || task.finished || task.nudged)) return false;
+    const spent = taskSpend(state, task).usd;
+    if (spent < limit) return false;
+    if (busy)
+      await this.dispatch(
+        { type: "thread.interrupt", threadId: thread.threadId } as RuntimeCommand,
+        `task:${task.taskId}:budget-stop:${thread.activeTurnId ?? thread.status}:${limit}`,
+      );
+    await this.setStatus(task, "needs_you", {
+      kind: "budget",
+      text: `Spent $${spent.toFixed(2)} of its $${limit.toFixed(2)} limit, so I stopped it. Raise the limit, use the work as it is, or drop it`,
+    });
+    return true;
+  }
+
+  /**
    * Whether the thread's last finished turn is still being snapshotted. The result waits for it, up to a short
    * grace in case no snapshot comes, as when the worktree could not be read.
    */
@@ -556,6 +714,17 @@ export class TaskReactor {
         checkpoint.threadId === threadId &&
         checkpoint.recordedAt !== undefined &&
         Date.parse(checkpoint.recordedAt) >= ended,
+    );
+  }
+
+  /** The check commands the job's chats ran, as ZLI recorded them, with how the last run of each ended. */
+  private async ranChecks(state: RuntimeProjection, task: TaskProjection) {
+    // Asked for, not read from the state: it leaves out the steps of chats that went quiet, like a failed attempt's.
+    const { activities } = await this.engine.threadSteps(taskThreadIds(state, task));
+    // Across chats they come parked ones first, and the last run of a check is the one that counts.
+    return checkRuns(
+      activities.sort((left, right) => (left.startedAt ?? "").localeCompare(right.startedAt ?? "")),
+      20,
     );
   }
 
@@ -577,6 +746,7 @@ export class TaskReactor {
     const cost = (state.usage ?? [])
       .filter((record) => record.threadId === task.threadId)
       .reduce((sum, record) => sum + (record.usage.costUsd ?? 0), 0);
+    const ran = await this.ranChecks(state, task);
     const overlaps: TaskResult["overlaps"] = [];
     for (const other of state.tasks ?? []) {
       if (other.taskId === task.taskId || other.projectId !== task.projectId || !isOpenTask(other) || !other.threadId)
@@ -588,13 +758,36 @@ export class TaskReactor {
       if (shared.size > 0) overlaps.push({ taskId: other.taskId, paths: [...shared].slice(0, 20) });
     }
     const startedAt = task.startedAt ? Date.parse(task.startedAt) : this.now().getTime();
+    let commit: string | undefined;
+    const own = state.worktrees.find((entry) => entry.worktreeId === task.worktreeId);
+    if (
+      this.options.git &&
+      teamOf(state, task) &&
+      task.kind === "job" &&
+      task.branch &&
+      own &&
+      own.kind !== "checkout" &&
+      own.worktreeId === stableId(`buddy-worktree:${task.taskId}`)
+    ) {
+      try {
+        commit = await this.options.git.checkpoint(own.path, task.branch, firstSentence(task.goal, 72));
+      } catch (error) {
+        await this.fail(task, error instanceof Error ? error.message : "Could not record the task commit.");
+        return;
+      }
+    }
     await this.dispatch(
       {
         type: "task.result",
         taskId: task.taskId,
         result: {
           summary: summary.slice(0, 2_000) || "Finished.",
+          ...(task.finished?.checks ? { checks: task.finished.checks } : {}),
+          ...(task.finished?.remaining ? { remaining: task.finished.remaining } : {}),
+          ...(ran.length > 0 ? { ran: ran.map(({ command, passed }) => ({ command, passed })) } : {}),
+          ...(commit ? { commit } : {}),
           files: paths.size,
+          paths: [...paths].slice(0, 100),
           insertions,
           deletions,
           screenshots: screenshots.slice(0, 8),
@@ -610,7 +803,12 @@ export class TaskReactor {
   /** An Auto job that failed starts once more on a stronger model, on the same branch. */
   private async stepUp(state: RuntimeProjection, task: TaskProjection, error: string | undefined): Promise<void> {
     const buddy = findBuddy(state, task.buddyId);
-    if (buddy && task.pick?.source === "auto" && task.picks.length === 0 && task.profile) {
+    if (
+      buddy &&
+      task.pick?.source === "auto" &&
+      task.picks.length < (teamDefaults(state.buddySettings).retries ?? 2) &&
+      task.profile
+    ) {
       const pick = await this.pick(state, task, buddy, task.profile, { minTier: modelTier(task.pick.model) });
       if (
         pick &&
@@ -633,7 +831,7 @@ export class TaskReactor {
       from &&
       task.pick?.source !== "locked" &&
       task.pick?.source !== "you" &&
-      task.picks.length < 3
+      task.picks.length < (teamDefaults(state.buddySettings).retries ?? 2)
     ) {
       const tried = new Set<string>([from, ...task.picks.map((pick) => pick.provider)]);
       const pick = await this.pick(state, task, buddy, task.profile, { exclude: (provider) => tried.has(provider) });
@@ -670,6 +868,7 @@ export class TaskReactor {
       task.goal,
       `buddy:${task.taskId}:brief:${threadId}`,
       `${this.briefFor(state, task, buddy, project, worktree)}\n\n${stepUpText(task)}`,
+      pick.effort,
     );
     await this.dispatch(
       { type: "task.engine", taskId: task.taskId, pick, threadId },
@@ -727,6 +926,26 @@ export class TaskReactor {
             `buddy:${task.taskId}:handback:${envelope.sequence}`,
           );
         return;
+      // A job stopped at its spending limit goes on where it left off once the person raises the limit.
+      case "goal.task.budget.set": {
+        const thread = state.threads.find((entry) => entry.threadId === task.threadId);
+        // Its chat may be stopped, by the limit's own interrupt or by a restart of ZLI: a queued note wakes it.
+        const restarted = thread?.status === "stopped" && Boolean(thread.providerSessionId);
+        if (task.status !== "working" || !task.threadId || task.finished) return;
+        if (thread?.status !== "idle" && !restarted) return;
+        const limit = event.budgetUsd > 0 ? `$${event.budgetUsd.toFixed(2)}` : "no limit";
+        await this.queue(
+          task.threadId,
+          `${BUDGET_RAISED} ${limit}. Carry on where you stopped, then call task_done.`,
+          `buddy:${task.taskId}:budget-raised:${envelope.sequence}`,
+        );
+        if (restarted)
+          await this.dispatch(
+            { type: "thread.wake", threadId: task.threadId } as RuntimeCommand,
+            `task:${task.taskId}:budget-wake:${envelope.sequence}`,
+          );
+        return;
+      }
       case "task.cancelled":
         if (task.threadId)
           await this.dispatch(
@@ -790,6 +1009,11 @@ export class TaskReactor {
     if (task.profile?.kind === "plan" || task.profile?.kind === "web") return;
     // A team's tasks get their reviews from the team, not from each buddy's own rules.
     if (teamOf(state, task)) return;
+    // A group's jobs get their reviews from the group, not from each buddy's own rules.
+    if (task.origin.groupId && taskGroup(state, task)) {
+      await this.groupReview(state, task, buddy);
+      return;
+    }
     for (const rule of buddy.handoffs) {
       if (!rule.enabled || rule.when !== "finished") continue;
       const to = findBuddy(state, rule.to);
@@ -817,6 +1041,37 @@ export class TaskReactor {
     }
   }
 
+  /**
+   * A job started in a group chat is checked by another member before it reaches the person: the lead, or the
+   * next member when the lead did the job. Notes go back to the job's buddy, for the group's review rounds.
+   */
+  private async groupReview(state: RuntimeProjection, task: TaskProjection, buddy: BuddyProjection): Promise<void> {
+    const group = taskGroup(state, task);
+    if (!group || !task.origin.groupId) return;
+    const rounds = groupReviewRounds(state, task) ?? 0;
+    const round = task.reviews.length + 1;
+    if (round > rounds || task.reviews.at(-1)?.verdict === "ok") return;
+    const others = groupMembers(state, group).filter((member) => member.buddyId !== buddy.buddyId);
+    const reviewer = others.find((member) => member.buddyId === group.leadId) ?? others[0];
+    if (!reviewer) return;
+    await this.dispatch(
+      {
+        type: "task.assign",
+        task: {
+          taskId: stableId(`group-review:${task.taskId}:${round}`),
+          buddyId: reviewer.buddyId,
+          projectId: task.projectId,
+          kind: "review",
+          goal: handoffGoal("check", task, buddy.name),
+          origin: { kind: "handoff", groupId: group.groupId },
+          parentTaskId: task.taskId,
+          round,
+        },
+      },
+      `task:${task.taskId}:group-review:${round}`,
+    );
+  }
+
   /** A review with notes goes back to the job's buddy, until the round limit; then the person decides. */
   private async afterReview(
     state: RuntimeProjection,
@@ -827,7 +1082,7 @@ export class TaskReactor {
     const reviewer = findBuddy(state, review.buddyId);
     const owner = findBuddy(state, task.buddyId);
     const rule = owner?.handoffs.find((candidate) => candidate.to === review.buddyId && candidate.enabled);
-    const maxRounds = teamOf(state, task)?.team.reviewRounds ?? rule?.maxRounds ?? 2;
+    const maxRounds = teamOf(state, task)?.team.reviewRounds ?? groupReviewRounds(state, task) ?? rule?.maxRounds ?? 2;
     if (task.reviews.length >= maxRounds || task.status !== "ready") {
       if (task.status === "ready")
         await this.setStatus(task, "needs_you", {
@@ -857,7 +1112,13 @@ export class TaskReactor {
     await this.setStatus(task, "failed", { kind: "stuck", text: why.slice(0, 300) });
   }
 
-  private queue(threadId: string, text: string, queueKey: string, context?: string): Promise<CommandReceipt> {
+  private queue(
+    threadId: string,
+    text: string,
+    queueKey: string,
+    context?: string,
+    reasoningEffort?: ReasoningEffort,
+  ): Promise<CommandReceipt> {
     return this.dispatch(
       {
         type: "thread.queue",
@@ -865,6 +1126,7 @@ export class TaskReactor {
         queueId: queueKey.slice(0, 200),
         text,
         ...(context ? { context } : {}),
+        ...(reasoningEffort ? { reasoningEffort } : {}),
       } as RuntimeCommand,
       `queue:${queueKey}:${threadId}`,
     );
@@ -949,4 +1211,12 @@ export function budgetReserved(state: RuntimeProjection, buddy: BuddyProjection,
   if (costs.length === 0) return true;
   const average = costs.reduce((sum, cost) => sum + cost, 0) / costs.length;
   return spent + average * active >= buddy.budgetUsd;
+}
+
+/** The review rounds of a job started in a group chat: the group's own, or the team default. */
+function groupReviewRounds(state: RuntimeProjection, task: TaskProjection): number | undefined {
+  if (!task.origin.groupId) return undefined;
+  const group = taskGroup(state, task);
+  if (!group) return undefined;
+  return group.reviewRounds ?? teamDefaults(state.buddySettings).reviewRounds;
 }

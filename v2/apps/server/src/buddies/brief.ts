@@ -56,6 +56,8 @@ export function jobBrief(options: {
   homePath?: string | undefined;
   /** What every buddy knows about the person. */
   about?: ReadonlyArray<{ text: string }> | undefined;
+  /** The group the job belongs to, for the notes every member keeps. */
+  group?: { name: string; notes?: string | undefined } | undefined;
 }): string {
   const { buddy, task, project, branch } = options;
   const home = isBuddyHome(project);
@@ -92,6 +94,8 @@ export function jobBrief(options: {
     );
   if (notes.length > 0)
     lines.push("", "What you know (lessons from earlier jobs):", ...notes.map((note) => `- ${note.text}`));
+  if (options.group?.notes?.trim())
+    lines.push("", `The ${options.group.name} group's notes (every member follows them):`, options.group.notes.trim());
   // The playbooks closest to this job in full; the rest by title, so the buddy knows they exist.
   const playbooks = playbooksFor(buddy, project.projectId, task.goal);
   if (playbooks.length > 0) {
@@ -117,12 +121,17 @@ export function jobBrief(options: {
   lines.push("");
   if (task.kind === "review")
     lines.push(
+      ...(options.parent?.result?.commit
+        ? [
+            `Check the submitted commit ${options.parent.result.commit} against the job's base. The checkout is clean because the changes are committed.`,
+          ]
+        : []),
       "Read the changes; do not edit files. When you have checked them, call review_verdict with verdict ok, or notes and a short list of what to fix.",
     );
   else
     lines.push(
       ...(home ? [] : ["If you change UI, open it with the browser tools and pass the screenshot paths to task_done."]),
-      "When you're done, call task_done with a 2–3 sentence summary of what you changed and how you checked it.",
+      "When you're done, call task_done with a 2–3 sentence summary of what you changed and how you checked it. Include checks (command and passed) for commands you ran, without private values. Put skipped checks and unresolved decisions in remaining.",
       "If you worked out steps worth reusing for the next job like this here (how to run, test or check it, a pitfall and its fix), pass them to task_done as a playbook. If a playbook above was wrong or out of date, pass the corrected one under the same title.",
       "If you need a decision, call ask_person with options. Don't guess on product choices.",
       "If part of the work suits another buddy better (tests, docs, a review), call hand_off.",
@@ -239,6 +248,7 @@ function teamLeadBrief(options: {
   }
   lines.push(
     "This is the planning turn. Break the goal into tasks that can run at the same time, each one a buddy can do alone in its own worktree and branch. Read code or files only as much as you need to plan.",
+    "List prerequisites first. Set after to the earlier task numbers (starting at 1) whose approved changes this task needs. Leave independent tasks parallel. End with a test task that depends on all implementation tasks and reports commands, results and any remaining failures.",
     "Then call team_plan once with the tasks: a short title, the buddy by name, and notes with what done looks like. Keep it to the tasks needed, at most 12. Add notes for the person if they should know something before it starts.",
     goal.team.autoStart
       ? "The plan starts as soon as you hand it in."

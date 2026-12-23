@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { Dispatch } from "./pullRequestClient.js";
 import {
   pullRequestEntry,
+  pullRequestList,
   pullRequestTriggers,
   recordPullRequest,
   refreshPullRequest,
@@ -41,6 +42,22 @@ describe("pullRequestStore", () => {
     expect(pullRequestEntry("11111111-1111-4111-8111-111111111111")?.checking).toBe(false);
   });
 
+  it("tells lists only about answers that changed, not about every poll", async () => {
+    const id = "11111111-1111-4111-8111-111111111111";
+    let title = "First";
+    const dispatch: Dispatch = async () =>
+      accepted({ ...STATUS, pullRequest: { ...STATUS.pullRequest, title } } as PullRequestStatusResult);
+    await refreshPullRequest(dispatch, id);
+    const first = pullRequestList();
+    await refreshPullRequest(dispatch, id);
+    expect(pullRequestList()).toBe(first);
+    expect(pullRequestEntry(id)?.checking).toBe(false);
+    title = "Second";
+    await refreshPullRequest(dispatch, id);
+    expect(pullRequestList()).not.toBe(first);
+    expect(pullRequestList().get(id)?.status?.pullRequest?.title).toBe("Second");
+  });
+
   it("keeps the last answer when a later check fails", async () => {
     let fail = false;
     const dispatch: Dispatch = async () => {
@@ -54,6 +71,27 @@ describe("pullRequestStore", () => {
     await refreshPullRequest(dispatch, "11111111-1111-4111-8111-111111111111", true);
     expect(pullRequestEntry("11111111-1111-4111-8111-111111111111")?.status?.pullRequest?.number).toBe(7);
     expect(pullRequestEntry("11111111-1111-4111-8111-111111111111")?.error).toBe("offline");
+  });
+
+  it("keeps the known pull request when gh cannot be asked", async () => {
+    const merged = {
+      ...STATUS,
+      pullRequest: { number: 7, url: "https://github.com/acme/app/pull/7", state: "MERGED" as const, isDraft: false },
+    };
+    let answer: PullRequestStatusResult = merged;
+    const dispatch: Dispatch = async () => accepted(answer);
+    const id = "11111111-1111-4111-8111-111111111111";
+    await refreshPullRequest(dispatch, id);
+    const { pullRequest: _merged, ...withoutPullRequest } = merged;
+    answer = { ...withoutPullRequest, problem: { code: "gh_unauthenticated", message: "Sign in to gh." } };
+    await refreshPullRequest(dispatch, id, true);
+    expect(pullRequestEntry(id)?.status?.pullRequest?.state).toBe("MERGED");
+    expect(pullRequestEntry(id)?.status?.problem?.code).toBe("gh_unauthenticated");
+
+    // A real answer of no pull request, or one for another branch, replaces it.
+    answer = { ...withoutPullRequest, branch: "other", problem: { code: "gh_failed", message: "Timed out." } };
+    await refreshPullRequest(dispatch, id, true);
+    expect(pullRequestEntry(id)?.status?.pullRequest).toBeUndefined();
   });
 
   it("records a pull request that was just created", async () => {
@@ -122,6 +160,19 @@ describe("pullRequestTriggers", () => {
       ],
     } as never);
     expect(key.split("\n")).toEqual(["w1 a1", "w1 a2", "w1 m1"]);
+  });
+
+  it("skips steps that finished long before the page loaded, as when an old chat's steps load late", () => {
+    const pushed = (id: string, completedAt: string) => ({ ...command(id, "git push"), completedAt });
+    const key = pullRequestTriggers({
+      threads,
+      activities: [
+        pushed("old", new Date(Date.now() - 2 * 60 * 60_000).toISOString()),
+        pushed("new", new Date().toISOString()),
+      ],
+      messages: [],
+    } as never);
+    expect(key).toBe("w1 new");
   });
 
   it("is empty without a projection", () => {

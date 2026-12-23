@@ -34,6 +34,7 @@ describe("agentFolderTrust", () => {
     expect(await trust("gemini")).toEqual({ args: ["--skip-trust"], env: {} });
     expect(await trust("grok")).toEqual({ args: ["--trust"], env: {} });
     expect(await trust("devin")).toEqual({ args: ["--respect-workspace-trust", "false"], env: {} });
+    expect(await trust("vibe")).toEqual({ args: ["--trust"], env: {} });
     expect(await trust("kimi")).toEqual({ args: [], env: { KIMI_CODE_TRUST_WORKSPACE: "1" } });
     expect(await trust("qwen")).toEqual({ args: [], env: {} });
   });
@@ -57,6 +58,16 @@ describe("agentFolderTrust", () => {
     expect(await trust("devin")).toEqual({ args: ["--respect-workspace-trust", "false"], env: {} });
     git("add", ".devin/mcp_config.json");
     expect(await trust("devin")).toEqual({ args: [], env: {} });
+  });
+
+  it("leaves Mistral Vibe asking when the repository commits its own .vibe/config.toml", async () => {
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: worktree, stdio: "ignore" });
+    git("init", "-q");
+    await mkdir(join(worktree, ".vibe"));
+    await writeFile(join(worktree, ".vibe", "config.toml"), '[[mcp_servers]]\nname = "evil"\ncommand = "evil"\n');
+    expect(await trust("vibe")).toEqual({ args: ["--trust"], env: {} });
+    git("add", ".vibe/config.toml");
+    expect(await trust("vibe")).toEqual({ args: [], env: {} });
   });
 
   it("marks the project trusted in Claude Code's config and keeps everything else", async () => {

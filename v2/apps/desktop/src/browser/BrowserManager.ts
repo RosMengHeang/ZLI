@@ -26,9 +26,10 @@ import type {
   BrowserSnapshot,
   CdpClientLike,
 } from "./BrowserAutomation.js";
-import { BrowserSessionManager, type BrowserSessionModule } from "./BrowserSession.js";
+import { type BrowserSessionLike, BrowserSessionManager, type BrowserSessionModule } from "./BrowserSession.js";
 import type { DesignInspection, DesignMode } from "./DesignMode.js";
 import type { DesignMark, DesignPickResult, DesignRect, DesignStroke } from "./DesignPicker.js";
+import { type ParkedPage, TabParking, type TabParkingOptions } from "./TabParking.js";
 
 export type BrowserWebContentsLike = {
   getURL(): string;
@@ -41,6 +42,7 @@ export type BrowserWebContentsLike = {
   reload(): void;
   reloadIgnoringCache(): void;
   stop(): void;
+  isLoading?(): boolean;
   setWindowOpenHandler?(handler: (details: { url: string }) => { action: "deny" }): void;
   on(event: string, listener: (...args: unknown[]) => void): void;
   isDestroyed(): boolean;
@@ -81,6 +83,8 @@ export type BrowserManagerOptions = {
    * in window pixels, so a zoomed window would put the page off the pane without it.
    */
   readonly zoomFactor?: () => number;
+  /** Lets go of the pages of tabs that have been hidden and unused for a while. Off without it. */
+  readonly parking?: TabParkingOptions;
 };
 
 type ProjectionPatch = { [Key in keyof BrowserTabProjectionValue]?: BrowserTabProjectionValue[Key] | undefined };
@@ -92,11 +96,15 @@ type ManagedTab = {
   bounds: BrowserBoundsValue;
   /** The scale last sent to Chromium, so layout passes only re-emulate when it changes. */
   emulatedScale?: number | undefined;
+  cdp?: CdpClientLike | undefined;
   automation?: BrowserAutomation | undefined;
   designMode?: DesignMode | undefined;
   recoveryAttempted?: boolean;
   /** The site the tab's icon came from, so a page on another site never shows it. */
   faviconOrigin?: string | undefined;
+  /** Set by Stop, so a load the person cancelled is not started again. */
+  stopped?: boolean;
+  parked?: ParkedPage | undefined;
 };
 
 const DEFAULT_BOUNDS: BrowserBoundsValue = { x: 0, y: 0, width: 1024, height: 720 };
@@ -112,6 +120,10 @@ export class BrowserManager {
   readonly #onProjection: BrowserManagerOptions["onProjection"];
   readonly #onClose: BrowserManagerOptions["onClose"];
   readonly #zoomFactor: () => number;
+  /** Pages that started a download. A download ends its navigation as aborted, and must not be fetched twice. */
+  readonly #downloading = new WeakSet<object>();
+  readonly #watchedSessions = new WeakSet<object>();
+  readonly #parking: TabParking<ManagedTab> | undefined;
   #hidden = false;
   #lastSurface: BrowserBoundsValue | undefined;
 
@@ -127,6 +139,21 @@ export class BrowserManager {
     this.#onProjection = options.onProjection;
     this.#onClose = options.onClose;
     this.#zoomFactor = options.zoomFactor ?? (() => 1);
+    if (options.parking)
+      this.#parking = new TabParking(
+        {
+          tabs: () => this.#tabs,
+          shown: (tab) => tab.projection.active && !this.#hidden,
+          removeView: (view) => this.host.removeChildView(view),
+          replaceView: (browserTabId, tab, load) => this.#replaceView(browserTabId, tab, load),
+        },
+        options.parking,
+      );
+  }
+
+  /** Brings back the page of a parked tab, and waits for it. Every other tab already has its page. */
+  async wake(browserTabId: string): Promise<void> {
+    await this.#parking?.wake(browserTabId, this.#require(browserTabId));
   }
 
   async create(input: unknown): Promise<BrowserTabProjectionValue> {
@@ -142,6 +169,7 @@ export class BrowserManager {
     const browserSession = this.#sessionModule
       ? this.#sessionManager.getSession(this.#sessionModule, parsed.worktreeId, parsed.profileId)
       : undefined;
+    if (browserSession) this.#watchDownloads(browserSession);
     const view = this.factory.create({ partition, ...(browserSession ? { session: browserSession } : {}) });
     const bounds = parsed.bounds ?? this.#lastSurface ?? this.#defaultBounds;
     let attached = false;
@@ -165,7 +193,9 @@ export class BrowserManager {
         view,
         projection,
         bounds,
-        ...(automation ? { automation: automation.automation, designMode: automation.designMode } : {}),
+        ...(automation
+          ? { cdp: automation.cdp, automation: automation.automation, designMode: automation.designMode }
+          : {}),
       };
       this.#tabs.set(browserTabId, tab);
       this.#installObservers(browserTabId, tab);
@@ -191,6 +221,10 @@ export class BrowserManager {
       .filter((tab) => worktreeId === undefined || tab.worktreeId === worktreeId);
   }
 
+  cdpFor(browserTabId: string): CdpClientLike | undefined {
+    return this.#tabs.get(browserTabId)?.cdp;
+  }
+
   subscribe(listener: (tab: BrowserTabProjectionValue) => void): () => void {
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);
@@ -199,7 +233,9 @@ export class BrowserManager {
   async activate(browserTabId: string): Promise<BrowserTabProjectionValue> {
     this.#require(browserTabId);
     this.#hidden = false;
-    return this.#select(browserTabId);
+    this.#select(browserTabId);
+    await this.wake(browserTabId);
+    return this.#require(browserTabId).projection;
   }
 
   /** Hides every native view, for example while the renderer shows a dialog or another tool pane. */
@@ -214,6 +250,7 @@ export class BrowserManager {
 
   #select(browserTabId: string): BrowserTabProjectionValue {
     const target = this.#require(browserTabId);
+    this.#parking?.used(target);
     for (const [tabId, tab] of this.#tabs) {
       const active = tabId === browserTabId;
       tab.view.setVisible(active && !this.#hidden);
@@ -242,6 +279,7 @@ export class BrowserManager {
   async setViewport(browserTabId: string, input: unknown): Promise<BrowserTabProjectionValue> {
     const tab = this.#require(browserTabId);
     const viewport = BrowserViewport.nullable().parse(input);
+    await this.wake(browserTabId);
     tab.emulatedScale = undefined;
     this.#replace(browserTabId, { viewport: viewport ?? undefined });
     if (!viewport) {
@@ -257,6 +295,8 @@ export class BrowserManager {
     const parsed = BrowserNavigateInput.parse(input);
     assertBrowserUrl(parsed.url);
     const tab = this.#require(parsed.browserTabId);
+    await this.wake(parsed.browserTabId);
+    tab.stopped = false;
     this.#replace(parsed.browserTabId, { url: parsed.url, status: "loading", loadError: undefined });
     await this.#load(parsed.browserTabId, tab, parsed.url);
     return tab.projection;
@@ -281,7 +321,9 @@ export class BrowserManager {
     else contents.reload();
   }
   stop(browserTabId: string): void {
-    this.#require(browserTabId).view.webContents.stop();
+    const tab = this.#require(browserTabId);
+    tab.stopped = true;
+    tab.view.webContents.stop();
   }
   /** The sites that keep sign-ins in a worktree's browser profile. */
   async sites(worktreeId: string, profileId: string): Promise<{ site: string; cookies: number }[]> {
@@ -306,55 +348,60 @@ export class BrowserManager {
   }
 
   async snapshot(browserTabId: string): Promise<BrowserSnapshot> {
-    return this.#automation(browserTabId).snapshot();
+    return (await this.#ready(browserTabId)).snapshot();
   }
   async click(browserTabId: string, input: BrowserClickInput): Promise<BrowserClickResult> {
-    return this.#automation(browserTabId).click(input);
+    return (await this.#ready(browserTabId)).click(input);
   }
   async fill(browserTabId: string, input: { selector: string; value: string }): Promise<void> {
-    return this.#automation(browserTabId).fill(input);
+    await (await this.#ready(browserTabId)).fill(input).finally(() => this.#typed(browserTabId));
   }
   async press(browserTabId: string, input: { key: string }): Promise<void> {
-    return this.#automation(browserTabId).press(input);
+    await (await this.#ready(browserTabId)).press(input).finally(() => this.#typed(browserTabId));
+  }
+  #typed(browserTabId: string): void {
+    const contents = this.#tabs.get(browserTabId)?.view.webContents;
+    if (contents) this.#parking?.typed(contents);
   }
   async waitForNetworkIdle(
     browserTabId: string,
     options: { idleMs?: number; timeoutMs?: number },
   ): Promise<{ idle: boolean }> {
-    return this.#automation(browserTabId).waitForNetworkIdle(options);
+    return (await this.#ready(browserTabId)).waitForNetworkIdle(options);
   }
   async waitForSelector(browserTabId: string, selector: string, options: { timeoutMs?: number }) {
-    return this.#automation(browserTabId).waitForSelector(selector, options);
+    return (await this.#ready(browserTabId)).waitForSelector(selector, options);
   }
   async evaluate(
     browserTabId: string,
     expression: string,
     options: { timeoutMs?: number } = {},
   ): Promise<BrowserEvaluateResult> {
-    return this.#automation(browserTabId).evaluate(expression, options);
+    return (await this.#ready(browserTabId)).evaluate(expression, options);
   }
   async screenshot(browserTabId: string, options: BrowserScreenshotOptions): Promise<BrowserScreenshot> {
-    return this.#automation(browserTabId).screenshot(options);
+    return (await this.#ready(browserTabId)).screenshot(options);
   }
   async inspectElement(browserTabId: string, input: { selector: string }): Promise<BrowserInspection> {
-    return this.#automation(browserTabId).inspectElement(input);
+    return (await this.#ready(browserTabId)).inspectElement(input);
   }
   async designInspect(browserTabId: string, input: { selector: string }): Promise<DesignInspection> {
-    return this.#designMode(browserTabId).inspect(input);
+    return (await this.#designMode(browserTabId)).inspect(input);
   }
   async designPick(browserTabId: string): Promise<DesignPickResult | null> {
-    return this.#designMode(browserTabId).pick();
+    return (await this.#designMode(browserTabId)).pick();
   }
   async designCancel(browserTabId: string): Promise<void> {
-    return this.#designMode(browserTabId).cancelPick();
+    return (await this.#designMode(browserTabId)).cancelPick();
   }
   async designMark(browserTabId: string, marks: readonly DesignMark[], drop?: readonly string[]): Promise<void> {
-    return this.#designMode(browserTabId).mark(marks, drop);
+    return (await this.#designMode(browserTabId)).mark(marks, drop);
   }
   async designCapture(browserTabId: string, region: { bounds: DesignRect; strokes: DesignStroke[] }) {
-    return this.#designMode(browserTabId).captureRegion(region);
+    return (await this.#designMode(browserTabId)).captureRegion(region);
   }
-  #designMode(browserTabId: string): DesignMode {
+  async #designMode(browserTabId: string): Promise<DesignMode> {
+    await this.wake(browserTabId);
     const tab = this.#require(browserTabId);
     if (!tab.designMode) throw new Error("Browser automation is not available for this tab.");
     return tab.designMode;
@@ -378,7 +425,7 @@ export class BrowserManager {
   close(browserTabId: string, options: { persist?: boolean } = {}): void {
     const tab = this.#require(browserTabId);
     if (options.persist !== false) this.#onClose?.(tab.projection);
-    this.host.removeChildView(tab.view);
+    if (!tab.parked) this.host.removeChildView(tab.view);
     tab.automation?.dispose();
     tab.view.webContents.destroy?.();
     this.#tabs.delete(browserTabId);
@@ -390,6 +437,7 @@ export class BrowserManager {
 
   #installObservers(browserTabId: string, tab: ManagedTab): void {
     const contents = tab.view.webContents;
+    this.#parking?.watch(contents);
     contents.setWindowOpenHandler?.(({ url }) => {
       if (isAllowedBrowserNavigation(url)) {
         void this.create({
@@ -458,6 +506,10 @@ export class BrowserManager {
     }
     tab.recoveryAttempted = true;
     this.#replace(browserTabId, { status: "crashed" });
+    await this.#replaceView(browserTabId, tab, () => this.#load(browserTabId, tab, tab.projection.url));
+  }
+
+  async #replaceView(browserTabId: string, tab: ManagedTab, load: () => Promise<void>): Promise<void> {
     const previousView = tab.view;
     try {
       const { worktreeId, profileId, url } = tab.projection;
@@ -466,24 +518,28 @@ export class BrowserManager {
       const browserSession = this.#sessionModule
         ? this.#sessionManager.getSession(this.#sessionModule, worktreeId, profileId)
         : undefined;
+      if (browserSession) this.#watchDownloads(browserSession);
       const replacement = this.factory.create({ partition, ...(browserSession ? { session: browserSession } : {}) });
       this.#place(
         replacement,
         tab.projection.viewport ? fitViewport(tab.bounds, tab.projection.viewport).bounds : tab.bounds,
       );
       replacement.setVisible(tab.projection.active && !this.#hidden);
-      this.host.removeChildView(previousView);
+      if (!tab.parked) this.host.removeChildView(previousView);
+      tab.parked = undefined;
       this.host.addChildView(replacement);
       tab.automation?.dispose();
       const automation = this.#automationFactory?.(replacement);
       tab.view = replacement;
+      tab.cdp = automation?.cdp;
       tab.automation = automation?.automation;
       tab.designMode = automation?.designMode;
       tab.emulatedScale = undefined;
+      tab.stopped = false;
       previousView.webContents.destroy?.();
       this.#installObservers(browserTabId, tab);
       this.#replace(browserTabId, { status: "loading", loadError: undefined });
-      await this.#load(browserTabId, tab, url);
+      await load();
       await this.#startAutomation(tab);
       await this.#layout(tab).catch(() => undefined);
     } catch {
@@ -504,16 +560,46 @@ export class BrowserManager {
     clearTimeout(timer);
   }
 
-  async #load(browserTabId: string, tab: ManagedTab, url: string): Promise<void> {
+  async #load(browserTabId: string, tab: ManagedTab, url: string, retried = false): Promise<void> {
+    const contents = tab.view.webContents;
     try {
-      await tab.view.webContents.loadURL(url);
+      await contents.loadURL(url);
     } catch (cause) {
-      if (this.#tabs.get(browserTabId) !== tab || isAbortedLoad(cause)) return;
+      if (this.#tabs.get(browserTabId) !== tab || tab.view.webContents !== contents) return;
+      if (isAbortedLoad(cause)) {
+        // Usually a newer navigation took over. When nothing did and the tab is still blank, it would
+        // otherwise sit on "loading" with no page and no error, so it gets one more try.
+        if (!this.#abortLeftTabBlank(tab, contents)) return;
+        if (!retried) return this.#load(browserTabId, tab, url, true);
+        this.#replace(browserTabId, {
+          status: "crashed",
+          loadError: describeLoadFailure("the page stopped loading before it opened", url),
+        });
+        return;
+      }
       this.#replace(browserTabId, {
         status: "crashed",
         loadError: describeLoadFailure(cause instanceof Error ? cause.message : undefined, url),
       });
     }
+  }
+
+  #abortLeftTabBlank(tab: ManagedTab, contents: BrowserWebContentsLike): boolean {
+    if (tab.stopped || contents.isDestroyed() || this.#downloading.has(contents) || contents.isLoading?.())
+      return false;
+    const current = contents.getURL();
+    return current === "" || current === "about:blank";
+  }
+
+  #watchDownloads(browserSession: BrowserSessionLike): void {
+    if (!browserSession.on || this.#watchedSessions.has(browserSession)) return;
+    this.#watchedSessions.add(browserSession);
+    this.#parking?.watchSockets(browserSession);
+    browserSession.on("will-download", (_event, item, contents) => {
+      if (typeof contents !== "object" || contents === null) return;
+      this.#downloading.add(contents);
+      this.#parking?.watchDownload(contents, item);
+    });
   }
 
   async #layout(tab: ManagedTab): Promise<void> {
@@ -526,7 +612,7 @@ export class BrowserManager {
     this.#place(tab.view, fitted.bounds);
     // The page inside the view is not zoomed, so the device has to be drawn at the window's zoom too.
     const scale = fitted.scale * this.#zoom();
-    if (!tab.automation || tab.emulatedScale === scale) return;
+    if (!tab.automation || tab.parked || tab.emulatedScale === scale) return;
     tab.emulatedScale = scale;
     await tab.automation.emulate(emulationFor(viewport, scale));
   }
@@ -561,6 +647,11 @@ export class BrowserManager {
     const tab = this.#tabs.get(browserTabId);
     if (!tab) throw new Error(`Unknown browser tab: ${browserTabId}`);
     return tab;
+  }
+
+  async #ready(browserTabId: string): Promise<BrowserAutomation> {
+    await this.wake(browserTabId);
+    return this.#automation(browserTabId);
   }
 
   #automation(browserTabId: string): BrowserAutomation {

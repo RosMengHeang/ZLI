@@ -13,6 +13,7 @@ import {
   sendChatMessage,
   togglePanel,
   waitForWorktreeReady,
+  worktreeFolderOf,
 } from "./desktop-fixtures.js";
 
 test("comments on diff lines and sends them to a chat agent", async () => {
@@ -37,7 +38,7 @@ test("comments on diff lines and sends them to a chat agent", async () => {
     const composer = page.getByRole("textbox", { name: "Message Codex" });
     await expect(composer).toBeEnabled({ timeout: 20_000 });
 
-    const worktreePath = join(`${repo}-worktrees`, "comments");
+    const worktreePath = await worktreeFolderOf(page, "comments");
     await writeFile(
       join(worktreePath, "README.md"),
       "# ZLI integration fixture\n\nSetup steps go here.\nRun the tests before merging.\n",

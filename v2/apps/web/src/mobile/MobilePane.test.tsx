@@ -1674,6 +1674,36 @@ describe("MobilePane", () => {
     expect(fake.mobile.setupPlan).toHaveBeenCalled();
   });
 
+  it("says when no virtual device can start here, keeps them listed to delete, and shows the one setup adds", async () => {
+    const old: MobileDevice = { ...emulator, deviceId: "android-avd:Old", name: "Old", state: "shutdown" };
+    const status = readyStatus();
+    status.android.avds = ["Old"];
+    const fake = createMobile({ devices: [old], status });
+    // The status names only devices that can start; the list has them all.
+    status.android.avds = [];
+    fake.mobile.setupPlan.mockResolvedValue({
+      ...plan,
+      steps: [...plan.steps, { id: "avd", label: "Virtual device ZLI Pixel 2" }],
+      avdName: "ZLI_Pixel_2",
+    });
+    const container = await render(bridgeWith(fake.mobile));
+    await click(button(container, "Setup"));
+    expect(container.textContent).toContain("it has no virtual device that can start on this computer");
+    expect(button(container, "Delete Old").disabled).toBe(false);
+    await click(button(container, "Review and create"));
+    expect(container.textContent).toContain("It then creates the virtual device ZLI_Pixel_2.");
+
+    const license = container.querySelector<HTMLInputElement>(".mobile-license-accept input");
+    if (!license) throw new Error("No license checkbox");
+    await click(license);
+    await click(button(container, "Install"));
+    fake.mobile.status.mockResolvedValue({ ...status, android: { ...status.android, avds: ["ZLI_Pixel_2"] } });
+    const reads = fake.mobile.listAvds.mock.calls.length;
+    await act(async () => fake.finishSetup());
+    expect(headings(container)).toEqual(["Android", "Virtual devices"]);
+    expect(fake.mobile.listAvds.mock.calls.length).toBe(reads + 1);
+  });
+
   it("asks for a refresh, not Android Studio, when the SDK is ready but nothing is listed", async () => {
     const fake = createMobile({ devices: [] });
     const container = await render(bridgeWith(fake.mobile));

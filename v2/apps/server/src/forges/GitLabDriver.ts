@@ -1,10 +1,18 @@
-import type { PullRequestCheck, PullRequestInfo, PullRequestMergeMethod, PullRequestProblem } from "@zli-v2/contracts";
+import type {
+  PullRequestCheck,
+  PullRequestInfo,
+  PullRequestListState,
+  PullRequestMergeMethod,
+  PullRequestProblem,
+} from "@zli-v2/contracts";
 
 import type { ProcessRunner } from "../review/PullRequestService.js";
 import {
   ForgeCliRunner,
   type ForgeDriver,
   ForgeError,
+  LIST_LIMIT,
+  LIST_OUTPUT_BYTES,
   parseJson,
   printedUrl,
   record,
@@ -24,7 +32,12 @@ const PIPELINE_STATE: Record<string, PullRequestCheck["state"]> = {
 
 /** Reads `glab mr view --output json` into the shape ZLI shows; undefined when it is not a merge request. */
 export function parseMergeRequest(stdout: string): PullRequestInfo | undefined {
-  const value = record(parseJson(stdout));
+  return mergeRequestOf(parseJson(stdout));
+}
+
+/** One merge request as glab prints it, alone or as an entry of `glab mr list --output json`. */
+export function mergeRequestOf(raw: unknown): PullRequestInfo | undefined {
+  const value = record(raw);
   const number = whole(value?.iid);
   const url = text(value?.web_url);
   if (!value || !number || !url) return undefined;
@@ -42,7 +55,10 @@ export function parseMergeRequest(stdout: string): PullRequestInfo | undefined {
     : undefined;
   const author = text(record(value.author)?.username);
   const changes = whole(value.changes_count);
+  const source = whole(value.source_project_id);
+  const target = whole(value.target_project_id);
   return {
+    ...(source !== undefined && target !== undefined ? { fromFork: source !== target } : {}),
     number,
     url,
     state,
@@ -92,6 +108,22 @@ export class GitLabDriver implements ForgeDriver {
     const mergeRequest = parseMergeRequest(result.stdout);
     if (!mergeRequest) throw new ForgeError("glab returned a merge request ZLI could not read.");
     return mergeRequest;
+  }
+
+  async list(cwd: string, state: PullRequestListState, query?: string): Promise<PullRequestInfo[]> {
+    const args = ["mr", "list", "--output", "json", "--per-page", String(LIST_LIMIT)];
+    if (state === "all") args.push("--all");
+    if (state === "merged") args.push("--merged");
+    if (state === "closed") args.push("--closed");
+    if (query) args.push("--search", query);
+    const result = await this.cli.run(cwd, args, LIST_OUTPUT_BYTES);
+    if (result.code !== 0) throw new ForgeError(this.cli.failure("could not list the merge requests", result));
+    const list = parseJson(result.stdout);
+    if (!Array.isArray(list)) throw new ForgeError("glab returned merge requests ZLI could not read.");
+    return list
+      .map(mergeRequestOf)
+      .filter((entry): entry is PullRequestInfo => entry !== undefined)
+      .slice(0, LIST_LIMIT);
   }
 
   async create(

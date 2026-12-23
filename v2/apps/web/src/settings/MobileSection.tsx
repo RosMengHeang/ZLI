@@ -26,7 +26,7 @@ import { Kbd } from "../ui/Kbd.js";
 import { Switch } from "../ui/Switch.js";
 import { useAppSettings } from "./appSettings.js";
 import { RemoteMacRows } from "./RemoteMacRows.js";
-import { SettingsGroup, SettingsPageHeader, SettingsRow } from "./SettingsLayout.js";
+import { SettingsGroup, SettingsPageHeader, SettingsRow, SettingsSkeleton } from "./SettingsLayout.js";
 
 const AVD_PREFIX = "android-avd:";
 
@@ -160,7 +160,9 @@ function MobileSettingsBody({ mobile }: { mobile: MobileBridge }) {
           </>
         }
       >
-        {devices === undefined && !devicesError ? <p className="setting-placeholder">Looking for devices</p> : null}
+        {devices === undefined && !devicesError ? (
+          <SettingsSkeleton label="Looking for devices" surface="list" count={2} icon />
+        ) : null}
         {devicesError ? (
           <p className="setting-placeholder is-problem" role="alert">
             {devicesError}
@@ -272,7 +274,7 @@ function MobileSettingsBody({ mobile }: { mobile: MobileBridge }) {
             {statusError}
           </p>
         ) : !status ? (
-          <p className="setting-placeholder">Checking what is installed</p>
+          <SettingsSkeleton label="Checking what is installed" surface="inline" count={3} />
         ) : (
           <AndroidRows status={status} />
         )}

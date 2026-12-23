@@ -1,11 +1,22 @@
 import { rm } from "node:fs/promises";
-import { join, relative, sep } from "node:path";
+import { join, posix, relative, sep, win32 } from "node:path";
 
-import { AGENT_SKILL_DIRS, type ListedProviderKind, ProviderKind, type SkillSyncOutcome } from "@zli-v2/contracts";
+import {
+  AGENT_SKILL_DIRS,
+  BuiltInProviderKind,
+  type ListedProviderKind,
+  type SkillSyncOutcome,
+} from "@zli-v2/contracts";
 
 import { GitProcess } from "../git/GitProcess.js";
 import { isConfined } from "../worktrees/confinedPath.js";
 import { copySkillFolder, hashSkillFolder, pathKind, replaceFolder } from "./skillFolders.js";
+
+/**
+ * Worktrees synced at once. Each reads one file at a time, so a sync never holds more than Node's four file
+ * threads and the rest of the runtime keeps getting its turn.
+ */
+const SYNC_CONCURRENCY = 4;
 
 /** The folder most agents share. Copying there once reaches all of them without duplicates. */
 export const SHARED_SKILLS_DIR = ".agents/skills";
@@ -32,10 +43,29 @@ export type SkillCopyOptions = {
   git?: GitProcess;
 };
 
-/** A home-relative folder from AGENT_SKILL_DIRS as an absolute path. */
-export function userSkillsPath(dir: string, home: string, env: NodeJS.ProcessEnv = process.env): string {
+/**
+ * A home-relative folder from AGENT_SKILL_DIRS as an absolute path. OpenCode and Devin follow XDG_CONFIG_HOME; on
+ * Windows Devin keeps its folder in %APPDATA% (docs.devin.ai/cli/extensibility/skills/overview).
+ */
+export function userSkillsPath(
+  dir: string,
+  home: string,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const { join } = platform === "win32" ? win32 : posix;
   const kimiHome = env.KIMI_CODE_HOME?.trim();
   if (dir === ".kimi-code/skills" && kimiHome) return join(kimiHome, "skills");
+  const vibeHome = env.VIBE_HOME?.trim();
+  if (dir === ".vibe/skills" && vibeHome) return join(vibeHome, "skills");
+  const [top, ...rest] = dir.split("/");
+  if (top === ".config") {
+    if (platform === "win32" && rest[0] === "devin") {
+      return join(env.APPDATA?.trim() || join(home, "AppData", "Roaming"), ...rest);
+    }
+    const configHome = env.XDG_CONFIG_HOME?.trim();
+    if (configHome) return join(configHome, ...rest);
+  }
   return join(home, ...dir.split("/"));
 }
 
@@ -45,7 +75,7 @@ export function userSkillsPath(dir: string, home: string, env: NodeJS.ProcessEnv
  */
 export function worktreeSkillDirs(): Array<{ dir: string; agents: ListedProviderKind[] }> {
   const targets = new Map<string, ListedProviderKind[]>();
-  for (const provider of ProviderKind.options) {
+  for (const provider of BuiltInProviderKind.options) {
     const dirs = AGENT_SKILL_DIRS[provider].project;
     const dir = dirs.includes(SHARED_SKILLS_DIR) ? SHARED_SKILLS_DIR : dirs[0];
     if (!dir) continue;
@@ -94,12 +124,12 @@ export async function syncSkillCopies(
       const root = options.rootOf?.(path);
       return { path, agents: [], ...(root ? { root } : {}), stale: true };
     });
-  const outcomes: SkillSyncOutcome[] = [];
-  const nextOwned: Record<string, Record<string, string>> = {};
+  const all: Array<SkillCopyTarget & { stale?: true }> = [...targets, ...stale];
+  const results = new Map<SkillCopyTarget, { outcome?: SkillSyncOutcome; owned?: Record<string, string> }>();
 
-  for (const target of [...targets, ...stale]) {
+  const syncTarget = async (target: SkillCopyTarget & { stale?: true }): Promise<void> => {
     const previous = owned[target.path] ?? {};
-    const isStale = "stale" in target;
+    const isStale = target.stale === true;
     const conflicts: string[] = [];
     const current: Record<string, string> = { ...previous };
     const relinquish = (name: string, why: string) => {
@@ -113,24 +143,33 @@ export async function syncSkillCopies(
           path: target.path,
         });
         if (!isStale && wanted.size > 0) {
-          outcomes.push({
-            path: target.path,
-            agents: target.agents,
-            status: "failed",
-            conflicts: [],
-            message: "it or a folder above it is a link, so ZLI left it alone",
+          results.set(target, {
+            outcome: {
+              path: target.path,
+              agents: target.agents,
+              status: "failed",
+              conflicts: [],
+              message: "it or a folder above it is a link, so ZLI left it alone",
+            },
           });
         }
-        continue;
+        return;
       }
       const tracked = Object.keys(previous).length > 0 ? await trackedNames(git, target.path) : new Set<string>();
+      // A copy is read once per sync, both to see that it is still ZLI's and to compare it with the library.
+      const copyHashes = new Map<string, string>();
+      const copyHash = async (name: string): Promise<string> => {
+        const hash = copyHashes.get(name) ?? (await hashSkillFolder(join(target.path, name)).catch(() => ""));
+        copyHashes.set(name, hash);
+        return hash;
+      };
       const stillOurs = async (name: string): Promise<boolean> => {
         if (tracked.has(name)) return false;
         const kind = await pathKind(join(target.path, name));
         if (kind === "missing") return true;
         if (kind !== "directory") return false;
         const recorded = previous[name] ?? "";
-        return recorded === "" || (await hashSkillFolder(join(target.path, name)).catch(() => "")) === recorded;
+        return recorded === "" || (await copyHash(name)) === recorded;
       };
       for (const name of Object.keys(previous)) {
         if (!isStale && wanted.has(name)) continue;
@@ -161,24 +200,61 @@ export async function syncSkillCopies(
         for (const [name, source] of place) {
           const destination = join(target.path, name);
           const kind = await pathKind(destination);
-          const copy = kind === "directory" ? await hashSkillFolder(destination).catch(() => "") : "";
+          const copy = kind === "directory" ? await copyHash(name) : "";
           const hash = await sourceHash(name, source);
           // Owned before the copy, so a failure part way still leaves a record to clean up.
           if (!(name in current)) current[name] = hash;
-          if (copy !== hash) await replaceFolder(destination, (temp) => copySkillFolder(source, temp));
+          // The copy was read before the others were made; an edit since then is the person's, so it is read again.
+          const unchanged = async () => {
+            copyHashes.delete(name);
+            return name in previous ? stillOurs(name) : (await pathKind(destination)) === "missing";
+          };
+          if (
+            copy !== hash &&
+            !(await replaceFolder(destination, (temp) => copySkillFolder(source, temp), unchanged))
+          ) {
+            relinquish(name, "Left a skill folder alone because it changed or git tracks it since ZLI copied it.");
+            conflicts.push(name);
+            continue;
+          }
           current[name] = hash;
         }
       }
-      if (Object.keys(current).length > 0) nextOwned[target.path] = current;
-      if (conflicts.length > 0) {
-        outcomes.push({ path: target.path, agents: target.agents, status: "unchanged", conflicts });
-      }
+      results.set(target, {
+        owned: current,
+        ...(conflicts.length > 0
+          ? { outcome: { path: target.path, agents: target.agents, status: "unchanged", conflicts } }
+          : {}),
+      });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      if (Object.keys(current).length > 0) nextOwned[target.path] = current;
-      outcomes.push({ path: target.path, agents: target.agents, status: "failed", conflicts, message });
+      results.set(target, {
+        owned: current,
+        outcome: { path: target.path, agents: target.agents, status: "failed", conflicts, message },
+      });
       options.log?.("warn", "Skills were not copied to an agent folder.", { path: target.path, message });
     }
+  };
+
+  // The folders of one worktree run in order; separate worktrees run side by side.
+  const groups = new Map<string, Array<SkillCopyTarget & { stale?: true }>>();
+  for (const target of all) {
+    const key = target.root ?? target.path;
+    groups.set(key, [...(groups.get(key) ?? []), target]);
+  }
+  const waiting = [...groups.values()];
+  const worker = async () => {
+    for (let group = waiting.shift(); group; group = waiting.shift())
+      for (const target of group) await syncTarget(target);
+  };
+  await Promise.all(Array.from({ length: Math.min(SYNC_CONCURRENCY, waiting.length) }, worker));
+
+  const outcomes: SkillSyncOutcome[] = [];
+  const nextOwned: Record<string, Record<string, string>> = {};
+  for (const target of all) {
+    const result = results.get(target);
+    if (result?.outcome) outcomes.push(result.outcome);
+    if (result?.owned && Object.keys(result.owned).length > 0) nextOwned[target.path] = result.owned;
   }
   return { outcomes, owned: nextOwned };
 }

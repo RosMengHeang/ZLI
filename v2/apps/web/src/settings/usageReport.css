@@ -9,6 +9,47 @@
 .usage-report-error p { margin: 0; }
 .usage-report-section { display: flex; flex-direction: column; gap: 4px; padding: 4px; border-radius: var(--zli-radius-card); background: var(--zli-raised); box-shadow: inset 0 0 0 1px var(--zli-border); }
 
+/*
+ * Use so far: today is what the page is opened for, so it takes the wide first column and the large number; the week
+ * and month sit beside it in the size of the other totals.
+ */
+.usage-now-section { container-type: inline-size; }
+.usage-now { display: grid; grid-template-columns: minmax(0, 1.6fr) repeat(2, minmax(0, 1fr)); gap: 4px; margin: 0; }
+.usage-now-period { display: flex; min-width: 0; flex-direction: column; gap: 6px; padding: 12px 14px; border-radius: 10px; background: var(--zli-card); box-shadow: var(--zli-shadow-block); }
+.usage-now-period dt { color: var(--zli-muted); font-size: 12px; }
+.usage-now-period dt small { color: var(--zli-dim); font-size: 11.5px; }
+.usage-now-period dd { display: flex; min-width: 0; flex-direction: column; gap: 3px; margin: 0; }
+.usage-now-cost { color: var(--zli-text); font-size: 15px; font-variant-numeric: tabular-nums; font-weight: 500; line-height: var(--zli-leading-tight); }
+.usage-now-period:first-child .usage-now-cost { font-size: 22px; letter-spacing: -.01em; }
+.usage-now-tokens { color: var(--zli-dim); font-family: var(--zli-mono); font-size: 11px; font-variant-numeric: tabular-nums; }
+.usage-now-fresh { font-variant-numeric: tabular-nums; }
+/* Amber alone is 3.6:1 on white in Daylight, so warnings in words are mixed toward the text color. */
+.usage-now-fresh.is-old, .usage-report-note.is-warning, .plan-left.is-old .plan-left-checked { color: color-mix(in srgb, var(--zli-amber) 72%, var(--zli-text)); }
+
+/* What is left on each plan: one block per login, one line per limit, columns lined up across logins. */
+.plans-left { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; list-style: none; }
+/* Rows are white blocks like the tables, so they undo the margins settings.css gives loose content. */
+.settings-group .settings-group-body > .plans-left:last-child { margin: 0; }
+.plan-left { display: flex; min-width: 0; flex-direction: column; gap: 6px; padding: 12px 14px; border-radius: 10px; background: var(--zli-card); box-shadow: var(--zli-shadow-block); container-type: inline-size; }
+.plan-left-head { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: 2px var(--zli-space-2); font-size: 12.5px; }
+.plan-left-name { color: var(--zli-text); font-weight: 500; }
+.plan-left-detail { min-width: 0; overflow: hidden; color: var(--zli-muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.plan-left-checked { margin-left: auto; color: var(--zli-dim); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.plan-left-window { display: grid; grid-template-columns: 72px minmax(48px, 1fr) 72px 200px; align-items: center; gap: var(--zli-space-2-5); color: var(--zli-muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.plan-left-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plan-left-bar.is-low { --c: var(--zli-amber); }
+.plan-left-bar.is-out { --c: var(--zli-red); }
+.plan-left-bar.is-old { --c: var(--zli-dim); }
+.plan-left-share { color: var(--zli-text); font-family: var(--zli-mono); font-size: 11.5px; text-align: right; }
+.plan-left.is-old .plan-left-share { color: var(--zli-dim); }
+.plan-left-reset { color: var(--zli-dim); }
+@container (max-width: 460px) {
+  .plan-left-window { grid-template-columns: minmax(0, 56px) minmax(24px, 1fr) auto; }
+  .plan-left-reset { grid-column: 1 / -1; }
+}
+@container (max-width: 520px) { .usage-now { grid-template-columns: repeat(2, minmax(0, 1fr)); } .usage-now-period:first-child { grid-column: 1 / -1; } }
+@container (max-width: 300px) { .usage-now { grid-template-columns: minmax(0, 1fr); } }
+
 /* The usage card: a white block in the totals well. */
 .usage-card { display: flex; min-width: 0; flex-direction: column; padding: 14px; border-radius: 10px; background: var(--zli-card); box-shadow: var(--zli-shadow-block); }
 .usage-card-big { margin: 0 0 10px; color: var(--zli-text); font-size: 22px; font-variant-numeric: tabular-nums; font-weight: 500; letter-spacing: -.01em; line-height: var(--zli-leading-tight); }
@@ -56,3 +97,44 @@
 .usage-report-name { display: inline-flex; max-width: 28ch; align-items: center; gap: var(--zli-space-2); }
 .usage-report-name > svg { flex: 0 0 auto; }
 .usage-report-model { overflow: hidden; text-overflow: ellipsis; }
+
+/* A model counted under another name lists those names under its own, small and quiet. */
+.usage-report-mapped { display: block; max-width: 36ch; overflow: hidden; padding-left: 22px; color: var(--zli-dim); font-size: 11px; font-weight: 400; text-overflow: ellipsis; }
+.usage-report-table td.usage-report-action { width: 1%; padding-block: 4px; padding-left: 4px; }
+
+/* The price dialog: two price fields per row, one under narrow widths. */
+.usage-price-body { display: flex; flex-direction: column; gap: var(--zli-space-3); }
+.usage-price-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--zli-space-3); }
+.usage-price-error { margin: 0; }
+.usage-price-spacer { flex: 1 1 auto; }
+@media (max-width: 520px) { .usage-price-grid { grid-template-columns: minmax(0, 1fr); } }
+
+/* Folders read: each path in mono with its file count, wrapping instead of pushing the row wide. */
+.usage-source-list { display: flex; flex-direction: column; gap: 4px; margin-top: 2px; }
+.usage-source { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: var(--zli-space-3); }
+.usage-source-copy { display: flex; min-width: 0; flex-wrap: wrap; gap: 2px var(--zli-space-2); }
+.usage-source-dir { min-width: 0; color: var(--zli-muted); font-family: var(--zli-mono); font-size: 11.5px; overflow-wrap: anywhere; }
+.usage-source-meta { color: var(--zli-dim); font-size: 11.5px; }
+.usage-source-add { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--zli-space-2); }
+.usage-source-add .input { width: 220px; max-width: 100%; }
+
+/* Loading skeleton: mirrors Totals, DailyChart, and the first table so nothing jumps when data lands. */
+.usage-skeleton[aria-busy="true"] { opacity: 1; }
+.usage-skel-big { width: 180px; max-width: 60%; height: 26px; margin-bottom: 10px; }
+.usage-skel-stack { width: 100%; height: 6px; border-radius: 3px; }
+.usage-skel-dot { width: 7px; height: 7px; border-radius: 50%; }
+.usage-skel-line { height: 12px; }
+.usage-skel-pct { width: 28px; height: 11px; }
+.usage-skel-val { width: 44px; height: 11px; justify-self: end; }
+.usage-skel-label { width: 48px; height: 11px; }
+.usage-skel-stat { width: 64px; height: 15px; }
+.usage-skel-head { width: 84px; height: 11px; }
+.usage-skel-head.is-short { width: 60px; }
+.usage-skel-tick { width: 26px; height: 10px; }
+.usage-skeleton .usage-chart-bar:hover { background: transparent; }
+.usage-skel-bar { width: 100%; border-radius: 1px; }
+.usage-skel-axis { width: 42px; height: 10px; }
+.usage-skel-row { display: grid; grid-template-columns: minmax(0, 1fr) 56px 56px 56px; align-items: center; gap: var(--zli-space-3); padding: 12px 14px; }
+.usage-skel-row + .usage-skel-row { border-top: 1px solid var(--zli-border); }
+.usage-skel-name { height: 12px; }
+.usage-skel-cell { width: 44px; height: 11px; justify-self: end; }

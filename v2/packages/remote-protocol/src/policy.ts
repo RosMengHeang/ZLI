@@ -1,4 +1,10 @@
-import { ClientWireMessage, type RpcRequest, type RuntimeCommand, type RuntimeProjection } from "@zli-v2/contracts";
+import {
+  ClientWireMessage,
+  previewMimeType,
+  type RpcRequest,
+  type RuntimeCommand,
+  type RuntimeProjection,
+} from "@zli-v2/contracts";
 
 /**
  * Commands a paired phone may send. This is an allowlist: a command type added to the runtime stays
@@ -18,6 +24,8 @@ export const PHONE_COMMANDS = [
   "thread.limit.resume",
   "thread.respond",
   "thread.user-input",
+  // The runtime serves only files that one of the thread's own messages carries.
+  "thread.attachment.read",
   "session.delete",
   "worktree.create",
   "worktree.import",
@@ -31,7 +39,38 @@ export const PHONE_COMMANDS = [
   "review.commit",
   "review.git.branches",
   "review.pr.push",
+  "review.pr.status",
+  "review.pr.create",
+  "review.pr.comments",
+  "review.pr.checkLog",
   "files.diff",
+  "files.readData",
+  "files.readImage",
+  "buddy.chat.send",
+  "buddy.create",
+  "buddy.update",
+  "buddy.archive",
+  "buddy.setPrimary",
+  "buddy.memory.accept",
+  "buddy.memory.add",
+  "buddy.memory.remove",
+  "buddies.team.send",
+  "buddies.group.create",
+  "buddies.group.update",
+  "buddies.group.remove",
+  "buddies.pause",
+  "buddies.resume",
+  "buddies.quality",
+  "buddies.about.add",
+  "buddies.about.remove",
+  "buddies.team",
+  "task.question.answer",
+  "task.revise",
+  "task.cancel",
+  "goal.stop",
+  "task.retry",
+  "limits.read",
+  "usage.read",
 ] as const satisfies readonly RuntimeCommand["type"][];
 
 export type PhoneCommandType = (typeof PHONE_COMMANDS)[number];
@@ -52,14 +91,48 @@ export type PhonePolicyProjection = Pick<RuntimeProjection, "projects" | "worktr
 
 type PolicyProjection = PhonePolicyProjection | undefined;
 
+/** How the phone reached the desktop, and whether the person allows terminal input from outside the network. */
+export interface PhonePolicyOptions {
+  route?: "lan" | "relay";
+  remoteTerminalInput?: boolean;
+}
+
+const REMOTE_TERMINAL_OFF = "Terminal input from outside your network is turned off on the desktop.";
+
 /**
  * Decides what the gateway does with one decrypted message from a phone. `forward` passes it to the
  * runtime, `reject` answers the command with an error, and `invalid` closes the connection, because a
  * well-behaved phone app never sends a message that does not parse.
  */
-export function checkPhoneMessage(input: unknown, projection: PolicyProjection): PhoneMessageDecision {
+export function checkPhoneMessage(
+  input: unknown,
+  projection: PolicyProjection,
+  options: PhonePolicyOptions = {},
+): PhoneMessageDecision {
   const parsed = ClientWireMessage.safeParse(input);
-  if (!parsed.success) return { kind: "invalid", reason: "The message does not match the runtime protocol." };
+  if (!parsed.success) {
+    // If the phone sent a well-shaped command envelope whose payload failed schema validation (e.g. a name
+    // too long or text over limit), answer with a command rejection instead of dropping the WebSocket.
+    if (
+      typeof input === "object" &&
+      input !== null &&
+      (input as Record<string, unknown>).type === "command" &&
+      typeof (input as Record<string, unknown>).request === "object" &&
+      (input as Record<string, unknown>).request !== null
+    ) {
+      const req = (input as { request: Record<string, unknown> }).request;
+      const commandId = typeof req.commandId === "string" && req.commandId.trim() ? req.commandId : undefined;
+      const cmdType =
+        typeof req.command === "object" && req.command !== null
+          ? (req.command as Record<string, unknown>).type
+          : undefined;
+      if (commandId && typeof cmdType === "string") {
+        const issue = parsed.error.issues[0]?.message;
+        return { kind: "reject", commandId, reason: issue ?? "The command parameters are not valid." };
+      }
+    }
+    return { kind: "invalid", reason: "The message does not match the runtime protocol." };
+  }
   const message = parsed.data;
   switch (message.type) {
     case "hello":
@@ -70,12 +143,19 @@ export function checkPhoneMessage(input: unknown, projection: PolicyProjection):
     case "terminal.attach":
       return { kind: "forward", message };
     case "command": {
-      const reason = commandRejection(message.request, projection);
+      const reason = routeRejection(message.request, options) ?? commandRejection(message.request, projection);
       return reason === undefined
         ? { kind: "forward", message }
         : { kind: "reject", commandId: message.request.commandId, reason };
     }
   }
+}
+
+/** A phone on the relay could be anywhere, so it types into terminals only when the desktop allows it. */
+function routeRejection(request: RpcRequest, options: PhonePolicyOptions): string | undefined {
+  if (options.route !== "relay" || options.remoteTerminalInput === true) return undefined;
+  const type = request.command.type;
+  return type === "terminal.create" || type === "terminal.write" ? REMOTE_TERMINAL_OFF : undefined;
 }
 
 function commandRejection(request: RpcRequest, projection: PolicyProjection): string | undefined {
@@ -130,7 +210,15 @@ function commandRejection(request: RpcRequest, projection: PolicyProjection): st
     case "review.commit":
     case "review.git.branches":
     case "review.pr.push":
+    case "review.pr.status":
+    case "review.pr.create":
+    case "review.pr.comments":
+    case "review.pr.checkLog":
+    case "files.readImage":
       return hasWorktree(projection, command.worktreeId) ? undefined : "That worktree does not exist.";
+    case "files.readData":
+      if (!hasWorktree(projection, command.worktreeId)) return "That worktree does not exist.";
+      return previewMimeType(command.path)?.startsWith("image/") ? undefined : "Phones read image files only.";
     case "files.diff": {
       if (!hasWorktree(projection, command.worktreeId)) return "That worktree does not exist.";
       // In a folder without Git history the diff of any file is its whole contents, so phones only
@@ -138,6 +226,25 @@ function commandRejection(request: RpcRequest, projection: PolicyProjection): st
       const listed = reviewOf(projection, command.worktreeId)?.files.some((file) => file.path === command.path);
       return listed ? undefined : "Phones read diffs of changed files only.";
     }
+    case "buddy.chat.send":
+      // `from` marks a message one buddy sent another; the person never writes as a buddy.
+      if (command.from !== undefined) return "Phones send buddy messages as the person.";
+      return command.attachments?.some((attachment) => attachment.path !== undefined)
+        ? "Phones send attachments as file contents, not desktop paths."
+        : undefined;
+    case "buddies.team.send":
+      return command.attachments?.some((attachment) => attachment.path !== undefined)
+        ? "Phones send attachments as file contents, not desktop paths."
+        : undefined;
+    case "buddy.create":
+      // A buddy made on a phone is a teammate; the Primary changes only through setPrimary.
+      return command.buddy.role === "buddy" ? undefined : "Phones make buddies, not a new Primary.";
+    case "buddies.about.add":
+      // A note the person writes about themselves; buddies add the ones they learn on the desktop.
+      return command.note.by === undefined ? undefined : "Phones add notes about you as you.";
+    case "buddy.memory.add":
+      // Lessons and lookbacks come from the buddy's own work; the person adds what they told it.
+      return command.note.source === "you" ? undefined : "Phones add notes as the person.";
     default:
       return undefined;
   }

@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { accessSync, constants, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 
-import { growth, killProcessTree, type ProviderUsage, spawnCli, touchesPrivateFile } from "@zli-v2/shared";
+import { growth, type ProviderUsage, spawnCli, touchesPrivateFile } from "@zli-v2/shared";
 
 import {
   ACP_AUTH_REQUIRED,
@@ -130,14 +130,19 @@ export type AcpClientOptions = {
   sessionModes?: AcpSessionModes;
   /** Model selected at session start and kept for turns that do not name one. */
   model?: string;
-  /** MCP servers the agent connects to for this session only. */
-  mcpServers?: readonly AcpMcpServer[];
+  /** Select the transport after initialize when a server has both HTTP and stdio endpoints. */
+  mcpServers?: readonly AcpMcpServer[] | ((supportsHttp: boolean) => Promise<readonly AcpMcpServer[]>);
   /** An ACP session id from an earlier process to continue through session/load instead of opening a new one. */
   resumeSessionId?: string;
+  /** An ACP session to copy into a new one through session/fork. Agents that cannot fork refuse to start. */
+  forkSessionId?: string;
   requestTimeoutMs?: number;
   spawnProcess?: (command: string, args: readonly string[], options: AcpSpawnOptions) => AcpChild;
   readAttachment?: (path: string) => Promise<Buffer>;
 };
+
+/** Finished turns a session keeps. ZLI stores every message itself, so a long chat need not be held twice. */
+const MAX_TRANSCRIPT_TURNS = 20;
 
 export class AcpProviderError extends Error {
   constructor(
@@ -194,6 +199,11 @@ export class AcpClient {
   /** The reasoning level a turn without one runs at: Medium when the agent offers it, else the session's own. */
   private defaultThoughtLevel: string | undefined;
   private active: ActiveTurn | undefined;
+  private readonly children = new Map<
+    string,
+    { turnId: string; fields: AcpToolFields; agentId?: string; output: string }
+  >();
+  private readonly finishedChildren = new Set<string>();
   /** Usage arrives in pieces and can land just after the prompt settles, so it stays with its turn. */
   private usageTurn: { id: string; costBefore?: number; usage: ProviderUsage } | undefined;
   private sessionCostUsd: number | undefined;
@@ -257,6 +267,7 @@ export class AcpClient {
         options.model?.trim() || undefined,
         options.mcpServers ?? [],
         options.resumeSessionId?.trim() || undefined,
+        options.forkSessionId?.trim() || undefined,
       );
     } catch (error) {
       await client.close();
@@ -373,8 +384,14 @@ export class AcpClient {
     this.connection.respond(pending.rpcId, permissionOutcome(option));
   }
 
+  /** The process that close() ends. */
+  get processId(): number | undefined {
+    return this.connection.pid;
+  }
+
   async close(): Promise<void> {
     if (this.closed) return;
+    this.failChildren("Session closed.");
     this.closed = true;
     this.active = undefined;
     this.permissions.clear();
@@ -383,8 +400,9 @@ export class AcpClient {
 
   private async handshake(
     model: string | undefined,
-    mcpServers: readonly AcpMcpServer[],
+    servers: NonNullable<AcpClientOptions["mcpServers"]>,
     resumeSessionId: string | undefined,
+    forkSessionId?: string,
   ): Promise<void> {
     const init = InitializeResult.safeParse(
       await this.connection.request("initialize", initializeParams(), this.timeoutMs),
@@ -402,10 +420,14 @@ export class AcpClient {
     this.authDescription = init.data.authMethods?.find((method) => method.description?.trim())?.description?.trim();
     // Agents must accept stdio servers; HTTP ones only when they say so, or session/new may fail outright.
     const http = init.data.agentCapabilities?.mcpCapabilities?.http === true;
+    const mcpServers = typeof servers === "function" ? await servers(http) : servers;
     const offered = http ? mcpServers : mcpServers.filter((server) => !("type" in server && server.type === "http"));
-    const state = resumeSessionId
-      ? await this.loadSession(resumeSessionId, offered, init.data.agentCapabilities?.loadSession === true)
-      : await this.newSession(offered);
+    const canFork = init.data.agentCapabilities?.sessionCapabilities?.fork != null;
+    const state = forkSessionId
+      ? await this.forkSession(forkSessionId, offered, canFork)
+      : resumeSessionId
+        ? await this.loadSession(resumeSessionId, offered, init.data.agentCapabilities?.loadSession === true)
+        : await this.newSession(offered);
     this.configOptions = parseConfigOptions(state.configOptions);
     if (state.models) {
       this.legacyModels = true;
@@ -435,6 +457,37 @@ export class AcpClient {
     const session = NewSessionResult.safeParse(created);
     if (!session.success) {
       throw new AcpProviderError("invalid_response", `${this.displayName} did not return an ACP session id.`);
+    }
+    this.sessionId = session.data.sessionId;
+    return session.data;
+  }
+
+  /** A new session holding a copy of an earlier one's conversation. The earlier session is left as it was. */
+  private async forkSession(
+    sessionId: string,
+    mcpServers: readonly AcpMcpServer[],
+    supported: boolean,
+  ): Promise<NewSessionResult> {
+    if (!supported) throw new AcpProviderError("unsupported", `${this.displayName} cannot fork sessions.`);
+    // Some agents replay the copied conversation as updates before they answer; that is history, not output.
+    this.loading = true;
+    let forked: unknown;
+    try {
+      forked = await this.connection.request("session/fork", { sessionId, cwd: this.cwd, mcpServers }, this.timeoutMs);
+    } catch (error) {
+      if (isAuthError(error)) throw new AcpProviderError("auth_required", this.authMessage(error), { cause: error });
+      if (error instanceof AcpProviderError) throw error;
+      throw new AcpProviderError(
+        "request_failed",
+        `${this.displayName} could not fork session ${sessionId}: ${errorDetail(error)}`,
+        { cause: error },
+      );
+    } finally {
+      this.loading = false;
+    }
+    const session = NewSessionResult.safeParse(forked);
+    if (!session.success) {
+      throw new AcpProviderError("invalid_response", `${this.displayName} did not return the forked session's id.`);
     }
     this.sessionId = session.data.sessionId;
     return session.data;
@@ -620,20 +673,82 @@ export class AcpClient {
     this.finishTurn("error", message);
   }
 
+  private finishChild(callId: string, failed: boolean, summary?: string): void {
+    const child = this.children.get(callId);
+    if (!child) return;
+    this.children.delete(callId);
+    this.finishedChildren.add(callId);
+    const oldest = this.finishedChildren.values().next().value;
+    if (oldest !== undefined && this.finishedChildren.size > 2000) this.finishedChildren.delete(oldest);
+    this.emit({
+      type: "tool.updated",
+      providerTurnId: child.turnId,
+      tool: acpToolUpdate(callId, {
+        ...child.fields,
+        status: failed ? "failed" : "completed",
+        output: summary || child.output,
+      }),
+    });
+  }
+
+  private failChildren(reason: string): void {
+    for (const id of this.children.keys()) this.finishChild(id, true, reason);
+  }
+
   private onNotification(method: string, params: unknown): void {
-    if (this.closed || method !== "session/update") return;
+    if (this.closed) return;
+    if (method === "_github.com/copilot/sessionEvent" || method === "github.com/copilot/sessionEvent") {
+      const event = asRecord(params);
+      if (this.loading || !event || event.sessionId !== this.sessionId) return;
+      const data = asRecord(event.data);
+      const id = data?.toolCallId;
+      if (typeof id !== "string" || this.finishedChildren.has(id)) return;
+      if (event.type === "subagent.started" && typeof event.agentId === "string") {
+        const active = this.active;
+        const launch = active?.tools.get(id);
+        if (active && launch && !this.children.has(id)) {
+          const fields: AcpToolFields = {
+            title: "Agent",
+            status: "running",
+            rawInput: { description: launch.title, ...launch.rawInput },
+          };
+          this.children.set(id, { turnId: active.id, fields, agentId: event.agentId, output: "" });
+          this.emit({ type: "tool.updated", providerTurnId: active.id, tool: acpToolUpdate(id, fields) });
+        }
+      }
+      if (event.type === "subagent.completed" || event.type === "subagent.failed") {
+        this.finishChild(
+          id,
+          event.type === "subagent.failed",
+          typeof data?.summary === "string" ? data.summary : undefined,
+        );
+      }
+      return;
+    }
+    if (method !== "session/update") return;
     const notification = parseSessionNotification(params);
     if (!notification) {
       if (!this.loading)
         this.emit({ type: "protocol.error", message: `Malformed ${this.displayName} session update.` });
       return;
     }
-    if (notification.sessionId !== this.sessionId) return;
+    // While session/fork runs, the new session's id is not known yet; its replayed config and usage still count.
+    const forking = this.loading && this.sessionId === "";
+    if (notification.sessionId !== this.sessionId && !forking) return;
     const { update } = notification;
     // Replayed config and usage still describe the session as it is now; with no turn running,
     // usage only sets the cost baseline the next turn is measured against.
     if (this.loading && update.kind !== "config" && update.kind !== "usage") return;
     const active = this.active?.prompted ? this.active : undefined;
+    const meta = asRecord(asRecord(asRecord(params)?.update)?._meta);
+    const agentId = asRecord(meta?.["github.com/copilot"])?.agentId;
+    if (update.kind === "text" && typeof agentId === "string") {
+      const child = [...this.children.values()].find((c) => c.agentId === agentId);
+      if (child) {
+        child.output = (child.output + update.text).slice(-20_000);
+        return;
+      }
+    }
     switch (update.kind) {
       case "text": {
         if (!active) return;
@@ -642,6 +757,29 @@ export class AcpClient {
         return;
       }
       case "tool": {
+        const id = update.toolCallId;
+        const started = asRecord(meta?.["cognition.ai/subagent_started"]);
+        const completed = asRecord(meta?.["cognition.ai/subagent_completed"]);
+        if (this.finishedChildren.has(id)) return;
+        if (active && started && !this.children.has(id)) {
+          const fields: AcpToolFields = {
+            title: "Agent",
+            status: "running",
+            rawInput: { description: started.title, prompt: started.task },
+          };
+          this.children.set(id, { turnId: active.id, fields, output: "" });
+          this.emit({ type: "tool.updated", providerTurnId: active.id, tool: acpToolUpdate(id, fields) });
+        }
+        if (this.children.has(id)) {
+          if (completed || update.fields.status === "failed") {
+            this.finishChild(
+              id,
+              completed?.success === false || update.fields.status === "failed",
+              typeof completed?.summary === "string" ? completed.summary : update.fields.output,
+            );
+          }
+          return;
+        }
         if (!active) return;
         const fields = mergeToolFields(active.tools.get(update.toolCallId), update.fields);
         active.tools.set(update.toolCallId, fields);
@@ -762,6 +900,7 @@ export class AcpClient {
     const active = this.active;
     if (!active) return;
     this.active = undefined;
+    if (this.completed.length >= MAX_TRANSCRIPT_TURNS) this.completed.shift();
     if (errorMessage) {
       this.completed.push({ providerTurnId: active.id, text: errorMessage, status, sessionId: this.sessionId });
       this.emit({ type: "turn.failed", providerTurnId: active.id, message: errorMessage });
@@ -773,6 +912,7 @@ export class AcpClient {
 
   private onConnectionClose(error: Error): void {
     if (this.closed) return;
+    this.failChildren(error.message);
     this.closed = true;
     this.permissions.clear();
     if (this.active) this.finishTurn("error", error.message);
@@ -914,10 +1054,6 @@ function defaultSpawn(command: string, args: readonly string[], options: AcpSpaw
     child.kill();
     throw new AcpProviderError("request_failed", "The ACP agent did not provide stdio pipes.");
   }
-  // Agents start language servers and shells of their own, so stopping only the
-  // direct child would leave those running.
-  const kill = child.kill.bind(child);
-  child.kill = (signal?: NodeJS.Signals | number) => killProcessTree({ pid: child.pid, kill: () => kill(signal) });
   return child as AcpChild;
 }
 
@@ -1036,6 +1172,10 @@ class AcpConnection {
   private stderr = "";
   private failure: Error | undefined;
 
+  get pid(): number | undefined {
+    return this.child.pid;
+  }
+
   constructor(
     private readonly child: AcpChild,
     private readonly displayName: string,
@@ -1118,7 +1258,8 @@ class AcpConnection {
 
   private consume(chunk: string): void {
     this.buffer += chunk;
-    let newline = this.buffer.indexOf("\n");
+    // Only the new part can end the line. Searching the whole buffer each time makes a long line's cost quadratic.
+    let newline = chunk.includes("\n") ? this.buffer.indexOf("\n") : -1;
     while (newline >= 0) {
       const line = this.buffer.slice(0, newline);
       this.buffer = this.buffer.slice(newline + 1);

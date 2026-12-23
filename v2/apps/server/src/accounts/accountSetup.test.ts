@@ -1,4 +1,4 @@
-import { lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -63,6 +63,27 @@ describe("shareUsualSetup", () => {
 
     expect(await readFile(join(dir, "agents", "reviewer.md"), "utf8")).toBe("# reviewer");
     expect((await lstat(join(dir, "agents"))).isSymbolicLink()).toBe(false);
+  });
+
+  it("shares a setup that is itself linked into place, as dotfiles tools do", async () => {
+    const home = await tempDir();
+    const dotfiles = await tempDir();
+    const copied = await tempDir();
+    const linked = await tempDir();
+    await mkdir(join(dotfiles, "skills", "review"), { recursive: true });
+    await writeFile(join(dotfiles, "settings.json"), '{"theme":1}');
+    await mkdir(join(home, ".claude"), { recursive: true });
+    await symlink(join(dotfiles, "skills"), join(home, ".claude", "skills"), "junction");
+    // A file link needs rights a Windows user may not have, so there the settings are a plain file.
+    if (process.platform === "win32") await writeFile(join(home, ".claude", "settings.json"), '{"theme":1}');
+    else await symlink(join(dotfiles, "settings.json"), join(home, ".claude", "settings.json"));
+
+    await shareUsualSetup("claude-code", linked, home);
+    expect(await readdir(join(linked, "skills"))).toEqual(["review"]);
+    expect(await readFile(join(linked, "settings.json"), "utf8")).toBe('{"theme":1}');
+
+    await shareUsualSetup("claude-code", copied, home, process.platform, () => Promise.reject(new Error("no links")));
+    expect((await lstat(join(copied, "skills"))).isDirectory()).toBe(true);
   });
 
   it("leaves agents without a share of their own, and missing sources, alone", async () => {

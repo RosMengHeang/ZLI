@@ -4,6 +4,7 @@ import {
   type GitLocalBranch,
   GitPullResult,
   type GitUpstream,
+  PullRequestBranchResult,
   type PullRequestCheck,
   PullRequestCheckLogResult,
   type PullRequestCheckState,
@@ -11,6 +12,8 @@ import {
   PullRequestCommentsResult,
   PullRequestCreateResult,
   PullRequestInfo,
+  PullRequestListResult,
+  type PullRequestListState,
   PullRequestLookupResult,
   type PullRequestMergeMethod,
   PullRequestMergeResult,
@@ -29,10 +32,27 @@ import {
 } from "@zli-v2/contracts";
 import { spawnCli } from "@zli-v2/shared";
 
-import { type ForgeDriver, ForgeError, GITHUB_CAPABILITIES } from "../forges/ForgeDriver.js";
+import {
+  type ForgeDriver,
+  ForgeError,
+  GITHUB_CAPABILITIES,
+  LIST_LIMIT,
+  LIST_OUTPUT_BYTES,
+} from "../forges/ForgeDriver.js";
 import { GiteaDriver } from "../forges/GiteaDriver.js";
 import { GitLabDriver } from "../forges/GitLabDriver.js";
-import { CLI_HOSTS, type KnownHosts, readProjectRemotes } from "../forges/remotes.js";
+import {
+  CLI_HOSTS,
+  githubRepo,
+  type KnownHosts,
+  type ListedRemotes,
+  listRemotes,
+  type ProjectRemotes,
+  placeRemotes,
+  remoteHost,
+} from "../forges/remotes.js";
+import { GIT_BASE_ENV } from "../git/GitProcess.js";
+import { parseStatusZ } from "./gitStatus.js";
 import { assertRef } from "./ReviewService.js";
 
 export type ProcessResult = { code: number; stdout: string; stderr: string };
@@ -67,14 +87,18 @@ const MAX_LOG_CHARS = 30_000;
 const MAX_BODY_SUBJECTS = 50;
 const GH_READY_MS = 5 * 60_000;
 const PR_FIELDS =
-  "url,state,isDraft,number,title,body,author,updatedAt,baseRefName,headRefName,additions,deletions,changedFiles,statusCheckRollup,reviewDecision,autoMergeRequest";
+  "url,state,isDraft,number,title,body,author,createdAt,updatedAt,closedAt,baseRefName,headRefName,additions,deletions,changedFiles,statusCheckRollup,reviewDecision,autoMergeRequest";
+// A list skips auto-merge, which only the open pull request on screen needs, and says which ones come from forks.
+const PR_LIST_FIELDS =
+  "url,state,isDraft,number,title,body,author,createdAt,updatedAt,closedAt,baseRefName,headRefName,isCrossRepository,additions,deletions,changedFiles,statusCheckRollup,reviewDecision";
 const MAX_THREADS = 100;
 const MAX_THREAD_COMMENTS = 50;
 const MAX_REVIEWS = 30;
 const MAX_BRANCHES = 1_000;
 const MAX_COMMENT_CHARS = 20_000;
 const MAX_HUNK_LINES = 12;
-const BRANCH_FORMAT = "%(refname)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(worktreepath)";
+const BRANCH_FORMAT =
+  "%(refname)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(worktreepath)%00%(HEAD)%00%(symref)";
 const REVIEW_THREADS_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
@@ -114,6 +138,8 @@ const NO_ORIGIN = "This repository has no origin remote. Add one with git remote
 const DETACHED = "This worktree is not on a branch. Check out a branch to open a pull request from it.";
 const NO_PULL_REQUEST = "This branch has no pull request yet.";
 const UNREADABLE_PULL_REQUEST = "GitHub CLI returned a pull request ZLI could not read.";
+const OTHER_REPOSITORY =
+  "This check ran in another repository, so ZLI does not read its log here. Open the check on GitHub to see why it failed.";
 const NOT_ACTIONS = "ZLI can read logs only for GitHub Actions checks. Open the check on GitHub to see why it failed.";
 
 /** The forge a worktree's origin is on: GitHub through the code in this file, the others through a driver. */
@@ -169,10 +195,10 @@ export class PullRequestService {
    * Which forge the worktree's remotes point to. Anything ZLI cannot place but that may still be GitHub (a local
    * path, an SSH alias, no remote at all) stays with gh, as before forges existed.
    */
-  private async forgeTarget(cwd: string): Promise<ForgeTarget> {
-    let remotes: Awaited<ReturnType<typeof readProjectRemotes>>;
+  private async forgeTarget(cwd: string, listed?: ListedRemotes): Promise<ForgeTarget> {
+    let remotes: ProjectRemotes;
     try {
-      remotes = await readProjectRemotes(this.runner, cwd, this.knownHosts);
+      remotes = await placeRemotes(listed ?? (await listRemotes(this.runner, cwd)), this.knownHosts);
     } catch {
       return { kind: "github" };
     }
@@ -233,8 +259,12 @@ export class PullRequestService {
 
   async status(input: PullRequestInput, requestedBase?: string): Promise<PullRequestStatusResult> {
     const cwd = input.worktreePath;
-    const [branch, uncommittedFiles] = await Promise.all([this.currentBranch(cwd), this.uncommittedFiles(cwd)]);
-    const base = requestedBase ?? (await this.originDefaultBranch(cwd)) ?? input.fallbackBase;
+    const [{ branch, uncommittedFiles, upstream }, remotes, defaultBranch] = await Promise.all([
+      this.checkout(cwd),
+      listRemotes(this.runner, cwd),
+      requestedBase ? undefined : this.originDefaultBranch(cwd),
+    ]);
+    const base = requestedBase ?? defaultBranch ?? input.fallbackBase;
     assertRef(base);
     const result = (problem: PullRequestProblem | undefined, extra: Partial<PullRequestStatusResult> = {}) =>
       PullRequestStatusResult.parse({
@@ -245,9 +275,11 @@ export class PullRequestService {
         ...extra,
       });
     if (!branch) return result({ code: "detached", message: DETACHED });
-    if (!(await this.hasOrigin(cwd))) return result({ code: "no_origin", message: NO_ORIGIN });
+    if (!remotes.remotes.some((remote) => remote.name === "origin")) {
+      return result({ code: "no_origin", message: NO_ORIGIN });
+    }
 
-    const [subjects, upstream] = await Promise.all([this.subjectsSince(cwd, base), this.upstreamOf(cwd, branch)]);
+    const subjects = await this.subjectsSince(cwd, base);
     const defaults = {
       title: subjects?.at(-1) ?? branch,
       body: formatBody(subjects ?? []),
@@ -259,7 +291,7 @@ export class PullRequestService {
       ...(upstream ? { upstream } : {}),
     };
 
-    const target = await this.forgeTarget(cwd);
+    const target = await this.forgeTarget(cwd, remotes);
     if (target.kind === "unknown") return result({ code: "unknown_forge", message: unknownForge(target.host) }, extra);
     const forge = forgeInfo(target);
     const known = forge ? { ...extra, forge } : extra;
@@ -360,6 +392,7 @@ export class PullRequestService {
     await this.requireGitHub(cwd, "read check logs");
     const problem = await this.ghProblem(cwd);
     if (problem) throw new PullRequestError(problem.message);
+    if (!(await this.isProjectRepository(cwd, job.repo))) throw new PullRequestError(OTHER_REPOSITORY);
     const result = await this.gh(["run", "view", "--repo", job.repo, "--job", job.jobId, "--log-failed"], cwd, {
       timeoutMs: LOG_TIMEOUT_MS,
       maxOutputBytes: MAX_LOG_BYTES,
@@ -371,6 +404,27 @@ export class PullRequestService {
       throw new PullRequestError(ghFailure("could not read the check log", result));
     }
     return PullRequestCheckLogResult.parse(failedLogExcerpt(result.stdout));
+  }
+
+  /**
+   * Whether a repository is this project's: one of its remotes, or the one it was forked from, whose checks a fork's
+   * pull requests run. The link comes from the caller, and gh would read any repository the person can open.
+   */
+  private async isProjectRepository(cwd: string, repo: string): Promise<boolean> {
+    const wanted = githubRepo(`https://${repo}`);
+    const remotes = await this.git(["remote", "-v"], cwd);
+    const urls = remotes.stdout.split(/\r?\n/u).flatMap((line) => line.split(/\s+/u)[1] ?? []);
+    if (!wanted || remotes.code !== 0) return false;
+    if (urls.some((url) => githubRepo(url) === wanted)) return true;
+    // gh also knows a renamed repository's current name and which repository an SSH alias stands for.
+    const viewed = await this.gh(["repo", "view", "--json", "url,parent"], cwd);
+    const own = viewed.code === 0 ? parseJson(viewed.stdout) : undefined;
+    const url = pathIn(own, ["url"]);
+    if (typeof url !== "string") return false;
+    const owner = pathIn(own, ["parent", "owner", "login"]);
+    const name = pathIn(own, ["parent", "name"]);
+    const parent = owner && name ? githubRepo(`https://${remoteHost(url)}/${owner}/${name}`) : undefined;
+    return githubRepo(url) === wanted || parent === wanted;
   }
 
   /** Unresolved review threads and written review summaries of the branch's pull request. */
@@ -407,7 +461,7 @@ export class PullRequestService {
       await this.drive(() => driver.merge(cwd, open.number, request.method));
       const branchDeleted = request.deleteBranch ? await this.deleteRemoteBranch(cwd, branch) : false;
       const after = await this.drive(() => driver.view(cwd, branch));
-      const pullRequest = after ?? { ...open, state: "MERGED" as const };
+      const pullRequest = after ?? { ...open, state: "MERGED" as const, closedAt: new Date().toISOString() };
       return PullRequestMergeResult.parse({ pullRequest, branchDeleted });
     }
     const { branch, open } = await this.openPullRequest(cwd, { ready: true });
@@ -416,7 +470,11 @@ export class PullRequestService {
     });
     if (merged.code !== 0) throw new PullRequestError(mergeFailure(open.number, merged));
     const branchDeleted = request.deleteBranch ? await this.deleteRemoteBranch(cwd, branch) : false;
-    const pullRequest = (await this.view(cwd, String(open.number))) ?? { ...open, state: "MERGED" as const };
+    const pullRequest = (await this.view(cwd, String(open.number))) ?? {
+      ...open,
+      state: "MERGED" as const,
+      closedAt: new Date().toISOString(),
+    };
     return PullRequestMergeResult.parse({ pullRequest, branchDeleted });
   }
 
@@ -619,18 +677,23 @@ export class PullRequestService {
    */
   async branches(input: PullRequestInput): Promise<GitBranchesResult> {
     const cwd = input.worktreePath;
-    const current = await this.currentBranch(cwd);
-    const defaultBranch = await this.originDefaultBranch(cwd);
     const refs = await this.git(
       ["for-each-ref", "--sort=-committerdate", `--format=${BRANCH_FORMAT}`, "refs/heads", "refs/remotes/origin"],
       cwd,
     );
     if (refs.code !== 0) throw new PullRequestError(gitFailure("could not list the branches", refs));
+    const rows = refs.stdout.split(/\r?\n/u).map((line) => line.split("\0"));
+    const checkedOut = rows.find((row) => row[4] === "*")?.[0]?.slice("refs/heads/".length);
+    if (checkedOut) assertRef(checkedOut);
+    const current = checkedOut ?? (await this.currentBranch(cwd));
+    const originHead = rows.find((row) => row[0] === "refs/remotes/origin/HEAD")?.[5];
+    const defaultBranch = originHead?.startsWith("refs/remotes/origin/")
+      ? originHead.slice("refs/remotes/origin/".length)
+      : undefined;
     const local: string[] = [];
     const remote: string[] = [];
     const details: Record<string, GitLocalBranch> = {};
-    for (const line of refs.stdout.split(/\r?\n/u)) {
-      const [ref = "", upstreamName = "", track = "", worktreePath = ""] = line.trim().split("\0");
+    for (const [ref = "", upstreamName = "", track = "", worktreePath = ""] of rows) {
       const [list, name] = ref.startsWith("refs/heads/")
         ? [local, ref.slice("refs/heads/".length)]
         : ref.startsWith("refs/remotes/origin/")
@@ -780,15 +843,113 @@ export class PullRequestService {
     return (await this.git(["show-ref", "--verify", "--quiet", `refs/heads/${name}`], cwd)).code === 0;
   }
 
-  /** How the branch stands against its upstream; undefined when it tracks nothing or Git cannot say. */
-  private async upstreamOf(cwd: string, branch: string): Promise<GitUpstream | undefined> {
-    const result = await this.git(
-      ["for-each-ref", "--format=%(upstream:short)%00%(upstream:track,nobracket)", `refs/heads/${branch}`],
-      cwd,
-    );
-    if (result.code !== 0) return undefined;
-    const [name = "", track = ""] = result.stdout.trim().split("\0");
-    return parseUpstream(name, track);
+  /**
+   * The repository's pull requests in `state`, newest first, from whichever forge origin is on. A CLI that is
+   * missing or signed out comes back as `problem` with an empty list, so the page can say what to do.
+   */
+  async list(input: PullRequestInput, state: PullRequestListState, query?: string): Promise<PullRequestListResult> {
+    const cwd = input.worktreePath;
+    const target = await this.forgeTarget(cwd);
+    if (target.kind === "unknown") {
+      return PullRequestListResult.parse({
+        pullRequests: [],
+        problem: { code: "unknown_forge", message: unknownForge(target.host) },
+      });
+    }
+    const forge = forgeInfo(target);
+    const result = (pullRequests: PullRequestInfo[], problem?: PullRequestProblem) =>
+      PullRequestListResult.parse({ ...(forge ? { forge } : {}), pullRequests, ...(problem ? { problem } : {}) });
+    if (target.kind === "driver") {
+      const problem = await target.driver.problem(cwd);
+      if (problem) return result([], problem);
+      try {
+        return result(await target.driver.list(cwd, state, query));
+      } catch (error) {
+        if (!(error instanceof ForgeError)) throw error;
+        return result([], { code: "cli_failed", message: error.message });
+      }
+    }
+    const problem = await this.ghProblem(cwd);
+    if (problem) return result([], problem);
+    const args = ["pr", "list", "--state", state, "--limit", String(LIST_LIMIT), "--json", PR_LIST_FIELDS];
+    if (query) args.push("--search", query);
+    const listed = await this.gh(args, cwd, { maxOutputBytes: LIST_OUTPUT_BYTES });
+    if (listed.code !== 0) {
+      if (/none of the git remotes|not a known github host|no git remotes/iu.test(listed.stderr)) {
+        return result([], { code: "unknown_forge", message: unknownForge(target.host) });
+      }
+      return result([], { code: "gh_failed", message: ghFailure("could not list the pull requests", listed) });
+    }
+    const raw = parseJson(listed.stdout);
+    if (!Array.isArray(raw)) return result([], { code: "gh_failed", message: UNREADABLE_PULL_REQUEST });
+    const pullRequests = raw
+      .map(pullRequestOf)
+      .filter((entry): entry is PullRequestInfo => entry !== undefined)
+      // gh counts merged ones as closed; the Closed filter means closed without merging.
+      .filter((entry) => state !== "closed" || entry.state === "CLOSED");
+    return result(pullRequests.slice(0, LIST_LIMIT));
+  }
+
+  /**
+   * Makes a local branch at pull request `number`'s head. When origin's branch of `headRefName` is that same
+   * commit, the local branch takes its name and tracks it, so pushing updates the pull request. Otherwise (a
+   * fork, or a branch deleted after merging) it is `pr-<number>`, at the commit the forge keeps for it.
+   */
+  async pullRequestBranch(
+    input: PullRequestInput,
+    number: number,
+    headRefName?: string,
+  ): Promise<PullRequestBranchResult> {
+    const cwd = input.worktreePath;
+    if (!(await this.hasOrigin(cwd))) throw new PullRequestError(NO_ORIGIN);
+    const target = await this.forgeTarget(cwd);
+    const isGitLab = target.kind === "driver" && target.driver.info.kind === "gitlab";
+    const headRef = isGitLab ? `refs/merge-requests/${number}/head` : `refs/pull/${number}/head`;
+    const fetched = await this.git(["fetch", "--no-tags", "origin", headRef], cwd);
+    if (fetched.code !== 0) {
+      throw new PullRequestError(
+        remoteFailure(`could not fetch ${isGitLab ? "!" : "#"}${number} from origin`, fetched),
+      );
+    }
+    const head = (await this.git(["rev-parse", "--verify", "FETCH_HEAD^{commit}"], cwd)).stdout.trim();
+    if (!/^[0-9a-f]{40,64}$/u.test(head)) throw new PullRequestError(`Git could not read the head of #${number}.`);
+
+    const sameBranch = headRefName && isSafeRef(headRefName) ? headRefName : undefined;
+    if (sameBranch) {
+      const remoteRef = `refs/remotes/origin/${sameBranch}`;
+      await this.git(["fetch", "--no-tags", "origin", `+refs/heads/${sameBranch}:${remoteRef}`], cwd);
+      const onOrigin = (
+        await this.git(["rev-parse", "--verify", "--quiet", `${remoteRef}^{commit}`], cwd)
+      ).stdout.trim();
+      if (onOrigin === head) {
+        const local = await this.localBranch(cwd, sameBranch);
+        if (!local) {
+          const created = await this.git(["branch", "--track", sameBranch, `origin/${sameBranch}`], cwd);
+          if (created.code !== 0) throw new PullRequestError(gitFailure(`could not create ${sameBranch}`, created));
+        }
+        return PullRequestBranchResult.parse({
+          branch: sameBranch,
+          ...(local?.worktreePath ? { worktreePath: local.worktreePath } : {}),
+        });
+      }
+    }
+
+    const branch = `pr-${number}`;
+    const local = await this.localBranch(cwd, branch);
+    // A branch checked out somewhere is left alone: that folder may have work on it.
+    if (local?.worktreePath) return PullRequestBranchResult.parse({ branch, worktreePath: local.worktreePath });
+    const moved = await this.git(["branch", "--force", branch, head], cwd);
+    if (moved.code !== 0) throw new PullRequestError(gitFailure(`could not create ${branch}`, moved));
+    return PullRequestBranchResult.parse({ branch });
+  }
+
+  /** Whether `branch` exists locally, and the folder that has it checked out, if one does. */
+  private async localBranch(cwd: string, branch: string): Promise<{ worktreePath?: string } | undefined> {
+    const exists = await this.git(["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], cwd);
+    if (exists.code !== 0) return undefined;
+    const result = await this.git(["for-each-ref", "--format=%(worktreepath)", `refs/heads/${branch}`], cwd);
+    const path = result.code === 0 ? result.stdout.trim() : "";
+    return path ? { worktreePath: nativeGitPath(path) } : {};
   }
 
   /** Reads each pull request by its link, a few at a time; one GitHub cannot read is left out. */
@@ -871,6 +1032,30 @@ export class PullRequestService {
     return branch;
   }
 
+  /** The branch, how it stands against its upstream, and how many files are uncommitted, from one git status. */
+  private async checkout(
+    cwd: string,
+  ): Promise<{ branch?: string; upstream?: GitUpstream | undefined; uncommittedFiles: number }> {
+    const result = await this.runner("git", ["status", "--porcelain=v1", "--branch", "--ahead-behind", "-z"], {
+      cwd,
+      timeoutMs: GIT_TIMEOUT_MS,
+      maxOutputBytes: LIST_OUTPUT_BYTES,
+    });
+    if (result.code !== 0) throw new PullRequestError(gitFailure("could not read the current branch", result));
+    const end = result.stdout.indexOf("\0");
+    const uncommittedFiles = parseStatusZ(result.stdout.slice(end + 1)).length;
+    // "## feature...origin/feature [ahead 1, behind 2]"; other forms have a space where the name would end.
+    // Names cannot hold that space, but can hold others \s matches, such as U+3000.
+    const head = /^## ([^ ]+?)(?:\.\.\.([^ ]+)(?: \[(.+)\])?)?$/u.exec(result.stdout.slice(0, end));
+    if (!head?.[1]) {
+      // Detached, or a branch without commits, which rev-parse refuses with a message to show.
+      const branch = await this.currentBranch(cwd);
+      return { ...(branch ? { branch } : {}), uncommittedFiles };
+    }
+    assertRef(head[1]);
+    return { branch: head[1], upstream: parseUpstream(head[2] ?? "", head[3] ?? ""), uncommittedFiles };
+  }
+
   private async uncommittedFiles(cwd: string): Promise<number> {
     const result = await this.git(["status", "--porcelain=v1"], cwd);
     if (result.code !== 0) throw new PullRequestError(gitFailure("could not read the worktree status", result));
@@ -891,10 +1076,8 @@ export class PullRequestService {
   /** Commit subjects on HEAD that `base` lacks, oldest first; undefined when `base` does not resolve. */
   private async subjectsSince(cwd: string, base: string): Promise<string[] | undefined> {
     for (const ref of [`refs/remotes/origin/${base}`, `refs/heads/${base}`]) {
-      const resolved = await this.git(["rev-parse", "--verify", "--quiet", ref], cwd);
-      if (resolved.code !== 0) continue;
-      const log = await this.git(["log", "--reverse", "--format=%s", `${ref}..HEAD`], cwd);
-      if (log.code !== 0) return undefined;
+      const log = await this.git(["log", "--reverse", "--format=%s", `${ref}..HEAD`, "--"], cwd);
+      if (log.code !== 0) continue;
       return log.stdout.split(/\r?\n/u).filter((line) => line.trim());
     }
     return undefined;
@@ -953,7 +1136,7 @@ export async function runPullRequestCommand(
   onBranches?: (worktree: WorktreeProjection, result: GitBranchesResult) => Promise<void>,
 ): Promise<unknown> {
   const result = await runCommand(service, projection, command);
-  if (onBranches && BRANCH_RESULT_COMMANDS.has(command.type)) {
+  if (onBranches && "worktreeId" in command && BRANCH_RESULT_COMMANDS.has(command.type)) {
     const worktree = projection.worktrees.find((candidate) => candidate.worktreeId === command.worktreeId);
     if (worktree) await onBranches(worktree, result as GitBranchesResult);
   }
@@ -965,6 +1148,15 @@ async function runCommand(
   projection: RuntimeProjection,
   command: PullRequestCommand,
 ): Promise<unknown> {
+  if (command.type === "review.pr.list" || command.type === "review.pr.branch") {
+    // The repository is the same from every folder, so these run in the project's own, open in ZLI or not.
+    const project = projection.projects.find((candidate) => candidate.projectId === command.projectId);
+    if (!project) throw new PullRequestError("Project does not exist.");
+    const input: PullRequestInput = { worktreePath: project.path, fallbackBase: "main" };
+    return command.type === "review.pr.list"
+      ? service.list(input, command.state, command.query)
+      : service.pullRequestBranch(input, command.number, command.headRefName);
+  }
   const worktree = projection.worktrees.find((candidate) => candidate.worktreeId === command.worktreeId);
   if (!worktree) throw new PullRequestError("Worktree does not exist.");
   if (worktree.status !== "ready") throw new PullRequestError("Worktree is not ready.");
@@ -1218,7 +1410,8 @@ function graphqlArgs(
   return [
     "api",
     "graphql",
-    ...(host === "github.com" ? [] : ["--hostname", host]),
+    "--hostname",
+    host,
     "-f",
     `query=${query}`,
     ...variables.flatMap(([flag, name, value]) => [flag, `${name}=${value}`]),
@@ -1246,14 +1439,16 @@ function pushFailure(branch: string, result: ProcessResult): string {
 }
 
 function parsePullRequest(stdout: string): PullRequestInfo | undefined {
-  let raw: unknown;
-  try {
-    raw = JSON.parse(stdout);
-  } catch {
-    return undefined;
-  }
-  if (!raw || typeof raw !== "object") return undefined;
-  const { statusCheckRollup, reviewDecision, autoMergeRequest, ...rest } = raw as Record<string, unknown>;
+  return pullRequestOf(parseJson(stdout));
+}
+
+/** One pull request as gh prints it, alone from `gh pr view` or as an entry of `gh pr list`. */
+export function pullRequestOf(raw: unknown): PullRequestInfo | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const { statusCheckRollup, reviewDecision, autoMergeRequest, isCrossRepository, ...rest } = raw as Record<
+    string,
+    unknown
+  >;
   const checks = summarizeChecks(statusCheckRollup);
   const autoMerge = autoMergeOf(autoMergeRequest);
   // GitHub sends null for a missing author or an empty description; a missing field reads better than none.
@@ -1267,6 +1462,7 @@ function parsePullRequest(stdout: string): PullRequestInfo | undefined {
     ...present,
     ...(checks ? { checks } : {}),
     ...(autoMerge ? { autoMerge } : {}),
+    ...(typeof isCrossRepository === "boolean" ? { fromFork: isCrossRepository } : {}),
     ...(reviewDecision === "APPROVED" || reviewDecision === "CHANGES_REQUESTED" || reviewDecision === "REVIEW_REQUIRED"
       ? { reviewDecision }
       : {}),
@@ -1345,7 +1541,10 @@ function httpUrl(value: string | undefined): string | undefined {
 
 const REPO_PART = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/u;
 
-/** The repository and job of a GitHub Actions job link, or undefined for any other link. */
+/**
+ * The repository and job of a GitHub Actions job link, or undefined for any other link. The repository always has its
+ * host: gh looks a bare owner/repo up on GH_HOST or the Enterprise server it is signed in to.
+ */
 export function actionsJob(value: string): { repo: string; jobId: string } | undefined {
   let url: URL;
   try {
@@ -1359,7 +1558,7 @@ export function actionsJob(value: string): { repo: string; jobId: string } | und
   if (!owner || !repo || !jobId || !REPO_PART.test(owner) || !REPO_PART.test(repo)) return undefined;
   const host = url.hostname.toLowerCase();
   if (!/^[a-z0-9.-]+$/u.test(host)) return undefined;
-  return { repo: host === "github.com" ? `${owner}/${repo}` : `${host}/${owner}/${repo}`, jobId };
+  return { repo: `${host}/${owner}/${repo}`, jobId };
 }
 
 // `gh run view --log` lines are "job<TAB>step<TAB>timestamp text".
@@ -1560,6 +1759,7 @@ export function isMissingProgram(error: unknown): boolean {
 }
 
 const PROMPTLESS_ENV = {
+  ...GIT_BASE_ENV,
   GIT_TERMINAL_PROMPT: "0",
   GH_PROMPT_DISABLED: "1",
   GH_NO_UPDATE_NOTIFIER: "1",
@@ -1581,8 +1781,9 @@ export const runProcess: ProcessRunner = (command, args, options) =>
       child.stdin?.on("error", () => undefined);
       child.stdin?.end(options.input);
     }
-    let stdout = "";
-    let stderr = "";
+    // Joined as bytes before decoding, since a chunk can end in the middle of a non-ASCII character.
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
     let settled = false;
     const timer = setTimeout(() => {
       child.kill();
@@ -1601,14 +1802,24 @@ export const runProcess: ProcessRunner = (command, args, options) =>
       callback();
     };
     const limit = options.maxOutputBytes ?? MAX_OUTPUT_BYTES;
-    const append = (current: string, chunk: Buffer) =>
-      current.length >= limit ? current : current + chunk.toString("utf8");
-    child.stdout?.on("data", (chunk: Buffer) => {
-      stdout = append(stdout, chunk);
-    });
-    child.stderr?.on("data", (chunk: Buffer) => {
-      stderr = append(stderr, chunk);
-    });
+    const collect = (into: Buffer[]) => {
+      let bytes = 0;
+      return (chunk: Buffer) => {
+        if (bytes >= limit) return;
+        into.push(chunk);
+        bytes += chunk.length;
+      };
+    };
+    child.stdout?.on("data", collect(stdout));
+    child.stderr?.on("data", collect(stderr));
     child.once("error", (error) => finish(() => reject(error)));
-    child.once("close", (code) => finish(() => resolve({ code: code ?? -1, stdout, stderr })));
+    child.once("close", (code) =>
+      finish(() =>
+        resolve({
+          code: code ?? -1,
+          stdout: Buffer.concat(stdout).toString("utf8"),
+          stderr: Buffer.concat(stderr).toString("utf8"),
+        }),
+      ),
+    );
   });
