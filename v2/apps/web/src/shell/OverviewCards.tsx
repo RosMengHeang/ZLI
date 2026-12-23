@@ -610,7 +610,7 @@ function fileName(path: string): string {
   return path.split(/[\\/]/u).filter(Boolean).at(-1) ?? path;
 }
 
-/** Added lines against deleted ones as one tick bar: green ticks for the added share, red for the rest. */
+/** Added lines against deleted ones as one bar: green for the added share, red for the rest. */
 function DiffTicks({ additions, deletions }: { additions: number | undefined; deletions: number | undefined }) {
   if (additions === undefined) return null;
   const total = additions + (deletions ?? 0);

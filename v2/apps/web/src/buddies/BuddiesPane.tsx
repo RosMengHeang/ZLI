@@ -960,7 +960,7 @@ export function JobCard({
 
 /* ---------- Profile ---------- */
 
-/** A share from 0 to 1 as a tick bar's fill. */
+/** A share from 0 to 1 as a bar's fill. */
 function ticks(share: number, color = "var(--zli-accent)"): CSSProperties {
   const clamped = Math.max(0, Math.min(1, Number.isFinite(share) ? share : 0));
   return { "--p": `${Math.round(clamped * 100)}%`, "--c": color } as CSSProperties;

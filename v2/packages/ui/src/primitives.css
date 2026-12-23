@@ -430,19 +430,19 @@ kbd {
   -webkit-backdrop-filter: blur(var(--zli-blur)) saturate(1.4); backdrop-filter: blur(var(--zli-blur)) saturate(1.4);
 }
 
-/* ---------- Ticks: segmented progress, the app's one bar style ---------- */
+/* ---------- Bars: thin, smooth progress, the app's one bar style ---------- */
 /* Set --p (0% to 100%) for the filled share and --c for its color. */
 .zli-ticks {
   --c: var(--zli-green); --p: 0%;
-  position: relative; display: block; height: 10px; min-width: 24px;
-  background: repeating-linear-gradient(90deg, var(--zli-tick-off) 0 2px, transparent 2px 4px);
+  position: relative; display: block; overflow: hidden; height: 6px; min-width: 24px; border-radius: var(--zli-radius-pill);
+  background: var(--zli-tick-off);
 }
 .zli-ticks::after {
   content: ""; position: absolute; inset: 0 auto 0 0; width: var(--p);
-  background: repeating-linear-gradient(90deg, var(--c) 0 2px, transparent 2px 4px);
+  border-radius: inherit; background: var(--c);
   transition: width var(--zli-duration-base) var(--zli-ease);
 }
-.zli-ticks-sm { height: 8px; }
+.zli-ticks-sm { height: 4px; }
 /* A pixel grid for small status glyphs (toasts, summaries): --c fills, --p of the width. */
 .zli-pixels {
   --c: var(--zli-green); --p: 100%;
