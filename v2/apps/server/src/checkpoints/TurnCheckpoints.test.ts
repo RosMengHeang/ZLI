@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { CommandId, EnvironmentId, ProjectId, ThreadId, WorktreeId } from "@zli-v2/contracts";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { Database } from "../db/Database.js";
 import { GitProcess } from "../git/GitProcess.js";
@@ -767,6 +767,9 @@ describe("checkpoints of earlier versions", () => {
 describe("a snapshot that takes too long", () => {
   it("does not hold up the message for long or again, and says once that the turn has no restore", async () => {
     const { git, engine, checkpoints } = await setup({ captureLimitMs: 300 });
+    // The limit runs out only once `git add` has started, however slow the Git commands before it are.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => void vi.useRealTimers());
     const run = git.run.bind(git);
     let adds = 0;
     git.run = (args, options) => {
@@ -774,6 +777,7 @@ describe("a snapshot that takes too long", () => {
       adds += 1;
       return new Promise((_resolve, reject) => {
         options.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+        vi.advanceTimersByTime(300);
       });
     };
     expect(await checkpoints.capture(threadId)).toBeUndefined();
