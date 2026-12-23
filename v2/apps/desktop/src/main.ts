@@ -70,10 +70,9 @@ import {
 import { createProjectCheckout } from "./browser/projectCheckout.js";
 import { type CaptureDependencies, captureSource, listCaptureSources, parseSourceId } from "./capture/WindowCapture.js";
 import { DesktopDiagnostics } from "./diagnostics/DesktopDiagnostics.js";
-import { BoatProvider } from "./machines/cloud/BoatProvider.js";
 import { CloudMachineManager } from "./machines/cloud/CloudMachineManager.js";
 import { CloudSecretStore } from "./machines/cloud/CloudSecretStore.js";
-import { InstaboxProvider } from "./machines/cloud/InstaboxProvider.js";
+import { cloudProviders } from "./machines/cloud/providers.js";
 import { HostKeyTrust } from "./machines/hostKeys.js";
 import { MachineStore } from "./machines/MachineStore.js";
 import { MachineSwitcher } from "./machines/MachineSwitcher.js";
@@ -851,9 +850,10 @@ function registerMachines(dataDir: string, keychain: KeychainCodec): void {
           }),
     machinesChanged: (list) => zliSsh.writeConfig(list),
     onRemoved: async (removed) => {
+      if (removed.cloud) cloudManager?.forget(removed.host);
       if (removed.peer) await peerSecrets.removeCredential(removed.peer.peerId);
     },
-    beforeConnect: (config) => cloudManager?.ensureSshReady(config) ?? Promise.resolve(undefined),
+    beforeConnect: (config, renew) => cloudManager?.ensureSshReady(config, { renew }) ?? Promise.resolve(undefined),
     authorizeKey: async (config, password) => {
       if (!config.direct) throw new Error("This machine was not added by address.");
       await authorizeWithPassword({
@@ -889,20 +889,21 @@ function registerMachines(dataDir: string, keychain: KeychainCodec): void {
     localPlatform: process.platform === "win32" ? "windows" : "posix",
   });
   machines.onView((view) => send("zli:machine:view", view));
+  const hostKeys = new HostKeyTrust({
+    spawner: spawnSystemSsh,
+    env: process.env,
+    userKnownHosts,
+    zliKnownHosts,
+    configFor: (host) => zliSsh.configFor(store.list().find((machine) => machine.host === host) ?? {}),
+  });
   cloudManager = new CloudMachineManager({
     secrets: new CloudSecretStore(join(dataDir, "cloud-keys.json"), keychain),
-    providers: {
-      instabox: new InstaboxProvider({
-        ...(process.env.INSTABOX_API_URL ? { apiUrl: process.env.INSTABOX_API_URL } : {}),
-      }),
-      boat: new BoatProvider({
-        ...(process.env.BOAT_API_BASE ? { apiUrl: process.env.BOAT_API_BASE } : {}),
-      }),
-    },
+    providers: cloudProviders({ env: process.env }),
     switcher: machines,
     zliSsh,
     zliKnownHostsPath: zliKnownHosts,
     confirm: confirmAction,
+    hostKeys,
   });
   peerHost = new PeerHostManager({
     ...(process.env.ZLI_TEST_PROVIDER === "mock" ? { bindHost: "127.0.0.1", hosts: () => ["127.0.0.1"] } : {}),
@@ -923,13 +924,7 @@ function registerMachines(dataDir: string, keychain: KeychainCodec): void {
   registerMachineIpc(
     ipcMain as unknown as Parameters<typeof registerMachineIpc>[0],
     machines,
-    new HostKeyTrust({
-      spawner: spawnSystemSsh,
-      env: process.env,
-      userKnownHosts,
-      zliKnownHosts,
-      configFor: (host) => zliSsh.configFor(store.list().find((machine) => machine.host === host) ?? {}),
-    }),
+    hostKeys,
     (sender) => sender !== undefined && sender === mainWindow?.webContents,
     {
       discoverSshHosts: () => discoverSshConfigHosts(sshDir),

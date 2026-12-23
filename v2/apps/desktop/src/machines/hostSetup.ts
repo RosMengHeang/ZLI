@@ -11,7 +11,8 @@ import type { MachineProblem } from "@zli-v2/contracts";
  * that installs. The only values put into them are checked here first: a version made of hex digits, SHA-256
  * digests, and a Node path of plain characters. Everything lands in ~/.zli under the person's own user, with no
  * root, no sudo, and no download on the host: the files come from this computer, and the host checks their
- * SHA-256 before using them.
+ * SHA-256 before using them. The one exception is a cloud sandbox without a new enough Node.js: a third fixed
+ * script downloads the official build there and checks it against the SHA-256 pinned below.
  */
 
 export type HostPlatform = "linux" | "darwin";
@@ -20,6 +21,15 @@ export type HostTarget = `${HostPlatform}-${HostArch}`;
 
 /** The lowest Node.js major ZLI's host file runs on, as built for (esbuild target node24). */
 export const MIN_NODE_MAJOR = 24;
+
+/** The Node.js ZLI puts on a cloud sandbox that has none it can run on. Digests from nodejs.org's SHASUMS256.txt. */
+export const SANDBOX_NODE = {
+  version: "24.24.0",
+  sha256: {
+    x64: "dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937",
+    arm64: "b6f6681e3560e4d61ffbcd6686e25640624276f4b6b28015647bbeee0fb9a5a8",
+  },
+} as const satisfies { version: string; sha256: Record<HostArch, string> };
 
 export type NodeCandidate = { path: string; version: string };
 
@@ -31,6 +41,8 @@ export type HostProbe = {
   nodes: NodeCandidate[];
   /** The version of ZLI's host files installed there, if any. */
   installed: string | undefined;
+  /** What ZLI's own launcher there says about its runtime, as it printed it. */
+  runtime?: string | undefined;
 };
 
 /** The files to install on one kind of host, and the version they make up. */
@@ -43,14 +55,23 @@ export type HostPackage = {
 };
 
 /** What a host needs before ZLI can connect: nothing, a first install, or newer files. */
-export type HostPlan = { state: "current" } | { state: "missing" | "outdated"; node: NodeCandidate; pkg: HostPackage };
+export type HostPlan =
+  | { state: "current" }
+  | {
+      state: "missing" | "outdated";
+      /** Undefined on a cloud sandbox without a new enough Node.js, where ZLI installs one first. */
+      node: NodeCandidate | undefined;
+      /** Every Node.js found. Agents installed with npm sit next to the one that installed them. */
+      nodes?: readonly NodeCandidate[];
+      pkg: HostPackage;
+    };
 
 const PROBE_START = "zli-probe-v1";
 const PROBE_END = "zli-probe-end";
 
 /**
- * Looks, changes nothing: the operating system, the processor, every Node.js it can find, and which version of ZLI
- * is installed. Non-interactive SSH shells often lack the PATH that Homebrew, nvm, Volta, fnm, asdf, and mise add
+ * Looks, changes nothing: the operating system, the processor, every Node.js it can find, which version of ZLI is
+ * installed, and whether its runtime runs, which saves a second SSH sign-in for the same answer. Non-interactive SSH shells often lack the PATH that Homebrew, nvm, Volta, fnm, asdf, and mise add
  * in shell profiles, so their usual folders are checked too.
  */
 export const PROBE_SCRIPT = `set +e
@@ -58,6 +79,7 @@ echo ${PROBE_START}
 echo "os $(uname -s 2>/dev/null)"
 echo "machine $(uname -m 2>/dev/null)"
 for candidate in "$(command -v node 2>/dev/null)" \\
+  "$HOME"/.zli/node/*/bin/node \\
   "$HOME"/.nvm/versions/node/*/bin/node \\
   "$HOME/.volta/bin/node" \\
   "$HOME"/.local/share/fnm/node-versions/*/installation/bin/node \\
@@ -71,6 +93,7 @@ for candidate in "$(command -v node 2>/dev/null)" \\
   echo "node $version $candidate"
 done
 if [ -r "$HOME/.zli/host/installed" ]; then echo "installed $(head -c 64 "$HOME/.zli/host/installed")"; fi
+if [ -x "$HOME/.zli/bin/zli-remote" ]; then echo "runtime $("$HOME/.zli/bin/zli-remote" status </dev/null 2>/dev/null | tail -n 1)"; fi
 echo ${PROBE_END}
 `;
 
@@ -95,6 +118,7 @@ export function parseProbe(stdout: string): HostProbe | undefined {
     if (key === "os") probe.os = value.slice(0, 40);
     else if (key === "machine") probe.machine = value.slice(0, 40);
     else if (key === "installed" && HOST_VERSION.test(value)) probe.installed = value;
+    else if (key === "runtime") probe.runtime = value.slice(0, 1_000);
     else if (key === "node") {
       const gap = value.indexOf(" ");
       const version = value.slice(0, gap);
@@ -206,12 +230,15 @@ export function probeProblem(
   return undefined;
 }
 
-/** What to do on this host, given what the probe saw and the files this copy of ZLI carries. */
-export function planHost(probe: HostProbe, pkg: HostPackage): HostPlan {
+/**
+ * What to do on this host, given what the probe saw and the files this copy of ZLI carries. `installsNode` is for
+ * cloud sandboxes, where ZLI may add a Node.js of its own.
+ */
+export function planHost(probe: HostProbe, pkg: HostPackage, installsNode = false): HostPlan {
   if (probe.installed === pkg.version) return { state: "current" };
   const node = pickNode(probe.nodes);
-  if (!node) throw new Error("The host has no Node.js ZLI can run on.");
-  return { state: probe.installed ? "outdated" : "missing", node, pkg };
+  if (!node && !installsNode) throw new Error("The host has no Node.js ZLI can run on.");
+  return { state: probe.installed ? "outdated" : "missing", node, nodes: probe.nodes, pkg };
 }
 
 /** Reads the host file and one add-on from the desktop's build. Undefined when this build lacks the add-on. */
@@ -257,6 +284,57 @@ export async function availableArches(hostDir: string): Promise<HostArch[]> {
 
 const INSTALL_OK = "zli-install-ok";
 const INSTALL_ERROR = "zli-install-error";
+const NODE_OK = "zli-node-ok";
+
+/**
+ * Downloads the pinned Node.js build from nodejs.org into ~/.zli/node on a Linux sandbox and checks its SHA-256
+ * before unpacking it. The Node.js that came with the image stays as it is.
+ */
+export function installNodeScript(arch: HostArch): string {
+  const name = `node-v${SANDBOX_NODE.version}-linux-${arch}`;
+  return `set -eu
+umask 077
+root="$HOME/.zli/node"
+incoming="$root/.incoming-$$"
+archive="$incoming/node.tar.gz"
+url='https://nodejs.org/dist/v${SANDBOX_NODE.version}/${name}.tar.gz'
+fail() { echo "${INSTALL_ERROR} $1"; rm -rf "$incoming"; exit 1; }
+mkdir -p "$incoming" || fail "Could not create $root."
+if command -v curl >/dev/null 2>&1; then curl -fsSL --retry 2 --connect-timeout 20 -o "$archive" "$url" </dev/null || fail "Could not download Node.js from nodejs.org. Check the sandbox's network access."
+elif command -v wget >/dev/null 2>&1; then wget -q -O "$archive" "$url" </dev/null || fail "Could not download Node.js from nodejs.org. Check the sandbox's network access."
+else fail "The sandbox has neither curl nor wget to download Node.js with."; fi
+if command -v sha256sum >/dev/null 2>&1; then digest="$(sha256sum "$archive")"
+elif command -v shasum >/dev/null 2>&1; then digest="$(shasum -a 256 "$archive")"
+else fail "The sandbox has no sha256sum to check the Node.js download with."; fi
+[ "\${digest%% *}" = '${SANDBOX_NODE.sha256[arch]}' ] || fail "The Node.js download does not match its published SHA-256."
+tar -xzf "$archive" -C "$incoming" || fail "Could not unpack Node.js. The disk may be full."
+"$incoming/${name}/bin/node" -p process.versions.node </dev/null >/dev/null 2>&1 || fail "Node.js ${SANDBOX_NODE.version} does not run on this system."
+rm -rf "$root/${name}"
+mv "$incoming/${name}" "$root/${name}" || fail "Could not move Node.js into place."
+rm -rf "$incoming"
+echo "${NODE_OK} $root/${name}/bin/node"
+`;
+}
+
+/** The Node.js the script above installed, or the reason it gave for stopping. */
+export function nodeInstallResult(
+  code: number | null,
+  stdout: string,
+): { ok: true; node: NodeCandidate } | { ok: false; reason: string | undefined } {
+  const lines = stdout.split(/\r?\n/u);
+  const path = lines.find((line) => line.startsWith(`${NODE_OK} `))?.slice(NODE_OK.length + 1);
+  if (code === 0 && path && NODE_PATH.test(path)) {
+    return { ok: true, node: { path, version: SANDBOX_NODE.version } };
+  }
+  return { ok: false, reason: reportedError(lines) };
+}
+
+function reportedError(lines: readonly string[]): string | undefined {
+  return lines
+    .find((line) => line.startsWith(`${INSTALL_ERROR} `))
+    ?.slice(INSTALL_ERROR.length + 1)
+    .slice(0, 400);
+}
 
 /**
  * Unpacks the two files into a new folder, checks each against its SHA-256 from this computer, runs the host file
@@ -265,17 +343,21 @@ const INSTALL_ERROR = "zli-install-error";
  * the new folder and leaves the installed version as it was. The last three versions stay, so a runtime started
  * from an older one can still start its terminal daemon.
  */
-export function installScript(pkg: HostPackage, node: NodeCandidate): string {
+export function installScript(pkg: HostPackage, node: NodeCandidate, others: readonly NodeCandidate[] = []): string {
   if (!HOST_VERSION.test(pkg.version)) throw new Error("Host package version is malformed.");
   if (!NODE_PATH.test(node.path)) throw new Error("Node path is not safe to write into the launcher.");
-  const nodeDir = node.path.slice(0, node.path.lastIndexOf("/")) || "/";
+  const nodeDir = directoryOf(node.path);
+  const otherDirs = [...new Set(others.filter((other) => NODE_PATH.test(other.path)).map((o) => directoryOf(o.path)))]
+    .filter((dir) => dir !== nodeDir)
+    .map((dir) => `:'${dir}'`)
+    .join("");
   const hostDigest = sha256(pkg.hostJs);
   const addonDigest = sha256(pkg.addon);
   const launcher = [
     "#!/bin/sh",
     "# Written by ZLI. Runs ZLI's host file with the Node.js found when it was installed; npm's global",
     "# commands sit next to that Node.js, so agents installed with npm are found too.",
-    `PATH='${nodeDir}':"$PATH"`,
+    `PATH='${nodeDir}':"$PATH"${otherDirs}`,
     "export PATH",
     `exec '${node.path}' "$HOME/.zli/host/${pkg.version}/zli-host.js" "$@"`,
   ].join("\n");
@@ -329,8 +411,11 @@ export function installResult(
 ): { ok: true } | { ok: false; reason: string | undefined } {
   const lines = stdout.split(/\r?\n/u);
   if (code === 0 && lines.includes(`${INSTALL_OK} ${version}`)) return { ok: true };
-  const reported = lines.find((line) => line.startsWith(`${INSTALL_ERROR} `));
-  return { ok: false, reason: reported?.slice(INSTALL_ERROR.length + 1).slice(0, 400) };
+  return { ok: false, reason: reportedError(lines) };
+}
+
+function directoryOf(path: string): string {
+  return path.slice(0, path.lastIndexOf("/")) || "/";
 }
 
 function sha256(data: Buffer): string {

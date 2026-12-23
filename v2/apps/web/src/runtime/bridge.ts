@@ -228,7 +228,7 @@ export type MachineBridge = {
   signIn(machineId: string, password: string): Promise<MachineView>;
   /** Named Host entries discovered read-only from ~/.ssh/config. Missing on older shells. */
   discoverSshHosts?(): Promise<SshDiscoveredHost[]>;
-  /** Direct cloud sandbox providers (InstaBox, Boat.dev). Missing on older shells. */
+  /** Direct cloud sandbox providers (see CloudProviderId). Missing on older shells. */
   cloud?: {
     status(provider: CloudProviderId): Promise<CloudProviderStatus>;
     saveKey(provider: CloudProviderId, apiKey: string): Promise<CloudProviderStatus>;

@@ -56,7 +56,7 @@ export function peerMachineId(peerId: string): RemoteMachineId {
 export const SshDirectTarget = z.object({
   user: z
     .string()
-    .regex(/^[A-Za-z_][A-Za-z0-9_.-]{0,127}$/u)
+    .regex(/^[A-Za-z_][A-Za-z0-9_.+-]{0,127}$/u)
     .refine((value) => !value.startsWith("-")),
   /** A DNS name or IPv4 address. */
   hostName: z.string().regex(/^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$/u),
@@ -97,7 +97,28 @@ export function remoteMachineIdFor(hostOrAddress: string): RemoteMachineId {
   return remoteMachineId(target ? directHostAlias(target) : hostOrAddress.trim());
 }
 
-export const CloudProviderId = z.enum(["instabox", "boat"]);
+/** How many remote machines ZLI remembers. A sandbox takes a place once it is opened, not by being listed. */
+export const MAX_REMOTE_MACHINES = 50;
+
+export const CloudProviderId = z.enum([
+  "instabox",
+  "e2b",
+  "daytona",
+  "sprites",
+  "upstash",
+  "blaxel",
+  "freestyle",
+  "morph",
+  "boat",
+  "exe",
+  "createos",
+  "superserve",
+  "agent37",
+  "hetzner",
+  "digitalocean",
+  "vultr",
+  "linode",
+]);
 export type CloudProviderId = z.infer<typeof CloudProviderId>;
 
 export const CloudMachineState = z.enum(["creating", "running", "paused", "stopped", "error", "deleting", "unknown"]);
@@ -118,8 +139,10 @@ export const CloudMachineMeta = z.object({
   templateId: z.string().trim().min(1).max(128).optional(),
   specs: CloudMachineSpecs.optional(),
   autoPauseMinutes: z.number().int().positive().optional(),
-  /** ISO-8601 expiry timestamp when the provider issued a short-lived SSH certificate (e.g. InstaBox). */
+  /** When the provider's short-lived SSH access ends, for one that issues certificates or tokens. ISO-8601. */
   sshCertExpiresAt: z.string().optional(),
+  /** The provider's id for the login ZLI made for this sandbox, so renewing reuses it. Not a secret. */
+  accessId: z.string().trim().min(1).max(128).optional(),
 });
 export type CloudMachineMeta = z.infer<typeof CloudMachineMeta>;
 
@@ -197,6 +220,10 @@ export type MachineLinkState = z.infer<typeof MachineLinkState>;
 export const MachineRuntimeState = z.enum(["unknown", "running", "stopped"]);
 export type MachineRuntimeState = z.infer<typeof MachineRuntimeState>;
 
+/** What ZLI is doing on a machine while it connects, so a wait of a minute can say what it is waiting for. */
+export const MachineStep = z.enum(["waking", "signing-in", "installing-node", "installing-zli", "starting"]);
+export type MachineStep = z.infer<typeof MachineStep>;
+
 export const MachineProblemCode = z.enum([
   /** The host's key is not in known_hosts. Nothing ran on the host. */
   "host-unknown",
@@ -238,6 +265,7 @@ export const MachineSummary = z.object({
   peer: PeerMachineMeta.optional(),
   link: MachineLinkState,
   runtime: MachineRuntimeState,
+  step: MachineStep.optional(),
   problem: MachineProblem.optional(),
 });
 export type MachineSummary = z.infer<typeof MachineSummary>;
@@ -253,44 +281,271 @@ export type SshDiscoveredHost = z.infer<typeof SshDiscoveredHost>;
 export const CloudProviderPlanInfo = z.object({
   provider: CloudProviderId,
   displayName: z.string().min(1),
-  priceSummary: z.string().min(1),
+  /** A sandbox sleeps when idle; a server runs until it is deleted, and may hold more than ZLI's work. */
+  kind: z.enum(["sandbox", "server"]),
+  /** What a new one made from ZLI has. */
   specsSummary: z.string().min(1),
-  limitsSummary: z.string().min(1),
-  autoPauseSummary: z.string().min(1),
-  billingNote: z.string().min(1),
+  /** When a sandbox sleeps by itself, or where a server is made and that it keeps running. */
+  idleSummary: z.string().min(1),
   docsUrl: z.string().url(),
-  keyPrefixHint: z.string().min(1),
-  supportsDirectSshCert: z.boolean(),
+  /** Where the person creates an API key. */
+  keyUrl: z.string().url(),
+  /** What the provider's keys start with, when it documents that. */
+  keyPrefixHint: z.string().min(1).optional(),
+  /** The command that prints a new API key, for a provider without a page for it. */
+  keyCommand: z.string().min(1).optional(),
+  /** Whether the provider can pause a sandbox with its memory kept. */
+  canPause: z.boolean(),
+  /** Whether the provider can shut a sandbox down and keep its disk. */
+  canStop: z.boolean(),
+  /**
+   * How ZLI signs in over SSH: a short-lived certificate or token, ZLI's own key, or ZLI's own key through the
+   * provider's encrypted connection, for sandboxes without an SSH address.
+   */
+  sshAccess: z.enum(["certificate", "token", "key", "tunnel"]),
+  /** What signing in to a sandbox changes, for the question before the first time. */
+  accessNote: z.string().min(1),
 });
 export type CloudProviderPlanInfo = z.infer<typeof CloudProviderPlanInfo>;
 
-/** Documented free/trial plan limits from provider docs (instabox.sh and docs.boat.dev). */
+/** What ZLI needs to know about each provider, as documented at its `docsUrl`. */
 export const CLOUD_PROVIDER_PLANS: Readonly<Record<CloudProviderId, CloudProviderPlanInfo>> = {
   instabox: {
     provider: "instabox",
     displayName: "InstaBox",
-    priceSummary: "Free plan ($0)",
-    specsSummary: "4 vCPU, 8 GiB RAM, 20 GiB /data disk",
-    limitsSummary:
-      "1 sandbox in any state, 100 GiB/month outbound traffic, 5 snapshots, up to 8 hours continuous runtime",
-    autoPauseSummary: "Auto-pauses after 30 minutes idle. Files persist when paused or stopped.",
-    billingNote: "Free personal plan includes 1 sandbox at $0. Model subscriptions are separate.",
+    kind: "sandbox",
+    specsSummary: "4 vCPU, 8 GiB RAM, 20 GiB disk",
+    idleSummary: "Pauses after 30 idle minutes.",
     docsUrl: "https://instabox.sh/docs",
+    keyUrl: "https://dashboard.instabox.sh",
     keyPrefixHint: "ibk_...",
-    supportsDirectSshCert: true,
+    canPause: true,
+    canStop: true,
+    sshAccess: "certificate",
+    accessNote: "It signs in with a one-hour certificate for ZLI's own SSH key",
+  },
+  e2b: {
+    provider: "e2b",
+    displayName: "E2B",
+    kind: "sandbox",
+    specsSummary: "2 vCPU, 512 MiB RAM",
+    idleSummary: "Pauses an hour after you open it.",
+    docsUrl: "https://docs.e2b.dev",
+    keyUrl: "https://e2b.dev/dashboard?tab=keys",
+    keyPrefixHint: "e2b_...",
+    canPause: true,
+    canStop: false,
+    sshAccess: "tunnel",
+    accessNote: "It starts an SSH server in the sandbox that accepts only ZLI's own key, and reaches it through E2B",
+  },
+  daytona: {
+    provider: "daytona",
+    displayName: "Daytona",
+    kind: "sandbox",
+    specsSummary: "1 vCPU, 1 GiB RAM, 3 GiB disk",
+    idleSummary: "Stops after 15 idle minutes.",
+    docsUrl: "https://www.daytona.io/docs",
+    keyUrl: "https://app.daytona.io/dashboard/keys",
+    keyPrefixHint: "dtn_...",
+    canPause: false,
+    canStop: true,
+    sshAccess: "token",
+    accessNote: "It signs in with a one-hour Daytona access token",
+  },
+  sprites: {
+    provider: "sprites",
+    displayName: "Sprites",
+    kind: "sandbox",
+    specsSummary: "Ubuntu with a disk that stays",
+    idleSummary: "Sleeps when idle.",
+    docsUrl: "https://docs.fly.io/sprites",
+    keyUrl: "https://fly.io/dashboard",
+    canPause: true,
+    canStop: false,
+    sshAccess: "tunnel",
+    accessNote: "It starts an SSH server in the sandbox that accepts only ZLI's own key, and reaches it through Fly.io",
+  },
+  upstash: {
+    provider: "upstash",
+    displayName: "Upstash Box",
+    kind: "sandbox",
+    specsSummary: "Debian with a disk that stays",
+    idleSummary: "Pauses when idle.",
+    docsUrl: "https://upstash.com/docs/box",
+    keyUrl: "https://console.upstash.com/box?tab=settings&section=api-keys",
+    canPause: true,
+    canStop: false,
+    sshAccess: "key",
+    accessNote: "It adds ZLI's own SSH key to your Upstash account, which can then reach all of its sandboxes",
+  },
+  blaxel: {
+    provider: "blaxel",
+    displayName: "Blaxel",
+    kind: "sandbox",
+    specsSummary: "Debian with 4 GiB RAM",
+    idleSummary: "Sleeps when idle.",
+    docsUrl: "https://docs.blaxel.ai",
+    keyUrl: "https://app.blaxel.ai/profile/security",
+    canPause: false,
+    canStop: false,
+    sshAccess: "tunnel",
+    accessNote:
+      "It starts an SSH server in the sandbox that accepts only ZLI's own key, and reaches it through a private Blaxel preview address",
+  },
+  freestyle: {
+    provider: "freestyle",
+    displayName: "Freestyle",
+    kind: "sandbox",
+    specsSummary: "4 vCPU, 8 GiB RAM, 32 GB disk",
+    idleSummary: "Pauses after 30 idle minutes.",
+    docsUrl: "https://www.freestyle.sh/docs/vms",
+    keyUrl: "https://www.freestyle.sh/docs/quickstart",
+    keyCommand: 'npx freestyle@latest login\nnpx freestyle@latest tokens create "zli"',
+    canPause: true,
+    canStop: false,
+    sshAccess: "token",
+    accessNote:
+      "It makes a Freestyle identity that can reach only this sandbox and signs in with that identity's one-hour token",
+  },
+  morph: {
+    provider: "morph",
+    displayName: "Morph Cloud",
+    kind: "sandbox",
+    specsSummary: "2 vCPU, 4 GiB RAM, 16 GB disk",
+    idleSummary: "Keeps running until you pause it.",
+    docsUrl: "https://cloud.morph.so/docs",
+    keyUrl: "https://cloud.morph.so/web/keys",
+    canPause: true,
+    canStop: false,
+    sshAccess: "key",
+    accessNote: "It adds ZLI's own SSH key to your Morph account, which can then reach all of its sandboxes",
   },
   boat: {
     provider: "boat",
     displayName: "Boat.dev",
-    priceSummary: "7-day trial (card required), then from $20/mo",
-    specsSummary: "Full Ubuntu VM with Docker, SSH, and persistent snapshots",
-    limitsSummary: "Trial: 25 compute hours total, 2 concurrent sandboxes, 2-hour max auto-stop, no large/xlarge sizes",
-    autoPauseSummary:
-      "Auto-stops after 1 hour by default. Stopped sandboxes keep disk snapshots for at least 14 days (free when stopped).",
-    billingNote: "Creating or resuming a sandbox consumes trial hours or bills per second while running.",
+    kind: "sandbox",
+    specsSummary: "Ubuntu VM with Docker",
+    idleSummary: "Stops after an hour by default.",
     docsUrl: "https://docs.boat.dev/api/v1",
+    keyUrl: "https://boat.dev",
     keyPrefixHint: "boat_...",
-    supportsDirectSshCert: false,
+    canPause: false,
+    canStop: true,
+    sshAccess: "key",
+    accessNote: "It adds ZLI's own SSH key to the sandbox's authorized keys",
+  },
+  exe: {
+    provider: "exe",
+    displayName: "exe.dev",
+    kind: "sandbox",
+    specsSummary: "Shares the CPU and memory of your exe.dev account",
+    idleSummary: "Keeps running until you pause it.",
+    docsUrl: "https://exe.dev/docs",
+    keyUrl: "https://exe.dev/docs/https-api",
+    keyPrefixHint: "exe1....",
+    keyCommand:
+      "ssh exe.dev \"ssh-key generate-api-key --label=zli '--cmds=ls,new,pause,resume,rm,ssh-key add' --exp=365d\"",
+    canPause: true,
+    canStop: false,
+    sshAccess: "key",
+    accessNote: "It adds ZLI's own SSH key to your exe.dev account, which can then reach all of its sandboxes",
+  },
+  createos: {
+    provider: "createos",
+    displayName: "CreateOS",
+    kind: "sandbox",
+    specsSummary: "2 vCPU, 4 GiB RAM",
+    idleSummary: "Pauses after 30 idle minutes.",
+    docsUrl: "https://createos.sh/docs/Sandbox",
+    keyUrl: "https://createos.sh/app/profile",
+    canPause: true,
+    canStop: false,
+    sshAccess: "tunnel",
+    accessNote: "It adds ZLI's own SSH key to the sandbox and reaches it through CreateOS",
+  },
+  superserve: {
+    provider: "superserve",
+    displayName: "Superserve",
+    kind: "sandbox",
+    specsSummary: "2 vCPU, 4 GiB RAM, 8 GiB disk",
+    idleSummary: "Pauses after 30 idle minutes.",
+    docsUrl: "https://docs.superserve.ai",
+    keyUrl: "https://console.superserve.ai",
+    canPause: true,
+    canStop: false,
+    sshAccess: "tunnel",
+    accessNote:
+      "It starts an SSH server in the sandbox that accepts only ZLI's own key, and reaches it through a private Superserve preview address",
+  },
+  agent37: {
+    provider: "agent37",
+    displayName: "Agent37",
+    kind: "sandbox",
+    specsSummary: "2 vCPU, 4 GB RAM",
+    idleSummary: "Sleeps after 30 idle minutes.",
+    docsUrl: "https://www.agent37.com/docs",
+    keyUrl: "https://www.agent37.com/dashboard/cloud/api-keys",
+    keyPrefixHint: "sk_live_...",
+    canPause: true,
+    canStop: false,
+    sshAccess: "tunnel",
+    accessNote: "It adds ZLI's own SSH key to your Agent37 account, which can then reach all of its sandboxes",
+  },
+  hetzner: {
+    provider: "hetzner",
+    displayName: "Hetzner",
+    kind: "server",
+    specsSummary: "Ubuntu 24.04, 2 vCPU, 4 GB RAM",
+    idleSummary: "Made in the location with the lowest price. It runs until you delete it.",
+    docsUrl: "https://docs.hetzner.cloud",
+    keyUrl: "https://console.hetzner.cloud",
+    canPause: false,
+    canStop: false,
+    sshAccess: "key",
+    accessNote:
+      "It signs in as root with ZLI's own SSH key, which is added to your Hetzner account and to servers made here",
+  },
+  digitalocean: {
+    provider: "digitalocean",
+    displayName: "DigitalOcean",
+    kind: "server",
+    specsSummary: "Ubuntu 24.04, 2 vCPU, 4 GB RAM",
+    idleSummary: "Made in New York. It runs until you delete it.",
+    docsUrl: "https://docs.digitalocean.com/reference/api",
+    keyUrl: "https://cloud.digitalocean.com/account/api/tokens",
+    keyPrefixHint: "dop_v1_...",
+    canPause: false,
+    canStop: false,
+    sshAccess: "key",
+    accessNote:
+      "It signs in as root with ZLI's own SSH key, which is added to your DigitalOcean account and to servers made here",
+  },
+  vultr: {
+    provider: "vultr",
+    displayName: "Vultr",
+    kind: "server",
+    specsSummary: "Ubuntu 24.04, 2 vCPU, 4 GB RAM",
+    idleSummary: "Made in New Jersey. It runs until you delete it.",
+    docsUrl: "https://docs.vultr.com",
+    keyUrl: "https://my.vultr.com/settings/#settingsapi",
+    canPause: false,
+    canStop: false,
+    sshAccess: "key",
+    accessNote:
+      "It signs in as root with ZLI's own SSH key, which is added to your Vultr account and to servers made here",
+  },
+  linode: {
+    provider: "linode",
+    displayName: "Linode",
+    kind: "server",
+    specsSummary: "Ubuntu 24.04, 2 vCPU, 4 GB RAM",
+    idleSummary: "Made in Newark. It runs until you delete it.",
+    docsUrl: "https://techdocs.akamai.com/linode-api",
+    keyUrl: "https://cloud.linode.com/profile/tokens",
+    canPause: false,
+    canStop: false,
+    sshAccess: "key",
+    accessNote: "It signs in as root with ZLI's own SSH key, which is added to servers made here",
   },
 };
 
@@ -324,6 +579,8 @@ export const CloudSandboxInfo = z.object({
   sshPort: z.number().int().min(1).max(65_535).optional(),
   sshUser: z.string().optional(),
   createdAt: z.string().optional(),
+  /** Set for a server ZLI did not make: ZLI never deletes it. */
+  keep: z.boolean().optional(),
 });
 export type CloudSandboxInfo = z.infer<typeof CloudSandboxInfo>;
 

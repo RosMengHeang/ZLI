@@ -168,7 +168,7 @@ export function NewAgentDialog({
       : chosenPlacement;
   const machineBridge = getBridge()?.machine;
   const [machineError, setMachineError] = useState<string>();
-  const machineControls = useMachineControls(machineBridge, setMachineError);
+  const machineControls = useMachineControls(machineBridge, setMachineError, { showOpened: false });
   const [busy, setBusy] = useState(false);
   // `busy` state lags a render behind, so two quick Cmd/Ctrl+Enter presses would both see it false.
   const launching = useRef(false);
@@ -364,7 +364,7 @@ export function NewAgentDialog({
                         (entry) =>
                           entry.machineId !== machineControls.identity?.machineId &&
                           !canShow(entry) &&
-                          entry.kind === "peer" &&
+                          (entry.kind === "peer" || entry.cloud !== undefined) &&
                           entry.problem?.code !== "revoked",
                       )
                       .slice(0, 1)
@@ -373,9 +373,10 @@ export function NewAgentDialog({
                           key={entry.machineId}
                           size="xs"
                           disabled={machineControls.busy}
+                          loading={machineStatus(entry).busy === true}
                           onClick={() => void machineControls.connectGuided(entry.machineId)}
                         >
-                          Connect {entry.label}
+                          {entry.cloud ? "Wake" : "Connect"} {entry.label}
                         </Button>
                       ))}
                     {machineControls.canAddMore ? (

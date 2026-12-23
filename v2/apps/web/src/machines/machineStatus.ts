@@ -1,8 +1,21 @@
-import type { MachineSummary } from "@zli-v2/contracts";
+import type { MachineStep, MachineSummary } from "@zli-v2/contracts";
 
 import type { BadgeTone } from "../ui/Badge.js";
 
 export type MachineStatus = { text: string; tone: BadgeTone; busy?: true; detail?: string };
+
+const STEPS: Record<MachineStep, string> = {
+  waking: "Waking up",
+  "signing-in": "Signing in",
+  "installing-node": "Installing Node.js",
+  "installing-zli": "Installing ZLI",
+  starting: "Starting ZLI",
+};
+
+/** Whether this is a cloud sandbox that is paused or stopped, as far as ZLI last saw. */
+export function isAsleep(machine: MachineSummary): boolean {
+  return machine.cloud?.state === "paused" || machine.cloud?.state === "stopped";
+}
 
 /**
  * One short status per machine. A dropped link and a stopped runtime read differently: after a drop the host
@@ -13,24 +26,17 @@ export function machineStatus(machine: MachineSummary): MachineStatus {
   const detail = machine.problem?.message;
   const withDetail = (status: MachineStatus): MachineStatus => (detail ? { ...status, detail } : status);
   if (machine.link === "checking" || machine.link === "connecting") {
-    return { text: "Connecting", tone: "working", busy: true };
+    return { text: machine.step ? STEPS[machine.step] : "Connecting", tone: "working", busy: true };
   }
   if (machine.link === "connected") return { text: "Connected", tone: "success" };
-  if (machine.cloud?.state === "paused") {
+  if (isAsleep(machine) && machine.link !== "failed") {
     return {
-      text: "Paused",
-      tone: "warning",
-      detail: "Cloud machine is paused. Files are kept; resume it to continue.",
+      text: machine.cloud?.state === "paused" ? "Paused" : "Stopped",
+      tone: "quiet",
+      detail: "Asleep. Its files are kept, and opening it wakes it.",
     };
   }
-  if (machine.cloud?.state === "stopped") {
-    return {
-      text: "Stopped",
-      tone: "neutral",
-      detail: "Cloud machine is stopped. Resume it to continue.",
-    };
-  }
-  if (machine.runtime === "stopped") {
+  if (machine.runtime === "stopped" && !machine.cloud) {
     return {
       text: "Stopped",
       tone: "neutral",

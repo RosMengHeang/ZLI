@@ -7,31 +7,29 @@ import { ChoiceSegmented, type ChoiceOption } from "../ui/Choice.js";
 import { Dialog } from "../ui/Dialog.js";
 import { Field } from "../ui/Field.js";
 import { Switch } from "../ui/Switch.js";
-import { CloudProviderPane } from "./CloudProviderPane.js";
+import { CloudPane } from "./CloudProviderPane.js";
 import { JoinPeerPane } from "./JoinPeerPane.js";
 
-export type AddMachineMode = "peer" | "ssh" | "instabox" | "boat";
+export type AddMachineMode = "peer" | "ssh" | "cloud";
 
 export function AddMachineDialog({
   machine,
   initialMode = "ssh",
   onClose,
   onAdded,
+  onOpened,
 }: {
   machine: MachineBridge;
   initialMode?: AddMachineMode;
   onClose(): void;
   onAdded(machineId: string, alreadyConnected?: boolean): void;
+  /** A cloud sandbox is connected and ready to show. */
+  onOpened(machineId: string): void;
 }) {
   const modeOptions: ChoiceOption<AddMachineMode>[] = [
     ...(machine.peer ? [{ value: "peer" as const, label: "ZLI desktop", icon: "monitor" as const }] : []),
     { value: "ssh", label: "SSH server", icon: "terminal" },
-    ...(machine.cloud
-      ? [
-          { value: "instabox" as const, label: "InstaBox cloud", icon: "globe" as const },
-          { value: "boat" as const, label: "Boat.dev", icon: "globe" as const },
-        ]
-      : []),
+    ...(machine.cloud ? [{ value: "cloud" as const, label: "Cloud", icon: "globe" as const }] : []),
   ];
   const [mode, setMode] = useState<AddMachineMode>(() =>
     modeOptions.some((opt) => opt.value === initialMode) ? initialMode : (modeOptions[0]?.value ?? "ssh"),
@@ -44,6 +42,9 @@ export function AddMachineDialog({
   const [problem, setProblem] = useState<string>();
   const [saving, setSaving] = useState(false);
   const hostRef = useRef<HTMLInputElement>(null);
+  /** Opened for sandboxes, so it is about those alone. */
+  const sandboxesOnly = initialMode === "cloud" && machine.cloud !== undefined;
+  const title = sandboxesOnly ? "Sandboxes and servers" : "Add a remote machine";
   const ownLauncher = launcher.trim() || "zli-remote";
 
   useEffect(() => {
@@ -81,23 +82,21 @@ export function AddMachineDialog({
 
   return (
     <Dialog
-      label="Add a remote machine"
-      title="Add a remote machine"
+      label={title}
+      title={title}
       subtitle={
         mode === "peer"
           ? "Connect to another computer running ZLI (such as a Mac mini) with a one-time invitation and host approval."
           : mode === "ssh"
             ? "Connect an existing Linux or macOS host over SSH. ZLI never stores its password."
-            : mode === "instabox"
-              ? "Create or resume a cloud Linux sandbox on InstaBox."
-              : "Create or resume a persistent Ubuntu VM on Boat.dev."
+            : "Open one and ZLI starts it, sets it up, and connects."
       }
       size="md"
       stacked
       {...(mode === "ssh" ? { initialFocusRef: hostRef } : {})}
       onClose={onClose}
     >
-      {modeOptions.length > 1 ? (
+      {modeOptions.length > 1 && !sandboxesOnly ? (
         <div className="machine-mode-bar">
           <ChoiceSegmented
             name="add-machine-mode"
@@ -206,7 +205,7 @@ export function AddMachineDialog({
           </div>
         </form>
       ) : (
-        <CloudProviderPane machine={machine} provider={mode} onClose={onClose} onConnected={onAdded} />
+        <CloudPane machine={machine} onClose={onClose} onOpened={onOpened} />
       )}
     </Dialog>
   );

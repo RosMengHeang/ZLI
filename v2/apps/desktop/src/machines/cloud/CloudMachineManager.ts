@@ -15,22 +15,36 @@ import {
 } from "@zli-v2/contracts";
 
 import type { ApprovalRequest, MachineSwitcher } from "../MachineSwitcher.js";
+import type { HostKeyTrust } from "../hostKeys.js";
+import { SANDBOX_NODE } from "../hostSetup.js";
 import type { ZliSsh } from "../zliSsh.js";
-import type { CloudProviderClient } from "./CloudProvider.js";
+import { type CloudProviderClient, CloudProviderError, type CloudSshAccess, isSettling } from "./CloudProvider.js";
 import type { CloudSecretStore } from "./CloudSecretStore.js";
+import type { CloudProviders } from "./providers.js";
+import { CloudTunnels } from "./CloudTunnels.js";
 import { redactCloudSecrets } from "./redact.js";
 
 const DEFAULT_CERT_REFRESH_SKEW_MS = 120_000;
+/** One connect asks for the sandbox's state from several places; within this time one answer serves them all. */
+const FRESH_STATE_MS = 20_000;
+const WAKE_TIMEOUT_MS = 5 * 60_000;
+const WAKE_POLL_MS = 2_000;
+/** How often to look for an SSH server that is still starting, about a minute in all. */
+const SSH_START_TRIES = 30;
 
 export type CloudMachineManagerOptions = {
   secrets: CloudSecretStore;
-  providers: Readonly<Record<CloudProviderId, CloudProviderClient>>;
+  providers: CloudProviders;
   switcher: MachineSwitcher;
   zliSsh: ZliSsh;
   zliKnownHostsPath: string;
   confirm(request: ApprovalRequest): Promise<boolean>;
+  /** Checks and pins the SSH gateway's key when the provider's API does not state it. */
+  hostKeys?: Pick<HostKeyTrust, "isKnown" | "scan" | "trust" | "pin">;
+  tunnels?: CloudTunnels;
   now?: () => number;
   certRefreshSkewMs?: number;
+  wakePollMs?: number;
 };
 
 export type CloudOpenResult = {
@@ -41,17 +55,20 @@ export type CloudOpenResult = {
 };
 
 /**
- * Coordinates cloud sandbox providers (InstaBox and Boat.dev) with ZLI's MachineSwitcher and ZliSsh.
- * Enforces explicit user consent before provisioning, deleting, or authorizing SSH keys on existing cloud
- * machines; never stores or returns plaintext API keys; writes per-machine SSH certificates only into ZLI's
- * own data folder; and refreshes expiring short-lived certificates automatically before reconnect.
+ * Coordinates cloud sandbox providers with ZLI's MachineSwitcher and ZliSsh. Asks once before it creates a sandbox,
+ * sets one up for the first time, stops one, or deletes one; never stores or returns plaintext API keys; keeps SSH
+ * certificates and access tokens only in ZLI's own ssh folder; and asks the provider for the sandbox's real state
+ * before every connection, since sandboxes go to sleep on their own.
  */
 export class CloudMachineManager {
   readonly #now: () => number;
   readonly #certRefreshSkewMs: number;
+  readonly #readyAt = new Map<string, number>();
+  readonly #tunnels: CloudTunnels;
 
   constructor(private readonly options: CloudMachineManagerOptions) {
     this.#now = options.now ?? (() => Date.now());
+    this.#tunnels = options.tunnels ?? new CloudTunnels();
     this.#certRefreshSkewMs = options.certRefreshSkewMs ?? DEFAULT_CERT_REFRESH_SKEW_MS;
   }
 
@@ -109,18 +126,13 @@ export class CloudMachineManager {
       throw new Error("Confirm provisioning consent before creating a cloud machine.");
     }
     const plan = CLOUD_PROVIDER_PLANS[input.provider];
-    const sshSummary =
-      input.provider === "boat"
-        ? "ZLI will authorize its own ed25519 SSH public key on the new sandbox and connect as user."
-        : "ZLI will request a short-lived SSH certificate for its own key and connect.";
     const approved = await this.options.confirm({
-      title: `Create a ${plan.displayName} cloud machine?`,
-      message: `${plan.priceSummary}. ${plan.specsSummary}. ${plan.autoPauseSummary} ${plan.billingNote} ${sshSummary}`,
+      title: `Create a ${plan.kind} on ${plan.displayName}?`,
+      message: `${plan.specsSummary}. ${plan.idleSummary} It runs on your ${plan.displayName} account and may be billed there. ${setupSummary(input.provider)}`,
       detail: [
-        `Provider: ${plan.displayName} (${this.options.providers[input.provider].apiUrl})`,
+        `Service: ${plan.displayName} (${this.options.providers[input.provider].apiUrl})`,
         ...(input.name ? [`Name: ${input.name}`] : []),
         ...(input.templateId ? [`Template: ${input.templateId}`] : []),
-        `Limits: ${plan.limitsSummary}`,
       ].join("\n"),
       confirmLabel: "Create and connect",
     });
@@ -131,71 +143,84 @@ export class CloudMachineManager {
     const sandbox = await this.options.providers[input.provider].createSandbox(apiKey, {
       ...(input.name ? { name: input.name } : {}),
       ...(input.templateId ? { templateId: input.templateId } : {}),
+      ...(plan.kind === "server" ? { publicKey: await this.options.zliSsh.publicKey() } : {}),
     });
-    return this.#attachAndConnect(apiKey, sandbox, input.name, { keyAuthorized: true });
+    const ready = await this.#wake(this.options.providers[input.provider], apiKey, sandbox.remoteId, sandbox);
+    return this.#attachAndConnect(apiKey, ready, input.name);
   }
 
+  /** Wakes a sandbox when needed, sets ZLI up on it the first time, and connects. */
   async resumeAndOpen(input: CloudSandboxActionInput): Promise<CloudOpenResult> {
     const apiKey = await this.#requireKey(input.provider);
     const client = this.options.providers[input.provider];
-    const list = await client.listSandboxes(apiKey);
-    const existing = list.find((item) => item.remoteId === input.remoteId);
-    let sandbox = existing;
-    if (!sandbox || sandbox.state === "paused" || sandbox.state === "stopped") {
-      sandbox = await client.resumeSandbox(apiKey, input.remoteId, sandbox?.state);
+    const machineId = remoteMachineId(cloudHostAlias(input.provider, input.remoteId));
+    const saved = this.options.switcher.listConfigs().find((item) => item.machineId === machineId);
+    const label = input.label || saved?.label || input.remoteId;
+    if (!saved) {
+      const plan = CLOUD_PROVIDER_PLANS[input.provider];
+      const approved = await this.options.confirm({
+        title: `Open ${label} in ZLI?`,
+        message: `${plan.kind === "server" ? `ZLI turns this ${plan.displayName} server on if it is off.` : `ZLI wakes this ${plan.displayName} sandbox if it is asleep.`} ${setupSummary(input.provider)}`,
+        detail: setupDetail(),
+        confirmLabel: `Open ${plan.kind}`,
+      });
+      if (!approved) throw new Error("Opening was cancelled.");
     }
-    return this.#attachAndConnect(apiKey, sandbox, input.label, { keyAuthorized: false });
+    const sandbox = await this.#wake(client, apiKey, input.remoteId);
+    return this.#attachAndConnect(apiKey, sandbox, input.label ?? saved?.label, !saved);
   }
 
   /**
-   * Ensures a cloud machine's SSH credentials are valid before connecting or reconnecting.
-   * For InstaBox, automatically refreshes the per-machine short-lived SSH certificate when missing, expired,
-   * near expiry, or when the sandbox is paused/stopped. Returns an updated config only when refreshed.
+   * Gets a sandbox running and ZLI's SSH access to it valid. Asks the provider for the state each time: the saved
+   * one is only what it was when ZLI last looked. Returns an updated config only when something changed.
    */
-  async ensureSshReady(config: RemoteMachineConfig): Promise<RemoteMachineConfig | undefined> {
-    if (config.cloud?.provider !== "instabox") return undefined;
-    const client = this.options.providers.instabox;
-    if (!client.issueSshAccess) return undefined;
+  async ensureSshReady(
+    config: RemoteMachineConfig,
+    options: { renew?: boolean; wake?: boolean } = {},
+  ): Promise<RemoteMachineConfig | undefined> {
+    const cloud = config.cloud;
+    if (!cloud) return undefined;
+    const client = this.options.providers[cloud.provider];
+    const fresh = this.#now() - (this.#readyAt.get(config.machineId) ?? Number.NEGATIVE_INFINITY) < FRESH_STATE_MS;
+    if (fresh && !options.renew) return undefined;
 
-    const missingCert = !this.options.zliSsh.hasCertificate(config.host);
-    const expiresMs = config.cloud.sshCertExpiresAt ? Date.parse(config.cloud.sshCertExpiresAt) : Number.NaN;
-    const expiring = !Number.isFinite(expiresMs) || expiresMs - this.#now() <= this.#certRefreshSkewMs;
-    const needsResume = config.cloud.state === "paused" || config.cloud.state === "stopped";
-    if (!missingCert && !expiring && !needsResume) return undefined;
+    const apiKey = await this.#requireKey(cloud.provider);
+    let sandbox = await this.#read(client, apiKey, cloud.remoteId);
+    const asleep = sandbox.state !== "running" && sandbox.state !== "unknown";
+    if (asleep && options.wake === false) {
+      await this.#updateCloudState(cloud.provider, cloud.remoteId, sandbox.state);
+      throw new Error(`${config.label} is asleep. Open it to continue.`);
+    }
+    if (asleep) sandbox = await this.#wake(client, apiKey, cloud.remoteId, sandbox);
 
-    const apiKey = await this.#requireKey("instabox");
-    if (needsResume) {
-      await client.resumeSandbox(apiKey, config.cloud.remoteId, config.cloud.state);
+    let next: RemoteMachineConfig = { ...config, cloud: { ...cloud, state: sandbox.state } };
+    const needsAccess = asleep || options.renew === true || !this.#accessIsValid(config);
+    if (needsAccess) {
+      const access = await this.#issueAccess(client, apiKey, cloud.remoteId, config.host, cloud.accessId);
+      next = {
+        ...next,
+        direct: directTarget(cloud.provider, access),
+        cloud: {
+          ...cloud,
+          state: sandbox.state,
+          ...(access.expiresAt ? { sshCertExpiresAt: access.expiresAt } : {}),
+          ...(access.accessId ? { accessId: access.accessId } : {}),
+        },
+      };
     }
-    const publicKey = await this.options.zliSsh.publicKey();
-    const access = await client.issueSshAccess(apiKey, config.cloud.remoteId, publicKey);
-    if (access.certificate) {
-      await this.options.zliSsh.writeCertificate(config.host, access.certificate);
-    }
-    if (access.knownHostsLine) {
-      await this.options.zliSsh.addKnownHostsLine(this.options.zliKnownHostsPath, access.knownHostsLine);
-    }
-    const direct = SshDirectTarget.parse({
-      user: access.username,
-      hostName: access.host,
-      port: access.port,
-    });
-    return {
-      ...config,
-      direct,
-      cloud: {
-        ...config.cloud,
-        state: "running",
-        ...(access.expiresAt ? { sshCertExpiresAt: access.expiresAt } : {}),
-      },
-    };
+    if (options.wake !== false) await this.#trustGateway(config.host, cloud.provider);
+    this.#readyAt.set(config.machineId, this.#now());
+    return needsAccess || sandbox.state !== cloud.state ? next : undefined;
   }
 
-  /** Runs inside RemoteMachine.#openTransport so automatic background reconnects also refresh expired certs. */
+  /**
+   * Runs before every SSH link, including automatic reconnects. A dropped link never wakes a sandbox by itself:
+   * one that went to sleep stays asleep, and unbilled, until the person opens it.
+   */
   async refreshSshBeforeReconnect(machineId: string): Promise<void> {
     const config = this.options.switcher.listConfigs().find((item) => item.machineId === machineId);
     if (!config) return;
-    const updated = await this.ensureSshReady(config);
+    const updated = await this.ensureSshReady(config, { wake: false });
     if (updated) {
       await this.options.switcher.updateCloudConfig(updated);
     }
@@ -214,85 +239,203 @@ export class CloudMachineManager {
 
   async stopSandbox(input: CloudSandboxActionInput): Promise<{ sandbox: CloudSandboxInfo; view: MachineView }> {
     const plan = CLOUD_PROVIDER_PLANS[input.provider];
+    const client = this.options.providers[input.provider];
+    if (!client.stopSandbox) throw new Error(`${plan.displayName} uses Pause instead of Stop.`);
     const approved = await this.options.confirm({
       title: `Stop ${input.label || input.remoteId} on ${plan.displayName}?`,
       message: "Running processes stop. Your persistent disk is kept so you can resume later.",
-      detail: `${plan.displayName} sandbox: ${input.remoteId}`,
-      confirmLabel: "Stop cloud machine",
+      detail: `${plan.displayName} ${plan.kind}: ${input.remoteId}`,
+      confirmLabel: `Stop ${plan.kind}`,
     });
     if (!approved) throw new Error("Stop was cancelled.");
     const apiKey = await this.#requireKey(input.provider);
-    const sandbox = await this.options.providers[input.provider].stopSandbox(apiKey, input.remoteId);
+    const sandbox = await client.stopSandbox(apiKey, input.remoteId);
     const view = await this.#updateCloudState(input.provider, input.remoteId, sandbox.state);
     return { sandbox, view };
   }
 
   async deleteSandbox(input: CloudSandboxActionInput): Promise<MachineView> {
     const plan = CLOUD_PROVIDER_PLANS[input.provider];
+    const apiKey = await this.#requireKey(input.provider);
+    const client = this.options.providers[input.provider];
+    if (plan.kind === "server") {
+      const found = await client.getSandbox(apiKey, input.remoteId).catch((error: unknown) => {
+        if (error instanceof CloudProviderError && error.status === 404) return undefined;
+        throw error;
+      });
+      if (found?.keep) {
+        throw new Error(
+          `ZLI did not make this server, so it does not delete it. Use the ${plan.displayName} dashboard.`,
+        );
+      }
+    }
     const approved = await this.options.confirm({
       title: `Delete ${input.label || input.remoteId} on ${plan.displayName}?`,
-      message: "This permanently deletes the cloud machine and its disk. This cannot be undone.",
-      detail: `${plan.displayName} sandbox: ${input.remoteId}`,
-      confirmLabel: "Delete cloud machine",
+      message: "This permanently deletes the machine and its disk. This cannot be undone.",
+      detail: `${plan.displayName} ${plan.kind}: ${input.remoteId}`,
+      confirmLabel: `Delete ${plan.kind}`,
     });
     if (!approved) throw new Error("Delete was cancelled.");
-    const apiKey = await this.#requireKey(input.provider);
-    await this.options.providers[input.provider].deleteSandbox(apiKey, input.remoteId);
-    const existing = this.options.switcher
-      .listConfigs()
-      .find((item) => item.cloud?.provider === input.provider && item.cloud.remoteId === input.remoteId);
+    const existing = this.#configOf(input.provider, input.remoteId);
+    await client.deleteSandbox(apiKey, input.remoteId, existing?.cloud?.accessId).catch((error: unknown) => {
+      // Already deleted at the provider: only ZLI's own entry is left to remove.
+      if (!(error instanceof CloudProviderError && error.status === 404)) throw error;
+    });
+    this.#tunnels.close(cloudHostAlias(input.provider, input.remoteId));
     if (existing && existing.machineId !== this.options.switcher.activeId()) {
       return this.options.switcher.remove(existing.machineId);
     }
     return this.options.switcher.view();
   }
 
+  /** The sandbox now, with a plain reason when the provider no longer has it. */
+  async #read(client: CloudProviderClient, apiKey: string, remoteId: string): Promise<CloudSandboxInfo> {
+    try {
+      return await client.getSandbox(apiKey, remoteId);
+    } catch (error) {
+      if (error instanceof CloudProviderError && error.status === 404) {
+        throw new Error(
+          `${CLOUD_PROVIDER_PLANS[client.provider].displayName} no longer has this ${CLOUD_PROVIDER_PLANS[client.provider].kind}. Remove it from ZLI.`,
+        );
+      }
+      throw error;
+    }
+  }
+
+  /** Waits out whatever the sandbox is in the middle of, resuming it once it is asleep. */
+  async #wake(
+    client: CloudProviderClient,
+    apiKey: string,
+    remoteId: string,
+    known?: CloudSandboxInfo,
+  ): Promise<CloudSandboxInfo> {
+    let sandbox = known ?? (await this.#read(client, apiKey, remoteId));
+    const deadline = Date.now() + WAKE_TIMEOUT_MS;
+    for (;;) {
+      if (sandbox.state === "running" || sandbox.state === "unknown") return sandbox;
+      if (sandbox.state === "error" || sandbox.state === "deleting") {
+        const name = CLOUD_PROVIDER_PLANS[client.provider].displayName;
+        throw new Error(
+          sandbox.state === "error"
+            ? `${name} reports an error for ${sandbox.name}. Check it in the ${name} dashboard.`
+            : `${name} is deleting ${sandbox.name}.`,
+        );
+      }
+      if (Date.now() > deadline) throw new Error(`${sandbox.name} is still starting. Try again in a moment.`);
+      if (sandbox.state !== "creating") {
+        try {
+          const resumed = await client.resumeSandbox(apiKey, remoteId, sandbox.state);
+          if (resumed.state === "running") return resumed;
+        } catch (error) {
+          if (!isSettling(error)) throw error;
+        }
+      }
+      await this.#pause();
+      sandbox = await this.#read(client, apiKey, remoteId);
+    }
+  }
+
+  /** Asks for SSH access and stores its certificate, token, and host key in ZLI's ssh folder. */
+  async #issueAccess(
+    client: CloudProviderClient,
+    apiKey: string,
+    remoteId: string,
+    host: SshHostAlias,
+    accessId: string | undefined,
+  ): Promise<CloudSshAccess> {
+    if (!client.issueSshAccess) {
+      throw new Error(`${CLOUD_PROVIDER_PLANS[client.provider].displayName} does not offer SSH access.`);
+    }
+    const publicKey = await this.options.zliSsh.publicKey();
+    let access: CloudSshAccess | undefined;
+    for (let attempt = 0; !access; attempt++) {
+      try {
+        access = await client.issueSshAccess(apiKey, remoteId, publicKey, accessId);
+      } catch (error) {
+        if (attempt >= 10 || !isSettling(error)) throw error;
+        await this.#pause();
+      }
+    }
+    if (access.certificate) await this.options.zliSsh.writeCertificate(host, access.certificate);
+    if (access.usernameIsSecret) await this.options.zliSsh.writeLoginName(host, access.username);
+    if (access.knownHostsLine) {
+      await this.options.zliSsh.addKnownHostsLine(this.options.zliKnownHostsPath, access.knownHostsLine);
+    }
+    if (!access.tunnel) return access;
+    const at = { hostName: "127.0.0.1", port: await this.#tunnels.open(host, access.tunnel) };
+    await this.#untilSshAnswers(host, async () => this.options.hostKeys?.pin(host, at));
+    return { ...access, host: at.hostName, port: at.port };
+  }
+
+  /** Repeats a look at the machine's SSH server while it starts. */
+  async #untilSshAnswers<T>(host: SshHostAlias, look: () => Promise<T>): Promise<T> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await look();
+      } catch (error) {
+        const refused = this.#tunnels.problem(host);
+        if (attempt >= SSH_START_TRIES) throw refused ? new Error(redactCloudSecrets(refused)) : error;
+        await this.#pause();
+      }
+    }
+  }
+
+  /** Closes the local port of a machine the person removed. */
+  forget(host: string): void {
+    this.#tunnels.close(host);
+  }
+
+  #accessIsValid(config: RemoteMachineConfig): boolean {
+    const cloud = config.cloud;
+    if (!cloud || !config.direct) return false;
+    const kind = CLOUD_PROVIDER_PLANS[cloud.provider].sshAccess;
+    if (kind === "certificate" && !this.options.zliSsh.hasCertificate(config.host)) return false;
+    if (kind === "token" && !this.options.zliSsh.loginName(config.host)) return false;
+    // The provider keeps ZLI's own key, so that access does not run out.
+    if (kind === "tunnel" && !this.#tunnels.isOpen(config.host)) return false;
+    if (!cloud.sshCertExpiresAt) return kind === "key" || kind === "tunnel";
+    return Date.parse(cloud.sshCertExpiresAt) - this.#now() > this.#certRefreshSkewMs;
+  }
+
+  /** For a provider that does not state its SSH host key, shows the key's fingerprint once and pins it. */
+  async #trustGateway(host: SshHostAlias, provider: CloudProviderId): Promise<void> {
+    const hostKeys = this.options.hostKeys;
+    const { sshAccess, kind } = CLOUD_PROVIDER_PLANS[provider];
+    if (!hostKeys || sshAccess === "certificate" || sshAccess === "tunnel" || (await hostKeys.isKnown(host))) return;
+    const scan =
+      kind === "server" ? await this.#untilSshAnswers(host, () => hostKeys.scan(host)) : await hostKeys.scan(host);
+    const key = scan.keys[0];
+    if (!key) return;
+    const name = CLOUD_PROVIDER_PLANS[provider].displayName;
+    const approved = await this.options.confirm({
+      title: `Trust ${name}'s SSH server?`,
+      message: `ZLI has not connected to ${scan.hostName} before, and ${name}'s API does not state its key. ZLI remembers this key and refuses to connect if it ever changes.`,
+      detail: `${scan.hostName}:${scan.port}\n${key.type} ${key.fingerprint}`,
+      confirmLabel: "Trust and connect",
+    });
+    if (!approved) throw new Error("Connecting was cancelled.");
+    await hostKeys.trust({ host, fingerprint: key.fingerprint });
+  }
+
+  #pause(): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, this.options.wakePollMs ?? WAKE_POLL_MS));
+  }
+
   async #attachAndConnect(
     apiKey: string,
     sandbox: CloudSandboxInfo,
     customLabel: string | undefined,
-    options: { keyAuthorized: boolean },
+    setupApproved = true,
   ): Promise<CloudOpenResult> {
     const client = this.options.providers[sandbox.provider];
     const alias = cloudHostAlias(sandbox.provider, sandbox.remoteId);
-    const label = (customLabel?.trim() || sandbox.name).slice(0, 60);
-
-    if (!client.issueSshAccess) {
-      return {
-        sandbox,
-        view: this.options.switcher.view(),
-        connected: false,
-        note: `Sandbox ${sandbox.remoteId} is ${sandbox.state}, but ${CLOUD_PROVIDER_PLANS[sandbox.provider].displayName} SSH setup is unavailable.`,
-      };
-    }
-
-    const publicKey = await this.options.zliSsh.publicKey();
-    // Authorizing ZLI's public key on an existing Boat sandbox modifies its authorized_keys, so ask explicitly.
-    if (sandbox.provider === "boat" && !options.keyAuthorized) {
-      const approved = await this.options.confirm({
-        title: `Authorize ZLI's SSH key on ${label}?`,
-        message:
-          "ZLI will add its own ed25519 public key to this existing Boat.dev sandbox so it can sign in as user over SSH. Your ~/.ssh folder is not touched.",
-        detail: `POST ${client.apiUrl}/sandboxes/${sandbox.remoteId}/sshkey\nPublic key: ${publicKey}`,
-        confirmLabel: "Authorize key and connect",
-      });
-      if (!approved) {
-        throw new Error("SSH key authorization was cancelled.");
-      }
-    }
-
-    const access = await client.issueSshAccess(apiKey, sandbox.remoteId, publicKey);
-    if (access.certificate) {
-      await this.options.zliSsh.writeCertificate(alias, access.certificate);
-    }
-    if (access.knownHostsLine) {
-      await this.options.zliSsh.addKnownHostsLine(this.options.zliKnownHostsPath, access.knownHostsLine);
-    }
-    const direct = SshDirectTarget.parse({
-      user: access.username,
-      hostName: access.host,
-      port: access.port,
-    });
+    const access = await this.#issueAccess(
+      client,
+      apiKey,
+      sandbox.remoteId,
+      alias,
+      this.#configOf(sandbox.provider, sandbox.remoteId)?.cloud?.accessId,
+    );
     const cloud: CloudMachineMeta = {
       provider: sandbox.provider,
       remoteId: sandbox.remoteId,
@@ -301,21 +444,26 @@ export class CloudMachineManager {
       ...(sandbox.specs ? { specs: sandbox.specs } : {}),
       ...(sandbox.autoPauseMinutes ? { autoPauseMinutes: sandbox.autoPauseMinutes } : {}),
       ...(access.expiresAt ? { sshCertExpiresAt: access.expiresAt } : {}),
+      ...(access.accessId ? { accessId: access.accessId } : {}),
     };
     const config: RemoteMachineConfig = {
       machineId: remoteMachineId(alias),
       host: alias,
-      label,
+      label: (customLabel?.trim() || sandbox.name).slice(0, 60),
       launcher: DEFAULT_REMOTE_LAUNCHER,
-      direct,
+      direct: directTarget(sandbox.provider, access),
       cloud,
     };
-
-    await this.options.switcher.upsertCloudMachine(config);
-    this.options.switcher.approveConnect(config.machineId);
+    const { switcher } = this.options;
+    // The machine being shown keeps its object, so the window does not lose the view it has.
+    if (switcher.activeId() === config.machineId) await switcher.updateCloudConfig(config);
+    else await switcher.upsertCloudMachine(config);
+    if (setupApproved) switcher.approveSetup(config.machineId);
 
     try {
-      const view = await this.options.switcher.connect(config.machineId);
+      await this.#trustGateway(alias, sandbox.provider);
+      this.#readyAt.set(config.machineId, this.#now());
+      const view = await switcher.connect(config.machineId);
       const summary = view.machines.find((entry) => entry.machineId === config.machineId);
       return {
         sandbox,
@@ -324,18 +472,8 @@ export class CloudMachineManager {
         ...(access.callerWarning ? { note: access.callerWarning } : {}),
       };
     } catch (error) {
-      const view = this.options.switcher.view();
-      const summary = view.machines.find((entry) => entry.machineId === config.machineId);
-      // Let guided dialogs handle missing host-key trust (if a provider omitted hostKey) or auth prompts.
-      if (summary?.problem?.code === "host-unknown" || summary?.problem?.code === "auth-failed") {
-        return {
-          sandbox,
-          view,
-          connected: false,
-          ...(access.callerWarning ? { note: access.callerWarning } : {}),
-        };
-      }
-      throw new Error(redactCloudSecrets(error instanceof Error ? error.message : String(error)));
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(redactCloudSecrets([message, access.callerWarning].filter(Boolean).join(" ")));
     }
   }
 
@@ -344,10 +482,9 @@ export class CloudMachineManager {
     remoteId: string,
     state: CloudSandboxInfo["state"],
   ): Promise<MachineView> {
-    const existing = this.options.switcher
-      .listConfigs()
-      .find((item) => item.cloud?.provider === provider && item.cloud.remoteId === remoteId);
+    const existing = this.#configOf(provider, remoteId);
     if (!existing?.cloud) return this.options.switcher.view();
+    this.#readyAt.delete(existing.machineId);
     if (state === "paused" || state === "stopped") {
       this.options.switcher.disconnect(existing.machineId);
     }
@@ -357,6 +494,12 @@ export class CloudMachineManager {
     });
   }
 
+  #configOf(provider: CloudProviderId, remoteId: string): RemoteMachineConfig | undefined {
+    return this.options.switcher
+      .listConfigs()
+      .find((item) => item.cloud?.provider === provider && item.cloud.remoteId === remoteId);
+  }
+
   async #requireKey(provider: CloudProviderId): Promise<string> {
     const key = await this.options.secrets.getKey(provider);
     if (!key) {
@@ -364,6 +507,28 @@ export class CloudMachineManager {
     }
     return key;
   }
+}
+
+/** What opening a sandbox does on it, said once before the first time. */
+function setupSummary(provider: CloudProviderId): string {
+  return `${CLOUD_PROVIDER_PLANS[provider].accessNote}, installs ZLI in ~/.zli, and starts it. If the ${CLOUD_PROVIDER_PLANS[provider].kind} has no Node.js 24, it also downloads Node.js from nodejs.org into ~/.zli/node.`;
+}
+
+function setupDetail(): string {
+  return [
+    "~/.zli/host (ZLI's host file and terminal add-on)",
+    "~/.zli/bin/zli-remote",
+    `~/.zli/node/node-v${SANDBOX_NODE.version}-linux-* (only when needed, checked against its SHA-256)`,
+  ].join("\n");
+}
+
+/** Where SSH connects. A sign-in name that is a token is replaced by the provider's name in the saved config. */
+function directTarget(provider: CloudProviderId, access: CloudSshAccess): SshDirectTarget {
+  return SshDirectTarget.parse({
+    user: access.usernameIsSecret ? provider : access.username,
+    hostName: access.host,
+    port: access.port,
+  });
 }
 
 export function cloudHostAlias(provider: CloudProviderId, remoteId: string): SshHostAlias {

@@ -21,8 +21,7 @@ afterEach(() => {
 
 async function flush(): Promise<void> {
   await act(async () => {
-    await Promise.resolve();
-    await Promise.resolve();
+    for (let turn = 0; turn < 12; turn++) await Promise.resolve();
   });
 }
 
@@ -52,7 +51,7 @@ function makeBridge(view: MachineView, overrides: Partial<MachineBridge> = {}): 
     cloud: {
       status: vi.fn(async (provider) => ({
         provider,
-        configured: true,
+        configured: provider === "instabox" || provider === "boat",
         apiUrl: provider === "instabox" ? "https://api.instabox.sh" : "https://boat.dev/api/v1",
         keyHint: provider === "instabox" ? "ibk_••••" : "boat_••••",
         usage: { machines: 1, limit: 2, planName: "free" },
@@ -170,8 +169,32 @@ function mount(bridge: ZliBridge): HTMLDivElement {
   return host;
 }
 
+const localView: MachineView = {
+  activeMachineId: "local",
+  epoch: 0,
+  machines: [{ machineId: "local", kind: "local", label: "This PC", link: "connected", runtime: "running" }],
+};
+
+/** The button with exactly this text, or one that starts with it when it also holds a hint. */
+function button(text: string): HTMLButtonElement | undefined {
+  const all = [...document.querySelectorAll("button")];
+  return (
+    all.find((entry) => entry.textContent === text) ??
+    all.find((entry) => entry.querySelector(".account-add-label")?.textContent === text)
+  );
+}
+
+function labelled(label: string): HTMLButtonElement | null {
+  return document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+}
+
+async function pick(value: string): Promise<void> {
+  act(() => document.querySelector<HTMLInputElement>(`input[type="radio"][value="${value}"]`)?.click());
+  await flush();
+}
+
 describe("MachinesSection guided SSH & cloud setup", () => {
-  it("offers ~/.ssh/config host chips and consent-gated InstaBox cloud create and connect", async () => {
+  it("offers ~/.ssh/config host chips, and creates a cloud sandbox and shows it", async () => {
     const view: MachineView = {
       activeMachineId: "local",
       epoch: 0,
@@ -201,92 +224,161 @@ describe("MachinesSection guided SSH & cloud setup", () => {
     const serverInput = document.querySelector("input.input.is-mono") as HTMLInputElement | null;
     expect(serverInput?.value).toBe("devbox");
 
-    // Switch to InstaBox cloud tab
-    const instaboxRadio = [...document.querySelectorAll('input[type="radio"]')].find(
-      (input) => (input as HTMLInputElement).value === "instabox",
-    ) as HTMLInputElement | undefined;
-    expect(instaboxRadio).toBeTruthy();
-    act(() => instaboxRadio?.click());
-    await flush();
+    await pick("cloud");
 
-    // Shows accurate documented free plan limits and existing paused sandbox
-    expect(document.body.textContent).toContain("4 vCPU, 8 GiB RAM, 20 GiB /data disk");
+    // The sandboxes come first, with one button each.
     expect(document.body.textContent).toContain("agent-box");
-
-    // Create button is disabled until provisioning consent is checked
-    const createBtn = [...document.querySelectorAll("button")].find((b) =>
-      b.textContent?.includes("Create and connect"),
-    ) as HTMLButtonElement | undefined;
-    expect(createBtn?.disabled).toBe(true);
-    const consentCheckbox = document.querySelector('.cloud-consent input[type="checkbox"]') as HTMLInputElement | null;
-    expect(consentCheckbox).toBeTruthy();
-    act(() => consentCheckbox?.click());
-    expect(createBtn?.disabled).toBe(false);
-
-    // Submitting Create and connect calls cloud.create and closes dialog once connected without double-connecting
-    act(() => createBtn?.click());
+    expect(document.body.textContent).toContain("4 vCPU, 8 GiB RAM");
+    // Both services' sandboxes are in the one list.
+    expect(document.body.textContent).toContain("boat-box");
+    expect(document.querySelectorAll('[aria-label="Your sandboxes and servers"] > li')).toHaveLength(2);
+    expect(button("Create and open")).toBeUndefined();
+    act(() => button("New machine")?.click());
+    act(() => button("Create and open")?.click());
     await flush();
-    expect(bridge.machine?.cloud?.create).toHaveBeenCalledWith({
-      provider: "instabox",
-      consentConfirmed: true,
-    });
+    expect(bridge.machine?.cloud?.create).toHaveBeenCalledWith({ provider: "instabox", consentConfirmed: true });
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(bridge.machine?.connect).not.toHaveBeenCalled();
+    expect(bridge.machine?.switchTo).toHaveBeenCalledWith("ssh:instabox-m_new");
   });
 
-  it("connects via machine.connect when cloud.create returns an unconnected machine", async () => {
-    const view: MachineView = {
-      activeMachineId: "local",
-      epoch: 0,
-      machines: [{ machineId: "local", kind: "local", label: "This PC", link: "connected", runtime: "running" }],
-    };
-    const bridge = makeBridge(view);
+  it("keeps the dialog open with the reason when a sandbox does not open, and stays quiet after a no", async () => {
+    const bridge = makeBridge(localView);
     const cloud = bridge.machine?.cloud;
     if (!cloud) throw new Error("expected cloud bridge");
-    cloud.create = vi.fn(async () => ({
-      sandbox: { provider: "boat" as const, remoteId: "bx_99", name: "boat-dev", state: "running" as const },
-      view: {
-        ...view,
-        machines: [
-          ...view.machines,
-          {
-            machineId: "ssh:boat-bx_99" as const,
-            kind: "ssh" as const,
-            label: "boat-dev",
-            host: "boat-bx_99",
-            cloud: { provider: "boat" as const, remoteId: "bx_99", state: "running" as const },
-            link: "idle" as const,
-            runtime: "unknown" as const,
-          },
-        ],
-      },
-    }));
-
+    cloud.resume = vi.fn(async () => {
+      throw new Error("The sandbox has neither curl nor wget to download Node.js with.");
+    });
     mount(bridge);
     await flush();
+    act(() => button("Add a remote machine")?.click());
+    await flush();
+    await pick("cloud");
+    act(() => labelled("Open boat-box")?.click());
+    await flush();
+    expect(cloud.resume).toHaveBeenCalledWith({ provider: "boat", remoteId: "bx_boat1", label: "boat-box" });
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("neither curl nor wget");
 
-    const addBtn = [...document.querySelectorAll("button")].find((b) =>
-      b.textContent?.includes("Add a remote machine"),
+    cloud.resume = vi.fn(async () => {
+      throw new Error("Opening the sandbox was cancelled.");
+    });
+    act(() => labelled("Open boat-box")?.click());
+    await flush();
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("lists every sandbox, finds one by name, and keeps the rest when one service fails", async () => {
+    const bridge = makeBridge(localView);
+    const cloud = bridge.machine?.cloud;
+    if (!cloud) throw new Error("expected cloud bridge");
+    cloud.list = vi.fn(async (provider) => {
+      if (provider === "boat") throw new Error("Could not reach Boat.dev.");
+      return Array.from({ length: 30 }, (_, index) => ({
+        provider,
+        remoteId: `m_${index}`,
+        name: `box-${index}`,
+        state: "paused" as const,
+      }));
+    });
+    mount(bridge);
+    await flush();
+    act(() => button("Sandboxes and servers")?.click());
+    await flush();
+    const rows = () => document.querySelectorAll('[aria-label="Your sandboxes and servers"] > li');
+    expect(rows()).toHaveLength(30);
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("Boat.dev: Could not reach Boat.dev.");
+
+    const search = document.querySelector<HTMLInputElement>('input[type="search"]');
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(search, "box-29");
+      search?.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(rows()).toHaveLength(1);
+  });
+
+  it("starts with the services when none is connected, and shows how to get a key", async () => {
+    const bridge = makeBridge(localView);
+    const cloud = bridge.machine?.cloud;
+    if (!cloud) throw new Error("expected cloud bridge");
+    cloud.status = vi.fn(async (provider) => ({ provider, configured: false, apiUrl: "https://x.example" }));
+    mount(bridge);
+    await flush();
+    act(() => button("Sandboxes and servers")?.click());
+    await flush();
+    const services = [...document.querySelectorAll(".cloud-list > li")];
+    expect(document.querySelectorAll('[aria-label="Sandboxes"] > li')).toHaveLength(13);
+    expect(document.querySelectorAll('[aria-label="Cloud servers"] > li')).toHaveLength(4);
+    // Every service has a logo of its own.
+    const logos = services.map((row) => row.querySelector(".cloud-logo img")?.getAttribute("src"));
+    expect(logos.every(Boolean)).toBe(true);
+    expect(new Set(logos).size).toBe(17);
+    // What a service costs is between the person and the service.
+    expect(document.querySelector('[role="dialog"]')?.textContent).not.toMatch(
+      /\bfree\b|trial|\bplan\b|credit|\$|€|\/month/iu,
     );
-    act(() => addBtn?.click());
-    await flush();
+    expect(cloud.list).not.toHaveBeenCalled();
+    act(() => labelled("Connect exe.dev")?.click());
+    expect(document.querySelector("pre")?.textContent).toContain("ssh exe.dev");
+    expect(document.activeElement?.getAttribute("type")).toBe("password");
 
-    const boatRadio = [...document.querySelectorAll('input[type="radio"]')].find(
-      (input) => (input as HTMLInputElement).value === "boat",
-    ) as HTMLInputElement | undefined;
-    act(() => boatRadio?.click());
-    await flush();
+    // Escape closes this window only, even once focus has fallen back to the page.
+    (document.activeElement as HTMLElement).blur();
+    const shell = vi.fn();
+    window.addEventListener("keydown", shell);
+    act(() => {
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    window.removeEventListener("keydown", shell);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(shell).not.toHaveBeenCalled();
+  });
 
-    const consentCheckbox = document.querySelector('.cloud-consent input[type="checkbox"]') as HTMLInputElement | null;
-    act(() => consentCheckbox?.click());
-    const createBtn = [...document.querySelectorAll("button")].find((b) =>
-      b.textContent?.includes("Create and connect"),
-    ) as HTMLButtonElement | undefined;
-    act(() => createBtn?.click());
+  it("does not offer to delete a server ZLI did not make", async () => {
+    const bridge = makeBridge(localView);
+    const cloud = bridge.machine?.cloud;
+    if (!cloud) throw new Error("expected cloud bridge");
+    cloud.status = vi.fn(async (provider) => ({ provider, configured: provider === "vultr", apiUrl: "" }));
+    cloud.list = vi.fn(async (provider) => [
+      { provider, remoteId: "a", name: "production", state: "stopped" as const, keep: true },
+      { provider, remoteId: "b", name: "zli-box", state: "running" as const },
+    ]);
+    mount(bridge);
     await flush();
+    act(() => button("Sandboxes and servers")?.click());
+    await flush();
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Off");
+    expect(labelled("Actions for production")).toBeNull();
+    act(() => labelled("Actions for zli-box")?.click());
+    expect([...document.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent)).toEqual(["Delete…"]);
+  });
 
-    expect(cloud.create).toHaveBeenCalledWith({ provider: "boat", consentConfirmed: true });
-    expect(bridge.machine?.connect).toHaveBeenCalledWith("ssh:boat-bx_99");
+  it("opens a sleeping sandbox from Settings and never offers it a password or host key step", async () => {
+    const entry = {
+      machineId: "ssh:instabox-m_box1" as const,
+      kind: "ssh" as const,
+      label: "agent-box",
+      host: "instabox-m_box1",
+      address: "m_box1@ssh.instabox.sh:2222",
+      cloud: { provider: "instabox" as const, remoteId: "m_box1", state: "paused" as const },
+      link: "failed" as const,
+      runtime: "unknown" as const,
+      problem: { code: "auth-failed" as const, message: "The sandbox refused ZLI's sign-in." },
+    };
+    const bridge = makeBridge({ ...localView, machines: [...localView.machines, entry] });
+    mount(bridge);
+    await flush();
+    expect(document.body.textContent).not.toContain("Setup status");
+    act(() => document.querySelector<HTMLButtonElement>('[aria-label="Actions for agent-box"]')?.click());
+    const items = [...document.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent);
+    expect(items).toEqual(["Open sandbox", "Delete sandbox…", "Remove from ZLI"]);
+    act(() => button("Open")?.click());
+    await flush();
+    expect(bridge.machine?.cloud?.resume).toHaveBeenCalledWith({
+      provider: "instabox",
+      remoteId: "m_box1",
+      label: "agent-box",
+    });
+    expect(bridge.machine?.switchTo).toHaveBeenCalledWith("ssh:instabox-m_box1");
   });
 
   it("renders guided setup checklist for a remote machine needing host key check", async () => {

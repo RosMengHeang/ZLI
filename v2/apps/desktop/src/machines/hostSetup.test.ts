@@ -8,14 +8,17 @@ import {
   availableArches,
   availableTargets,
   type HostPackage,
+  installNodeScript,
   installResult,
   installScript,
   loadHostPackage,
+  nodeInstallResult,
   PROBE_SCRIPT,
   parseProbe,
   pickNode,
   planHost,
   probeProblem,
+  SANDBOX_NODE,
 } from "./hostSetup.js";
 
 const dirs: string[] = [];
@@ -237,4 +240,46 @@ describe("host package", () => {
     await writeFile(join(dir, "zli-host.js"), "host, changed");
     expect((await loadHostPackage(dir, "x64", "linux"))?.version).not.toBe(first?.version);
   });
+});
+
+describe("a sandbox image with an older Node.js", () => {
+  const nodes = [{ version: "22.22.0", path: "/usr/local/node22/bin/node" }];
+  const probe = { os: "Linux", machine: "x86_64", platform: "linux" as const, arch: "x64" as const, nodes };
+
+  it("plans to add Node.js on a cloud sandbox only", () => {
+    expect(() => planHost({ ...probe, installed: undefined }, PKG)).toThrow(/no Node\.js/u);
+    expect(planHost({ ...probe, installed: undefined }, PKG, true)).toMatchObject({
+      state: "missing",
+      node: undefined,
+    });
+  });
+
+  it("downloads the pinned build and checks it before unpacking", () => {
+    const script = installNodeScript("arm64");
+    expect(script).toContain(`https://nodejs.org/dist/v${SANDBOX_NODE.version}/`);
+    const check = script.indexOf(SANDBOX_NODE.sha256.arm64);
+    expect(check).toBeGreaterThan(0);
+    expect(check).toBeLessThan(script.indexOf("tar -xzf"));
+    expect(script).toContain("digest%% *");
+  });
+
+  it("reads the installed path, or the reason it stopped", () => {
+    const path = "/home/me/.zli/node/node-v24/bin/node";
+    expect(nodeInstallResult(0, `motd\nzli-node-ok ${path}\n`)).toEqual({
+      ok: true,
+      node: { path, version: SANDBOX_NODE.version },
+    });
+    expect(nodeInstallResult(1, "zli-install-error No space.\n")).toEqual({ ok: false, reason: "No space." });
+  });
+
+  it("keeps agents installed with the image's own Node.js on the launcher's PATH", () => {
+    const script = installScript(PKG, { version: "24.24.0", path: "/home/me/.zli/node/v24/bin/node" }, nodes);
+    expect(script).toContain(`PATH='/home/me/.zli/node/v24/bin':"$PATH":'/usr/local/node22/bin'`);
+  });
+});
+
+it("passes on what the host's launcher says about its runtime", () => {
+  const line = '{"zliRemote":1,"state":"stopped"}';
+  expect(parseProbe(probeOutput(["os Linux", "machine x86_64", `runtime ${line}`]))?.runtime).toBe(line);
+  expect(PROBE_SCRIPT).toContain('.zli/bin/zli-remote" status </dev/null');
 });

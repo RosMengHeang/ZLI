@@ -1,4 +1,10 @@
-import { type HostKeyScan, type MachineSummary, type MachineView, PASSWORD_REJECTED } from "@zli-v2/contracts";
+import {
+  CLOUD_PROVIDER_PLANS,
+  type HostKeyScan,
+  MAX_REMOTE_MACHINES,
+  type MachineSummary,
+  PASSWORD_REJECTED,
+} from "@zli-v2/contracts";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 
 import type { MachineBridge } from "../runtime/bridge.js";
@@ -10,29 +16,10 @@ import { Field } from "../ui/Field.js";
 import { Icon } from "../ui/Icon.js";
 import { MenuButton, type MenuItem } from "../ui/Menu.js";
 import { AddMachineDialog, type AddMachineMode } from "./AddMachineDialog.js";
-import { canShow, machineStatus } from "./machineStatus.js";
+import { CloudLogo } from "./CloudLogo.js";
+import { canShow, isAsleep, machineStatus } from "./machineStatus.js";
+import { useMachineView, wasCancelled } from "./useMachineView.js";
 import "./machines.css";
-
-/** The machines and their states, kept current by the main process. */
-export function useMachineView(machine: MachineBridge | undefined): MachineView | undefined {
-  const [view, setView] = useState<MachineView>();
-  useEffect(() => {
-    if (!machine) return;
-    let live = true;
-    void machine.view().then(
-      (next) => {
-        if (live) setView(next);
-      },
-      () => undefined,
-    );
-    const off = machine.onView((next) => setView(next));
-    return () => {
-      live = false;
-      off();
-    };
-  }, [machine]);
-  return view;
-}
 
 type DialogState =
   | { kind: "add"; initialMode?: AddMachineMode }
@@ -51,7 +38,12 @@ export function requestHostFolder(): void {
  * and the dialogs they open. Every action on the host goes through the main process, which asks in a system
  * dialog first.
  */
-export function useMachineControls(machine: MachineBridge | undefined, onError: (message: string) => void) {
+export function useMachineControls(
+  machine: MachineBridge | undefined,
+  onError: (message: string) => void,
+  /** Whether opening a sandbox also shows it. Showing one reloads the window, which a half-filled form must avoid. */
+  { showOpened = true }: { showOpened?: boolean } = {},
+) {
   const view = useMachineView(machine);
   const [dialog, setDialog] = useState<DialogState>();
   const [busy, setBusy] = useState(false);
@@ -59,14 +51,32 @@ export function useMachineControls(machine: MachineBridge | undefined, onError: 
   const shown = view?.machines.find((entry) => entry.machineId === identity?.machineId);
   const remotes = view?.machines.filter((entry) => entry.kind !== "local") ?? [];
   const remote = remotes[0];
-  const canAddMore = remotes.length < 10;
+  const canAddMore = remotes.length < MAX_REMOTE_MACHINES;
+
+  const fail = (error: unknown) => {
+    const message = error instanceof Error ? error.message : String(error);
+    if (!wasCancelled(message)) onError(message);
+  };
 
   const run = (action: () => Promise<unknown>) => {
     setBusy(true);
     void action()
-      .catch((error: unknown) => onError(error instanceof Error ? error.message : String(error)))
+      .catch(fail)
       .finally(() => setBusy(false));
   };
+
+  const showSandbox = async (machineId: string) => {
+    if (showOpened && machineId !== identity?.machineId) await machine?.switchTo(machineId);
+  };
+
+  /** Wakes a cloud sandbox, sets ZLI up on it when needed, connects, and shows it. */
+  const openSandbox = (entry: MachineSummary) =>
+    run(async () => {
+      if (!machine?.cloud || !entry.cloud) return;
+      const { provider, remoteId } = entry.cloud;
+      const result = await machine.cloud.resume({ provider, remoteId, label: entry.label });
+      if (result.connected) await showSandbox(entry.machineId);
+    });
 
   /**
    * Connects, and when the host needs a step from the person first, opens it: checking an unknown host's key, or
@@ -83,9 +93,9 @@ export function useMachineControls(machine: MachineBridge | undefined, onError: 
           (entry) => entry.machineId === machineId,
         );
         if (latest?.problem?.code === "host-unknown") setDialog({ kind: "host-key", machine: latest });
-        else if (latest?.problem?.code === "auth-failed" && latest.address)
+        else if (latest?.problem?.code === "auth-failed" && latest.address && !latest.cloud)
           setDialog({ kind: "sign-in", machine: latest });
-        else onError(error instanceof Error ? error.message : String(error));
+        else fail(error);
       })
       .finally(() => setBusy(false));
   };
@@ -124,6 +134,7 @@ export function useMachineControls(machine: MachineBridge | undefined, onError: 
       }
       return peerList;
     }
+    if (entry.cloud) return sandboxActions(entry);
     const list: MenuItem[] = [];
     if (entry.problem?.code === "host-unknown") {
       list.push({
@@ -137,32 +148,6 @@ export function useMachineControls(machine: MachineBridge | undefined, onError: 
         label: "Sign in with password…",
         icon: "lock",
         run: () => setDialog({ kind: "sign-in", machine: entry }),
-      });
-    }
-    if (entry.cloud && machine.cloud && (entry.cloud.state === "paused" || entry.cloud.state === "stopped")) {
-      const cloudMeta = entry.cloud;
-      const cloudApi = machine.cloud;
-      list.push({
-        label: "Resume cloud machine",
-        icon: "play",
-        run: () =>
-          run(async () => {
-            const result = await cloudApi.resume({
-              provider: cloudMeta.provider,
-              remoteId: cloudMeta.remoteId,
-              label: entry.label,
-            });
-            const updated = result.view.machines.find((m) => m.machineId === entry.machineId);
-            if (!result.connected && updated?.link !== "connected") {
-              if (updated?.problem?.code === "host-unknown") {
-                setDialog({ kind: "host-key", machine: updated });
-              } else if (updated?.problem?.code === "auth-failed" && updated.address) {
-                setDialog({ kind: "sign-in", machine: updated });
-              } else if (result.connected === undefined) {
-                await connectGuided(entry.machineId);
-              }
-            }
-          }),
       });
     }
     if (entry.runtime === "stopped") {
@@ -194,48 +179,73 @@ export function useMachineControls(machine: MachineBridge | undefined, onError: 
         run: () => run(() => machine.stop(entry.machineId)),
       });
     }
-    if (entry.cloud && machine.cloud && entry.cloud.state === "running") {
-      const cloudMeta = entry.cloud;
-      const cloudApi = machine.cloud;
-      if (cloudMeta.provider === "instabox") {
-        list.push({
-          label: "Pause cloud machine",
-          icon: "pause",
-          title: "Pauses the cloud VM and keeps its files and memory.",
-          run: () =>
-            run(() =>
-              cloudApi.pause({ provider: cloudMeta.provider, remoteId: cloudMeta.remoteId, label: entry.label }),
-            ),
-        });
-      }
-      list.push({
-        label: "Stop cloud machine…",
-        icon: "stop",
-        title: "Stops the cloud VM and keeps its persistent disk.",
-        run: () =>
-          run(() => cloudApi.stop({ provider: cloudMeta.provider, remoteId: cloudMeta.remoteId, label: entry.label })),
-      });
-    }
-    if (entry.cloud && machine.cloud) {
-      const cloudMeta = entry.cloud;
-      const cloudApi = machine.cloud;
-      list.push({
-        label: "Delete cloud machine…",
-        icon: "trash",
-        tone: "danger",
-        title: "Permanently deletes the cloud VM and its disk.",
-        run: () =>
-          run(() =>
-            cloudApi.delete({ provider: cloudMeta.provider, remoteId: cloudMeta.remoteId, label: entry.label }),
-          ),
-      });
-    }
     if (entry.machineId !== identity?.machineId) {
       list.push({
         label: "Remove machine",
         icon: "trash",
         tone: "danger",
         title: "Forgets the host here. Nothing on the host changes.",
+        run: () => run(() => machine.remove(entry.machineId)),
+      });
+    }
+    return list;
+  };
+
+  const sandboxActions = (entry: MachineSummary): MenuItem[] => {
+    const cloud = machine?.cloud;
+    if (!machine || !cloud || !entry.cloud) return [];
+    const { provider, remoteId, state } = entry.cloud;
+    const { kind } = CLOUD_PROVIDER_PLANS[provider];
+    const input = { provider, remoteId, label: entry.label };
+    const connected = entry.link === "connected";
+    const current = entry.machineId === identity?.machineId;
+    const list: MenuItem[] = [];
+    if (!connected) list.push({ label: `Open ${kind}`, icon: "play", run: () => openSandbox(entry) });
+    if (connected && current) {
+      list.push({ label: `Open a folder on the ${kind}…`, icon: "folderPlus", run: requestHostFolder });
+    }
+    if (connected) {
+      list.push({
+        label: "Disconnect",
+        icon: "power",
+        title:
+          kind === "server"
+            ? "Closes the link. Agents on the server keep running."
+            : "Closes the link. Agents on the sandbox keep running until it goes to sleep.",
+        run: () => run(() => machine.disconnect(entry.machineId)),
+      });
+    }
+    if (state === "running" && CLOUD_PROVIDER_PLANS[provider].canPause) {
+      list.push({
+        label: "Pause sandbox",
+        icon: "pause",
+        title: "Keeps its files and memory.",
+        run: () => run(() => cloud.pause(input)),
+      });
+    }
+    if (state === "running" && CLOUD_PROVIDER_PLANS[provider].canStop) {
+      list.push({
+        label: "Stop sandbox…",
+        icon: "stop",
+        title: "Ends everything running on it and keeps its disk.",
+        run: () => run(() => cloud.stop(input)),
+      });
+    }
+    // A server may be one ZLI did not make; the full list knows which ones it may delete.
+    if (kind === "sandbox") {
+      list.push({
+        label: "Delete sandbox…",
+        icon: "trash",
+        tone: "danger",
+        title: `Permanently deletes it and its disk at ${CLOUD_PROVIDER_PLANS[provider].displayName}.`,
+        run: () => run(() => cloud.delete(input)),
+      });
+    }
+    if (!current) {
+      list.push({
+        label: "Remove from ZLI",
+        icon: "x",
+        title: `Forgets it here. The ${kind} itself stays.`,
         run: () => run(() => machine.remove(entry.machineId)),
       });
     }
@@ -256,6 +266,10 @@ export function useMachineControls(machine: MachineBridge | undefined, onError: 
         if (alreadyConnected) return;
         // Adding a host means wanting to use it: connect now, which asks first and installs ZLI when needed.
         void connectGuided(machineId);
+      }}
+      onOpened={(machineId) => {
+        setDialog(undefined);
+        run(() => showSandbox(machineId));
       }}
     />
   ) : dialog?.kind === "host-key" ? (
@@ -282,6 +296,7 @@ export function useMachineControls(machine: MachineBridge | undefined, onError: 
     busy,
     run,
     connectGuided,
+    openSandbox,
     hostActions,
     switchTo,
     dialog,
@@ -314,13 +329,15 @@ function HostStatus({
       >
         {status.text}
       </Badge>
-      {entry.link === "connected" || status.busy ? null : entry.kind === "ssh" && entry.runtime === "stopped" ? (
+      {entry.link === "connected" || status.busy ? null : entry.kind === "ssh" &&
+        !entry.cloud &&
+        entry.runtime === "stopped" ? (
         <Button size="xs" variant="secondary" disabled={busy} onClick={onStart}>
           Start on host
         </Button>
       ) : entry.problem?.code === "host-key-changed" || entry.problem?.code === "revoked" ? null : (
         <Button size="xs" variant="secondary" disabled={busy} onClick={onConnect}>
-          Reconnect
+          {entry.cloud && isAsleep(entry) ? "Wake" : "Reconnect"}
         </Button>
       )}
     </>
@@ -352,19 +369,23 @@ export function MachineRow({
           id: `show-${entry.machineId}`,
           label: entry.label,
           icon: entry.kind === "local" ? "monitor" : "terminal",
+          ...(entry.cloud ? { media: <CloudLogo provider={entry.cloud.provider} size={16} /> } : {}),
           checked: entry.machineId === identity.machineId,
-          disabled: entry.machineId !== identity.machineId && !canShow(entry),
+          disabled: entry.machineId !== identity.machineId && !canShow(entry) && !entry.cloud,
           title:
             entry.kind === "local"
               ? "Agents and folders on this computer"
-              : `${entry.host}: ${machineStatus(entry).text}`,
-          run: () => controls.switchTo(entry),
+              : `${entry.cloud ? CLOUD_PROVIDER_PLANS[entry.cloud.provider].displayName : entry.host}: ${machineStatus(entry).text}`,
+          run: () => (entry.cloud && !canShow(entry) ? controls.openSandbox(entry) : controls.switchTo(entry)),
         });
       }
     }
     for (const entry of controls.remotes) {
       const actions = controls.hostActions(entry);
       if (actions.length > 0) list.push({ heading: entry.label }, ...actions);
+    }
+    if (machine?.cloud) {
+      list.push({ label: "Sandboxes and servers…", icon: "globe", run: () => controls.openAdd("cloud") });
     }
     if (controls.canAddMore) {
       list.push({ label: "Add a remote machine…", icon: "plus", run: () => controls.openAdd() });
@@ -381,7 +402,11 @@ export function MachineRow({
       className={`zli-block env-block env-where machine-row${remoteShown ? " is-remote" : ""}`}
       title={remoteShown ? (shown?.host ?? identity.label) : "This computer"}
     >
-      <Icon name={remoteShown ? "terminal" : "monitor"} size={15} className="env-where-icon" />
+      {shown?.cloud ? (
+        <CloudLogo provider={shown.cloud.provider} size={16} />
+      ) : (
+        <Icon name={remoteShown ? "terminal" : "monitor"} size={15} className="env-where-icon" />
+      )}
       <span className="machine-row-name">{identity.label}</span>
       {remoteShown && shown ? (
         <HostStatus
