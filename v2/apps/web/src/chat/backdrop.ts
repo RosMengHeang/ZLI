@@ -1,27 +1,28 @@
 /**
  * The chat background. Four drawn looks share one color (the theme accent unless the person picks one):
- * topographic lines (Contour), an ordered-dither glow (Dither), a tick ring in the corner (Dial), and a
- * halftone wave (Wave). Each keeps the reading column clear. A fifth look shows the person's own picture as a photo, blurred, dithered, or in
+ * a moon over dark water (Sea), ordered-dither ridges (Dither), a tick ring in the corner (Dial), and a
+ * ringed planet among stars (Orbit). Dial keeps the reading column clear; the others cover the whole panel
+ * and only grow quieter there. A fifth look shows the person's own picture as a photo, blurred, dithered, or in
  * halftone. The canvas stays transparent outside its marks, so the theme's surface shows through.
  *
  * The drawn looks can move while the agent works. Every movement is a function of `phase`, which runs from
  * 0 to 2π and loops, and every look at phase 0 is its still frame, so motion can come to rest on it.
  */
 
-export type BackdropStyle = "contour" | "dither" | "dial" | "wave" | "image" | "off";
+export type BackdropStyle = "sea" | "dither" | "dial" | "orbit" | "image" | "off";
 export type ImageEffect = "photo" | "blur" | "dither" | "halftone";
 
-export const BACKDROP_STYLES: readonly BackdropStyle[] = ["contour", "dither", "dial", "wave", "image", "off"];
+export const BACKDROP_STYLES: readonly BackdropStyle[] = ["sea", "dither", "dial", "orbit", "image", "off"];
 export const IMAGE_EFFECTS: readonly ImageEffect[] = ["photo", "blur", "dither", "halftone"];
 export const DEFAULT_BACKDROP_STYLE: BackdropStyle = "off";
 export const DEFAULT_IMAGE_EFFECT: ImageEffect = "photo";
 export const DEFAULT_BACKDROP_INTENSITY = 60;
 
 export const BACKDROP_NAMES: Record<BackdropStyle, string> = {
-  contour: "Contour",
+  sea: "Sea",
   dither: "Dither",
   dial: "Dial",
-  wave: "Wave",
+  orbit: "Orbit",
   image: "Image",
   off: "Off",
 };
@@ -52,12 +53,14 @@ export function isBackdropStyle(value: unknown): value is BackdropStyle {
 
 /** Looks that were replaced, and the new look closest to each. */
 const RENAMED_STYLES: Readonly<Record<string, BackdropStyle>> = {
-  glow: "contour",
-  aurora: "contour",
-  mesh: "contour",
-  silk: "contour",
-  dots: "wave",
-  halftone: "wave",
+  contour: "sea",
+  glow: "sea",
+  aurora: "sea",
+  mesh: "sea",
+  silk: "sea",
+  dots: "orbit",
+  halftone: "orbit",
+  wave: "orbit",
 };
 
 /** A saved style, with the looks that were replaced mapped to their closest new look. */
@@ -225,79 +228,32 @@ function keepCenterClear(paint: Paint, inner: number, outer: number) {
   ctx.globalCompositeOperation = "source-over";
 }
 
-/** One full turn in 2° steps, shared by every contour ring. */
-const RING_STEPS = 180;
-const RING_COS = Float64Array.from({ length: RING_STEPS + 1 }, (_, i) => Math.cos((i * TAU) / RING_STEPS));
-const RING_SIN = Float64Array.from({ length: RING_STEPS + 1 }, (_, i) => Math.sin((i * TAU) / RING_STEPS));
+/** Ridge heights are worked out every this many cells and blended between, since the slopes are long and smooth. */
+const RIDGE_STEP = 8;
+/** The share of each slope, just past its crest, that falls back to the sparse dots. */
+const RIDGE_FALL = 0.035;
+/** The least a slope shows, so every part of the panel keeps some dots. */
+const RIDGE_FLOOR = 0.09;
 
-/** Contour: topographic lines rising from the bottom right, and a few in the top left. They flow outward. */
-function drawContour(paint: Paint) {
-  const { ctx, width: w, height: h, color, gain, phase } = paint;
-  const cx = w * 1.02;
-  const cy = h * 1.08;
-  for (let k = 0; k < 34; k++) {
-    const r0 = 30 + k * 17 + 5 * (Math.sin(phase - k * 0.25) - Math.sin(-k * 0.25));
-    ctx.beginPath();
-    for (let i = 0; i <= RING_STEPS; i++) {
-      const t = (i * TAU) / RING_STEPS;
-      const r =
-        r0 +
-        Math.sin(t * 3 + k * 0.35 + phase) * 9 +
-        Math.sin(t * 7 - k * 0.2 - phase) * 4 +
-        Math.cos(t * 2 + k * 0.6 + phase) * k * 0.6;
-      const x = cx + (RING_COS[i] ?? 0) * r * 1.25;
-      const y = cy + (RING_SIN[i] ?? 0) * r;
-      if (i) ctx.lineTo(x, y);
-      else ctx.moveTo(x, y);
-    }
-    const major = k % 5 === 0;
-    ctx.strokeStyle = rgba(color, (major ? 0.55 : 0.3) * (1 - k / 40) * gain);
-    ctx.lineWidth = major ? 1.4 : 0.9;
-    ctx.stroke();
-  }
-  ctx.lineWidth = 0.9;
-  for (let k = 0; k < 12; k++) {
-    const r0 = 20 + k * 15;
-    ctx.beginPath();
-    for (let i = 0; i <= RING_STEPS; i += 2) {
-      const t = (i * TAU) / RING_STEPS;
-      const r = r0 + Math.sin(t * 4 + k + phase) * 6;
-      const x = -10 + (RING_COS[i] ?? 0) * r * 1.3;
-      const y = -20 + (RING_SIN[i] ?? 0) * r;
-      if (i) ctx.lineTo(x, y);
-      else ctx.moveTo(x, y);
-    }
-    ctx.strokeStyle = rgba(color, 0.22 * (1 - k / 14) * gain);
-    ctx.stroke();
-  }
-  keepCenterClear(paint, 0.12, 0.66);
+/** The length one unit of the ridges covers, so a small tile still shows a few and a wide chat is not crowded. */
+function ridgeUnit(width: number, height: number): number {
+  return Math.max(520, Math.min(1100, Math.sqrt(width * height)));
 }
 
-/**
- * How strong the Dither glow is at a point, before its curve: a dome rising from the bottom middle and a
- * smaller glow tucked into the top-right corner, well right of the reading column. The phase makes both
- * breathe a little.
- */
-export function ditherField(nx: number, ny: number, phase = 0): number {
-  const { main, side } = ditherShape(phase);
-  const m = Math.max(0, 1 - Math.hypot((nx - main.x) / main.rx, (ny - main.y) / main.ry));
-  const s = Math.max(0, 1 - Math.hypot((nx - side.x) / side.rx, (ny - side.y) / side.ry)) * 0.7;
-  return Math.min(1, m * 1.25 + s);
+/** The height of the Dither landscape at a point. Each whole number crossed is one ridge; the phase sways them. */
+export function ditherHeight(x: number, y: number, phase = 0): number {
+  const sway = Math.sin(phase);
+  const across = Math.sin(x * 2.4 + 1.1 * Math.sin(y * 2.1 + 0.4 * sway));
+  const down = Math.sin(y * 2.9 + 1.2 * Math.sin(x * 1.7 + 1));
+  return 10 + 1.7 * (across + down + 0.4 * Math.sin(x * 5 + y * 4)) + 0.12 * sway;
 }
 
-function ditherShape(phase: number) {
-  const a = Math.sin(phase);
-  const b = Math.sin(2 * phase);
-  return {
-    main: { x: 0.5 + 0.03 * a, y: 1.12 - 0.035 * a, rx: 0.75 * (1 + 0.05 * b), ry: 0.5 * (1 + 0.06 * b) },
-    side: { x: 1.08, y: -0.04 + 0.03 * b, rx: 0.34 * (1 + 0.05 * a), ry: 0.5 * (1 + 0.05 * a) },
-  };
+/** How dense the dots are at a height, 0 to 1: sparse at the foot of a slope, densest at its crest. */
+export function ditherShade(height: number): number {
+  const along = height - Math.floor(height);
+  const rise = along < RIDGE_FALL ? 1 - along / RIDGE_FALL : along * along * (0.4 + 0.6 * along);
+  return RIDGE_FLOOR + 0.79 * rise;
 }
-
-/** The dither threshold for a cell, already through the inverse of the glow's curve (v ** 1.15 > t). */
-const DITHER_THRESHOLDS = BAYER8.map((t) => t ** (1 / 1.15));
-/** Raw field above this is past 0.62 after the curve, where the lighter tone can start. */
-const DITHER_STRONG_FROM = 0.62 ** (1 / 1.15);
 
 type DitherBuffers = {
   cols: number;
@@ -306,8 +262,9 @@ type DitherBuffers = {
   ctx: CanvasRenderingContext2D;
   image: ImageData;
   pixels: Uint32Array;
-  colTerms: Float32Array;
-  sideColTerms: Float32Array;
+  /** Ridge heights along the top and bottom of the band of rows being filled. */
+  above: Float32Array;
+  below: Float32Array;
 };
 let ditherBuffers: DitherBuffers | undefined;
 
@@ -327,8 +284,8 @@ function ditherBuffersFor(cols: number, rows: number): DitherBuffers | undefined
     ctx,
     image,
     pixels: new Uint32Array(image.data.buffer),
-    colTerms: new Float32Array(cols),
-    sideColTerms: new Float32Array(cols),
+    above: new Float32Array(Math.ceil(cols / RIDGE_STEP) + 1),
+    below: new Float32Array(Math.ceil(cols / RIDGE_STEP) + 1),
   };
   return ditherBuffers;
 }
@@ -340,7 +297,7 @@ function packPixel([r, g, b]: Rgb, alpha: number): number {
 }
 
 /**
- * Writes one pixel per dither cell into a small canvas, draws it up without smoothing, and cuts the thin
+ * Writes one pixel per dither cell into a small canvas, draws it up without smoothing, and cuts any
  * gaps between cells, so it looks like separate squares without a fill call per square.
  */
 function paintDitherCells(paint: Paint, cell: number, fill: (buffers: DitherBuffers) => void, gap = 0.6): void {
@@ -355,54 +312,86 @@ function paintDitherCells(paint: Paint, cell: number, fill: (buffers: DitherBuff
   ctx.save();
   ctx.imageSmoothingEnabled = false;
   ctx.drawImage(buffers.canvas, 0, 0, cols * cell, rows * cell);
-  ctx.globalCompositeOperation = "destination-out";
-  ctx.fillStyle = "#000";
-  ctx.beginPath();
-  for (let col = 1; col <= cols; col++) ctx.rect(col * cell - gap, 0, gap, height);
-  for (let row = 1; row <= rows; row++) ctx.rect(0, row * cell - gap, width, gap);
-  ctx.fill();
+  if (gap > 0) {
+    ctx.globalCompositeOperation = "destination-out";
+    ctx.fillStyle = "#000";
+    ctx.beginPath();
+    for (let col = 1; col <= cols; col++) ctx.rect(col * cell - gap, 0, gap, height);
+    for (let row = 1; row <= rows; row++) ctx.rect(0, row * cell - gap, width, gap);
+    ctx.fill();
+  }
   ctx.restore();
 }
 
-/** Dither: a glow rising from the bottom, and a smaller one in the top-right corner, in ordered-dither pixels of two tones. */
-function drawDither(paint: Paint) {
-  const { width: w, height: h, color, dark, gain, phase } = paint;
+/** Fills the panel with ridges in ordered-dither pixels of two tones. */
+function drawRidges(paint: Paint) {
+  const { width, height, color, dark, gain, phase } = paint;
   const cell = 3;
-  const { main, side } = ditherShape(phase);
+  const unit = ridgeUnit(width, height) / cell;
   const base = packPixel(color, 0.42 * gain);
   const strong = packPixel(mix(color, WHITE, dark ? 0.35 : 0.15), 0.8 * gain);
-  paintDitherCells(paint, cell, ({ cols, rows, pixels, colTerms, sideColTerms }) => {
-    for (let col = 0; col < cols; col++) {
-      const nx = (col * cell) / w;
-      colTerms[col] = ((nx - main.x) / main.rx) ** 2;
-      sideColTerms[col] = ((nx - side.x) / side.rx) ** 2;
-    }
+  paintDitherCells(paint, cell, ({ cols, rows, pixels, above, below }) => {
+    const measureRow = (into: Float32Array, row: number) => {
+      for (let i = 0; i < into.length; i++) into[i] = ditherHeight((i * RIDGE_STEP) / unit, row / unit, phase);
+    };
     for (let row = 0; row < rows; row++) {
-      const ny = (row * cell) / h;
-      const mainRow = ((ny - main.y) / main.ry) ** 2;
-      const sideRow = ((ny - side.y) / side.ry) ** 2;
-      if (mainRow >= 1 && sideRow >= 1) continue;
+      const down = (row % RIDGE_STEP) / RIDGE_STEP;
+      if (down === 0) {
+        if (row === 0) measureRow(above, 0);
+        else above.set(below);
+        measureRow(below, row + RIDGE_STEP);
+      }
       const bayerRow = (row % 8) * 8;
+      let left = 0;
+      let slope = 0;
       for (let col = 0; col < cols; col++) {
-        const mainSq = mainRow + (colTerms[col] ?? 1);
-        const sideSq = sideRow + (sideColTerms[col] ?? 1);
-        if (mainSq >= 1 && sideSq >= 1) continue;
-        const m = mainSq < 1 ? 1 - Math.sqrt(mainSq) : 0;
-        const s = sideSq < 1 ? (1 - Math.sqrt(sideSq)) * 0.7 : 0;
-        const raw = Math.min(1, m * 1.25 + s);
-        const index = bayerRow + (col % 8);
-        const threshold = DITHER_THRESHOLDS[index] ?? 1;
-        if (raw <= threshold) continue;
-        let lit = false;
-        if (raw > DITHER_STRONG_FROM) {
-          const v = raw ** 1.15;
-          lit = v - 0.62 > (BAYER8[index] ?? 1) * 0.38;
+        const across = col % RIDGE_STEP;
+        if (across === 0) {
+          const i = col / RIDGE_STEP;
+          const a = above[i] ?? 0;
+          const b = above[i + 1] ?? a;
+          left = a + ((below[i] ?? a) - a) * down;
+          slope = (b + ((below[i + 1] ?? b) - b) * down - left) / RIDGE_STEP;
         }
-        pixels[row * cols + col] = lit ? strong : base;
+        const shade = ditherShade(left + slope * across);
+        const threshold = BAYER8[bayerRow + (col % 8)] ?? 1;
+        if (shade <= threshold) continue;
+        pixels[row * cols + col] = shade - 0.62 > threshold * 0.38 ? strong : base;
       }
     }
   });
-  keepCenterClear(paint, 0.14, 0.62);
+}
+
+/** Half the reading column, and how far past it a full-panel look takes to reach full strength. */
+const COLUMN_HALF = 360;
+const COLUMN_FADE = 200;
+
+/** Fades a full-panel look to `quiet` of its strength behind the reading column. */
+function quietColumn(paint: Paint, quiet: number) {
+  const { ctx, width, height } = paint;
+  const mask = cachedGradient(paint, `column${quiet}`, () => {
+    const reach = COLUMN_HALF + COLUMN_FADE;
+    const gradient = ctx.createLinearGradient(width / 2 - reach, 0, width / 2 + reach, 0);
+    const fade = COLUMN_FADE / (2 * reach);
+    gradient.addColorStop(0, "#000");
+    gradient.addColorStop(fade, rgba(BLACK, quiet));
+    gradient.addColorStop(1 - fade, rgba(BLACK, quiet));
+    gradient.addColorStop(1, "#000");
+    return gradient;
+  });
+  ctx.globalCompositeOperation = "destination-in";
+  ctx.fillStyle = mask;
+  ctx.fillRect(0, 0, width, height);
+  ctx.globalCompositeOperation = "source-over";
+}
+
+/** How much of the ridges shows behind the reading column. */
+const DITHER_QUIET = 0.3;
+
+/** Dither: ridges over the whole chat, quieter behind the reading column but never cut away. */
+function drawDither(paint: Paint) {
+  drawRidges(paint);
+  quietColumn(paint, DITHER_QUIET);
 }
 
 /** Ticks on the Dial ring, a quarter turn from the bottom edge up to the right edge. */
@@ -483,63 +472,398 @@ function drawDial(paint: Paint) {
   keepCenterClear(paint, 0.08, 0.55);
 }
 
-/** Where the Wave's crest sits at a point across, as a fraction of the height. It travels right as the phase runs. */
-export function waveCrest(nx: number, phase = 0): number {
-  return 0.74 + Math.sin(nx * Math.PI * 2.2 + 0.6 - phase) * 0.07 + Math.sin(nx * Math.PI * 5.3 - 2 * phase) * 0.018;
+/** A repeatable random number from 0 to 1 for a pair of whole numbers. */
+function hash(i: number, j: number): number {
+  let n = (Math.imul(i, 374761393) + Math.imul(j, 668265263)) | 0;
+  n = Math.imul(n ^ (n >>> 13), 1274126177);
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
 }
 
-/** Steps of dot strength. Dots are batched by step, one fill each, instead of one fill per dot. */
-const WAVE_LEVELS = 16;
-let waveCrests = new Float32Array(0);
-let waveValues = new Float32Array(0);
+const smooth = (t: number) => t * t * (3 - 2 * t);
 
-/** Wave: a halftone wave along the bottom; the dots grow and shrink with the swell. */
-function drawWave(paint: Paint) {
-  const { ctx, width: w, height: h, color, dark, gain, phase } = paint;
-  const step = 9;
-  const cols = Math.ceil((w - step / 2) / step);
-  const rows = Math.ceil((h - step / 2) / step);
-  if (waveCrests.length < cols) waveCrests = new Float32Array(cols);
-  if (waveValues.length < cols * rows) waveValues = new Float32Array(cols * rows);
-  let highest = h;
-  for (let col = 0; col < cols; col++) {
-    const crest = waveCrest((step / 2 + col * step) / w, phase) * h;
-    waveCrests[col] = crest;
-    highest = Math.min(highest, crest);
+/** Smooth noise from 0 to 1. Across, it repeats every `period`, so a turning planet has no seam. */
+function noise(x: number, y: number, period: number): number {
+  const i = Math.floor(x);
+  const j = Math.floor(y);
+  const u = smooth(x - i);
+  const v = smooth(y - j);
+  const a = ((i % period) + period) % period;
+  const b = (a + 1) % period;
+  const top = hash(a, j) * (1 - u) + hash(b, j) * u;
+  const bottom = hash(a, j + 1) * (1 - u) + hash(b, j + 1) * u;
+  return top * (1 - v) + bottom * v;
+}
+
+/** The pixel looks' squares: smaller than Dither's and without gaps, so edges stay sharp. */
+const PIXEL_CELL = 2;
+
+/** The square size and colors the pixel looks (Orbit and Sea) share. */
+function pixelTones({ ctx, color, dark, gain }: Paint) {
+  // Whole device pixels per square, so a fractional display scale draws them all the same size.
+  const scale = ctx.getTransform().a || 1;
+  return {
+    cell: Math.max(1, Math.round(PIXEL_CELL * scale)) / scale,
+    base: packPixel(mix(color, WHITE, dark ? 0.08 : 0), 0.5 * gain),
+    strong: packPixel(mix(color, WHITE, dark ? 0.45 : 0.08), 0.85 * gain),
+    star: mix(color, WHITE, dark ? 0.6 : 0.1),
+  };
+}
+
+/** Cells along each side of the blocks that hold one star each. */
+const STAR_BLOCK = 24;
+
+type Star = { cell: number; alpha: number; offset: number };
+
+/** One star in most blocks of cells, so they spread evenly and stay put while the panel resizes. */
+function scatterStars(cols: number, rows: number, gain: number, isSky: (col: number, row: number) => boolean): Star[] {
+  const stars: Star[] = [];
+  for (let blockRow = 0; blockRow * STAR_BLOCK < rows; blockRow++) {
+    for (let blockCol = 0; blockCol * STAR_BLOCK < cols; blockCol++) {
+      if (hash(blockCol, blockRow) < 0.2) continue;
+      const col = Math.floor((blockCol + hash(blockCol, blockRow + 501)) * STAR_BLOCK);
+      const row = Math.floor((blockRow + hash(blockCol + 501, blockRow)) * STAR_BLOCK);
+      if (col >= cols || row >= rows || !isSky(col, row)) continue;
+      const alpha = (0.2 + 0.7 * hash(blockCol + 77, blockRow) ** 2) * gain;
+      stars.push({ cell: row * cols + col, alpha, offset: hash(blockCol, blockRow + 77) * TAU });
+    }
   }
-  // Dots start a quarter of the swell above the crest.
-  const firstRow = Math.max(0, Math.floor((highest - h * 0.055 - step / 2) / step));
-  for (let row = firstRow; row < rows; row++) {
-    const y = step / 2 + row * step;
+  return stars;
+}
+
+function twinkle(pixels: Uint32Array, stars: readonly Star[], color: Rgb, phase: number): void {
+  for (const star of stars) {
+    pixels[star.cell] = packPixel(color, star.alpha * (0.6 + 0.4 * Math.sin(phase * 3 + star.offset)));
+  }
+}
+
+/** How much of the planet and rings shows behind the reading column. */
+const ORBIT_QUIET = 0.26;
+/** The rings: their tilt, how flat they lie, and where they start and end in planet radiuses. */
+const RING_COS_TILT = Math.cos(-0.42);
+const RING_SIN_TILT = Math.sin(-0.42);
+const RING_FLATNESS = 0.2;
+const RING_FROM = 1.35;
+const RING_TO = 5.2;
+/** Where the light comes from: the upper right, so the planet's night side faces the text. */
+const LIGHT = [0.6, -0.5, 0.62] as const;
+
+const CLOUD_COLS = 256;
+const CLOUD_ROWS = 128;
+/** The cloud map goes this many times around the planet, so one loop of the motion is a slow third of a turn. */
+const CLOUD_REPEAT = 3;
+let cloudMap: Float32Array | undefined;
+
+/** The planet's clouds, 0 to 1: bands along its turn, bent and broken up. */
+function clouds(): Float32Array {
+  if (cloudMap) return cloudMap;
+  cloudMap = new Float32Array(CLOUD_COLS * CLOUD_ROWS);
+  for (let row = 0; row < CLOUD_ROWS; row++) {
+    const y = row / CLOUD_ROWS;
+    for (let col = 0; col < CLOUD_COLS; col++) {
+      const x = col / CLOUD_COLS;
+      const bend = noise(x * 4, y * 6, 4);
+      const bands = noise(x * 2, y * 17 + bend * 1.8, 2);
+      const wisps = noise(x * 9, y * 44 + bend * 5, 9);
+      cloudMap[row * CLOUD_COLS + col] = 0.7 * bands + 0.3 * wisps;
+    }
+  }
+  return cloudMap;
+}
+
+/** Where the planet sits: whole, against the right edge, clear of the reading column once the chat is wide enough. */
+export function orbitPlanet(width: number, height: number) {
+  const radius = Math.max(84, Math.min(height * 0.27, width * 0.15));
+  return { x: width - radius * 1.14, y: height * 0.36, radius };
+}
+
+/** How dense the rings are at a distance from the planet's center, in planet radiuses. 0 outside them. */
+export function ringDensity(distance: number): number {
+  if (distance <= RING_FROM || distance >= RING_TO) return 0;
+  // The dark gap that splits the inner rings from the outer ones.
+  if (distance > 2.18 && distance < 2.34) return 0;
+  const out = (distance - RING_FROM) / (RING_TO - RING_FROM);
+  const wide = 0.25 + 0.75 * noise(distance * 7, 3, 64);
+  const fine = 0.35 + 0.65 * noise(distance * 26, 8, 256);
+  return 0.85 * wide * fine * (1 - out) ** 0.8;
+}
+
+const RING_STEPS_OUT = 1024;
+let ringTable: Float32Array | undefined;
+
+/** `ringDensity` at even steps out to the rings' edge, since a resize looks it up for every cell. */
+function ringDensities(): Float32Array {
+  ringTable ??= Float32Array.from({ length: RING_STEPS_OUT }, (_, i) => ringDensity((i * RING_TO) / RING_STEPS_OUT));
+  return ringTable;
+}
+
+type OrbitScene = {
+  key: string;
+  /** Everything that never moves: the rings and the planet's thin air. */
+  still: Uint32Array;
+  /** The planet's cells, and for each its light, its outline, its place on the cloud map, and the ring in front of it. */
+  cells: Uint32Array;
+  light: Float32Array;
+  rim: Float32Array;
+  around: Float32Array;
+  cloudRow: Uint16Array;
+  ring: Float32Array;
+  stars: Star[];
+};
+const orbitScenes = new WeakMap<CanvasRenderingContext2D, OrbitScene>();
+
+/** Works out the parts of Orbit that stay the same from frame to frame. */
+function orbitScene(paint: Paint, cell: number, cols: number, rows: number, base: number, strong: number): OrbitScene {
+  const { ctx, width, height, gain } = paint;
+  const key = `${sceneKey(paint)}|${cell}`;
+  const known = orbitScenes.get(ctx);
+  if (known?.key === key) return known;
+  const planet = orbitPlanet(width, height);
+  const still = new Uint32Array(cols * rows);
+  const side = Math.ceil((2 * planet.radius) / cell) + 2;
+  const most = side * side;
+  const cells = new Uint32Array(most);
+  const light = new Float32Array(most);
+  const rim = new Float32Array(most);
+  const around = new Float32Array(most);
+  const cloudRow = new Uint16Array(most);
+  const ring = new Float32Array(most);
+  let count = 0;
+  const densities = ringDensities();
+  for (let row = 0; row < rows; row++) {
+    const dy = (row * cell - planet.y) / planet.radius;
     for (let col = 0; col < cols; col++) {
-      waveValues[row * cols + col] = Math.max(0, Math.min(1, (y - (waveCrests[col] ?? h)) / (h * 0.22) + 0.25));
-    }
-  }
-  const crestColor = mix(color, WHITE, dark ? 0.25 : 0);
-  for (let level = 0; level < WAVE_LEVELS; level++) {
-    const low = level / WAVE_LEVELS;
-    const high = (level + 1) / WAVE_LEVELS;
-    const middle = (low + high) / 2;
-    ctx.beginPath();
-    let any = false;
-    for (let row = firstRow; row < rows; row++) {
-      const y = step / 2 + row * step;
-      for (let col = 0; col < cols; col++) {
-        const v = waveValues[row * cols + col] ?? 0;
-        if (v <= low || v > high) continue;
-        const x = step / 2 + col * step;
-        const edge = Math.min(1, Math.min(x, w - x) / (w * 0.18));
-        const r = 3 * v * (0.35 + 0.65 * edge);
-        if (r < 0.35) continue;
-        ctx.moveTo(x + r, y);
-        ctx.arc(x, y, r, 0, TAU);
-        any = true;
+      const dx = (col * cell - planet.x) / planet.radius;
+      const index = row * cols + col;
+      const along = dx * RING_COS_TILT + dy * RING_SIN_TILT;
+      const across = dy * RING_COS_TILT - dx * RING_SIN_TILT;
+      const flat = across / RING_FLATNESS;
+      const density = densities[Math.floor((Math.sqrt(along * along + flat * flat) / RING_TO) * RING_STEPS_OUT)] ?? 0;
+      const distance = Math.sqrt(dx * dx + dy * dy);
+      if (distance < 1) {
+        const dz = Math.sqrt(1 - distance * distance);
+        cells[count] = index;
+        light[count] = Math.max(0, dx * LIGHT[0] + dy * LIGHT[1] + dz * LIGHT[2]) ** 1.2;
+        // A thin outline all the way around, so the night side still reads as part of a globe.
+        rim[count] = 0.05 + 0.4 * Math.max(0, (distance - 0.95) / 0.05);
+        around[count] = (Math.atan2(along, dz) / TAU) * CLOUD_REPEAT * CLOUD_COLS + CLOUD_COLS * 4;
+        cloudRow[count] = Math.min(CLOUD_ROWS - 1, Math.floor(((across + 1) / 2) * CLOUD_ROWS));
+        // Only the near half of the rings passes in front.
+        ring[count] = across > 0 ? density : 0;
+        count++;
+        continue;
       }
+      // The rings stop just short of the planet they pass behind, which keeps its edge crisp.
+      let shade = across < 0 && distance < 1.05 ? 0 : density;
+      if (distance < 1.3) {
+        const facing = Math.max(0, (dx * LIGHT[0] + dy * LIGHT[1]) / distance);
+        shade = Math.max(shade, 0.3 * facing * Math.exp((1 - distance) * 20));
+      }
+      const threshold = BAYER8[(row % 8) * 8 + (col % 8)] ?? 1;
+      if (shade > threshold) still[index] = shade > 0.62 ? strong : base;
     }
-    if (!any) continue;
-    ctx.fillStyle = rgba(middle > 0.85 ? crestColor : color, (0.18 + 0.42 * middle) * gain);
-    ctx.fill();
   }
+  const stars = scatterStars(cols, rows, gain, (col, row) => {
+    const away = Math.hypot(col * cell - planet.x, row * cell - planet.y);
+    return away >= planet.radius && !still[row * cols + col];
+  });
+  const scene: OrbitScene = {
+    key,
+    still,
+    cells: cells.slice(0, count),
+    light: light.slice(0, count),
+    rim: rim.slice(0, count),
+    around: around.slice(0, count),
+    cloudRow: cloudRow.slice(0, count),
+    ring: ring.slice(0, count),
+    stars,
+  };
+  orbitScenes.set(ctx, scene);
+  return scene;
+}
+
+/** Orbit: a ringed planet beside the chat, its rings sweeping across the whole panel, among stars. */
+function drawOrbit(paint: Paint) {
+  const { phase } = paint;
+  const { cell, base, strong, star } = pixelTones(paint);
+  const map = clouds();
+  const turn = (phase / TAU) * CLOUD_COLS;
+  paintDitherCells(
+    paint,
+    cell,
+    ({ cols, rows, pixels }) => {
+      const scene = orbitScene(paint, cell, cols, rows, base, strong);
+      pixels.set(scene.still);
+      const { cells, light, rim, around, cloudRow, ring } = scene;
+      for (let i = 0; i < cells.length; i++) {
+        const index = cells[i] ?? 0;
+        const col = index % cols;
+        const row = (index - col) / cols;
+        const threshold = BAYER8[(row % 8) * 8 + (col % 8)] ?? 1;
+        const cloud = map[(cloudRow[i] ?? 0) * CLOUD_COLS + (Math.floor((around[i] ?? 0) - turn) % CLOUD_COLS)] ?? 0;
+        const front = ring[i] ?? 0;
+        const surface = (rim[i] ?? 0) + (light[i] ?? 0) * (0.42 + 0.62 * cloud);
+        const shade = front > 0 ? Math.max(front, surface * 0.45) : surface;
+        if (shade > threshold) pixels[index] = shade - 0.5 > threshold * 0.5 ? strong : base;
+      }
+      twinkle(pixels, scene.stars, star, phase);
+    },
+    0,
+  );
+  quietColumn(paint, ORBIT_QUIET);
+}
+
+/** How much of the sea shows behind the reading column. */
+const SEA_QUIET = 0.23;
+/** Where the water meets the sky, as a share of the height. */
+const SEA_HORIZON = 0.46;
+/** Height of one row of waves in pixels: at the horizon, and how much taller it is by the bottom edge. */
+const WAVE_FAR = 4;
+const WAVE_GROWS = 17;
+/** One loop of the motion rolls the light down the water this many times. */
+const SEA_ROLLS = 3;
+const SINE = Float32Array.from({ length: 256 }, (_, i) => Math.sin((i * TAU) / 256));
+
+/** Smooth noise along one line, 0 to 1. Each `line` is a different one. */
+function lineNoise(x: number, line: number): number {
+  const i = Math.floor(x);
+  const t = smooth(x - i);
+  return hash(i, line) * (1 - t) + hash(i + 1, line) * t;
+}
+
+/** Where the moon hangs: in the upper right, clear of the reading column once the chat is wide enough. */
+export function seaMoon(width: number, height: number) {
+  const radius = Math.max(34, Math.min(height * 0.12, width * 0.078));
+  return { x: width - radius * 1.75, y: height * SEA_HORIZON * 0.5, radius };
+}
+
+/** Which row of waves a depth falls in, counting from the horizon; the fraction is the place within the row. */
+export function waveRow(depth: number, waterHeight: number): number {
+  return (waterHeight / WAVE_GROWS) * Math.log(1 + (WAVE_GROWS / WAVE_FAR) * depth);
+}
+
+type SeaScene = {
+  key: string;
+  /** Everything that never moves: the moon, its glow, and the clouds. */
+  still: Uint32Array;
+  /** For every water cell from `firstRow` down: how high the wave stands, how much light it can catch, its turn. */
+  firstRow: number;
+  crest: Float32Array;
+  catches: Float32Array;
+  turn: Uint8Array;
+  stars: Star[];
+};
+const seaScenes = new WeakMap<CanvasRenderingContext2D, SeaScene>();
+
+/** The moon's face, 0 to 1: bright, with a few soft dark seas and a slightly darker edge. */
+function moonFace(dx: number, dy: number): number {
+  const wide = noise(dx * 1.6 + 21, dy * 1.6 + 8, 64);
+  const seas = 0.5 * wide + 0.3 * noise(dx * 4 + 9, dy * 4 + 1, 64) + 0.2 * noise(dx * 10 + 30, dy * 10 + 4, 64);
+  const dark = smooth(Math.max(0, Math.min(1, (seas - 0.4) / 0.3)));
+  return 0.97 - 0.4 * dark - 0.22 * (dx * dx + dy * dy) ** 2;
+}
+
+/** Works out the parts of the sea that stay the same from frame to frame. */
+function seaScene(paint: Paint, cell: number, cols: number, rows: number, base: number, strong: number): SeaScene {
+  const { ctx, width, height, gain } = paint;
+  const key = `${sceneKey(paint)}|${cell}`;
+  const known = seaScenes.get(ctx);
+  if (known?.key === key) return known;
+  const moon = seaMoon(width, height);
+  const horizon = height * SEA_HORIZON;
+  const firstRow = Math.min(rows, Math.ceil(horizon / cell));
+  const still = new Uint32Array(cols * rows);
+  for (let row = 0; row < firstRow; row++) {
+    const y = row * cell;
+    const dy = (y - moon.y) / moon.radius;
+    let from = 0;
+    let to = 0;
+    for (let col = 0; col < cols; col++) {
+      const x = col * cell;
+      // Clouds are long and soft, so they are worked out every eighth cell and blended between.
+      if (col % 8 === 0) {
+        const cloudAt = (at: number) => {
+          const drift = (at - width) * 0.0042;
+          const cloud = 0.6 * noise(drift, y * 0.021 + 5, 1024) + 0.4 * noise(drift * 2.7, y * 0.06, 1024);
+          return Math.max(0, (cloud - 0.5) * 1.5);
+        };
+        from = col ? to : cloudAt(x);
+        to = cloudAt(x + 8 * cell);
+      }
+      const cloud = from + ((to - from) * (col % 8)) / 8;
+      const dx = (x - moon.x) / moon.radius;
+      const distance = Math.sqrt(dx * dx + dy * dy);
+      const glow = 0.4 * Math.exp((1 - distance) * 0.8);
+      const shade = distance < 1 ? moonFace(dx, dy) : Math.max(glow, cloud * (0.35 + 1.5 * glow));
+      const threshold = BAYER8[(row % 8) * 8 + (col % 8)] ?? 1;
+      if (shade > threshold) still[row * cols + col] = shade - 0.5 > threshold * 0.5 ? strong : base;
+    }
+  }
+
+  const water = Math.max(0, rows - firstRow) * cols;
+  const crest = new Float32Array(water);
+  const catches = new Float32Array(water);
+  const turn = new Uint8Array(water);
+  const waterHeight = height - horizon;
+  // Each column's rows bend a little, so the waves are not ruled lines.
+  const bend = Float32Array.from({ length: cols }, (_, col) => 1.5 * lineNoise((col * cell - width) / 170, 7000));
+  for (let row = firstRow; row < rows; row++) {
+    const depth = (row * cell - horizon) / waterHeight;
+    const along = waveRow(depth, waterHeight);
+    const length = 16 + 88 * depth;
+    const path = moon.radius * (0.55 + 2.1 * depth);
+    for (let col = 0; col < cols; col++) {
+      const index = (row - firstRow) * cols + col;
+      const x = col * cell - width;
+      const at = along + (bend[col] ?? 0) * Math.min(1, depth * 6);
+      const line = Math.floor(at);
+      const place = at - line;
+      const shift = hash(line, 9001) * 50;
+      const swell = 0.62 * lineNoise(x / length + shift, line) + 0.38 * lineNoise((x / length) * 2.6, line + 4000);
+      crest[index] = swell * (0.45 + 0.55 * 4 * place * (1 - place));
+      const aside = (x + width - moon.x) / path;
+      const wide = (x + width - moon.x) / (width * 0.4);
+      catches[index] = 0.2 + 0.16 * depth + 0.85 * Math.exp(-aside * aside) + 0.14 * Math.exp(-wide * wide);
+      // The light rolls toward the viewer, a little out of step along each wave.
+      turn[index] = Math.floor((8 - ((at * 0.17) % 8) + lineNoise(x / 130, line + 8000) * 0.5) * 256) & 255;
+    }
+  }
+  const stars = scatterStars(cols, firstRow, gain, (col, row) => {
+    const away = Math.hypot(col * cell - moon.x, row * cell - moon.y);
+    return away > moon.radius * 1.6 && !still[row * cols + col];
+  });
+  const scene: SeaScene = { key, still, firstRow, crest, catches, turn, stars };
+  seaScenes.set(ctx, scene);
+  return scene;
+}
+
+/** Sea: a moon over dark water, its light broken up by rows of waves that fill the panel below the horizon. */
+function drawSea(paint: Paint) {
+  const { phase } = paint;
+  const { cell, base, strong, star } = pixelTones(paint);
+  const roll = Math.round((phase / TAU) * 256 * SEA_ROLLS);
+  paintDitherCells(
+    paint,
+    cell,
+    ({ cols, rows, pixels }) => {
+      const scene = seaScene(paint, cell, cols, rows, base, strong);
+      pixels.set(scene.still);
+      const { firstRow, crest, catches, turn } = scene;
+      let index = 0;
+      for (let row = firstRow; row < rows; row++) {
+        const bayerRow = (row % 8) * 8;
+        for (let col = 0; col < cols; col++, index++) {
+          const lift = (crest[index] ?? 0) + 0.075 * (SINE[((turn[index] ?? 0) + roll) & 255] ?? 0);
+          const lit = Math.max(0, Math.min(1, (lift - 0.4) * 4.5));
+          const shade = 0.04 + lit * (catches[index] ?? 0);
+          const threshold = BAYER8[bayerRow + (col % 8)] ?? 1;
+          if (shade > threshold) pixels[row * cols + col] = shade - 0.5 > threshold * 0.5 ? strong : base;
+        }
+      }
+      twinkle(pixels, scene.stars, star, phase);
+    },
+    0,
+  );
+  quietColumn(paint, SEA_QUIET);
 }
 
 /** Where a picture lands so it covers the whole area without stretching, centered. */
@@ -734,6 +1058,11 @@ export type BackdropDrawing = {
 
 export type BackdropPlace = "chat" | "sidebar";
 
+/** Looks that fill the chat from edge to edge. They belong to the chat alone, so the sidebar stays plain. */
+export function fillsChat(style: BackdropStyle): boolean {
+  return style === "sea" || style === "dither" || style === "orbit";
+}
+
 /** The drawn looks, which can move; the picture and Off cannot. */
 export function isAnimatedStyle(style: BackdropStyle): boolean {
   return style !== "image" && style !== "off";
@@ -743,6 +1072,7 @@ export function isAnimatedStyle(style: BackdropStyle): boolean {
  * The sidebar's versions. Each keeps its look's character but is drawn for a tall, narrow column with text
  * running edge to edge: the marks gather at the bottom and along the edge that meets the chat, then a mask
  * clears the top left, where the project and chat names start. They are drawn quieter than in the chat.
+ * Sea, Dither and Orbit belong to the chat alone, so the sidebar stays plain with them.
  */
 
 /**
@@ -773,55 +1103,6 @@ function keepSidebarNamesClear(paint: Paint) {
   ctx.restore();
 }
 
-/** Contour: lines rising from the bottom-right corner. */
-function drawSidebarContour(paint: Paint) {
-  const { ctx, width: w, height: h, color, gain } = paint;
-  const cx = w * 1.1;
-  const cy = h * 1.03;
-  for (let k = 0; k < 26; k++) {
-    const r0 = 24 + k * 15;
-    ctx.beginPath();
-    for (let i = 0; i <= RING_STEPS; i++) {
-      const t = (i * TAU) / RING_STEPS;
-      const r =
-        r0 + Math.sin(t * 3 + k * 0.35) * 8 + Math.sin(t * 7 - k * 0.2) * 3 + Math.cos(t * 2 + k * 0.6) * k * 0.5;
-      const x = cx + (RING_COS[i] ?? 0) * r;
-      const y = cy + (RING_SIN[i] ?? 0) * r * 1.3;
-      if (i) ctx.lineTo(x, y);
-      else ctx.moveTo(x, y);
-    }
-    const major = k % 5 === 0;
-    ctx.strokeStyle = rgba(color, (major ? 0.42 : 0.24) * (1 - k / 30) * gain);
-    ctx.lineWidth = major ? 1.2 : 0.8;
-    ctx.stroke();
-  }
-}
-
-/** How strong the sidebar's Dither glow is: rising from the bottom, with some up the edge that meets the chat. */
-export function sidebarDitherField(nx: number, ny: number): number {
-  const bottom = Math.max(0, (ny - 0.62) / 0.38);
-  const edge = Math.max(0, (nx - 0.75) / 0.25) * Math.max(0, (ny - 0.3) / 0.7) * 0.5;
-  return Math.min(0.85, bottom * 0.7 + edge);
-}
-
-function drawSidebarDither(paint: Paint) {
-  const { width: w, height: h, color, dark, gain } = paint;
-  const cell = 3;
-  const base = packPixel(color, 0.34 * gain);
-  const strong = packPixel(mix(color, WHITE, dark ? 0.35 : 0.15), 0.6 * gain);
-  paintDitherCells(paint, cell, ({ cols, rows, pixels }) => {
-    for (let row = Math.floor(rows * 0.3); row < rows; row++) {
-      for (let col = 0; col < cols; col++) {
-        const v = sidebarDitherField((col * cell) / w, (row * cell) / h) ** 1.15;
-        const index = (row % 8) * 8 + (col % 8);
-        const threshold = BAYER8[index] ?? 1;
-        if (v <= threshold) continue;
-        pixels[row * cols + col] = v > 0.62 && v - 0.62 > threshold * 0.38 ? strong : base;
-      }
-    }
-  });
-}
-
 /** Dial: a quarter ring in the bottom-right corner, part of it lit. */
 function drawSidebarDial(paint: Paint) {
   const { ctx, width: w, height: h, color, dark, gain } = paint;
@@ -848,25 +1129,6 @@ function drawSidebarDial(paint: Paint) {
   ctx.lineCap = "butt";
 }
 
-/** Wave: halftone dots along the bottom, growing with the swell. */
-function drawSidebarWave(paint: Paint) {
-  const { ctx, width: w, height: h, color, gain } = paint;
-  const step = 8;
-  const band = Math.min(140, h * 0.2);
-  for (let y = step / 2; y < h; y += step) {
-    for (let x = step / 2; x < w; x += step) {
-      const crest = h - band * 0.75 + Math.sin((x / w) * Math.PI * 1.6 + 0.6) * band * 0.18;
-      const v = Math.max(0, Math.min(1, (y - crest) / band + 0.25));
-      const r = 2.6 * v;
-      if (r < 0.35) continue;
-      ctx.fillStyle = rgba(color, (0.14 + 0.36 * v) * gain);
-      ctx.beginPath();
-      ctx.arc(x, y, r, 0, TAU);
-      ctx.fill();
-    }
-  }
-}
-
 function drawSidebarBackdrop(paint: Paint, drawing: BackdropDrawing) {
   const { style } = drawing;
   if (style === "image") {
@@ -877,10 +1139,7 @@ function drawSidebarBackdrop(paint: Paint, drawing: BackdropDrawing) {
   }
   // Quieter than in the chat: the list runs over every part of it.
   const quiet = { ...paint, gain: paint.gain * 0.75 };
-  if (style === "contour") drawSidebarContour(quiet);
-  else if (style === "dither") drawSidebarDither(quiet);
-  else if (style === "dial") drawSidebarDial(quiet);
-  else if (style === "wave") drawSidebarWave(quiet);
+  if (style === "dial") drawSidebarDial(quiet);
   keepSidebarNamesClear(quiet);
 }
 
@@ -911,8 +1170,8 @@ export function drawBackdrop(ctx: CanvasRenderingContext2D, width: number, heigh
       drawImage(ctx, width, height, drawing.image, drawing.imageEffect ?? DEFAULT_IMAGE_EFFECT, strength);
     return;
   }
-  if (style === "contour") drawContour(paint);
+  if (style === "sea") drawSea(paint);
   else if (style === "dither") drawDither(paint);
   else if (style === "dial") drawDial(paint);
-  else drawWave(paint);
+  else drawOrbit(paint);
 }

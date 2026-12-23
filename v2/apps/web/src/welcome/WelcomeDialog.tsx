@@ -727,7 +727,7 @@ function StyleStep({
           </label>
         ))}
       </div>
-      <p className="welcome-under-note">Want both? Settings has Chat + terminal, a chat with a shell under it.</p>
+      <p className="welcome-under-note">Want both? Settings has Chat + terminal, which asks each time you start one.</p>
     </>
   );
 }

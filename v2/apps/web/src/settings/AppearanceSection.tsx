@@ -200,10 +200,10 @@ function LayoutPreview({ layout }: { layout: WindowLayout }) {
 }
 
 const backdropHints: Record<BackdropStyle, string> = {
-  contour: "Thin map lines rising from the bottom right, fading before the text.",
-  dither: "A glow from the bottom and the top-right corner, in small square pixels of two shades.",
+  sea: "A moon over dark water, its light broken up by rows of waves.",
+  dither: "Ridges across the whole chat, in small square pixels of two shades.",
   dial: "A large ring of ticks in the bottom-right corner, part of it lit.",
-  wave: "A wave of round dots along the bottom that grow with the swell.",
+  orbit: "A ringed planet beside the chat, its rings sweeping behind your text, among small stars.",
   image: "Your own picture, as a photo, blurred, dithered, or in halftone.",
   off: "The plain surface, with no background.",
 };

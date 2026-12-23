@@ -79,13 +79,15 @@ import type { SentNotice } from "../review/SendToAgentButton.js";
 import { recordShippedPullRequest, shippedPullRequestOf } from "../review/shippedPullRequests.js";
 import { getBridge, type ZliBridge } from "../runtime/bridge.js";
 import { makeCommandId } from "../runtime/commandId.js";
-import { isRemoteMachine } from "../runtime/machine.js";
+import { currentMachine, isRemoteMachine } from "../runtime/machine.js";
 import { RuntimeProvider, useRuntime, useRuntimeStore, useShellProjection } from "../runtime/RuntimeProvider.js";
 import { AgentTile } from "../sessions/AgentTile.js";
+import { BoardDividers, boardColumns, boardTracks } from "../sessions/BoardDividers.js";
 import { keepRunCleanup, planRuns, type RunGroup, runPosition, withoutRun } from "../sessions/bestOf.js";
 import { branchTarget, chatBranchName, folderBusy, freshBranchName } from "../sessions/branchMove.js";
 import type { KeepParts } from "../sessions/CompareRunsDialog.js";
 import { chatSwitchContext, chatSwitches } from "../sessions/chatSwitches.js";
+import { DeferredTile } from "../sessions/DeferredTile.js";
 import { firstMessageStep, TERMINAL_FIRST_MESSAGE_DELAY_MS, terminalFirstMessage } from "../sessions/firstMessage.js";
 import type { HandoffRequest } from "../sessions/HandoffDialog.js";
 import { canHandOff, inlineFirstMessage, recentContextMessage } from "../sessions/handoff.js";
@@ -108,6 +110,7 @@ import {
   deriveSessions,
   gridLayout,
   isUnsentDraft,
+  MIN_ROW_HEIGHT,
   type PendingLaunch,
   type SessionMode,
   sessionAgentName,
@@ -116,10 +119,12 @@ import {
   sessionStartedBy,
   sessionStopCommands,
   sessionTitle,
+  tileCorners,
 } from "../sessions/sessions.js";
 import { groupFinished, useRunStates } from "../sessions/useRunStates.js";
 import {
   closeProjectAgents,
+  endBoard,
   focusProject,
   forgetSession,
   forgetStaleBoards,
@@ -130,6 +135,7 @@ import {
   openProjectAgents,
   roomBesideGrid,
   sessionProjects,
+  startBoard,
   useWorkbenchState,
   type WorkbenchState,
 } from "../sessions/workbench.js";
@@ -563,22 +569,30 @@ function WorkspaceApp() {
   );
   // The board holds what the sidebar lists as chats. Buddies' jobs, agents brought into a
   // chat, and sub-agent chats stay off it unless the person opens one. Sub-agents in a terminal stay.
-  const tiles = useMemo(() => {
+  const listed = useMemo(() => {
     const parents = sessionParents(sessions);
     return sessions.filter(
       (session) =>
-        !workbench.closed.includes(session.sessionId) &&
-        (session.sessionId === workbench.activeSessionId ||
-          !(
-            isBuddySession(session, buddyChatNames) ||
-            session.thread?.joins ||
-            (session.mode === "chat" && parents.has(session.sessionId))
-          )),
+        session.sessionId === workbench.activeSessionId ||
+        !(
+          isBuddySession(session, buddyChatNames) ||
+          session.thread?.joins ||
+          (session.mode === "chat" && parents.has(session.sessionId))
+        ),
     );
-  }, [sessions, workbench.closed, workbench.activeSessionId, buddyChatNames]);
+  }, [sessions, workbench.activeSessionId, buddyChatNames]);
+  const tiles = useMemo(() => {
+    const closed = new Set(workbench.closed);
+    return listed.filter((session) => !closed.has(session.sessionId));
+  }, [listed, workbench.closed]);
   const projectOf = useMemo(
     () => sessionProjects(sessions, projection?.worktrees ?? []),
     [sessions, projection?.worktrees],
+  );
+  /** The agents a project's board can hold, for the actions that open and close tiles in bulk. */
+  const boardProjectOf = useMemo(
+    () => sessionProjects(listed, projection?.worktrees ?? []),
+    [listed, projection?.worktrees],
   );
   const backgroundSessionIds = useMemo(
     () =>
@@ -595,9 +609,20 @@ function WorkspaceApp() {
   // One chat fills the board unless the person asked for several side by side; the sidebar switches between them.
   // Terminal work keeps its board of agents.
   // Only the "several chats at once" setting puts more than one on screen; the work style never does.
-  const severalOnScreen = settings.severalChats;
+  // Until the board has been started, the chat already on screen stays alone.
+  const machineId = currentMachine(bridge)?.machineId ?? "local";
+  const boardStarted = workbench.boardMachines?.includes(machineId) === true;
+  const severalOnScreen = settings.severalChats && boardStarted;
   const shownAlone = severalOnScreen ? undefined : (activeSession ?? tiles.at(-1));
   const visibleTiles = maximized ? [maximized] : shownAlone ? [shownAlone] : tiles;
+  const shownId = visibleTiles[0]?.sessionId;
+  useEffect(() => {
+    if (!projection || settings.severalChats === boardStarted) return;
+    const sessionIds = sessions.map((session) => session.sessionId);
+    updateWorkbench((state) =>
+      settings.severalChats ? startBoard(state, machineId, sessionIds, shownId) : endBoard(state),
+    );
+  }, [projection, machineId, settings.severalChats, boardStarted, sessions, shownId, updateWorkbench]);
   const findWorktree = useCallback(
     (worktreeId: string | undefined) => projection?.worktrees.find((worktree) => worktree.worktreeId === worktreeId),
     [projection?.worktrees],
@@ -1082,7 +1107,7 @@ function WorkspaceApp() {
   );
   const openUsage = () => {
     setPaletteOpen(false);
-    // Usage and cost live in Settings now, beside the plan limits, rather than in a window of their own.
+    // Usage and cost live in Settings now, rather than in a window of their own.
     setSettingsSection("usage");
   };
   const shortcuts = useShortcuts();
@@ -1676,17 +1701,11 @@ function WorkspaceApp() {
     if (issueStart) {
       rememberIssueLink(worktreeId, { ...issueStart.link, sessionId: launch.sessionId, linkedAt: launch.createdAt });
     }
-    // Chat + terminal puts a shell under a new chat.
-    const withTerminal =
-      request.mode === "chat" &&
-      resolveLaunchDefaults(readAppSettings(), request.project.projectId).withTerminal === true;
-    if (withTerminal) setDrawerAutoStart(true);
     updateWorkbench((state) => ({
       ...state,
       pending: [...state.pending, launch],
       activeSessionId: launch.sessionId,
       maximizedSessionId: undefined,
-      ...(withTerminal ? { drawerOpen: true } : {}),
     }));
     setSelectedWorktreeId(worktreeId);
     setNewAgentProject(undefined);
@@ -1742,9 +1761,10 @@ function WorkspaceApp() {
       (choice?.provider
         ? projection.providers?.find((entry) => entry.provider === choice.provider && entry.status === "found")
         : undefined) ?? defaultAgent(pickableProviders(projection.providers) ?? [], defaults.provider);
-    // New chat is a chat. Only someone who chose Terminal in Settings, or has no agent installed yet, gets the
-    // dialog; the dialog with every option is also in the palette as New agent with options.
-    if (!target || defaults.mode === "terminal" || !agent) {
+    // New chat is a chat. Someone who chose Terminal or Chat + terminal in Settings, or has no agent installed yet,
+    // gets the dialog to pick from, unless they already typed
+    // the first message. The dialog with every option is also in the palette as New agent with options.
+    if (!target || defaults.mode === "terminal" || (defaults.withTerminal && !typed?.trim()) || !agent) {
       openNewAgentDialog(project);
       return;
     }
@@ -3181,22 +3201,22 @@ function WorkspaceApp() {
    * agent it focuses.
    */
   const showOnlyProject = (projectId: string) => {
-    const next = focusProject(workbench, projectOf, projectId);
+    const next = focusProject(workbench, boardProjectOf, projectId);
     if (next === workbench) return;
-    updateWorkbench((state) => focusProject(state, projectOf, projectId));
+    updateWorkbench((state) => focusProject(state, boardProjectOf, projectId));
     const focused = sessions.find((session) => session.sessionId === next.activeSessionId);
     if (focused) setSelectedWorktreeId(focused.worktreeId);
   };
   /** Bulk tile changes for one project. None of them stops an agent, so none asks first. */
   const projectAgentActions = (projectId: string): ProjectAgentActions => {
-    const changes = (change: typeof focusProject) => change(workbench, projectOf, projectId) !== workbench;
+    const changes = (change: typeof focusProject) => change(workbench, boardProjectOf, projectId) !== workbench;
     return {
       focus: changes(focusProject) ? () => showOnlyProject(projectId) : undefined,
       open: changes(openProjectAgents)
-        ? () => updateWorkbench((state) => openProjectAgents(state, projectOf, projectId))
+        ? () => updateWorkbench((state) => openProjectAgents(state, boardProjectOf, projectId))
         : undefined,
       close: changes(closeProjectAgents)
-        ? () => updateWorkbench((state) => closeProjectAgents(state, projectOf, projectId))
+        ? () => updateWorkbench((state) => closeProjectAgents(state, boardProjectOf, projectId))
         : undefined,
     };
   };
@@ -3414,7 +3434,7 @@ function WorkspaceApp() {
       group: "Go to",
       action: () => setPromptManager({ projectId: contextProject?.projectId }),
     },
-    ...(contextProject && focusProject(workbench, projectOf, contextProject.projectId) !== workbench
+    ...(contextProject && focusProject(workbench, boardProjectOf, contextProject.projectId) !== workbench
       ? [
           {
             label: "Show only this project",
@@ -3643,6 +3663,10 @@ function WorkspaceApp() {
     reachRequest !== undefined ||
     whatsNew !== undefined;
   const { columns, rows, tall } = gridLayout(visibleTiles.length, gridWidth);
+  const boardShape = `${columns}x${rows}`;
+  const boardSizes = workbench.boardSizes?.[boardShape];
+  const gridHeight = workspaceSpace && workspaceSpace.height - (workbench.drawerOpen ? shownDrawerHeight : 0);
+  const gridScrolls = rows > 1 && gridHeight !== undefined && rows * MIN_ROW_HEIGHT + rows - 1 > gridHeight;
   const handoffSession = handoffRequest
     ? sessions.find((session) => session.sessionId === handoffRequest.sessionId)
     : undefined;
@@ -3876,109 +3900,137 @@ function WorkspaceApp() {
                         <div
                           className="agent-grid"
                           style={{
-                            gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
+                            gridTemplateColumns: boardColumns(columns, boardSizes?.columns),
                             // Rows keep a usable height; past that the grid scrolls.
-                            gridTemplateRows: `repeat(${rows}, minmax(${rows > 1 ? 260 : 0}px, 1fr))`,
+                            gridTemplateRows: boardTracks(rows, boardSizes?.rows, rows > 1 ? MIN_ROW_HEIGHT : 0),
                           }}
                         >
                           {visibleTiles.map((session, index) => (
-                            <AgentTile
+                            <DeferredTile
                               key={session.sessionId}
-                              projection={projection}
-                              session={session}
+                              sessionId={session.sessionId}
+                              title={sessionTitle(session, projection.messages, projection.providers)}
                               tall={index < tall}
-                              accountLabel={accountLabel(loadedAccounts, sessionAccountId(session))}
-                              worktree={findWorktree(session.worktreeId)}
-                              active={session.sessionId === activeSession?.sessionId}
-                              maximized={maximized?.sessionId === session.sessionId}
-                              canMaximize={severalOnScreen && tiles.length > 1}
-                              closable={severalOnScreen || session.mode !== "chat"}
-                              onFocus={() => focusSession(session)}
-                              onToggleMaximize={() =>
-                                updateWorkbench((state) => ({
-                                  ...state,
-                                  maximizedSessionId:
-                                    state.maximizedSessionId === session.sessionId ? undefined : session.sessionId,
-                                }))
-                              }
-                              onStop={() => void stopSession(session)}
-                              onClose={() => closeTile(session)}
-                              onRename={
-                                sessionRenameCommand(session, null)
-                                  ? () => setRenameRequestId(session.sessionId)
-                                  : undefined
-                              }
-                              startedBy={parentChip(session)}
-                              onOpenUrl={(url) => {
-                                focusSession(session);
-                                setBrowserOpen({ url, worktreeId: session.worktreeId, key: Date.now() });
-                                setSidePane("browser");
-                              }}
-                              onOpenPullRequest={() => {
-                                focusSession(session);
-                                setSidePane("pullRequest");
-                              }}
-                              onOpenDiff={(path) => {
-                                focusSession(session);
-                                setSidePane("review");
-                                setReviewFocus(path ? { path, nonce: Date.now() } : undefined);
-                              }}
-                              onStart={(mode) => startInSession(session, mode)}
-                              onRetryPending={() => retryPending(session)}
-                              onDismissPending={() => closeTileNow(session)}
-                              onReviewSetup={() => reviewSetup(session.worktreeId)}
-                              onShowSetupOutput={() => showSetupOutput(session.worktreeId)}
-                              onRetrySetup={() => void retrySetup(session.worktreeId)}
-                              onContinueSetup={() => void continueSetup(session.worktreeId)}
-                              onSwitchAgent={
-                                newChatTarget(session)
-                                  ? (provider, model, accountId) => switchChatAgent(session, provider, model, accountId)
-                                  : undefined
-                              }
-                              onDraftChange={(change) => changeDraft(session.sessionId, change)}
-                              onDraftMove={(place) => moveDraft(session.sessionId, place)}
-                              onAddFolder={bridge ? addChatFolder : undefined}
-                              onDraftSend={(message) => sendDraft(session, message)}
-                              onMoveChat={
-                                newChatTarget(session) &&
-                                !sentDrafts.current.has(session.sessionId) &&
-                                !sessionHasMessages(session, projection.messages)
-                                  ? (place) => moveChat(session, place)
-                                  : undefined
-                              }
-                              onSwitchBranch={
-                                newChatTarget(session) && session.thread
-                                  ? (place) => switchChatBranch(session, place)
-                                  : undefined
-                              }
-                              onNewChat={newChatTarget(session) ? () => newChatOnBranch(session, true) : undefined}
-                              canCarryContext={canHandOff(session, projection.messages)}
-                              onOpenChat={(threadId) => void openChat(session, threadId)}
-                              onOpenConnectors={openConnectors}
-                              run={runPosition(workbench.groups, session.sessionId)}
-                              runsCard={runsCardFor(session.sessionId)}
-                              onStartRuns={
-                                runPosition(workbench.groups, session.sessionId)
-                                  ? undefined
-                                  : (request) => startRuns(session, request)
-                              }
-                              onBringIn={session.thread ? (request) => bringIntoChat(session, request) : undefined}
-                              onDiscardGuest={discardGuest}
-                              onRemoveGuest={removeGuest}
-                              onOpenAgent={openAgent}
-                              onBranch={(branch) => branchChat(session, branch)}
-                              onNewChatWithPrompt={(text) => newChatWithPrompt(session, text)}
-                              onAskAside={(question, start) => askAside(session, question, start)}
-                              onCloseAside={closeAside}
-                              sideChatPanel={{
-                                host: sideChatHost,
-                                // Only once the panel holds this chat's tabs, not the chat focus just left.
-                                tabOpen: panelOwner.current === session.sessionId && panelTabs.includes("sideChat"),
-                                onShow: () => setSidePane("sideChat"),
-                                onHide: () => closePanelTab("sideChat"),
-                              }}
-                            />
+                              corners={tileCorners(index, { columns, tall }, gridScrolls)}
+                              now={visibleTiles.length === 1 || session.sessionId === activeSession?.sessionId}
+                            >
+                              {() => (
+                                <AgentTile
+                                  projection={projection}
+                                  session={session}
+                                  tall={index < tall}
+                                  corners={tileCorners(index, { columns, tall }, gridScrolls)}
+                                  accountLabel={accountLabel(loadedAccounts, sessionAccountId(session))}
+                                  worktree={findWorktree(session.worktreeId)}
+                                  active={session.sessionId === activeSession?.sessionId}
+                                  maximized={maximized?.sessionId === session.sessionId}
+                                  canMaximize={severalOnScreen && tiles.length > 1}
+                                  closable={severalOnScreen || session.mode !== "chat"}
+                                  onFocus={() => focusSession(session)}
+                                  onToggleMaximize={() =>
+                                    updateWorkbench((state) => ({
+                                      ...state,
+                                      maximizedSessionId:
+                                        state.maximizedSessionId === session.sessionId ? undefined : session.sessionId,
+                                    }))
+                                  }
+                                  onStop={() => void stopSession(session)}
+                                  onClose={() => closeTile(session)}
+                                  onRename={
+                                    sessionRenameCommand(session, null)
+                                      ? () => setRenameRequestId(session.sessionId)
+                                      : undefined
+                                  }
+                                  startedBy={parentChip(session)}
+                                  onOpenUrl={(url) => {
+                                    focusSession(session);
+                                    setBrowserOpen({ url, worktreeId: session.worktreeId, key: Date.now() });
+                                    setSidePane("browser");
+                                  }}
+                                  onOpenPullRequest={() => {
+                                    focusSession(session);
+                                    setSidePane("pullRequest");
+                                  }}
+                                  onOpenDiff={(path) => {
+                                    focusSession(session);
+                                    setSidePane("review");
+                                    setReviewFocus(path ? { path, nonce: Date.now() } : undefined);
+                                  }}
+                                  onStart={(mode) => startInSession(session, mode)}
+                                  onRetryPending={() => retryPending(session)}
+                                  onDismissPending={() => closeTileNow(session)}
+                                  onReviewSetup={() => reviewSetup(session.worktreeId)}
+                                  onShowSetupOutput={() => showSetupOutput(session.worktreeId)}
+                                  onRetrySetup={() => void retrySetup(session.worktreeId)}
+                                  onContinueSetup={() => void continueSetup(session.worktreeId)}
+                                  onSwitchAgent={
+                                    newChatTarget(session)
+                                      ? (provider, model, accountId) =>
+                                          switchChatAgent(session, provider, model, accountId)
+                                      : undefined
+                                  }
+                                  onDraftChange={(change) => changeDraft(session.sessionId, change)}
+                                  onDraftMove={(place) => moveDraft(session.sessionId, place)}
+                                  onAddFolder={bridge ? addChatFolder : undefined}
+                                  onDraftSend={(message) => sendDraft(session, message)}
+                                  onMoveChat={
+                                    newChatTarget(session) &&
+                                    !sentDrafts.current.has(session.sessionId) &&
+                                    !sessionHasMessages(session, projection.messages)
+                                      ? (place) => moveChat(session, place)
+                                      : undefined
+                                  }
+                                  onSwitchBranch={
+                                    newChatTarget(session) && session.thread
+                                      ? (place) => switchChatBranch(session, place)
+                                      : undefined
+                                  }
+                                  onNewChat={newChatTarget(session) ? () => newChatOnBranch(session, true) : undefined}
+                                  canCarryContext={canHandOff(session, projection.messages)}
+                                  onOpenChat={(threadId) => void openChat(session, threadId)}
+                                  onOpenConnectors={openConnectors}
+                                  run={runPosition(workbench.groups, session.sessionId)}
+                                  runsCard={runsCardFor(session.sessionId)}
+                                  onStartRuns={
+                                    runPosition(workbench.groups, session.sessionId)
+                                      ? undefined
+                                      : (request) => startRuns(session, request)
+                                  }
+                                  onBringIn={session.thread ? (request) => bringIntoChat(session, request) : undefined}
+                                  onDiscardGuest={discardGuest}
+                                  onRemoveGuest={removeGuest}
+                                  onOpenAgent={openAgent}
+                                  onBranch={(branch) => branchChat(session, branch)}
+                                  onNewChatWithPrompt={(text) => newChatWithPrompt(session, text)}
+                                  onAskAside={(question, start) => askAside(session, question, start)}
+                                  onCloseAside={closeAside}
+                                  sideChatPanel={{
+                                    host: sideChatHost,
+                                    // Only once the panel holds this chat's tabs, not the chat focus just left.
+                                    tabOpen: panelOwner.current === session.sessionId && panelTabs.includes("sideChat"),
+                                    onShow: () => setSidePane("sideChat"),
+                                    onHide: () => closePanelTab("sideChat"),
+                                  }}
+                                />
+                              )}
+                            </DeferredTile>
                           ))}
+                          <BoardDividers
+                            columns={columns}
+                            rows={rows}
+                            tall={tall}
+                            scrolls={gridScrolls}
+                            sizes={boardSizes}
+                            onResize={(change) =>
+                              updateWorkbench((state) => ({
+                                ...state,
+                                boardSizes: {
+                                  ...state.boardSizes,
+                                  [boardShape]: { ...state.boardSizes?.[boardShape], ...change },
+                                },
+                              }))
+                            }
+                          />
                         </div>
                       </>
                     )}

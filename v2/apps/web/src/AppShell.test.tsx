@@ -775,9 +775,24 @@ describe("AppShell", () => {
   });
 });
 
+describe("Chat + terminal", () => {
+  afterEach(() => updateAppSettings(() => DEFAULT_SETTINGS));
+  it("asks for the agent on New chat and leaves the terminal drawer closed", async () => {
+    updateAppSettings((current) => ({ ...current, defaults: { mode: "chat", withTerminal: true } }));
+    const container = await render(makeBridge(discovered));
+    await act(async () => button(container, "New chat")?.click());
+    expect(container.querySelector('[role="dialog"][aria-label="New agent"]')).not.toBeNull();
+    expect(container.querySelector(".terminal-drawer")).toBeNull();
+  });
+});
+
 describe("Project boards", () => {
   // Boards put several agents on screen at once.
-  beforeEach(() => updateAppSettings((current) => ({ ...current, severalChats: true })));
+  beforeEach(() => {
+    updateAppSettings((current) => ({ ...current, severalChats: true }));
+    // A board that was started before these agents were, so each of them opened on it.
+    window.localStorage.setItem("zli.workbench.v1", JSON.stringify({ setAside: [], boardMachines: ["local"] }));
+  });
   const shopId = ProjectId.parse("00000000-0000-4000-8000-000000000020");
   const shopWorktreeId = WorktreeId.parse("00000000-0000-4000-8000-000000000021");
   const ids = {
@@ -818,6 +833,47 @@ describe("Project boards", () => {
     if (!item) throw new Error(`The ${project} menu has no ${label}.`);
     await act(async () => item.click());
   };
+
+  for (const mode of ["terminal", "chat"] as const) {
+    it(`turning on several chats keeps the one ${mode} on screen and adds only what is opened`, async () => {
+      window.localStorage.removeItem("zli.workbench.v1");
+      updateAppSettings((current) => ({ ...current, severalChats: false }));
+      const many = Array.from(
+        { length: 30 },
+        (_, index) => `00000000-0000-4000-8000-0000000004${String(index).padStart(2, "0")}`,
+      );
+      const chat = (sessionId: string) =>
+        ({
+          threadId: sessionId,
+          worktreeId,
+          sessionId,
+          provider: "claude-code",
+          status: "ready",
+          permissionMode: "full-access",
+          capabilities: {},
+        }) as unknown as RuntimeProjection["threads"][number];
+      const container = await render(
+        makeBridge({
+          ...discovered,
+          terminals: mode === "terminal" ? many.map((id) => ({ ...bob(id, worktreeId), terminalId: id }) as never) : [],
+          threads: mode === "chat" ? many.map(chat) : [],
+        }),
+      );
+      const [first] = shown(container);
+      expect(shown(container)).toHaveLength(1);
+
+      await act(async () => updateAppSettings((current) => ({ ...current, severalChats: true })));
+      expect(shown(container)).toEqual([first]);
+
+      const row = container.querySelector<HTMLButtonElement>(".session-row:not(.is-active)");
+      await act(async () => row?.click());
+      expect(shown(container)).toHaveLength(2);
+
+      await act(async () => updateAppSettings((current) => ({ ...current, severalChats: false })));
+      expect(shown(container)).toHaveLength(1);
+      expect(JSON.parse(window.localStorage.getItem("zli.workbench.v1") ?? "{}").closed).toEqual([]);
+    });
+  }
 
   it("swaps one project's agents for another's and back, without stopping any agent", async () => {
     const dispatched: unknown[] = [];
