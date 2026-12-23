@@ -34,8 +34,10 @@ export function switchNotice(
       : "Moved to another folder";
     return { messageId: `${PREFIX}${to.threadId}`, threadId: to.threadId, role: "system", text };
   }
-  const fromName = from.name ?? providerDisplayName(from.provider, providers);
-  const toName = to.name ?? providerDisplayName(to.provider, providers);
+  // A chat that kept its name names the agents instead, or both sides would read the same.
+  const kept = from.name === to.name;
+  const fromName = (kept ? undefined : from.name) ?? providerDisplayName(from.provider, providers);
+  const toName = (kept ? undefined : to.name) ?? providerDisplayName(to.provider, providers);
   const model = modelName(to, providers) ?? to.model;
   const text =
     from.provider === to.provider

@@ -1,4 +1,4 @@
-import { ProjectId, type RuntimeProjection, WorktreeId } from "@zli-v2/contracts";
+import { MOVE_COMMAND_TYPES, ProjectId, type RuntimeProjection, WorktreeId } from "@zli-v2/contracts";
 import { describe, expect, it } from "vitest";
 
 import { checkPhoneMessage, isPhoneCommand, PHONE_COMMANDS, worktreeRoot } from "./policy.js";
@@ -56,6 +56,20 @@ function decide(body: Record<string, unknown>) {
 }
 
 describe("phone message policy", () => {
+  it("lets a phone move a chat to another agent", () => {
+    const cwd = "/home/sam/app-worktrees/fix";
+    const next = "60000000-0000-4000-8000-000000000002";
+    expect(decide({ type: "thread.interrupt", threadId })).toBe("forward");
+    expect(decide({ type: "thread.stop", threadId })).toBe("forward");
+    expect(
+      decide({ type: "thread.start", threadId: next, worktreeId, provider: "codex", cwd, continues: threadId }),
+    ).toBe("forward");
+    expect(decide({ type: "thread.queue", threadId: next, queueId: "q1", text: "Go on", context: "So far" })).toBe(
+      "forward",
+    );
+    expect(decide({ type: "thread.queue.remove", threadId, queueId: "q1" })).toBe("forward");
+  });
+
   it("forwards reads: subscribe, projection.get, and terminal.attach", () => {
     expect(checkPhoneMessage({ type: "subscribe", afterSequence: 4 }, projection).kind).toBe("forward");
     expect(checkPhoneMessage({ type: "projection.get" }, projection).kind).toBe("forward");
@@ -131,6 +145,11 @@ describe("phone message policy", () => {
     expect(decide({ type: "task.cancel", taskId: "t1" })).toBe("forward");
     expect(decide({ type: "goal.stop", goalId: "g1" })).toBe("forward");
     expect(decide({ type: "task.retry", taskId: "t1" })).toBe("forward");
+  });
+
+  it("cannot move chats between machines, or mark one as moved", () => {
+    for (const type of [...MOVE_COMMAND_TYPES, "thread.move.set", "thread.import"])
+      expect(isPhoneCommand(type), type).toBe(false);
   });
 
   it("only lists real runtime commands", () => {

@@ -281,7 +281,7 @@ svg.permission-icon.is-full-access, .composer-footer .picker-trigger > svg.permi
 
 /* ---------- Best of N popover ---------- */
 /* Same dark surface as the picker menus, anchored to the composer's top edge. */
-.best-of { position: absolute; z-index: 5; right: 0; bottom: calc(100% + var(--zli-space-2)); width: min(420px, 100%); padding: var(--zli-space-1) var(--zli-space-1) var(--zli-space-2); border: 1px solid var(--zli-border-strong); border-radius: var(--zli-radius-lg); background: var(--zli-overlay); box-shadow: var(--zli-shadow-pop); color: var(--zli-text); }
+.best-of { position: absolute; z-index: 5; right: 0; bottom: calc(100% + var(--zli-space-2)); width: min(600px, 100%); padding: var(--zli-space-1) var(--zli-space-1) var(--zli-space-2); container: best-of / inline-size; border: 1px solid var(--zli-border-strong); border-radius: var(--zli-radius-lg); background: var(--zli-overlay); box-shadow: var(--zli-shadow-pop); color: var(--zli-text); }
 .best-of-head { display: flex; align-items: center; gap: var(--zli-space-2); padding: var(--zli-space-1) var(--zli-space-1) var(--zli-space-1) var(--zli-space-2); }
 .best-of-head > svg { color: var(--zli-muted); }
 .best-of-title { flex: 1; font-size: var(--zli-text-sm); font-weight: 500; }
@@ -289,13 +289,17 @@ svg.permission-icon.is-full-access, .composer-footer .picker-trigger > svg.permi
 .best-of-count { min-width: 26px; height: 20px; padding: 0 var(--zli-space-1-5); border: 0; border-radius: var(--zli-radius-xs); background: transparent; color: var(--zli-muted); cursor: default; font-size: var(--zli-text-xs); font-variant-numeric: tabular-nums; }
 .best-of-count:hover { color: var(--zli-text); }
 .best-of-count[aria-pressed="true"] { background: var(--zli-active); color: var(--zli-text); font-weight: 500; }
+.best-of-lineups { max-width: calc(100% - 2 * var(--zli-space-1)); flex-wrap: wrap; margin: var(--zli-space-1) var(--zli-space-1) var(--zli-space-2); }
 .best-of-runs { display: flex; flex-direction: column; gap: 1px; margin: 0; padding: 0; list-style: none; }
 .best-of-run { display: flex; align-items: center; gap: var(--zli-space-1); min-width: 0; padding: 2px var(--zli-space-1) 2px var(--zli-space-2); border-radius: var(--zli-radius-sm); }
 .best-of-run:hover { background: var(--zli-hover); }
 .best-of-run-label { flex: 0 0 44px; color: var(--zli-dim); font-size: var(--zli-text-xs); font-variant-numeric: tabular-nums; }
 .best-of-run .picker-trigger { min-width: 0; }
+.best-of-approach { margin-left: auto; }
 .best-of-agent .picker-trigger-label { max-width: 120px; }
 .best-of-model .picker-trigger-label { max-width: 150px; }
+.best-of-approach .picker-trigger-label { max-width: 150px; }
+@container best-of (max-width: 480px) { .best-of-lineups { border-radius: 14px; } .best-of-run { display: grid; grid-template-columns: 44px auto minmax(0, 1fr); } .best-of-approach { grid-column: 2 / -1; justify-self: start; margin-left: 0; } }
 .best-of-error { display: flex; align-items: center; gap: var(--zli-space-1-5); margin: var(--zli-space-1-5) var(--zli-space-2) 0; color: var(--zli-red); font-size: var(--zli-text-xs); }
 .best-of-footer { display: flex; align-items: center; gap: var(--zli-space-3); margin-top: var(--zli-space-1-5); padding: var(--zli-space-2) var(--zli-space-1) 0 var(--zli-space-2); border-top: 1px solid var(--zli-border); color: var(--zli-dim); font-size: var(--zli-text-xs); }
 .best-of-footer > span { flex: 1; min-width: 0; }
@@ -657,6 +661,11 @@ span.room-person-chip { color: var(--zli-muted); }
 .tray-head { display: flex; min-height: 34px; align-items: center; gap: var(--zli-space-1); padding: 0 6px; }
 .tray-title { flex: 0 0 auto; color: var(--zli-text); font-size: var(--zli-text-sm); font-weight: 500; }
 .tray-meta { min-width: 0; flex: 1; overflow: hidden; color: var(--zli-dim); font-size: var(--zli-text-xs); text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---------- A change that waits for the reply ---------- */
+.switch-line .tray-head { padding: 4px 6px 4px 14px; }
+.switch-line-text { min-width: 0; flex: 1; margin: 0; color: var(--zli-text); font-size: var(--zli-text-sm); overflow-wrap: anywhere; }
+.switch-line-detail { display: -webkit-box; margin: 0; padding: 0 14px 8px; overflow: hidden; color: var(--zli-muted); font-size: var(--zli-text-xs); overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 
 /* ---------- The agent's plan ---------- */
 /* One tick per step on the right shows how far it is at a glance, the way a progress bar would without the

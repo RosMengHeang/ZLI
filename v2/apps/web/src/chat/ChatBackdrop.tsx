@@ -4,6 +4,7 @@ import { type ChatBackdrop as ChatBackdropSettings, useAppSettings } from "../se
 import {
   type BackdropPlace,
   drawBackdrop,
+  fillsChat,
   hexToRgb,
   isAnimatedStyle,
   type Point,
@@ -20,7 +21,7 @@ const TAU = Math.PI * 2;
 const LOOP_SECONDS = 24;
 const SPEED = TAU / LOOP_SECONDS;
 /** The looks drawn cell by cell redraw less often than the smooth ones. */
-const FRAME_SECONDS: Record<string, number> = { dither: 1 / 18, wave: 1 / 20 };
+const FRAME_SECONDS: Record<string, number> = { dither: 1 / 18, orbit: 1 / 18, sea: 1 / 18 };
 const DEFAULT_FRAME_SECONDS = 1 / 30;
 const RIPPLE_FRAME_SECONDS = 1 / 24;
 /** A pointer left in place this long counts as resting, so reading a chat costs nothing. */
@@ -296,6 +297,7 @@ export function BackdropCanvas({
 export function ChatBackdrop({ place = "chat", working = false }: { place?: BackdropPlace; working?: boolean } = {}) {
   const { chatBackdrop } = useAppSettings();
   if (chatBackdrop.style === "off") return null;
+  if (place === "sidebar" && fillsChat(chatBackdrop.style)) return null;
   return (
     <div
       className="chat-backdrop"

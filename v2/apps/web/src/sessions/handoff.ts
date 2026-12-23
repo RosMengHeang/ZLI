@@ -147,6 +147,9 @@ const FAILURE_LINE_CHARS = 300;
  * says what happened, so the next agent does not try again what already failed.
  */
 export function workRecord(activities: readonly ThreadActivityProjection[]): string | undefined {
+  const last = activities.findLast((step) => step.kind !== "reasoning");
+  const cutOff =
+    last?.status === "running" ? oneLine((last.command ?? last.title).trim(), FAILURE_LINE_CHARS) : undefined;
   const changed: string[] = [];
   const seenFiles = new Set<string>();
   const failures: string[] = [];
@@ -170,8 +173,9 @@ export function workRecord(activities: readonly ThreadActivityProjection[]): str
     const reason = lastLine(step.detail);
     failures.push(`- \`${oneLine(line, FAILURE_LINE_CHARS)}\`${reason ? `: ${reason}` : ""}`);
   }
-  if (changed.length === 0 && failures.length === 0) return undefined;
+  if (changed.length === 0 && failures.length === 0 && !cutOff) return undefined;
   const parts: string[] = [];
+  if (cutOff) parts.push(`Not finished when it stopped, so check what it left behind: \`${cutOff}\`.`);
   if (changed.length > 0) {
     const listed = changed.slice(0, LISTED_FILES).join(", ");
     const more = changed.length > LISTED_FILES ? `, and ${changed.length - LISTED_FILES} more` : "";

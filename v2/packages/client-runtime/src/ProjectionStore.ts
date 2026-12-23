@@ -6,6 +6,7 @@ import {
   deliverAgentMessage,
   deriveSharedProjectContexts,
   finishTurnActivities,
+  importChat,
   isBuddyEvent,
   isHuddleEvent,
   pruneDevServers,
@@ -16,6 +17,7 @@ import {
   recordTurnStatus,
   removeDevServer,
   removeSession,
+  setThreadMove,
   type ThreadActivityProjection,
   upsertDevServer,
   upsertThreadActivity,
@@ -336,6 +338,15 @@ export class ProjectionStore {
           lastSequence: envelope.sequence,
         };
         break;
+      case "thread.move.changed":
+        this.#projection = {
+          ...setThreadMove(current, event.threadId, event.move),
+          lastSequence: envelope.sequence,
+        };
+        break;
+      case "thread.imported":
+        this.#projection = { ...importChat(current, event.chat), lastSequence: envelope.sequence };
+        break;
       case "thread.fork.resolved":
         this.#projection = {
           ...current,
@@ -463,7 +474,7 @@ export class ProjectionStore {
         };
         break;
       case "thread.send.requested": {
-        const { permissionMode } = event;
+        const { permissionMode, reasoningEffort } = event;
         this.#projection = {
           ...current,
           threads: current.threads.map((thread) =>
@@ -472,6 +483,7 @@ export class ProjectionStore {
                   ...withSuggestion(thread, undefined),
                   ...(thread.status === "idle" ? { status: "working" as const, updatedAt: envelope.occurredAt } : {}),
                   ...(permissionMode ? { permissionMode } : {}),
+                  ...(reasoningEffort ? { reasoningEffort } : {}),
                 }
               : thread,
           ),

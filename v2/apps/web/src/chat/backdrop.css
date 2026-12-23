@@ -18,8 +18,7 @@
   background: var(--veil-top), var(--veil-bottom), var(--veil-column);
 }
 /*
- * The drawn looks clear the reading column themselves and keep their marks to the edges, many of them
- * along the bottom, so they keep only the wash under the header.
+ * The drawn looks clear or quiet the reading column themselves, so they keep only the wash under the header.
  */
 .chat-backdrop:not([data-style="image"]) .chat-backdrop-veil { background: var(--veil-top); }
 /*

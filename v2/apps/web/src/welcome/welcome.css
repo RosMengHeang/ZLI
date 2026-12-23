@@ -299,7 +299,7 @@
 .welcome-pick-bar { display: flex; align-items: center; justify-content: space-between; margin-bottom: var(--zli-space-2); color: var(--zli-dim); font-size: var(--zli-text-sm); }
 .welcome-pick-count { font-variant-numeric: tabular-nums; }
 
-/* Buddy tour drawings: a chat line, a check list and the Waiting on you card. */
+/* Buddy tour drawings: a chat line, a check list and the Needs you card. */
 .welcome-lede kbd { height: auto; color: var(--zli-text); font-family: var(--zli-mono); font-size: var(--zli-text-xs); }
 .art-chat { display: flex; width: 100%; flex-direction: column; gap: var(--zli-space-3); font-size: var(--zli-text-xs); }
 .art-bubble {

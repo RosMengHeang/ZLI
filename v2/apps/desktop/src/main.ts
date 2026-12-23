@@ -20,11 +20,13 @@ import {
   BrowserSetViewportInput,
   BrowserTabIdInput,
   BrowserWaitForNetworkIdleInput,
+  FreePortsInput,
   LOCAL_MACHINE_ID,
   MobileTestInput,
   type OpenInApp,
   OpenInRequest,
   RpcRequest,
+  RunPreviewReloadInput,
   type RuntimeProjection,
   TerminalId,
   withoutPrivateEnv,
@@ -70,6 +72,7 @@ import {
   type WakeableWebContents,
 } from "./browser/HiddenRendering.js";
 import { createProjectCheckout } from "./browser/projectCheckout.js";
+import { freePorts, type PreviewViewLike, RunPreviews } from "./browser/RunPreviews.js";
 import { worktreeBusy } from "./browser/TabParking.js";
 import { createWindowCapture, hasSystemPicker, parseSourceId } from "./capture/WindowCapture.js";
 import { DesktopDiagnostics } from "./diagnostics/DesktopDiagnostics.js";
@@ -79,8 +82,11 @@ import { CloudSecretStore } from "./machines/cloud/CloudSecretStore.js";
 import { InstaboxProvider } from "./machines/cloud/InstaboxProvider.js";
 import { HostKeyTrust } from "./machines/hostKeys.js";
 import { MachineStore } from "./machines/MachineStore.js";
-import { MachineSwitcher } from "./machines/MachineSwitcher.js";
+import { localMachineLabel, MachineSwitcher } from "./machines/MachineSwitcher.js";
 import { installMachineIpcGuard, registerMachineIpc } from "./machines/machineIpc.js";
+import { MoveCoordinator } from "./machines/move/MoveCoordinator.js";
+import { MoveJournal } from "./machines/move/MoveJournal.js";
+import { localMoveMachine, remoteMoveMachine } from "./machines/move/moveMachines.js";
 import { PeerClientManager } from "./machines/peer/PeerClientManager.js";
 import { PeerHostManager } from "./machines/peer/PeerHostManager.js";
 import { PeerMachine } from "./machines/peer/PeerMachine.js";
@@ -221,6 +227,7 @@ const runtimeFeed: Pick<RuntimeClient, "projection" | "subscribe"> = {
   },
 };
 let browserManager: BrowserManager | undefined;
+let runPreviews: RunPreviews | undefined;
 let browserControl: BrowserControlServer | undefined;
 let mobile: MobileService | undefined;
 const phoneStreams = new Set<(event: import("@zli-v2/contracts").MobileStreamEvent) => void>();
@@ -492,6 +499,27 @@ async function main(): Promise<void> {
       },
     },
   );
+
+  runPreviews = new RunPreviews({
+    createView: (previewSession) =>
+      new WebContentsView({
+        webPreferences: {
+          contextIsolation: true,
+          sandbox: true,
+          nodeIntegration: false,
+          session: previewSession as Electron.Session,
+        },
+      }) as unknown as PreviewViewLike,
+    addView: (view) => electronWindow.contentView.addChildView(view as unknown as WebContentsView),
+    removeView: (view) => {
+      if (!electronWindow.isDestroyed()) electronWindow.contentView.removeChildView(view as unknown as WebContentsView);
+    },
+    sessionModule: session,
+    zoomFactor: () => (electronWindow.webContents.isDestroyed() ? 1 : electronWindow.webContents.getZoomFactor()),
+  });
+  // A reloaded or crashed app page has no Compare window to take its previews down.
+  electronWindow.webContents.on("did-navigate", () => runPreviews?.closeAll());
+  electronWindow.webContents.on("render-process-gone", () => runPreviews?.closeAll());
 
   // The runtime starts or adopts the terminal daemon on the first PTY, including restored terminals.
   let latestDescriptor: { url: string; token: string } | undefined;
@@ -912,6 +940,20 @@ function registerMachines(dataDir: string, keychain: KeychainCodec): void {
   };
   const peerSecrets = new PeerSecretStore(join(dataDir, "peer-client.json"), peerCodec, peerRandom);
   let cloudManager: CloudMachineManager | undefined;
+  const moveJournal = new MoveJournal(join(dataDir, "chat-moves.json"));
+  const moves = new MoveCoordinator({
+    journal: moveJournal,
+    machine: (machineId) =>
+      machineId === LOCAL_MACHINE_ID
+        ? localMoveMachine(localMachineLabel(), runtime)
+        : remoteMoveMachine(machines?.remote(machineId)),
+    connected: (machineId) =>
+      machineId === LOCAL_MACHINE_ID
+        ? runtime?.connected() === true
+        : machines?.remote(machineId)?.summary().link === "connected",
+    confirm: confirmAction,
+    changed: (list) => send("zli:machine:moves", list),
+  });
   machines = new MachineSwitcher({
     store,
     makeRemote: (config) =>
@@ -933,6 +975,7 @@ function registerMachines(dataDir: string, keychain: KeychainCodec): void {
             prepareSsh: () => cloudManager?.refreshSshBeforeReconnect(config.machineId) ?? Promise.resolve(),
           }),
     machinesChanged: (list) => zliSsh.writeConfig(list),
+    beforeRemove: (machineId) => moves.forget(machineId),
     onRemoved: async (removed) => {
       if (removed.peer) await peerSecrets.removeCredential(removed.peer.peerId);
     },
@@ -972,6 +1015,17 @@ function registerMachines(dataDir: string, keychain: KeychainCodec): void {
     localPlatform: process.platform === "win32" ? "windows" : "posix",
   });
   machines.onView((view) => send("zli:machine:view", view));
+  // A machine that connects again may hold one half of a move that was cut off.
+  let connectedBefore = "";
+  machines.onView((view) => {
+    const connected = view.machines
+      .filter((machine) => machine.link === "connected")
+      .map((machine) => machine.machineId)
+      .join();
+    if (connected === connectedBefore) return;
+    connectedBefore = connected;
+    void moves.recover();
+  });
   cloudManager = new CloudMachineManager({
     secrets: new CloudSecretStore(join(dataDir, "cloud-keys.json"), keychain),
     providers: {
@@ -1019,6 +1073,7 @@ function registerMachines(dataDir: string, keychain: KeychainCodec): void {
       cloud: cloudManager,
       peerHost,
       peerClient,
+      moves,
     },
   );
   // Closing ZLI ends the SSH links only; runtimes on hosts keep running.
@@ -1188,6 +1243,11 @@ function registerIpc(desktopDiagnostics: DesktopDiagnostics): void {
     browserManager?.navigate(BrowserNavigateInput.parse(input)),
   );
   ipcMain.handle("zli:browser:hide", () => browserManager?.hide());
+  ipcMain.handle("zli:previews:set", (_event, input: unknown) => runPreviews?.set(input));
+  ipcMain.handle("zli:previews:reload", (_event, input: unknown) =>
+    runPreviews?.reload(RunPreviewReloadInput.parse(input).worktreeId),
+  );
+  ipcMain.handle("zli:previews:free-ports", (_event, input: unknown) => freePorts(FreePortsInput.parse(input).count));
   ipcMain.handle("zli:browser:set-bounds", async (_event, input: unknown) => {
     const parsed = BrowserSetBoundsInput.parse(input);
     return browserManager?.setBounds(parsed.browserTabId, parsed.bounds);
@@ -1480,6 +1540,7 @@ async function confirmQuit(busyCount: number): Promise<boolean> {
 /** Stops chats, agent CLIs, and terminals, so nothing ZLI started keeps running after it quits. */
 async function shutdownRuntime(): Promise<void> {
   browserManager?.closeAll({ persist: false });
+  runPreviews?.closeAll();
   await mobileAccess?.stop().catch(() => undefined);
   await peerHost?.stop().catch(() => undefined);
   // Before the mobile service, so each window's bounds are saved and its stream share is let go first.

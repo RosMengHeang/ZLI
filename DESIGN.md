@@ -235,14 +235,20 @@ not cover, add it to the primitives instead of styling it locally.
   access lock takes a muted amber, wherever it appears, because the agent then
   acts without asking. Agents that keep one mode for the whole chat show it
   as a static chip of the same shape without the chevron.
+- A change picked during a reply shows as one line in the tray above the
+  message box: what it is, when it takes effect, Cancel, and Switch now. An
+  agent waits for the reply and the queue; reasoning and permission go with
+  the next message. Messages sent while an agent switch waits show under the
+  line and go to the new agent. A switch that failed stays there with the
+  reason and Try again. The phone shows the same line inside its message box.
 - Send is a split button: the arrow sends, and a narrow chevron beside it
   opens a one-item menu, Send as Best of N (Mod+Shift+Enter). That opens a
-  compact dark popover anchored above the composer, not a dialog: a title
-  row with a 2, 3, 4 run switch (3 by default), one row per run with the
-  same agent and model pickers as the composer (each starts as the chat's
-  own agent and model, and runs can mix), and a footer that says how many
-  worktrees it creates beside the Start runs button. The typed message is
-  the prompt for every run.
+  compact popover anchored above the composer, not a dialog: a title row with
+  a 2, 3, 4 run switch (3 by default), a segmented row of presets (Same agent,
+  Different approaches, Different agents, Last used), one row per run with the
+  composer's agent and model pickers and an approach picker, and a footer that
+  says how many worktrees it creates beside the Start runs button. The typed
+  message is the prompt for every run; an approach adds one line after it.
 - Hovering a sent user message shows a quiet Try N ways button to its left.
   It opens the same popover with the message quoted, and the runs start from
   the files as they were before that message.
@@ -252,13 +258,25 @@ not cover, add it to the primitives instead of styling it locally.
   The heading counts finished runs, then turns into a Compare button when
   every run has stopped, and a notice says the runs are ready. Tiles carry
   the same Run N badge next to the branch.
-- Compare puts the runs side by side as equal columns on the well surface:
-  run number and status, agent and model with their marks, branch, then a
-  short list of files changed with +/− lines, checks (or No checks run),
-  cost, and time. Each column ends with View diff, which opens Changes for
-  that run, and Keep this one. Keeping asks once, names the branches it
-  deletes, then removes the other runs with their worktrees and branches,
-  and the kept run becomes an ordinary chat.
+- The race track draws a run's recorded steps as ticks on a time axis all runs
+  of the group share: gray for a step, ink for an edit, green for a check that
+  passed, red for a failure, and the working color for now. It never estimates
+  progress. The chat the runs came from shows one lane per run with its track,
+  current step, and time; a lane opens its run.
+- Compare is one row per run on the well surface, with the numbers in fixed
+  columns so they compare straight down, the race track, and the run's
+  actions. Fastest, Cheapest, and Smallest are words under the number, and
+  show only when every finished run has that number. Below, a table of changed
+  files picks one file, shown from every run in equal columns. Keep this one is
+  a primary button only on the reviewer's pick. Keeping asks once, names the
+  branches it deletes, then removes the other runs with their worktrees and
+  branches, and the kept run becomes an ordinary chat.
+- Previews puts every run's app in equal columns under its run number and
+  actions. A page is laid out at the chosen width, scaled down to fit its
+  column, and never scaled up. The pages are native views drawn over the
+  window, so this view never scrolls, tooltips next to a page open upward, and
+  a page hides while a dialog covers it. A preview that stopped shows its last
+  output in the page's place.
 - Terminal, Files, Browser, and Changes open from the top bar. Files,
   Browser, and Changes share one resizable column on the right, and each
   remembers its own width. Files opens at 640px so the tree fits beside the

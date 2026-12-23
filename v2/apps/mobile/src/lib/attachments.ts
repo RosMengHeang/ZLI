@@ -1,4 +1,4 @@
-import type { ThreadAttachmentUpload } from "@zli-v2/contracts";
+import type { AttachmentMimeType, HeldFile, HeldMessage } from "@zli-v2/contracts";
 
 /** The desktop takes up to eight attachments with each message. */
 export const MAX_ATTACHMENTS = 8;
@@ -13,6 +13,8 @@ export type PhotoDraft = {
   uri: string;
   name: string;
   dataBase64: string;
+  /** Unset for a photo from this phone, which is saved as a JPEG. */
+  mimeType?: AttachmentMimeType;
 };
 
 /** The resize that brings the longer side down to `max`, or nothing when the photo already fits. */
@@ -37,6 +39,17 @@ export function photoName(fileName: string | null | undefined, index: number): s
   return `${base || `photo-${index + 1}`}.jpg`;
 }
 
-export function attachmentUploads(photos: readonly PhotoDraft[]): ThreadAttachmentUpload[] {
-  return photos.map((photo) => ({ name: photo.name, mimeType: "image/jpeg", dataBase64: photo.dataBase64 }));
+export function attachmentUploads(photos: readonly PhotoDraft[]): HeldFile[] {
+  return photos.map((photo) => ({
+    name: photo.name,
+    mimeType: photo.mimeType ?? "image/jpeg",
+    dataBase64: photo.dataBase64,
+  }));
+}
+
+/** The files messages were going to carry, back as photos of the message box. */
+export function heldPhotos(held: readonly HeldMessage[], newId: () => string): PhotoDraft[] {
+  return held
+    .flatMap((message) => message.files ?? [])
+    .map((file) => ({ id: newId(), uri: `data:${file.mimeType};base64,${file.dataBase64}`, ...file }));
 }
