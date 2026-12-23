@@ -177,7 +177,11 @@ describe("CLI hosts", () => {
         "utf8",
       );
       expect(
-        await readGlabHosts({ XDG_CONFIG_HOME: dir, GITLAB_HOST: "https://gitlab.other.example/", GL_HOST: " " }),
+        await readGlabHosts(
+          { XDG_CONFIG_HOME: dir, GITLAB_HOST: "https://gitlab.other.example/", GL_HOST: " " },
+          "linux",
+          join(dir, "home"),
+        ),
       ).toEqual(["gitlab.other.example", "gitlab.com", "git.corp.example"]);
       expect(await readGlabHosts({ GLAB_CONFIG_DIR: join(dir, "missing") })).toEqual([]);
     } finally {
@@ -206,9 +210,34 @@ describe("CLI hosts", () => {
         "utf8",
       );
       expect(await readTeaHosts({ XDG_CONFIG_HOME: dir })).toEqual(["git.example.org", "codeberg.org"]);
-      expect(await readTeaHosts({ XDG_CONFIG_HOME: join(dir, "missing") })).toEqual([]);
+      expect(await readTeaHosts({ XDG_CONFIG_HOME: join(dir, "missing") }, "linux", join(dir, "home"))).toEqual([]);
     } finally {
       await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("finds glab's and tea's config where each system keeps it", async () => {
+    const home = await mkdtemp(join(tmpdir(), "zli-cli-homes-"));
+    const save = async (dir: string, host: string) => {
+      await mkdir(join(dir, "glab-cli"), { recursive: true });
+      await mkdir(join(dir, "tea"), { recursive: true });
+      await writeFile(join(dir, "glab-cli", "config.yml"), `hosts:\n    ${host}:\n        token: x\n`, "utf8");
+      await writeFile(join(dir, "tea", "config.yml"), `logins:\n- name: work\n  url: https://${host}\n`, "utf8");
+    };
+    const appData = join(home, "Local");
+    try {
+      await save(join(home, "Library", "Application Support"), "mac.example");
+      await save(appData, "windows.example");
+      expect(await readGlabHosts({}, "darwin", home)).toEqual(["mac.example"]);
+      expect(await readTeaHosts({}, "darwin", home)).toEqual(["mac.example"]);
+      expect(await readGlabHosts({ LOCALAPPDATA: appData }, "win32", home)).toEqual(["windows.example"]);
+      expect(await readTeaHosts({ LOCALAPPDATA: appData }, "win32", home)).toEqual(["windows.example"]);
+      await save(join(home, ".config"), "linux.example");
+      expect(await readTeaHosts({}, "linux", home)).toEqual(["linux.example"]);
+      // glab prefers this folder on every system.
+      expect(await readGlabHosts({}, "darwin", home)).toEqual(["linux.example"]);
+    } finally {
+      await rm(home, { recursive: true, force: true });
     }
   });
 });

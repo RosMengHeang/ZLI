@@ -4,12 +4,14 @@ import { join } from "node:path";
 
 import type { GitChangesCommand, RuntimeProjection } from "@zli-v2/contracts";
 import { describe, expect, it } from "vitest";
-
+import { GitProcess } from "../git/GitProcess.js";
+import { editedMarkedFiles } from "../git/markedFiles.js";
 import {
   assertChangePath,
   GitChangesError,
   GitChangesService,
   parseStashList,
+  pathBatches,
   runGitChangesCommand,
 } from "./GitChangesService.js";
 import { parseStatusZ } from "./gitStatus.js";
@@ -88,7 +90,7 @@ describe("GitChangesService with a fake runner", () => {
     await service.stage("/repo");
     await service.unstage("/repo", ["a.ts"]);
     await service.unstage("/repo");
-    expect(calls.map((call) => call.args)).toEqual([
+    expect(calls.map((call) => call.args).filter((args) => args.includes("--literal-pathspecs"))).toEqual([
       ["--literal-pathspecs", "add", "--all", "--", "src/*.ts", ":(top)x"],
       ["--literal-pathspecs", "add", "--all", "--", "."],
       ["--literal-pathspecs", "reset", "--quiet", "--", "a.ts"],
@@ -111,7 +113,7 @@ describe("GitChangesService with a fake runner", () => {
     const service = new GitChangesService(runner);
     await service.discard("/repo", "notes.txt");
     await service.discard("/repo", "new.ts");
-    expect(calls.map((call) => call.args).filter((args) => args[0] !== "status")).toEqual([
+    expect(calls.map((call) => call.args).filter((args) => args.includes("--literal-pathspecs"))).toEqual([
       ["--literal-pathspecs", "clean", "--force", "-d", "--", "notes.txt"],
       ["--literal-pathspecs", "restore", "--source=HEAD", "--staged", "--worktree", "--", "new.ts", "old.ts"],
     ]);
@@ -439,6 +441,179 @@ describe("copying files from another worktree", () => {
   });
 });
 
+describe("pathBatches", () => {
+  it("keeps every command line short enough for Windows, in order and complete", () => {
+    const paths = Array.from(
+      { length: 500 },
+      (_, index) => `packages/some-package/src/${"folder/".repeat(10)}${index}.ts`,
+    );
+    const batches = pathBatches(paths);
+    expect(batches.flat()).toEqual(paths);
+    expect(Math.max(...batches.map((batch) => batch.join('" "').length))).toBeLessThan(30_000);
+    expect(pathBatches(["a.ts", "b.ts"])).toEqual([["a.ts", "b.ts"]]);
+  });
+});
+
+describe("runProcess", () => {
+  it("keeps characters whole when they span two chunks of output", async () => {
+    const cwd = await repository();
+    try {
+      const text = "é文".repeat(60_000);
+      await writeFile(join(cwd, "text.txt"), text, "utf8");
+      await git(cwd, "add", "text.txt");
+      const shown = await runProcess("git", ["show", ":text.txt"], { cwd, timeoutMs: 30_000, maxOutputBytes: 1 << 20 });
+      expect(shown.stdout === text).toBe(true);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("files marked assume-unchanged", () => {
+  it("stay as they are when everything else is stashed and brought back", async () => {
+    const cwd = await repository();
+    try {
+      const service = new GitChangesService();
+      const read = () => readFile(join(cwd, "list.txt"), "utf8");
+      const tag = async () => (await git(cwd, "ls-files", "-v", "list.txt")).charAt(0);
+      await writeFile(join(cwd, "notes.txt"), "notes\n", "utf8");
+      await git(cwd, "update-index", "--assume-unchanged", "list.txt");
+      await writeFile(join(cwd, "list.txt"), TWO_EDITS, "utf8");
+      const { stashes, created } = await service.stash(cwd);
+      expect(created).toBe(true);
+      await expect(readFile(join(cwd, "notes.txt"))).rejects.toThrow();
+      expect([await read(), await tag()]).toEqual([TWO_EDITS, "h"]);
+      // Nor does the stash hold what is hidden.
+      expect(await git(cwd, "show", "stash@{0}:list.txt")).toBe(numbered());
+      await service.stashAction(cwd, { action: "pop", index: 0, commit: stashes[0]?.commit ?? "" });
+      expect(await readFile(join(cwd, "notes.txt"), "utf8")).toBe("notes\n");
+      expect([await read(), await tag()]).toEqual([TWO_EDITS, "h"]);
+
+      await git(cwd, "update-index", "--no-assume-unchanged", "list.txt");
+      await writeFile(join(cwd, "list.txt"), numbered({ 2: "staged" }), "utf8");
+      await git(cwd, "add", "list.txt");
+      await git(cwd, "update-index", "--assume-unchanged", "list.txt");
+      await writeFile(join(cwd, "list.txt"), TWO_EDITS, "utf8");
+      await expect(service.stash(cwd)).rejects.toThrow("list.txt has a staged change");
+      expect(await git(cwd, "stash", "list")).toBe("");
+      expect(await read()).toBe(TWO_EDITS);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it.each(["list.txt", "renamed.txt"])(
+    "refuses to bring back a stash that deleted a file whose local version it would lose: %s",
+    async (name) => {
+      const cwd = await repository();
+      try {
+        const service = new GitChangesService();
+        await rm(join(cwd, "list.txt"));
+        const commit = (await service.stash(cwd)).stashes[0]?.commit ?? "";
+        if (name !== "list.txt") await git(cwd, "mv", "list.txt", name);
+        await writeFile(join(cwd, name), numbered({ 2: "newer" }), "utf8");
+        await git(cwd, "commit", "-qam", "newer");
+        await git(cwd, "update-index", "--skip-worktree", name);
+        await writeFile(join(cwd, name), TWO_EDITS, "utf8");
+        for (const action of ["apply", "pop"] as const) {
+          await expect(service.stashAction(cwd, { action, index: 0, commit })).rejects.toThrow(`deletes ${name}`);
+        }
+        expect(await readFile(join(cwd, name), "utf8")).toBe(TWO_EDITS);
+        expect((await service.stashAction(cwd, { action: "drop", index: 0, commit })).stashes).toEqual([]);
+      } finally {
+        await rm(cwd, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
+
+  it.each(["assume-unchanged", "skip-worktree"])(
+    "keeps a file marked %s hidden when its staged half is unstaged, and its local text from a discard",
+    async (flag) => {
+      const cwd = await repository();
+      try {
+        const service = new GitChangesService();
+        const tag = async (name = "list.txt") => (await git(cwd, "ls-files", "-v", name)).charAt(0);
+        const stageHalf = async () => {
+          await git(cwd, "update-index", `--no-${flag}`, "list.txt");
+          await writeFile(join(cwd, "list.txt"), numbered({ 2: "staged" }), "utf8");
+          await git(cwd, "add", "list.txt");
+          await git(cwd, "update-index", `--${flag}`, "list.txt");
+          await writeFile(join(cwd, "list.txt"), TWO_EDITS, "utf8");
+        };
+        const letter = flag === "skip-worktree" ? "S" : "h";
+        await stageHalf();
+        await expect(service.discard(cwd, "list.txt")).rejects.toThrow("leaves your local version alone");
+        const [hunk = ""] = await hunksOf(cwd, true);
+        await expect(service.hunk(cwd, { path: "list.txt", action: "unstage", index: 0, hunk })).rejects.toThrow(
+          "Unstage the whole file",
+        );
+        await service.unstage(cwd);
+        expect(await tag()).toBe(letter);
+        // "Commit all" stages everything first.
+        await writeFile(join(cwd, "work.txt"), "work\n", "utf8");
+        await service.stage(cwd);
+        expect(await git(cwd, "diff", "--cached", "--name-only")).toBe("work.txt\n");
+
+        // Never committed, so unstaging would leave nothing to hold the mark.
+        await writeFile(join(cwd, "new.env"), "secret\n", "utf8");
+        await git(cwd, "add", "new.env");
+        await git(cwd, "update-index", `--${flag}`, "new.env");
+        await expect(service.unstage(cwd)).rejects.toThrow("new.env is marked");
+        expect(await tag("new.env")).toBe(letter);
+        expect(await readFile(join(cwd, "list.txt"), "utf8")).toBe(TWO_EDITS);
+      } finally {
+        await rm(cwd, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
+
+  it("are never copied over, or out of, while they have local edits", async () => {
+    const [from, to] = await Promise.all([repository(), repository()]);
+    try {
+      const service = new GitChangesService();
+      const write = (root: string, text: string) => writeFile(join(root, "list.txt"), text, "utf8");
+      const read = () => readFile(join(to, "list.txt"), "utf8");
+      await write(from, numbered({ 2: "work" }));
+      await git(to, "update-index", "--skip-worktree", "list.txt");
+      await write(to, "local\n");
+      await expect(service.copyFrom(from, to, ["list.txt"])).rejects.toThrow("list.txt has local edits");
+      expect(await read()).toBe("local\n");
+      await write(to, numbered());
+      expect(await service.copyFrom(from, to, ["list.txt"])).toEqual({ copied: 1, deleted: 0 });
+      await git(from, "update-index", "--assume-unchanged", "list.txt");
+      await expect(service.copyFrom(from, to, ["list.txt"])).rejects.toThrow("list.txt has local edits");
+    } finally {
+      for (const root of [from, to]) await rm(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it.skipIf(process.platform === "win32")(
+    "count as edited by a link's own target or a folder in their place, never by what a link leads to",
+    async () => {
+      const cwd = await repository();
+      try {
+        const edited = async () => [...(await editedMarkedFiles(new GitProcess(), cwd)).keys()];
+        await symlink("missing.txt", join(cwd, "dangling"));
+        await symlink("list.txt", join(cwd, "link"));
+        await writeFile(join(cwd, '"b\\\n".txt'), "text\n", "utf8");
+        await git(cwd, "add", "--all");
+        await git(cwd, "update-index", "--assume-unchanged", "dangling", "link", "list.txt", '"b\\\n".txt');
+        expect(await edited()).toEqual([]);
+        await rm(join(cwd, "link"));
+        await symlink("elsewhere", join(cwd, "link"));
+        await rm(join(cwd, "list.txt"));
+        await mkdir(join(cwd, "list.txt"));
+        expect(await edited()).toEqual(["link", "list.txt"]);
+      } finally {
+        await rm(cwd, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
+});
+
 describe("a project below the top of its repository", () => {
   it("changes the file Changes lists, never one of the same name further down, and none outside the project", async () => {
     const top = await repository();
@@ -492,6 +667,20 @@ describe("a project below the top of its repository", () => {
         await expect(act()).rejects.toThrow("outside this project's folder");
       }
       expect(await read(top, "list.txt")).toBe("edited\n");
+
+      // Files marked for git to ignore: one outside the project is not its business, one inside keeps its edits.
+      await git(top, "reset", "--quiet", "--hard");
+      for (const path of ["top.env", "p/own.env"]) {
+        await write(top, path, "secret\n");
+        await git(top, "add", path);
+        await git(top, "update-index", "--assume-unchanged", path);
+        if (path === "top.env") await service.unstage(cwd);
+        else await expect(service.unstage(cwd)).rejects.toThrow("p/own.env is marked");
+      }
+      await git(top, "update-index", "--assume-unchanged", "p/a");
+      await write(top, "p/a", "local\n");
+      await expect(service.copyFrom(other, cwd, ["p/a"])).rejects.toThrow("p/a has local edits");
+      expect(await read(top, "p/a")).toBe("local\n");
     } finally {
       for (const root of [top, other]) await rm(root, { recursive: true, force: true });
     }

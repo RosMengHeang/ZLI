@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WorktreeId } from "@zli-v2/contracts";
 import { describe, expect, it } from "vitest";
-import { GitProcess } from "../git/GitProcess.js";
+import { GitProcess, GitProcessError } from "../git/GitProcess.js";
 import { parseNumstat, ReviewService } from "./ReviewService.js";
 
 const WORKTREE_ID = WorktreeId.parse("00000000-0000-4000-8000-000000000001");
@@ -40,7 +40,13 @@ describe("ReviewService", () => {
         if (args[0] === "status")
           return { code: 0, stdout: " M src/App.tsx\0?? notes.txt\0UU src/conflict.ts\0", stderr: "" };
         if (args[0] === "merge-base") return { code: 0, stdout: "abc123\n", stderr: "" };
-        return { code: 0, stdout: "2\t1\tsrc/App.tsx\0-\t-\tassets/logo.png\0", stderr: "" };
+        // logo.png was committed since the base; touched.png only has a new time.
+        if (args.includes("--cached")) return { code: 0, stdout: "assets/logo.png\0src/App.tsx\0", stderr: "" };
+        return {
+          code: 0,
+          stdout: "2\t1\tsrc/App.tsx\0-\t-\tassets/logo.png\0-\t-\ttouched.png\0",
+          stderr: "",
+        };
       },
     });
     const review = await service.refresh({
@@ -91,8 +97,64 @@ describe("ReviewService", () => {
     ]);
     expect(review.conflictFiles).toEqual(["src/conflict.ts"]);
     expect(calls[1]).toEqual(["status", "--porcelain=v1", "-z"]);
-    expect(calls[2]).toEqual(["merge-base", "main", "HEAD"]);
-    expect(calls[3]).toEqual(["diff", "--numstat", "-z", "--find-renames", "abc123"]);
+    expect(calls.slice(2, 3)).toEqual([
+      ["-c", "diff.autoRefreshIndex=false", "diff", "--numstat", "--find-renames", "-z", "--merge-base", "main"],
+    ]);
+  });
+
+  it("shows a file taken out of the index but kept on disk as a staged deletion", async () => {
+    const service = new ReviewService({
+      run: async (args) => ({ code: 0, stdout: args[0] === "status" ? "D  a.ts\0?? a.ts\0" : "", stderr: "" }),
+    });
+    const input = {
+      worktreeId: WORKTREE_ID,
+      worktreePath: "/repo",
+      repositoryPath: "/repo",
+      branch: "x",
+      baseRef: "main",
+    };
+    expect((await service.refresh(input)).files).toMatchObject([{ path: "a.ts", kind: "deleted", staged: true }]);
+  });
+
+  it("finds a merge conflict listed after thousands of other files", async () => {
+    const status = `${Array.from({ length: 9_000 }, (_, index) => `M  src/a-long-folder-name/file-${index}.ts\0`).join("")}UU z.ts\0`;
+    const git = new GitProcess({
+      execute: async (args) => {
+        if (args[0] === "merge") return { code: 1, stdout: "", stderr: "" };
+        if (args[0] === "status") return { code: 0, stdout: args.includes("-z") ? status : "", stderr: "" };
+        return { code: 0, stdout: "main\n", stderr: "" };
+      },
+    });
+    const review = await new ReviewService(git).merge({
+      worktreeId: WORKTREE_ID,
+      worktreePath: "/worktree",
+      repositoryPath: "/repo",
+      branch: "feature/ui",
+      baseRef: "main",
+      targetRef: "main",
+    });
+    expect(review).toMatchObject({ state: "conflicted", conflictFiles: ["z.ts"] });
+  });
+
+  it("finds the merge base itself when git is too old for diff --merge-base", async () => {
+    const calls: string[] = [];
+    const service = new ReviewService({
+      run: async (args) => {
+        calls.push(args.join(" "));
+        if (args.includes("--merge-base")) throw new GitProcessError("failed", 129, args, "", "error: invalid option");
+        const stdout = args[0] === "merge-base" ? "abc123\n" : args.includes("diff") ? "2\t1\ta.ts\0" : "";
+        return { code: 0, stdout, stderr: "" };
+      },
+    });
+    const review = await service.refresh({
+      worktreeId: WORKTREE_ID,
+      worktreePath: "/repo",
+      repositoryPath: "/repo",
+      branch: "feature/ui",
+      baseRef: "main",
+    });
+    expect(calls).toContain("-c diff.autoRefreshIndex=false diff --numstat --find-renames -z abc123");
+    expect(review.files).toMatchObject([{ path: "a.ts", additions: 2, deletions: 1 }]);
   });
 
   it("parses numstat -z records, including renames and binary files", () => {
@@ -256,7 +318,7 @@ describe("ReviewService", () => {
       baseRef: "main",
       targetRef: "main",
     });
-    expect(calls.slice(0, 3)).toEqual([
+    expect(calls.filter((call) => call.args[0] !== "ls-files").slice(0, 3)).toEqual([
       { args: ["status", "--porcelain=v1"], cwd: "C:/repo" },
       { args: ["rev-parse", "--abbrev-ref", "HEAD"], cwd: "C:/repo" },
       { args: ["merge", "--no-edit", "--no-ff", "--", "feature/ui"], cwd: "C:/repo" },
@@ -280,7 +342,7 @@ describe("ReviewService", () => {
       branch: "feature/ui",
       baseRef: "main",
     });
-    expect(calls[0]).toEqual({ args: ["merge", "--abort"], cwd: "C:/repo" });
+    expect(calls.find((call) => call.args[0] !== "ls-files")).toEqual({ args: ["merge", "--abort"], cwd: "C:/repo" });
   });
 
   it("merges a real feature worktree into the checked-out target", async () => {

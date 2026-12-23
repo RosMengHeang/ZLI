@@ -77,6 +77,9 @@ export class WorktreeReactor {
           this.track(this.retry(envelope.event.worktreeId));
         }
         return;
+      case "worktree.removed":
+        this.intents.delete(envelope.event.worktreeId);
+        return;
       case "worktree.imported":
         if (envelope.event.worktree.kind === "checkout") this.track(this.runPlacement(envelope.event.worktree));
         return;

@@ -38,6 +38,16 @@ const MR_JSON = JSON.stringify({
 });
 
 describe("GitLabDriver", () => {
+  it("checks glab once when every worktree asks at the same time", async () => {
+    const { runner, calls } = recording(() => undefined);
+    const driver = new GitLabDriver(runner);
+    await Promise.all([driver.problem(), driver.problem(), driver.problem()]);
+    expect(calls).toEqual([
+      ["glab", "version"],
+      ["glab", "auth", "status"],
+    ]);
+  });
+
   it("reads a merge request and its pipeline", () => {
     expect(parseMergeRequest(MR_JSON)).toEqual({
       number: 7,
