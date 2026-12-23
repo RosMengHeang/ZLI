@@ -210,6 +210,27 @@ describe("moving a branch's work", () => {
     expect(returned).toBe(false);
     expect(sameWork(await readWork(git, source), left)).toBe(true);
   });
+
+  it.each([
+    ["assume-unchanged", "kept.txt"],
+    ["assume-unchanged", "edited.txt"],
+    ["skip-worktree", "kept.txt"],
+    ["skip-worktree", "edited.txt"],
+  ])("comes home without touching an edit hidden with %s in %s", async (flag, file) => {
+    const { root, source, target, bundle } = await setup();
+    const away = join(root, "away");
+    await run(source, "update-index", `--${flag}`, file);
+    await writeFile(join(source, file), "PASSWORD=mine\n");
+    const left = await send(source, target, bundle, away);
+    expect(await readFile(join(away, file), "utf8")).not.toContain("PASSWORD");
+    await writeFile(join(away, "edited.txt"), "edited there\n");
+    const back = await packWork(git, away, { moveId, bundlePath: join(root, "back.bundle"), have: [left.head] });
+    await fetchWork(git, source, { moveId, bundlePath: join(root, "back.bundle"), package: back });
+    const marks = await run(source, "ls-files", "-v", file);
+    await returnWork(git, source, { left, package: back });
+    expect(await readFile(join(source, file), "utf8")).toBe("PASSWORD=mine\n");
+    expect(await run(source, "ls-files", "-v", file)).toBe(marks);
+  });
 });
 
 describe("plainRemote", () => {
