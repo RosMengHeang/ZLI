@@ -69,6 +69,8 @@ describe("board sizes", () => {
     expect(moveLine([400, 400, 400], 1, 500, 280)).toEqual([400, 520, 280]);
     expect(moveLine([400, 400], 0, -500, 280)).toEqual([280, 520]);
     expect(moveLine([200, 400], 0, -50, 280)).toEqual([200, 400]);
+    // The last column keeps more, for the window's buttons over its header.
+    expect(moveLine([400, 400], 0, 500, 280, 340)).toEqual([460, 340]);
   });
 
   it("uses equal tracks unless the sizes fit the arrangement", () => {

@@ -79,6 +79,8 @@ for (const mode of ["terminal", "chat"] as const) {
         },
         { count: EACH, kind: mode },
       );
+      // A small laptop's window, where a header has the least room.
+      await fixture.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(1024, 768));
       const rows = page.locator(".session-row");
       const tiles = page.locator(".agent-tile");
       await expect(rows).toHaveCount(EACH, { timeout: 30_000 });
@@ -135,9 +137,16 @@ for (const mode of ["terminal", "chat"] as const) {
       // On the header row, where the window would otherwise take the drag to move itself.
       await page.mouse.move(line.x + 3, line.y + 20);
       await page.mouse.down();
-      await page.mouse.move(line.x + 153, line.y + 20, { steps: 5 });
+      await page.mouse.move(line.x + 43, line.y + 20, { steps: 5 });
       await page.mouse.up();
-      await expect.poll(async () => Math.abs(((await widths())[0] ?? 0) - even - 150)).toBeLessThan(3);
+      await expect.poll(async () => Math.abs(((await widths())[0] ?? 0) - even - 40)).toBeLessThan(3);
+      // As far as it goes, the chat in the corner still keeps its buttons clear of the window's.
+      await page.mouse.move(line.x + 43, line.y + 20);
+      await page.mouse.down();
+      await page.mouse.move(line.x + 600, line.y + 20, { steps: 5 });
+      await page.mouse.up();
+      await expect.poll(async () => (await widths())[0] ?? 0).toBeGreaterThan(even + 45);
+      await expect.poll(headers).toEqual(expected);
       const [wide = 0] = await widths();
 
       // The board is the same after a restart of the window.

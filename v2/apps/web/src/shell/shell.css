@@ -254,6 +254,12 @@
 .app-shell .agent-grid-region :is(button, a, input, select, textarea, [role="menu"], [role="tab"]) { -webkit-app-region: no-drag; }
 /* Only the tile in the corner sits under the bar; the others put their buttons at their own right edge. */
 .app-shell:not(.has-panel) .agent-tile.is-top-right .tile-header { padding-right: calc(var(--zli-topbar-width, 0px) + 2px); }
+/* A narrow chat in that corner gives its labels up first, so its buttons never slide under the bar. */
+@container tile (max-width: 460px) {
+  .app-shell:not(.has-panel) .agent-tile.is-top-right .tile-header { gap: 6px; padding-left: var(--zli-space-2); }
+  .app-shell:not(.has-panel) .agent-tile.is-top-right :is(.tile-mark, .tile-agent-name, .tile-run) { display: none; }
+  .app-shell:not(.has-panel) .agent-tile.is-top-right :is(.tile-title, .tile-spacer) { min-width: 0; }
+}
 .app-shell .panel-tabs { padding-right: calc(var(--zli-topbar-width, 0px) + var(--zli-space-1-5)); }
 /* With the sidebar hidden, Show sidebar sits at the left end of the header row, before the chat's title. */
 .columns-lead { position: absolute; top: 0; left: 0; z-index: 5; display: flex; align-items: center; height: var(--zli-bar-height); padding-left: max(var(--zli-space-2), env(titlebar-area-x, 0px)); gap: 2px; -webkit-app-region: no-drag; }

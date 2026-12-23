@@ -81,7 +81,7 @@ import { makeCommandId } from "../runtime/commandId.js";
 import { currentMachine, isRemoteMachine } from "../runtime/machine.js";
 import { RuntimeProvider, useRuntime, useShellProjection } from "../runtime/RuntimeProvider.js";
 import { AgentTile } from "../sessions/AgentTile.js";
-import { BoardDividers, boardTracks } from "../sessions/BoardDividers.js";
+import { BoardDividers, boardColumns, boardTracks } from "../sessions/BoardDividers.js";
 import { keepRunCleanup, planRuns, type RunGroup, runPosition, withoutRun } from "../sessions/bestOf.js";
 import { branchTarget, chatBranchName, folderBusy, freshBranchName } from "../sessions/branchMove.js";
 import type { KeepParts } from "../sessions/CompareRunsDialog.js";
@@ -3771,7 +3771,7 @@ function WorkspaceApp() {
                         <div
                           className="agent-grid"
                           style={{
-                            gridTemplateColumns: boardTracks(columns, boardSizes?.columns, 0),
+                            gridTemplateColumns: boardColumns(columns, boardSizes?.columns),
                             // Rows keep a usable height; past that the grid scrolls.
                             gridTemplateRows: boardTracks(rows, boardSizes?.rows, rows > 1 ? MIN_ROW_HEIGHT : 0),
                           }}
