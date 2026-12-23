@@ -9,6 +9,8 @@ describe("isPrivateFile", () => {
     expect(isPrivateFile(DIR, "c:/users/me/appdata/roaming/zli/connected-apps.json")).toBe(true);
     expect(isPrivateFile(DIR, `${DIR}\\mcp-headers\\server\\token`)).toBe(true);
     expect(isPrivateFile(DIR, `${DIR}\\runtime.sqlite-wal`)).toBe(true);
+    expect(isPrivateFile(DIR, `${DIR}\\grok-build\\grok-build.json`)).toBe(true);
+    expect(isPrivateFile(DIR, `${DIR}\\accounts\\cursor-agent\\a1\\grok-build.json`)).toBe(true);
     expect(isPrivateFile(DIR, "\\\\?\\C:\\Users\\me\\AppData\\Roaming\\ZLI\\settings.json")).toBe(true);
   });
 

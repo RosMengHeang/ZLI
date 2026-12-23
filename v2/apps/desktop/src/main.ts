@@ -133,7 +133,7 @@ import { writeJsonFile } from "./storage/writeJsonFile.js";
 import { createElectronTray } from "./tray/electronTray.js";
 import { linuxTrayShown } from "./tray/linuxTray.js";
 import { TrayController } from "./tray/TrayController.js";
-import { registerUpdates } from "./updates/electronUpdates.js";
+import { registerUpdates, type ShowUpdates } from "./updates/electronUpdates.js";
 import { resolveAppAsset } from "./window/ElectronProtocol.js";
 import {
   applyWindowChrome,
@@ -414,6 +414,7 @@ async function main(): Promise<void> {
     if (process.platform !== "linux") hideOrQuit();
     else void linuxTrayShown().then((shown) => (shown ? hideOrQuit() : app.quit()));
   });
+  let showUpdates: ShowUpdates | undefined;
   tray = new TrayController({
     createTray: () =>
       createElectronTray(
@@ -422,6 +423,7 @@ async function main(): Promise<void> {
       ),
     showWindow: () => bringToFront(electronWindow),
     hideWindow: () => electronWindow.hide(),
+    checkForUpdates: () => showUpdates?.(),
     quit: () => app.quit(),
     command: (command) =>
       runtime
@@ -585,7 +587,7 @@ async function main(): Promise<void> {
     console.error("Desktop peer sharing could not start", error);
   });
 
-  const [registeredNotifier, , registeredMobileAccess] = await Promise.all([
+  const [registeredNotifier, registeredUpdates, registeredMobileAccess] = await Promise.all([
     registerAgentNotifications({
       window: electronWindow,
       runtime: runtimeFeed,
@@ -603,8 +605,12 @@ async function main(): Promise<void> {
         : join(app.getPath("userData"), "update-settings.json"),
       openExternal: openExternalUrl,
       prepareToInstall: () => quitController.stop(),
+      showWindow: () => bringToFront(electronWindow),
       log: (level, message) => desktopDiagnostics.record(level, message, { component: "updates" }),
-    }).catch((error: unknown) => console.error("Update checks could not start", error)),
+    }).catch((error: unknown) => {
+      console.error("Update checks could not start", error);
+      return undefined;
+    }),
     registerMobileAccess({
       devices: () =>
         mobile && {
@@ -635,6 +641,7 @@ async function main(): Promise<void> {
     }),
   ]);
   notifier = registeredNotifier;
+  showUpdates = registeredUpdates;
   mobileAccess = registeredMobileAccess;
   markStartup("ipc-ready");
   openScripts();

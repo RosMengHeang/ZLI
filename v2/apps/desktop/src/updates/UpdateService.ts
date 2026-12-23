@@ -117,11 +117,18 @@ export function releaseNotesText(notes: ReleaseNotes): string | undefined {
   return trimmed ? trimmed.slice(0, MAX_NOTES) : undefined;
 }
 
-/** electron-updater throws this when latest-mac.yml has no zip for the running architecture. */
+/**
+ * electron-updater throws one of these when latest-mac.yml has no zip for the running architecture: the first when
+ * it lists no file at all for it, the second when it lists only other kinds of file.
+ */
 function isMissingMacZip(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
   const code = "code" in error && typeof error.code === "string" ? error.code : "";
-  return code === "ERR_UPDATER_ZIP_FILE_NOT_FOUND" || error.message.includes("ZIP file not provided");
+  return (
+    code === "ERR_UPDATER_NO_FILES_PROVIDED" ||
+    code === "ERR_UPDATER_ZIP_FILE_NOT_FOUND" ||
+    error.message.includes("ZIP file not provided")
+  );
 }
 
 /** The first line of an updater error, which otherwise can carry whole HTTP responses. */
