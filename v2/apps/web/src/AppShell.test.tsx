@@ -757,8 +757,15 @@ describe("AppShell", () => {
     const terminals = () => commands(dispatched).filter((command) => command.type === "terminal.create");
 
     await runFromPalette();
-    await act(() => vi.dynamicImportSettled());
-    const dialog = container.querySelector('[role="dialog"][aria-label="Run plugin action"]');
+    // The approval's hash is worked out on another thread, so the dialog can open well after the click.
+    const dialog = await vi.waitFor(
+      () => {
+        const shown = container.querySelector('[role="dialog"][aria-label="Run plugin action"]');
+        expect(shown).not.toBeNull();
+        return shown;
+      },
+      { timeout: 5000 },
+    );
     expect(dialog?.querySelector(".dialog-title")?.textContent).toBe("Run Test from Kit?");
     expect(dialog?.querySelector("pre code")?.textContent).toBe("npm test");
     expect(dialog?.textContent).toContain("Unknown source");
@@ -770,8 +777,8 @@ describe("AppShell", () => {
     expect(terminals()).toEqual([expect.objectContaining({ args: ["-lc", "npm test"], worktreeId })]);
 
     await runFromPalette();
+    await vi.waitFor(() => expect(terminals()).toHaveLength(2), { timeout: 5000 });
     expect(container.querySelector('[aria-label="Run plugin action"]')).toBeNull();
-    expect(terminals()).toHaveLength(2);
   });
 });
 
