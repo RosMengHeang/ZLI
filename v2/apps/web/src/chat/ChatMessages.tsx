@@ -11,6 +11,7 @@ import { splitAttachedContext } from "./attachedContext.js";
 import { fileName, splitAttachedFiles } from "./attachedFiles.js";
 import { ChatImage, isImagePath } from "./ChatImage.js";
 import { FileBadge } from "./FileBadge.js";
+import { linkedText } from "./LinkedText.js";
 import { liveness } from "./liveStatus.js";
 import { Markdown } from "./Markdown.js";
 import { CitationContext, citationsFor, type Source, SourcesRow } from "./Sources.js";
@@ -224,7 +225,7 @@ export const UserMessage = memo(function UserMessage({
           })}
         </ul>
       ) : null}
-      {said ? <p className={long && !expanded ? "is-clamped" : undefined}>{said}</p> : null}
+      {said ? <p className={long && !expanded ? "is-clamped" : undefined}>{linkedText(said)}</p> : null}
       {long ? (
         <button
           type="button"
@@ -273,7 +274,7 @@ export const AssistantMessage = memo(function AssistantMessage({
       data-citation-role="assistant"
     >
       <CitationContext.Provider value={citations}>
-        <Markdown text={message.text} links={links} showImages />
+        <Markdown text={message.text} links={links} showMedia />
       </CitationContext.Provider>
       {reply && sources?.length ? <SourcesRow sources={sources} /> : null}
       {reply ? (

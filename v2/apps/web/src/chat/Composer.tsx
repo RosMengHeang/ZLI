@@ -68,6 +68,7 @@ import {
 } from "./drafts.js";
 import { FileBadge } from "./FileBadge.js";
 import "./composerChips.css";
+import { ComposerLinks } from "./LinkedText.js";
 import {
   attachmentOnlyMessage,
   isLongPaste,
@@ -1253,6 +1254,7 @@ export function Composer({
             </ul>
           ) : null}
           {menu.list}
+          <ComposerLinks text={draft} />
           {picks.length > 0 ? (
             <>
               <ul className="composer-chips" aria-label="Picked for this message">

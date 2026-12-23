@@ -80,7 +80,7 @@
 /* Height is fixed because a frame with scripts off cannot report its content size; people can drag it taller. */
 .md-preview { display: block; width: 100%; height: 260px; min-height: 120px; max-height: 80vh; border: 0; background: var(--zli-surface); resize: vertical; }
 .markdown .md-preview-note { margin: 0; white-space: normal; padding: var(--zli-space-1) var(--zli-space-3); border-top: 1px solid var(--zli-border); color: var(--zli-dim); font-size: var(--zli-text-xs); }
-.markdown .md-link:not(.is-inert) { color: var(--zli-blue); text-decoration: underline; text-underline-offset: 2px; }
+.markdown .md-link:not(.is-inert), .chat-message-user .md-link { color: var(--zli-blue); text-decoration: underline; text-underline-offset: 2px; }
 .markdown blockquote { margin: 0 0 var(--zli-space-2-5); padding-left: var(--zli-space-3); border-left: 2px solid var(--zli-border-strong); color: var(--zli-muted); }
 
 /* ---------- Steps and changed files ---------- */
@@ -336,6 +336,9 @@ svg.permission-icon.is-full-access, .composer-footer .picker-trigger > svg.permi
 .chat-image > img { display: block; max-width: 100%; max-height: 360px; object-fit: contain; }
 .chat-image.is-loading { width: 240px; height: 160px; cursor: default; }
 .chat-image-missing { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 var(--zli-space-2); border-radius: var(--zli-radius-sm); background: var(--zli-overlay); color: var(--zli-dim); font-size: var(--zli-text-xs); white-space: normal; }
+.chat-video { display: block; max-width: 100%; margin: var(--zli-space-2) 0 var(--zli-space-3); }
+.chat-video > video { display: block; max-width: 100%; max-height: 420px; border: 1px solid var(--zli-border); border-radius: var(--zli-radius-lg); background: #000; }
+.chat-video-name { display: block; margin-top: var(--zli-space-1); overflow: hidden; color: var(--zli-dim); font-size: var(--zli-text-xs); text-overflow: ellipsis; white-space: nowrap; }
 .chat-image-gallery { display: flex; flex-wrap: wrap; gap: var(--zli-space-2); margin-top: var(--zli-space-1); }
 .chat-image-gallery > .chat-image-wrap { margin: 0; }
 .chat-image-gallery .chat-image > img { max-height: 240px; }
@@ -434,9 +437,17 @@ svg.permission-icon.is-full-access, .composer-footer .picker-trigger > svg.permi
 .md-task-box { display: inline-grid; width: 14px; height: 14px; margin-right: var(--zli-space-2); place-items: center; border: 1px solid var(--zli-border-strong); border-radius: var(--zli-radius-xs); color: var(--zli-accent-ink); vertical-align: -2px; }
 .md-task-box.is-done { border-color: var(--zli-accent); background: var(--zli-accent); }
 .markdown del { color: var(--zli-dim); }
-.markdown button.md-link { padding: 0; border: 0; background: none; cursor: pointer; font: inherit; text-align: inherit; }
-.markdown button.md-link:hover { text-decoration-thickness: 2px; }
-.markdown button.md-link:focus-visible { border-radius: var(--zli-radius-xs); outline-width: 1px; }
+.markdown button.md-link, .chat-message-user button.md-link { max-width: 100%; overflow-wrap: anywhere; padding: 0; border: 0; background: none; cursor: pointer; font: inherit; text-align: inherit; }
+.markdown button.md-link:hover, .chat-message-user button.md-link:hover { text-decoration-thickness: 2px; }
+.markdown button.md-link:focus-visible, .chat-message-user button.md-link:focus-visible { border-radius: var(--zli-radius-xs); outline-width: 1px; }
+/* In a link the site's icon keeps its own colors, so the site is recognizable at a glance. */
+.md-link .site-icon, .composer-chip .site-icon { filter: none; opacity: 1; }
+.md-link .site-icon { display: inline-block; width: 14px; height: 14px; margin-right: 4px; vertical-align: -2px; }
+.md-link .site-icon.is-letter { display: inline-grid; user-select: none; }
+/* The logo alone, without the tile it sits on in Settings. */
+.site-icon.is-logo { color: var(--zli-text); }
+.site-icon.is-logo > .connector-logo { display: contents; }
+.site-icon.is-logo svg { display: block; width: 100%; height: 100%; }
 /* A file named in code style is a chip: it opens the file, and it reads as something to click. */
 .md-file-link.is-chip { display: inline-flex; align-items: center; gap: var(--zli-space-1); padding: 0 6px 0 5px; border: 1px solid var(--zli-border); border-radius: var(--zli-radius-sm); background: var(--zli-well); line-height: 1.45; vertical-align: baseline; transition: border-color var(--zli-duration-fast) var(--zli-ease), background-color var(--zli-duration-fast) var(--zli-ease); }
 .md-file-link.is-chip > svg { flex: 0 0 auto; color: var(--zli-dim); }
