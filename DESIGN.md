@@ -235,6 +235,12 @@ not cover, add it to the primitives instead of styling it locally.
   access lock takes a muted amber, wherever it appears, because the agent then
   acts without asking. Agents that keep one mode for the whole chat show it
   as a static chip of the same shape without the chevron.
+- A change picked during a reply shows as one line in the tray above the
+  message box: what it is, when it takes effect, Cancel, and Switch now. An
+  agent waits for the reply and the queue; reasoning and permission go with
+  the next message. Messages sent while an agent switch waits show under the
+  line and go to the new agent. A switch that failed stays there with the
+  reason and Try again. The phone shows the same line inside its message box.
 - Send is a split button: the arrow sends, and a narrow chevron beside it
   opens a one-item menu, Send as Best of N (Mod+Shift+Enter). That opens a
   compact dark popover anchored above the composer, not a dialog: a title

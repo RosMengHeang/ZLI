@@ -6,6 +6,7 @@ export * from "./agentSettings.js";
 export * from "./browser.js";
 export * from "./buddies.js";
 export * from "./bugReport.js";
+export * from "./chatSwitch.js";
 export * from "./checkpoints.js";
 export * from "./connectedAppsCatalog.js";
 export * from "./contextCarry.js";

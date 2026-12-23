@@ -1,3 +1,4 @@
+import { ChatSwitchRunner } from "@zli-v2/client-runtime";
 import {
   type Account,
   isBuddyHome,
@@ -79,12 +80,13 @@ import { recordShippedPullRequest, shippedPullRequestOf } from "../review/shippe
 import { getBridge, type ZliBridge } from "../runtime/bridge.js";
 import { makeCommandId } from "../runtime/commandId.js";
 import { currentMachine, isRemoteMachine } from "../runtime/machine.js";
-import { RuntimeProvider, useRuntime, useShellProjection } from "../runtime/RuntimeProvider.js";
+import { RuntimeProvider, useRuntime, useRuntimeStore, useShellProjection } from "../runtime/RuntimeProvider.js";
 import { AgentTile } from "../sessions/AgentTile.js";
 import { BoardDividers, boardColumns, boardTracks } from "../sessions/BoardDividers.js";
 import { keepRunCleanup, planRuns, type RunGroup, runPosition, withoutRun } from "../sessions/bestOf.js";
 import { branchTarget, chatBranchName, folderBusy, freshBranchName } from "../sessions/branchMove.js";
 import type { KeepParts } from "../sessions/CompareRunsDialog.js";
+import { chatSwitchContext, chatSwitches } from "../sessions/chatSwitches.js";
 import { DeferredTile } from "../sessions/DeferredTile.js";
 import { firstMessageStep, TERMINAL_FIRST_MESSAGE_DELAY_MS, terminalFirstMessage } from "../sessions/firstMessage.js";
 import type { HandoffRequest } from "../sessions/HandoffDialog.js";
@@ -366,6 +368,82 @@ function WorkspaceApp() {
   const sentDrafts = useRef(new Set<string>());
   const projectionRef = useRef(projection);
   projectionRef.current = projection;
+  // Agent switches picked during a reply. They run here, above the chats, so one happens even when its chat is
+  // not on screen.
+  const runtimeStore = useRuntimeStore();
+  useEffect(
+    () =>
+      new ChatSwitchRunner(chatSwitches, {
+        projection: runtimeStore.getSnapshot,
+        subscribe: runtimeStore.subscribe,
+        newId: makeCommandId,
+        readFile: async (threadId, file) => getBridge()?.chatSwitches?.readFile(threadId, file.path),
+        context: (threadId) => chatSwitchContext(runtimeStore, dispatch, threadId),
+        send: async (command) => {
+          const response = await dispatch({ protocolVersion: 1, commandId: makeCommandId(), command });
+          if (!response) return "ZLI's background service didn't answer. Restart ZLI, then try again.";
+          return response.accepted ? undefined : response.error.message;
+        },
+        onSwitched: ({ provider, model }, from) => {
+          updateWorkbench((state) => {
+            const { [from.sessionId ?? from.threadId]: _shown, ...chats } = state.chats;
+            return { ...state, chats };
+          });
+          updateAppSettings((settings) => {
+            const { model: _previous, ...defaults } = settings.defaults;
+            return { ...settings, defaults: { ...defaults, provider, ...(model ? { model } : {}) } };
+          });
+        },
+        onFailed: (_change, from) =>
+          updateWorkbench((state) => ({
+            ...state,
+            chats: { ...state.chats, [from.sessionId ?? from.threadId]: from.threadId },
+          })),
+      }).start(),
+    [runtimeStore, dispatch, updateWorkbench],
+  );
+  // A switch goes on while the window is hidden in the tray, so the chats have to be followed there too.
+  useEffect(() => {
+    let release: (() => void) | undefined;
+    const follow = () => {
+      const waiting = chatSwitches.all().some((change) => !change.failed);
+      if (waiting) release ??= runtimeStore.followHidden();
+      else {
+        release?.();
+        release = undefined;
+      }
+    };
+    const stop = chatSwitches.subscribe(follow);
+    follow();
+    return () => {
+      stop();
+      release?.();
+    };
+  }, [runtimeStore]);
+  // Paired phones see the same waiting switches and change them here, so one happens with the phone put away.
+  useEffect(() => {
+    const phones = getBridge()?.chatSwitches;
+    if (!phones) return;
+    // Phones show this computer's chats, whichever machine the window shows.
+    if (isRemoteMachine())
+      return phones.onRequest(() => ({
+        error: "ZLI on the computer is showing another machine. Switch it back to this computer, then try again.",
+      }));
+    const publish = () => void phones.publish(chatSwitches.summary()).catch(() => undefined);
+    const stops = [
+      phones.onRequest(async (action) => {
+        if (action.action !== "context") return chatSwitches.act(action);
+        const thread = runtimeStore.getSnapshot()?.threads.find((entry) => entry.threadId === action.threadId);
+        const context = thread?.continues && (await chatSwitchContext(runtimeStore, dispatch, thread.continues));
+        return context ? { context } : {};
+      }),
+      chatSwitches.subscribe(publish),
+    ];
+    publish();
+    return () => {
+      for (const stop of stops) stop();
+    };
+  }, [runtimeStore, dispatch]);
   // A worktree that failed to be made, with no chat in it, has nothing to show: ZLI forgets it instead of
   // keeping a Failed row in the sidebar. Forgetting touches nothing on disk. A chat whose worktree failed
   // keeps it, so its tile can say why and try again. The short wait lets whoever asked for the worktree read
@@ -2380,9 +2458,8 @@ function WorkspaceApp() {
     // The chat keeps the name the person gave it. The old agent is only asked to stop, so it still holds the
     // name until it has; it lets go first, or the new agent would be refused for taking a name in use.
     const name = thread?.name;
-    if (thread && name !== undefined && thread.status !== "stopped") {
-      await send({ type: "thread.rename", threadId: thread.threadId, name: null });
-    }
+    const handsOver = thread && name !== undefined && thread.status !== "stopped";
+    if (handsOver) await send({ type: "thread.rename", threadId: thread.threadId, name: null });
     // A sub-agent switched to another model, account, or provider stays its parent's sub-agent.
     const startedBy = sessionStartedBy(session);
     const failure = await startSessionAgent(dispatch, current, {
@@ -2402,7 +2479,10 @@ function WorkspaceApp() {
       worktreeId: worktree.worktreeId,
       cwd: worktree.path,
     });
-    if (failure) return failure;
+    if (failure) {
+      if (handsOver) await send({ type: "thread.rename", threadId: thread.threadId, name });
+      return failure;
+    }
     updateWorkbench((state) => {
       const { [session.sessionId]: _shown, ...chats } = state.chats;
       return { ...state, chats };

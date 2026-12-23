@@ -1,3 +1,4 @@
+import { ChatSwitches, ChatSwitchRunner } from "@zli-v2/client-runtime";
 import {
   type BuddyGroup,
   type BuddyProjection,
@@ -11,6 +12,7 @@ import type {
   RemoteSession,
   RemoteTransport,
   ServerControl,
+  ServerUpdate,
 } from "@zli-v2/remote-protocol";
 
 import { DEMO_PICTURE } from "./demoPicture.js";
@@ -1322,6 +1324,46 @@ export async function openDemoSession(): Promise<RemoteSession> {
       for (const listener of messageListeners) listener(message);
     });
 
+  const updateListeners = new Set<(update: ServerUpdate) => void>();
+  const update = (message: ServerUpdate) =>
+    queueMicrotask(() => {
+      if (closed) return;
+      for (const listener of updateListeners) listener(message);
+    });
+  const changes = new Set<() => void>();
+  const show = (changed: RuntimeProjection | undefined) => {
+    if (!changed) return;
+    projection = RuntimeProjection.parse({ ...changed, lastSequence: projection.lastSequence + 1 });
+    for (const listener of changes) listener();
+    emit({ type: "projection", projection });
+  };
+  const run = (command: Command): unknown => {
+    const { next, result, later } = apply(projection, command, git);
+    show(next);
+    if (later) setTimeout(() => show(later(projection)), DEMO_REPLY_MS);
+    return result;
+  };
+  const switches = new ChatSwitches();
+  let lastId = 0;
+  const stopSwitches = new ChatSwitchRunner(switches, {
+    projection: () => projection,
+    subscribe: (listener) => {
+      changes.add(listener);
+      return () => changes.delete(listener);
+    },
+    newId: () => {
+      lastId += 1;
+      return `80000000-0000-4000-8000-${String(lastId).padStart(12, "0")}`;
+    },
+    readFile: async () => undefined,
+    context: async () => undefined,
+    send: async (command) => {
+      run(command as Command);
+      return undefined;
+    },
+  }).start();
+  switches.subscribe(() => update({ type: "gateway.switches", switches: switches.summary() }));
+
   const deviceId = "android-avd:Demo";
   let control: ((event: ServerControl) => void) | undefined;
   let held = false;
@@ -1335,6 +1377,19 @@ export async function openDemoSession(): Promise<RemoteSession> {
     },
     send(input) {
       const deviceMessage = input as ClientControl;
+      if (deviceMessage.type === "gateway.switches.follow") {
+        update({ type: "gateway.switches", switches: switches.summary() });
+        return;
+      }
+      if (deviceMessage.type === "gateway.switch") {
+        const { requestId, request } = deviceMessage;
+        update({
+          type: "gateway.switch.answer",
+          requestId,
+          answer: request.action === "context" ? {} : switches.act(request),
+        });
+        return;
+      }
       if (deviceMessage.type === "gateway.devices") {
         const { op } = deviceMessage.request;
         if (op === "take") held = true;
@@ -1382,15 +1437,8 @@ export async function openDemoSession(): Promise<RemoteSession> {
           return;
         case "command": {
           if (!message.request) return;
-          const { next, result, later } = apply(projection, message.request.command, git);
+          const result = run(message.request.command);
           emit({ type: "response", response: { commandId: message.request.commandId, accepted: true, result } });
-          const show = (changed: RuntimeProjection | undefined) => {
-            if (!changed) return;
-            projection = RuntimeProjection.parse({ ...changed, lastSequence: projection.lastSequence + 1 });
-            emit({ type: "projection", projection });
-          };
-          show(next);
-          if (later) setTimeout(() => show(later(projection)), DEMO_REPLY_MS);
           return;
         }
       }
@@ -1398,11 +1446,16 @@ export async function openDemoSession(): Promise<RemoteSession> {
     close() {
       if (closed) return;
       closed = true;
+      stopSwitches();
       for (const listener of closeListeners) listener({ failure: "network", code: 1000 });
     },
     onMessage(listener) {
       messageListeners.add(listener);
       return () => messageListeners.delete(listener);
+    },
+    onUpdate(listener) {
+      updateListeners.add(listener);
+      return () => updateListeners.delete(listener);
     },
     onClose(listener) {
       closeListeners.add(listener);
@@ -1419,6 +1472,7 @@ export async function openDemoSession(): Promise<RemoteSession> {
       environmentId: projection.environment.environmentId,
       hosts: demoPairing.hosts,
       port: demoPairing.port,
+      switches: true,
     },
   };
 }

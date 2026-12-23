@@ -9,7 +9,11 @@ export type RuntimeStore = {
   subscribe(listener: () => void): () => void;
   /** Keeps these chats' steps in the projection until the returned function is called. */
   holdSteps(threadIds: readonly string[]): () => void;
+  /** Keeps updates coming while the window is hidden, as in the tray, until the returned function is called. */
+  followHidden(): () => void;
 };
+
+const HIDDEN_UPDATE_MS = 250;
 
 /**
  * Holds the latest projection outside React so components can subscribe to the parts they read.
@@ -28,15 +32,28 @@ export function createRuntimeStore(bridge: ZliBridge | undefined): RuntimeStore 
     for (const listener of listeners) listener();
   };
   // Folded updates are published at most once per frame; a streaming reply can fold many events in one.
+  // A hidden window draws no frames, so work that goes on without the person asks for a timer as well.
   let frame: number | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let following = 0;
+  const follow = () => {
+    if (following > 0 && pending) timer ??= setTimeout(() => flushFolded(), HIDDEN_UPDATE_MS);
+  };
+  const cancelFlush = () => {
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    clearTimeout(timer);
+    frame = undefined;
+    timer = undefined;
+  };
   let pending: RuntimeProjection | undefined;
   const setFolded = (next: RuntimeProjection) => {
     pending = next;
     if (typeof requestAnimationFrame !== "function") return flushFolded();
     frame ??= requestAnimationFrame(flushFolded);
+    follow();
   };
   const flushFolded = () => {
-    frame = undefined;
+    cancelFlush();
     const next = pending;
     pending = undefined;
     if (!next) return;
@@ -46,6 +63,16 @@ export function createRuntimeStore(bridge: ZliBridge | undefined): RuntimeStore 
   return {
     getSnapshot: () => projection,
     holdSteps: stepHolds.hold,
+    followHidden() {
+      following += 1;
+      let released = false;
+      // What a hidden window had not shown yet counts from now on.
+      if (pending) flushFolded();
+      return () => {
+        if (!released) following -= 1;
+        released = true;
+      };
+    },
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -56,8 +83,7 @@ export function createRuntimeStore(bridge: ZliBridge | undefined): RuntimeStore 
         const stopFolding = startFolding(bridge, stepHolds, (next) => setFolded(next));
         return () => {
           stopFolding();
-          if (frame !== undefined) cancelAnimationFrame(frame);
-          frame = undefined;
+          cancelFlush();
           pending = undefined;
         };
       }

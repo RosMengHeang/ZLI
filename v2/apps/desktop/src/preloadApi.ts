@@ -22,6 +22,9 @@ import {
   BrowserTabProjection,
   type BrowserViewport,
   BrowserWaitForNetworkIdleInput,
+  ChatSwitchAction,
+  type ChatSwitchAnswer,
+  type ChatSwitchSummary,
   type MachineIdentity,
   MobileAccessStatus,
   MobileAvdCreateInput,
@@ -590,6 +593,26 @@ export function createPreloadApi(
           const parsed = MobileAccessStatus.safeParse(value);
           if (parsed.success) listener(parsed.data);
         }),
+    },
+    /** Waiting agent switches: the window keeps them, and phones see and change them through the main process. */
+    chatSwitches: {
+      publish: async (switches: ChatSwitchSummary[]) => {
+        await ipc.invoke("zli:switches:publish", { switches });
+      },
+      onRequest: (listener: (action: ChatSwitchAction) => ChatSwitchAnswer | Promise<ChatSwitchAnswer>) =>
+        ipc.on("zli:switches:request", (_event, value) => {
+          const { requestId, action } = (value ?? {}) as { requestId?: unknown; action?: unknown };
+          const parsed = ChatSwitchAction.safeParse(action);
+          if (typeof requestId !== "number" || !parsed.success) return;
+          void Promise.resolve(listener(parsed.data)).then((answer) =>
+            ipc.invoke("zli:switches:answer", { requestId, answer }),
+          );
+        }),
+      /** The bytes of a queued message's file as base64, or undefined when it cannot be read. */
+      readFile: async (threadId: string, path: string) => {
+        const data = await ipc.invoke("zli:switches:read-file", { threadId, path });
+        return typeof data === "string" ? data : undefined;
+      },
     },
     agentReach: {
       /** The open question whether agents may reach other projects, if an agent is waiting on one. */

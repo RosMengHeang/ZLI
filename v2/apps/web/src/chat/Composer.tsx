@@ -1,5 +1,7 @@
 import {
   type AttachmentMimeType,
+  type HeldFile,
+  type HeldMessage,
   type ImageMimeType,
   type PermissionMode,
   type ProviderModelOption,
@@ -55,8 +57,8 @@ import {
   withChips,
   withPersonChips,
 } from "./composerTriggers.js";
-import { dismissSuggestion, isDismissed } from "./dismissedSuggestions.js";
 import { rebuildPendingCommands } from "./delivery.js";
+import { dismissSuggestion, isDismissed } from "./dismissedSuggestions.js";
 import {
   type KeptAttachment,
   moveDraft,
@@ -194,6 +196,29 @@ export function readBase64(file: Blob): Promise<string> {
   });
 }
 
+function restoredFile({ name, mimeType, dataBase64 }: HeldFile): Draft {
+  const id = `${name}-${Math.random().toString(36).slice(2)}`;
+  const bytes = Uint8Array.from(atob(dataBase64), (char) => char.charCodeAt(0));
+  if (!isImageType(mimeType)) {
+    const text = new TextDecoder().decode(bytes);
+    return { kind: "text", id, name, text, lines: lineCount(text) };
+  }
+  const file = new File([bytes], name, { type: mimeType });
+  const previewUrl = typeof URL.createObjectURL === "function" ? URL.createObjectURL(file) : "";
+  return { kind: "image", id, file, mimeType, previewUrl };
+}
+
+/**
+ * Images and chips not sent yet, by chat. A chat that moves to another agent opens a new message box, which takes
+ * them over. In memory only, unlike the text, files and pasted text in drafts.ts.
+ */
+const keptBoxes = new Map<string, { images: Draft[]; picks: ComposerChip[] }>();
+
+/** Forgets them, so tests start clean. */
+export function resetKeptBoxesForTests(): void {
+  keptBoxes.clear();
+}
+
 const NO_MENTIONS: readonly MentionOption[] = [];
 const NO_COMMANDS: readonly ComposerCommand[] = [];
 
@@ -256,7 +281,15 @@ export function Composer({
    * editing a sent message does. With `mention` or `quote`, it goes in as a removable chip instead.
    */
   insertRequest?:
-    | { text: string; nonce: number; replace?: boolean; mention?: MentionOption; quote?: ChatQuote }
+    | {
+        text: string;
+        nonce: number;
+        replace?: boolean;
+        mention?: MentionOption;
+        quote?: ChatQuote;
+        /** Messages that were not sent after all: their text goes before the draft, their files next to its files. */
+        held?: readonly HeldMessage[];
+      }
     | undefined;
   displayName: string;
   /** The agent's provider. Its mark stands for the default model. */
@@ -290,8 +323,8 @@ export function Composer({
   /** The plan of the account the agent is signed in to, such as Max or Plus. */
   agentPlan?: string | undefined;
   /**
-   * Other installed agents, listed under the chat's own so the chat can move to any of them. Empty while
-   * the agent works.
+   * Other installed agents, listed under the chat's own so the chat can move to any of them. While the agent
+   * works, the move waits for its reply.
    */
   /** The chat's own login, once its agent has saved accounts. */
   agentAccount?: { id: string; label: string; tag: string } | undefined;
@@ -447,10 +480,12 @@ export function Composer({
     if (!insertRequest) return;
     const mention = insertRequest.mention;
     if (mention) setPicks((current) => addChip(current, personChip(mention)));
-    const quote = insertRequest.quote;
+    const { quote, text, held } = insertRequest;
     if (quote) setPicks((current) => addChip(current, quoteChip(quote)));
-    const text = insertRequest.text;
-    if (text || insertRequest.replace)
+    if (held) {
+      setDraft((current) => [...held.map((message) => message.text), current].filter(Boolean).join("\n\n"));
+      setImages((current) => [...current, ...held.flatMap((message) => (message.files ?? []).map(restoredFile))]);
+    } else if (text || insertRequest.replace)
       setDraft((current) => (insertRequest.replace ? text : text + current.replace(/^@\S+\s*/u, "")));
     requestAnimationFrame(() => {
       const textarea = textareaRef.current;
@@ -472,12 +507,23 @@ export function Composer({
   const permissionChoices = useMemo(() => permissionChoicesFor(provider), [provider]);
   const noun = reasoningNoun(provider);
 
-  useEffect(
-    () => () => {
-      for (const image of imagesRef.current) if (image.kind === "image") URL.revokeObjectURL(image.previewUrl);
-    },
-    [],
-  );
+  useEffect(() => {
+    const kept = savedUnder.current ? keptBoxes.get(savedUnder.current) : undefined;
+    if (savedUnder.current) keptBoxes.delete(savedUnder.current);
+    if (kept) {
+      setImages((current) => [...kept.images, ...current]);
+      setPicks((current) => [...kept.picks, ...current]);
+    }
+    return () => {
+      const left = { images: imagesRef.current.filter((entry) => entry.kind === "image"), picks: picksRef.current };
+      // A box that closes while its message goes out has nothing left to keep.
+      if (savedUnder.current && !sendingNow.current) {
+        if (left.images.length > 0 || left.picks.length > 0) keptBoxes.set(savedUnder.current, left);
+        return;
+      }
+      for (const image of left.images) URL.revokeObjectURL(image.previewUrl);
+    };
+  }, []);
 
   const addFiles = (files: readonly File[]) => {
     setError(undefined);
@@ -586,6 +632,11 @@ export function Composer({
       sendingNow.current
     )
       return;
+    // Held messages given back can bring more than one message takes.
+    if (images.filter(isUpload).length > MAX_ATTACHMENTS) {
+      setError(`Attach up to ${MAX_ATTACHMENTS} files per message.`);
+      return;
+    }
     sendingNow.current = true;
     setSending(true);
     setError(undefined);
@@ -1523,14 +1574,14 @@ export function Composer({
                 modelLocked
                   ? `${modelLabel}. ${displayName} keeps its model for the whole session.`
                   : carriesOver
-                    ? "Pick an agent and model. The conversation so far goes with your next message."
-                    : agentSwitchBlocked
-                      ? `${modelLabel || displayName}. ${agentSwitchBlocked}.`
-                      : others.length > 0
-                        ? "Pick the agent and model before you send"
-                        : model
-                          ? `${modelLabel}. Applies from your next message.`
-                          : `The model ${displayName} is set to use. Pick another for your next message.`
+                    ? queues
+                      ? "Pick an agent and model. A new agent takes over when this reply is done."
+                      : "Pick an agent and model. The conversation so far goes with your next message."
+                    : others.length > 0
+                      ? "Pick the agent and model before you send"
+                      : model
+                        ? `${modelLabel}. Applies from your next message.`
+                        : `The model ${displayName} is set to use. Pick another for your next message.`
               }
               onModelChange={onModelChange}
               onAgentChange={(next, nextModel, accountId) => onAgentChange?.(next, nextModel, accountId)}
