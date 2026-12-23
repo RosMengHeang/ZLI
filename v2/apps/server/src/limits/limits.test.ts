@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import { CLAUDE_BACKOFF_MS, type ClaudeLimitDeps, claudeLimitRead, readClaudeLimits } from "./claudeLimits.js";
-import { codexLimitRead, readCodexLimits } from "./codexLimits.js";
+import { codexLimitRead, readCodexLimits, spendCodexReset } from "./codexLimits.js";
 import {
   LIMITS_ERROR_RETRY_MS,
   LIMITS_FRESH_MS,
@@ -14,6 +14,7 @@ import {
   type LimitRead,
   type LimitTarget,
   PlanLimits,
+  type ResetUser,
 } from "./PlanLimits.js";
 import { followTurns } from "./turnLimits.js";
 
@@ -86,6 +87,53 @@ describe("codexLimitRead", () => {
     expect(codexLimitRead({ rateLimits: { planType: "free", primary: { usedPercent: 1 } } }).windows).toEqual([
       { usedPercent: 1, durationMinutes: 43_200 },
     ]);
+  });
+});
+
+describe("Codex free resets", () => {
+  const rateLimits = { primary: { usedPercent: 90, windowDurationMins: 300 } };
+  const resets = (rateLimitResetCredits: unknown) => codexLimitRead({ rateLimits, rateLimitResetCredits }).freeResets;
+
+  it("counts them and gives the soonest expiry of those still available", () => {
+    const credit = (status: string, expiresAt: number | null) => ({ id: "c", status, expiresAt, grantedAt: 1 });
+    expect(
+      resets({
+        availableCount: 3,
+        credits: [
+          credit("available", 1_800_000_000),
+          credit("available", 1_790_000_000),
+          credit("redeemed", 1_700_000_000),
+          credit("available", null),
+        ],
+      }),
+    ).toEqual({ available: 3, expiresAt: new Date(1_790_000_000_000).toISOString() });
+    expect(resets({ availableCount: 2, credits: null })).toEqual({ available: 2 });
+    expect(resets({ availableCount: 0, credits: [] })).toEqual({ available: 0 });
+  });
+
+  it("keeps an unknown count unknown, as from an older Codex", () => {
+    expect(resets(undefined)).toBeUndefined();
+    expect(resets(null)).toBeUndefined();
+  });
+
+  it("says what Codex did, and throws when Codex did not say", async () => {
+    let closed = 0;
+    const spend = (outcome: unknown) =>
+      spendCodexReset(
+        async () => ({
+          consumeRateLimitReset: async () => ({ outcome }),
+          close: async () => {
+            closed += 1;
+          },
+        }),
+        "key",
+      );
+    expect(await spend("reset")).toBe("reset");
+    expect(await spend("alreadyRedeemed")).toBe("reset");
+    expect(await spend("nothingToReset")).toBe("nothing-to-reset");
+    expect(await spend("noCredit")).toBe("none-left");
+    await expect(spend("later")).rejects.toThrow();
+    expect(closed).toBe(5);
   });
 });
 
@@ -304,6 +352,55 @@ describe("PlanLimits", () => {
       },
     };
   }
+
+  describe("useReset", () => {
+    function resettable(useReset: ResetUser) {
+      const reads = [ok(95), ok(0)];
+      let calls = 0;
+      return new PlanLimits({
+        targets: async () => [usual],
+        read: async () => reads[Math.min(calls++, 1)] as LimitRead,
+        useReset,
+        now: () => 1_000_000,
+      });
+    }
+
+    it("reads the limits again at once, though they were just read", async () => {
+      const limits = resettable(async () => "reset");
+      await limits.read();
+      const result = await limits.useReset(usual);
+      expect(result).toMatchObject({ outcome: "reset", reading: { windows: [{ usedPercent: 0 }] } });
+    });
+
+    it("spends one reset for two requests at once", async () => {
+      const use = vi.fn<ResetUser>(async () => "reset");
+      const limits = resettable(use);
+      await Promise.all([limits.useReset(usual), limits.useReset(usual)]);
+      expect(use).toHaveBeenCalledTimes(1);
+    });
+
+    it("retries an unconfirmed reset under the same key, and uses a new key after an answer", async () => {
+      const keys: string[] = [];
+      const limits = resettable(async (_, key) => {
+        keys.push(key);
+        if (keys.length === 1) throw new Error("no answer");
+        return "reset";
+      });
+      await expect(limits.useReset(usual)).rejects.toThrow();
+      await limits.useReset(usual);
+      await limits.useReset(usual);
+      expect(keys[1]).toBe(keys[0]);
+      expect(keys[2]).not.toBe(keys[0]);
+    });
+
+    it("refuses a login it does not know and a provider without resets", async () => {
+      const use = vi.fn<ResetUser>(async () => undefined);
+      const limits = resettable(use);
+      expect(await limits.useReset({ provider: "codex", accountId: "gone" })).toBeUndefined();
+      expect(use).not.toHaveBeenCalled();
+      expect(await limits.useReset(usual)).toBeUndefined();
+    });
+  });
 
   it("reuses a fresh reading", async () => {
     const { limits, calls, advance } = service([ok(10), ok(20)]);

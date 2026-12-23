@@ -2,14 +2,14 @@ import type { PlanLimitProvider } from "@zli-v2/contracts";
 
 import { readAntigravityLimits, readGoogleLogin } from "./antigravityLimits.js";
 import { readClaudeLimits } from "./claudeLimits.js";
-import { type CodexLimitClient, readCodexLimits } from "./codexLimits.js";
+import { type CodexLimitClient, readCodexLimits, spendCodexReset } from "./codexLimits.js";
 import { readCursorLimits } from "./cursorLimits.js";
 import { readDevinLimits } from "./devinLimits.js";
 import { readDroidLimits } from "./droidLimits.js";
 import { findGeminiOAuthClient, readGeminiLimits } from "./geminiLimits.js";
 import { readKimiLimits } from "./kimiLimits.js";
 import { openCodeCredentials, readOpenCodeLimits } from "./openCodeLimits.js";
-import type { LimitRead, LimitReader, LimitTarget } from "./PlanLimits.js";
+import type { LimitRead, LimitReader, LimitTarget, ResetUser } from "./PlanLimits.js";
 import { agyRunner, defaultLimitReaderDeps, keyringSecret, runCli } from "./readerDeps.js";
 
 /** Reads each provider's limits the way its own CLI stores the login. */
@@ -77,5 +77,21 @@ export function planLimitReader(options: {
         return readAntigravityLimits(agyRunner(agy));
       }
     }
+  };
+}
+
+/**
+ * Spends a free reset where the provider lets another app do it. Only Codex does. Anthropic answers other apps that
+ * they are not eligible ("surface"), so Claude's are used in Claude Code itself: see `freeReset` on a terminal launch.
+ */
+export function freeResetUser(options: {
+  resolveCli(provider: PlanLimitProvider): Promise<string | undefined>;
+  connectCodex(command: string, codexHome: string | undefined): Promise<CodexLimitClient>;
+}): ResetUser {
+  return async (target, idempotencyKey) => {
+    if (target.provider !== "codex") return undefined;
+    const command = await options.resolveCli("codex");
+    if (!command) return undefined;
+    return spendCodexReset(() => options.connectCodex(command, target.configDir), idempotencyKey);
   };
 }

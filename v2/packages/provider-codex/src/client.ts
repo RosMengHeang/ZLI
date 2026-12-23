@@ -313,6 +313,14 @@ export class CodexAppServerClient {
     return this.request("account/rateLimits/read", undefined);
   }
 
+  /**
+   * Spends one of the login's free limit resets; Codex picks which. Sending the same key again never
+   * spends a second one.
+   */
+  async consumeRateLimitReset(idempotencyKey: string): Promise<unknown> {
+    return this.request("account/rateLimitResetCredit/consume", { idempotencyKey });
+  }
+
   /** The process that close() ends. */
   get processId(): number | undefined {
     return this.peer.pid;

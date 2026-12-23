@@ -731,6 +731,45 @@ describe("TerminalReactor accounts", () => {
     expect(terminals[1]?.errorMessage).toContain("Choose an account to sign in to.");
   });
 
+  it("runs Claude Code's own free reset for an account, and only Claude Code's", async () => {
+    const spawned: PtySpawnInput[] = [];
+    const { engine, reactor, worktreeId } = await setup(spawnInto(spawned), {
+      resolveAgentCli: async (provider) => `C:\\bin\\${provider}.exe`,
+      env: {},
+      resolveAccount: async (_provider, accountId) =>
+        accountId ? { accountId, env: { CLAUDE_CONFIG_DIR: "C:\\ZLI\\accounts\\work" } } : undefined,
+    });
+    await create(engine, worktreeId, 3, { provider: "claude-code", accountId: "work", freeReset: true });
+    await create(engine, worktreeId, 4, { provider: "codex", freeReset: true });
+    await reactor.waitForIdle();
+
+    expect(spawned).toHaveLength(1);
+    expect(spawned[0]).toMatchObject({
+      shell: "C:\\bin\\claude-code.exe",
+      envOverrides: { CLAUDE_CONFIG_DIR: "C:\\ZLI\\accounts\\work" },
+    });
+    expect(spawned[0]?.args?.[0]).toBe("/limit-reset");
+    expect((await engine.projection()).terminals.map((terminal) => terminal.status)).toEqual(["running", "failed"]);
+  });
+
+  it("opens plain Claude Code after a restart, so a free reset is never used twice", async () => {
+    const options = { resolveAgentCli: async () => "/usr/local/bin/claude", env: {} };
+    const { engine, reactor, worktreeId } = await setup(spawnInto([]), options);
+    await create(engine, worktreeId, 3, { provider: "claude-code", accountId: "usual", freeReset: true });
+    await reactor.waitForIdle();
+    reactor.stop();
+
+    const spawned: PtySpawnInput[] = [];
+    const restored = new TerminalReactor(engine, new TerminalService(spawnInto(spawned)), options);
+    try {
+      await restored.restore();
+      expect(spawned).toHaveLength(1);
+      expect(spawned[0]?.args).not.toContain("/limit-reset");
+    } finally {
+      restored.stop();
+    }
+  });
+
   it("fails the agent instead of running it as someone else when its account is gone", async () => {
     const spawned: PtySpawnInput[] = [];
     const { engine, reactor, worktreeId } = await setup(spawnInto(spawned), {

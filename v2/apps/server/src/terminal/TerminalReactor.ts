@@ -59,6 +59,13 @@ export type TerminalReactorOptions = {
 
 type AgentCommand = { file: string; args: string[]; env: Record<string, string> };
 
+/** A terminal brought back after a restart opens plain Claude Code, so it never uses a second free reset. */
+function withoutFreeReset(intent: CreateIntent): CreateIntent {
+  if (!intent.terminal.agent?.freeReset) return intent;
+  const { freeReset: _used, ...agent } = intent.terminal.agent;
+  return { ...intent, terminal: { ...intent.terminal, agent } };
+}
+
 export class TerminalReactor {
   private readonly intents = new Map<string, CreateIntent>();
   private worktrees: readonly WorktreeProjection[] | undefined;
@@ -107,7 +114,7 @@ export class TerminalReactor {
       )
         continue;
       this.intents.set(terminal.terminalId, intent);
-      this.startCreate(intent);
+      this.startCreate(withoutFreeReset(intent));
     }
     await this.waitForIdle();
   }
@@ -247,7 +254,11 @@ export class TerminalReactor {
   ): Promise<AgentCommand> {
     const login = agent.login ? accountLoginArgs(agent.provider) : undefined;
     if (agent.login && !login) throw new AgentLaunchError("This agent has no sign-in that ZLI can start.");
-    const args = login ?? buildAgentArgs(agent);
+    if (agent.freeReset && agent.provider !== "claude-code") {
+      throw new AgentLaunchError("Only Claude Code uses its free resets in a terminal.");
+    }
+    const plain = login ?? (agent.freeReset ? ["/limit-reset"] : undefined);
+    const args = plain ?? buildAgentArgs(agent);
     let file: string | undefined;
     try {
       file = await this.options.resolveAgentCli?.(agent.provider);
@@ -255,7 +266,7 @@ export class TerminalReactor {
       file = undefined;
     }
     if (!file) throw new AgentLaunchError(agentCliMissingMessage(agent.provider));
-    if (login) return { file, args, env: {} };
+    if (plain) return { file, args, env: {} };
     const modeEnv = agentModeEnv(agent);
     const provider = agent.provider;
     const tools = this.options.browserTool;
