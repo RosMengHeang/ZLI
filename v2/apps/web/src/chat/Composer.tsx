@@ -1192,6 +1192,7 @@ export function Composer({
             <BestOfPopover
               agents={bestOf.agents}
               current={bestOf.current}
+              projectId={projectId}
               permissionMode={permissionMode}
               starting={bestOfStarting}
               error={bestOfError}

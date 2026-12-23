@@ -31,7 +31,7 @@ import { customChatTitle, setChatTitle, useChatTitlesVersion } from "./chatTitle
 import { COMPUTER_OVERLAY_WIDTH, setComputerColumnShown, useComputerColumnShown } from "./computerColumn.js";
 import { EnvironmentButton } from "./EnvironmentButton.js";
 import type { ChatPlace } from "./launch.js";
-import { RunsCard } from "./RunsCard.js";
+import { RunsCard, type RunsCardProps } from "./RunsCard.js";
 import {
   type AgentSession,
   chatStatusLabel,
@@ -164,7 +164,7 @@ export const AgentTile = memo(function AgentTile({
   /** Where this agent sits in a best-of run that is still being compared. */
   run?: RunPosition | undefined;
   /** Best-of runs started from this chat: how many finished, and a way to compare them. */
-  runsCard?: { done: number; count: number; onCompare(): void } | undefined;
+  runsCard?: RunsCardProps | undefined;
   onStartRuns?: ((request: StartRunsRequest) => Promise<string | undefined>) | undefined;
   /** Starts another agent inside this tile's chat. */
   onBringIn?: ((request: GuestRequest) => Promise<{ threadId: string } | { error: string }>) | undefined;

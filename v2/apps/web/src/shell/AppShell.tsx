@@ -60,6 +60,7 @@ import { QuickOpen } from "../files/QuickOpen.js";
 import { type IssueRequest, onIssueRequest } from "../issues/issueRequest.js";
 import { type IssueLink, issuePrompt, rememberIssueLink } from "../issues/issueStart.js";
 import { MachineFolderPrompt } from "../machines/MachineSwitcher.js";
+import { type MoveRequest, onMoveRequest } from "../machines/move/moves.js";
 import type { MobileReveal } from "../mobile/MobilePane.js";
 import { useAgentNotifications } from "../notifications/useAgentNotifications.js";
 import {
@@ -83,7 +84,14 @@ import { currentMachine, isRemoteMachine } from "../runtime/machine.js";
 import { RuntimeProvider, useRuntime, useRuntimeStore, useShellProjection } from "../runtime/RuntimeProvider.js";
 import { AgentTile } from "../sessions/AgentTile.js";
 import { BoardDividers, boardColumns, boardTracks } from "../sessions/BoardDividers.js";
-import { keepRunCleanup, planRuns, type RunGroup, runPosition, withoutRun } from "../sessions/bestOf.js";
+import {
+  keepRunCleanup,
+  planRuns,
+  type RunGroup,
+  type RunVerdict,
+  runPosition,
+  withoutRun,
+} from "../sessions/bestOf.js";
 import { branchTarget, chatBranchName, folderBusy, freshBranchName } from "../sessions/branchMove.js";
 import type { KeepParts } from "../sessions/CompareRunsDialog.js";
 import { chatSwitchContext, chatSwitches } from "../sessions/chatSwitches.js";
@@ -102,6 +110,7 @@ import {
   worktreeOnBranch,
 } from "../sessions/launch.js";
 import type { NewAgentPrefill, NewAgentRequest } from "../sessions/NewAgentDialog.js";
+import { recordRunResult, runPrompt } from "../sessions/runLineups.js";
 import {
   type AgentSession,
   agentNameProblem,
@@ -148,7 +157,6 @@ import {
 } from "../settings/appSettings.js";
 import { ExpiredSignInNotice } from "../settings/ExpiredSignInNotice.js";
 import type { IntegrationsView } from "../settings/IntegrationsSection.js";
-import { type MoveRequest, onMoveRequest } from "../machines/move/moves.js";
 import { onSettingsRequest } from "../settings/openSettings.js";
 import type { SettingsSection } from "../settings/SettingsDialog.js";
 import { useAgentReach } from "../setup/agentReach.js";
@@ -191,10 +199,10 @@ import {
   DeleteAgentDialog,
   HandChatDialog,
   HandoffDialog,
-  MoveDialog,
   IssuesDialog,
   KeepRunDialog,
   LegacyImportDialog,
+  MoveDialog,
   NewAgentDialog,
   PluginActionDialog,
   PromptsDialog,
@@ -2010,17 +2018,24 @@ function WorkspaceApp() {
         permissionMode: request.permissionMode,
         ...(run.agent.model ? { model: run.agent.model } : {}),
         ...(accountId ? { accountId } : {}),
-        prompt: request.prompt,
+        prompt: runPrompt(request.prompt, run.agent.approach),
         fork: request.from,
         createdAt,
       };
     });
+    const approaches = Object.fromEntries(
+      launches.flatMap((launch, index) => {
+        const approach = plan[index]?.agent.approach;
+        return approach ? [[launch.sessionId, approach]] : [];
+      }),
+    );
     const group: RunGroup = {
       groupId: makeCommandId(),
       sourceSessionId: source.sessionId,
       label: sourceWorktree.branch === "HEAD" ? "this chat" : sourceWorktree.branch,
       prompt: request.prompt,
       sessionIds: launches.map((launch) => launch.sessionId),
+      ...(Object.keys(approaches).length > 0 ? { approaches } : {}),
       createdAt,
     };
     updateWorkbench((state) => ({
@@ -2033,12 +2048,33 @@ function WorkspaceApp() {
     return undefined;
   };
 
-  /** The newest best-of group started from this chat, for the line at the top of the chat. */
+  /** The newest best-of group started from this chat, for the live lanes at the top of the chat. */
   const runsCardFor = (sessionId: string) => {
     const group = workbench.groups.filter((entry) => entry.sourceSessionId === sessionId).at(-1);
     if (!group) return undefined;
-    const done = group.sessionIds.filter((id) => (runStates.get(id) ?? "running") !== "running").length;
-    return { done, count: group.sessionIds.length, onCompare: () => setCompareGroupId(group.groupId) };
+    return { group, sessions, onOpenRun: focusSession, onCompare: () => setCompareGroupId(group.groupId) };
+  };
+
+  const saveVerdict = (groupId: string, verdict: RunVerdict) =>
+    updateWorkbench((state) => ({
+      ...state,
+      groups: state.groups.map((entry) => (entry.groupId === groupId ? { ...entry, verdict } : entry)),
+    }));
+
+  /** Remembers which run was kept, so the next Best of N can say how often each agent was. */
+  const recordKept = (group: RunGroup, kept: AgentSession) => {
+    const projectId = findWorktree(kept.worktreeId)?.projectId;
+    const members = group.sessionIds.flatMap((id) => sessionsRef.current.find((entry) => entry.sessionId === id) ?? []);
+    const position = members.findIndex((entry) => entry.sessionId === kept.sessionId);
+    if (!projectId || position < 0) return;
+    recordRunResult({
+      projectId,
+      kept: position,
+      runs: members.map(({ sessionId, provider, thread }) => {
+        const approach = group.approaches?.[sessionId];
+        return { provider, ...(thread?.model ? { model: thread.model } : {}), ...(approach ? { approach } : {}) };
+      }),
+    });
   };
 
   const keepRun = async (group: RunGroup, kept: AgentSession, parts: KeepParts = []) => {
@@ -2055,9 +2091,22 @@ function WorkspaceApp() {
     setCompareGroupId(undefined);
     const current = projectionRef.current;
     if (!current) return;
+    recordKept(group, kept);
     updateWorkbench((state) => ({ ...state, groups: state.groups.filter((entry) => entry.groupId !== group.groupId) }));
     focusSession(kept);
     const discarded = keepRunCleanup(current, sessionsRef.current, group, kept.sessionId);
+    // Previews and checks still running in a discarded folder would keep Windows from deleting it.
+    const removed = new Set(discarded.flatMap(({ worktree }) => (worktree ? [worktree.worktreeId] : [])));
+    const running = () =>
+      (projectionRef.current?.terminals ?? []).filter(
+        (terminal) =>
+          terminal.kind !== "agent" &&
+          removed.has(terminal.worktreeId) &&
+          (terminal.status === "running" || terminal.status === "starting"),
+      );
+    await Promise.all(running().map(({ terminalId }) => send({ type: "terminal.stop", terminalId })));
+    const deadline = Date.now() + 8000;
+    while (running().length > 0 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 100));
     await Promise.all(discarded.map(({ session, worktree }) => deleteSession(session, worktree !== undefined, true)));
   };
 
@@ -2685,12 +2734,13 @@ function WorkspaceApp() {
    */
   /**
    * Starts a side chat: a fork of the session's chat on the same worktree. The server copies the chat's own agent
-   * session where the agent can fork one; otherwise the first question carries the conversation as text.
+   * session where the agent can fork one; otherwise the first question carries the conversation as text. Without
+   * `forkContext` it is no fork: the agent starts knowing only the question and its context.
    */
   const askAside = async (
     session: AgentSession,
     question: string,
-    start: SideStart,
+    start: Omit<SideStart, "forkContext"> & { forkContext?: string },
   ): Promise<{ threadId: string } | { error: string }> => {
     const current = projectionRef.current;
     const worktree = findWorktree(session.worktreeId);
@@ -2712,7 +2762,7 @@ function WorkspaceApp() {
       permissionMode: start.permissionMode ?? "read-only",
       ...(sideModel ? { model: sideModel } : {}),
       ...(accountId ? { accountId } : {}),
-      ...(session.thread ? { forkOf: session.thread.threadId } : {}),
+      ...(session.thread && start.forkContext !== undefined ? { forkOf: session.thread.threadId } : {}),
       sessionId,
       threadId,
       worktreeId: worktree.worktreeId,
@@ -2733,7 +2783,7 @@ function WorkspaceApp() {
         ...(start.reasoningEffort ? { reasoningEffort: start.reasoningEffort } : {}),
         ...(start.attachments && start.attachments.length > 0 ? { attachments: start.attachments } : {}),
         context: start.context,
-        forkContext: start.forkContext,
+        ...(start.forkContext !== undefined ? { forkContext: start.forkContext } : {}),
       },
     }).catch((cause: unknown) => ({
       accepted: false as const,
@@ -3672,6 +3722,7 @@ function WorkspaceApp() {
     : undefined;
   const handoffWorktree = handoffSession ? findWorktree(handoffSession.worktreeId) : undefined;
   const compareGroup = workbench.groups.find((group) => group.groupId === compareGroupId);
+  const compareSource = sessions.find((session) => session.sessionId === compareGroup?.sourceSessionId);
 
   // A new chat stays off the sidebar until its first message is sent: until then it is only a draft.
   const listedSessions = sessions.filter((session) => !isUnsentDraft(session));
@@ -4301,6 +4352,19 @@ function WorkspaceApp() {
                         setSidePane("review");
                         setReviewFocus(undefined);
                       }}
+                      onOpenChat={(session) => {
+                        setCompareGroupId(undefined);
+                        focusSession(session);
+                      }}
+                      onStop={(session) => void stopSession(session)}
+                      onAskReviewer={
+                        compareSource
+                          ? (question, context) =>
+                              askAside(compareSource, question, { threadId: makeCommandId(), context })
+                          : undefined
+                      }
+                      onReviewerDone={closeAside}
+                      onVerdict={(verdict) => saveVerdict(compareGroup.groupId, verdict)}
                       onKeep={(session) => setKeepRequest({ group: compareGroup, session })}
                       onKeepParts={(session, parts) => setKeepRequest({ group: compareGroup, session, parts })}
                       onOpenPreview={(session, url) => {

@@ -20,11 +20,13 @@ import {
   BrowserSetViewportInput,
   BrowserTabIdInput,
   BrowserWaitForNetworkIdleInput,
+  FreePortsInput,
   LOCAL_MACHINE_ID,
   MobileTestInput,
   type OpenInApp,
   OpenInRequest,
   RpcRequest,
+  RunPreviewReloadInput,
   type RuntimeProjection,
   TerminalId,
   withoutPrivateEnv,
@@ -70,6 +72,7 @@ import {
   type WakeableWebContents,
 } from "./browser/HiddenRendering.js";
 import { createProjectCheckout } from "./browser/projectCheckout.js";
+import { freePorts, type PreviewViewLike, RunPreviews } from "./browser/RunPreviews.js";
 import { worktreeBusy } from "./browser/TabParking.js";
 import { createWindowCapture, hasSystemPicker, parseSourceId } from "./capture/WindowCapture.js";
 import { DesktopDiagnostics } from "./diagnostics/DesktopDiagnostics.js";
@@ -224,6 +227,7 @@ const runtimeFeed: Pick<RuntimeClient, "projection" | "subscribe"> = {
   },
 };
 let browserManager: BrowserManager | undefined;
+let runPreviews: RunPreviews | undefined;
 let browserControl: BrowserControlServer | undefined;
 let mobile: MobileService | undefined;
 const phoneStreams = new Set<(event: import("@zli-v2/contracts").MobileStreamEvent) => void>();
@@ -495,6 +499,27 @@ async function main(): Promise<void> {
       },
     },
   );
+
+  runPreviews = new RunPreviews({
+    createView: (previewSession) =>
+      new WebContentsView({
+        webPreferences: {
+          contextIsolation: true,
+          sandbox: true,
+          nodeIntegration: false,
+          session: previewSession as Electron.Session,
+        },
+      }) as unknown as PreviewViewLike,
+    addView: (view) => electronWindow.contentView.addChildView(view as unknown as WebContentsView),
+    removeView: (view) => {
+      if (!electronWindow.isDestroyed()) electronWindow.contentView.removeChildView(view as unknown as WebContentsView);
+    },
+    sessionModule: session,
+    zoomFactor: () => (electronWindow.webContents.isDestroyed() ? 1 : electronWindow.webContents.getZoomFactor()),
+  });
+  // A reloaded or crashed app page has no Compare window to take its previews down.
+  electronWindow.webContents.on("did-navigate", () => runPreviews?.closeAll());
+  electronWindow.webContents.on("render-process-gone", () => runPreviews?.closeAll());
 
   // The runtime starts or adopts the terminal daemon on the first PTY, including restored terminals.
   let latestDescriptor: { url: string; token: string } | undefined;
@@ -1218,6 +1243,11 @@ function registerIpc(desktopDiagnostics: DesktopDiagnostics): void {
     browserManager?.navigate(BrowserNavigateInput.parse(input)),
   );
   ipcMain.handle("zli:browser:hide", () => browserManager?.hide());
+  ipcMain.handle("zli:previews:set", (_event, input: unknown) => runPreviews?.set(input));
+  ipcMain.handle("zli:previews:reload", (_event, input: unknown) =>
+    runPreviews?.reload(RunPreviewReloadInput.parse(input).worktreeId),
+  );
+  ipcMain.handle("zli:previews:free-ports", (_event, input: unknown) => freePorts(FreePortsInput.parse(input).count));
   ipcMain.handle("zli:browser:set-bounds", async (_event, input: unknown) => {
     const parsed = BrowserSetBoundsInput.parse(input);
     return browserManager?.setBounds(parsed.browserTabId, parsed.bounds);
@@ -1510,6 +1540,7 @@ async function confirmQuit(busyCount: number): Promise<boolean> {
 /** Stops chats, agent CLIs, and terminals, so nothing ZLI started keeps running after it quits. */
 async function shutdownRuntime(): Promise<void> {
   browserManager?.closeAll({ persist: false });
+  runPreviews?.closeAll();
   await mobileAccess?.stop().catch(() => undefined);
   await peerHost?.stop().catch(() => undefined);
   // Before the mobile service, so each window's bounds are saved and its stream share is let go first.
