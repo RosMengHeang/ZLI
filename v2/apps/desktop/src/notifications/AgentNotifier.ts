@@ -14,7 +14,7 @@ export type NotifierHost = {
   /** Draws attention to the window in the taskbar or dock until it is focused. */
   flashFrame(flash: boolean): void;
   isFocused(): boolean;
-  /** Brings the window forward and selects the session. */
+  /** Brings the window forward and selects the session, or opens the page of Buddies the id stands for. */
   activate(sessionId: string): void;
   /** Brings the window forward and opens Settings at a connector, a catalog id or a server name. */
   openConnector(connectorId: string): void;
@@ -36,7 +36,7 @@ export class AgentNotifier {
     private readonly settings: () => NotificationSettings,
   ) {}
 
-  /** Sessions whose tiles are on screen. Their alerts are skipped while the window has focus. */
+  /** Sessions whose tiles are on screen, or the open page of Buddies. Their alerts are skipped while the window has focus. */
   setViewing(sessionIds: readonly string[]): void {
     this.viewing = new Set(sessionIds);
   }

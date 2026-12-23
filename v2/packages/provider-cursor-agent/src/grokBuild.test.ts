@@ -113,6 +113,36 @@ it("streams text and tools and resumes the same agent under tighter permissions"
   expect(close).toHaveBeenCalledTimes(2);
 });
 
+it("ends a running sub-agent with a stopped turn", async () => {
+  let stop = () => {};
+  const stopped = new Promise<void>((done) => {
+    stop = done;
+  });
+  const run = {
+    async *stream() {
+      yield { type: "tool_call", name: "task", status: "running", call_id: "one" };
+      await stopped;
+    },
+    wait: async () => ({ status: "cancelled" }),
+    cancel: async () => stop(),
+  } as unknown as Run;
+  const open = vi.fn(async () => ({ agentId: "session", send: vi.fn(async () => run), close: vi.fn() }));
+  const client = new GrokBuildClient(
+    { dir: ".", cwd: ".", apiKey: "fixture", mcpServers: {}, permissionMode: "full-access" },
+    open,
+  );
+  const events = vi.fn();
+  client.subscribe(events);
+  await client.sendTurn({ text: "Delegate", model: "auto" });
+  await vi.waitFor(() => expect(events).toHaveBeenLastCalledWith(expect.objectContaining({ type: "tool.updated" })));
+  await client.interruptTurn();
+  await vi.waitFor(() => expect(client.transcript()[0]?.status).toBe("interrupted"));
+  expect(events.mock.calls.slice(-2)).toMatchObject([
+    [{ type: "tool.updated", tool: { callId: "one", status: "failed" } }],
+    [{ type: "turn.completed", status: "interrupted" }],
+  ]);
+});
+
 it("does not start a run after interruption during session creation", async () => {
   const send = vi.fn();
   const close = vi.fn();

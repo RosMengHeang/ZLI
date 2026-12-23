@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
+  APP_DRAFT_PREFIX,
   CommandId,
   type EnvironmentDescriptor,
   EnvironmentId,
@@ -10,6 +11,7 @@ import {
   type ProviderDiscovery,
   type RuntimeCommand,
   type RuntimeProjection,
+  ThreadId,
 } from "@zli-v2/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -430,33 +432,49 @@ describe("TaskReactor", () => {
     });
   });
 
-  it("waits for the last turn's snapshot before counting a finished job's files", async () => {
-    const { engine, projectId, settle, runtime } = await setup();
+  /** A job whose agent handed in its work and stopped, with the save of its last turn's files still going. */
+  async function stoppedJob() {
+    const listeners = new Set<(threadId: string) => void>();
+    let saving = false;
+    const changes = {
+      savingChanges: () => saving,
+      onChangesSaved: (listener: (threadId: string) => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    };
+    // The regular check is far off, so only the end of the save can take the job on.
+    const { engine, projectId, settle, runtime } = await setup({ changes, checkEveryMs: 60_000 });
     await send(engine, {
       type: "task.assign",
       task: { taskId: "t1", buddyId: "b1", projectId, kind: "job", goal: "Add hello.txt", origin: { kind: "chat" } },
     });
-    let state = await runtime();
-    const task = state.tasks?.[0];
+    const task = (await runtime()).tasks?.[0];
     const threadId = task?.threadId as string;
-    await send(engine, {
-      type: "thread.status",
-      threadId,
-      status: "working",
-      providerTurnId: "turn-2",
-    } as RuntimeCommand);
+    const turn = (status: "working" | "idle") =>
+      send(engine, { type: "thread.status", threadId, status, providerTurnId: "turn-2" } as RuntimeCommand);
+    await turn("working");
     await send(engine, { type: "task.finish", taskId: "t1", summary: "Added hello.txt." });
-    await send(engine, { type: "thread.status", threadId, status: "idle", providerTurnId: "turn-2" } as RuntimeCommand);
-    state = await settle();
-    // The turn ended, but its snapshot has not landed: no result yet.
-    expect(state.tasks?.[0]?.status).toBe("working");
+    saving = true;
+    await turn("idle");
+    // The turn ended, but its files are not saved yet: no result.
+    expect((await settle()).tasks?.[0]?.status).toBe("working");
+    const saved = async () => {
+      saving = false;
+      for (const listener of listeners) listener(threadId);
+      return (await settle()).tasks?.[0];
+    };
+    return { engine, threadId, worktreeId: task?.worktreeId, saved };
+  }
 
+  it("waits for the last turn's files to be saved before counting them", async () => {
+    const { engine, threadId, worktreeId, saved } = await stoppedJob();
     await send(engine, {
       type: "thread.checkpoint",
       checkpoint: {
         checkpointId: "00000000-0000-4000-8000-0000000000c1",
         threadId,
-        worktreeId: task?.worktreeId,
+        worktreeId,
         turnId: "turn-2",
         startTree: "a".repeat(40),
         endTree: "b".repeat(40),
@@ -466,8 +484,75 @@ describe("TaskReactor", () => {
         deletions: 0,
       },
     } as RuntimeCommand);
-    state = await settle();
-    expect(state.tasks?.[0]).toMatchObject({ status: "ready", result: { files: 1, insertions: 1 } });
+    expect(await saved()).toMatchObject({ status: "ready", result: { files: 1, insertions: 1 } });
+  });
+
+  it("finishes a job at once when its last turn changed no files", async () => {
+    const { saved } = await stoppedJob();
+    const started = performance.now();
+    expect(await saved()).toMatchObject({ status: "ready", result: { files: 0 } });
+    // It used to sit out 15 seconds for a snapshot that never came, then wait for the next regular check.
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+
+  it("holds a job while a sub-agent of its idle chat works, but not one that is stuck", async () => {
+    let clock = Date.now();
+    const { engine, projectId, settle, runtime } = await setup({ now: () => new Date(clock), checkEveryMs: 5 });
+    await send(engine, {
+      type: "task.assign",
+      task: { taskId: "t1", buddyId: "b1", projectId, kind: "job", goal: "Build it", origin: { kind: "chat" } },
+    });
+    const threadId = (await runtime()).tasks?.[0]?.threadId as string;
+    const helper = (activityId: string, status: "running" | "completed") =>
+      send(engine, {
+        type: "thread.activity",
+        activity: { activityId, threadId, kind: "tool", title: "Helper", subAgent: "Write the tests", status },
+      } as RuntimeCommand);
+    const finish = async (activityId: string) => {
+      await send(engine, { type: "thread.status", threadId, status: "working", providerTurnId: activityId } as never);
+      await helper(activityId, "running");
+      await send(engine, { type: "task.finish", taskId: "t1", summary: "Built it." });
+      await send(engine, { type: "thread.status", threadId, status: "idle", providerTurnId: activityId } as never);
+      return (await settle()).tasks?.[0]?.status;
+    };
+    expect(await finish("helper-1")).toBe("working");
+    await helper("helper-1", "completed");
+    expect((await settle()).tasks?.[0]?.status).toBe("ready");
+
+    await send(engine, { type: "task.revise", taskId: "t1", note: "Add docs" });
+    await settle();
+    expect(await finish("helper-2")).toBe("working");
+    clock += 91 * 60_000;
+    await expect.poll(async () => (await settle()).tasks?.[0]?.status).toBe("ready");
+  });
+
+  it("does not finish a job whose change was stopped before it reached the agent", async () => {
+    const { engine, projectId, settle, runtime } = await setup();
+    await send(engine, {
+      type: "task.assign",
+      task: { taskId: "t1", buddyId: "b1", projectId, kind: "job", goal: "Build it", origin: { kind: "chat" } },
+    });
+    const threadId = (await runtime({ taskId: "t1", summary: "Built it." })).tasks?.[0]?.threadId as string;
+    expect((await settle()).tasks?.[0]?.status).toBe("ready");
+    await send(engine, { type: "task.revise", taskId: "t1", note: "Add docs" });
+    // Sending it makes the chat work. Stop then lands before the agent has started a turn on it.
+    expect((await settle()).threads.find((thread) => thread.threadId === threadId)?.status).toBe("working");
+    await send(engine, {
+      type: "thread.message",
+      message: { messageId: "m-revise", threadId, role: "user", text: "Add docs" },
+    } as RuntimeCommand);
+    await send(engine, { type: "thread.status", threadId, status: "idle" } as RuntimeCommand);
+    const note = "You stopped it before it got its last message. Steer it to send the change again, or drop it";
+    expect((await settle()).tasks?.[0]).toMatchObject({ status: "needs_you", needs: { kind: "stuck", text: note } });
+    // Asking again goes on, also when the person types it in the job's own chat.
+    await send(engine, { type: "thread.send", threadId, text: "Add docs, please" } as RuntimeCommand);
+    expect((await settle()).tasks?.[0]).toMatchObject({ status: "working" });
+    const turn = (status: "working" | "idle") =>
+      send(engine, { type: "thread.status", threadId, status, providerTurnId: "typed" } as RuntimeCommand);
+    await turn("working");
+    await send(engine, { type: "task.finish", taskId: "t1", summary: "Added docs." });
+    await turn("idle");
+    expect((await settle()).tasks?.[0]).toMatchObject({ status: "ready", result: { summary: "Added docs." } });
   });
 
   it("refuses more jobs than a buddy may hold open", async () => {
@@ -500,6 +585,147 @@ describe("TaskReactor", () => {
       task: { taskId: "t1", buddyId: "b1", projectId, kind: "job", goal: "Job", origin: { kind: "chat" } },
     });
     expect((await settle()).tasks?.[0]?.status).toBe("queued");
+  });
+});
+
+describe("TaskReactor approvals", () => {
+  const settings = (engine: Engine, buddyId: string, permissionMode: string) =>
+    send(engine, { type: "buddy.update", buddyId, changes: { permissionMode } } as RuntimeCommand);
+  const responses = async (engine: Engine) =>
+    (await engine.eventsOfTypes(["thread.respond.requested"])).map(({ event }) => event);
+
+  /** Runs a job up to an approval its agent asked for, as the provider reports it. */
+  async function asking(test: Awaited<ReturnType<typeof setup>>, options: { origin?: Record<string, unknown> } = {}) {
+    const { engine, projectId, settle } = test;
+    await send(engine, {
+      type: "task.assign",
+      task: {
+        taskId: "t1",
+        buddyId: "b1",
+        projectId,
+        kind: "job",
+        goal: "Add a login page",
+        origin: options.origin ?? { kind: "chat" },
+      },
+    } as RuntimeCommand);
+    for (const worktree of (await settle()).worktrees)
+      if (worktree.status !== "ready")
+        await send(engine, {
+          type: "worktree.status",
+          worktreeId: worktree.worktreeId,
+          status: "ready",
+        } as RuntimeCommand);
+    const threadId = (await settle()).tasks?.[0]?.threadId as string;
+    await send(engine, {
+      type: "thread.status",
+      threadId,
+      status: "working",
+      capabilities: { permissionSwitch: "in-session" },
+    } as RuntimeCommand);
+    await request(engine, threadId, "approval", "0");
+    await send(engine, { type: "thread.status", threadId, status: "waiting" } as RuntimeCommand);
+    return { threadId, state: await settle() };
+  }
+  const request = (engine: Engine, threadId: string, kind: "approval" | "user-input", requestId: string) =>
+    send(engine, {
+      type: "thread.request",
+      request: { requestId, threadId: ThreadId.parse(threadId), kind, payload: { toolName: "Bash" } },
+    } as RuntimeCommand);
+
+  it("lets the waiting step go on, in the same chat, when the person gives the buddy full access", async () => {
+    const test = await setup();
+    const { engine, settle } = test;
+    await settings(engine, "b1", "supervised");
+    const { threadId, state } = await asking(test);
+    expect(state.tasks?.[0]).toMatchObject({ status: "needs_you", needs: { kind: "approval" } });
+    expect(await responses(engine)).toEqual([]);
+
+    await settings(engine, "b1", "full-access");
+    expect((await settle()).tasks?.[0]?.status).toBe("working");
+    // A second look, before the agent took the answer, does not answer again.
+    await send(engine, { type: "buddies.pause" });
+    await settle();
+    expect(await responses(engine)).toMatchObject([{ threadId, requestId: "0", decision: { approved: true } }]);
+    expect(await engine.eventsOfTypes(["thread.stop.requested", "thread.interrupt.requested"])).toEqual([]);
+
+    // The next message moves the chat itself to full access.
+    await send(engine, { type: "task.revise", taskId: "t1", note: "Use the new header" });
+    const queued = (await settle()).queuedMessages?.filter((message) => message.threadId === threadId);
+    expect(queued?.at(-1)?.permissionMode).toBe("full-access");
+  });
+
+  it("leaves questions and app drafts to the person when a buddy gets full access", async () => {
+    const test = await setup();
+    const { engine, settle } = test;
+    await settings(engine, "b1", "supervised");
+    const { threadId } = await asking(test);
+    await request(engine, threadId, "user-input", "zli-ask-1");
+    await request(engine, threadId, "approval", `${APP_DRAFT_PREFIX}1`);
+    await settings(engine, "b1", "full-access");
+    const state = await settle();
+    expect((await responses(engine)).map((event) => (event as { requestId: string }).requestId)).toEqual(["0"]);
+    expect(await engine.eventsOfTypes(["thread.user-input.requested"])).toEqual([]);
+    expect(state.tasks?.[0]?.status).toBe("needs_you");
+  });
+
+  it("lets a buddy's own chat go on too when the buddy gets full access", async () => {
+    const { engine, projectId, settle } = await setup();
+    await settings(engine, "b1", "supervised");
+    const worktreeId = stableId("chat-tree");
+    const threadId = stableId("chat");
+    await send(engine, {
+      type: "worktree.import",
+      worktreeId,
+      projectId,
+      path: (await settle()).projects[0]?.path,
+      branch: "HEAD",
+      kind: "checkout",
+    } as RuntimeCommand);
+    await send(engine, {
+      type: "thread.start",
+      threadId,
+      worktreeId,
+      provider: "claude-code",
+      cwd: "unused",
+      permissionMode: "supervised",
+      unattended: true,
+    } as RuntimeCommand);
+    await send(engine, { type: "buddy.chat.thread", buddyId: "b1", threadId } as RuntimeCommand);
+    await send(engine, { type: "thread.status", threadId, status: "working" } as RuntimeCommand);
+    await request(engine, threadId, "approval", "0");
+    await send(engine, { type: "thread.status", threadId, status: "waiting" } as RuntimeCommand);
+    await settle();
+    expect(await responses(engine)).toEqual([]);
+    await settings(engine, "b1", "full-access");
+    await settle();
+    expect(await responses(engine)).toMatchObject([{ threadId, decision: { approved: true } }]);
+  });
+
+  it("holds a job to the buddy that asked for it, until the person says otherwise", async () => {
+    const test = await setup();
+    const { engine, settle } = test;
+    await settings(engine, "b2", "supervised");
+    await send(engine, { type: "buddy.chat.thread", buddyId: "b2", threadId: "tester-chat" } as RuntimeCommand);
+    const { state } = await asking(test, { origin: { kind: "buddy", threadId: "tester-chat" } });
+    expect(state.threads.at(-1)?.permissionMode).toBe("supervised");
+    expect(state.tasks?.[0]?.needs?.text).toBe("Waiting for your OK: the buddy that gave it this job asks first");
+    expect(await responses(engine)).toEqual([]);
+    await settings(engine, "b1", "full-access");
+    await settle();
+    expect(await responses(engine)).toHaveLength(1);
+
+    // That go was for the turn it waited in. A note from the buddy that asks first starts one that asks again.
+    const threadId = state.tasks?.[0]?.threadId as string;
+    await send(engine, { type: "task.revise", taskId: "t1", note: "Also remove the old page" });
+    const queued = (await settle()).queuedMessages?.filter((message) => message.threadId === threadId);
+    expect(queued?.at(-1)?.permissionMode).toBe("supervised");
+    await send(engine, { type: "thread.request.resolved", threadId, requestId: "0" } as RuntimeCommand);
+    for (const status of ["idle", "working"])
+      await send(engine, { type: "thread.status", threadId, status } as RuntimeCommand);
+    await request(engine, threadId, "approval", "1");
+    await send(engine, { type: "thread.status", threadId, status: "waiting" } as RuntimeCommand);
+    expect((await settle()).tasks?.[0]?.status).toBe("needs_you");
+    expect(await responses(engine)).toHaveLength(1);
   });
 });
 

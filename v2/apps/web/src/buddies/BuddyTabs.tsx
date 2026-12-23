@@ -3,6 +3,7 @@ import {
   type BuddyEngine,
   type BuddyProjection,
   buddiesInOrder,
+  FULL_ACCESS_WARNING,
   type HandoffAction,
   MAX_PERSONALITY,
   MAX_SAMPLE_REPLY,
@@ -25,7 +26,7 @@ import { Icon } from "../ui/Icon.js";
 import { Picker, type PickerOption } from "../ui/Picker.js";
 import { RulesEditor, rulesSummary } from "./BuddyAutonomy.js";
 import { BuddyModelPicker } from "./BuddyModelPicker.js";
-import { exportBuddy, FULL_ACCESS_WARNING, money } from "./team.js";
+import { exportBuddy, money } from "./team.js";
 import type { Run } from "./useRun.js";
 
 /* ---------- Shared pieces ---------- */

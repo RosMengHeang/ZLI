@@ -118,7 +118,7 @@ export class ClaudeCodeProviderAdapter implements ProviderAdapter {
     if (!context.client.respondToApproval) {
       throw new ClaudeProviderError("unsupported", "Claude Code adapter does not handle structured approvals.");
     }
-    await context.client.respondToApproval(input.requestId, approvalAllowed(input.decision), {
+    await context.client.respondToApproval(cliRequestId(input), approvalAllowed(input.decision), {
       forSession: approvalForSession(input.decision),
     });
   }
@@ -132,7 +132,7 @@ export class ClaudeCodeProviderAdapter implements ProviderAdapter {
     if (!context.client.respondToQuestions) {
       throw new ClaudeProviderError("unsupported", "Claude Code adapter does not handle structured user input.");
     }
-    await context.client.respondToQuestions(input.requestId, input.answers);
+    await context.client.respondToQuestions(cliRequestId(input), input.answers);
   }
 
   async stopSession(input: { threadId: ThreadId }): Promise<void> {
@@ -246,10 +246,20 @@ export class ClaudeCodeProviderAdapter implements ProviderAdapter {
         });
         return;
       case "approval.requested":
-        this.emit({ type: "approval.requested", threadId, requestId: event.requestId, payload: event.payload });
+        this.emit({
+          type: "approval.requested",
+          threadId,
+          requestId: `${threadId}:${event.requestId}`,
+          payload: event.payload,
+        });
         return;
       case "user-input.requested":
-        this.emit({ type: "user-input.requested", threadId, requestId: event.requestId, payload: event.payload });
+        this.emit({
+          type: "user-input.requested",
+          threadId,
+          requestId: `${threadId}:${event.requestId}`,
+          payload: event.payload,
+        });
         return;
       case "prompt.suggested":
         this.emit({ type: "prompt.suggested", threadId, text: event.text });
@@ -340,4 +350,9 @@ export function approvalForSession(decision: unknown): boolean {
   if (!approvalAllowed(decision) || !decision || typeof decision !== "object") return false;
   const record = decision as Record<string, unknown>;
   return record.scope === "session" || record.decision === "acceptForSession";
+}
+
+/** The CLI numbers its own requests, so ZLI's id starts with the thread; this is the part the CLI knows. */
+function cliRequestId(input: { threadId: ThreadId; requestId: string }): string {
+  return input.requestId.slice(input.threadId.length + 1);
 }

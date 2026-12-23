@@ -5,6 +5,7 @@ export * from "./agentName.js";
 export * from "./agentSettings.js";
 export * from "./browser.js";
 export * from "./buddies.js";
+export * from "./buddyConversations.js";
 export * from "./bugReport.js";
 export * from "./chatSwitch.js";
 export * from "./checkpoints.js";

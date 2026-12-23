@@ -1,7 +1,8 @@
 import * as z from "zod";
 import { keepNotes } from "./memoryGuard.js";
 
-import { PermissionMode, ProviderKind, ThreadAttachmentUpload } from "./provider.js";
+import { PermissionMode, ProviderKind, ThreadAttachmentUpload, type ThreadProjection } from "./provider.js";
+import { jobSpend } from "./teamWork.js";
 
 /**
  * Buddies are named helpers that take jobs. Each job runs as its own chat in its own worktree; the
@@ -55,6 +56,28 @@ export function isBuddyHome(project: { path: string } | undefined): boolean {
       .split(/[\\/]/u)
       .at(-1) ?? "";
   return folder.toLowerCase() === BUDDY_HOMES_FOLDER;
+}
+
+type MaybeBuddyThread = Pick<ThreadProjection, "threadId" | "name" | "sessionId" | "unattended">;
+type ChatOwners = readonly Pick<BuddyProjection, "name" | "chatThreadId">[] | undefined;
+
+/**
+ * Tells a buddy's own conversation with the person, which lives on the Buddies page, from every other chat. A buddy
+ * keeps only its newest thread's id. The ones it had before carry the "<name> chat" name ZLI gave them, and no session:
+ * a chat of the same name that a person or an agent started always has one.
+ */
+export function buddyChatRule(buddies: ChatOwners): (thread: MaybeBuddyThread) => boolean {
+  const threads = new Set((buddies ?? []).map((buddy) => buddy.chatThreadId));
+  const names = new Set((buddies ?? []).map((buddy) => `${buddy.name} chat`));
+  return (thread) =>
+    threads.has(thread.threadId) ||
+    (thread.name !== undefined && thread.sessionId === undefined && names.has(thread.name));
+}
+
+/** Tells a buddy's chat or job, which run unattended, from the chats a person or their agents started. */
+export function buddyWorkRule(buddies: ChatOwners): (thread: MaybeBuddyThread) => boolean {
+  const isBuddyChat = buddyChatRule(buddies);
+  return (thread) => thread.unattended === true || isBuddyChat(thread);
 }
 
 /** The projects people work in: every project but the buddies' homes. */
@@ -1288,16 +1311,18 @@ export function isBusyTask(task: Pick<TaskProjection, "status">): boolean {
 
 const WEEK_MS = 7 * 24 * 60 * 60_000;
 
+type SpendState = Pick<BuddyState, "tasks"> & Parameters<typeof jobSpend>[0];
+
 /** What the buddy's jobs cost over the last seven days, in US dollars. */
-export function spentThisWeek(state: Pick<BuddyState, "tasks">, buddyId: string, now: Date): number {
+export function spentThisWeek(state: SpendState, buddyId: string, now: Date): number {
   const since = new Date(now.getTime() - WEEK_MS).toISOString();
   return (state.tasks ?? [])
     .filter((task) => task.buddyId === buddyId && (task.endedAt ?? task.updatedAt) >= since)
-    .reduce((sum, task) => sum + (task.result?.costUsd ?? 0), 0);
+    .reduce((sum, task) => sum + jobSpend(state, task), 0);
 }
 
 /** Whether the buddy has spent its weekly budget, so new jobs wait. */
-export function overBudget(state: Pick<BuddyState, "tasks">, buddy: BuddyProjection, now: Date): boolean {
+export function overBudget(state: SpendState, buddy: BuddyProjection, now: Date): boolean {
   return buddy.budgetUsd !== undefined && spentThisWeek(state, buddy.buddyId, now) >= buddy.budgetUsd;
 }
 
@@ -1375,19 +1400,19 @@ export function taskGroup(
 
 /** What a group's work cost in the last 7 days. */
 export function groupSpentThisWeek(
-  state: Pick<BuddyState, "buddyGroups" | "goals" | "tasks">,
+  state: Pick<BuddyState, "buddyGroups" | "goals"> & SpendState,
   groupId: string,
   now: Date,
 ): number {
   const since = new Date(now.getTime() - WEEK_MS).toISOString();
   return (state.tasks ?? [])
     .filter((task) => (task.endedAt ?? task.updatedAt) >= since && taskGroup(state, task)?.groupId === groupId)
-    .reduce((sum, task) => sum + (task.result?.costUsd ?? 0), 0);
+    .reduce((sum, task) => sum + jobSpend(state, task), 0);
 }
 
 /** Why a group's new work waits: it is paused, or it spent its weekly budget. */
 export function groupHold(
-  state: Pick<BuddyState, "buddyGroups" | "goals" | "tasks">,
+  state: Pick<BuddyState, "buddyGroups" | "goals"> & SpendState,
   group: BuddyGroup,
   now: Date,
 ): "paused" | "budget" | undefined {
@@ -1418,6 +1443,60 @@ export function primaryBuddy(state: Pick<BuddyState, "buddies">): BuddyProjectio
 
 export function findBuddy(state: Pick<BuddyState, "buddies">, buddyId: string): BuddyProjection | undefined {
   return (state.buddies ?? []).find((buddy) => buddy.buddyId === buddyId);
+}
+
+/** What a buddy the person makes on this version may do unless they pick something else. Older ones keep theirs. */
+export const DEFAULT_BUDDY_ACCESS: PermissionMode = "supervised";
+
+/**
+ * Shown wherever a buddy has full access or is offered it. Buddies read web pages, issues, and files other people
+ * wrote, and text in them can steer the agent. With full access, nothing stops for the person first.
+ */
+export const FULL_ACCESS_WARNING =
+  "With full access, a web page, issue, or file a buddy reads can make it run commands on your computer without asking you. Use Ask first for a buddy that reads things you don't trust.";
+
+/** The stricter of two permissions: the one that lets an agent do less. */
+export function stricterAccess(left: PermissionMode, right: PermissionMode): PermissionMode {
+  const strictestFirst = PermissionMode.options;
+  return strictestFirst.indexOf(left) <= strictestFirst.indexOf(right) ? left : right;
+}
+
+type AccessState = Pick<BuddyState, "buddies" | "tasks" | "goals"> & {
+  threads?: readonly { threadId: string; worktreeId: string }[] | undefined;
+};
+type AccessTask = Pick<TaskProjection, "buddyId" | "origin" | "parentTaskId">;
+
+/**
+ * The most a job may do: what its buddy may, except that a buddy with full access asks first in a job it got from
+ * one with less, so nobody gains full access by handing work on. It never drops to Read only for that, which would
+ * leave the job unable to do anything. A job the person started themselves (an @mention, a routine, Go on a plan)
+ * has only its own buddy's limit.
+ */
+export function jobAccess(state: AccessState, task: AccessTask): PermissionMode {
+  const own = findBuddy(state, task.buddyId)?.permissionMode ?? "read-only";
+  const asker = askerAccess(state, task);
+  return own === "full-access" && asker && asker !== own ? "supervised" : own;
+}
+
+/** What the buddy that started a job may do, or undefined when the person did. One that is gone counts as Ask first. */
+function askerAccess(state: AccessState, task: AccessTask): PermissionMode | undefined {
+  if (task.parentTaskId) {
+    const parent = state.tasks?.find((entry) => entry.taskId === task.parentTaskId);
+    return parent ? jobAccess(state, parent) : "supervised";
+  }
+  const { kind, threadId, goalId } = task.origin;
+  if (kind === "buddy") {
+    // The chat may have started over since; an earlier one ran in the same home.
+    const place = state.threads?.find((thread) => thread.threadId === threadId)?.worktreeId;
+    const asker = state.buddies?.find(
+      (buddy) => buddy.chatThreadId === threadId || (place !== undefined && buddy.home?.worktreeId === place),
+    );
+    return asker?.permissionMode ?? "supervised";
+  }
+  // A plan that starts without the person's Go is the lead's own work.
+  const goal = kind === "goal" ? undefined : state.goals?.find((entry) => entry.goalId === goalId);
+  if (goal?.team?.autoStart) return findBuddy(state, goal.buddyId)?.permissionMode ?? "supervised";
+  return undefined;
 }
 
 /** A buddy by name, ignoring case, among those not archived. */
@@ -1924,8 +2003,9 @@ export function applyBuddyEvent(state: BuddyState, event: BuddyEvent, at: string
         event.team,
         event.asks,
       );
-      // The sidebar line is what the buddy itself said, not a teammate's answer or a note it passed on.
-      if (!event.from && !event.to)
+      // The list's line is what the buddy itself said in its own chat, not a teammate's answer, a note it passed on,
+      // or what it said in a group.
+      if (!event.from && !event.to && !event.team)
         updateBuddy(event.buddyId, (buddy) => ({ ...buddy, lastLine: { text: firstSentence(event.text, 100), at } }));
       break;
     case "buddy.chat.thread.set":

@@ -6,7 +6,12 @@ import type {
   RuntimeProjection,
   WorktreeProjection,
 } from "@zli-v2/contracts";
-import { canRecoverWorktreeSetup, threadOccupiesWorktree } from "@zli-v2/contracts";
+import {
+  buddyChatRule,
+  canRecoverWorktreeSetup,
+  type ThreadProjection,
+  threadOccupiesWorktree,
+} from "@zli-v2/contracts";
 import {
   type CSSProperties,
   Fragment,
@@ -114,28 +119,10 @@ export type ProjectAgentActions = {
   close?: (() => void) | undefined;
 };
 
-/**
- * A buddy's chat or job: its threads run unattended, or, for chats from before that, carry the "<name> chat" name
- * ZLI gives them.
- */
-export function isBuddySession(session: AgentSession, buddyChatNames: ReadonlySet<string>): boolean {
+/** Whether any of a session's chats is one the rule names, see buddyChatRule and buddyWorkRule. */
+export function sessionMatches(session: AgentSession, rule: (thread: ThreadProjection) => boolean): boolean {
   const threads = session.threads?.length ? session.threads : session.thread ? [session.thread] : [];
-  return threads.some((thread) => thread.unattended || (thread.name !== undefined && buddyChatNames.has(thread.name)));
-}
-
-/**
- * A buddy's own conversation with the person, which lives on the Buddies page. Its jobs are not: they are real
- * agent chats on their own branches, so the sidebar lists them with the person's other chats.
- */
-export function isBuddyConversation(
-  session: AgentSession,
-  buddyChatThreads: ReadonlySet<string>,
-  buddyChatNames: ReadonlySet<string>,
-): boolean {
-  const threads = session.threads?.length ? session.threads : session.thread ? [session.thread] : [];
-  return threads.some(
-    (thread) => buddyChatThreads.has(thread.threadId) || (thread.name !== undefined && buddyChatNames.has(thread.name)),
-  );
+  return threads.some(rule);
 }
 
 const inProgress = new Set<WorktreeProjection["status"]>(["queued", "fetching", "creating", "bootstrapping"]);
@@ -334,19 +321,12 @@ export const Sidebar = memo(function Sidebar({
     const timer = setTimeout(() => setJustSettled(undefined), UNDO_MS);
     return () => clearTimeout(timer);
   }, [justSettled]);
-  // A buddy's own conversation lives on the Buddies page; its jobs are listed here with the other chats.
-  const buddyChatNames = useMemo(
-    () => new Set((projection?.buddies ?? []).map((buddy) => `${buddy.name} chat`)),
-    [projection?.buddies],
-  );
-  const buddyChatThreads = useMemo(
-    () => new Set((projection?.buddies ?? []).flatMap((buddy) => (buddy.chatThreadId ? [buddy.chatThreadId] : []))),
-    [projection?.buddies],
-  );
-  const sessions = useMemo(
-    () => allSessions.filter((session) => !isBuddyConversation(session, buddyChatThreads, buddyChatNames)),
-    [allSessions, buddyChatThreads, buddyChatNames],
-  );
+  // A buddy's own conversation lives on the Buddies page. Its jobs do not: they are real agent chats on their own
+  // branches, so they are listed here with the other chats.
+  const sessions = useMemo(() => {
+    const isBuddyChat = buddyChatRule(projection?.buddies);
+    return allSessions.filter((session) => !sessionMatches(session, isBuddyChat));
+  }, [allSessions, projection?.buddies]);
   const filledDrafts = useFilledDrafts();
   const unsentDrafts = draftSessions.filter((session) => filledDrafts.has(session.sessionId));
   /**

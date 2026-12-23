@@ -152,10 +152,17 @@ settle() {
   echo "The emulator kept restarting its system services" >&2
 }
 
+# Android can ignore the first request to leave the lock screen while it is busy, so this asks again.
 unlock() {
-  adb shell input keyevent KEYCODE_WAKEUP
-  adb shell wm dismiss-keyguard
-  sleep 2
+  local _ policy
+  for _ in 1 2 3 4 5; do
+    adb shell input keyevent KEYCODE_WAKEUP
+    adb shell wm dismiss-keyguard
+    sleep 2
+    policy="$(adb shell dumpsys window policy 2> /dev/null || true)"
+    if [[ "$policy" != *" showing=true"* ]]; then return 0; fi
+    echo "The lock screen is still showing"
+  done
 }
 
 # The first launch after a cold boot can sit on a blank screen for minutes while the system compiles
@@ -198,6 +205,7 @@ flow() {
   for attempt in 1 2; do
     status=0
     answer_system_box
+    unlock
     maestro test -e THEME="$2" --test-output-dir "$dir" "$HERE/flows/$1.yaml" || status=$?
     [ "$status" -eq 0 ] && break
     echo "Flow $1 ($2) failed on attempt $attempt"
@@ -238,12 +246,14 @@ live_status() {
   shot "shade-$theme"
   adb shell cmd statusbar collapse
   sleep 1
+  adb shell locksettings set-disabled false || true
   adb shell input keyevent KEYCODE_SLEEP
   sleep 2
   adb shell input keyevent KEYCODE_WAKEUP
   sleep 3
   shot "lock-$theme"
   unlock
+  adb shell locksettings set-disabled true || true
   return "$status"
 }
 
@@ -265,8 +275,9 @@ capture() {
     sleep 15
   done
   adb shell pm grant "$PACKAGE" android.permission.POST_NOTIFICATIONS || true
-  # The emulator has no lock screen until one is turned on.
-  adb shell locksettings set-disabled false || true
+  # The lock screen is on only while live_status takes its picture. Left on, it can come back when System UI
+  # restarts, and it covers the app.
+  adb shell locksettings set-disabled true || true
 
   unlock
   warm_up

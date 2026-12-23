@@ -1,10 +1,19 @@
-import { notificationPreview, PRIVATE_PREVIEW } from "@zli-v2/remote-protocol";
+import { notificationPreview } from "@zli-v2/remote-protocol";
 import * as Notifications from "expo-notifications";
 import { useEffect, useRef, useState } from "react";
 import { AppState, Linking, Platform } from "react-native";
 
 import { useLink } from "./LinkContext.js";
-import { type AgentAlert, agentAlerts, answeredAlertKeys, isUrgentAlert, shouldShowAlert } from "./lib/alerts.js";
+import {
+  type AgentAlert,
+  type AlertContext,
+  agentAlerts,
+  answeredAlertKeys,
+  isUrgentAlert,
+  shouldShowAlert,
+} from "./lib/alerts.js";
+import type { Target } from "./lib/liveStatus.js";
+import { mayShow, noticeContent } from "./lib/notices.js";
 import { alertWanted } from "./lib/prefs.js";
 import { CHANNEL_ID, ensureChannel } from "./notificationChannel.js";
 import { notificationContent, usePrefs } from "./PrefsContext.js";
@@ -14,11 +23,7 @@ export type NotificationAccess = "on" | "off" | "blocked";
 
 Notifications.setNotificationHandler({
   handleNotification: async ({ request }) => {
-    const mode = await notificationContent();
-    const { title, body, subtitle } = request.content;
-    const show =
-      mode === "detailed" ||
-      (mode === "private" && title === PRIVATE_PREVIEW.title && body === PRIVATE_PREVIEW.body && !subtitle);
+    const show = mayShow(await notificationContent(), request.content);
     return { shouldShowBanner: show, shouldShowList: show, shouldPlaySound: show, shouldSetBadge: false };
   },
 });
@@ -61,11 +66,11 @@ async function show(alert: AgentAlert): Promise<void> {
   });
 }
 
-/** A one-off message, such as a lock screen answer that did not reach the desktop. */
-export async function showNotice(title: string, body: string): Promise<void> {
+/** A one-off message, such as a lock screen answer that did not reach the desktop. A tap opens `threadId`. */
+export async function showNotice(notice: { title: string; body: string }, threadId?: string): Promise<void> {
   if ((await notificationContent()) === "off") return;
   await ensureChannel();
-  const content = notificationPreview({ title, body }, await notificationContent());
+  const content = noticeContent(notice, await notificationContent(), threadId);
   if (!content) return;
   await Notifications.scheduleNotificationAsync({
     content,
@@ -74,10 +79,10 @@ export async function showNotice(title: string, body: string): Promise<void> {
 }
 
 /** Turns changes in the desktop's projection into notifications for as long as it is mounted. */
-export function useAgentAlerts(openThread: () => string | undefined): void {
+export function useAgentAlerts(shown: () => Pick<AlertContext, "openThreadId" | "openPage">): void {
   const link = useLink();
-  const open = useRef(openThread);
-  open.current = openThread;
+  const open = useRef(shown);
+  open.current = shown;
   const { alerts, notificationContent: mode } = usePrefs().prefs;
   const previousMode = useRef(mode);
   useEffect(() => {
@@ -98,7 +103,7 @@ export function useAgentAlerts(openThread: () => string | undefined): void {
       for (const key of answeredAlertKeys(before, next)) {
         void Notifications.dismissNotificationAsync(key).catch(() => {});
       }
-      const context = { active: AppState.currentState === "active", openThreadId: open.current() };
+      const context = { active: AppState.currentState === "active", ...open.current() };
       for (const alert of agentAlerts(before, next)) {
         // A refused permission makes scheduling fail; the app works the same without alerts.
         if (shouldShowAlert(alert, context) && alertWanted(alert.kind, wanted.current)) {
@@ -109,25 +114,25 @@ export function useAgentAlerts(openThread: () => string | undefined): void {
   }, [link]);
 }
 
-function threadOf(response: Notifications.NotificationResponse | null): string | undefined {
-  const threadId = response?.notification.request.content.data?.threadId;
-  return typeof threadId === "string" ? threadId : undefined;
+function tappedOf(response: Notifications.NotificationResponse | null): Target | undefined {
+  const { threadId, page } = response?.notification.request.content.data ?? {};
+  return typeof threadId === "string" ? { threadId, page: typeof page === "string" ? page : undefined } : undefined;
 }
 
-/** Calls `onOpen` with the agent of a tapped notification, including the one that launched the app. */
-export function useNotificationTaps(onOpen: (threadId: string) => void): void {
+/** Calls `onOpen` with what a tapped notification is about, including the one that launched the app. */
+export function useNotificationTaps(onOpen: (tapped: Target) => void): void {
   const handler = useRef(onOpen);
   handler.current = onOpen;
 
   useEffect(() => {
-    const launched = threadOf(Notifications.getLastNotificationResponse());
+    const launched = tappedOf(Notifications.getLastNotificationResponse());
     if (launched) {
       Notifications.clearLastNotificationResponse();
       handler.current(launched);
     }
     const subscription = Notifications.addNotificationResponseReceivedListener((response) => {
-      const threadId = threadOf(response);
-      if (threadId) handler.current(threadId);
+      const tapped = tappedOf(response);
+      if (tapped) handler.current(tapped);
     });
     return () => subscription.remove();
   }, []);

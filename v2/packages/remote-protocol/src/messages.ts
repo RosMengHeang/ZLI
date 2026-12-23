@@ -95,7 +95,7 @@ export type NotificationContent = z.infer<typeof NotificationContent>;
 export const PRIVATE_PREVIEW = { title: "ZLI", body: "Open ZLI to see the update." } as const;
 
 export function notificationPreview(
-  alert: { title: string; body: string; state?: string; threadId?: string },
+  alert: { title: string; body: string; state?: string; threadId?: string; page?: string },
   content: NotificationContent = "private",
 ) {
   if (content === "off") return undefined;
@@ -104,7 +104,7 @@ export function notificationPreview(
     title: alert.title,
     body: alert.body,
     ...(alert.state ? { subtitle: alert.state } : {}),
-    ...(alert.threadId ? { data: { threadId: alert.threadId } } : {}),
+    ...(alert.threadId ? { data: { threadId: alert.threadId, ...(alert.page ? { page: alert.page } : {}) } } : {}),
   };
 }
 

@@ -1,0 +1,254 @@
+// @vitest-environment jsdom
+
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { type PendingRequest, RequestPager } from "./RequestCard.js";
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+let root: Root;
+let container: HTMLElement;
+beforeEach(() => {
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  document.body.replaceChildren();
+  vi.useRealTimers();
+});
+
+const pending = (
+  requestId: string,
+  payload: Record<string, unknown>,
+  extra: Partial<PendingRequest> & { kind?: string } = {},
+): PendingRequest => {
+  const { kind = "approval", ...rest } = extra;
+  return {
+    request: { requestId, threadId: "t1", kind, payload } as unknown as PendingRequest["request"],
+    provider: "claude-code",
+    displayName: "Claude Code",
+    onRespond: vi.fn(async () => undefined),
+    onAnswer: vi.fn(async () => undefined),
+    ...rest,
+  };
+};
+const show = (...requests: PendingRequest[]) => act(async () => root.render(<RequestPager requests={requests} />));
+const card = () =>
+  [...container.querySelectorAll<HTMLElement>("section.chat-request")].find((entry) => !entry.closest("[hidden]"));
+const button = (name: string) =>
+  [...(card()?.querySelectorAll("button") ?? [])].find(
+    (entry) => entry.textContent?.trim() === name || entry.getAttribute("aria-label") === name,
+  );
+const press = (target: Element | undefined | null, key: string, init: KeyboardEventInit = {}) =>
+  act(async () => target?.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, ...init })));
+const click = (name: string, detail = 1) =>
+  act(async () => button(name)?.dispatchEvent(new MouseEvent("click", { bubbles: true, detail })));
+
+const chooseFromMenu = (name: string) =>
+  act(async () =>
+    [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+      .find((entry) => entry.textContent === name)
+      ?.click(),
+  );
+
+const bash = { toolName: "Bash", input: { command: "pnpm test" } };
+
+describe("approval card", () => {
+  it("keeps No then Yes at the end, with the wider choices in the menu beside Yes", async () => {
+    const request = pending("r1", bash);
+    await show(request);
+    const names = [...(card()?.querySelectorAll(".chat-request-main button") ?? [])].map((entry) =>
+      entry.getAttribute("aria-label"),
+    );
+    expect(names).toEqual(["Reject", "Approve", "More ways to approve"]);
+    await click("More ways to approve");
+    expect([...document.querySelectorAll('[role="menuitem"]')].map((entry) => entry.textContent)).toEqual([
+      "Approve once",
+      "Allow Bash for this chat",
+    ]);
+    await chooseFromMenu("Allow Bash for this chat");
+    expect(request.onRespond).toHaveBeenCalledWith({ approved: true, scope: "session" });
+  });
+
+  it("shows the whole command, however long", async () => {
+    const command = `${"echo step\n".repeat(400)}rm -rf ~/work`;
+    await show(pending("r1", { toolName: "Bash", input: { command } }));
+    expect(card()?.querySelector(".chat-request-term")?.textContent).toBe(command);
+  });
+
+  it("keeps the lines of a command that comes only as the request's title", async () => {
+    const payload = { toolName: "Run ls\nrm -rf ~/work", input: {}, options: [] };
+    await show(pending("r1", payload, { provider: "gemini", displayName: "Gemini" }));
+    expect(card()?.querySelector(".chat-request-title")?.textContent).toBe("Gemini asks to continue");
+    const lines = [...(card()?.querySelectorAll(".chat-request-heading .chat-request-line") ?? [])];
+    expect(lines.map((line) => line.textContent)).toEqual(["Run ls\n", "rm -rf ~/work"]);
+  });
+
+  it("makes Decline and stop the plain no when Codex offers no other", async () => {
+    const request = pending("r1", { command: "ls", availableDecisions: ["accept", "cancel"] }, { provider: "codex" });
+    await show(request);
+    expect(button("Decline and stop")?.closest(".chat-request-main")).not.toBeNull();
+    await press(card(), "n");
+    expect(request.onRespond).toHaveBeenCalledWith({ decision: "cancel" });
+  });
+
+  it("answers Y and N only from inside the card, and never takes focus", async () => {
+    const request = pending("r1", bash);
+    await show(request);
+    expect(document.activeElement).toBe(document.body);
+    await press(document.body, "y");
+    await press(card(), "y", { metaKey: true });
+    await press(card(), "y", { repeat: true });
+    expect(request.onRespond).not.toHaveBeenCalled();
+    await press(card(), "n");
+    expect(request.onRespond).toHaveBeenCalledWith({ approved: false });
+  });
+
+  it("gives Y no meaning when the agent offers no answer for this request alone", async () => {
+    const request = pending("r1", {
+      toolName: "Edit a.ts",
+      input: { path: "a.ts" },
+      options: [
+        { optionId: "always", name: "Always allow", kind: "allow_always" },
+        { optionId: "no", name: "Reject", kind: "reject_once" },
+      ],
+    });
+    await show(request);
+    await press(card(), "y");
+    expect(request.onRespond).not.toHaveBeenCalled();
+    expect(button("Always allow")?.classList.contains("btn-primary")).toBe(false);
+  });
+
+  it("ignores the second click of a double-click, which can land on the next request", async () => {
+    const request = pending("r1", bash);
+    await show(request);
+    await click("Approve", 2);
+    expect(request.onRespond).not.toHaveBeenCalled();
+  });
+
+  it("offers full access only when the caller does, and says what it means", async () => {
+    await show(pending("r1", bash));
+    await click("More ways to approve");
+    expect(document.querySelector('[role="menu"]')?.textContent).not.toContain("Give full access");
+    await click("More ways to approve");
+    const onFullAccess = vi.fn(async () => undefined);
+    const buddy = { buddyId: "b1", name: "Mochi", color: "jade", look: "critter" } as PendingRequest["buddy"];
+    const request = pending("r1", bash, { buddy, onFullAccess });
+    await show(request);
+    expect(card()?.querySelector(".chat-request-title")?.textContent).toBe("Mochi wants to run a command");
+    expect(card()?.querySelector(".chat-request-mark .buddy-avatar")).not.toBeNull();
+    await click("More ways to approve");
+    expect(document.querySelector('[title="Mochi will stop asking before it acts."]')).not.toBeNull();
+    await chooseFromMenu("Give full access");
+    expect(onFullAccess).toHaveBeenCalledOnce();
+    expect(request.onRespond).not.toHaveBeenCalled();
+  });
+
+  it("locks while an answer is on its way, keeps focus, and offers the choices again if it stays open", async () => {
+    vi.useFakeTimers();
+    const request = pending("r1", bash);
+    await show(request);
+    button("Approve")?.focus();
+    await click("Approve");
+    await click("Reject");
+    expect(request.onRespond).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(button("Approve"));
+    await act(async () => vi.advanceTimersByTime(1_500));
+    await click("Reject");
+    expect(request.onRespond).toHaveBeenCalledTimes(2);
+  });
+
+  it("says when an answer did not land, and when it did", async () => {
+    await show(pending("r1", bash, { onRespond: async () => Promise.reject(new Error("The runtime is not ready.")) }));
+    await click("Approve");
+    expect(card()?.querySelector('[role="alert"]')?.textContent).toBe(
+      "That didn't reach Claude Code. Try again. The runtime is not ready.",
+    );
+    expect(button("Approve")?.getAttribute("aria-disabled")).toBeNull();
+    await show(pending("r2", bash, { onRespond: async () => true }));
+    await click("Approve");
+    expect(card()?.querySelector('[role="status"]')?.textContent).toContain("Answer sent.");
+  });
+
+  it("moves focus to the same arrow when paging, so the keyboard stays in the card", async () => {
+    await show(pending("r1", bash), pending("r2", { toolName: "Write", input: { file_path: "a.ts", content: "x" } }));
+    button("Next request")?.focus();
+    await click("Next request");
+    expect(card()?.querySelector(".chat-request-count")?.textContent).toBe("2 of 2");
+    expect(document.activeElement).toBe(button("Next request"));
+  });
+});
+
+describe("request identity", () => {
+  it("starts a new card, without focus, when another chat's request carries the same id", async () => {
+    const first = pending("0", bash);
+    await show(first);
+    button("Approve")?.focus();
+    const other = pending("0", { toolName: "Bash", input: { command: "rm -rf ~" } });
+    await show({ ...other, request: { ...other.request, threadId: "t2" as typeof other.request.threadId } });
+    expect(card()?.textContent).toContain("rm -rf ~");
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("says that nothing more came when only a folder is known", async () => {
+    await show(pending("r1", { itemId: "fc-1", grantRoot: "/w" }, { provider: "codex", displayName: "Codex" }));
+    expect(card()?.textContent).toContain("Codex sent nothing more with this request.");
+  });
+});
+
+describe("question card", () => {
+  const questions = {
+    questions: [
+      { id: "q1", header: "Scope", question: "How much?", options: [{ label: "Some" }, { label: "All" }] },
+      { id: "q2", header: "Notes", question: "Anything else?" },
+    ],
+  };
+
+  it("moves on after a pick, names the questions still open, and sends every answer", async () => {
+    vi.useFakeTimers();
+    const request = pending("r1", questions, { kind: "user-input" });
+    await show(request);
+    await press(document.body, "2");
+    expect(card()?.querySelector(".is-picked")).toBeNull();
+    await press(card(), "2");
+    await act(async () => vi.advanceTimersByTime(200));
+    expect(card()?.querySelector(".chat-request-ask")?.textContent).toBe("Anything else?");
+    const send = button("Send answers");
+    expect(send?.disabled).toBe(true);
+    const field = card()?.querySelector<HTMLInputElement>('input[type="text"]');
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(field, "1 fix");
+      field?.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    // A digit typed into the field is text, not a pick.
+    await press(field, "1");
+    await click("Send answers");
+    expect(request.onAnswer).toHaveBeenCalledWith({ q1: "All", q2: "1 fix" });
+  });
+
+  it("ignores the second click of a double-click, which lands on the next question", async () => {
+    await show(pending("r1", questions, { kind: "user-input" }));
+    const option = card()?.querySelector(".chat-request-option");
+    const tap = (detail: number) =>
+      act(async () => option?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail })));
+    await tap(2);
+    expect(card()?.querySelector(".is-picked")).toBeNull();
+    await tap(1);
+    expect(card()?.querySelector(".is-picked")).not.toBeNull();
+  });
+
+  it("stays on the question while arrow keys walk through its choices", async () => {
+    vi.useFakeTimers();
+    await show(pending("r1", questions, { kind: "user-input" }));
+    const second = card()?.querySelectorAll<HTMLInputElement>('input[type="radio"]')[1];
+    await press(second, "ArrowDown");
+    await act(async () => second?.click());
+    await act(async () => vi.advanceTimersByTime(500));
+    expect(card()?.querySelector(".chat-request-ask")?.textContent).toBe("How much?");
+    expect(second?.checked).toBe(true);
+  });
+});

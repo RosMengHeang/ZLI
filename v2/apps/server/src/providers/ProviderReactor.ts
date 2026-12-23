@@ -3,25 +3,35 @@ import { freemem, totalmem } from "node:os";
 
 import {
   APP_DRAFT_PREFIX,
+  APP_DRAFT_TTL_MS,
+  buddyAnswerQueueId,
+  buddyTurns,
   CommandId,
+  followUpsIn,
   isAppDraft,
   isAskCard,
   isZliCard,
   type ListedProviderKind,
   MAX_REASONING_TEXT,
+  messageGroups,
   ProviderKind,
   projectNotesContext,
   type RuntimeEventEnvelope,
   type RuntimeProjection,
+  requestGroup,
+  requestMessage,
   type ThreadAttachment,
   ThreadId,
   type ThreadProjection,
-  TurnId,
+  type ThreadRequestProjection,
   type ThreadSuggestion,
-  followUpsIn,
+  TurnId,
+  waitingMessages,
 } from "@zli-v2/contracts";
 import { isContentRefusal } from "../accounts/runProblems.js";
 import { AGENT_MCP_SERVER, BROWSER_MCP_SERVER, MOBILE_MCP_SERVER } from "../browser-tool/browserTool.js";
+import { buddyAccess } from "../buddies/approvals.js";
+import { stableId } from "../buddies/stableId.js";
 import type { TurnCheckpoints, TurnStart } from "../checkpoints/TurnCheckpoints.js";
 import { LeftRunning, type LeftRunningHost } from "../devservers/leftRunning.js";
 import type { AppsCall, AppsRunResult, AppsVerdict } from "../mcp/AppsProxy.js";
@@ -182,6 +192,13 @@ export class ProviderReactor {
    * so the turn is interrupted as soon as its id arrives instead of being left running.
    */
   private readonly stoppedSends = new Set<object>();
+  /** Sub-agents still running, per thread. Claude can end its turn while one works on. */
+  private readonly helpers = new Map<string, Set<string>>();
+  /** The files as a thread's turn left them, kept while its sub-agents work on after it, to save their edits too. */
+  private readonly afterTurns = new Map<string, { turnId: string; start: Promise<TurnStart | undefined> }>();
+  /** How many of each thread's ended turns are still having their files saved. */
+  private readonly saving = new Map<string, number>();
+  private readonly savedListeners = new Set<(threadId: string) => void>();
   /** Idle and failed threads with no agent process behind them. The projection keeps their status. */
   private readonly parked = new Map<string, Parked>();
   /** Threads starting their parked process again, so two sends at once start it once. */
@@ -323,6 +340,8 @@ export class ProviderReactor {
       !thread.providerSessionId ||
       thread.stopRequested === true ||
       thread.usageLimit !== undefined ||
+      // The buddy's message goes to a new chat; carrying on here too would put two agents on it in one folder.
+      projection.buddies?.some((buddy) => buddy.chatThreadId === threadId) ||
       projection.activities?.some(
         (step) =>
           step.threadId === threadId &&
@@ -363,6 +382,8 @@ export class ProviderReactor {
     const event = envelope.event as { type: string; threadId?: unknown; status?: unknown };
     if (typeof event.threadId === "string") {
       if (event.type === "thread.status.changed") {
+        // The chat shows its sub-agents as ended with it, whatever became of them.
+        if (event.status === "stopped") this.helpers.delete(event.threadId);
         if (event.status === "idle") this.armIdleStop(event.threadId);
         else if (event.status === "failed") this.armFailedStop(event.threadId);
         else this.clearIdleStop(event.threadId);
@@ -827,7 +848,7 @@ export class ProviderReactor {
     const { threadId, text } = intent;
     const attachments = intent.attachments ?? [];
     if (options.record !== false)
-      await this.message(threadId, "user", text, undefined, attachments, intent.steered === true, intent.fromThreadId);
+      await this.message(threadId, "user", text, undefined, attachments, intent.steered === true, intent);
     if (this.parked.has(threadId)) {
       try {
         await this.wake(threadId);
@@ -838,13 +859,14 @@ export class ProviderReactor {
     }
     const resuming = this.resuming.get(threadId);
     if (resuming && !resuming.retry) resuming.retry = intent;
+    // The next turn's own snapshot starts now, so what a sub-agent changed until here is not told apart.
+    this.afterTurns.delete(threadId);
     const sendToken = {};
     this.sending.set(threadId, sendToken);
     try {
       await this.sendTurn(intent, attachments, sendToken);
     } finally {
-      if (this.sending.get(threadId) === sendToken) this.sending.delete(threadId);
-      this.stoppedSends.delete(sendToken);
+      this.endSend(threadId, sendToken);
     }
   }
 
@@ -872,7 +894,7 @@ ${prompt}`
           ...(attachments.length > 0 ? { attachments } : {}),
         });
         this.flushThreadDeltas(threadId);
-        await this.message(threadId, "user", text, undefined, attachments, true, intent.fromThreadId);
+        await this.message(threadId, "user", text, undefined, attachments, true, intent);
         return;
       } catch {
         // Queued below.
@@ -1043,6 +1065,8 @@ ${prompt}`
     await this.unpark(threadId);
     this.activeTurns.delete(threadId);
     this.endedTurns.delete(threadId);
+    this.helpers.delete(threadId);
+    this.afterTurns.delete(threadId);
     for (const key of this.turnStarts.keys()) if (key.startsWith(`${threadId}\u0000`)) this.turnStarts.delete(key);
     for (const key of this.replyLengths.keys()) if (key.startsWith(`${threadId}\u0000`)) this.replyLengths.delete(key);
     for (const [key, pending] of this.pendingDeltas) {
@@ -1086,6 +1110,7 @@ ${prompt}`
     if (event.type === "activity") {
       // Text streamed before the tool call has to land first so the work log keeps the provider's order.
       this.flushThreadDeltas(event.threadId);
+      this.noteHelper(event);
       this.track(this.activity(event));
       return;
     }
@@ -1237,8 +1262,7 @@ ${prompt}`
     try {
       await this.sendTurn(retry, intent.attachments ?? [], sendToken);
     } finally {
-      if (this.sending.get(threadId) === sendToken) this.sending.delete(threadId);
-      this.stoppedSends.delete(sendToken);
+      this.endSend(threadId, sendToken);
     }
     return true;
   }
@@ -1304,7 +1328,72 @@ ${prompt}`
     const start = this.turnStarts.get(key);
     if (!start || !this.checkpoints || this.deleted.has(threadId)) return;
     this.turnStarts.delete(key);
-    this.track(this.checkpoints.record(threadId, turnId, start));
+    const { checkpoints } = this;
+    const saved = this.save(threadId, checkpoints.record(threadId, turnId, start));
+    if (this.helpers.has(threadId))
+      this.afterTurns.set(threadId, { turnId, start: saved.then(() => checkpoints.capture(threadId)) });
+  }
+
+  /**
+   * Keeps count of a thread's running sub-agents. When the last one ends after the turn did, what they changed since is
+   * saved as well. That starts here, before the chat shows the step as done, so nobody takes the files as saved.
+   */
+  private noteHelper({ threadId, activity }: ActivityEvent): void {
+    if (!activity.subAgent) return;
+    const running = this.helpers.get(threadId) ?? new Set<string>();
+    if (activity.status === "running") running.add(activity.activityId);
+    else running.delete(activity.activityId);
+    if (running.size > 0) {
+      this.helpers.set(threadId, running);
+      return;
+    }
+    this.helpers.delete(threadId);
+    const after = this.afterTurns.get(threadId);
+    this.afterTurns.delete(threadId);
+    if (!after || this.deleted.has(threadId)) return;
+    void this.save(
+      threadId,
+      after.start.then((start) => (start ? this.checkpoints?.record(threadId, after.turnId, start) : undefined)),
+    );
+  }
+
+  private save(threadId: string, work: Promise<void>): Promise<void> {
+    this.saving.set(threadId, (this.saving.get(threadId) ?? 0) + 1);
+    const saved = () => {
+      const left = (this.saving.get(threadId) ?? 1) - 1;
+      if (left > 0) this.saving.set(threadId, left);
+      else this.saving.delete(threadId);
+      this.noteSaved(threadId);
+    };
+    const done = work.finally(saved);
+    this.track(done);
+    return done;
+  }
+
+  /**
+   * Whether an idle chat's last turn may still have files to save. The save starts before the chat goes idle,
+   * except for a turn that ends before its agent has answered the send with the turn's id: the files are saved
+   * once that id is in, so an open send counts too.
+   */
+  savingChanges(threadId: string): boolean {
+    return this.saving.has(threadId) || this.sending.has(threadId);
+  }
+
+  /** Calls the listener when a chat has nothing left to save, whether or not its turn changed any file. */
+  onChangesSaved(listener: (threadId: string) => void): () => void {
+    this.savedListeners.add(listener);
+    return () => this.savedListeners.delete(listener);
+  }
+
+  private endSend(threadId: string, sendToken: object): void {
+    if (this.sending.get(threadId) === sendToken) this.sending.delete(threadId);
+    this.stoppedSends.delete(sendToken);
+    this.noteSaved(threadId);
+  }
+
+  private noteSaved(threadId: string): void {
+    if (this.savingChanges(threadId)) return;
+    for (const listener of this.savedListeners) listener(threadId);
   }
 
   /** The decider sends the next queued message only if the thread is still idle with nothing open. */
@@ -1473,35 +1562,53 @@ ${prompt}`
   }
 
   /**
-   * An approval the agent asks for. In an unattended thread (a buddy's chat or job) ZLI's own tools are the
-   * buddy's own, its browser, its team and its connected apps, so they never ask, at any permission; with full
-   * access nothing asks. Anything else waits for the person, who answers it on a card where they talk to the
-   * buddy, as in any chat.
+   * An approval the agent asks for. An unattended thread's (a buddy's chat or job) is answered here when it can be,
+   * before it is recorded, so no card or notification shows for it. ZLI's own tools are the buddy's own, its
+   * browser, its team and its connected apps, so they never ask, at any permission; with full access nothing asks,
+   * and on Read only anything else is refused, since nobody is there. The rest waits for the person, who answers it
+   * on a card where they talk to the buddy, as in any chat.
    */
   private async approval(threadId: string, requestId: string, payload: Record<string, unknown>): Promise<void> {
-    await this.request(threadId, "approval", requestId, payload);
-    const thread = (await this.engine.projection()).threads.find((candidate) => candidate.threadId === threadId);
-    // The person's apps: ZLI's relay judges every call itself and asks the person about anything that changes
-    // something, for every agent and even from a shell, so the agent's own prompt only lets the call reach it, once.
-    if (thread?.unattended && requestServer(payload) === CONNECTED_APPS_SERVER) {
-      await this.respond(threadId, requestId, { approved: true });
+    const threadNow = async () => {
+      const projection = await this.engine.projection();
+      return { projection, thread: projection.threads.find((candidate) => candidate.threadId === threadId) };
+    };
+    const { projection, thread } = await threadNow();
+    const mode = thread?.permissionMode ?? "full-access";
+    // Droid can run another server under one of ZLI's names, from a project's or the person's own config file.
+    const server = thread?.provider === "droid" ? undefined : requestServer(payload);
+    let decision: { approved: boolean; scope?: "session" } | undefined;
+    if (thread?.unattended) {
+      // The person's apps: ZLI's relay judges every call itself and asks the person about anything that changes
+      // something, for every agent and even from a shell, so the agent's own prompt only lets the call reach it, once.
+      if (server === CONNECTED_APPS_SERVER) decision = { approved: true };
+      else if (OWN_TOOL_SERVERS.has(server ?? "")) decision = { approved: true, scope: "session" };
+      // Once, not for the session: the agent would keep that after the person lowers what the buddy may do.
+      else if (mode === "full-access") decision = { approved: true };
+      else if (mode === "read-only") decision = { approved: false };
+      // The person gave the buddy full access in the middle of this turn.
+      else if (buddyAccess(projection, threadId) === "full-access") decision = { approved: true };
+    }
+    if (!decision) {
+      await this.request(threadId, "approval", requestId, payload);
+      await this.status(threadId, "waiting");
       return;
     }
-    if (
-      thread?.unattended &&
-      ((thread.permissionMode ?? "full-access") === "full-access" || OWN_TOOL_SERVERS.has(requestServer(payload) ?? ""))
-    ) {
-      await this.respond(threadId, requestId, { approved: true, scope: "session" });
-      return;
+    try {
+      await this.service.respondToRequest({ threadId: ThreadId.parse(threadId), requestId, decision });
+    } catch (error) {
+      // The turn may have been stopped meanwhile, which leaves nothing to answer.
+      const status = (await threadNow()).thread?.status;
+      if (status === "working" || status === "waiting") await this.fail(threadId, error, "Approval response failed.");
     }
-    await this.status(threadId, "waiting");
   }
 
   /**
    * The relay holds a call that changes something in the person's apps: it becomes a card in the chat that made
    * it (the worktree's working chat, newest first), and the agent is told at once that it waits on the person.
    * The card stays until they send or discard it, after the agent's turn too; ZLI then runs the call itself. A new
-   * card from the same chat replaces an older one still open, so an agent that revises a draft leaves one card.
+   * card replaces an older one still open from the same chat, so an agent that revises a draft leaves one card. A
+   * buddy's chat serves its own conversation and its groups, so there only a card from the same one is replaced.
    */
   async askAppAction(call: AppsCall): Promise<AppsVerdict> {
     const projection = await this.engine.projection();
@@ -1516,8 +1623,15 @@ ${prompt}`
         entry.home?.worktreeId === call.worktreeId ||
         (projection.tasks ?? []).some((task) => task.buddyId === entry.buddyId && task.worktreeId === call.worktreeId),
     );
+    // A buddy's job has a chat of its own, which holds one conversation.
+    const talker = buddy?.chatThreadId === thread.threadId ? buddy : undefined;
+    const group = talker && messageGroups(projection)(buddyTurns(projection, talker).at(-1)?.message);
     for (const open of projection.requests ?? [])
-      if (open.threadId === thread.threadId && isAppDraft(open.requestId))
+      if (
+        open.threadId === thread.threadId &&
+        isAppDraft(open.requestId) &&
+        (!talker || requestGroup(projection, talker, open) === group)
+      )
         await this.dropRequest(thread.threadId, open.requestId);
     const what = describeAppsCall(call.tool, call.params);
     const email = appsCallEmail(call.tool, call.params);
@@ -1556,16 +1670,14 @@ ${prompt}`
     const open = (projection.requests ?? []).find((request) => request.requestId === requestId);
     const payload = (open?.payload ?? {}) as {
       kind?: unknown;
-      buddyId?: unknown;
       apps?: unknown;
       expiresAt?: unknown;
       call?: { tool?: unknown; params?: unknown };
     };
     if (!open || payload.kind !== "app-action") return;
-    await this.dropRequest(threadId, requestId);
-    const buddyId = typeof payload.buddyId === "string" ? payload.buddyId : undefined;
+    if (!(await this.dropRequest(threadId, requestId))) return;
     if (this.draftExpired(payload.expiresAt)) {
-      await this.appOutcome(buddyId, APP_DRAFT_EXPIRED);
+      await this.appOutcome(projection, open, APP_DRAFT_EXPIRED);
       return;
     }
     const apps = typeof payload.apps === "string" ? payload.apps : "your apps";
@@ -1576,13 +1688,13 @@ ${prompt}`
         ? (stored as Record<string, unknown>)
         : undefined;
     if (!approvalAllowed(decision) || !tool) {
-      await this.appOutcome(buddyId, "Discarded. Nothing was sent.");
+      await this.appOutcome(projection, open, "Discarded. Nothing was sent.");
       return;
     }
     const edits = (decision as { edits?: unknown }).edits;
     const final = edits === undefined ? params : withEmailEdits(tool, params, edits);
     if (!final) {
-      await this.appOutcome(buddyId, "Not sent: the email needs one valid address in To.");
+      await this.appOutcome(projection, open, "Not sent: the email needs one valid address in To.");
       return;
     }
     const result = this.options.runApps
@@ -1591,7 +1703,8 @@ ${prompt}`
     const email = appsCallEmail(tool, final);
     const done = email ? `Sent to **${email.to}**${email.subject ? `: “${email.subject}”` : ""}.` : `Done in ${apps}.`;
     await this.appOutcome(
-      buddyId,
+      projection,
+      open,
       result.ok ? done : `That didn't go through in ${apps}: ${result.text.slice(0, 300) || "no reason given"}.`,
     );
   }
@@ -1613,21 +1726,37 @@ ${prompt}`
     const projection = await this.engine.projection();
     for (const request of projection.requests ?? []) {
       if (!isAppDraft(request.requestId) || this.appAnswers.has(request.requestId)) continue;
-      const payload = request.payload as { kind?: unknown; buddyId?: unknown; expiresAt?: unknown };
+      const payload = request.payload as { kind?: unknown; expiresAt?: unknown };
       if (payload.kind !== "app-action" || !this.draftExpired(payload.expiresAt)) continue;
       await this.dropRequest(request.threadId, request.requestId);
-      await this.appOutcome(typeof payload.buddyId === "string" ? payload.buddyId : undefined, APP_DRAFT_EXPIRED);
+      await this.appOutcome(projection, request, APP_DRAFT_EXPIRED);
     }
   }
 
-  /** The outcome of an app card, as a line from the buddy, so the chat and the buddy's history both show it. */
-  private async appOutcome(buddyId: string | undefined, text: string): Promise<void> {
-    if (!buddyId) return;
+  /**
+   * The outcome of an app card, as a line from the buddy in the chat or group the card came from. `before` still has
+   * the card. While the buddy is still answering there, it is a line along the way, so its answer is still awaited.
+   */
+  private async appOutcome(before: RuntimeProjection, card: ThreadRequestProjection, text: string): Promise<void> {
+    const buddy = before.buddies?.find((entry) => entry.buddyId === card.payload.buddyId);
+    if (!buddy) return;
+    const { buddyId } = buddy;
+    const team = requestMessage(before, buddy, card)?.team;
+    const answering = waitingMessages(await this.engine.projection(), buddy, { now: this.now() }).some(
+      (message) => message.team === team,
+    );
     await this.engine
       .dispatchPromise({
         protocolVersion: 1,
         commandId: CommandId.parse(randomUUID()),
-        command: { type: "buddy.chat.reply", buddyId, messageId: randomUUID(), text },
+        command: {
+          type: "buddy.chat.reply",
+          buddyId,
+          messageId: randomUUID(),
+          text,
+          ...(team ? { team } : {}),
+          ...(answering ? { progress: true } : {}),
+        },
       } as Parameters<Engine["dispatchPromise"]>[0])
       .catch(() => undefined);
   }
@@ -1667,14 +1796,27 @@ ${prompt}`
     const projection = await this.engine.projection();
     const open = (projection.requests ?? []).find((request) => request.requestId === requestId);
     if (!open) return;
-    await this.dropRequest(threadId, requestId);
+    // Two devices can answer one card. The first closes it, and only that answer reaches the agent.
+    if (!(await this.dropRequest(threadId, requestId))) return;
     const text = askAnswerText(open.payload, answers);
     if (!text) return;
+    const buddy = projection.buddies?.find((entry) => entry.chatThreadId === threadId);
+    const asked = buddy && requestMessage(projection, buddy, open);
+    const queueId = asked ? buddyAnswerQueueId(asked.messageId, requestId) : requestId;
+    // The person answers a buddy, so its chat goes on with the buddy's own access, whatever the last turn had.
+    const thread = projection.threads.find((entry) => entry.threadId === threadId);
+    const permissionMode = thread?.capabilities.permissionSwitch === "in-session" ? buddy?.permissionMode : undefined;
     try {
       await this.engine.dispatchPromise({
         protocolVersion: 1,
-        commandId: CommandId.parse(randomUUID()),
-        command: { type: "thread.queue", queueId: randomUUID(), threadId: ThreadId.parse(threadId), text },
+        commandId: CommandId.parse(stableId(`ask-answer:${requestId}`)),
+        command: {
+          type: "thread.queue",
+          queueId,
+          threadId: ThreadId.parse(threadId),
+          text,
+          ...(permissionMode ? { permissionMode } : {}),
+        },
       });
     } catch (error) {
       await this.fail(threadId, error, "The answer could not be sent to the agent.");
@@ -1825,8 +1967,8 @@ ${prompt}`
     turnId?: string,
     attachments: readonly ThreadAttachment[] = [],
     steered = false,
-    /** Another agent sent this message, so the chat shows it as that agent's, not the person's. */
-    fromThreadId?: ThreadId,
+    /** Who sent it: with a thread, another agent did, so the chat shows it as that agent's, not the person's. */
+    { fromThreadId, queueId }: Pick<SendIntent, "fromThreadId" | "queueId"> = {},
   ): Promise<void> {
     if (this.deleted.has(threadId)) return Promise.resolve();
     const fromAgent = role === "user" && fromThreadId !== undefined;
@@ -1845,6 +1987,7 @@ ${prompt}`
             ...(turnId ? { turnId } : {}),
             ...(attachments.length > 0 ? { attachments: [...attachments] } : {}),
             ...(steered ? { steered: true as const } : {}),
+            ...(queueId ? { queueId } : {}),
           },
         },
       })
@@ -1895,8 +2038,7 @@ function safeTurnId(value: string): TurnId {
 }
 
 /** The tool servers ZLI itself gives every agent: the browser, ZLI's own tools, the phone, connected apps. */
-/** How long an app card waits for the person, and how often ZLI looks for expired ones. */
-const APP_DRAFT_TTL_MS = 24 * 60 * 60_000;
+/** How often ZLI looks for app cards the person never answered. */
 const APP_DRAFT_SWEEP_MS = 10 * 60_000;
 const APP_DRAFT_EXPIRED =
   "That draft waited a day without an answer, so it expired and nothing was sent. Ask me again if you still want it.";
@@ -1920,9 +2062,14 @@ const OWN_TOOL_SERVERS = new Set<string>([
 
 /**
  * The tool server an approval is about: Codex names it, Claude and ACP agents name the tool as
- * mcp__<server>__<tool>.
+ * mcp__<server>__<tool>. One answer covers every call in a request, so a request for tools of different servers, or
+ * for a shell command beside a tool, is about none of them.
  */
 export function requestServer(payload: Record<string, unknown>): string | undefined {
+  if (Array.isArray(payload.toolUses) && payload.toolUses.length > 1) {
+    const servers = new Set(payload.toolUses.map((call) => requestServer({ toolName: call?.toolName })));
+    return servers.size === 1 ? [...servers][0] : undefined;
+  }
   if (typeof payload.serverName === "string") return payload.serverName;
   const tool = [payload.toolName, payload.tool_name, (payload.toolCall as { title?: unknown } | undefined)?.title].find(
     (value): value is string => typeof value === "string",

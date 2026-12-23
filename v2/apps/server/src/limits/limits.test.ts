@@ -518,6 +518,27 @@ describe("PlanLimits", () => {
     expect(complete.readings.map((reading) => reading.provider)).toEqual(["claude-code", "antigravity"]);
   });
 
+  it("waits a little for a login that was never read, and not for one that was", async () => {
+    let clock = 0;
+    let finish: Array<(read: LimitRead) => void> = [];
+    const limits = new PlanLimits({
+      targets: async () => [usual],
+      now: () => clock,
+      waitMs: 5,
+      read: () => new Promise<LimitRead>((resolve) => finish.push(resolve)),
+    });
+    expect((await limits.readKnown(20)).readings).toEqual([]);
+    const known = limits.readKnown(5_000);
+    setTimeout(() => finish[0]?.(ok(97)), 20);
+    expect((await known).readings[0]?.windows[0]?.usedPercent).toBe(97);
+    // Its reading is old by now and the next one never comes: the old one is given without the wait.
+    clock += 60 * 60_000;
+    finish = [];
+    const asked = performance.now();
+    expect((await limits.readKnown(5_000)).readings[0]?.windows[0]?.usedPercent).toBe(97);
+    expect(performance.now() - asked).toBeLessThan(2_000);
+  });
+
   it("seeds recent disk-cached readings, skips stale or reset windows, and preserves last-good windows on partial error", async () => {
     const dir = await mkdtemp(join(tmpdir(), "zli-limits-cache-"));
     try {

@@ -843,7 +843,8 @@ export class AcpClient {
       return;
     }
     if (this.permissionMode === "full-access") {
-      this.connection.respond(id, permissionOutcome(pickOption(options, ["allow_always", "allow_once"], "allow")));
+      // Once, not always: the agent would keep an "always" after the person lowers what it may do.
+      this.connection.respond(id, permissionOutcome(pickOption(options, ["allow_once", "allow_always"], "allow")));
       return;
     }
     if (this.permissionMode === "read-only") {
@@ -900,6 +901,7 @@ export class AcpClient {
     const active = this.active;
     if (!active) return;
     this.active = undefined;
+    this.endTasks(active, status, errorMessage ?? "Ended with its turn");
     if (this.completed.length >= MAX_TRANSCRIPT_TURNS) this.completed.shift();
     if (errorMessage) {
       this.completed.push({ providerTurnId: active.id, text: errorMessage, status, sessionId: this.sessionId });
@@ -908,6 +910,21 @@ export class AcpClient {
     }
     this.completed.push({ providerTurnId: active.id, text: active.text, status, sessionId: this.sessionId });
     this.emit({ type: "turn.completed", providerTurnId: active.id, status });
+  }
+
+  /**
+   * Fails what the turn leaves running as a sub-agent. One the agent reports on by itself can outlive a turn that
+   * completed. One known only as a tool call cannot: its updates are not read once the turn is over.
+   */
+  private endTasks(turn: ActiveTurn, status: string, reason: string): void {
+    if (status !== "completed")
+      for (const [id, child] of [...this.children]) if (child.turnId === turn.id) this.finishChild(id, true, reason);
+    for (const [id, fields] of turn.tools) {
+      if (this.children.has(id) || this.finishedChildren.has(id)) continue;
+      const tool = acpToolUpdate(id, fields);
+      if (tool.status !== "running" || !/^(task|agent)$/iu.test(tool.name)) continue;
+      this.emit({ type: "tool.updated", providerTurnId: turn.id, tool: { ...tool, status: "failed", output: reason } });
+    }
   }
 
   private onConnectionClose(error: Error): void {
@@ -979,11 +996,17 @@ function permissionPayload(
   const title =
     (typeof toolCall.title === "string" && toolCall.title.trim() ? toolCall.title.trim() : undefined) ??
     (earlier?.title?.trim() ? earlier.title.trim() : undefined);
-  const input = asRecord(toolCall.rawInput) ?? asRecord(earlier?.rawInput);
+  const raw = toolCall.rawInput ?? earlier?.rawInput;
+  const input = asRecord(raw) ?? (raw === undefined ? undefined : { input: raw });
   const kind = typeof toolCall.kind === "string" ? toolCall.kind : earlier?.kind;
+  // What the call edits and where often comes only here, not in its input.
+  const content = Array.isArray(toolCall.content) && toolCall.content.length > 0 ? toolCall.content : earlier?.content;
+  const locations = Array.isArray(toolCall.locations) ? toolCall.locations : earlier?.paths?.map((path) => ({ path }));
   return {
     toolName: title ?? "Tool",
     input: input ?? {},
+    ...(content?.length ? { content } : {}),
+    ...(locations?.length ? { locations } : {}),
     ...(typeof toolCall.toolCallId === "string" ? { toolCallId: toolCall.toolCallId } : {}),
     ...(typeof kind === "string" ? { kind } : {}),
     options: options.map((option) => ({

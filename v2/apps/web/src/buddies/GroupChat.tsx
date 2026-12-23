@@ -1,20 +1,28 @@
 import {
+  conversationRequests,
+  helpersWaiting,
+  jobGroup,
+  messageGroups,
+  runningMessage,
+  waitingMessages,
+} from "@zli-v2/client-runtime";
+import {
   type BuddyGroup,
   type BuddyMessage,
   type BuddyProjection,
+  buddyQueueId,
   type GoalProjection,
   groupMembers,
   groupTargets,
-  isAppDraft,
   isTeam,
+  needsYou,
   type RuntimeProjection,
   type TaskProjection,
   type TeamState,
 } from "@zli-v2/contracts";
-import { type CSSProperties, type FormEvent, useEffect, useRef, useState } from "react";
+import { type CSSProperties, type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { fileName, splitAttachedFiles, withAttachedFiles } from "../chat/attachedFiles.js";
 import { Markdown } from "../chat/Markdown.js";
-import { RequestPager } from "../chat/RequestCard.js";
 import { useDockHeight } from "../chat/useDockHeight.js";
 import { getBridge } from "../runtime/bridge.js";
 import { makeCommandId } from "../runtime/commandId.js";
@@ -22,8 +30,9 @@ import { BuddyAvatar } from "../teammates/BuddyAvatar.js";
 import { lookOf } from "../teammates/pixelBuddies.js";
 import { IconButton } from "../ui/Button.js";
 import { Icon } from "../ui/Icon.js";
-import { AppDraftCard } from "./AppDraftCard.js";
 import { buddyStatus, statusMood } from "./BuddiesPane.js";
+import { BuddyRequests } from "./BuddyRequests.js";
+import { LiveReply } from "./LiveReply.js";
 import { type MentionOption, useMentionPicker } from "./MentionPicker.js";
 import { teamPageId, teamStatus } from "./TeamView.js";
 import type { Run } from "./useRun.js";
@@ -33,7 +42,17 @@ type Work = GoalProjection & { team: TeamState };
 
 export type GroupChatLine =
   | { kind: "you"; key: string; text: string; at: string; to: BuddyProjection[] }
-  | { kind: "buddy"; key: string; text: string; at: string; buddy: BuddyProjection | undefined; unanswered: boolean }
+  | {
+      kind: "buddy";
+      key: string;
+      text: string;
+      at: string;
+      buddy: BuddyProjection | undefined;
+      /** The teammate it was sent to. */
+      to?: string | undefined;
+      unanswered: boolean;
+    }
+  | { kind: "job"; key: string; at: string; task: TaskProjection }
   | { kind: "work"; key: string; at: string; work: Work };
 
 /** Work started in the group, newest first. */
@@ -41,6 +60,14 @@ export function groupWork(projection: RuntimeProjection, groupId: string): Work[
   return (projection.goals ?? [])
     .filter((goal): goal is Work => isTeam(goal) && goal.groupId === groupId)
     .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+}
+
+/** The jobs a group shows itself: its own ones, and any of its teams' that waits on the person. */
+function groupJobs(projection: RuntimeProjection, groupId: string): TaskProjection[] {
+  const asking = new Set(needsYou(projection).map((task) => task.taskId));
+  return (projection.tasks ?? []).filter(
+    (task) => (!task.origin.goalId || asking.has(task.taskId)) && jobGroup(projection, task) === groupId,
+  );
 }
 
 /**
@@ -70,13 +97,15 @@ export function groupChatLines(projection: RuntimeProjection, groupId: string): 
       };
       asked.set(message.team, next);
       lines.push(next);
-    } else if (!message.to && !message.progress && asked.has(message.team)) {
+    } else if (asked.has(message.team)) {
       lines.push({
         kind: "buddy",
         key: message.messageId,
         text: message.text,
         at: message.at,
-        buddy,
+        // A teammate's answer brought back here is that teammate's.
+        buddy: message.from ? byId.get(message.from) : buddy,
+        ...(message.to ? { to: byId.get(message.to)?.name ?? "a teammate" } : {}),
         unanswered: message.unanswered === true,
       });
     }
@@ -84,36 +113,27 @@ export function groupChatLines(projection: RuntimeProjection, groupId: string): 
   const work = groupWork(projection, groupId).map(
     (entry): GroupChatLine => ({ kind: "work", key: `work:${entry.goalId}`, at: entry.createdAt, work: entry }),
   );
+  const jobs = groupJobs(projection, groupId).map(
+    (task): GroupChatLine => ({ kind: "job", key: `job:${task.taskId}`, at: task.createdAt, task }),
+  );
   // Messages keep the order they came in; each piece of work goes after the last line that came before it.
   const merged = [...lines];
-  for (const line of work.reverse()) {
+  for (const line of [...work, ...jobs].sort((left, right) => left.at.localeCompare(right.at))) {
     const after = merged.findLastIndex((entry) => entry.at <= line.at);
     merged.splice(after + 1, 0, line);
   }
   return merged;
 }
 
-/** Members still working on a message sent in the group: a copy with no final answer after it. */
+/** A buddy's messages from this group that it still has to answer, the request to sum an @all message up included. */
+function waitingHere(projection: RuntimeProjection, buddy: BuddyProjection, groupId: string): BuddyMessage[] {
+  const groupOf = messageGroups(projection);
+  return waitingMessages(projection, buddy).filter((message) => groupOf(message) === groupId);
+}
+
+/** Members still working on a message sent in the group. */
 export function groupChatWaiting(projection: RuntimeProjection, group: BuddyGroup): BuddyProjection[] {
-  const messages = projection.buddyMessages ?? [];
-  const groupTeams = new Set(
-    messages
-      .filter((message: BuddyMessage) => message.role === "you" && message.group === group.groupId && message.team)
-      .map((message: BuddyMessage) => message.team as string),
-  );
-  return groupMembers(projection, group).filter((buddy) => {
-    const own = messages.filter(
-      (message: BuddyMessage) =>
-        message.buddyId === buddy.buddyId &&
-        ((message.role === "you" && message.group === group.groupId) ||
-          (message.role === "buddy" &&
-            !message.progress &&
-            message.team !== undefined &&
-            groupTeams.has(message.team))),
-    );
-    const lastAnswer = own.findLastIndex((message) => message.role === "buddy");
-    return own.slice(lastAnswer + 1).some((message) => message.role === "you");
-  });
+  return groupMembers(projection, group).filter((buddy) => waitingHere(projection, buddy, group.groupId).length > 0);
 }
 
 export function GroupChat({
@@ -121,10 +141,13 @@ export function GroupChat({
   group,
   run,
   onSelect,
+  renderJob,
 }: {
   projection: RuntimeProjection;
   group: BuddyGroup;
   run: Run;
+  /** The card of a job started here: how it goes, its question, its result. */
+  renderJob(task: TaskProjection): ReactNode;
   /** Opens a page of the Buddies view: a piece of work started here. */
   onSelect(pageId: string): void;
 }) {
@@ -161,13 +184,15 @@ export function GroupChat({
   const mention = useMentionPicker({ draft, setDraft, textareaRef, options });
   const lines = groupChatLines(projection, group.groupId);
   const waiting = groupChatWaiting(projection, group);
+  // Whatever a buddy asks because of a message here, and nothing it asks from its own chat or another group.
+  const requests = conversationRequests(projection, { groupId: group.groupId });
   const goesTo = draft.trim() ? groupTargets(projection, group, draft) : [];
   // The box floats over the end of the chat like a buddy's, and the chat keeps to its newest line.
   const view = useRef<HTMLDivElement>(null);
   const log = useRef<HTMLDivElement>(null);
   const dock = useRef<HTMLDivElement>(null);
   useDockHeight(view, dock, log);
-  const count = lines.length + waiting.length;
+  const count = lines.length + waiting.length + requests.length;
   useEffect(() => {
     const element = log.current;
     if (element && count >= 0) element.scrollTop = element.scrollHeight;
@@ -198,7 +223,9 @@ export function GroupChat({
     <div className="buddy-chat team-chat" ref={view}>
       <div className="buddy-chat-log" role="log" aria-label={`${group.name} chat`} ref={log}>
         <div className="buddy-chat-column">
-          {members.length > 0 ? <GroupPulse projection={projection} members={members} onSelect={onSelect} /> : null}
+          {members.length > 0 ? (
+            <GroupPulse projection={projection} group={group} members={members} onSelect={onSelect} />
+          ) : null}
           {lines.length === 0 ? (
             <div className="buddy-chat-empty">
               <h3>{group.name}</h3>
@@ -238,6 +265,10 @@ export function GroupChat({
                 </span>
                 <Icon name="chevronRight" size={14} className="group-work-go" />
               </button>
+            ) : line.kind === "job" ? (
+              <div key={line.key} className="buddy-chat-card">
+                {renderJob(line.task)}
+              </div>
             ) : (
               <div key={line.key} className={`team-chat-line is-buddy${line.unanswered ? " is-unanswered" : ""}`}>
                 {line.buddy ? (
@@ -250,7 +281,10 @@ export function GroupChat({
                   />
                 ) : null}
                 <div className="team-chat-body">
-                  <span className="team-chat-name">{line.buddy?.name ?? "A removed buddy"}</span>
+                  <span className="team-chat-name">
+                    {line.buddy?.name ?? "A removed buddy"}
+                    {line.to ? ` to ${line.to}` : ""}
+                  </span>
                   <div className="team-chat-text">
                     <Markdown text={line.text} />
                   </div>
@@ -258,71 +292,26 @@ export function GroupChat({
               </div>
             ),
           )}
-          {waiting.length > 0 ? (
-            <p className="team-chat-waiting" aria-live="polite">
-              {waiting.map((buddy) => buddy.name).join(", ")} {waiting.length === 1 ? "is" : "are"} answering
-            </p>
-          ) : null}
-          {(() => {
-            const memberByThread = new Map(
-              members.flatMap((member) => (member.chatThreadId ? [[member.chatThreadId, member] as const] : [])),
-            );
-            const groupRequests = (projection.requests ?? []).filter((request) => memberByThread.has(request.threadId));
-            const groupDrafts = groupRequests.filter((request) => isAppDraft(request.requestId));
-            const groupAsks = groupRequests
-              .filter((request) => !isAppDraft(request.requestId))
-              .map((request) => {
-                const owner = memberByThread.get(request.threadId);
-                const thread = projection.threads.find((entry) => entry.threadId === request.threadId);
-                return {
-                  request,
-                  provider: thread?.provider ?? "",
-                  displayName: owner?.name ?? group.name,
-                  onRespond: async (decision: unknown) => {
-                    await run({
-                      type: "thread.respond",
-                      threadId: request.threadId,
-                      requestId: request.requestId,
-                      decision,
-                    });
-                  },
-                  onAnswer: async (answers: Record<string, string>) => {
-                    await run({
-                      type: "thread.user-input",
-                      threadId: request.threadId,
-                      requestId: request.requestId,
-                      answers,
-                    });
-                  },
-                };
-              });
-            return (
-              <>
-                {groupAsks.length > 0 ? (
-                  <div className="buddy-chat-entry is-thinking">
-                    <div className="buddy-chat-ask">
-                      <RequestPager requests={groupAsks} />
-                    </div>
-                  </div>
-                ) : null}
-                {groupDrafts.map((request) => (
-                  <div key={request.requestId} className="buddy-chat-entry is-draft">
-                    <AppDraftCard
-                      request={request}
-                      onRespond={(decision) =>
-                        run({
-                          type: "thread.respond",
-                          threadId: request.threadId,
-                          requestId: request.requestId,
-                          decision,
-                        })
-                      }
-                    />
-                  </div>
-                ))}
-              </>
-            );
-          })()}
+          {waiting.map((buddy) => (
+            <LiveReply key={buddy.buddyId} buddy={buddy} projection={projection} groupId={group.groupId} />
+          ))}
+          <BuddyRequests projection={projection} requests={requests} run={run} />
+          {helpersWaiting(projection, group.groupId).map((helper) => (
+            <button
+              key={helper.buddyId}
+              type="button"
+              className="group-work-card is-needs_you"
+              onClick={() => onSelect(helper.buddyId)}
+            >
+              <span className="group-work-icon" aria-hidden="true">
+                <Icon name="message" size={15} />
+              </span>
+              <span className="group-work-text">
+                <span className="group-work-title">{helper.name} is waiting for you</span>
+              </span>
+              <Icon name="chevronRight" size={14} className="group-work-go" />
+            </button>
+          ))}
           <div className="buddy-chat-end" />
         </div>
       </div>
@@ -414,33 +403,38 @@ export function GroupChat({
                 onClick={() => {
                   void (async () => {
                     for (const member of waiting) {
+                      const own = waitingHere(projection, member, group.groupId);
                       const threadId = member.chatThreadId;
                       if (threadId) {
-                        for (const queued of projection.queuedMessages ?? [])
-                          if (queued.threadId === threadId)
-                            await run({ type: "thread.queue.remove", threadId, queueId: queued.queueId });
-                        const thread = projection.threads.find((entry) => entry.threadId === threadId);
+                        // Each by its own id: this page can be behind on what is queued, and one that is not queued
+                        // is ignored.
+                        for (const message of own)
+                          await run({
+                            type: "thread.queue.remove",
+                            threadId,
+                            queueId: buddyQueueId(message.messageId),
+                          });
+                        // Busy with its own chat or another group, it goes on: only this group's turn is cut short.
+                        const running = runningMessage(projection, member);
+                        const thread =
+                          running && !own.includes(running)
+                            ? undefined
+                            : projection.threads.find((entry) => entry.threadId === threadId);
                         if (
                           thread &&
                           (thread.status === "working" || thread.status === "waiting" || thread.status === "starting")
                         )
                           await run({ type: "thread.interrupt", threadId });
                       }
-                      // Tied to the group message it was answering, so it shows in the group and the member stops waiting.
-                      const team = (projection.buddyMessages ?? []).findLast(
-                        (message) =>
-                          message.buddyId === member.buddyId &&
-                          message.role === "you" &&
-                          message.group === group.groupId &&
-                          message.team,
-                      )?.team;
-                      await run({
-                        type: "buddy.chat.reply",
-                        buddyId: member.buddyId,
-                        messageId: makeCommandId(),
-                        text: "Stopped.",
-                        ...(team ? { team } : {}),
-                      });
+                      // Tied to each group message it was answering, so it shows here and the member stops waiting.
+                      for (const team of new Set(own.flatMap((message) => message.team ?? [])))
+                        await run({
+                          type: "buddy.chat.reply",
+                          buddyId: member.buddyId,
+                          messageId: makeCommandId(),
+                          text: "Stopped.",
+                          team,
+                        });
                     }
                   })();
                 }}
@@ -466,16 +460,25 @@ export function GroupChat({
   );
 }
 
-/** What a member is on right now: the job waiting on the person first, then the one it works on, then the next. */
-function memberNow(projection: RuntimeProjection, buddy: BuddyProjection): { line: string; tone: string } {
+/**
+ * What a member is on right now: the job waiting on the person first, then the one it works on, then the next. Work
+ * started somewhere else is not named here.
+ */
+function memberNow(
+  projection: RuntimeProjection,
+  groupId: string,
+  buddy: BuddyProjection,
+): { line: string; tone: string } {
   const own = (projection.tasks ?? []).filter((task) => task.buddyId === buddy.buddyId);
   const latest = (...states: TaskProjection["status"][]) => own.filter((task) => states.includes(task.status)).at(-1);
-  const goal = (task: TaskProjection) => task.goal.split("\n")[0] ?? "";
+  const goal = (task: TaskProjection) =>
+    jobGroup(projection, task) === groupId ? (task.goal.split("\n")[0] ?? "") : "Other work";
   const waiting = latest("needs_you");
   if (waiting) return { line: goal(waiting), tone: "is-warn" };
   const busy = latest("working", "preparing");
   if (busy) return { line: goal(busy), tone: "is-working" };
   const status = buddyStatus(buddy, projection);
+  if (status.tone === "is-warn") return { line: status.label, tone: "is-warn" };
   if (status.tone === "is-working") return { line: "Answering in chat", tone: "is-working" };
   const next = latest("queued");
   if (next) return { line: `Next: ${goal(next)}`, tone: "" };
@@ -485,17 +488,19 @@ function memberNow(projection: RuntimeProjection, buddy: BuddyProjection): { lin
 /** One row per member, pinned over the chat: who is on what right now. A click opens that member's chat. */
 function GroupPulse({
   projection,
+  group,
   members,
   onSelect,
 }: {
   projection: RuntimeProjection;
+  group: BuddyGroup;
   members: readonly BuddyProjection[];
   onSelect(pageId: string): void;
 }) {
   return (
     <ul className="group-pulse" aria-label="What each member is on">
       {members.map((buddy) => {
-        const now = memberNow(projection, buddy);
+        const now = memberNow(projection, group.groupId, buddy);
         return (
           <li key={buddy.buddyId}>
             <button

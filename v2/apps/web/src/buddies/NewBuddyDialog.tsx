@@ -2,6 +2,8 @@ import {
   type BuddyColor,
   type BuddyEngine,
   type BuddyLook,
+  DEFAULT_BUDDY_ACCESS,
+  FULL_ACCESS_WARNING,
   type PermissionMode,
   permissionProblem,
   type RuntimeProjection,
@@ -18,13 +20,13 @@ import { Button } from "../ui/Button.js";
 import { Dialog } from "../ui/Dialog.js";
 import { Segmented } from "../ui/Segmented.js";
 import { BuddyModelPicker } from "./BuddyModelPicker.js";
-import { FULL_ACCESS_WARNING, focusQuestion } from "./team.js";
+import { focusQuestion } from "./team.js";
 import { type Run, useRun } from "./useRun.js";
 
 const ACCESS: readonly { value: PermissionMode; label: string; tooltip: string }[] = [
   { value: "read-only", label: "Read only", tooltip: "Looks at code and reports back; changes nothing" },
   { value: "supervised", label: "Ask first", tooltip: "Asks you before it edits files or runs commands" },
-  { value: "full-access", label: "Full access", tooltip: "Edits and runs commands in its own worktree" },
+  { value: "full-access", label: "Full access", tooltip: "Works without stopping to ask" },
 ];
 
 /** The first body nobody on the team has yet, so a new buddy stands apart. */
@@ -60,7 +62,7 @@ export function NewBuddyDialog({
   const [name, setName] = useState("");
   const [color, setColor] = useState<BuddyColor>(() => freeColor(projection));
   const [look, setLook] = useState<BuddyLook>(() => freeLook(projection));
-  const [pickedAccess, setAccess] = useState<PermissionMode>("supervised");
+  const [pickedAccess, setAccess] = useState<PermissionMode>(DEFAULT_BUDDY_ACCESS);
   const [engine, setEngine] = useState<BuddyEngine>({ mode: "auto", quality: teamQuality });
   const agent = engine.mode === "auto" ? undefined : engine.provider;
   const access = startingPermission(agent, pickedAccess);

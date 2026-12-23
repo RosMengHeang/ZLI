@@ -1,6 +1,7 @@
-import { ChatSwitchRunner } from "@zli-v2/client-runtime";
+import { buddyPageOf, ChatSwitchRunner } from "@zli-v2/client-runtime";
 import {
   type Account,
+  buddyWorkRule,
   isBuddyHome,
   isWorktreeSetupBlocking,
   type ListedProviderKind,
@@ -62,6 +63,7 @@ import { type IssueLink, issuePrompt, rememberIssueLink } from "../issues/issueS
 import { MachineFolderPrompt } from "../machines/MachineSwitcher.js";
 import { type MoveRequest, onMoveRequest } from "../machines/move/moves.js";
 import type { MobileReveal } from "../mobile/MobilePane.js";
+import { buddyPageOnScreen } from "../notifications/buddyPages.js";
 import { useAgentNotifications } from "../notifications/useAgentNotifications.js";
 import {
   actionApprovalKey,
@@ -164,7 +166,7 @@ import { AGENTS_NOT_TRUSTED, useAgentTrust } from "../setup/agentTrust.js";
 import { nextSetupApproval, setupDeferKey, worktreeSetup } from "../setup/setup.js";
 import { chatPullRequest } from "../sidebar/chatPullRequest.js";
 import { chatAfterDelete } from "../sidebar/nextChat.js";
-import { isBuddySession, type ProjectAgentActions, Sidebar, type WorktreeAction } from "../sidebar/Sidebar.js";
+import { type ProjectAgentActions, Sidebar, sessionMatches, type WorktreeAction } from "../sidebar/Sidebar.js";
 import { SidebarResizer, useSidebarWidth } from "../sidebar/SidebarResizer.js";
 import { usePanelTerminals } from "../terminal/panelTerminals.js";
 import { TerminalDrawer } from "../terminal/TerminalDrawer.js";
@@ -571,24 +573,21 @@ function WorkspaceApp() {
       if (own?.number === pullRequest.number) recordShippedPullRequest(session.sessionId, pullRequest);
     }
   }, [projection, sessions, pullRequests]);
-  const buddyChatNames = useMemo(
-    () => new Set((projection?.buddies ?? []).map((buddy) => `${buddy.name} chat`)),
-    [projection?.buddies],
-  );
   // The board holds what the sidebar lists as chats. Buddies' jobs, agents brought into a
   // chat, and sub-agent chats stay off it unless the person opens one. Sub-agents in a terminal stay.
   const listed = useMemo(() => {
     const parents = sessionParents(sessions);
+    const isBuddyWork = buddyWorkRule(projection?.buddies);
     return sessions.filter(
       (session) =>
         session.sessionId === workbench.activeSessionId ||
         !(
-          isBuddySession(session, buddyChatNames) ||
+          sessionMatches(session, isBuddyWork) ||
           session.thread?.joins ||
           (session.mode === "chat" && parents.has(session.sessionId))
         ),
     );
-  }, [sessions, workbench.activeSessionId, buddyChatNames]);
+  }, [sessions, workbench.activeSessionId, projection?.buddies]);
   const tiles = useMemo(() => {
     const closed = new Set(workbench.closed);
     return listed.filter((session) => !closed.has(session.sessionId));
@@ -734,8 +733,18 @@ function WorkspaceApp() {
   }, [arrivingThreadId, sessions, focusSession]);
   const notifications = useAgentNotifications(
     bridge,
-    useMemo(() => visibleTiles.map((session) => session.sessionId), [visibleTiles]),
+    // The pull requests page and Buddies cover the tiles.
+    useMemo(() => {
+      if (pullView) return [];
+      if (buddyView) return buddyPageOnScreen(projection, buddyView);
+      return visibleTiles.map((session) => session.sessionId);
+    }, [visibleTiles, pullView, buddyView, projection]),
     (sessionId) => {
+      const page = buddyPageOf(sessionId);
+      if (page) {
+        openBuddies(page);
+        return;
+      }
       const session = sessionsRef.current.find((candidate) => candidate.sessionId === sessionId);
       if (session) focusSession(session);
     },

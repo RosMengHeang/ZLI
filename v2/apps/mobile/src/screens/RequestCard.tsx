@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import { StyleSheet, Text, TextInput, View } from "react-native";
 
 import { useLink } from "../LinkContext.js";
+import { storedOrder } from "../lib/bidi.js";
 import { sendCommand } from "../lib/launch.js";
 import { mono, radius, space, TAP, type, usePalette } from "../theme.js";
 import { Button, Notice, StatusDot, Tappable } from "../ui/components.js";
@@ -88,7 +89,7 @@ function Approval({
   return (
     <View style={local.content}>
       <Text accessibilityRole="header" style={[local.title, { color: palette.text }]}>
-        {view.title}
+        {storedOrder(view.title)}
       </Text>
       {view.fields.map((field) => (
         <View key={field.label} style={local.field}>
@@ -96,7 +97,7 @@ function Approval({
           {field.mono ? (
             <View style={[local.codeBox, { backgroundColor: palette.well, borderColor: palette.border }]}>
               <Text selectable style={[local.code, { color: palette.text }]}>
-                {field.value}
+                {storedOrder(field.value)}
               </Text>
             </View>
           ) : (
@@ -106,6 +107,11 @@ function Approval({
           )}
         </View>
       ))}
+      {view.silent ? (
+        <Text style={[local.body, { color: palette.muted }]}>
+          Nothing more came with this request. Check the last step in the chat before you answer.
+        </Text>
+      ) : null}
       <View style={sideBySide ? local.choicesRow : local.choices}>
         {view.choices.map((choice) => (
           <View key={choice.key} style={sideBySide ? local.choiceFlex : null}>

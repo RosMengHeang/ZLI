@@ -8,6 +8,8 @@ const activity = requireOptionalNativeModule("ExpoWidgets") ? import("./liveActi
 /** A Live Activity on the lock screen and in the Dynamic Island. */
 export const liveDisplay: LiveDisplay = {
   keepsAppRunning: false,
+  // The two lines the activity gives the detail, on a 320 pt wide screen.
+  room: 42,
   show: async (status, options) => {
     await (await activity)?.showActivity(status, options);
   },

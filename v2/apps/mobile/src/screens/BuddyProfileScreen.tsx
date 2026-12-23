@@ -6,6 +6,8 @@ import {
   BuddyName,
   type BuddyProjection,
   type BuddyQuality,
+  FULL_ACCESS_WARNING,
+  isOpenTask,
   type PermissionMode,
   permissionProblem,
   type RoutineProjection,
@@ -314,8 +316,13 @@ function Ticks({ share, color }: { share: number; color: string }) {
 
 function ActivityTab({ buddy, projection }: { buddy: BuddyProjection; projection: RuntimeProjection }) {
   const palette = usePalette();
+  const navigation = useNavigation();
   const stats = useMemo(() => buddyStats(buddy.buddyId, projection.tasks ?? []), [buddy.buddyId, projection.tasks]);
   const routines = (projection.routines ?? []).filter((routine) => routine.buddyId === buddy.buddyId);
+  // Job chats are not under Chats, so this is the way to one that does not ask anything.
+  const jobs = (projection.tasks ?? []).flatMap((task) =>
+    task.buddyId === buddy.buddyId && isOpenTask(task) && task.threadId ? [{ task, threadId: task.threadId }] : [],
+  );
   const finished = stats.done + stats.failed;
   const tiles = [
     {
@@ -373,6 +380,26 @@ function ActivityTab({ buddy, projection }: { buddy: BuddyProjection; projection
               </Text>
               <Text style={[local.lineSide, { color: palette.muted }]}>{`${entry.ok} of ${entry.jobs} went well`}</Text>
             </View>
+          ))}
+        </Section>
+      ) : null}
+      {jobs.length > 0 ? (
+        <Section title="On now">
+          {jobs.map(({ task, threadId }) => (
+            <Tappable
+              key={task.taskId}
+              accessibilityRole="button"
+              accessibilityLabel={task.goal}
+              accessibilityHint="Opens the job's chat"
+              onPress={() => navigation.push({ name: "agent", threadId })}
+              focusRadius={radius.md}
+              style={({ pressed }) => [local.line, pressed ? { opacity: 0.6 } : null]}
+            >
+              <Text style={[local.lineMain, local.jobGoal, { color: palette.text }]} numberOfLines={2}>
+                {task.goal}
+              </Text>
+              <Icon name="chevronRight" size={14} color={palette.dim} />
+            </Tappable>
           ))}
         </Section>
       ) : null}
@@ -651,6 +678,9 @@ function SettingsTab({
       <Text style={[local.empty, { color: palette.muted }]}>
         {BUDDY_ACCESS.find((entry) => entry.value === buddy.permissionMode)?.description}
       </Text>
+      {buddy.permissionMode === "full-access" ? (
+        <Text style={[local.empty, { color: palette.tones.amber.ink }]}>{FULL_ACCESS_WARNING}</Text>
+      ) : null}
       {permissionProblem(agent, "supervised") ? (
         <Text style={[local.empty, { color: palette.muted }]}>
           {permissionProblem(agent, "supervised")} Choose Read only or Full access.
@@ -843,6 +873,7 @@ const local = StyleSheet.create({
   },
   lineText: { flex: 1, minWidth: 0, gap: 1 },
   lineMain: { ...type.footnote, flexShrink: 1 },
+  jobGoal: { flex: 1 },
   lineSide: { ...type.caption },
   mono: { fontFamily: mono },
   card: { padding: space.lg, gap: space.md, borderRadius: radius.island, borderWidth: StyleSheet.hairlineWidth },

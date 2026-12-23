@@ -199,7 +199,10 @@ export function BuddyList({
                     </span>
                     {primary.lastLine?.text ? <span className="sr-only">{primary.lastLine.text}</span> : null}
                     {status.tone === "is-warn" ? (
-                      <span className="sr-only">Needs you{asks.length > 1 ? ` · ${asks.length}` : ""}</span>
+                      <span className="sr-only">
+                        {status.label}
+                        {asks.length > 1 ? ` · ${asks.length}` : ""}
+                      </span>
                     ) : null}
                   </button>
                 </div>
@@ -257,7 +260,10 @@ export function BuddyList({
                           <span className="buddy-list-person">{buddy.name}</span>
                           {role ? <span className="buddy-list-role">{role}</span> : null}
                           {status.tone === "is-warn" ? (
-                            <span className="buddy-needs">Needs you{asks.length > 1 ? ` · ${asks.length}` : ""}</span>
+                            <span className="buddy-needs">
+                              {status.label}
+                              {asks.length > 1 ? ` · ${asks.length}` : ""}
+                            </span>
                           ) : null}
                         </span>
                         <span className="buddy-list-line">

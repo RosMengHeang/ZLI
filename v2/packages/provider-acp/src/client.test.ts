@@ -789,6 +789,23 @@ describe("AcpClient turns", () => {
     await expect(client.interruptTurn("someone-else")).rejects.toMatchObject({ code: "request_failed" });
   });
 
+  it("ends the sub-agents of an interrupted turn with it", async () => {
+    const { client, agent, events } = await harness();
+    await client.sendTurn({ text: "Delegate" });
+    agent.update({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "child",
+      _meta: { "cognition.ai/subagent_started": { agentId: "child", title: "Build" } },
+    });
+    agent.update({ sessionUpdate: "tool_call", toolCallId: "plain", title: "Task", status: "in_progress" });
+    await client.interruptTurn();
+    expect(events.slice(-3)).toMatchObject([
+      { type: "tool.updated", tool: { callId: "child", status: "failed" } },
+      { type: "tool.updated", tool: { callId: "plain", status: "failed" } },
+      { type: "turn.completed", status: "interrupted" },
+    ]);
+  });
+
   it("fails the turn, rejects pending requests, and closes the session when the agent exits", async () => {
     const agent = new FakeAgent();
     const { client, events } = await harness(agent);
@@ -836,7 +853,7 @@ describe("AcpClient agent requests", () => {
     },
   });
 
-  it("auto-approves with allow_always in full access and refuses fs and terminal methods", async () => {
+  it("allows each request once in full access, so lowering it takes effect, and refuses fs and terminal methods", async () => {
     const { client, agent, events } = await harness();
     await client.sendTurn({ text: "go" });
     agent.send(permission(100));
@@ -845,7 +862,7 @@ describe("AcpClient agent requests", () => {
     expect(agent.responseTo(100)).toEqual({
       jsonrpc: "2.0",
       id: 100,
-      result: { outcome: { outcome: "selected", optionId: "always" } },
+      result: { outcome: { outcome: "selected", optionId: "once" } },
     });
     expect(agent.responseTo(101)).toMatchObject({ error: { code: -32601 } });
     expect(agent.responseTo("t1")).toMatchObject({ error: { code: -32601 } });
@@ -900,6 +917,8 @@ describe("AcpClient agent requests", () => {
           kind: "execute",
           status: "pending",
           rawInput: { command: "ls -la" },
+          content: [{ type: "diff", path: "/w/a.ts", oldText: "one", newText: "two" }],
+          locations: [{ path: "/w/b.ts" }],
         },
       },
     });
@@ -919,6 +938,8 @@ describe("AcpClient agent requests", () => {
       payload: {
         toolName: "Run ls",
         input: { command: "ls -la" },
+        content: [{ type: "diff", path: "/w/a.ts", oldText: "one", newText: "two" }],
+        locations: [{ path: "/w/b.ts" }, { path: "/w/a.ts" }],
         toolCallId: "call-ls",
         kind: "execute",
         options,
@@ -1008,7 +1029,7 @@ describe("AcpClient agent requests", () => {
 
     await client.sendTurn({ text: "go ahead", permissionMode: "full-access" });
     agent.send(permission(502));
-    expect(agent.responseTo(502)?.result).toEqual({ outcome: { outcome: "selected", optionId: "always" } });
+    expect(agent.responseTo(502)?.result).toEqual({ outcome: { outcome: "selected", optionId: "once" } });
   });
 
   it("allows reading tools and rejects everything else in read-only mode without asking", async () => {
@@ -1065,7 +1086,7 @@ describe("AcpClient agent requests", () => {
     agent.send(reading(600, "C:\\Users\\me\\ZLI\\secrets-key.bin"));
     agent.send(reading(601, "D:\\repo\\README.md"));
     expect(agent.responseTo(600)?.result).toEqual({ outcome: { outcome: "selected", optionId: "no" } });
-    expect(agent.responseTo(601)?.result).toEqual({ outcome: { outcome: "selected", optionId: "always" } });
+    expect(agent.responseTo(601)?.result).toEqual({ outcome: { outcome: "selected", optionId: "once" } });
     expect(events.some((event) => event.type === "approval.requested")).toBe(false);
   });
 

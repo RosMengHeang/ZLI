@@ -16,7 +16,7 @@ type CursorClient = Pick<CursorAgentClient, "sendTurn" | "interruptTurn" | "tran
 type ClientStart = Pick<
   ProviderSessionStart,
   "cwd" | "permissionMode" | "model" | "worktreeId" | "account" | "resumeSessionId"
->;
+> & { callerThreadId?: string };
 
 export class CursorAgentProviderAdapter implements ProviderAdapter {
   readonly provider = "cursor-agent" as const;
@@ -42,7 +42,7 @@ export class CursorAgentProviderAdapter implements ProviderAdapter {
       cwd: input.cwd,
       ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
       ...(input.model ? { model: input.model } : {}),
-      ...(input.worktreeId ? { worktreeId: input.worktreeId } : {}),
+      ...(input.worktreeId ? { worktreeId: input.worktreeId, callerThreadId: input.threadId } : {}),
       ...(input.account ? { account: input.account } : {}),
       ...(input.resumeSessionId ? { resumeSessionId: input.resumeSessionId } : {}),
     });
