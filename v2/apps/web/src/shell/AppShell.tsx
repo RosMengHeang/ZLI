@@ -980,7 +980,7 @@ function WorkspaceApp() {
   );
   const openUsage = () => {
     setPaletteOpen(false);
-    // Usage and cost live in Settings now, beside the plan limits, rather than in a window of their own.
+    // Usage and cost live in Settings now, rather than in a window of their own.
     setSettingsSection("usage");
   };
   const shortcuts = useShortcuts();
