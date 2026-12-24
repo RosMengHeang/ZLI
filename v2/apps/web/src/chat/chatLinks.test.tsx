@@ -57,6 +57,30 @@ describe("videos in replies", () => {
     expect(played()).toEqual(["out/demo.webm", "C:\\temp\\my clip.mp4"]);
   });
 
+  it("plays a video tag in place, with its label as the caption", async () => {
+    const recording = "C:/Users/me/accounts/a1/.factory/temp/capture/machines/demo.mp4";
+    await reply(
+      `Here:\n\n<video src="${recording}" label="Open another chat"></video>\n\n<video controls src='${VIDEO}'>No player</video> after\n\nSaved \`${recording}\``,
+    );
+    expect(played()).toEqual([recording, VIDEO]);
+    expect([...document.querySelectorAll(".chat-video-name")].map((name) => name.textContent)).toEqual([
+      "Open another chat",
+      "1 Cloud Computing - all 27 questions.mp4",
+    ]);
+    expect(document.body.textContent).not.toContain("<");
+    expect(document.body.textContent).not.toContain("No player");
+  });
+
+  it("keeps a video tag as text in code, and never loads one from the web", async () => {
+    await reply(
+      'Use `<video src="a.mp4">` or <video data-src="b.mp4"> <video src="https://example.com/c.mp4"></video>',
+    );
+    expect(played()).toEqual([]);
+    expect(document.querySelector("code")?.textContent).toBe('<video src="a.mp4">');
+    expect(document.body.textContent).toContain('<video data-src="b.mp4">');
+    expect(document.querySelector<HTMLButtonElement>("button.md-link")?.title).toContain("https://example.com/c.mp4");
+  });
+
   it("drops a mentioned video that cannot play, and names an embedded one", async () => {
     await reply(`![demo](out/demo.webm)\n\n[video](<${VIDEO}>)`);
     await act(async () => {

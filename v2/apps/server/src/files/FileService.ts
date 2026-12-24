@@ -24,7 +24,7 @@ import {
   WorktreeFilePath,
   withoutPrivateEnv,
 } from "@zli-v2/contracts";
-import { isPrivateFile } from "@zli-v2/shared";
+import { type DroidHomes, droidCaptureDirs, isPrivateFile } from "@zli-v2/shared";
 
 import { GIT_BASE_ENV, QUIET_DIFF } from "../git/GitProcess.js";
 
@@ -69,8 +69,7 @@ export class FileService {
     private readonly options: {
       searchTimeoutMs?: number;
       privateDir?: string;
-      /** Where Droid keeps its `.factory` folder: the person's home, and `accountsDir` holds one home per saved login. */
-      droidHomes?: { userHome: string; accountsDir: string };
+      droidHomes?: DroidHomes;
     } = {},
   ) {}
 
@@ -308,7 +307,7 @@ export class FileService {
     const allowed = [
       await realRoot(root),
       await realpath(tempRoot).catch(() => tempRoot),
-      ...(await this.droidCaptureDirs()),
+      ...(this.options.droidHomes ? await droidCaptureDirs(this.options.droidHomes) : []),
     ];
     if (!allowed.some((base) => isInside(base, target))) {
       throw new FileServiceError("ZLI shows images from the worktree, the temp folder, or Droid's screenshots only.");
@@ -323,17 +322,6 @@ export class FileService {
     }
     const bytes = await readFile(target);
     return { path, size: bytes.length, version: sha256(bytes), mimeType, dataBase64: bytes.toString("base64") };
-  }
-
-  /** Only the capture folder: the rest of `.factory` holds logins and sessions. Read each time, as logins come and go. */
-  private async droidCaptureDirs(): Promise<string[]> {
-    const homes = this.options.droidHomes;
-    if (!homes) return [];
-    const logins = await readdir(homes.accountsDir).catch(() => []);
-    const dirs = [homes.userHome, ...logins.map((login) => join(homes.accountsDir, login))].map((home) =>
-      realpath(join(home, ".factory", "temp", "capture")).catch(() => undefined),
-    );
-    return (await Promise.all(dirs)).filter((dir) => dir !== undefined);
   }
 
   /** The uncommitted changes to one file against HEAD. Untracked files show every line as added. */
