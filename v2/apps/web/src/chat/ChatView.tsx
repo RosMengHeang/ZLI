@@ -755,7 +755,10 @@ export function ChatView({
       return peerWorktree?.projectId === worktree.projectId;
     });
   }, [projection.threads, projection.worktrees, thread.threadId, worktree]);
-  const placedCheckpoints = useMemo(() => placeCheckpoints(timeline, checkpoints), [timeline, checkpoints]);
+  const placedCheckpoints = useMemo(
+    () => placeCheckpoints(timeline, checkpoints, turns.rows),
+    [timeline, checkpoints, turns.rows],
+  );
   const worktreeBusy = projection.threads.some(
     (candidate) =>
       candidate.worktreeId === thread.worktreeId && (candidate.status === "working" || candidate.status === "waiting"),
@@ -3196,20 +3199,25 @@ const ChatWork = memo(function ChatWork({
 });
 
 /**
- * Each turn's changes go after the last timeline item of that turn. A turn with no reply and no
- * tool calls in the timeline, for example one stopped early, has nowhere to go and is listed last.
+ * Each turn's changes go after the last item of that turn as drawn, which a fold can move: an answer is drawn
+ * below steps that ran after it. A turn with no reply and no tool calls in the timeline, for example one stopped
+ * early, has nowhere to go and is listed last.
  */
 export function placeCheckpoints(
   timeline: readonly TimelineItem[],
   checkpoints: readonly ThreadCheckpoint[],
+  rows: readonly ChatRow[],
 ): { after: Map<number, ThreadCheckpoint[]>; unplaced: ThreadCheckpoint[]; turns: Set<string> } {
   // Only the checkpoints' turns are looked for, from the newest item back, which is where they usually are.
   const wanted = new Set(checkpoints.map((checkpoint) => checkpoint.turnId));
   const lastIndex = new Map<string, number>();
-  for (let index = timeline.length - 1; index >= 0 && lastIndex.size < wanted.size; index -= 1) {
-    const item = timeline[index] as TimelineItem;
-    const turnId = item.kind === "work" ? item.turnId : item.message.turnId;
-    if (turnId && wanted.has(turnId) && !lastIndex.has(turnId)) lastIndex.set(turnId, index);
+  for (let at = rows.length - 1; at >= 0 && lastIndex.size < wanted.size; at -= 1) {
+    const row = rows[at] as ChatRow;
+    for (const index of row.kind === "item" ? [row.index] : row.indexes.toReversed()) {
+      const item = timeline[index] as TimelineItem;
+      const turnId = item.kind === "work" ? item.turnId : item.message.turnId;
+      if (turnId && wanted.has(turnId) && !lastIndex.has(turnId)) lastIndex.set(turnId, index);
+    }
   }
   const after = new Map<number, ThreadCheckpoint[]>();
   const unplaced: ThreadCheckpoint[] = [];

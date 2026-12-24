@@ -78,6 +78,61 @@ describe("groupTurns", () => {
     ]);
   });
 
+  const todos = (id: string) => activity(id, "tool", { todos: [{ text: "Fix it", status: "completed" }] });
+  /** The rows by the ids they draw, with a fold's in a list. */
+  const drawn = (items: TimelineItem[], done = true) => {
+    const id = (index: number) => {
+      const item = items[index];
+      return item?.kind === "message" ? item.message.messageId : item?.key;
+    };
+    return groupTurns(items, done).rows.map((row) => (row.kind === "item" ? id(row.index) : row.indexes.map(id)));
+  };
+
+  it("keeps the answer in view when the agent only ticks off its plan or thinks after it", () => {
+    const items = [
+      message("u1", "user", "Open the PRs"),
+      message("a1", "assistant", "I'll look first."),
+      work("w1", [activity("c1", "command")]),
+      work("k1", [activity("k1", "reasoning")]),
+      message("a2", "assistant", "Both PRs are open."),
+      work("w2", [todos("t1")]),
+      work("k2", [activity("k2", "reasoning")]),
+    ];
+    expect(drawn(items)).toEqual(["u1", ["a1", "w1", "k1", "w2", "k2"], "a2"]);
+    expect(groupTurns(items, true).replies).toEqual(new Map([[4, "I'll look first.\n\nBoth PRs are open."]]));
+    // Still working: everything stays in order, and there is no whole reply to copy yet.
+    expect(drawn(items, false)).toEqual(["u1", "a1", "w1", "k1", "a2", "w2", "k2"]);
+    expect(groupTurns(items).replies.size).toBe(0);
+  });
+
+  it("keeps the answer and a closing remark in view when a plan update sits between them", () => {
+    expect(
+      drawn([
+        message("u1", "user", "Open the PRs"),
+        work("w1", [activity("c1", "command")]),
+        message("a1", "assistant", "Both PRs are open."),
+        work("w2", [todos("t1")]),
+        message("a2", "assistant", "All done."),
+      ]),
+    ).toEqual(["u1", ["w1", "w2"], "a1", "a2"]);
+  });
+
+  it("keeps the agent's last words in view when its turn ended on a step", () => {
+    expect(
+      drawn([
+        message("u1", "user", "Fix it"),
+        message("a1", "assistant", "Looking."),
+        work("w1", [activity("c1", "command")]),
+        message("a2", "assistant", "Fixed."),
+        work("w2", [activity("c2", "command")]),
+      ]),
+    ).toEqual(["u1", ["a1", "w1", "w2"], "a2"]);
+  });
+
+  it("folds a turn that said nothing", () => {
+    expect(drawn([message("u1", "user", "Go"), work("w1", [activity("c1", "command")])])).toEqual(["u1", ["w1"]]);
+  });
+
   it("gives each turn's last part the whole reply to copy", () => {
     const { replies, latestStart } = groupTurns(timeline);
     expect(replies.get(3)).toBe("I'll look first.\n\nDone.");
