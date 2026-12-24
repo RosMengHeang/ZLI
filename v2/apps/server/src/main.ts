@@ -42,6 +42,7 @@ import { StepParking } from "./db/StepParking.js";
 import { DevServerReactor } from "./devservers/DevServerReactor.js";
 import { DiagnosticsReactor } from "./diagnostics/DiagnosticsReactor.js";
 import { StructuredLogger } from "./diagnostics/StructuredLogger.js";
+import { FileService } from "./files/FileService.js";
 import { GitProcess } from "./git/GitProcess.js";
 import { AgentHistoryScanner } from "./import/AgentHistoryScanner.js";
 import { LegacyImportReactor } from "./import/LegacyImportReactor.js";
@@ -292,9 +293,10 @@ export async function startRuntime(options: {
   });
   // Wave 2: MCP servers and skills depend on wave 1 (plugins, sign-ins, connected apps, agentFiles).
   await Promise.all([mcpServers.load(), skills.load()]);
+  const accountsDir = join(dirname(databasePath), "accounts");
   const accounts = new AccountStore({
     path: join(dirname(databasePath), "accounts.json"),
-    dir: join(dirname(databasePath), "accounts"),
+    dir: accountsDir,
     home: userHome,
     // A private config dir hides the user's own MCP settings, so agents that read servers only from there get ZLI's.
     syncMcp: (provider, configDir, owned) =>
@@ -601,6 +603,7 @@ export async function startRuntime(options: {
       },
     },
     attachmentsDir: join(dirname(databasePath), "attachments"),
+    fileService: new FileService({ droidHomes: { userHome, accountsDir } }),
     checkpoints,
     moves,
     mcpServers,

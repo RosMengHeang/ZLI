@@ -65,7 +65,14 @@ export class FileService {
   private readonly counted = new Map<string, { key: string; counts: LineCounts; countedAt: number }>();
 
   /** `privateDir` is ZLI's data folder, for a service that reads for an agent: cursorVisible refuses ZLI's own files. */
-  constructor(private readonly options: { searchTimeoutMs?: number; privateDir?: string } = {}) {}
+  constructor(
+    private readonly options: {
+      searchTimeoutMs?: number;
+      privateDir?: string;
+      /** Where Droid keeps its `.factory` folder: the person's home, and `accountsDir` holds one home per saved login. */
+      droidHomes?: { userHome: string; accountsDir: string };
+    } = {},
+  ) {}
 
   /** Every listed file, with its uncommitted state. Files deleted from disk stay listed as `deleted`. */
   async list(root: string): Promise<FileListResult> {
@@ -282,8 +289,8 @@ export class FileService {
   }
 
   /**
-   * Reads an image an agent named by absolute path. Only images in the worktree or the system temp folder are
-   * read, so a reply cannot pull arbitrary files off the disk.
+   * Reads an image an agent named by absolute path. Only images in the worktree, the system temp folder, or
+   * Droid's screenshot folders are read, so a reply cannot pull arbitrary files off the disk.
    */
   async readImage(root: string, path: string, tempRoot: string = tmpdir()): Promise<FileDataResult> {
     const mimeType = previewMimeType(path);
@@ -298,9 +305,13 @@ export class FileService {
       }
       throw error;
     }
-    const allowed = [await realRoot(root), await realpath(tempRoot).catch(() => tempRoot)];
+    const allowed = [
+      await realRoot(root),
+      await realpath(tempRoot).catch(() => tempRoot),
+      ...(await this.droidCaptureDirs()),
+    ];
     if (!allowed.some((base) => isInside(base, target))) {
-      throw new FileServiceError("ZLI shows images from the worktree or the temp folder only.");
+      throw new FileServiceError("ZLI shows images from the worktree, the temp folder, or Droid's screenshots only.");
     }
     // The real file must be an image too, not a link named .png that points at something else.
     if (!previewMimeType(target)?.startsWith("image/"))
@@ -312,6 +323,17 @@ export class FileService {
     }
     const bytes = await readFile(target);
     return { path, size: bytes.length, version: sha256(bytes), mimeType, dataBase64: bytes.toString("base64") };
+  }
+
+  /** Only the capture folder: the rest of `.factory` holds logins and sessions. Read each time, as logins come and go. */
+  private async droidCaptureDirs(): Promise<string[]> {
+    const homes = this.options.droidHomes;
+    if (!homes) return [];
+    const logins = await readdir(homes.accountsDir).catch(() => []);
+    const dirs = [homes.userHome, ...logins.map((login) => join(homes.accountsDir, login))].map((home) =>
+      realpath(join(home, ".factory", "temp", "capture")).catch(() => undefined),
+    );
+    return (await Promise.all(dirs)).filter((dir) => dir !== undefined);
   }
 
   /** The uncommitted changes to one file against HEAD. Untracked files show every line as added. */
