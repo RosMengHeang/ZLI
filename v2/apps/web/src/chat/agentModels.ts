@@ -28,6 +28,8 @@ export type AgentChoice = {
   account?: string | undefined;
   /** One or two letters on the agent's mark that tell its accounts apart. */
   tag?: string | undefined;
+  /** The chat's own agent and login, listed so it keeps its place among the others. */
+  current?: true | undefined;
 };
 
 /** Tells two choices apart: the same agent on two accounts is two choices. */
@@ -50,6 +52,46 @@ export function accountTag(label: string): string {
   const letters =
     words.length > 1 ? words.slice(0, 2).map((word) => [...word][0] ?? "") : [...(words[0] ?? "")].slice(0, 2);
   return letters.join("").toUpperCase();
+}
+
+/** `tag`, or when another login has it, the first letter with one that sets this label apart, or with a number. */
+function freeTag(label: string, taken: ReadonlyMap<string, string>): string {
+  const tag = accountTag(label);
+  const holder = taken.get(tag);
+  if (holder === undefined) return tag;
+  const letters = [...label.toUpperCase()];
+  const other = [...holder.toUpperCase()];
+  const differs = letters.findIndex((letter, index) => letter !== other[index]);
+  const first = [...tag][0] ?? "";
+  const spare = (differs === -1 ? [] : letters.slice(Math.max(1, differs)))
+    .filter((letter) => /[\p{L}\p{N}]/u.test(letter))
+    .map((letter) => first + letter)
+    .find((candidate) => !taken.has(candidate));
+  if (spare) return spare;
+  let number = 2;
+  while (taken.has(`${first}${number}`)) number += 1;
+  return `${first}${number}`;
+}
+
+/** A tag for each of an agent's logins, by login id, no two the same. The order they were added decides who keeps a tag. */
+export function accountTags(
+  accounts: readonly Account[],
+  provider: string,
+  /** The email the agent's own login records, which names that login. */
+  email?: string | undefined,
+): ReadonlyMap<string, string> {
+  const taken = new Map<string, string>();
+  const tags = new Map<string, string>();
+  const logins = [
+    { id: USUAL_LOGIN_ACCOUNT_ID, label: ownLoginLabel(email) },
+    ...accountsFor(accounts, provider).map(({ id, label }) => ({ id, label })),
+  ];
+  for (const { id, label } of logins) {
+    const tag = freeTag(label, taken);
+    taken.set(tag, label);
+    tags.set(id, tag);
+  }
+  return tags;
 }
 
 /** The line a login's plan reading gives: "Max", or "API key" for a key account. */
@@ -76,7 +118,8 @@ export function ownLogin(
   const account = own.find((entry) => entry.id === id);
   const label = account?.label ?? ownLoginLabel(email);
   const reading = readings.find((entry) => entry.provider === provider && entry.accountId === id);
-  return { id, label, tag: accountTag(label), plan: account ? accountLine(account, reading) : undefined };
+  const tag = accountTags(accounts, provider, email).get(id) ?? accountTag(label);
+  return { id, label, tag, plan: account ? accountLine(account, reading) : undefined };
 }
 
 /**
@@ -93,7 +136,8 @@ function loginOut(reading: PlanLimitReading | undefined): boolean {
  * The picker's choices once saved accounts count: an agent with saved accounts becomes one choice per
  * login, each with a tag, so "Claude Code, Work" can be picked straight away. A login the readings say is
  * signed out is left out, and so is an agent whose only login is, since picking it would only fail. An API
- * key login keeps its place: it runs without a plan.
+ * key login keeps its place: it runs without a plan. The chat's own login is always listed, marked `current`, so
+ * switching never reorders the rest.
  */
 export function accountChoices(
   choices: readonly AgentChoice[],
@@ -102,8 +146,8 @@ export function accountChoices(
     readings: readonly PlanLimitReading[];
     providers: readonly ProviderDiscovery[] | undefined;
     /**
-     * The chat's own agent and login, which the picker lists by itself. Pass every agent in `choices`,
-     * this one too: its other logins are choices of their own.
+     * The chat's own agent and login. Pass every agent in `choices`, this one too: its other logins are choices
+     * of their own.
      */
     current: { provider: string; accountId: string | undefined };
     /** Login keys switched off in Settings > Providers: never offered, though the chat's own login keeps running. */
@@ -118,21 +162,22 @@ export function accountChoices(
     const login = providers?.find((entry) => entry.provider === choice.provider);
     // Not installed rules out every login; signed out or out of plan is about the usual login only, and a saved
     // account still runs on its own.
-    if (choice.unavailable && login?.status !== "found") return [choice];
+    const isCurrent = choice.provider === current.provider;
+    const whole: AgentChoice = isCurrent ? { ...choice, current: true } : choice;
+    if (choice.unavailable && login?.status !== "found") return [whole];
     const usualBlocked = choice.unavailable !== undefined;
     const { unavailable: _usualReason, ...base } = choice;
     const own = accountsFor(accounts, choice.provider);
     const usualKnownIn = login?.status === "found" && login.login?.status === "signed-in";
     const usualOff = switchedOff(choice.provider, USUAL_LOGIN_ACCOUNT_ID);
     const usualOut = usualBlocked || (!usualKnownIn && loginOut(readingOf(choice.provider, USUAL_LOGIN_ACCOUNT_ID)));
-    const isCurrent = choice.provider === current.provider;
     const ownOn = own.filter((account) => !switchedOff(choice.provider, account.id));
     // Every login switched off: the agent is off for new choices, whatever its state.
-    if (usualOff && ownOn.length === 0) return [];
-    if (own.length === 0) return usualBlocked ? [choice] : usualOut || isCurrent ? [] : [choice];
+    if (usualOff && ownOn.length === 0 && !isCurrent) return [];
+    if (own.length === 0) return usualBlocked || isCurrent || !usualOut ? [whole] : [];
     const currentId = isCurrent ? (current.accountId ?? defaultAccountId(accounts, choice.provider)) : undefined;
     const logins = [
-      ...(usualOut || usualOff
+      ...((usualOut || usualOff) && currentId !== USUAL_LOGIN_ACCOUNT_ID
         ? []
         : [
             {
@@ -141,22 +186,28 @@ export function accountChoices(
               account: undefined,
             },
           ]),
-      ...ownOn
-        .filter((account) => !loginOut(readingOf(choice.provider, account.id)))
+      ...own
+        .filter(
+          (account) =>
+            account.id === currentId ||
+            (!switchedOff(choice.provider, account.id) && !loginOut(readingOf(choice.provider, account.id))),
+        )
         .map((account) => ({ id: account.id, label: account.label, account })),
     ];
-    const picks = logins
-      .filter((entry) => entry.id !== currentId)
-      .map((entry) => ({
+    const tags = accountTags(accounts, choice.provider, login?.status === "found" ? login.login?.email : undefined);
+    const picks = logins.map(
+      (entry): AgentChoice => ({
         ...base,
+        ...(entry.id === currentId ? { current: true } : {}),
         accountId: entry.id,
         account: entry.label,
-        tag: accountTag(entry.label),
+        tag: tags.get(entry.id) ?? accountTag(entry.label),
         plan:
           entry.id === USUAL_LOGIN_ACCOUNT_ID
             ? choice.plan
             : (accountLine(entry.account, readingOf(choice.provider, entry.id)) ?? choice.plan),
-      }));
+      }),
+    );
     // Every saved account signed out as well: the agent stays listed with the usual login's reason.
     return usualBlocked && picks.length === 0 ? [choice] : picks;
   });

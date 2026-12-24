@@ -497,6 +497,7 @@ export function Composer({
   const imagesRef = useRef(images);
   imagesRef.current = images;
   const others = onAgentChange || agentSwitchBlocked ? otherAgents : NO_AGENTS;
+  const canPickAgent = others.some((agent) => !agent.current);
   const modelLabel = useMemo(
     () =>
       modelOptions(models, model, provider).find((option) => option.value === (model ?? DEFAULT_MODEL))?.label ?? model,
@@ -924,11 +925,11 @@ export function Composer({
   // What "/" offers. Each one is something this box or the chat around it already does.
   const builtInCommands: ComposerCommand[] = [
     ...commands.filter((command) => command.source !== "agent"),
-    ...(!modelLocked || others.length > 0
+    ...(!modelLocked || canPickAgent
       ? [
           {
             name: "model",
-            description: others.length > 0 ? "Pick the agent and model" : "Pick the model",
+            description: canPickAgent ? "Pick the agent and model" : "Pick the model",
             run: () => formRef.current?.querySelector<HTMLButtonElement>(".composer-model")?.click(),
           },
         ]
@@ -1578,7 +1579,7 @@ export function Composer({
                     ? queues
                       ? "Pick an agent and model. A new agent takes over when this reply is done."
                       : "Pick an agent and model. The conversation so far goes with your next message."
-                    : others.length > 0
+                    : canPickAgent
                       ? "Pick the agent and model before you send"
                       : model
                         ? `${modelLabel}. Applies from your next message.`

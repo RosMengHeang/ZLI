@@ -23,6 +23,8 @@ const MENU_PADDING = 8;
 const MAX_HEIGHT = 420;
 /** Fewer models than this, with no other agent to browse, need no search box. */
 const SEARCH_FROM = 7;
+/** How long the pointer rests on an agent before its models show, so crossing one on the way to a model does not. */
+const HOVER_REST_MS = 90;
 
 const listHeight = (rows: number, row: number) => rows * row + Math.max(0, rows - 1) * ROW_GAP;
 
@@ -54,8 +56,9 @@ export type ThinkingChoice = {
 
 /**
  * The agents sit in a rail down the left, the browsed one's models in a searchable list beside them, and the
- * chat's thinking level on the right. Hover or arrow along the rail to see another agent's models; pick a model
- * to switch. With no other agent to offer, as once a conversation has started, the rail is left out.
+ * chat's thinking level on the right. Rest on or arrow along the rail to see another agent's models, or click one
+ * to keep it shown; pick a model to switch. With no other agent to offer, as once a conversation has started, the
+ * rail is left out.
  */
 export function AgentModelPicker({
   provider,
@@ -85,6 +88,7 @@ export function AgentModelPicker({
   agentAccount?: { id: string; label: string; tag: string } | undefined;
   models: readonly ProviderModelOption[] | undefined;
   model: string | undefined;
+  /** Every agent and login to offer. The chat's own may be among them, marked `current`, and keeps that place. */
   others: readonly AgentChoice[];
   /** The agent cannot change models inside this session. */
   locked: boolean;
@@ -148,9 +152,15 @@ export function AgentModelPicker({
       : modelOptions(agent.models, current, agent.provider || undefined);
   const ownKey = choiceKey(own);
   const [shown, setShown] = useState(ownKey);
+  // A clicked agent stays shown until another is clicked or reached with the keys; hovering no longer changes it.
+  const [chosen, setChosen] = useState(false);
+  const hoverTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const stopHover = () => clearTimeout(hoverTimer.current);
+  useEffect(() => () => clearTimeout(hoverTimer.current), []);
   const { pinnedAgents, pinnedModels } = useAppSettings();
   // Only agents that can run right now: one that is not installed or signed in is left out, not greyed.
-  // Pinned agents come first, in the order they were pinned, then the chat's own agent, then the rest.
+  // Pinned agents come first, in the order they were pinned. The chat's own agent keeps its place in the list, so
+  // switching never moves it; it leads only when the list does not hold it.
   // Of the others, only agents ZLI can confirm will run: a plan or an API key on their sign-in, models their CLI
   // listed for the account (Grok and OpenCode list them only when signed in), or a saved account of their own.
   const confirmed = (agent: AgentChoice) =>
@@ -158,7 +168,8 @@ export function AgentModelPicker({
     (agent.plan !== undefined ||
       (agent.models?.length ?? 0) > 0 ||
       (agent.accountId !== undefined && agent.accountId !== USUAL_LOGIN_ACCOUNT_ID));
-  const runnable = [...(autoRow && !autoOn ? [autoRow] : []), own, ...others.filter(confirmed)];
+  const listed = others.flatMap((agent) => (agent.current && !autoOn ? [own] : confirmed(agent) ? [agent] : []));
+  const runnable = [...(autoRow && !autoOn ? [autoRow] : []), ...(listed.includes(own) ? [] : [own]), ...listed];
   const pinRank = (agent: Row) => {
     // Auto always comes first.
     if (isAuto(agent)) return -1;
@@ -221,6 +232,7 @@ export function AgentModelPicker({
     );
 
   const close = (returnFocus: boolean) => {
+    stopHover();
     setOpen(false);
     if (returnFocus) triggerRef.current?.focus();
   };
@@ -266,6 +278,7 @@ export function AgentModelPicker({
 
   const openMenu = () => {
     setShown(ownKey);
+    setChosen(false);
     setQuery("");
     setOpen(true);
   };
@@ -456,11 +469,19 @@ export function AgentModelPicker({
                         data-agent={key}
                         data-tooltip={tooltip}
                         onPointerMove={(event) => {
-                          hoverFocus(event);
-                          setShown(key);
+                          stopHover();
+                          if (chosen) return;
+                          const row = event.currentTarget;
+                          hoverTimer.current = setTimeout(() => row.focus({ preventScroll: true }), HOVER_REST_MS);
                         }}
+                        onPointerLeave={stopHover}
                         onFocus={() => setShown(key)}
-                        onClick={() => focusIn(modelsRef.current, "first")}
+                        onClick={() => {
+                          stopHover();
+                          setChosen(true);
+                          setShown(key);
+                          focusIn(modelsRef.current, "first");
+                        }}
                         onContextMenu={(event) => {
                           event.preventDefault();
                           if (isAuto(agent)) return;

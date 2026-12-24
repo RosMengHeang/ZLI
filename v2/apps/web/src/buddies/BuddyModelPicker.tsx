@@ -77,7 +77,9 @@ export function BuddyModelPicker({
       agentName={discovery?.displayName ?? current ?? "Auto"}
       models={discovery?.status === "found" ? discovery.models : undefined}
       model={engine.mode === "locked" ? engine.model : undefined}
-      others={otherAgents(pickable, current ?? "")}
+      others={otherAgents(pickable, "").map((agent) =>
+        agent.provider === current ? { ...agent, current: true } : agent,
+      )}
       locked={false}
       tooltip="Auto, or the agent and model this buddy always runs"
       onModelChange={(model) => current && lock(current, model)}

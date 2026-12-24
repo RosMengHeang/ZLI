@@ -214,7 +214,11 @@ not cover, add it to the primitives instead of styling it locally.
   popover list instead of a native select, whose option list follows the
   system's light theme. Each model shows its maker's logo in the list and in
   the closed chip. The default model shows the agent's own mark, since that
-  agent picks it; an unknown model shows a neutral chip glyph (pins on two
+  agent picks it. In the agent rail, resting on an account previews its models
+  and a click keeps it, so crossing another account on the way to a model never
+  changes the pick. The current account keeps its place in the rail; only pins
+  move accounts to the front. No two accounts of an agent share a tag. An
+  unknown model shows a neutral chip glyph (pins on two
   sides, so it never reads as a gear). Reasoning shows a meter of three
   rising bars filled up to the level, in the chip and on each option, so the
   level reads at a glance. Attach a window uses a camera, the usual icon for

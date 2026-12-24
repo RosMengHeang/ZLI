@@ -11,6 +11,7 @@ import {
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { resetAccountsStore } from "../accounts/accounts.js";
 import { onIssueRequest } from "../issues/issueRequest.js";
 import type { ZliBridge } from "../runtime/bridge.js";
 import { RuntimeProvider } from "../runtime/RuntimeProvider.js";
@@ -298,6 +299,45 @@ describe("ChatView", () => {
     await act(async () => button(busy.container, "Cancel")?.click());
     expect(line()).toBeNull();
     expect(busy.container.querySelector("textarea")?.value).toContain("Then add tests");
+  });
+
+  it("names the account a waiting switch moves to", async () => {
+    resetAccountsStore();
+    onTestFinished(() => {
+      chatSwitches.cancel(threadId);
+      resetAccountsStore();
+    });
+    const providers = [
+      {
+        provider: "droid",
+        displayName: "Droid",
+        status: "found",
+        path: "droid",
+        models: [{ id: "opus", label: "Opus" }],
+      },
+    ] as RuntimeProjection["providers"];
+    const accounts = ["helen", "henry"].map((label) => ({
+      id: `acc-${label}`,
+      provider: "droid",
+      label,
+      kind: "sign-in",
+    }));
+    const { container } = await render(
+      projectionWith({
+        threads: [{ ...thread, status: "working", accountId: "acc-helen" } as ThreadProjection],
+        providers,
+      }),
+      vi.fn(),
+      (command) => (command.type === "accounts.list" ? { accounts } : undefined),
+      false,
+      {},
+      vi.fn(async () => undefined),
+    );
+    await act(async () => container.querySelector<HTMLButtonElement>(".composer-model")?.click());
+    await act(async () => document.querySelector<HTMLElement>('[data-agent="droid:acc-henry"]')?.click());
+    await act(async () => document.querySelector<HTMLElement>('.agent-model-models [data-label="Opus"]')?.click());
+    expect(container.querySelector(".switch-line")?.textContent).toContain("Switches to Droid · henry · Opus");
+    expect(chatSwitches.get(threadId)).toMatchObject({ accountId: "acc-henry" });
   });
 
   it("says a permission picked during a reply waits, and applies it at once when asked", async () => {

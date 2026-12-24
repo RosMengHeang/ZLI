@@ -2,11 +2,11 @@ import type { ProjectProjection, RuntimeProjection } from "@zli-v2/contracts";
 
 import { type KeyboardEvent, type ReactNode, useState } from "react";
 
-import { useAccounts } from "../accounts/accounts.js";
+import { launchAccountId, useAccounts } from "../accounts/accounts.js";
 import { pickableDiscoveries, useOffList } from "../agent/agentsOff.js";
 import { providerDisplayName } from "../agent/providers.js";
 import { AgentModelPicker } from "../chat/AgentModelPicker.js";
-import { accountChoices, otherAgents } from "../chat/agentModels.js";
+import { accountChoices, otherAgents, ownLogin } from "../chat/agentModels.js";
 import { useKnownPlanLimits } from "../limits/limits.js";
 import { readAppSettings, resolveLaunchDefaults } from "../settings/appSettings.js";
 import { Button, IconButton } from "../ui/Button.js";
@@ -134,11 +134,19 @@ function StartChat({
   const discovery = projection.providers?.find((entry) => entry.provider === provider);
   const models = discovery?.status === "found" ? discovery.models : undefined;
   const model = choice.model ?? (defaults.provider === provider ? defaults.model : undefined);
+  const accountId = provider ? launchAccountId(accounts, provider, choice.accountId, off.accounts) : undefined;
+  const login = ownLogin(
+    accounts,
+    readings,
+    provider ?? "",
+    accountId,
+    discovery?.status === "found" ? discovery.login?.email : undefined,
+  );
   const others = accountChoices(otherAgents(pickable, ""), {
     accounts,
     readings,
     providers: projection.providers,
-    current: { provider: provider ?? "", accountId: choice.accountId },
+    current: { provider: provider ?? "", accountId },
     accountsOff: off.accounts,
   });
 
@@ -202,6 +210,8 @@ function StartChat({
               <AgentModelPicker
                 provider={provider}
                 agentName={providerDisplayName(provider, projection.providers)}
+                agentPlan={login?.plan}
+                agentAccount={login}
                 models={models}
                 model={model}
                 others={others}
