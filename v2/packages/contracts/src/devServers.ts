@@ -107,7 +107,7 @@ export const MAX_AGENT_SERVERS = 8;
 
 /**
  * A local server a chat's agent started with its own shell tool: its output announced the address, and
- * something answers on the port right now. The agent owns the process, so ZLI can open it but not stop it.
+ * something answers on the port right now.
  */
 export const AgentServer = z.object({
   threadId: ThreadId,
@@ -118,6 +118,8 @@ export const AgentServer = z.object({
   command: z.string().min(1).max(2_000).optional(),
   /** The step's title, such as "Start the dev server". */
   title: z.string().min(1).max(500),
+  /** ZLI found the process and can stop it. Absent from a runtime that does not look for it. */
+  stoppable: z.boolean().optional(),
 });
 export type AgentServer = z.infer<typeof AgentServer>;
 

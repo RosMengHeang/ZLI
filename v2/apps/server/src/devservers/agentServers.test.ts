@@ -1,7 +1,8 @@
 import type { RuntimeProjection, ThreadActivityProjection } from "@zli-v2/contracts";
 import { describe, expect, it } from "vitest";
 
-import { findAgentServers } from "./agentServers.js";
+import { type AgentServerHost, AgentServers, findAgentServers } from "./agentServers.js";
+import type { ProcessInfo } from "./backgroundCommands.js";
 
 const threadId = "00000000-0000-4000-8000-000000000b01" as ThreadActivityProjection["threadId"];
 const otherThread = "00000000-0000-4000-8000-000000000b02" as ThreadActivityProjection["threadId"];
@@ -80,5 +81,86 @@ describe("findAgentServers", () => {
       async () => true,
     );
     expect(servers.map((server) => [server.activityId, server.url])).toEqual([["new", "http://127.0.0.1:8080/"]]);
+  });
+});
+
+describe("AgentServers", () => {
+  const at = (seconds: number) => Date.parse("2026-12-26T10:00:00.000Z") + seconds * 1_000;
+  const iso = (seconds: number) => new Date(at(seconds)).toISOString();
+  const info = (pid: number, ppid: number, started: number): ProcessInfo => ({
+    pid,
+    ppid,
+    started: at(started),
+    commandLine: "",
+  });
+  /** ZLI (1) runs an agent (10), whose command ran from second 100 to 160. */
+  const zli = [info(1, 0, 0), info(10, 1, 50)];
+  const steps = projection([
+    step("dev", {
+      command: "npm run dev",
+      detail: "Local: http://localhost:5173/",
+      startedAt: iso(100),
+      completedAt: iso(160),
+    }),
+  ]);
+  const machine = (processes: ProcessInfo[], pid: number, host: Partial<AgentServerHost> = {}) => {
+    const killed: number[] = [];
+    const servers = new AgentServers({
+      root: 1,
+      stopWaitMs: 0,
+      probe: async () => !killed.includes(pid),
+      listening: async () => [{ pid, port: 5173 }],
+      processes: async () => processes,
+      kill: (_processes, target) => void killed.push(target),
+      ...host,
+    });
+    return { servers, killed };
+  };
+
+  it("leaves out a program that ran before the chat, and refuses to stop it", async () => {
+    // As with a vendor's Windows service, whose port the System process holds since the computer started.
+    const { servers, killed } = machine([...zli, info(4, 0, -9_000)], 4);
+    await expect(servers.find(steps, [threadId])).resolves.toEqual([]);
+    await expect(servers.stop(steps, [threadId], 5173)).resolves.toBe(false);
+    expect(killed).toEqual([]);
+  });
+
+  it("leaves out a program that started between the chat's commands", async () => {
+    const { servers } = machine([...zli, info(30, 9, 400)], 30);
+    await expect(servers.find(steps, [threadId])).resolves.toEqual([]);
+  });
+
+  it.each([
+    ["under the agent", [...zli, info(20, 10, 101), info(21, 20, 102)], 21],
+    ["whose shell has ended", [...zli, info(21, 20, 102)], 21],
+    ["that its watcher started again later", [...zli, info(20, 10, 101), info(22, 20, 900)], 22],
+  ])("lists and stops a server %s", async (_name, processes, pid) => {
+    const { servers, killed } = machine(processes, pid);
+    await expect(servers.find(steps, [threadId])).resolves.toMatchObject([{ port: 5173, stoppable: true }]);
+    await expect(servers.stop(steps, [threadId], 5173)).resolves.toBe(true);
+    expect(killed).toEqual([pid]);
+  });
+
+  it("does not take a younger process for the parent whose id it reused", async () => {
+    const { servers } = machine([...zli, info(7, 1, 120), info(30, 7, -500)], 30);
+    await expect(servers.find(steps, [threadId])).resolves.toEqual([]);
+  });
+
+  it("says so when the server keeps its port", async () => {
+    const { servers } = machine([...zli, info(21, 10, 102)], 21, { probe: async () => true });
+    await expect(servers.stop(steps, [threadId], 5173)).resolves.toBe(false);
+  });
+
+  it("lists processes once for a server that stays up", async () => {
+    let lists = 0;
+    const { servers } = machine([], 21, {
+      processes: async () => {
+        lists += 1;
+        return [...zli, info(21, 10, 102)];
+      },
+    });
+    await servers.find(steps, [threadId]);
+    await servers.find(steps, [threadId]);
+    expect(lists).toBe(1);
   });
 });

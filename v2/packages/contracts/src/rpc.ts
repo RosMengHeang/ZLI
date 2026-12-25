@@ -405,6 +405,12 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
    * directly from the chats' steps and a port check; nothing is recorded.
    */
   z.object({ type: z.literal("devserver.agentServers"), threadIds: z.array(ThreadId).min(1).max(20) }),
+  /** Ends the server the agents of these chats started on this port. Refused for any other program there. */
+  z.object({
+    type: z.literal("devserver.stopAgentServer"),
+    threadIds: z.array(ThreadId).min(1).max(20),
+    port: DevServerProjection.shape.port,
+  }),
   /** Ends a command the chat's agent left running in the background, with every process it started. */
   z.object({
     type: z.literal("devserver.stopBackground"),

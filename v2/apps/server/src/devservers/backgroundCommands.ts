@@ -213,7 +213,8 @@ export async function stopBackgroundCommand(
   return true;
 }
 
-function killTree(processes: readonly ProcessInfo[], pid: number): void {
+/** Ends `pid` with every process under it. */
+export function killTree(processes: readonly ProcessInfo[], pid: number): void {
   if (process.platform === "win32") {
     killProcessTree({ pid, kill: () => safeKill(pid) });
     return;

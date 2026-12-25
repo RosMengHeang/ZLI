@@ -7,7 +7,7 @@ import type {
 } from "@zli-v2/contracts";
 import { describe, expect, it } from "vitest";
 
-import { LONG_COMMAND_MS, mayHaveAgentServer, runningEntries } from "./running.js";
+import { canStop, LONG_COMMAND_MS, mayHaveAgentServer, runningEntries, stopRunningEntry } from "./running.js";
 
 const now = Date.parse("2026-11-21T10:00:00.000Z");
 const ago = (ms: number) => new Date(now - ms).toISOString();
@@ -110,6 +110,40 @@ describe("runningEntries background commands", () => {
       ["pnpm run desktop:dev", "terminal", "b1"],
     ]);
     expect(entries[1]?.detail).toBeUndefined();
+  });
+});
+
+describe("stopping an agent's server", () => {
+  const server = (patch: Partial<AgentServer>) =>
+    ({
+      threadId: "th1",
+      activityId: "a1",
+      url: "http://localhost:4000/",
+      port: 4000,
+      title: "Serve",
+      ...patch,
+    }) as AgentServer;
+
+  it("asks the runtime to stop the port for the chat's own threads", async () => {
+    const [entry] = runningEntries({ ...base, threadIds: ["th0", "th1"], agentServers: [server({ stoppable: true })] });
+    if (!entry) throw new Error("no entry");
+    expect(canStop(entry)).toBe(true);
+    const sent: unknown[] = [];
+    await stopRunningEntry(async (request) => {
+      sent.push((request as { command: unknown }).command);
+      return undefined;
+    }, entry);
+    expect(sent).toEqual([{ type: "devserver.stopAgentServer", threadIds: ["th0", "th1"], port: 4000 }]);
+  });
+
+  it("offers no stop when the runtime does not say it can", () => {
+    const [entry] = runningEntries({ ...base, agentServers: [server({})] });
+    expect(entry && canStop(entry)).toBe(false);
+  });
+
+  it("names a script of several lines by its title", () => {
+    const [entry] = runningEntries({ ...base, agentServers: [server({ command: "$s=@'\nserve()\n'@" })] });
+    expect(entry?.detail).toBe("Serve");
   });
 });
 
