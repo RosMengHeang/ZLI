@@ -15,11 +15,14 @@ export function useMobileSettings(mobile: MobileBridge | undefined): {
   settings: MobileSettings | undefined;
   error: string | undefined;
   setAgentTools(agentTools: boolean): void;
+  graphicsCardError: string | undefined;
+  setEmulatorGraphicsCard(emulatorGraphicsCard: boolean): void;
   /** Saves the Mac that runs iPhone simulators, or "" for this computer. Rejects with the reason it was not saved. */
   setIosRemoteHost(host: string): Promise<void>;
 } {
   const [settings, setSettings] = useState<MobileSettings>();
   const [error, setError] = useState<string>();
+  const [graphicsCardError, setGraphicsCardError] = useState<string>();
 
   useEffect(() => {
     if (!mobile) return;
@@ -50,6 +53,19 @@ export function useMobileSettings(mobile: MobileBridge | undefined): {
     [mobile],
   );
 
+  const setEmulatorGraphicsCard = useCallback(
+    (emulatorGraphicsCard: boolean) => {
+      if (!mobile) return;
+      setGraphicsCardError(undefined);
+      setSettings((current) => (current ? { ...current, emulatorGraphicsCard } : current));
+      mobile.setSettings({ emulatorGraphicsCard }).then(announce, (cause: unknown) => {
+        setGraphicsCardError(errorText(cause, "The graphics card setting could not be saved."));
+        void mobile.getSettings().then(announce, () => undefined);
+      });
+    },
+    [mobile],
+  );
+
   const setIosRemoteHost = useCallback(
     async (host: string) => {
       if (!mobile) return;
@@ -58,5 +74,5 @@ export function useMobileSettings(mobile: MobileBridge | undefined): {
     [mobile],
   );
 
-  return { settings, error, setAgentTools, setIosRemoteHost };
+  return { settings, error, setAgentTools, graphicsCardError, setEmulatorGraphicsCard, setIosRemoteHost };
 }

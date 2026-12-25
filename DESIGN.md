@@ -347,7 +347,8 @@ not cover, add it to the primitives instead of styling it locally.
   Done means one thing. A tint never takes sidebar text
   below 4.5:1.
 - Settings > Mobile works like an IDE's device manager: the devices with
-  their state and Boot or Shut down, the device frame and agent switches,
+  their state and Boot or Shut down, the device frame, graphics card (not on
+  Linux) and agent switches,
   then the Android SDK location and each tool it needs, and iPhone
   simulator support.
 - Settings > Providers is one box: every agent in a list on the left (logo,

@@ -143,6 +143,7 @@ describe("emulator boot arguments", () => {
       "full",
       "-no-window",
     ]);
+    expect(emulatorBootArgs("Pixel_7", 5554, { graphicsCard: true }).slice(-3)).toEqual(["-no-window", "-gpu", "host"]);
     const windowed = emulatorBootArgs("Pixel_7", 5554, { window: true, wipeData: true });
     expect(windowed).not.toContain("-no-window");
     expect(windowed).toContain("-wipe-data");

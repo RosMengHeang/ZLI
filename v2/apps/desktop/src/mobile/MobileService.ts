@@ -43,6 +43,8 @@ export type MobileServiceOptions = {
   readonly events?: DeviceManagerEvents & { setup?: (progress: MobileSetupProgress) => void };
   /** The Mac set in Settings to run iPhone simulators over SSH, or undefined to use this computer. */
   readonly iosHost?: () => Promise<string | undefined>;
+  /** Whether Settings lets Android emulators draw on the graphics card. Absent means yes. */
+  readonly emulatorGraphicsCard?: () => Promise<boolean>;
 };
 
 /** Apps started from the macOS Finder get a short PATH, so the places Homebrew and pip put tools are searched too. */
@@ -202,7 +204,12 @@ export function createMobileService(options: MobileServiceOptions): MobileServic
 
   const ios = new IosSimulatorDriver({ runner, env: options.env, tools: async () => (await resolveIos()).tools });
   const manager = new DeviceManager({
-    android: new AndroidDriver({ runner, tools: resolveAndroidTools }),
+    android: new AndroidDriver({
+      runner,
+      tools: resolveAndroidTools,
+      // A Linux computer often has no display or driver the emulator can use, so there it keeps choosing by itself.
+      graphicsCard: async () => options.os !== "linux" && ((await options.emulatorGraphicsCard?.()) ?? true),
+    }),
     ios,
     scrcpyServer,
     ...(iosVideoEnabled(options.env) ? { iosVideo: (device, handlers) => ios.startVideo(device, handlers) } : {}),

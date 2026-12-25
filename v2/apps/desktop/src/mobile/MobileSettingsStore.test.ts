@@ -52,6 +52,12 @@ describe("mobile settings", () => {
     expect((await new MobileSettingsStore(path).get()).iosRemoteHost).toBe("");
   });
 
+  it("remembers that emulators stay off the graphics card", async () => {
+    const path = await settingsPath();
+    await new MobileSettingsStore(path).set({ emulatorGraphicsCard: false });
+    expect((await new MobileSettingsStore(path).get()).emulatorGraphicsCard).toBe(false);
+  });
+
   it("reads a file from an older version with the newer settings at their defaults", async () => {
     const path = await settingsPath();
     await new MobileSettingsStore(path).set({ agentTools: false });

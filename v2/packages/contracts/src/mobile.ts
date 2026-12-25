@@ -275,12 +275,14 @@ export const MobileSshHost = z
 /**
  * Settings the person controls. agentTools off hides the zli-mobile tools from agents and refuses their calls.
  * crashWatch reads the log of a running device for crashes. iosRemoteHost runs iPhone simulators on that Mac
- * over SSH instead of this computer; empty or absent means this computer.
+ * over SSH instead of this computer; empty or absent means this computer. emulatorGraphicsCard draws Android
+ * emulators on the graphics card on Windows and macOS; absent means on.
  */
 export const MobileSettings = z.object({
   agentTools: z.boolean(),
   crashWatch: z.boolean(),
   iosRemoteHost: z.union([MobileSshHost, z.literal("")]).optional(),
+  emulatorGraphicsCard: z.boolean().optional(),
 });
 export type MobileSettings = z.infer<typeof MobileSettings>;
 export const DEFAULT_MOBILE_SETTINGS: MobileSettings = { agentTools: true, crashWatch: true };
