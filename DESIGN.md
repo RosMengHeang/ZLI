@@ -195,6 +195,16 @@ not cover, add it to the primitives instead of styling it locally.
   Commit when the repository has no origin; with commits waiting it is Push;
   otherwise it stays disabled and says why. A folder without Git shows only
   where the agent works.
+- In a chat that button shows the computer column instead: one well of white
+  blocks. The first is where the chat works (folder with Open in, machine,
+  branch). Running shows only while a server or command the chat started is up,
+  each with Stop; a program the chat did not start is never listed, even when a
+  command printed its address. Changes holds the uncommitted files with Commit &
+  push under them, and gives way when nothing waits and there is a pull request
+  to show. Pull requests come last, each once: the branch's own first with
+  Merge, the others below as quieter rows. Open ones always show; merged and
+  closed ones fold. Rows share one icon column and one text column,
+  and nothing is said twice.
 - A chat tile also has New chat (pen on a square, Mod+Shift+O), a menu with
   Blank chat and Start with recent context, which brings the end of the
   current chat along as a file. The current chat stops and stays in Chat

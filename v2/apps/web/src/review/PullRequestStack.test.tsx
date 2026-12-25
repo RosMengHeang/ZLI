@@ -6,8 +6,14 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { ZliBridge } from "../runtime/bridge.js";
 import { RuntimeProvider } from "../runtime/RuntimeProvider.js";
 import type { AgentSession } from "../sessions/sessions.js";
+import { PullRequestsBlock } from "../shell/OverviewCards.js";
 import { resetChatPullRequestsForTests } from "./chatPullRequests.js";
-import { ChatPullRequestStack } from "./PullRequestStack.js";
+import { useOtherPullRequests } from "./PullRequestStack.js";
+import {
+  recordShippedPullRequest,
+  resetShippedPullRequestsForTests,
+  shippedPullRequestOf,
+} from "./shippedPullRequests.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -41,17 +47,26 @@ const pr = (number: number): PullRequestInfo => ({
 
 let root: Root | undefined;
 
+/** The pull requests block with the chat's other pull requests, as the computer column shows it. */
+function Block({ shipped, folderNumber }: { shipped?: PullRequestInfo; folderNumber?: number }) {
+  const others = useOtherPullRequests(session, shipped, folderNumber);
+  const own = folderNumber === undefined ? undefined : pr(folderNumber);
+  return <PullRequestsBlock own={own} others={others} onOpen={() => undefined} />;
+}
+
 afterEach(async () => {
   await act(async () => root?.unmount());
   root = undefined;
   document.body.replaceChildren();
   resetChatPullRequestsForTests();
+  resetShippedPullRequestsForTests();
 });
 
 async function render(
   messages: RuntimeProjection["messages"],
   props: { shipped?: PullRequestInfo; folderNumber?: number },
   found: readonly PullRequestInfo[] = [],
+  elsewhere: readonly string[] = [],
 ) {
   const projection = { threads: [thread], messages } as unknown as RuntimeProjection;
   const bridge = {
@@ -59,7 +74,7 @@ async function render(
       dispatch: async () => ({
         commandId: "00000000-0000-4000-8000-000000000099",
         accepted: true,
-        result: { pullRequests: found },
+        result: { pullRequests: found, elsewhere },
       }),
       getProjection: async () => projection,
       onProjection: () => () => undefined,
@@ -71,7 +86,7 @@ async function render(
   await act(async () => {
     root?.render(
       <RuntimeProvider bridge={bridge}>
-        <ChatPullRequestStack session={session} {...props} />
+        <Block {...props} />
       </RuntimeProvider>,
     );
   });
@@ -79,18 +94,53 @@ async function render(
   return host;
 }
 
-const titles = (host: HTMLElement) => [...host.querySelectorAll(".pr-stack-title")].map((node) => node.textContent);
+const titles = (host: HTMLElement) => [...host.querySelectorAll(".ov-pr-title")].map((node) => node.textContent);
 
-describe("ChatPullRequestStack", () => {
+describe("useOtherPullRequests", () => {
   it("shows the one pull request a chat merged after its folder went back to main", async () => {
     const host = await render([], { shipped: pr(205) });
     expect(titles(host)).toEqual(["Change 205"]);
-    expect(host.querySelector(".pr-stack-checks")?.textContent).toBe("Merged");
+    expect(host.querySelector(".ov-pr-state")?.textContent).toBe("Merged");
   });
 
-  it("stays hidden when its only pull request is the folder's, which the Changes block shows", async () => {
+  it("shows the folder's own pull request once", async () => {
     const host = await render([], { shipped: pr(205), folderNumber: 205 });
-    expect(host.querySelector(".pr-stack")).toBeNull();
+    expect(titles(host)).toEqual(["Change 205"]);
+  });
+
+  it("forgets a merged pull request of another project that the chat only linked", async () => {
+    const url = "https://github.com/other/tool/pull/7";
+    recordShippedPullRequest("chat-1", { ...pr(7), url });
+    recordShippedPullRequest("chat-2", pr(205));
+    await render(
+      [
+        { messageId: "m-1", threadId: thread.threadId, role: "assistant", text: `They did it in ${url}` },
+      ] as RuntimeProjection["messages"],
+      {},
+      [],
+      [url],
+    );
+    expect(shippedPullRequestOf("chat-1")).toBeUndefined();
+    expect(shippedPullRequestOf("chat-2")?.number).toBe(205);
+  });
+
+  it("always shows every open pull request, before the finished ones it folds", async () => {
+    const open = (number: number): PullRequestInfo => ({ ...pr(number), state: "OPEN" });
+    const found = [pr(249), pr(248), open(247), open(246), open(245), open(244)];
+    const host = await render(
+      [
+        {
+          messageId: "m-1",
+          threadId: thread.threadId,
+          role: "assistant",
+          text: found.map((pullRequest) => pullRequest.url).join(" "),
+        },
+      ] as RuntimeProjection["messages"],
+      {},
+      found,
+    );
+    expect(titles(host)).toEqual(["Change 247", "Change 246", "Change 245", "Change 244"]);
+    expect(host.querySelector(".ov-prs-more")?.textContent).toContain("Show 2 more");
   });
 
   it("lists every pull request the chat's agent linked", async () => {
@@ -100,15 +150,16 @@ describe("ChatPullRequestStack", () => {
           messageId: "m-1",
           threadId: thread.threadId,
           role: "assistant",
-          text: "[#242](https://github.com/acme/repo/pull/242) and [#243](https://github.com/acme/repo/pull/243)",
+          text: [240, 241, 242, 243, 244].map((number) => `https://github.com/acme/repo/pull/${number}`).join(" "),
         },
       ] as RuntimeProjection["messages"],
-      {},
-      [pr(243), pr(242)],
+      { folderNumber: 244 },
+      [pr(244), pr(243), pr(242), pr(241), pr(240)],
     );
-    const more = host.querySelector<HTMLButtonElement>(".pr-stack-more");
-    expect(more?.textContent).toContain("Show 1 more");
+    const more = host.querySelector<HTMLButtonElement>(".ov-prs-more");
+    expect(titles(host)).toEqual(["Change 244", "Change 243", "Change 242"]);
+    expect(more?.textContent).toContain("Show 2 more");
     await act(async () => more?.click());
-    expect(titles(host)).toEqual(["Change 243", "Change 242"]);
+    expect(titles(host)).toEqual(["Change 244", "Change 243", "Change 242", "Change 241", "Change 240"]);
   });
 });

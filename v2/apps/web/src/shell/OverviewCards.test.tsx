@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ZliBridge } from "../runtime/bridge.js";
 import { RuntimeProvider } from "../runtime/RuntimeProvider.js";
-import { OverviewCards, type OverviewData, shortFolder } from "./OverviewCards.js";
+import { OverviewCards, type OverviewData, RunningBody, shortFolder } from "./OverviewCards.js";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -141,7 +141,7 @@ describe("OverviewCards", () => {
     expect(container.querySelectorAll(".ov-card")).toHaveLength(0);
   });
 
-  it("lists what runs with a status mark, opens addresses, and stops only what ZLI can reach", async () => {
+  it("lists what runs, opens addresses, and stops only what ZLI can reach", async () => {
     const onOpenUrl = vi.fn();
     dispatched.length = 0;
     const container = await render(<OverviewCards data={full} onOpen={noop} onOpenUrl={onOpenUrl} />);
@@ -154,12 +154,8 @@ describe("OverviewCards", () => {
       "npm run electron",
       "pnpm run desktop:dev",
     ]);
-    expect(rows.map((row) => row.querySelector(".ov-dot")?.getAttribute("aria-label"))).toEqual([
-      "Running",
-      "Running",
-      "Running",
-      "Running",
-    ]);
+    // The heading says they run, so no row repeats it.
+    expect(card?.querySelector(".ov-run .ov-dot")).toBeNull();
     // The terminal's server and the background command ZLI found have Stop; the agent owns the others.
     expect(rows.map((row) => row.querySelector(".btn")?.textContent ?? null)).toEqual(["Stop", null, null, "Stop"]);
     await act(async () => rows[1]?.querySelector<HTMLButtonElement>("button.ov-row")?.click());
@@ -169,6 +165,29 @@ describe("OverviewCards", () => {
     expect(dispatched).toContainEqual({ type: "terminal.stop", terminalId: "t1" });
     await act(async () => rows[3]?.querySelector<HTMLButtonElement>(".btn")?.click());
     expect(dispatched).toContainEqual({ type: "devserver.stopBackground", threadId: "th1", activityId: "b1" });
+  });
+
+  it("marks only what is still starting", async () => {
+    const [entry] = full.running;
+    if (!entry) throw new Error("no entry");
+    const container = await render(
+      <RunningBody entries={[{ ...entry, status: "starting" }]} onOpenUrl={noop} onStop={async () => undefined} />,
+    );
+    expect(container.querySelector(".ov-dot")?.getAttribute("aria-label")).toBe("Starting");
+  });
+
+  it("says why a stop failed, and lets it be tried again", async () => {
+    const [entry] = full.running;
+    if (!entry) throw new Error("no entry");
+    const onStop = vi.fn(async () => {
+      throw new Error("ZLI could not stop that server.");
+    });
+    const container = await render(<RunningBody entries={[entry]} onOpenUrl={noop} onStop={onStop} />);
+    const stop = container.querySelector<HTMLButtonElement>(".ov-stop");
+    expect(stop?.getAttribute("aria-label")).toBe("Stop localhost:5173");
+    await act(async () => stop?.click());
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe("ZLI could not stop that server.");
+    expect(stop?.disabled).toBe(false);
   });
 
   it("lists the most changed files under the totals with a bar of added against deleted lines", async () => {
