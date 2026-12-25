@@ -133,6 +133,63 @@ describe("TerminalReactor", () => {
     }
   });
 
+  it("keeps input and a stop for a restored terminal until it is back, without restore waiting for it", async () => {
+    const { engine, reactor, worktreeId } = await setup({ spawn: async () => new FakePty() });
+    const id = TerminalId.parse("00000000-0000-4000-8000-000000000308");
+    const shell = { worktreeId, cwd: "C:/workspace/project-tree", shell: "powershell.exe", cols: 120, rows: 32 };
+    await engine.dispatchPromise(command("terminal.create", { ...shell, terminalId: id, title: "PowerShell" }));
+    await reactor.waitForIdle();
+    reactor.stop();
+
+    const calls: string[] = [];
+    const replacement = Object.assign(new FakePty(), {
+      write: (data: string) => void calls.push(`write ${data}`),
+      kill: () => void calls.push("kill"),
+    });
+    let arrive: (pty: PtyProcess) => void = () => undefined;
+    const service = new TerminalService({ spawn: () => new Promise((resolve) => (arrive = resolve)) });
+    const restored = new TerminalReactor(engine, service);
+    try {
+      await restored.startRestore();
+      await engine.dispatchPromise(command("terminal.write", { terminalId: id, data: "a" }));
+      await engine.dispatchPromise(command("terminal.write", { terminalId: id, data: "b" }));
+      await engine.dispatchPromise(command("terminal.stop", { terminalId: id }));
+      expect((await engine.projection()).terminals[0]?.status).not.toBe("failed");
+      expect(calls).toEqual([]);
+
+      arrive(replacement);
+      await restored.waitForIdle();
+      expect(calls).toEqual(["write a", "write b", "kill"]);
+      expect((await engine.projection()).terminals[0]?.errorMessage).toBeUndefined();
+    } finally {
+      restored.stop();
+    }
+  });
+
+  it("reports why a restored terminal did not start, not the stop that was waiting for it", async () => {
+    const { engine, reactor, worktreeId } = await setup({ spawn: async () => new FakePty() });
+    const id = TerminalId.parse("00000000-0000-4000-8000-000000000309");
+    const shell = { worktreeId, cwd: "C:/workspace/project-tree", shell: "powershell.exe", cols: 120, rows: 32 };
+    await engine.dispatchPromise(command("terminal.create", { ...shell, terminalId: id, title: "PowerShell" }));
+    await reactor.waitForIdle();
+    reactor.stop();
+
+    let fail: (error: Error) => void = () => undefined;
+    const service = new TerminalService({ spawn: () => new Promise((_resolve, reject) => (fail = reject)) });
+    const restored = new TerminalReactor(engine, service);
+    try {
+      await restored.startRestore();
+      await engine.dispatchPromise(command("terminal.stop", { terminalId: id }));
+      fail(new Error("daemon did not answer"));
+      await restored.waitForIdle();
+      const [terminal] = (await engine.projection()).terminals;
+      expect(terminal?.status).toBe("failed");
+      expect(terminal?.errorMessage).toContain("daemon did not answer");
+    } finally {
+      restored.stop();
+    }
+  });
+
   it("records a terminal that had already ended as exited, not running", async () => {
     const pty = new FakePty();
     const ended: PtyProcess = Object.assign(pty, {

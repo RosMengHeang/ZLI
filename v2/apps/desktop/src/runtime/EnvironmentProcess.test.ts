@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { EnvironmentProcess } from "./EnvironmentProcess.js";
 
@@ -29,6 +29,49 @@ describe("EnvironmentProcess", () => {
     await expect(started).resolves.toEqual({ url: "ws://127.0.0.1:4321/rpc", token: "secret" });
     process.stop();
     expect(killed).toBe(true);
+  });
+
+  it("gives a slow but live server a minute, and says which step a server that never got ready was on", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    const launch = () => {
+      let output: ((chunk: string) => void) | undefined;
+      const kill = vi.fn();
+      const environment = new EnvironmentProcess({
+        serverEntryPath: "server.js",
+        databasePath: "runtime.sqlite",
+        launcher: () => ({
+          stdout: {
+            on: (_event: "data", listener: (chunk: string) => void) => {
+              output = listener;
+            },
+          },
+          stderr: { on: () => undefined },
+          once: () => undefined,
+          kill,
+        }),
+      });
+      return { environment, kill, print: (line: string) => output?.(`${line}\n`) };
+    };
+
+    const slow = launch();
+    const started = slow.environment.start();
+    await vi.advanceTimersByTimeAsync(45_000);
+    expect(slow.kill).not.toHaveBeenCalled();
+    slow.print('{"url":"ws://127.0.0.1:4321/rpc","token":"secret"}');
+    await expect(started).resolves.toMatchObject({ token: "secret" });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(slow.kill).not.toHaveBeenCalled();
+
+    const stuck = launch();
+    const failed = expect(stuck.environment.start()).rejects.toThrow(
+      "Timed out waiting for the ZLI environment server. It was still loading accounts.",
+    );
+    stuck.print('{"startup":"opening the database"}');
+    stuck.print('{"startup":"loading accounts"}');
+    await vi.advanceTimersByTimeAsync(60_000);
+    await failed;
+    expect(stuck.kill).toHaveBeenCalledOnce();
   });
 
   it("recreates the environment after a server exit while keeping its runtime token", async () => {

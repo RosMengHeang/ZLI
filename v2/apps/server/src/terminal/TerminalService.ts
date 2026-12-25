@@ -180,6 +180,7 @@ export class TerminalError extends Error {
 
 export class TerminalService {
   private readonly sessions = new Map<string, TerminalSession>();
+  private readonly starts = new Map<string, Promise<void>>();
   private readonly exitListeners = new Set<
     (terminalId: TerminalId, event: { code: number; signal: number | null }) => void
   >();
@@ -259,6 +260,24 @@ export class TerminalService {
         cause: error,
       });
     }
+  }
+
+  /** Marks a terminal as on its way until `start` settles, whichever way it does. */
+  trackStart(terminalId: TerminalId, start: Promise<void>): void {
+    const settle = () => {
+      if (this.starts.get(terminalId) === settled) this.starts.delete(terminalId);
+    };
+    const settled: Promise<void> = start.then(settle, settle);
+    this.starts.set(terminalId, settled);
+  }
+
+  /** Settles once a terminal that is still starting exists or has failed; undefined when none is starting. */
+  starting(terminalId: TerminalId): Promise<void> | undefined {
+    return this.starts.get(terminalId);
+  }
+
+  has(terminalId: TerminalId): boolean {
+    return this.sessions.has(terminalId);
   }
 
   list(): TerminalProjection[] {
