@@ -202,6 +202,7 @@ describe("durable environment engine", () => {
     expect(first.rewritten).toBe(1);
     expect(first.savedBytes).toBeGreaterThan(0);
     expect(second.rewritten).toBe(0);
+    expect(second.next).toBeUndefined();
     expect(await new Engine({ database: engine.database, environment }).eventsAfter(0)).toEqual([stored]);
   });
 

@@ -52,7 +52,9 @@ const SNAPSHOT_EVERY_MS = 2_000;
  * chat and terminal for as long as the whole history takes to serialize, and nothing in this version reads it
  * while `projection_snapshot` is as new, so it is written seldom.
  */
-const FULL_SNAPSHOT_EVERY_MS = 30 * 60_000;
+const FULL_SNAPSHOT_EVERY_MS = 6 * 60 * 60_000;
+/** How many log entries one compression batch looks through, so finding the next long ones never takes long. */
+const SCAN_EVENTS = 5_000;
 /** The newest events stay plain text: support bundles and reconnecting clients of any version read them. */
 const RECENT_PLAIN_EVENTS = 1_000;
 
@@ -202,8 +204,7 @@ export class Engine {
           .run(cutoff).changes;
         return { events: Number(events), receipts: Number(receipts) };
       });
-      // Deleted rows only free pages inside the file; VACUUM gives the space back to the disk.
-      if (removed.events + removed.receipts > 0) this.database.raw.exec("VACUUM");
+      if (removed.events + removed.receipts > 0) this.database.reclaimSpace();
       return removed;
     });
     this.commandQueue = operation.then(
@@ -214,27 +215,27 @@ export class Engine {
   }
 
   /**
-   * Deflates up to `limit` long log entries. Returns how many it rewrote and the bytes it saved; zero once
-   * none is left. Events are written as plain text, and only those an earlier version never reads are
-   * compressed: the ones the full snapshot already includes, except the newest ones and the types in `keep`,
-   * which reactors of every version read back after a restart.
+   * Deflates up to `limit` long log entries after `after`, looking at no more than SCAN_EVENTS of them. Returns
+   * how many it rewrote, the bytes it saved, and where the next call continues, undefined at the end. Events are
+   * written as plain text, and only those an earlier version never reads are compressed: the ones the full
+   * snapshot already includes, except the newest ones and the types in `keep`, which reactors of every version
+   * read back after a restart.
    */
   compressStoredEvents(
     limit: number,
     keep: readonly string[] = [],
-  ): Promise<{ rewritten: number; savedBytes: number }> {
+    after = 0,
+  ): Promise<{ rewritten: number; savedBytes: number; next: number | undefined }> {
     const operation = this.commandQueue.then(() =>
       this.transact(() => {
+        const last = Math.min(this.fullSnapshotSequence, this.latestSequence() - this.recentPlainEvents);
+        const until = Math.min(last, after + SCAN_EVENTS);
         const keepList = keep.length > 0 ? `AND event_type NOT IN (${keep.map(() => "?").join(", ")})` : "";
         const rows = this.database.raw
           .prepare(
-            `SELECT sequence, event_json FROM events WHERE typeof(event_json) = 'text' AND length(event_json) >= 512 AND sequence <= ? ${keepList} LIMIT ?`,
+            `SELECT sequence, event_json FROM events WHERE typeof(event_json) = 'text' AND length(event_json) >= 512 AND sequence > ? AND sequence <= ? ${keepList} ORDER BY sequence LIMIT ?`,
           )
-          .all(
-            Math.min(this.fullSnapshotSequence, this.latestSequence() - this.recentPlainEvents),
-            ...keep,
-            limit,
-          ) as Array<{ sequence: number; event_json: string }>;
+          .all(after, until, ...keep, limit) as Array<{ sequence: number; event_json: string }>;
         const update = this.database.raw.prepare("UPDATE events SET event_json = ? WHERE sequence = ?");
         let savedBytes = 0;
         for (const row of rows) {
@@ -243,19 +244,10 @@ export class Engine {
             Buffer.byteLength(row.event_json) - (typeof packed === "string" ? packed.length : packed.byteLength);
           update.run(packed, row.sequence);
         }
-        return { rewritten: rows.length, savedBytes };
+        const reached = rows.length < limit ? until : (rows.at(-1)?.sequence ?? until);
+        return { rewritten: rows.length, savedBytes, next: reached < last ? reached : undefined };
       }),
     );
-    this.commandQueue = operation.then(
-      () => undefined,
-      () => undefined,
-    );
-    return operation;
-  }
-
-  /** Gives the space freed inside the database file back to the disk. */
-  vacuum(): Promise<void> {
-    const operation = this.commandQueue.then(() => this.database.raw.exec("VACUUM"));
     this.commandQueue = operation.then(
       () => undefined,
       () => undefined,
@@ -735,7 +727,7 @@ export class Engine {
   }
 
   /**
-   * Writes the entries that changed and the rest of the projection. Every few minutes, or when `full` is set,
+   * Writes the entries that changed and the rest of the projection. Every few hours, or when `full` is set,
    * the whole projection also goes to `projection_state` in the format earlier versions read. Callers run
    * this inside a transaction and keep `current` in step once it commits.
    */
