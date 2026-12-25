@@ -405,7 +405,8 @@ export class WorktreeService {
       }
       notify("creating");
       await mkdir(dirname(worktreePath), { recursive: true });
-      const args = ["worktree", "add"];
+      // Writing the files is most of the wait for a new chat; a few workers about halve it. Git before 2.32 ignores this.
+      const args = ["-c", "checkout.workers=4", "worktree", "add"];
       if (request.checkoutExistingBranch) {
         args.push(worktreePath, request.branch);
       } else {
