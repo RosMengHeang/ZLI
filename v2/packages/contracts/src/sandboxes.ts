@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 
 import { type CloudProviderId, MachineId } from "./machines.js";
 import { RunPreview } from "./runPreviews.js";
