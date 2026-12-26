@@ -2,6 +2,7 @@ import { type KeyboardEvent, type ReactNode, type RefObject, useEffect, useRef }
 import { createPortal } from "react-dom";
 
 import { IconButton } from "./Button.js";
+import { useOpenModal } from "./openModals.js";
 
 const FOCUSABLE =
   'a[href], button:not(:disabled), input:not(:disabled):not([type="hidden"]), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
@@ -42,6 +43,7 @@ export function Dialog({
   children: ReactNode;
 }) {
   const ref = useRef<HTMLElement>(null);
+  useOpenModal(ref);
 
   useEffect(() => {
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;

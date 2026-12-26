@@ -9,6 +9,7 @@ import { makeCommandId } from "../runtime/commandId.js";
 import { useRuntime } from "../runtime/RuntimeProvider.js";
 import { IconButton } from "../ui/Button.js";
 import { Icon } from "../ui/Icon.js";
+import { useOpenModal } from "../ui/openModals.js";
 
 export function isImagePath(path: string): boolean {
   return previewMimeType(path)?.startsWith("image/") ?? false;
@@ -177,7 +178,9 @@ function ImageLightbox({
   error?: string | undefined;
   onClose(): void;
 }) {
+  const ref = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
+  useOpenModal(ref);
   const [dimensions, setDimensions] = useState<{ width: number; height: number }>();
 
   useEffect(() => {
@@ -204,7 +207,7 @@ function ImageLightbox({
     .join(" · ");
 
   return createPortal(
-    <div className="image-lightbox" role="dialog" aria-modal="true" aria-label={name} onKeyDown={onKeyDown}>
+    <div ref={ref} className="image-lightbox" role="dialog" aria-modal="true" aria-label={name} onKeyDown={onKeyDown}>
       <button className="image-lightbox-scrim" type="button" tabIndex={-1} aria-label="Close image" onClick={onClose} />
       <header className="image-lightbox-bar">
         <span className="image-lightbox-name">{name}</span>
