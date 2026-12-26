@@ -33,6 +33,8 @@ Start on a Windows machine with no Android SDK, or rename `ANDROID_HOME` for the
   Expected: the emulator process stops within a few seconds, the device shows as Off, and no error banner appears.
 - [ ] Boot to the end.
   Expected: the screen appears, the badge reads Running, and a "Live" chip sits next to it.
+- [ ] On a computer with a graphics card, run `adb -s <serial> shell dumpsys SurfaceFlinger` and find the `GLES:` line.
+  Expected: it names the graphics card. Turn off "Draw Android emulators on the graphics card" in Settings > Mobile, shut down, and boot again: it names SwiftShader.
 
 ### Live video and input
 

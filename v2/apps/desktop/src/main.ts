@@ -775,6 +775,7 @@ async function startBrowserControl(databasePath: string): Promise<BrowserToolPat
       mobileDir: join(defaultUserData, "mobile"),
       events: mobileEvents,
       iosHost: async () => (await mobileSettings?.get())?.iosRemoteHost || undefined,
+      emulatorGraphicsCard: async () => (await mobileSettings?.get())?.emulatorGraphicsCard ?? true,
     });
   const settingsStore = mobileSettings;
   const liveWorktrees = () => (runtime?.projection()?.worktrees ?? []).filter((entry) => entry.status !== "cancelled");

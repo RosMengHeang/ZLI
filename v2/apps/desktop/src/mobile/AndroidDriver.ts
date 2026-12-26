@@ -56,6 +56,8 @@ export type AndroidDriverDeps = {
   readonly runner: ProcessRunner;
   /** Re-read on every call, so tools installed by setup are picked up without a restart. */
   readonly tools: () => Promise<AndroidTools>;
+  /** Whether emulators may draw on the graphics card. Read on every boot, so a changed setting applies to the next one. */
+  readonly graphicsCard?: () => Promise<boolean>;
   readonly sleep?: (milliseconds: number) => Promise<void>;
   readonly now?: () => number;
   readonly bootTimeoutMs?: number;
@@ -68,11 +70,14 @@ export function androidDeviceId(device: { avdName?: string; serial?: string }): 
   return device.avdName ? `${AVD_PREFIX}${device.avdName}` : `${SERIAL_PREFIX}${device.serial ?? ""}`;
 }
 
-/** Arguments for booting an AVD so it suits a panel stream: no boot animation, no saved snapshot, full network. */
+/**
+ * Arguments for booting an AVD so it suits a panel stream: no boot animation, no saved snapshot, full network.
+ * Left to choose, an emulator without a window draws on the processor even when there is a graphics card.
+ */
 export function emulatorBootArgs(
   avdName: string,
   port: number,
-  options: { window?: boolean; wipeData?: boolean },
+  options: { window?: boolean; wipeData?: boolean; graphicsCard?: boolean },
 ): string[] {
   return [
     "-avd",
@@ -86,6 +91,7 @@ export function emulatorBootArgs(
     "-netspeed",
     "full",
     ...(options.window ? [] : ["-no-window"]),
+    ...(options.graphicsCard ? ["-gpu", "host"] : []),
     ...(options.wipeData ? ["-wipe-data"] : []),
   ];
 }
@@ -99,6 +105,8 @@ export class AndroidDriver implements MobileDriver {
   readonly #started = new Map<string, RunningProcess>();
   /** The serial each emulator ZLI started will have, known before adb lists it. */
   readonly #startedSerials = new Map<string, string>();
+  /** Emulators still booting on the graphics card: one that stops by itself is started again without it. */
+  readonly #graphicsCardBoots = new Set<RunningProcess>();
   readonly #sleep: (milliseconds: number) => Promise<void>;
   readonly #now: () => number;
 
@@ -163,46 +171,81 @@ export class AndroidDriver implements MobileDriver {
       const port =
         preferred !== undefined && !serials.includes(`emulator-${preferred}`) ? preferred : freeEmulatorPort(serials);
       serial = `emulator-${port}`;
-      process = this.#deps.runner.spawn(tools.emulator, emulatorBootArgs(avdName, port, options), {
-        env: tools.env,
-        // On Windows emulator.exe only waits for the qemu process that runs the device.
-        killTree: true,
-      });
-      this.#started.set(avdName, process);
-      this.#startedSerials.set(avdName, serial);
-      this.#avdNames.set(serial, avdName);
-      void process.exited.then(() => {
-        if (this.#started.get(avdName) !== process) return;
-        this.#started.delete(avdName);
-        this.#startedSerials.delete(avdName);
-      });
+      // With a window the emulator already picks the graphics card when it can.
+      const graphicsCard = !options.window && ((await this.#deps.graphicsCard?.()) ?? false);
+      process = this.#launch(tools.emulator, tools.env, avdName, port, { ...options, graphicsCard });
     }
     let output = "";
-    process.onStdout((chunk) => {
-      output = `${output}${chunk.toString("utf8")}`.slice(-4_000);
-    });
-    process.onStderr((chunk) => {
-      output = `${output}${chunk.toString("utf8")}`.slice(-4_000);
-    });
     let exited = false;
-    void process.exited.then(() => {
-      exited = true;
-    });
+    const watch = (watched: RunningProcess) => {
+      output = "";
+      exited = false;
+      const collect = (chunk: Buffer) => {
+        if (watched === process) output = `${output}${chunk.toString("utf8")}`.slice(-4_000);
+      };
+      watched.onStdout(collect);
+      watched.onStderr(collect);
+      void watched.exited.then(() => {
+        if (watched === process) exited = true;
+      });
+    };
+    watch(process);
     const deadline = this.#now() + (this.#deps.bootTimeoutMs ?? 300_000);
     while (this.#now() < deadline) {
-      if (exited) throw new MobileDriverError(`The emulator stopped while booting: ${emulatorFailure(output)}`, 500);
+      if (exited) {
+        const retry = this.#started.get(avdName);
+        if (!retry) throw new MobileDriverError(`The emulator stopped while booting: ${emulatorFailure(output)}`, 500);
+        process = retry;
+        watch(process);
+      }
       if (!serial) serial = (await this.#serialForAvd(tools, avdName)) ?? "";
       if (serial) {
         const booted = await this.#deps.runner
           .run(adb, ["-s", serial, "shell", "getprop", "sys.boot_completed"], { env: tools.env, timeoutMs: 10_000 })
           .catch(() => undefined);
         if (booted?.code === 0 && booted.stdout.toString("utf8").trim() === "1") {
+          this.#graphicsCardBoots.delete(process);
           return { ...device, state: "online", serial };
         }
       }
       await this.#sleep(1_000);
     }
-    throw new MobileDriverError("The emulator did not finish booting within five minutes.", 504);
+    const onGraphicsCard = this.#graphicsCardBoots.delete(process);
+    throw new MobileDriverError(
+      `The emulator did not finish booting within five minutes.${onGraphicsCard ? " If this keeps happening, turn off the graphics card in Settings > Mobile." : ""}`,
+      504,
+    );
+  }
+
+  /** Starts an emulator. One that stops by itself while booting on the graphics card is started once more without it. */
+  #launch(
+    emulator: string,
+    env: NodeJS.ProcessEnv,
+    avdName: string,
+    port: number,
+    options: BootOptions & { readonly graphicsCard: boolean },
+  ): RunningProcess {
+    const process = this.#deps.runner.spawn(emulator, emulatorBootArgs(avdName, port, options), {
+      env,
+      // On Windows emulator.exe only waits for the qemu process that runs the device.
+      killTree: true,
+    });
+    const serial = `emulator-${port}`;
+    this.#started.set(avdName, process);
+    this.#startedSerials.set(avdName, serial);
+    this.#avdNames.set(serial, avdName);
+    if (options.graphicsCard) this.#graphicsCardBoots.add(process);
+    void process.exited.then(() => {
+      const retry = this.#graphicsCardBoots.delete(process);
+      if (this.#started.get(avdName) !== process) return;
+      if (retry) {
+        this.#launch(emulator, env, avdName, port, { ...options, graphicsCard: false });
+        return;
+      }
+      this.#started.delete(avdName);
+      this.#startedSerials.delete(avdName);
+    });
+    return process;
   }
 
   /**
@@ -214,6 +257,7 @@ export class AndroidDriver implements MobileDriver {
     const avdName = device.deviceId.startsWith(AVD_PREFIX) ? device.deviceId.slice(AVD_PREFIX.length) : undefined;
     const process = avdName ? this.#started.get(avdName) : undefined;
     const serial = device.serial ?? (avdName ? this.#startedSerials.get(avdName) : undefined);
+    if (process) this.#graphicsCardBoots.delete(process);
     let killed = false;
     let reason = "";
     if (serial) {
