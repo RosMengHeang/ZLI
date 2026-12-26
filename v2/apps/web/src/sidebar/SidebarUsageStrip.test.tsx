@@ -403,6 +403,91 @@ describe("SidebarUsageStrip", () => {
     expect(labels(container)).toEqual(["5h", "Week", "Fable"]);
   });
 
+  describe("with a fallback pool", () => {
+    const core = (durationMinutes: number, usedPercent: number, resetsAt?: string): PlanLimitWindow => ({
+      durationMinutes,
+      usedPercent,
+      kind: "fallback",
+      scope: "Droid Core",
+      ...(resetsAt ? { resetsAt } : {}),
+    });
+    const month = (usedPercent: number): PlanLimitWindow => ({
+      durationMinutes: 43_200,
+      usedPercent,
+      resetsAt: at(8 * 1_440 + 14 * 60),
+    });
+    /** The columns' cells line by line, as a person reads them. */
+    const table = (container: HTMLElement) => {
+      const cells = [...(container.querySelector(".usage-strip-columns")?.children ?? [])].map((cell) =>
+        plain(cell.textContent),
+      );
+      return Array.from({ length: cells.length / 3 }, (_, line) => cells.slice(line * 3, line * 3 + 3));
+    };
+
+    it("puts the pool in a column to the right, one line per length", async () => {
+      const container = await render(
+        [
+          reading("droid", [
+            fiveHour(0, { resetsAt: undefined }),
+            week(0, { resetsAt: undefined }),
+            month(82),
+            core(43_200, 95, at(8 * 1_440 + 21 * 60)),
+            core(300, 0),
+            core(10_080, 26, at(2 * 1_440 + 120)),
+          ]),
+        ],
+        { open: "Droid" },
+      );
+      expect(table(container)).toEqual([
+        ["", "Standard", "Droid Core"],
+        ["5h", "0%", "0%"],
+        ["Week", "0%", "26%2d 2h"],
+        ["Month", "82%8d 14h", "95%8d 21h"],
+      ]);
+      const cells = [...container.querySelectorAll(".usage-strip-cell")];
+      expect(cells.map((cell) => cell.classList.contains("is-warning"))).toEqual([
+        false,
+        false,
+        false,
+        false,
+        true,
+        true,
+      ]);
+      expect(cells[1]?.getAttribute("data-tooltip")).toBe("Droid Core 5-hour limit: starts when used");
+      expect(plain(cells[3]?.getAttribute("data-tooltip"))).toBe(
+        "Droid Core weekly limit: resets in 2d 2h, at Mon 2:00 PM",
+      );
+    });
+
+    it("leaves a cell empty for a length only one side has", async () => {
+      const container = await render([reading("droid", [week(12), core(300, 5, at(47))])], { open: "Droid" });
+      expect(table(container)).toEqual([
+        ["", "Standard", "Droid Core"],
+        ["5h", "", "5%47m"],
+        ["Week", "12%2d 21h", ""],
+      ]);
+    });
+
+    it("lists the pool alone in full when the plan reports no limits of its own", async () => {
+      const container = await render([reading("droid", [core(43_200, 40, at(47))])], { open: "Droid" });
+      expect(container.querySelector(".usage-strip-columns")).toBeNull();
+      expect(container.querySelector(".usage-strip-pool")?.textContent).toBe("Droid Core");
+      expect(lines(container)).toEqual(["Month40%47m"]);
+    });
+  });
+
+  it("does not say when a login was last checked, even when its numbers are old", async () => {
+    const container = await render(
+      [
+        reading("codex", [fiveHour(34)], { checkedAt: at(-2) }),
+        reading("codex", [fiveHour(20)], { accountId: "work", checkedAt: at(-600) }),
+      ],
+      { open: "Codex", combined: ["codex"] },
+    );
+    expect(card(container)?.textContent).not.toMatch(/checked/iu);
+    expect(container.querySelectorAll(".usage-strip-row.is-stale")).toHaveLength(1);
+  });
+
   it("names the usual login only beside another login of the same agent", async () => {
     const readings = [
       reading("claude-code", [fiveHour(10)]),

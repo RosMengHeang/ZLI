@@ -33,7 +33,6 @@ import {
 import { useAppSettings } from "../settings/appSettings.js";
 import { Icon } from "../ui/Icon.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
-import { formatAge } from "../usage/usageReport.js";
 
 const stateText: Record<Exclude<PlanLimitReading["state"], "ok">, string> = {
   "signed-out": "Signed out",
@@ -622,7 +621,6 @@ export function UsageCircle({ percent }: { percent: number }) {
 function LoginRow({ row, now, timeZone }: { row: Row; now: number; timeZone: string | undefined }) {
   const { reading } = row;
   const stale = isOldReading(reading, now);
-  const checked = formatAge(reading.checkedAt, now);
   const groups = windowGroups(row.details);
   return (
     <div
@@ -635,11 +633,10 @@ function LoginRow({ row, now, timeZone }: { row: Row; now: number; timeZone: str
         <span className="usage-strip-provider">{row.name}</span>
         {row.account ? <span className="usage-strip-account">{row.account}</span> : null}
         {reading.state === "ok" ? null : <span className="usage-strip-state">{stateText[reading.state]}</span>}
-        {checked ? (
-          <span className={stale ? "usage-strip-state" : "usage-strip-account"}>Checked {checked}</span>
-        ) : null}
       </span>
-      {row.details.length > 0 ? (
+      {groups.own.length > 0 && groups.pools.length > 0 ? (
+        <PoolColumns own={groups.own} pools={groups.pools} now={now} timeZone={timeZone} />
+      ) : row.details.length > 0 ? (
         <span className="usage-strip-windows">
           {groups.own.map((window) => (
             <WindowLine key={windowKey(window)} window={window} now={now} timeZone={timeZone} />
@@ -661,6 +658,87 @@ function LoginRow({ row, now, timeZone }: { row: Row; now: number; timeZone: str
         </span>
       ) : null}
     </div>
+  );
+}
+
+/**
+ * A plan with a fallback pool, such as Droid Core: the plan's own limits on the left and the pool's on the
+ * right, sharing one line per length. A limit only the plan has, such as a model's, keeps a line of its own.
+ */
+function PoolColumns({
+  own,
+  pools,
+  now,
+  timeZone,
+}: {
+  own: readonly PlanLimitWindow[];
+  pools: ReadonlyArray<{ scope: string; windows: readonly PlanLimitWindow[] }>;
+  now: number;
+  timeZone: string | undefined;
+}) {
+  const plain = own.filter((window) => window.kind !== "spend" && !window.scope);
+  const lengths = new Set(
+    [...plain, ...pools.flatMap((pool) => pool.windows)]
+      .sort((left, right) => (left.durationMinutes ?? 0) - (right.durationMinutes ?? 0))
+      .map(windowLengthLabel),
+  );
+  const ofLength = (windows: readonly PlanLimitWindow[], label: string) =>
+    windows.find((window) => windowLengthLabel(window) === label);
+  const lines = [
+    ...[...lengths].map((label) => ({
+      key: label,
+      label,
+      cells: [ofLength(plain, label), ...pools.map((pool) => ofLength(pool.windows, label))],
+    })),
+    ...own
+      .filter((window) => !plain.includes(window))
+      .map((window) => ({
+        key: windowKey(window),
+        label: windowLabel(window),
+        cells: [window, ...pools.map(() => undefined)],
+      })),
+  ];
+  return (
+    <span className="usage-strip-columns" style={{ "--columns": pools.length + 1 } as CSSProperties}>
+      <span />
+      {["Standard", ...pools.map((pool) => pool.scope)].map((name) => (
+        <span key={name} className="usage-strip-column-name">
+          {name}
+        </span>
+      ))}
+      {lines.map((line) => (
+        <Fragment key={line.key}>
+          <span className="usage-strip-window-label">{line.label}</span>
+          {line.cells.map((window, index) =>
+            window ? (
+              <WindowCell key={windowKey(window)} window={window} now={now} timeZone={timeZone} />
+            ) : (
+              // biome-ignore lint/suspicious/noArrayIndexKey: an empty cell is only its column.
+              <span key={index} />
+            ),
+          )}
+        </Fragment>
+      ))}
+    </span>
+  );
+}
+
+/** One limit in a column: its circle, share used, and the countdown to its reset. The tooltip has the rest. */
+function WindowCell({ window, now, timeZone }: { window: PlanLimitWindow; now: number; timeZone: string | undefined }) {
+  const reset = resetText(window, now, timeZone);
+  const used = Math.min(100, Math.max(0, window.usedPercent));
+  const limit = sentence([windowName(window), "limit"].filter(Boolean).join(" "));
+  return (
+    <span
+      className={`usage-strip-window usage-strip-cell${reset.passed ? " is-passed" : tone(used)}`}
+      data-tooltip={`${limit}: ${reset.text.toLowerCase()}${reset.clock ? `, at ${reset.clock}` : ""}`}
+    >
+      <LimitRing percent={reset.passed ? 0 : used} />
+      <span className="usage-strip-cell-text">
+        <span className="usage-strip-window-percent">{reset.passed ? "–" : formatPercent(used)}</span>
+        {reset.clock ? <span className="usage-strip-window-reset">{formatResetIn(window.resetsAt, now)}</span> : null}
+      </span>
+    </span>
   );
 }
 

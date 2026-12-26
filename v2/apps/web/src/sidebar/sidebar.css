@@ -272,6 +272,18 @@ body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
 .usage-strip-window { display: contents; }
 /* A fallback pool, such as Droid Core: its name across the grid, over its own 5h, Week, and Month lines. */
 .usage-strip-pool { grid-column: 1 / -1; margin-top: 4px; color: var(--zli-muted); font-size: var(--zli-text-xs); }
+/* With the plan's own limits beside it, the pool takes a column instead: Standard left, Droid Core right. */
+.usage-strip-columns { display: grid; grid-template-columns: auto repeat(var(--columns), minmax(0, 1fr)); align-items: center; column-gap: var(--zli-space-2); row-gap: 2px; padding-left: 1px; }
+.usage-strip-columns > .usage-strip-window-label { min-width: 0; }
+.usage-strip-column-name { overflow: hidden; color: var(--zli-dim); font-size: var(--zli-text-2xs); text-overflow: ellipsis; white-space: nowrap; }
+/* Each cell: its circle, then the share over the countdown, so a narrow column never clips the countdown. */
+.usage-strip-window.usage-strip-cell { display: flex; min-width: 0; align-items: center; gap: 4px; white-space: nowrap; }
+.usage-strip-cell > .usage-strip-ring { flex: 0 0 auto; }
+.usage-strip-cell-text { display: flex; min-width: 0; flex-direction: column; gap: 1px; line-height: 1.2; }
+.usage-strip-cell-text > .usage-strip-window-percent { text-align: left; }
+.usage-strip-cell-text > .usage-strip-window-reset { min-width: 0; text-align: left; }
+/* The narrowest card drops the circles, whose share the number already says, and keeps the countdowns. */
+@container usage-card (max-width: 195px) { .usage-strip-cell > .usage-strip-ring { display: none; } }
 .usage-strip-ring { display: block; }
 .usage-strip-ring-track, .usage-strip-ring-fill { fill: none; stroke-width: 2.5; }
 .usage-strip-ring-track { stroke: var(--zli-border-strong); }
