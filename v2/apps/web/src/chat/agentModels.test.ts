@@ -1,10 +1,28 @@
 import type { Account, PlanLimitReading, ProviderDiscovery } from "@zli-v2/contracts";
 import { describe, expect, it } from "vitest";
 
-import { accountChoices, accountPlan, accountTag, otherAgents, ownLogin } from "./agentModels.js";
+import { accountChoices, accountPlan, accountTag, accountTags, otherAgents, ownLogin } from "./agentModels.js";
 
 const found = (provider: ProviderDiscovery["provider"], extra: object = {}): ProviderDiscovery =>
   ({ provider, displayName: provider, status: "found", path: `/bin/${provider}`, ...extra }) as ProviderDiscovery;
+
+describe("accountTags", () => {
+  const tagsFor = (labels: string[], email?: string) => [
+    ...accountTags(
+      labels.map((label, index) => ({ id: `acc-${index}`, provider: "droid", label, kind: "sign-in" }) as Account),
+      "droid",
+      email,
+    ).values(),
+  ];
+
+  it("gives logins that start with the same letters different tags", () => {
+    expect(tagsFor(["helen", "henry"])).toEqual(["ME", "HE", "HN"]);
+    expect(tagsFor(["work", "work2", "work3"])).toEqual(["ME", "WO", "W2", "W3"]);
+    expect(tagsFor(["work", "work"])).toEqual(["ME", "WO", "W2"]);
+    expect(tagsFor(["mel"])).toEqual(["ME", "ML"]);
+    expect(tagsFor(["henry"], "helen@example.com")).toEqual(["HE", "HN"]);
+  });
+});
 
 describe("otherAgents", () => {
   it("lists the agents that can run first, then the ones that cannot, each with its reason", () => {
@@ -51,20 +69,35 @@ describe("accountChoices", () => {
     ({ provider, accountId, state, windows: [], ...(plan ? { plan } : {}) }) as PlanLimitReading;
   const choices = () => otherAgents(providers, "");
 
-  it("lists each login of an agent with saved accounts, tagged, apart from the chat's own", () => {
+  it("lists each login of an agent with saved accounts, tagged, with the chat's own marked in its place", () => {
     const list = accountChoices(choices(), {
       accounts,
       readings: [reading("claude-code", "acc-work", "ok", "max")],
       providers,
       current: { provider: "claude-code", accountId: "usual" },
     });
+    expect(list.map((choice) => choice.current)).toEqual([true, undefined, undefined, undefined, undefined, undefined]);
     expect(list.map((choice) => [choice.provider, choice.account, choice.tag, choice.plan])).toEqual([
+      ["claude-code", "Your sign-in", "ME", undefined],
       ["claude-code", "Work", "WO", "Max"],
       ["claude-code", "Side project", "SP", undefined],
       ["codex", "Your sign-in", "ME", undefined],
       ["codex", "Billing", "BI", "API key"],
       ["cursor-agent", undefined, undefined, undefined],
     ]);
+  });
+
+  it("lists the logins in the same order whichever one the chat is on", () => {
+    const orderOn = (accountId: string) =>
+      accountChoices(choices(), {
+        accounts,
+        // Signed out, yet it keeps its place while the chat is on it.
+        readings: accountId === "acc-team" ? [reading("claude-code", "acc-team", "signed-out")] : [],
+        providers,
+        current: { provider: "claude-code", accountId },
+      }).map((choice) => choice.accountId);
+    expect(orderOn("acc-work")).toEqual(orderOn("usual"));
+    expect(orderOn("acc-team")).toEqual(orderOn("usual"));
   });
 
   it("still offers saved accounts when only the usual login is signed out", () => {
@@ -104,7 +137,7 @@ describe("accountChoices", () => {
       current: { provider: "claude-code", accountId: undefined },
     });
     // OpenCode's reading only covers its Go plan, so it stays.
-    expect(list.map((choice) => choice.provider)).toEqual(["codex", "opencode"]);
+    expect(list.map((choice) => choice.provider)).toEqual(["claude-code", "codex", "opencode"]);
   });
 
   it("leaves out logins switched off, and an agent whose every login is off, but keeps the chat's own", () => {
@@ -112,11 +145,12 @@ describe("accountChoices", () => {
       accounts,
       readings: [],
       providers,
-      // The chat runs on Work, which is switched off: it keeps running, and only the other logins are choices.
+      // The chat runs on Work, which is switched off: it keeps running and its place.
       current: { provider: "claude-code", accountId: "acc-work" },
       accountsOff: ["claude-code:acc-work", "claude-code:usual", "codex:usual", "codex:acc-key"],
     });
     expect(list.map((choice) => [choice.provider, choice.account])).toEqual([
+      ["claude-code", "Work"],
       ["claude-code", "Side project"],
       ["cursor-agent", undefined],
     ]);

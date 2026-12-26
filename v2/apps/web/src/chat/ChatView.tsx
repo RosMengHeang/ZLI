@@ -1172,11 +1172,13 @@ export function ChatView({
       provider === thread.provider && !accountId
         ? thread.accountId
         : launchAccountId(accounts, provider, accountId, off.accounts);
+    const email = target?.status === "found" ? target.login?.email : undefined;
     chatSwitches.set({
       threadId,
       provider,
       label: [
         providerDisplayName(provider, projection.providers),
+        ownLogin(accounts, readings, provider, account, email)?.label,
         next ? (targetModels?.find((entry) => entry.id === next)?.label ?? next) : undefined,
         level ? reasoningLabel(level) : undefined,
       ]

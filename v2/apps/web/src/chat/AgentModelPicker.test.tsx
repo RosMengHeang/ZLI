@@ -104,6 +104,52 @@ describe("AgentModelPicker", () => {
     expect(onAgentChange).toHaveBeenCalledWith("claude-code", "opus", "acc-work");
   });
 
+  it("leaves the chat's own agent where the list has it, and moves it only when pinned", () => {
+    const claude = OTHERS[0] as AgentChoice;
+    const codex: AgentChoice = { provider: "codex", name: "Codex", models: undefined, plan: undefined, current: true };
+    open(vi.fn(), [claude, codex, { ...claude, provider: "grok", name: "Grok" }]);
+    const names = () =>
+      [...document.querySelectorAll<HTMLElement>(".agent-model-agent")].map((row) => row.dataset.label);
+    expect(names()).toEqual(["Claude Code", "Codex", "Grok"]);
+    expect(agentRow("Codex")?.getAttribute("aria-selected")).toBe("true");
+    act(() => updateAppSettings((current) => ({ ...current, pinnedAgents: ["codex:"] })));
+    expect(names()).toEqual(["Codex", "Claude Code", "Grok"]);
+  });
+
+  it("keeps the clicked account when the pointer crosses another, and shows one hovered only once it rests", () => {
+    vi.useFakeTimers();
+    try {
+      const base = { provider: "droid", name: "Droid", models: [{ id: "opus", label: "Opus" }], plan: "Max" };
+      const onAgentChange = open(vi.fn(), [
+        { ...base, accountId: "acc-bb", account: "bb", tag: "BB" } as AgentChoice,
+        { ...base, accountId: "acc-ma", account: "ma", tag: "MA" } as AgentChoice,
+      ]);
+      const over = (name: string, type: string) =>
+        act(() => agentRow(name)?.dispatchEvent(new MouseEvent(type, { bubbles: true })));
+      const wait = (ms: number) => act(() => vi.advanceTimersByTime(ms));
+      const shown = () => document.querySelector(".agent-model-head-name")?.textContent;
+
+      over("Droid bb", "pointermove");
+      wait(30);
+      over("Droid bb", "pointerout");
+      wait(500);
+      expect(shown()).toContain("Codex");
+
+      over("Droid bb", "pointermove");
+      wait(500);
+      expect(shown()).toContain("bb");
+
+      act(() => agentRow("Droid ma")?.click());
+      over("Droid bb", "pointermove");
+      wait(500);
+      expect(shown()).toContain("ma");
+      act(() => document.querySelector<HTMLElement>('.agent-model-models [data-label="Opus"]')?.click());
+      expect(onAgentChange).toHaveBeenCalledWith("droid", "opus", "acc-ma");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("pins an agent to the front and a model to the top of its list", () => {
     const others: AgentChoice[] = [
       { provider: "claude-code", name: "Claude Code", models: [{ id: "opus", label: "Opus" }], plan: "Max" },
