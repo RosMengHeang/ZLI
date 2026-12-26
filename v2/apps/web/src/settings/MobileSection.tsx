@@ -64,7 +64,14 @@ function MobileSettingsBody({ mobile }: { mobile: MobileBridge }) {
   const [creating, setCreating] = useState(false);
   const [notice, setNotice] = useState<string>();
   const [showFrame, setShowFrame] = useDeviceFrame();
-  const { settings: agentSettings, error: agentError, setAgentTools, setIosRemoteHost } = useMobileSettings(mobile);
+  const {
+    settings: agentSettings,
+    error: agentError,
+    setAgentTools,
+    graphicsCardError,
+    setEmulatorGraphicsCard,
+    setIosRemoteHost,
+  } = useMobileSettings(mobile);
 
   const refreshDevices = useCallback(async () => {
     try {
@@ -244,6 +251,18 @@ function MobileSettingsBody({ mobile }: { mobile: MobileBridge }) {
           checked={showFrame}
           onChange={setShowFrame}
         />
+        {status?.host.os === "linux" ? null : (
+          <Switch
+            label="Draw Android emulators on the graphics card"
+            hint={
+              graphicsCardError ??
+              "Leaves more processor power for your agents. Turn it off if an emulator shows a black screen, then boot it again."
+            }
+            checked={agentSettings ? (agentSettings.emulatorGraphicsCard ?? true) : false}
+            disabled={!agentSettings}
+            onChange={setEmulatorGraphicsCard}
+          />
+        )}
       </SettingsGroup>
 
       <SettingsGroup title="Agents">

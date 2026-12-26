@@ -203,7 +203,7 @@ export function parseMarkdown(source: string): Block[] {
 }
 
 const INLINE =
-  /(`[^`\n]+`)|(\*\*(?:`[^`\n]+`|[^*`\n]+|\*(?!\*)|`)+\*\*)|(\[[^\]\n]+\]\((?:<[^<>\n]+>|[^)\s]+)\))|(\*(?!\s)(?:`[^`\n]+`|[^*`\n]+)+(?<!\s)\*)|(!\[[^\]\n]*\]\((?:<[^<>\n]+>|[^)\s]+)\))|(~~[^~\n]+~~)|(https?:\/\/[^\s<>`]+)/gu;
+  /(`[^`\n]+`)|(\*\*(?:`[^`\n]+`|[^*`\n]+|\*(?!\*)|`)+\*\*)|(\[[^\]\n]+\]\((?:<[^<>\n]+>|[^)\s]+)\))|(\*(?!\s)(?:`[^`\n]+`|[^*`\n]+)+(?<!\s)\*)|(!\[[^\]\n]*\]\((?:<[^<>\n]+>|[^)\s]+)\))|(~~[^~\n]+~~)|(https?:\/\/[^\s<>`]+)|(<video\s(?:[^<>\n]*?\s)?src=(?:"[^"<>\n]+"|'[^'<>\n]+')[^<>\n]*>(?:[^<\n]*<\/video>)?)/gu;
 const DATA_IMAGE = /^data:image\/(?:png|jpe?g|gif|webp|avif|bmp);base64,[a-z0-9+/=]+$/iu;
 const WEB_URL = /^https?:\/\/[^\s]+$/iu;
 
@@ -215,6 +215,15 @@ function linkParts(token: string): { label: string; href: string } {
     label: token.slice(token.startsWith("!") ? 2 : 1, split),
     href: href.startsWith("<") && href.endsWith(">") ? href.slice(1, -1).trim() : href,
   };
+}
+
+/** The file and caption of a `<video>` tag, which some agents write to show a recording. */
+function videoTag(token: string): { href: string; label: string | undefined } {
+  const attribute = (name: string) => {
+    const match = new RegExp(`\\s${name}=(?:"([^"]*)"|'([^']*)')`, "u").exec(token);
+    return (match?.[1] ?? match?.[2])?.trim();
+  };
+  return { href: attribute("src") ?? "", label: attribute("label") || attribute("title") };
 }
 
 /** A path as it is on disk: links often write its spaces as %20. */
@@ -382,6 +391,10 @@ export function renderInline(text: string, links?: FileLinks): ReactNode[] {
           {token}
         </WebLink>,
       );
+    } else if (match[8]) {
+      const { href, label } = videoTag(token);
+      const path = videoPath(href, links);
+      nodes.push(path ? <ChatVideo key={key} path={path} label={label} /> : renderImage(label ?? "", href, key, links));
     } else nodes.push(<em key={key}>{renderInline(token.slice(1, -1), links)}</em>);
     last = start + token.length;
   }
@@ -471,6 +484,9 @@ function blockMedia(block: Block, links: FileLinks): BlockMedia {
       if (match[5]) {
         const { href } = linkParts(match[5]);
         const path = imagePath(href, links) ?? videoPath(href, links);
+        if (path) media.embedded.push(path);
+      } else if (match[8]) {
+        const path = videoPath(videoTag(match[8]).href, links);
         if (path) media.embedded.push(path);
       } else if (match[3]) {
         const path = videoPath(linkParts(match[3]).href, links);

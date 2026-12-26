@@ -220,6 +220,28 @@ describe("Settings > Mobile", () => {
     expect(fake.mobile.setSettings).toHaveBeenCalledWith({ agentTools: false });
   });
 
+  it("draws emulators on the graphics card until the person turns it off, and says when that was not saved", async () => {
+    const fake = createMobile([]);
+    const container = await render(bridgeWith(fake.mobile));
+    const label = "Draw Android emulators on the graphics card";
+    expect(switchFor(container, label).checked).toBe(true);
+    await act(async () => switchFor(container, label).click());
+    expect(fake.mobile.setSettings).toHaveBeenCalledWith({ emulatorGraphicsCard: false });
+    expect(switchFor(container, label).checked).toBe(false);
+
+    fake.mobile.setSettings.mockRejectedValueOnce(new Error("The disk is full."));
+    await act(async () => switchFor(container, label).click());
+    expect(switchFor(container, label).checked).toBe(false);
+    expect(container.textContent).toContain("The disk is full.");
+  });
+
+  it("leaves the graphics card switch out on Linux, where the emulator chooses", async () => {
+    const fake = createMobile([]);
+    fake.mobile.status.mockResolvedValue({ ...status(), host: { os: "linux", arch: "x64" } });
+    const container = await render(bridgeWith(fake.mobile));
+    expect(container.textContent).not.toContain("graphics card");
+  });
+
   it("creates a simulator from New device and shows it in the list", async () => {
     const simulator: MobileDevice = {
       deviceId: "ios:5A3F2C1D-1111-4222-8333-944455556666",

@@ -5,15 +5,17 @@ import { isAbsolute, relative, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
 
 import { VIDEO_URL, videoMimeType } from "@zli-v2/contracts";
+import { type DroidHomes, droidCaptureDirs } from "@zli-v2/shared";
 
 /**
- * Streams a video at VIDEO_URL, or returns undefined for any other address. Only video files in the worktree or
- * the system temp folder are read, so a reply cannot pull arbitrary files off the disk. The player seeks by
- * asking for byte ranges.
+ * Streams a video at VIDEO_URL, or returns undefined for any other address. Only video files in the worktree,
+ * the system temp folder, or Droid's capture folders are read, so a reply cannot pull arbitrary files off the
+ * disk. The player seeks by asking for byte ranges.
  */
 export async function videoResponse(
   request: Request,
   worktreePath: (worktreeId: string) => string | undefined,
+  droidHomes: DroidHomes,
   tempRoot: string = tmpdir(),
 ): Promise<Response | undefined> {
   const url = new URL(request.url);
@@ -25,7 +27,11 @@ export async function videoResponse(
   let size: number;
   try {
     target = await realpath(resolve(root, path));
-    const allowed = await Promise.all([realpath(root), realpath(tempRoot).catch(() => tempRoot)]);
+    const allowed = [
+      await realpath(root),
+      await realpath(tempRoot).catch(() => tempRoot),
+      ...(await droidCaptureDirs(droidHomes)),
+    ];
     if (!allowed.some((base) => isInside(base, target))) return notFound();
     const info = await stat(target);
     if (!info.isFile()) return notFound();

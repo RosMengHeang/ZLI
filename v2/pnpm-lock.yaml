@@ -88,6 +88,9 @@ importers:
       '@zli-v2/remote-protocol':
         specifier: workspace:*
         version: link:../../packages/remote-protocol
+      '@zli-v2/shared':
+        specifier: workspace:*
+        version: link:../../packages/shared
       '@zli-v2/ui':
         specifier: workspace:*
         version: link:../../packages/ui

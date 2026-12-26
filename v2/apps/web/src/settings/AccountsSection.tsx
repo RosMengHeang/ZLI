@@ -35,7 +35,7 @@ import { listSavedAcpAgents, removeAcpAgent } from "../agent/acpAgentsClient.js"
 import { InstallAgentButton } from "../agent/InstallAgent.js";
 import { listedDiscoveries, planLabel, providerDisplayName, signInCommand } from "../agent/providers.js";
 import { AddAgentDialog } from "./AddAgentDialog.js";
-import { accountTag, OWN_LOGIN_LABEL } from "../chat/agentModels.js";
+import { accountTag, accountTags, OWN_LOGIN_LABEL } from "../chat/agentModels.js";
 import { FreeResets } from "../limits/FreeResets.js";
 import {
   formatPercent,
@@ -714,6 +714,7 @@ export function AccountsSection({
         await recheck(provider);
       });
     const own = accountsFor(accounts, provider);
+    const tags = accountTags(accounts, provider, row.entry?.status === "found" ? row.entry.login?.email : undefined);
     const usualIsDefault = !own.some((account) => account.default);
     const canAdd = accountsReady && supportsAccounts(provider);
     const usualPlan = status.kind === "subscription" ? status.plan : undefined;
@@ -870,7 +871,7 @@ export function AccountsSection({
               return (
                 <AccountRow
                   key={account.id}
-                  avatar={accountTag(account.label)}
+                  avatar={tags.get(account.id) ?? accountTag(account.label)}
                   name={account.label}
                   kind={account.kind === "sign-in" ? undefined : accountKindLabel[account.kind]}
                   state={savedLoginState(account, reading)}

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { AndroidDriver, type AndroidTools } from "./AndroidDriver.js";
-import { FakeProcessRunner, type FakeRunHandler } from "./FakeProcessRunner.js";
+import { type FakeProcess, FakeProcessRunner, type FakeRunHandler } from "./FakeProcessRunner.js";
 import type { DriverDevice } from "./MobileDriver.js";
 
 const tools: AndroidTools = {
@@ -211,6 +211,118 @@ describe("Android driver", () => {
         {},
       ),
     ).rejects.toThrow(/requires hardware acceleration/u);
+  });
+
+  describe("on the graphics card", () => {
+    const off: DriverDevice = { ...online, state: "shutdown", serial: undefined } as unknown as DriverDevice;
+    const gpuArgs = (args: readonly string[]) => (args.includes("-gpu") ? args.slice(args.indexOf("-gpu")) : []);
+
+    function gpuDriver(options: {
+      graphicsCard?: () => Promise<boolean>;
+      booted?: () => boolean;
+      onSpawn?: (process: FakeProcess, count: number) => void;
+    }) {
+      const runner: FakeProcessRunner = new FakeProcessRunner(
+        (_command, args) => {
+          if (args[0] === "devices") return { stdout: "List of devices attached\n" };
+          if (args.at(-1) === "sys.boot_completed")
+            return options.booted?.() === false ? { code: 1, stderr: "device offline" } : { stdout: "1\n" };
+          if (args.at(-1) === "kill") {
+            runner.spawned.at(-1)?.exit(0);
+            return { stdout: "OK\n" };
+          }
+          return undefined;
+        },
+        (process) => options.onSpawn?.(process, runner.spawned.length),
+      );
+      let now = 0;
+      const android = new AndroidDriver({
+        runner,
+        tools: async () => tools,
+        graphicsCard: options.graphicsCard ?? (async () => true),
+        sleep: async (milliseconds) => {
+          now += milliseconds;
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        },
+        now: () => now,
+        bootTimeoutMs: 60_000,
+      });
+      return { android, runner };
+    }
+
+    it("asks for the card without a window, and leaves the choice to an emulator with one", async () => {
+      const hidden = gpuDriver({});
+      await hidden.android.boot(off, {});
+      expect(gpuArgs(hidden.runner.spawned[0]?.args ?? [])).toEqual(["-gpu", "host"]);
+      const windowed = gpuDriver({});
+      await windowed.android.boot(off, { window: true });
+      expect(gpuArgs(windowed.runner.spawned[0]?.args ?? [])).toEqual([]);
+    });
+
+    it("reads the setting on every boot", async () => {
+      let allowed = false;
+      const { android, runner } = gpuDriver({ graphicsCard: async () => allowed });
+      await android.boot(off, {});
+      runner.spawned[0]?.exit(0);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      allowed = true;
+      await android.boot(off, {});
+      expect(runner.spawned.map((process) => gpuArgs(process.args))).toEqual([[], ["-gpu", "host"]]);
+    });
+
+    it("starts once more without the card when the emulator stops while booting on it", async () => {
+      const { android, runner } = gpuDriver({
+        booted: () => runner.spawned.length > 1,
+        onSpawn: (process, count) => {
+          if (count === 1) queueMicrotask(() => process.exit(1));
+        },
+      });
+      expect(await android.boot(off, {})).toMatchObject({ state: "online", serial: "emulator-5554" });
+      expect(runner.spawned.map((process) => gpuArgs(process.args))).toEqual([["-gpu", "host"], []]);
+      expect(runner.spawned[1]?.args).toContain("5554");
+    });
+
+    it("gives the second attempt's reason when that stops too, and does not try a third time", async () => {
+      const { android, runner } = gpuDriver({
+        booted: () => false,
+        onSpawn: (process, count) =>
+          setTimeout(() => {
+            process.emit(`ERROR | attempt ${count} failed\n`, "stderr");
+            process.exit(1);
+          }, 5),
+      });
+      await expect(android.boot(off, {})).rejects.toThrow("stopped while booting: ERROR | attempt 2 failed");
+      expect(runner.spawned).toHaveLength(2);
+      expect((await android.list())[0]?.state).toBe("shutdown");
+    });
+
+    it("does not start it again after Cancel, after ZLI quits, or once it has booted", async () => {
+      const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+      const cancelled = gpuDriver({ booted: () => false });
+      const failure = cancelled.android.boot(off, {}).catch((cause: unknown) => cause);
+      await settle();
+      await cancelled.android.shutdown({ ...off, state: "booting" });
+      expect(String(await failure)).toMatch(/stopped while booting/u);
+      expect(cancelled.runner.spawned).toHaveLength(1);
+
+      const quit = gpuDriver({ booted: () => false });
+      const quitting = quit.android.boot(off, {}).catch((cause: unknown) => cause);
+      await settle();
+      await quit.android.dispose();
+      await quitting;
+      expect(quit.runner.spawned).toHaveLength(1);
+
+      const crashed = gpuDriver({});
+      await crashed.android.boot(off, {});
+      crashed.runner.spawned[0]?.exit(1);
+      await settle();
+      expect(crashed.runner.spawned).toHaveLength(1);
+    });
+
+    it("points to the setting when a boot on the card never finishes", async () => {
+      const { android } = gpuDriver({ booted: () => false });
+      await expect(android.boot(off, {})).rejects.toThrow("turn off the graphics card in Settings > Mobile");
+    });
   });
 
   it("cancels a boot in progress through the console of the emulator it started", async () => {

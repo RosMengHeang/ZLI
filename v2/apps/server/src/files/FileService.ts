@@ -24,7 +24,7 @@ import {
   WorktreeFilePath,
   withoutPrivateEnv,
 } from "@zli-v2/contracts";
-import { isPrivateFile } from "@zli-v2/shared";
+import { type DroidHomes, droidCaptureDirs, isPrivateFile } from "@zli-v2/shared";
 
 import { GIT_BASE_ENV, QUIET_DIFF } from "../git/GitProcess.js";
 
@@ -65,7 +65,13 @@ export class FileService {
   private readonly counted = new Map<string, { key: string; counts: LineCounts; countedAt: number }>();
 
   /** `privateDir` is ZLI's data folder, for a service that reads for an agent: cursorVisible refuses ZLI's own files. */
-  constructor(private readonly options: { searchTimeoutMs?: number; privateDir?: string } = {}) {}
+  constructor(
+    private readonly options: {
+      searchTimeoutMs?: number;
+      privateDir?: string;
+      droidHomes?: DroidHomes;
+    } = {},
+  ) {}
 
   /** Every listed file, with its uncommitted state. Files deleted from disk stay listed as `deleted`. */
   async list(root: string): Promise<FileListResult> {
@@ -282,8 +288,8 @@ export class FileService {
   }
 
   /**
-   * Reads an image an agent named by absolute path. Only images in the worktree or the system temp folder are
-   * read, so a reply cannot pull arbitrary files off the disk.
+   * Reads an image an agent named by absolute path. Only images in the worktree, the system temp folder, or
+   * Droid's screenshot folders are read, so a reply cannot pull arbitrary files off the disk.
    */
   async readImage(root: string, path: string, tempRoot: string = tmpdir()): Promise<FileDataResult> {
     const mimeType = previewMimeType(path);
@@ -298,9 +304,13 @@ export class FileService {
       }
       throw error;
     }
-    const allowed = [await realRoot(root), await realpath(tempRoot).catch(() => tempRoot)];
+    const allowed = [
+      await realRoot(root),
+      await realpath(tempRoot).catch(() => tempRoot),
+      ...(this.options.droidHomes ? await droidCaptureDirs(this.options.droidHomes) : []),
+    ];
     if (!allowed.some((base) => isInside(base, target))) {
-      throw new FileServiceError("ZLI shows images from the worktree or the temp folder only.");
+      throw new FileServiceError("ZLI shows images from the worktree, the temp folder, or Droid's screenshots only.");
     }
     // The real file must be an image too, not a link named .png that points at something else.
     if (!previewMimeType(target)?.startsWith("image/"))

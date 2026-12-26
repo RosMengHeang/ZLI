@@ -101,6 +101,15 @@ export class TerminalReactor {
   }
 
   async restore(): Promise<void> {
+    await this.startRestore();
+    await this.waitForIdle();
+  }
+
+  /**
+   * Starts bringing back the terminals that were running, without waiting for them: a slow daemon or CLI must not
+   * hold up the app. Once this returns each one counts as starting, so input and stops for it wait their turn.
+   */
+  async startRestore(): Promise<void> {
     const projection = await this.engine.projection();
     const events = await this.engine.eventsOfTypes(["terminal.create.requested"]);
     for (const envelope of events) {
@@ -116,7 +125,6 @@ export class TerminalReactor {
       this.intents.set(terminal.terminalId, intent);
       this.startCreate(withoutFreeReset(intent));
     }
-    await this.waitForIdle();
   }
 
   private onEvent(envelope: RuntimeEventEnvelope): void {
@@ -145,7 +153,17 @@ export class TerminalReactor {
 
   private startCreate(intent: CreateIntent): void {
     const task = this.runCreate(intent);
+    this.service.trackStart(TerminalId.parse(intent.terminal.terminalId), task);
     this.track(task);
+  }
+
+  /** False when the terminal was still starting and its start failed, which is already reported. */
+  private async startSettled(terminalId: string): Promise<boolean> {
+    const id = TerminalId.parse(terminalId);
+    const starting = this.service.starting(id);
+    if (!starting) return true;
+    await starting;
+    return this.service.has(id);
   }
 
   private async runCreate(intent: CreateIntent): Promise<void> {
@@ -205,6 +223,7 @@ export class TerminalReactor {
   }
 
   private async runWrite(terminalId: string, data: string): Promise<void> {
+    if (!(await this.startSettled(terminalId))) return;
     try {
       this.service.write(TerminalId.parse(terminalId), data);
     } catch (error) {
@@ -217,6 +236,7 @@ export class TerminalReactor {
   }
 
   private async runResize(terminalId: string, cols: number, rows: number): Promise<void> {
+    if (!(await this.startSettled(terminalId))) return;
     try {
       this.service.resize(TerminalId.parse(terminalId), cols, rows);
     } catch (error) {
@@ -229,6 +249,7 @@ export class TerminalReactor {
   }
 
   private async runStop(terminalId: string): Promise<void> {
+    if (!(await this.startSettled(terminalId))) return;
     try {
       this.service.stop(TerminalId.parse(terminalId));
     } catch (error) {

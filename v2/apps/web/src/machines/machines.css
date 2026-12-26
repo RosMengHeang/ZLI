@@ -1,6 +1,7 @@
-/* The machine row in a project card sits under the folder row and shares its shape. */
+/* The machine row sits between the folder and the branch in the computer column. */
 .machine-row {
-  min-height: 40px;
+  min-height: 30px;
+  padding-block: 0;
 }
 
 .machine-row-name {

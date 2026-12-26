@@ -98,6 +98,40 @@ describe("Engine history", () => {
     expect(events()).toBe(before);
   });
 
+  it("gives trimmed space back only once half the file is free, and works in memory again afterwards", async () => {
+    const { database, engine } = await engineWithProjects(1);
+    const pragma = (name: string) => Number(Object.values(database.raw.prepare(`PRAGMA ${name}`).get() ?? {})[0]);
+    const pad = (rows: number, prefix: string) => {
+      for (let index = 0; index < rows; index += 1)
+        database.execute("INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)", [
+          `${prefix}${index}`,
+          "x".repeat(4_000),
+        ]);
+    };
+    const inFuture = new Date(Date.now() + 60_000);
+    pad(200, "kept");
+    pad(50, "freed");
+    database.raw.exec("DELETE FROM schema_migrations WHERE id LIKE 'freed%'");
+    const pages = pragma("page_count");
+    await engine.dispatchPromise({
+      protocolVersion: 1,
+      commandId: CommandId.parse("30000000-0000-4000-8000-000000000501"),
+      command: { type: "project.register", path: "C:\\workspace\\second" },
+    });
+    expect((await engine.trimHistory(inFuture, [])).events).toBeGreaterThan(0);
+    expect(pragma("page_count")).toBeGreaterThanOrEqual(pages);
+
+    database.raw.exec("DELETE FROM schema_migrations WHERE id LIKE 'kept%'");
+    await engine.dispatchPromise({
+      protocolVersion: 1,
+      commandId: CommandId.parse("30000000-0000-4000-8000-000000000502"),
+      command: { type: "project.register", path: "C:\\workspace\\third" },
+    });
+    expect((await engine.trimHistory(inFuture, [])).events).toBeGreaterThan(0);
+    expect(pragma("page_count")).toBeLessThan(pages / 2);
+    expect(pragma("temp_store")).toBe(2);
+  });
+
   it("only trims when a shorter history is set", async () => {
     const { engine, events } = await engineWithProjects(3);
     let days: number | undefined;

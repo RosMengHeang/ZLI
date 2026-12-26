@@ -30,6 +30,9 @@ const isReply = (item: TimelineItem) =>
   item.kind === "message" && item.message.role === "assistant" && !item.message.visual;
 /** A page or image the agent showed. It never folds away with the steps around it. */
 const isShown = (item: TimelineItem) => item.kind === "message" && item.message.visual !== undefined;
+/** Work beyond thinking and plan updates, which agents often do after they have already given their answer. */
+const isStep = (item: TimelineItem) =>
+  item.kind === "work" && item.activities.some((entry) => !entry.todos && entry.kind !== "reasoning");
 
 /** One turn worked out on its own, with indexes counted from the turn's first item. */
 type TurnPart = {
@@ -62,8 +65,9 @@ function promptText(message: { text: string }): string {
 
 /**
  * Splits the timeline into turns at each message the person sent. Once a turn is done, its steps and the
- * remarks between them fold into one row, so what stays in view is the question and the answer. The latest
- * turn stays open while the agent is still on it, so its work can be watched.
+ * remarks between them fold into one row, so what stays in view is the question and the answer, even when the
+ * agent did more after answering. The latest turn stays open while the agent is still on it, so its work can be
+ * watched.
  */
 export function groupTurns(timeline: readonly TimelineItem[], latestDone = false): ChatTurns {
   const rows: ChatRow[] = [];
@@ -120,14 +124,17 @@ function workOutTurn(items: readonly TimelineItem[], closed: boolean): TurnPart 
   if (bodyStart > 0) rows.push({ kind: "item", index: 0 });
 
   let lastWork = -1;
+  let lastStep = -1;
   let lastReply = -1;
   const others: number[] = [];
   const parts: string[] = [];
   for (let index = bodyStart; index < items.length; index += 1) {
     const item = items[index];
     if (!item) continue;
-    if (item.kind === "work") lastWork = index;
-    else if (isReply(item)) {
+    if (item.kind === "work") {
+      lastWork = index;
+      if (isStep(item)) lastStep = index;
+    } else if (isReply(item)) {
       lastReply = index;
       parts.push(item.message.text.trim());
     } else if (!isShown(item)) others.push(index);
@@ -143,19 +150,22 @@ function workOutTurn(items: readonly TimelineItem[], closed: boolean): TurnPart 
       };
   }
   const foldable = !others.some((index) => index < lastWork);
-  const reply = lastReply > lastWork && parts.length > 0 ? { at: lastReply, text: parts.join("\n\n") } : undefined;
+  const reply =
+    (closed || lastReply > lastWork) && parts.length > 0 ? { at: lastReply, text: parts.join("\n\n") } : undefined;
 
   // A note from another agent or the system in the middle of the steps keeps the turn open, so it is never hidden.
   const foldEnd = closed && foldable && lastWork >= bodyStart ? lastWork : -1;
-  const shownInFold: number[] = [];
+  // The answer is what the agent said after its last step, or its last words when it ended on a step.
+  const answerStart = lastReply > lastStep ? lastStep + 1 : lastReply;
+  const keptInView: number[] = [];
   if (foldEnd >= 0) {
     const indexes: number[] = [];
     const activities: ThreadActivityProjection[] = [];
     for (let index = bodyStart; index <= foldEnd; index += 1) {
       const item = items[index];
       if (!item) continue;
-      if (isShown(item)) {
-        shownInFold.push(index);
+      if (isShown(item) || (isReply(item) && index >= answerStart)) {
+        keptInView.push(index);
         continue;
       }
       indexes.push(index);
@@ -164,7 +174,7 @@ function workOutTurn(items: readonly TimelineItem[], closed: boolean): TurnPart 
     const firstWork = items.slice(bodyStart, foldEnd + 1).find((item) => item.kind === "work");
     rows.push({ kind: "fold", key: `fold-${firstWork?.kind === "work" ? firstWork.key : "0"}`, indexes, activities });
   }
-  for (const index of shownInFold) rows.push({ kind: "item", index });
+  for (const index of keptInView) rows.push({ kind: "item", index });
   for (let index = Math.max(bodyStart, foldEnd + 1); index < items.length; index += 1)
     rows.push({ kind: "item", index });
   return { items, closed, rows, reply, prompt };

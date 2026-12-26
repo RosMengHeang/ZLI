@@ -67,6 +67,7 @@ function missing(): Error {
 describe("PullRequestService.lookup", () => {
   it("reads each linked pull request and leaves out one GitHub cannot read", async () => {
     const { runner, calls } = fakeRunner(({ command, args }) => {
+      if (command === "git" && args[0] === "remote") return ok("origin\thttps://github.com/acme/app.git (fetch)\n");
       if (command !== "gh" || args[0] !== "pr") return undefined;
       return args[2] === "https://github.com/acme/app/pull/12"
         ? ok(PR_JSON)
@@ -82,6 +83,48 @@ describe("PullRequestService.lookup", () => {
       ["pr", "view", "https://github.com/acme/app/pull/12"],
       ["pr", "view", "https://github.com/acme/app/pull/404"],
     ]);
+  });
+});
+
+describe("PullRequestService.lookup across repositories", () => {
+  const own = "https://github.com/acme/app/pull/12";
+  const other = "https://github.com/other/tool/pull/7";
+  const remote = (url: string) => ok(`origin\t${url} (fetch)\norigin\t${url} (push)\n`);
+  const views = (calls: Call[]) => calls.filter((call) => call.args[0] === "pr").map((call) => call.args[2]);
+
+  it("names a pull request of another project without reading it", async () => {
+    const { runner, calls } = fakeRunner(({ command, args }) => {
+      if (command === "git" && args[0] === "remote") return remote("git@github.com:Acme/app.git");
+      if (command === "gh" && args[0] === "repo") return ok(JSON.stringify({ url: "https://github.com/acme/app" }));
+      return command === "gh" && args[0] === "pr" ? ok(PR_JSON) : undefined;
+    });
+    const result = await new PullRequestService(runner).lookup(INPUT, [other, own]);
+    expect(result.pullRequests.map((pullRequest) => pullRequest.url)).toEqual([own]);
+    expect(result.elsewhere).toEqual([other]);
+    expect(views(calls)).toEqual([own]);
+  });
+
+  it("reads one in the repository this one was forked from", async () => {
+    const { runner } = fakeRunner(({ command, args }) => {
+      if (command === "git" && args[0] === "remote") return remote("https://github.com/me/app.git");
+      if (command === "gh" && args[0] === "repo") {
+        return ok(
+          JSON.stringify({ url: "https://github.com/me/app", parent: { name: "app", owner: { login: "acme" } } }),
+        );
+      }
+      return command === "gh" && args[0] === "pr" ? ok(PR_JSON) : undefined;
+    });
+    const result = await new PullRequestService(runner).lookup(INPUT, [own]);
+    expect(result.pullRequests).toHaveLength(1);
+  });
+
+  it("does not call a repository another project's when gh cannot tell", async () => {
+    const { runner, calls } = fakeRunner(({ command, args }) =>
+      command === "gh" && args[0] === "repo" ? fail("error connecting to api.github.com") : undefined,
+    );
+    const result = await new PullRequestService(runner).lookup(INPUT, [own]);
+    expect(result).toEqual({ pullRequests: [], elsewhere: [] });
+    expect(views(calls)).toEqual([]);
   });
 });
 

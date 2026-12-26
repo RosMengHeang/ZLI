@@ -229,6 +229,16 @@ not cover, add it to the primitives instead of styling it locally.
   Commit when the repository has no origin; with commits waiting it is Push;
   otherwise it stays disabled and says why. A folder without Git shows only
   where the agent works.
+- In a chat that button shows the computer column instead: one well of white
+  blocks. The first is where the chat works (folder with Open in, machine,
+  branch). Running shows only while a server or command the chat started is up,
+  each with Stop; a program the chat did not start is never listed, even when a
+  command printed its address. Changes holds the uncommitted files with Commit &
+  push under them, and gives way when nothing waits and there is a pull request
+  to show. Pull requests come last, each once: the branch's own first with
+  Merge, the others below as quieter rows. Open ones always show; merged and
+  closed ones fold. Rows share one icon column and one text column,
+  and nothing is said twice.
 - A chat tile also has New chat (pen on a square, Mod+Shift+O), a menu with
   Blank chat and Start with recent context, which brings the end of the
   current chat along as a file. The current chat stops and stays in Chat
@@ -248,7 +258,11 @@ not cover, add it to the primitives instead of styling it locally.
   popover list instead of a native select, whose option list follows the
   system's light theme. Each model shows its maker's logo in the list and in
   the closed chip. The default model shows the agent's own mark, since that
-  agent picks it; an unknown model shows a neutral chip glyph (pins on two
+  agent picks it. In the agent rail, resting on an account previews its models
+  and a click keeps it, so crossing another account on the way to a model never
+  changes the pick. The current account keeps its place in the rail; only pins
+  move accounts to the front. No two accounts of an agent share a tag. An
+  unknown model shows a neutral chip glyph (pins on two
   sides, so it never reads as a gear). Reasoning shows a meter of three
   rising bars filled up to the level, in the chip and on each option, so the
   level reads at a glance. Attach a window uses a camera, the usual icon for
@@ -381,7 +395,8 @@ not cover, add it to the primitives instead of styling it locally.
   Done means one thing. A tint never takes sidebar text
   below 4.5:1.
 - Settings > Mobile works like an IDE's device manager: the devices with
-  their state and Boot or Shut down, the device frame and agent switches,
+  their state and Boot or Shut down, the device frame, graphics card (not on
+  Linux) and agent switches,
   then the Android SDK location and each tool it needs, and iPhone
   simulator support.
 - Settings > Providers is one box: every agent in a list on the left (logo,

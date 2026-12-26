@@ -411,16 +411,21 @@ export class PullRequestService {
    * pull requests run. The link comes from the caller, and gh would read any repository the person can open.
    */
   private async isProjectRepository(cwd: string, repo: string): Promise<boolean> {
+    return (await this.projectRepositoryVerdict(cwd, repo)) === true;
+  }
+
+  /** As isProjectRepository, but undefined when Git or gh could not tell, as when offline. */
+  private async projectRepositoryVerdict(cwd: string, repo: string): Promise<boolean | undefined> {
     const wanted = githubRepo(`https://${repo}`);
     const remotes = await this.git(["remote", "-v"], cwd);
     const urls = remotes.stdout.split(/\r?\n/u).flatMap((line) => line.split(/\s+/u)[1] ?? []);
-    if (!wanted || remotes.code !== 0) return false;
+    if (!wanted || remotes.code !== 0) return undefined;
     if (urls.some((url) => githubRepo(url) === wanted)) return true;
     // gh also knows a renamed repository's current name and which repository an SSH alias stands for.
     const viewed = await this.gh(["repo", "view", "--json", "url,parent"], cwd);
     const own = viewed.code === 0 ? parseJson(viewed.stdout) : undefined;
     const url = pathIn(own, ["url"]);
-    if (typeof url !== "string") return false;
+    if (typeof url !== "string") return undefined;
     const owner = pathIn(own, ["parent", "owner", "login"]);
     const name = pathIn(own, ["parent", "name"]);
     const parent = owner && name ? githubRepo(`https://${remoteHost(url)}/${owner}/${name}`) : undefined;
@@ -952,16 +957,30 @@ export class PullRequestService {
     return path ? { worktreePath: nativeGitPath(path) } : {};
   }
 
-  /** Reads each pull request by its link, a few at a time; one GitHub cannot read is left out. */
+  /**
+   * Reads each pull request by its link, a few at a time; one GitHub cannot read is left out. An agent also links
+   * pull requests of other projects it read about, so those are not read but named as `elsewhere`.
+   */
   async lookup(input: PullRequestInput, urls: readonly string[]): Promise<PullRequestLookupResult> {
     const cwd = input.worktreePath;
+    const repoOf = (url: string) => url.replace(/^https:\/\//u, "").replace(/\/pull\/\d+$/u, "");
+    const repos = [...new Set(urls.map(repoOf))];
+    const verdicts = new Map(
+      await Promise.all(
+        repos.map(
+          async (repo) => [repo, await this.projectRepositoryVerdict(cwd, repo).catch(() => undefined)] as const,
+        ),
+      ),
+    );
+    const own = urls.filter((url) => verdicts.get(repoOf(url)) === true);
     const found: (PullRequestInfo | undefined)[] = [];
-    for (let start = 0; start < urls.length; start += 4) {
-      const batch = urls.slice(start, start + 4);
+    for (let start = 0; start < own.length; start += 4) {
+      const batch = own.slice(start, start + 4);
       found.push(...(await Promise.all(batch.map((url) => this.view(cwd, url).catch(() => undefined)))));
     }
     return PullRequestLookupResult.parse({
       pullRequests: found.filter((entry): entry is PullRequestInfo => entry !== undefined),
+      elsewhere: urls.filter((url) => verdicts.get(repoOf(url)) === false),
     });
   }
 

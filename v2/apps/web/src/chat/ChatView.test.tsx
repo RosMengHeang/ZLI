@@ -11,6 +11,7 @@ import {
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { resetAccountsStore } from "../accounts/accounts.js";
 import { onIssueRequest } from "../issues/issueRequest.js";
 import type { ZliBridge } from "../runtime/bridge.js";
 import { RuntimeProvider } from "../runtime/RuntimeProvider.js";
@@ -298,6 +299,45 @@ describe("ChatView", () => {
     await act(async () => button(busy.container, "Cancel")?.click());
     expect(line()).toBeNull();
     expect(busy.container.querySelector("textarea")?.value).toContain("Then add tests");
+  });
+
+  it("names the account a waiting switch moves to", async () => {
+    resetAccountsStore();
+    onTestFinished(() => {
+      chatSwitches.cancel(threadId);
+      resetAccountsStore();
+    });
+    const providers = [
+      {
+        provider: "droid",
+        displayName: "Droid",
+        status: "found",
+        path: "droid",
+        models: [{ id: "opus", label: "Opus" }],
+      },
+    ] as RuntimeProjection["providers"];
+    const accounts = ["helen", "henry"].map((label) => ({
+      id: `acc-${label}`,
+      provider: "droid",
+      label,
+      kind: "sign-in",
+    }));
+    const { container } = await render(
+      projectionWith({
+        threads: [{ ...thread, status: "working", accountId: "acc-helen" } as ThreadProjection],
+        providers,
+      }),
+      vi.fn(),
+      (command) => (command.type === "accounts.list" ? { accounts } : undefined),
+      false,
+      {},
+      vi.fn(async () => undefined),
+    );
+    await act(async () => container.querySelector<HTMLButtonElement>(".composer-model")?.click());
+    await act(async () => document.querySelector<HTMLElement>('[data-agent="droid:acc-henry"]')?.click());
+    await act(async () => document.querySelector<HTMLElement>('.agent-model-models [data-label="Opus"]')?.click());
+    expect(container.querySelector(".switch-line")?.textContent).toContain("Switches to Droid · henry · Opus");
+    expect(chatSwitches.get(threadId)).toMatchObject({ accountId: "acc-henry" });
   });
 
   it("says a permission picked during a reply waits, and applies it at once when asked", async () => {
@@ -1257,6 +1297,47 @@ describe("ChatView", () => {
     expect(container.querySelector(".chat-message-assistant:last-of-type")?.textContent).toContain("not tagged");
     expect(container.querySelector(".sources-toggle")?.textContent).toBe("Sources (1)");
     expect(container.querySelector(".chat-message-assistant .md-cite")?.textContent).toBe("1");
+  });
+
+  it("shows the answer and then the turn's changes when the agent ticked off its plan after answering", async () => {
+    const step = { threadId, turnId: "t1", kind: "command", title: "gh pr create", status: "completed" };
+    const { container } = await render(
+      projectionWith({
+        threads: [{ ...thread, status: "idle" }],
+        messages: [
+          { messageId: "m1", threadId, role: "user", text: "Open the PR" },
+          { messageId: "m2", threadId, turnId: "t1", role: "assistant", text: "Opening it.The PR is open." },
+        ] as RuntimeProjection["messages"],
+        activities: [
+          { ...step, activityId: "a1", textOffset: 11 },
+          {
+            ...step,
+            activityId: "a2",
+            kind: "tool",
+            title: "Plan: 1 of 1 done",
+            textOffset: 26,
+            todos: [{ text: "Open the PR", status: "completed" }],
+          },
+        ] as RuntimeProjection["activities"],
+        checkpoints: [
+          {
+            checkpointId: "00000000-0000-4000-8000-000000000701",
+            threadId,
+            worktreeId,
+            turnId: "t1",
+            startTree: "a".repeat(40),
+            endTree: "b".repeat(40),
+            files: [{ path: "src/app.ts", kind: "modified", additions: 1, deletions: 0 }],
+            createdAt: "2026-01-01T12:01:05.000Z",
+          },
+        ] as unknown as RuntimeProjection["checkpoints"],
+      }),
+    );
+    const order = [...container.querySelectorAll(".turn-fold, .chat-message-assistant, .turn-changes")];
+    expect(order.map((node) => node.classList[0])).toEqual(["turn-fold", "chat-message", "turn-changes"]);
+    expect(order[1]?.textContent).toContain("The PR is open.");
+    expect(order[0]?.getAttribute("class")).not.toContain("is-open");
+    expect(button(container, "Copy reply")).toBeDefined();
   });
 
   it("copies a finished reply, and offers no copy while the reply is still being written", async () => {

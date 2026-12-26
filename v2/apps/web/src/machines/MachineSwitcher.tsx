@@ -423,7 +423,7 @@ export function MachineRow({
 
   return (
     <div
-      className={`zli-block env-block env-where machine-row${remoteShown ? " is-remote" : ""}`}
+      className={`env-where machine-row${remoteShown ? " is-remote" : ""}`}
       title={remoteShown ? (shown?.host ?? identity.label) : "This computer"}
     >
       {shown?.cloud ? (
@@ -440,7 +440,7 @@ export function MachineRow({
           onConnect={() => controls.run(() => machine.connect(shown.machineId))}
         />
       ) : (
-        <span className="zli-pill env-card-kind is-local">Local</span>
+        <span className="env-card-kind">Local</span>
       )}
       <MenuButton
         label="Machine"

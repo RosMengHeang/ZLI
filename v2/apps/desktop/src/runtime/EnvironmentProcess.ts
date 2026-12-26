@@ -33,6 +33,12 @@ type EnvironmentProcessOptions = {
 
 export type EnvironmentDescriptorLine = { url: string; token: string };
 
+/**
+ * A server that exits fails the start at once, so this only bounds one that is alive and slow: the first start after
+ * an update, with an antivirus scanning every new file, can take far longer than a normal one.
+ */
+const START_TIMEOUT_MS = 60_000;
+
 export class EnvironmentProcess {
   private child: EnvironmentChild | undefined;
   private startPromise: Promise<EnvironmentDescriptorLine> | undefined;
@@ -73,6 +79,7 @@ export class EnvironmentProcess {
       this.child = child;
       let buffer = "";
       let stderrTail = "";
+      let stage = "";
       let settled = false;
       const finish = (error?: Error, descriptor?: EnvironmentDescriptorLine) => {
         if (settled) return;
@@ -94,12 +101,14 @@ export class EnvironmentProcess {
         const detail = stderrTail.trim();
         finish(
           new Error(
-            detail
-              ? `Timed out waiting for the ZLI environment server. ${detail.slice(-400)}`
-              : "Timed out waiting for the ZLI environment server.",
+            [
+              "Timed out waiting for the ZLI environment server.",
+              ...(stage ? [`It was still ${stage}.`] : []),
+              ...(detail ? [detail.slice(-400)] : []),
+            ].join(" "),
           ),
         );
-      }, this.options.timeoutMs ?? 10_000);
+      }, this.options.timeoutMs ?? START_TIMEOUT_MS);
       // Drain stderr continuously so the child never deadlocks on a full OS pipe buffer.
       child.stderr.on("data", (chunk) => {
         stderrTail = (stderrTail + Buffer.from(chunk).toString("utf8")).slice(-4_000);
@@ -112,7 +121,8 @@ export class EnvironmentProcess {
           buffer = buffer.slice(newline + 1);
           if (line) {
             try {
-              const value = JSON.parse(line) as Partial<EnvironmentDescriptorLine>;
+              const value = JSON.parse(line) as Partial<EnvironmentDescriptorLine> & { startup?: unknown };
+              if (typeof value.startup === "string") stage = value.startup.slice(0, 100);
               if (typeof value.url === "string" && typeof value.token === "string" && value.token.length > 0) {
                 finish(undefined, { url: value.url, token: value.token });
                 return;

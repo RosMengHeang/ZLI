@@ -299,16 +299,21 @@ async function main(): Promise<void> {
   const scriptsOpen = new Promise<void>((resolveOpen) => {
     openScripts = resolveOpen;
   });
+  const databasePath = process.env.ZLI_DATABASE_PATH ?? join(app.getPath("userData"), "runtime.sqlite");
+  const droidHomes = { userHome: homedir(), accountsDir: join(dirname(databasePath), "accounts") };
   protocol.handle("zli-v2", async (request) => {
     const frame = visualFrameResponse(request.url);
     if (frame) return frame;
     // A remote machine's worktree paths mean nothing on this computer's disk.
-    const video = await videoResponse(request, (worktreeId) =>
-      machines?.isRemoteActive()
-        ? undefined
-        : runtime
-            ?.projection()
-            ?.worktrees.find((entry) => entry.worktreeId === worktreeId && entry.status !== "cancelled")?.path,
+    const video = await videoResponse(
+      request,
+      (worktreeId) =>
+        machines?.isRemoteActive()
+          ? undefined
+          : runtime
+              ?.projection()
+              ?.worktrees.find((entry) => entry.worktreeId === worktreeId && entry.status !== "cancelled")?.path,
+      droidHomes,
     );
     if (video) return video;
     const asset = resolveAppAsset(rendererRoot, request.url);
@@ -319,7 +324,6 @@ async function main(): Promise<void> {
     const { status, headers } = response;
     return withRendererPolicy(new Response(pageInColor(await response.text(), windowChrome), { status, headers }));
   });
-  const databasePath = process.env.ZLI_DATABASE_PATH ?? join(app.getPath("userData"), "runtime.sqlite");
   // Test launches keep scratch chats next to their throwaway database.
   scratchFolderPath = join(process.env.ZLI_DATABASE_PATH ? dirname(databasePath) : app.getPath("userData"), "Scratch");
   daemonEndpointPath = `${databasePath}.daemon.json`;
@@ -788,6 +792,7 @@ async function startBrowserControl(databasePath: string): Promise<BrowserToolPat
       mobileDir: join(defaultUserData, "mobile"),
       events: mobileEvents,
       iosHost: async () => (await mobileSettings?.get())?.iosRemoteHost || undefined,
+      emulatorGraphicsCard: async () => (await mobileSettings?.get())?.emulatorGraphicsCard ?? true,
     });
   const settingsStore = mobileSettings;
   const liveWorktrees = () => (runtime?.projection()?.worktrees ?? []).filter((entry) => entry.status !== "cancelled");

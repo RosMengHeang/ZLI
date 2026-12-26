@@ -112,15 +112,16 @@
 .env-panel { display: block; flex: 0 0 auto; animation: env-card-in var(--zli-duration-base) var(--zli-ease) both; }
 @keyframes env-card-in { from { opacity: 0; transform: translateY(-4px) scale(.98); } }
 .env-block { display: flex; min-width: 0; flex-direction: column; gap: 1px; padding: 4px; }
-.env-panel .env-row { min-height: 30px; padding: 0 var(--zli-space-2); }
+.env-panel .env-row { min-height: 30px; gap: var(--zli-space-2); padding: 0 var(--zli-space-2); }
 .env-panel .env-row > svg:last-child { flex: 0 0 auto; color: var(--zli-dim); }
-/* Where it runs: the folder in mono, its path under it, Local or Worktree, then Open in as a small split pill. */
-.env-where { flex-direction: row; align-items: center; gap: var(--zli-space-2); padding: 8px 6px 8px 10px; }
+/* Where it works: the folder and Open in, the machine, and the branch, as three rows of one block. Every row in the
+   card starts its icon and its text at the same place. */
+.env-where { display: flex; min-width: 0; align-items: center; gap: var(--zli-space-2); padding: 5px 4px 5px var(--zli-space-2); }
 .env-where-icon { flex: 0 0 auto; color: var(--zli-muted); }
 .env-where-text { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 1px; }
 .env-where-name { overflow: hidden; color: var(--zli-text); font-family: var(--zli-mono); font-size: var(--zli-text-xs); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
-.env-where-path { overflow: hidden; color: var(--zli-dim); font-family: var(--zli-mono); font-size: var(--zli-text-2xs); text-overflow: ellipsis; white-space: nowrap; }
-.env-card-kind { height: 20px; flex: 0 0 auto; padding: 0 8px; font-size: var(--zli-text-2xs); }
+.env-where-path { overflow: hidden; color: var(--zli-dim); font-size: var(--zli-text-2xs); text-overflow: ellipsis; white-space: nowrap; }
+.env-card-kind { flex: 0 0 auto; color: var(--zli-dim); font-size: var(--zli-text-2xs); }
 .env-where .open-in { height: 24px; flex: 0 0 auto; border-radius: var(--zli-radius-pill); box-shadow: inset 0 0 0 1px var(--zli-border); }
 .env-where .open-in > .btn { height: 24px; min-width: 0; color: var(--zli-muted); }
 .env-where .open-in > .open-in-main { padding: 0 4px 0 8px; border-radius: var(--zli-radius-pill) 0 0 var(--zli-radius-pill); }
@@ -128,16 +129,20 @@
 .env-where .open-in .app-mark { width: 14px; height: 14px; }
 /* The branch: name in mono, ahead and behind beside it, then the commit state as a dot pill. */
 .env-track { color: var(--zli-muted); letter-spacing: .02em; }
-/* A block's head: its name, a state pill, and one quiet action at the end. */
+/* A block's head: its name, and one quiet action at the end. */
 .env-block-head { display: flex; min-width: 0; min-height: 26px; align-items: center; gap: var(--zli-space-2); padding: 0 2px 0 var(--zli-space-2); }
 .env-block-title { margin: 0; color: var(--zli-muted); font-size: var(--zli-text-xs); font-weight: 500; }
 .env-block-action { margin-left: auto; color: var(--zli-muted); }
 .env-changes .ov-rows { margin: 0; }
+.env-pulls .ov-pr { padding-inline: var(--zli-space-2); }
+/* What was changed lines up with the text above it, past the icon. */
+.env-changes .ov-files { padding-left: calc(14px + 2 * var(--zli-space-2)); }
+.env-changes .ov-diff-ticks { margin-left: calc(14px + 2 * var(--zli-space-2)); }
 .env-changes .ov-row { min-height: 30px; padding-inline: var(--zli-space-2); font-size: var(--zli-text-xs); }
-.env-changes .ov-card-foot { display: none; }
-/* Running, added under where it runs: a small label, then the overview's rows. */
-.env-card-label { margin: 0; padding: 4px var(--zli-space-2) 2px; color: var(--zli-dim); font-size: var(--zli-text-2xs); font-weight: 400; }
+/* Running: the overview's rows on the card's own columns. */
 .env-card-extra .ov-rows { margin: 0; }
+.env-card-extra .ov-row { padding-inline: var(--zli-space-2); font-size: var(--zli-text-xs); }
+.env-card-extra .ov-row-sub { font-size: var(--zli-text-2xs); }
 /* "Open in <app>": the row opens the last-used app, the chevron at its end picks another. */
 .open-in-row { gap: 0; padding: 0 !important; }
 .open-in-row-main { display: flex; min-width: 0; height: 34px; flex: 1; align-items: center; gap: var(--zli-space-2-5); padding: 0 var(--zli-space-2-5); border: 0; border-radius: var(--zli-radius-sm) 0 0 var(--zli-radius-sm); background: transparent; color: var(--zli-text); cursor: default; font: inherit; font-size: var(--zli-text-sm); text-align: left; }
@@ -161,23 +166,8 @@
 .tile-title.is-editable { margin: -1px -4px; padding: 1px 4px; border: 0; border-radius: var(--zli-radius-sm); background: transparent; font: inherit; font-size: var(--zli-text-sm); font-weight: 500; cursor: text; text-align: left; }
 .tile-title.is-editable:hover { background: var(--zli-hover); color: var(--zli-text); }
 .tile-title-input { min-width: 120px; max-width: 360px; height: 24px; flex: 0 1 280px; padding: 0 6px; border: 0; border-radius: var(--zli-radius-sm); background: var(--zli-card); box-shadow: 0 0 0 1px var(--zli-text); color: var(--zli-text); font: inherit; font-size: var(--zli-text-sm); font-weight: 500; outline: none; }
-/* The pull request: its title on up to two lines, then its number, checks, and one Merge button. */
-.env-pr-card { display: grid; grid-template-columns: 16px minmax(0, 1fr); column-gap: var(--zli-space-2-5); row-gap: 4px; align-items: start; padding: var(--zli-space-2) var(--zli-space-2-5); border-radius: var(--zli-radius-sm); }
-.env-pr-card > svg { margin-top: 2px; color: var(--zli-green); }
-.env-pr-card.is-merged > svg { color: var(--zli-blue); }
-.env-pr-card.is-draft > svg, .env-pr-card.is-closed > svg { color: var(--zli-muted); }
-.env-pr-title { display: -webkit-box; overflow: hidden; padding: 0; border: 0; background: transparent; color: var(--zli-text); cursor: default; font: inherit; font-size: var(--zli-text-sm); font-weight: 500; line-height: 18px; text-align: left; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-.env-pr-title:hover { text-decoration: underline; text-decoration-color: var(--zli-border-hover); text-underline-offset: 3px; }
-.env-pr-title:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: 2px; border-radius: 2px; }
-.env-pr-meta { display: flex; min-width: 0; grid-column: 2; align-items: center; gap: var(--zli-space-2); color: var(--zli-muted); font-family: var(--zli-mono); font-size: var(--zli-text-2xs); }
-.env-pr-meta .btn { font-family: var(--zli-font, inherit); }
-.env-pr-meta .env-checks { display: inline-flex; align-items: center; gap: 3px; }
-.env-pr-merge { margin-left: auto; }
 /* Commit & push: the row says what is waiting; the panel says what the button will do before it does it. */
 .env-commit-count { height: 20px; flex: 0 0 auto; padding: 0 8px; font-family: var(--zli-mono); font-size: var(--zli-text-2xs); font-variant-numeric: tabular-nums; }
-.env-commit-row.is-idle { cursor: default; }
-.env-commit-row.is-idle:hover { background: transparent; }
-.env-commit-row.is-idle .env-row-label { color: var(--zli-muted); }
 .env-commit-panel { display: flex; flex-direction: column; gap: var(--zli-space-2); margin: 2px var(--zli-space-1) var(--zli-space-1); padding: var(--zli-space-2-5); border-radius: 10px; background: var(--zli-raised); box-shadow: inset 0 0 0 1px var(--zli-border); animation: zli-fade-in var(--zli-duration-base) var(--zli-ease) both; }
 .env-commit-panel .env-line { margin: 0; }
 .env-commit-message { width: 100%; }

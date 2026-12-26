@@ -76,7 +76,7 @@ import { type RawData, WebSocket, WebSocketServer } from "ws";
 
 import { CheckpointError, type TurnCheckpoints } from "../checkpoints/TurnCheckpoints.js";
 import { parkableThreads } from "../db/StepParking.js";
-import { findAgentServers } from "../devservers/agentServers.js";
+import { AgentServers } from "../devservers/agentServers.js";
 import { findBackgroundCommands, stopBackgroundCommand } from "../devservers/backgroundCommands.js";
 import { errorCode, FileService, FileServiceError } from "../files/FileService.js";
 import { CloneError, cloneRepository } from "../forges/clone.js";
@@ -225,6 +225,7 @@ export class RpcServer {
   private readonly discoverProviders: RpcServerOptions["discoverProviders"];
   private readonly attachmentsDir: string | undefined;
   private readonly pullRequestService: PullRequestService;
+  private readonly agentServers = new AgentServers();
   private readonly gitChangesService: GitChangesService;
   private readonly issues: IssueSources;
   private readonly forges: ForgeService;
@@ -515,6 +516,11 @@ export class RpcServer {
       return false;
     const terminalService = this.terminalService;
     if (!terminalService) return false;
+    const starting = terminalService.starting(command.terminalId);
+    if (starting) {
+      void starting.then(() => this.handleTerminalInput(client, request));
+      return true;
+    }
     try {
       if (command.type === "terminal.read") {
         const output = terminalService.recentOutput(command.terminalId, command.maxBytes ?? 64 * 1024);
@@ -1167,13 +1173,22 @@ export class RpcServer {
    */
   private async handleAgentServers(client: WebSocket, request: RpcRequest): Promise<boolean> {
     const command = request.command;
-    if (command.type === "devserver.stopBackground") return this.handleStopBackground(client, request, command);
+    if (command.type === "devserver.stopBackground") {
+      return this.handleStopRunning(client, request, "That command is no longer running.", async () =>
+        stopBackgroundCommand(await this.engine.threadSteps([command.threadId]), command.threadId, command.activityId),
+      );
+    }
+    if (command.type === "devserver.stopAgentServer") {
+      return this.handleStopRunning(client, request, "ZLI could not stop that server.", async () =>
+        this.agentServers.stop(await this.engine.threadSteps(command.threadIds), command.threadIds, command.port),
+      );
+    }
     if (command.type !== "devserver.agentServers") return false;
     try {
       const projection = await this.engine.threadSteps(command.threadIds);
       const [servers, background] = await Promise.all([
-        findAgentServers(projection, command.threadIds),
-        // A machine whose process list cannot be read still shows the servers.
+        // Without the ports or processes, ZLI cannot tell the chat's servers from other programs, so it names none.
+        this.agentServers.find(projection, command.threadIds).catch(() => []),
         findBackgroundCommands(projection, command.threadIds).catch(() => []),
       ]);
       send(client, {
@@ -1193,17 +1208,14 @@ export class RpcServer {
     return true;
   }
 
-  private async handleStopBackground(
+  private async handleStopRunning(
     client: WebSocket,
     request: RpcRequest,
-    command: { threadId: string; activityId: string },
+    refusal: string,
+    stop: () => Promise<boolean>,
   ): Promise<boolean> {
     try {
-      const stopped = await stopBackgroundCommand(
-        await this.engine.threadSteps([command.threadId]),
-        command.threadId,
-        command.activityId,
-      );
+      const stopped = await stop();
       send(client, {
         type: "response",
         response: stopped
@@ -1211,7 +1223,7 @@ export class RpcServer {
           : {
               commandId: request.commandId,
               accepted: false,
-              error: { code: "invalid_request", message: "That command is no longer running.", retryable: false },
+              error: { code: "invalid_request", message: refusal, retryable: false },
             },
       });
     } catch {
@@ -1220,7 +1232,7 @@ export class RpcServer {
         response: {
           commandId: request.commandId,
           accepted: false,
-          error: { code: "internal", message: "ZLI could not stop the command.", retryable: true },
+          error: { code: "internal", message: "ZLI could not stop it.", retryable: true },
         },
       });
     }

@@ -19,10 +19,13 @@ beforeEach(async () => {
 });
 afterEach(() => rm(folder, { recursive: true, force: true }));
 
+const droidHomes = () => ({ userHome: join(folder, "home"), accountsDir: join(folder, "accounts") });
+
 const ask = (path: string, range?: string, worktree = "w1") =>
   videoResponse(
     new Request(videoUrl(worktree, path), range ? { headers: { range } } : {}),
     (id) => (id === "w1" ? join(folder, "repo") : undefined),
+    droidHomes(),
     join(folder, "temp"),
   );
 
@@ -50,7 +53,21 @@ describe("videoResponse", () => {
   });
 
   it("leaves other addresses to the app", async () => {
-    expect(await videoResponse(new Request("zli-v2://app/index.html"), () => folder)).toBeUndefined();
+    expect(await videoResponse(new Request("zli-v2://app/index.html"), () => folder, droidHomes())).toBeUndefined();
+  });
+
+  it("plays Droid's recordings for the usual login and saved ones, and nothing else in their folders", async () => {
+    for (const home of [join(folder, "home"), join(folder, "accounts", "work")]) {
+      const temp = join(home, ".factory", "temp");
+      await mkdir(join(temp, "capture", "demo"), { recursive: true });
+      await writeFile(join(temp, "capture", "demo", "demo.mp4"), "demo");
+      await writeFile(join(temp, "capture", "notes.txt"), "secret");
+      await writeFile(join(temp, "other.mp4"), "secret");
+      expect(await (await ask(join(temp, "capture", "demo", "demo.mp4")))?.text()).toBe("demo");
+      for (const path of [join(temp, "other.mp4"), join(temp, "capture", "notes.txt")]) {
+        expect((await ask(path))?.status, path).toBe(404);
+      }
+    }
   });
 
   it("reads open and suffix ranges", () => {
