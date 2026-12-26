@@ -1,5 +1,5 @@
 import * as Clipboard from "expo-clipboard";
-import { useEffect, useId, useState } from "react";
+import { type ReactNode, useEffect, useId, useState } from "react";
 import { AppState, Image, ScrollView, StyleSheet, Text, View } from "react-native";
 
 import { MAX_ATTACHMENTS, type PhotoDraft } from "../lib/attachments.js";
@@ -14,9 +14,13 @@ type Source = "library" | "camera" | "paste";
 /**
  * Photos picked for one message, and the sheet that adds more from the library, the camera, or the clipboard. A
  * text box cannot take a pasted image on a phone, so a copied image comes in through Paste instead. With `draftKey`
- * they stay when the screen closes, like the words typed there.
+ * they stay when the screen closes, like the words typed there. `more` adds the screen's own choices to the sheet.
  */
-export function usePhotoDrafts(onError: (message: string | undefined) => void, draftKey?: string) {
+export function usePhotoDrafts(
+  onError: (message: string | undefined) => void,
+  draftKey?: string,
+  more?: (close: () => void, photos: readonly PhotoDraft[]) => ReactNode,
+) {
   const own = useId();
   const key = draftKey ?? own;
   const photos = usePhotoDraft(key);
@@ -77,6 +81,7 @@ export function usePhotoDrafts(onError: (message: string | undefined) => void, d
           description="The image you copied last, from any app."
           onPress={() => void attach("paste")}
         />
+        {more?.(() => setOpen(false), photos)}
       </Sheet>
     ),
   };

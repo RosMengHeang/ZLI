@@ -1,4 +1,4 @@
-import { agentTitle, conversationThreads, latestThread, providerName, threadMessages } from "@zli-v2/client-runtime";
+import { agentTitle, conversationThreads, providerName, threadMessages } from "@zli-v2/client-runtime";
 import type {
   PermissionMode,
   ProjectProjection,
@@ -24,6 +24,7 @@ import { worktreeRoot } from "@zli-v2/remote-protocol";
 import { describeRequest } from "./alerts.js";
 import { splitAttachedContext } from "./attachedContext.js";
 import { splitAttachedFiles } from "./attachedFiles.js";
+import { groupBy, messagesByThread, oncePer, threadsById, wasTakenOver } from "./listIndex.js";
 import { previewText } from "./markdown.js";
 
 export { agentTitle, providerName, threadMessages } from "@zli-v2/client-runtime";
@@ -81,12 +82,15 @@ export type ProjectSection = { project: ProjectProjection; worktrees: WorktreeSe
 
 export type ActivityBucket = "waiting" | "working" | "done";
 
+/** What a chat does, asks for, or said last, with a tone when it needs the person or went wrong. */
+export type ChatLine = { text: string; tone?: Tone };
+
 export type ActivityCardRow = {
   agent: AgentRow;
   project: ProjectProjection;
   worktree: WorktreeProjection;
   bucket: ActivityBucket;
-  preview: string;
+  line: ChatLine;
   lastAt: string | undefined;
   request: ThreadRequestProjection | undefined;
 };
@@ -106,8 +110,19 @@ export type ShellRow = {
 
 const statusOrder: Record<Tone, number> = { amber: 0, blue: 1, red: 2, green: 3, neutral: 4 };
 
+const NO_REQUESTS: readonly ThreadRequestProjection[] = [];
+const NO_MESSAGES: readonly ThreadMessageProjection[] = [];
+
+const requestsByThread = oncePer((requests: readonly ThreadRequestProjection[]) =>
+  groupBy(requests, (request) => request.threadId),
+);
+
+function requestsOf(projection: RuntimeProjection, threadId: string): readonly ThreadRequestProjection[] {
+  return requestsByThread(projection.requests ?? NO_REQUESTS).get(threadId) ?? NO_REQUESTS;
+}
+
 export function agentRow(projection: RuntimeProjection, thread: ThreadProjection): AgentRow {
-  const openRequests = (projection.requests ?? []).filter((request) => request.threadId === thread.threadId).length;
+  const openRequests = requestsOf(projection, thread.threadId).length;
   return {
     thread,
     name: agentTitle(thread, projection.providers),
@@ -118,20 +133,31 @@ export function agentRow(projection: RuntimeProjection, thread: ThreadProjection
   };
 }
 
-/** Collect every unique provider associated with a chat (newest/active first, matching desktop's chatAgents). */
-export function chatProviders(projection: RuntimeProjection, thread: ThreadProjection): string[] {
-  const byId = new Map<string, ThreadProjection>(projection.threads.map((t) => [t.threadId, t]));
-  const providers: string[] = [thread.provider];
-  for (const other of projection.threads) {
-    if (other.threadId === thread.threadId) continue;
-    const sameSession = Boolean(thread.sessionId && other.sessionId === thread.sessionId);
-    const joined = other.joins === thread.threadId;
-    const hostedHelper = !other.forkOf && hostOf(byId, other) === thread.threadId;
-    if (sameSession || joined || hostedHelper) {
-      providers.push(other.provider);
+/** The threads each chat holds besides its own: brought-in agents, sub-agents, and earlier ones of its session. */
+const chatMembers = oncePer((threads: readonly ThreadProjection[]) => {
+  const byId = threadsById(threads);
+  const order = new Map(threads.map((thread, index) => [thread, index]));
+  const bySession = groupBy(threads, (thread) => thread.sessionId);
+  const inside = new Map<string, ThreadProjection[]>();
+  for (const thread of threads) {
+    for (const host of new Set([thread.joins, thread.forkOf ? undefined : hostOf(byId, thread)])) {
+      if (host === undefined) continue;
+      const members = inside.get(host);
+      if (members) members.push(thread);
+      else inside.set(host, [thread]);
     }
   }
-  return [...new Set(providers)];
+  return (thread: ThreadProjection): ThreadProjection[] => {
+    const session = (thread.sessionId && bySession.get(thread.sessionId)) || [];
+    return [...new Set([...session, ...(inside.get(thread.threadId) ?? [])])]
+      .filter((member) => member.threadId !== thread.threadId)
+      .sort((left, right) => (order.get(left) ?? 0) - (order.get(right) ?? 0));
+  };
+});
+
+/** Collect every unique provider associated with a chat (its own first, matching desktop's chatAgents). */
+export function chatProviders(projection: RuntimeProjection, thread: ThreadProjection): string[] {
+  return [...new Set([thread, ...chatMembers(projection.threads)(thread)].map((member) => member.provider))];
 }
 
 /** The chat one level up. An agent the person brought into a chat keeps its own row, since it answers only there. */
@@ -261,16 +287,24 @@ export function projectSections(projection: RuntimeProjection, options: ProjectS
     if (asking.has(thread.threadId)) asked.add(host);
     if (!thread.forkOf) helpers.set(host, (helpers.get(host) ?? 0) + 1);
   }
+  const chatsByWorktree = groupBy(chats, (thread) => thread.worktreeId);
+  const worktreesByProject = groupBy(projection.worktrees, (worktree) =>
+    worktree.status === "cancelled" ? undefined : worktree.projectId,
+  );
+  const shellsByWorktree = groupBy(projection.terminals, (terminal) =>
+    terminal.kind !== "agent" && (terminal.status === "running" || terminal.status === "starting")
+      ? terminal.worktreeId
+      : undefined,
+  );
   return projection.projects
     .map((project) => {
       const home = isBuddyHome(project);
       let stoppedAgents = 0;
-      const worktrees = projection.worktrees
-        .filter((worktree) => worktree.projectId === project.projectId && worktree.status !== "cancelled")
+      const worktrees = (worktreesByProject.get(project.projectId) ?? [])
         .map((worktree) => {
-          const threads = chats.filter((thread) => thread.worktreeId === worktree.worktreeId);
+          const threads = chatsByWorktree.get(worktree.worktreeId) ?? [];
           stoppedAgents += threads.filter(
-            (thread) => !live.has(thread.threadId) && latestThread(projection.threads, thread.threadId) === thread,
+            (thread) => !live.has(thread.threadId) && !wasTakenOver(projection.threads, thread.threadId),
           ).length;
           const prState = prStates?.[worktree.worktreeId];
           const agents = threads
@@ -283,13 +317,7 @@ export function projectSections(projection: RuntimeProjection, options: ProjectS
             }))
             .filter((agent) => !isAgentDone(agent, doneSet, prState))
             .sort((left, right) => statusOrder[left.status.tone] - statusOrder[right.status.tone]);
-          const shells = projection.terminals.filter(
-            (terminal) =>
-              terminal.worktreeId === worktree.worktreeId &&
-              terminal.kind !== "agent" &&
-              (terminal.status === "running" || terminal.status === "starting"),
-          );
-          return { worktree, agents, shells };
+          return { worktree, agents, shells: shellsByWorktree.get(worktree.worktreeId) ?? [] };
         })
         .sort((left, right) => right.agents.length - left.agents.length);
       return { project: home ? { ...project, name: "Buddies" } : project, worktrees, stoppedAgents };
@@ -312,11 +340,20 @@ export function isSwitchLine(message: Pick<ThreadMessageProjection, "messageId">
   return message.messageId.startsWith("switch:");
 }
 
+const conversations = oncePer((_: RuntimeProjection) => new Map<string, ThreadMessageProjection[]>());
+
 /** A chat's messages across the agents it went through, with a line where it moved from one to the next. */
 export function conversationMessages(
   projection: RuntimeProjection,
   thread: ThreadProjection,
-): ThreadMessageProjection[] {
+): readonly ThreadMessageProjection[] {
+  const known = conversations(projection);
+  const messages = known.get(thread.threadId) ?? readConversation(projection, thread);
+  known.set(thread.threadId, messages);
+  return messages;
+}
+
+function readConversation(projection: RuntimeProjection, thread: ThreadProjection): ThreadMessageProjection[] {
   const messages: ThreadMessageProjection[] = [];
   let before: ThreadProjection | undefined;
   for (const entry of conversationThreads(thread, projection.threads)) {
@@ -399,43 +436,52 @@ function threadBucket(row: AgentRow): ActivityBucket {
   return "done";
 }
 
-function lastTimestampOf(projection: RuntimeProjection, thread: ThreadProjection): string | undefined {
-  const messages = threadMessages(projection, thread.threadId);
-  return messages[messages.length - 1]?.createdAt;
+function writtenIn(projection: RuntimeProjection, threadId: string): readonly ThreadMessageProjection[] {
+  return messagesByThread(projection.messages ?? NO_MESSAGES).get(threadId) ?? NO_MESSAGES;
 }
 
-function activityPreview(
-  projection: RuntimeProjection,
-  thread: ThreadProjection,
-  request: ThreadRequestProjection | undefined,
-): string {
-  if (request) return describeRequest(thread, request).body;
-  if (thread.usageLimit && thread.status !== "working") return "Usage limit reached";
-  if (thread.status === "failed" && thread.errorMessage) return thread.errorMessage;
+const messagePreview = oncePer((message: ThreadMessageProjection): string => {
+  if (message.role !== "user") return previewText(message.text);
+  const clean = previewText(splitAttachedContext(splitAttachedFiles(message.text).text).body);
+  return clean && `You: ${clean}`;
+});
+
+/** The line under a chat's name in a list. A working chat's row shows its running step instead, see liveLine. */
+export function chatLine(projection: RuntimeProjection, thread: ThreadProjection): ChatLine {
+  const request = requestsOf(projection, thread.threadId)[0];
+  if (request) return { text: describeRequest(thread, request).body, tone: "amber" };
+  if (thread.usageLimit && thread.status !== "working") return { text: "Usage limit reached", tone: "amber" };
+  if (thread.status === "waiting") return { text: "Waiting for you", tone: "amber" };
+  if (thread.status === "failed") {
+    return { text: thread.errorMessage ? `Failed: ${thread.errorMessage}` : "Failed", tone: "red" };
+  }
+  if (thread.status === "starting") return { text: "Starting" };
   if (thread.status === "working") {
     const running = currentActivity(projection, thread);
-    if (running) return running.command ?? running.title;
+    return { text: running ? (running.command ?? running.title) : "Working" };
   }
-  const messages = threadMessages(projection, thread.threadId);
+  const messages = writtenIn(projection, thread.threadId);
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
-    if (!message) continue;
-    const raw =
-      message.role === "user" ? splitAttachedContext(splitAttachedFiles(message.text).text).body : message.text;
-    const clean = previewText(raw);
-    if (clean) return message.role === "user" ? `You: ${clean}` : clean;
+    const said = message && messagePreview(message);
+    if (said) return { text: said };
   }
-  return thread.status === "starting" ? "Starting up…" : "Ready for a task";
+  return { text: "Ready for a task" };
+}
+
+/** When a chat last had a message. */
+export function lastMessageAt(projection: RuntimeProjection, thread: ThreadProjection): string | undefined {
+  return writtenIn(projection, thread.threadId).at(-1)?.createdAt;
 }
 
 const BUCKET_META: readonly { bucket: ActivityBucket; title: string; tone: Tone }[] = [
-  { bucket: "waiting", title: "Waiting for you", tone: "amber" },
+  { bucket: "waiting", title: "Needs you", tone: "amber" },
   { bucket: "working", title: "Working", tone: "blue" },
   { bucket: "done", title: "Done", tone: "green" },
 ];
 
 /**
- * All top-level chats arranged as an activity feed: Waiting for you, Working, and Done at the bottom (finished
+ * All top-level chats arranged as an activity feed: Needs you, Working, and Done at the bottom (finished
  * idle/failed chats plus stopped chats), newest activity first inside each group. Hosted sub-agents and side chats
  * stay inside their parent chat.
  */
@@ -443,6 +489,7 @@ export function activityGroups(projection: RuntimeProjection): ActivityGroup[] {
   const sections = projectSections(projection);
   const isBuddys = buddySide(projection);
   const chats = projection.threads.filter((thread) => !isBuddys(thread));
+  const stoppedByWorktree = groupBy(chats, (thread) => (thread.status === "stopped" ? thread.worktreeId : undefined));
   const allById = new Map<string, ThreadProjection>(chats.map((t) => [t.threadId, t]));
   const byBucket: Record<ActivityBucket, ActivityCardRow[]> = { waiting: [], working: [], done: [] };
   const seen = new Set<string>();
@@ -450,25 +497,24 @@ export function activityGroups(projection: RuntimeProjection): ActivityGroup[] {
     for (const entry of section.worktrees) {
       for (const agent of entry.agents) {
         seen.add(agent.thread.threadId);
-        const request = (projection.requests ?? []).find((candidate) => candidate.threadId === agent.thread.threadId);
+        const request = requestsOf(projection, agent.thread.threadId)[0];
         const bucket = threadBucket(agent);
         byBucket[bucket].push({
           agent,
           project: section.project,
           worktree: entry.worktree,
           bucket,
-          preview: activityPreview(projection, agent.thread, request),
-          lastAt: lastTimestampOf(projection, agent.thread),
+          line: chatLine(projection, agent.thread),
+          lastAt: lastMessageAt(projection, agent.thread),
           request,
         });
       }
       if (isBuddyHome(section.project)) continue;
       // Include stopped top-level chats in Done at the bottom, matching desktop's Done section.
-      for (const thread of chats) {
-        if (thread.worktreeId !== entry.worktree.worktreeId || thread.status !== "stopped") continue;
+      for (const thread of stoppedByWorktree.get(entry.worktree.worktreeId) ?? []) {
         if (seen.has(thread.threadId) || hostOf(allById, thread) !== undefined) continue;
         // Another agent took this chat over, so it goes on under that one.
-        if (latestThread(projection.threads, thread.threadId) !== thread) continue;
+        if (wasTakenOver(projection.threads, thread.threadId)) continue;
         seen.add(thread.threadId);
         const agent: AgentRow = {
           ...agentRow(projection, thread),
@@ -479,8 +525,8 @@ export function activityGroups(projection: RuntimeProjection): ActivityGroup[] {
           project: section.project,
           worktree: entry.worktree,
           bucket: "done",
-          preview: activityPreview(projection, thread, undefined),
-          lastAt: lastTimestampOf(projection, thread),
+          line: chatLine(projection, thread),
+          lastAt: lastMessageAt(projection, thread),
           request: undefined,
         });
       }
@@ -498,13 +544,16 @@ export function activityGroups(projection: RuntimeProjection): ActivityGroup[] {
   });
 }
 
-/** Running shells across all work projects, for the Recent view. */
+/** Running shells across all work projects, for the list that is not grouped by folder. */
 export function runningShells(projection: RuntimeProjection): ShellRow[] {
-  return projectSections(projection).flatMap((section) =>
-    section.worktrees.flatMap((entry) =>
-      entry.shells.map((shell) => ({ shell, project: section.project, worktree: entry.worktree })),
-    ),
-  );
+  const projects = new Map(projection.projects.map((project) => [project.projectId, project]));
+  const worktrees = new Map(projection.worktrees.map((worktree) => [worktree.worktreeId, worktree]));
+  return projection.terminals.flatMap((shell) => {
+    if (shell.kind === "agent" || (shell.status !== "running" && shell.status !== "starting")) return [];
+    const worktree = worktrees.get(shell.worktreeId);
+    const project = worktree && projects.get(worktree.projectId);
+    return worktree && project ? [{ shell, project, worktree }] : [];
+  });
 }
 
 export type PendingRequest = { request: ThreadRequestProjection; thread: ThreadProjection; name: string };

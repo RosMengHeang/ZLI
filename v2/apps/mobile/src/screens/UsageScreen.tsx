@@ -1,9 +1,9 @@
-import type { PlanLimitReading, PlanLimitsResult, UsageRange, UsageReport } from "@zli-v2/contracts";
+import type { PlanLimitReading, PlanLimitsResult, PlanLimitWindow, UsageRange, UsageReport } from "@zli-v2/contracts";
 import { useCallback, useEffect, useState } from "react";
 import { RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { useLink, useLinkSnapshot } from "../LinkContext.js";
+import { useLink, useQuietSnapshot } from "../LinkContext.js";
 import {
   formatTokens,
   formatUsd,
@@ -13,6 +13,7 @@ import {
   readUsage,
   shownReadings,
   totalTokens,
+  windowGroups,
   windowLabel,
 } from "../lib/usage.js";
 import { formatResetIn } from "../lib/usageLimit.js";
@@ -32,7 +33,7 @@ type Metric = "cost" | "tokens";
 export function UsageScreen() {
   const navigation = useNavigation();
   const link = useLink();
-  const snapshot = useLinkSnapshot();
+  const snapshot = useQuietSnapshot();
   const palette = usePalette();
   const insets = useSafeAreaInsets();
   const online = snapshot.state.kind === "online";
@@ -135,6 +136,7 @@ export function UsageScreen() {
 function LimitCard({ reading, name }: { reading: PlanLimitReading; name: string }) {
   const palette = usePalette();
   const now = Date.now();
+  const groups = windowGroups(reading.windows);
   const freeResets = reading.state === "ok" ? (reading.freeResets?.available ?? 0) : 0;
   return (
     <Card>
@@ -148,42 +150,63 @@ function LimitCard({ reading, name }: { reading: PlanLimitReading; name: string 
       {reading.state !== "ok" && reading.message ? (
         <Text style={[local.note, { color: palette.muted }]}>{reading.message}</Text>
       ) : null}
-      {reading.windows.map((window) => {
-        const used = Math.round(window.usedPercent);
-        const tone = limitTone(window.usedPercent);
-        const resetIn = formatResetIn(window.resetsAt, now);
-        return (
-          <View
-            key={`${window.durationMinutes ?? ""}:${window.scope ?? ""}:${window.kind ?? ""}`}
-            style={local.window}
-            accessible
-            accessibilityLabel={`${windowLabel(window)}, ${used}% used${resetIn ? `, resets in ${resetIn}` : ""}`}
-          >
-            <View style={local.windowHead}>
-              <Text style={[local.windowLabel, { color: palette.text }]}>{windowLabel(window)}</Text>
-              <Text style={[local.windowValue, { color: palette.text }]}>{`${used}%`}</Text>
-            </View>
-            <View style={[local.track, { backgroundColor: palette.well }]}>
-              <View
-                style={[
-                  local.fill,
-                  {
-                    width: `${Math.max(2, Math.min(100, window.usedPercent))}%`,
-                    backgroundColor: palette.tones[tone].ink,
-                  },
-                ]}
+      {groups.map((group) => (
+        <View key={group.title ?? "plan"} style={local.windowGroup}>
+          {group.title ? (
+            <Text style={[local.poolTitle, { color: palette.text, borderTopColor: palette.separator }]}>
+              {group.title}
+            </Text>
+          ) : null}
+          <View style={group.title ? local.pool : local.windowGroup}>
+            {group.windows.map((window) => (
+              <LimitWindow
+                key={`${window.durationMinutes ?? ""}:${window.scope ?? ""}:${window.kind ?? ""}`}
+                window={window}
+                pool={group.title}
+                now={now}
               />
-            </View>
-            {resetIn ? <Text style={[local.reset, { color: palette.muted }]}>{`Resets in ${resetIn}`}</Text> : null}
+            ))}
           </View>
-        );
-      })}
+        </View>
+      ))}
       {freeResets > 0 ? (
         <Text style={[local.reset, { color: palette.muted }]}>
           {`${freeResets === 1 ? "1 free reset" : `${freeResets} free resets`}. Use ${freeResets === 1 ? "it" : "them"} in ZLI on your computer, under Settings, Providers.`}
         </Text>
       ) : null}
     </Card>
+  );
+}
+
+/** One limit's length, how much of it is used, and when it starts over. In a pool the group already names it. */
+function LimitWindow({ window, pool, now }: { window: PlanLimitWindow; pool: string | undefined; now: number }) {
+  const palette = usePalette();
+  const label = windowLabel(pool ? { ...window, scope: undefined } : window);
+  const used = Math.round(window.usedPercent);
+  const resetIn = formatResetIn(window.resetsAt, now);
+  return (
+    <View
+      style={pool ? local.poolWindow : local.window}
+      accessible
+      accessibilityLabel={`${pool ? `${pool}, ` : ""}${label}, ${used}% used${resetIn ? `, resets in ${resetIn}` : ""}`}
+    >
+      <View style={local.windowHead}>
+        <Text style={[local.windowLabel, { color: palette.text }]}>{label}</Text>
+        <Text style={[local.windowValue, { color: palette.text }]}>{`${used}%`}</Text>
+      </View>
+      <View style={[local.track, { backgroundColor: palette.well }]}>
+        <View
+          style={[
+            local.fill,
+            {
+              width: `${Math.max(2, Math.min(100, window.usedPercent))}%`,
+              backgroundColor: palette.tones[limitTone(window.usedPercent)].ink,
+            },
+          ]}
+        />
+      </View>
+      {resetIn ? <Text style={[local.reset, { color: palette.muted }]}>{`Resets in ${resetIn}`}</Text> : null}
+    </View>
   );
 }
 
@@ -360,6 +383,15 @@ const local = StyleSheet.create({
   limitHead: { flexDirection: "row", alignItems: "center", gap: space.sm },
   limitName: { ...type.headline, fontWeight: "600", flex: 1 },
   window: { gap: 6 },
+  windowGroup: { gap: space.md },
+  pool: { flexDirection: "row", flexWrap: "wrap", columnGap: space.lg, rowGap: space.md },
+  poolWindow: { gap: 6, flexBasis: "42%", flexGrow: 1 },
+  poolTitle: {
+    ...type.meta,
+    fontWeight: "600",
+    paddingTop: space.md,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
   windowHead: { flexDirection: "row", justifyContent: "space-between" },
   windowLabel: { ...type.meta, fontWeight: "500" },
   windowValue: { ...type.meta, fontFamily: mono, fontVariant: ["tabular-nums"] },

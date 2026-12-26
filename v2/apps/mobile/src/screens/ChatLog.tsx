@@ -34,8 +34,6 @@ export function ChatLog({
   empty,
   nameOf,
   useReply,
-  topInset = 0,
-  bottomInset = 0,
 }: {
   threadId: string;
   worktreeId: string;
@@ -50,10 +48,6 @@ export function ChatLog({
   nameOf: (threadId: string) => string | undefined;
   /** Another thing to do with a reply, beside Copy. */
   useReply?: { label: string; onPress: (text: string) => void } | undefined;
-  /** Extra top padding so messages start clear of a floating header. */
-  topInset?: number;
-  /** Extra bottom padding so the latest message rests clear of a floating composer. */
-  bottomInset?: number;
 }) {
   const palette = usePalette();
   const [everything, setEverything] = useState(false);
@@ -82,14 +76,7 @@ export function ChatLog({
 
   if (items.length === 0) {
     return (
-      <ScrollView
-        style={local.screen}
-        contentContainerStyle={[
-          local.transcript,
-          { paddingTop: space.md + topInset, paddingBottom: space.xl + bottomInset },
-        ]}
-        keyboardShouldPersistTaps="handled"
-      >
+      <ScrollView style={local.screen} contentContainerStyle={local.transcript} keyboardShouldPersistTaps="handled">
         {empty}
         {foot}
       </ScrollView>
@@ -154,10 +141,7 @@ export function ChatLog({
         data={newestFirst}
         keyExtractor={(item) => item.key}
         renderItem={({ item }) => row(item)}
-        contentContainerStyle={[
-          local.transcript,
-          { paddingTop: space.md + bottomInset, paddingBottom: space.xl + topInset },
-        ]}
+        contentContainerStyle={local.transcript}
         keyboardShouldPersistTaps="handled"
         initialNumToRender={8}
         maxToRenderPerBatch={6}
@@ -169,10 +153,7 @@ export function ChatLog({
       />
       {scrolledUp ? (
         <View
-          style={[
-            local.jump,
-            { bottom: space.md + bottomInset, borderColor: palette.border, backgroundColor: palette.surface },
-          ]}
+          style={[local.jump, { borderColor: palette.border, backgroundColor: palette.surface }]}
           pointerEvents="box-none"
         >
           <IconButton

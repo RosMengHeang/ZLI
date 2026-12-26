@@ -353,6 +353,19 @@ not cover, add it to the primitives instead of styling it locally.
 - Every panel starts with the same pane header: icon, title, context, then
   actions. Toolbars below it use the same height and control sizes.
 
+## The phone app
+
+ZLI Remote keeps the same ground: the canvas color, one card per group, the same
+type ramp shifted up for arm's length, mono for branches and paths, and tones only
+for process state. The Chats tab groups chats by what they need (Needs you,
+Working, then Done folded behind its count) instead of mirroring the sidebar's
+project tree; a folders view keeps that order for those who prefer it. Each chat
+says what its agent is doing on a second line, and rows carry no floating buttons:
+actions come from a swipe or a long press. Chats on the desktop's other machines
+list under an "On <machine>" heading and open through the desktop with the
+commands that machine accepts. In a chat the header is solid, and Approve and
+Reject sit side by side above the composer.
+
 ## Interaction
 
 - Every icon-only button has an accessible name and a tooltip. When an action

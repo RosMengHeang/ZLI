@@ -1,8 +1,21 @@
 # ZLI Remote
 
 The phone app for ZLI. It pairs with the ZLI desktop app and lets you
-follow agents, answer their approvals and questions, send them messages, start new ones, and use a
-shell in a worktree.
+follow agents, answer their approvals and questions, send them messages, start new ones, follow the
+chats on the desktop's other machines, and use a shell in a worktree.
+
+The Chats list groups chats by what they need: Needs you, Working, then Done, which folds behind a
+count until you open it. Each chat names its agent's current step on a second line, and a swipe or a
+long press shows its actions. Terminals, and the chats on each of the desktop's other machines, sit
+under their own headings. A chat on another machine opens through the desktop and allows the commands
+that machine accepts: messages, answers, and stop.
+
+With a message typed, the + button also offers **Send to several agents**: the message runs in two to
+four agents at once, each in its own worktree, like the desktop's Best of N. The runs list under the
+chat, and once they have all stopped, Compare puts them side by side (files changed, checks, cost,
+time) and **Keep this one** deletes the rest after naming the branches that go. New chat can also
+start with **No project**: the agent then works in a folder ZLI keeps on the desktop, away from your
+code, which needs a desktop that offers it.
 
 The phone never talks to the runtime directly. It connects to the desktop's Phone access gateway,
 which is off until you turn it on, over a channel encrypted with keys that stay on the two devices.

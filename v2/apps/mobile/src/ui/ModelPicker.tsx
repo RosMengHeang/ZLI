@@ -56,6 +56,7 @@ export function ModelPicker({
   permission,
   onPermission,
   permissionNote,
+  modelOnly = false,
 }: {
   visible: boolean;
   onClose: () => void;
@@ -79,6 +80,8 @@ export function ModelPicker({
   /** Absent when permissions cannot change mid-chat, with `permissionNote` saying why. */
   onPermission?: ((mode: PermissionMode) => void) | undefined;
   permissionNote?: string | undefined;
+  /** Leaves out Reasoning and Permissions, for a choice that carries neither. */
+  modelOnly?: boolean;
 }) {
   const palette = usePalette();
   const { height } = useWindowDimensions();
@@ -485,7 +488,7 @@ export function ModelPicker({
 
           {modelNote ? <Text style={[local.note, { color: palette.dim }]}>{modelNote}</Text> : null}
 
-          <View style={[local.footerBar, { borderTopColor: palette.separator }]}>
+          <View style={[local.footerBar, { borderTopColor: palette.separator }, modelOnly ? local.hidden : null]}>
             {levels.length > 0 ? (
               <Tappable
                 accessibilityRole="button"
@@ -614,6 +617,7 @@ const local = StyleSheet.create({
   tagText: { ...type.caption, fontWeight: "500" },
   check: { width: 18, marginLeft: "auto", alignItems: "flex-end" },
   note: { ...type.caption, paddingHorizontal: space.lg, paddingTop: space.xs },
+  hidden: { display: "none" },
   footerBar: {
     flexDirection: "row",
     alignItems: "center",

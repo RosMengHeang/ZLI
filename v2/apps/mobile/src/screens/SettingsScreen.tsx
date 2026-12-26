@@ -1,7 +1,7 @@
 import { ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { useConnectionLabel, useLinkSnapshot } from "../LinkContext.js";
+import { useConnectionLabel, useQuietSnapshot } from "../LinkContext.js";
 import { QUALITY_LEVELS } from "../lib/buddyTeam.js";
 import { type SettingsPage, useNavigation } from "../navigation.js";
 import { useNotificationAccess } from "../notifications.js";
@@ -16,7 +16,7 @@ import { THEME_NAMES } from "./SettingsPages.js";
  * its own page. Everything here is kept on this phone; the desktop's own settings stay on the desktop.
  */
 export function SettingsScreen() {
-  const snapshot = useLinkSnapshot();
+  const snapshot = useQuietSnapshot();
   const connection = useConnectionLabel();
   const palette = usePalette();
   const insets = useSafeAreaInsets();

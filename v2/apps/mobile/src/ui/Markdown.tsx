@@ -1,7 +1,15 @@
-import { useMemo } from "react";
+import { memo, useMemo, useRef } from "react";
 import { Linking, ScrollView, StyleSheet, Text, type TextStyle, View } from "react-native";
-
-import { type Block, type Inline, type ListBlock, mentionedImages, parseMarkdown, plainText } from "../lib/markdown.js";
+import { useMachine } from "../LinkContext.js";
+import {
+  type Block,
+  type Inline,
+  type ListBlock,
+  mentionedImages,
+  type ParsedPieces,
+  parseGrowing,
+  plainText,
+} from "../lib/markdown.js";
 import { mono, radius, space, type, usePalette } from "../theme.js";
 import { ChatFiles, UrlImage, WorktreeImage } from "./ChatFiles.js";
 import { Tappable } from "./components.js";
@@ -11,6 +19,7 @@ import { Icon } from "./Icon.js";
 type Size = { fontSize: number; lineHeight: number };
 
 const WEB_OR_MAIL_URL = /^(?:https?:\/\/|mailto:)/iu;
+const IMAGE_NAME = /\.(?:png|jpe?g|gif|webp|avif|bmp|svg|ico)/iu;
 const DATA_IMAGE = /^data:image\/(?:png|jpe?g|gif|webp|avif|bmp|svg\+xml);base64,[a-z0-9+/=]+$/iu;
 
 function guessImageMime(src: string): "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/svg+xml" {
@@ -71,10 +80,15 @@ export function Markdown({
   /** When true (inside shrink-wrapped user bubbles), render images as fixed-width thumbnails. */
   compactImages?: boolean;
 }) {
-  const blocks = useMemo(() => parseMarkdown(text), [text]);
+  const pieces = useRef<ParsedPieces>(new Map());
+  const blocks = useMemo(() => {
+    const parsed = parseGrowing(text, pieces.current);
+    pieces.current = parsed.pieces;
+    return parsed.blocks;
+  }, [text]);
   const gallery = useMemo(
-    () => (showImages && worktreeId ? mentionedImages(blocks) : []),
-    [showImages, worktreeId, blocks],
+    () => (showImages && worktreeId && IMAGE_NAME.test(text) ? mentionedImages(blocks) : []),
+    [showImages, worktreeId, blocks, text],
   );
   return (
     <View style={local.blocks}>
@@ -217,7 +231,8 @@ function ListView({
   );
 }
 
-function BlockView({
+/** Memoized, so a reply being written draws only the block that grows. */
+const BlockView = memo(function BlockView({
   block,
   size,
   color,
@@ -289,6 +304,8 @@ function BlockView({
           compact={compactImages}
         />
       );
+    case "video":
+      return <VideoFile src={block.src} />;
     case "code":
       return <CodeBlock language={block.language} text={block.text} size={size} />;
     case "list":
@@ -395,7 +412,7 @@ function BlockView({
     case "rule":
       return <View style={[local.rule, { backgroundColor: palette.separator }]} />;
   }
-}
+});
 
 const NON_PATH_SCHEME = /^[a-z][a-z0-9+.-]*:/iu;
 const WINDOWS_DRIVE = /^[a-z]:[\\/]/iu;
@@ -418,6 +435,7 @@ function MarkdownImage({
   compact?: boolean;
 }) {
   const palette = usePalette();
+  const machine = useMachine();
   const name = alt || fileNameOf(src);
   const large = !compact;
 
@@ -432,7 +450,8 @@ function MarkdownImage({
 
   const isLocalPath = !NON_PATH_SCHEME.test(src) || WINDOWS_DRIVE.test(src);
 
-  if (worktreeId && isLocalPath) {
+  // Files from the chat's folder are read with commands a machine connection does not allow.
+  if (worktreeId && isLocalPath && !machine) {
     return (
       <View style={local.imageWrap}>
         <WorktreeImage worktreeId={worktreeId} path={src} name={name} large={large} />
@@ -441,7 +460,7 @@ function MarkdownImage({
     );
   }
 
-  if (threadId && isLocalPath) {
+  if (threadId && isLocalPath && !(machine && worktreeId)) {
     const file = { path: src, name, mimeType: guessImageMime(src) };
     return (
       <View style={local.imageWrap}>
@@ -458,6 +477,36 @@ function MarkdownImage({
         {name}
       </Text>
     </View>
+  );
+}
+
+/** The phone has no way to stream a file from the desktop, so a video there is named, and one on the web opens. */
+function VideoFile({ src }: { src: string }) {
+  const palette = usePalette();
+  const web = /^https?:\/\//iu.test(src);
+  const name = fileNameOf(src.split(/[?#]/u)[0] ?? src);
+  return (
+    <Tappable
+      accessibilityRole={web ? "link" : "text"}
+      accessibilityLabel={web ? `Play ${name}` : `Video ${name}, plays on the desktop`}
+      disabled={!web}
+      onPress={() => void Linking.openURL(src).catch(() => {})}
+      focusRadius={radius.md}
+      style={({ pressed }) => [
+        local.imageFallback,
+        { backgroundColor: pressed ? palette.overlay : palette.well, borderColor: palette.border },
+      ]}
+    >
+      <Icon name="play" size={16} color={palette.muted} />
+      <View style={local.videoText}>
+        <Text style={[local.videoName, { color: palette.text }]} numberOfLines={1}>
+          {name}
+        </Text>
+        <Text style={[local.imageCaption, { color: palette.muted }]}>
+          {web ? "Opens in the browser" : "Plays in this chat on the desktop"}
+        </Text>
+      </View>
+    </Tappable>
   );
 }
 
@@ -584,6 +633,8 @@ const local = StyleSheet.create({
     borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
   },
+  videoText: { flex: 1, minWidth: 0 },
+  videoName: { ...type.footnote, fontWeight: "500" },
   imageFallbackText: { ...type.footnote, flex: 1 },
   code: { borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
   codeHead: {

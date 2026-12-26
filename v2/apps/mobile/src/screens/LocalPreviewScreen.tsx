@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { useLink, useLinkSnapshot } from "../LinkContext.js";
+import { useLink, useQuietSnapshot } from "../LinkContext.js";
 import {
   attachPreviewTunnelBridge,
   getPreviewTunnelModule,
@@ -29,7 +29,7 @@ export function LocalPreviewScreen({
   threadId?: string;
 }) {
   const link = useLink();
-  const snapshot = useLinkSnapshot();
+  const snapshot = useQuietSnapshot();
   const navigation = useNavigation();
   const palette = usePalette();
   const insets = useSafeAreaInsets();

@@ -1,9 +1,10 @@
 import type { PullRequestInfo } from "@zli-v2/contracts";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { StyleSheet, Text, View } from "react-native";
 
-import { useLink } from "../LinkContext.js";
-import { readPullRequest } from "../lib/pullRequests.js";
+import { useLink, useMachine } from "../LinkContext.js";
+import type { RemoteLink } from "../lib/link.js";
+import { lookupPullRequests, readPullRequest } from "../lib/pullRequests.js";
 import { radius, type, usePalette } from "../theme.js";
 import { Tappable } from "./components.js";
 import { Icon } from "./Icon.js";
@@ -35,31 +36,71 @@ export function useCachedPullRequestStates(): Readonly<Record<string, PullReques
   return states;
 }
 
-/** A worktree's pull request, from the cache when it is fresh and read from the desktop when it is not. */
-export function useWorktreePullRequest(worktreeId: string | undefined, online: boolean): PullRequestInfo | undefined {
-  const link = useLink();
-  const [pullRequest, setPullRequest] = useState<PullRequestInfo | undefined>(
-    worktreeId ? cache.get(worktreeId)?.pullRequest : undefined,
-  );
-  useEffect(() => {
-    if (!worktreeId || !online) return undefined;
-    const known = cache.get(worktreeId);
-    if (known && Date.now() - known.at < FRESH) {
-      setPullRequest(known.pullRequest);
-      return undefined;
-    }
-    let live = true;
-    void readPullRequest(link, worktreeId).then((read) => {
+const reading = new Set<string>();
+
+/** Reads a worktree's pull request into the cache once, however many rows show that worktree. */
+function refresh(link: RemoteLink, worktreeId: string): void {
+  const known = cache.get(worktreeId);
+  if (reading.has(worktreeId) || (known && Date.now() - known.at < FRESH)) return;
+  reading.add(worktreeId);
+  void readPullRequest(link, worktreeId)
+    .then((read) => {
       if (read.kind !== "loaded") return;
       cache.set(worktreeId, { at: Date.now(), pullRequest: read.status.pullRequest });
       for (const listener of listeners) listener();
-      if (live) setPullRequest(read.status.pullRequest);
+    })
+    .finally(() => reading.delete(worktreeId));
+}
+
+function follow(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+/** A worktree's pull request, from the cache when it is fresh and read from the desktop when it is not. */
+export function useWorktreePullRequest(worktreeId: string | undefined, online: boolean): PullRequestInfo | undefined {
+  const link = useLink();
+  // Pull requests are read by the desktop that has the files, and another machine does not let a phone ask.
+  const elsewhere = useMachine() !== undefined;
+  useEffect(() => {
+    if (worktreeId && online && !elsewhere) refresh(link, worktreeId);
+  }, [link, worktreeId, online, elsewhere]);
+  return useSyncExternalStore(follow, () => (worktreeId ? cache.get(worktreeId)?.pullRequest : undefined));
+}
+
+export type ChatLink = { url: string; pullRequest?: PullRequestInfo | undefined };
+
+/**
+ * The pull requests a chat's replies link to, without the ones of other projects an agent only read about. Until the
+ * desktop answers there are none; when it cannot answer, every link counts.
+ */
+export function useProjectPullRequests(
+  worktreeId: string | undefined,
+  links: readonly string[],
+  online: boolean,
+): readonly ChatLink[] {
+  const link = useLink();
+  const elsewhere = useMachine() !== undefined;
+  const [found, setFound] = useState<readonly ChatLink[]>([]);
+  const key = links.join(" ");
+  useEffect(() => {
+    if (elsewhere) return setFound((before) => (before.length === 0 ? before : []));
+    const urls = key ? key.split(" ") : [];
+    if (!worktreeId || !online || urls.length === 0) return setFound(urls.map((url) => ({ url })));
+    let current = true;
+    void lookupPullRequests(link, worktreeId, urls).then((pullRequests) => {
+      if (!current) return;
+      setFound(
+        pullRequests
+          ? pullRequests.map((pullRequest) => ({ url: pullRequest.url, pullRequest }))
+          : urls.map((url) => ({ url })),
+      );
     });
     return () => {
-      live = false;
+      current = false;
     };
-  }, [link, worktreeId, online]);
-  return pullRequest;
+  }, [link, worktreeId, key, online, elsewhere]);
+  return found;
 }
 
 /** "owner/repo #12" from a pull request link. */

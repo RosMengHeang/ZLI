@@ -4,6 +4,7 @@
  * inline images, and links inside them. Anything else stays as the text it was, so nothing an agent
  * wrote is lost.
  */
+import { linkLabel } from "@zli-v2/client-runtime";
 
 export type Inline =
   | { kind: "text"; text: string }
@@ -23,6 +24,7 @@ export type Block =
   | { kind: "heading"; level: number; inline: Inline[] }
   | { kind: "paragraph"; inline: Inline[] }
   | { kind: "image"; alt: string; src: string }
+  | { kind: "video"; src: string }
   | { kind: "code"; language: string | undefined; text: string }
   | ListBlock
   | { kind: "quote"; blocks: Block[] }
@@ -33,6 +35,8 @@ const FENCE = /^\s{0,3}(`{3,}|~{3,})(.*)$/u;
 const FENCE_CLOSE = /^\s*(`{3,}|~{3,})\s*$/u;
 const HEADING = /^\s{0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/u;
 const IMAGE = /^\s*!\[([^\]]*)\]\(((?:[^()\n]+|\([^()\n]*\))+)\)\s*$/u;
+const VIDEO_TAG = /^\s*<video\b[^>]*?\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)')[^>]*>(?:.*<\/video>)?\s*$/iu;
+const VIDEO_FILE = /\.(?:mp4|webm|mov|m4v|ogv)(?:[?#].*)?$/iu;
 const ITEM = /^(\s*)(?:([-*+])|(\d{1,9})[.)])\s+(.*)$/u;
 const TASK = /^\[([ xX])\]\s+(.*)$/su;
 const RULE = /^\s{0,3}([-*_])(\s*\1){2,}\s*$/u;
@@ -211,7 +215,16 @@ export function parseMarkdown(source: string): Block[] {
     if (image) {
       flush();
       const rawSrc = cleanTarget(image[2] ?? "");
-      if (rawSrc) blocks.push({ kind: "image", alt: (image[1] ?? "").trim(), src: rawSrc });
+      if (VIDEO_FILE.test(rawSrc)) blocks.push({ kind: "video", src: rawSrc });
+      else if (rawSrc) blocks.push({ kind: "image", alt: (image[1] ?? "").trim(), src: rawSrc });
+      index += 1;
+      continue;
+    }
+
+    const video = VIDEO_TAG.exec(line);
+    if (video) {
+      flush();
+      blocks.push({ kind: "video", src: (video[1] ?? video[2] ?? "").trim() });
       index += 1;
       continue;
     }
@@ -236,7 +249,7 @@ export function parseMarkdown(source: string): Block[] {
         const header = rawHeader.map(parseInline);
         const rows: Inline[][][] = [];
         index += 2;
-        while (index < lines.length && (lines[index] ?? "").includes("|") && (lines[index] ?? "").trim()) {
+        while (index < lines.length && (lines[index] ?? "").includes("|") && !openFence(lines[index] ?? "")) {
           const rowCells = tableCells(lines[index] ?? "");
           rows.push(rawHeader.map((_, column) => parseInline(rowCells[column] ?? "")));
           index += 1;
@@ -271,6 +284,45 @@ export function parseMarkdown(source: string): Block[] {
   }
   flush();
   return blocks;
+}
+
+/** Blocks by the piece of text they came from, so a reply being written keeps the blocks that did not change. */
+export type ParsedPieces = ReadonlyMap<string, Block[]>;
+
+/**
+ * The same blocks as `parseMarkdown`, taking pieces already read from `known`. A reply grows at its end, so only its
+ * last piece is read again for each new word, and the earlier blocks keep their identity.
+ */
+export function parseGrowing(source: string, known: ParsedPieces): { blocks: Block[]; pieces: ParsedPieces } {
+  const pieces = new Map<string, Block[]>();
+  const blocks: Block[] = [];
+  for (const piece of splitPieces(source)) {
+    const parsed = pieces.get(piece) ?? known.get(piece) ?? parseMarkdown(piece);
+    pieces.set(piece, parsed);
+    blocks.push(...parsed);
+  }
+  return { blocks, pieces };
+}
+
+/** Cuts text at the blank lines that end every block: outside code, and not before a list item, which carries a list on. */
+function splitPieces(source: string): string[] {
+  const lines = source.replace(/\r\n?/gu, "\n").split("\n");
+  const pieces: string[] = [];
+  let from = 0;
+  let marker: string | undefined;
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index] ?? "";
+    if (marker !== undefined) {
+      if (closesFence(line, marker)) marker = undefined;
+      continue;
+    }
+    marker = openFence(line)?.marker;
+    if (marker !== undefined || line.trim() || ITEM.test(lines[index + 1] ?? "")) continue;
+    if (index > from) pieces.push(lines.slice(from, index).join("\n"));
+    from = index + 1;
+  }
+  if (from < lines.length) pieces.push(lines.slice(from).join("\n"));
+  return pieces;
 }
 
 type Rule = { pattern: RegExp; make: (match: RegExpExecArray) => { node: Inline; consumed: number } };
@@ -338,7 +390,7 @@ const INLINE_RULES: Rule[] = [
     make: (match) => {
       const url = trimUrl(match[0]);
       return {
-        node: { kind: "link", url, children: [{ kind: "text", text: url }] },
+        node: { kind: "link", url, children: [{ kind: "text", text: linkLabel(url) }] },
         consumed: url.length,
       };
     },
@@ -421,6 +473,7 @@ export function mentionedImages(blocks: readonly Block[]): string[] {
   const walkBlock = (block: Block) => {
     switch (block.kind) {
       case "code":
+      case "video":
       case "rule":
         return;
       case "image":
@@ -457,8 +510,12 @@ export function plainText(inline: readonly Inline[]): string {
     .join("");
 }
 
+/** More than one line of a list can hold, so a long reply is not read whole for its first words. */
+const PREVIEW_SOURCE = 1_200;
+
 /** Markdown read down to one line of plain words, for a chat list's preview. */
-export function previewText(source: string): string {
+export function previewText(text: string): string {
+  const source = text.slice(0, PREVIEW_SOURCE);
   const words = (block: Block): string[] => {
     switch (block.kind) {
       case "heading":
@@ -477,6 +534,7 @@ export function previewText(source: string): string {
         return [block.text];
       case "table":
         return [block.header.map(plainText).join(" ")];
+      case "video":
       case "rule":
         return [];
     }

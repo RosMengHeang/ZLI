@@ -1,6 +1,7 @@
 import { isCompactionRequest } from "@zli-v2/client-runtime";
 import type { ThreadActivityProjection, ThreadActivityTodo, ThreadMessageProjection } from "@zli-v2/contracts";
 
+import { oncePer } from "./listIndex.js";
 import type { SubAgent } from "./subAgents.js";
 
 export type WorkSummary = {
@@ -46,7 +47,8 @@ function summarize(turnId: string, steps: ThreadActivityProjection[]): WorkSumma
 
 /**
  * The chat as the desktop lays it out: each turn's tool steps folded into one work line, placed before the
- * reply they led to. A turn still working with no reply yet keeps its work line at the end.
+ * reply they led to. A turn that was stopped before it replied stays above the message sent after it, and a turn
+ * still working keeps its work line at the end.
  */
 export function transcript(
   messages: readonly ThreadMessageProjection[],
@@ -59,11 +61,19 @@ export function transcript(
     list.push(activity);
     byTurn.set(activity.turnId, list);
   }
+  const before = replylessTurns(messages, byTurn);
   const shown = new Set<string>();
   const items: TranscriptItem[] = [];
+  const pushWork = (turnId: string) => {
+    const steps = byTurn.get(turnId);
+    if (!steps || shown.has(turnId)) return;
+    items.push({ kind: "work", key: `work:${turnId}`, work: summarize(turnId, steps) });
+    shown.add(turnId);
+  };
   let compacted: Extract<TranscriptItem, { kind: "compacted" }> | undefined;
   for (const message of messages) {
     const turnId = message.turnId;
+    for (const stopped of before.get(message.messageId) ?? []) pushWork(stopped);
     if (isCompactionRequest(message)) {
       compacted = { kind: "compacted", key: message.messageId, summary: undefined };
       items.push(compacted);
@@ -76,18 +86,53 @@ export function transcript(
       continue;
     }
     compacted = undefined;
-    if (message.role === "assistant" && turnId && !shown.has(turnId)) {
-      const steps = byTurn.get(turnId);
-      if (steps && steps.length > 0)
-        items.push({ kind: "work", key: `work:${turnId}`, work: summarize(turnId, steps) });
-      shown.add(turnId);
-    }
+    if (message.role === "assistant" && turnId) pushWork(turnId);
     items.push({ kind: "message", key: message.messageId, message });
   }
-  for (const [turnId, steps] of byTurn) {
-    if (!shown.has(turnId)) items.push({ kind: "work", key: `work:${turnId}`, work: summarize(turnId, steps) });
-  }
+  for (const turnId of byTurn.keys()) pushWork(turnId);
   return items;
+}
+
+/**
+ * Turns that ended without a reply, by the message they come before: the first one the person sent after the turn
+ * began. Older chats kept no times, so there a turn goes before the message that led to the next answered turn.
+ */
+function replylessTurns(
+  messages: readonly ThreadMessageProjection[],
+  byTurn: ReadonlyMap<string, readonly ThreadActivityProjection[]>,
+): ReadonlyMap<string, string[]> {
+  const before = new Map<string, string[]>();
+  const answeredAt = new Map<string, number>();
+  messages.forEach((message, index) => {
+    if (message.role === "assistant" && message.turnId && !answeredAt.has(message.turnId)) {
+      answeredAt.set(message.turnId, index);
+    }
+  });
+  const order = [...byTurn.keys()];
+  if (order.every((turnId) => answeredAt.has(turnId))) return before;
+  const prompts = messages.flatMap((message, index) =>
+    message.role === "user" || (message.role === "agent" && message.prompted) ? [{ message, index }] : [],
+  );
+  const timed = prompts.length > 0 && prompts.every(({ message }) => message.createdAt !== undefined);
+  order.forEach((turnId, at) => {
+    if (answeredAt.has(turnId)) return;
+    const steps = byTurn.get(turnId) ?? [];
+    if (at === order.length - 1 && steps.some((step) => step.status === "running")) return;
+    const began = Date.parse(steps.find((step) => step.startedAt)?.startedAt ?? "");
+    let next: ThreadMessageProjection | undefined;
+    if (timed && Number.isFinite(began)) {
+      next = prompts.find(({ message }) => Date.parse(message.createdAt ?? "") > began)?.message;
+    } else {
+      const later = order.slice(at + 1).find((other) => answeredAt.has(other));
+      const reply = later === undefined ? undefined : answeredAt.get(later);
+      next = reply === undefined ? undefined : prompts.findLast(({ index }) => index < reply)?.message;
+    }
+    if (!next) return;
+    const list = before.get(next.messageId) ?? [];
+    list.push(turnId);
+    before.set(next.messageId, list);
+  });
+  return before;
 }
 
 /** `next` with the items that did not change taken from `previous`, so the list redraws only the rows that did. */
@@ -186,14 +231,11 @@ export function turnStarts(items: readonly TranscriptItem[]): Map<string, string
 
 const PULL_LINK = /https:\/\/[^\s/]+\/[^\s/]+\/[^\s/]+\/pull\/\d+/gu;
 
+const linksIn = oncePer((message: Pick<ThreadMessageProjection, "text">) => [
+  ...new Set([...message.text.matchAll(PULL_LINK)].map(([url]) => url)),
+]);
+
 /** Pull request links the chat's replies mention, each once, in the order they first appear. */
 export function pullRequestLinks(messages: readonly Pick<ThreadMessageProjection, "role" | "text">[]): string[] {
-  const links: string[] = [];
-  for (const message of messages) {
-    if (message.role !== "assistant") continue;
-    for (const match of message.text.matchAll(PULL_LINK)) {
-      if (!links.includes(match[0])) links.push(match[0]);
-    }
-  }
-  return links;
+  return [...new Set(messages.flatMap((message) => (message.role === "assistant" ? linksIn(message) : [])))];
 }

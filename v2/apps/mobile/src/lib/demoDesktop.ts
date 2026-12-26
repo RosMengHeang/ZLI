@@ -3,19 +3,22 @@ import {
   type BuddyGroup,
   type BuddyProjection,
   type GitBranchesResult,
+  PhoneRunAction,
   type ReviewProjection,
   RuntimeProjection,
 } from "@zli-v2/contracts";
-import type {
-  ClientControl,
-  RemoteCloseInfo,
-  RemoteSession,
-  RemoteTransport,
-  ServerControl,
-  ServerUpdate,
+import {
+  type ClientControl,
+  PhoneMachine,
+  type RemoteCloseInfo,
+  type RemoteSession,
+  type RemoteTransport,
+  type ServerControl,
+  type ServerUpdate,
 } from "@zli-v2/remote-protocol";
 
 import { DEMO_PICTURE } from "./demoPicture.js";
+import { DemoRuns } from "./demoRuns.js";
 import { ids, sampleProjection } from "./fixtures.js";
 import type { StoredPairing } from "./pairingRecord.js";
 
@@ -263,6 +266,143 @@ function demoHelperThreads() {
   ];
 }
 
+/** Threads on the one other computer the demo desktop is connected to. */
+const machineIds = {
+  main: "aa000000-0000-4000-8000-000000000001",
+  dark: "aa000000-0000-4000-8000-000000000002",
+  notes: "aa000000-0000-4000-8000-000000000003",
+  turn: "aa000000-0000-4000-8000-000000000004",
+};
+
+/** The one other computer the demo desktop is connected to, with the chats it lists for the phone. */
+export function demoMachine(): PhoneMachine {
+  return PhoneMachine.parse({
+    id: "demo-laptop",
+    name: "Laptop upstairs",
+    state: "connected",
+    chats: [
+      {
+        threadId: machineIds.dark,
+        title: "Add the dark theme",
+        provider: "claude-code",
+        project: "app",
+        branch: "feat/dark-theme",
+        status: "working",
+        needsYou: false,
+        text: "Editing src/theme.ts",
+        lastAt: new Date(Date.now() - 3 * 60_000).toISOString(),
+      },
+      {
+        threadId: machineIds.notes,
+        title: "Draft the release notes",
+        provider: "codex",
+        project: "app",
+        branch: "main",
+        status: "waiting",
+        needsYou: true,
+        text: "Can I run the build? It writes to dist/.",
+        lastAt: new Date(Date.now() - 12 * 60_000).toISOString(),
+      },
+    ],
+  });
+}
+
+/** What that other computer runs, so a chat opened from the list opens on it. */
+function demoMachineProjection(): RuntimeProjection {
+  const base = sampleProjection();
+  return RuntimeProjection.parse({
+    ...base,
+    projects: [{ projectId: ids.project, path: "/Users/dev/app", name: "app" }],
+    worktrees: [
+      {
+        worktreeId: machineIds.main,
+        projectId: ids.project,
+        path: "/Users/dev/app",
+        branch: "main",
+        status: "ready",
+        kind: "checkout",
+      },
+      {
+        worktreeId: machineIds.dark,
+        projectId: ids.project,
+        path: "/Users/dev/app-worktrees/dark-theme",
+        branch: "feat/dark-theme",
+        status: "ready",
+      },
+    ],
+    threads: [
+      {
+        threadId: machineIds.dark,
+        worktreeId: machineIds.dark,
+        provider: "claude-code",
+        name: "Add the dark theme",
+        status: "working",
+        activeTurnId: machineIds.turn,
+        capabilities: {},
+      },
+      {
+        threadId: machineIds.notes,
+        worktreeId: machineIds.main,
+        provider: "codex",
+        name: "Draft the release notes",
+        status: "idle",
+        capabilities: {},
+      },
+    ],
+    providers: DEMO_PROVIDERS,
+    messages: [
+      {
+        messageId: "mm1",
+        threadId: machineIds.dark,
+        role: "user",
+        text: "Add a dark theme and a switch in Settings.",
+      },
+      {
+        messageId: "mm2",
+        threadId: machineIds.dark,
+        role: "assistant",
+        turnId: machineIds.turn,
+        text: "The tokens live in src/theme.ts. I'm adding the dark palette and the switch now.",
+      },
+      {
+        messageId: "mm3",
+        threadId: machineIds.notes,
+        role: "user",
+        text: "Draft the release notes for 1.4 and publish them.",
+      },
+      {
+        messageId: "mm4",
+        threadId: machineIds.notes,
+        role: "assistant",
+        text: "The draft is ready. The build has to run before it can be published.",
+      },
+    ],
+    requests: [
+      {
+        requestId: "mr1",
+        threadId: machineIds.notes,
+        kind: "approval",
+        payload: { toolName: "Bash", input: { command: "npm run build" } },
+      },
+    ],
+    activities: [
+      {
+        activityId: "ma1",
+        threadId: machineIds.dark,
+        turnId: machineIds.turn,
+        kind: "file-edit",
+        title: "Editing src/theme.ts",
+        status: "running",
+        startedAt: new Date(Date.now() - 60_000).toISOString(),
+      },
+    ],
+    terminals: [],
+    browserTabs: [],
+    attention: [],
+    queuedMessages: [],
+  });
+}
+
 const DEMO_PR_BODY = `## What changed
 
 The login form had an \`onKeyDown\` handler that called \`submit()\` on Enter, on top of the form's own submit. Pressing Enter sent two requests.
@@ -396,7 +536,11 @@ function demoLimits() {
         label: "Work",
         state: "ok",
         plan: "Team",
-        windows: [{ durationMinutes: 300, usedPercent: 28, resetsAt: inHours(3) }],
+        windows: [
+          { durationMinutes: 300, usedPercent: 28, resetsAt: inHours(3) },
+          { durationMinutes: 300, usedPercent: 55, resetsAt: inHours(2), kind: "fallback", scope: "Droid Core" },
+          { durationMinutes: 43_200, usedPercent: 21, resetsAt: inHours(320), kind: "fallback", scope: "Droid Core" },
+        ],
       },
       {
         provider: "droid",
@@ -640,8 +784,20 @@ export function demoProjection(): RuntimeProjection {
         // The demo agents switch model and permissions mid-chat, so the composer's pickers can be tried.
         capabilities: { ...thread.capabilities, modelSwitch: "in-session", permissionSwitch: "in-session" },
         ...(thread.provider === "codex" ? { model: "gpt-5.5-codex" } : {}),
+        ...(thread.threadId === ids.stopped
+          ? { suggestion: { id: "demo-readme", text: "Add the uninstall steps too." } }
+          : {}),
       })),
       ...demoHelperThreads(),
+      {
+        threadId: "3c4d5e6f-7a8b-4c3d-8e4f-5a6b7c8d9e10",
+        worktreeId: ids.main,
+        provider: "droid",
+        name: "Write the changelog",
+        status: "idle",
+        capabilities: { modelSwitch: "in-session", permissionSwitch: "in-session" },
+        suggestion: { id: "demo-notes", text: "Add the beta fixes too, then open a pull request." },
+      },
     ],
     queuedMessages: [
       {
@@ -653,6 +809,26 @@ export function demoProjection(): RuntimeProjection {
     ],
     providers: DEMO_PROVIDERS,
     reviews: [demoReview()],
+    terminals: [
+      ...(base.terminals ?? []),
+      {
+        terminalId: "7a8b9c0d-1e2f-4a7b-8c8d-9e0f1a2b3c4e",
+        worktreeId: ids.feature,
+        title: "pnpm dev",
+        status: "running",
+        lastSequence: 8,
+        kind: "shell",
+      },
+    ],
+    devServers: [
+      {
+        worktreeId: ids.feature,
+        terminalId: "7a8b9c0d-1e2f-4a7b-8c8d-9e0f1a2b3c4e",
+        url: "http://localhost:5173/",
+        port: 5173,
+        detectedAt: new Date(Date.now() - 3_600_000).toISOString(),
+      },
+    ],
     activities: demoActivities(),
     buddies: [
       demoBuddy(buddyIds.nova, "Nova", "sky", 0, {
@@ -860,7 +1036,25 @@ export function demoProjection(): RuntimeProjection {
         text: "The build folder only holds generated output, so I can delete it and rebuild.",
       },
       { messageId: "m6", threadId: ids.stopped, role: "user", text: "Update the README install steps." },
+      {
+        messageId: "n1",
+        threadId: "3c4d5e6f-7a8b-4c3d-8e4f-5a6b7c8d9e10",
+        role: "user",
+        text: "Write the changelog for 1.4 from the merged pull requests.",
+      },
+      {
+        messageId: "n2",
+        threadId: "3c4d5e6f-7a8b-4c3d-8e4f-5a6b7c8d9e10",
+        role: "assistant",
+        text: "Drafted the highlights and the fixes from https://github.com/example/app/pull/43 and https://github.com/example/app/issues/38.",
+      },
       { messageId: "m7", threadId: ids.stopped, role: "assistant", text: "Done. The install section now uses pnpm." },
+      {
+        messageId: "m8",
+        threadId: ids.stopped,
+        role: "assistant",
+        text: 'Recorded the new flow:\n\n<video src="/demo/install.mp4" controls></video>',
+      },
     ],
   });
 }
@@ -1343,6 +1537,12 @@ export async function openDemoSession(): Promise<RemoteSession> {
     if (later) setTimeout(() => show(later(projection)), DEMO_REPLY_MS);
     return result;
   };
+  const runs = new DemoRuns({
+    projection: () => projection,
+    show,
+    onChange: (groups) => update({ type: "gateway.runs", groups }),
+  });
+  projection = runs.seed(projection);
   const switches = new ChatSwitches();
   let lastId = 0;
   const stopSwitches = new ChatSwitchRunner(switches, {
@@ -1377,6 +1577,15 @@ export async function openDemoSession(): Promise<RemoteSession> {
     },
     send(input) {
       const deviceMessage = input as ClientControl;
+      if (deviceMessage.type === "gateway.machines.follow") {
+        update({ type: "gateway.machines", machines: [demoMachine()] });
+        return;
+      }
+      if (deviceMessage.type === "gateway.machine.open") {
+        // The environment stays the same, so the runtime handshake still answers; only the chats change.
+        projection = demoMachineProjection();
+        return;
+      }
       if (deviceMessage.type === "gateway.switches.follow") {
         update({ type: "gateway.switches", switches: switches.summary() });
         return;
@@ -1388,6 +1597,22 @@ export async function openDemoSession(): Promise<RemoteSession> {
           requestId,
           answer: request.action === "context" ? {} : switches.act(request),
         });
+        return;
+      }
+      if (deviceMessage.type === "gateway.runs.follow") {
+        update({ type: "gateway.runs", groups: runs.groups() });
+        return;
+      }
+      if (deviceMessage.type === "gateway.runs.start" || deviceMessage.type === "gateway.runs.keep") {
+        const { requestId, type, ...asked } = deviceMessage;
+        const action = PhoneRunAction.safeParse({ action: type === "gateway.runs.start" ? "start" : "keep", ...asked });
+        const answer = action.success ? runs.act(action.data) : { error: action.error.issues[0]?.message };
+        update({ type: "gateway.runs.answer", requestId, answer });
+        return;
+      }
+      if (deviceMessage.type === "gateway.scratch.ensure") {
+        const answer = runs.scratch();
+        update({ type: "gateway.scratch", requestId: deviceMessage.requestId, answer });
         return;
       }
       if (deviceMessage.type === "gateway.devices") {
@@ -1447,6 +1672,7 @@ export async function openDemoSession(): Promise<RemoteSession> {
       if (closed) return;
       closed = true;
       stopSwitches();
+      runs.stop();
       for (const listener of closeListeners) listener({ failure: "network", code: 1000 });
     },
     onMessage(listener) {
@@ -1473,6 +1699,9 @@ export async function openDemoSession(): Promise<RemoteSession> {
       hosts: demoPairing.hosts,
       port: demoPairing.port,
       switches: true,
+      runs: true,
+      scratch: true,
+      machines: true,
     },
   };
 }

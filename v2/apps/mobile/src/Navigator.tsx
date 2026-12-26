@@ -12,11 +12,13 @@ import { BuddiesScreen } from "./screens/BuddiesScreen.js";
 import { BuddyChatScreen } from "./screens/BuddyChatScreen.js";
 import { BuddyProfileScreen } from "./screens/BuddyProfileScreen.js";
 import { ChangesScreen } from "./screens/ChangesScreen.js";
+import { CompareRunsScreen } from "./screens/CompareRunsScreen.js";
 import { DiffScreen } from "./screens/DiffScreen.js";
 import { GroupChatScreen } from "./screens/GroupChatScreen.js";
 import { GroupSettingsScreen } from "./screens/GroupSettingsScreen.js";
 import { HomeScreen } from "./screens/HomeScreen.js";
 import { LocalPreviewScreen } from "./screens/LocalPreviewScreen.js";
+import { MachineChatScreen } from "./screens/MachineChatScreen.js";
 import { NewBuddyScreen } from "./screens/NewBuddyScreen.js";
 import { NewChatScreen } from "./screens/NewChatScreen.js";
 import { NewGroupScreen } from "./screens/NewGroupScreen.js";
@@ -195,6 +197,15 @@ function Screen({ route, onForget }: { route: Route; onForget: () => Promise<voi
       return <HomeScreen />;
     case "agent":
       return <AgentScreen key={route.threadId} threadId={route.threadId} />;
+    case "machineChat":
+      return (
+        <MachineChatScreen
+          key={`${route.machineId}:${route.threadId}`}
+          machineId={route.machineId}
+          machineName={route.machineName}
+          threadId={route.threadId}
+        />
+      );
     case "subAgent":
       return (
         <SubAgentTaskScreen
@@ -245,6 +256,8 @@ function Screen({ route, onForget }: { route: Route; onForget: () => Promise<voi
       );
     case "diff":
       return <DiffScreen key={`${route.worktreeId}:${route.path}`} worktreeId={route.worktreeId} path={route.path} />;
+    case "compareRuns":
+      return <CompareRunsScreen key={route.groupId} groupId={route.groupId} />;
     case "settings":
       return <SettingsScreen />;
     case "settingsPage":

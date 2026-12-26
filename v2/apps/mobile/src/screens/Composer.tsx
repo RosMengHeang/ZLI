@@ -15,11 +15,12 @@ import {
   startingPermission,
   type ThreadProjection,
   type ThreadQueuedMessage,
+  type ThreadSuggestion,
 } from "@zli-v2/contracts";
 import { useEffect, useMemo, useState } from "react";
 import { ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 
-import { useLink } from "../LinkContext.js";
+import { useLink, useMachine } from "../LinkContext.js";
 import { attachmentUploads, heldPhotos, MAX_ATTACHMENTS } from "../lib/attachments.js";
 import { readDraft, useDraft } from "../lib/drafts.js";
 import { type CommandOutcome, sendCommand } from "../lib/launch.js";
@@ -30,15 +31,18 @@ import { usePrefs } from "../PrefsContext.js";
 import { newId } from "../platform.js";
 import { radius, space, TAP, type, usePalette } from "../theme.js";
 import { PasteImageButton, PhotoStrip, useClipboardImage, usePhotoDrafts } from "../ui/AttachPhotos.js";
-import { Button, IconButton, Tappable } from "../ui/components.js";
+import { Button, IconButton, SheetOption, StopButton, Tappable } from "../ui/components.js";
 import { Icon } from "../ui/Icon.js";
 import { ModelChip, ModelPicker } from "../ui/ModelPicker.js";
+import { StartRunsSheet, useCanStartRuns } from "./StartRunsSheet.js";
 
 const NO_MESSAGES: readonly ThreadQueuedMessage[] = [];
+/** Suggestions the person waved away, for as long as the app runs. */
+const dismissed = new Set<string>();
 
 /**
  * The desktop composer on a phone: the message, then one row with + for photos, one Model chip (model, reasoning
- * and permissions), and Send. While the agent works and nothing is typed, Send's place holds a red Stop. Another
+ * and permissions), and Send. While the agent works and nothing is typed, Send's place holds Stop. Another
  * agent picked under Model takes the chat over once the reply is done.
  */
 export function Composer({
@@ -60,6 +64,7 @@ export function Composer({
   onSwitchAgent,
   onError,
   submit,
+  suggestion,
 }: {
   thread: ThreadProjection;
   name: string;
@@ -86,14 +91,39 @@ export function Composer({
   onError: (message: string | undefined) => void;
   /** Sends the message some other way than to this chat. */
   submit?: (question: SideQuestion) => Promise<CommandOutcome>;
+  /** A guess at the next message, offered while nothing is typed. */
+  suggestion?: ThreadSuggestion | undefined;
 }) {
   const link = useLink();
+  const machine = useMachine();
   const palette = usePalette();
   const [draft, setDraft] = useDraft(draftKey);
-  const drafts = usePhotoDrafts(onError, draftKey);
+  const canRun = useCanStartRuns(thread.threadId) && !submit;
+  const [startingRuns, setStartingRuns] = useState(false);
+  const drafts = usePhotoDrafts(onError, draftKey, (close, photos) =>
+    canRun ? (
+      <SheetOption
+        icon="users"
+        label="Send to several agents"
+        description={
+          photos.length > 0
+            ? "Runs take words only. Remove the photos first."
+            : draft.trim()
+              ? "Each works in its own worktree. Keep the best one."
+              : "Write a message first."
+        }
+        disabled={photos.length > 0 || !draft.trim()}
+        onPress={() => {
+          close();
+          setStartingRuns(true);
+        }}
+      />
+    ) : null,
+  );
   const [sending, setSending] = useState<"queue" | "steer">();
   const [focused, setFocused] = useState(false);
   const [picking, setPicking] = useState(false);
+  const [, setDismissals] = useState(0);
   const [accounts, setAccounts] = useState<ProviderAccountOption[]>([]);
   const [model, setModel] = useState<string | undefined>(thread.model);
   const availableProviders = useMemo<FoundProvider[]>(() => {
@@ -102,7 +132,7 @@ export function Composer({
     return provider?.status === "found" ? [provider] : [];
   }, [allProviders, provider]);
   useEffect(() => {
-    if (!picking || !online) return;
+    if (!picking || !online || machine) return;
     let active = true;
     void link
       .command({ type: "limits.read" })
@@ -116,7 +146,7 @@ export function Composer({
     return () => {
       active = false;
     };
-  }, [picking, online, link]);
+  }, [picking, online, machine, link]);
   const threadMode = savedPermission(thread.provider, thread.permissionMode);
   const [permissionMode, setPermissionMode] = useState<PermissionMode>(threadMode);
   useEffect(() => setPermissionMode(threadMode), [threadMode]);
@@ -264,6 +294,7 @@ export function Composer({
   // Something to send: words or photos. Until then, a running agent's button stops it.
   const typed = draft.trim().length > 0 || photos.length > 0;
   const canSend = online && typed && !sending && !drafts.attaching;
+  const guess = suggestion && !typed && !waiting && !dismissed.has(suggestion.id) ? suggestion : undefined;
 
   /** `steer` stops the running turn so this message goes next, as the desktop's Steer does. */
   const send = async (steer = false) => {
@@ -333,7 +364,7 @@ export function Composer({
 
   return (
     <View style={local.wrap}>
-      {clipboardImage && drafts.room > 0 ? (
+      {clipboardImage && drafts.room > 0 && !machine ? (
         <PasteImageButton onPress={drafts.paste} disabled={!online || drafts.attaching} />
       ) : null}
       <View
@@ -377,6 +408,31 @@ export function Composer({
             )}
           </View>
         ) : null}
+        {guess ? (
+          <View style={[local.suggestion, { borderBottomColor: palette.border }]}>
+            <Tappable
+              accessibilityRole="button"
+              accessibilityLabel={`Use suggested message: ${guess.text}`}
+              onPress={() => setDraft(guess.text)}
+              focusRadius={radius.sm}
+              style={({ pressed }) => [local.suggestionTake, pressed ? { opacity: 0.6 } : null]}
+            >
+              <Text style={[local.suggestionLabel, { color: palette.dim }]}>Suggested</Text>
+              <Text style={[local.changeText, { color: palette.text }]} numberOfLines={2}>
+                {guess.text}
+              </Text>
+            </Tappable>
+            <IconButton
+              icon="x"
+              label="Dismiss suggestion"
+              variant="plain"
+              onPress={() => {
+                dismissed.add(guess.id);
+                setDismissals((count) => count + 1);
+              }}
+            />
+          </View>
+        ) : null}
         <PhotoStrip photos={photos} attaching={drafts.attaching} onRemove={drafts.remove} />
         <TextInput
           accessibilityLabel={`Message to ${name}`}
@@ -407,15 +463,17 @@ export function Composer({
             style={local.chipsScroll}
             contentContainerStyle={local.chips}
           >
-            <IconButton
-              icon="plus"
-              label="Attach photos"
-              variant="plain"
-              busy={drafts.attaching}
-              disabled={!online || drafts.room === 0}
-              {...(drafts.room === 0 ? { accessibilityHint: `A message takes up to ${MAX_ATTACHMENTS} photos` } : {})}
-              onPress={drafts.openSheet}
-            />
+            {machine ? null : (
+              <IconButton
+                icon="plus"
+                label={canRun ? "Attach photos or send to several agents" : "Attach photos"}
+                variant="plain"
+                busy={drafts.attaching}
+                disabled={!online || drafts.room === 0}
+                {...(drafts.room === 0 ? { accessibilityHint: `A message takes up to ${MAX_ATTACHMENTS} photos` } : {})}
+                onPress={drafts.openSheet}
+              />
+            )}
             <ModelChip
               model={shown.model}
               label={shownLabel}
@@ -447,12 +505,11 @@ export function Composer({
               </Tappable>
             ) : null}
             {running && !typed ? (
-              // While the agent works and nothing is typed, the send button's place holds one red Stop.
-              <IconButton
-                icon="stop"
+              // While the agent works and nothing is typed, the send button's place holds Stop.
+              <StopButton
                 label="Stop this turn"
-                variant="danger"
-                busy={interrupting}
+                running={running}
+                stopping={interrupting}
                 disabled={!online}
                 onPress={onInterrupt}
               />
@@ -471,6 +528,16 @@ export function Composer({
       </View>
 
       {drafts.sheet}
+      <StartRunsSheet
+        visible={startingRuns}
+        thread={thread}
+        prompt={draft.trim()}
+        onClose={() => setStartingRuns(false)}
+        onStarted={() => {
+          setStartingRuns(false);
+          setDraft("");
+        }}
+      />
       <ModelPicker
         visible={picking}
         onClose={() => setPicking(false)}
@@ -543,6 +610,14 @@ const local = StyleSheet.create({
     paddingBottom: space.sm,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
+  suggestion: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingLeft: space.md + 2,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  suggestionTake: { flex: 1, minWidth: 0, minHeight: TAP, justifyContent: "center", paddingVertical: space.sm },
+  suggestionLabel: { ...type.caption },
   changeText: { ...type.footnote },
   changeDetail: { ...type.caption },
   changeActions: { flexDirection: "row", flexWrap: "wrap", gap: space.sm },

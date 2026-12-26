@@ -3,6 +3,7 @@ import type {
   PullRequestCheckLogResult,
   PullRequestCommentsResult,
   PullRequestInfo,
+  PullRequestLookupResult,
   PullRequestStatusResult,
   RuntimeProjection,
   WorktreeProjection,
@@ -60,6 +61,23 @@ export async function readPullRequest(link: Pick<RemoteLink, "command">, worktre
     return { kind: "loaded", status: response.result as PullRequestStatusResult };
   } catch (cause) {
     return { kind: "failed", message: cause instanceof Error ? cause.message : "The desktop did not answer." };
+  }
+}
+
+/**
+ * The pull requests behind a chat's links that belong to its project, or undefined when the desktop cannot tell, as
+ * one from before phones could ask.
+ */
+export async function lookupPullRequests(
+  link: Pick<RemoteLink, "command">,
+  worktreeId: string,
+  urls: readonly string[],
+): Promise<readonly PullRequestInfo[] | undefined> {
+  try {
+    const response = await link.command({ type: "review.pr.lookup", worktreeId, urls: urls.slice(-30) });
+    return response.accepted ? (response.result as PullRequestLookupResult).pullRequests : undefined;
+  } catch {
+    return undefined;
   }
 }
 

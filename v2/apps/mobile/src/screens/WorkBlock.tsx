@@ -2,6 +2,7 @@ import { latestThoughtLine } from "@zli-v2/client-runtime";
 import { memo, useEffect, useState } from "react";
 import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
 
+import { useMachine } from "../LinkContext.js";
 import { type WorkSummary, workLabel } from "../lib/transcript.js";
 import { useNavigation } from "../navigation.js";
 import { usePrefs } from "../PrefsContext.js";
@@ -31,6 +32,7 @@ export const WorkBlock = memo(function WorkBlock({
 }) {
   const palette = usePalette();
   const navigation = useNavigation();
+  const machine = useMachine();
   const [open, setOpen] = useState(usePrefs().prefs.steps === "open");
   const label = workLabel(work);
   const tone = work.failed > 0 ? palette.tones.red.ink : palette.tones.green.ink;
@@ -99,7 +101,7 @@ export const WorkBlock = memo(function WorkBlock({
               ) : null}
             </View>
           ))}
-          {worktreeId && work.files.length > 0 ? (
+          {worktreeId && !machine && work.files.length > 0 ? (
             <Tappable
               accessibilityRole="button"
               accessibilityLabel={`Review changes, ${work.files.length} ${work.files.length === 1 ? "file" : "files"}`}

@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 
-import { mentionedImages, parseInline, parseMarkdown, plainText, previewText } from "./markdown.js";
+import {
+  mentionedImages,
+  type ParsedPieces,
+  parseGrowing,
+  parseInline,
+  parseMarkdown,
+  plainText,
+  previewText,
+} from "./markdown.js";
 
 describe("parseMarkdown", () => {
   it("reads headings, paragraphs, and fenced code", () => {
@@ -66,10 +74,73 @@ describe("parseInline", () => {
       {
         kind: "link",
         url: "https://github.com/a/b/pull/3",
-        children: [{ kind: "text", text: "https://github.com/a/b/pull/3" }],
+        children: [{ kind: "text", text: "PR #3" }],
       },
       { kind: "text", text: "." },
     ]);
+  });
+});
+
+describe("videos", () => {
+  it("reads a video tag or a video file in image syntax", () => {
+    expect(parseMarkdown('<video src="out/demo.mp4" controls></video>')).toEqual([
+      { kind: "video", src: "out/demo.mp4" },
+    ]);
+    expect(parseMarkdown("![Demo](out/demo.webm)")).toEqual([{ kind: "video", src: "out/demo.webm" }]);
+    expect(parseMarkdown("![Demo](out/demo.png)")).toEqual([{ kind: "image", alt: "Demo", src: "out/demo.png" }]);
+  });
+});
+
+describe("parseGrowing", () => {
+  const PARTS = [
+    "# Title",
+    "Some **bold** words",
+    "- one",
+    "  - nested",
+    "1. first",
+    "> quote",
+    "```ts",
+    "```",
+    "~~~",
+    "| a | b |",
+    "| - | - |",
+    "---",
+    "  indented words",
+    "![x](y.png)",
+    "",
+    "",
+    "",
+  ];
+
+  /** The same sequence each run, so a failure can be repeated. */
+  function random(seed: number) {
+    let state = seed;
+    return () => {
+      state = (state * 1_103_515_245 + 12_345) % 2_147_483_648;
+      return state / 2_147_483_648;
+    };
+  }
+
+  it("reads the same blocks as parseMarkdown at every point of a growing reply", () => {
+    for (let seed = 1; seed <= 300; seed += 1) {
+      const next = random(seed);
+      const lines = Array.from({ length: 14 }, () => PARTS[Math.floor(next() * PARTS.length)] ?? "");
+      let pieces: ParsedPieces = new Map();
+      for (let count = 1; count <= lines.length; count += 1) {
+        const source = lines.slice(0, count).join("\n");
+        const grown = parseGrowing(source, pieces);
+        pieces = grown.pieces;
+        expect(grown.blocks, source).toEqual(parseMarkdown(source));
+      }
+    }
+  });
+
+  it("keeps the blocks that did not change", () => {
+    const first = parseGrowing("# Title\n\nDone.\n\nNow", new Map());
+    const second = parseGrowing("# Title\n\nDone.\n\nNow the tests", first.pieces);
+    expect(second.blocks[0]).toBe(first.blocks[0]);
+    expect(second.blocks[1]).toBe(first.blocks[1]);
+    expect(second.blocks[2]).not.toBe(first.blocks[2]);
   });
 });
 

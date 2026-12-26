@@ -3,7 +3,7 @@ import { savedPermission, startingPermission } from "@zli-v2/contracts";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Linking, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useLink, useLinkSnapshot } from "../LinkContext.js";
+import { useLink, useLinkSnapshot, useMachine } from "../LinkContext.js";
 import { chatDraftKey } from "../lib/drafts.js";
 import { sendCommand } from "../lib/launch.js";
 import { sideChatOf } from "../lib/sideChat.js";
@@ -25,15 +25,14 @@ import {
   Button,
   EmptyState,
   Header,
+  IconButton,
   Notice,
   Sheet,
   SheetOption,
   StatusDot,
-  Tappable,
 } from "../ui/components.js";
-import { Icon } from "../ui/Icon.js";
-import { AgentStack } from "../ui/ProviderMark.js";
-import { PullBadge, pullLabel, useWorktreePullRequest } from "../ui/PullBadge.js";
+import { AgentMarks } from "../ui/ProviderMark.js";
+import { PullBadge, pullLabel, useProjectPullRequests, useWorktreePullRequest } from "../ui/PullBadge.js";
 import { useAgentTools } from "./agentTools.js";
 import { ChatLog } from "./ChatLog.js";
 import { Composer } from "./Composer.js";
@@ -43,6 +42,8 @@ import { HandChatSheet } from "./HandChatSheet.js";
 import { useListActions } from "./ListActions.js";
 import { PlanCard } from "./PlanCard.js";
 import { RequestCard } from "./RequestCard.js";
+import { RunningCard, useRunning } from "./Running.js";
+import { ChatRuns } from "./RunRows.js";
 import { SideChatScreen } from "./SideChatScreen.js";
 import { UpNext } from "./UpNext.js";
 import { UsageLimitNotice } from "./UsageLimitNotice.js";
@@ -52,12 +53,15 @@ import { useTranscript } from "./useTranscript.js";
 /** A chat. One that was opened beside another chat shows as that chat's side chat. */
 export function AgentScreen({ threadId }: { threadId: string }) {
   const main = useLinkSnapshot().projection?.threads.find((thread) => thread.threadId === threadId)?.forkOf;
-  return main ? <SideChatScreen mainId={main} /> : <ChatScreen threadId={threadId} />;
+  const machine = useMachine();
+  // Side chats ask the desktop to open one, which a machine connection does not allow.
+  return main && !machine ? <SideChatScreen mainId={main} /> : <ChatScreen threadId={threadId} />;
 }
 
 function ChatScreen({ threadId: openedId }: { threadId: string }) {
   const navigation = useNavigation();
   const link = useLink();
+  const machine = useMachine();
   const snapshot = useLinkSnapshot();
   const palette = usePalette();
   const insets = useSafeAreaInsets();
@@ -70,8 +74,6 @@ function ChatScreen({ threadId: openedId }: { threadId: string }) {
   const [devicesOpen, setDevicesOpen] = useState(false);
   const closeDevices = useCallback(() => setDevicesOpen(false), []);
   const [handing, setHanding] = useState(false);
-  const [topBarHeight, setTopBarHeight] = useState(insets.top + 62);
-  const [dockHeight, setDockHeight] = useState(insets.bottom + 124);
   const tools = useAgentTools(threadId, setError);
   const actions = useListActions(setError);
   const { items, liveLabel, plan } = useTranscript(projection, thread);
@@ -93,6 +95,8 @@ function ChatScreen({ threadId: openedId }: { threadId: string }) {
   const requests = useMemo(() => pendingRequests(projection, threadId), [projection, threadId]);
   const worktreeId = thread?.worktreeId;
   const pullRequest = useWorktreePullRequest(worktreeId, snapshot.state.kind === "online");
+  const chatPulls = useProjectPullRequests(worktreeId, links, snapshot.state.kind === "online");
+  const running = useRunning(projection, thread, chain, snapshot.state.kind === "online");
 
   if (!projection || !thread) {
     return (
@@ -102,7 +106,7 @@ function ChatScreen({ threadId: openedId }: { threadId: string }) {
           {...(projection ? { icon: "message" as const } : {})}
           title={projection ? "This chat is gone" : "Loading the conversation"}
           busy={!projection}
-          message={projection ? "Its session was deleted on the desktop." : undefined}
+          message={projection ? `Its session was deleted on ${machine?.name ?? "the desktop"}.` : undefined}
           action={projection ? { label: "Back to the list", onPress: navigation.back } : undefined}
         />
       </View>
@@ -115,14 +119,20 @@ function ChatScreen({ threadId: openedId }: { threadId: string }) {
   const queued = queuedMessages(projection, threadId);
   const online = snapshot.state.kind === "online";
   const ended = thread.status === "stopped" || thread.status === "failed";
-  const running = thread.status === "working";
-  const otherLinks = links.filter((url) => url !== pullRequest?.url);
-  const pullCount = (pullRequest ? 1 : 0) + otherLinks.length;
+  const working = thread.status === "working";
+  const otherPulls = chatPulls.filter(({ url }) => url !== pullRequest?.url);
+  const pullCount = (pullRequest ? 1 : 0) + otherPulls.length;
+
+  const runs = (snapshot.runs ?? []).filter(
+    ({ sourceThreadId, sourceSessionId }) =>
+      (sourceThreadId !== undefined && chain.split(" ").includes(sourceThreadId)) ||
+      sourceSessionId === thread.sessionId,
+  );
 
   const openPulls = () => {
     if (pullCount > 1) setPullsOpen(true);
-    else if (pullRequest && worktree) navigation.push({ name: "pull", worktreeId: worktree.worktreeId });
-    else if (otherLinks[0]) void Linking.openURL(otherLinks[0]).catch(() => {});
+    else if (pullRequest && worktree && !machine) navigation.push({ name: "pull", worktreeId: worktree.worktreeId });
+    else if (otherPulls[0]) void Linking.openURL(otherPulls[0].url).catch(() => {});
   };
 
   const said = items.some(
@@ -137,8 +147,9 @@ function ChatScreen({ threadId: openedId }: { threadId: string }) {
   // An agent that took the chat over reads the conversation so far with its first message.
   const needsContext = thread.continues !== undefined && !said && queued.length === 0;
   const hasSide = sideChatOf(projection, threadId) !== undefined;
+  const settled = !working && thread.status !== "waiting" && requests.length === 0 && queued.length === 0 && said;
   const askAside = () => navigation.push({ name: "side", mainId: threadId });
-  const canSide = said && !ended;
+  const canSide = said && !ended && !machine;
   /** For a desktop too old to move a chat itself: the new agent starts without the conversation. */
   const switchAgent = async (nextProvider: string, nextModel: string | undefined, nextAccountId?: string) => {
     if (!worktree) return;
@@ -170,110 +181,78 @@ function ChatScreen({ threadId: openedId }: { threadId: string }) {
     }
   };
 
+  const openMenu = () =>
+    actions.openAgentMenu(thread, name, providerName(thread.provider, projection.providers), [
+      ...tools,
+      ...(online && !machine
+        ? [{ label: "Devices", icon: "smartphone" as const, onPress: () => setDevicesOpen(true) }]
+        : []),
+      ...(canSide
+        ? [
+            {
+              label: "Side chat",
+              icon: "message" as const,
+              description: hasSide ? "Return to the side chat" : "Ask an aside without interrupting",
+              onPress: askAside,
+            },
+          ]
+        : []),
+      ...(!machine && (projection.buddies ?? []).some((buddy) => !buddy.archived)
+        ? [
+            {
+              label: "Hand to a buddy",
+              icon: "users" as const,
+              description: "A buddy or group reads this chat and carries on",
+              onPress: () => setHanding(true),
+            },
+          ]
+        : []),
+    ]);
+
   return (
     <AboveKeyboard>
-      <View
-        pointerEvents="box-none"
-        onLayout={(event) => setTopBarHeight(event.nativeEvent.layout.height)}
-        style={[local.topBar, { paddingTop: insets.top + 8 }]}
-      >
-        <Tappable
-          accessibilityRole="button"
-          accessibilityLabel="Back"
-          onPress={navigation.back}
-          focusRadius={radius.round}
-          style={({ pressed }) => [
-            local.topBtn,
-            {
-              backgroundColor: pressed ? palette.overlay : palette.surface,
-              borderColor: palette.border,
-            },
-          ]}
-        >
-          <Icon name="arrowLeft" size={18} color={palette.text} />
-        </Tappable>
-        <View style={local.topCenterWrap}>
-          <View style={[local.topCenter, { backgroundColor: palette.surface, borderColor: palette.border }]}>
-            <View style={local.topTitleRow}>
-              <AgentStack
-                providers={chatProviders(projection, thread)}
-                size={14}
-                color={palette.text}
-                ringColor={palette.surface}
-              />
-              <Text accessibilityRole="header" style={[local.topTitle, { color: palette.text }]} numberOfLines={1}>
-                {name}
-              </Text>
-            </View>
+      <View style={[local.header, { borderBottomColor: palette.separator }]}>
+        <Header
+          title={name}
+          subtitle={
             <View style={local.where}>
               <StatusDot tone={status.tone} />
-              <Text style={[local.branch, { color: palette.dim }]} numberOfLines={1}>
+              <Text style={[local.branch, { color: palette.muted }]} numberOfLines={1}>
                 {worktree?.branch ?? "No branch"}
               </Text>
-              {pullCount > 0 ? (
+              {pullCount > 0 && !machine ? (
                 <PullBadge
-                  pullRequest={pullRequest}
-                  firstLink={otherLinks[0]}
+                  pullRequest={pullRequest ?? otherPulls[0]?.pullRequest}
+                  firstLink={otherPulls[0]?.url}
                   more={pullCount - 1}
                   onPress={openPulls}
                 />
               ) : null}
             </View>
-          </View>
-        </View>
-        <Tappable
-          accessibilityRole="button"
-          accessibilityLabel={`More for ${name}`}
-          accessibilityHint="Changes, terminal, devices, side chat, rename, stop and remove"
-          disabled={!online && tools.length === 0}
-          onPress={() =>
-            actions.openAgentMenu(thread, name, providerName(thread.provider, projection.providers), [
-              ...tools,
-              ...(online
-                ? [{ label: "Devices", icon: "smartphone" as const, onPress: () => setDevicesOpen(true) }]
-                : []),
-              ...(canSide
-                ? [
-                    {
-                      label: "Side chat",
-                      icon: "message" as const,
-                      description: hasSide ? "Return to the side chat" : "Ask an aside without interrupting",
-                      onPress: askAside,
-                    },
-                  ]
-                : []),
-              ...((projection.buddies ?? []).some((buddy) => !buddy.archived)
-                ? [
-                    {
-                      label: "Hand to a buddy",
-                      icon: "users" as const,
-                      description: "A buddy or group reads this chat and carries on",
-                      onPress: () => setHanding(true),
-                    },
-                  ]
-                : []),
-            ])
           }
-          focusRadius={radius.round}
-          style={({ pressed }) => [
-            local.topBtn,
-            {
-              backgroundColor: pressed ? palette.overlay : palette.surface,
-              borderColor: palette.border,
-              opacity: !online && tools.length === 0 ? 0.4 : 1,
-            },
-          ]}
-        >
-          <Icon name="more" size={18} color={palette.text} />
-        </Tappable>
+          leading={
+            <AgentMarks providers={chatProviders(projection, thread)} color={palette.text} ringColor={palette.canvas} />
+          }
+          onBack={navigation.back}
+          actions={
+            <IconButton
+              icon="more"
+              label={`More for ${name}`}
+              accessibilityHint={
+                machine ? "Stop the chat" : "Changes, terminal, devices, side chat, rename, stop and remove"
+              }
+              variant="plain"
+              disabled={machine ? !online : !online && tools.length === 0}
+              onPress={openMenu}
+            />
+          }
+        />
       </View>
       <ChatLog
-        topInset={topBarHeight}
-        bottomInset={dockHeight}
         threadId={threadId}
         worktreeId={thread.worktreeId}
         items={items}
-        running={running}
+        running={working}
         liveLabel={liveLabel}
         turnId={thread.activeTurnId}
         nameOf={(id) => {
@@ -284,7 +263,11 @@ function ChatScreen({ threadId: openedId }: { threadId: string }) {
           <EmptyState
             icon="message"
             title={`Give ${name} a task`}
-            message={ended ? "This conversation has no messages." : "Write below. The agent works on the desktop."}
+            message={
+              ended
+                ? "This conversation has no messages."
+                : `Write below. The agent works on ${machine?.name ?? "the desktop"}.`
+            }
           />
         }
         tail={
@@ -292,7 +275,7 @@ function ChatScreen({ threadId: openedId }: { threadId: string }) {
             {requests.map(({ request }) => (
               <RequestCard key={request.requestId} request={request} provider={thread.provider} />
             ))}
-            {thread.usageLimit && !running ? (
+            {thread.usageLimit && !working ? (
               <UsageLimitNotice thread={thread} limit={thread.usageLimit} online={online} onError={setError} />
             ) : null}
             {thread.errorMessage ? (
@@ -302,13 +285,13 @@ function ChatScreen({ threadId: openedId }: { threadId: string }) {
           </>
         }
       />
-      <View
-        pointerEvents="box-none"
-        onLayout={(event) => setDockHeight(event.nativeEvent.layout.height)}
-        style={[local.dock, { paddingBottom: insets.bottom + space.sm }]}
-      >
+      <View style={[local.dock, { paddingBottom: insets.bottom + space.sm }]}>
         <ConnectionBanner />
         {plan ? <PlanCard todos={plan} /> : null}
+        <RunningCard entries={running} thread={thread} online={online} />
+        {runs.map((group) => (
+          <ChatRuns key={group.groupId} group={group} />
+        ))}
         {error ? <Notice tone="error" message={error} /> : null}
         {over ? (
           <View style={[local.ended, { backgroundColor: palette.surface, borderColor: palette.border }]}>
@@ -317,15 +300,17 @@ function ChatScreen({ threadId: openedId }: { threadId: string }) {
                 ? movedText(moved)
                 : `${thread.status === "failed" ? "This agent failed." : "This agent stopped."} Start a new chat to keep working.`}
             </Text>
-            <Button
-              label="New chat"
-              icon="squarePen"
-              variant="primary"
-              disabled={!online}
-              onPress={() =>
-                navigation.replace({ name: "start", ...(worktree ? { projectId: worktree.projectId } : {}) })
-              }
-            />
+            {machine ? null : (
+              <Button
+                label="New chat"
+                icon="squarePen"
+                variant="primary"
+                disabled={!online}
+                onPress={() =>
+                  navigation.replace({ name: "start", ...(worktree ? { projectId: worktree.projectId } : {}) })
+                }
+              />
+            )}
           </View>
         ) : (
           <Composer
@@ -334,24 +319,25 @@ function ChatScreen({ threadId: openedId }: { threadId: string }) {
             thread={thread}
             queued={queued}
             waiting={waiting}
-            movesChats={snapshot.switches !== undefined}
+            movesChats={!machine && snapshot.switches !== undefined}
             needsContext={needsContext}
             name={name}
             provider={projection.providers?.find((entry) => entry.provider === thread.provider)}
             allProviders={projection.providers}
             hasMessages={said}
             online={online}
-            running={running}
+            running={working}
             interrupting={interrupting}
             onInterrupt={interrupt}
-            onSwitchAgent={online && worktree ? switchAgent : undefined}
+            onSwitchAgent={online && worktree && !machine ? switchAgent : undefined}
             onError={setError}
+            suggestion={settled ? thread.suggestion : undefined}
           />
         )}
       </View>
       {devicesOpen && <Devices close={closeDevices} />}
       <Sheet visible={pullsOpen} title="Pull requests" subtitle={name} onClose={() => setPullsOpen(false)}>
-        {pullRequest && worktree ? (
+        {pullRequest && worktree && !machine ? (
           <SheetOption
             icon="pullRequest"
             label={pullRequest.title ?? `#${pullRequest.number}`}
@@ -362,11 +348,11 @@ function ChatScreen({ threadId: openedId }: { threadId: string }) {
             }}
           />
         ) : null}
-        {otherLinks.map((url) => (
+        {otherPulls.map(({ url, pullRequest: other }) => (
           <SheetOption
             key={url}
             icon="external"
-            label={pullLabel(url)}
+            label={other?.title ?? pullLabel(url)}
             description="Opened in this chat, on another branch"
             onPress={() => {
               setPullsOpen(false);
@@ -391,62 +377,10 @@ function ChatScreen({ threadId: openedId }: { threadId: string }) {
 
 const local = StyleSheet.create({
   screen: { flex: 1 },
-  topBar: {
-    position: "absolute",
-    top: 0,
-    left: 0,
-    right: 0,
-    zIndex: 10,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: space.sm,
-    paddingHorizontal: space.md,
-    paddingBottom: 10,
-  },
-  topBtn: {
-    width: 44,
-    height: 44,
-    borderRadius: radius.round,
-    borderWidth: StyleSheet.hairlineWidth,
-    alignItems: "center",
-    justifyContent: "center",
-    shadowColor: "#000",
-    shadowOpacity: 0.06,
-    shadowRadius: 8,
-    shadowOffset: { width: 0, height: 2 },
-    elevation: 2,
-  },
-  topCenterWrap: {
-    flex: 1,
-    minWidth: 0,
-    alignItems: "center",
-  },
-  topCenter: {
-    minHeight: 44,
-    maxWidth: "100%",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 1,
-    paddingHorizontal: 16,
-    paddingVertical: 5,
-    borderRadius: radius.round,
-    borderWidth: StyleSheet.hairlineWidth,
-    shadowColor: "#000",
-    shadowOpacity: 0.06,
-    shadowRadius: 8,
-    shadowOffset: { width: 0, height: 2 },
-    elevation: 2,
-  },
-  topTitleRow: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, maxWidth: "100%" },
-  topTitle: { fontSize: 14.5, lineHeight: 18, fontWeight: "600", letterSpacing: -0.2, flexShrink: 1 },
-  where: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, maxWidth: "100%" },
+  header: { borderBottomWidth: StyleSheet.hairlineWidth },
+  where: { flexDirection: "row", alignItems: "center", gap: 6 },
   branch: { flexShrink: 1, fontFamily: mono, ...type.caption },
   dock: {
-    position: "absolute",
-    bottom: 0,
-    left: 0,
-    right: 0,
-    zIndex: 10,
     paddingHorizontal: space.md,
     paddingTop: space.xs,
     gap: space.sm,

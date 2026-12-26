@@ -2,6 +2,7 @@ import { conversationThreads, liveStepLabel } from "@zli-v2/client-runtime";
 import type { RuntimeProjection, ThreadActivityTodo, ThreadProjection } from "@zli-v2/contracts";
 import { useMemo, useRef } from "react";
 
+import { activitiesOf } from "../lib/listIndex.js";
 import { subAgentsOf, withSubAgents } from "../lib/subAgents.js";
 import { currentPlan, keepUnchanged, type TranscriptItem, transcript } from "../lib/transcript.js";
 import { conversationMessages, currentActivity } from "../lib/views.js";
@@ -19,7 +20,7 @@ export function useTranscript(
       transcript(
         messages.filter((message) => message.threadId === threadId),
         // A task is one of the chat's sub-agents, so it is not counted among its own steps.
-        (projection.activities ?? []).filter((activity) => activity.threadId === threadId && !activity.subAgent),
+        activitiesOf(projection.activities, threadId).filter((activity) => !activity.subAgent),
       ),
     );
     last.current = keepUnchanged(last.current, withSubAgents(rows, subAgentsOf(projection, thread.threadId)));

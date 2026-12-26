@@ -53,6 +53,10 @@ describe("demo desktop", () => {
       "Update the README",
       "Write the login tests",
       "Review the new tests",
+      "Write the changelog",
+      "Run 1",
+      "Run 2",
+      "Run 3",
     ]);
     expect(liveStatus(link.getSnapshot().projection)).toMatchObject({
       agent: "Clean the build output",
@@ -190,6 +194,144 @@ describe("demo desktop", () => {
     if (!open) throw new Error("no side chat");
     expect(await endSideChat(link, open)).toMatchObject({ ok: true });
     await until(() => side() === undefined);
+    link.pause();
+    await link.settled();
+  });
+
+  it("lists one other computer with two chats, and opens one of them", async () => {
+    const link = demoLink();
+    link.start();
+    await until(() => link.getSnapshot().state.kind === "online");
+    await until(() => link.getMachines() !== undefined);
+    const [listed] = link.getMachines() ?? [];
+    if (!listed) throw new Error("The demo desktop lists no other computer.");
+    expect(listed).toMatchObject({ name: "Laptop upstairs", state: "connected" });
+    const [dark, notes] = listed.chats;
+    if (!dark || !notes) throw new Error("The other computer lists no chats.");
+    expect([dark.title, dark.needsYou]).toEqual(["Add the dark theme", false]);
+    expect([notes.title, notes.needsYou]).toEqual(["Draft the release notes", true]);
+
+    const elsewhere = new RemoteLink({
+      pairing: demoPairing,
+      machineId: listed.id,
+      random: webCryptoRandomBytes,
+      createSocket: () => {
+        throw new Error("not used");
+      },
+      newId: () => crypto.randomUUID(),
+      openSession: openDemoSession,
+    });
+    elsewhere.start();
+    await until(
+      () => elsewhere.getSnapshot().state.kind === "online" && elsewhere.getSnapshot().projection !== undefined,
+    );
+    expect(elsewhere.getSnapshot().projection?.threads.map((thread) => thread.name)).toEqual([
+      "Add the dark theme",
+      "Draft the release notes",
+    ]);
+    // The machine connection keeps the pairing it was handed, and follows none of the desktop's own lists.
+    expect(elsewhere.getSnapshot().pairing).toEqual(demoPairing);
+
+    await elsewhere.command({
+      type: "thread.queue",
+      threadId: notes.threadId,
+      // The demo makes the queue id the turn id, so it has to be a UUID.
+      queueId: "aa000000-0000-4000-8000-000000000005",
+      text: "Publish it.",
+    });
+    await until(
+      () =>
+        elsewhere.getSnapshot().projection?.threads.find((thread) => thread.threadId === notes.threadId)?.status ===
+        "working",
+    );
+    const requestId = elsewhere.getSnapshot().projection?.requests?.[0]?.requestId;
+    if (!requestId) throw new Error("The machine chat asks for nothing.");
+    await elsewhere.command({ type: "thread.respond", threadId: notes.threadId, requestId, decision: {} });
+    await until(() => (elsewhere.getSnapshot().projection?.requests ?? []).length === 0);
+
+    elsewhere.pause();
+    await elsewhere.settled();
+    link.pause();
+    await link.settled();
+  });
+
+  it("shows one finished set of best-of runs under their chat and keeps one of them", async () => {
+    const link = demoLink();
+    link.start();
+    await until(() => link.getSnapshot().state.kind === "online" && link.getSnapshot().runs !== undefined);
+    expect(link.getSnapshot().capabilities).toMatchObject({ runs: true, scratch: true });
+    const [seeded] = link.getSnapshot().runs ?? [];
+    expect(seeded).toMatchObject({ sourceThreadId: ids.working, label: "feature/login" });
+    expect(seeded?.runs.map((run) => run.state)).toEqual(["done", "done", "failed"]);
+    expect(seeded?.runs.map((run) => run.number)).toEqual([1, 2, 3]);
+    expect(seeded?.runs[0]).toMatchObject({
+      provider: "claude-code",
+      modelLabel: "Opus 5.5",
+      branch: "feature/login-run1",
+    });
+
+    const threads = () => link.getSnapshot().projection?.threads.length ?? 0;
+    const before = threads();
+    const kept = seeded?.runs[0];
+    expect(await link.keepRun(seeded?.groupId ?? "", kept?.threadId ?? "")).toEqual({});
+    await until(() => (link.getSnapshot().runs ?? []).length === 0);
+    // The kept run stays a chat; the other two go with their worktrees.
+    expect(threads()).toBe(before - 2);
+    expect(link.getSnapshot().projection?.threads.some((thread) => thread.threadId === kept?.threadId)).toBe(true);
+    link.pause();
+    await link.settled();
+  });
+
+  it("starts the runs a phone asked for, and keeps the first one that finishes", async () => {
+    const link = demoLink();
+    link.start();
+    await until(() => link.getSnapshot().state.kind === "online");
+    expect(
+      await link.startRuns(ids.waiting, "Fix it three ways", [
+        { provider: "codex" },
+        { provider: "codex" },
+        { provider: "codex" },
+      ]),
+    ).toEqual({});
+    await until(() => (link.getSnapshot().runs ?? []).length === 2);
+    const groupId = (link.getSnapshot().runs ?? []).find((entry) => entry.sourceThreadId === ids.waiting)?.groupId;
+    const group = () => (link.getSnapshot().runs ?? []).find((entry) => entry.groupId === groupId);
+    expect(group()?.runs.every((run) => run.state === "running")).toBe(true);
+
+    // The runs finish one after another, so the phone can watch them come in.
+    await new Promise((resolve) => setTimeout(resolve, 3_000));
+    expect(group()?.runs[0]).toMatchObject({
+      state: "done",
+      durationMs: 2_500,
+      files: 1,
+      additions: 8,
+      checks: { passed: 1, failed: 0 },
+    });
+    expect(group()?.runs[1]?.state).toBe("running");
+    // A run that is still working cannot be kept; the finished one can.
+    await expect(link.keepRun(groupId ?? "", group()?.runs[1]?.threadId ?? "")).resolves.toMatchObject({
+      error: expect.stringContaining("still working"),
+    });
+    expect(await link.keepRun(groupId ?? "", group()?.runs[0]?.threadId ?? "")).toEqual({});
+    await until(() => (link.getSnapshot().runs ?? []).length === 1);
+    link.pause();
+    await link.settled();
+  }, 15_000);
+
+  it("adds the folder for chats without a project when a phone asks", async () => {
+    const link = demoLink();
+    link.start();
+    await until(() => link.getSnapshot().state.kind === "online");
+    const projectId = "0d3c1f8a-6b1e-4a35-9c2f-4f6e2c1a9b99";
+    expect(await link.ensureScratch()).toEqual({ projectId });
+    await until(() =>
+      (link.getSnapshot().projection?.projects ?? []).some(
+        (project) => project.projectId === projectId && project.name === "Scratch",
+      ),
+    );
+    expect(link.getSnapshot().projection?.worktrees.some((worktree) => worktree.projectId === projectId)).toBe(true);
+    // Asking again answers with the same project, without another folder.
+    expect(await link.ensureScratch()).toEqual({ projectId });
     link.pause();
     await link.settled();
   });

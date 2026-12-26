@@ -9,7 +9,7 @@ import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { ActivityIndicator, Linking, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { useLink, useLinkSnapshot } from "../LinkContext.js";
+import { useLink, useQuietSnapshot } from "../LinkContext.js";
 import {
   type CheckLogRead,
   type CommentsRead,
@@ -43,7 +43,7 @@ type Tab = "summary" | "code";
 export function PullRequestScreen({ worktreeId }: { worktreeId: string }) {
   const navigation = useNavigation();
   const link = useLink();
-  const snapshot = useLinkSnapshot();
+  const snapshot = useQuietSnapshot();
   const palette = usePalette();
   const insets = useSafeAreaInsets();
   const online = snapshot.state.kind === "online";
@@ -623,7 +623,7 @@ function ThreadCard({ thread }: { thread: PullRequestReviewThread }) {
 function Code({ worktreeId, base }: { worktreeId: string; base: string | undefined }) {
   const navigation = useNavigation();
   const palette = usePalette();
-  const snapshot = useLinkSnapshot();
+  const snapshot = useQuietSnapshot();
   const review = snapshot.projection?.reviews?.find((candidate) => candidate.worktreeId === worktreeId);
   const files = review?.files ?? [];
   return (

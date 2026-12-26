@@ -44,15 +44,15 @@ describe("projectSections", () => {
     expect(section?.worktrees[1]?.agents).toEqual([]);
   });
 
-  it("groups chats into Waiting for you, Working, and Done at the bottom", () => {
+  it("groups chats into Needs you, Working, and Done at the bottom", () => {
     const groups = activityGroups(sampleProjection());
     expect(groups.map((group) => [group.bucket, group.title, group.items.map((item) => item.agent.name)])).toEqual([
-      ["waiting", "Waiting for you", ["Claude Code"]],
+      ["waiting", "Needs you", ["Claude Code"]],
       ["working", "Working", ["Codex"]],
       ["done", "Done", ["Codex"]],
     ]);
-    expect(groups[0]?.items[0]?.preview).toContain("rm -rf build");
-    expect(groups[1]?.items[0]?.preview).toBe("npm test");
+    expect(groups[0]?.items[0]?.line.text).toContain("rm -rf build");
+    expect(groups[1]?.items[0]?.line.text).toBe("npm test");
     expect(runningShells(sampleProjection()).map((entry) => entry.shell.terminalId)).toEqual([ids.shell]);
   });
 

@@ -6,7 +6,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useAppLock } from "../AppLock.js";
 import { demoMode } from "../demo.js";
-import { useConnectionLabel, useLink, useLinkSnapshot } from "../LinkContext.js";
+import { useConnectionLabel, useLink, useQuietSnapshot } from "../LinkContext.js";
 import { QUALITY_LEVELS } from "../lib/buddyTeam.js";
 import { sendCommand } from "../lib/launch.js";
 import { unpairFromDesktop } from "../lib/pairing.js";
@@ -253,7 +253,7 @@ const SAMPLE = "Fixed the double submit. The form now listens to `onSubmit` only
 
 function ChatPage() {
   const palette = usePalette();
-  const snapshot = useLinkSnapshot();
+  const snapshot = useQuietSnapshot();
   const { prefs, setPref } = usePrefs();
   const lastProvider = snapshot.projection?.providers?.find((entry) => entry.provider === prefs.newChat.provider);
   const lastModel = lastProvider
@@ -354,7 +354,7 @@ function ChatPage() {
 
 function NotificationsPage() {
   const palette = usePalette();
-  const { pairing } = useLinkSnapshot();
+  const { pairing } = useQuietSnapshot();
   const [access, ask] = useNotificationAccess();
   const { prefs, setPref } = usePrefs();
   return (
@@ -423,7 +423,7 @@ function alertsSubtitle(access: NotificationAccess | undefined): string | undefi
 
 function ProvidersPage() {
   const palette = usePalette();
-  const snapshot = useLinkSnapshot();
+  const snapshot = useQuietSnapshot();
   const providers = snapshot.projection?.providers ?? [];
   return (
     <Section
@@ -461,7 +461,7 @@ function ProvidersPage() {
 function DesktopPage({ onForget }: { onForget: (notice?: string) => Promise<void> }) {
   const lock = useAppLock();
   const link = useLink();
-  const snapshot = useLinkSnapshot();
+  const snapshot = useQuietSnapshot();
   const connection = useConnectionLabel();
   const palette = usePalette();
   const [forgetting, setForgetting] = useState(false);
@@ -572,7 +572,7 @@ const TEAM_DEFAULTS = { autoStart: false, maxParallel: 3, reviewRounds: 1 };
  */
 function BuddiesPage() {
   const link = useLink();
-  const snapshot = useLinkSnapshot();
+  const snapshot = useQuietSnapshot();
   const palette = usePalette();
   const [note, setNote] = useState("");
   const [focused, setFocused] = useState(false);
@@ -825,7 +825,7 @@ function Stepper({
 /** What this app is and which build it is. */
 function AboutPage() {
   const palette = usePalette();
-  const { pairing } = useLinkSnapshot();
+  const { pairing } = useQuietSnapshot();
   const version = Constants.expoConfig?.version ?? "unknown";
   return (
     <>

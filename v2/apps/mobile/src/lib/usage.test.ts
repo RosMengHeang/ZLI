@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { formatTokens, formatUsd, limitTone, windowLabel } from "./usage.js";
+import { formatTokens, formatUsd, limitTone, windowGroups, windowLabel } from "./usage.js";
 
 describe("usage formatting", () => {
   it("names limit windows the way the desktop does", () => {
@@ -8,6 +8,21 @@ describe("usage formatting", () => {
     expect(windowLabel({ durationMinutes: 10_080, scope: "Fable" })).toBe("Weekly · Fable");
     expect(windowLabel({ scope: "2.5 Pro" })).toBe("2.5 Pro");
     expect(windowLabel({})).toBe("Plan");
+  });
+
+  it("keeps a plan's fallback pools apart from its own windows, shortest first", () => {
+    const window = (windowId: string, rest: object) =>
+      ({ windowId, label: windowId, usedPercent: 10, ...rest }) as never;
+    const groups = windowGroups([
+      window("plan", { durationMinutes: 43_200 }),
+      window("core-month", { kind: "fallback", scope: "Droid Core", durationMinutes: 43_200 }),
+      window("core-5h", { kind: "fallback", scope: "Droid Core", durationMinutes: 300 }),
+    ]);
+    expect(groups.map((group) => [group.title, group.windows.map((entry) => entry.durationMinutes)])).toEqual([
+      [undefined, [43_200]],
+      ["Droid Core", [300, 43_200]],
+    ]);
+    expect(windowGroups([])).toEqual([]);
   });
 
   it("warns as a window fills", () => {

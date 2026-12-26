@@ -10,7 +10,7 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { useLink, useLinkSnapshot } from "../LinkContext.js";
+import { useLink, useQuietSnapshot } from "../LinkContext.js";
 import { TerminalFeed } from "../lib/terminalFeed.js";
 import { agentTitle, terminalStatus } from "../lib/views.js";
 import { useNavigation } from "../navigation.js";
@@ -33,7 +33,7 @@ const KEYS: { label: string; spoken: string; data: string }[] = [
 export function TerminalScreen({ terminalId, threadId }: { terminalId: string; threadId?: string }) {
   const navigation = useNavigation();
   const link = useLink();
-  const snapshot = useLinkSnapshot();
+  const snapshot = useQuietSnapshot();
   const palette = usePalette();
   const insets = useSafeAreaInsets();
   const [feed] = useState(() => new TerminalFeed(link, terminalId));

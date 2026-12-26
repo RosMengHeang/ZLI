@@ -18,9 +18,9 @@ export type Prefs = {
   chatText: ChatTextSize;
   /** Whether each turn's tool steps start folded into one line or listed. */
   steps: "folded" | "open";
-  /** How the Chats tab arranges chats: activity feed ("recent") or grouped by project ("folders"). */
+  /** How the Chats tab arranges chats: by what they need ("recent") or by project ("folders"). */
   homeView: HomeView;
-  /** One line per chat in the Chats list, as the desktop's sidebar option. */
+  /** Leaves the project and branch out of the Chats list, as the desktop's sidebar option. */
   compactList: boolean;
   /** Projects folded shut in the Chats list, by project id. */
   collapsedProjects: readonly string[];
@@ -59,7 +59,7 @@ export const DEFAULT_PREFS: Prefs = {
   whileWorking: "queue",
   chatText: "default",
   steps: "folded",
-  homeView: "folders",
+  homeView: "recent",
   compactList: false,
   collapsedProjects: [],
   pinnedProjects: [],

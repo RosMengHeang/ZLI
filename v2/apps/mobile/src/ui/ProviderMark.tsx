@@ -265,7 +265,37 @@ export function AgentStack({
   );
 }
 
+/**
+ * A chat's agents in one fixed square: its own mark, with the newest other one small in the corner. Rows in a list use
+ * this, so their titles line up whether a chat had one agent or five.
+ */
+export function AgentMarks({
+  providers,
+  size = 22,
+  color,
+  ringColor,
+}: {
+  providers: readonly string[];
+  size?: number;
+  color: string;
+  ringColor: string;
+}) {
+  const other = providers.find((provider) => provider && provider !== providers[0]);
+  const small = Math.round(size * 0.55);
+  return (
+    <View style={{ width: size, height: size }} pointerEvents="none">
+      <ProviderMark provider={providers[0] ?? "unknown"} size={size} color={color} />
+      {other ? (
+        <View style={[stackStyles.corner, { borderRadius: small, backgroundColor: ringColor }]}>
+          <ProviderMark provider={other} size={small} color={color} />
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
 const stackStyles = StyleSheet.create({
+  corner: { position: "absolute", right: -5, bottom: -4, padding: 1.5 },
   row: { flexDirection: "row", alignItems: "center" },
   item: {
     alignItems: "center",

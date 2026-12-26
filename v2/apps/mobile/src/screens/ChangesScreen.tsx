@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Alert, KeyboardAvoidingView, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { useLink, useLinkSnapshot } from "../LinkContext.js";
+import { useLink, useQuietSnapshot } from "../LinkContext.js";
 import {
   type ChangeTotals,
   type CommitPlan,
@@ -51,7 +51,7 @@ function Totals({ totals }: { totals: ChangeTotals }) {
 export function ChangesScreen({ worktreeId, threadId }: { worktreeId: string; threadId?: string }) {
   const navigation = useNavigation();
   const link = useLink();
-  const snapshot = useLinkSnapshot();
+  const snapshot = useQuietSnapshot();
   const palette = usePalette();
   const insets = useSafeAreaInsets();
   const projection = snapshot.projection;

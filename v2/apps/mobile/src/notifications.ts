@@ -3,7 +3,7 @@ import * as Notifications from "expo-notifications";
 import { useEffect, useRef, useState } from "react";
 import { AppState, Linking, Platform } from "react-native";
 
-import { useLink } from "./LinkContext.js";
+import { quietProjection, useLink } from "./LinkContext.js";
 import {
   type AgentAlert,
   type AlertContext,
@@ -94,12 +94,14 @@ export function useAgentAlerts(shown: () => Pick<AlertContext, "openThreadId" | 
   wanted.current = alerts;
 
   useEffect(() => {
-    let previous = link.getSnapshot().projection;
+    let previous = quietProjection(link);
     return link.subscribe(() => {
+      // Alerts come from a chat's status and requests, which the quiet projection always has up to date.
+      const quiet = quietProjection(link);
       const next = link.getSnapshot().projection;
-      if (!next || next === previous) return;
+      if (!next || quiet === previous) return;
       const before = previous;
-      previous = next;
+      previous = quiet;
       for (const key of answeredAlertKeys(before, next)) {
         void Notifications.dismissNotificationAsync(key).catch(() => {});
       }
