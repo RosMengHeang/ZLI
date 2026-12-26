@@ -16,6 +16,7 @@ import type { SessionMode } from "../sessions/sessions.js";
 import { usePopupOver } from "../ui/anchoredPopup.js";
 import { Button, cx, IconButton } from "../ui/Button.js";
 import { Icon } from "../ui/Icon.js";
+import { useUnderModal } from "../ui/openModals.js";
 import { EmptyState } from "../ui/Pane.js";
 import { Picker } from "../ui/Picker.js";
 import { BrowserChromeHeader, type BrowserChromeOptions, SignedInSites } from "./BrowserChrome.js";
@@ -101,7 +102,9 @@ export function BrowserPane({
   const allDevServers = useRuntimeSelector(selectDevServers);
   const surfaceRef = useRef<HTMLDivElement>(null);
   const popupOver = usePopupOver(surfaceRef);
-  const obscuredByApp = obscuredByDialog || popupOver;
+  // Modals opened from inside the chat are not known to the shell.
+  const underModal = useUnderModal(surfaceRef);
+  const obscuredByApp = obscuredByDialog || popupOver || underModal;
   const urlInputRef = useRef<HTMLInputElement>(null);
   const urlEditedRef = useRef(false);
   const obscuredRef = useRef(obscuredByApp);

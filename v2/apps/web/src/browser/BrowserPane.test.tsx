@@ -16,9 +16,11 @@ import {
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-
+import { ChatImage } from "../chat/ChatImage.js";
+import { ShownVisual } from "../chat/ShownVisual.js";
 import type { ZliBridge } from "../runtime/bridge.js";
 import { RuntimeProvider } from "../runtime/RuntimeProvider.js";
+import { Dialog } from "../ui/Dialog.js";
 import { BrowserPane, type BrowserReveal } from "./BrowserPane.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -297,6 +299,80 @@ describe("BrowserPane", () => {
 
     await view.rerender(false);
     expect(view.container.querySelector(".browser-frozen")).toBeNull();
+  });
+
+  it.each([
+    [
+      "an image",
+      <ChatImage key="image" source={{ url: "data:image/png;base64,aGVsbG8=", name: "shot.png" }} />,
+      "Open shot.png",
+      "Close",
+    ],
+    [
+      "an HTML page",
+      <ShownVisual
+        key="page"
+        message={{} as Parameters<typeof ShownVisual>[0]["message"]}
+        visual={{ kind: "html", html: "<p>Hi</p>", title: "Mockup", shownAt: "2026-01-01T00:00:00.000Z" }}
+      />,
+      "Open full size",
+      "Close",
+    ],
+  ])("steps aside while %s from the chat is open full size", async (_name, chat, openLabel, closeLabel) => {
+    const fake = createBridge(baseTab);
+    const container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => {
+      root?.render(
+        <RuntimeProvider bridge={fake.bridge}>
+          {chat}
+          <BrowserPane worktree={worktree} />
+        </RuntimeProvider>,
+      );
+    });
+    expect(fake.calls.at(-1)).toBe("activate");
+
+    fake.calls.length = 0;
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>(`button[aria-label="${openLabel}"]`)?.click();
+    });
+    await vi.waitFor(() => expect(fake.calls).toContain("hide"));
+    expect(fake.calls).not.toContain("activate");
+
+    fake.calls.length = 0;
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>(`[role="dialog"] button[aria-label="${closeLabel}"]`)?.click();
+    });
+    expect(fake.calls).toEqual(["bounds", "activate"]);
+  });
+
+  it("keeps showing inside a dialog, until another dialog opens over that one", async () => {
+    const fake = createBridge(baseTab);
+    const container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    const render = (stacked: boolean) =>
+      act(async () => {
+        root?.render(
+          <RuntimeProvider bridge={fake.bridge}>
+            <Dialog label="Browser" onClose={() => undefined}>
+              <BrowserPane worktree={worktree} />
+            </Dialog>
+            {stacked ? (
+              <Dialog label="On top" stacked onClose={() => undefined}>
+                <p>On top</p>
+              </Dialog>
+            ) : null}
+          </RuntimeProvider>,
+        );
+      });
+    await render(false);
+    expect(fake.calls.at(-1)).toBe("activate");
+
+    fake.calls.length = 0;
+    await render(true);
+    await vi.waitFor(() => expect(fake.calls).toContain("hide"));
   });
 
   it("keeps the address bar in sync with in-page navigation unless the user is typing", async () => {
