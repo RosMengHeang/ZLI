@@ -60,6 +60,7 @@ import {
 } from "./provider.js";
 import { PullRequestCommand } from "./pullRequest.js";
 import { ReviewProjection } from "./review.js";
+import { SecretCommand } from "./secrets.js";
 import { SkillCommand } from "./skills.js";
 import {
   TerminalActivity,
@@ -428,6 +429,7 @@ export const RuntimeCommand = z.discriminatedUnion("type", [
   /** Set by the runtime when a chat arrives from another machine. */
   z.object({ type: z.literal("thread.import"), chat: ImportedChat }),
   ...McpCommand.options,
+  ...SecretCommand.options,
   ...IssueCommand.options,
   ...ForgeCommand.options,
   ...SkillCommand.options,

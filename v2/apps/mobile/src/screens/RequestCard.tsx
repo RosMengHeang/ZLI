@@ -1,14 +1,15 @@
 import { describeApproval, describeQuestions, type InputQuestion } from "@zli-v2/client-runtime";
-import type { ThreadRequestProjection } from "@zli-v2/contracts";
+import { isSecretCard, SecretRequestPayload, type ThreadRequestProjection } from "@zli-v2/contracts";
 import { useMemo, useState } from "react";
-import { StyleSheet, Text, TextInput, View } from "react-native";
+import { Linking, StyleSheet, Text, TextInput, View } from "react-native";
 
-import { useLink } from "../LinkContext.js";
+import { useLink, useLinkSnapshot } from "../LinkContext.js";
 import { storedOrder } from "../lib/bidi.js";
 import { sendCommand } from "../lib/launch.js";
 import { mono, radius, space, TAP, type, usePalette } from "../theme.js";
 import { Button, Notice, StatusDot, Tappable } from "../ui/components.js";
 import { Icon } from "../ui/Icon.js";
+import { usePastedSecrets } from "../ui/PastedSecrets.js";
 
 /** A calm, native approval or question card answered directly from the phone. */
 export function RequestCard({ request, provider }: { request: ThreadRequestProjection; provider: string }) {
@@ -53,6 +54,19 @@ export function RequestCard({ request, provider }: { request: ThreadRequestProje
             }
           />
         </>
+      ) : isSecretCard(request.requestId) ? (
+        <Secret
+          request={request}
+          busy={busy}
+          onAnswer={(key, answer) =>
+            void send(key, {
+              type: "secrets.answer",
+              threadId: request.threadId,
+              requestId: request.requestId,
+              ...answer,
+            })
+          }
+        />
       ) : (
         <Questions
           request={request}
@@ -68,6 +82,102 @@ export function RequestCard({ request, provider }: { request: ThreadRequestProje
         />
       )}
       {error ? <Notice tone="error" message={error} /> : null}
+    </View>
+  );
+}
+
+/** The value goes over the encrypted link to the desktop's sealed store, never into the chat. */
+function Secret({
+  request,
+  busy,
+  onAnswer,
+}: {
+  request: ThreadRequestProjection;
+  busy: string | undefined;
+  onAnswer: (key: string, answer: { value?: string; keep?: boolean }) => void;
+}) {
+  const palette = usePalette();
+  const payload = useMemo(() => SecretRequestPayload.safeParse(request.payload), [request.payload]);
+  const [value, setValue] = useState("");
+  const [keep, setKeep] = useState(false);
+  if (!payload.success) return null;
+  const { name, reason, url, envFile } = payload.data.secret;
+  return (
+    <View style={local.content}>
+      <View style={local.head}>
+        <View style={[local.badge, { backgroundColor: palette.tones.amber.soft }]}>
+          <StatusDot tone="amber" />
+          <Text style={[local.badgeText, { color: palette.tones.amber.ink }]}>Needs a secret</Text>
+        </View>
+      </View>
+      <Text accessibilityRole="header" style={[local.title, { color: palette.text }]}>
+        {name}
+      </Text>
+      <Text style={[local.body, { color: palette.muted }]}>{reason}</Text>
+      {url ? (
+        <Button
+          label={`Get it from ${new URL(url).host}`}
+          onPress={() => void Linking.openURL(url).catch(() => undefined)}
+        />
+      ) : null}
+      <TextInput
+        accessibilityLabel={name}
+        value={value}
+        onChangeText={setValue}
+        placeholder="Paste the secret"
+        placeholderTextColor={palette.dim}
+        selectionColor={palette.accent}
+        cursorColor={palette.accent}
+        secureTextEntry
+        autoCorrect={false}
+        autoCapitalize="none"
+        autoComplete="off"
+        textContentType="oneTimeCode"
+        style={[local.input, { color: palette.text, backgroundColor: palette.well, borderColor: palette.border }]}
+      />
+      <Tappable
+        accessibilityRole="checkbox"
+        accessibilityState={{ checked: keep }}
+        onPress={() => setKeep(!keep)}
+        focusRadius={radius.round}
+        style={local.keep}
+      >
+        <View
+          style={[
+            local.keepBox,
+            { borderColor: keep ? palette.accent : palette.borderStrong },
+            keep ? { backgroundColor: palette.accent } : null,
+          ]}
+        >
+          {keep ? <Icon name="check" size={11} color={palette.accentInk} strokeWidth={3} /> : null}
+        </View>
+        <Text style={[local.optionText, local.body, { color: palette.text }]}>
+          Keep for this project. Otherwise ZLI deletes it after 24 hours.
+        </Text>
+      </Tappable>
+      <Text style={[local.optionDesc, { color: palette.muted }]}>
+        Saved encrypted on the desktop and kept out of the chat. Agents in this project can run commands with it.
+        {envFile ? ` They can also write it to ${envFile}, where it stays unencrypted.` : ""}
+      </Text>
+      <View style={local.choicesRow}>
+        <View style={local.choiceFlex}>
+          <Button
+            label="Decline"
+            busy={busy === "decline"}
+            disabled={busy === "save"}
+            onPress={() => onAnswer("decline", {})}
+          />
+        </View>
+        <View style={local.choiceFlex}>
+          <Button
+            label="Save secret"
+            variant="primary"
+            busy={busy === "save"}
+            disabled={value.trim().length === 0 || busy === "decline"}
+            onPress={() => onAnswer("save", { value, keep })}
+          />
+        </View>
+      </View>
     </View>
   );
 }
@@ -200,7 +310,13 @@ function Questions({
         ) : null}
       </View>
 
-      <Question question={current} value={answers[current.id] ?? ""} onChange={set} />
+      <Question
+        key={current.id}
+        threadId={request.threadId}
+        question={current}
+        value={answers[current.id] ?? ""}
+        onChange={set}
+      />
 
       {multi ? (
         <View style={local.choicesRow}>
@@ -250,10 +366,12 @@ function Questions({
 }
 
 function Question({
+  threadId,
   question,
   value,
   onChange,
 }: {
+  threadId: string;
   question: InputQuestion;
   value: string;
   onChange: (id: string, value: string) => void;
@@ -261,6 +379,15 @@ function Question({
   const palette = usePalette();
   const [focused, setFocused] = useState(false);
   const picked = question.options.some((option) => option.label === value);
+  const { projection, state } = useLinkSnapshot();
+  const worktreeId = projection?.threads.find((thread) => thread.threadId === threadId)?.worktreeId;
+  const pastedSecrets = usePastedSecrets({
+    draft: picked ? "" : value,
+    setDraft: (text) => onChange(question.id, text),
+    projectId: projection?.worktrees.find((worktree) => worktree.worktreeId === worktreeId)?.projectId,
+    masked: question.secret,
+    online: state.kind === "online",
+  });
   return (
     <View style={local.question} accessibilityRole="radiogroup" accessibilityLabel={question.question}>
       {question.header && question.header !== question.question ? (
@@ -311,11 +438,13 @@ function Question({
           })}
         </View>
       ) : null}
+      {pastedSecrets.notice}
       {question.allowOther ? (
         <TextInput
           accessibilityLabel={question.options.length > 0 ? "Or type your own answer" : "Your answer"}
           value={picked ? "" : value}
-          onChangeText={(text) => onChange(question.id, text)}
+          onChangeText={pastedSecrets.onChangeText}
+          editable={!pastedSecrets.holding}
           onFocus={() => setFocused(true)}
           onBlur={() => setFocused(false)}
           placeholder={question.options.length > 0 ? "Or type your own answer…" : "Type your answer…"}
@@ -381,6 +510,8 @@ const local = StyleSheet.create({
   stepDot: { height: 6, borderRadius: 3 },
   choicesRow: { flexDirection: "row", gap: space.sm, paddingTop: 2 },
   choiceFlex: { flex: 1 },
+  keep: { flexDirection: "row", alignItems: "center", gap: space.sm + 2, minHeight: TAP },
+  keepBox: { width: 18, height: 18, borderRadius: 5, borderWidth: 1.5, alignItems: "center", justifyContent: "center" },
   question: { gap: space.sm + 2 },
   options: { gap: space.xs + 2 },
   option: {

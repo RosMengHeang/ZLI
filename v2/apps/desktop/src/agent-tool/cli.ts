@@ -1,6 +1,9 @@
 import { resolve } from "node:path";
 
+import { SecretReadResult } from "@zli-v2/contracts";
+
 import type { ZliBrowserCall } from "../browser-tool/client.js";
+import { runWithSecrets } from "./secretRun.js";
 
 export const ZLI_CLI_HELP = `zli: work with the other agents in ZLI.
 
@@ -22,6 +25,11 @@ Usage:
       --account <name|id|usual>    Saved account to run under, or "usual" for default login.
       --as <you>                   Your own name or id, when agents share your worktree.
   zli connect <service> [reason]   Ask the person to connect a service such as github or linear.
+  zli secret run <NAME:code>... -- <command>
+                                   Run a command with saved secrets as environment variables.
+                                   ZLI gives you the code in your chat when the person saves one.
+                                   ZLI hides their values in the output.
+  zli secret write <NAME:code>     Put a secret in the .env file its request named.
 <agent> is a name or id from zli agents. An agent in another project can be named
 alone when no agent in this project has the name, or written project/agent, or with
 --project <name>. When Settings keep agents to their own project, ZLI asks the person
@@ -41,7 +49,8 @@ Options for every command:
 export type ZliCommand =
   | { kind: "help" }
   | { kind: "mcp" }
-  | { kind: "call"; action: string; input: Record<string, unknown> };
+  | { kind: "call"; action: string; input: Record<string, unknown> }
+  | { kind: "secretrun"; refs: string[]; command: string[] };
 
 export class ZliUsageError extends Error {}
 
@@ -59,7 +68,23 @@ const VALUE_FLAGS = new Set([
 ]);
 const BOOLEAN_FLAGS = new Set(["terminal", "same-worktree", "all-projects", "help"]);
 
+/** Everything after `--` belongs to the command to run, so these are read apart from the other commands' options. */
+function parseSecretArgs(argv: readonly string[]): ZliCommand {
+  const [action, ...rest] = argv;
+  if (action === "write" && rest.length === 1) return { kind: "call", action: "secretwrite", input: { ref: rest[0] } };
+  if (action === "run") {
+    const split = rest.indexOf("--");
+    const refs = rest.slice(0, Math.max(split, 0));
+    const command = rest.slice(split + 1);
+    if (refs.length > 0 && command.length > 0) return { kind: "secretrun", refs, command };
+  }
+  throw new ZliUsageError(
+    "Use zli secret run <NAME:code>... -- <command> or zli secret write <NAME:code>. ZLI never prints a secret.",
+  );
+}
+
 export function parseZliArgs(argv: readonly string[]): ZliCommand {
+  if (argv[0] === "secret" && argv[1] !== "--help" && argv[1] !== "-h") return parseSecretArgs(argv.slice(1));
   const positional: string[] = [];
   const flags = new Map<string, string | true>();
   for (let index = 0; index < argv.length; index += 1) {
@@ -146,8 +171,8 @@ export function parseZliArgs(argv: readonly string[]): ZliCommand {
 }
 
 export type ZliIo = {
-  readonly stdout: (text: string) => void;
-  readonly stderr: (text: string) => void;
+  readonly stdout: (text: string | Buffer) => void;
+  readonly stderr: (text: string | Buffer) => void;
 };
 
 /** Runs one command and returns the exit code. Terminal output prints as text; everything else as JSON. */
@@ -158,6 +183,10 @@ export async function runZli(command: ZliCommand, call: ZliBrowserCall, io: ZliI
   }
   if (command.kind === "mcp") throw new Error("Use serveMcpOverStdio for the mcp command.");
   try {
+    if (command.kind === "secretrun") {
+      const { values } = SecretReadResult.parse(await call("secretread", { refs: command.refs }));
+      return await runWithSecrets(command.command, values, { stdout: io.stdout, stderr: io.stderr });
+    }
     const result = await call(command.action, command.input);
     const output = !isRecord(result)
       ? undefined

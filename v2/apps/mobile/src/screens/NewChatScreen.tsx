@@ -43,6 +43,7 @@ import {
 } from "../ui/components.js";
 import { Icon } from "../ui/Icon.js";
 import { type FoundProvider, ModelChip, type ModelChoice, ModelPicker } from "../ui/ModelPicker.js";
+import { usePastedSecrets } from "../ui/PastedSecrets.js";
 import { ConnectionBanner } from "./ConnectionBanner.js";
 
 type SheetKind = "project" | "branch" | "model";
@@ -122,6 +123,8 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
     }));
   }, [link, project, reader, noGit]);
 
+  const online = snapshot.state.kind === "online";
+  const pastedSecrets = usePastedSecrets({ draft, setDraft, projectId: project?.projectId, online });
   if (!projection) {
     return (
       <View style={[local.screen, { backgroundColor: palette.canvas }]}>
@@ -165,7 +168,6 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
     noGit,
   });
 
-  const online = snapshot.state.kind === "online";
   const starting = step !== undefined;
   const hasPhotos = drafts.photos.length > 0;
   const missing = !project
@@ -175,7 +177,13 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
       : target.kind === "new" && !safeBranchName(newBranch)
         ? "Name the new branch."
         : undefined;
-  const canSend = online && !starting && !missing && (draft.trim().length > 0 || hasPhotos) && !drafts.attaching;
+  const canSend =
+    online &&
+    !starting &&
+    !missing &&
+    !pastedSecrets.holding &&
+    (draft.trim().length > 0 || hasPhotos) &&
+    !drafts.attaching;
 
   const openBranches = () => {
     setQuery("");
@@ -333,11 +341,12 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
             { backgroundColor: palette.surface, borderColor: focused ? palette.borderStrong : palette.border },
           ]}
         >
+          {pastedSecrets.notice}
           <PhotoStrip photos={drafts.photos} attaching={drafts.attaching} onRemove={drafts.remove} />
           <TextInput
             accessibilityLabel="First message"
             value={draft}
-            onChangeText={setDraft}
+            onChangeText={pastedSecrets.onChangeText}
             onFocus={() => setFocused(true)}
             onBlur={() => setFocused(false)}
             placeholder={hasPhotos ? "Say what to do with the photos" : "Describe the task"}
@@ -345,7 +354,7 @@ export function NewChatScreen({ projectId }: { projectId?: string }) {
             selectionColor={palette.accent}
             cursorColor={palette.accent}
             multiline
-            editable={!starting}
+            editable={!starting && !pastedSecrets.holding}
             style={[local.input, chatText, { color: palette.text }]}
           />
           <View style={local.footer}>

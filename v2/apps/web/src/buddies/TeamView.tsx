@@ -23,6 +23,7 @@ import {
   teamsOf,
   teamTaskState,
 } from "@zli-v2/contracts";
+import { PasteGuard } from "../chat/PastedSecrets.js";
 import { useEffect, useState } from "react";
 
 import { DiffView } from "../review/DiffView.js";
@@ -255,6 +256,9 @@ function PlanEditor({ team, projection, run }: { team: Team; projection: Runtime
   };
   const change = (index: number, fields: Partial<Draft>) =>
     setDraft((rows) => rows.map((row, at) => (at === index ? { ...row, ...fields } : row)));
+  // By id: a pasted key is saved first, and the row can move or go meanwhile.
+  const changeTask = (planTaskId: string, fields: Partial<Draft>) =>
+    setDraft((rows) => rows.map((row) => (row.planTaskId === planTaskId ? { ...row, ...fields } : row)));
   const limits = draft.map((row) => parseLimit(row.budget));
   const ready =
     draft.length > 0 && draft.every((row) => row.title.trim()) && limits.every((limit) => limit !== "invalid");
@@ -299,43 +303,62 @@ function PlanEditor({ team, projection, run }: { team: Team; projection: Runtime
       <ol className="team-plan">
         {draft.map((row, index) => (
           <li key={row.planTaskId} className="team-card team-plan-row">
-            <div className="team-plan-top">
-              <input
-                className="input input-sm team-plan-title"
-                aria-label={`Task ${index + 1}`}
-                maxLength={200}
-                value={row.title}
-                onChange={(event) => change(index, { title: event.target.value })}
-              />
-              <Select
-                label={`Buddy for task ${index + 1}`}
-                value={row.buddyId}
-                className="team-plan-buddy"
-                options={people.map((buddy) => ({ value: buddy.buddyId, label: buddy.name, description: buddy.title }))}
-                onChange={(buddyId) => change(index, { buddyId })}
-              />
-              <IconButton
-                label={`Remove task ${index + 1}`}
-                icon="x"
-                size="sm"
-                onClick={() =>
-                  setDraft((rows) =>
-                    rows
-                      .filter((_, at) => at !== index)
-                      .map((entry) => ({ ...entry, dependsOn: entry.dependsOn.filter((id) => id !== row.planTaskId) })),
-                  )
-                }
-              />
-            </div>
-            <textarea
-              className="input team-plan-notes"
-              aria-label={`Notes for task ${index + 1}`}
-              rows={2}
-              maxLength={2_000}
-              placeholder="What done looks like"
+            <PasteGuard
+              projectId={team.projectId}
+              value={row.title}
+              onChange={(title) => changeTask(row.planTaskId, { title })}
+            >
+              <div className="team-plan-top">
+                <input
+                  className="input input-sm team-plan-title"
+                  aria-label={`Task ${index + 1}`}
+                  maxLength={200}
+                  value={row.title}
+                  onChange={(event) => change(index, { title: event.target.value })}
+                />
+                <Select
+                  label={`Buddy for task ${index + 1}`}
+                  value={row.buddyId}
+                  className="team-plan-buddy"
+                  options={people.map((buddy) => ({
+                    value: buddy.buddyId,
+                    label: buddy.name,
+                    description: buddy.title,
+                  }))}
+                  onChange={(buddyId) => change(index, { buddyId })}
+                />
+                <IconButton
+                  label={`Remove task ${index + 1}`}
+                  icon="x"
+                  size="sm"
+                  onClick={() =>
+                    setDraft((rows) =>
+                      rows
+                        .filter((_, at) => at !== index)
+                        .map((entry) => ({
+                          ...entry,
+                          dependsOn: entry.dependsOn.filter((id) => id !== row.planTaskId),
+                        })),
+                    )
+                  }
+                />
+              </div>
+            </PasteGuard>
+            <PasteGuard
+              projectId={team.projectId}
               value={row.notes}
-              onChange={(event) => change(index, { notes: event.target.value })}
-            />
+              onChange={(notes) => changeTask(row.planTaskId, { notes })}
+            >
+              <textarea
+                className="input team-plan-notes"
+                aria-label={`Notes for task ${index + 1}`}
+                rows={2}
+                maxLength={2_000}
+                placeholder="What done looks like"
+                value={row.notes}
+                onChange={(event) => change(index, { notes: event.target.value })}
+              />
+            </PasteGuard>
             <label className="team-plan-limit">
               <span>Spending limit</span>
               <input
@@ -784,33 +807,35 @@ function AddTask({ team, projection, run }: { team: Team; projection: RuntimePro
     }
   };
   return (
-    <form
-      className="team-add"
-      aria-label="Add a task"
-      onSubmit={(event) => {
-        event.preventDefault();
-        void add();
-      }}
-    >
-      <input
-        className="input input-sm"
-        aria-label="New task"
-        placeholder="Add a task"
-        maxLength={200}
-        value={title}
-        onChange={(event) => setTitle(event.target.value)}
-      />
-      <Select
-        label="Buddy for the new task"
-        value={buddyId}
-        className="team-plan-buddy"
-        options={people.map((buddy) => ({ value: buddy.buddyId, label: buddy.name }))}
-        onChange={setBuddyId}
-      />
-      <Button size="sm" type="submit" loading={busy} disabled={!title.trim()}>
-        Add
-      </Button>
-    </form>
+    <PasteGuard projectId={team.projectId} value={title} onChange={setTitle}>
+      <form
+        className="team-add"
+        aria-label="Add a task"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void add();
+        }}
+      >
+        <input
+          className="input input-sm"
+          aria-label="New task"
+          placeholder="Add a task"
+          maxLength={200}
+          value={title}
+          onChange={(event) => setTitle(event.target.value)}
+        />
+        <Select
+          label="Buddy for the new task"
+          value={buddyId}
+          className="team-plan-buddy"
+          options={people.map((buddy) => ({ value: buddy.buddyId, label: buddy.name }))}
+          onChange={setBuddyId}
+        />
+        <Button size="sm" type="submit" loading={busy} disabled={!title.trim()}>
+          Add
+        </Button>
+      </form>
+    </PasteGuard>
   );
 }
 

@@ -5,6 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { type ProjectionChange, RuntimeClient, type RuntimeTransport } from "@zli-v2/client-runtime";
 import {
+  AGENT_SECRET_COMMAND_TYPES,
   AgentReachAnswer,
   BrowserDesignCaptureInput,
   BrowserDesignMarkInput,
@@ -1209,6 +1210,8 @@ function registerIpc(desktopDiagnostics: DesktopDiagnostics): void {
     const client = runtime ?? (runtimeReady ? await runtimeReady : undefined);
     if (!client) throw new Error("Runtime is not ready.");
     const parsed = RpcRequest.safeParse(request);
+    if (parsed.success && AGENT_SECRET_COMMAND_TYPES.includes(parsed.data.command.type))
+      throw new Error("ZLI's windows cannot read secrets.");
     if (!parsed.success) {
       const commandId =
         request && typeof request === "object" && "commandId" in request && typeof request.commandId === "string"

@@ -180,14 +180,21 @@ describe("the self-hosted relay", () => {
     const control = new WsSocket(`${base}/host/${room}`);
     await new Promise((resolve) => control.once("open", resolve));
     control.send(JSON.stringify({ type: "claim", secret: toBase64Url(secret) }));
+    // The relay sets each socket up on its own, so a phone that dials before the claim is read finds no desktop and is
+    // turned away. Only a desktop that holds the room gets a pong.
+    const claimed = new Promise((resolve) => control.once("message", resolve));
+    control.send(JSON.stringify({ type: "ping" }));
+    await claimed;
     const opened = new Promise<string>((resolve) =>
       control.on("message", (data) => resolve((JSON.parse(data.toString()) as { session: string }).session)),
     );
     const phone = new WsSocket(`${base}/phone/${room}`);
     phone.on("error", () => undefined);
+    // Pausing a socket that is still connecting does nothing, so the phone has to be open too.
+    const phoneOpen = new Promise((resolve) => phone.once("open", resolve));
     const host = new WsSocket(`${base}/host/${room}/${await opened}`);
     host.on("error", () => undefined);
-    await new Promise((resolve) => host.once("open", resolve));
+    await Promise.all([phoneOpen, new Promise((resolve) => host.once("open", resolve))]);
     const close = () => {
       for (const socket of [phone, host, control]) socket.terminate();
     };

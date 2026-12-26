@@ -9,6 +9,7 @@ import {
   videoMimeType,
   type WorktreeProjection,
 } from "@zli-v2/contracts";
+import { PasteGuard } from "../chat/PastedSecrets.js";
 import {
   Fragment,
   lazy,
@@ -1222,25 +1223,27 @@ function ReviewNoteComposer({ draft, onDone }: { draft: NoteDraft; onDone(body: 
       }}
     >
       <span className="file-note-location">Note on {location}</span>
-      <textarea
-        className="textarea"
-        aria-label={`Note on ${location}`}
-        placeholder="What should change here?"
-        rows={2}
-        // biome-ignore lint/a11y/noAutofocus: the composer opens because the person asked to write a note.
-        autoFocus
-        value={body}
-        onChange={(event) => setBody(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
-            event.preventDefault();
-            submit();
-          } else if (event.key === "Escape") {
-            event.preventDefault();
-            onDone(undefined);
-          }
-        }}
-      />
+      <PasteGuard value={body} onChange={setBody}>
+        <textarea
+          className="textarea"
+          aria-label={`Note on ${location}`}
+          placeholder="What should change here?"
+          rows={2}
+          // biome-ignore lint/a11y/noAutofocus: the composer opens because the person asked to write a note.
+          autoFocus
+          value={body}
+          onChange={(event) => setBody(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+              event.preventDefault();
+              submit();
+            } else if (event.key === "Escape") {
+              event.preventDefault();
+              onDone(undefined);
+            }
+          }}
+        />
+      </PasteGuard>
       <div className="file-note-actions">
         <span className="file-note-hint">Notes wait in Changes until you send them to an agent.</span>
         <Button size="sm" variant="ghost" onClick={() => onDone(undefined)}>

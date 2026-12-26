@@ -19,6 +19,7 @@ import {
   catalogEntryServer,
   conversationHeadThread,
   GitBranchesResult,
+  hideSecretCodes,
   isBuddyHome,
   isHttpServer,
   isListedTerminalStatus,
@@ -34,6 +35,7 @@ import {
   READ_AGENT_CONTROL_ACTIONS,
   type RpcResponse,
   type RuntimeProjection,
+  SECRET_ACTIONS,
   SERVICE_TOOL_ACTIONS,
   savedPermission,
   stricterAccess,
@@ -50,6 +52,7 @@ import {
   resolveBrowserControlWorktree,
 } from "../browser/BrowserControlActions.js";
 import { createBuddyActions } from "./buddyActions.js";
+import { createSecretActions } from "./secretActions.js";
 import { createShowActions } from "./showActions.js";
 
 const MAX_MESSAGE_CHARS = 4_000;
@@ -603,16 +606,19 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
     const { agent, state } = await target(projection(), input, settings);
     if (agent.kind === "terminal") {
       const output = TerminalReadResult.parse(await run({ type: "terminal.read", terminalId: agent.id }));
-      return { agent: summary(agent), output: output.text, truncated: output.truncated };
+      return { agent: summary(agent), output: hideSecretCodes(output.text), truncated: output.truncated };
     }
     const messages = (state.messages ?? []).filter((message) => message.threadId === agent.id);
     const limit = input.limit ?? DEFAULT_READ_LIMIT;
     return {
       agent: summary(agent),
-      messages: messages.slice(-limit).map((message) => ({
-        role: message.role,
-        text: message.text.length > MAX_MESSAGE_CHARS ? `${message.text.slice(0, MAX_MESSAGE_CHARS)}...` : message.text,
-      })),
+      messages: messages.slice(-limit).map((message) => {
+        const text = hideSecretCodes(message.text);
+        return {
+          role: message.role,
+          text: text.length > MAX_MESSAGE_CHARS ? `${text.slice(0, MAX_MESSAGE_CHARS)}...` : text,
+        };
+      }),
       truncated: messages.length > limit,
     };
   };
@@ -1135,6 +1141,16 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
     run: (command) => run(command),
     newId,
   });
+  const secretActions = createSecretActions({
+    projection,
+    caller: (input, state) => {
+      const found = caller(input as AgentControlTarget, state);
+      const { worktreeId } = found.worktree;
+      return { worktreeId, project: found.project, threadId: verifiedCaller(input, state, worktreeId) };
+    },
+    run: (command) => run(command),
+    newId,
+  });
   const showActions = createShowActions({
     projection,
     caller: (input, state) => {
@@ -1147,6 +1163,7 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
   const handlers: Record<AgentControlAction, (input: unknown, settings: AgentSettings) => Promise<unknown>> = {
     ...buddyActions,
     ...showActions,
+    ...secretActions,
     agentaccess: async (_input, settings) => settings,
     agentlist: list,
     agentread: read,
@@ -1163,7 +1180,13 @@ export function createAgentControlActions(host: AgentControlHost): BrowserContro
     const settings = await currentSettings();
     // Service tools are not about other agents, and asking the person changes nothing, so the agent access
     // setting leaves them alone.
-    if (parsed.data !== "agentaccess" && parsed.data !== "buddyask" && !SERVICE_TOOL_ACTIONS.includes(parsed.data)) {
+    const always: readonly AgentControlAction[] = [
+      "agentaccess",
+      "buddyask",
+      ...SERVICE_TOOL_ACTIONS,
+      ...SECRET_ACTIONS,
+    ];
+    if (!always.includes(parsed.data)) {
       if (settings.access === "off")
         throw new BrowserControlError(`Agent tools are turned off in ${SETTINGS_PLACE}.`, 403);
       if (settings.access === "read" && !READ_AGENT_CONTROL_ACTIONS.includes(parsed.data))

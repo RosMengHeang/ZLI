@@ -14,6 +14,7 @@ import {
   type RuntimeProjection,
   spentThisWeek,
 } from "@zli-v2/contracts";
+import { PasteGuard } from "../chat/PastedSecrets.js";
 import { type ReactNode, useState } from "react";
 
 import { listedDiscoveries } from "../agent/providers.js";
@@ -88,38 +89,44 @@ export function WriteDialog({
         }}
       >
         <div className="dialog-body buddy-write-body">
-          {rows > 1 ? (
-            <textarea
-              className="input buddy-write-area"
-              aria-label={label}
-              rows={rows}
-              maxLength={maxLength}
-              value={value}
-              placeholder={placeholder}
-              autoFocus
-              onChange={(event) => setValue(event.target.value)}
-            />
-          ) : (
-            <input
-              className="input"
-              aria-label={label}
-              maxLength={maxLength}
-              value={value}
-              placeholder={placeholder}
-              inputMode={numeric ? "decimal" : undefined}
-              autoFocus
-              onChange={(event) => setValue(numeric ? event.target.value.replace(/[^0-9.]/gu, "") : event.target.value)}
-            />
-          )}
+          <PasteGuard value={value} onChange={setValue}>
+            {rows > 1 ? (
+              <textarea
+                className="input buddy-write-area"
+                aria-label={label}
+                rows={rows}
+                maxLength={maxLength}
+                value={value}
+                placeholder={placeholder}
+                autoFocus
+                onChange={(event) => setValue(event.target.value)}
+              />
+            ) : (
+              <input
+                className="input"
+                aria-label={label}
+                maxLength={maxLength}
+                value={value}
+                placeholder={placeholder}
+                inputMode={numeric ? "decimal" : undefined}
+                autoFocus
+                onChange={(event) =>
+                  setValue(numeric ? event.target.value.replace(/[^0-9.]/gu, "") : event.target.value)
+                }
+              />
+            )}
+          </PasteGuard>
           {extra ? (
-            <input
-              className="input"
-              aria-label={extra.label}
-              maxLength={extra.maxLength}
-              value={second}
-              placeholder={extra.placeholder}
-              onChange={(event) => setSecond(event.target.value)}
-            />
+            <PasteGuard value={second} onChange={setSecond}>
+              <input
+                className="input"
+                aria-label={extra.label}
+                maxLength={extra.maxLength}
+                value={second}
+                placeholder={extra.placeholder}
+                onChange={(event) => setSecond(event.target.value)}
+              />
+            </PasteGuard>
           ) : null}
         </div>
         <div className="dialog-footer">

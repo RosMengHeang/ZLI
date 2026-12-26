@@ -71,6 +71,7 @@ import {
 import { FileBadge } from "./FileBadge.js";
 import "./composerChips.css";
 import { ComposerLinks } from "./LinkedText.js";
+import { insertAtCaret, PasteGuard, usePastedSecrets } from "./PastedSecrets.js";
 import {
   attachmentOnlyMessage,
   isLongPaste,
@@ -1034,6 +1035,15 @@ export function Composer({
     .filter(Boolean)
     .join(", ");
 
+  const pastedSecrets = usePastedSecrets({
+    projectId,
+    box: textareaRef,
+    onText: (text) => {
+      if (isLongPaste(text)) addPastedText(text);
+      else setDraft((current) => insertAtCaret(textareaRef.current, current, text));
+    },
+  });
+
   const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     const files = [...event.clipboardData.files].filter((file) => file.type.startsWith("image/"));
     if (files.length > 0) {
@@ -1041,6 +1051,7 @@ export function Composer({
       addFiles(files);
       return;
     }
+    if (pastedSecrets.hold(event)) return;
     const pasted = event.clipboardData.getData("text/plain");
     if (!isLongPaste(pasted)) return;
     event.preventDefault();
@@ -1357,38 +1368,45 @@ export function Composer({
                     chip.kind === "quote" && chip.key === editingQuoteKey,
                 );
                 if (!activeQuote) return null;
+                const comment = (note: string) =>
+                  setPicks((current) =>
+                    current.map((entry) =>
+                      entry.kind === "quote" && entry.key === activeQuote.key
+                        ? { ...entry, quote: { ...entry.quote, note } }
+                        : entry,
+                    ),
+                  );
                 return (
                   <div className="composer-quote-editor">
                     <blockquote className="composer-quote-preview">{activeQuote.quote.text}</blockquote>
-                    <input
-                      type="text"
-                      className="composer-quote-note"
-                      aria-label="Comment on quote"
-                      placeholder="Add a comment on this quote (optional)"
+                    <PasteGuard
+                      key={activeQuote.key}
+                      projectId={projectId}
                       value={activeQuote.quote.note ?? ""}
-                      onChange={(event) => {
-                        const note = event.target.value;
-                        setPicks((current) =>
-                          current.map((entry) =>
-                            entry.kind === "quote" && entry.key === activeQuote.key
-                              ? { ...entry, quote: { ...entry.quote, note } }
-                              : entry,
-                          ),
-                        );
-                      }}
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter" || event.key === "Escape") {
-                          event.preventDefault();
-                          setEditingQuoteKey(undefined);
-                          textareaRef.current?.focus();
-                        }
-                      }}
-                    />
+                      onChange={comment}
+                    >
+                      <input
+                        type="text"
+                        className="composer-quote-note"
+                        aria-label="Comment on quote"
+                        placeholder="Add a comment on this quote (optional)"
+                        value={activeQuote.quote.note ?? ""}
+                        onChange={(event) => comment(event.target.value)}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter" || event.key === "Escape") {
+                            event.preventDefault();
+                            setEditingQuoteKey(undefined);
+                            textareaRef.current?.focus();
+                          }
+                        }}
+                      />
+                    </PasteGuard>
                   </div>
                 );
               })()}
             </>
           ) : null}
+          {pastedSecrets.notice}
           <div className="composer-input">
             <textarea
               ref={textareaRef}

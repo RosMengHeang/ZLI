@@ -162,6 +162,8 @@ export class ProviderReactor {
   private readonly openReasoning = new Map<string, OpenReasoning>();
   /** Threads whose session was deleted. Late provider output for them has no record to land on. */
   private readonly deleted = new Set<string>();
+  /** Answers with a masked field, on their way to the agent. Kept only here; the event says "[hidden]". */
+  private readonly heldAnswers = new Map<string, Record<string, string>>();
   /** The provider's id for each thread's current turn, as the provider reports it. */
   private readonly activeTurns = new Map<string, string>();
   /**
@@ -1774,7 +1776,13 @@ ${prompt}`
     }
   }
 
-  private async respondUserInput(threadId: string, requestId: string, answers: Record<string, string>): Promise<void> {
+  holdAnswers(requestId: string, answers: Record<string, string>): void {
+    this.heldAnswers.set(requestId, answers);
+  }
+
+  private async respondUserInput(threadId: string, requestId: string, logged: Record<string, string>): Promise<void> {
+    const answers = this.heldAnswers.get(requestId) ?? logged;
+    this.heldAnswers.delete(requestId);
     if (isAskCard(requestId)) {
       await this.answerAskCard(threadId, requestId, answers);
       return;

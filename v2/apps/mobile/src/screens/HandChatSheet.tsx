@@ -11,6 +11,7 @@ import { newId } from "../platform.js";
 import { space } from "../theme.js";
 import { BuddyFace } from "../ui/BuddyFace.js";
 import { Field, Notice, Sheet, SheetOption } from "../ui/components.js";
+import { usePastedSecrets } from "../ui/PastedSecrets.js";
 
 /**
  * Hands one chat to a buddy or a group, as the desktop's "Hand to a buddy". The buddy, or the group's lead, reads the
@@ -34,9 +35,12 @@ export function HandChatSheet({
   const groups = groupRows(snapshot.projection).filter((row) => !row.group.paused && row.members.length > 0);
   const buddies = buddyRows(snapshot.projection);
   const online = snapshot.state.kind === "online";
+  const pastedSecrets = usePastedSecrets({ draft: note, setDraft: setNote, projectId: undefined, online });
+  const blocked = !online || busy !== undefined || pastedSecrets.holding;
 
   const close = () => {
     setNote("");
+    pastedSecrets.drop();
     setError(undefined);
     onClose();
   };
@@ -67,10 +71,12 @@ export function HandChatSheet({
         <Field
           label="What to do (optional)"
           value={note}
-          onChangeText={setNote}
+          onChangeText={pastedSecrets.onChangeText}
+          editable={!pastedSecrets.holding}
           placeholder="Carry on with what it was doing"
           maxLength={1_000}
         />
+        {pastedSecrets.notice}
         {error ? <Notice tone="error" message={error} /> : null}
       </View>
       <ScrollView style={local.list} keyboardShouldPersistTaps="handled">
@@ -80,7 +86,7 @@ export function HandChatSheet({
             icon="users"
             label={group.name}
             description={`Group · ${members.map((buddy) => buddy.name).join(", ")}`}
-            disabled={!online || busy !== undefined}
+            disabled={blocked}
             onPress={() => void hand({ groupId: group.groupId })}
           />
         ))}
@@ -90,7 +96,7 @@ export function HandChatSheet({
             leading={<BuddyFace buddy={buddy} size={28} body />}
             label={buddy.name}
             description={buddy.title ?? (buddy.role === "primary" ? "Primary" : "Buddy")}
-            disabled={!online || busy !== undefined}
+            disabled={blocked}
             onPress={() => void hand({ buddyId: buddy.buddyId })}
           />
         ))}

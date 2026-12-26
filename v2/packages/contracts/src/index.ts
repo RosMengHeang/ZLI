@@ -56,6 +56,8 @@ export * from "./review.js";
 export * from "./rpc.js";
 export * from "./runPreviews.js";
 export * from "./sandboxes.js";
+export * from "./secretShapes.js";
+export * from "./secrets.js";
 export * from "./skills.js";
 export * from "./teamWork.js";
 export * from "./terminal.js";

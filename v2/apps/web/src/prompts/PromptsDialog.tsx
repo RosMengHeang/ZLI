@@ -1,4 +1,5 @@
 import type { ProjectProjection } from "@zli-v2/contracts";
+import { PasteGuard } from "../chat/PastedSecrets.js";
 import { useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
@@ -160,15 +161,17 @@ export function PromptsDialog({
                   placeholder="Review checklist"
                 />
               </Field>
-              <Field label="Prompt">
-                <textarea
-                  className="textarea"
-                  rows={5}
-                  value={editing.prompt}
-                  maxLength={MAX_PROMPT_TEXT}
-                  onChange={(event) => setEditing({ ...editing, prompt: event.target.value })}
-                />
-              </Field>
+              <PasteGuard value={editing.prompt} onChange={(prompt) => setEditing({ ...editing, prompt })}>
+                <Field label="Prompt">
+                  <textarea
+                    className="textarea"
+                    rows={5}
+                    value={editing.prompt}
+                    maxLength={MAX_PROMPT_TEXT}
+                    onChange={(event) => setEditing({ ...editing, prompt: event.target.value })}
+                  />
+                </Field>
+              </PasteGuard>
               <div className="prompt-editor-actions">
                 <Button onClick={() => setEditing(undefined)}>Cancel</Button>
                 <Button variant="primary" type="submit" disabled={!canSave}>

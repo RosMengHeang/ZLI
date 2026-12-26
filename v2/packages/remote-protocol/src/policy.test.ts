@@ -94,6 +94,19 @@ describe("phone message policy", () => {
     expect(decide({ type: "thread.stop", threadId })).toBe("forward");
     expect(decide({ type: "thread.respond", threadId, requestId: "r1", decision: { allow: true } })).toBe("forward");
     expect(decide({ type: "thread.user-input", threadId, requestId: "r1", answers: { q: "yes" } })).toBe("forward");
+    // A phone can answer a secret card and save a pasted key, but never read a saved value or see what is saved.
+    const ref = `API_KEY:${"a".repeat(22)}`;
+    expect(decide({ type: "secrets.answer", threadId, requestId: "zli-secret-1", value: "x" })).toBe("forward");
+    expect(decide({ type: "secrets.save", projectId: threadId, secrets: [{ name: "API_KEY", value: "x" }] })).toBe(
+      "forward",
+    );
+    for (const command of [
+      { type: "secrets.read", projectId: threadId, refs: [ref] },
+      { type: "secrets.ref", projectId: threadId, name: "API_KEY" },
+      { type: "secrets.writeEnv", worktreeId: "w", ref },
+      { type: "secrets.list" },
+    ])
+      expect(decide(command), command.type).toBe("reject");
     expect(decide({ type: "terminal.write", terminalId, data: "ls\r" })).toBe("forward");
     expect(decide({ type: "terminal.resize", terminalId, cols: 80, rows: 24 })).toBe("forward");
     expect(decide({ type: "terminal.read", terminalId })).toBe("forward");

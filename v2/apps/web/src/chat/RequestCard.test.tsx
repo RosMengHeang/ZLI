@@ -4,6 +4,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { ZliBridge } from "../runtime/bridge.js";
+import { RuntimeProvider } from "../runtime/RuntimeProvider.js";
 import { type PendingRequest, RequestPager } from "./RequestCard.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -250,5 +252,42 @@ describe("question card", () => {
     await act(async () => vi.advanceTimersByTime(500));
     expect(card()?.querySelector(".chat-request-ask")?.textContent).toBe("How much?");
     expect(second?.checked).toBe(true);
+  });
+
+  it.each([false, true])("holds back a key pasted into an answer, masked: %s", async (isSecret) => {
+    const key = ["sk", "live", "aB3dE5fG7hJ9kL2mN4pQ6rS8"].join("_");
+    const request = pending(
+      "r1",
+      { questions: [{ id: "q1", question: "Which key?", isOther: true, isSecret }] },
+      {
+        kind: "user-input",
+        projectId: "40000000-0000-4000-8000-000000000001",
+      },
+    );
+    const bridge = {
+      runtime: {
+        dispatch: async () => ({ accepted: true, result: { refs: [`STRIPE_SECRET_KEY:${"c".repeat(22)}`] } }),
+        onProjection: () => () => undefined,
+        getProjection: async () => undefined,
+      },
+      app: {},
+    } as unknown as ZliBridge;
+    await act(async () =>
+      root.render(
+        <RuntimeProvider bridge={bridge}>
+          <RequestPager requests={[request]} />
+        </RuntimeProvider>,
+      ),
+    );
+    const paste = Object.assign(new Event("paste", { bubbles: true, cancelable: true }), {
+      clipboardData: { getData: () => key },
+    });
+    await act(async () => card()?.querySelector(".chat-request-other input")?.dispatchEvent(paste));
+    expect(paste.defaultPrevented).toBe(true);
+    await click("Save secret");
+    await click("Send answer");
+    const [answers] = vi.mocked(request.onAnswer).mock.calls[0] ?? [];
+    expect(answers?.q1).toContain("zli secret run STRIPE_SECRET_KEY:");
+    expect(answers?.q1).not.toContain(key);
   });
 });

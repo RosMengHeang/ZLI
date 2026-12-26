@@ -23,6 +23,7 @@ import {
 import { type CSSProperties, type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { fileName, splitAttachedFiles, withAttachedFiles } from "../chat/attachedFiles.js";
 import { Markdown } from "../chat/Markdown.js";
+import { insertAtCaret, usePastedSecrets } from "../chat/PastedSecrets.js";
 import { useDockHeight } from "../chat/useDockHeight.js";
 import { getBridge } from "../runtime/bridge.js";
 import { makeCommandId } from "../runtime/commandId.js";
@@ -181,6 +182,11 @@ export function GroupChat({
       ? [{ name: "all", buddy: lead.color, provider: "", detail: "Every member answers, then the lead sums up" }]
       : []),
   ];
+  const pastedSecrets = usePastedSecrets({
+    projectId: undefined,
+    box: textareaRef,
+    onText: (pasted) => setDraft((current) => insertAtCaret(textareaRef.current, current, pasted)),
+  });
   const mention = useMentionPicker({ draft, setDraft, textareaRef, options });
   const lines = groupChatLines(projection, group.groupId);
   const waiting = groupChatWaiting(projection, group);
@@ -355,6 +361,7 @@ export function GroupChat({
               ))}
             </ul>
           ) : null}
+          {pastedSecrets.notice}
           <div className="buddy-chat-row">
             <IconButton
               label="Attach files"
@@ -376,6 +383,7 @@ export function GroupChat({
             />
             <textarea
               ref={textareaRef}
+              onPaste={pastedSecrets.hold}
               className="buddy-chat-input"
               aria-label={`Message ${group.name}`}
               placeholder={`Message ${group.name}, @ a member, or @all`}
