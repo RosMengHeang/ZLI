@@ -373,7 +373,7 @@ export function NewAgentDialog({
                           disabled={machineControls.busy}
                           onClick={() => machineControls.switchTo(entry)}
                         >
-                          Switch to {entry.label}
+                          Open {entry.label}
                         </Button>
                       ))}
                     {machineControls.view.machines

@@ -1,7 +1,7 @@
 import * as z from "zod";
 
-import { ProjectId, ThreadId, WorktreeId } from "./ids.js";
-import { PermissionMode, ProviderKind, ReasoningEffort } from "./provider.js";
+import { AccountId, ProjectId, ThreadId, WorktreeId } from "./ids.js";
+import { AgentLogin, PermissionMode, ProviderKind, ReasoningEffort } from "./provider.js";
 import { MoveId, ThreadMove } from "./threadMove.js";
 
 /** Moving a chat, with its files, from the runtime on one machine to the runtime on another. */
@@ -29,24 +29,19 @@ export const MoveAgentChoice = z.object({
   model: z.string().min(1).max(200).optional(),
   reasoningEffort: ReasoningEffort.optional(),
   permissionMode: PermissionMode,
+  /** A login saved on the machine the agent runs on. Absent means that machine's default one. */
+  accountId: AccountId.optional(),
 });
 export type MoveAgentChoice = z.infer<typeof MoveAgentChoice>;
 
-/** A chat about to move, as its own machine sees it. */
-export const MoveSource = z.object({
+/** A project folder about to be sent, as its own machine sees it. */
+export const MoveFolderSource = z.object({
   project: MoveProjectIdentity,
   platform: z.string().min(1).max(40),
   branch: z.string().min(1).max(255),
-  /** The agent that runs the chat now. */
-  agent: MoveAgentChoice,
+  /** Who the agent is signed in as here. Read by this ZLI only; the other machine never gets it. */
+  account: AgentLogin.optional(),
   changedFiles: z.number().int().nonnegative(),
-  messages: z.number().int().nonnegative(),
-  /** Pictures and files attached to messages. */
-  attachments: z.number().int().nonnegative(),
-  /** Messages the agent has not read yet. */
-  queued: z.number().int().nonnegative(),
-  /** The agent's own record of this chat is on disk, so the same agent can go on from it elsewhere. */
-  memory: z.boolean(),
   /** Files Git ignores near the top of the folder, offered one by one and never chosen for the person. */
   ignored: z.array(z.object({ path: RelativePath, bytes: z.number().int().nonnegative() })).max(MAX_MOVE_FILES),
   /** Untracked paths too big to send. */
@@ -56,10 +51,34 @@ export const MoveSource = z.object({
   /** Changed or tracked paths that some systems cannot store, by what is wrong with them. */
   windowsUnsafe: z.array(RelativePath).max(20),
   caseClashes: z.array(RelativePath).max(20),
-  /** Why the chat cannot move now, in words for the person. Empty when it can. */
+  /** Why it cannot go now, in words for the person. Empty when it can. */
   blockers: z.array(z.string().min(1).max(500)).max(10),
 });
+export type MoveFolderSource = z.infer<typeof MoveFolderSource>;
+
+/** A chat about to move, as its own machine sees it. */
+export const MoveSource = MoveFolderSource.extend({
+  /** The agent that runs the chat now. */
+  agent: MoveAgentChoice,
+  messages: z.number().int().nonnegative(),
+  /** Pictures and files attached to messages. */
+  attachments: z.number().int().nonnegative(),
+  /** Messages the agent has not read yet. */
+  queued: z.number().int().nonnegative(),
+  /** The agent's own record of this chat is on disk, so the same agent can go on from it elsewhere. */
+  memory: z.boolean(),
+});
 export type MoveSource = z.infer<typeof MoveSource>;
+
+/** One login an agent can run under on the destination. */
+export const MoveAccount = z.object({
+  accountId: AccountId,
+  label: z.string().min(1).max(200),
+  email: AgentLogin.shape.email,
+  /** The one that machine uses when nobody picks. */
+  default: z.boolean(),
+});
+export type MoveAccount = z.infer<typeof MoveAccount>;
 
 export const MoveTarget = z.object({
   platform: z.string().min(1).max(40),
@@ -68,6 +87,10 @@ export const MoveTarget = z.object({
   projects: z.array(z.object({ projectId: ProjectId, name: z.string().min(1), path: z.string().min(1) })).max(50),
   /** Which of the asked-about commits are here, by project. */
   have: z.record(z.string(), z.array(ObjectId)),
+  /** The asked-about agent's logins here. Absent from a ZLI that does not list them yet. */
+  accounts: z.array(MoveAccount).max(200).optional(),
+  /** This ZLI can take a folder for a new chat. Absent from an older one. */
+  folders: z.literal(true).optional(),
 });
 export type MoveTarget = z.infer<typeof MoveTarget>;
 
@@ -107,7 +130,25 @@ export const MoveCommand = z.discriminatedUnion("type", [
     type: z.literal("machine.move.probe"),
     project: MoveProjectIdentity,
     commits: z.array(ObjectId).max(400),
+    /** Whose logins to list. */
+    provider: ProviderKind.optional(),
   }),
+  /** A folder for a new chat. Its machine keeps it as it is, and nothing is locked. */
+  z.object({
+    type: z.literal("machine.move.describe-folder"),
+    worktreeId: WorktreeId,
+    /** The agent and login the new chat would start with here. */
+    provider: ProviderKind.optional(),
+    accountId: AccountId.optional(),
+  }),
+  z.object({
+    type: z.literal("machine.move.pack-folder"),
+    moveId: MoveId,
+    worktreeId: WorktreeId,
+    have: z.array(ObjectId).max(400),
+  }),
+  /** Makes a prepared folder a worktree of its project. There is no chat to start. */
+  z.object({ type: z.literal("machine.move.open-folder"), moveId: MoveId }),
   z.object({
     type: z.literal("machine.move.lock"),
     moveId: MoveId,

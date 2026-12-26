@@ -4,12 +4,14 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 
 import {
+  type AgentLogin,
   CommandId,
   MAX_MOVE_FILES,
   MOVE_CHUNK_BYTES,
   MOVE_COMMAND_TYPES,
   type MoveAgentChoice,
   type MoveCommand,
+  type MoveFolderSource,
   MoveId,
   MovePackageInfo,
   MoveProjectIdentity,
@@ -79,6 +81,8 @@ const Header = z.object({
   attachments: z.array(PackedFile).max(20_000),
   /** The agent's own record of the chat, when it came along. */
   session: z.object({ provider: z.enum(["claude-code", "codex"]) }).optional(),
+  /** Only the project's files, for a new chat. */
+  folder: z.literal(true).optional(),
   sections: z.array(z.number()),
 });
 type Header = z.infer<typeof Header>;
@@ -102,6 +106,8 @@ const SourceState = z.object({
   work: WorkPackage.optional(),
   package: MovePackageInfo.optional(),
 });
+/** A folder sent for a new chat. Its machine holds nothing back, so there is no chat to lock or let go. */
+const FolderState = z.object({ role: z.literal("folder"), moveId: MoveId, package: MovePackageInfo });
 const TargetState = z.object({
   role: z.literal("target"),
   moveId: MoveId,
@@ -114,6 +120,8 @@ const TargetState = z.object({
   worktreeId: WorktreeId.optional(),
   path: z.string().optional(),
   branch: z.string().optional(),
+  /** Holds only a folder for a new chat. */
+  folder: z.literal(true).optional(),
   /** The chat can go back to the folder it left, so no folder was made for it. */
   homeward: z.boolean().optional(),
   /** The worktree it went back to. */
@@ -123,7 +131,7 @@ const TargetState = z.object({
 });
 type SourceState = z.infer<typeof SourceState>;
 type TargetState = z.infer<typeof TargetState>;
-const MoveState = z.discriminatedUnion("role", [SourceState, TargetState]);
+const MoveState = z.discriminatedUnion("role", [SourceState, FolderState, TargetState]);
 type MoveState = z.infer<typeof MoveState>;
 
 export type MoveServiceOptions = {
@@ -139,6 +147,10 @@ export type MoveServiceOptions = {
   attachmentsDir?: string;
   /** The folder an agent keeps its sessions in, under the given account or its default one. */
   agentHome?: (provider: ThreadProjection["provider"], accountId?: string) => Promise<string | undefined>;
+  /** Who an agent is signed in as here, under the given account or its default one. */
+  login?: (provider: ThreadProjection["provider"], accountId?: string) => Promise<AgentLogin | undefined>;
+  /** Every login an agent can run under here. */
+  logins?: (provider: ThreadProjection["provider"]) => Promise<NonNullable<MoveTarget["accounts"]>>;
   /** Runs zli.json setup in the new worktree, asking first as it does for any new worktree. */
   setup?: (context: {
     worktreeId: string;
@@ -169,7 +181,9 @@ export class MoveService {
 
   run(command: MoveCommand): Promise<unknown> {
     if (command.type === "machine.move.describe") return this.describe(command.threadId, command.moveId);
-    if (command.type === "machine.move.probe") return this.probe(command.project, command.commits);
+    if (command.type === "machine.move.describe-folder")
+      return this.describeFolder(command.worktreeId, command.provider, command.accountId);
+    if (command.type === "machine.move.probe") return this.probe(command.project, command.commits, command.provider);
     const { moveId } = command;
     // Steps of one move run one at a time, so a repeated request never works beside the first.
     const previous = this.#tails.get(moveId) ?? Promise.resolve();
@@ -182,12 +196,21 @@ export class MoveService {
     return step;
   }
 
-  #step(command: Exclude<MoveCommand, { type: "machine.move.describe" | "machine.move.probe" }>): Promise<unknown> {
+  #step(
+    command: Exclude<
+      MoveCommand,
+      { type: "machine.move.describe" | "machine.move.describe-folder" | "machine.move.probe" }
+    >,
+  ): Promise<unknown> {
     switch (command.type) {
       case "machine.move.lock":
         return this.#lock(command);
       case "machine.move.pack":
         return this.#pack(command);
+      case "machine.move.pack-folder":
+        return this.#packFolder(command);
+      case "machine.move.open-folder":
+        return this.#openFolder(command.moveId);
       case "machine.move.ready":
         return this.#ready(command);
       case "machine.move.read":
@@ -210,8 +233,46 @@ export class MoveService {
   async describe(threadId: string, moveId?: string): Promise<MoveSource> {
     const projection = await this.options.engine.projection();
     const { thread, cwd } = place(projection, threadId);
+    const [folder, messages, session, account] = await Promise.all([
+      this.#folder(projection, thread.worktreeId, cwd),
+      this.#messages(projection, threadId),
+      this.#sessionFile(projection, thread),
+      this.options.login?.(thread.provider, thread.accountId).catch(() => undefined),
+    ]);
+    return {
+      ...folder,
+      ...(account ? { account } : {}),
+      agent: {
+        provider: thread.provider,
+        permissionMode: thread.permissionMode ?? "supervised",
+        ...(thread.model ? { model: thread.model } : {}),
+        ...(thread.reasoningEffort ? { reasoningEffort: thread.reasoningEffort } : {}),
+      },
+      messages: messages.length,
+      attachments: messages.reduce((sum, message) => sum + (message.attachments?.length ?? 0), 0),
+      queued: (projection.queuedMessages ?? []).filter((message) => message.threadId === threadId).length,
+      memory: session !== undefined,
+      blockers: [...chatBlockers(projection, thread, moveId), ...folder.blockers].slice(0, 10),
+    };
+  }
+
+  async describeFolder(
+    worktreeId: string,
+    provider?: ThreadProjection["provider"],
+    accountId?: string,
+  ): Promise<MoveFolderSource> {
+    const projection = await this.options.engine.projection();
+    const cwd = readyFolder(projection, worktreeId);
+    const [folder, account] = await Promise.all([
+      this.#folder(projection, worktreeId, cwd),
+      provider ? this.options.login?.(provider, accountId).catch(() => undefined) : undefined,
+    ]);
+    return { ...folder, ...(account ? { account } : {}) };
+  }
+
+  async #folder(projection: RuntimeProjection, worktreeId: string, cwd: string): Promise<MoveFolderSource> {
     const { git } = this.options;
-    const [root, remote, listed, dirty, ignoredList, links, work, messages, session] = await Promise.all([
+    const [root, remote, listed, dirty, ignoredList, links, work] = await Promise.all([
       optionalLine(git, ["rev-list", "--max-parents=0", "HEAD"], cwd),
       optionalLine(git, ["remote", "get-url", "origin"], cwd),
       git.run(["ls-files", "--cached", "--others", "--exclude-standard", "-z"], { cwd }).catch(() => undefined),
@@ -221,12 +282,11 @@ export class MoveService {
         .catch(() => undefined),
       optionalLine(git, ["ls-files", "--stage", "--", ":(glob)**/.gitmodules"], cwd),
       readWork(git, cwd).catch((error: unknown) => messageOf(error)),
-      this.#messages(projection, threadId),
-      this.#sessionFile(projection, thread),
     ]);
-    const blockers = chatBlockers(projection, thread, moveId);
+    const blockers: string[] = [];
     const rootCommit = root?.split(/\r?\n/u).at(-1);
-    if (!rootCommit) throw new MoveError("Only chats in a Git project with at least one commit can move.");
+    if (!rootCommit)
+      throw new MoveError("This folder needs Git and at least one commit before its work can go to another machine.");
     if (typeof work === "string") blockers.push(work);
     const changes = entries(dirty?.stdout).filter((entry) => /^[12u?] /u.test(entry));
     // Field three describes a submodule: S, then whether its commit, its files or its untracked files changed.
@@ -242,33 +302,26 @@ export class MoveService {
     }
     const plain = remote ? plainRemote(remote) : undefined;
     const project = projection.projects.find(
-      (entry) =>
-        entry.projectId === projection.worktrees.find((tree) => tree.worktreeId === thread.worktreeId)?.projectId,
+      (entry) => entry.projectId === projection.worktrees.find((tree) => tree.worktreeId === worktreeId)?.projectId,
     );
     return {
       project: { name: project?.name.slice(0, 200) || basename(cwd), rootCommit, ...(plain ? { remote: plain } : {}) },
       platform: this.#platform,
       branch: typeof work === "string" ? "HEAD" : work.branch,
-      agent: {
-        provider: thread.provider,
-        permissionMode: thread.permissionMode ?? "supervised",
-        ...(thread.model ? { model: thread.model } : {}),
-        ...(thread.reasoningEffort ? { reasoningEffort: thread.reasoningEffort } : {}),
-      },
       changedFiles: changes.length,
-      messages: messages.length,
-      attachments: messages.reduce((sum, message) => sum + (message.attachments?.length ?? 0), 0),
-      queued: (projection.queuedMessages ?? []).filter((message) => message.threadId === threadId).length,
-      memory: session !== undefined,
       ignored,
       leftOut: typeof work === "string" ? [] : work.leftOut,
       commits: await sampleCommits(git, cwd),
       ...pathProblems(paths),
-      blockers: blockers.slice(0, 10),
+      blockers,
     };
   }
 
-  async probe(wanted: MoveProjectIdentity, commits: readonly string[]): Promise<MoveTarget> {
+  async probe(
+    wanted: MoveProjectIdentity,
+    commits: readonly string[],
+    provider?: ThreadProjection["provider"],
+  ): Promise<MoveTarget> {
     const projection = await this.options.engine.projection();
     const { git } = this.options;
     const projects: MoveTarget["projects"] = [];
@@ -289,8 +342,18 @@ export class MoveService {
         have[project.projectId] = commits.filter((commit) => here.has(commit));
       }),
     );
-    const disk = await statfs(homedir()).catch(() => undefined);
-    return { platform: this.#platform, projects, have, ...(disk ? { freeBytes: disk.bavail * disk.bsize } : {}) };
+    const [disk, accounts] = await Promise.all([
+      statfs(homedir()).catch(() => undefined),
+      provider ? this.options.logins?.(provider).catch(() => undefined) : undefined,
+    ]);
+    return {
+      platform: this.#platform,
+      projects,
+      have,
+      folders: true,
+      ...(accounts ? { accounts } : {}),
+      ...(disk ? { freeBytes: disk.bavail * disk.bsize } : {}),
+    };
   }
 
   async #lock(command: Extract<MoveCommand, { type: "machine.move.lock" }>): Promise<MoveStatus> {
@@ -406,6 +469,38 @@ export class MoveService {
     }
   }
 
+  async #packFolder(command: Extract<MoveCommand, { type: "machine.move.pack-folder" }>): Promise<MovePackageInfo> {
+    const { moveId, have } = command;
+    const saved = await this.#load(moveId);
+    if (saved && saved.role !== "folder") throw new MoveError("This move is not known here.");
+    if (saved && (await exists(this.#file(moveId, "package")))) return saved.package;
+    const { git } = this.options;
+    const projection = await this.options.engine.projection();
+    const cwd = readyFolder(projection, command.worktreeId);
+    const bundlePath = this.#file(moveId, "bundle");
+    await mkdir(this.#dir(moveId), { recursive: true, mode: 0o700 });
+    await rm(bundlePath, { force: true });
+    try {
+      const [{ project }, work] = await Promise.all([
+        this.#folder(projection, command.worktreeId, cwd),
+        packWork(git, cwd, { moveId, bundlePath, have }),
+      ]);
+      const chat = Buffer.from("{}");
+      const info = await writePackage(
+        this.#file(moveId, "package"),
+        { project, work, base: await baseBranch(git, cwd, work), files: [], attachments: [], folder: true },
+        [
+          { bytes: chat.byteLength, source: chat },
+          { bytes: (await stat(bundlePath)).size, source: bundlePath },
+        ],
+      );
+      await this.#save({ role: "folder", moveId, package: info });
+      return info;
+    } finally {
+      await rm(bundlePath, { force: true });
+    }
+  }
+
   /** Copies the agent's record without its account and settings. Without one, the agent there reads the chat. */
   async #packSession(projection: RuntimeProjection, thread: ThreadProjection, to: string): Promise<Header["session"]> {
     const { provider } = thread;
@@ -415,7 +510,8 @@ export class MoveService {
   }
 
   async #read(moveId: string, offset: number): Promise<{ data: string }> {
-    const state = await this.#source(moveId, "locked");
+    const saved = await this.#load(moveId);
+    const state = saved?.role === "folder" ? saved : await this.#source(moveId, "locked");
     if (!state.package) throw new MoveError("The package is not ready.");
     const bytes = Math.min(MOVE_CHUNK_BYTES, Math.max(0, state.package.bytes - offset));
     return { data: (await readRange(this.#file(moveId, "package"), { start: offset, bytes })).toString("base64") };
@@ -487,7 +583,9 @@ export class MoveService {
     const { header, parts } = await this.#open(moveId);
     const projection = await this.options.engine.projection();
     // Everything is checked here, while the source can still keep the chat.
-    const { chat } = this.#receive(await this.#chat(moveId, parts.chat), projection, randomUUID(), header);
+    const chat = header.folder
+      ? undefined
+      : this.#receive(await this.#chat(moveId, parts.chat), projection, randomUUID(), header).chat;
     for (const [index, file] of header.attachments.entries())
       checkFile(file, await this.#attachment(moveId, parts, index));
     const project = projectId ? projection.projects.find((entry) => entry.projectId === projectId) : undefined;
@@ -503,6 +601,7 @@ export class MoveService {
       worktreeId,
       ...(early ? { path: early } : {}),
       ...(project ? {} : { madeRepo: true }),
+      ...(header.folder ? { folder: true } : {}),
     };
     await this.#save(next);
     const bundlePath = this.#file(moveId, "bundle");
@@ -518,7 +617,7 @@ export class MoveService {
       const worktreePath = early ?? join(`${repo}-worktrees`, worktreeFolderName(branch, worktreeId));
       next.path = worktreePath;
       next.branch = branch;
-      const home = early ? undefined : await this.#home(projection, chat.threads);
+      const home = early || !chat ? undefined : await this.#home(projection, chat.threads);
       next.homeward =
         home !== undefined &&
         (await canReturnWork(git, home.cwd, { left: home.work, package: header.work })) &&
@@ -594,18 +693,13 @@ export class MoveService {
     const arrived = await this.#target(moveId);
     if (arrived.stage === "live") return this.#status(moveId);
     const { repo, path, branch } = arrived;
+    if (arrived.folder) throw new MoveError("This package holds a folder and no chat.");
     if (arrived.stage !== "prepared" || !repo || !arrived.worktreeId || !path || !branch)
       throw new MoveError("The chat has not arrived yet.");
     const nextThreadId = arrived.nextThreadId ?? ThreadId.parse(randomUUID());
     let state: TargetState = { ...arrived, nextThreadId };
     const { header, parts } = await this.#open(moveId);
-    let projection = await this.options.engine.projection();
-    if (!projection.projects.some((project) => samePath(project.path, repo))) {
-      await this.#dispatch({ type: "project.register", path: repo });
-      projection = await this.options.engine.projection();
-    }
-    const project = projection.projects.find((entry) => samePath(entry.path, repo));
-    if (!project) throw new MoveError("The project could not be added on this machine.");
+    const { project, projection } = await this.#registered(repo);
 
     if (!arrived.nextThreadId && arrived.homeward) {
       // Until the choice is saved below, the source can still have the chat back when this fails.
@@ -652,7 +746,7 @@ export class MoveService {
     );
     const carries =
       parts.session && header.session?.provider === agent.provider
-        ? await this.#placeSession(header.session.provider, parts.session, moveId, cwd)
+        ? await this.#placeSession(header.session.provider, parts.session, { moveId, cwd, accountId: agent.accountId })
         : undefined;
     const setUp = state.returned ? undefined : this.options.setup;
     if (setUp) await this.#dispatch({ type: "worktree.status", worktreeId, status: "bootstrapping" });
@@ -666,6 +760,7 @@ export class MoveService {
       continues: head.threadId,
       ...(head.sessionId ? { sessionId: head.sessionId } : {}),
       ...(agent.model ? { model: agent.model } : {}),
+      ...(agent.accountId ? { accountId: agent.accountId } : {}),
       ...(carries ? { carries } : {}),
       permissionMode: strictest(
         agent.permissionMode,
@@ -675,6 +770,34 @@ export class MoveService {
     });
     await this.#queue(moveId, { threadId: nextThreadId, worktreeId }, received, agent);
     const status = await this.#settle({ ...state, worktreeId });
+    if (setUp)
+      void this.#runSetup(setUp, { worktreeId, projectId: project.projectId, repoPath: repo, worktreePath: path });
+    return status;
+  }
+
+  async #registered(repo: string) {
+    let projection = await this.options.engine.projection();
+    if (!projection.projects.some((project) => samePath(project.path, repo))) {
+      await this.#dispatch({ type: "project.register", path: repo });
+      projection = await this.options.engine.projection();
+    }
+    const project = projection.projects.find((entry) => samePath(entry.path, repo));
+    if (!project) throw new MoveError("The project could not be added on this machine.");
+    return { project, projection };
+  }
+
+  async #openFolder(moveId: string): Promise<MoveStatus> {
+    const state = await this.#target(moveId);
+    if (state.stage === "live") return this.#status(moveId);
+    const { repo, path, branch, worktreeId } = state;
+    if (!state.folder || state.stage !== "prepared" || !repo || !path || !branch || !worktreeId)
+      throw new MoveError("The folder has not arrived yet.");
+    const { project, projection } = await this.#registered(repo);
+    if (!projection.worktrees.some((worktree) => worktree.worktreeId === worktreeId))
+      await this.#dispatch({ type: "worktree.import", worktreeId, projectId: project.projectId, path, branch });
+    const setUp = this.options.setup;
+    if (setUp) await this.#dispatch({ type: "worktree.status", worktreeId, status: "bootstrapping" });
+    const status = await this.#settle(state);
     if (setUp)
       void this.#runSetup(setUp, { worktreeId, projectId: project.projectId, repoPath: repo, worktreePath: path });
     return status;
@@ -699,11 +822,10 @@ export class MoveService {
   async #placeSession(
     provider: NonNullable<Header["session"]>["provider"],
     range: SectionRange,
-    moveId: string,
-    cwd: string,
+    { moveId, cwd, accountId }: { moveId: string; cwd: string; accountId: string | undefined },
   ): Promise<string | undefined> {
     if (range.bytes > MAX_SESSION_BYTES) return undefined;
-    const home = await this.options.agentHome?.(provider).catch(() => undefined);
+    const home = await this.options.agentHome?.(provider, accountId).catch(() => undefined);
     if (!home) return undefined;
     const id = randomUUID();
     const from = { path: this.#file(moveId, "package"), ...range };
@@ -781,9 +903,10 @@ export class MoveService {
           throw new MoveError(`This chat is on ${state.machineLabel} now.`);
         await this.#dispatch({ type: "thread.move.set", threadId: state.threadId });
       }
-    } else {
+    } else if (state.role === "target") {
       // Once the chat has begun to arrive, dropping it could leave its source and this machine both live.
-      if (state.stage === "live" || state.nextThreadId) throw new MoveError("The chat is already running here.");
+      if (state.stage === "live" || state.nextThreadId)
+        throw new MoveError(state.folder ? "The folder is already in use here." : "The chat is already running here.");
       await this.#removePrepared(state);
     }
     await rm(this.#dir(moveId), { recursive: true, force: true });
@@ -793,6 +916,7 @@ export class MoveService {
   async #status(moveId: string): Promise<MoveStatus> {
     const state = await this.#load(moveId);
     if (!state) return { stage: "none" };
+    if (state.role === "folder") return { stage: "locked" };
     if (state.role === "source") {
       const projection = await this.options.engine.projection();
       const move = projection.threads.find((thread) => thread.threadId === state.threadId)?.move;
@@ -817,7 +941,9 @@ export class MoveService {
       if (stage === "departed" || stage === "live") await rm(this.#file(moveId, "package"), { force: true });
       const touched = (await stat(this.#file(moveId, "state")).catch(() => undefined))?.mtimeMs ?? 0;
       const stale = now - touched > STALE_MS;
-      if (state?.role === "target" && stage === "receiving" && stale) await this.#undo(moveId).catch(() => undefined);
+      // Nothing waits for a folder that was packed or prepared and then left, as a chat's journal does for a chat.
+      const left = state?.role === "folder" || (state?.role === "target" && (stage === "receiving" || state.folder));
+      if (left && stale && stage !== "live") await this.#undo(moveId).catch(() => undefined);
     }
   }
 
@@ -1007,10 +1133,16 @@ function stableId(text: string): string {
 
 function place(projection: RuntimeProjection, threadId: string) {
   const thread = projection.threads.find((entry) => entry.threadId === threadId);
-  const worktree = projection.worktrees.find((entry) => entry.worktreeId === thread?.worktreeId);
   if (!thread) throw new MoveError("This chat no longer exists.");
+  const worktree = projection.worktrees.find((entry) => entry.worktreeId === thread.worktreeId);
   if (worktree?.status !== "ready") throw new MoveError("This chat's folder is not ready.");
   return { thread, cwd: worktree.path };
+}
+
+function readyFolder(projection: RuntimeProjection, worktreeId: string): string {
+  const worktree = projection.worktrees.find((entry) => entry.worktreeId === worktreeId);
+  if (worktree?.status !== "ready") throw new MoveError("This folder is not ready.");
+  return worktree.path;
 }
 
 /** The remote's main branch where this work left it, or the work's own first parent line when there is none. */

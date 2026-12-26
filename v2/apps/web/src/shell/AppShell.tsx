@@ -6,6 +6,8 @@ import {
   isWorktreeSetupBlocking,
   type ListedProviderKind,
   MCP_CATALOG,
+  type MoveAgentChoice,
+  type MoveArrival,
   type PluginAction,
   type PluginOrigin,
   type ProjectProjection,
@@ -62,6 +64,7 @@ import { type IssueRequest, onIssueRequest } from "../issues/issueRequest.js";
 import { type IssueLink, issuePrompt, rememberIssueLink } from "../issues/issueStart.js";
 import { ClaudeResetContext } from "../limits/FreeResets.js";
 import { reloadPlanLimits } from "../limits/limits.js";
+import { MachineFrameView, useMachineFrames } from "../machines/frames/machineFrames.js";
 import { MachineFolderPrompt } from "../machines/MachineSwitcher.js";
 import { type MoveRequest, onMoveRequest } from "../machines/move/moves.js";
 import type { MobileReveal } from "../mobile/MobilePane.js";
@@ -84,6 +87,7 @@ import type { SentNotice } from "../review/SendToAgentButton.js";
 import { recordShippedPullRequest, shippedPullRequestOf } from "../review/shippedPullRequests.js";
 import { getBridge, type ZliBridge } from "../runtime/bridge.js";
 import { makeCommandId } from "../runtime/commandId.js";
+import { isMachineFrame, onArrivalAnnounced, reportFrameFocus } from "../runtime/frameMode.js";
 import { currentMachine, isRemoteMachine } from "../runtime/machine.js";
 import { RuntimeProvider, useRuntime, useRuntimeStore, useShellProjection } from "../runtime/RuntimeProvider.js";
 import { AgentTile } from "../sessions/AgentTile.js";
@@ -213,6 +217,7 @@ import {
   PromptsDialog,
   PullRequestsPage,
   RenameAgentDialog,
+  SandboxSetupHost,
   SettingsDialog,
   SetupApprovalDialog,
   ThemeEditor,
@@ -281,6 +286,15 @@ const PRIMARY_VIEW = "primary";
 function WorkspaceApp() {
   const { bridge, dispatch } = useRuntime();
   const projection = useShellProjection();
+  /** What this page was opened to show, each until the projection has it. */
+  const [arriving, setArriving] = useState<readonly Exclude<MoveArrival["show"], { settings: string }>[]>([]);
+  const machineShown = useCallback((show?: MoveArrival["show"]) => {
+    setSettingsSection(show && "settings" in show ? show.settings : undefined);
+    if (show && !("settings" in show)) setArriving((waiting) => [...waiting, show]);
+  }, []);
+  const machineFrames = useMachineFrames(bridge?.machine, machineShown);
+  const framed = machineFrames.framed;
+  const framedMachineId = framed?.visible ? framed.machineId : undefined;
   const [workbench, updateWorkbench] = useWorkbenchState();
   const settings = useAppSettings();
   const { state: accountsState, accounts } = useAccounts();
@@ -358,8 +372,6 @@ function WorkspaceApp() {
   }>();
   const [handoffRequest, setHandoffRequest] = useState<AgentSession>();
   const [moveRequest, setMoveRequest] = useState<MoveRequest>();
-  /** The chat this page was switched here to show, until the projection has it. */
-  const [arrivingThreadId, setArrivingThreadId] = useState<string>();
   const [compareGroupId, setCompareGroupId] = useState<string>();
   const [keepRequest, setKeepRequest] = useState<{ group: RunGroup; session: AgentSession; parts?: KeepParts }>();
   const [version, setVersion] = useState<string>();
@@ -511,11 +523,12 @@ function WorkspaceApp() {
   }, [projection, workbench.pending, dispatch, showError]);
   const [welcomeOpen, setWelcomeOpen] = useState(false);
   const welcomeChecked = useRef(false);
-  // Decided once, from the first snapshot: a fresh install gets the welcome setup.
+  // Decided once, from the first snapshot: a fresh install gets the welcome setup. A sandbox or server is always
+  // fresh, but the person was welcomed on their own computer, and the setup window needs the room.
   useEffect(() => {
     if (welcomeChecked.current || !projection) return;
     welcomeChecked.current = true;
-    if (shouldWelcome(readAppSettings().onboardedAt, projection)) setWelcomeOpen(true);
+    if (!isRemoteMachine() && shouldWelcome(readAppSettings().onboardedAt, projection)) setWelcomeOpen(true);
   }, [projection]);
   const { asking: trustAsking, ensureTrusted, answer: answerTrust } = useAgentTrust(projectionRef);
   const agentTrustRef = useRef<string>(undefined);
@@ -684,6 +697,8 @@ function WorkspaceApp() {
     (session: AgentSession) => {
       setBuddyView(undefined);
       setPullView(undefined);
+      // Coming back to a chat of this computer leaves any framed machine behind.
+      machineFrames.back();
       // Focus coming back to the tile that already had it, as when a dialog closes, keeps the added project.
       if (session.sessionId !== activeSessionIdRef.current) setSelectedProjectId(undefined);
       setSelectedWorktreeId(session.worktreeId);
@@ -702,7 +717,7 @@ function WorkspaceApp() {
             },
       );
     },
-    [updateWorkbench],
+    [updateWorkbench, machineFrames.back],
   );
 
   const parents = useMemo(() => sessionParents(sessions), [sessions]);
@@ -721,23 +736,56 @@ function WorkspaceApp() {
   sessionsRef.current = sessions;
   useEffect(() => onMoveRequest(setMoveRequest), []);
   useEffect(() => {
-    void bridge?.machine?.move?.arrival().then(
-      (arrival) => {
-        if (!arrival) return;
-        if ("threadId" in arrival.show) setArrivingThreadId(arrival.show.threadId);
-        else setSettingsSection(arrival.show.settings);
-      },
-      () => undefined,
-    );
-  }, [bridge]);
+    const take = () =>
+      void bridge?.machine?.move?.arrival().then(
+        (arrival) => {
+          if (!arrival) return;
+          machineShown(arrival.show);
+          take();
+        },
+        () => undefined,
+      );
+    // Listening first, so nothing asked for while the page loads is missed.
+    const off = onArrivalAnnounced(take);
+    take();
+    return off;
+  }, [bridge, machineShown]);
+  const openArrivedDraft = useRef<(worktree: WorktreeProjection, text: string, picked?: MoveAgentChoice) => void>(
+    () => undefined,
+  );
   useEffect(() => {
-    const arrived = arrivingThreadId
-      ? sessions.find((session) => session.thread?.threadId === arrivingThreadId)
-      : undefined;
-    if (!arrived) return;
-    setArrivingThreadId(undefined);
-    focusSession(arrived);
-  }, [arrivingThreadId, sessions, focusSession]);
+    for (const show of arriving) {
+      const done = () => setArriving((waiting) => waiting.filter((other) => other !== show));
+      if ("draft" in show) {
+        const { worktreeId, text, agent } = show.draft;
+        const worktree = projection?.worktrees.find((entry) => entry.worktreeId === worktreeId);
+        // Before the accounts are read, the account picked for this chat would look unknown and be dropped.
+        if (worktree?.status !== "ready" || accountsState.status === "loading") continue;
+        if (!projection?.projects.some((project) => project.projectId === worktree.projectId)) continue;
+        done();
+        openArrivedDraft.current(worktree, text, agent);
+        void bridge?.machine?.move?.arrived?.(show).catch(() => undefined);
+        return;
+      }
+      const arrived = sessions.find((session) =>
+        (session.threads ?? []).some((thread) => thread.threadId === show.threadId),
+      );
+      if (!arrived) continue;
+      done();
+      focusSession(arrived);
+      return;
+    }
+  }, [arriving, sessions, projection?.worktrees, projection?.projects, accountsState.status, focusSession, bridge]);
+  const activeThreadId = buddyView || pullView ? undefined : activeSession?.thread?.threadId;
+  useEffect(() => reportFrameFocus(activeThreadId), [activeThreadId]);
+  // Whatever puts another chat of this computer in front, such as New chat, also leaves the open machine.
+  const leaveMachine = machineFrames.back;
+  const lastActiveId = useRef(workbench.activeSessionId);
+  useEffect(() => {
+    if (lastActiveId.current === workbench.activeSessionId) return;
+    lastActiveId.current = workbench.activeSessionId;
+    leaveMachine();
+  }, [workbench.activeSessionId, leaveMachine]);
   const notifications = useAgentNotifications(
     bridge,
     // The pull requests page and Buddies cover the tiles.
@@ -919,7 +967,12 @@ function WorkspaceApp() {
     [hasProjects],
   );
 
-  const toggleSidePane = (next: SidePane) => setSidePane((current) => (current === next ? undefined : next));
+  // Panels belong to this computer's chats, so opening one goes back to them.
+  const toggleSidePane = (next: SidePane) => {
+    if (framedMachineId) setSidePane(next);
+    else setSidePane((current) => (current === next ? undefined : next));
+    machineFrames.back();
+  };
   // The right-panel switch: closed, it opens on the picker; open, it closes whatever is showing.
   // The panels opened so far, one tab each in the right panel, in the order they were opened.
   const [panelTabs, setPanelTabs] = useState<SidePane[]>([]);
@@ -990,7 +1043,8 @@ function WorkspaceApp() {
   const [panelMenuOpen, setPanelMenuOpen] = useState(false);
   // Zoomed far in, the window is too narrow to keep the sidebar beside the work, so it starts hidden
   // there without changing the saved choice for wider windows.
-  const narrow = useNarrowWindow();
+  // A machine's page sits beside this computer's sidebar, so its own starts hidden too.
+  const narrow = useNarrowWindow() || isMachineFrame();
   const [narrowSidebarOpen, setNarrowSidebarOpen] = useState(false);
   const sidebarOpen = narrow ? narrowSidebarOpen : workbench.sidebarOpen;
   const toggleSidebar = () =>
@@ -1001,7 +1055,8 @@ function WorkspaceApp() {
     setPullView("all");
     setBuddyView(undefined);
     setSidePane(undefined);
-  }, [setSidePane]);
+    machineFrames.back();
+  }, [setSidePane, machineFrames.back]);
   const openBuddies = useCallback(
     (next?: string) => {
       setPullView(undefined);
@@ -1009,10 +1064,12 @@ function WorkspaceApp() {
       setBuddyView(next ?? PRIMARY_VIEW);
       // A buddy's chat has its own details column, so the workspace panel steps aside.
       setSidePane(undefined);
+      machineFrames.back();
     },
     [
       // A buddy's chat has its own details column, so the workspace panel steps aside.
       setSidePane,
+      machineFrames.back,
     ],
   );
   // "primary" stands for whoever is Primary now, so it still opens once the starter team has just been made.
@@ -1076,7 +1133,8 @@ function WorkspaceApp() {
     });
   const toggleDrawer = () => {
     setDrawerAutoStart(true);
-    updateWorkbench((state) => ({ ...state, drawerOpen: !state.drawerOpen }));
+    updateWorkbench((state) => ({ ...state, drawerOpen: framedMachineId !== undefined || !state.drawerOpen }));
+    machineFrames.back();
   };
   const openSettings = (section: SettingsSection = "agents") => {
     setPaletteOpen(false);
@@ -1763,6 +1821,7 @@ function WorkspaceApp() {
     // A new chat is where the person goes next, so the Buddies or Pull requests page steps aside for it.
     setBuddyView(undefined);
     setPullView(undefined);
+    machineFrames.back();
     // With no project yet, a chat still opens: its folder tab adds the first project.
     if (!hasProjects) {
       setPaletteOpen(false);
@@ -1877,6 +1936,43 @@ function WorkspaceApp() {
     if (failure) return failure;
     setPullView(undefined);
     return undefined;
+  };
+
+  // Without an agent that can run here, the chat still opens with the text and says what is missing.
+  openArrivedDraft.current = (worktree, text, picked) => {
+    const project = projection?.projects.find((entry) => entry.projectId === worktree.projectId);
+    if (!project) return;
+    setBuddyView(undefined);
+    setPullView(undefined);
+    const defaults = resolveLaunchDefaults(readAppSettings(), project.projectId);
+    const provider =
+      picked?.provider ??
+      defaultAgent(pickableProviders(projection?.providers) ?? [], defaults.provider)?.provider ??
+      defaults.provider ??
+      "claude-code";
+    // With the list unreadable, the picked account is sent as it is, and the machine says so if it has no such login.
+    const accountId =
+      picked?.accountId && !loadedAccounts
+        ? picked.accountId
+        : launchAccountId(accounts, provider, picked?.accountId, readAppSettings().accountsOff);
+    if (picked?.accountId && accountId && accountId !== picked.accountId)
+      showError("The account you picked is no longer on this machine. Check the account before you send.");
+    const model = picked ? picked.model : defaults.provider === provider ? defaults.model : undefined;
+    const sessionId = makeCommandId();
+    seedComposerDraft(sessionId, text);
+    void submitNewAgent({
+      sessionId,
+      project,
+      draft: true,
+      placement: { kind: "existing", worktreeId: worktree.worktreeId },
+      provider,
+      mode: "chat",
+      permissionMode: picked?.permissionMode ?? defaults.permissionMode ?? "supervised",
+      ...(model ? { model } : {}),
+      ...(accountId ? { accountId } : {}),
+    }).then((failure) => {
+      if (failure) showError(failure);
+    });
   };
 
   /** The system folder picker, for the first chat's folder tab. */
@@ -3718,6 +3814,20 @@ function WorkspaceApp() {
         }))
       : []),
   ];
+  // Another machine's page covers this computer's chats and panels, so a command that acts on them uncovers them.
+  const leavingFrame = (command: PaletteCommand): PaletteCommand =>
+    command.group === "App" ||
+    command.action === toggleSidebar ||
+    command.label.startsWith("Zoom") ||
+    command.label === "Actual size"
+      ? command
+      : {
+          ...command,
+          action: () => {
+            machineFrames.back();
+            command.action();
+          },
+        };
   // Looked up by id so the dialog follows the agent as it changes, and closes if it is deleted.
   const renaming = renameRequestId ? sessions.find((session) => session.sessionId === renameRequestId) : undefined;
   const handing = handRequestId ? sessions.find((session) => session.sessionId === handRequestId) : undefined;
@@ -3809,6 +3919,21 @@ function WorkspaceApp() {
               } else showAddedProject(added.project, { startAgent: true, existing: added.existing });
             }}
           />
+          {isRemoteMachine(bridge) ? (
+            <ErrorBoundary label="Sandbox setup">
+              <Suspense fallback={null}>
+                <SandboxSetupHost
+                  machine={bridge?.machine}
+                  onStartChat={(repo) => {
+                    const name = repo?.slice(repo.indexOf("/") + 1);
+                    openNewAgent(
+                      name ? projection?.projects.find((project) => project.path.endsWith(`/${name}`)) : undefined,
+                    );
+                  }}
+                />
+              </Suspense>
+            </ErrorBoundary>
+          ) : null}
           {/* Changes lists the same notes with its own send button, and the strip under the bar needs the room. */}
           {sidePane === "review" ? null : <ReviewNotesPill worktree={contextWorktree} onShowAgent={showAgent} />}
           {sidebarOpen ? null : (
@@ -3838,7 +3963,7 @@ function WorkspaceApp() {
               sessions={listedSessions}
               draftSessions={unsentSessions}
               accounts={loadedAccounts}
-              activeSessionId={activeSession?.sessionId}
+              activeSessionId={framedMachineId ? undefined : activeSession?.sessionId}
               backgroundSessionIds={backgroundSessionIds}
               activeWorktreeId={contextWorktree?.worktreeId}
               currentProjectId={selectedProject?.projectId ?? contextProject?.projectId}
@@ -3852,6 +3977,7 @@ function WorkspaceApp() {
               onHandToBuddy={(session) => setHandRequestId(session.sessionId)}
               onMoveToMachine={moveApi ? askMove : undefined}
               onSelectWorktree={(worktree) => {
+                machineFrames.back();
                 setNotice(undefined);
                 if (worktree.projectId !== selectedProjectId) setSelectedProjectId(undefined);
                 setSelectedWorktreeId(worktree.worktreeId);
@@ -3884,6 +4010,11 @@ function WorkspaceApp() {
                   onDownload={() => void updates.download()}
                   onOpenSettings={() => openSettings("updates")}
                 />
+              }
+              machine={bridge?.machine}
+              openMachineId={framedMachineId}
+              onOpenMachine={(machineId, threadId) =>
+                void machineFrames.show(machineId, threadId ? { machineId, show: { threadId } } : undefined)
               }
               onOpenSearch={() => setPaletteOpen(true)}
               runGroups={workbench.groups}
@@ -3925,7 +4056,7 @@ function WorkspaceApp() {
             ) : !projection ? (
               <RuntimeLoadingState />
             ) : (
-              <div className="workspace-body" ref={workspaceBodyRef}>
+              <div className="workspace-body" ref={workspaceBodyRef} inert={framedMachineId !== undefined}>
                 <div className="workbench-column">
                   <section className="agent-grid-region" aria-label="Agents" ref={gridRegionRef}>
                     {pullView ? (
@@ -3986,6 +4117,11 @@ function WorkspaceApp() {
                         onNewAgent={() => openNewAgent()}
                         startProject={contextProject}
                         onStartChat={(text, project, choice) => openNewAgent(project, text, choice)}
+                        folderOf={async (project) => {
+                          const checkout = await ensureCheckout(dispatch, projectionRef.current ?? projection, project);
+                          if ("error" in checkout) throw new Error(checkout.error);
+                          return WorktreeId.parse(checkout.worktreeId);
+                        }}
                         onScratchChat={bridge.scratch ? () => void startScratchChat() : undefined}
                       />
                     ) : (
@@ -4175,7 +4311,8 @@ function WorkspaceApp() {
                     openFilesInProject={openFilesInProject}
                     openQuickOpen={openQuickOpen}
                     setReviewFocus={setReviewFocus}
-                    overlayOpen={overlayOpen}
+                    // A native browser page would show over the open machine too.
+                    overlayOpen={overlayOpen || framedMachineId !== undefined}
                     panelMenuOpen={panelMenuOpen}
                     browserReveal={browserReveal}
                     browserOpen={browserOpen}
@@ -4193,29 +4330,45 @@ function WorkspaceApp() {
                 ) : null}
               </div>
             )}
-            {topbar}
-            {/* The sidebar's switch sits in the main panel's corner, by the chat's title, open or closed. */}
-            <div className={`columns-lead${sidebarOpen ? "" : " is-sidebar-hidden"}`}>
-              <IconButton
-                label={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
-                icon="panelLeft"
-                shortcut={shortcuts.toggleSidebar}
-                onClick={toggleSidebar}
+            {framedMachineId ? null : topbar}
+            {framed && bridge?.machine ? (
+              <MachineFrameView
+                key={framed.machineId}
+                machine={bridge.machine}
+                framed={framed}
+                frameRef={machineFrames.frameRef}
+                onBack={machineFrames.back}
               />
-              {/* Buddies and Pull requests are pages, not chats: their corner keeps only the switch. */}
-              {!sidebarOpen && hasProjects && !buddyView && !pullView ? (
+            ) : null}
+            {/* The sidebar's switch sits in the main panel's corner, by the chat's title, open or closed. A framed remote page uses the parent window's switch. */}
+            {isMachineFrame() ? null : (
+              <div className={`columns-lead${sidebarOpen ? "" : " is-sidebar-hidden"}`}>
                 <IconButton
-                  label="New chat"
-                  icon="squarePen"
-                  shortcut={shortcuts.newAgent}
-                  onClick={() => openNewAgent()}
+                  label={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
+                  icon="panelLeft"
+                  shortcut={shortcuts.toggleSidebar}
+                  onClick={toggleSidebar}
                 />
-              ) : null}
-            </div>
+                {/* Buddies and Pull requests are pages, not chats: their corner keeps only the switch. */}
+                {!sidebarOpen && hasProjects && !buddyView && !pullView && !framedMachineId ? (
+                  <IconButton
+                    label="New chat"
+                    icon="squarePen"
+                    shortcut={shortcuts.newAgent}
+                    onClick={() => openNewAgent()}
+                  />
+                ) : null}
+              </div>
+            )}
           </main>
           <ErrorBoundary label="Dialog">
             <Suspense fallback={null}>
-              {paletteOpen ? <CommandPalette commands={commands} onClose={() => setPaletteOpen(false)} /> : null}
+              {paletteOpen ? (
+                <CommandPalette
+                  commands={framed ? commands.map(leavingFrame) : commands}
+                  onClose={() => setPaletteOpen(false)}
+                />
+              ) : null}
               {quickOpen && contextWorktree ? (
                 <QuickOpen
                   worktreeId={contextWorktree.worktreeId}

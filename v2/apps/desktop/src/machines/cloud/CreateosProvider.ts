@@ -1,7 +1,7 @@
 import type { CloudSandboxInfo } from "@zli-v2/contracts";
 
 import { ApiProvider, type ApiProviderOptions, createdOf, machineName, pathOf, specsOf } from "./ApiProvider.js";
-import type { CloudSshAccess } from "./CloudProvider.js";
+import { type CloudSshAccess, withSubdomains } from "./CloudProvider.js";
 
 type Sandbox = {
   id?: string;
@@ -74,6 +74,11 @@ export class CreateosProvider extends ApiProvider {
 
   async deleteSandbox(apiKey: string, remoteId: string): Promise<void> {
     await this.call(apiKey, "DELETE", pathOf("v1", "sandboxes", remoteId));
+  }
+
+  async setWebsites(apiKey: string, remoteId: string, domains: readonly string[] | undefined): Promise<void> {
+    const body = { egress: withSubdomains(domains ?? []) };
+    await this.call(apiKey, "PUT", `${pathOf("v1", "sandboxes", remoteId)}/egress`, { body });
   }
 
   async issueSshAccess(apiKey: string, remoteId: string, publicKey: string): Promise<CloudSshAccess> {

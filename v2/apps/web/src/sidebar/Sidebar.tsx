@@ -1,6 +1,7 @@
 import type {
   Account,
   BuddyProjection,
+  MachineChat,
   ProjectProjection,
   PullRequestInfo,
   RuntimeProjection,
@@ -24,7 +25,6 @@ import {
   useRef,
   useState,
 } from "react";
-
 import { accountLabel, sessionAccountId } from "../accounts/accounts.js";
 import { providerDisplayName } from "../agent/providers.js";
 import { isAgentHandoffMessage } from "../chat/agentHandoff.js";
@@ -35,6 +35,9 @@ import { sideDraftKey, useFilledDrafts, writeDraft } from "../chat/drafts.js";
 import { needsLogin } from "../chat/SubAgents.js";
 import { NO_PROJECT } from "../chat/scratchPlace.js";
 import { limitKey } from "../limits/limits.js";
+import { useRemoteMachineChats } from "../machines/frames/useRemoteMachineChats.js";
+import { MachineIcon, machineKindLabel } from "../machines/MachineIcon.js";
+import { machineStatus } from "../machines/machineStatus.js";
 import { projectStats, removalDetail } from "../projects/removal.js";
 import { trackDescription, trackText } from "../review/branches.js";
 import { ConfirmDialog } from "../review/ConfirmDialog.js";
@@ -48,6 +51,7 @@ import {
 import { ChatPullRequestMark } from "../review/PullRequestStack.js";
 import { type PullRequestEntry, usePullRequestEntries } from "../review/pullRequestStore.js";
 import { recordShippedPullRequest, useShippedPullRequests } from "../review/shippedPullRequests.js";
+import type { MachineBridge } from "../runtime/bridge.js";
 import { useRuntimeSelector } from "../runtime/RuntimeProvider.js";
 import { shallowArrayEqual } from "../runtime/runtimeStore.js";
 import type { RunGroup, RunState } from "../sessions/bestOf.js";
@@ -88,6 +92,7 @@ import {
   ChangedLines,
   ChatMeta,
   ChatRowLines,
+  MachineTag,
   WorktreePrBadge,
 } from "./ChatRow.js";
 import { chatPullRequest, settleKey } from "./chatPullRequest.js";
@@ -95,6 +100,18 @@ import { type MessageMatch, newestMatches } from "./chatSearch.js";
 import { DraftCard } from "./DraftCard.js";
 import { ProjectMark } from "./ProjectMark.js";
 import { ProjectRail } from "./ProjectRail.js";
+import {
+  folderKey,
+  isRemoteItem,
+  linkIsDown,
+  MachineScope,
+  machineNote,
+  type RemoteItem,
+  RemotePullRequests,
+  remoteItem,
+  remoteMatches,
+  remotePullRequest,
+} from "./remoteChats.js";
 import { SidebarToolbar, shownTools } from "./SidebarToolbar.js";
 import { SidebarPlanLimits } from "./SidebarUsageStrip.js";
 import { AskLine, LiveMark, LiveStep, ReplyPreview } from "./sessionLines.js";
@@ -190,6 +207,12 @@ type Props = {
   onOpenUsage(): void;
   /** New versions of ZLI and its agents, shown above the footer while there are any. */
   updateCard?: ReactNode;
+  /** Desktop machine bridge, whose other machines' chats are listed among the ones here. */
+  machine?: MachineBridge | undefined;
+  /** Remote machine currently open in the main area. */
+  openMachineId?: string | undefined;
+  /** Opens a remote machine or one of its chats in the main area. */
+  onOpenMachine?: ((machineId: string, threadId?: MachineChat["threadId"]) => void) | undefined;
   /** Best-of runs still being compared; their sessions list under the chat they came from. */
   runGroups?: readonly RunGroup[];
   runStates?: ReadonlyMap<string, RunState>;
@@ -234,6 +257,8 @@ const UNDO_MS = 8_000;
 
 /** A project lists this many chats; quiet ones past it fold into one row, so old chats never bury new ones. */
 const RECENT_CHATS = 5;
+/** A chat found on another machine names its folder and branch, whatever the view's own rows show. */
+const FOUND_LINES = chatLines({}, "activity");
 const noOlder: ReadonlySet<string> = new Set();
 
 /** Every chat row the keyboard walks, in the order they show: the list, Working included, then the Done row. */
@@ -267,6 +292,9 @@ export const Sidebar = memo(function Sidebar({
   onOpenSettings,
   onOpenUsage,
   updateCard,
+  machine,
+  openMachineId,
+  onOpenMachine,
   runGroups = noGroups,
   runStates = noStates,
   onCompareRuns = () => undefined,
@@ -295,6 +323,18 @@ export const Sidebar = memo(function Sidebar({
         : givenProjection,
     [givenProjection, scratchProjectId],
   );
+  const { remotes, remoteChats, focus } = useRemoteMachineChats(machine);
+  const remoteItems = useMemo(() => remoteChats.map(remoteItem), [remoteChats]);
+  const remoteFolders = useMemo(() => {
+    const folders = new Map<string, { name: string; items: RemoteItem[] }>();
+    for (const item of remoteItems) {
+      const name = item.remote.chat.project;
+      const folder = folders.get(folderKey(name));
+      if (folder) folder.items.push(item);
+      else folders.set(folderKey(name), { name: name ?? SCRATCH_NAME, items: [item] });
+    }
+    return folders;
+  }, [remoteItems]);
   const newAgentShortcut = useShortcut("newAgent");
   const settingsShortcut = useShortcut("settings");
   const sidebarShortcut = useShortcut("toggleSidebar");
@@ -315,7 +355,12 @@ export const Sidebar = memo(function Sidebar({
   /** The Working row under Needs input starts open, so running chats are in view until the person folds them. */
   const [workingOpen, setWorkingOpen] = useState(true);
   // The chat just settled from its row, offered back for a few seconds.
-  const [justSettled, setJustSettled] = useState<{ session: AgentSession; title: string; byKeyboard: boolean }>();
+  const [justSettled, setJustSettled] = useState<{
+    sessionId: string;
+    title: string;
+    byKeyboard: boolean;
+    undo(): void;
+  }>();
   useEffect(() => {
     if (!justSettled) return;
     const timer = setTimeout(() => setJustSettled(undefined), UNDO_MS);
@@ -379,6 +424,13 @@ export const Sidebar = memo(function Sidebar({
     () => new Map((projection?.projects ?? []).map((project) => [project.projectId, project])),
     [projection?.projects],
   );
+  // The project each folder name stands for here, so a chat in the same folder on another machine joins it.
+  const projectsByFolder = useMemo(() => {
+    const byFolder = new Map<string, ProjectProjection>();
+    for (const project of projection?.projects ?? [])
+      if (!byFolder.has(folderKey(project.name))) byFolder.set(folderKey(project.name), project);
+    return byFolder;
+  }, [projection?.projects]);
   // The pull requests each chat's agents linked, as the rows' stacks last read them.
   const linksPerThread = useMemo(() => linksByThread(projection?.messages), [projection?.messages]);
   const linkedReadVersion = useChatPullRequestsVersion();
@@ -444,16 +496,38 @@ export const Sidebar = memo(function Sidebar({
       since: settledChoices.since,
     });
   };
+  const settleRemote = (item: RemoteItem, settled: boolean) =>
+    settledChoices.choose(item.sessionId, settled, settleKey(remotePullRequest(item, prEntries, true)));
+  const isRemoteSettled = (item: RemoteItem) => {
+    const pullRequest = remotePullRequest(item, prEntries, true);
+    const { askedAt } = item.remote.chat;
+    return chatSettled({
+      status: item.status,
+      pullRequestState: pullRequest?.state,
+      choice: settledChoices.choice(item.sessionId, settleKey(pullRequest), askedAt),
+      unread: false,
+      askedAt,
+      closedAt: pullRequest?.closedAt,
+      since: settledChoices.since,
+    });
+  };
   const threads = projection?.threads ?? [];
   const activeSession = sessions.find((session) => session.sessionId === activeSessionId);
   // The open chat as it was when opened. The activity list keeps it there, so it does not move while being read.
   const heldChat = useRef<ActivityChat | undefined>(undefined);
-  if (heldChat.current?.sessionId !== activeSession?.sessionId) {
-    heldChat.current = activeSession && {
-      sessionId: activeSession.sessionId,
-      status: activeSession.status,
-      updatedAt: activeSession.updatedAt,
-      createdAt: activeSession.createdAt,
+  const activeRemote =
+    focus && focus.machineId === openMachineId
+      ? remoteItems.find(
+          ({ remote }) => remote.machine.machineId === focus.machineId && remote.chat.threadId === focus.threadId,
+        )
+      : undefined;
+  const openChat: ActivityChat | undefined = activeRemote ?? activeSession;
+  if (heldChat.current?.sessionId !== openChat?.sessionId) {
+    heldChat.current = openChat && {
+      sessionId: openChat.sessionId,
+      status: openChat.status,
+      updatedAt: openChat.updatedAt,
+      createdAt: openChat.createdAt,
     };
   }
   const runIds = new Set(runGroups.flatMap((group) => group.sessionIds));
@@ -558,6 +632,7 @@ export const Sidebar = memo(function Sidebar({
   );
   const listed = (project: ProjectProjection) =>
     worked.has(project.projectId) ||
+    remoteFolders.has(folderKey(project.name)) ||
     layout.pinned(project.projectId) ||
     [
       selectedProjectId,
@@ -1527,22 +1602,24 @@ export const Sidebar = memo(function Sidebar({
     }
     return undefined;
   }
-  const matches = searching
-    ? sessions
-        .filter((session) => !runIds.has(session.sessionId))
-        .filter((session) => {
-          const worktree = worktreeById.get(session.worktreeId);
-          return (
-            [
-              sessionTitle(session, projection?.messages, projection?.providers),
-              sessionAgentName(session),
-              providerDisplayName(session.provider, projection?.providers),
-              projectOf(session)?.name,
-              worktree?.branch,
-            ].some((field) => field?.toLowerCase().includes(needle)) || messageMatchOf(session) !== undefined
-          );
-        })
-        .sort((left, right) => (right.updatedAt ?? "").localeCompare(left.updatedAt ?? ""))
+  const matches: (AgentSession | RemoteItem)[] = searching
+    ? [
+        ...remoteItems.filter((item) => remoteMatches(item, needle)),
+        ...sessions
+          .filter((session) => !runIds.has(session.sessionId))
+          .filter((session) => {
+            const worktree = worktreeById.get(session.worktreeId);
+            return (
+              [
+                sessionTitle(session, projection?.messages, projection?.providers),
+                sessionAgentName(session),
+                providerDisplayName(session.provider, projection?.providers),
+                projectOf(session)?.name,
+                worktree?.branch,
+              ].some((field) => field?.toLowerCase().includes(needle)) || messageMatchOf(session) !== undefined
+            );
+          }),
+      ].sort((left, right) => (right.updatedAt ?? "").localeCompare(left.updatedAt ?? ""))
     : [];
   const renderSearch = () => (
     <section className="sidebar-results" aria-label="Chats found">
@@ -1552,10 +1629,12 @@ export const Sidebar = memo(function Sidebar({
       {matches.length === 0 ? (
         <p className="sidebar-results-empty">
           Nothing matches “{query.trim()}” in what was said, or in a chat title, agent, project, or branch.
+          {remotes.length > 0 ? " What was said on other machines is not searched here." : null}
         </p>
       ) : (
         <ul className="session-list">
           {matches.map((session) => {
+            if (isRemoteItem(session)) return renderRemoteRow(session, FOUND_LINES);
             const projectId = projectOf(session)?.projectId;
             return renderSession(
               session,
@@ -1574,7 +1653,58 @@ export const Sidebar = memo(function Sidebar({
   );
 
   // The activity list: every chat by when it last moved, each naming its project, pull request and branch.
+  // The list can be narrowed to a project, a folder only another machine has, or the machine chats run on.
   const scopeProject = projects.find((project) => project.projectId === scope);
+  const scopeMachine = remotes.find((entry) => `machine:${entry.machineId}` === scope);
+  const onlyHere = scope === "machine:local" && remotes.length > 0;
+  const remoteOnlyFolders = [...remoteFolders].filter(([key]) => !projectsByFolder.has(key));
+  const scopeFolder = remoteOnlyFolders.find(([key]) => `folder:${key}` === scope)?.[1].name;
+  const scopeLabel =
+    scopeProject?.name ?? scopeFolder ?? scopeMachine?.label ?? (onlyHere ? "This computer" : undefined);
+  const inScope = (chat: AgentSession | RemoteItem) => {
+    const folder = scopeProject?.name ?? scopeFolder;
+    if (isRemoteItem(chat)) {
+      if (scopeMachine) return chat.remote.machine.machineId === scopeMachine.machineId;
+      return !onlyHere && (folder === undefined || folderKey(chat.remote.chat.project) === folderKey(folder));
+    }
+    if (scopeMachine || scopeFolder) return false;
+    return !scopeProject || projectOf(chat)?.projectId === scopeProject.projectId;
+  };
+  const scopeItems = (): MenuItem[] => {
+    const choice = (value: string, picked: boolean, item: Omit<MenuAction, "run">): MenuAction => ({
+      id: value,
+      checked: sidebarView !== "projects" && picked,
+      ...item,
+      run: () => {
+        pickScope(value);
+        if (sidebarView === "projects") setView("activity");
+      },
+    });
+    return [
+      choice("all", scopeLabel === undefined, { label: "All activity", icon: "history" }),
+      ...(remotes.length > 0
+        ? [
+            { heading: "Where it runs" },
+            choice("machine:local", onlyHere, { label: "This computer", icon: "monitor" }),
+            ...remotes.map((entry) =>
+              choice(`machine:${entry.machineId}`, entry === scopeMachine, {
+                label: entry.label,
+                media: <MachineIcon entry={entry} size={13} />,
+                note: machineNote(entry),
+                title: machineStatus(entry).detail,
+              }),
+            ),
+            { heading: "Folder" },
+          ]
+        : [{ separator: true } as const]),
+      ...projects.map((project) =>
+        choice(project.projectId, project === scopeProject, { label: project.name, icon: "folder" }),
+      ),
+      ...remoteOnlyFolders.map(([key, { name }]) =>
+        choice(`folder:${key}`, name === scopeFolder, { label: name, icon: "folder" }),
+      ),
+    ];
+  };
   const hasOpenPullRequest = (session: AgentSession) => {
     const worktreeId = session.worktreeId;
     return worktreeId ? prEntries.get(worktreeId)?.status?.pullRequest?.state === "OPEN" : false;
@@ -1587,24 +1717,22 @@ export const Sidebar = memo(function Sidebar({
   // The list's head: its title in one place for every view, and on the right the two ways to list chats.
   const listHead = (
     <div className="sidebar-list-head">
-      {sidebarView !== "projects" ? (
+      {sidebarView !== "projects" || remotes.length > 0 ? (
         <button
           type="button"
           className="sidebar-scope"
           aria-haspopup="menu"
-          onClick={(event) =>
-            openContextMenu(event, "Show chats from", () => [
-              { label: "All activity", icon: "history", run: () => pickScope("all") },
-              { separator: true },
-              ...projects.map((project) => ({
-                label: project.name,
-                icon: "folder" as const,
-                run: () => pickScope(project.projectId),
-              })),
-            ])
-          }
+          onClick={(event) => openContextMenu(event, "Show chats from", scopeItems)}
         >
-          <span className="sidebar-scope-label">{scopeProject?.name ?? "All activity"}</span>
+          {sidebarView !== "projects" && scopeMachine ? <MachineIcon entry={scopeMachine} size={12} /> : null}
+          <span className="sidebar-scope-label">
+            {sidebarView === "projects" ? "Projects" : (scopeLabel ?? "All activity")}
+          </span>
+          {remotes.some(linkIsDown) ? (
+            <span className="sidebar-scope-dot" title="A machine is disconnected">
+              <span className="sr-only">, a machine is disconnected</span>
+            </span>
+          ) : null}
           <Icon name="chevronDown" size={12} />
         </button>
       ) : (
@@ -1734,7 +1862,12 @@ export const Sidebar = memo(function Sidebar({
               size="xs"
               onClick={(event) => {
                 settleChat(session, true);
-                setJustSettled({ session, title, byKeyboard: event.detail === 0 });
+                setJustSettled({
+                  sessionId: session.sessionId,
+                  title,
+                  byKeyboard: event.detail === 0,
+                  undo: () => settleChat(session, false),
+                });
               }}
             />
           ) : null}
@@ -1745,17 +1878,13 @@ export const Sidebar = memo(function Sidebar({
   };
 
   const activityChatGroups = () =>
-    activityGroups(
-      sessions.filter(
-        (session) =>
-          !parents.has(session.sessionId) &&
-          (!scopeProject || projectOf(session)?.projectId === scopeProject.projectId),
-      ),
+    activityGroups<AgentSession | RemoteItem>(
+      [...sessions.filter((session) => !parents.has(session.sessionId)), ...remoteItems].filter(inScope),
       new Date(now),
       (sessionId) => layout.chatPinned(sessionId),
       heldChat.current,
-      isSettled,
-      shownStatus,
+      (chat) => (isRemoteItem(chat) ? isRemoteSettled(chat) : isSettled(chat)),
+      (chat) => (isRemoteItem(chat) ? chat.status : shownStatus(chat)),
     );
   /** Unsent new chats, as cards above the chats they will join. `withPlace` names the project in a mixed list. */
   const renderDrafts = (all: readonly AgentSession[], withPlace: boolean) => {
@@ -1777,42 +1906,259 @@ export const Sidebar = memo(function Sidebar({
     );
   };
 
-  const renderActivity = () => {
-    const drafts = unsentDrafts.filter(
-      (session) =>
-        session.sessionId !== activeSessionId &&
-        (!scopeProject || projectOf(session)?.projectId === scopeProject.projectId),
-    );
-    const groups = activityChatGroups();
-    if (groups.length === 0 && drafts.length === 0)
+  const openRemote = ({ remote }: RemoteItem) => onOpenMachine?.(remote.machine.machineId, remote.chat.threadId);
+  const remoteMenuItems = (item: RemoteItem): MenuItem[] => {
+    const pinned = layout.chatPinned(item.sessionId);
+    const settled = isRemoteSettled(item);
+    const { branch } = item.remote.chat;
+    return [
+      {
+        label: pinned ? "Unpin chat" : "Pin chat",
+        icon: "pin",
+        title: pinned ? undefined : "Keep this chat at the top of its project",
+        run: () => layout.toggleChatPinned(item.sessionId),
+      },
+      {
+        label: settled ? "Move back to chats" : "Mark as done",
+        icon: "check",
+        title: settled ? "Move this chat back up with the others" : "Move this chat to Done at the bottom of the list",
+        run: () => settleRemote(item, !settled),
+      },
+      ...(branch
+        ? [
+            {
+              label: "Copy branch name",
+              icon: "copy" as const,
+              run: () => void navigator.clipboard?.writeText(branch),
+            },
+          ]
+        : []),
+    ];
+  };
+  /** The same details as a chat here, from what its machine says about it. */
+  const renderRemoteDetail = (item: RemoteItem, detail: ChatDetail): ReactNode => {
+    const { chat } = item.remote;
+    if (detail === "time")
+      return <span className="session-time activity-time">{relativeTime(chat.updatedAt, now)}</span>;
+    if (detail === "agent")
       return (
-        <p className="sidebar-results-empty">
-          {scopeProject ? `No chats in ${scopeProject.name} yet.` : "No chats yet. Start one from New chat."}
-        </p>
+        <span className="session-agents" aria-hidden="true">
+          <AgentStack providers={[chat.provider]} size={13} />
+        </span>
       );
+    if (detail === "project") {
+      const here = projectsByFolder.get(folderKey(chat.project));
+      return chat.project ? (
+        <span className="activity-project">
+          {here ? <ProjectMark project={here} projection={projection} size={12} /> : <Icon name="folder" size={12} />}
+          <span>{chat.project}</span>
+        </span>
+      ) : null;
+    }
+    if (detail === "branch") return chat.branch ? <BranchName branch={chat.branch} /> : null;
+    if (detail === "pr") return <WorktreePrBadge pullRequest={remotePullRequest(item, prEntries, false)} />;
+    return null;
+  };
+  /** What a row of another machine's chat says when pointed at or read aloud, and what a click on it does. */
+  const remoteRowProps = (item: RemoteItem) => {
+    const { chat, machine: on } = item.remote;
+    const active = item === activeRemote;
+    const status = sessionStatusLabel[item.status];
+    const place = [chat.project, chat.branch].filter(Boolean).join(" · ");
+    const where = `${on.label} (${machineKindLabel(on)})`;
+    return {
+      type: "button" as const,
+      "aria-label": [chat.title, chat.project, `on ${where}`, status].filter(Boolean).join(", "),
+      "aria-current": active ? ("page" as const) : undefined,
+      title: [chat.title, place, `On ${where}`, `${status} · ${relativeTime(chat.updatedAt, now)}`]
+        .filter(Boolean)
+        .join("\n"),
+      onClick: () => openRemote(item),
+      onContextMenu: (event: MouseEvent<HTMLElement>) =>
+        openContextMenu(event, "Agent actions", () => remoteMenuItems(item)),
+    };
+  };
+  const askMachine = machine?.frames?.dispatch;
+  const pinMark = (sessionId: string) =>
+    layout.chatPinned(sessionId) ? <Icon name="pin" size={11} className="session-pin" aria-label="Pinned" /> : null;
+  const renderRemoteRow = (item: RemoteItem, lines = rowLines) => {
+    const { chat, machine: on } = item.remote;
+    return (
+      <li className="session-entry" key={item.sessionId}>
+        <button
+          {...remoteRowProps(item)}
+          className={`session-row is-activity${lines.length > 1 ? "" : " is-short"}${item === activeRemote ? " is-active" : ""}`}
+        >
+          <ChatRowLines
+            lines={lines}
+            machine={on}
+            mark={<AgentStack providers={[chat.provider]} size={14} />}
+            part={(detail) => renderRemoteDetail(item, detail)}
+            state={(withTime) => (
+              <ActivityState
+                session={{ status: item.status }}
+                unread={false}
+                time={withTime ? relativeTime(chat.updatedAt, now) : ""}
+              />
+            )}
+            title={
+              <>
+                {pinMark(item.sessionId)}
+                <span className="session-title">{chat.title}</span>
+              </>
+            }
+          />
+        </button>
+        <span className="row-more">
+          {canSettle(item.status) && !layout.chatPinned(item.sessionId) && !searching ? (
+            <IconButton
+              className="row-settle"
+              label="Mark as done"
+              icon="check"
+              size="xs"
+              onClick={(event) => {
+                settleRemote(item, true);
+                setJustSettled({
+                  sessionId: item.sessionId,
+                  title: chat.title,
+                  byKeyboard: event.detail === 0,
+                  undo: () => settleRemote(item, false),
+                });
+              }}
+            />
+          ) : null}
+          <MenuButton label="Agent actions" tooltip="More" size="xs" items={() => remoteMenuItems(item)} />
+        </span>
+      </li>
+    );
+  };
+  /** Another machine's chat under its project: one line like the chats beside it, with the machine's logo. */
+  const renderRemoteProjectRow = (item: RemoteItem) => {
+    const { chat, machine: on } = item.remote;
+    const below = rowLines
+      .slice(1)
+      .map((line) => line.filter((part) => part !== "project"))
+      .filter((line) => line.length > 0);
+    const pick = (part: ChatDetail) => <Fragment key={part}>{renderRemoteDetail(item, part)}</Fragment>;
+    const waiting = item.status === "waiting";
+    return (
+      <li className="session-entry" key={item.sessionId}>
+        <button
+          {...remoteRowProps(item)}
+          className={`session-row is-one-line${below.length > 0 ? " has-meta" : ""}${item === activeRemote ? " is-active" : ""}`}
+        >
+          <span className="session-face">
+            <LiveMark session={{ status: item.status }} quietStart />
+          </span>
+          <span className="session-copy">
+            <span className="session-line">
+              {pinMark(item.sessionId)}
+              {besides.before.filter((part) => part !== "project").map(pick)}
+              <span className="session-title">{chat.title}</span>
+              {below.length > 0 ? null : <MachineTag machine={on} named={false} />}
+            </span>
+            {below.length > 0 ? (
+              <ChatMeta
+                lines={below}
+                part={(part) => renderRemoteDetail(item, part)}
+                tag={<MachineTag machine={on} />}
+              />
+            ) : null}
+          </span>
+          <span className="session-side">
+            {waiting ? <span className="session-status is-waiting">Needs input</span> : null}
+            {besides.after.filter((part) => part !== "project" && (!waiting || part !== "time")).map(pick)}
+          </span>
+        </button>
+        <span className="row-more">
+          <MenuButton label="Agent actions" tooltip="More" size="xs" items={() => remoteMenuItems(item)} />
+        </span>
+      </li>
+    );
+  };
+  const renderChatRow = (chat: AgentSession | RemoteItem) =>
+    isRemoteItem(chat) ? renderRemoteRow(chat) : renderActivityRow(chat);
+
+  const noProjectsYet = (
+    <div className="sidebar-empty">
+      <p>No projects yet. Start a chat and pick its folder when you send, or add a project here.</p>
+    </div>
+  );
+  const nothingInScope = () => {
+    if (scopeMachine)
+      return scopeMachine.link === "connected"
+        ? `No chats on ${scopeMachine.label} yet.`
+        : `Open ${scopeMachine.label} to see its chats.`;
+    if (onlyHere) return "No chats on this computer yet. Start one from New chat.";
+    return scopeLabel ? `No chats in ${scopeLabel} yet.` : "No chats yet. Start one from New chat.";
+  };
+  const renderActivity = () => {
+    const drafts = unsentDrafts.filter((session) => session.sessionId !== activeSessionId && inScope(session));
+    const groups = activityChatGroups();
+    const machineRow = scopeMachine ? (
+      <MachineScope
+        machine={scopeMachine}
+        onOpen={onOpenMachine ? () => onOpenMachine(scopeMachine.machineId) : undefined}
+      />
+    ) : null;
+    if (groups.length === 0 && drafts.length === 0) {
+      if (projects.length === 0 && !scopeMachine) return noProjectsYet;
+      return (
+        <>
+          {machineRow}
+          <p className="sidebar-results-empty">{nothingInScope()}</p>
+        </>
+      );
+    }
     // Working chats sit under a row that folds, see renderWorking. Settled chats live at the foot, see renderSettled.
     return (
       <>
+        {machineRow}
         {renderDrafts(drafts, !scopeProject)}
-        {groups
-          .filter((group) => group.key !== "settled")
-          .map((group) =>
-            group.key === "working" ? (
-              renderWorking(group.chats)
-            ) : (
-              <section key={group.key} className="activity-group" aria-label={group.label}>
-                {/* Each row shows its own time, so only chats waiting on the person and pinned ones get a heading. */}
-                {group.key === "pinned" || group.key === "waiting" ? (
-                  <h3 className="activity-heading">{group.label}</h3>
-                ) : null}
-                <ul className="session-list">{group.chats.map(renderActivityRow)}</ul>
-              </section>
-            ),
-          )}
+        {groups.map((group) =>
+          group.key === "settled" ? null : group.key === "working" ? (
+            renderWorking(group.chats)
+          ) : (
+            <section key={group.key} className="activity-group" aria-label={group.label}>
+              {/* Each row shows its own time, so only chats waiting on the person and pinned ones get a heading. */}
+              {group.key === "waiting" || group.key === "pinned" ? (
+                <h3 className="activity-heading">{group.label}</h3>
+              ) : null}
+              <ul className="session-list">{group.chats.map(renderChatRow)}</ul>
+            </section>
+          ),
+        )}
       </>
     );
   };
 
+  const renderRemoteSettledRow = (item: RemoteItem) => {
+    const { chat, machine: on } = item.remote;
+    return (
+      <li className="session-entry" key={item.sessionId}>
+        <button
+          {...remoteRowProps(item)}
+          aria-label={`${chat.title}${chat.project ? `, ${chat.project}` : ""}, on ${on.label}, done`}
+          className={`session-row is-settled${item === activeRemote ? " is-active" : ""}`}
+        >
+          <span className="session-title">{chat.title}</span>
+          <WorktreePrBadge pullRequest={remotePullRequest(item, prEntries, true)} />
+          <MachineTag machine={on} named={false} />
+          {chat.project ? <span className="session-side settled-project">{chat.project}</span> : null}
+        </button>
+        <span className="row-more">
+          <IconButton
+            className="row-settle"
+            label="Move back to chats"
+            icon="undo"
+            size="xs"
+            onClick={() => settleRemote(item, false)}
+          />
+          <MenuButton label="Agent actions" tooltip="More" size="xs" items={() => remoteMenuItems(item)} />
+        </span>
+      </li>
+    );
+  };
   /** A settled chat in one line: its name, the pull request it shipped, and its project on the right. */
   const renderSettledRow = (session: AgentSession) => {
     const worktree = worktrees.find((entry) => entry.worktreeId === session.worktreeId);
@@ -1854,8 +2200,8 @@ export const Sidebar = memo(function Sidebar({
    * it starts and leaves when it stops or asks the person something. Folding it keeps the open chat in view, so the
    * row being read does not vanish.
    */
-  const renderWorking = (chats: readonly AgentSession[]) => {
-    const shown = workingOpen ? chats : chats.filter((chat) => chat.sessionId === activeSessionId);
+  const renderWorking = (chats: readonly (AgentSession | RemoteItem)[]) => {
+    const shown = workingOpen ? chats : chats.filter((chat) => chat.sessionId === openChat?.sessionId);
     return (
       <section key="working" className="activity-group is-working" aria-label="Working chats">
         <button
@@ -1871,7 +2217,7 @@ export const Sidebar = memo(function Sidebar({
         </button>
         {shown.length > 0 ? (
           <ul id="sidebar-working-list" className="session-list">
-            {shown.map(renderActivityRow)}
+            {shown.map(renderChatRow)}
           </ul>
         ) : null}
       </section>
@@ -1885,7 +2231,7 @@ export const Sidebar = memo(function Sidebar({
   const renderSettled = () => {
     const settled = activityChatGroups().find((group) => group.key === "settled");
     if (!settled) return null;
-    const undo = justSettled && settled.chats.some((chat) => chat.sessionId === justSettled.session.sessionId);
+    const undo = justSettled && settled.chats.some((chat) => chat.sessionId === justSettled.sessionId);
     return (
       <section className="sidebar-settled" aria-label="Done chats" onKeyDown={moveBetweenChats}>
         {undo ? (
@@ -1899,7 +2245,7 @@ export const Sidebar = memo(function Sidebar({
               // The row the person pressed is gone, so the keyboard goes on from here.
               autoFocus={justSettled.byKeyboard}
               onClick={() => {
-                settleChat(justSettled.session, false);
+                justSettled.undo();
                 setJustSettled(undefined);
               }}
             >
@@ -1920,8 +2266,95 @@ export const Sidebar = memo(function Sidebar({
         </button>
         {settledOpen ? (
           <ul id="sidebar-settled-list" className="session-list sidebar-settled-list">
-            {settled.chats.map(renderSettledRow)}
+            {settled.chats.map((chat) => (isRemoteItem(chat) ? renderRemoteSettledRow(chat) : renderSettledRow(chat)))}
           </ul>
+        ) : null}
+      </section>
+    );
+  };
+
+  const pinnedThenNewest = (left: AgentSession | RemoteItem, right: AgentSession | RemoteItem) =>
+    Number(layout.chatPinned(right.sessionId)) - Number(layout.chatPinned(left.sessionId)) ||
+    (right.createdAt ?? "").localeCompare(left.createdAt ?? "");
+  const isRunning = (item: RemoteItem) => item.status === "working" || item.status === "starting";
+  /** Past the newest few, a chat folds away once nothing about it asks to be seen. */
+  const foldOlder = (top: readonly (AgentSession | RemoteItem)[], projectId: string) => {
+    const older = top.filter(
+      (session, index) =>
+        index >= RECENT_CHATS &&
+        (session.status === "ready" || session.status === "ended" || session.status === "failed") &&
+        session.sessionId !== openChat?.sessionId &&
+        !layout.chatPinned(session.sessionId) &&
+        !unread.has(session.sessionId) &&
+        !workingTree.has(session.sessionId) &&
+        !blockedTree.has(session.sessionId) &&
+        (isRemoteItem(session) || !agentsUnder(session).some((child) => child.sessionId === activeSessionId)) &&
+        !groupsBySource.has(session.sessionId),
+    );
+    const folded = new Set(older.length >= 2 && !olderOpen.has(projectId) ? older : []);
+    return { older, shown: top.filter((session) => !folded.has(session)) };
+  };
+  const renderOlderToggle = (count: number, projectId: string) =>
+    count < 2 ? null : (
+      <div className="worktree-heading">
+        <button
+          className="older-toggle"
+          type="button"
+          aria-expanded={olderOpen.has(projectId)}
+          onClick={() =>
+            setOlderOpen((current) => {
+              const next = new Set(current);
+              if (!next.delete(projectId)) next.add(projectId);
+              return next;
+            })
+          }
+        >
+          <Icon name="chevronRight" size={11} className="worktree-toggle-chevron" />
+          {olderOpen.has(projectId) ? "Hide older chats" : `${count} older chats`}
+        </button>
+      </div>
+    );
+  /** A folder only other machines have, listed like a project here. */
+  const renderRemoteFolder = (key: string, name: string, items: readonly RemoteItem[]) => {
+    const id = `remote:${key}`;
+    const open = layout.projectOpen(id);
+    const state = items.some((item) => item.status === "waiting")
+      ? "waiting"
+      : items.some(isRunning)
+        ? "working"
+        : "idle";
+    const { older, shown } = foldOlder([...items].sort(pinnedThenNewest), id);
+    const machines = [...new Set(items.map((item) => item.remote.machine.label))].join(", ");
+    return (
+      <section
+        className={`sidebar-project${open ? "" : " is-collapsed"}`}
+        key={id}
+        aria-label={name}
+        style={{ "--lantern-hue": lanternHue(name) } as CSSProperties}
+      >
+        <div className="project-label" title={`${name}, on ${machines}`}>
+          <button
+            className="project-toggle"
+            type="button"
+            aria-expanded={open}
+            aria-label={`${name}, on ${machines}, ${open ? "collapse" : "expand"}`}
+            onClick={() => layout.toggleProject(id)}
+          >
+            <span className={`project-mark is-${state}`} style={{ width: 13, height: 13 }} aria-hidden="true">
+              <Icon name="folder" size={13} />
+              {state === "idle" ? null : <span className="project-mark-dot" />}
+            </span>
+            <span className="project-name">{name}</span>
+            <Icon name="chevronRight" size={11} className="project-chevron" />
+          </button>
+        </div>
+        {open ? (
+          <>
+            <ul className="session-list">
+              {shown.map((item) => (isRemoteItem(item) ? renderRemoteProjectRow(item) : null))}
+            </ul>
+            {renderOlderToggle(older.length, id)}
+          </>
         ) : null}
       </section>
     );
@@ -2145,10 +2578,8 @@ export const Sidebar = memo(function Sidebar({
       ) : (
         // biome-ignore lint/a11y/noStaticElementInteractions: arrow keys move between the chat buttons inside.
         <div className="sidebar-scroll" onKeyDown={moveBetweenChats}>
-          {projects.length === 0 ? (
-            <div className="sidebar-empty">
-              <p>No projects yet. Start a chat and pick its folder when you send, or add a project here.</p>
-            </div>
+          {projects.length === 0 && remotes.length === 0 ? (
+            noProjectsYet
           ) : searching ? (
             renderSearch()
           ) : sidebarView !== "projects" ? (
@@ -2160,19 +2591,24 @@ export const Sidebar = memo(function Sidebar({
             <>
               {/* Under the team, so the two lists read as two things. */}
               {listHead}
+              {projects.length === 0 && remoteItems.length === 0 ? noProjectsYet : null}
               {listedProjects.map((project) => {
                 const projectWorktrees = worktrees.filter((worktree) => worktree.projectId === project.projectId);
                 const worktreeIds = new Set<string>(projectWorktrees.map((worktree) => worktree.worktreeId));
                 const projectSessions = sessions
                   .filter((session) => worktreeIds.has(session.worktreeId))
                   .sort((left, right) => (right.createdAt ?? "").localeCompare(left.createdAt ?? ""));
+                const folder = folderKey(project.name);
+                const remoteHere =
+                  projectsByFolder.get(folder) === project ? (remoteFolders.get(folder)?.items ?? []) : [];
                 const open = layout.projectOpen(project.projectId);
                 const pinned = layout.pinned(project.projectId);
                 const _agentCount = projectSessions.filter((session) => !runIds.has(session.sessionId)).length;
-                const busy = projectSessions.some(
-                  (session) => displayStatus(session) === "working" || session.status === "starting",
-                );
-                const waiting = projectSessions.some((session) => session.status === "waiting");
+                const busy =
+                  projectSessions.some(
+                    (session) => displayStatus(session) === "working" || session.status === "starting",
+                  ) || remoteHere.some(isRunning);
+                const waiting = [...projectSessions, ...remoteHere].some((session) => session.status === "waiting");
                 const idle = projectWorktrees.filter(
                   (worktree) => !projectSessions.some((session) => session.worktreeId === worktree.worktreeId),
                 );
@@ -2184,33 +2620,16 @@ export const Sidebar = memo(function Sidebar({
                     worktree.status !== "ready" ||
                     worktreeInfo(worktree).needsAttention,
                 );
-                const empty = projectSessions.length === 0;
+                const empty = projectSessions.length + remoteHere.length === 0;
                 // Sub-agents and best-of runs list under the chat they came from, in this project too.
                 // Pinned chats stay in their project, above its other chats.
-                const top = projectSessions
-                  .filter((session) => !runIds.has(session.sessionId) && !parents.has(session.sessionId))
-                  .sort(
-                    (left, right) =>
-                      Number(layout.chatPinned(right.sessionId)) - Number(layout.chatPinned(left.sessionId)),
-                  );
-                // Past the newest few, a chat folds away once nothing about it asks to be seen.
-                const older = top.filter(
-                  (session, index) =>
-                    index >= RECENT_CHATS &&
-                    (session.status === "ready" || session.status === "ended" || session.status === "failed") &&
-                    session.sessionId !== activeSessionId &&
-                    !layout.chatPinned(session.sessionId) &&
-                    !unread.has(session.sessionId) &&
-                    !workingTree.has(session.sessionId) &&
-                    !blockedTree.has(session.sessionId) &&
-                    !agentsUnder(session).some((child) => child.sessionId === activeSessionId) &&
-                    !groupsBySource.has(session.sessionId),
-                );
-                const olderShown = olderOpen.has(project.projectId);
-                const folded = new Set(
-                  older.length >= 2 && !olderShown ? older.map((session) => session.sessionId) : [],
-                );
-                const shown = top.filter((session) => !folded.has(session.sessionId));
+                const top = [
+                  ...projectSessions.filter(
+                    (session) => !runIds.has(session.sessionId) && !parents.has(session.sessionId),
+                  ),
+                  ...remoteHere,
+                ].sort(pinnedThenNewest);
+                const { older, shown } = foldOlder(top, project.projectId);
                 const alerted = new Set<string>();
                 const firstForWorktree = (session: AgentSession) => {
                   if (alerted.has(session.worktreeId)) return false;
@@ -2271,6 +2690,7 @@ export const Sidebar = memo(function Sidebar({
                         {empty ? null : (
                           <ul className="session-list">
                             {shown.map((session) => {
+                              if (isRemoteItem(session)) return renderRemoteProjectRow(session);
                               // Every chat is one card. A chat in a worktree of its own names its branch on the card.
                               return renderSession(
                                 session,
@@ -2294,25 +2714,7 @@ export const Sidebar = memo(function Sidebar({
                               ))}
                           </ul>
                         )}
-                        {older.length >= 2 ? (
-                          <div className="worktree-heading">
-                            <button
-                              className="older-toggle"
-                              type="button"
-                              aria-expanded={olderShown}
-                              onClick={() =>
-                                setOlderOpen((current) => {
-                                  const next = new Set(current);
-                                  if (!next.delete(project.projectId)) next.add(project.projectId);
-                                  return next;
-                                })
-                              }
-                            >
-                              <Icon name="chevronRight" size={11} className="worktree-toggle-chevron" />
-                              {olderShown ? "Hide older chats" : `${older.length} older chats`}
-                            </button>
-                          </div>
-                        ) : null}
+                        {renderOlderToggle(older.length, project.projectId)}
                         {idleShown.length > 0 ? (
                           <ul className="worktree-list">{idleShown.map(renderWorktree)}</ul>
                         ) : null}
@@ -2321,6 +2723,7 @@ export const Sidebar = memo(function Sidebar({
                   </section>
                 );
               })}
+              {remoteOnlyFolders.map(([key, { name, items }]) => renderRemoteFolder(key, name, items))}
               {quietProjects.length > 0 ? (
                 <section className="sidebar-more" aria-label="Projects without agents">
                   <button
@@ -2360,7 +2763,7 @@ export const Sidebar = memo(function Sidebar({
           )}
         </div>
       )}
-      {sidebarStyle !== "branches" && sidebarView !== "projects" && !searching && projects.length > 0
+      {sidebarStyle !== "branches" && sidebarView !== "projects" && !searching && projects.length + remotes.length > 0
         ? renderSettled()
         : null}
       <SidebarPlanLimits {...limitsProps}>
@@ -2405,6 +2808,18 @@ export const Sidebar = memo(function Sidebar({
           </div>
         )}
       </SidebarPlanLimits>
+      {askMachine
+        ? remotes
+            .filter((entry) => entry.link === "connected")
+            .map((entry) => (
+              <RemotePullRequests
+                key={entry.machineId}
+                machineId={entry.machineId}
+                dispatch={askMachine}
+                chats={remoteItems.filter((item) => item.remote.machine.machineId === entry.machineId)}
+              />
+            ))
+        : null}
       {overlays}
     </aside>
   );

@@ -9,7 +9,6 @@ import { type FormEvent, Suspense, useEffect, useRef, useState } from "react";
 
 import type { MachineBridge } from "../runtime/bridge.js";
 import { requestSettings } from "../settings/openSettings.js";
-import { Badge } from "../ui/Badge.js";
 import { Button } from "../ui/Button.js";
 import { Dialog } from "../ui/Dialog.js";
 import { ErrorBoundary } from "../ui/ErrorBoundary.js";
@@ -17,6 +16,7 @@ import { Field } from "../ui/Field.js";
 import { Icon } from "../ui/Icon.js";
 import { lazyPane } from "../ui/lazyPane.js";
 import { MenuButton, type MenuItem } from "../ui/Menu.js";
+import { StateText } from "../ui/StateText.js";
 import type { AddMachineMode } from "./AddMachineDialog.js";
 import { CloudLogo } from "./CloudLogo.js";
 import { canShow, isAsleep, machineStatus } from "./machineStatus.js";
@@ -38,6 +38,15 @@ export function requestHostFolder(): void {
 }
 
 /**
+ * Shows a machine in this window: framed beside this computer's chats, or as the whole window on an older
+ * shell, which reloads it.
+ */
+export async function showMachine(machine: MachineBridge | undefined, machineId: string): Promise<void> {
+  if (machine?.frames) await machine.frames.show(machineId);
+  else await machine?.switchTo(machineId);
+}
+
+/**
  * What every place that shows machines shares: the list, the machine the window shows, the actions on a host,
  * and the dialogs they open. Every action on the host goes through the main process, which asks in a system
  * dialog first.
@@ -45,7 +54,7 @@ export function requestHostFolder(): void {
 export function useMachineControls(
   machine: MachineBridge | undefined,
   onError: (message: string) => void,
-  /** Whether opening a sandbox also shows it. Showing one reloads the window, which a half-filled form must avoid. */
+  /** Whether opening a sandbox also shows it. Showing one takes the window, which a half-filled form must avoid. */
   { showOpened = true }: { showOpened?: boolean } = {},
 ) {
   const view = useMachineView(machine);
@@ -70,7 +79,7 @@ export function useMachineControls(
   };
 
   const showSandbox = async (machineId: string) => {
-    if (showOpened && machineId !== identity?.machineId) await machine?.switchTo(machineId);
+    if (showOpened && machineId !== identity?.machineId) await showMachine(machine, machineId);
   };
 
   /** Wakes a cloud sandbox, sets ZLI up on it when needed, connects, and shows it. */
@@ -205,6 +214,18 @@ export function useMachineControls(
     const current = entry.machineId === identity?.machineId;
     const list: MenuItem[] = [];
     if (!connected) list.push({ label: `Open ${kind}`, icon: "play", run: () => openSandbox(entry) });
+    if (connected && machine.setup) {
+      list.push({
+        label: `Set up ${kind}…`,
+        icon: "settings",
+        title: "GitHub, the project, and agents",
+        run: () =>
+          run(async () => {
+            await machine.setup?.want(entry.machineId, true);
+            if (!current) await showMachine(machine, entry.machineId);
+          }),
+      });
+    }
     if (connected && current) {
       list.push({ label: `Open a folder on the ${kind}…`, icon: "folderPlus", run: requestHostFolder });
     }
@@ -257,7 +278,7 @@ export function useMachineControls(
   };
 
   const switchTo = (entry: MachineSummary) => {
-    if (machine && entry.machineId !== identity?.machineId) run(() => machine.switchTo(entry.machineId));
+    if (machine && entry.machineId !== identity?.machineId) run(() => showMachine(machine, entry.machineId));
   };
 
   const dialogs = !machine ? null : dialog?.kind === "add" ? (
@@ -329,14 +350,9 @@ function HostStatus({
   const status = machineStatus(entry);
   return (
     <>
-      <Badge
-        tone={status.tone}
-        dot={!status.busy}
-        spinner={status.busy === true}
-        {...(status.detail ? { title: status.detail } : {})}
-      >
+      <StateText tone={status.tone} busy={status.busy === true} title={status.detail}>
         {status.text}
-      </Badge>
+      </StateText>
       {entry.link === "connected" || status.busy ? null : entry.kind === "ssh" &&
         !entry.cloud &&
         entry.runtime === "stopped" ? (

@@ -131,9 +131,9 @@ export function applyNavigationPolicy(
   window.webContents.on("will-navigate", (event, url) => {
     if (!isAllowedMainNavigation(url, appOrigin)) event.preventDefault();
   });
-  // Reply previews are sandboxed frames; a link inside one would otherwise load the web page in place.
+  // Reply previews are sandboxed frames; the app page frames itself to show another machine.
   window.webContents.on("will-frame-navigate", (event) => {
-    if (!event.isMainFrame && !isAllowedSubframeNavigation(event.url)) event.preventDefault();
+    if (!event.isMainFrame && !isAllowedSubframeNavigation(event.url, appOrigin)) event.preventDefault();
   });
   let crashReloads = 0;
   let lastCrashAt = 0;

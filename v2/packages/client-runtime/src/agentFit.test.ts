@@ -1,7 +1,7 @@
 import type { ProviderDiscovery } from "@zli-v2/contracts";
 import { describe, expect, it } from "vitest";
 
-import { agentFit, readyAgents } from "./agentFit.js";
+import { accountMatch, agentFit, readyAgents } from "./agentFit.js";
 
 const claude = (extra: object = {}): ProviderDiscovery =>
   ({
@@ -57,5 +57,42 @@ describe("agentFit", () => {
   it("offers only agents that can start", () => {
     const signedOut = claude({ provider: "droid", login: { status: "signed-out" } });
     expect(readyAgents([missing, signedOut, claude()]).map((entry) => entry.provider)).toEqual(["claude-code"]);
+  });
+});
+
+describe("accountMatch", () => {
+  const me = { status: "signed-in" as const, email: "Me@example.com" };
+  const saved = (accountId: string, email: string | undefined, isDefault = false) =>
+    ({ accountId, label: accountId, default: isDefault, ...(email ? { email } : {}) }) as never;
+  const there = (email?: string) => [claude({ login: { status: "signed-in", ...(email ? { email } : {}) } })];
+
+  it.each([
+    ["an older ZLI reports the same email", me, undefined, "me@example.com", { kind: "same", email: "Me@example.com" }],
+    [
+      "one of its saved logins has the email",
+      me,
+      [saved("work", "work@example.com", true), saved("mine", "me@EXAMPLE.com")],
+      "work@example.com",
+      { kind: "same", email: "Me@example.com", accountId: "mine" },
+    ],
+    [
+      "the same login is saved twice",
+      me,
+      [saved("copy", "me@example.com"), saved("usual", "me@example.com", true)],
+      undefined,
+      { kind: "same", email: "Me@example.com", accountId: "usual" },
+    ],
+    [
+      "someone else is signed in",
+      me,
+      [saved("work", "work@example.com", true)],
+      "work@example.com",
+      { kind: "different", here: "Me@example.com", there: "work@example.com" },
+    ],
+    ["the agent there names nobody", me, [saved("key", undefined, true)], undefined, { kind: "unknown" }],
+    ["an API key is used here", { status: "signed-in" as const }, undefined, "me@example.com", { kind: "unknown" }],
+    ["nobody said who is signed in here", undefined, undefined, "me@example.com", { kind: "unknown" }],
+  ])("when %s", (_name, here, accounts, email, expected) => {
+    expect(accountMatch("claude-code", here, { accounts, providers: there(email) })).toEqual(expected);
   });
 });

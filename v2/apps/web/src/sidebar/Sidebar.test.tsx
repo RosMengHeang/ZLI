@@ -99,6 +99,9 @@ type MountOptions = {
   onOpenUsage?: (section?: string) => void;
   scratchProjectId?: string;
   accounts?: readonly Account[];
+  machine?: Parameters<typeof Sidebar>[0]["machine"];
+  openMachineId?: string;
+  onOpenMachine?: Parameters<typeof Sidebar>[0]["onOpenMachine"];
 };
 
 async function mount(current: RuntimeProjection | undefined, options: MountOptions = {}) {
@@ -135,6 +138,9 @@ async function mount(current: RuntimeProjection | undefined, options: MountOptio
           onOpenUsage={options.onOpenUsage ?? noop}
           projectAgentActions={options.projectAgentActions}
           scratchProjectId={options.scratchProjectId}
+          machine={options.machine}
+          openMachineId={options.openMachineId}
+          onOpenMachine={options.onOpenMachine}
         />
       </RuntimeProvider>,
     );

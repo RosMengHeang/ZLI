@@ -801,7 +801,7 @@ export type RemoteFeature = z.infer<typeof RemoteFeature>;
 
 /** Features turned off while a remote machine is shown, with the words the window uses for each. */
 export const REMOTE_UNSUPPORTED: Readonly<Record<RemoteFeature, string>> = {
-  browser: "The browser panel runs on this computer and cannot reach the host's dev servers.",
+  browser: "The browser panel cannot reach apps on this machine. It works for sandboxes and SSH hosts.",
   mobile: "Phone emulators and devices run on this computer.",
   "open-in": "Opening the folder in another app only works for folders on this computer.",
   capture: "Screen captures are not sent to the host.",
@@ -813,7 +813,7 @@ export const REMOTE_UNSUPPORTED: Readonly<Record<RemoteFeature, string>> = {
   clone: "Clone on the host with git in a terminal, then open the folder.",
   teams: "Buddies, goals, and huddles run on this computer only.",
   "support-bundle": "Support bundles cover this computer only.",
-  notifications: "Desktop notifications cover chats on this computer only.",
+  notifications: "Notification settings are changed on this computer.",
 };
 
 /**

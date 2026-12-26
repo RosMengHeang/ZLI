@@ -4,11 +4,13 @@ import type { CloudMachineState, CloudProviderUsage, CloudSandboxInfo } from "@z
 
 import { formatCertAuthorityLine } from "../zliSsh.js";
 import {
+  AWAKE_SECONDS,
   CLOUD_REQUEST_TIMEOUT_MS,
   type CloudProviderClient,
   CloudProviderError,
   type CloudSshAccess,
   type FetchLike,
+  withSubdomains,
 } from "./CloudProvider.js";
 import { redactCloudSecrets } from "./redact.js";
 
@@ -169,6 +171,28 @@ export class InstaboxProvider implements CloudProviderClient {
       idempotent: true,
       headers: { "X-Confirm-Delete": remoteId },
     });
+    await this.#awaitOperationIfNeeded(apiKey, response);
+  }
+
+  async keepAwake(apiKey: string, remoteId: string): Promise<void> {
+    const body = { ttlSeconds: AWAKE_SECONDS };
+    await this.#request(apiKey, "PUT", leasePath(remoteId), { body, idempotent: true });
+  }
+
+  async letSleep(apiKey: string, remoteId: string): Promise<void> {
+    await this.#request(apiKey, "DELETE", leasePath(remoteId), { idempotent: true });
+  }
+
+  async setWebsites(apiKey: string, remoteId: string, domains: readonly string[] | undefined): Promise<void> {
+    const networkPolicy = domains
+      ? { outbound: "restricted", allowDomains: withSubdomains(domains) }
+      : { outbound: "open" };
+    const response = await this.#request<InstaboxOperationRaw>(
+      apiKey,
+      "PATCH",
+      `/v1/machines/${encodeURIComponent(remoteId)}`,
+      { body: { networkPolicy }, idempotent: true },
+    );
     await this.#awaitOperationIfNeeded(apiKey, response);
   }
 
@@ -341,6 +365,10 @@ export class InstaboxProvider implements CloudProviderClient {
     }
     return (parsed ?? {}) as T;
   }
+}
+
+function leasePath(remoteId: string): string {
+  return `/v1/machines/${encodeURIComponent(remoteId)}/activity-leases/zli-agents`;
 }
 
 function mapMachine(raw: InstaboxMachineRaw): CloudSandboxInfo | undefined {

@@ -147,6 +147,40 @@ not cover, add it to the primitives instead of styling it locally.
   row under the agents. It starts folded, but still lists the worktree in
   view and any that is being created, failed, or waiting on the person.
   Folded projects and opened worktree rows are remembered across restarts.
+- Chats on other machines (sandboxes, SSH hosts, paired desktops) sit in the
+  same list as the ones here. Every row leads its second line with the folder.
+  A chat that runs elsewhere ends that line with a small tag, the machine's logo
+  and name; a chat here has none. When the line is short of room the folder and
+  the pull request number stay, the tag keeps only its logo, and the branch
+  drops its "feat/" part, then shortens, then goes. The tooltips have all of it.
+- The All activity menu narrows the list to one machine or one folder, and says
+  each machine's kind and state. A picked machine gets a line under it with its
+  state and Open, which wakes or connects it. By project, a remote chat sits
+  under the folder of the same name, and only the logo shows in its one-line row.
+  Mark as done, Pin, and search work on remote chats too. Clicking one opens it
+  in the main work card just like a local chat, with no extra top bar; a floating
+  reconnect banner appears only if the link drops, and clicking any local chat or
+  New chat returns to this computer. Opening a machine never reloads the window.
+- A new sandbox opens one setup window: the GitHub repository and an optional
+  token, with packages, commands, secrets, and allowed websites folded under
+  one row, then plain progress lines, then the agents on it with Install and
+  Sign in. The footer says Ready only when an agent there is signed in. When ZLI
+  cannot check that, it says Ready to try and still lets a chat start. The setup is saved per project and offered
+  for the next sandbox. The first-run intro never shows on another machine.
+- Wherever a machine is listed (Settings > Machines, the card at the top right of a
+  chat, Move chat) its state (Connected, Paused, Signed in) is plain gray
+  text (`StateText`), with no dot and no fill. Only a problem takes a text
+  color, and a small spinner shows while something is connecting.
+- The Browser panel on a sandbox or SSH host lists the apps running there by
+  port and opens one in place. The address field shows the port and lets the
+  person change only the path. The page hides under any dialog or menu.
+- An agent that finishes or needs input on another machine raises the same
+  notification as one here, led by "On" and the machine's name. A service with
+  a time limit ZLI cannot extend says so before the sandbox is made.
+- A new chat's machine is picked from a This computer chip on the start screen
+  and in the row under the message box. Run on another machine and Move chat
+  state the agent and account that go on there when it is the same account;
+  otherwise they say why not and wait for an agent to be picked.
 - Agent and worktree rows have no floating buttons. Each has one "..."
   menu at its end, in the spot of its time or status, shown while the row
   is pointed at or focused. An agent's menu has Stop agent, Copy branch

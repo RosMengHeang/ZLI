@@ -9,7 +9,12 @@ export const MAX_RUN_PREVIEWS = 4;
 /** One run's app, drawn over the window at `bounds`. */
 export const RunPreview = z.object({
   worktreeId: WorktreeId,
-  url: z.string().refine((value) => parseDevServerUrl(value)?.url === value, "Previews open local addresses only."),
+  url: z
+    .string()
+    .refine(
+      (value) => parseDevServerUrl(value)?.url === value.replace(/\?.*$/u, ""),
+      "Previews open local addresses only.",
+    ),
   bounds: BrowserBounds,
   /** The page is laid out at this width and scaled to fit the bounds. */
   pageWidth: z.number().int().min(320).max(1_920),

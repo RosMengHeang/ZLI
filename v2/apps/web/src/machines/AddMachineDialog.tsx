@@ -1,9 +1,9 @@
-import { MANAGED_REMOTE_LAUNCHER, type SshDiscoveredHost, remoteMachineIdFor } from "@zli-v2/contracts";
+import { MANAGED_REMOTE_LAUNCHER, remoteMachineIdFor, type SshDiscoveredHost } from "@zli-v2/contracts";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 
 import type { MachineBridge } from "../runtime/bridge.js";
 import { Button } from "../ui/Button.js";
-import { ChoiceSegmented, type ChoiceOption } from "../ui/Choice.js";
+import { type ChoiceOption, ChoiceSegmented } from "../ui/Choice.js";
 import { Dialog } from "../ui/Dialog.js";
 import { Field } from "../ui/Field.js";
 import { Switch } from "../ui/Switch.js";

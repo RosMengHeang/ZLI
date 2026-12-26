@@ -268,6 +268,7 @@ export function Composer({
   draftKey,
   peopleItems,
   issueRequest,
+  clearRequest,
   worktreeId,
   commands = NO_COMMANDS,
   suggestion,
@@ -374,6 +375,8 @@ export function Composer({
   draftKey?: string | undefined;
   /** Changes to a new number to open the issue picker, as the new-chat screen's "Start from an issue" does. */
   issueRequest?: number | undefined;
+  /** Changes to a new number to empty the text, as when it went on with the chat to another machine. */
+  clearRequest?: number | undefined;
   /**
    * What the chat around the box adds to its "+" menu after the attach items: bringing in or messaging another
    * agent, a side question.
@@ -397,6 +400,9 @@ export function Composer({
       moveUnsent(previous, draftKey);
     } else writeDraft(draftKey, draft);
   }, [draftKey, draft]);
+  useEffect(() => {
+    if (clearRequest) setDraft("");
+  }, [clearRequest]);
   const [images, setImages] = useState<Draft[]>(() => (draftKey ? readDraftAttachments(draftKey) : []));
   useEffect(() => {
     if (draftKey) writeDraftAttachments(draftKey, images.filter(isKept));

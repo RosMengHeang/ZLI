@@ -9,8 +9,9 @@ import { Badge } from "../ui/Badge.js";
 import { Button } from "../ui/Button.js";
 import { Icon } from "../ui/Icon.js";
 import { MenuButton, type MenuItem } from "../ui/Menu.js";
-import { HostAgents } from "./HostAgents.js";
+import { StateText } from "../ui/StateText.js";
 import { CloudLogo } from "./CloudLogo.js";
+import { HostAgents } from "./HostAgents.js";
 import { requestHostFolder, useMachineControls } from "./MachineSwitcher.js";
 import { canShow, machineStatus } from "./machineStatus.js";
 import { formatPeerGrant, PeerSharePanel } from "./PeerSharePanel.js";
@@ -38,7 +39,7 @@ export function MachinesSection() {
     <>
       <SettingsPageHeader title="Machines">
         Where agents run. This computer is always here. Open a sandbox or server, pair another ZLI desktop, or connect
-        an SSH server, then switch to it from any project card or New agent.
+        an SSH server. Its chats show in the sidebar, and you can pick it for a new chat.
       </SettingsPageHeader>
       <SettingsGroup title="Machines" bare>
         {error ? (
@@ -216,7 +217,7 @@ function GuidedSetupChecklist({
         <li className={`machine-guide-step${isShown && runtimeOk ? " is-done" : ""}`}>
           <span className="machine-guide-step-copy">
             <Icon name={isShown && runtimeOk ? "check" : "folderPlus"} size={14} />
-            <span>4. Switch to host, pick a project folder, and verify agents</span>
+            <span>4. Open the host, pick a project folder, and verify agents</span>
           </span>
           {runtimeOk && !isShown ? (
             <Button size="xs" variant="primary" disabled={busy} onClick={onShow}>
@@ -298,9 +299,9 @@ function MachineSettingsRow({
         </p>
       </div>
       <div className="forge-side">
-        <Badge tone={status.tone} dot={!status.busy} spinner={status.busy === true}>
+        <StateText tone={status.tone} busy={status.busy === true}>
           {status.text}
-        </Badge>
+        </StateText>
         {entry.cloud && entry.link !== "connected" ? (
           <Button size="sm" disabled={busy || status.busy === true} onClick={onOpen}>
             Open

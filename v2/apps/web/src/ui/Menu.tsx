@@ -44,6 +44,8 @@ export type MenuAction = {
   /** Drawn in place of the icon, such as an app's logo. */
   media?: ReactNode;
   shortcut?: string | undefined;
+  /** A few dim words at the end of the line, such as a machine's kind and state. */
+  note?: string | undefined;
   disabled?: boolean | undefined;
   /** Why the item is disabled, or what it does. */
   title?: string | undefined;
@@ -187,6 +189,7 @@ export function Menu({ request, onClose }: { request: MenuRequest; onClose(): vo
         </span>
       ) : null}
       <span className="menu-item-label">{item.label}</span>
+      {item.note ? <span className="menu-note">{item.note}</span> : null}
       {item.shortcut ? <span className="menu-shortcut">{shortcutText(item.shortcut)}</span> : null}
       {item.checked ? <Icon className="menu-item-check" name="check" size={13} /> : null}
     </button>

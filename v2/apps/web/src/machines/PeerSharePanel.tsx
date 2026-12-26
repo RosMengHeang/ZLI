@@ -14,6 +14,7 @@ import { Button } from "../ui/Button.js";
 import { ChoiceSegmented } from "../ui/Choice.js";
 import { Field } from "../ui/Field.js";
 import { Icon } from "../ui/Icon.js";
+import { StateText } from "../ui/StateText.js";
 import { Switch } from "../ui/Switch.js";
 
 function platformLabel(platform: PeerHostPlatform): string {
@@ -108,7 +109,7 @@ export function PeerSharePanel({
     }
   };
 
-  const relayBadge =
+  const relayState =
     status?.relayState === "connected"
       ? { text: "Relay connected", tone: "success" as const }
       : status?.relayState === "connecting"
@@ -130,7 +131,7 @@ export function PeerSharePanel({
           />
           {status ? (
             <div className="peer-share-badges">
-              <Badge
+              <StateText
                 tone={
                   status.state === "listening"
                     ? "success"
@@ -140,8 +141,7 @@ export function PeerSharePanel({
                         ? "danger"
                         : "quiet"
                 }
-                dot={status.state !== "starting"}
-                spinner={status.state === "starting"}
+                busy={status.state === "starting"}
               >
                 {status.state === "listening"
                   ? "Sharing on"
@@ -150,11 +150,11 @@ export function PeerSharePanel({
                     : status.state === "error"
                       ? "Error"
                       : "Off"}
-              </Badge>
-              {relayBadge ? (
-                <Badge tone={relayBadge.tone} dot={!relayBadge.busy} spinner={relayBadge.busy === true}>
-                  {relayBadge.text}
-                </Badge>
+              </StateText>
+              {relayState ? (
+                <StateText tone={relayState.tone} busy={relayState.busy === true}>
+                  {relayState.text}
+                </StateText>
               ) : null}
             </div>
           ) : null}
@@ -370,9 +370,7 @@ function PendingApprovalCard({
           <div className="peer-row-title">
             <span className="cloud-sandbox-name">{request.peerName}</span>
             <Badge tone="quiet">{platformLabel(request.peerPlatform)}</Badge>
-            <Badge tone="working" dot>
-              Via {request.via === "relay" ? "Relay" : "LAN"}
-            </Badge>
+            <StateText tone="quiet">Via {request.via === "relay" ? "Relay" : "LAN"}</StateText>
           </div>
           <span className="cloud-sandbox-meta">Key fingerprint: {request.fingerprint}</span>
         </div>

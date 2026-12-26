@@ -68,6 +68,9 @@ export type HostPlan =
       pkg: HostPackage;
     };
 
+/** Part of the package's version, so a launcher that changed reaches hosts that already have ZLI. */
+const LAUNCHER_FORMAT = "launcher-2";
+
 const PROBE_START = "zli-probe-v1";
 const PROBE_END = "zli-probe-end";
 
@@ -269,7 +272,7 @@ export async function loadHostPackage(
     return undefined;
   }
   const hostJs = await readFile(join(hostDir, "zli-host.js"));
-  const version = createHash("sha256").update(hostJs).update(addon).digest("hex").slice(0, 16);
+  const version = createHash("sha256").update(hostJs).update(addon).update(LAUNCHER_FORMAT).digest("hex").slice(0, 16);
   return { platform, arch, version, hostJs, addon };
 }
 
@@ -374,6 +377,8 @@ export function installScript(pkg: HostPackage, node: NodeCandidate, others: rea
     "# commands sit next to that Node.js, so agents installed with npm are found too.",
     `PATH='${nodeDir}':"$PATH"${otherDirs}`,
     "export PATH",
+    "# Secrets saved for the projects here. Agents get them as environment variables.",
+    'for file in "$HOME"/.zli/env.d/*.env; do if [ -r "$file" ]; then set -a; . "$file"; set +a; fi; done',
     `exec '${node.path}' "$HOME/.zli/host/${pkg.version}/zli-host.js" "$@"`,
   ].join("\n");
   return `set -eu

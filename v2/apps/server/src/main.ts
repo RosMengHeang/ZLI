@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
 import {
+  type AgentLogin,
   BUDDY_HOMES_FOLDER,
   EnvironmentId,
   GROK_BUILD_LOGIN_ID,
@@ -16,6 +17,7 @@ import { CodexAppServerClient } from "@zli-v2/provider-codex";
 import { grokBuildCatalog } from "@zli-v2/provider-cursor-agent";
 import { AccountSignIns } from "./accounts/AccountSignIns.js";
 import { AccountStore } from "./accounts/AccountStore.js";
+import { readAgentLogin } from "./accounts/agentLogin.js";
 import {
   type BrowserToolConfig,
   browserToolConfigFromEnv,
@@ -443,6 +445,13 @@ export async function startRuntime(options: {
     attachmentsDir: join(dirname(databasePath), "attachments"),
     suggestPrompts,
   });
+  /** Who an agent runs as here. An API key names no person, whatever sign-in lies beside it. */
+  const agentLogin = async (provider: ListedProviderKind, accountId?: string): Promise<AgentLogin | undefined> => {
+    const account = await resolveAccount(provider, accountId);
+    const saved = (await accounts.list()).accounts.find((entry) => entry.id === account?.accountId);
+    if (saved?.kind === "api-key") return { status: "signed-in", method: "api-key" };
+    return readAgentLogin(provider, { home: userHome, env: { ...process.env, ...account?.env } });
+  };
   const moves = new MoveService({
     engine,
     git: new GitProcess({ maxOutputBytes: 64 * 1024 * 1024 }),
@@ -455,6 +464,26 @@ export async function startRuntime(options: {
         provider === "codex" ? (["CODEX_HOME", ".codex"] as const) : (["CLAUDE_CONFIG_DIR", ".claude"] as const);
       const account = await resolveAccount(provider, accountId);
       return account?.env[variable] || process.env[variable]?.trim() || join(userHome, folder);
+    },
+    login: agentLogin,
+    logins: async (provider) => {
+      const saved = (await accounts.list()).accounts.filter((account) => account.provider === provider);
+      const usual = {
+        id: USUAL_LOGIN_ACCOUNT_ID,
+        label: "Usual login",
+        default: !saved.some((account) => account.default),
+      };
+      return Promise.all(
+        [usual, ...saved].map(async (account) => {
+          const email = (await agentLogin(provider, account.id))?.email;
+          return {
+            accountId: account.id,
+            label: account.label,
+            default: account.default === true,
+            ...(email ? { email } : {}),
+          };
+        }),
+      );
     },
     setup: (context) => worktreeSetup.run(context),
   });

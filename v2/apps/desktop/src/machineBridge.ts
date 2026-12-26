@@ -5,7 +5,13 @@ import {
   CloudProviderStatus,
   CloudSandboxActionInput,
   CloudSandboxInfo,
+  FolderCheck,
+  FolderProgress,
+  type FolderRoute,
+  type FolderSend,
   HostKeyScan,
+  type MachineChat,
+  type MachineChats,
   type MachineIdentity,
   MachineView,
   MoveArrival,
@@ -22,8 +28,16 @@ import {
   REMOTE_UNSUPPORTED,
   RemoteMachineId,
   RemoteMachineInput,
+  RemotePort,
+  RemotePreviewOpened,
+  type RemotePreviewPage,
+  type RpcResponse,
+  SandboxSetup,
+  type SandboxSetupSave,
+  SandboxStatus,
   SshDiscoveredHost,
   ThreadId,
+  WorktreeId,
 } from "@zli-v2/contracts";
 import * as z from "zod";
 
@@ -47,7 +61,28 @@ const PeerJoinStateEvent = z.object({
 import type { PreloadIpc } from "./mobile/dev/preloadIpc.js";
 
 /** What the page can do with machines. Every call runs in the main process, which asks before acting on a host. */
-export function createMachineApi(rawIpc: PreloadIpc, identity: MachineIdentity) {
+export type MachineFramesApi = {
+  /**
+   * Builds what a framed machine's page runs on: the machine's identity and a bridge with a runtime scoped to
+   * it. The parent page calls this before the frame loads, then hands the bridge to the frame's page.
+   */
+  bridge(machineId: string): { identity: MachineIdentity; bridge: unknown };
+  /** Fires when a page of this window asks to show a machine beside this computer's chats. */
+  onShow(listener: (show: { machineId: string; arrival?: MoveArrival }) => void): () => void;
+  /** Shows a machine beside this computer's chats, with what its page opens first. */
+  show(machineId: string, arrival?: MoveArrival): Promise<MachineView>;
+  /** Says which machine is in front, so a notification about a chat in view is skipped. None is this computer. */
+  front(machineId: string | undefined): Promise<void>;
+  /** Drops what a framed machine's page listened to, once its frame is gone. */
+  release(machineId: string): void;
+  /** A machine's chats for the sidebar, newest first. Changes follow through `onChats`. */
+  chats(machineId: string): Promise<MachineChat[]>;
+  onChats(listener: (list: MachineChats) => void): () => void;
+  /** Asks a connected machine something for the sidebar, such as a branch's pull request, without opening it. */
+  dispatch(machineId: string, request: unknown): Promise<RpcResponse>;
+};
+
+export function createMachineApi(rawIpc: PreloadIpc, identity: MachineIdentity, frames?: MachineFramesApi) {
   const ipc: PreloadIpc = {
     ...rawIpc,
     // Electron puts "Error invoking remote method …" before every message; people should read only the message.
@@ -126,6 +161,22 @@ export function createMachineApi(rawIpc: PreloadIpc, identity: MachineIdentity) 
       /** Undefined when the person said no to sending to this machine. */
       start: async (input: MoveStart) =>
         MoveProgress.optional().parse(await ipc.invoke("zli:machine:move:start", input)),
+      checkFolder: async (route: FolderRoute) =>
+        FolderCheck.parse(await ipc.invoke("zli:machine:move:check-folder", route)),
+      /** Undefined when the person said no to sending to this machine. */
+      sendFolder: async (input: FolderSend) =>
+        z
+          .object({ worktreeId: WorktreeId })
+          .optional()
+          .parse(await ipc.invoke("zli:machine:move:send-folder", input)),
+      cancelFolder: async (moveId: string) => {
+        await ipc.invoke("zli:machine:move:cancel-folder", { moveId });
+      },
+      onFolder: (listener: (progress: FolderProgress) => void) =>
+        ipc.on("zli:machine:folder", (_event, value) => {
+          const parsed = FolderProgress.safeParse(value);
+          if (parsed.success) listener(parsed.data);
+        }),
       cancel: async (moveId: string) => {
         await ipc.invoke("zli:machine:move:cancel", { moveId });
       },
@@ -140,8 +191,15 @@ export function createMachineApi(rawIpc: PreloadIpc, identity: MachineIdentity) 
       /** Switches the window to the machine and opens the chat or page there. The window reloads. */
       open: async (arrival: MoveArrival) =>
         view(await ipc.invoke("zli:machine:move:open", { ...arrival, epoch: identity.epoch })),
-      /** What this page was switched here to show. Answered once. */
-      arrival: async () => MoveArrival.optional().parse(await ipc.invoke("zli:machine:move:arrival")),
+      /** Something this page was opened to show, oldest first, and nothing once all were given. */
+      arrival: async () =>
+        MoveArrival.optional().parse(
+          await ipc.invoke("zli:machineframe:take-arrival", { machineId: identity.machineId }),
+        ),
+      /** Says a draft is in its message box here. Until then, closing this page keeps the draft for the next one. */
+      arrived: async (show: MoveArrival["show"]) => {
+        await ipc.invoke("zli:machineframe:arrived", { machineId: identity.machineId, show });
+      },
     },
     peer: {
       hostStatus: async () => PeerHostStatus.parse(await ipc.invoke("zli:machine:peer:host:status")),
@@ -178,7 +236,50 @@ export function createMachineApi(rawIpc: PreloadIpc, identity: MachineIdentity) 
           if (parsed.success) listener(parsed.data);
         }),
     },
+    /** Saved setups by repository, and running one on a machine. */
+    setup: {
+      list: async () => SandboxSetup.array().parse(await ipc.invoke("zli:machine:setup:list")),
+      save: async (input: SandboxSetupSave) => SandboxSetup.parse(await ipc.invoke("zli:machine:setup:save", input)),
+      remove: async (repo: string) => {
+        await ipc.invoke("zli:machine:setup:remove", { repo });
+      },
+      status: async (machineId: string) =>
+        SandboxStatus.parse(await ipc.invoke("zli:machine:setup:status", { machineId })),
+      onChange: (listener: (status: SandboxStatus) => void) =>
+        ipc.on("zli:machine:setup:changed", (_event, value) => {
+          const parsed = SandboxStatus.safeParse(value);
+          if (parsed.success) listener(parsed.data);
+        }),
+      want: async (machineId: string, wanted: boolean) => {
+        await ipc.invoke("zli:machine:setup:want", { machineId, wanted });
+      },
+      /** Settles once the setup ended, well or not; `onChange` tells how it goes. */
+      apply: async (machineId: string, repo: string, options: { anyWebsite?: boolean } = {}) =>
+        SandboxStatus.parse(await ipc.invoke("zli:machine:setup:apply", { machineId, repo, ...options })),
+    },
+    /** Apps running on a machine, opened on this computer over SSH. */
+    preview: {
+      ports: async (machineId: string) =>
+        RemotePort.array().parse(await ipc.invoke("zli:machine:preview:ports", { machineId })),
+      open: async (machineId: string, port: number) =>
+        RemotePreviewOpened.parse(await ipc.invoke("zli:machine:preview:open", { machineId, port })),
+      show: async (machineId: string, preview: RemotePreviewPage | undefined) => {
+        await ipc.invoke("zli:machine:preview:show", { machineId, ...(preview ? { preview } : {}) });
+      },
+      reload: async (machineId: string) => {
+        await ipc.invoke("zli:machine:preview:reload", { machineId });
+      },
+      openExternal: async (url: string) => {
+        await ipc.invoke("zli:machine:preview:external", { url });
+      },
+    },
+    /** The chats this machine's page has on screen. */
+    setViewing: async (sessionIds: readonly string[]) => {
+      if (identity.kind === "local") return;
+      await ipc.invoke("zli:machineframe:viewing", { machineId: identity.machineId, sessionIds });
+    },
     unsupported: REMOTE_UNSUPPORTED,
+    ...(frames ? { frames } : {}),
   };
 }
 

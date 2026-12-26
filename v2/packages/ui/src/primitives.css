@@ -159,7 +159,7 @@ kbd {
 .menu-item[aria-disabled="true"] > svg { color: var(--zli-disabled); }
 .menu-separator { height: 1px; flex: 0 0 auto; margin: 4px -4px; border: 0; background: var(--zli-border); }
 /* A right-click or Changes menu. The phone menu keeps .picker-menu and must not become a fixed popup. */
-.menu:not(.picker-menu) { position: fixed; z-index: calc(var(--zli-z-dialog) + 1); max-width: 320px; padding: 4px; border: 0; border-radius: var(--zli-radius-lg); background: var(--zli-glass-strong); -webkit-backdrop-filter: blur(var(--zli-blur)) saturate(1.4); backdrop-filter: blur(var(--zli-blur)) saturate(1.4); box-shadow: var(--zli-shadow-float), inset 0 1px 0 var(--zli-glass-edge); }
+.menu:not(.picker-menu) { position: fixed; z-index: calc(var(--zli-z-dialog) + 1); overflow-y: auto; max-height: calc(100vh - 8px); max-width: 320px; padding: 4px; border: 0; border-radius: var(--zli-radius-lg); background: var(--zli-glass-strong); -webkit-backdrop-filter: blur(var(--zli-blur)) saturate(1.4); backdrop-filter: blur(var(--zli-blur)) saturate(1.4); box-shadow: var(--zli-shadow-float), inset 0 1px 0 var(--zli-glass-edge); }
 .menu:not(.picker-menu) .menu-item { height: 28px; }
 .menu-item-icon { display: grid; width: 14px; flex: 0 0 auto; place-items: center; color: var(--zli-dim); }
 .menu-item.is-danger, .menu-item.is-danger .menu-item-icon { color: var(--zli-red); }
@@ -167,6 +167,7 @@ kbd {
 .menu-item.has-detail { height: auto; min-height: var(--zli-control-md); padding-block: var(--zli-space-1-5); }
 .menu-item-text { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 1px; }
 .menu-item-detail { overflow: hidden; color: var(--zli-dim); font-size: var(--zli-text-xs); font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
+.menu-note { flex: 0 0 auto; color: var(--zli-dim); font-size: var(--zli-text-xs); }
 .menu-shortcut { flex: 0 0 auto; color: var(--zli-dim); font-family: var(--zli-mono); font-size: var(--zli-text-2xs); }
 
 /* ---------- Popovers ---------- */
@@ -203,6 +204,11 @@ kbd {
 .badge-quiet { background: transparent; color: var(--zli-dim); padding-left: 0; }
 .dot { display: inline-block; width: 6px; height: 6px; flex: 0 0 6px; border-radius: 50%; background: currentColor; }
 .badge-quiet .dot { background: var(--zli-disabled); }
+/* A row's state as plain text. Only a problem takes a color. */
+.state-text { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 6px; color: var(--zli-muted); font-size: var(--zli-text-sm); white-space: nowrap; }
+.state-text.is-quiet { color: var(--zli-dim); }
+.state-text.is-warning { color: var(--zli-amber); }
+.state-text.is-danger { color: var(--zli-red); }
 .count { display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: center; min-width: 18px; height: 16px; padding: 0 5px; border-radius: var(--zli-radius-pill); background: var(--zli-hover); color: var(--zli-muted); font-family: var(--zli-mono); font-size: var(--zli-text-2xs); font-variant-numeric: tabular-nums; line-height: 1; }
 
 /* ---------- Segmented control and tabs ---------- */

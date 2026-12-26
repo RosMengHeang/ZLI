@@ -3,6 +3,7 @@ export * from "./agentFit.js";
 export * from "./buddyConversations.js";
 export * from "./chatSwitch.js";
 export * from "./chatView.js";
+export * from "./machineChats.js";
 export * from "./modelMaker.js";
 export * from "./ProjectionStore.js";
 export * from "./RuntimeClient.js";

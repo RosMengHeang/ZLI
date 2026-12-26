@@ -4,10 +4,10 @@ import { join } from "node:path";
 
 import { MANAGED_REMOTE_LAUNCHER, type RemoteMachineConfig } from "@zli-v2/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { HostPlan } from "./hostSetup.js";
 import { MachineStore } from "./MachineStore.js";
 import { type ApprovalRequest, localMachineLabel, MachineEpochError, MachineSwitcher } from "./MachineSwitcher.js";
 import { guardHandler } from "./machineIpc.js";
-import type { HostPlan } from "./hostSetup.js";
 import type { RemoteMachine } from "./RemoteMachine.js";
 
 const dirs: string[] = [];
@@ -191,6 +191,66 @@ describe("MachineSwitcher", () => {
     const { switcher, remotes } = await fixture();
     remotes[0]?.viewable.mockReturnValue(false);
     expect(() => switcher.switchTo("ssh:devbox", 0)).toThrow(/Connect to devbox/u);
+  });
+
+  it("sends a framed machine's messages on its own channel until the frame is gone or the page reloads", async () => {
+    const { switcher, remotes, sent, reloadWindow } = await fixture();
+    switcher.identify(true);
+    expect(() => switcher.frameWatch("local")).toThrow(/already in this window/u);
+    expect(switcher.frameWatch("ssh:devbox")).toMatchObject({ machineId: "ssh:devbox", kind: "ssh" });
+    remotes[0]?.emitProjection({ remote: 1 });
+    expect(sent).toEqual([["zli:machineframe:ssh:devbox:projection", { remote: 1 }]]);
+    // This computer stays the one the window runs on.
+    expect([switcher.activeId(), switcher.forwards("local"), reloadWindow.mock.calls.length]).toEqual([
+      "local",
+      true,
+      0,
+    ]);
+    switcher.frameUnwatch("ssh:devbox");
+    remotes[0]?.emitProjection({ remote: 2 });
+    switcher.frameWatch("ssh:devbox");
+    switcher.identify(true);
+    remotes[0]?.emitProjection({ remote: 3 });
+    expect(sent).toHaveLength(1);
+  });
+
+  it("holds a framed machine to the same rules as a shown one", async () => {
+    const { switcher, remotes } = await fixture();
+    expect((await switcher.frameDispatch("ssh:devbox", { nonsense: true })).accepted).toBe(false);
+    expect(remotes[0]?.command).not.toHaveBeenCalled();
+    await switcher.frameDispatch("ssh:devbox", command("providers.discover"));
+    expect(remotes[0]?.command).toHaveBeenCalledTimes(1);
+    await expect(switcher.frameDispatch("ssh:gone", command("providers.discover"))).rejects.toThrow();
+  });
+
+  it("lists a machine's chats, and sends the list again only when it changed", async () => {
+    vi.useFakeTimers();
+    try {
+      const { switcher, remotes, sent } = await fixture();
+      const chat = {
+        threadId: "00000000-0000-4000-8000-0000000000a1",
+        worktreeId: "t",
+        provider: "codex",
+        status: "idle",
+        name: "Fix login",
+      };
+      const world = (status: string) => ({ threads: [{ ...chat, status }], messages: [], worktrees: [], projects: [] });
+      remotes[0]?.projection.mockReturnValue(world("idle") as never);
+      remotes[0]?.emitProjection({});
+      await vi.advanceTimersByTimeAsync(2_000);
+      // Nobody lists it yet.
+      expect(sent).toEqual([]);
+      expect(switcher.chats("ssh:devbox").chats).toMatchObject([{ title: "Fix login", status: "idle" }]);
+      remotes[0]?.emitProjection({});
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(sent).toEqual([]);
+      remotes[0]?.projection.mockReturnValue(world("working") as never);
+      for (let times = 0; times < 20; times += 1) remotes[0]?.emitProjection({});
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(sent).toMatchObject([["zli:machineframe:chats", { chats: [{ status: "working" }] }]]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("forwards a machine's messages only while it is shown and its page has loaded", async () => {

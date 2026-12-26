@@ -80,6 +80,44 @@ export function setupSshArgs(input: {
 }
 
 /**
+ * An ssh connection that runs nothing and carries one port of this computer to one port of the host. The port is
+ * opened for this computer only.
+ */
+export function forwardSshArgs(input: {
+  host: SshHostAlias;
+  knownHosts: string;
+  localPort: number;
+  remotePort: number;
+  configFile?: string | undefined;
+}): string[] {
+  const port = (value: number) => {
+    if (!Number.isInteger(value) || value < 1 || value > 65_535) throw new Error("That is not a port.");
+    return value;
+  };
+  return [
+    ...(input.configFile ? ["-F", input.configFile] : []),
+    "-N",
+    "-T",
+    "-a",
+    "-x",
+    "-k",
+    // ClearAllForwardings would drop the forward asked for here too.
+    ...SSH_HARDENING_OPTIONS.filter((option) => option !== "ClearAllForwardings=yes").flatMap((option) => [
+      "-o",
+      option,
+    ]),
+    "-o",
+    "GatewayPorts=no",
+    "-o",
+    input.knownHosts,
+    "-L",
+    `127.0.0.1:${port(input.localPort)}:127.0.0.1:${port(input.remotePort)}`,
+    "--",
+    input.host,
+  ];
+}
+
+/**
  * `configFile` is ZLI's own SSH config, for a host added by address; it replaces ~/.ssh/config for that call only.
  */
 function sshArgsFor(input: {

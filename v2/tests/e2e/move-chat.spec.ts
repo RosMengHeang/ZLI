@@ -13,38 +13,13 @@ import {
   openNewAgentOptions,
   sendChatMessage,
 } from "./desktop-fixtures.js";
+import { codexSignedInAs, machinePage, pairWithFullAccess } from "./peer-fixtures.js";
 
 const run = promisify(execFile);
 const shots = process.env.ZLI_E2E_SHOTS;
 const shoot = async (page: Page, name: string) => {
   if (shots) await page.screenshot({ path: join(shots, `${name}.png`) });
 };
-
-async function openMachines(page: Page) {
-  await page.getByRole("button", { name: "Settings" }).click();
-  const settings = page.getByRole("dialog", { name: "Settings" });
-  await settings.getByRole("tab", { name: "Machines" }).click();
-  return settings;
-}
-
-async function pairWithFullAccess(host: Page, guest: Page) {
-  const sharing = await openMachines(host);
-  await sharing.getByRole("switch", { name: /Allow paired ZLI desktops/u }).click();
-  await sharing.getByRole("button", { name: "Create invitation" }).click();
-  const invite = await sharing.getByTestId("peer-invite-code").innerText();
-  const machines = await openMachines(guest);
-  await machines.getByRole("button", { name: /Add a remote machine/u }).click();
-  const form = guest.getByRole("dialog", { name: "Add a remote machine" });
-  await form.getByText("ZLI desktop", { exact: true }).click();
-  await form.locator("textarea").fill(invite);
-  await form.getByRole("button", { name: "Request access" }).click();
-  const request = sharing.locator(".peer-approval-card");
-  await request.getByText(/full/iu).first().click();
-  await request.getByRole("button", { name: "Approve access" }).click();
-  await expect(form).toHaveCount(0);
-  await guest.keyboard.press("Escape");
-  await expect(machines).toHaveCount(0);
-}
 
 /** The folder the newest agent works in, on the machine the window shows. */
 const chatFolder = (page: Page) =>
@@ -66,8 +41,9 @@ test("a chat moves to another desktop with its files, works there, and comes hom
   let host: DesktopFixture | undefined;
   let guest: DesktopFixture | undefined;
   try {
-    host = await launchDesktop(shared, a.root);
-    guest = await launchDesktop(b.repo, b.root);
+    // Both computers are signed in as the same person, so the move asks nothing about the agent.
+    host = await launchDesktop(shared, a.root, { env: await codexSignedInAs(a.root, "me@example.com") });
+    guest = await launchDesktop(b.repo, b.root, { env: await codexSignedInAs(b.root, "me@example.com") });
     const { page, app } = guest;
     await pairWithFullAccess(host.page, page);
 
@@ -105,23 +81,32 @@ test("a chat moves to another desktop with its files, works there, and comes hom
     await page.keyboard.press("Enter");
     const dialog = page.getByRole("dialog", { name: "Move chat" });
     await expect(dialog).toContainText("2 changed files");
+    await expect(dialog).toContainText("Codex goes on with the same account, me@example.com.");
+    await expect(dialog).toContainText("Whoever uses it can read what you send.");
     await shoot(page, "move-1-dialog");
     await dialog.getByRole("button", { name: "Move chat", exact: true }).click();
     const notice = page.locator(".move-notice");
     await expect(notice).toContainText("This chat is on", { timeout: 60_000 });
-    expect(await asked.jsonValue()).toEqual([expect.stringMatching(/^Send chats to/u)]);
+    expect(await asked.jsonValue()).toEqual([]);
     await expect(page.getByRole("textbox", { name: "Message Codex" })).toHaveCount(0);
     await shoot(page, "move-2-departed");
 
     await notice.getByRole("button", { name: "Open", exact: true }).click();
-    await expect(page.locator(".chat-log").getByText(/Mock response: Check the cache/u)).toBeVisible({
+    // It opens beside this computer's chats, in the same window.
+    const there = machinePage(page);
+    await expect(there.locator(".chat-log").getByText(/Mock response: Check the cache/u)).toBeVisible({
       timeout: 30_000,
     });
-    await expect(page.locator(".project-label")).toContainText("shared-repo");
-    await sendChatMessage(page, "Go on over there");
-    await expect(page.locator(".chat-log").getByText(/Mock response: .*Go on over there/su)).toBeVisible();
+    const composer = there.getByRole("textbox", { name: "Message Codex" });
+    const say = async (text: string) => {
+      await composer.fill(text);
+      await expect(there.getByRole("button", { name: "Send", exact: true })).toBeEnabled({ timeout: 30_000 });
+      await composer.press("Enter");
+    };
+    await say("Go on over there");
+    await expect(there.locator(".chat-log").getByText(/Mock response: .*Go on over there/su)).toBeVisible();
     await shoot(page, "move-3-there");
-    const away = await chatFolder(page);
+    const away = await chatFolder(host.page);
     if (!away?.includes("shared-repo-worktrees")) throw new Error("The chat has no folder on the other desktop.");
     const read = async (folder: string, file: string) =>
       (await readFile(join(folder, file), "utf8")).replaceAll("\r\n", "\n");
@@ -129,8 +114,8 @@ test("a chat moves to another desktop with its files, works there, and comes hom
     expect(await read(away, "new.txt")).toBe("new\n");
     await writeFile(join(away, "new.txt"), "changed there\n");
     // The file added to the first message came along, and sits in the other desktop's own data folder.
-    await expect(page.locator(".chat-attachments")).toContainText("pasted-text-1.txt");
-    const arrived = await page.evaluate(async () => {
+    await expect(there.locator(".chat-attachments")).toContainText("pasted-text-1.txt");
+    const arrived = await host.page.evaluate(async () => {
       const projection = await window.zli?.runtime.getProjection();
       return projection?.messages.flatMap((message) => message.attachments ?? []).at(0)?.path;
     });
@@ -138,17 +123,17 @@ test("a chat moves to another desktop with its files, works there, and comes hom
     expect(await readFile(arrived ?? "", "utf8")).toBe(log);
 
     // It comes home while its agent works and a message waits.
-    await sendChatMessage(page, "[steps] [slow] Fix the route");
-    const composer = page.getByRole("textbox", { name: "Message Codex" });
+    await say("[steps] [slow] Fix the route");
     await composer.fill("Then tidy up");
     await composer.press("Control+Enter");
-    await expect(page.getByRole("region", { name: "Queued messages" })).toContainText("Then tidy up");
+    await expect(there.getByRole("region", { name: "Queued messages" })).toContainText("Then tidy up");
+    // Both copies are in the project's folder; the one over there names its computer.
+    const copies = page.locator(".sidebar-project").getByRole("button", { name: /Check the cache/u });
+    await expect(copies.and(page.getByRole("button", { name: /, on .*Working/u }))).toBeVisible({ timeout: 15_000 });
+    await shoot(page, "move-3b-working");
 
-    // Home again, from the old copy.
-    // Switching reloads the window, so its reply may never reach this page.
-    await page.evaluate(() => {
-      void window.zli?.machine?.switchTo("local");
-    });
+    // Home again, from the old copy under its local project in the sidebar.
+    await copies.and(page.getByRole("button", { name: /^(?!.*, on )/u })).click();
     await expect(notice).toContainText("This chat is on", { timeout: 30_000 });
     await notice.getByRole("button", { name: "Bring back" }).click();
     const back = page.getByRole("dialog", { name: "Move chat" });

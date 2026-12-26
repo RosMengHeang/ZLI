@@ -78,11 +78,15 @@ describe("show_html frames", () => {
     expect(visualFrameResponse("zli-v2://app/index.html")).toBeUndefined();
   });
 
-  it("lets app frames open only inline documents and the frame page", () => {
-    expect(isAllowedSubframeNavigation("about:srcdoc")).toBe(true);
-    expect(isAllowedSubframeNavigation("zli-v2://frame/visual.html")).toBe(true);
-    expect(isAllowedSubframeNavigation("https://example.com")).toBe(false);
-    expect(isAllowedSubframeNavigation("zli-v2://app/index.html")).toBe(false);
+  it("lets app frames open inline documents, the frame page, and the app's own entry page", () => {
+    expect(isAllowedSubframeNavigation("about:srcdoc", "zli-v2://app")).toBe(true);
+    expect(isAllowedSubframeNavigation("zli-v2://frame/visual.html", "zli-v2://app")).toBe(true);
+    expect(isAllowedSubframeNavigation("https://example.com", "zli-v2://app")).toBe(false);
+    expect(isAllowedSubframeNavigation("zli-v2://app/index.html?machine=ssh%3Adevbox", "zli-v2://app")).toBe(true);
+    expect(isAllowedSubframeNavigation("zli-v2://app/index.html", "zli-v2://app")).toBe(true);
+    expect(isAllowedSubframeNavigation("zli-v2://evil/index.html", "zli-v2://app")).toBe(false);
+    expect(isAllowedSubframeNavigation("zli-v2://app/settings.html", "zli-v2://app")).toBe(false);
     expect(RENDERER_CONTENT_SECURITY_POLICY).toContain("frame-src 'self' zli-v2://frame");
+    expect(RENDERER_CONTENT_SECURITY_POLICY).toContain("frame-ancestors 'self'");
   });
 });

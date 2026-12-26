@@ -43,7 +43,17 @@ contextBridge.exposeInMainWorld(
         ...(identity.kind === "local" ? { mobile: createMobileApi(ipc) } : {}),
       }
     : {
-        ...createPreloadApi(ipc, { testMode: process.env.ZLI_TEST_PROVIDER === "mock", machine: identity }),
+        ...createPreloadApi(ipc, {
+          testMode: process.env.ZLI_TEST_PROVIDER === "mock",
+          machine: identity,
+          frames: {
+            // Synchronous, so the page can build a framed machine's bridge before the frame starts loading.
+            identityOf: (machineId: string) => {
+              const read = ipcRenderer.sendSync("zli:machineframe:identity", { machineId });
+              return MachineIdentity.parse(read);
+            },
+          },
+        }),
         // A file dropped from this computer has no meaning on a host, and its contents are never sent there.
         ...(identity.kind === "local" ? { pathForFile: (file: File) => webUtils.getPathForFile(file) } : {}),
       },

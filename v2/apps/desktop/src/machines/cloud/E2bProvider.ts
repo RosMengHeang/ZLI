@@ -1,7 +1,13 @@
 import type { CloudSandboxInfo } from "@zli-v2/contracts";
 
 import { ApiProvider, type ApiProviderOptions, createdOf, pathOf, specsOf } from "./ApiProvider.js";
-import { CLOUD_REQUEST_TIMEOUT_MS, CloudProviderError, type CloudSshAccess } from "./CloudProvider.js";
+import {
+  AWAKE_SECONDS,
+  CLOUD_REQUEST_TIMEOUT_MS,
+  CloudProviderError,
+  type CloudSshAccess,
+  withSubdomains,
+} from "./CloudProvider.js";
 import { SANDBOX_RELAY_PORT, startSandboxSsh } from "./sandboxSsh.js";
 
 type Sandbox = {
@@ -77,6 +83,16 @@ export class E2bProvider extends ApiProvider {
 
   async deleteSandbox(apiKey: string, remoteId: string): Promise<void> {
     await this.call(apiKey, "DELETE", pathOf("sandboxes", remoteId));
+  }
+
+  async keepAwake(apiKey: string, remoteId: string): Promise<void> {
+    await this.call(apiKey, "POST", pathOf("sandboxes", remoteId, "timeout"), { body: { timeout: AWAKE_SECONDS } });
+  }
+
+  async setWebsites(apiKey: string, remoteId: string, domains: readonly string[] | undefined): Promise<void> {
+    // E2B replaces the whole policy, and an empty one is open.
+    const body = domains ? { allowOut: withSubdomains(domains), denyOut: ["0.0.0.0/0"] } : {};
+    await this.call(apiKey, "PUT", pathOf("sandboxes", remoteId, "network"), { body });
   }
 
   async issueSshAccess(apiKey: string, remoteId: string, publicKey: string): Promise<CloudSshAccess> {
