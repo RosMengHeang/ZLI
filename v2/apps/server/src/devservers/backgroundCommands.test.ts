@@ -1,8 +1,8 @@
 import type { ThreadActivityProjection } from "@zli-v2/contracts";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
-  findBackgroundCommands,
+  BackgroundCommands,
   matchBackgroundCommands,
   normalizeCommand,
   type ProcessInfo,
@@ -91,12 +91,169 @@ describe("matchBackgroundCommands", () => {
   });
 });
 
-describe("findBackgroundCommands", () => {
+describe("BackgroundCommands", () => {
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+
+  const dev = step("b1", "pnpm run desktop:dev");
+  const without = (list: ProcessInfo[], ...pids: number[]) => list.filter((info) => !pids.includes(info.pid));
+  /** A machine whose listings take `took` ms and show what ran when they began to read. */
+  const machine = ({ took = 0, relistMs = 60_000 } = {}) => {
+    const state = { running: processes, lists: 0, fail: false };
+    const commands = new BackgroundCommands({
+      root: ROOT,
+      relistMs,
+      alive: (pid) => state.running.some((info) => info.pid === pid),
+      processes: async () => {
+        state.lists += 1;
+        const { running, fail } = state;
+        if (took > 0) await new Promise((resolve) => setTimeout(resolve, took));
+        if (fail) throw new Error("no listing");
+        return running;
+      },
+    });
+    const find = async (activities = [dev], threadIds = ["th1"]) =>
+      (await commands.find({ activities }, threadIds)).map((command) => command.activityId);
+    /** Asks every four seconds, as the card does, and returns each answer. */
+    const poll = async (times: number, activities?: ThreadActivityProjection[]) => {
+      const answers: string[][] = [];
+      for (let index = 0; index < times; index += 1) {
+        vi.advanceTimersByTime(4_000);
+        answers.push(await find(activities));
+      }
+      return answers;
+    };
+    return { state, find, poll };
+  };
+
   it("does not list processes until a chat has a background step", async () => {
-    const list = vi.fn(async () => processes);
-    const projection = { activities: [step("b1", "pnpm run desktop:dev", { background: undefined })] };
-    expect(await findBackgroundCommands(projection, ["th1"], list, ROOT)).toEqual([]);
-    expect(list).not.toHaveBeenCalled();
+    const { state, find } = machine();
+    expect(await find([step("b1", "pnpm run desktop:dev", { background: undefined })])).toEqual([]);
+    expect(state.lists).toBe(0);
+  });
+
+  it("lists once a minute while the found commands live", async () => {
+    const { state, find, poll } = machine();
+    expect(await find()).toEqual(["b1"]);
+    expect(await poll(14)).toEqual(Array(14).fill(["b1"]));
+    expect(state.lists).toBe(1);
+    await poll(1);
+    expect(state.lists).toBe(2);
+  });
+
+  it("notices on the next call that a command ended", async () => {
+    const { state, find, poll } = machine();
+    await find();
+    state.running = without(processes, 300, 301, 302);
+    expect(await poll(1)).toEqual([[]]);
+  });
+
+  it("drops a command whose agent ended, even when its shell lives on", async () => {
+    const { state, find, poll } = machine();
+    await find();
+    state.running = without(processes, 200);
+    expect(await poll(1)).toEqual([[]]);
+  });
+
+  it("keeps a command whose own child was replaced", async () => {
+    const { state, find } = machine();
+    await find();
+    state.running = [...without(processes, 301, 302), { pid: 303, ppid: 300, commandLine: "node server.js" }];
+    expect(await find()).toEqual(["b1"]);
+    expect(state.lists).toBe(1);
+  });
+
+  it("gives the step to another process that runs its command when the first ends", async () => {
+    const { state, find, poll } = machine();
+    state.running = [...processes, { pid: 400, ppid: 200, commandLine: 'bash -c "pnpm run desktop:dev"' }];
+    await find();
+    state.running = without(state.running, 300, 301, 302);
+    expect(await poll(1)).toEqual([["b1"]]);
+    state.running = without(state.running, 400);
+    expect(await poll(1)).toEqual([[]]);
+  });
+
+  it("drops a command within a minute when another program took its process id", async () => {
+    const { state, find, poll } = machine();
+    await find();
+    state.running = [...without(processes, 300, 301, 302), { pid: 300, ppid: 1, commandLine: "notepad.exe" }];
+    expect((await poll(15)).at(-1)).toEqual([]);
+  });
+
+  it("looks again at once for a new step, and when a step changes", async () => {
+    const { state, find } = machine();
+    await find();
+    const story = step("b2", "npm run storybook", { status: "running" });
+    expect(await find([dev, story])).toEqual(["b1"]);
+    vi.advanceTimersByTime(500);
+    state.running = [...processes, { pid: 500, ppid: 200, commandLine: 'bash -c "npm run storybook"' }];
+    expect(await find([dev, { ...story, status: "completed" }])).toEqual(["b2", "b1"]);
+  });
+
+  it("looks less and less often for a step without a process, and still finds it", async () => {
+    const { state, find, poll } = machine();
+    const lost = [step("b2", "npm run storybook")];
+    await find(lost);
+    // The first minute, then ten more.
+    await poll(15, lost);
+    expect(state.lists).toBeLessThanOrEqual(7);
+    const before = state.lists;
+    await poll(150, lost);
+    expect(state.lists - before).toBeLessThanOrEqual(10);
+    state.running = [...processes, { pid: 500, ppid: 200, commandLine: 'bash -c "npm run storybook"' }];
+    expect((await poll(15, lost)).at(-1)).toEqual(["b2"]);
+  });
+
+  it("shares one listing between calls made together, and between chats that only check again", async () => {
+    const { state, find } = machine({ took: 5_000 });
+    const other = step("b2", "electron.exe main.js", { threadId: "th2" as ThreadActivityProjection["threadId"] });
+    const all = async () => {
+      const answers = Promise.all([find(), find([dev, other], ["th2"]), find()]);
+      await vi.advanceTimersByTimeAsync(5_000);
+      return answers;
+    };
+    expect(await all()).toEqual([["b1"], ["b2"], ["b1"]]);
+    expect(state.lists).toBe(1);
+    vi.advanceTimersByTime(60_000);
+    const first = find();
+    await vi.advanceTimersByTimeAsync(1_500);
+    const second = find([other], ["th2"]);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await Promise.all([first, second])).toEqual([["b1"], ["b2"]]);
+    expect(state.lists).toBe(2);
+  });
+
+  it("does not take a listing that began before a command ended", async () => {
+    const { state, find } = machine({ took: 5_000 });
+    const first = find();
+    await vi.advanceTimersByTimeAsync(5_000);
+    await first;
+    vi.advanceTimersByTime(60_000);
+    const refresh = find();
+    await vi.advanceTimersByTimeAsync(1_000);
+    state.running = without(processes, 300, 301, 302);
+    const after = find();
+    await vi.advanceTimersByTimeAsync(5_000);
+    await refresh;
+    expect(await after).toEqual([]);
+    const last = find();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await last).toEqual([]);
+  });
+
+  it("lists again after a listing failed", async () => {
+    const { state, find } = machine();
+    state.fail = true;
+    await expect(find()).rejects.toThrow("no listing");
+    state.fail = false;
+    expect(await find()).toEqual(["b1"]);
+  });
+
+  it("lists on every call where a listing is cheap", async () => {
+    const { state, find, poll } = machine({ relistMs: 0 });
+    await find();
+    await poll(5);
+    expect(state.lists).toBe(6);
   });
 });
 
@@ -110,6 +267,16 @@ describe("stopBackgroundCommand", () => {
     const ended = processes.filter((info) => info.pid < 300 || info.pid > 302);
     expect(await stopBackgroundCommand(projection, "th1", "b1", async () => ended, ROOT, kill)).toBe(false);
     expect(kill).not.toHaveBeenCalled();
+  });
+
+  it("ends a command by a new listing, not by the process it had when the card last asked", async () => {
+    const kill = vi.fn();
+    const projection = { activities: [step("b1", "pnpm run desktop:dev")] };
+    const commands = new BackgroundCommands({ root: ROOT, alive: () => true, processes: async () => processes });
+    await commands.find(projection, ["th1"]);
+    const moved = [...processes.slice(0, 3), { pid: 700, ppid: 200, commandLine: 'bash -c "pnpm run desktop:dev"' }];
+    expect(await stopBackgroundCommand(projection, "th1", "b1", async () => moved, ROOT, kill)).toBe(true);
+    expect(kill).toHaveBeenCalledWith(moved, 700);
   });
 });
 

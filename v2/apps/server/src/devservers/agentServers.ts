@@ -5,7 +5,14 @@ import {
   type ThreadActivityProjection,
 } from "@zli-v2/contracts";
 
-import { killTree, listProcesses, type ProcessInfo, type ProcessLister } from "./backgroundCommands.js";
+import {
+  isAlive,
+  killTree,
+  listProcesses,
+  type ProcessInfo,
+  type ProcessLister,
+  RELIST_MS,
+} from "./backgroundCommands.js";
 import { probePort } from "./DevServerReactor.js";
 import { detectDevServerUrls } from "./devServerDetector.js";
 import { type Listening, listListening } from "./leftRunning.js";
@@ -73,9 +80,12 @@ export type AgentServerHost = {
   listening: () => Promise<Listening[]>;
   processes: ProcessLister;
   kill: (processes: readonly ProcessInfo[], pid: number) => void;
+  alive: (pid: number) => boolean;
   /** ZLI's own process, which is never a chat's server. */
   root: number;
   stopWaitMs: number;
+  /** How long the ports may be kept while the chat's servers live. */
+  relistMs: number;
 };
 
 /**
@@ -87,6 +97,7 @@ export class AgentServers {
   private readonly host: AgentServerHost;
   /** Whether a process on a port is the chat's, kept while it listens there: listing processes is slow on Windows. */
   private readonly verdicts = new Map<string, boolean>();
+  private ports: { at: number; listening: Listening[] } | undefined;
 
   constructor(host: Partial<AgentServerHost> = {}) {
     this.host = {
@@ -94,8 +105,10 @@ export class AgentServers {
       listening: () => listListening(),
       processes: () => listProcesses(),
       kill: killTree,
+      alive: isAlive,
       root: process.pid,
       stopWaitMs: STOP_WAIT_MS,
+      relistMs: RELIST_MS,
       ...host,
     };
   }
@@ -104,11 +117,11 @@ export class AgentServers {
   async find(projection: Pick<RuntimeProjection, "activities">, threadIds: readonly string[]): Promise<AgentServer[]> {
     const live = await findAgentServers(projection, threadIds, this.host.probe);
     if (live.length === 0) return [];
-    const listening = await this.host.listening();
+    const chat = threadIds.join(" ");
+    const listening = await this.listening(live, chat);
     const open = new Set(listening.map(({ pid, port }) => `${port}:${pid}`));
     for (const key of this.verdicts.keys()) if (!open.has(key.split(" ")[0] ?? "")) this.verdicts.delete(key);
 
-    const chat = threadIds.join(" ");
     let processes: ProcessInfo[] | undefined;
     const found: AgentServer[] = [];
     for (const server of live) {
@@ -126,6 +139,26 @@ export class AgentServers {
       }
     }
     return found;
+  }
+
+  /** The listening ports, read again unless each of these servers is known to be the chat's and its process lives. */
+  private async listening(live: readonly AgentServer[], chat: string): Promise<Listening[]> {
+    const at = performance.now();
+    const last = this.ports;
+    if (
+      last &&
+      at - last.at < this.host.relistMs &&
+      live.every((server) =>
+        last.listening.some(
+          ({ pid, port }) =>
+            port === server.port && this.verdicts.get(`${port}:${pid} ${chat}`) === true && this.host.alive(pid),
+        ),
+      )
+    )
+      return last.listening;
+    const listening = await this.host.listening();
+    this.ports = { at, listening };
+    return listening;
   }
 
   /**

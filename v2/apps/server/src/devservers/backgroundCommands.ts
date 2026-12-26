@@ -176,19 +176,131 @@ export function matchBackgroundCommands(
   return matches;
 }
 
-/** The background commands of these chats that still run, newest first. */
-export async function findBackgroundCommands(
-  projection: Pick<RuntimeProjection, "activities">,
-  threadIds: readonly string[],
-  list: ProcessLister = () => listProcesses(),
-  root: number = process.pid,
-): Promise<BackgroundCommand[]> {
-  const threads = new Set(threadIds);
-  const activities = (projection.activities ?? []).filter((activity) => threads.has(activity.threadId));
-  // Listing processes is slow on Windows, so it waits until a chat has a background step.
-  if (!activities.some((activity) => activity.background)) return [];
-  const processes = await list();
-  return matchBackgroundCommands(activities, threadIds, processes, root).map((match) => match.command);
+/**
+ * Found processes are looked up again this often, in case an id now belongs to another program. Only Windows is slow
+ * enough to keep an answer. Elsewhere a process that ended but was not collected yet still takes a signal, so every
+ * call looks.
+ */
+export const RELIST_MS = process.platform === "win32" ? 60_000 : 0;
+/** A step without a process is looked for again after this long, then after twice as long each time. */
+const FIRST_RETRY_MS = 1_000;
+/** A listing this young has not read the processes yet, as PowerShell takes longer to start, so it is as good as new. */
+const STARTING_MS = 100;
+/** Chats whose steps did not change share a listing this old. */
+const SHARE_MS = 2_000;
+
+type Listing = { at: number; processes: Promise<ProcessInfo[]> };
+type Found = {
+  /** The background steps it answers for, as they were. */
+  steps: string;
+  /** When its processes were listed. */
+  at: number;
+  wait: number;
+  until: number;
+  /** The processes that run the commands, and those above them up to ZLI. */
+  pids: number[];
+  commands: BackgroundCommand[];
+};
+
+export type BackgroundCommandsHost = {
+  processes: ProcessLister;
+  alive: (pid: number) => boolean;
+  root: number;
+  /** How long an answer may be kept while its processes live. */
+  relistMs: number;
+};
+
+/**
+ * The background commands of chats that still run. The card asks every few seconds and a listing on Windows costs
+ * over a second of CPU, so an answer is kept while its steps are the same and its processes live.
+ */
+export class BackgroundCommands {
+  private readonly host: BackgroundCommandsHost;
+  private readonly found = new Map<string, Found>();
+  private listing: Listing | undefined;
+
+  constructor(host: Partial<BackgroundCommandsHost> = {}) {
+    this.host = {
+      processes: () => listProcesses(),
+      alive: isAlive,
+      root: process.pid,
+      relistMs: RELIST_MS,
+      ...host,
+    };
+  }
+
+  /** Newest first. Rejects when the processes cannot be read. */
+  async find(
+    projection: Pick<RuntimeProjection, "activities">,
+    threadIds: readonly string[],
+  ): Promise<BackgroundCommand[]> {
+    const threads = new Set(threadIds);
+    const background = (projection.activities ?? []).filter(
+      (activity) => activity.background && threads.has(activity.threadId),
+    );
+    // Listing processes is slow on Windows, so it waits until a chat has a background step.
+    if (background.length === 0) return [];
+    const chat = threadIds.join(" ");
+    const steps = JSON.stringify(
+      background.map(({ activityId, status, title, command }) => [activityId, status, title, command]),
+    );
+    const last = this.found.get(chat);
+    const same = last?.steps === steps && last.pids.every(this.host.alive) ? last : undefined;
+    if (same && performance.now() < same.until) return same.commands;
+
+    const { relistMs, root } = this.host;
+    const { at, processes } = this.list(Math.min(relistMs, same ? SHARE_MS : STARTING_MS));
+    const listed = await processes;
+    const matches = matchBackgroundCommands(background, threadIds, listed, root);
+    const wait = Math.min(relistMs, same ? same.wait * 2 : FIRST_RETRY_MS);
+    const newer = this.found.get(chat);
+    // A slow listing can end after one that began later.
+    if (!newer || newer.at <= at) {
+      this.found.set(chat, {
+        steps,
+        at,
+        wait,
+        until: at + (matches.length < background.length ? wait : relistMs),
+        pids: matches.flatMap((match) => lineage(listed, match.pid, root)),
+        commands: matches.map((match) => match.command),
+      });
+    }
+    for (const [key, entry] of this.found) if (entry.until + relistMs < at) this.found.delete(key);
+    return matches.map((match) => match.command);
+  }
+
+  /** The latest listing when it began at most `age` ago, whether or not it is done, or else a new one. */
+  private list(age: number): Listing {
+    const now = performance.now();
+    if (this.listing && now - this.listing.at <= age) return this.listing;
+    const listing = { at: now, processes: this.host.processes() };
+    this.listing = listing;
+    listing.processes.catch(() => {
+      if (this.listing === listing) this.listing = undefined;
+    });
+    return listing;
+  }
+}
+
+/** `pid` and the processes above it, short of `root`. */
+function lineage(processes: readonly ProcessInfo[], pid: number, root: number): number[] {
+  const parents = new Map(processes.map((info) => [info.pid, info.ppid]));
+  const line: number[] = [];
+  for (let next: number | undefined = pid; next !== undefined && next !== root; next = parents.get(next)) {
+    if (line.includes(next)) break;
+    line.push(next);
+  }
+  return line;
+}
+
+export function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    // It runs, but as another user.
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
 }
 
 /**
