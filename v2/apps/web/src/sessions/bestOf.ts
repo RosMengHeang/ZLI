@@ -1,5 +1,8 @@
 import {
   checkRuns,
+  DEFAULT_RUNS,
+  MAX_RUNS,
+  MIN_RUNS,
   type RuntimeProjection,
   type ThreadCheckpoint,
   type ThreadMessageProjection,
@@ -9,9 +12,7 @@ import {
 import { safeBranchName } from "./launch.js";
 import type { AgentSession } from "./sessions.js";
 
-export const MIN_RUNS = 2;
-export const MAX_RUNS = 4;
-export const DEFAULT_RUNS = 3;
+export { DEFAULT_RUNS, MAX_RUNS, MIN_RUNS };
 
 /** The agent, model, and approach one run uses. No model means the agent's default; no approach, the message as written. */
 export type RunAgent = { provider: string; model?: string | undefined; approach?: string | undefined };

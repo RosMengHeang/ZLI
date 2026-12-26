@@ -23,17 +23,7 @@ export function hostOf(url: string): string {
   }
 }
 
-/** A pull request or issue on GitHub, Gitea, Bitbucket or GitLab, whatever part of its page the address is for. */
-const REQUEST_PATH =
-  /^\/[^/]+\/(?:[^/]+\/)*?[^/]+\/(?:-\/)?(pull|pulls|pull-requests|merge_requests|issues)\/(\d+)(?:\/|$)/u;
-
-/** What a bare address reads as: "PR #255" for a pull request, the whole address for anything else. */
-export function linkLabel(url: string): string {
-  const match = URL.canParse(url) ? REQUEST_PATH.exec(new URL(url).pathname) : null;
-  if (!match) return url;
-  if (match[1] === "issues") return `Issue #${match[2]}`;
-  return match[1] === "merge_requests" ? `MR !${match[2]}` : `PR #${match[2]}`;
-}
+export { linkLabel } from "@zli-v2/client-runtime";
 
 /** Sites whose logo ZLI has. GitHub's own icon is black and would vanish on a dark theme. */
 const SITE_LOGOS: ReadonlyMap<string, string> = new Map([

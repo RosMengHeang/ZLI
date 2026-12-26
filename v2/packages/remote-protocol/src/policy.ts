@@ -43,6 +43,7 @@ export const PHONE_COMMANDS = [
   "review.pr.create",
   "review.pr.comments",
   "review.pr.checkLog",
+  "review.pr.lookup",
   "files.diff",
   "files.readData",
   "files.readImage",
@@ -71,6 +72,10 @@ export const PHONE_COMMANDS = [
   "task.retry",
   "limits.read",
   "usage.read",
+  // The runtime finds the process itself from the chat's own recorded steps, and refuses any other program.
+  "devserver.agentServers",
+  "devserver.stopBackground",
+  "devserver.stopAgentServer",
 ] as const satisfies readonly RuntimeCommand["type"][];
 
 export type PhoneCommandType = (typeof PHONE_COMMANDS)[number];
@@ -151,6 +156,43 @@ export function checkPhoneMessage(
   }
 }
 
+/** What a phone may do in a chat on another machine: talk to it, stop it and answer it. */
+export const MACHINE_PHONE_COMMANDS = [
+  "thread.send",
+  "thread.queue",
+  "thread.queue.remove",
+  "thread.steer",
+  "thread.interrupt",
+  "thread.stop",
+  "thread.respond",
+  "thread.user-input",
+  "thread.attachment.read",
+] as const satisfies readonly PhoneCommandType[];
+
+const machinePhoneCommands = new Set<string>(MACHINE_PHONE_COMMANDS);
+
+/** `checkPhoneMessage` for a connection to another machine. `projection` is that machine's. */
+export function checkMachineMessage(
+  input: unknown,
+  projection: PolicyProjection,
+  options: PhonePolicyOptions = {},
+): PhoneMessageDecision {
+  const decision = checkPhoneMessage(input, projection, options);
+  if (decision.kind !== "forward") return decision;
+  const { message } = decision;
+  if (message.type === "terminal.attach") {
+    return { kind: "invalid", reason: "Phones do not open terminals on other computers." };
+  }
+  if (message.type === "command" && !machinePhoneCommands.has(message.request.command.type)) {
+    return {
+      kind: "reject",
+      commandId: message.request.commandId,
+      reason: "From the phone you can only message, stop and answer chats on other computers.",
+    };
+  }
+  return decision;
+}
+
 /** A phone on the relay could be anywhere, so it types into terminals only when the desktop allows it. */
 function routeRejection(request: RpcRequest, options: PhonePolicyOptions): string | undefined {
   if (options.route !== "relay" || options.remoteTerminalInput === true) return undefined;
@@ -214,6 +256,7 @@ function commandRejection(request: RpcRequest, projection: PolicyProjection): st
     case "review.pr.create":
     case "review.pr.comments":
     case "review.pr.checkLog":
+    case "review.pr.lookup":
     case "files.readImage":
       return hasWorktree(projection, command.worktreeId) ? undefined : "That worktree does not exist.";
     case "files.readData":

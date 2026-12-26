@@ -1,6 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
-
 import { RuntimeProjection } from "@zli-v2/contracts";
+import { describe, expect, it, vi } from "vitest";
 
 import { RuntimeClient, type RuntimeTransport } from "./RuntimeClient.js";
 

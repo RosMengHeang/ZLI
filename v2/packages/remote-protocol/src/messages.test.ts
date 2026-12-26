@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 
-import { ClientControl, isControlType, notificationPreview, registeredPush, ServerControl } from "./messages.js";
+import {
+  ClientControl,
+  isControlType,
+  notificationPreview,
+  registeredPush,
+  ServerControl,
+  ServerUpdate,
+} from "./messages.js";
 
 const token = "ExponentPushToken[xxxxxxxxxxxxxxxxxxxxxx]";
 
@@ -113,5 +120,122 @@ describe("ServerControl", () => {
     expect(
       ServerControl.safeParse({ ...ready, relay: { url: "ws://relay.example.com", room: relay.room } }).success,
     ).toBe(false);
+  });
+});
+
+describe("chats on another machine", () => {
+  const chat = {
+    threadId: "60000000-0000-4000-8000-000000000001",
+    title: "Fix login",
+    provider: "codex",
+    status: "working",
+    needsYou: false,
+  };
+
+  it("parses the phone's request for the list and for one machine", () => {
+    expect(ClientControl.safeParse({ type: "gateway.machines.follow" }).success).toBe(true);
+    expect(ClientControl.safeParse({ type: "gateway.machine.open", machineId: "m1" }).success).toBe(true);
+    expect(ClientControl.safeParse({ type: "gateway.machine.open", machineId: "" }).success).toBe(false);
+    expect(ClientControl.safeParse({ type: "gateway.machine.open" }).success).toBe(false);
+  });
+
+  it("drops anything a list should not carry, such as an address", () => {
+    const machines = [{ id: "m1", name: "devbox", state: "connected", chats: [chat], address: "sam@10.0.0.5" }];
+    const parsed = ServerUpdate.parse({ type: "gateway.machines", machines });
+    expect(JSON.stringify(parsed)).not.toContain("10.0.0.5");
+    expect(parsed).toMatchObject({ machines: [{ name: "devbox", chats: [chat] }] });
+  });
+
+  it("refuses a list past its limits", () => {
+    const machine = { id: "m1", name: "devbox", state: "connected", chats: [] };
+    const list = (machines: unknown[]) => ServerUpdate.safeParse({ type: "gateway.machines", machines }).success;
+    expect(list(Array(12).fill(machine))).toBe(true);
+    expect(list(Array(13).fill(machine))).toBe(false);
+    expect(list([{ ...machine, chats: Array(51).fill(chat) }])).toBe(false);
+    expect(list([{ ...machine, chats: [{ ...chat, text: "x".repeat(201) }] }])).toBe(false);
+  });
+});
+
+describe("best-of runs on the phone", () => {
+  const run = {
+    number: 1,
+    sessionId: "run-1",
+    state: "running",
+    agent: "Codex",
+    modelLabel: "Auto",
+    deletesBranch: true,
+    files: 0,
+    additions: 0,
+    deletions: 0,
+  };
+  const group = {
+    groupId: "g",
+    sourceSessionId: "source",
+    label: "main",
+    prompt: "Fix it",
+    createdAt: "2026-12-02T10:00:00.000Z",
+    runs: [run, run],
+  };
+
+  it("parses what a phone sends about runs and the no-project folder, loosely on purpose", () => {
+    expect(ClientControl.safeParse({ type: "gateway.runs.follow" }).success).toBe(true);
+    const start = {
+      type: "gateway.runs.start",
+      requestId: "r1",
+      threadId: "t",
+      prompt: "Fix it",
+      runs: [{ provider: "codex" }, { provider: "codex" }],
+    };
+    expect(ClientControl.parse(start)).toEqual(start);
+    // The message is loose: any provider string passes, and the gateway answers what is wrong instead of closing.
+    expect(ClientControl.parse({ ...start, runs: [{ provider: "made-up" }] })).toMatchObject({
+      runs: [{ provider: "made-up" }],
+    });
+    expect(ClientControl.safeParse({ type: "gateway.runs.start", requestId: "r1" }).success).toBe(false);
+    expect(
+      ClientControl.parse({ type: "gateway.runs.keep", requestId: "r2", groupId: "g", threadId: "t" }),
+    ).toMatchObject({ type: "gateway.runs.keep", groupId: "g" });
+    expect(ClientControl.parse({ type: "gateway.scratch.ensure", requestId: "r3" })).toMatchObject({
+      type: "gateway.scratch.ensure",
+    });
+  });
+
+  it("parses what the desktop sends back about runs and the no-project folder", () => {
+    expect(ServerUpdate.parse({ type: "gateway.runs", groups: [group] })).toEqual({
+      type: "gateway.runs",
+      groups: [group],
+    });
+    expect(ServerUpdate.safeParse({ type: "gateway.runs", groups: [{ ...group, runs: [run] }] }).success).toBe(false);
+    expect(
+      ServerUpdate.safeParse({ type: "gateway.runs", groups: [{ ...group, prompt: "x".repeat(601) }] }).success,
+    ).toBe(false);
+    expect(ServerUpdate.parse({ type: "gateway.runs.answer", requestId: "r1", answer: {} })).toMatchObject({
+      answer: {},
+    });
+    expect(
+      ServerUpdate.parse({ type: "gateway.runs.answer", requestId: "r1", answer: { error: "Not yet." } }),
+    ).toMatchObject({ answer: { error: "Not yet." } });
+    expect(
+      ServerUpdate.safeParse({ type: "gateway.runs.answer", requestId: "r1", answer: { error: "" } }).success,
+    ).toBe(false);
+    expect(
+      ServerUpdate.parse({
+        type: "gateway.scratch",
+        requestId: "r3",
+        answer: { projectId: "0d3c1f8a-6b1e-4a35-9c2f-4f6e2c1a9b10" },
+      }),
+    ).toMatchObject({ type: "gateway.scratch", answer: { projectId: "0d3c1f8a-6b1e-4a35-9c2f-4f6e2c1a9b10" } });
+    expect(ServerUpdate.safeParse({ type: "gateway.scratch", requestId: "r3", answer: {} }).success).toBe(false);
+
+    const ready = {
+      type: "gateway.ready",
+      desktopName: "Studio",
+      environmentId: "6f9619ff-8b86-4d01-b42d-00cf4fc964ff",
+      hosts: ["192.168.1.20"],
+      port: 47321,
+    };
+    expect(ServerControl.parse({ ...ready, runs: true, scratch: true })).toMatchObject({ runs: true, scratch: true });
+    expect(ServerControl.parse(ready)).not.toHaveProperty("runs");
+    expect(ServerControl.parse(ready)).not.toHaveProperty("scratch");
   });
 });

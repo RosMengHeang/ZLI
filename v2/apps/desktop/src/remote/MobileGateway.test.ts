@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ChatSwitches } from "@zli-v2/client-runtime";
-import type { ChatSwitchAction, MobileStreamEvent } from "@zli-v2/contracts";
+import type { ChatSwitchAction, MobileStreamEvent, PhoneRunAction, PhoneRunGroup } from "@zli-v2/contracts";
 import type { DeviceEvent, DeviceRequest } from "@zli-v2/remote-protocol";
 import {
   type CreateWebSocket,
@@ -30,6 +30,9 @@ import {
   PHONE_SOCKET_OPTIONS,
 } from "./MobileGateway.js";
 import { PairingWindow } from "./PairingWindow.js";
+import { type PhoneMachineSource, PhoneMachines } from "./PhoneMachines.js";
+import { phoneMachineId } from "./phoneMachineList.js";
+import { RunRelay } from "./RunRelay.js";
 import { SwitchRelay } from "./SwitchRelay.js";
 
 const environmentId = "00000000-0000-4000-8000-000000000001";
@@ -1269,6 +1272,348 @@ describe("MobileGateway", () => {
     await gateway.stop();
     expect(await code).toBe(1001);
     expect(gateway.listening).toBe(false);
+  });
+
+  describe("chats on another machine", () => {
+    const remoteThread = "60000000-0000-4000-8000-0000000000aa";
+    const remoteStep = {
+      activityId: "a",
+      threadId: remoteThread,
+      kind: "command",
+      title: "npm test",
+      status: "completed",
+    };
+    const remoteProjection = () => ({
+      projects: [],
+      worktrees: [],
+      threads: [{ threadId: remoteThread, worktreeId, provider: "codex", status: "idle", name: "Remote chat" }],
+      activities: [remoteStep],
+      checkpoints: [],
+      usage: [],
+      lastSequence: 9,
+    });
+    let link: "connected" | "disconnected";
+    let views: Set<() => void>;
+    let commands: [string, unknown][];
+    let machines: PhoneMachines;
+
+    beforeEach(async () => {
+      link = "connected";
+      views = new Set();
+      commands = [];
+      const machine = {
+        config: { machineId: "ssh:devbox", host: "devbox", label: "devbox", launcher: "zli" },
+        summary: () => ({ link }),
+        projection: remoteProjection,
+        subscribe: () => () => undefined,
+      };
+      const source = {
+        remotes: () => [machine],
+        onView: (listener: () => void) => {
+          views.add(listener);
+          return () => views.delete(listener);
+        },
+        onMachineProjection: () => () => undefined,
+        frameDispatch: async (machineId: string, request: { commandId: string }) => {
+          commands.push([machineId, request]);
+          return { commandId: request.commandId, accepted: true };
+        },
+      } as unknown as PhoneMachineSource;
+      machines = new PhoneMachines(source, () => store.otherMachines);
+      await store.setOtherMachines(true);
+      await restartGateway({ machines });
+    });
+
+    const updatesOf = (session: RemoteSession) => {
+      const updates: ServerUpdate[] = [];
+      session.transport.onUpdate?.((update) => updates.push(update));
+      return updates;
+    };
+    const send = (session: RemoteSession, command: Record<string, unknown>, id = commandId) => {
+      const answer = nextMessage(session, (message) => message.type === "response");
+      session.transport.send({ type: "command", request: { protocolVersion: 1, commandId: id, command } });
+      return answer as Promise<unknown>;
+    };
+    /** A paired phone with its usual connection and a second one to the machine. */
+    const openMachine = async () => {
+      const { session: main, phone } = await pairPhone();
+      const { deviceId = "", credential = "" } = main.paired ?? {};
+      const session = await resume(phone, deviceId, credential);
+      session.transport.send({ type: "gateway.slim", threads: [remoteThread] });
+      session.transport.send({ type: "gateway.machine.open", machineId: phoneMachineId("ssh:devbox") });
+      return { main, session, phone, deviceId, credential };
+    };
+
+    it("offers it only while the person has it on, and refuses to open a machine otherwise", async () => {
+      const { session } = await pairPhone();
+      expect(session.ready.machines).toBe(true);
+      session.transport.close();
+      await store.setOtherMachines(false);
+      const { session: other } = await pairPhone();
+      expect(other.ready).not.toHaveProperty("machines");
+      const updates = updatesOf(other);
+      const gone = closed(other);
+      other.transport.send({ type: "gateway.machine.open", machineId: phoneMachineId("ssh:devbox") });
+      expect(await gone).toBe(RemoteCloseCode.tryAgain);
+      expect(updates).toEqual([
+        { type: "gateway.machine.closed", message: "Chats from other computers are turned off on the desktop." },
+      ]);
+    });
+
+    it("sends the list to a phone that asks, without the machine's own id", async () => {
+      const { session } = await pairPhone();
+      const updates = updatesOf(session);
+      session.transport.send({ type: "gateway.machines.follow" });
+      await until(() => updates.length === 1);
+      expect(updates[0]).toMatchObject({
+        type: "gateway.machines",
+        machines: [{ name: "devbox", state: "connected" }],
+      });
+      expect(JSON.stringify(updates)).not.toContain("ssh:");
+      session.transport.close();
+    });
+
+    it("answers from that machine, and never from this computer's runtime", async () => {
+      const { main, session } = await openMachine();
+      const hello = nextMessage(session, (message) => message.type === "hello");
+      session.transport.send({ type: "hello", protocolVersion: 1, token: "paired-phone", environmentId });
+      await hello;
+      runtime.received.length = 0;
+      const first = nextMessage(session, (message) => message.type === "projection");
+      session.transport.send({ type: "subscribe", afterSequence: 0 });
+      const { projection } = (await first) as unknown as { projection: Record<string, unknown> };
+      expect(projection).toMatchObject({ threads: [{ threadId: remoteThread }], activities: [remoteStep] });
+      expect(projection).not.toHaveProperty("checkpoints");
+      expect(await send(session, { type: "thread.stop", threadId: remoteThread })).toMatchObject({
+        response: { accepted: true },
+      });
+      expect(commands).toEqual([["ssh:devbox", expect.objectContaining({ commandId })]]);
+      const steps: unknown[] = [];
+      session.transport.onControl?.((message) => steps.push(message));
+      session.transport.send({ type: "gateway.steps", threadId: remoteThread });
+      await until(() => steps.length === 1);
+      expect(steps[0]).toMatchObject({ sequence: 9, activities: [remoteStep] });
+      expect(runtime.received).toEqual([]);
+      main.transport.close();
+      session.transport.close();
+    });
+
+    it("lets a phone only message, stop and answer chats there", async () => {
+      const { main, session } = await openMachine();
+      for (const command of [
+        { type: "thread.rename", threadId: remoteThread, name: "New" },
+        { type: "session.delete", sessionId: threadId },
+        { type: "terminal.read", terminalId, maxBytes: 100 },
+        { type: "review.git.branches", worktreeId },
+        { type: "limits.read" },
+      ]) {
+        expect(await send(session, command)).toMatchObject({ response: { accepted: false } });
+      }
+      expect(commands).toEqual([]);
+      const gone = closed(session);
+      session.transport.send({ type: "terminal.attach", terminalId, afterSequence: 0 });
+      expect(await gone).toBe(RemoteCloseCode.protocol);
+      main.transport.close();
+    });
+
+    it("takes nothing meant for this computer on that connection", async () => {
+      for (const control of [
+        { type: "gateway.switches.follow" },
+        { type: "gateway.push", token: null, platform: "android" },
+        { type: "gateway.browser.list" },
+        { type: "gateway.machine.open", machineId: phoneMachineId("ssh:devbox") },
+      ]) {
+        const { main, session } = await openMachine();
+        const gone = closed(session);
+        session.transport.send(control);
+        expect(await gone).toBe(RemoteCloseCode.protocol);
+        main.transport.close();
+      }
+    });
+
+    it("never opens a machine on a connection that already reads this computer", async () => {
+      const { session } = await pairPhone();
+      session.transport.send({ type: "hello", protocolVersion: 1, token: "paired-phone", environmentId });
+      const gone = closed(session);
+      session.transport.send({ type: "gateway.machine.open", machineId: phoneMachineId("ssh:devbox") });
+      expect(await gone).toBe(RemoteCloseCode.protocol);
+    });
+
+    it("closes with a reason when the machine drops or the setting is turned off, and keeps the phone's own connection", async () => {
+      const first = await openMachine();
+      const dropped = updatesOf(first.session);
+      await until(() => gateway.attentiveDeviceIds().size === 1);
+      let gone = closed(first.session);
+      await send(first.session, { type: "thread.stop", threadId: remoteThread });
+      link = "disconnected";
+      for (const listener of views) listener();
+      expect(await gone).toBe(RemoteCloseCode.tryAgain);
+      expect(dropped).toEqual([
+        { type: "gateway.machine.closed", message: "The desktop lost its connection to devbox." },
+      ]);
+      expect(await send(first.main, { type: "thread.stop", threadId })).toMatchObject({ response: { accepted: true } });
+
+      link = "connected";
+      const again = await openMachine();
+      const off = updatesOf(again.session);
+      await send(again.session, { type: "thread.stop", threadId: remoteThread });
+      gone = closed(again.session);
+      await store.setOtherMachines(false);
+      machines.settingChanged();
+      await gone;
+      expect(off).toEqual([
+        { type: "gateway.machine.closed", message: "Chats from other computers are turned off on the desktop." },
+      ]);
+      first.main.transport.close();
+      again.main.transport.close();
+    });
+
+    it("holds back no push alert for a phone that only has a machine open", async () => {
+      const { main, session } = await openMachine();
+      await send(session, { type: "thread.stop", threadId: remoteThread });
+      main.transport.close();
+      await until(() => gateway.attentiveDeviceIds().size === 0);
+      expect(gateway.connectedDeviceIds().size).toBe(1);
+      session.transport.close();
+    });
+
+    it("keeps one machine open per phone, and gives it up first when the phone has too many connections", async () => {
+      const { main, session, phone, deviceId, credential } = await openMachine();
+      await send(session, { type: "thread.stop", threadId: remoteThread });
+      let gone = closed(session);
+      const second = await resume(phone, deviceId, credential);
+      second.transport.send({ type: "gateway.machine.open", machineId: phoneMachineId("ssh:devbox") });
+      expect(await gone).toBe(RemoteCloseCode.tryAgain);
+      await send(second, { type: "thread.stop", threadId: remoteThread }, otherCommandId);
+      gone = closed(second);
+      const more = [
+        await resume(phone, deviceId, credential),
+        await resume(phone, deviceId, credential),
+        await resume(phone, deviceId, credential),
+      ];
+      expect(await gone).toBe(RemoteCloseCode.tryAgain);
+      expect(await send(main, { type: "thread.stop", threadId })).toMatchObject({ response: { accepted: true } });
+      for (const extra of [main, ...more]) extra.transport.close();
+    });
+
+    it("has connected phones come back to learn it was turned on", async () => {
+      const { session } = await pairPhone();
+      const gone = closed(session);
+      gateway.reconnectPhones();
+      expect(await gone).toBe(RemoteCloseCode.tryAgain);
+    });
+  });
+
+  it("shows a phone its best-of runs, answers what it asks, and stops following when it leaves", async () => {
+    const asked: PhoneRunAction[] = [];
+    const following: boolean[] = [];
+    const runRelay = new RunRelay({
+      send: (request) => {
+        asked.push(request.action);
+        runRelay.answer({ requestId: request.requestId, answer: {} });
+        return true;
+      },
+      sendFollowing: (next) => {
+        following.push(next);
+      },
+      onChange: (groups) => gateway.publishRuns(groups),
+    });
+    await restartGateway({
+      runs: runRelay,
+      scratch: async () => ({ projectId: "40000000-0000-4000-8000-000000000009" as never }),
+    });
+    const { session } = await pairPhone();
+    expect(session.ready.runs).toBe(true);
+    expect(session.ready.scratch).toBe(true);
+    const updates: ServerUpdate[] = [];
+    session.transport.onUpdate?.((update) => updates.push(update));
+
+    session.transport.send({ type: "gateway.runs.follow" });
+    await until(() => following.includes(true));
+    // The window has said nothing yet, so the phone that asked is told nothing until it does.
+    expect(updates.filter((update) => update.type === "gateway.runs")).toEqual([]);
+
+    const group: PhoneRunGroup = {
+      groupId: "runs-1",
+      sourceSessionId: "source-1",
+      sourceThreadId: threadId,
+      label: "fix",
+      prompt: "Fix the login form",
+      createdAt: "2026-12-02T10:00:00.000Z",
+      runs: [
+        {
+          number: 1,
+          sessionId: "run-1",
+          threadId,
+          state: "done",
+          provider: "codex",
+          agent: "Codex",
+          modelLabel: "GPT-5.5 Codex",
+          worktreeId,
+          branch: "fix-run1",
+          deletesBranch: true,
+          files: 2,
+          additions: 10,
+          deletions: 4,
+          checks: { passed: 2, failed: 0 },
+          costUsd: 0.21,
+          durationMs: 90_000,
+        },
+        {
+          number: 2,
+          sessionId: "run-2",
+          state: "running",
+          agent: "Claude Code",
+          modelLabel: "Auto",
+          deletesBranch: true,
+          files: 0,
+          additions: 0,
+          deletions: 0,
+        },
+      ],
+    };
+    runRelay.publish({ groups: [group] });
+    await until(() => updates.some((update) => update.type === "gateway.runs"));
+    expect(updates.find((update) => update.type === "gateway.runs")).toMatchObject({ groups: [group] });
+
+    session.transport.send({
+      type: "gateway.runs.start",
+      requestId: "start-1",
+      threadId,
+      prompt: "Fix it three ways",
+      runs: [{ provider: "codex" }, { provider: "codex" }],
+    });
+    const answer = (id: string) =>
+      updates.find((update) => update.type === "gateway.runs.answer" && update.requestId === id);
+    await until(() => answer("start-1") !== undefined);
+    expect(asked.at(-1)).toEqual({
+      action: "start",
+      threadId,
+      prompt: "Fix it three ways",
+      runs: [{ provider: "codex" }, { provider: "codex" }],
+    });
+    expect(answer("start-1")).toMatchObject({ answer: {} });
+
+    // A request the schema would not take is answered, not dropped, and the connection stays open.
+    session.transport.send({ type: "gateway.runs.start", requestId: "start-2", threadId, prompt: "", runs: [] });
+    await until(() => answer("start-2") !== undefined);
+    const refused = answer("start-2");
+    expect(refused?.type === "gateway.runs.answer" && refused.answer.error).toBeTruthy();
+
+    session.transport.send({ type: "gateway.runs.keep", requestId: "keep-1", groupId: group.groupId, threadId });
+    await until(() => answer("keep-1") !== undefined);
+    expect(asked.at(-1)).toEqual({ action: "keep", groupId: group.groupId, threadId });
+    expect(answer("keep-1")).toMatchObject({ answer: {} });
+
+    session.transport.send({ type: "gateway.scratch.ensure", requestId: "scratch-1" });
+    await until(() => updates.some((update) => update.type === "gateway.scratch" && update.requestId === "scratch-1"));
+    expect(updates.find((update) => update.type === "gateway.scratch")).toMatchObject({
+      answer: { projectId: "40000000-0000-4000-8000-000000000009" },
+    });
+
+    session.transport.close();
+    await until(() => following.includes(false));
+    expect(runRelay.following()).toBe(false);
   });
 
   describe("the light feed", () => {

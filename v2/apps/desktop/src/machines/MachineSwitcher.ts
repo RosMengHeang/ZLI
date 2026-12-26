@@ -101,6 +101,7 @@ export class MachineSwitcher {
   readonly #chatsSent = new Map<string, string>();
   readonly #chatTimers = new Map<string, ReturnType<typeof setTimeout>>();
   readonly #viewListeners = new Set<(view: MachineView) => void>();
+  readonly #projectionListeners = new Set<() => void>();
 
   constructor(private readonly options: MachineSwitcherOptions) {
     for (const config of options.store.list()) this.#track(config);
@@ -120,6 +121,10 @@ export class MachineSwitcher {
 
   remote(machineId: string): ManagedRemoteMachine | undefined {
     return this.#remotes.get(machineId);
+  }
+
+  remotes(): readonly ManagedRemoteMachine[] {
+    return [...this.#remotes.values()];
   }
 
   isRemoteActive(): boolean {
@@ -149,6 +154,12 @@ export class MachineSwitcher {
   onView(listener: (view: MachineView) => void): () => void {
     this.#viewListeners.add(listener);
     return () => this.#viewListeners.delete(listener);
+  }
+
+  /** Tells when anything changed on any machine, whether or not the window shows it. */
+  onMachineProjection(listener: () => void): () => void {
+    this.#projectionListeners.add(listener);
+    return () => this.#projectionListeners.delete(listener);
   }
 
   /** Read by the main window's page when it loads; from then on that page gets this machine's messages. */
@@ -614,6 +625,7 @@ export class MachineSwitcher {
       }
       this.#chatsChanged(config.machineId);
       this.options.onProjection?.(remote.config, projection);
+      for (const listener of this.#projectionListeners) listener();
     });
     remote.subscribeTerminal((message: TerminalClientMessage) => {
       if (this.forwards(config.machineId)) this.options.send("zli:runtime:terminal", message);

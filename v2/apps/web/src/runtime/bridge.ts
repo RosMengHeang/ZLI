@@ -55,6 +55,9 @@ import type {
   PeerInvitePreview,
   PeerJoinInput,
   PeerUpdateGrantInput,
+  PhoneRunAction,
+  PhoneRunAnswer,
+  PhoneRunGroup,
   RemoteFeature,
   RemoteMachineId,
   RemotePort,
@@ -214,6 +217,7 @@ export type ZliBridge = {
     setRelayEnabled(enabled: boolean): Promise<MobileAccessStatus>;
     setRemoteTerminalInput(enabled: boolean): Promise<MobileAccessStatus>;
     setPreviewTunnel?(enabled: boolean): Promise<MobileAccessStatus>;
+    setOtherMachines?(enabled: boolean): Promise<MobileAccessStatus>;
     retryRelay(): Promise<MobileAccessStatus>;
     respondToPairing(id: string, allow: boolean): Promise<MobileAccessStatus>;
     onStatus(listener: (status: MobileAccessStatus) => void): () => void;
@@ -225,6 +229,14 @@ export type ZliBridge = {
     onRequest(listener: (action: ChatSwitchAction) => ChatSwitchAnswer | Promise<ChatSwitchAnswer>): () => void;
     /** The bytes of a queued message's file as base64, or undefined when it cannot be read. */
     readFile(threadId: string, path: string): Promise<string | undefined>;
+  };
+  /** Present in the desktop app. Shows best-of runs to the paired phones and takes their requests. */
+  phoneRuns?: {
+    publish(groups: PhoneRunGroup[]): Promise<void>;
+    /** Whether a phone lists the runs, now and each time that changes. */
+    onFollow(listener: (following: boolean) => void): () => void;
+    /** What a phone asked for. The listener does it and answers. */
+    onRequest(listener: (action: PhoneRunAction) => PhoneRunAnswer | Promise<PhoneRunAnswer>): () => void;
   };
   /** Present in the desktop app: which machine the window shows, and the remote host beside this computer. */
   machine?: MachineBridge;

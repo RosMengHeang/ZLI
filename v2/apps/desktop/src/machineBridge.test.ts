@@ -117,7 +117,16 @@ describe("a machine framed beside this computer's chats", () => {
 
   it("has nothing that acts on this computer or its window", () => {
     const { box, page } = framed();
-    for (const name of ["mobile", "openIn", "capture", "agentReach", "mobileAccess", "updates", "security"])
+    for (const name of [
+      "mobile",
+      "openIn",
+      "capture",
+      "agentReach",
+      "mobileAccess",
+      "updates",
+      "security",
+      "phoneRuns",
+    ])
       expect(box[name], name).toBeUndefined();
     expect(box.machine?.frames).toBeUndefined();
     expect(page.machine?.frames).toBeDefined();

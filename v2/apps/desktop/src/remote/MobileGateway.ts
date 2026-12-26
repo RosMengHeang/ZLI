@@ -6,7 +6,11 @@ import {
   type ChatSwitchSummary,
   ClientWireMessage,
   EnvironmentId,
+  PhoneRunAction,
+  type PhoneRunAnswer,
+  type PhoneRunGroup,
   type RuntimeProjection,
+  type ScratchAnswer,
   type ThreadId,
   ThreadStepsResult,
 } from "@zli-v2/contracts";
@@ -14,6 +18,7 @@ import {
   acceptClientHello,
   ClientControl,
   ClientHello,
+  checkMachineMessage,
   checkPhoneMessage,
   confirmationCode,
   equalBytes,
@@ -34,11 +39,14 @@ import {
 import { type RawData, WebSocket, WebSocketServer } from "ws";
 import { AttemptLimiter } from "./AttemptLimiter.js";
 import type { BrowserStreamHost, BrowserStreamSession } from "./BrowserStreamHost.js";
+import type { PhoneUpstream } from "./MachineUpstream.js";
 import type { MobileAccessStore } from "./MobileAccessStore.js";
 import type { PairingWindow } from "./PairingWindow.js";
 import { type PhoneDeviceHost, PhoneDevices } from "./PhoneDevices.js";
+import { MACHINES_OFF, type OpenedMachine, type PhoneMachines } from "./PhoneMachines.js";
 import { type DialLoopback, PreviewTunnelSession } from "./PreviewTunnelHost.js";
 import { packJson, slimProjection } from "./slimFeed.js";
+import { WINDOW_SILENT } from "./WindowRequests.js";
 
 export type UpstreamTarget = { url: string; token: string; environmentId: string };
 
@@ -71,6 +79,18 @@ export interface MobileGatewayOptions {
     summary: () => ChatSwitchSummary[];
     act: (action: ChatSwitchAction) => Promise<ChatSwitchAnswer>;
   };
+  /** Best-of runs, which the desktop window starts, lists and keeps. */
+  runs?: {
+    /** Undefined until the window has said which there are. */
+    summary: () => PhoneRunGroup[] | undefined;
+    act: (action: PhoneRunAction) => Promise<PhoneRunAnswer>;
+    /** Whether any connected phone lists them. */
+    follow: (following: boolean) => void;
+  };
+  /** The project for chats without a project, added when it is missing. */
+  scratch?: () => Promise<ScratchAnswer>;
+  /** Chats on the desktop's other machines. */
+  machines?: PhoneMachines;
   desktopName: () => string;
   hosts: () => string[];
   /** Paired phones, live connections, or the open pairing code changed. */
@@ -114,6 +134,12 @@ const MAX_UNAUTHENTICATED = 16;
 /** Relay connections share this smaller part of MAX_UNAUTHENTICATED, so strangers online cannot crowd out the LAN. */
 const MAX_UNAUTHENTICATED_RELAY = 4;
 const MAX_CONNECTIONS_PER_DEVICE = 4;
+/** What a phone sends on a connection to another machine. The rest belongs to this computer. */
+const MACHINE_CONTROLS: ReadonlySet<ClientControl["type"]> = new Set([
+  "gateway.slim",
+  "gateway.steps",
+  "gateway.keepalive",
+]);
 const RELAY_CLIENT_KEY = /^[A-Za-z0-9_-]{1,64}$/u;
 /**
  * All the bytes a connection may send before it is paired and open. The frame limit is checked only once a whole frame
@@ -138,9 +164,13 @@ export class MobileGateway {
   readonly #away = new Set<(code: number) => void>();
   /** Connections that asked to see waiting agent switches. Phones made before them never do. */
   readonly #followers = new Set<(message: ServerUpdate) => void>();
+  /** Connections that asked to see best-of runs. */
+  readonly #runFollowers = new Set<(message: ServerUpdate) => void>();
   /** Sockets the desktop dialed out to the relay. The server does not list them, so the heartbeat and stop use this. */
   readonly #relaySockets = new Set<WebSocket>();
   readonly #tunnels = new Set<PreviewTunnelSession>();
+  /** Each phone's connection to another machine, at most one. */
+  readonly #machineLinks = new Map<string, (code: number) => void>();
   #server: WebSocketServer | undefined;
   #heartbeat: NodeJS.Timeout | undefined;
   #unauthenticated = 0;
@@ -226,6 +256,18 @@ export class MobileGateway {
     for (const send of [...this.#followers]) send({ type: "gateway.switches", switches });
   }
 
+  /** Tells the phones that list best-of runs what they are now. */
+  publishRuns(groups: PhoneRunGroup[]): void {
+    for (const send of [...this.#runFollowers]) send({ type: "gateway.runs", groups });
+  }
+
+  /** Has every phone connect again, so each one learns what the desktop offers now. */
+  reconnectPhones(): void {
+    for (const closers of [...this.#byDevice.values()]) {
+      for (const close of [...closers]) close(RemoteCloseCode.tryAgain);
+    }
+  }
+
   /** Closes all active loopback preview tunnels across connected phones. */
   disablePreviewTunnels(): void {
     for (const tunnel of this.#tunnels) tunnel.disableAll();
@@ -298,7 +340,11 @@ export class MobileGateway {
     let hello: ClientHello | undefined;
     let deviceId: string | undefined;
     let viewer: PhoneDevices | undefined;
-    let upstream: WebSocket | undefined;
+    let upstream: PhoneUpstream | undefined;
+    /** Set once this connection is one to another machine. */
+    let machine: OpenedMachine | undefined;
+    let greeted = false;
+    let unfollowMachines: (() => void) | undefined;
     let upstreamHello: unknown;
     /** The chats whose steps this phone gets, once it asked for the light feed. */
     let slimThreads: Set<string> | undefined;
@@ -335,6 +381,9 @@ export class MobileGateway {
       this.#everyone.delete(close);
       this.#away.delete(close);
       this.#followers.delete(sendSealed);
+      unfollowMachines?.();
+      if (deviceId && this.#machineLinks.get(deviceId) === close) this.#machineLinks.delete(deviceId);
+      if (this.#runFollowers.delete(sendSealed)) options.runs?.follow(this.#runFollowers.size > 0);
       if (deviceId) {
         const closers = this.#byDevice.get(deviceId);
         closers?.delete(close);
@@ -372,6 +421,13 @@ export class MobileGateway {
     });
     this.#tunnels.add(tunnelSession);
 
+    const projectionHere = () => (machine ? machine.projection() : options.projection());
+
+    const leaveMachine = (message: string) => {
+      sendSealed({ type: "gateway.machine.closed", message } satisfies ServerUpdate);
+      close(RemoteCloseCode.tryAgain);
+    };
+
     /** Passes on a runtime message, cut down for a phone on the light feed. */
     const forward = (message: unknown) => {
       const wire = message as {
@@ -407,7 +463,7 @@ export class MobileGateway {
      */
     const sendSteps = async (threadId: ThreadId) => {
       // The desktop's own projection leaves out the steps of chats that went quiet, so the runtime is asked for them.
-      if (options.projection()?.parkedThreads?.includes(threadId) && upstream?.readyState === WebSocket.OPEN) {
+      if (projectionHere()?.parkedThreads?.includes(threadId) && upstream?.readyState === WebSocket.OPEN) {
         const commandId = randomUUID();
         stepReads.set(commandId, threadId);
         const command = { type: "thread.steps", threadIds: [threadId] };
@@ -416,7 +472,7 @@ export class MobileGateway {
       }
       for (let waited = 0; waited < STEPS_WAIT_MS; waited += STEPS_POLL_MS) {
         if (phase !== "open") return;
-        const projection = options.projection();
+        const projection = projectionHere();
         if (projection?.lastSequence !== undefined && projection.lastSequence >= forwarded) {
           const steps: ServerControl = {
             type: "gateway.steps",
@@ -554,7 +610,10 @@ export class MobileGateway {
       }
       if (phase === "closed") return;
       const closers = this.#byDevice.get(deviceId) ?? new Set();
-      if (closers.size >= MAX_CONNECTIONS_PER_DEVICE) [...closers][0]?.(RemoteCloseCode.tryAgain);
+      if (closers.size >= MAX_CONNECTIONS_PER_DEVICE) {
+        // The connection to another machine goes first, so the phone keeps the one to this computer.
+        (this.#machineLinks.get(deviceId) ?? [...closers][0])?.(RemoteCloseCode.tryAgain);
+      }
       closers.add(close);
       this.#byDevice.set(deviceId, closers);
       uncount();
@@ -605,6 +664,9 @@ export class MobileGateway {
                 port: this.#port(),
                 push: true,
                 switches: options.switches !== undefined,
+                runs: options.runs !== undefined,
+                scratch: options.scratch !== undefined,
+                ...(options.machines?.enabled ? { machines: true } : {}),
                 keepalive: true,
                 slim: true,
                 ...(options.devices?.() ? { devices: true } : {}),
@@ -640,7 +702,31 @@ export class MobileGateway {
         const control = ClientControl.safeParse(message);
         if (!control.success || !deviceId) return close(RemoteCloseCode.protocol);
         const id = deviceId;
+        if (machine && !MACHINE_CONTROLS.has(control.data.type)) return close(RemoteCloseCode.protocol);
         switch (control.data.type) {
+          case "gateway.machines.follow":
+            unfollowMachines ??= options.machines?.follow((machines) =>
+              sendSealed({ type: "gateway.machines", machines } satisfies ServerUpdate),
+            );
+            return;
+          case "gateway.machine.open": {
+            // The runtime hello starts this computer's feed, and one connection never carries two.
+            if (greeted) return close(RemoteCloseCode.protocol);
+            const opened = options.machines?.open(control.data.machineId, {
+              receive: (runtimeMessage) => forward(runtimeMessage),
+              lost: leaveMachine,
+            }) ?? { error: MACHINES_OFF };
+            if ("error" in opened) return leaveMachine(opened.error);
+            const own = upstream;
+            machine = opened;
+            upstream = opened.upstream;
+            own?.close();
+            this.#machineLinks.get(id)?.(RemoteCloseCode.tryAgain);
+            this.#machineLinks.set(id, close);
+            // The phone keeps its other connection for alerts, so this one must not hold back a push.
+            this.#away.add(close);
+            return;
+          }
           case "gateway.devices": {
             const host = options.devices?.();
             const phone = options.store.device(id);
@@ -679,6 +765,38 @@ export class MobileGateway {
               error: "ZLI on the computer did not answer. Try again in a moment.",
             };
             sendSealed({ type: "gateway.switch.answer", requestId, answer } satisfies ServerUpdate);
+            return;
+          }
+          case "gateway.runs.follow": {
+            if (!options.runs) return;
+            this.#runFollowers.add(sendSealed);
+            options.runs.follow(true);
+            const groups = options.runs.summary();
+            if (groups) sendSealed({ type: "gateway.runs", groups } satisfies ServerUpdate);
+            return;
+          }
+          case "gateway.runs.start":
+          case "gateway.runs.keep": {
+            const { requestId, type: asked, ...request } = control.data;
+            const action = PhoneRunAction.safeParse({
+              action: asked === "gateway.runs.start" ? "start" : "keep",
+              ...request,
+            });
+            const answer = action.success
+              ? ((await options.runs?.act(action.data).catch(() => undefined)) ?? { error: WINDOW_SILENT })
+              : { error: action.error.issues[0]?.message ?? "Those runs are not valid." };
+            sendSealed({ type: "gateway.runs.answer", requestId, answer } satisfies ServerUpdate);
+            return;
+          }
+          case "gateway.scratch.ensure": {
+            const answer = (await options.scratch?.().catch(() => undefined)) ?? {
+              error: "The folder for chats without a project could not be made.",
+            };
+            sendSealed({
+              type: "gateway.scratch",
+              requestId: control.data.requestId,
+              answer,
+            } satisfies ServerUpdate);
             return;
           }
           case "gateway.keepalive":
@@ -741,12 +859,13 @@ export class MobileGateway {
         if (!parsed.success || parsed.data.type !== "hello" || parsed.data.environmentId !== environmentId) {
           return close(RemoteCloseCode.protocol);
         }
+        greeted = true;
         sendSealed(upstreamHello);
         return;
       }
       // Read on every message, so changing the setting applies to sessions already open.
       const policy = () =>
-        checkPhoneMessage(message, options.projection(), {
+        (machine ? checkMachineMessage : checkPhoneMessage)(message, projectionHere(), {
           route,
           remoteTerminalInput: options.store.relay.remoteTerminalInput,
         });

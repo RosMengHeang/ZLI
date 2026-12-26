@@ -22,8 +22,8 @@ import {
   BrowserWaitForNetworkIdleInput,
   FreePortsInput,
   LOCAL_MACHINE_ID,
-  MoveArrival,
   MobileTestInput,
+  MoveArrival,
   type OpenInApp,
   OpenInRequest,
   RpcRequest,
@@ -96,8 +96,8 @@ import { RemoteMachine } from "./machines/RemoteMachine.js";
 import { MachinePreviewPages } from "./machines/sandbox/MachinePreviewPages.js";
 import { RemotePreviews } from "./machines/sandbox/RemotePreviews.js";
 import { SandboxKeeper } from "./machines/sandbox/SandboxKeeper.js";
-import { isWorking, SandboxSetups } from "./machines/sandbox/SandboxSetups.js";
 import { SandboxSetupStore } from "./machines/sandbox/SandboxSetupStore.js";
+import { isWorking, SandboxSetups } from "./machines/sandbox/SandboxSetups.js";
 import { knownHostsOption } from "./machines/sshCommand.js";
 import { discoverSshConfigHosts } from "./machines/sshConfigDiscovery.js";
 import { spawnSystemSsh } from "./machines/sshProcess.js";
@@ -122,6 +122,7 @@ import type { SecretCodec } from "./remote/MobileAccessStore.js";
 import { shutdownDesktopDaemon } from "./runtime/DesktopDaemon.js";
 import { EnvironmentProcess } from "./runtime/EnvironmentProcess.js";
 import { ensureScratchFolder } from "./scratch/ScratchFolder.js";
+import { ensureScratchProject } from "./scratch/scratchProject.js";
 import {
   isPermissionAllowed,
   shouldOpenExternal,
@@ -692,6 +693,15 @@ async function main(): Promise<void> {
       subscribe: (listener) => runtimeFeed.subscribe((projection) => listener(projection)),
       fetch: (url, init) => net.fetch(url, init),
       browser: () => browserManager,
+      machines,
+      scratch: async () => {
+        const client = runtime;
+        if (!client || !scratchFolderPath) return { error: "ZLI is still starting. Try again in a moment." };
+        return ensureScratchProject(scratchFolderPath, {
+          ...runtimeFeed,
+          command: (request) => client.command(request),
+        });
+      },
       log: (level, message, detail) => desktopDiagnostics.record(level, message, { component: "mobile", ...detail }),
     }).catch((error: unknown) => {
       console.error("Phone access could not start", error);

@@ -1,7 +1,14 @@
 import { MOVE_COMMAND_TYPES, ProjectId, type RuntimeProjection, WorktreeId } from "@zli-v2/contracts";
 import { describe, expect, it } from "vitest";
 
-import { checkPhoneMessage, isPhoneCommand, PHONE_COMMANDS, worktreeRoot } from "./policy.js";
+import {
+  checkMachineMessage,
+  checkPhoneMessage,
+  isPhoneCommand,
+  MACHINE_PHONE_COMMANDS,
+  PHONE_COMMANDS,
+  worktreeRoot,
+} from "./policy.js";
 
 const projectId = ProjectId.parse("40000000-0000-4000-8000-000000000001");
 const worktreeId = WorktreeId.parse("50000000-0000-4000-8000-000000000001");
@@ -256,6 +263,25 @@ describe("phone message policy", () => {
     expect(decide({ type: "review.pr.checkLog", worktreeId: projectId, url })).toBe("reject");
   });
 
+  it("reads pull requests by their links only in a worktree ZLI knows", () => {
+    const urls = ["https://github.com/sam/app/pull/7"];
+    expect(decide({ type: "review.pr.lookup", worktreeId, urls })).toBe("forward");
+    expect(decide({ type: "review.pr.lookup", worktreeId: projectId, urls })).toBe("reject");
+    expect(decide({ type: "review.pr.lookup", worktreeId, urls: ["https://github.com/sam/app"] })).toBe("reject");
+    expect(decide({ type: "review.pr.lookup", worktreeId, urls: [] })).toBe("reject");
+  });
+
+  it("lists and stops what a chat's agent left running, named by chat and never by process", () => {
+    expect(decide({ type: "devserver.agentServers", threadIds: [threadId] })).toBe("forward");
+    expect(decide({ type: "devserver.agentServers", threadIds: [] })).toBe("reject");
+    expect(decide({ type: "devserver.stopBackground", threadId, activityId: "a1" })).toBe("forward");
+    expect(decide({ type: "devserver.stopBackground", threadId, pid: 4 })).toBe("reject");
+    expect(decide({ type: "devserver.stopAgentServer", threadIds: [threadId], port: 5173 })).toBe("forward");
+    expect(decide({ type: "devserver.stopAgentServer", port: 5173 })).toBe("reject");
+    expect(decide({ type: "devserver.detected", terminalId, url: "http://localhost:5173" })).toBe("reject");
+    expect(decide({ type: "devserver.stopped", terminalId, port: 5173 })).toBe("reject");
+  });
+
   it("makes and changes buddies and groups as the person", () => {
     const buddyId = "80000000-0000-4000-8000-000000000001";
     const other = "80000000-0000-4000-8000-000000000002";
@@ -409,6 +435,60 @@ describe("phone message policy", () => {
       path: "C:\\code\\app-worktrees/fix",
     });
     expect(checkPhoneMessage(create, windows).kind).toBe("forward");
+  });
+});
+
+describe("a connection to another machine", () => {
+  const machine = (body: Record<string, unknown>) => checkMachineMessage(command(body), projection);
+
+  it("lets a phone read, message, stop and answer", () => {
+    for (const message of [{ type: "subscribe", afterSequence: 0 }, { type: "projection.get" }]) {
+      expect(checkMachineMessage(message, projection).kind).toBe("forward");
+    }
+    for (const body of [
+      { type: "thread.send", threadId, text: "hi" },
+      { type: "thread.queue", threadId, queueId: "q", text: "hi" },
+      { type: "thread.queue.remove", threadId, queueId: "q" },
+      { type: "thread.steer", threadId, queueId: "q" },
+      { type: "thread.interrupt", threadId },
+      { type: "thread.stop", threadId },
+      { type: "thread.attachment.read", threadId, path: "/tmp/a.png" },
+    ]) {
+      expect(machine(body).kind, body.type).toBe("forward");
+    }
+  });
+
+  it("refuses every other command a phone may send to its own desktop, with a reason", () => {
+    const allowed = new Set<string>(MACHINE_PHONE_COMMANDS);
+    expect(PHONE_COMMANDS.filter((type) => allowed.has(type))).toHaveLength(allowed.size);
+    for (const body of [
+      { type: "thread.rename", threadId, name: "New" },
+      { type: "review.git.branches", worktreeId },
+      { type: "terminal.read", terminalId, maxBytes: 100 },
+      { type: "limits.read" },
+    ]) {
+      expect(decide(body), body.type).toBe("forward");
+      expect(machine(body)).toEqual({
+        kind: "reject",
+        commandId,
+        reason: "From the phone you can only message, stop and answer chats on other computers.",
+      });
+    }
+  });
+
+  it("opens no terminal and keeps the checks a phone gets on its own desktop", () => {
+    expect(checkMachineMessage({ type: "terminal.attach", terminalId, afterSequence: 0 }, projection).kind).toBe(
+      "invalid",
+    );
+    expect(machine({ type: "thread.status", threadId, status: "idle" }).kind).toBe("reject");
+    expect(
+      machine({
+        type: "thread.send",
+        threadId,
+        text: "hi",
+        attachments: [{ name: "a.png", mimeType: "image/png", path: "/etc/passwd" }],
+      }).kind,
+    ).toBe("reject");
   });
 });
 

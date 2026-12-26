@@ -8,7 +8,7 @@ import {
   type WebSocketLike,
 } from "./client.js";
 import { acceptClientHello, generateKeyPair, type SecureChannel } from "./crypto.js";
-import { ClientHello, RemoteCloseCode } from "./messages.js";
+import { ClientHello, RemoteCloseCode, type ServerControl, type ServerUpdate } from "./messages.js";
 
 function fakeSocket() {
   const closes: number[] = [];
@@ -295,5 +295,29 @@ describe("openRemoteSession while the desktop asks the person to allow a pairing
     await new Promise((resolve) => setTimeout(resolve, 0));
     desktop.closeWith(1000);
     await expect(pending).rejects.toMatchObject({ failure: "network" });
+  });
+});
+
+describe("openRemoteSession after the desktop is ready", () => {
+  it("delivers the machine updates, and skips controls this app does not know", async () => {
+    const desktop = fakeDesktop("resume");
+    const pending = openRemoteSession(desktop.options);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    desktop.send(ready);
+    const session = await pending;
+    const updates: ServerUpdate[] = [];
+    const controls: ServerControl[] = [];
+    session.transport.onUpdate?.((update) => updates.push(update));
+    session.transport.onControl?.((control) => controls.push(control));
+    desktop.send({
+      type: "gateway.machines",
+      machines: [{ id: "demo-laptop", name: "Laptop upstairs", state: "connected", chats: [] }],
+    });
+    desktop.send({ type: "gateway.machine.closed", message: "The desktop lost its connection to Laptop upstairs." });
+    desktop.send({ type: "gateway.something.unheard" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(updates.map((update) => update.type)).toEqual(["gateway.machines", "gateway.machine.closed"]);
+    expect(updates[0]).toMatchObject({ machines: [{ name: "Laptop upstairs" }] });
+    expect(controls).toEqual([]);
   });
 });

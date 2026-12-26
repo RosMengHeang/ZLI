@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { hostname, networkInterfaces } from "node:os";
 
-import { MobileAccessStatus, type RuntimeProjection } from "@zli-v2/contracts";
+import { MobileAccessStatus, type RuntimeProjection, type ScratchAnswer } from "@zli-v2/contracts";
 import { fromBase64Url, type RelayRoute, toBase64Url } from "@zli-v2/remote-protocol";
 import { type BrowserWindow, dialog, ipcMain, nativeImage, safeStorage } from "electron";
 import { WebSocket } from "ws";
@@ -13,9 +13,11 @@ import { DEFAULT_MOBILE_PORT, MobileGateway, type UpstreamTarget } from "./Mobil
 import { PairingApprovals } from "./PairingApprovals.js";
 import { PairingWindow } from "./PairingWindow.js";
 import type { PhoneDeviceHost } from "./PhoneDevices.js";
+import { type PhoneMachineSource, PhoneMachines } from "./PhoneMachines.js";
 import { PhonePush, type PushFetch } from "./PhonePush.js";
 import { shrinkForPhone } from "./phoneImage.js";
 import { RelayHost } from "./RelayHost.js";
+import { RunRelay } from "./RunRelay.js";
 import { desktopPairingCode, RelayLink, relayUrlFrom } from "./relayAccess.js";
 import { SwitchRelay } from "./SwitchRelay.js";
 
@@ -73,6 +75,10 @@ export async function registerMobileAccess(options: {
   fetch: PushFetch;
   /** Desktop browser manager for streaming tabs to phones. */
   browser?: () => BrowserHostBackend | undefined;
+  /** The project for chats without a project, added when it is missing. */
+  scratch?: () => Promise<ScratchAnswer>;
+  /** The other machines the desktop is connected to. */
+  machines?: PhoneMachineSource | undefined;
   log?: (level: "info" | "warn" | "error", message: string, detail?: Record<string, unknown>) => void;
 }): Promise<{ stop(): Promise<void> }> {
   const { window } = options;
@@ -137,6 +143,7 @@ export async function registerMobileAccess(options: {
         push: device.push !== undefined,
       })),
       previewTunnel: store.previewTunnel,
+      otherMachines: store.otherMachines,
       relay: {
         available: relay.available,
         enabled: store.relay.enabled,
@@ -168,9 +175,24 @@ export async function registerMobileAccess(options: {
   ipcMain.handle("zli:switches:answer", (_event, input: unknown) => switches.answer(input));
   ipcMain.handle("zli:switches:read-file", (_event, input: unknown) => switches.readFile(input));
 
+  const sendToWindow = (channel: string, value: unknown) => {
+    if (window.isDestroyed()) return false;
+    window.webContents.send(channel, value);
+    return true;
+  };
+  const runs = new RunRelay({
+    send: (request) => sendToWindow("zli:runs:request", request),
+    sendFollowing: (following) => sendToWindow("zli:runs:follow", following),
+    onChange: (groups) => gateway.publishRuns(groups),
+  });
+  ipcMain.handle("zli:runs:publish", (_event, input: unknown) => runs.publish(input));
+  ipcMain.handle("zli:runs:answer", (_event, input: unknown) => runs.answer(input));
+  ipcMain.handle("zli:runs:following", () => runs.following());
+
   // The person is already in Settings, looking at the code, so the request shows there and needs no notification.
   const approvals = new PairingApprovals({ random, onChange: () => publish() });
 
+  const phoneMachines = options.machines ? new PhoneMachines(options.machines, () => store.otherMachines) : undefined;
   const trustedPhones = new Set<string>();
   const browserHost = options.browser ? new BrowserStreamHost(options.browser) : undefined;
   const gateway: MobileGateway = new MobileGateway({
@@ -206,6 +228,9 @@ export async function registerMobileAccess(options: {
     upstream: options.upstream,
     projection: options.projection,
     switches,
+    runs,
+    ...(options.scratch ? { scratch: options.scratch } : {}),
+    ...(phoneMachines ? { machines: phoneMachines } : {}),
     desktopName,
     hosts: reachableHosts,
     onChange: publish,
@@ -304,6 +329,14 @@ export async function registerMobileAccess(options: {
     const enabled = (input as { enabled?: unknown } | null)?.enabled === true;
     await store.setPreviewTunnel(enabled);
     if (!enabled) gateway.disablePreviewTunnels();
+    return status();
+  });
+  ipcMain.handle("zli:remote:set-other-machines", async (_event, input: unknown) => {
+    const enabled = (input as { enabled?: unknown } | null)?.enabled === true;
+    if (enabled === store.otherMachines) return status();
+    await store.setOtherMachines(enabled);
+    phoneMachines?.settingChanged();
+    if (enabled) gateway.reconnectPhones();
     return status();
   });
   ipcMain.handle("zli:remote:retry-relay", () => {
