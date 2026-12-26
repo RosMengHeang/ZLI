@@ -102,7 +102,7 @@
 .env-card-host { position: absolute; top: 0; right: 0; bottom: 0; z-index: 3; display: flex; width: var(--env-column-width); min-height: 0; flex-direction: column; padding: var(--zli-space-2); pointer-events: none; }
 .env-card-host:empty { display: none; }
 .env-card-host:not(.is-overlay) .env-card { flex: 0 1 auto; max-height: 100%; pointer-events: auto; }
-.env-card { display: flex; min-height: 0; flex: 1; flex-direction: column; gap: var(--zli-space-2); overflow-y: auto; scrollbar-width: thin; }
+.env-card { display: flex; min-height: 0; flex: 1; flex-direction: column; gap: var(--zli-space-2); overflow: hidden auto; scrollbar-width: thin; }
 .env-card-host.is-overlay { position: absolute; top: var(--zli-space-2); right: var(--zli-space-2); bottom: var(--zli-space-2); z-index: 4; width: auto; padding: 0; pointer-events: none; }
 .env-card-host.is-overlay .env-card { width: min(320px, calc(100cqw - 2 * var(--zli-space-2))); max-height: 100%; flex: 0 1 auto; padding: var(--zli-space-2); border: 0; border-radius: 16px; background: var(--zli-glass-strong); box-shadow: var(--zli-shadow-float), inset 0 1px 0 var(--zli-glass-edge); -webkit-backdrop-filter: blur(var(--zli-blur)) saturate(1.4); backdrop-filter: blur(var(--zli-blur)) saturate(1.4); pointer-events: auto; animation: env-card-in var(--zli-duration-base) var(--zli-ease) both; }
 .env-card-close { flex: 0 0 auto; align-self: flex-end; margin-bottom: calc(-1 * var(--zli-space-1)); }
