@@ -1,4 +1,5 @@
 import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 
 import { type ElectronApplication, expect, type Page, test } from "@playwright/test";
 
@@ -6,12 +7,14 @@ import {
   closeDesktop,
   createGitFixture,
   type DesktopFixture,
+  freePort,
   launchDesktop,
   openCreateWorktree,
   openNewAgentOptions,
   startTerminal,
   togglePanel,
   waitForWorktreeReady,
+  worktreeFolderOf,
 } from "./desktop-fixtures.js";
 
 test("shrinks the side panel and terminal drawer to fit a smaller window", async () => {
@@ -75,6 +78,96 @@ test("shrinks the side panel and terminal drawer to fit a smaller window", async
     if (fixture) await closeDesktop(fixture);
   }
 });
+
+test("keeps the computer column from scrolling sideways when a running command is long", async () => {
+  test.skip(process.env.ZLI_RUN_E2E !== "1", "Electron integration tests run explicitly in CI.");
+  const { root, repo } = await createGitFixture();
+  let fixture: DesktopFixture | undefined;
+  try {
+    fixture = await launchDesktop(repo, root);
+    const { app, page } = fixture;
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setMinimumSize(640, 480));
+    await resize(app, page, 1440, 900);
+    await openCreateWorktree(page);
+    const dialog = page.getByRole("dialog", { name: "Create worktree" });
+    await dialog.getByLabel("Branch").fill(LONG_BRANCH);
+    await dialog.getByRole("button", { name: "Create worktree" }).click();
+    await waitForWorktreeReady(page, LONG_BRANCH);
+    await openNewAgentOptions(page);
+    const newAgent = page.getByRole("dialog", { name: "New agent" });
+    await newAgent.getByText("Codex", { exact: true }).click();
+    await newAgent.getByText("Chat", { exact: true }).click();
+    await newAgent.getByRole("button", { name: "Start agent" }).click();
+    await expect(page.getByRole("textbox", { name: "Message Codex" })).toBeEnabled({ timeout: 20_000 });
+
+    const port = await freePort();
+    const folder = await worktreeFolderOf(page, LONG_BRANCH);
+    await writeFile(
+      join(folder, "serve.mjs"),
+      `import { createServer } from "node:http";
+createServer((_request, response) => response.end("ok")).listen(${port}, "127.0.0.1", () => {
+  console.log("Local: http://localhost:${port}/");
+});
+`,
+      "utf8",
+    );
+    const started = await page.evaluate(
+      async ({ branch, cwd, shell, title }) => {
+        const projection = await window.zli?.runtime.getProjection();
+        const worktreeId = projection?.worktrees.find((worktree) => worktree.branch === branch)?.worktreeId;
+        if (!worktreeId) throw new Error("The worktree is not in the projection.");
+        return window.zli?.runtime.dispatch({
+          protocolVersion: 1,
+          commandId: crypto.randomUUID(),
+          command: {
+            type: "terminal.create",
+            terminalId: crypto.randomUUID(),
+            worktreeId,
+            cwd,
+            shell,
+            title,
+            cols: 80,
+            rows: 24,
+            args: ["serve.mjs"],
+          },
+        });
+      },
+      { branch: LONG_BRANCH, cwd: folder, shell: process.execPath, title: LONG_COMMAND },
+    );
+    expect(started?.accepted).toBe(true);
+
+    const column = page.getByRole("region", { name: "Chat overview" });
+    const toggle = page.getByRole("button", { name: "Environment", exact: true });
+    if (!(await column.isVisible())) await toggle.click();
+    await expect(column.getByText(LONG_COMMAND)).toBeVisible({ timeout: 30_000 });
+    await expectNoSidewaysScroll(page, column);
+    await capture(app, "computer-column.png");
+
+    // A tile narrower than 680px shows the column as a drawer.
+    await resize(app, page, 660, 700);
+    await expect(page.locator(".env-card-host.is-overlay")).toBeAttached();
+    if (!(await column.isVisible())) await toggle.click();
+    await expect(column.getByText(LONG_COMMAND)).toBeVisible();
+    await expectNoSidewaysScroll(page, column);
+  } finally {
+    if (fixture) await closeDesktop(fixture);
+  }
+});
+
+/** An unbroken file name wider than the column, which once widened every row in it. */
+const LONG_COMMAND =
+  'Get-Content "C:\\Users\\USER\\AppData\\Local\\Temp\\droid_background_1798282884217_dfabdb0a31d94b58826991d0be2a4d6c.out" -Tail 30';
+const LONG_BRANCH = "feat/a-branch-name-that-is-much-longer-than-the-computer-column-is-wide";
+
+async function expectNoSidewaysScroll(page: Page, column: ReturnType<Page["locator"]>): Promise<void> {
+  // The rows must fit, not only be cut off: scrollWidth counts what a hidden overflow hides.
+  const fit = await column.evaluate((card) => ({ content: card.scrollWidth, room: card.clientWidth }));
+  expect(fit.content, JSON.stringify(fit)).toBeLessThanOrEqual(fit.room);
+  await column.hover();
+  await page.mouse.wheel(400, 0);
+  await settle(page);
+  expect(await column.evaluate((card) => card.scrollLeft)).toBe(0);
+}
 
 type Box = { left: number; top: number; right: number; bottom: number; width: number; height: number };
 type Layout = { window: { width: number; height: number }; grid: Box; panel: Box; drawer: Box };
