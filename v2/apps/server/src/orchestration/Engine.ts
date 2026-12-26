@@ -55,6 +55,9 @@ const SNAPSHOT_EVERY_MS = 2_000;
 const FULL_SNAPSHOT_EVERY_MS = 6 * 60 * 60_000;
 /** How many log entries one compression batch looks through, so finding the next long ones never takes long. */
 const SCAN_EVENTS = 5_000;
+/** A longer replay costs a client about as much as a projection without quiet chats' steps. */
+const MAX_RESUME_EVENTS = 5_000;
+const MAX_RESUME_BYTES = 2 * 1024 * 1024;
 /** The newest events stay plain text: support bundles and reconnecting clients of any version read them. */
 const RECENT_PLAIN_EVENTS = 1_000;
 
@@ -165,6 +168,30 @@ export class Engine {
 
   eventsAfter(sequence: number): Promise<RuntimeEventEnvelope[]> {
     return this.commandQueue.then(() => this.readEventsAfter(sequence));
+  }
+
+  /**
+   * Hands `deliver` every event after `sequence`, with the projection and the chats parked now, before anything else
+   * commits. Returns false without calling it when the log no longer holds all of them, or holds more than a client
+   * should replay.
+   */
+  resumeAfter(
+    sequence: number,
+    deliver: (events: RuntimeEventEnvelope[], projection: RuntimeProjection, parkedThreads: ThreadId[]) => void,
+  ): Promise<boolean> {
+    return this.commandQueue.then(() => {
+      const projection = this.readProjection();
+      const missed = projection.lastSequence - sequence;
+      if (missed < 0 || missed > MAX_RESUME_EVENTS) return false;
+      const { count, bytes } = this.database.raw
+        .prepare(
+          "SELECT COUNT(*) AS count, COALESCE(SUM(LENGTH(event_json)), 0) AS bytes FROM events WHERE sequence > ?",
+        )
+        .get(sequence) as { count: number; bytes: number };
+      if (count !== missed || bytes > MAX_RESUME_BYTES) return false;
+      deliver(this.readEventsAfter(sequence), projection, this.parkedThreads(projection));
+      return true;
+    });
   }
 
   /**

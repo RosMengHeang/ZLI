@@ -60,6 +60,7 @@ import {
   type PullRequestCommand,
   type RpcRequest,
   type RuntimeError,
+  type RuntimeEventEnvelope,
   type SavedAcpAgent,
   SKILL_COMMAND_TYPES,
   type SkillCommand,
@@ -254,6 +255,8 @@ export class RpcServer {
   /** Agents whose CLI is being updated now, so a second click does not start a second install. */
   private readonly updatingProviders = new Set<string>();
   private readonly clients = new Set<WebSocket>();
+  /** Clients resume only within one run of the server: a restart may load another database or project it anew. */
+  private readonly stream = randomUUID();
   private readonly pendingClients = new Set<WebSocket>();
   /** Clients that read quiet chats' steps when they need them, with the chats whose steps each was not sent. */
   private readonly parkedStepsClients = new WeakMap<WebSocket, Set<string>>();
@@ -370,6 +373,38 @@ export class RpcServer {
     const { json, lastSequence } = await this.engine.projectionJson(extra);
     if (client.readyState === WebSocket.OPEN) client.send(`{"type":"projection","projection":${json}}`);
     return lastSequence;
+  }
+
+  private sendEvent(client: WebSocket, envelope: RuntimeEventEnvelope): void {
+    // The client folds this step in, so it holds some of the chat's steps from here on.
+    if (envelope.event.type === "thread.activity.updated")
+      this.parkedStepsClients.get(client)?.delete(envelope.event.activity.threadId);
+    send(client, { type: "event", envelope });
+  }
+
+  /** Sends a returning client only the events it missed. False when it needs a projection instead. */
+  private async resume(
+    client: WebSocket,
+    afterSequence: number,
+    setUnsubscribe: (unsubscribe: () => void) => void,
+  ): Promise<boolean> {
+    const resumed = await this.engine.resumeAfter(afterSequence, (events, projection, parkedThreads) => {
+      if (client.readyState !== WebSocket.OPEN) return;
+      const providers = this.lastProviders;
+      if (providers) this.sentProviders.set(client, JSON.stringify(providers));
+      // A chat that went quiet while the client was away keeps its steps there until its next projection.
+      if (this.parkedStepsClients.has(client))
+        this.parkedStepsClients.set(client, new Set([...parkedThreads, ...parkableThreads(projection, Date.now())]));
+      for (const envelope of events) this.sendEvent(client, envelope);
+      send(client, { type: "resumed", lastSequence: projection.lastSequence, ...(providers ? { providers } : {}) });
+      // Subscribed before anything else commits, so the next event follows the last one replayed.
+      setUnsubscribe(this.engine.subscribe((envelope) => this.sendEvent(client, envelope)));
+    });
+    if (resumed)
+      void this.discoverProviders?.()
+        .then((providers) => this.sendWithProviders(client, [...providers]))
+        .catch(() => undefined);
+    return resumed;
   }
 
   /** Has clients that leave quiet chats' steps to the runtime drop the ones parked since their last projection. */
@@ -1521,6 +1556,7 @@ export class RpcServer {
         type: "hello",
         protocolVersion: 1,
         environment: this.environment,
+        stream: this.stream,
       });
       return;
     }
@@ -1627,14 +1663,12 @@ export class RpcServer {
       case "subscribe": {
         if (message.data.parkedSteps) this.parkedStepsClients.set(client, new Set());
         else this.parkedStepsClients.delete(client);
-        const unsubscribe = this.engine.subscribe((envelope) => {
-          // The client folds this step in, so it holds some of the chat's steps from here on.
-          if (envelope.event.type === "thread.activity.updated")
-            this.parkedStepsClients.get(client)?.delete(envelope.event.activity.threadId);
-          send(client, { type: "event", envelope });
-        });
-        setUnsubscribe(unsubscribe);
         try {
+          if (message.data.resume) {
+            const resumed = await this.resume(client, message.data.afterSequence, setUnsubscribe).catch(() => false);
+            if (resumed || client.readyState !== WebSocket.OPEN) return;
+          }
+          setUnsubscribe(this.engine.subscribe((envelope) => this.sendEvent(client, envelope)));
           const lastSequence = await this.sendSnapshot(client);
           // The snapshot already folds in every event up to its lastSequence; replaying those would make
           // a first subscribe send the whole event log for the client to discard as duplicates.

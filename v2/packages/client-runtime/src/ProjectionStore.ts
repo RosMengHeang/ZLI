@@ -65,6 +65,13 @@ export class ProjectionStore {
     return this.#projection;
   }
 
+  /** The installed agents change without an event, so a resumed client is told them. */
+  setProviders(providers: NonNullable<RuntimeProjectionValue["providers"]>): void {
+    if (!this.#projection || JSON.stringify(this.#projection.providers) === JSON.stringify(providers)) return;
+    this.#projection = { ...this.#projection, providers };
+    this.#publish({ kind: "replace" });
+  }
+
   /**
    * Sets one thread's steps to what they were right after the event `sequence`, for a client whose projection came
    * without them. Updates add to a step's text, so the steps go in exactly when that event is the last one folded.

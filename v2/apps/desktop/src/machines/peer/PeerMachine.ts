@@ -292,6 +292,7 @@ export class PeerMachine {
       close: () => session.transport.close(),
       onMessage: (listener) => session.transport.onMessage(listener),
       onClose: (listener) => session.transport.onClose(() => listener()),
+      ...(session.ready.steps ? { parkedSteps: true } : {}),
     };
   }
 

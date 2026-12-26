@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 
 import {
@@ -105,6 +106,8 @@ export class PeerGateway {
   readonly #byPeer = new Map<string, Set<ActivePeerConnection>>();
   readonly #everyone = new Set<(code: number) => void>();
   readonly #pending = new Map<string, PendingEntry>();
+  /** Part of the stream peers resume on. A new one has them read a projection, which a grant change calls for. */
+  #streamEpoch = randomUUID();
 
   #server: WebSocketServer | undefined;
   #heartbeat: NodeJS.Timeout | undefined;
@@ -256,6 +259,7 @@ export class PeerGateway {
   }
 
   async updateGrant(peerId: string, grant: PeerGrant): Promise<void> {
+    this.#streamEpoch = randomUUID();
     const updated = await this.#options.store.updateGrant(peerId, grant);
     if (!updated) throw new Error("That paired computer was not found.");
     for (const conn of [...(this.#byPeer.get(peerId) ?? [])]) {
@@ -586,7 +590,11 @@ export class PeerGateway {
             }
             if (phase === "upstream") {
               if ((message as { type?: unknown } | null)?.type !== "hello") return close(PeerCloseCode.tryAgain);
-              upstreamHello = message;
+              const { stream } = message as { stream?: unknown };
+              upstreamHello =
+                typeof stream === "string"
+                  ? { ...(message as object), stream: `${stream}.${this.#streamEpoch}` }
+                  : message;
               phase = "open";
               const port = this.port();
               const relayUrl = options.store.relayUrl;
@@ -600,6 +608,7 @@ export class PeerGateway {
                 ...(port ? { port } : {}),
                 ...(relayUrl && relayRoom ? { relayUrl, relayRoom } : {}),
                 grant,
+                steps: true,
               };
               sendSealed(ready);
               return;
