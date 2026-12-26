@@ -30,7 +30,14 @@ export type RunningEntry = {
   terminalId?: string | undefined;
   /** The agent's step that left it running in the background, which ZLI found and can stop. */
   background?: { threadId: string; activityId: string } | undefined;
+  /** The port of a server these chats' agents started, whose process ZLI found and can stop. */
+  server?: { threadIds: readonly string[]; port: number } | undefined;
 };
+
+/** Whether ZLI knows what process to stop for an entry. */
+export function canStop(entry: RunningEntry): boolean {
+  return !!(entry.terminalId || entry.background || entry.server);
+}
 
 /** A command shorter than this is a quick step, not something left running. */
 export const LONG_COMMAND_MS = 5_000;
@@ -79,6 +86,7 @@ export function runningEntries({
   agentServers,
   background = NO_BACKGROUND,
   activities,
+  threadIds = [],
   threadStatus,
   now,
 }: {
@@ -87,6 +95,8 @@ export function runningEntries({
   agentServers: readonly AgentServer[];
   background?: readonly BackgroundCommand[];
   activities: readonly ThreadActivityProjection[];
+  /** The chat's threads, which a stop names so only their servers can end. */
+  threadIds?: readonly string[];
   threadStatus: ThreadProjection["status"] | undefined;
   now: number;
 }): RunningEntry[] {
@@ -116,10 +126,15 @@ export function runningEntries({
       id: `agent:${server.port}`,
       icon: server.command && APP_COMMAND.test(server.command) ? "monitor" : "globe",
       name: hostOf(server.url),
-      detail: server.command ?? server.title,
+      // A script of several lines says less than its title.
+      detail: server.command && !server.command.includes("\n") ? server.command : server.title,
       url: server.url,
       status: "running",
-      ...(owner ? { background: { threadId: owner.threadId, activityId: owner.activityId } } : {}),
+      ...(owner
+        ? { background: { threadId: owner.threadId, activityId: owner.activityId } }
+        : server.stoppable
+          ? { server: { threadIds, port: server.port } }
+          : {}),
     });
   }
   for (const command of background) {
@@ -154,7 +169,7 @@ export function runningEntries({
 }
 
 /**
- * Stops what an entry runs: its ZLI terminal, or the background command the runtime found. Throws with the
+ * Stops what an entry runs: its ZLI terminal, or the background command or server the runtime found. Throws with the
  * runtime's reason when it refuses, so the Stop button can come back.
  */
 export async function stopRunningEntry(
@@ -165,11 +180,16 @@ export async function stopRunningEntry(
     ? { type: "terminal.stop" as const, terminalId: entry.terminalId }
     : entry.background
       ? { type: "devserver.stopBackground" as const, ...entry.background }
-      : undefined;
+      : entry.server
+        ? { type: "devserver.stopAgentServer" as const, ...entry.server }
+        : undefined;
   if (!command) return;
   const response = await dispatch({ protocolVersion: 1, commandId: makeCommandId(), command });
   if (response && !response.accepted) throw new Error(response.error?.message ?? "Could not stop it.");
 }
+
+/** The newest threads of a chat, as many as one request may name. */
+const chatThreads = (chainKey: string) => chainKey.split(" ").filter(Boolean).slice(-20);
 
 const EMPTY_SERVERS: readonly AgentServer[] = [];
 const NO_BACKGROUND: readonly BackgroundCommand[] = [];
@@ -197,7 +217,7 @@ function useAgentServers(threadIds: string, signalKey: string, active: boolean):
         const response = await dispatch({
           protocolVersion: 1,
           commandId: makeCommandId(),
-          command: { type: "devserver.agentServers", threadIds: threadIds.split(" ").slice(-20) },
+          command: { type: "devserver.agentServers", threadIds: chatThreads(threadIds) },
         });
         if (!live) return;
         const parsed = response?.accepted ? AgentServersResult.safeParse(response.result) : undefined;
@@ -280,7 +300,16 @@ export function useRunning({
   const threadActive = threadStatus === "working" || threadStatus === "starting" || threadStatus === "waiting";
   const { servers: agentServers, background } = useAgentServers(chainKey, signalKey, threadActive);
   const [now, setNow] = useState(() => Date.now());
-  const current = runningEntries({ devServers, terminals, agentServers, background, activities, threadStatus, now });
+  const current = runningEntries({
+    devServers,
+    terminals,
+    agentServers,
+    background,
+    activities,
+    threadIds: chatThreads(chainKey),
+    threadStatus,
+    now,
+  });
 
   // A command crosses the long-running line: render again then.
   const waitingCommand =

@@ -34,7 +34,7 @@ import {
   readCollapsedCards,
   writeCollapsedCards,
 } from "./overview.js";
-import { type RunningEntry, stopRunningEntry, useRunning } from "./running.js";
+import { canStop, type RunningEntry, stopRunningEntry, useRunning } from "./running.js";
 import "./overview.css";
 
 /** Checks shown before "Show more". */
@@ -224,7 +224,7 @@ export function useOverviewData({ worktree, project, session, accountName, revie
 export type OverviewGit = {
   /** Beside the pull request, such as Merge. */
   pullRequestAction?: ReactNode;
-  /** At the foot of Changes: the commit or push action, and what the last Git action said. */
+  /** Under the uncommitted files: the commit or push action, and what the last Git action said. */
   commit?: ReactNode;
   /** The changes are being read for the first time. */
   reading?: boolean;
@@ -323,14 +323,24 @@ export function OverviewCards({
       ? card(
           "changes",
           "Changes",
-          changes.pullRequest ? <PullRequestState pullRequest={changes.pullRequest} /> : null,
-          <ChangesBody
-            changes={changes}
-            reading={git?.reading ?? false}
-            pullRequestAction={git?.pullRequestAction}
-            foot={git?.commit}
-            onOpen={onOpen}
-          />,
+          null,
+          <>
+            {hasWork(changes, git?.commit) || !changes.pullRequest ? (
+              <ChangesBody
+                changes={changes}
+                reading={git?.reading ?? false}
+                commit={git?.commit}
+                onOpen={() => onOpen("review")}
+              />
+            ) : null}
+            <PullRequestRows
+              own={changes.pullRequest}
+              others={NO_PULL_REQUESTS}
+              action={git?.pullRequestAction}
+              onOpen={() => onOpen("pullRequest")}
+              onOpenLink={openLink}
+            />
+          </>,
         )
       : null,
     checks
@@ -495,112 +505,205 @@ function PullRequestState({ pullRequest }: { pullRequest: PullRequestInfo }) {
   return <span className={`ov-meta ov-pr-state is-${tone}`}>{pullRequestStateLabel[tone]}</span>;
 }
 
+/**
+ * One pull request: its title, then its number, state, size, and checks. The whole row opens it, except that a
+ * failed count opens the first check that failed. `lead` is the branch's own, whose title gets two lines.
+ */
+function PullRequestRow({
+  pullRequest,
+  lead = false,
+  action,
+  onOpen,
+  onOpenLink,
+}: {
+  pullRequest: PullRequestInfo;
+  lead?: boolean;
+  action?: ReactNode;
+  onOpen(): void;
+  onOpenLink?: ((url: string) => void) | undefined;
+}) {
+  const tone = pullRequestTone(pullRequest);
+  const open = pullRequest.state === "OPEN";
+  const checks = open ? checksView(pullRequest) : undefined;
+  const failing = open ? pullRequest.checks?.find((check) => check.state === "failed" && check.url) : undefined;
+  const title = pullRequest.title ?? `Pull request #${pullRequest.number}`;
+  return (
+    <li className={`ov-pr${lead ? " is-lead" : ""}`}>
+      <Icon name={PULL_ICON[tone]} size={14} className={`ov-row-icon ov-pr-icon is-${tone}`} />
+      <button type="button" className="ov-pr-title" title={title} onClick={onOpen}>
+        {title}
+      </button>
+      <span className="ov-pr-meta">
+        <span>#{pullRequest.number}</span>
+        {tone === "open" ? null : <PullRequestState pullRequest={pullRequest} />}
+        {(open || lead) && pullRequest.additions !== undefined ? (
+          <span
+            className="ov-pr-size"
+            title={
+              pullRequest.changedFiles === undefined
+                ? undefined
+                : pullRequest.changedFiles === 1
+                  ? "1 file"
+                  : `${count(pullRequest.changedFiles)} files`
+            }
+          >
+            <span className="ov-add">+{count(pullRequest.additions)}</span>{" "}
+            <span className="ov-del">−{count(pullRequest.deletions ?? 0)}</span>
+          </span>
+        ) : null}
+        {checks && failing?.url && onOpenLink ? (
+          <button
+            type="button"
+            className="ov-pr-failing"
+            aria-label={`Open the failing check ${failing.name} of #${pullRequest.number}`}
+            onClick={() => onOpenLink(failing.url as string)}
+          >
+            <ChecksCount checks={checks} />
+            <Icon name="arrowUpRight" size={11} />
+          </button>
+        ) : checks ? (
+          <ChecksCount checks={checks} />
+        ) : null}
+        {action ? <span className="ov-pr-action">{action}</span> : null}
+      </span>
+    </li>
+  );
+}
+
+/** Other pull requests listed before "Show more", when fewer than this are open. */
+const OTHERS_SHOWN = 2;
+
+/** The branch's own pull request, then the chat's others, each once. Open ones always show; only finished ones fold. */
+function PullRequestRows({
+  own,
+  others,
+  action,
+  onOpen,
+  onOpenLink,
+}: {
+  own: PullRequestInfo | undefined;
+  others: readonly PullRequestInfo[];
+  action: ReactNode;
+  onOpen(): void;
+  onOpenLink?: ((url: string) => void) | undefined;
+}) {
+  const [all, setAll] = useState(false);
+  // "Show 1 more" would take the room of the row it hides.
+  const isOpen = (pullRequest: PullRequestInfo) => pullRequest.state === "OPEN";
+  const sorted = [...others.filter(isOpen), ...others.filter((pullRequest) => !isOpen(pullRequest))];
+  const kept = Math.max(OTHERS_SHOWN, others.filter(isOpen).length);
+  const folds = others.length > kept + 1;
+  const shown = folds && !all ? sorted.slice(0, kept) : sorted;
+  if (!own && others.length === 0) return null;
+  return (
+    <>
+      <ul className="ov-prs" aria-label="Pull requests">
+        {own ? <PullRequestRow pullRequest={own} lead action={action} onOpen={onOpen} onOpenLink={onOpenLink} /> : null}
+        {shown.map((pullRequest) => (
+          <PullRequestRow
+            key={pullRequest.url}
+            pullRequest={pullRequest}
+            onOpen={() => onOpenLink?.(pullRequest.url)}
+            onOpenLink={onOpenLink}
+          />
+        ))}
+      </ul>
+      {folds ? (
+        <button type="button" className="ov-prs-more" aria-expanded={all} onClick={() => setAll(!all)}>
+          <Icon name={all ? "chevronUp" : "chevronDown"} size={12} />
+          {all ? "Show fewer" : `Show ${others.length - kept} more`}
+        </button>
+      ) : null}
+    </>
+  );
+}
+
+const NO_PULL_REQUESTS: readonly PullRequestInfo[] = [];
+
+/** Whether anything waits in the folder: files to commit, commits to push, or conflicts to resolve. */
+export function hasWork(changes: NonNullable<OverviewData["changes"]>, commit: ReactNode): boolean {
+  return !!(changes.conflicts || changes.local || changes.toPush || commit);
+}
+
 function ChangesBody({
   changes,
   reading,
-  pullRequestAction,
-  foot,
+  commit,
   onOpen,
 }: {
   changes: NonNullable<OverviewData["changes"]>;
   reading: boolean;
-  pullRequestAction: ReactNode;
-  foot: ReactNode;
-  onOpen(pane: "review" | "pullRequest"): void;
+  /** The commit or push action, under what it would commit. */
+  commit: ReactNode;
+  onOpen(): void;
 }) {
-  const { pullRequest, local, conflicts, toPush } = changes;
-  const tone = pullRequest ? pullRequestTone(pullRequest) : undefined;
-  const checks = pullRequest?.state === "OPEN" ? checksView(pullRequest) : undefined;
-  const nothing = !pullRequest && !local && !conflicts && !toPush;
+  const { local, conflicts } = changes;
+  // The commit action says how many commits wait, so they are not counted twice.
+  const toPush = commit ? undefined : changes.toPush;
+  const nothing = !hasWork(changes, commit);
   return (
     <>
-      <ul className="ov-rows">
-        {pullRequest && tone ? (
-          <li className="ov-pr">
-            <button type="button" className="ov-row is-button is-tall" onClick={() => onOpen("pullRequest")}>
-              <Icon name={PULL_ICON[tone]} size={14} className={`ov-row-icon ov-pr-icon is-${tone}`} />
-              <span className="ov-row-stack">
-                <span className="ov-row-name ov-pr-title">
-                  {pullRequest.title ?? `Pull request #${pullRequest.number}`}
+      {conflicts || local || toPush || nothing ? (
+        <ul className="ov-rows">
+          {conflicts ? (
+            <li>
+              <button type="button" className="ov-row is-button" onClick={onOpen}>
+                <Icon name="alert" size={14} className="ov-row-icon is-red" />
+                <span className="ov-row-name">
+                  {conflicts === 1 ? "1 conflict to resolve" : `${conflicts} conflicts to resolve`}
                 </span>
-                <span className="ov-row-sub">
-                  <span>#{pullRequest.number}</span>
-                  {pullRequest.additions !== undefined ? (
-                    <span className="ov-add">+{count(pullRequest.additions)}</span>
-                  ) : null}
-                  {pullRequest.deletions !== undefined ? (
-                    <span className="ov-del">−{count(pullRequest.deletions)}</span>
-                  ) : null}
-                  {pullRequest.changedFiles !== undefined ? (
-                    <span>
-                      {pullRequest.changedFiles === 1 ? "1 file" : `${count(pullRequest.changedFiles)} files`}
-                    </span>
-                  ) : null}
-                  {checks ? <ChecksCount checks={checks} /> : null}
+              </button>
+            </li>
+          ) : null}
+          {local ? (
+            <li className="ov-local">
+              <button type="button" className="ov-row is-button" onClick={onOpen}>
+                <Icon name="diff" size={14} className="ov-row-icon" />
+                <span className="ov-row-name">
+                  {local.files === 1 ? "1 file not committed" : `${count(local.files)} files not committed`}
                 </span>
-              </span>
-            </button>
-            {pullRequestAction ? <span className="ov-pr-action">{pullRequestAction}</span> : null}
-          </li>
-        ) : null}
-        {conflicts ? (
-          <li>
-            <button type="button" className="ov-row is-button" onClick={() => onOpen("review")}>
-              <Icon name="alert" size={14} className="ov-row-icon is-red" />
-              <span className="ov-row-name">
-                {conflicts === 1 ? "1 conflict to resolve" : `${conflicts} conflicts to resolve`}
-              </span>
-            </button>
-          </li>
-        ) : null}
-        {local ? (
-          <li className="ov-local">
-            <button type="button" className="ov-row is-button" onClick={() => onOpen("review")}>
-              <Icon name="diff" size={14} className="ov-row-icon" />
-              <span className="ov-row-name">
-                {local.files === 1 ? "1 file not committed" : `${count(local.files)} files not committed`}
-              </span>
-              {local.additions !== undefined ? (
-                <span className="ov-row-value">
-                  <span className="ov-add">+{count(local.additions)}</span>{" "}
-                  <span className="ov-del">−{count(local.deletions ?? 0)}</span>
-                </span>
+                {local.additions !== undefined ? (
+                  <span className="ov-row-value">
+                    <span className="ov-add">+{count(local.additions)}</span>{" "}
+                    <span className="ov-del">−{count(local.deletions ?? 0)}</span>
+                  </span>
+                ) : null}
+              </button>
+              <DiffTicks additions={local.additions} deletions={local.deletions} />
+              {local.top ? (
+                <ul className="ov-files" aria-label="Most changed files">
+                  {local.top.map((file) => (
+                    <li key={file.path} className="ov-file" data-tooltip={file.path}>
+                      <span className="ov-file-name">{fileName(file.path)}</span>
+                      <span className="ov-add">+{count(file.additions)}</span>
+                      <span className="ov-del">−{count(file.deletions)}</span>
+                    </li>
+                  ))}
+                </ul>
               ) : null}
-            </button>
-            <DiffTicks additions={local.additions} deletions={local.deletions} />
-            {local.top ? (
-              <ul className="ov-files" aria-label="Most changed files">
-                {local.top.map((file) => (
-                  <li key={file.path} className="ov-file" data-tooltip={file.path}>
-                    <span className="ov-file-name">{fileName(file.path)}</span>
-                    <span className="ov-add">+{count(file.additions)}</span>
-                    <span className="ov-del">−{count(file.deletions)}</span>
-                  </li>
-                ))}
-              </ul>
-            ) : null}
-          </li>
-        ) : null}
-        {toPush ? (
-          <li className="ov-row">
-            <Icon name="upload" size={14} className="ov-row-icon" />
-            <span className="ov-row-name">
-              {toPush === 1 ? "1 commit to push" : `${count(toPush)} commits to push`}
-            </span>
-          </li>
-        ) : null}
-        {nothing ? (
-          <li className="ov-row is-quiet">
-            {reading ? (
-              <span className="spinner ov-row-icon" aria-hidden="true" />
-            ) : (
-              <Icon name="check" size={14} className="ov-row-icon" />
-            )}
-            <span className="ov-row-name">{reading ? "Reading the changes" : "No changes yet"}</span>
-          </li>
-        ) : null}
-      </ul>
-      {foot ? <div className="ov-card-foot">{foot}</div> : null}
+            </li>
+          ) : null}
+          {toPush ? (
+            <li className="ov-row">
+              <Icon name="upload" size={14} className="ov-row-icon" />
+              <span className="ov-row-name">
+                {toPush === 1 ? "1 commit to push" : `${count(toPush)} commits to push`}
+              </span>
+            </li>
+          ) : null}
+          {nothing ? (
+            <li className="ov-row is-quiet">
+              {reading ? (
+                <span className="spinner ov-row-icon" aria-hidden="true" />
+              ) : (
+                <Icon name="check" size={14} className="ov-row-icon" />
+              )}
+              <span className="ov-row-name">{reading ? "Reading the changes" : "No changes yet"}</span>
+            </li>
+          ) : null}
+        </ul>
+      ) : null}
+      {commit}
     </>
   );
 }
@@ -625,43 +728,64 @@ function DiffTicks({ additions, deletions }: { additions: number | undefined; de
 }
 
 /**
- * The changes as a white block in the computer column's well: the pull request, what is not committed yet with
- * the most changed files, and Review, which opens the Changes panel.
+ * The changes as a white block in the computer column's well: what is not committed yet with the commit action, and
+ * Review, which opens the Changes panel.
  */
 export function ChangesBlock({
   changes,
   reading,
-  pullRequestAction,
+  commit,
   onOpen,
 }: {
   changes: NonNullable<OverviewData["changes"]>;
   reading: boolean;
-  pullRequestAction?: ReactNode;
-  onOpen(pane: "review" | "pullRequest"): void;
+  commit?: ReactNode;
+  onOpen(): void;
 }) {
   return (
     <section className="zli-block env-block env-changes" aria-label="Changes">
       <header className="env-block-head">
         <h3 className="env-block-title">Changes</h3>
-        {changes.pullRequest ? <PullRequestState pullRequest={changes.pullRequest} /> : null}
         <Button
           size="xs"
           variant="ghost"
           className="env-block-action"
           aria-label="Review changes"
           tooltip="Open the Changes panel"
-          onClick={() => onOpen("review")}
+          onClick={onOpen}
         >
           Review
         </Button>
       </header>
-      <ChangesBody
-        changes={changes}
-        reading={reading}
-        pullRequestAction={pullRequestAction}
-        foot={null}
-        onOpen={onOpen}
-      />
+      <ChangesBody changes={changes} reading={reading} commit={commit} onOpen={onOpen} />
+    </section>
+  );
+}
+
+/** The chat's pull requests as their own block in the computer column's well. Absent when there are none. */
+export function PullRequestsBlock({
+  own,
+  others = NO_PULL_REQUESTS,
+  action,
+  onOpen,
+  onOpenLink,
+}: {
+  own: PullRequestInfo | undefined;
+  others?: readonly PullRequestInfo[] | undefined;
+  /** Merge, beside the branch's own pull request. */
+  action?: ReactNode;
+  onOpen(): void;
+  onOpenLink?: ((url: string) => void) | undefined;
+}) {
+  const total = others.length + (own ? 1 : 0);
+  if (total === 0) return null;
+  const title = total === 1 ? "Pull request" : "Pull requests";
+  return (
+    <section className="zli-block env-block env-pulls" aria-label={title}>
+      <header className="env-block-head">
+        <h3 className="env-block-title">{title}</h3>
+      </header>
+      <PullRequestRows own={own} others={others} action={action} onOpen={onOpen} onOpenLink={onOpenLink} />
     </section>
   );
 }
@@ -717,12 +841,6 @@ function ChecksBody({ checks, onOpenLink }: { checks: ChecksView; onOpenLink(url
   );
 }
 
-const RUNNING_STATUS: Record<RunningEntry["status"], { label: string; tone: Tone }> = {
-  starting: { label: "Starting", tone: "amber" },
-  running: { label: "Running", tone: "green" },
-  exited: { label: "Exited", tone: "muted" },
-};
-
 export function RunningBody({
   entries,
   onOpenUrl,
@@ -746,32 +864,35 @@ export function RunningBody({
       return changed ? next : current;
     });
   }, [entries]);
+  const [problem, setProblem] = useState<{ id: string; message: string }>();
   const stop = (entry: RunningEntry) => {
+    setProblem(undefined);
     setStopping((current) => new Set(current).add(entry.id));
-    void onStop(entry).catch(() =>
+    void onStop(entry).catch((cause: unknown) => {
+      setProblem({ id: entry.id, message: cause instanceof Error ? cause.message : "ZLI could not stop it." });
       setStopping((current) => {
         const next = new Set(current);
         next.delete(entry.id);
         return next;
-      }),
-    );
+      });
+    });
   };
   const active = entries.filter((entry) => entry.status !== "exited");
   if (active.length === 0) return null;
   return (
     <ul className="ov-rows">
       {active.map((entry) => {
-        const status = RUNNING_STATUS[entry.status];
         const url = entry.url;
-        const stoppable = entry.terminalId !== undefined || entry.background !== undefined;
+        const stoppable = canStop(entry);
         const main = (
           <>
             <Icon name={entry.icon} size={14} className="ov-row-icon" />
-            <span className="ov-row-stack">
+            <span className="ov-row-stack" title={entry.detail ?? entry.name}>
               <span className={`ov-row-name${url ? "" : " is-mono"}`}>{entry.name}</span>
               {entry.detail ? <span className={`ov-row-sub${url ? " is-mono" : ""}`}>{entry.detail}</span> : null}
             </span>
-            <span className={`ov-dot is-${status.tone}`} role="img" aria-label={status.label} />
+            {/* The heading already says the rest run, so only one still starting is marked. */}
+            {entry.status === "starting" ? <span className="ov-dot is-amber" role="img" aria-label="Starting" /> : null}
           </>
         );
         return (
@@ -790,16 +911,22 @@ export function RunningBody({
             )}
             {stoppable ? (
               <Button
-                variant="ghost"
+                variant="secondary"
                 size="xs"
                 icon="stop"
                 className="ov-stop"
+                aria-label={`Stop ${entry.name}`}
                 loading={stopping.has(entry.id)}
-                tooltip={entry.terminalId ? "Stop the terminal that runs it" : "Stop the command and what it started"}
+                tooltip={entry.terminalId ? "Stop the terminal that runs it" : "Stop it and what it started"}
                 onClick={() => stop(entry)}
               >
                 Stop
               </Button>
+            ) : null}
+            {problem?.id === entry.id ? (
+              <p className="ov-note is-error" role="alert">
+                {problem.message}
+              </p>
             ) : null}
           </li>
         );

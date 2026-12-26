@@ -263,13 +263,12 @@ describe("EnvironmentButton card", () => {
     expect(opened).toHaveBeenCalledOnce();
   });
 
-  it("says the branch is up to date with a dot pill", async () => {
+  it("has no commit row when nothing waits, and says once that nothing changed", async () => {
     await renderWithRuntime(<CardHarness initial={review([])} />, (command) =>
       command.type === "review.git.branches" ? { result: BRANCHES } : { result: {} },
     );
-    const pill = inCard("Commit & push")?.querySelector(".zli-pill");
-    expect(pill?.textContent).toBe("Up to date");
-    expect(pill?.classList.contains("is-ok")).toBe(true);
+    expect(inCard("Commit & push")).toBeUndefined();
+    expect(card()?.textContent).not.toContain("Up to date");
     expect(card()?.querySelector('[aria-label="Changes"]')?.textContent).toContain("No changes yet");
   });
 
@@ -315,8 +314,9 @@ describe("EnvironmentButton card", () => {
       (command) => (command.type === "review.git.branches" ? { result: BRANCHES } : { result: {} }),
     );
     const row = inCard("Commit & push");
-    // The commit state is a dot pill: what waits to be committed.
-    expect(row?.querySelector(".zli-pill")?.textContent).toBe("1 to commit");
+    // The files are counted once, above the row.
+    expect(card()?.querySelector(".ov-local")?.textContent).toContain("1 file not committed");
+    expect(row?.textContent).toBe("Commit & push");
     await act(async () => row?.click());
     expect(card()?.textContent).toContain(
       "Saves all 1 changed file as one commit on feature, then sends it to origin.",
@@ -364,11 +364,18 @@ describe("EnvironmentButton card", () => {
     await renderWithRuntime(<CardHarness initial={review([])} />, (command) =>
       command.type === "review.git.branches" ? { result: BRANCHES } : { result: {} },
     );
-    // The pull request sits in the Changes card, in the newer card style.
-    expect(card()?.querySelector('[aria-label="Changes"] .ov-pr-title')?.textContent).toContain(
+    // With nothing to commit, the pull request's block takes the place of Changes.
+    expect(card()?.querySelector('[aria-label="Changes"]')).toBeNull();
+    expect(card()?.querySelector('section[aria-label="Pull request"] .ov-pr-title')?.textContent).toContain(
       "Welcome new installs with a three-step setup",
     );
     expect(card()?.textContent).toContain("#139");
+    expect(card()?.querySelectorAll(".ov-pr")).toHaveLength(1);
+    expect(card()?.textContent).not.toContain("Up to date");
+    // A changed file brings Changes back, above the pull request.
+    await act(async () => setReview(review([file("a.ts", false, true)])));
+    const blocks = [...(card()?.querySelectorAll(".env-block-title") ?? [])].map((node) => node.textContent);
+    expect(blocks).toEqual(["Changes", "Pull request"]);
     await act(async () => inCard("Merge")?.click());
     await vi.waitFor(() =>
       expect(document.querySelector('[role="dialog"][aria-label="Merge pull request"]')).not.toBeNull(),

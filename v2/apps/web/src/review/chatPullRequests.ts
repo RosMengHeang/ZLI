@@ -3,6 +3,7 @@ import { useEffect, useSyncExternalStore } from "react";
 
 import { shareUnchanged } from "../runtime/runtimeStore.js";
 import { type Dispatch, lookupPullRequests } from "./pullRequestClient.js";
+import { forgetShippedPullRequests } from "./shippedPullRequests.js";
 
 /** A pull request link as an agent writes it in a reply. */
 const PULL_REQUEST_LINK = /https:\/\/[^\s/]+\/[^\s/]+\/[^\s/]+\/pull\/\d+/gu;
@@ -123,7 +124,10 @@ function refresh(dispatch: Dispatch, worktreeId: string, links: readonly string[
   };
   entries.set(key, { pullRequests: known, checkedAt: current?.checkedAt ?? 0, checking: true });
   void lookupPullRequests(dispatch, worktreeId, links).then(
-    (result) => settle(shareUnchanged(known, result.pullRequests)),
+    (result) => {
+      if (result.elsewhere?.length) forgetShippedPullRequests(result.elsewhere);
+      settle(shareUnchanged(known, result.pullRequests));
+    },
     () => settle(known),
   );
 }

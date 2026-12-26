@@ -10,7 +10,11 @@ import { LeftRunning, parseLsof, parseNetstat, readProcListeners } from "./leftR
 
 describe("processes that listen", () => {
   it("reads lsof on macOS", () => {
-    expect(parseLsof("p42\nf11\nf12\np43\nf9\n")).toEqual(new Set([42, 43]));
+    expect(parseLsof("p42\nf11\nn*:5173\nf12\nn[::1]:5174\np43\nf9\nn127.0.0.1:3000\n")).toEqual([
+      { pid: 42, port: 5173 },
+      { pid: 42, port: 5174 },
+      { pid: 43, port: 3000 },
+    ]);
   });
 
   it("reads netstat on Windows in any language, without connections or UDP", () => {
@@ -21,7 +25,10 @@ describe("processes that listen", () => {
       "  TCP    127.0.0.1:3000         127.0.0.1:52100        HERGESTELLT      44",
       "  UDP    0.0.0.0:5353           *:*                                     45",
     ];
-    expect(parseNetstat(output.join("\r\n"))).toEqual(new Set([42, 43]));
+    expect(parseNetstat(output.join("\r\n"))).toEqual([
+      { pid: 42, port: 5173 },
+      { pid: 43, port: 5173 },
+    ]);
   });
 
   it.skipIf(process.platform === "win32")("reads /proc on Linux, without connections", async () => {
@@ -49,7 +56,10 @@ describe("processes that listen", () => {
       await symlink(`socket:[${inode}]`, join(proc, String(pid), "fd", "3"));
     }
     await mkdir(join(proc, "45"));
-    await expect(readProcListeners(proc)).resolves.toEqual(new Set([42, 43]));
+    await expect(readProcListeners(proc)).resolves.toEqual([
+      { pid: 42, port: 5173 },
+      { pid: 43, port: 3000 },
+    ]);
   });
 });
 

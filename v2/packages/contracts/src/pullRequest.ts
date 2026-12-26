@@ -264,7 +264,11 @@ export const ForgeInfo = z.object({
 export type ForgeInfo = z.infer<typeof ForgeInfo>;
 
 /** The pull requests a lookup found, in the order asked; links GitHub did not answer for are left out. */
-export const PullRequestLookupResult = z.object({ pullRequests: z.array(PullRequestInfo).max(30) });
+export const PullRequestLookupResult = z.object({
+  pullRequests: z.array(PullRequestInfo).max(30),
+  /** The links to another project's pull requests, which are not read. Absent from a runtime that does not tell. */
+  elsewhere: z.array(z.string()).max(30).optional(),
+});
 export type PullRequestLookupResult = z.infer<typeof PullRequestLookupResult>;
 
 /** The repository's pull requests. With `problem`, the forge's CLI could not be asked and the list is empty. */

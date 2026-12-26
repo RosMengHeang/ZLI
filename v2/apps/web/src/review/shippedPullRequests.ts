@@ -48,6 +48,17 @@ export function recordShippedPullRequest(sessionId: string, pullRequest: PullReq
     ...(pullRequest.createdAt ? { createdAt: pullRequest.createdAt } : {}),
     ...(pullRequest.closedAt ? { closedAt: pullRequest.closedAt } : {}),
   });
+  save(next);
+}
+
+/** Drops pull requests that turned out to be another project's, which a chat only linked, by their links. */
+export function forgetShippedPullRequests(urls: readonly string[]): void {
+  const wrong = new Set(urls.map((url) => url.toLowerCase()));
+  const kept = [...shipped].filter(([, pullRequest]) => !wrong.has(pullRequest.url.toLowerCase()));
+  if (kept.length < shipped.size) save(new Map(kept));
+}
+
+function save(next: Shipped): void {
   shipped = next;
   try {
     window.localStorage.setItem(SAVED_KEY, JSON.stringify(Object.fromEntries(shipped)));

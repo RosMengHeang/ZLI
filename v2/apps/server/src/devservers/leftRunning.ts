@@ -63,8 +63,16 @@ function shared<T>(read: () => Promise<T>): () => Promise<T> {
 }
 
 export async function listListeners(platform: NodeJS.Platform = process.platform): Promise<ReadonlySet<number>> {
+  return new Set((await listListening(platform)).map((entry) => entry.pid));
+}
+
+/** A process and a TCP port it listens on. */
+export type Listening = { pid: number; port: number };
+
+/** Every listening TCP port with its process. Another user's process is left out where the system hides it. */
+export async function listListening(platform: NodeJS.Platform = process.platform): Promise<Listening[]> {
   if (platform === "win32") return parseNetstat(await run("netstat", ["-ano"]));
-  if (platform === "darwin") return parseLsof(await run("/usr/sbin/lsof", ["-nP", "-iTCP", "-sTCP:LISTEN", "-Fp"]));
+  if (platform === "darwin") return parseLsof(await run("/usr/sbin/lsof", ["-nP", "-iTCP", "-sTCP:LISTEN", "-Fpn"]));
   return readProcListeners();
 }
 
@@ -79,42 +87,52 @@ function run(file: string, args: string[]): Promise<string> {
   });
 }
 
-/** `-Fp` output: a `p<pid>` line for each process, with lines for its sockets after it. */
-export function parseLsof(output: string): ReadonlySet<number> {
-  return new Set([...output.matchAll(/^p(\d+)$/gmu)].map((match) => Number(match[1])));
+/** `-Fpn` output: a `p<pid>` line for each process, then an `n<host>:<port>` line for each of its sockets. */
+export function parseLsof(output: string): Listening[] {
+  const found: Listening[] = [];
+  let pid: number | undefined;
+  for (const line of output.split("\n")) {
+    const process = /^p(\d+)$/u.exec(line)?.[1];
+    if (process) pid = Number(process);
+    const port = /^n.*:(\d+)$/u.exec(line)?.[1];
+    if (port && pid !== undefined) found.push({ pid, port: Number(port) });
+  }
+  return found;
 }
 
 /** `TCP [::1]:5173 [::]:0 LISTENING 42`. The state is in the system's language, so a listener is told by its peer port 0. */
-export function parseNetstat(output: string): ReadonlySet<number> {
-  return new Set(
-    output.split(/\r?\n/u).flatMap((line) => {
-      const pid = /^\s*TCP\s+\S+:\d+\s+\S+:0\s.*?(\d+)\s*$/u.exec(line)?.[1];
-      return pid ? [Number(pid)] : [];
-    }),
-  );
+export function parseNetstat(output: string): Listening[] {
+  return output.split(/\r?\n/u).flatMap((line) => {
+    const match = /^\s*TCP\s+\S+:(\d+)\s+\S+:0\s.*?(\d+)\s*$/u.exec(line);
+    return match ? [{ pid: Number(match[2]), port: Number(match[1]) }] : [];
+  });
 }
 
 /** Linux lists sockets by inode, and each process's open files name theirs. No tool is needed, as `ss` can be missing. */
-export async function readProcListeners(proc = "/proc"): Promise<ReadonlySet<number>> {
+export async function readProcListeners(proc = "/proc"): Promise<Listening[]> {
   const [tcp, tcp6] = await Promise.all([
     readFile(`${proc}/net/tcp`, "utf8"),
     // Missing when IPv6 is off.
     readFile(`${proc}/net/tcp6`, "utf8").catch(() => ""),
   ]);
-  const sockets = new Set(
-    `${tcp}\n${tcp6}`.split("\n").flatMap((line) => {
+  const sockets = new Map(
+    `${tcp}\n${tcp6}`.split("\n").flatMap((line): [string, number][] => {
       const fields = line.trim().split(/\s+/u);
-      return fields[3] === "0A" ? [`socket:[${fields[9]}]`] : [];
+      // The local address is hex, as in 0100007F:1435.
+      return fields[3] === "0A" ? [[`socket:[${fields[9]}]`, Number.parseInt(fields[1]?.split(":")[1] ?? "", 16)]] : [];
     }),
   );
-  const pids = new Set<number>();
+  const found: Listening[] = [];
   // One process at a time: a busy machine has more open files than may be read at once.
   for (const pid of await readdir(proc)) {
     if (!/^\d+$/u.test(pid)) continue;
     // Another user's process cannot be read, and any can end meanwhile.
     const files = await readdir(`${proc}/${pid}/fd`).catch(() => []);
     const targets = await Promise.all(files.map((file) => readlink(`${proc}/${pid}/fd/${file}`).catch(() => "")));
-    if (targets.some((target) => sockets.has(target))) pids.add(Number(pid));
+    for (const target of new Set(targets)) {
+      const port = sockets.get(target);
+      if (port !== undefined) found.push({ pid: Number(pid), port });
+    }
   }
-  return pids;
+  return found;
 }

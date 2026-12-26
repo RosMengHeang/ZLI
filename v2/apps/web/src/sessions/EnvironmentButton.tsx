@@ -1,4 +1,10 @@
-import type { GitBranchesResult, ProjectProjection, ReviewProjection, WorktreeProjection } from "@zli-v2/contracts";
+import type {
+  GitBranchesResult,
+  ProjectProjection,
+  PullRequestInfo,
+  ReviewProjection,
+  WorktreeProjection,
+} from "@zli-v2/contracts";
 import {
   type FocusEvent,
   type KeyboardEvent,
@@ -24,13 +30,20 @@ const MergePullRequestDialog = lazy(() =>
   import("../review/MergePullRequestDialog.js").then((module) => ({ default: module.MergePullRequestDialog })),
 );
 
-import { ChatPullRequestStack } from "../review/PullRequestStack.js";
+import { useOtherPullRequests } from "../review/PullRequestStack.js";
 import { pushBranch, switchBranch } from "../review/pullRequestClient.js";
 import { recordPullRequest, refreshPullRequest, usePullRequestEntry } from "../review/pullRequestStore.js";
 import { useShippedPullRequests } from "../review/shippedPullRequests.js";
 import { makeCommandId } from "../runtime/commandId.js";
 import { useRuntime } from "../runtime/RuntimeProvider.js";
-import { ChangesBlock, type OverviewSource, RunningBody, useOverviewData } from "../shell/OverviewCards.js";
+import {
+  ChangesBlock,
+  hasWork,
+  type OverviewSource,
+  PullRequestsBlock,
+  RunningBody,
+  useOverviewData,
+} from "../shell/OverviewCards.js";
 import { checksView } from "../shell/overview.js";
 import { stopRunningEntry } from "../shell/running.js";
 import { Button, IconButton } from "../ui/Button.js";
@@ -623,7 +636,7 @@ export function EnvironmentButton({
     });
   };
   const mergeable = pullRequest?.state === "OPEN" && !pullRequest.isDraft;
-  // Beside the pull request in the Changes card.
+  // Beside the branch's own pull request.
   const mergeButton =
     pullRequest && mergeable ? (
       <Button
@@ -640,18 +653,8 @@ export function EnvironmentButton({
   // Commit and push: the row says what is waiting, and opening it says exactly what the button will do.
   const ahead = upstream && !upstream.gone ? upstream.ahead : 0;
   const fileCount = files.length;
-  // The commit state as a dot pill: what waits to be committed or pushed, or that the branch is up to date.
-  const commitSummary =
-    plan.kind === "commit"
-      ? `${fileCount} to commit`
-      : plan.kind === "push"
-        ? ahead > 0
-          ? `${ahead} to push`
-          : "Not on origin"
-        : review
-          ? "Up to date"
-          : "";
-  const commitTone = plan.kind === "none" ? "is-ok" : "is-working";
+  // The files to commit are counted right above the row, so only what waits to be pushed is said here.
+  const pushSummary = plan.kind !== "push" ? "" : ahead > 0 ? `${ahead} to push` : "Not on origin";
   const commitTitle = plan.kind === "push" ? "Push" : plan.push ? "Commit & push" : "Commit";
   const commitExplain =
     plan.kind === "commit"
@@ -660,89 +663,94 @@ export function EnvironmentButton({
         ? `${plan.reason} Sends ${branchName} to origin so others, and a pull request, can see it.`
         : plan.reason;
   const commitShown = (commitOpen && plan.kind !== "none") || !!phase || !!error || !!notice;
-  const cardCommit = (
-    <>
-      <button
-        type="button"
-        className={`env-row is-action env-commit-row${plan.kind === "none" ? " is-idle" : ""}`}
-        aria-expanded={commitShown}
-        onClick={() => setCommitOpen((value) => !value)}
-      >
-        <Icon name={plan.kind === "push" ? "upload" : "commit"} size={14} />
-        <span className="env-row-label">{commitTitle}</span>
-        {commitSummary ? <span className={`zli-pill env-commit-count ${commitTone}`}>{commitSummary}</span> : null}
-        {plan.kind === "none" ? null : <Icon name={commitShown ? "chevronDown" : "chevronRight"} size={13} />}
-      </button>
-      {commitShown ? (
-        <div className="env-commit-panel">
-          {plan.kind === "commit" ? (
-            <input
-              className="input input-sm env-commit-message"
-              aria-label="Commit message"
-              placeholder="Describe what changed"
-              value={message}
-              disabled={!!phase}
-              onChange={(event) => setMessage(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key !== "Enter" || !message.trim()) return;
-                event.preventDefault();
-                void runAction();
-              }}
-            />
-          ) : null}
-          {error ? (
-            <p className="inline-error env-line" role="alert">
-              <Icon name="alert" size={13} />
-              <span>{error}</span>
-            </p>
-          ) : notice && !phase ? (
-            <p className="env-line is-done" role="status">
-              <Icon name="check" size={13} />
-              <span>{notice}</span>
-            </p>
-          ) : (
-            <p className="env-line">{commitExplain}</p>
-          )}
-          {plan.kind === "none" ? null : (
-            <div className="env-commit-actions">
-              <Button
-                variant="primary"
-                size="sm"
-                icon={plan.kind === "push" ? "upload" : "commit"}
-                loading={!!phase}
-                disabled={plan.kind === "commit" && !message.trim()}
-                onClick={() => void runAction()}
-              >
-                {phase === "committing"
-                  ? "Committing"
-                  : phase === "pushing"
-                    ? "Pushing"
-                    : plan.kind === "push"
-                      ? "Push to origin"
-                      : commitTitle}
-              </Button>
-              {plan.kind === "commit" && plan.push && !phase ? (
+  const commitRowShown = plan.kind !== "none" || !!phase;
+  const cardCommit =
+    commitRowShown || commitShown ? (
+      <div className="env-commit-slot">
+        {commitRowShown ? (
+          <button
+            type="button"
+            className="env-row is-action env-commit-row"
+            aria-expanded={commitShown}
+            onClick={() => setCommitOpen((value) => !value)}
+          >
+            <Icon name={plan.kind === "push" ? "upload" : "commit"} size={14} />
+            <span className="env-row-label">{commitTitle}</span>
+            {pushSummary ? <span className="zli-pill env-commit-count is-working">{pushSummary}</span> : null}
+            <Icon name={commitShown ? "chevronDown" : "chevronRight"} size={13} />
+          </button>
+        ) : null}
+        {commitShown ? (
+          <div className="env-commit-panel">
+            {plan.kind === "commit" ? (
+              <input
+                className="input input-sm env-commit-message"
+                aria-label="Commit message"
+                placeholder="Describe what changed"
+                value={message}
+                disabled={!!phase}
+                onChange={(event) => setMessage(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key !== "Enter" || !message.trim()) return;
+                  event.preventDefault();
+                  void runAction();
+                }}
+              />
+            ) : null}
+            {error ? (
+              <p className="inline-error env-line" role="alert">
+                <Icon name="alert" size={13} />
+                <span>{error}</span>
+              </p>
+            ) : notice && !phase ? (
+              <p className="env-line is-done" role="status">
+                <Icon name="check" size={13} />
+                <span>{notice}</span>
+              </p>
+            ) : (
+              <p className="env-line">{commitExplain}</p>
+            )}
+            {plan.kind === "none" ? null : (
+              <div className="env-commit-actions">
                 <Button
-                  variant="ghost"
+                  variant="primary"
                   size="sm"
-                  disabled={!message.trim()}
-                  title="Commit without pushing"
-                  onClick={() => void runAction(false)}
+                  icon={plan.kind === "push" ? "upload" : "commit"}
+                  loading={!!phase}
+                  disabled={plan.kind === "commit" && !message.trim()}
+                  onClick={() => void runAction()}
                 >
-                  Commit only
+                  {phase === "committing"
+                    ? "Committing"
+                    : phase === "pushing"
+                      ? "Pushing"
+                      : plan.kind === "push"
+                        ? "Push to origin"
+                        : commitTitle}
                 </Button>
-              ) : null}
-            </div>
-          )}
-        </div>
-      ) : null}
-    </>
-  );
+                {plan.kind === "commit" && plan.push && !phase ? (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={!message.trim()}
+                    title="Commit without pushing"
+                    onClick={() => void runAction(false)}
+                  >
+                    Commit only
+                  </Button>
+                ) : null}
+              </div>
+            )}
+          </div>
+        ) : null}
+      </div>
+    ) : undefined;
 
-  const cardBody = noGit ? (
-    <div className="zli-block env-block">{noGitLine}</div>
+  // The branch sits with the folder and the machine: together they are where the chat works.
+  const cardBranch = noGit ? (
+    noGitLine
   ) : (
-    <div className="zli-block env-block env-branch">
+    <>
       {cardBranchRow}
       {confirmBranch ? (
         <div className="env-line env-branch-confirm" role="alert">
@@ -777,14 +785,7 @@ export function EnvironmentButton({
           />
         </p>
       ) : null}
-      {/* A chat that opened several pull requests lists them all here, not only its own branch's. */}
-      <ChatPullRequestStack
-        session={card?.session}
-        shipped={card?.session ? shippedPullRequests.get(card.session.sessionId) : undefined}
-        folderNumber={pullRequest?.number}
-      />
-      {cardCommit}
-    </div>
+    </>
   );
   const folderLabel = worktree.path.split(/[\\/]/u).filter(Boolean).at(-1) ?? worktree.path;
 
@@ -847,21 +848,28 @@ export function EnvironmentButton({
                 />
               ) : null}
               {/*
-                One Environment well of white blocks: where the chat runs, what runs for it, the branch with
-                Commit & push, then the changes.
+                One Environment well of white blocks: where the chat works, what runs for it, then what it changed,
+                with Commit & push and its pull requests.
               */}
               <section className="zli-well env-panel" aria-label="Environment">
-                <div className="zli-block env-block env-where" title={worktree.path}>
-                  <Icon name="folder" size={15} className="env-where-icon" />
-                  <span className="env-where-text">
-                    <span className="env-where-name">{folderLabel}</span>
-                    <span className="env-where-path">{shortPath(worktree.path, 30)}</span>
-                  </span>
-                  {/* Where it runs is the machine row below; only a worktree says so here. */}
-                  {local ? null : <span className="zli-pill env-card-kind is-info">Worktree</span>}
-                  <OpenInButton worktreeId={worktreeId} onError={setError} />
+                <div className="zli-block env-block env-place">
+                  <div className="env-where" title={worktree.path}>
+                    <Icon name="folder" size={14} className="env-where-icon" />
+                    <span className="env-where-text">
+                      <span className="env-where-name">{folderLabel}</span>
+                      {local ? (
+                        <span className="env-where-path is-mono">{shortPath(worktree.path)}</span>
+                      ) : (
+                        <span className="env-where-path">
+                          {card.project ? `Worktree of ${card.project.name}` : "Worktree"}
+                        </span>
+                      )}
+                    </span>
+                    <OpenInButton worktreeId={worktreeId} onError={setError} />
+                  </div>
+                  <MachineRow machine={bridge?.machine} onError={setError} />
+                  {cardBranch}
                 </div>
-                <MachineRow machine={bridge?.machine} onError={setError} />
                 <EnvironmentRunning
                   source={{
                     worktree,
@@ -872,7 +880,6 @@ export function EnvironmentButton({
                   }}
                   onOpenUrl={onOpenUrl}
                 />
-                {cardBody}
                 {noGit ? null : (
                   <EnvironmentChanges
                     source={{
@@ -882,7 +889,9 @@ export function EnvironmentButton({
                       session: card.session,
                       accountName: card.accountName,
                     }}
+                    shipped={card.session ? shippedPullRequests.get(card.session.sessionId) : undefined}
                     pullRequestAction={mergeButton}
+                    commit={cardCommit}
                     reading={reading}
                     onOpen={(pane) => {
                       if (pane === "review") onOpenChanges();
@@ -993,7 +1002,9 @@ function EnvironmentRunning({
   };
   return (
     <div className="zli-block env-block env-card-extra">
-      <p className="env-card-label">Running</p>
+      <header className="env-block-head">
+        <h3 className="env-block-title">Running</h3>
+      </header>
       <RunningBody
         entries={running}
         onOpenUrl={onOpenUrl ?? openOutside}
@@ -1003,19 +1014,49 @@ function EnvironmentRunning({
   );
 }
 
-/** The changes block, read here so usage and pull request updates do not re-render the whole card. */
+const NO_CHANGES: NonNullable<ReturnType<typeof useOverviewData>["changes"]> = {};
+
+/**
+ * The changes and the pull requests, read here so usage and pull request updates do not re-render the whole card.
+ * Changes gives way to the pull requests when nothing waits to be committed or pushed.
+ */
 function EnvironmentChanges({
   source,
+  shipped,
   pullRequestAction,
+  commit,
   reading,
   onOpen,
 }: {
   source: OverviewSource;
+  /** The pull request the chat merged or closed, kept with it. */
+  shipped: PullRequestInfo | undefined;
   pullRequestAction: ReactNode;
+  commit: ReactNode;
   reading: boolean;
   onOpen(pane: "review" | "pullRequest"): void;
 }) {
+  const { bridge } = useRuntime();
   const { changes } = useOverviewData(source);
-  if (!changes) return null;
-  return <ChangesBlock changes={changes} reading={reading} pullRequestAction={pullRequestAction} onOpen={onOpen} />;
+  const others = useOtherPullRequests(source.session, shipped, changes?.pullRequest?.number);
+  // Before Git answers there is nothing to say about the changes, but the chat's pull requests may be known.
+  if (!changes && !commit && others.length === 0) return null;
+  const shown = changes ?? NO_CHANGES;
+  const hasPullRequests = !!shown.pullRequest || others.length > 0;
+  return (
+    <>
+      {hasWork(shown, commit) || !hasPullRequests ? (
+        <ChangesBlock changes={shown} reading={reading} commit={commit} onOpen={() => onOpen("review")} />
+      ) : null}
+      <PullRequestsBlock
+        own={shown.pullRequest}
+        others={others}
+        action={pullRequestAction}
+        onOpen={() => onOpen("pullRequest")}
+        onOpenLink={(url) => {
+          if (bridge) void openExternalLink(bridge, url);
+        }}
+      />
+    </>
+  );
 }

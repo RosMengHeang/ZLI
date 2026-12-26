@@ -56,15 +56,35 @@
 .ov-del { color: var(--zli-red); font-family: var(--zli-mono); font-variant-numeric: tabular-nums; }
 .ov-row .spinner { width: 14px; height: 14px; flex-basis: 14px; }
 
-/* The pull request: its title on up to two lines, its numbers under it, and Merge beside it in the chat's card. */
-.ov-pr { display: flex; min-width: 0; align-items: center; gap: var(--zli-space-1); }
-.ov-pr > .ov-row { flex: 1; }
-.ov-pr-title { display: -webkit-box; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-.ov-pr-action { display: inline-flex; flex: 0 0 auto; padding-right: 2px; }
-.ov-pr-icon.is-open, .ov-pr-state.is-open { color: var(--zli-green); }
-.ov-pr-icon.is-merged, .ov-pr-state.is-merged { color: var(--zli-accent-hover); }
+/* A pull request: its title, two lines for the branch's own, then its number, size, and checks on one mono line that
+   lines up with the title. The title's button covers the row, so all of it opens; what else can be clicked is above it. */
+.ov-prs { container-type: inline-size; display: flex; flex-direction: column; gap: 1px; margin: 0; padding: 0; list-style: none; }
+.ov-pr { position: relative; display: grid; grid-template-columns: 14px minmax(0, 1fr); gap: 3px var(--zli-space-2); padding: 7px 6px; border-radius: var(--zli-radius-md); transition: background-color var(--zli-duration-fast) var(--zli-ease); }
+.ov-pr:hover { background: var(--zli-hover); }
+.ov-pr > .ov-pr-icon { margin-top: 2px; }
+.ov-pr-title { min-width: 0; overflow: hidden; padding: 0; border: 0; background: transparent; color: var(--zli-muted); cursor: default; font: inherit; font-size: var(--zli-text-xs); line-height: 17px; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+.ov-pr-title::after { position: absolute; border-radius: var(--zli-radius-md); content: ""; inset: 0; }
+.ov-pr-title:focus-visible { outline: none; }
+.ov-pr-title:focus-visible::after { outline: 2px solid var(--zli-focus); outline-offset: -2px; }
+.ov-pr:hover .ov-pr-title { color: var(--zli-text); }
+.ov-pr.is-lead .ov-pr-title { display: -webkit-box; color: var(--zli-text); font-weight: 500; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.ov-pr-meta { display: flex; min-width: 0; flex-wrap: wrap; grid-column: 2; align-items: center; gap: 2px var(--zli-space-2-5); color: var(--zli-dim); font-family: var(--zli-mono); font-size: var(--zli-text-2xs); font-variant-numeric: tabular-nums; }
+.ov-pr-meta .ov-meta { font-size: inherit; }
+.ov-pr.is-lead .ov-pr-meta { min-height: 24px; }
+/* In the narrowest column the size gives way, so the checks and Merge stay on one line. */
+@container (max-width: 250px) { .ov-pr:has(.ov-pr-action) .ov-pr-size { display: none; } }
+.ov-pr-action { position: relative; z-index: 1; display: inline-flex; margin-left: auto; font-family: var(--zli-font, inherit); }
+.ov-pr-failing { position: relative; z-index: 1; display: inline-flex; align-items: center; gap: 2px; padding: 0; border: 0; border-radius: var(--zli-radius-sm); background: transparent; color: var(--zli-red); cursor: default; font: inherit; }
+.ov-pr-failing:hover { color: var(--zli-text); }
+.ov-pr-failing:hover .ov-meta { color: inherit; }
+.ov-pr-failing:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: 1px; }
+.ov-pr-icon.is-open { color: var(--zli-green); }
+.ov-pr-icon.is-merged, .ov-pr-state.is-merged { color: var(--zli-blue); }
 .ov-pr-icon.is-closed, .ov-pr-state.is-closed { color: var(--zli-red); }
 .ov-pr-icon.is-draft { color: var(--zli-dim); }
+.ov-prs-more { display: inline-flex; align-self: flex-start; align-items: center; gap: var(--zli-space-2); min-height: 26px; padding: 0 var(--zli-space-2) 0 7px; border: 0; border-radius: var(--zli-radius-md); background: transparent; color: var(--zli-dim); cursor: default; font: inherit; font-size: var(--zli-text-xs); }
+.ov-prs-more:hover { background: var(--zli-hover); color: var(--zli-text); }
+.ov-prs-more:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: -2px; }
 
 .ov-check.is-passed { color: var(--zli-green); }
 .ov-check.is-failed { color: var(--zli-red); }
@@ -80,11 +100,13 @@
 .ov-more:focus-visible { outline: 2px solid var(--zli-focus); outline-offset: -2px; }
 
 /* Running: a server opens from its row; Stop sits at the end of a row ZLI can stop. */
-.ov-run { display: flex; min-width: 0; align-items: center; gap: var(--zli-space-1); }
-.ov-run > .ov-row { flex: 1; }
+.ov-run { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: var(--zli-space-1); }
+.ov-run > .ov-note { flex: 1 0 100%; padding: 0 var(--zli-space-2) 4px; }
+.ov-run > .ov-row { width: auto; flex: 1; }
+.ov-run .ov-row-sub { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ov-run > .ov-row > .ov-dot { align-self: center; }
 .ov-run > .btn { flex: 0 0 auto; }
-.ov-run > .ov-stop { gap: 4px; padding-inline: 8px 10px; border-radius: var(--zli-radius-pill); background: var(--zli-red-soft); box-shadow: inset 0 0 0 1px var(--zli-red-line); color: var(--zli-red-ink); }
+.ov-run > .ov-stop { margin-right: 4px; }
 .ov-run > .ov-stop:hover:not(:disabled) { background: var(--zli-danger); box-shadow: none; color: #ffffff; }
 
 /* Short lines under the rows: why Git is missing, what the last Git action said. */
@@ -93,12 +115,6 @@
 .ov-note.is-error { color: var(--zli-red); }
 .ov-note.is-done > svg { color: var(--zli-green); }
 
-/* The chat's card: the commit or push action under the changes, quiet until opened. */
-.ov-card-foot { display: flex; flex-direction: column; gap: var(--zli-space-1); margin-top: var(--zli-space-1); padding-top: var(--zli-space-1-5); border-top: 1px solid var(--zli-border); }
-.ov-card-foot > .ov-row { margin-inline: -6px; width: calc(100% + 12px); }
-.ov-commit { display: flex; flex-direction: column; gap: var(--zli-space-2); padding: var(--zli-space-1) 0; animation: zli-fade-in var(--zli-duration-base) var(--zli-ease) both; }
-.ov-commit .input { width: 100%; }
-.ov-commit-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--zli-space-1-5); }
 
 /* What is not committed: the totals row, a bar of added against deleted lines, then the most changed files. */
 .ov-local { display: flex; min-width: 0; flex-direction: column; gap: 4px; }
