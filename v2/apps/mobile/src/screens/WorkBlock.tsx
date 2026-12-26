@@ -1,14 +1,15 @@
-import { latestThoughtLine } from "@zli-v2/client-runtime";
-import { memo, useEffect, useState } from "react";
+import { elapsedLabel } from "@zli-v2/client-runtime";
+import { memo, useEffect, useMemo, useState } from "react";
 import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
 
 import { useMachine } from "../LinkContext.js";
-import { type WorkSummary, workLabel } from "../lib/transcript.js";
+import { type WorkSummary, workLabel, workTime } from "../lib/transcript.js";
 import { useNavigation } from "../navigation.js";
 import { usePrefs } from "../PrefsContext.js";
 import { mono, radius, space, type, usePalette } from "../theme.js";
 import { ShimmerText, Tappable } from "../ui/components.js";
 import { Icon } from "../ui/Icon.js";
+import { Steps } from "./Steps.js";
 
 /** Steps past this many are summed up rather than listed, so one long turn does not fill the screen. */
 const MAX_LISTED = 40;
@@ -34,9 +35,10 @@ export const WorkBlock = memo(function WorkBlock({
   const navigation = useNavigation();
   const machine = useMachine();
   const [open, setOpen] = useState(usePrefs().prefs.steps === "open");
-  const label = workLabel(work);
+  const took = workTime(work);
+  const label = `${workLabel(work)}${took ? ` · ${took}` : ""}`;
   const tone = work.failed > 0 ? palette.tones.red.ink : palette.tones.green.ink;
-  const listed = work.steps.slice(-MAX_LISTED);
+  const listed = useMemo(() => work.steps.slice(-MAX_LISTED), [work.steps]);
   return (
     <View style={local.block}>
       <Tappable
@@ -74,33 +76,7 @@ export const WorkBlock = memo(function WorkBlock({
               {`${work.steps.length - listed.length} earlier steps are on the desktop.`}
             </Text>
           ) : null}
-          {listed.map((step) => (
-            <View key={step.activityId} style={local.step}>
-              <View
-                style={[
-                  local.dot,
-                  {
-                    backgroundColor:
-                      step.status === "failed"
-                        ? palette.tones.red.ink
-                        : step.status === "running"
-                          ? palette.accent
-                          : palette.tones.green.ink,
-                  },
-                ]}
-              />
-              <Text style={[local.stepText, { color: palette.muted }]} numberOfLines={2}>
-                {step.command ??
-                  (step.kind === "reasoning" ? (latestThoughtLine(step.text) ?? "Thinking") : step.title)}
-              </Text>
-              {step.lines ? (
-                <Text style={[local.lines, { color: palette.muted }]}>
-                  <Text style={{ color: palette.tones.green.ink }}>{`+${step.lines.added}`}</Text>
-                  <Text style={{ color: palette.tones.red.ink }}>{` −${step.lines.removed}`}</Text>
-                </Text>
-              ) : null}
-            </View>
-          ))}
+          <Steps steps={listed} worktreeId={worktreeId} />
           {worktreeId && !machine && work.files.length > 0 ? (
             <Tappable
               accessibilityRole="button"
@@ -138,14 +114,6 @@ function Elapsed() {
   );
 }
 
-export function elapsedLabel(milliseconds: number): string {
-  const seconds = Math.max(0, Math.floor(milliseconds / 1_000));
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m ${String(seconds % 60).padStart(2, "0")}s`;
-  return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`;
-}
-
 const local = StyleSheet.create({
   block: { gap: space.xs },
   head: {
@@ -167,10 +135,6 @@ const local = StyleSheet.create({
     paddingVertical: space.xs,
     gap: 6,
   },
-  step: { flexDirection: "row", alignItems: "flex-start", gap: space.sm },
-  dot: { width: 5, height: 5, borderRadius: 2.5, marginTop: 7 },
-  stepText: { ...type.meta, fontFamily: mono, flex: 1 },
-  lines: { ...type.caption, fontFamily: mono },
   more: { ...type.caption },
   review: {
     flexDirection: "row",

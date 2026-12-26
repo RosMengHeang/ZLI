@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  mentionedImages,
+  mentionedMedia,
   type ParsedPieces,
   parseGrowing,
   parseInline,
@@ -86,7 +86,7 @@ describe("videos", () => {
     expect(parseMarkdown('<video src="out/demo.mp4" controls></video>')).toEqual([
       { kind: "video", src: "out/demo.mp4" },
     ]);
-    expect(parseMarkdown("![Demo](out/demo.webm)")).toEqual([{ kind: "video", src: "out/demo.webm" }]);
+    expect(parseMarkdown("![Demo](out/demo.webm)")).toEqual([{ kind: "video", src: "out/demo.webm", title: "Demo" }]);
     expect(parseMarkdown("![Demo](out/demo.png)")).toEqual([{ kind: "image", alt: "Demo", src: "out/demo.png" }]);
   });
 });
@@ -224,14 +224,14 @@ describe("previewText", () => {
     ]);
   });
 
-  it("filters out bare extensions/globs and deduplicates normalized paths in mentionedImages", () => {
+  it("filters out bare extensions/globs and deduplicates normalized paths in mentionedMedia", () => {
     const blocks = parseMarkdown(
       [
         "Files like `.png` or `*.svg` are ignored, while `./assets/a.png` deduplicates with ![A](assets\\a.png).",
         "Keep `assets/b.ico`.",
       ].join("\n"),
     );
-    expect(mentionedImages(blocks)).toEqual(["assets/b.ico"]);
+    expect(mentionedMedia(blocks)).toEqual(["assets/b.ico"]);
   });
 
   it("collects mentioned image paths from inline code while skipping embedded images and code blocks", () => {
@@ -244,6 +244,6 @@ describe("previewText", () => {
         "```",
       ].join("\n"),
     );
-    expect(mentionedImages(blocks)).toEqual(["assets/out.png", "D:/tmp/shot.jpg"]);
+    expect(mentionedMedia(blocks)).toEqual(["assets/out.png", "D:/tmp/shot.jpg"]);
   });
 });

@@ -1,16 +1,16 @@
 import { conversationThreads, latestThread, movedText } from "@zli-v2/client-runtime";
 import { savedPermission, startingPermission } from "@zli-v2/contracts";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Linking, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLink, useLinkSnapshot, useMachine } from "../LinkContext.js";
 import { chatName } from "../lib/chatName.js";
-import { chatDraftKey } from "../lib/drafts.js";
+import { addToDraft, chatDraftKey } from "../lib/drafts.js";
 import { sendCommand } from "../lib/launch.js";
+import { regenerable, regenerateCommand } from "../lib/regenerate.js";
 import { sideChatOf } from "../lib/sideChat.js";
 import { pullRequestLinks } from "../lib/transcript.js";
 import {
-  chatProviders,
   conversationMessages,
   limitState,
   pendingRequests,
@@ -32,7 +32,7 @@ import {
   SheetOption,
   StatusDot,
 } from "../ui/components.js";
-import { AgentMarks } from "../ui/ProviderMark.js";
+import { ProviderMark } from "../ui/ProviderMark.js";
 import { PullBadge, pullLabel, useProjectPullRequests, useWorktreePullRequest } from "../ui/PullBadge.js";
 import { useAgentTools } from "./agentTools.js";
 import { ChatLog } from "./ChatLog.js";
@@ -75,6 +75,7 @@ function ChatScreen({ threadId: openedId }: { threadId: string }) {
   const [devicesOpen, setDevicesOpen] = useState(false);
   const closeDevices = useCallback(() => setDevicesOpen(false), []);
   const [handing, setHanding] = useState(false);
+  const regenerating = useRef(false);
   const tools = useAgentTools(threadId, setError);
   const actions = useListActions(setError);
   const { items, liveLabel, plan } = useTranscript(projection, thread);
@@ -151,6 +152,19 @@ function ChatScreen({ threadId: openedId }: { threadId: string }) {
   const needsContext = thread.continues !== undefined && !said && queued.length === 0;
   const hasSide = sideChatOf(projection, threadId) !== undefined;
   const settled = !working && thread.status !== "waiting" && requests.length === 0 && queued.length === 0 && said;
+  const again = settled && online && !over && !waiting ? regenerable(items, threadId) : undefined;
+  const regenerate = async () => {
+    if (!again || regenerating.current) return;
+    regenerating.current = true;
+    setError(undefined);
+    const outcome = await sendCommand(
+      link,
+      regenerateCommand(threadId, again, newId()),
+      "The message did not reach the desktop.",
+    );
+    regenerating.current = false;
+    if (!outcome.ok) setError(outcome.error);
+  };
   const askAside = () => navigation.push({ name: "side", mainId: threadId });
   const canSide = said && !ended && !machine;
   /** For a desktop too old to move a chat itself: the new agent starts without the conversation. */
@@ -233,9 +247,7 @@ function ChatScreen({ threadId: openedId }: { threadId: string }) {
               ) : null}
             </View>
           }
-          leading={
-            <AgentMarks providers={chatProviders(projection, thread)} color={palette.text} ringColor={palette.canvas} />
-          }
+          leading={<ProviderMark provider={thread.provider} size={22} color={palette.text} />}
           onBack={navigation.back}
           actions={
             <IconButton
@@ -258,6 +270,8 @@ function ChatScreen({ threadId: openedId }: { threadId: string }) {
         running={working}
         liveLabel={liveLabel}
         turnId={thread.activeTurnId}
+        onRegenerate={again ? () => void regenerate() : undefined}
+        onEdit={over ? undefined : (text) => addToDraft(chatDraftKey(thread, projection.threads), text)}
         nameOf={(id) => {
           const sender = projection.threads.find((candidate) => candidate.threadId === id);
           return sender && chatName(projection, sender);

@@ -1,3 +1,22 @@
+import {
+  baseName,
+  durationLabel,
+  exploreCounts,
+  FOLD_KEEP,
+  foldOutput,
+  groupDuration,
+  groupSteps,
+  hiddenSizeLabel,
+  lineTotal,
+  OUTPUT_RENDER_LIMIT,
+  plural,
+  rowStatus,
+  sourcesOf,
+  stepDetail,
+  stepDuration,
+  stepState,
+  trimOutput,
+} from "@zli-v2/client-runtime";
 import type { ThreadActivityProjection } from "@zli-v2/contracts";
 import { useState } from "react";
 
@@ -9,9 +28,22 @@ import { Icon, type IconName } from "../ui/Icon.js";
 import { CopyButton } from "./CopyButton.js";
 import { SourceChips } from "./Sources.js";
 import { parseStackTrace, StackTrace } from "./StackTrace.js";
-import { durationLabel, elapsedLabel, stepDuration, ThoughtStep } from "./Thought.js";
+import { ThoughtStep } from "./Thought.js";
 
-export { elapsedLabel };
+export {
+  baseName,
+  elapsedLabel,
+  exploreCounts,
+  foldOutput,
+  groupDuration,
+  groupSteps,
+  hiddenSizeLabel,
+  lineTotal,
+  OUTPUT_RENDER_LIMIT,
+  type StepRow,
+  stepState,
+  trimOutput,
+} from "@zli-v2/client-runtime";
 
 type Activity = ThreadActivityProjection;
 
@@ -25,92 +57,9 @@ const kindIcon: Record<Activity["kind"], IconName> = {
   reasoning: "message",
 };
 
-/** Reads, searches, and lookups in a row fold into one "Explored" step; edits and commands stand alone. */
-const EXPLORE = new Set<Activity["kind"]>(["file-read", "search", "web"]);
-
-export type StepRow =
-  | { kind: "explore"; key: string; entries: Activity[] }
-  | { kind: "thought"; key: string; entry: Activity }
-  | { kind: "step"; key: string; entry: Activity };
-
-export function groupSteps(activities: readonly Activity[]): StepRow[] {
-  const rows: StepRow[] = [];
-  for (const entry of activities) {
-    const last = rows.at(-1);
-    if (entry.kind === "reasoning") {
-      rows.push({ kind: "thought", key: entry.activityId, entry });
-      continue;
-    }
-    if (EXPLORE.has(entry.kind)) {
-      if (last?.kind === "explore") last.entries.push(entry);
-      else rows.push({ kind: "explore", key: `explore-${entry.activityId}`, entries: [entry] });
-      continue;
-    }
-    rows.push({ kind: "step", key: entry.activityId, entry });
-  }
-  return rows;
-}
-
-const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
-
-/** "3 files, 1 search" for a run of lookups. */
-export function exploreCounts(entries: readonly Activity[]): string {
-  const files = new Set<string>();
-  let unnamedReads = 0;
-  let searches = 0;
-  let web = 0;
-  for (const entry of entries) {
-    if (entry.kind === "file-read") {
-      if (entry.files?.length) for (const file of entry.files) files.add(file);
-      else unnamedReads += 1;
-    } else if (entry.kind === "search") searches += 1;
-    else web += 1;
-  }
-  const parts: string[] = [];
-  const reads = files.size + unnamedReads;
-  if (reads) parts.push(plural(reads, "file", "files"));
-  if (searches) parts.push(plural(searches, "search", "searches"));
-  if (web) parts.push(plural(web, "web page", "web pages"));
-  return parts.join(", ");
-}
-
-export function lineTotal(entry: Activity): number | undefined {
-  return entry.lines ? entry.lines.added + entry.lines.removed : undefined;
-}
-
-export function baseName(path: string): string {
-  const normalized = path.replaceAll("\\", "/").replace(/\/+$/u, "");
-  return normalized.slice(normalized.lastIndexOf("/") + 1) || normalized;
-}
-
-/** A run of lookups took from the first one's start to the last one's end; nothing while one still runs. */
-export function groupDuration(entries: readonly Activity[]): number | undefined {
-  let start = Number.POSITIVE_INFINITY;
-  let end = Number.NEGATIVE_INFINITY;
-  for (const entry of entries) {
-    if (stepDuration(entry) === undefined) return undefined;
-    start = Math.min(start, Date.parse(entry.startedAt ?? ""));
-    end = Math.max(end, Date.parse(entry.completedAt ?? ""));
-  }
-  return entries.length > 0 ? end - start : undefined;
-}
-
 function StepTime({ milliseconds }: { milliseconds: number | undefined }) {
   const label = durationLabel(milliseconds);
   return label ? <span className="step-time">{label}</span> : null;
-}
-
-/**
- * Wording agents use when the person, or a permission rule, refused a call. A bare "permission
- * denied" is left out: that is usually the file system answering a command.
- */
-const DENIED =
-  /\b(?:the user doesn't want to proceed|tool use was rejected|(?:denied|rejected|declined) by (?:the )?user|user (?:denied|rejected|declined)|permission to use \S+ (?:was|has been) denied)/iu;
-
-/** What a step's status word says: a refused call reads as Denied, not as a failure of the tool. */
-export function stepState(entry: Activity): Activity["status"] | "denied" {
-  if (entry.status === "failed" && entry.detail && DENIED.test(entry.detail)) return "denied";
-  return entry.status;
 }
 
 /** Long values stay three lines until opened; a value of this many characters is likely to need more. */
@@ -175,45 +124,6 @@ function StepBody({
   );
 }
 
-function stepDetail(entry: Activity): string | undefined {
-  return entry.command ? [`$ ${entry.command}`, entry.detail].filter(Boolean).join("\n") : entry.detail;
-}
-
-/** Output this long or shorter shows whole; longer output keeps its first and last lines. */
-const FOLD_AFTER = 8;
-const FOLD_KEEP = 3;
-
-/** The first and last lines of long output and how many lines sit between them. */
-export function foldOutput(text: string): { head: string; hidden: number; tail: string } | undefined {
-  const lines = text.split("\n");
-  if (lines.length <= FOLD_AFTER) return undefined;
-  return {
-    head: lines.slice(0, FOLD_KEEP).join("\n"),
-    hidden: lines.length - FOLD_KEEP * 2,
-    tail: lines.slice(-FOLD_KEEP).join("\n"),
-  };
-}
-
-/** Output past this size renders only its ends, so one huge log cannot freeze the chat. */
-export const OUTPUT_RENDER_LIMIT = 200_000;
-const TRIM_HEAD = 60_000;
-const TRIM_TAIL = 20_000;
-
-/** The start and end of output too large to render, and how many characters sit between them. */
-export function trimOutput(
-  text: string,
-  limit = OUTPUT_RENDER_LIMIT,
-): { head: string; hidden: number; tail: string } | undefined {
-  if (text.length <= limit) return undefined;
-  const head = Math.min(TRIM_HEAD, Math.floor(limit * 0.3));
-  const tail = Math.min(TRIM_TAIL, Math.floor(limit * 0.1));
-  return { head: text.slice(0, head), hidden: text.length - head - tail, tail: text.slice(-tail) };
-}
-
-export function hiddenSizeLabel(chars: number): string {
-  return `${Math.max(1, Math.round(chars / 1024)).toLocaleString("en-US")} KB`;
-}
-
 export function StepOutput({ text }: { text: string }) {
   const [full, setFull] = useState(false);
   const [copyState, copy] = useCopyFeedback();
@@ -248,12 +158,6 @@ export function StepOutput({ text }: { text: string }) {
       <CopyButton text={text} className="step-copy" />
     </div>
   );
-}
-
-function rowStatus(entries: readonly Activity[]): Activity["status"] {
-  if (entries.some((entry) => entry.status === "running")) return "running";
-  if (entries.length > 0 && entries.every((entry) => entry.status === "failed")) return "failed";
-  return "completed";
 }
 
 function StepStatus({ status }: { status: Activity["status"] | "denied" }) {
@@ -385,18 +289,6 @@ export function WorkSteps({
         })}
       </ol>
     </section>
-  );
-}
-
-/** The pages a run of lookups read, each once, for the chips under it. */
-function sourcesOf(entries: readonly Activity[]): NonNullable<Activity["urls"]> {
-  const seen = new Set<string>();
-  return entries.flatMap((entry) =>
-    (entry.urls ?? []).filter((source) => {
-      if (seen.has(source.url)) return false;
-      seen.add(source.url);
-      return true;
-    }),
   );
 }
 

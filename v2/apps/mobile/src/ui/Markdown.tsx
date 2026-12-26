@@ -1,25 +1,35 @@
-import { memo, useMemo, useRef } from "react";
-import { Linking, ScrollView, StyleSheet, Text, type TextStyle, View } from "react-native";
+import { hostOf, sourceKey } from "@zli-v2/client-runtime";
+import { createContext, memo, type ReactNode, useContext, useMemo, useRef } from "react";
+import { ScrollView, StyleSheet, Text, type TextStyle, View } from "react-native";
 import { useMachine } from "../LinkContext.js";
 import {
   type Block,
   type Inline,
+  isVideoSource,
   type ListBlock,
-  mentionedImages,
+  mentionedMedia,
   type ParsedPieces,
   parseGrowing,
   plainText,
 } from "../lib/markdown.js";
-import { mono, radius, space, type, usePalette } from "../theme.js";
+import { useNavigation } from "../navigation.js";
+import { mono, space, type, usePalette } from "../theme.js";
 import { ChatFiles, UrlImage, WorktreeImage } from "./ChatFiles.js";
-import { Tappable } from "./components.js";
-import { useCopy } from "./copy.js";
+import { CodeBlock } from "./CodeBlock.js";
 import { Icon } from "./Icon.js";
+import { CitationContext, InlineSiteIcon, openWebLink } from "./Links.js";
+import { useChangedFile } from "./useChangedFile.js";
+import { WebVideo, WorktreeVideo } from "./VideoCard.js";
 
 type Size = { fontSize: number; lineHeight: number };
 
 const WEB_OR_MAIL_URL = /^(?:https?:\/\/|mailto:)/iu;
-const IMAGE_NAME = /\.(?:png|jpe?g|gif|webp|avif|bmp|svg|ico)/iu;
+const MEDIA_NAME = /\.(?:png|jpe?g|gif|webp|avif|bmp|svg|ico|mp4|m4v|mov|webm|mkv|ogv)/iu;
+/** Something in backquotes that could be a changed file, so plain code is not looked up. */
+const FILE_LIKE = /^[^\s"'`<>|*]+\.[a-z0-9]+(?::\d+(?::\d+)?)?$/iu;
+
+/** The folder the text's file paths are in. */
+const WorktreeContext = createContext<string | undefined>(undefined);
 const DATA_IMAGE = /^data:image\/(?:png|jpe?g|gif|webp|avif|bmp|svg\+xml);base64,[a-z0-9+/=]+$/iu;
 
 function guessImageMime(src: string): "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/svg+xml" {
@@ -75,11 +85,12 @@ export function Markdown({
   threadId?: string | undefined;
   /** When set, local worktree and temp image paths load from the desktop like desktop's ChatImage. */
   worktreeId?: string | undefined;
-  /** When true (assistant replies), image paths mentioned in inline code also preview below the reply. */
+  /** When true (assistant replies), picture and video paths mentioned in inline code also preview below the reply. */
   showImages?: boolean;
   /** When true (inside shrink-wrapped user bubbles), render images as fixed-width thumbnails. */
   compactImages?: boolean;
 }) {
+  const machine = useMachine();
   const pieces = useRef<ParsedPieces>(new Map());
   const blocks = useMemo(() => {
     const parsed = parseGrowing(text, pieces.current);
@@ -87,27 +98,40 @@ export function Markdown({
     return parsed.blocks;
   }, [text]);
   const gallery = useMemo(
-    () => (showImages && worktreeId && IMAGE_NAME.test(text) ? mentionedImages(blocks) : []),
-    [showImages, worktreeId, blocks, text],
+    () => (showImages && worktreeId && !machine && MEDIA_NAME.test(text) ? mentionedMedia(blocks) : []),
+    [showImages, worktreeId, machine, blocks, text],
   );
   return (
-    <View style={local.blocks}>
-      <Blocks
-        blocks={blocks}
-        size={size}
-        compactImages={compactImages}
-        {...(color ? { color } : {})}
-        {...(threadId ? { threadId } : {})}
-        {...(worktreeId ? { worktreeId } : {})}
-      />
-      {gallery.length > 0 && worktreeId ? (
-        <View style={local.gallery}>
-          {gallery.map((path) => (
-            <WorktreeImage key={path} worktreeId={worktreeId} path={path} name={fileNameOf(path)} large silentOnError />
-          ))}
-        </View>
-      ) : null}
-    </View>
+    <WorktreeContext.Provider value={worktreeId}>
+      <View style={local.blocks}>
+        <Blocks
+          blocks={blocks}
+          size={size}
+          compactImages={compactImages}
+          {...(color ? { color } : {})}
+          {...(threadId ? { threadId } : {})}
+          {...(worktreeId ? { worktreeId } : {})}
+        />
+        {gallery.length > 0 && worktreeId ? (
+          <View style={local.gallery}>
+            {gallery.map((path) =>
+              isVideoSource(path) ? (
+                <WorktreeVideo key={path} worktreeId={worktreeId} path={path} name={fileNameOf(path)} silentOnError />
+              ) : (
+                <WorktreeImage
+                  key={path}
+                  worktreeId={worktreeId}
+                  path={path}
+                  name={fileNameOf(path)}
+                  large
+                  silentOnError
+                />
+              ),
+            )}
+          </View>
+        ) : null}
+      </View>
+    </WorktreeContext.Provider>
   );
 }
 
@@ -305,7 +329,7 @@ const BlockView = memo(function BlockView({
         />
       );
     case "video":
-      return <VideoFile src={block.src} />;
+      return <VideoFile src={block.src} title={block.title} worktreeId={worktreeId} />;
     case "code":
       return <CodeBlock language={block.language} text={block.text} size={size} />;
     case "list":
@@ -439,6 +463,8 @@ function MarkdownImage({
   const name = alt || fileNameOf(src);
   const large = !compact;
 
+  if (isVideoSource(src)) return <VideoFile src={src} title={alt} worktreeId={worktreeId} />;
+
   if (/^https?:\/\//iu.test(src) || DATA_IMAGE.test(src)) {
     return (
       <View style={local.imageWrap}>
@@ -480,73 +506,88 @@ function MarkdownImage({
   );
 }
 
-/** The phone has no way to stream a file from the desktop, so a video there is named, and one on the web opens. */
-function VideoFile({ src }: { src: string }) {
+/** A video from the chat's folder or the web, played in the chat. */
+function VideoFile({
+  src,
+  title,
+  worktreeId,
+}: {
+  src: string;
+  title: string | undefined;
+  worktreeId: string | undefined;
+}) {
   const palette = usePalette();
-  const web = /^https?:\/\//iu.test(src);
-  const name = fileNameOf(src.split(/[?#]/u)[0] ?? src);
+  const machine = useMachine();
+  const name = title || fileNameOf(src.split(/[?#]/u)[0] ?? src);
+  if (/^https?:\/\//iu.test(src)) return <WebVideo uri={src} name={name} />;
+  if (worktreeId && !machine && (!NON_PATH_SCHEME.test(src) || WINDOWS_DRIVE.test(src))) {
+    return <WorktreeVideo worktreeId={worktreeId} path={src} name={name} />;
+  }
   return (
-    <Tappable
-      accessibilityRole={web ? "link" : "text"}
-      accessibilityLabel={web ? `Play ${name}` : `Video ${name}, plays on the desktop`}
-      disabled={!web}
-      onPress={() => void Linking.openURL(src).catch(() => {})}
-      focusRadius={radius.md}
-      style={({ pressed }) => [
-        local.imageFallback,
-        { backgroundColor: pressed ? palette.overlay : palette.well, borderColor: palette.border },
-      ]}
-    >
+    <View style={[local.imageFallback, { backgroundColor: palette.well, borderColor: palette.border }]}>
       <Icon name="play" size={16} color={palette.muted} />
       <View style={local.videoText}>
         <Text style={[local.videoName, { color: palette.text }]} numberOfLines={1}>
           {name}
         </Text>
         <Text style={[local.imageCaption, { color: palette.muted }]}>
-          {web ? "Opens in the browser" : "Plays in this chat on the desktop"}
+          {machine ? `Plays on ${machine.name}` : "Plays in this chat on the desktop"}
         </Text>
       </View>
-    </Tappable>
+    </View>
   );
 }
 
-/** Fenced code in a sunken well that scrolls sideways, with its language and a Copy button on top. */
-function CodeBlock({ language, text, size }: { language: string | undefined; text: string; size: Size }) {
+/** A path in a reply. While the file is among the worktree's changes, a tap shows its diff. */
+function FileText({ path, code, children }: { path: string; code?: TextStyle; children: ReactNode }) {
   const palette = usePalette();
-  const { copied, copy } = useCopy();
-  const done = copied === "code";
+  const navigation = useNavigation();
+  const worktreeId = useContext(WorktreeContext);
+  const changed = useChangedFile(worktreeId, path);
+  if (!changed || !worktreeId) return <Text style={code ?? { fontWeight: "500" }}>{children}</Text>;
   return (
-    <View style={[local.code, { backgroundColor: palette.surface, borderColor: palette.border }]}>
-      <View style={[local.codeHead, { backgroundColor: palette.well, borderColor: palette.separator }]}>
-        <Text style={[local.language, { color: palette.muted }]} accessibilityElementsHidden numberOfLines={1}>
-          {language ?? "code"}
-        </Text>
-        <Tappable
-          accessibilityRole="button"
-          accessibilityLabel={done ? "Copied" : "Copy the code"}
-          onPress={() => copy(text, "code")}
-          hitSlop={8}
-          focusRadius={radius.sm}
-          style={({ pressed }) => [local.copy, pressed ? { backgroundColor: palette.overlay } : null]}
-        >
-          <Icon name={done ? "check" : "copy"} size={13} color={done ? palette.tones.green.ink : palette.muted} />
-          <Text style={[local.copyText, { color: done ? palette.tones.green.ink : palette.muted }]}>
-            {done ? "Copied" : "Copy"}
+    <Text
+      accessibilityRole="link"
+      style={[code ?? local.fileLink, { color: palette.link }]}
+      onPress={() => navigation.push({ name: "diff", worktreeId, path: changed })}
+    >
+      {children}
+    </Text>
+  );
+}
+
+/** A web link behind its site's icon, or the page's number when it is one the turn looked up. */
+function WebLink({ part, size }: { part: Extract<Inline, { kind: "link" }>; size: Size }) {
+  const palette = usePalette();
+  const citation = useContext(CitationContext)?.get(sourceKey(part.url));
+  const label = plainText(part.children);
+  const open = () => openWebLink(part.url);
+  if (citation) {
+    const bare = label === part.url || /^\d+$/u.test(label.trim());
+    return (
+      <Text
+        accessibilityRole="link"
+        accessibilityLabel={`${bare ? "" : `${label}, `}source ${citation.number}, ${citation.title ?? citation.host}`}
+        onPress={open}
+      >
+        {bare ? null : (
+          <Text style={{ color: palette.link }}>
+            <Inlines inline={part.children} size={size} />
           </Text>
-        </Tappable>
-      </View>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={local.codeScroll}>
+        )}
         <Text
-          selectable
-          style={[
-            local.codeText,
-            { color: palette.text, fontSize: size.fontSize - 2, lineHeight: size.lineHeight - 3 },
-          ]}
+          style={[local.citation, { color: palette.muted, backgroundColor: palette.well, fontSize: size.fontSize - 4 }]}
         >
-          {text}
+          {`\u2009${citation.number}\u2009`}
         </Text>
-      </ScrollView>
-    </View>
+      </Text>
+    );
+  }
+  return (
+    <Text accessibilityRole="link" style={{ color: palette.link }} onPress={open}>
+      {/^https?:/iu.test(part.url) ? <InlineSiteIcon host={hostOf(part.url)} fontSize={size.fontSize} /> : null}
+      <Inlines inline={part.children} size={size} />
+    </Text>
   );
 }
 
@@ -584,35 +625,31 @@ function InlinePart({ part, size }: { part: Inline; size: Size }) {
           <Inlines inline={part.children} size={size} />
         </Text>
       );
-    case "code":
-      return (
-        <Text
-          style={[
-            local.inlineCode,
-            { backgroundColor: palette.well, color: palette.text, fontSize: size.fontSize - 1.5 },
-          ]}
-        >
-          {` ${part.text} `}
-        </Text>
+    case "code": {
+      const code = {
+        fontFamily: mono,
+        backgroundColor: palette.well,
+        color: palette.text,
+        fontSize: size.fontSize - 1.5,
+      } as const;
+      const text = ` ${part.text} `;
+      return FILE_LIKE.test(part.text) ? (
+        <FileText path={part.text} code={code}>
+          {text}
+        </FileText>
+      ) : (
+        <Text style={code}>{text}</Text>
       );
+    }
     case "image":
       return <Text style={{ color: palette.muted }}>{part.alt || fileNameOf(part.src)}</Text>;
     case "link":
-      if (!WEB_OR_MAIL_URL.test(part.url)) {
-        return (
-          <Text style={[local.fileLink, { color: palette.link }]}>
-            <Inlines inline={part.children} size={size} />
-          </Text>
-        );
-      }
-      return (
-        <Text
-          accessibilityRole="link"
-          style={[local.link, { color: palette.link }]}
-          onPress={() => void Linking.openURL(part.url).catch(() => {})}
-        >
+      return WEB_OR_MAIL_URL.test(part.url) ? (
+        <WebLink part={part} size={size} />
+      ) : (
+        <FileText path={part.url}>
           <Inlines inline={part.children} size={size} />
-        </Text>
+        </FileText>
       );
   }
 }
@@ -636,28 +673,6 @@ const local = StyleSheet.create({
   videoText: { flex: 1, minWidth: 0 },
   videoName: { ...type.footnote, fontWeight: "500" },
   imageFallbackText: { ...type.footnote, flex: 1 },
-  code: { borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
-  codeHead: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    paddingLeft: space.md,
-    paddingRight: space.xs,
-    paddingVertical: 4,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  language: { fontFamily: mono, fontSize: 11.5, lineHeight: 15, fontWeight: "500", flexShrink: 1 },
-  copy: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-    minHeight: 28,
-    paddingHorizontal: space.sm,
-    borderRadius: radius.sm,
-  },
-  copyText: { ...type.caption, fontWeight: "500" },
-  codeScroll: { paddingHorizontal: space.md, paddingVertical: space.md - 2 },
-  codeText: { fontFamily: mono },
   list: { gap: 10 },
   nestedList: { marginTop: 6, gap: 6 },
   itemWrap: { gap: 6 },
@@ -700,7 +715,6 @@ const local = StyleSheet.create({
   strong: { fontWeight: "700" },
   em: { fontStyle: "italic" },
   strike: { textDecorationLine: "line-through" },
-  inlineCode: { fontFamily: mono },
-  link: { textDecorationLine: "underline" },
+  citation: { fontWeight: "600", fontVariant: ["tabular-nums"] },
   fileLink: { fontWeight: "500" },
 });

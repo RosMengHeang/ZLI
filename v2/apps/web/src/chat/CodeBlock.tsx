@@ -1,4 +1,5 @@
 import { highlightCode } from "@lezer/highlight";
+import { FOLD_LINES, opensAsPreview, previewDocument, previewKind } from "@zli-v2/client-runtime";
 import { Fragment, memo, type ReactElement, type ReactNode, useEffect, useState } from "react";
 
 import { useCopyFeedback } from "../review/links.js";
@@ -6,7 +7,7 @@ import { Button } from "../ui/Button.js";
 import { Segmented, type SegmentedOption } from "../ui/Segmented.js";
 import { VisualFrame } from "./VisualFrame.js";
 
-export type PreviewKind = "html" | "svg";
+export { FOLD_LINES, opensAsPreview, type PreviewKind, previewDocument, previewKind } from "@zli-v2/client-runtime";
 
 type View = "preview" | "code";
 
@@ -15,34 +16,8 @@ const VIEW_OPTIONS: readonly SegmentedOption<View>[] = [
   { value: "code", label: "Code" },
 ];
 
-/** For SVG previews: scripts, forms, and every network fetch stay off; inline styles and data: images still render. */
-const PREVIEW_POLICY = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:";
-
 /** Longer blocks stay plain: coloring them on every streamed word would stall the reply. */
 const MAX_HIGHLIGHT_CHARS = 40_000;
-/** A block taller than this opens folded, so one long file does not push the rest of the reply away. */
-export const FOLD_LINES = 28;
-
-export function previewKind(lang: string, text: string): PreviewKind | undefined {
-  const language = lang.toLowerCase();
-  const trimmed = text.trimStart();
-  if (language === "svg" || (language === "xml" && /^<svg[\s>]/iu.test(trimmed))) return "svg";
-  if (language === "html" || language === "htm") return "html";
-  return undefined;
-}
-
-/** A whole page or a drawing opens as a preview; an HTML fragment shown as code opens as code. */
-export function opensAsPreview(kind: PreviewKind, text: string): boolean {
-  if (kind === "svg") return true;
-  return /^\s*(<!doctype html|<html[\s>])/iu.test(text);
-}
-
-/** An SVG drawing centered on a white page. HTML blocks show in a VisualFrame instead. */
-export function previewDocument(text: string): string {
-  const head = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${PREVIEW_POLICY}">`;
-  return `<!doctype html><html><head>${head}<style>html,body{height:100%;margin:0;background:#fff}body{display:grid;place-items:center}svg{max-width:100%;max-height:100%}</style></head><body>${text}</body></html>`;
-}
-
 /** One element for the whole colored part, so React passes over it while plain text grows after it. */
 type Colored = { text: string; code: ReactElement };
 

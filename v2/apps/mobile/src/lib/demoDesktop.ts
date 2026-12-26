@@ -17,7 +17,7 @@ import {
   type ServerUpdate,
 } from "@zli-v2/remote-protocol";
 
-import { DEMO_PICTURE } from "./demoPicture.js";
+import { DEMO_PICTURE, DEMO_TALL_PICTURE, DEMO_VIDEO } from "./demoPicture.js";
 import { DemoRuns } from "./demoRuns.js";
 import { ids, sampleProjection } from "./fixtures.js";
 import type { StoredPairing } from "./pairingRecord.js";
@@ -190,6 +190,71 @@ function demoBuddy(buddyId: string, name: string, color: string, order: number, 
   };
 }
 
+/** A finished chat that shows what a reply can hold: links, sources, pictures, a video, code, and a page. */
+const CHANGELOG_CHAT = "3c4d5e6f-7a8b-4c3d-8e4f-5a6b7c8d9e10";
+const CHANGELOG_TURNS = ["9e000000-0000-4000-8000-000000000001", "9e000000-0000-4000-8000-000000000002"] as const;
+
+function changelogActivities() {
+  let clock = Date.now() - 50 * 60_000;
+  const step = (kind: string, title: string, seconds: number, extra: Record<string, unknown> = {}) => {
+    const startedAt = new Date(clock).toISOString();
+    clock += seconds * 1_000;
+    return {
+      activityId: `c-${title}`,
+      threadId: CHANGELOG_CHAT,
+      turnId: CHANGELOG_TURNS[0],
+      kind,
+      title,
+      status: "completed",
+      startedAt,
+      completedAt: new Date(clock).toISOString(),
+      ...extra,
+    };
+  };
+  const second = { turnId: CHANGELOG_TURNS[1] };
+  return [
+    step("reasoning", "Thinking", 12, {
+      text: "**Planning the changelog**\n\nThe merged pull requests since 1.3 say what changed. I should also check how Keep a Changelog orders its sections.",
+    }),
+    step("file-read", "Read CHANGELOG.md", 1, { files: ["CHANGELOG.md"] }),
+    step("search", "Searched for 1.3 in docs", 2),
+    step("web", "Searched the web for changelog section order", 6, {
+      urls: [
+        { url: "https://keepachangelog.com/en/1.1.0/", title: "Keep a Changelog" },
+        { url: "https://semver.org/", title: "Semantic Versioning 2.0.0" },
+        {
+          url: "https://developer.mozilla.org/en-US/docs/Web/API/HTMLFormElement/submit_event",
+          title: "HTMLFormElement: submit event",
+        },
+      ],
+    }),
+    step("command", "List merged pull requests", 9, {
+      command: "gh pr list --state merged --limit 12",
+      detail: Array.from(
+        { length: 12 },
+        (_, index) => `#${43 - index}  Fix or feature number ${12 - index}  merged`,
+      ).join("\n"),
+    }),
+    step("file-edit", "Edited src/auth/session.ts", 4, {
+      files: ["src/auth/session.ts"],
+      lines: { added: 2, removed: 1 },
+    }),
+    step("command", "Check the links", 3, {
+      command: "pnpm check:links",
+      status: "failed",
+      detail: "1 link is broken\nhttps://example.com/old-guide",
+    }),
+    step("tool", "Record the screen", 14, {
+      ...second,
+      input: [
+        { key: "url", value: "http://localhost:5173/login" },
+        { key: "seconds", value: "4" },
+      ],
+      detail: "Saved docs/sign-in.mp4",
+    }),
+  ];
+}
+
 /** Tool steps of the working agent's turn, so the chat shows its folded work line. */
 function demoActivities() {
   const step = (activityId: string, kind: string, title: string, extra: Record<string, unknown> = {}) => ({
@@ -204,13 +269,13 @@ function demoActivities() {
   });
   return [
     step("a1", "search", "Searched for onKeyDown in src"),
-    step("a2", "file-read", "Read src/login/LoginForm.tsx"),
-    step("a3", "file-edit", "Edited src/login/LoginForm.tsx", {
-      files: ["src/login/LoginForm.tsx"],
+    step("a2", "file-read", "Read src/auth/LoginForm.tsx"),
+    step("a3", "file-edit", "Edited src/auth/LoginForm.tsx", {
+      files: ["src/auth/LoginForm.tsx"],
       lines: { added: 2, removed: 9 },
     }),
-    step("a4", "file-edit", "Added tests/login.test.ts", {
-      files: ["tests/login.test.ts"],
+    step("a4", "file-edit", "Added src/auth/LoginForm.test.tsx", {
+      files: ["src/auth/LoginForm.test.tsx"],
       lines: { added: 24, removed: 0 },
     }),
     step("a6", "tool", "Updated the plan", {
@@ -235,7 +300,7 @@ function demoActivities() {
       activityId: "a8",
       threadId: demoHelpers.tests,
       kind: "file-edit",
-      title: "Editing tests/login.test.ts",
+      title: "Editing src/auth/LoginForm.test.tsx",
       status: "running",
       startedAt: new Date(Date.now() - 2 * 60_000).toISOString(),
     },
@@ -790,7 +855,7 @@ export function demoProjection(): RuntimeProjection {
       })),
       ...demoHelperThreads(),
       {
-        threadId: "3c4d5e6f-7a8b-4c3d-8e4f-5a6b7c8d9e10",
+        threadId: CHANGELOG_CHAT,
         worktreeId: ids.main,
         provider: "droid",
         chatTitle: "Write the changelog",
@@ -829,7 +894,7 @@ export function demoProjection(): RuntimeProjection {
         detectedAt: new Date(Date.now() - 3_600_000).toISOString(),
       },
     ],
-    activities: demoActivities(),
+    activities: [...demoActivities(), ...changelogActivities()],
     buddies: [
       demoBuddy(buddyIds.nova, "Nova", "sky", 0, {
         title: "Lead",
@@ -1038,15 +1103,56 @@ export function demoProjection(): RuntimeProjection {
       { messageId: "m6", threadId: ids.stopped, role: "user", text: "Update the README install steps." },
       {
         messageId: "n1",
-        threadId: "3c4d5e6f-7a8b-4c3d-8e4f-5a6b7c8d9e10",
+        threadId: CHANGELOG_CHAT,
         role: "user",
         text: "Write the changelog for 1.4 from the merged pull requests.",
       },
       {
         messageId: "n2",
-        threadId: "3c4d5e6f-7a8b-4c3d-8e4f-5a6b7c8d9e10",
+        threadId: CHANGELOG_CHAT,
         role: "assistant",
-        text: "Drafted the highlights and the fixes from https://github.com/example/app/pull/43 and https://github.com/example/app/issues/38.",
+        turnId: CHANGELOG_TURNS[0],
+        text: [
+          "Drafted **1.4** from [the merged pull requests](https://github.com/example/app/pull/43). The sections follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the number follows https://semver.org/.",
+          "- The sign-in form sends one request, see `src/auth/session.ts`",
+          "- Forms use the browser's [submit event](https://developer.mozilla.org/en-US/docs/Web/API/HTMLFormElement/submit_event)",
+          "- Background reading on [React](https://react.dev/reference/react-dom/components/form), [GitLab](https://gitlab.com/gitlab-org/gitlab) and the [local preview](http://localhost:5173/)",
+          `\`\`\`ts\n${DEMO_CODE}\n\`\`\``,
+        ].join("\n\n"),
+      },
+      {
+        messageId: "n3",
+        threadId: CHANGELOG_CHAT,
+        role: "user",
+        text: "Show me the new form, with a recording.",
+      },
+      {
+        messageId: "n4",
+        threadId: CHANGELOG_CHAT,
+        role: "assistant",
+        turnId: CHANGELOG_TURNS[1],
+        text: [
+          "The light and dark forms, then the recording:",
+          "![The light form](docs/sign-in.png)",
+          "![The dark form](docs/sign-in-dark.png)",
+          '<video src="docs/sign-in.mp4" title="Signing in" controls></video>',
+          '```svg\n<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 120"><rect width="240" height="120" rx="16" fill="#eef2ff"/><circle cx="60" cy="60" r="28" fill="#2f5fe0"/><path d="M110 45h90M110 75h60" stroke="#161616" stroke-width="8" stroke-linecap="round"/></svg>\n```',
+        ].join("\n\n"),
+      },
+      {
+        messageId: "n5",
+        threadId: CHANGELOG_CHAT,
+        role: "assistant",
+        turnId: CHANGELOG_TURNS[1],
+        text: "",
+        visual: { kind: "html", title: "Requests before and after", html: "-", shownAt: new Date().toISOString() },
+      },
+      {
+        messageId: "n6",
+        threadId: CHANGELOG_CHAT,
+        role: "assistant",
+        turnId: CHANGELOG_TURNS[1],
+        text: "Tap the page to compare the two versions.",
       },
       { messageId: "m7", threadId: ids.stopped, role: "assistant", text: "Done. The install section now uses pnpm." },
       {
@@ -1059,6 +1165,59 @@ export function demoProjection(): RuntimeProjection {
   });
 }
 
+const DEMO_CODE = `import { useState } from "react";
+
+type Session = { user: string; expiresAt: number };
+
+/** Signs in once, however often the form is submitted. */
+export function useSignIn(send: (user: string) => Promise<Session>) {
+  const [session, setSession] = useState<Session>();
+  const [busy, setBusy] = useState(false);
+
+  async function signIn(user: string) {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const next = await send(user.trim());
+      if (next.expiresAt > Date.now() + 60_000) setSession(next);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function signOut() {
+    setSession(undefined);
+  }
+
+  return {
+    busy,
+    session,
+    signIn,
+    signOut,
+    signedIn: session !== undefined,
+  };
+}`;
+
+const DEMO_PAGE = `<style>
+  .bars { display: grid; gap: 12px; padding: 16px; }
+  .bar { height: 28px; border-radius: 8px; background: var(--accent); transition: width 0.3s; }
+  button { padding: 10px 16px; border: 0; border-radius: 999px; background: var(--primary); color: var(--primary-foreground); font: inherit; }
+</style>
+<div class="bars">
+  <div>Requests for one press of Enter: <strong id="count">2</strong></div>
+  <div class="bar" id="bar" style="width: 100%"></div>
+  <div><button id="switch">Show after the fix</button></div>
+</div>
+<script>
+  let fixed = false;
+  document.getElementById("switch").onclick = (event) => {
+    fixed = !fixed;
+    document.getElementById("count").textContent = fixed ? "1" : "2";
+    document.getElementById("bar").style.width = fixed ? "50%" : "100%";
+    event.target.textContent = fixed ? "Show before the fix" : "Show after the fix";
+  };
+</script>`;
+
 /** How long a demo agent works before it answers. */
 const DEMO_REPLY_MS = 2_500;
 
@@ -1069,6 +1228,7 @@ type Command = {
   terminalId?: string;
   worktreeId?: string;
   path?: string;
+  offset?: number;
   queueId?: string;
   sessionId?: string;
   text?: string;
@@ -1080,6 +1240,7 @@ type Command = {
 const demoFiles = new Map<string, { mimeType: string; dataBase64: string }>([
   ["/demo/sign-in.png", { mimeType: "image/png", dataBase64: DEMO_PICTURE }],
   ["/demo/after.png", { mimeType: "image/png", dataBase64: DEMO_PICTURE }],
+  ["docs/sign-in-dark.png", { mimeType: "image/png", dataBase64: DEMO_TALL_PICTURE }],
   // "POST /session 200" twice.
   ["/demo/console.txt", { mimeType: "text/plain", dataBase64: "UE9TVCAvc2Vzc2lvbiAyMDAKUE9TVCAvc2Vzc2lvbiAyMDAK" }],
 ]);
@@ -1242,6 +1403,20 @@ function apply(
           mimeType: file.mimeType,
           size: Math.floor((file.dataBase64.length * 3) / 4),
           dataBase64: file.dataBase64,
+        },
+      };
+    }
+    case "thread.visual.read":
+      return { result: { html: DEMO_PAGE } };
+    case "files.readVideo": {
+      const size = Math.floor((DEMO_VIDEO.replace(/=+$/u, "").length * 3) / 4);
+      return {
+        result: {
+          mimeType: "video/mp4",
+          size,
+          version: "demo",
+          offset: command.offset ?? 0,
+          dataBase64: (command.offset ?? 0) === 0 ? DEMO_VIDEO : "",
         },
       };
     }

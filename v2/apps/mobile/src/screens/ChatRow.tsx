@@ -9,7 +9,7 @@ import { useNavigation } from "../navigation.js";
 import { mono, space, type, usePalette } from "../theme.js";
 import { SwipeRow, Tappable } from "../ui/components.js";
 import { Icon } from "../ui/Icon.js";
-import { AgentMarks } from "../ui/ProviderMark.js";
+import { ProviderMark } from "../ui/ProviderMark.js";
 import { PullBadge, useWorktreePullRequest } from "../ui/PullBadge.js";
 import type { ListActions, ToolAction } from "./ListActions.js";
 
@@ -93,7 +93,7 @@ export function ChatRow({
         style={({ pressed }) => [chatRowStyles.row, pressed ? { backgroundColor: palette.raised } : null]}
       >
         <View style={chatRowStyles.mark}>
-          <AgentMarks providers={agent.providers} color={palette.text} ringColor={palette.surface} />
+          <ProviderMark provider={agent.thread.provider} size={22} color={palette.text} />
         </View>
         <View style={chatRowStyles.text}>
           <View style={chatRowStyles.line}>

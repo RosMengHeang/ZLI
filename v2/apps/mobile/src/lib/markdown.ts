@@ -5,6 +5,7 @@
  * wrote is lost.
  */
 import { linkLabel } from "@zli-v2/client-runtime";
+import { videoMimeType } from "@zli-v2/contracts";
 
 export type Inline =
   | { kind: "text"; text: string }
@@ -24,7 +25,7 @@ export type Block =
   | { kind: "heading"; level: number; inline: Inline[] }
   | { kind: "paragraph"; inline: Inline[] }
   | { kind: "image"; alt: string; src: string }
-  | { kind: "video"; src: string }
+  | { kind: "video"; src: string; title?: string }
   | { kind: "code"; language: string | undefined; text: string }
   | ListBlock
   | { kind: "quote"; blocks: Block[] }
@@ -36,12 +37,26 @@ const FENCE_CLOSE = /^\s*(`{3,}|~{3,})\s*$/u;
 const HEADING = /^\s{0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/u;
 const IMAGE = /^\s*!\[([^\]]*)\]\(((?:[^()\n]+|\([^()\n]*\))+)\)\s*$/u;
 const VIDEO_TAG = /^\s*<video\b[^>]*?\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)')[^>]*>(?:.*<\/video>)?\s*$/iu;
-const VIDEO_FILE = /\.(?:mp4|webm|mov|m4v|ogv)(?:[?#].*)?$/iu;
+const INLINE_VIDEO_TAG = /<video\s(?:[^<>\n]*?\s)?src=(?:"[^"<>\n]+"|'[^'<>\n]+')[^<>\n]*>(?:[^<\n]*<\/video>)?/u;
 const ITEM = /^(\s*)(?:([-*+])|(\d{1,9})[.)])\s+(.*)$/u;
 const TASK = /^\[([ xX])\]\s+(.*)$/su;
 const RULE = /^\s{0,3}([-*_])(\s*\1){2,}\s*$/u;
 const QUOTE = /^\s{0,3}>\s?(.*)$/u;
 const TABLE_DIVIDER = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/u;
+
+/** Whether a file path or web address names a video the phone can try to play. */
+export function isVideoSource(src: string): boolean {
+  return videoMimeType(src.split(/[?#]/u)[0] ?? src) !== undefined;
+}
+
+/** The address and caption of a `<video>` tag, which some agents write to show a recording. */
+function videoTag(token: string): { src: string; title: string } {
+  const attribute = (name: string) => {
+    const match = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, "iu").exec(token);
+    return (match?.[1] ?? match?.[2] ?? "").trim();
+  };
+  return { src: attribute("src"), title: attribute("label") || attribute("title") };
+}
 
 /** Strips `<...>` wrappers and optional Markdown title (`"title"` or `'title'`) from a link/image target. */
 function cleanTarget(raw: string): string {
@@ -215,16 +230,17 @@ export function parseMarkdown(source: string): Block[] {
     if (image) {
       flush();
       const rawSrc = cleanTarget(image[2] ?? "");
-      if (VIDEO_FILE.test(rawSrc)) blocks.push({ kind: "video", src: rawSrc });
+      const title = (image[1] ?? "").trim();
+      if (isVideoSource(rawSrc)) blocks.push({ kind: "video", src: rawSrc, ...(title ? { title } : {}) });
       else if (rawSrc) blocks.push({ kind: "image", alt: (image[1] ?? "").trim(), src: rawSrc });
       index += 1;
       continue;
     }
 
-    const video = VIDEO_TAG.exec(line);
-    if (video) {
+    if (VIDEO_TAG.test(line)) {
       flush();
-      blocks.push({ kind: "video", src: (video[1] ?? video[2] ?? "").trim() });
+      const { src, title } = videoTag(line);
+      blocks.push({ kind: "video", src, ...(title ? { title } : {}) });
       index += 1;
       continue;
     }
@@ -348,6 +364,13 @@ const INLINE_RULES: Rule[] = [
     }),
   },
   {
+    pattern: INLINE_VIDEO_TAG,
+    make: (match) => {
+      const { src, title } = videoTag(match[0]);
+      return { node: { kind: "image", alt: title, src }, consumed: match[0].length };
+    },
+  },
+  {
     pattern: /!\[([^\]]*)\]\(((?:[^()\n]+|\([^()\n]*\))+)\)/u,
     make: (match) => ({
       node: {
@@ -428,9 +451,9 @@ function canonicalImageKey(raw: string): string {
     .replace(/\/+/gu, "/");
 }
 
-function isMentionableImagePath(candidate: string): boolean {
-  if (!candidate || /[*?{}<>|"\n]/u.test(candidate) || /^https?:\/\//iu.test(candidate)) return false;
-  if (!IMAGE_EXT.test(candidate)) return false;
+function isMentionablePath(candidate: string): boolean {
+  if (!candidate || /[*?{}<>|"\n]/u.test(candidate) || /^(?:https?|mailto|data):/iu.test(candidate)) return false;
+  if (!IMAGE_EXT.test(candidate) && !isVideoSource(candidate)) return false;
   const base = candidate.replaceAll("\\", "/").split("/").at(-1) ?? "";
   const dot = base.lastIndexOf(".");
   return dot > 0;
@@ -448,19 +471,19 @@ function listInlines(block: ListBlock): Inline[][] {
 }
 
 /**
- * Image paths an agent named in inline code without Markdown image syntax (e.g. ``Saved to `assets/out.png` ``),
- * skipping code blocks and images already embedded via `![alt](path)`. Matches desktop's `mentionedImages`.
+ * Picture and video files an agent named in inline code or linked (e.g. ``Saved to `assets/out.png` ``), skipping
+ * code blocks and files already embedded. Matches the desktop's `mentionedMedia`.
  */
-export function mentionedImages(blocks: readonly Block[]): string[] {
+export function mentionedMedia(blocks: readonly Block[]): string[] {
   const embedded = new Set<string>();
   const found: string[] = [];
   const seen = new Set<string>();
   const inspect = (inline: readonly Inline[]) => {
     walkInline(inline, (part) => {
       if (part.kind === "image" && part.src) embedded.add(canonicalImageKey(part.src));
-      else if (part.kind === "code") {
-        const candidate = part.text.trim();
-        if (isMentionableImagePath(candidate)) {
+      else if (part.kind === "code" || part.kind === "link") {
+        const candidate = (part.kind === "code" ? part.text : part.url).trim();
+        if (isMentionablePath(candidate)) {
           const key = canonicalImageKey(candidate);
           if (!seen.has(key)) {
             seen.add(key);
@@ -473,9 +496,9 @@ export function mentionedImages(blocks: readonly Block[]): string[] {
   const walkBlock = (block: Block) => {
     switch (block.kind) {
       case "code":
-      case "video":
       case "rule":
         return;
+      case "video":
       case "image":
         if (block.src) embedded.add(canonicalImageKey(block.src));
         return;

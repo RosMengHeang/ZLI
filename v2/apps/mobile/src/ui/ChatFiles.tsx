@@ -1,26 +1,16 @@
 import type { ThreadAttachment } from "@zli-v2/contracts";
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
-import {
-  ActivityIndicator,
-  Animated,
-  type GestureResponderEvent,
-  Image,
-  Modal,
-  PanResponder,
-  ScrollView,
-  StyleSheet,
-  Text,
-  useWindowDimensions,
-  View,
-} from "react-native";
+import { createContext, type ReactNode, useCallback, useContext, useEffect, useId, useState } from "react";
+import { ActivityIndicator, Image, Modal, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { SvgUri, SvgXml } from "react-native-svg";
 
 import { useLink } from "../LinkContext.js";
 import { loadChatFile, loadWorktreeImage, textFromBase64 } from "../lib/chatFiles.js";
+import { drawingSize } from "../lib/zoom.js";
 import { mono, radius, space, TAP, type, usePalette } from "../theme.js";
 import { IconButton, Tappable } from "./components.js";
 import { Icon } from "./Icon.js";
+import { PictureViewer, type ViewerPicture } from "./PictureViewer.js";
 
 type Shown =
   | { kind: "picture"; uri: string; width: number; height: number }
@@ -30,9 +20,30 @@ type Shown =
 type State = { kind: "loading" } | { kind: "failed"; error: string } | { kind: "ready"; shown: Shown };
 
 const THUMB = 132;
-/** Taps closer together than this zoom the picture in or out. */
-const DOUBLE_TAP_MS = 280;
-const MAX_ZOOM = 5;
+/** The tallest a picture stands in a reply. */
+const MAX_HEIGHT = 360;
+
+type Listed = { name: string; shown: Shown | undefined };
+const GroupContext = createContext<Map<string, Listed> | undefined>(undefined);
+
+/** Pictures inside open as one set, so a swipe in the viewer goes from one to the next. */
+export function PictureGroup({ children }: { children: ReactNode }) {
+  const [group] = useState(() => new Map<string, Listed>());
+  return <GroupContext.Provider value={group}>{children}</GroupContext.Provider>;
+}
+
+function viewerPicture(key: string, name: string, shown: Shown): ViewerPicture | undefined {
+  switch (shown.kind) {
+    case "picture":
+      return { key, name, uri: shown.uri, size: shown };
+    case "drawing":
+      return { key, name, drawing: <Drawing svg={shown.svg} />, size: drawingSize(shown.svg) };
+    case "svgUri":
+      return { key, name, drawing: <RemoteDrawing uri={shown.uri} />, size: { width: 4, height: 3 } };
+    case "text":
+      return undefined;
+  }
+}
 
 function pictureSize(uri: string): Promise<{ width: number; height: number }> {
   return new Promise((resolve, reject) => {
@@ -238,14 +249,42 @@ function PictureView({
 }: {
   state: State;
   retry: () => void;
-  onDecodeError?: () => void;
+  onDecodeError: () => void;
   name: string;
   large: boolean;
   silentOnError?: boolean;
   palette: ReturnType<typeof usePalette>;
 }) {
-  const [open, setOpen] = useState(false);
+  const id = useId();
+  const group = useContext(GroupContext);
+  const [open, setOpen] = useState<{ pictures: ViewerPicture[]; start: number }>();
   const [room, setRoom] = useState(0);
+  const [natural, setNatural] = useState<{ width: number; height: number }>();
+  const loaded = state.kind === "ready" ? state.shown : undefined;
+  const shown = loaded?.kind === "picture" && natural ? { ...loaded, ...natural } : loaded;
+  // Its place is taken on mount, so a picture that loads late still comes where the message shows it.
+  useEffect(() => {
+    group?.set(id, { name: "", shown: undefined });
+    return () => void group?.delete(id);
+  }, [group, id]);
+  useEffect(() => {
+    group?.set(id, { name, shown });
+  });
+  const openViewer = () => {
+    if (!shown) return;
+    const listed = group ? [...group] : [[id, { name, shown }] as const];
+    const pictures = listed.flatMap(([key, entry]) => {
+      const each = entry.shown && viewerPicture(key, entry.name, entry.shown);
+      return each ? [each] : [];
+    });
+    setOpen({
+      pictures,
+      start: Math.max(
+        0,
+        pictures.findIndex((each) => each.key === id),
+      ),
+    });
+  };
   if (state.kind === "failed") {
     if (silentOnError) return null;
     return (
@@ -266,14 +305,15 @@ function PictureView({
       </Tappable>
     );
   }
-  const shown = state.kind === "ready" ? state.shown : undefined;
-  const ratio = shown?.kind === "picture" && shown.height > 0 ? shown.width / shown.height : 4 / 3;
-  // A very tall or wide picture is cropped to a shape that still reads as a picture; the full one is a tap away.
+  const real =
+    shown?.kind === "drawing" ? drawingSize(shown.svg) : shown?.kind === "picture" ? shown : { width: 4, height: 3 };
+  const ratio = real.height > 0 ? real.width / real.height : 4 / 3;
+  // The whole picture shows unless it is very tall or wide; then it is cropped, and the full one is a tap away.
+  const height = Math.max(64, Math.min(MAX_HEIGHT, room / ratio));
   const size = large
     ? {
-        width: "100%" as const,
-        minWidth: room > 0 ? undefined : 200,
-        height: room > 0 ? Math.min(360, room / Math.max(0.6, ratio)) : THUMB,
+        width: room > 0 ? Math.min(room, Math.max(140, height * ratio)) : ("100%" as const),
+        height: room > 0 ? height : THUMB,
       }
     : { width: Math.round(THUMB * Math.min(1.5, Math.max(0.7, ratio))), height: THUMB };
   return (
@@ -285,7 +325,7 @@ function PictureView({
         accessibilityRole="imagebutton"
         accessibilityLabel={shown ? `Open ${name}` : `Loading ${name}`}
         disabled={!shown}
-        onPress={() => setOpen(true)}
+        onPress={openViewer}
         focusRadius={radius.md}
         style={({ pressed }) => [
           local.picture,
@@ -299,6 +339,10 @@ function PictureView({
             style={StyleSheet.absoluteFill}
             resizeMode="cover"
             onError={onDecodeError}
+            onLoad={({ nativeEvent }) => {
+              const { width, height: tall } = nativeEvent.source ?? {};
+              if (width > 0 && tall > 0) setNatural((known) => known ?? { width, height: tall });
+            }}
           />
         ) : shown?.kind === "drawing" ? (
           <Drawing svg={shown.svg} />
@@ -308,7 +352,7 @@ function PictureView({
           <ActivityIndicator size="small" color={palette.muted} />
         )}
       </Tappable>
-      {open && shown ? <Viewer name={name} shown={shown} onClose={() => setOpen(false)} /> : null}
+      {open ? <PictureViewer {...open} onClose={() => setOpen(undefined)} /> : null}
     </View>
   );
 }
@@ -349,12 +393,14 @@ function TextChip({ threadId, file }: { threadId: string; file: ThreadAttachment
         </Text>
       </Tappable>
       {open ? (
-        <Viewer
+        <TextReader
           name={file.name}
-          shown={
-            state.kind === "ready"
-              ? state.shown
-              : { kind: "text", text: state.kind === "failed" ? state.error : "Loading" }
+          text={
+            state.kind === "failed"
+              ? state.error
+              : state.kind === "ready" && state.shown.kind === "text"
+                ? state.shown.text
+                : "Loading"
           }
           onClose={() => setOpen(false)}
         />
@@ -363,47 +409,13 @@ function TextChip({ threadId, file }: { threadId: string; file: ThreadAttachment
   );
 }
 
-/** One file over the whole screen. Pictures take a pinch, a drag, and a double tap. */
-function Viewer({ name, shown, onClose }: { name: string; shown: Shown; onClose: () => void }) {
+/** Pasted text over the whole screen. */
+function TextReader({ name, text, onClose }: { name: string; text: string; onClose: () => void }) {
   const palette = usePalette();
   const insets = useSafeAreaInsets();
-  const text = shown.kind === "text";
   return (
     <Modal visible animationType="fade" statusBarTranslucent navigationBarTranslucent onRequestClose={onClose}>
-      <View style={[local.viewer, { backgroundColor: text ? palette.canvas : "#000" }]}>
-        {text ? (
-          <ScrollView
-            contentContainerStyle={{
-              paddingTop: insets.top + TAP + space.lg,
-              paddingBottom: insets.bottom + space.xl,
-              paddingHorizontal: space.lg,
-            }}
-          >
-            <Text selectable style={[local.text, { color: palette.text }]}>
-              {shown.text}
-            </Text>
-          </ScrollView>
-        ) : (
-          <Zoomable>
-            {shown.kind === "picture" ? (
-              <Image
-                source={{ uri: shown.uri }}
-                accessibilityLabel={name}
-                style={StyleSheet.absoluteFill}
-                resizeMode="contain"
-              />
-            ) : shown.kind === "svgUri" ? (
-              <View style={[StyleSheet.absoluteFill, local.sheet]}>
-                <RemoteDrawing uri={shown.uri} />
-              </View>
-            ) : (
-              <View style={[StyleSheet.absoluteFill, local.sheet]}>
-                <Drawing svg={shown.svg} />
-              </View>
-            )}
-          </Zoomable>
-        )}
-        {/* The bar is solid so its words stay readable over any picture. */}
+      <View style={[local.reader, { backgroundColor: palette.canvas }]}>
         <View
           style={[
             local.bar,
@@ -415,88 +427,13 @@ function Viewer({ name, shown, onClose }: { name: string; shown: Shown; onClose:
           </Text>
           <IconButton icon="x" label="Close" variant="plain" onPress={onClose} />
         </View>
+        <ScrollView contentContainerStyle={{ padding: space.lg, paddingBottom: insets.bottom + space.xl }}>
+          <Text selectable style={[local.text, { color: palette.text }]}>
+            {text}
+          </Text>
+        </ScrollView>
       </View>
     </Modal>
-  );
-}
-
-function spread(event: GestureResponderEvent): number | undefined {
-  const [first, second] = event.nativeEvent.touches;
-  return first && second ? Math.hypot(first.pageX - second.pageX, first.pageY - second.pageY) : undefined;
-}
-
-function Zoomable({ children }: { children: ReactNode }) {
-  const window = useWindowDimensions();
-  const scale = useRef(new Animated.Value(1)).current;
-  const pan = useRef(new Animated.ValueXY({ x: 0, y: 0 })).current;
-  const at = useRef({ scale: 1, x: 0, y: 0 });
-  const start = useRef({ scale: 1, x: 0, y: 0, spread: undefined as number | undefined });
-  const lastTap = useRef(0);
-  const size = useRef(window);
-  size.current = window;
-
-  const place = useCallback(
-    (next: { scale: number; x: number; y: number }, animated = false) => {
-      const zoom = Math.min(MAX_ZOOM, Math.max(1, next.scale));
-      // The picture's edge never goes further in than the middle of the screen it came from.
-      const reachX = (size.current.width * (zoom - 1)) / 2;
-      const reachY = (size.current.height * (zoom - 1)) / 2;
-      const x = Math.min(reachX, Math.max(-reachX, next.x));
-      const y = Math.min(reachY, Math.max(-reachY, next.y));
-      at.current = { scale: zoom, x, y };
-      if (animated) {
-        Animated.parallel([
-          Animated.timing(scale, { toValue: zoom, duration: 180, useNativeDriver: true }),
-          Animated.timing(pan, { toValue: { x, y }, duration: 180, useNativeDriver: true }),
-        ]).start();
-      } else {
-        scale.setValue(zoom);
-        pan.setValue({ x, y });
-      }
-    },
-    [pan, scale],
-  );
-
-  const responder = useRef(
-    PanResponder.create({
-      onStartShouldSetPanResponder: () => true,
-      onMoveShouldSetPanResponder: () => true,
-      onPanResponderGrant: (event) => {
-        start.current = { ...at.current, spread: spread(event) };
-      },
-      onPanResponderMove: (event, gesture) => {
-        const wide = spread(event);
-        const from = start.current;
-        // A finger that joins or leaves starts the gesture again from where the picture is now.
-        if ((wide === undefined) !== (from.spread === undefined)) {
-          start.current = { ...at.current, x: at.current.x - gesture.dx, y: at.current.y - gesture.dy, spread: wide };
-          return;
-        }
-        place({
-          scale: wide !== undefined && from.spread ? (from.scale * wide) / from.spread : from.scale,
-          x: from.x + gesture.dx,
-          y: from.y + gesture.dy,
-        });
-      },
-      onPanResponderRelease: (_event, gesture) => {
-        if (Math.abs(gesture.dx) > 8 || Math.abs(gesture.dy) > 8) return;
-        const now = Date.now();
-        if (now - lastTap.current < DOUBLE_TAP_MS) {
-          lastTap.current = 0;
-          place({ scale: at.current.scale > 1 ? 1 : 2.5, x: 0, y: 0 }, true);
-        } else {
-          lastTap.current = now;
-        }
-      },
-    }),
-  ).current;
-
-  return (
-    <View style={local.viewer} {...responder.panHandlers}>
-      <Animated.View style={[local.viewer, { transform: [...pan.getTranslateTransform(), { scale }] }]}>
-        {children}
-      </Animated.View>
-    </View>
   );
 }
 
@@ -509,7 +446,7 @@ const local = StyleSheet.create({
     borderRadius: radius.md,
     borderWidth: StyleSheet.hairlineWidth,
   },
-  large: { width: "100%" },
+  large: { width: "100%", minWidth: 200 },
   failed: {
     flexDirection: "row",
     alignItems: "center",
@@ -532,13 +469,8 @@ const local = StyleSheet.create({
     borderRadius: radius.sm,
   },
   name: { ...type.meta, flexShrink: 1 },
-  viewer: { flex: 1 },
-  sheet: { backgroundColor: "#fff" },
+  reader: { flex: 1 },
   bar: {
-    position: "absolute",
-    top: 0,
-    left: 0,
-    right: 0,
     flexDirection: "row",
     alignItems: "center",
     gap: space.sm,

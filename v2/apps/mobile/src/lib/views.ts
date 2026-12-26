@@ -25,7 +25,7 @@ import { describeRequest } from "./alerts.js";
 import { splitAttachedContext } from "./attachedContext.js";
 import { splitAttachedFiles } from "./attachedFiles.js";
 import { chatName } from "./chatName.js";
-import { carriedBy, groupBy, messagesByThread, oncePer, threadsById, wasTakenOver } from "./listIndex.js";
+import { carriedBy, groupBy, messagesByThread, oncePer, wasTakenOver } from "./listIndex.js";
 import { previewText } from "./markdown.js";
 
 export { agentTitle, providerName, threadMessages } from "@zli-v2/client-runtime";
@@ -89,8 +89,6 @@ export type AgentRow = {
   openRequests: number;
   /** Agents it started that are still running. They show inside its chat, not in the list. */
   helpers: number;
-  /** Every unique provider in this chat (active first, then same-session, brought-in teammates, and sub-agents). */
-  providers: string[];
 };
 
 export type WorktreeSection = {
@@ -150,35 +148,7 @@ export function agentRow(projection: RuntimeProjection, thread: ThreadProjection
     status: threadStatus(thread, openRequests),
     openRequests,
     helpers: 0,
-    providers: [thread.provider],
   };
-}
-
-/** The threads each chat holds besides its own: brought-in agents, sub-agents, and earlier ones of its session. */
-const chatMembers = oncePer((threads: readonly ThreadProjection[]) => {
-  const byId = threadsById(threads);
-  const order = new Map(threads.map((thread, index) => [thread, index]));
-  const bySession = groupBy(threads, (thread) => thread.sessionId);
-  const inside = new Map<string, ThreadProjection[]>();
-  for (const thread of threads) {
-    for (const host of new Set([thread.joins, thread.forkOf ? undefined : hostOf(byId, thread)])) {
-      if (host === undefined) continue;
-      const members = inside.get(host);
-      if (members) members.push(thread);
-      else inside.set(host, [thread]);
-    }
-  }
-  return (thread: ThreadProjection): ThreadProjection[] => {
-    const session = (thread.sessionId && bySession.get(thread.sessionId)) || [];
-    return [...new Set([...session, ...(inside.get(thread.threadId) ?? [])])]
-      .filter((member) => member.threadId !== thread.threadId)
-      .sort((left, right) => (order.get(left) ?? 0) - (order.get(right) ?? 0));
-  };
-});
-
-/** Collect every unique provider associated with a chat (its own first, matching desktop's chatAgents). */
-export function chatProviders(projection: RuntimeProjection, thread: ThreadProjection): string[] {
-  return [...new Set([thread, ...chatMembers(projection.threads)(thread)].map((member) => member.provider))];
 }
 
 /** The chat one level up. An agent the person brought into a chat keeps its own row, since it answers only there. */
@@ -348,7 +318,6 @@ export function projectSections(projection: RuntimeProjection, options: ProjectS
             .map((thread) => ({
               ...agentRow(projection, thread),
               helpers: helpers.get(thread.threadId) ?? 0,
-              providers: chatProviders(projection, thread),
             }))
             .filter((agent) => !isAgentDone(agent, doneSet, prState))
             .sort((left, right) => statusOrder[left.status.tone] - statusOrder[right.status.tone]);
@@ -558,7 +527,6 @@ export function activityGroups(projection: RuntimeProjection): ActivityGroup[] {
         seen.add(thread.threadId);
         const agent: AgentRow = {
           ...agentRow(projection, thread),
-          providers: chatProviders(projection, thread),
         };
         byBucket.done.push({
           agent,

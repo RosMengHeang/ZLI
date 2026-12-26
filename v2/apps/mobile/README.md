@@ -254,6 +254,13 @@ phone's own X25519 key, and the device credential the desktop issued.
   the Live Activity then says to open the app, and a button press reconnects for a few seconds to
   send the answer. If iOS has already closed the app, the press is lost and nothing says so.
 - The Android `specialUse` foreground service has to be explained in the Play Console before release.
-- Pictures and pasted text open in the chat, and Markdown is drawn. Interactive pages an agent shows are named, and open on the desktop only.
+- Markdown, pictures, videos, pasted text, and the pages an agent shows all open in the chat. Pages run in a
+  sandboxed frame with no network, as on the desktop. Videos in chats on other computers are only named.
+- A video is read from the desktop in parts and kept in the cache folder while the app runs. Small ones load by
+  themselves; larger ones wait for a tap, and very large ones stay on the desktop.
+- Site icons come from Google's icon service, as on the desktop. The app never asks it about a local or
+  private address.
+- Videos and their files use native modules (`expo-video`, `expo-file-system`), so they need a new build of the
+  app, not only an update.
 - The terminal shows recent output as text and sends typed lines and a few keys. Full-screen
   programs such as editors do not render on the phone.

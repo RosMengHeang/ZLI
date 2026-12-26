@@ -36,6 +36,7 @@ const MAP = {
   external: "LinkSquare02Icon",
   eye: "ViewIcon",
   file: "File01Icon",
+  maximize: "ArrowExpand01Icon",
   folder: "Folder01Icon",
   folderOpen: "FolderOpenIcon",
   gauge: "DashboardSpeed01Icon",
@@ -78,6 +79,7 @@ const MAP = {
   user: "UserIcon",
   users: "UserMultipleIcon",
   wifi: "Wifi01Icon",
+  wrench: "Wrench01Icon",
   x: "Cancel01Icon",
   zap: "FlashIcon",
 };

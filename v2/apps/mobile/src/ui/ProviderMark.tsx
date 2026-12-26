@@ -1,9 +1,7 @@
 import { modelMaker } from "@zli-v2/client-runtime";
 import { type ReactNode, useId } from "react";
-import { StyleSheet, Text, View } from "react-native";
 import Svg, { Defs, G, LinearGradient, Path, Stop } from "react-native-svg";
 
-import { type, usePalette } from "../theme.js";
 import { Icon } from "./Icon.js";
 
 type Logo = { viewBox: string; body(id: string): ReactNode };
@@ -213,102 +211,6 @@ export function ProviderMark({ provider, size = 18, color }: { provider: string;
     </Svg>
   );
 }
-
-/** Most logos a row shows; the rest become "+n", matching the desktop sidebar's AgentStack. */
-const MAX_STACK_SHOWN = 3;
-
-/** A chat's providers as overlapping circular marks (newest/primary in front) plus "+n" when more than 3. */
-export function AgentStack({
-  providers,
-  size = 18,
-  color,
-  ringColor,
-}: {
-  providers: readonly string[];
-  size?: number;
-  color?: string;
-  ringColor?: string;
-}) {
-  const palette = usePalette();
-  const unique = [...new Set(providers.filter(Boolean))];
-  if (unique.length <= 1) {
-    return <ProviderMark provider={unique[0] ?? "unknown"} size={size} {...(color ? { color } : {})} />;
-  }
-  const shown = unique.slice(0, MAX_STACK_SHOWN);
-  const more = unique.length - shown.length;
-  const badgeSize = size + 4;
-  const overlap = Math.round(badgeSize * 0.42);
-  const ring = ringColor ?? palette.surface;
-  return (
-    <View style={stackStyles.row} pointerEvents="none">
-      {shown.map((provider, index) => (
-        <View
-          key={provider}
-          style={[
-            stackStyles.item,
-            {
-              width: badgeSize,
-              height: badgeSize,
-              borderRadius: badgeSize / 2,
-              backgroundColor: ring,
-              borderColor: ring,
-              marginLeft: index === 0 ? 0 : -overlap,
-              zIndex: MAX_STACK_SHOWN - index,
-            },
-          ]}
-        >
-          <ProviderMark provider={provider} size={size} {...(color ? { color } : {})} />
-        </View>
-      ))}
-      {more > 0 ? <Text style={[stackStyles.more, { color: palette.dim }]}>{`+${more}`}</Text> : null}
-    </View>
-  );
-}
-
-/**
- * A chat's agents in one fixed square: its own mark, with the newest other one small in the corner. Rows in a list use
- * this, so their titles line up whether a chat had one agent or five.
- */
-export function AgentMarks({
-  providers,
-  size = 22,
-  color,
-  ringColor,
-}: {
-  providers: readonly string[];
-  size?: number;
-  color: string;
-  ringColor: string;
-}) {
-  const other = providers.find((provider) => provider && provider !== providers[0]);
-  const small = Math.round(size * 0.55);
-  return (
-    <View style={{ width: size, height: size }} pointerEvents="none">
-      <ProviderMark provider={providers[0] ?? "unknown"} size={size} color={color} />
-      {other ? (
-        <View style={[stackStyles.corner, { borderRadius: small, backgroundColor: ringColor }]}>
-          <ProviderMark provider={other} size={small} color={color} />
-        </View>
-      ) : null}
-    </View>
-  );
-}
-
-const stackStyles = StyleSheet.create({
-  corner: { position: "absolute", right: -5, bottom: -4, padding: 1.5 },
-  row: { flexDirection: "row", alignItems: "center" },
-  item: {
-    alignItems: "center",
-    justifyContent: "center",
-    borderWidth: 1.5,
-  },
-  more: {
-    marginLeft: 3,
-    ...type.caption,
-    fontWeight: "600",
-    fontVariant: ["tabular-nums"],
-  },
-});
 
 /** The maker's logo for a model, or a neutral chip glyph for the default or an unknown model. */
 export function ModelMark({

@@ -6,7 +6,7 @@ import { listTime } from "../lib/buddies.js";
 import { useNavigation } from "../navigation.js";
 import { usePalette } from "../theme.js";
 import { Tappable } from "../ui/components.js";
-import { AgentMarks } from "../ui/ProviderMark.js";
+import { ProviderMark } from "../ui/ProviderMark.js";
 import { chatRowStyles, inkOf } from "./ChatRow.js";
 
 /** A chat on another computer, laid out like the desktop's own chats beside it. It opens; its menu is in the chat. */
@@ -39,7 +39,7 @@ export const MachineRow = memo(function MachineRow({
       style={({ pressed }) => [chatRowStyles.row, pressed ? { backgroundColor: palette.raised } : null]}
     >
       <View style={chatRowStyles.mark}>
-        <AgentMarks providers={[chat.provider]} color={palette.text} ringColor={palette.surface} />
+        <ProviderMark provider={chat.provider} size={22} color={palette.text} />
       </View>
       <View style={chatRowStyles.text}>
         <View style={chatRowStyles.line}>

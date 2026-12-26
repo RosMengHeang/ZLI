@@ -400,6 +400,12 @@ describe("phone message policy", () => {
     expect(decide({ type: "files.readImage", worktreeId: projectId, path: "/tmp/shot.png" })).toBe("reject");
   });
 
+  it("allows parts of a video from known worktrees, and the page an agent showed", () => {
+    expect(decide({ type: "files.readVideo", worktreeId, path: "/tmp/demo.mp4", offset: 0 })).toBe("forward");
+    expect(decide({ type: "files.readVideo", worktreeId: projectId, path: "/tmp/demo.mp4", offset: 0 })).toBe("reject");
+    expect(decide({ type: "thread.visual.read", threadId, messageId: "m" })).toBe("forward");
+  });
+
   it("keeps other Git and file commands blocked", () => {
     const blocked = [
       { type: "files.read", worktreeId, path: "src/app.ts" },
@@ -453,6 +459,7 @@ describe("a connection to another machine", () => {
       { type: "thread.interrupt", threadId },
       { type: "thread.stop", threadId },
       { type: "thread.attachment.read", threadId, path: "/tmp/a.png" },
+      { type: "thread.visual.read", threadId, messageId: "m" },
     ]) {
       expect(machine(body).kind, body.type).toBe("forward");
     }

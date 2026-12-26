@@ -1,4 +1,12 @@
-import { isCompactionRequest } from "@zli-v2/client-runtime";
+import {
+  type Citation,
+  citationsFor,
+  durationLabel,
+  groupDuration,
+  isCompactionRequest,
+  type Source,
+  turnSources,
+} from "@zli-v2/client-runtime";
 import type { ThreadActivityProjection, ThreadActivityTodo, ThreadMessageProjection } from "@zli-v2/contracts";
 
 import { oncePer } from "./listIndex.js";
@@ -188,6 +196,28 @@ export function lastTurns(items: readonly TranscriptItem[], keep: number): { sho
     }
   }
   return { shown: [...items], hidden: 0 };
+}
+
+export type TurnSources = { sources: readonly Source[]; citations: ReadonlyMap<string, Citation> };
+
+const sourcesIn = oncePer((work: WorkSummary): TurnSources | undefined => {
+  const sources = turnSources(work.steps);
+  return sources.length > 0 ? { sources, citations: citationsFor(sources) } : undefined;
+});
+
+/** The web pages each turn looked at, by turn. The same object until the turn takes another step. */
+export function sourcesByTurn(items: readonly TranscriptItem[]): ReadonlyMap<string, TurnSources> {
+  const turns = new Map<string, TurnSources>();
+  for (const item of items) {
+    const found = item.kind === "work" ? sourcesIn(item.work) : undefined;
+    if (item.kind === "work" && found) turns.set(item.work.turnId, found);
+  }
+  return turns;
+}
+
+/** How long a finished turn's steps took, or nothing when that was too short or not recorded. */
+export function workTime(work: WorkSummary): string | undefined {
+  return work.running ? undefined : durationLabel(groupDuration(work.steps));
 }
 
 /** Keys of the replies that end a turn: the last reply before the person speaks again, or the last one of all. */

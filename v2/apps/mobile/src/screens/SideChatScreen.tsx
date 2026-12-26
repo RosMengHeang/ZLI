@@ -137,6 +137,7 @@ export function SideChatScreen({ mainId }: { mainId: string }) {
         liveLabel={running ? liveLabel : "Reading the conversation"}
         turnId={side?.activeTurnId}
         nameOf={() => undefined}
+        onEdit={(text) => addToDraft(`side:${mainId}`, text)}
         useReply={{
           label: "Use in chat",
           onPress: (text) => {

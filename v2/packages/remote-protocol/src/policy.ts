@@ -26,6 +26,8 @@ export const PHONE_COMMANDS = [
   "thread.user-input",
   // The runtime serves only files that one of the thread's own messages carries.
   "thread.attachment.read",
+  // Answers only with a page the agent already showed in that chat.
+  "thread.visual.read",
   "session.delete",
   "worktree.create",
   "worktree.import",
@@ -47,6 +49,8 @@ export const PHONE_COMMANDS = [
   "files.diff",
   "files.readData",
   "files.readImage",
+  // Video files only, from the worktree and the folders agents save recordings in.
+  "files.readVideo",
   "buddy.chat.send",
   "buddy.create",
   "buddy.update",
@@ -167,6 +171,7 @@ export const MACHINE_PHONE_COMMANDS = [
   "thread.respond",
   "thread.user-input",
   "thread.attachment.read",
+  "thread.visual.read",
 ] as const satisfies readonly PhoneCommandType[];
 
 const machinePhoneCommands = new Set<string>(MACHINE_PHONE_COMMANDS);
@@ -258,6 +263,7 @@ function commandRejection(request: RpcRequest, projection: PolicyProjection): st
     case "review.pr.checkLog":
     case "review.pr.lookup":
     case "files.readImage":
+    case "files.readVideo":
       return hasWorktree(projection, command.worktreeId) ? undefined : "That worktree does not exist.";
     case "files.readData":
       if (!hasWorktree(projection, command.worktreeId)) return "That worktree does not exist.";
