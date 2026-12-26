@@ -29,6 +29,8 @@ function phoneRun(view: RunView, deletesBranch: boolean): PhoneRun {
     deletions: summary.deletions,
     ...(summary.checks ? { checks: summary.checks } : {}),
     ...(summary.costUsd !== undefined ? { costUsd: summary.costUsd } : {}),
+    ...(view.tokens !== undefined ? { tokens: view.tokens } : {}),
+    ...(view.approach ? { approach: view.approach } : {}),
     ...(summary.durationMs !== undefined && view.state !== "running" ? { durationMs: summary.durationMs } : {}),
   };
 }
@@ -69,6 +71,14 @@ export function phoneRunGroups(
       prompt: group.prompt.slice(0, 600),
       createdAt: group.createdAt,
       runs: runViews(own, group, sessions).map((view) => phoneRun(view, removable.has(view.sessionId))),
+      ...(group.verdict
+        ? {
+            verdict: {
+              text: group.verdict.text.slice(0, 4_000),
+              ...(group.verdict.pickedSessionId ? { sessionId: group.verdict.pickedSessionId } : {}),
+            },
+          }
+        : {}),
     };
   });
 }

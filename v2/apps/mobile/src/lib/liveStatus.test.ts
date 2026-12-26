@@ -26,7 +26,7 @@ describe("liveStatus", () => {
     expect(liveStatus(sampleProjection(), ROOM)).toEqual({
       threadId: ids.waiting,
       needsYou: true,
-      agent: "Claude Code",
+      agent: "New chat",
       state: "Asks to continue",
       detail: "Run a command: rm -rf build",
       badge: "Needs you",
@@ -47,7 +47,7 @@ describe("liveStatus", () => {
     expect(liveStatus({ ...sampleProjection(), requests: [] })).toEqual({
       threadId: ids.working,
       needsYou: false,
-      agent: "Codex",
+      agent: "Fix the login form",
       state: "Working",
       detail: "Working",
       badge: "Working",

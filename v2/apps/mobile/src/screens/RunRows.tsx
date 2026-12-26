@@ -1,155 +1,125 @@
 import type { PhoneRun, PhoneRunGroup } from "@zli-v2/contracts";
-import type { ReactNode } from "react";
 import { StyleSheet, Text, View } from "react-native";
 
-import { runStatus } from "../lib/runs.js";
+import type { RunsItem } from "../lib/homeList.js";
+import { runStatus, runsLine } from "../lib/runs.js";
 import { useNavigation } from "../navigation.js";
-import { mono, radius, space, TAP, type, usePalette } from "../theme.js";
-import { StatusDot, Tappable } from "../ui/components.js";
+import { space, TAP, type, usePalette } from "../theme.js";
+import { Tappable } from "../ui/components.js";
 import { Icon } from "../ui/Icon.js";
+import { ProviderMark } from "../ui/ProviderMark.js";
 import { MARK_COLUMN } from "./ChatRow.js";
 
-/** A row that belongs to the chat above it, behind a thin rule under that chat's logo. */
-function UnderChat({ children }: { children: ReactNode }) {
+/** How a run stands, small enough to sit beside a logo or a word. */
+export function RunSign({ state, asks = false }: { state: PhoneRun["state"]; asks?: boolean }) {
+  const palette = usePalette();
+  const ink = palette.tones[runStatus(state, asks).tone].ink;
+  if (state === "running") return <View style={[local.dot, { backgroundColor: ink }]} />;
+  return <Icon name={state === "done" ? "check" : "x"} size={12} color={ink} />;
+}
+
+/** Each run's agent and how it stands, in the order the runs are numbered. */
+function RunMarks({ group, asking }: { group: PhoneRunGroup; asking: readonly number[] }) {
   const palette = usePalette();
   return (
-    <View style={local.row}>
-      <View style={local.rail}>
-        <View style={[local.rule, { backgroundColor: palette.borderStrong }]} />
-      </View>
-      <View style={local.body}>{children}</View>
+    <View style={local.marks}>
+      {group.runs.map((run) => (
+        <View key={run.sessionId} style={local.mark}>
+          <ProviderMark provider={run.provider ?? "unknown"} size={16} color={palette.text} />
+          <RunSign state={run.state} asks={asking.includes(run.number)} />
+        </View>
+      ))}
     </View>
   );
 }
 
-/** The number a run is known by everywhere: in lists, in Compare, and on the desktop. */
-export function RunBadge({ number }: { number: number }) {
-  const palette = usePalette();
-  return (
-    <View style={[local.badge, { backgroundColor: palette.well, borderColor: palette.border }]}>
-      <Text style={[local.badgeText, { color: palette.text }]}>{`Run ${number}`}</Text>
-    </View>
-  );
-}
+const spoken = (group: PhoneRunGroup, asking: readonly number[]) =>
+  group.runs
+    .map((run) => `run ${run.number}, ${run.agent}, ${runStatus(run.state, asking.includes(run.number)).label}`)
+    .join(", ");
 
-export function RunRow({ run, asks }: { run: PhoneRun; asks: boolean }) {
+const NONE: readonly number[] = [];
+
+/** A chat's best-of runs in one line under it. */
+export function RunsRow({ item }: { item: RunsItem }) {
   const navigation = useNavigation();
   const palette = usePalette();
-  const status = runStatus(run.state, asks);
-  const { threadId } = run;
-  const where = run.branch ?? "No branch yet";
+  const { group, asking, title } = item;
+  const { text, ready } = runsLine(group, asking);
+  const ink = asking.length > 0 ? palette.tones.amber.ink : ready ? palette.text : palette.muted;
   return (
     <Tappable
       accessibilityRole="button"
-      accessibilityState={{ disabled: threadId === undefined }}
-      accessibilityLabel={`Run ${run.number}, ${status.label}, ${run.agent}, ${where}`}
-      accessibilityHint={threadId ? "Opens this run's chat." : "This run has no chat to open."}
-      disabled={threadId === undefined}
-      onPress={() => (threadId ? navigation.push({ name: "agent", threadId }) : undefined)}
-      focusRadius={0}
-      style={({ pressed }) => (pressed ? { backgroundColor: palette.raised } : null)}
-    >
-      <UnderChat>
-        <RunBadge number={run.number} />
-        <Text style={[local.branch, { color: palette.muted }]} numberOfLines={1} ellipsizeMode="middle">
-          {where}
-        </Text>
-        <StatusDot tone={status.tone} />
-        <Text style={[local.status, { color: palette.tones[status.tone].ink }]}>{status.label}</Text>
-      </UnderChat>
-    </Tappable>
-  );
-}
-
-export function RunsRow({ groupId, done, total }: { groupId: string; done: number; total: number }) {
-  const navigation = useNavigation();
-  const palette = usePalette();
-  if (done < total) {
-    return (
-      <UnderChat>
-        <Text style={[local.count, { color: palette.dim }]}>{`${done} of ${total} done`}</Text>
-      </UnderChat>
-    );
-  }
-  return (
-    <Tappable
-      accessibilityRole="button"
-      accessibilityLabel={`Compare ${total} runs`}
-      onPress={() => navigation.push({ name: "compareRuns", groupId })}
-      focusRadius={0}
-      style={({ pressed }) => (pressed ? { backgroundColor: palette.raised } : null)}
-    >
-      <UnderChat>
-        <Text style={[local.compare, { color: palette.text }]}>Compare runs</Text>
-        <Icon name="chevronRight" size={16} color={palette.dim} />
-      </UnderChat>
-    </Tappable>
-  );
-}
-
-/** The runs started from the open chat, above its message box. */
-export function ChatRuns({ group }: { group: PhoneRunGroup }) {
-  const navigation = useNavigation();
-  const palette = usePalette();
-  const total = group.runs.length;
-  const done = group.runs.filter((run) => run.state !== "running").length;
-  const progress = done < total ? `${done} of ${total} done` : "Ready to compare";
-  return (
-    <Tappable
-      accessibilityRole="button"
-      accessibilityLabel={`${total} runs from this chat, ${progress}`}
-      accessibilityHint="Shows the runs side by side."
+      accessibilityLabel={`${title ? `${title}, ` : ""}${text}, ${spoken(group, asking)}`}
       onPress={() => navigation.push({ name: "compareRuns", groupId: group.groupId })}
-      focusRadius={radius.island}
-      style={({ pressed }) => [
-        local.card,
-        { backgroundColor: pressed ? palette.raised : palette.surface, borderColor: palette.border },
-      ]}
+      focusRadius={0}
+      style={({ pressed }) => [local.row, pressed ? { backgroundColor: palette.raised } : null]}
     >
-      <StatusDot tone={done < total ? "blue" : "green"} />
-      <Text style={[local.compare, { color: palette.text }]}>{`${total} runs`}</Text>
-      <Text style={[local.progress, { color: palette.muted }]}>{progress}</Text>
+      <View style={local.words}>
+        {title ? (
+          <Text style={[local.title, { color: palette.dim }]} numberOfLines={1}>
+            {title}
+          </Text>
+        ) : null}
+        <Text style={[local.text, { color: ink }]} numberOfLines={1}>
+          {text}
+        </Text>
+      </View>
+      <RunMarks group={group} asking={asking} />
       <Icon name="chevronRight" size={16} color={palette.dim} />
     </Tappable>
   );
 }
 
-export function RunsFromRow({ title }: { title: string }) {
+/** The runs started from the open chat, as a row of its dock. */
+export function ChatRuns({ group, asking = NONE }: { group: PhoneRunGroup; asking?: readonly number[] }) {
+  const navigation = useNavigation();
   const palette = usePalette();
+  const { text, ready } = runsLine(group, asking);
+  const ink = asking.length > 0 ? palette.tones.amber.ink : ready ? palette.text : palette.muted;
   return (
-    <View style={local.from}>
-      <Text style={[local.count, { color: palette.dim }]} numberOfLines={1}>
-        {title}
+    <Tappable
+      accessibilityRole="button"
+      accessibilityLabel={`${text}, ${spoken(group, asking)}`}
+      onPress={() => navigation.push({ name: "compareRuns", groupId: group.groupId })}
+      focusRadius={0}
+      style={({ pressed }) => [
+        local.card,
+        { borderColor: palette.border },
+        pressed ? { backgroundColor: palette.raised } : null,
+      ]}
+    >
+      <Text style={[local.text, local.words, { color: ink }]} numberOfLines={1}>
+        {text}
       </Text>
-    </View>
+      <RunMarks group={group} asking={asking} />
+      <Icon name="chevronRight" size={16} color={palette.dim} />
+    </Tappable>
   );
 }
 
 const local = StyleSheet.create({
-  row: { flexDirection: "row", gap: space.md, minHeight: TAP, paddingHorizontal: space.md },
-  rail: { width: MARK_COLUMN, alignItems: "center" },
-  rule: { width: 1, flex: 1 },
-  body: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: space.sm },
-  badge: {
-    paddingHorizontal: space.sm,
-    paddingVertical: 2,
-    borderRadius: radius.sm,
-    borderWidth: StyleSheet.hairlineWidth,
+  row: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.sm,
+    minHeight: TAP,
+    // Starts where the chat's own words start.
+    paddingLeft: space.md + MARK_COLUMN + space.md,
+    paddingRight: space.md,
   },
-  badgeText: { ...type.caption, fontWeight: "600", fontVariant: ["tabular-nums"] },
-  branch: { ...type.caption, fontFamily: mono, flex: 1, minWidth: 0 },
-  status: { ...type.caption, fontWeight: "600" },
-  count: { ...type.caption, flex: 1, fontVariant: ["tabular-nums"] },
-  compare: { ...type.footnote, fontWeight: "600", flex: 1 },
+  words: { flex: 1, minWidth: 0 },
+  title: { ...type.caption },
+  text: { ...type.footnote, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  marks: { flexDirection: "row", alignItems: "center", gap: space.md },
+  mark: { flexDirection: "row", alignItems: "center", gap: 3 },
+  dot: { width: 6, height: 6, marginHorizontal: 3, borderRadius: 3 },
   card: {
     flexDirection: "row",
     alignItems: "center",
     gap: space.sm,
     minHeight: TAP,
     paddingHorizontal: space.md,
-    borderRadius: radius.island,
-    borderWidth: StyleSheet.hairlineWidth,
+    borderTopWidth: StyleSheet.hairlineWidth,
   },
-  progress: { ...type.caption, fontVariant: ["tabular-nums"] },
-  from: { minHeight: TAP, justifyContent: "center", paddingHorizontal: space.md },
 });

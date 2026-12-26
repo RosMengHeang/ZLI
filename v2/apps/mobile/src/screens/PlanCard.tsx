@@ -2,24 +2,24 @@ import type { ThreadActivityTodo } from "@zli-v2/contracts";
 import { useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 
-import { radius, space, TAP, type, usePalette } from "../theme.js";
+import { space, TAP, type, usePalette } from "../theme.js";
 import { Tappable } from "../ui/components.js";
 import { Icon } from "../ui/Icon.js";
 
-/** The plan the agent works through this turn: how far it is and the step it is on, with every step a tap away. */
-export function PlanCard({ todos }: { todos: readonly ThreadActivityTodo[] }) {
+/** The plan the agent works through this turn, as a row of the chat's dock: how far it is and the step it is on, with every step a tap away. */
+export function PlanRow({ todos }: { todos: readonly ThreadActivityTodo[] }) {
   const palette = usePalette();
   const [open, setOpen] = useState(false);
   const done = todos.filter((todo) => todo.status === "completed").length;
   const now = todos.find((todo) => todo.status === "in_progress") ?? todos.find((todo) => todo.status === "pending");
   return (
-    <View style={[local.card, { backgroundColor: palette.surface, borderColor: palette.border }]}>
+    <View style={[local.card, { borderColor: palette.border }]}>
       <Tappable
         accessibilityRole="button"
         accessibilityState={{ expanded: open }}
         accessibilityLabel={`Plan, ${done} of ${todos.length} done${now ? `, now ${now.text}` : ""}`}
         onPress={() => setOpen((value) => !value)}
-        focusRadius={radius.island}
+        focusRadius={0}
         style={({ pressed }) => [local.head, pressed ? { backgroundColor: palette.raised } : null]}
       >
         <Text style={[local.count, { color: palette.muted }]}>{`${done}/${todos.length}`}</Text>
@@ -58,7 +58,7 @@ export function PlanCard({ todos }: { todos: readonly ThreadActivityTodo[] }) {
 }
 
 const local = StyleSheet.create({
-  card: { borderRadius: radius.island, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
+  card: { borderTopWidth: StyleSheet.hairlineWidth },
   head: { flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: TAP, paddingHorizontal: space.md },
   count: { ...type.meta, fontVariant: ["tabular-nums"], fontWeight: "600" },
   now: { ...type.footnote, flex: 1 },

@@ -12,7 +12,7 @@ import { useLink, useMachine } from "../LinkContext.js";
 import { sendCommand } from "../lib/launch.js";
 import { activitiesOf } from "../lib/listIndex.js";
 import { useNavigation } from "../navigation.js";
-import { mono, radius, space, TAP, type, usePalette } from "../theme.js";
+import { mono, space, TAP, type, usePalette } from "../theme.js";
 import { Button, Sheet, StatusDot, Tappable } from "../ui/components.js";
 import { Icon } from "../ui/Icon.js";
 
@@ -72,7 +72,7 @@ export function useRunning(
 }
 
 /** How many things run, on one line above the composer. A tap lists them with Stop and Open. */
-export function RunningCard({
+export function RunningRow({
   entries,
   thread,
   online,
@@ -93,10 +93,11 @@ export function RunningCard({
           accessibilityLabel={`${entries.length} running, ${first.name}`}
           accessibilityHint="Lists what runs on the desktop, to open or stop it"
           onPress={() => setOpen(true)}
-          focusRadius={radius.island}
+          focusRadius={0}
           style={({ pressed }) => [
             local.card,
-            { backgroundColor: pressed ? palette.raised : palette.surface, borderColor: palette.border },
+            { borderColor: palette.border },
+            pressed ? { backgroundColor: palette.raised } : null,
           ]}
         >
           <StatusDot tone="green" />
@@ -195,8 +196,7 @@ const local = StyleSheet.create({
     gap: space.sm,
     minHeight: TAP,
     paddingHorizontal: space.md,
-    borderRadius: radius.island,
-    borderWidth: StyleSheet.hairlineWidth,
+    borderTopWidth: StyleSheet.hairlineWidth,
   },
   count: { ...type.meta, fontWeight: "600", fontVariant: ["tabular-nums"] },
   name: { ...type.meta, fontFamily: mono, flex: 1, minWidth: 0 },

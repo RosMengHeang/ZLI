@@ -4,7 +4,7 @@ import { StyleSheet, Text, View } from "react-native";
 import { useLiveLine } from "../LinkContext.js";
 import { listTime } from "../lib/buddies.js";
 import { usageLimitCopy } from "../lib/usageLimit.js";
-import { type AgentRow, type ChatLine, type Tone, terminalStatus } from "../lib/views.js";
+import { type AgentRow, type ChatLine, limitState, type Tone, terminalStatus } from "../lib/views.js";
 import { useNavigation } from "../navigation.js";
 import { mono, space, type, usePalette } from "../theme.js";
 import { SwipeRow, Tappable } from "../ui/components.js";
@@ -55,8 +55,13 @@ export function ChatRow({
   const { thread, name, helpers } = agent;
   const live = useLiveLine(thread.threadId);
   const pullRequest = useWorktreePullRequest(worktree.worktreeId, online);
-  const limited = thread.usageLimit && thread.status !== "working" ? usageLimitCopy(thread.usageLimit, now) : undefined;
-  const doing: ChatLine = limited ? { text: limited.short, tone: "amber" } : live ? { text: live } : line;
+  const held = agent.openRequests > 0 ? undefined : limitState(thread);
+  const limited = held && thread.usageLimit ? usageLimitCopy(thread.usageLimit, now).short : undefined;
+  const doing: ChatLine = limited
+    ? { text: limited, ...(held === "waiting" ? { tone: "amber" } : {}) }
+    : live
+      ? { text: live }
+      : line;
   const time = listTime(lastAt);
   const where = project ? `${project} · ${worktree.branch}` : worktree.branch;
   const openMenu = () => actions.openAgentMenu(thread, name, provider, toolsFor(thread.threadId));

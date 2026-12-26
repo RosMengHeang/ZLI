@@ -11,8 +11,9 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useLink, useQuietSnapshot } from "../LinkContext.js";
+import { chatName } from "../lib/chatName.js";
 import { TerminalFeed } from "../lib/terminalFeed.js";
-import { agentTitle, terminalStatus } from "../lib/views.js";
+import { terminalStatus } from "../lib/views.js";
 import { useNavigation } from "../navigation.js";
 import { mono, radius, space, TAP, type, usePalette } from "../theme.js";
 import { Button, EmptyState, Header, IconButton, Notice, StatusText, Tappable } from "../ui/components.js";
@@ -84,8 +85,7 @@ export function TerminalScreen({ terminalId, threadId }: { terminalId: string; t
   const thread = threadId
     ? snapshot.projection?.threads.find((candidate) => candidate.threadId === threadId)
     : undefined;
-  const title =
-    thread && snapshot.projection ? agentTitle(thread, snapshot.projection.providers) : terminal?.title || "Terminal";
+  const title = thread && snapshot.projection ? chatName(snapshot.projection, thread) : terminal?.title || "Terminal";
 
   return (
     <KeyboardAvoidingView behavior="padding" style={[local.screen, { backgroundColor: palette.canvas }]}>

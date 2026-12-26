@@ -16,7 +16,10 @@ const SCRATCH_ID = "0d3c1f8a-6b1e-4a35-9c2f-4f6e2c1a9b99";
 const uuid = (prefix: string, index: number) => `${prefix}000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
 
 type NewRun = { provider: string; model?: string | undefined };
-type DemoRun = Pick<PhoneRun, "state" | "files" | "additions" | "deletions" | "checks" | "costUsd" | "durationMs"> &
+type DemoRun = Pick<
+  PhoneRun,
+  "state" | "files" | "additions" | "deletions" | "checks" | "costUsd" | "tokens" | "durationMs"
+> &
   NewRun & { reply?: string };
 
 const FINISHED: DemoRun[] = [
@@ -29,6 +32,7 @@ const FINISHED: DemoRun[] = [
     deletions: 11,
     checks: { passed: 3, failed: 0 },
     costUsd: 0.42,
+    tokens: 184_000,
     durationMs: 134_000,
     reply: "Enter now signs in once. I moved the check into the form's submit and added a test for it.",
   },
@@ -41,6 +45,7 @@ const FINISHED: DemoRun[] = [
     deletions: 6,
     checks: { passed: 2, failed: 1 },
     costUsd: 0.19,
+    tokens: 96_000,
     durationMs: 88_000,
     reply: "The key handler is gone, so the form submits once. One older session test still fails.",
   },
@@ -73,7 +78,20 @@ export class DemoRuns {
 
   /** Puts a finished set of three under the login chat, before the phone sees anything. */
   seed(projection: RuntimeProjection): RuntimeProjection {
-    return this.#add(projection, ids.working, "Pressing Enter in the login form signs in twice. Fix it.", FINISHED);
+    const seeded = this.#add(
+      projection,
+      ids.working,
+      "Pressing Enter in the login form signs in twice. Fix it.",
+      FINISHED,
+    );
+    this.#groups = this.#groups.map((group) => ({
+      ...group,
+      verdict: {
+        text: "Run 1 fixes the cause and adds a test for it. Run 2 is smaller, but a session test still fails.",
+        ...(group.runs[0] ? { sessionId: group.runs[0].sessionId } : {}),
+      },
+    }));
+    return seeded;
   }
 
   act(action: PhoneRunAction): PhoneRunAnswer {

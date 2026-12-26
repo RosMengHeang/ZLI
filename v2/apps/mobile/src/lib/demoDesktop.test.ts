@@ -46,7 +46,7 @@ describe("demo desktop", () => {
     const link = demoLink();
     link.start();
     await until(() => link.getSnapshot().state.kind === "online" && link.getSnapshot().projection !== undefined);
-    const names = link.getSnapshot().projection?.threads.map((thread) => thread.name);
+    const names = link.getSnapshot().projection?.threads.map((thread) => thread.name ?? thread.chatTitle);
     expect(names).toEqual([
       "Fix the login form",
       "Clean the build output",

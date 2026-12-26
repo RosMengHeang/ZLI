@@ -4,14 +4,15 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Linking, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLink, useLinkSnapshot, useMachine } from "../LinkContext.js";
+import { chatName } from "../lib/chatName.js";
 import { chatDraftKey } from "../lib/drafts.js";
 import { sendCommand } from "../lib/launch.js";
 import { sideChatOf } from "../lib/sideChat.js";
 import { pullRequestLinks } from "../lib/transcript.js";
 import {
-  agentTitle,
   chatProviders,
   conversationMessages,
+  limitState,
   pendingRequests,
   providerName,
   queuedMessages,
@@ -40,9 +41,9 @@ import { ConnectionBanner } from "./ConnectionBanner.js";
 import { Devices } from "./Devices.js";
 import { HandChatSheet } from "./HandChatSheet.js";
 import { useListActions } from "./ListActions.js";
-import { PlanCard } from "./PlanCard.js";
+import { PlanRow } from "./PlanCard.js";
 import { RequestCard } from "./RequestCard.js";
-import { RunningCard, useRunning } from "./Running.js";
+import { RunningRow, useRunning } from "./Running.js";
 import { ChatRuns } from "./RunRows.js";
 import { SideChatScreen } from "./SideChatScreen.js";
 import { UpNext } from "./UpNext.js";
@@ -113,7 +114,9 @@ function ChatScreen({ threadId: openedId }: { threadId: string }) {
     );
   }
 
-  const name = agentTitle(thread, projection.providers);
+  const name = chatName(projection, thread);
+  const agentName = thread.name?.trim() || providerName(thread.provider, projection.providers);
+  const held = limitState(thread);
   const worktree = projection.worktrees.find((candidate) => candidate.worktreeId === thread.worktreeId);
   const status = threadStatus(thread, requests.length);
   const queued = queuedMessages(projection, threadId);
@@ -257,12 +260,12 @@ function ChatScreen({ threadId: openedId }: { threadId: string }) {
         turnId={thread.activeTurnId}
         nameOf={(id) => {
           const sender = projection.threads.find((candidate) => candidate.threadId === id);
-          return sender && agentTitle(sender, projection.providers);
+          return sender && chatName(projection, sender);
         }}
         empty={
           <EmptyState
             icon="message"
-            title={`Give ${name} a task`}
+            title={`Give ${agentName} a task`}
             message={
               ended
                 ? "This conversation has no messages."
@@ -275,10 +278,10 @@ function ChatScreen({ threadId: openedId }: { threadId: string }) {
             {requests.map(({ request }) => (
               <RequestCard key={request.requestId} request={request} provider={thread.provider} />
             ))}
-            {thread.usageLimit && !working ? (
+            {thread.usageLimit && held ? (
               <UsageLimitNotice thread={thread} limit={thread.usageLimit} online={online} onError={setError} />
             ) : null}
-            {thread.errorMessage ? (
+            {thread.errorMessage && !held ? (
               <Notice tone="error" title="The agent reported an error" message={thread.errorMessage} />
             ) : null}
             <UpNext queued={queued} online={online} onError={setError} />
@@ -287,11 +290,27 @@ function ChatScreen({ threadId: openedId }: { threadId: string }) {
       />
       <View style={[local.dock, { paddingBottom: insets.bottom + space.sm }]}>
         <ConnectionBanner />
-        {plan ? <PlanCard todos={plan} /> : null}
-        <RunningCard entries={running} thread={thread} online={online} />
-        {runs.map((group) => (
-          <ChatRuns key={group.groupId} group={group} />
-        ))}
+        <View
+          style={
+            plan || running.length > 0 || runs.length > 0
+              ? [local.status, { backgroundColor: palette.surface, borderColor: palette.border }]
+              : local.noStatus
+          }
+        >
+          <View style={local.statusRows}>
+            {plan ? <PlanRow todos={plan} /> : null}
+            <RunningRow entries={running} thread={thread} online={online} />
+            {runs.map((group) => (
+              <ChatRuns
+                key={group.groupId}
+                group={group}
+                asking={group.runs
+                  .filter((run) => (projection.requests ?? []).some((request) => request.threadId === run.threadId))
+                  .map((run) => run.number)}
+              />
+            ))}
+          </View>
+        </View>
         {error ? <Notice tone="error" message={error} /> : null}
         {over ? (
           <View style={[local.ended, { backgroundColor: palette.surface, borderColor: palette.border }]}>
@@ -321,7 +340,7 @@ function ChatScreen({ threadId: openedId }: { threadId: string }) {
             waiting={waiting}
             movesChats={!machine && snapshot.switches !== undefined}
             needsContext={needsContext}
-            name={name}
+            name={agentName}
             provider={projection.providers?.find((entry) => entry.provider === thread.provider)}
             allProviders={projection.providers}
             hasMessages={said}
@@ -385,6 +404,11 @@ const local = StyleSheet.create({
     paddingTop: space.xs,
     gap: space.sm,
   },
+  status: { borderRadius: radius.island, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
+  // The list of what runs can be open after the last of it ended, so this stays, without the dock's gap.
+  noStatus: { marginBottom: -space.sm },
+  // Every row draws the line above it, and the first one's is cut off by the card.
+  statusRows: { marginTop: -StyleSheet.hairlineWidth },
   ended: { borderRadius: radius.island, borderWidth: StyleSheet.hairlineWidth, padding: space.lg, gap: space.md },
   endedText: { ...type.footnote },
 });

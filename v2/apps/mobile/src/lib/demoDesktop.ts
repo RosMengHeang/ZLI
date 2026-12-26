@@ -780,7 +780,7 @@ export function demoProjection(): RuntimeProjection {
     threads: [
       ...base.threads.map((thread) => ({
         ...thread,
-        name: names[thread.threadId],
+        chatTitle: names[thread.threadId],
         // The demo agents switch model and permissions mid-chat, so the composer's pickers can be tried.
         capabilities: { ...thread.capabilities, modelSwitch: "in-session", permissionSwitch: "in-session" },
         ...(thread.provider === "codex" ? { model: "gpt-5.5-codex" } : {}),
@@ -793,7 +793,7 @@ export function demoProjection(): RuntimeProjection {
         threadId: "3c4d5e6f-7a8b-4c3d-8e4f-5a6b7c8d9e10",
         worktreeId: ids.main,
         provider: "droid",
-        name: "Write the changelog",
+        chatTitle: "Write the changelog",
         status: "idle",
         capabilities: { modelSwitch: "in-session", permissionSwitch: "in-session" },
         suggestion: { id: "demo-notes", text: "Add the beta fixes too, then open a pull request." },

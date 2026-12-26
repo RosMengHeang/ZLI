@@ -26,7 +26,7 @@ import { ConnectionBanner } from "./ConnectionBanner.js";
 import { ArrangeFolders, FolderMenu } from "./Folders.js";
 import { useListActions } from "./ListActions.js";
 import { MachineRow } from "./MachineRow.js";
-import { RunRow, RunsFromRow, RunsRow } from "./RunRows.js";
+import { RunsRow } from "./RunRows.js";
 import { useMinuteClock } from "./UsageLimitNotice.js";
 
 export function HomeScreen() {
@@ -125,12 +125,8 @@ export function HomeScreen() {
             compact={prefs.compactList}
           />
         );
-      case "run":
-        return <RunRow run={item.run} asks={item.asks} />;
       case "runs":
-        return <RunsRow groupId={item.groupId} done={item.done} total={item.total} />;
-      case "runsFrom":
-        return <RunsFromRow title={item.title} />;
+        return <RunsRow item={item} />;
       case "more":
         return (
           <Row
@@ -260,7 +256,9 @@ export function HomeScreen() {
                 onStart={() => navigation.push({ name: "start", projectId: item.section.project.projectId })}
               />
             ) : (
-              <IslandRow edge={edgeOf(items, index)}>{row(item)}</IslandRow>
+              <IslandRow edge={edgeOf(items, index)} joined={items[index + 1]?.kind === "runs"}>
+                {row(item)}
+              </IslandRow>
             )
           }
         />
@@ -277,8 +275,11 @@ export function HomeScreen() {
   );
 }
 
-/** One row of an island. A virtualized list has no box around a group, so each row draws its part of the border. */
-function IslandRow({ edge, children }: { edge: Edge; children: ReactNode }) {
+/**
+ * One row of an island. A virtualized list has no box around a group, so each row draws its part of the border.
+ * A chat is `joined` to its runs below, with no divider between them.
+ */
+function IslandRow({ edge, joined, children }: { edge: Edge; joined: boolean; children: ReactNode }) {
   const palette = usePalette();
   return (
     <View
@@ -290,7 +291,7 @@ function IslandRow({ edge, children }: { edge: Edge; children: ReactNode }) {
       ]}
     >
       {children}
-      {edge.last ? null : <View style={[local.divider, { backgroundColor: palette.separator }]} />}
+      {edge.last || joined ? null : <View style={[local.divider, { backgroundColor: palette.separator }]} />}
     </View>
   );
 }

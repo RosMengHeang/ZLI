@@ -69,6 +69,18 @@ export function wasTakenOver(threads: readonly ThreadProjection[], threadId: str
   return next !== undefined && next.threadId !== threadId;
 }
 
+/** The thread a chat goes on under, after any agents that took it over. */
+export function carriedBy(threads: readonly ThreadProjection[], threadId: string): string {
+  const next = successors(threads);
+  const seen = new Set([threadId]);
+  let current = threadId;
+  for (let after = next.get(current); after && !seen.has(after.threadId); after = next.get(current)) {
+    current = after.threadId;
+    seen.add(current);
+  }
+  return current;
+}
+
 /** Whether two thread lists differ only in when an agent last did something, which happens on every word. */
 export function sameThreads(before: readonly ThreadProjection[], after: readonly ThreadProjection[]): boolean {
   if (before === after) return true;

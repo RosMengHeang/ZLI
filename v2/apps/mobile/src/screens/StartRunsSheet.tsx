@@ -10,7 +10,6 @@ import { Button, Notice, Segmented, Sheet, Tappable } from "../ui/components.js"
 import { Icon } from "../ui/Icon.js";
 import { ModelPicker } from "../ui/ModelPicker.js";
 import { ModelMark, ProviderMark } from "../ui/ProviderMark.js";
-import { RunBadge } from "./RunRows.js";
 
 const COUNTS = RUN_COUNTS.map((count) => ({ value: String(count), label: String(count) }));
 
@@ -116,7 +115,7 @@ export function StartRunsSheet({
                     },
                   ]}
                 >
-                  <RunBadge number={index + 1} />
+                  <Text style={[local.number, { color: palette.dim }]}>{index + 1}</Text>
                   <ProviderMark provider={pick.provider} size={18} color={palette.text} />
                   <View style={local.words}>
                     <Text style={[local.agent, { color: palette.text }]} numberOfLines={1}>
@@ -168,6 +167,7 @@ export function StartRunsSheet({
 }
 
 const local = StyleSheet.create({
+  number: { ...type.footnote, width: 12, fontVariant: ["tabular-nums"] },
   body: { paddingHorizontal: space.md, paddingBottom: space.sm, gap: space.md },
   list: { maxHeight: 280 },
   run: {

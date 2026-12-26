@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { demoProjection } from "./demoDesktop.js";
 import { ids } from "./fixtures.js";
 import { byFolder, byNeed, edgeOf, FOLDER_CHATS_SHOWN, machineItems } from "./homeList.js";
+import { runsLine } from "./runs.js";
 import { projectSections } from "./views.js";
 
 const projection = demoProjection();
@@ -121,9 +122,8 @@ describe("best-of runs", () => {
     ]);
     const items = byNeed(withRuns, true, [group]);
     const chatAt = items.findIndex((item) => item.kind === "chat" && item.key === ids.working);
-    expect(items[chatAt + 1]).toMatchObject({ kind: "run", key: "run:run-session-1", groupId: "runs-1" });
-    expect(items[chatAt + 2]).toMatchObject({ kind: "run", key: "run:run-session-2" });
-    expect(items[chatAt + 3]).toMatchObject({ kind: "runs", done: 1, total: 2 });
+    expect(items[chatAt + 1]).toMatchObject({ kind: "runs", key: "runs:runs-1", group, asking: [] });
+    expect(runsLine(group)).toEqual({ text: "1 of 2 runs finished", ready: false });
     // The runs are not chats: the list is the same as one without them at all.
     expect(items.filter((item) => item.kind === "chat")).toEqual(
       byNeed(projection, true).filter((item) => item.kind === "chat"),
@@ -131,13 +131,20 @@ describe("best-of runs", () => {
     expect(items.filter((item) => item.kind === "chat" && item.key.startsWith("run-thread"))).toEqual([]);
   });
 
-  it("counts the finished runs until all of them have stopped", () => {
+  it("offers to compare once all runs stopped, and says which one asks something", () => {
     const finished = runGroup([
       { state: "done", threadId: "run-thread-1", sessionId: "run-session-1" },
       { state: "failed", threadId: "run-thread-2", sessionId: "run-session-2" },
     ]);
-    const items = byNeed(withRuns, true, [finished]);
-    expect(items.find((item) => item.kind === "runs")).toMatchObject({ done: 2, total: 2 });
+    expect(runsLine(finished)).toEqual({ text: "Compare 2 runs", ready: true });
+    const [request] = projection.requests ?? [];
+    const asked = {
+      ...withRuns,
+      requests: [{ ...request, requestId: "run-asks", threadId: "run-thread-2" }],
+    } as unknown as typeof projection;
+    const row = byNeed(asked, true, [finished]).find((item) => item.kind === "runs");
+    expect(row).toMatchObject({ asking: [2] });
+    expect(runsLine(finished, [2])).toEqual({ text: "Run 2 needs you", ready: false });
   });
 
   it("keeps a group whose chat is not listed under a heading of its own", () => {
@@ -152,7 +159,7 @@ describe("best-of runs", () => {
     const items = byNeed(withRuns, undefined, [orphan]);
     const head = items.findIndex((item) => item.kind === "group" && item.key === "runs-from:runs-1");
     expect(head).toBeGreaterThanOrEqual(0);
-    expect(items.slice(head + 1, head + 4).map((item) => item.kind)).toEqual(["run", "run", "runs"]);
+    expect(items[head + 1]?.kind).toBe("runs");
   });
 
   it("keeps runs with their folder, and hides them when it folds", () => {
@@ -163,7 +170,7 @@ describe("best-of runs", () => {
     ]);
     const items = byFolder(withRuns, sections, { collapsed: [], expanded: new Set() }, [group]);
     const chatAt = items.findIndex((item) => item.kind === "chat" && item.key === ids.working);
-    expect(items.slice(chatAt + 1, chatAt + 4).map((item) => item.kind)).toEqual(["run", "run", "runs"]);
+    expect(items[chatAt + 1]?.kind).toBe("runs");
     expect(items.filter((item) => item.kind === "chat")).toEqual(
       byFolder(projection, projectSections(projection), { collapsed: [], expanded: new Set() }).filter(
         (item) => item.kind === "chat",
@@ -172,11 +179,10 @@ describe("best-of runs", () => {
 
     const stopped = { ...group, sourceThreadId: "not-listed", sourceSessionId: "not-listed" };
     const elsewhere = byFolder(withRuns, sections, { collapsed: [], expanded: new Set() }, [stopped]);
-    expect(elsewhere.find((item) => item.kind === "runsFrom")).toMatchObject({ title: "Runs from feature/login" });
-    expect(elsewhere.filter((item) => item.kind === "run")).toHaveLength(2);
+    expect(elsewhere.filter((item) => item.kind === "runs")).toMatchObject([{ title: "Runs from feature/login" }]);
 
     const folded = byFolder(withRuns, sections, { collapsed: [ids.project], expanded: new Set() }, [group]);
-    expect(folded.filter((item) => item.kind === "run")).toEqual([]);
+    expect(folded.filter((item) => item.kind === "runs")).toEqual([]);
   });
 });
 

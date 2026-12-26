@@ -1,10 +1,4 @@
-import type {
-  PhoneRun,
-  PhoneRunGroup,
-  RuntimeProjection,
-  TerminalProjection,
-  WorktreeProjection,
-} from "@zli-v2/contracts";
+import type { PhoneRunGroup, RuntimeProjection, TerminalProjection, WorktreeProjection } from "@zli-v2/contracts";
 import type { PhoneMachine, PhoneMachineChat } from "@zli-v2/remote-protocol";
 
 import {
@@ -36,14 +30,15 @@ export type ChatItem = {
   lastAt: string | undefined;
 };
 
-/** One best-of run, listed under the chat it came from. */
-export type RunItem = {
-  kind: "run";
+/** A chat's best-of runs, in one row under it. */
+export type RunsItem = {
+  kind: "runs";
   key: string;
-  groupId: string;
-  run: PhoneRun;
-  /** The run asks the person something, which counts as still running. */
-  asks: boolean;
+  group: PhoneRunGroup;
+  /** Numbers of the runs that ask the person something, which count as still running. */
+  asking: number[];
+  /** Names the runs in a folder that does not list their chat. */
+  title?: string | undefined;
 };
 
 /** Heads the chats of another machine. */
@@ -83,11 +78,7 @@ export type HomeItem =
   | { kind: "emptyFolder"; key: string; projectId: string }
   | { kind: "more"; key: string; projectId: string; hidden: number }
   | ChatItem
-  | RunItem
-  /** Ends a group's runs: how many are done, then the way to compare them. */
-  | { kind: "runs"; key: string; groupId: string; done: number; total: number }
-  /** Names the runs whose chat is not listed in this folder. */
-  | { kind: "runsFrom"; key: string; title: string }
+  | RunsItem
   | {
       kind: "shell";
       key: string;
@@ -96,16 +87,7 @@ export type HomeItem =
       project?: string | undefined;
     };
 
-const ROWS: ReadonlySet<HomeItem["kind"]> = new Set([
-  "chat",
-  "shell",
-  "more",
-  "emptyFolder",
-  "run",
-  "runs",
-  "runsFrom",
-  "machineChat",
-]);
+const ROWS: ReadonlySet<HomeItem["kind"]> = new Set(["chat", "shell", "more", "emptyFolder", "runs", "machineChat"]);
 
 export function edgeOf(items: readonly HomeItem[], index: number): Edge {
   const row = (at: number) => {
@@ -125,39 +107,29 @@ function runLister(projection: RuntimeProjection, groups: readonly PhoneRunGroup
   ]);
   const members = new Set(groups.flatMap(({ runs }) => runs.flatMap((run) => (run.threadId ? [run.threadId] : []))));
   const listed = new Set<string>();
-  const rows = (group: PhoneRunGroup): HomeItem[] => {
+  const asks = (run: PhoneRunGroup["runs"][number]) => run.threadId !== undefined && asking.has(run.threadId);
+  const row = (group: PhoneRunGroup, title?: string): RunsItem => {
     listed.add(group.groupId);
-    return [
-      ...group.runs.map(
-        (run): RunItem => ({
-          kind: "run",
-          key: `run:${run.sessionId}`,
-          groupId: group.groupId,
-          run,
-          asks: run.threadId !== undefined && asking.has(run.threadId),
-        }),
-      ),
-      {
-        kind: "runs",
-        key: `runs:${group.groupId}`,
-        groupId: group.groupId,
-        done: group.runs.filter((run) => run.state !== "running").length,
-        total: group.runs.length,
-      },
-    ];
+    return {
+      kind: "runs",
+      key: `runs:${group.groupId}`,
+      group,
+      asking: group.runs.filter(asks).map((run) => run.number),
+      ...(title ? { title } : {}),
+    };
   };
   return {
     isRun: (agent: AgentRow) => members.has(agent.thread.threadId),
-    asks: (group: PhoneRunGroup) => group.runs.some((run) => run.threadId !== undefined && asking.has(run.threadId)),
-    under: ({ thread }: AgentRow): HomeItem[] =>
+    asks: (group: PhoneRunGroup) => group.runs.some(asks),
+    under: ({ thread }: AgentRow): RunsItem[] =>
       groups
         .filter(
           (group) =>
             !listed.has(group.groupId) &&
             (group.sourceThreadId === thread.threadId || group.sourceSessionId === thread.sessionId),
         )
-        .flatMap(rows),
-    rows,
+        .map((group) => row(group)),
+    row,
     left: () => groups.filter((group) => !listed.has(group.groupId)),
   };
 }
@@ -221,6 +193,7 @@ export function byNeed(
   };
   add("waiting");
   add("working");
+  add("scheduled");
   // Done comes last, so its place is kept until it is known which chats it lists.
   const at = items.length;
   if (shells.length > 0) {
@@ -230,7 +203,7 @@ export function byNeed(
     }
   }
   add("done");
-  items.splice(at, 0, ...runs.left().flatMap((group) => [runsHead(group), ...runs.rows(group)]));
+  items.splice(at, 0, ...runs.left().flatMap((group) => [runsHead(group), runs.row(group)]));
   return items;
 }
 
@@ -286,7 +259,7 @@ export function byFolder(
     const apart = new Set(runs.left());
     for (const group of groups) {
       if (!apart.has(group)) continue;
-      items.push({ kind: "runsFrom", key: `runs-from:${group.groupId}`, title: runsTitle(group) }, ...runs.rows(group));
+      items.push(runs.row(group, runsTitle(group)));
     }
     if (chats.length > FOLDER_CHATS_SHOWN) {
       items.push({ kind: "more", key: `more:${projectId}`, projectId, hidden: chats.length - shown.length });
@@ -295,7 +268,7 @@ export function byFolder(
   }
   // Runs that have no folder yet, such as those whose worktrees are still being made.
   for (const group of runs.left()) {
-    if (!folded.has(group.groupId)) items.push(runsHead(group), ...runs.rows(group));
+    if (!folded.has(group.groupId)) items.push(runsHead(group), runs.row(group));
   }
   return items;
 }

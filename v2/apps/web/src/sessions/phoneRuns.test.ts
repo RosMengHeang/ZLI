@@ -132,6 +132,14 @@ describe("phoneRunGroups", () => {
     expect(published.runs[0]).toMatchObject({ state: "done", durationMs: 120_000 });
   });
 
+  it("passes on the reviewer's verdict and pick, cut to what a phone reads", () => {
+    const judged = { ...group, verdict: { text: "y".repeat(5_000), pickedSessionId: "s-run-2" } } as RunGroup;
+    const [published] = phoneRunGroups(projection, [judged], sessions);
+    expect(published?.verdict?.text).toHaveLength(4_000);
+    expect(published?.verdict?.sessionId).toBe("s-run-2");
+    expect(phoneRunGroups(projection, [group], sessions)[0]).not.toHaveProperty("verdict");
+  });
+
   it("does not delete the branch of a shared folder or a project's own checkout", () => {
     const shared = phoneRunGroups(projection, [group], [...sessions, session("s-out", "t-out", "w-run-2")]);
     expect(shared[0]?.runs.map((run) => run.deletesBranch)).toEqual([true, false]);

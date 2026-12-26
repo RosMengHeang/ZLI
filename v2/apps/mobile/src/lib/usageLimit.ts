@@ -1,6 +1,8 @@
 import type { RuntimeProjection, ThreadProjection } from "@zli-v2/contracts";
 
-import { agentTitle, buddySide } from "./views.js";
+import { chatName } from "./chatName.js";
+import { wasTakenOver } from "./listIndex.js";
+import { buddySide, limitState } from "./views.js";
 
 export type UsageLimit = NonNullable<ThreadProjection["usageLimit"]>;
 
@@ -50,13 +52,17 @@ export function usageLimitCopy(limit: UsageLimit, now: number): UsageLimitCopy {
 
 export type LimitedAgent = { thread: ThreadProjection; limit: UsageLimit; name: string };
 
-/** Agents stopped at a usage limit, for the home screen's "Needs you" list. */
+/** Agents stopped at a usage limit until the person acts, as the home screen's "Needs you" list has them. */
 export function limitedAgents(projection: RuntimeProjection | undefined): LimitedAgent[] {
   if (!projection) return [];
   const isBuddys = buddySide(projection);
   return projection.threads.flatMap((thread) =>
-    thread.usageLimit && thread.status !== "working" && !isBuddys(thread)
-      ? [{ thread, limit: thread.usageLimit, name: agentTitle(thread, projection.providers) }]
+    thread.usageLimit &&
+    limitState(thread) === "waiting" &&
+    thread.status !== "stopped" &&
+    !wasTakenOver(projection.threads, thread.threadId) &&
+    !isBuddys(thread)
+      ? [{ thread, limit: thread.usageLimit, name: chatName(projection, thread) }]
       : [],
   );
 }

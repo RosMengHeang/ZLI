@@ -22,7 +22,7 @@ import {
   reviewFor,
   splitPath,
 } from "../lib/changes.js";
-import { agentTitle } from "../lib/views.js";
+import { chatName } from "../lib/chatName.js";
 import { useNavigation } from "../navigation.js";
 import { mono, radius, space, type, usePalette } from "../theme.js";
 import { Button, EmptyState, Field, Header, IconButton, Notice, Row, Section } from "../ui/components.js";
@@ -146,7 +146,7 @@ export function ChangesScreen({ worktreeId, threadId }: { worktreeId: string; th
   const header = (
     <>
       <Header
-        title={thread && projection ? agentTitle(thread, projection.providers) : "Changes"}
+        title={thread && projection ? chatName(projection, thread) : "Changes"}
         {...(branchName ? { subtitle: branchName, subtitleMono: true } : {})}
         onBack={navigation.back}
         actions={

@@ -1,4 +1,4 @@
-import { agentTitle, conversationThreads, providerName, threadMessages } from "@zli-v2/client-runtime";
+import { conversationThreads, providerName, threadMessages } from "@zli-v2/client-runtime";
 import type {
   PermissionMode,
   ProjectProjection,
@@ -24,7 +24,8 @@ import { worktreeRoot } from "@zli-v2/remote-protocol";
 import { describeRequest } from "./alerts.js";
 import { splitAttachedContext } from "./attachedContext.js";
 import { splitAttachedFiles } from "./attachedFiles.js";
-import { groupBy, messagesByThread, oncePer, threadsById, wasTakenOver } from "./listIndex.js";
+import { chatName } from "./chatName.js";
+import { carriedBy, groupBy, messagesByThread, oncePer, threadsById, wasTakenOver } from "./listIndex.js";
 import { previewText } from "./markdown.js";
 
 export { agentTitle, providerName, threadMessages } from "@zli-v2/client-runtime";
@@ -32,8 +33,28 @@ export { agentTitle, providerName, threadMessages } from "@zli-v2/client-runtime
 export type Tone = "neutral" | "blue" | "green" | "amber" | "red";
 export type StatusView = { label: string; tone: Tone };
 
-export function threadStatus(thread: Pick<ThreadProjection, "status">, openRequests: number): StatusView {
+/**
+ * Whether a usage limit holds the agent: "waiting" until the person does something, or "scheduled" when it carries on
+ * by itself after the reset. An agent that runs again is held by nothing, whatever limit it still carries.
+ */
+export function limitState(
+  thread: Pick<ThreadProjection, "status" | "usageLimit">,
+): "waiting" | "scheduled" | undefined {
+  if (!thread.usageLimit || thread.status === "working" || thread.status === "starting") return undefined;
+  return thread.usageLimit.autoResume && thread.usageLimit.resetsAt ? "scheduled" : "waiting";
+}
+
+export function threadStatus(
+  thread: Pick<ThreadProjection, "status" | "usageLimit">,
+  openRequests: number,
+): StatusView {
   if (openRequests > 0 || thread.status === "waiting") return { label: "Needs you", tone: "amber" };
+  const limit = limitState(thread);
+  if (limit) {
+    return limit === "waiting"
+      ? { label: "Limit reached", tone: "amber" }
+      : { label: "Resumes by itself", tone: "neutral" };
+  }
   switch (thread.status) {
     case "starting":
       return { label: "Starting", tone: "neutral" };
@@ -80,7 +101,7 @@ export type WorktreeSection = {
 
 export type ProjectSection = { project: ProjectProjection; worktrees: WorktreeSection[]; stoppedAgents: number };
 
-export type ActivityBucket = "waiting" | "working" | "done";
+export type ActivityBucket = "waiting" | "working" | "scheduled" | "done";
 
 /** What a chat does, asks for, or said last, with a tone when it needs the person or went wrong. */
 export type ChatLine = { text: string; tone?: Tone };
@@ -125,7 +146,7 @@ export function agentRow(projection: RuntimeProjection, thread: ThreadProjection
   const openRequests = requestsOf(projection, thread.threadId).length;
   return {
     thread,
-    name: agentTitle(thread, projection.providers),
+    name: chatName(projection, thread),
     status: threadStatus(thread, openRequests),
     openRequests,
     helpers: 0,
@@ -216,15 +237,24 @@ export function buddySide(
 }
 
 /** The listed chat a thread belongs inside: the one whose agent started it, or the one a side chat was opened from. */
-export function hostOf(live: ReadonlyMap<string, ThreadProjection>, thread: ThreadProjection): string | undefined {
+export function hostOf(
+  live: ReadonlyMap<string, ThreadProjection>,
+  thread: ThreadProjection,
+  /** Finds the agent that has a chat now, for a parent that another agent took over. */
+  now: (threadId: string) => string = (threadId) => threadId,
+): string | undefined {
   let host: string | undefined;
   const seen = new Set<string>([thread.threadId]);
-  let above = parentOf(thread);
+  const up = (from: ThreadProjection) => {
+    const parent = parentOf(from);
+    return parent && now(parent);
+  };
+  let above = up(thread);
   while (above && live.has(above) && !seen.has(above)) {
     host = above;
     seen.add(above);
     const next = live.get(above);
-    above = next && parentOf(next);
+    above = next && up(next);
   }
   return host;
 }
@@ -273,7 +303,12 @@ export function projectSections(projection: RuntimeProjection, options: ProjectS
   const asking = askingThreads(projection);
   const live = new Map<string, ThreadProjection>(
     chats
-      .filter((thread) => thread.status !== "stopped" || asking.has(thread.threadId))
+      .filter(
+        (thread) =>
+          asking.has(thread.threadId) ||
+          // An agent that stopped at its limit stays failed for good once another agent has its chat.
+          (thread.status !== "stopped" && !wasTakenOver(projection.threads, thread.threadId)),
+      )
       .map((thread) => [thread.threadId, thread]),
   );
   const hosted = new Set<string>();
@@ -281,7 +316,7 @@ export function projectSections(projection: RuntimeProjection, options: ProjectS
   const asked = new Set<string>();
   const helpers = new Map<string, number>();
   for (const thread of live.values()) {
-    const host = hostOf(live, thread);
+    const host = hostOf(live, thread, (threadId) => carriedBy(projection.threads, threadId));
     if (!host) continue;
     hosted.add(thread.threadId);
     if (asking.has(thread.threadId)) asked.add(host);
@@ -431,7 +466,9 @@ export function moveProjectOrder(
 }
 
 function threadBucket(row: AgentRow): ActivityBucket {
-  if (row.openRequests > 0 || row.thread.status === "waiting" || row.thread.usageLimit) return "waiting";
+  if (row.openRequests > 0 || row.thread.status === "waiting") return "waiting";
+  const limit = limitState(row.thread);
+  if (limit) return limit;
   if (row.thread.status === "working" || row.thread.status === "starting") return "working";
   return "done";
 }
@@ -450,7 +487,9 @@ const messagePreview = oncePer((message: ThreadMessageProjection): string => {
 export function chatLine(projection: RuntimeProjection, thread: ThreadProjection): ChatLine {
   const request = requestsOf(projection, thread.threadId)[0];
   if (request) return { text: describeRequest(thread, request).body, tone: "amber" };
-  if (thread.usageLimit && thread.status !== "working") return { text: "Usage limit reached", tone: "amber" };
+  const limit = limitState(thread);
+  if (limit)
+    return limit === "waiting" ? { text: "Usage limit reached", tone: "amber" } : { text: "Resumes by itself" };
   if (thread.status === "waiting") return { text: "Waiting for you", tone: "amber" };
   if (thread.status === "failed") {
     return { text: thread.errorMessage ? `Failed: ${thread.errorMessage}` : "Failed", tone: "red" };
@@ -477,6 +516,7 @@ export function lastMessageAt(projection: RuntimeProjection, thread: ThreadProje
 const BUCKET_META: readonly { bucket: ActivityBucket; title: string; tone: Tone }[] = [
   { bucket: "waiting", title: "Needs you", tone: "amber" },
   { bucket: "working", title: "Working", tone: "blue" },
+  { bucket: "scheduled", title: "Resumes later", tone: "neutral" },
   { bucket: "done", title: "Done", tone: "green" },
 ];
 
@@ -491,7 +531,7 @@ export function activityGroups(projection: RuntimeProjection): ActivityGroup[] {
   const chats = projection.threads.filter((thread) => !isBuddys(thread));
   const stoppedByWorktree = groupBy(chats, (thread) => (thread.status === "stopped" ? thread.worktreeId : undefined));
   const allById = new Map<string, ThreadProjection>(chats.map((t) => [t.threadId, t]));
-  const byBucket: Record<ActivityBucket, ActivityCardRow[]> = { waiting: [], working: [], done: [] };
+  const byBucket: Record<ActivityBucket, ActivityCardRow[]> = { waiting: [], working: [], scheduled: [], done: [] };
   const seen = new Set<string>();
   for (const section of sections) {
     for (const entry of section.worktrees) {
@@ -565,7 +605,7 @@ export function pendingRequests(projection: RuntimeProjection | undefined, threa
   return (projection.requests ?? []).flatMap((request) => {
     if (threadId !== undefined && request.threadId !== threadId) return [];
     const thread = projection.threads.find((candidate) => candidate.threadId === request.threadId);
-    return thread && !isBuddys(thread) ? [{ request, thread, name: agentTitle(thread, projection.providers) }] : [];
+    return thread && !isBuddys(thread) ? [{ request, thread, name: chatName(projection, thread) }] : [];
   });
 }
 

@@ -23,6 +23,70 @@ export function checksLabel(checks: PhoneRun["checks"]): string {
   return `${checks.passed} of ${checks.passed + checks.failed} passed`;
 }
 
+/** Checks in a table cell: how many passed of how many ran. */
+export function checksCell(checks: PhoneRun["checks"]): string | undefined {
+  const total = checks ? checks.passed + checks.failed : 0;
+  return total > 0 ? `${checks?.passed}/${total}` : undefined;
+}
+
+export type RunLead = "fastest" | "cheapest" | "smallest";
+
+export const LEAD_LABEL: Record<RunLead, string> = {
+  fastest: "Fastest",
+  cheapest: "Cheapest",
+  smallest: "Smallest change",
+};
+
+/**
+ * The finished run that leads on each number, by the desktop's rules: nothing leads on a tie, or while a finished
+ * run's number is unknown.
+ */
+export function runLeads(runs: readonly PhoneRun[]): Partial<Record<RunLead, number>> {
+  const done = runs.filter((run) => run.state === "done");
+  const lowest = (among: readonly PhoneRun[], value: (run: PhoneRun) => number | undefined): number | undefined => {
+    const known = among.flatMap((run) => {
+      const amount = value(run);
+      return amount === undefined ? [] : [{ number: run.number, amount }];
+    });
+    if (known.length < 2 || known.length < among.length) return undefined;
+    const best = Math.min(...known.map((entry) => entry.amount));
+    const leaders = known.filter((entry) => entry.amount === best);
+    return leaders.length === 1 ? leaders[0]?.number : undefined;
+  };
+  const fastest = lowest(done, (run) => run.durationMs);
+  const cheapest = lowest(done, (run) => run.costUsd);
+  // A run that changed nothing did not make the smallest change.
+  const smallest = lowest(
+    done.filter((run) => run.files > 0),
+    (run) => run.additions + run.deletions,
+  );
+  return { ...(fastest ? { fastest } : {}), ...(cheapest ? { cheapest } : {}), ...(smallest ? { smallest } : {}) };
+}
+
+/** The run Compare opens on: the reviewer's pick, else the first that finished. */
+export function firstShown(group: PhoneRunGroup): PhoneRun | undefined {
+  return (
+    group.runs.find((run) => run.sessionId === group.verdict?.sessionId) ??
+    group.runs.find((run) => run.state === "done") ??
+    group.runs[0]
+  );
+}
+
+/** What a group of runs comes to, in one line. */
+export function runsLine(group: PhoneRunGroup, asking: readonly number[] = []): { text: string; ready: boolean } {
+  const total = group.runs.length;
+  if (asking.length > 0) {
+    return {
+      text: asking.length === 1 ? `Run ${asking[0]} needs you` : `Runs ${asking.join(" and ")} need you`,
+      ready: false,
+    };
+  }
+  const done = group.runs.filter((run) => run.state !== "running").length;
+  return done < total
+    ? { text: `${done} of ${total} runs finished`, ready: false }
+    : { text: `Compare ${total} runs`, ready: true };
+}
+
 export function costLabel(costUsd: number | undefined): string {
   if (costUsd === undefined) return "Not reported";
   return costUsd > 0 && costUsd < 0.01 ? "Under $0.01" : `$${costUsd.toFixed(2)}`;

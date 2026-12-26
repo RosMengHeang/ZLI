@@ -33,6 +33,9 @@ export const PhoneRun = z.object({
   deletions: z.number().int().min(0),
   checks: z.object({ passed: z.number().int().min(0), failed: z.number().int().min(0) }).optional(),
   costUsd: z.number().min(0).optional(),
+  tokens: z.number().min(0).optional(),
+  /** How this run was asked to go about it, when it was. */
+  approach: z.string().max(200).optional(),
   /** Only once the run stopped, so a working run does not change the list every second. */
   durationMs: z.number().min(0).optional(),
 });
@@ -49,6 +52,8 @@ export const PhoneRunGroup = z.object({
   prompt: z.string().max(600),
   createdAt: z.string(),
   runs: z.array(PhoneRun).min(MIN_RUNS).max(MAX_RUNS),
+  /** What the desktop's blind reviewer said, and the run it picked, if any. */
+  verdict: z.object({ text: z.string().max(4_000), sessionId: Id.optional() }).optional(),
 });
 export type PhoneRunGroup = z.infer<typeof PhoneRunGroup>;
 
