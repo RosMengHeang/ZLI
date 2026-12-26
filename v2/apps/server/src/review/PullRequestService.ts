@@ -43,6 +43,7 @@ import { GiteaDriver } from "../forges/GiteaDriver.js";
 import { GitLabDriver } from "../forges/GitLabDriver.js";
 import {
   CLI_HOSTS,
+  githubHost,
   githubRepo,
   type KnownHosts,
   type ListedRemotes,
@@ -54,6 +55,16 @@ import {
 import { GIT_BASE_ENV } from "../git/GitProcess.js";
 import { parseStatusZ } from "./gitStatus.js";
 import { assertRef } from "./ReviewService.js";
+import { StatusQueue } from "./StatusQueue.js";
+import {
+  branchesArgs,
+  branchesQuery,
+  NUMBER_SELECTOR,
+  readBranches,
+  readSubjects,
+  repositoryKey,
+  SUBJECTS_ARGS,
+} from "./statusBatch.js";
 
 export type ProcessResult = { code: number; stdout: string; stderr: string };
 
@@ -91,6 +102,11 @@ const PR_FIELDS =
 // A list skips auto-merge, which only the open pull request on screen needs, and says which ones come from forks.
 const PR_LIST_FIELDS =
   "url,state,isDraft,number,title,body,author,createdAt,updatedAt,closedAt,baseRefName,headRefName,isCrossRepository,additions,deletions,changedFiles,statusCheckRollup,reviewDecision";
+/** GitHub gives up on a query after ten seconds, so one asks about this many branches at most. */
+const MAX_BATCH_VIEWS = 20;
+const MAX_BATCH_LOGS = 200;
+/** Failures of the connection or the account, which every other branch would run into as well. */
+const SHARED_GH_FAILURE = /error connecting to|\bPost "https?:|rate limit|HTTP 401/iu;
 const MAX_THREADS = 100;
 const MAX_THREAD_COMMENTS = 50;
 const MAX_REVIEWS = 30;
@@ -177,6 +193,8 @@ function forgeInfo(target: ForgeTarget): ForgeInfo | undefined {
 export class PullRequestService {
   /** Status is checked often, so a working GitHub CLI is trusted for a while instead of asked every time. */
   private ghReadyUntil = 0;
+  /** Every worktree is checked at start-up and when the window is shown again, so status lookups take turns. */
+  private readonly queue = new StatusQueue();
   private readonly knownHosts: KnownHosts;
   private readonly drivers: Record<"gitlab" | "gitea", ForgeDriver>;
 
@@ -259,10 +277,12 @@ export class PullRequestService {
 
   async status(input: PullRequestInput, requestedBase?: string): Promise<PullRequestStatusResult> {
     const cwd = input.worktreePath;
-    const [{ branch, uncommittedFiles, upstream }, remotes, defaultBranch] = await Promise.all([
-      this.checkout(cwd),
-      listRemotes(this.runner, cwd),
-      requestedBase ? undefined : this.originDefaultBranch(cwd),
+    const key = repositoryKey(cwd);
+    const [{ branch, uncommittedFiles, upstream }, remotes, defaultBranch, repository] = await Promise.all([
+      this.queue.run(() => this.checkout(cwd)),
+      key.then((repo) => this.shared(`remotes ${repo}`, () => listRemotes(this.runner, cwd))),
+      requestedBase ? undefined : key.then((repo) => this.shared(`base ${repo}`, () => this.originDefaultBranch(cwd))),
+      key,
     ]);
     const base = requestedBase ?? defaultBranch ?? input.fallbackBase;
     assertRef(base);
@@ -279,7 +299,7 @@ export class PullRequestService {
       return result({ code: "no_origin", message: NO_ORIGIN });
     }
 
-    const subjects = await this.subjectsSince(cwd, base);
+    const subjects = await this.statusSubjects(cwd, repository, branch, base);
     const defaults = {
       title: subjects?.at(-1) ?? branch,
       body: formatBody(subjects ?? []),
@@ -309,7 +329,7 @@ export class PullRequestService {
 
     const problem = await this.ghProblem(cwd);
     if (problem) return result(problem, known);
-    const view = await this.gh(["pr", "view", branch, "--json", PR_FIELDS], cwd);
+    const view = await this.statusView(cwd, repository, branch, sharedGitHubHost(remotes));
     if (view.code === 0) {
       const pullRequest = parsePullRequest(view.stdout);
       if (pullRequest) return result(undefined, { ...known, pullRequest });
@@ -321,6 +341,86 @@ export class PullRequestService {
       return result({ code: "unknown_forge", message: unknownForge(target.host) }, extra);
     }
     return result({ code: "gh_failed", message: ghFailure("could not look up the pull request", view) }, known);
+  }
+
+  /** Reads once for every worktree of a repository. Only a worktree whose folder is gone fails by itself. */
+  private shared<T>(key: string, work: () => Promise<T>): Promise<T> {
+    return this.queue.share(key, work).catch((error: unknown) => {
+      if (isMissingProgram(error)) return this.queue.run(work);
+      throw error;
+    });
+  }
+
+  /** `subjectsSince` for a status lookup, read together with the repository's other waiting branches. */
+  private async statusSubjects(
+    cwd: string,
+    repository: string,
+    branch: string,
+    base: string,
+  ): Promise<string[] | undefined> {
+    const own = async () => ({ subjects: await this.subjectsSince(cwd, base) });
+    const found = await this.queue.batch(
+      `log ${base} ${repository}`,
+      branch,
+      MAX_BATCH_LOGS,
+      async (branches): Promise<({ subjects: string[] | undefined } | undefined)[]> => {
+        if (branches.length === 1) return [await own()];
+        const none = branches.map(() => undefined);
+        for (const ref of [`refs/remotes/origin/${base}`, `refs/heads/${base}`]) {
+          const log = await this.runner("git", SUBJECTS_ARGS, {
+            cwd,
+            timeoutMs: GIT_TIMEOUT_MS,
+            maxOutputBytes: LIST_OUTPUT_BYTES,
+            input: `^${ref}\n${branches.map((name) => `refs/heads/${name}\n`).join("")}`,
+          }).catch((error: unknown) => {
+            if (isMissingProgram(error)) return undefined;
+            throw error;
+          });
+          if (!log) return none;
+          if (log.code !== 0) continue;
+          if (Buffer.byteLength(log.stdout) >= LIST_OUTPUT_BYTES) return none;
+          return readSubjects(log.stdout, branches).map((subjects) =>
+            // One branch's own log is cut at this size, so its count has to come from there.
+            subjects && Buffer.byteLength(subjects.join("\n")) < MAX_OUTPUT_BYTES ? { subjects } : undefined,
+          );
+        }
+        return none;
+      },
+    );
+    return (found ?? (await this.queue.run(own))).subjects;
+  }
+
+  /** `gh pr view` for a status lookup, asked together with the repository's other waiting branches. */
+  private async statusView(
+    cwd: string,
+    repository: string,
+    branch: string,
+    host: string | undefined,
+  ): Promise<ProcessResult> {
+    const own = () => this.gh(["pr", "view", branch, "--json", PR_FIELDS], cwd);
+    if (!host || NUMBER_SELECTOR.test(branch)) return this.queue.run(own);
+    const found = await this.queue.batch(
+      `view ${host} ${repository}`,
+      branch,
+      MAX_BATCH_VIEWS,
+      async (branches): Promise<(ProcessResult | undefined)[]> => {
+        if (branches.length === 1) return [await own()];
+        const none = branches.map(() => undefined);
+        const answer = await this.runner("gh", branchesArgs(host), {
+          cwd,
+          timeoutMs: GH_TIMEOUT_MS,
+          maxOutputBytes: LIST_OUTPUT_BYTES,
+          input: branchesQuery(branches),
+        }).catch((error: unknown) => {
+          if (isMissingProgram(error)) return undefined;
+          throw error;
+        });
+        if (!answer) return none;
+        if (answer.code !== 0 && SHARED_GH_FAILURE.test(answer.stderr)) return branches.map(() => answer);
+        return readBranches(answer.stdout, branches);
+      },
+    );
+    return found ?? this.queue.run(own);
   }
 
   async push(input: PullRequestInput): Promise<PullRequestPushResult> {
@@ -1786,6 +1886,16 @@ const PROMPTLESS_ENV = {
   GLAB_CHECK_UPDATE: "false",
   NO_COLOR: "1",
 };
+
+/**
+ * The GitHub host all remotes are on. With an SSH alias, a local path, or a second host among them, only gh knows
+ * which one it would ask.
+ */
+function sharedGitHubHost({ remotes }: ListedRemotes): string | undefined {
+  const hosts = new Set(remotes.map((remote) => remote.host && githubHost(remote.host)));
+  const [host] = hosts;
+  return hosts.size === 1 && host?.includes(".") ? host : undefined;
+}
 
 export const runProcess: ProcessRunner = (command, args, options) =>
   new Promise<ProcessResult>((resolve, reject) => {
