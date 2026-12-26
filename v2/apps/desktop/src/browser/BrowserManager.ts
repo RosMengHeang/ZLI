@@ -125,6 +125,7 @@ export class BrowserManager {
   readonly #watchedSessions = new WeakSet<object>();
   readonly #parking: TabParking<ManagedTab> | undefined;
   #hidden = false;
+  #windowShown = true;
   #lastSurface: BrowserBoundsValue | undefined;
 
   constructor(
@@ -248,12 +249,23 @@ export class BrowserManager {
     return this.#hidden;
   }
 
+  /** While the window is in the tray, its selected page is off screen like any other and draws once a second. */
+  setWindowShown(shown: boolean): void {
+    if (this.#windowShown === shown) return;
+    this.#windowShown = shown;
+    for (const tab of this.#tabs.values()) tab.view.setVisible(this.#onScreen(tab));
+  }
+
+  #onScreen(tab: ManagedTab): boolean {
+    return tab.projection.active && !this.#hidden && this.#windowShown;
+  }
+
   #select(browserTabId: string): BrowserTabProjectionValue {
     const target = this.#require(browserTabId);
     this.#parking?.used(target);
     for (const [tabId, tab] of this.#tabs) {
       const active = tabId === browserTabId;
-      tab.view.setVisible(active && !this.#hidden);
+      tab.view.setVisible(active && !this.#hidden && this.#windowShown);
       if (tab.projection.active !== active) this.#replace(tabId, { active });
     }
     return target.projection;
@@ -524,7 +536,7 @@ export class BrowserManager {
         replacement,
         tab.projection.viewport ? fitViewport(tab.bounds, tab.projection.viewport).bounds : tab.bounds,
       );
-      replacement.setVisible(tab.projection.active && !this.#hidden);
+      replacement.setVisible(this.#onScreen(tab));
       if (!tab.parked) this.host.removeChildView(previousView);
       tab.parked = undefined;
       this.host.addChildView(replacement);
