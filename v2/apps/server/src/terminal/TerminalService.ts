@@ -1,4 +1,10 @@
-import { TerminalChunk, type TerminalId, type TerminalProjection, type WorktreeId } from "@zli-v2/contracts";
+import {
+  TERMINAL_HISTORY,
+  TerminalChunk,
+  type TerminalId,
+  type TerminalProjection,
+  type WorktreeId,
+} from "@zli-v2/contracts";
 
 import { TerminalHistory } from "./TerminalHistory.js";
 import { resolveTerminalCwd, TerminalCwdError } from "./terminalCwd.js";
@@ -198,9 +204,9 @@ export class TerminalService {
     private readonly ptyFactory: PtyFactory,
     options: TerminalServiceOptions = {},
   ) {
-    this.maxChunks = options.maxChunks ?? 5_000;
-    this.maxBytes = options.maxBytes ?? 8 * 1024 * 1024;
-    this.maxLines = options.maxLines ?? 5_000;
+    this.maxChunks = options.maxChunks ?? TERMINAL_HISTORY.maxChunks;
+    this.maxBytes = options.maxBytes ?? TERMINAL_HISTORY.maxBytes;
+    this.maxLines = options.maxLines ?? TERMINAL_HISTORY.maxLines;
     this.maxPendingChunks = options.maxPendingChunks ?? 8;
     this.maxPendingBytes = options.maxPendingBytes ?? 64 * 1024;
     this.maxWriteBytes = options.maxWriteBytes ?? 512 * 1024;
