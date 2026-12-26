@@ -5,6 +5,7 @@ import {
   type RuntimeProjection,
   rulesOf,
 } from "@zli-v2/contracts";
+import { PasteGuard } from "../chat/PastedSecrets.js";
 import { Suspense, useEffect, useRef, useState } from "react";
 
 import { useRuntime } from "../runtime/RuntimeProvider.js";
@@ -94,21 +95,23 @@ function RuleGroup({
         ))}
       </ul>
       {items.length < 12 ? (
-        <input
-          className="input rule-add"
-          aria-label={addLabel}
-          placeholder={addLabel}
-          maxLength={200}
-          value={draft}
-          onChange={(event) => setDraft(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") {
-              event.preventDefault();
-              add();
-            }
-          }}
-          onBlur={add}
-        />
+        <PasteGuard value={draft} onChange={setDraft}>
+          <input
+            className="input rule-add"
+            aria-label={addLabel}
+            placeholder={addLabel}
+            maxLength={200}
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                add();
+              }
+            }}
+            onBlur={add}
+          />
+        </PasteGuard>
       ) : null}
     </div>
   );

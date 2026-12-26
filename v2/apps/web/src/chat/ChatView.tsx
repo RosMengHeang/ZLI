@@ -1742,6 +1742,7 @@ export function ChatView({
     request: entry,
     provider,
     displayName: name,
+    projectId: worktree?.projectId,
     onRespond: (decision: unknown) =>
       run({ type: "thread.respond", threadId: entry.threadId, requestId: entry.requestId, decision }),
     onAnswer: (answers: Record<string, string>) =>
@@ -2004,6 +2005,7 @@ export function ChatView({
     request: entry,
     provider: thread.provider,
     displayName: "Side chat",
+    projectId: worktree?.projectId,
     onRespond: (decision: unknown) =>
       run({ type: "thread.respond", threadId: entry.threadId, requestId: entry.requestId, decision }),
     onAnswer: (answers: Record<string, string>) =>
@@ -2340,6 +2342,7 @@ export function ChatView({
     <SideChat
       inPanel={Boolean(sideChatPanel)}
       threadId={aside?.threadId}
+      projectId={worktree?.projectId}
       draftKey={sideKey}
       starting={aside?.starting ?? false}
       error={aside?.error}

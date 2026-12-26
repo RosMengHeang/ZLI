@@ -1,4 +1,5 @@
 import { conversationRequests, jobGroup } from "@zli-v2/client-runtime";
+import { PasteGuard } from "../chat/PastedSecrets.js";
 import {
   type BuddyProjection,
   type BuddyQuality,
@@ -371,27 +372,31 @@ export function AboutYou({ projection, run }: { projection: RuntimeProjection; r
           ))}
         </ul>
       ) : null}
-      <form
-        className="about-you-add"
-        onSubmit={(event) => {
-          event.preventDefault();
-          const text = draft.trim();
-          if (!text) return;
-          void run({ type: "buddies.about.add", note: { noteId: crypto.randomUUID(), text } }).then(() => setDraft(""));
-        }}
-      >
-        <input
-          className="input input-sm"
-          maxLength={300}
-          placeholder="Such as: I'm in Phnom Penh, reply short"
-          aria-label="Add something about you"
-          value={draft}
-          onChange={(event) => setDraft(event.target.value)}
-        />
-        <Button size="sm" type="submit" disabled={!draft.trim()}>
-          Add
-        </Button>
-      </form>
+      <PasteGuard value={draft} onChange={setDraft}>
+        <form
+          className="about-you-add"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const text = draft.trim();
+            if (!text) return;
+            void run({ type: "buddies.about.add", note: { noteId: crypto.randomUUID(), text } }).then(() =>
+              setDraft(""),
+            );
+          }}
+        >
+          <input
+            className="input input-sm"
+            maxLength={300}
+            placeholder="Such as: I'm in Phnom Penh, reply short"
+            aria-label="Add something about you"
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+          />
+          <Button size="sm" type="submit" disabled={!draft.trim()}>
+            Add
+          </Button>
+        </form>
+      </PasteGuard>
     </>
   );
 }
@@ -825,30 +830,32 @@ export function JobCard({
               ))}
             </div>
           ) : null}
-          <form
-            className="job-card-reply"
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (!answer.trim()) return;
-              void run({
-                type: "task.question.answer",
-                taskId: task.taskId,
-                questionId: question.questionId,
-                answer,
-              }).then((ok) => ok && setAnswer(""));
-            }}
-          >
-            <input
-              className="input input-sm"
-              aria-label="Your answer"
-              placeholder="Your answer"
-              value={answer}
-              onChange={(event) => setAnswer(event.target.value)}
-            />
-            <Button size="sm" variant="primary" type="submit" disabled={!answer.trim()}>
-              Answer
-            </Button>
-          </form>
+          <PasteGuard projectId={task.projectId} value={answer} onChange={setAnswer}>
+            <form
+              className="job-card-reply"
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (!answer.trim()) return;
+                void run({
+                  type: "task.question.answer",
+                  taskId: task.taskId,
+                  questionId: question.questionId,
+                  answer,
+                }).then((ok) => ok && setAnswer(""));
+              }}
+            >
+              <input
+                className="input input-sm"
+                aria-label="Your answer"
+                placeholder="Your answer"
+                value={answer}
+                onChange={(event) => setAnswer(event.target.value)}
+              />
+              <Button size="sm" variant="primary" type="submit" disabled={!answer.trim()}>
+                Answer
+              </Button>
+            </form>
+          </PasteGuard>
         </div>
       ) : !inline && task.status === "needs_you" && task.needs ? (
         <p className="job-card-needs">{task.needs.text ?? "Waiting for you in its chat."}</p>
@@ -914,30 +921,32 @@ export function JobCard({
         );
       })}
       {revising ? (
-        <form
-          className="job-card-reply"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (!note.trim()) return;
-            void run({ type: "task.revise", taskId: task.taskId, note }).then((ok) => {
-              if (ok) {
-                setNote("");
-                setRevising(false);
-              }
-            });
-          }}
-        >
-          <input
-            className="input input-sm"
-            aria-label="What to change"
-            placeholder="What should change?"
-            value={note}
-            onChange={(event) => setNote(event.target.value)}
-          />
-          <Button size="sm" variant="primary" type="submit" disabled={!note.trim()}>
-            Send
-          </Button>
-        </form>
+        <PasteGuard projectId={task.projectId} value={note} onChange={setNote}>
+          <form
+            className="job-card-reply"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (!note.trim()) return;
+              void run({ type: "task.revise", taskId: task.taskId, note }).then((ok) => {
+                if (ok) {
+                  setNote("");
+                  setRevising(false);
+                }
+              });
+            }}
+          >
+            <input
+              className="input input-sm"
+              aria-label="What to change"
+              placeholder="What should change?"
+              value={note}
+              onChange={(event) => setNote(event.target.value)}
+            />
+            <Button size="sm" variant="primary" type="submit" disabled={!note.trim()}>
+              Send
+            </Button>
+          </form>
+        </PasteGuard>
       ) : null}
       {confirmUndo && task.status === "ready" ? (
         <fieldset className="job-card-confirm" aria-label="Undo job">
@@ -1225,14 +1234,16 @@ function AddRoutine({ buddy, projection, run }: { buddy: BuddyProjection; projec
           onChange={setProject}
         />
       ) : null}
-      <textarea
-        className="input"
-        aria-label="What to do each time"
-        placeholder="What to do each time, such as: run the test suite and fix anything that broke"
-        rows={2}
-        value={goal}
-        onChange={(event) => setGoal(event.target.value)}
-      />
+      <PasteGuard projectId={effectiveProject} value={goal} onChange={setGoal}>
+        <textarea
+          className="input"
+          aria-label="What to do each time"
+          placeholder="What to do each time, such as: run the test suite and fix anything that broke"
+          rows={2}
+          value={goal}
+          onChange={(event) => setGoal(event.target.value)}
+        />
+      </PasteGuard>
       <p className="buddies-hint">
         {kind === "schedule"
           ? "Missed runs while ZLI is closed become one run when it opens."

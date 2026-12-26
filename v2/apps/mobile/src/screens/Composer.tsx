@@ -19,7 +19,7 @@ import {
 import { useEffect, useMemo, useState } from "react";
 import { ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 
-import { useLink } from "../LinkContext.js";
+import { useLink, useLinkSnapshot } from "../LinkContext.js";
 import { attachmentUploads, heldPhotos, MAX_ATTACHMENTS } from "../lib/attachments.js";
 import { readDraft, useDraft } from "../lib/drafts.js";
 import { type CommandOutcome, sendCommand } from "../lib/launch.js";
@@ -33,6 +33,7 @@ import { PasteImageButton, PhotoStrip, useClipboardImage, usePhotoDrafts } from 
 import { Button, IconButton, Tappable } from "../ui/components.js";
 import { Icon } from "../ui/Icon.js";
 import { ModelChip, ModelPicker } from "../ui/ModelPicker.js";
+import { usePastedSecrets } from "../ui/PastedSecrets.js";
 
 const NO_MESSAGES: readonly ThreadQueuedMessage[] = [];
 
@@ -90,6 +91,10 @@ export function Composer({
   const link = useLink();
   const palette = usePalette();
   const [draft, setDraft] = useDraft(draftKey);
+  const projectId = useLinkSnapshot().projection?.worktrees.find(
+    (worktree) => worktree.worktreeId === thread?.worktreeId,
+  )?.projectId;
+  const pastedSecrets = usePastedSecrets({ draft, setDraft, projectId: projectId, online });
   const drafts = usePhotoDrafts(onError, draftKey);
   const [sending, setSending] = useState<"queue" | "steer">();
   const [focused, setFocused] = useState(false);
@@ -263,7 +268,7 @@ export function Composer({
   const steerFirst = usePrefs().prefs.whileWorking === "steer";
   // Something to send: words or photos. Until then, a running agent's button stops it.
   const typed = draft.trim().length > 0 || photos.length > 0;
-  const canSend = online && typed && !sending && !drafts.attaching;
+  const canSend = online && typed && !pastedSecrets.holding && !sending && !drafts.attaching;
 
   /** `steer` stops the running turn so this message goes next, as the desktop's Steer does. */
   const send = async (steer = false) => {
@@ -377,11 +382,13 @@ export function Composer({
             )}
           </View>
         ) : null}
+        {pastedSecrets.notice}
         <PhotoStrip photos={photos} attaching={drafts.attaching} onRemove={drafts.remove} />
         <TextInput
           accessibilityLabel={`Message to ${name}`}
           value={draft}
-          onChangeText={setDraft}
+          onChangeText={pastedSecrets.onChangeText}
+          editable={!pastedSecrets.holding}
           onFocus={() => setFocused(true)}
           onBlur={() => setFocused(false)}
           placeholder={

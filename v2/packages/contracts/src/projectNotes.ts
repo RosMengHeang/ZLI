@@ -1,5 +1,8 @@
 import * as z from "zod";
 
+import { KEY_PATTERNS } from "./secretShapes.js";
+import { hideSecretCodes } from "./secrets.js";
+
 /**
  * What the person keeps about one project for every agent that works in it, whichever agent that is. ZLI
  * stores it with the project, shows it in the project's settings, and hands it to an agent at the start of
@@ -87,6 +90,7 @@ const SECRET_SHAPES: readonly RegExp[] = [
   /\bAKIA[0-9A-Z]{16}\b/gu,
   /\bAIza[0-9A-Za-z_-]{35}\b/gu,
   /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/gu,
+  ...KEY_PATTERNS,
   /\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:[^\s@/]+@/giu,
 ];
 const SECRET_ASSIGNMENT =
@@ -109,7 +113,8 @@ export function redactSecrets(text: string): { text: string; removed: number } {
     removed += 1;
     return `${name}${sign}${quote}${REDACTED}${quote}`;
   });
-  return { text: out, removed };
+  // The code of a saved secret belongs to the chat it was given to.
+  return { text: hideSecretCodes(out), removed };
 }
 
 /** Sections whose text looks like it holds a credential, for the warning beside the editor. */

@@ -45,6 +45,9 @@ export const AGENT_CONTROL_ACTIONS = [
   "agentconnect",
   "toolfind",
   "tooluse",
+  "secretrequest",
+  "secretread",
+  "secretwrite",
   "buddydone",
   "buddyask",
   "buddyremember",
@@ -90,6 +93,12 @@ export const READ_AGENT_CONTROL_ACTIONS: readonly AgentControlAction[] = [
  * setting does not limit them; each service's own sign-in and tool settings do.
  */
 export const SERVICE_TOOL_ACTIONS: readonly AgentControlAction[] = ["toolfind", "tooluse"];
+
+/**
+ * Asking the person for a secret and using one they saved. The person agrees to each secret on its card, so the
+ * agent access setting does not limit these either.
+ */
+export const SECRET_ACTIONS: readonly AgentControlAction[] = ["secretrequest", "secretread", "secretwrite"];
 
 /** An agent's name or id, or a unique id prefix. `project/agent` reaches an agent in another project. */
 const AgentRef = z.string().trim().min(1, "Name the agent with a name or id from list_agents.").max(300);

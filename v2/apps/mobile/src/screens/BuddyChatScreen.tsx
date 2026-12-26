@@ -18,6 +18,7 @@ import { BuddyFace, moodFor } from "../ui/BuddyFace.js";
 import { AboveKeyboard, EmptyState, Header, IconButton, Notice, ShimmerText, Tappable } from "../ui/components.js";
 import { Icon } from "../ui/Icon.js";
 import { Markdown } from "../ui/Markdown.js";
+import { usePastedSecrets } from "../ui/PastedSecrets.js";
 import { BuddyRequests } from "./BuddyRequests.js";
 import { ConnectionBanner } from "./ConnectionBanner.js";
 import { WaitingJob } from "./WaitingJob.js";
@@ -48,6 +49,7 @@ export function BuddyChatScreen({ buddyId }: { buddyId: string }) {
   const messages = useMemo(() => buddyChat(snapshot.projection, buddyId), [snapshot.projection, buddyId]);
   const newestFirst = useMemo(() => [...messages].reverse(), [messages]);
   const online = snapshot.state.kind === "online";
+  const pastedSecrets = usePastedSecrets({ draft, setDraft, projectId: undefined, online });
   const { markBuddySeen } = usePrefs();
   const newestAt = messages.at(-1)?.at;
   // An open chat has been read up to its newest message, including replies that arrive while it is open.
@@ -70,7 +72,8 @@ export function BuddyChatScreen({ buddyId }: { buddyId: string }) {
 
   const { buddy } = row;
   const hasPhotos = drafts.photos.length > 0;
-  const canSend = online && (draft.trim().length > 0 || hasPhotos) && !sending && !drafts.attaching;
+  const canSend =
+    online && !pastedSecrets.holding && (draft.trim().length > 0 || hasPhotos) && !sending && !drafts.attaching;
   const send = async () => {
     const text = draft.trim() || (hasPhotos ? PHOTOS_ONLY : "");
     if (!text) return;
@@ -245,6 +248,7 @@ export function BuddyChatScreen({ buddyId }: { buddyId: string }) {
             { backgroundColor: palette.surface, borderColor: focused ? palette.borderStrong : palette.border },
           ]}
         >
+          {pastedSecrets.notice}
           <PhotoStrip photos={drafts.photos} attaching={drafts.attaching} onRemove={drafts.remove} />
           <View style={local.row}>
             <IconButton
@@ -258,7 +262,8 @@ export function BuddyChatScreen({ buddyId }: { buddyId: string }) {
             <TextInput
               accessibilityLabel={`Message to ${buddy.name}`}
               value={draft}
-              onChangeText={setDraft}
+              onChangeText={pastedSecrets.onChangeText}
+              editable={!pastedSecrets.holding}
               onFocus={() => setFocused(true)}
               onBlur={() => setFocused(false)}
               placeholder={hasPhotos ? "Say what to do with the photos" : `Message ${buddy.name}`}

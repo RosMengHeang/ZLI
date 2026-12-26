@@ -3,7 +3,7 @@ import { BUILT_IN_PROVIDERS, READ_AGENT_CONTROL_ACTIONS, SERVICE_TOOL_ACTIONS } 
 import type { ZliBrowserCall } from "../browser-tool/client.js";
 import { createToolServer, type McpServer, type McpTool, type ToolResult } from "../browser-tool/mcp.js";
 
-export const ZLI_AGENT_TOOL_VERSION = "1.8.0";
+export const ZLI_AGENT_TOOL_VERSION = "1.9.0";
 
 const ROOM =
   "ZLI is the app you are running in. The person sees every agent in it as a tile and can watch and steer each one.";
@@ -376,6 +376,28 @@ export const AGENT_MCP_TOOLS: readonly McpTool[] = [
     readOnly: true,
   },
   {
+    name: "request_secret",
+    title: "Ask for a secret",
+    action: "secretrequest",
+    description:
+      "Ask the person for an API key, token, or password your task needs. They enter it on a private card in your chat and ZLI keeps it encrypted for this project; you get a code to use it with, never the value. Never ask for a secret in a message or with ask_person. If it is already saved, the result says how to use it. Otherwise end your turn after asking; the answer comes as your next message, with the zli secret command that runs things with it.",
+    properties: {
+      name: { type: "string", description: "The environment variable it goes in, such as STRIPE_API_KEY." },
+      reason: { type: "string", description: "One short sentence on what you need it for, shown to the person." },
+      url: { type: "string", description: "Optional. The https page where the person can create or copy it." },
+      env_file: {
+        type: "string",
+        description:
+          "Optional. A .env file in your folder that needs it, such as .env.local. The card tells the person it is kept there unencrypted; once they save it you get the command that writes it. Git must ignore the file.",
+      },
+      replace: {
+        type: "boolean",
+        description: "Ask again although one is saved, such as when the saved one was refused.",
+      },
+    },
+    required: ["name", "reason"],
+  },
+  {
     name: "show_html",
     title: "Show a page in the chat",
     action: "showhtml",
@@ -411,8 +433,8 @@ const SERVICE_TOOL_NAMES = new Set(
   ),
 );
 
-/** Asking the person changes nothing, so every agent keeps it whatever the access setting. */
-const ALWAYS_TOOL_NAMES = new Set([...SERVICE_TOOL_NAMES, "ask_person"]);
+/** Asking the person changes nothing, so every agent keeps these whatever the access setting. */
+const ALWAYS_TOOL_NAMES = new Set([...SERVICE_TOOL_NAMES, "ask_person", "request_secret"]);
 
 const READ_TOOL_NAMES = new Set([
   ...ALWAYS_TOOL_NAMES,
@@ -456,7 +478,7 @@ export function createAgentMcpServer(call: ZliBrowserCall): McpServer {
   return createToolServer(call, {
     tools: AGENT_MCP_TOOLS,
     serverInfo: { name: "zli", title: "ZLI agents", version: ZLI_AGENT_TOOL_VERSION },
-    instructions: `${ROOM} Work with other agents through list_agents, read_agent, message_agent, and start_agent; name them, or write project/agent for one in another project. A call across projects can wait for the person to allow it. Reach services the person connected, such as GitHub or Linear, with find_tools then use_tool, and connect_service when none fits or a sign-in is needed. When only the person can decide something, ask with ask_person. Show a mockup, chart, or diagram in your chat with show_html, and an image file with show_image. Buddy jobs end with task_done and give parts away with hand_off. The Primary starts a team with start_team; a team lead hands in its plan with team_plan.`,
+    instructions: `${ROOM} Work with other agents through list_agents, read_agent, message_agent, and start_agent; name them, or write project/agent for one in another project. A call across projects can wait for the person to allow it. Reach services the person connected, such as GitHub or Linear, with find_tools then use_tool, and connect_service when none fits or a sign-in is needed. When only the person can decide something, ask with ask_person. When you need an API key, token, or password, ask with request_secret, never in a message. Show a mockup, chart, or diagram in your chat with show_html, and an image file with show_image. Buddy jobs end with task_done and give parts away with hand_off. The Primary starts a team with start_team; a team lead hands in its plan with team_plan.`,
     targetProperties: {
       cwd: {
         type: "string",

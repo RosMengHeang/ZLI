@@ -15,6 +15,7 @@ import { accountOptions, defaultAccountId, launchAccountId } from "../accounts/a
 import { offListOf, pickableDiscoveries } from "../agent/agentsOff.js";
 import { InstallAgentButton } from "../agent/InstallAgent.js";
 import { listedDiscoveries, preferredProvider } from "../agent/providers.js";
+import { insertAtCaret, usePastedSecrets } from "../chat/PastedSecrets.js";
 import { PermissionIcon, permissionOptionsFor, permissionText } from "../chat/permissions.js";
 import { ISSUE_SOURCE_NAMES, type IssueRef, issueBranchName } from "../issues/issueStart.js";
 import { useMachineControls } from "../machines/MachineSwitcher.js";
@@ -150,6 +151,12 @@ export function NewAgentDialog({
       : branchFromTemplate(settings.branchTemplate, agent);
   const [branch, setBranch] = useState(() => branchFor(provider));
   const [prompt, setPrompt] = useState(prefill?.prompt ?? "");
+  const promptBox = useRef<HTMLTextAreaElement>(null);
+  const pastedSecrets = usePastedSecrets({
+    projectId,
+    box: promptBox,
+    onText: (pasted) => setPrompt((current) => insertAtCaret(promptBox.current, current, pasted)),
+  });
   const [name, setName] = useState("");
   const [branchEdited, setBranchEdited] = useState(false);
   const [baseRef, setBaseRef] = useState("");
@@ -669,8 +676,11 @@ export function NewAgentDialog({
                     <span className="issue-ref">{prefill.issue.reference}</span>
                   </span>
                 </p>
+                {pastedSecrets.notice}
                 <textarea
+                  ref={promptBox}
                   id={`${ids}-prompt`}
+                  onPaste={pastedSecrets.hold}
                   className="textarea new-agent-prompt"
                   aria-label="First message"
                   rows={8}

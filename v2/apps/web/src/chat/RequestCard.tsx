@@ -5,25 +5,15 @@ import {
   type RequestChoice,
   type RequestField,
 } from "@zli-v2/client-runtime";
-import type { BuddyProjection, ThreadRequestProjection } from "@zli-v2/contracts";
-import {
-  type KeyboardEvent,
-  type MouseEvent,
-  type ReactNode,
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { isSecretCard, type ThreadRequestProjection } from "@zli-v2/contracts";
+import { type KeyboardEvent, type MouseEvent, useEffect, useId, useMemo, useRef, useState } from "react";
 
-import { BuddyAvatar } from "../teammates/BuddyAvatar.js";
-import { lookOf } from "../teammates/pixelBuddies.js";
-import { Button, cx, IconButton } from "../ui/Button.js";
+import { Button, cx } from "../ui/Button.js";
 import { Icon } from "../ui/Icon.js";
 import { MenuButton, type MenuEntry } from "../ui/Menu.js";
-import { ProviderMark } from "../ui/ProviderMark.js";
+import { insertAtCaret, usePastedSecrets } from "./PastedSecrets.js";
+import { type RequestAsker, RequestBody, RequestHead, type RequestPosition } from "./RequestFrame.js";
+import { SecretCard } from "./SecretCard.js";
 
 import "./requestCard.css";
 
@@ -32,8 +22,10 @@ export type PendingRequest = {
   request: ThreadRequestProjection;
   provider: string;
   displayName: string;
+  /** Where a key pasted into an answer can be saved. */
+  projectId?: string | undefined;
   /** The buddy that asks. The card shows its name and face; without one it shows the provider's mark. */
-  buddy?: Pick<BuddyProjection, "buddyId" | "name" | "color" | "look" | "image"> | undefined;
+  buddy?: RequestAsker["buddy"];
   /** Resolve with false when the answer did not land, or throw, and the card says so and offers the choices again. */
   onRespond(decision: unknown): Promise<unknown>;
   onAnswer(answers: Record<string, string>): Promise<unknown>;
@@ -43,8 +35,6 @@ export type PendingRequest = {
 
 /** Request ids are each agent's own, so the thread is part of what tells two requests apart. */
 const requestKey = ({ threadId, requestId }: ThreadRequestProjection) => `${threadId}:${requestId}`;
-
-type RequestPosition = { index: number; total: number; onPrevious(): void; onNext(): void };
 
 /**
  * Every open request in the chat, the host's and its guests', in one card. With more than one it pages
@@ -103,6 +93,7 @@ type CardProps = PendingRequest & {
 };
 
 export function RequestCard(props: CardProps) {
+  if (isSecretCard(props.request.requestId)) return <SecretCard key={requestKey(props.request)} {...props} />;
   return props.request.kind === "approval" ? (
     <ApprovalCard key={requestKey(props.request)} {...props} />
   ) : (
@@ -225,187 +216,6 @@ function AnswerNote({ answer, name }: { answer: Answer; name: string }) {
       Answer sent. Waiting for {name} to continue.
     </p>
   ) : null;
-}
-
-function RequestHead({
-  id,
-  asker,
-  title,
-  position,
-}: {
-  id: string;
-  asker: Pick<PendingRequest, "provider" | "buddy">;
-  title: ReactNode;
-  position: RequestPosition | undefined;
-}) {
-  const { buddy, provider } = asker;
-  return (
-    <header className="chat-request-head">
-      <span className="chat-request-mark" aria-hidden="true">
-        {buddy ? (
-          <BuddyAvatar buddy={buddy.color} look={lookOf(buddy)} image={buddy.image} size={24} />
-        ) : (
-          <ProviderMark provider={provider} size={18} />
-        )}
-      </span>
-      <p id={id} className="chat-request-title">
-        {title}
-      </p>
-      {position ? (
-        <span className="chat-request-pager">
-          <IconButton
-            label="Previous request"
-            icon="chevronLeft"
-            size="sm"
-            iconSize={14}
-            data-page="previous"
-            onClick={position.onPrevious}
-          />
-          <span className="chat-request-count">
-            {position.index + 1} of {position.total}
-          </span>
-          <IconButton
-            label="Next request"
-            icon="chevronRight"
-            size="sm"
-            iconSize={14}
-            data-page="next"
-            onClick={position.onNext}
-          />
-        </span>
-      ) : null}
-    </header>
-  );
-}
-
-/** The height of the line under a scrolling middle, and the least of the middle worth scrolling on its own. */
-const EXTENT_HEIGHT = 28;
-const LEAST_BODY = 100;
-/** The answers stay in reach only while at least two lines of what they answer show above them. */
-const LEAST_PINNED = 48;
-
-/** The height a chat tile leaves above its message box, where the card grows upward and could lose its own top. */
-function heightInChat(card: HTMLElement): number | undefined {
-  const slot = card.closest<HTMLElement>(".chat-slot");
-  const inner = card.closest<HTMLElement>(".chat-slot-inner");
-  const dock = slot?.closest<HTMLElement>(".chat-dock");
-  const chat = dock?.closest<HTMLElement>(".chat-view");
-  if (!slot || !inner || !dock || !chat) return undefined;
-  // The message box and whatever shares the slot, such as an error under the card, keep their height.
-  const taken = dock.offsetHeight - slot.offsetHeight + inner.offsetHeight - card.offsetHeight;
-  return chat.clientHeight - taken - 8;
-}
-
-/**
- * The middle of the card, what is being decided, and the answers under it. The middle is always whole: when it is
- * taller than its space it scrolls, and fades out above a chevron until the end is reached.
- * In a tile too short for that, the card scrolls as one piece, with the answers held at its foot when they fit there
- * without covering the request.
- */
-function RequestBody({
-  label,
-  lines,
-  answers,
-  children,
-}: {
-  /** Names the scroll area. Leave it out when the content has its own controls to reach by keyboard. */
-  label?: string;
-  lines?: number;
-  answers: ReactNode;
-  children: ReactNode;
-}) {
-  const area = useRef<HTMLDivElement>(null);
-  const content = useRef<HTMLDivElement>(null);
-  const extent = useRef<HTMLDivElement>(null);
-  const foot = useRef<HTMLDivElement>(null);
-  const [scrolls, setScrolls] = useState(false);
-  const [below, setBelow] = useState(false);
-  const [cramped, setCramped] = useState(false);
-  const [open, setOpen] = useState(false);
-  // Opening helps only where the tile has height to give.
-  const [grows, setGrows] = useState(true);
-  const measure = () => {
-    const body = area.current;
-    const card = body?.closest<HTMLElement>(".chat-request");
-    if (!body || !card) return;
-    const scroller = card.classList.contains("is-cramped") ? card : body;
-    setScrolls(scroller.scrollHeight > scroller.clientHeight + 1);
-    setBelow(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop > 2);
-  };
-  const fit = () => {
-    const body = area.current;
-    const card = body?.closest<HTMLElement>(".chat-request");
-    const height = card ? heightInChat(card) : undefined;
-    if (!body || !card || height === undefined) return;
-    const rest = card.scrollHeight - body.offsetHeight - (extent.current?.offsetHeight ?? 0);
-    const room = height - rest;
-    const fits = (content.current?.offsetHeight ?? 0) < room;
-    const own = fits ? room : room - EXTENT_HEIGHT;
-    const tight = !fits && own < LEAST_BODY;
-    card.style.setProperty("--request-height", `${height}px`);
-    card.style.setProperty("--request-room", `${own}px`);
-    const answersHeight = foot.current?.offsetHeight ?? 0;
-    card.style.setProperty("--request-answers", `${answersHeight}px`);
-    card.classList.toggle("is-cramped", tight);
-    card.classList.toggle(
-      "is-pinned",
-      tight && height - body.offsetTop - answersHeight - EXTENT_HEIGHT >= LEAST_PINNED,
-    );
-    setCramped(tight);
-    if (!body.classList.contains("is-open")) setGrows(body.offsetHeight < own);
-  };
-  // biome-ignore lint/correctness/useExhaustiveDependencies: measured again when its space changes.
-  useLayoutEffect(measure, [open, cramped]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: measuring only reads the elements through their refs.
-  useLayoutEffect(() => {
-    const card = area.current?.closest<HTMLElement>(".chat-request");
-    if (!card) return;
-    card.addEventListener("scroll", measure, { passive: true });
-    if (typeof ResizeObserver === "undefined") return () => card.removeEventListener("scroll", measure);
-    const observer = new ResizeObserver(() => {
-      fit();
-      measure();
-    });
-    for (const element of [content.current, foot.current, card.closest(".chat-dock"), card.closest(".chat-view")])
-      if (element) observer.observe(element);
-    return () => {
-      card.removeEventListener("scroll", measure);
-      observer.disconnect();
-    };
-  }, []);
-  return (
-    <>
-      <div
-        ref={area}
-        className={cx("chat-request-body", open && "is-open")}
-        onScroll={measure}
-        {...(label && scrolls && !cramped ? { role: "region", "aria-label": label, tabIndex: 0 } : {})}
-      >
-        <div ref={content}>{children}</div>
-      </div>
-      {(cramped ? below : scrolls || open) ? (
-        <div ref={extent} className={cx("chat-request-extent", below && "is-below")}>
-          {cramped || !(grows || open) ? (
-            below ? (
-              <Icon name="chevronDown" size={14} />
-            ) : null
-          ) : (
-            <IconButton
-              label={open ? "Show less" : lines && lines > 1 ? `Show all ${lines} lines` : "Show all"}
-              icon={open ? "chevronUp" : "chevronDown"}
-              size="sm"
-              iconSize={14}
-              aria-expanded={open}
-              onClick={() => setOpen(!open)}
-            />
-          )}
-        </div>
-      ) : null}
-      <div ref={foot} className="chat-request-answers">
-        {answers}
-      </div>
-    </>
-  );
 }
 
 /**
@@ -623,7 +433,7 @@ function Lines({ text }: { text: string }) {
  * Several questions are asked one at a time, the way a person would ask them, with a step for each so any can be
  * revisited. Picking a choice moves on by itself; a typed answer moves on with Next or Enter. Digits pick.
  */
-function QuestionCard({ request, provider, displayName, buddy, position, onAnswer }: CardProps) {
+function QuestionCard({ request, provider, displayName, projectId, buddy, position, onAnswer }: CardProps) {
   const questions = useMemo(() => describeQuestions(request.payload), [request.payload]);
   const name = buddy?.name ?? displayName;
   const id = useId();
@@ -778,6 +588,7 @@ function QuestionCard({ request, provider, displayName, buddy, position, onAnswe
         >
           <Question
             question={current}
+            projectId={projectId}
             topic={
               several
                 ? `${current.header ? `${current.header} ·` : "Question"} ${at + 1} of ${questions.length}`
@@ -801,6 +612,7 @@ function ignoreRepeatClick(event: MouseEvent) {
 
 function Question({
   question,
+  projectId,
   topic,
   stepped,
   value,
@@ -808,6 +620,7 @@ function Question({
   onPick,
 }: {
   question: InputQuestion;
+  projectId: string | undefined;
   topic: string | undefined;
   /** The steps above already show the topic, so it is only read aloud. */
   stepped: boolean;
@@ -818,6 +631,16 @@ function Question({
 }) {
   const picked = question.options.some((option) => option.label === value);
   const group = useId();
+  const box = useRef<HTMLInputElement>(null);
+  // Read when the key is saved, which can be after more was typed.
+  const typed = useRef("");
+  typed.current = picked ? "" : value;
+  const pastedSecrets = usePastedSecrets({
+    projectId,
+    masked: question.secret,
+    box,
+    onText: (pasted) => onChange(question.id, insertAtCaret(box.current, typed.current, pasted)),
+  });
   return (
     <fieldset className="chat-request-question">
       <legend>
@@ -847,12 +670,15 @@ function Question({
           </span>
         </label>
       ))}
+      {pastedSecrets.notice}
       {question.allowOther ? (
         <label className="chat-request-other">
           <span className="chat-request-digit" aria-hidden="true">
             <Icon name="pencil" size={13} />
           </span>
           <input
+            ref={box}
+            onPaste={pastedSecrets.hold}
             type={question.secret ? "password" : "text"}
             autoComplete="off"
             aria-label={question.options.length > 0 ? `${question.question}, other answer` : question.question}

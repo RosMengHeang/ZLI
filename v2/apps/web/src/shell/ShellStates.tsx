@@ -6,13 +6,14 @@ import {
   type WorktreeId,
 } from "@zli-v2/contracts";
 
-import { type KeyboardEvent, type ReactNode, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useRef, useState } from "react";
 
 import { launchAccountId, useAccounts } from "../accounts/accounts.js";
 import { pickableDiscoveries, useOffList } from "../agent/agentsOff.js";
 import { providerDisplayName } from "../agent/providers.js";
 import { AgentModelPicker } from "../chat/AgentModelPicker.js";
 import { accountChoices, otherAgents, ownLogin } from "../chat/agentModels.js";
+import { insertAtCaret, usePastedSecrets } from "../chat/PastedSecrets.js";
 import { useKnownPlanLimits } from "../limits/limits.js";
 import { RunOnButton } from "../machines/runOn/RunOnButton.js";
 import { readAppSettings, resolveLaunchDefaults } from "../settings/appSettings.js";
@@ -140,6 +141,12 @@ function StartChat({
     projection.projects.find((candidate) => candidate.projectId === projectId) ??
     initialProject ??
     projection.projects[0];
+  const box = useRef<HTMLTextAreaElement>(null);
+  const pastedSecrets = usePastedSecrets({
+    projectId: project?.projectId,
+    box,
+    onText: (pasted) => setText((current) => insertAtCaret(box.current, current, pasted)),
+  });
   const defaults = resolveLaunchDefaults(readAppSettings(), project?.projectId);
   const off = useOffList();
   const pickable = pickableDiscoveries(projection.providers, off, accounts);
@@ -201,7 +208,9 @@ function StartChat({
           send();
         }}
       >
+        {pastedSecrets.notice}
         <textarea
+          ref={box}
           className="start-chat-input"
           aria-label="Start a chat"
           placeholder={
@@ -213,6 +222,7 @@ function StartChat({
           value={text}
           onChange={(event) => setText(event.target.value)}
           onKeyDown={onKeyDown}
+          onPaste={pastedSecrets.hold}
         />
         <div className="start-chat-row">
           <div className="start-chat-choices">

@@ -38,6 +38,7 @@ import {
   StatusText,
   Tappable,
 } from "../ui/components.js";
+import { usePastedSecrets } from "../ui/PastedSecrets.js";
 import { Icon } from "../ui/Icon.js";
 import { lookOf, PixelBuddy } from "../ui/PixelBuddy.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
@@ -444,6 +445,8 @@ function triggerLabel(routine: RoutineProjection): string {
 function LibraryTab({ buddy, projection, run }: { buddy: BuddyProjection; projection: RuntimeProjection; run: Run }) {
   const palette = usePalette();
   const [note, setNote] = useState("");
+  // A note outlives a saved key, so there is nothing to save it for.
+  const pastedSecrets = usePastedSecrets({ draft: note, setDraft: setNote, projectId: undefined, online: false });
   const projectName = (id: string | undefined) =>
     id ? projection.projects.find((project) => project.projectId === id)?.name : undefined;
   const add = async () => {
@@ -527,9 +530,16 @@ function LibraryTab({ buddy, projection, run }: { buddy: BuddyProjection; projec
           ))
         )}
       </Section>
+      {pastedSecrets.notice}
       <View style={local.addNote}>
         <View style={local.grow}>
-          <Field value={note} onChangeText={setNote} placeholder="Tell it something to remember" maxLength={400} />
+          <Field
+            value={note}
+            onChangeText={pastedSecrets.onChangeText}
+            editable={!pastedSecrets.holding}
+            placeholder="Tell it something to remember"
+            maxLength={400}
+          />
         </View>
         <Button label="Add" disabled={!note.trim()} onPress={() => void add()} />
       </View>

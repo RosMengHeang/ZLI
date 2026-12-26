@@ -1139,6 +1139,10 @@ function apply(
         },
       };
     }
+    case "secrets.save": {
+      const { secrets } = command as Command & { secrets: { name: string }[] };
+      return { result: { refs: secrets.map(({ name }) => `${name}:${"demo".repeat(6).slice(0, 22)}`) } };
+    }
     case "terminal.read":
       return { result: { terminalId: command.terminalId, text: TERMINAL_TEXT, truncated: false } };
     default: {

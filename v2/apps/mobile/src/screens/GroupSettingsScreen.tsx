@@ -9,6 +9,7 @@ import { sendCommand } from "../lib/launch.js";
 import { useNavigation } from "../navigation.js";
 import { space, type, usePalette } from "../theme.js";
 import { Button, EmptyState, Field, Header, Notice, Row, Section, Sheet, SheetOption } from "../ui/components.js";
+import { usePastedSecrets } from "../ui/PastedSecrets.js";
 
 type Picking = "notes" | "reviews" | "standup" | "budget";
 
@@ -28,6 +29,9 @@ export function GroupSettingsScreen({ groupId }: { groupId: string }) {
   const [error, setError] = useState<string>();
   const projection = snapshot.projection;
   const entry = groupRows(projection).find((row) => row.group.groupId === groupId);
+  const draft = notes ?? entry?.group.notes ?? "";
+  // Notes outlive a saved key, so there is nothing to save it for.
+  const pastedSecrets = usePastedSecrets({ draft, setDraft: setNotes, projectId: undefined, online: false });
 
   if (!projection || !entry) {
     return (
@@ -86,7 +90,6 @@ export function GroupSettingsScreen({ groupId }: { groupId: string }) {
       ],
     );
 
-  const draft = notes ?? group.notes ?? "";
   const saveNotes = async () => {
     if (await update({ notes: draft.trim() })) {
       setPicking(undefined);
@@ -213,13 +216,16 @@ export function GroupSettingsScreen({ groupId }: { groupId: string }) {
         onClose={() => {
           setPicking(undefined);
           setNotes(undefined);
+          pastedSecrets.drop();
         }}
       >
         <View style={local.sheetBody}>
+          {pastedSecrets.notice}
           <Field
             label="Notes"
             value={draft}
-            onChangeText={setNotes}
+            onChangeText={pastedSecrets.onChangeText}
+            editable={!pastedSecrets.holding}
             placeholder="Such as: use pnpm, never push to main, ask before changing the API."
             multiline
             maxLength={MAX_GROUP_NOTES}

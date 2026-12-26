@@ -15,6 +15,7 @@ import { Select } from "../ui/Field.js";
 import { Icon } from "../ui/Icon.js";
 import { Segmented } from "../ui/Segmented.js";
 import { AgentMessagesSection } from "./AgentMessagesSection.js";
+import { SavedSecretsGroup } from "./SavedSecretsGroup.js";
 import { SettingsGroup, SettingsPageHeader, SettingsRow } from "./SettingsLayout.js";
 
 const PARALLEL = [1, 2, 3, 4, 5, 6] as const;
@@ -73,6 +74,7 @@ export function AgentsSection({ projection }: { projection: RuntimeProjection | 
         )}
       </SettingsGroup>
       <AgentMessagesSection embedded />
+      <SavedSecretsGroup projects={projection?.projects ?? []} />
       <SettingsGroup title="Team defaults">
         <SettingsRow
           label="Delegation"

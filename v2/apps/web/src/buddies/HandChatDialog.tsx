@@ -1,6 +1,7 @@
 import { buddiesInOrder, groupMembers, groupsOf, handChatText, type RuntimeProjection } from "@zli-v2/contracts";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useRef, useState } from "react";
 
+import { insertAtCaret, usePastedSecrets } from "../chat/PastedSecrets.js";
 import { makeCommandId } from "../runtime/commandId.js";
 import { Button } from "../ui/Button.js";
 import { Dialog } from "../ui/Dialog.js";
@@ -32,6 +33,12 @@ export function HandChatDialog({
   const first = groups[0] ? groupPageId(groups[0].groupId) : (buddies[0]?.buddyId ?? "");
   const [to, setTo] = useState(first);
   const [note, setNote] = useState("");
+  const noteBox = useRef<HTMLTextAreaElement>(null);
+  const pastedSecrets = usePastedSecrets({
+    projectId: undefined,
+    box: noteBox,
+    onText: (pasted) => setNote((current) => insertAtCaret(noteBox.current, current, pasted)),
+  });
   const [busy, setBusy] = useState(false);
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -79,6 +86,8 @@ export function HandChatDialog({
           <label className="new-buddy-field">
             <span className="new-buddy-label">What to do</span>
             <textarea
+              ref={noteBox}
+              onPaste={pastedSecrets.hold}
               className="input"
               rows={3}
               maxLength={1_000}
@@ -87,6 +96,7 @@ export function HandChatDialog({
               onChange={(event) => setNote(event.target.value)}
             />
           </label>
+          {pastedSecrets.notice}
           {error ? (
             <p className="inline-error" role="alert">
               {error}

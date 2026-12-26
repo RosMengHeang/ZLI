@@ -1,6 +1,7 @@
 import { type FormEvent, type KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ChatBackdrop } from "../chat/ChatBackdrop.js";
+import { insertAtCaret, usePastedSecrets } from "../chat/PastedSecrets.js";
 import { scrollMovesAnchor, useAnchoredPlacement } from "../ui/anchoredPopup.js";
 import { Icon } from "../ui/Icon.js";
 import { ProviderMark } from "../ui/ProviderMark.js";
@@ -35,6 +36,11 @@ export function NoProjectChat({
   const [menuOpen, setMenuOpen] = useState(false);
   const [starting, setStarting] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const pastedSecrets = usePastedSecrets({
+    projectId: undefined,
+    box: textareaRef,
+    onText: (pasted) => setDraft((current) => insertAtCaret(textareaRef.current, current, pasted)),
+  });
 
   useEffect(() => textareaRef.current?.focus(), []);
 
@@ -100,8 +106,10 @@ export function NoProjectChat({
             />
           </div>
           <form className="composer no-project-composer" aria-label="New chat" onSubmit={send}>
+            {pastedSecrets.notice}
             <textarea
               ref={textareaRef}
+              onPaste={pastedSecrets.hold}
               value={draft}
               rows={2}
               aria-label="Message the agent"
