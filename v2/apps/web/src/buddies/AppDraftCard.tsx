@@ -1,3 +1,4 @@
+import { describeApproval } from "@zli-v2/client-runtime";
 import type { AppDraftEmail, ThreadRequestProjection } from "@zli-v2/contracts";
 import { useId, useState } from "react";
 
@@ -8,8 +9,6 @@ import "./appDraft.css";
 type Payload = {
   title?: unknown;
   apps?: unknown;
-  actions?: unknown;
-  details?: unknown;
   email?: Partial<AppDraftEmail>;
 };
 
@@ -47,7 +46,7 @@ export function AppDraftCard({
       {payload.email ? (
         <EmailDraft email={payload.email} busy={busy} onAnswer={answer} />
       ) : (
-        <ActionDraft payload={payload} busy={busy} onAnswer={answer} />
+        <ActionDraft request={request} busy={busy} onAnswer={answer} />
       )}
     </section>
   );
@@ -127,20 +126,29 @@ function EmailDraft({
 }
 
 function ActionDraft({
-  payload,
+  request,
   busy,
   onAnswer,
 }: {
-  payload: Payload;
+  request: ThreadRequestProjection;
   busy: boolean;
   onAnswer(decision: unknown): Promise<void>;
 }) {
-  const details = text(payload.details);
+  const view = describeApproval("", request.payload);
   return (
     <div className="app-draft-action">
-      <strong>{text(payload.title)}</strong>
-      {text(payload.actions) ? <p>{text(payload.actions)}</p> : null}
-      {details ? <pre>{details}</pre> : null}
+      <strong>{view.title}</strong>
+      <dl>
+        {/* The head of the card already names the apps. */}
+        {view.fields
+          .filter(({ label }) => label !== "In")
+          .map(({ label, value }) => (
+            <div key={label}>
+              <dt>{label}</dt>
+              <dd>{value}</dd>
+            </div>
+          ))}
+      </dl>
       <footer className="app-draft-foot">
         <span className="app-draft-hint">Nothing happens until you allow it.</span>
         <Button variant="ghost" size="sm" disabled={busy} onClick={() => void onAnswer({ approved: false })}>

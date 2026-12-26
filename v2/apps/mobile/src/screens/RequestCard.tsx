@@ -141,13 +141,18 @@ function Questions({
   const palette = usePalette();
   const questions = useMemo(() => describeQuestions(request.payload), [request.payload]);
   const [answers, setAnswers] = useState<Record<string, string>>({});
+  // Typed words can match a choice on the way to a longer answer, so they stay in the field until one is picked.
+  const [typed, setTyped] = useState<Record<string, boolean>>({});
   const [step, setStep] = useState(0);
   const last = Math.max(0, questions.length - 1);
   const at = Math.min(step, last);
   const current = questions[at];
   const currentAnswered = current ? (answers[current.id] ?? "").trim().length > 0 : false;
   const complete = questions.every((question) => (answers[question.id] ?? "").trim().length > 0);
-  const set = (id: string, value: string) => setAnswers((currentAnswers) => ({ ...currentAnswers, [id]: value }));
+  const set = (id: string, value: string, byTyping: boolean) => {
+    setAnswers((currentAnswers) => ({ ...currentAnswers, [id]: value }));
+    setTyped((currentTyped) => ({ ...currentTyped, [id]: byTyping }));
+  };
 
   if (!current) return null;
 
@@ -200,7 +205,12 @@ function Questions({
         ) : null}
       </View>
 
-      <Question question={current} value={answers[current.id] ?? ""} onChange={set} />
+      <Question
+        question={current}
+        value={answers[current.id] ?? ""}
+        typed={typed[current.id] ?? false}
+        onChange={set}
+      />
 
       {multi ? (
         <View style={local.choicesRow}>
@@ -252,15 +262,18 @@ function Questions({
 function Question({
   question,
   value,
+  typed,
   onChange,
 }: {
   question: InputQuestion;
   value: string;
-  onChange: (id: string, value: string) => void;
+  /** The value was typed, even when it reads the same as a choice. */
+  typed: boolean;
+  onChange: (id: string, value: string, byTyping: boolean) => void;
 }) {
   const palette = usePalette();
   const [focused, setFocused] = useState(false);
-  const picked = question.options.some((option) => option.label === value);
+  const picked = typed ? undefined : question.options.find((option) => option.label === value)?.label;
   return (
     <View style={local.question} accessibilityRole="radiogroup" accessibilityLabel={question.question}>
       {question.header && question.header !== question.question ? (
@@ -270,14 +283,14 @@ function Question({
       {question.options.length > 0 ? (
         <View style={local.options}>
           {question.options.map((option) => {
-            const checked = value === option.label;
+            const checked = picked === option.label;
             return (
               <Tappable
                 key={option.label}
                 accessibilityRole="radio"
                 accessibilityState={{ checked }}
                 accessibilityLabel={option.description ? `${option.label}, ${option.description}` : option.label}
-                onPress={() => onChange(question.id, option.label)}
+                onPress={() => onChange(question.id, option.label, false)}
                 focusRadius={14}
                 style={({ pressed }) => [
                   local.option,
@@ -314,8 +327,8 @@ function Question({
       {question.allowOther ? (
         <TextInput
           accessibilityLabel={question.options.length > 0 ? "Or type your own answer" : "Your answer"}
-          value={picked ? "" : value}
-          onChangeText={(text) => onChange(question.id, text)}
+          value={picked === undefined ? value : ""}
+          onChangeText={(text) => onChange(question.id, text, true)}
           onFocus={() => setFocused(true)}
           onBlur={() => setFocused(false)}
           placeholder={question.options.length > 0 ? "Or type your own answer…" : "Type your answer…"}
