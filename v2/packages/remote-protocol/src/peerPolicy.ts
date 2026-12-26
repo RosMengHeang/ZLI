@@ -1,8 +1,6 @@
 import {
   BUDDY_CHAT,
   ClientWireMessage,
-  isBuddyEvent,
-  isHuddleEvent,
   type PeerGrant,
   type RpcRequest,
   type RuntimeEventEnvelope,
@@ -185,60 +183,14 @@ export function filterServerMessageForGrant(
       return grant.mode === "full" ? message : undefined;
     case "event":
       if (!typed.envelope) return undefined;
-      if (isEventAllowedForGrant(typed.envelope, grant, fullProjection)) return message;
-      return changesOnlyHidden(typed.envelope, grant, fullProjection)
-        ? { type: "event", envelope: withoutContent(typed.envelope) }
-        : undefined;
+      return isEventAllowedForGrant(typed.envelope, grant, fullProjection) ? message : undefined;
     case "response":
-    case "resumed":
     case "hello":
     case "error":
       return message;
     default:
       return undefined;
   }
-}
-
-/**
- * Whether a hidden event leaves everything the peer can see as it was, so it can keep its place in the sequence
- * without its content. Any other hidden event is left out: the gap has the peer read a projection again, which is
- * how a chat that left the grant goes away.
- */
-function changesOnlyHidden(
-  envelope: RuntimeEventEnvelope,
-  grant: PeerGrant,
-  projection: RuntimeProjection | undefined,
-): boolean {
-  const event = envelope.event;
-  if (
-    isBuddyEvent(event) ||
-    isHuddleEvent(event) ||
-    event.type === "browser.updated" ||
-    event.type === "browser.closed"
-  )
-    return true;
-  if (grant.mode === "full") return false;
-  if (event.type === "terminal.status.changed" || event.type === "terminal.activity.changed") return true;
-  const threadId =
-    event.type === "thread.message.appended"
-      ? event.message.threadId
-      : event.type === "thread.activity.updated"
-        ? event.activity.threadId
-        : event.type === "thread.status.changed"
-          ? event.threadId
-          : undefined;
-  // One the desktop does not know yet may be a chat the peer can see.
-  return threadId !== undefined && (projection?.threads.some((thread) => thread.threadId === threadId) ?? false);
-}
-
-function withoutContent(envelope: RuntimeEventEnvelope): RuntimeEventEnvelope {
-  return {
-    protocolVersion: envelope.protocolVersion,
-    sequence: envelope.sequence,
-    eventId: envelope.eventId,
-    occurredAt: envelope.occurredAt,
-    event: { type: "runtime.event.unknown", originalType: "hidden" },
-  };
 }
 
 function isEventAllowedForGrant(
