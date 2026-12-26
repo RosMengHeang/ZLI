@@ -316,6 +316,85 @@ describe("durable environment engine", () => {
       expect(readAsEarlierVersion(engine.database).messages).toHaveLength(5);
     });
 
+    describe("when the runtime stops after a few more events in the same chat", () => {
+      const threadId = "00000000-0000-4000-8000-0000000000a1";
+      const worktreeId = "00000000-0000-4000-8000-0000000000a2";
+      let commands = 0;
+      const send = async (engine: Engine, command: Record<string, unknown>) => {
+        commands += 1;
+        const commandId = `10000000-0000-4000-8000-${String(commands).padStart(12, "0")}`;
+        const receipt = await engine.dispatchPromise({ protocolVersion: 1, commandId, command } as never);
+        expect(receipt.error).toBeUndefined();
+      };
+      const say = (engine: Engine, text: string) =>
+        send(engine, { type: "thread.message", message: { messageId: `m-${text}`, threadId, role: "user", text } });
+      const startChat = (engine: Engine, id: string) =>
+        send(engine, {
+          type: "thread.start",
+          threadId: id,
+          worktreeId,
+          provider: "codex",
+          cwd: "/repos/zli",
+          shareWorktree: true,
+        });
+      const revision = (engine: Engine, table: "projection_state" | "projection_snapshot") =>
+        (engine.database.raw.prepare(`SELECT revision FROM ${table}`).get() as { revision: number }).revision;
+      const reopen = (engine: Engine) =>
+        new Engine({ database: engine.database, environment, recentPlainEvents: 0, fullSnapshotMaxBehind: 20 });
+
+      async function stopped(): Promise<Engine> {
+        const engine = makeEngine({ recentPlainEvents: 0, fullSnapshotMaxBehind: 20 });
+        await register(engine, 1, 1);
+        const projectId = (await engine.projection()).projects[0]?.projectId;
+        await send(engine, { type: "worktree.import", worktreeId, projectId, path: "/repos/zli", branch: "main" });
+        await startChat(engine, threadId);
+        await say(engine, "first");
+        await engine.flushProjection();
+        expect(revision(engine, "projection_state")).toBe((await engine.projection()).lastSequence);
+        return engine;
+      }
+
+      it("leaves them for the earlier version to replay, as plain text", async () => {
+        const engine = await stopped();
+        const full = revision(engine, "projection_state");
+        await say(engine, "x".repeat(2_000));
+        await engine.flushProjection();
+
+        const current = await engine.projection();
+        expect(revision(engine, "projection_state")).toBe(full);
+        expect(revision(engine, "projection_snapshot")).toBe(current.lastSequence);
+        const reopened = reopen(engine);
+        expect(await reopened.projection()).toEqual(current);
+        await reopened.compressStoredEvents(1_000);
+        await reopened.trimHistory(new Date(0), []);
+        const earlier = readAsEarlierVersion(engine.database);
+        expect(earlier.messages).toEqual(current.messages);
+        expect(earlier.threads).toEqual(current.threads);
+      });
+
+      it("writes the whole snapshot again once short sessions add up", async () => {
+        let engine = await stopped();
+        const full = revision(engine, "projection_state");
+        let behind = 0;
+        for (let session = 0; session < 12; session += 1) {
+          engine = reopen(engine);
+          for (let n = 0; n < 5; n += 1) await say(engine, `${session}-${n}`);
+          await engine.flushProjection();
+          behind = (await engine.projection()).lastSequence - revision(engine, "projection_state");
+          expect(behind).toBeLessThanOrEqual(20);
+        }
+        expect(revision(engine, "projection_state")).toBeGreaterThan(full);
+        expect(readAsEarlierVersion(engine.database).messages).toHaveLength(61);
+      });
+
+      it("writes the whole snapshot when an event could be one the earlier version cannot replay", async () => {
+        const engine = await stopped();
+        await startChat(engine, "00000000-0000-4000-8000-0000000000a3");
+        await engine.flushProjection();
+        expect(revision(engine, "projection_state")).toBe((await engine.projection()).lastSequence);
+      });
+    });
+
     it("picks up what the earlier version added when this version opens it again", async () => {
       const engine = makeEngine({ projectEvent: withChat });
       await register(engine, 3, 1);
