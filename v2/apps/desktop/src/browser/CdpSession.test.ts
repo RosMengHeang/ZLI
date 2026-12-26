@@ -55,4 +55,83 @@ describe("CdpSession", () => {
     stop();
     expect(session.activity.busy).toBe(false);
   });
+
+  describe("while drawing", () => {
+    const recorder = () => {
+      const casts: string[] = [];
+      const session = new CdpSession({
+        attach: () => undefined,
+        detach: () => undefined,
+        sendCommand: async (method, params) => {
+          if (method === "Page.startScreencast")
+            casts.push((params?.everyNthFrame as number) > 1 ? "start silent" : "start phone");
+          if (method === "Page.stopScreencast") casts.push("stop");
+          return {};
+        },
+        on: () => undefined,
+        removeListener: () => undefined,
+      });
+      return { casts, session };
+    };
+    const phone = { format: "jpeg", everyNthFrame: 1 };
+    const held = () => {
+      let release: () => void = () => undefined;
+      const work = new Promise<void>((resolve) => (release = resolve));
+      return { release: () => release(), work: () => work };
+    };
+
+    it("runs one silent screencast for every capture under way and stops it after the last", async () => {
+      const { casts, session } = recorder();
+      const [first, second] = [held(), held()];
+      const captures = [session.whileDrawing(first.work), session.whileDrawing(second.work)];
+      await session.start();
+      first.release();
+      await captures[0];
+      expect(casts).toEqual(["start silent"]);
+      second.release();
+      await captures[1];
+      expect(casts).toEqual(["start silent", "stop"]);
+    });
+
+    it("stops the screencast when the capture fails, and passes the failure on", async () => {
+      const { casts, session } = recorder();
+      await expect(session.whileDrawing(() => Promise.reject(new Error("closed")))).rejects.toThrow("closed");
+      expect(casts).toEqual(["start silent", "stop"]);
+    });
+
+    it("leaves a phone's screencast alone", async () => {
+      const { casts, session } = recorder();
+      await session.send("Page.startScreencast", phone);
+      await session.whileDrawing(async () => undefined);
+      expect(casts).toEqual(["start phone"]);
+    });
+
+    // Started over the silent one, a phone's screencast opened with a 16-pixel picture.
+    it("makes way for a phone that joins during the capture, and keeps its screencast", async () => {
+      const { casts, session } = recorder();
+      await session.whileDrawing(() => session.send("Page.startScreencast", phone));
+      expect(casts).toEqual(["start silent", "stop", "start phone"]);
+    });
+
+    it("keeps the page drawing for a capture when the phone leaves during it", async () => {
+      const { casts, session } = recorder();
+      await session.send("Page.startScreencast", phone);
+      await session.whileDrawing(() => session.send("Page.stopScreencast"));
+      expect(casts).toEqual(["start phone", "stop", "start silent", "stop"]);
+    });
+
+    it("still captures when the page has no screencast to give", async () => {
+      const session = new CdpSession({
+        attach: () => undefined,
+        detach: () => undefined,
+        sendCommand: (method) => {
+          if (method.endsWith("Screencast")) throw new Error("destroyed");
+          return Promise.resolve({});
+        },
+        on: () => undefined,
+        removeListener: () => undefined,
+      });
+      expect(await session.whileDrawing(async () => "picture")).toBe("picture");
+    });
+  });
 });
