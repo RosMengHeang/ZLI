@@ -5,6 +5,8 @@ import {
   counterBytes,
   equalBytes,
   fromBase64Url,
+  nativeBytes,
+  portableBytes,
   readCounter,
   toBase64Url,
   utf8Decode,
@@ -69,5 +71,109 @@ describe("bytes", () => {
     expect(equalBytes(joined, Uint8Array.of(1, 2, 3))).toBe(true);
     expect(equalBytes(joined, Uint8Array.of(1, 2, 4))).toBe(false);
     expect(equalBytes(joined, Uint8Array.of(1, 2))).toBe(false);
+  });
+});
+
+describe("Node's codec against the loops", () => {
+  const native = nativeBytes();
+  if (!native) throw new Error("Node should have a native codec.");
+  // A fixed sequence, so a failure happens again on the next run.
+  let state = 0x2f6e2b1;
+  const below = (limit: number) => {
+    state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0;
+    return Math.floor((state / 2 ** 32) * limit);
+  };
+  const pick = <T>(values: readonly T[]) => values[below(values.length)] as T;
+  const outcome = (decode: (text: string) => Uint8Array, text: string) => {
+    try {
+      return decode(text).join();
+    } catch (error) {
+      return String(error);
+    }
+  };
+  const LENGTHS = [...Array.from({ length: 301 }, (_, length) => length), 4_095, 4_096, 4_097, 8_193, 200_003];
+
+  it("reads and writes every length alike, also from the middle of a larger buffer", () => {
+    for (const length of LENGTHS) {
+      const bytes = Uint8Array.from({ length: length + 9 }, () => below(256)).subarray(5, 5 + length);
+      const encoded = native.toBase64Url(bytes);
+      expect(encoded === portableBytes.toBase64Url(bytes)).toBe(true);
+      expect(equalBytes(native.fromBase64Url(encoded), bytes)).toBe(true);
+    }
+  });
+
+  it("refuses exactly the base64url the loops refuse", () => {
+    const odd = ["+", "/", "=", " ", "\n", "\t", "\0", ".", "\u00e9", "\u0141", "\uff21", "\ud800", "\u{1f680}"];
+    for (const length of LENGTHS) {
+      const text = portableBytes.toBase64Url(Uint8Array.from({ length }, () => below(256)));
+      const at = below(text.length + 1);
+      const changed = [
+        ...odd.flatMap((character) => [text + character, character + text]),
+        text.slice(0, at) + pick(odd) + text.slice(at),
+        text.slice(0, at) + pick(odd) + text.slice(at + 1),
+        text.slice(0, at),
+        `${text}==`,
+        `${text}A`,
+        ...[..."ABCDEFGHQgw048-_"].map((last) => text.slice(0, -1) + last),
+      ];
+      for (const input of changed) {
+        const expected = outcome(portableBytes.fromBase64Url, input);
+        if (outcome(native.fromBase64Url, input) !== expected) expect.fail(`Differs for ${JSON.stringify(input)}`);
+      }
+    }
+    for (const input of ["AB", "AAB", "A", "AA==", "AA\n", "A A", "ab+c", "ab/c"])
+      expect(() => native.fromBase64Url(input)).toThrow("Invalid base64url text.");
+  });
+
+  it("replaces malformed UTF-8 and lone surrogates alike, and keeps a byte order mark", () => {
+    const edges = [
+      0x00, 0x41, 0x7f, 0x80, 0x8f, 0x90, 0x9f, 0xa0, 0xbb, 0xbf, 0xc0, 0xc2, 0xdf, 0xe0, 0xed, 0xef,
+    ].concat([0xf0, 0xf4, 0xf5, 0xff]);
+    const units = [0x41, 0x7f, 0x80, 0x7ff, 0x800, 0xd7ff, 0xd800, 0xdbff, 0xdc00, 0xdfff, 0xe000, 0xfeff, 0xffff];
+    const decodesAlike = (bytes: Uint8Array) => {
+      if (native.utf8Decode(bytes) !== portableBytes.utf8Decode(bytes)) expect.fail(`Differs for ${bytes}`);
+    };
+    for (const a of edges)
+      for (const b of edges) for (const c of edges) for (const d of edges) decodesAlike(Uint8Array.of(a, b, c, d));
+    for (const length of LENGTHS) {
+      decodesAlike(Uint8Array.from({ length }, () => pick(edges)));
+      const text = Array.from({ length }, () => String.fromCharCode(pick(units))).join("");
+      expect(equalBytes(native.utf8Encode(text), portableBytes.utf8Encode(text))).toBe(true);
+    }
+    expect(native.utf8Decode(Uint8Array.of(0xef, 0xbb, 0xbf, 0x61))).toBe("\ufeffa");
+  });
+
+  it("returns plain arrays that share no memory", () => {
+    for (const output of [native.fromBase64Url("AQID"), native.utf8Encode("abc")]) {
+      expect(output.constructor).toBe(Uint8Array);
+      expect(output.buffer.byteLength).toBe(3);
+    }
+  });
+
+  it("falls back to the loops without Buffer, or with a stand-in that differs", () => {
+    expect(nativeBytes({})).toBeUndefined();
+    const { Buffer: NodeBuffer } = globalThis as unknown as Required<NonNullable<Parameters<typeof nativeBytes>[0]>>;
+    const standIn = (change: (text: string, encoding: string) => string) => ({
+      TextEncoder,
+      Buffer: {
+        from: (buffer: ArrayBufferLike, offset: number, length: number) => {
+          const real = NodeBuffer.from(buffer, offset, length);
+          return {
+            toString: (encoding: string) => change(real.toString(encoding), encoding),
+            write: (text: string, encoding: string) => real.write(text, encoding),
+          };
+        },
+      },
+    });
+    expect(nativeBytes(standIn((text) => text))).toBeDefined();
+    expect(nativeBytes(standIn((text) => text.replace("\ufeff", "")))).toBeUndefined();
+    expect(nativeBytes(standIn((text, encoding) => (encoding === "utf8" ? text : `${text}=`)))).toBeUndefined();
+    expect(
+      nativeBytes(
+        standIn(() => {
+          throw new TypeError("Unknown encoding: base64url");
+        }),
+      ),
+    ).toBeUndefined();
   });
 });
